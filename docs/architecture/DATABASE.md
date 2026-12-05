@@ -1943,6 +1943,7 @@ This needs a Canon PR (A§25) first. The Day 3–12 targets have slipped; the Te
 | `0031_signup_status_handle` | **[ADR-0019 amendment]** `signup_requests.status_handle_hash bytea` (sha256 of the applicant's opaque status handle) and `status_handle_expires_at timestamptz` (`ck_signup_requests_status_handle`: both or neither, 32 bytes; NOT VALID, then VALIDATE); `uq_signup_requests_status_handle_hash` (partial, CONCURRENTLY); `sr_handle_select` (app_rw reads the row whose live hash is `app.token_hash`); the SECURITY DEFINER `app_set_signup_status_handle(uuid, bytea)` (the caller's own pending request, 30 days); `signup_requests_status_handle_guard` (BEFORE INSERT: only migrator or a superuser may insert either handle column, GRD01). Not granted to the read-only roles; no app_rw UPDATE. Chained on `0029_admin_google_link` | [Claimed 2026-11-11 under the V1 delegation; CANON.md ledger row] |
 | `0033_brand_voice` | **[V1.1]** `brand_profiles.brand_voice jsonb` (the seller's "Tell Kuinn about your brand" answers; a JSON object of at most 64 KiB by `ck_brand_profiles_brand_voice`, NOT VALID, then VALIDATE; shape and caps in the API's `BrandVoice`) and `audit_allowlist('brand_profile')` gains `brand_voice` (changed field names only). Expand only, one transaction. The downgrade refuses while a voice is stored. Chained on `0029_admin_google_link` | [V1.1] |
 | `0034_sku_counters` | **[Feedback 11 Nov]** The tenant table `sku_counters` (`code` `<BRAND>-<CATEGORY>`, `last_value` only ever raised; UNIQUE `(tenant_id, code)`; FORCE RLS on the plain template; no DELETE for app_rw) behind `POST /api/v1/skus/suggestion`, and `purge_tenant_order()` plus `sku_counters`. Expand only, one transaction. The downgrade refuses while a counter exists. Chained on `0029_admin_google_link` | [Feedback] |
+| `0042_v2_listing_health` | **[V2 M1-03]** ONE revision (Appendix B). Step 00 first, in an autocommit block: both `job_runs` budget indexes rebuilt CONCURRENTLY with `health_scan` among the reserving kinds. Then one transaction: the platform tables `evaluation_dimensions`, `evaluation_checks` (versioned by `checks_version`, content immutable, never deleted; `audit_allowlist` gains `evaluation_checks`); the tenant tables `listing_snapshots`, `health_scans` and `health_check_results` (append-only, `listing_health_append_only()`), `health_issues`, `optimization_versions` (forward-only guard), each under the 0005 RLS template with composite tenant FKs; `purge_tenant_order()` and `purge_marketplace_account()` with the five tables; the vocabulary CHECKs widened for contract 3.0.0 and `job_runs_set_queue()` sending both scan kinds to `scan`. Downgrade refuses while V2 rows or values exist. | Claimed 2026-12-05 (user via chat; Canon ledger) |
 | `0035_variant_photo_match` | **[V1.1]** `ck_job_runs_entity_type` gains `photo_match` (an `image_compliance` job about one image: does the photo show this product in its colour; NOT VALID, then VALIDATE, list from the head). The verdict, scores, reason, `checked_at` and the seller's keep (who, when) live in `images.metadata.photo_match`, fenced on the clean hash and the match key. Expand only, one transaction. The downgrade refuses while a `photo_match` job exists. Chained on `0032_owner_self_approval` | [V1.1] |
 | `0036_section_locks` | **[Client feedback 14]** `listings.locked_paths text[] NOT NULL DEFAULT '{}'` (the paths the seller edited; no regenerate changes them; `ck_listings_locked_paths` at most 256) and `agent_runs.run_reason` / `agent_runs.run_scope` (why a generation job's model call ran and the paths it could change; CHECKs NOT VALID, then VALIDATE). Expand only, one transaction, constant default (no rewrite). Chained on `0032_owner_self_approval` | [Client feedback] |
 | `0037_signup_info_request` | **[ADR-0019 amendment, client item 2]** `signup_requests.info_question text`, `info_asked_at timestamptz`, `info_reply text`, `info_replied_at timestamptz` (`ck_signup_requests_info`: each text with its time, a reply only after a question, each 1..1000 characters; NOT VALID, then VALIDATE); app_rw UPDATE on the two question columns only (a platform admin through `sr_admin`); `signup_requests_info_guard` (BEFORE INSERT OR UPDATE OF the question columns: no info column at insert, and one question, by a platform admin, on a pending request; GRD01; migrator and superusers exempt); the SECURITY DEFINER `app_reply_signup_info(bytea, text)` (the one reply on the request whose live status handle has this sha256: `replied`, `same`, `conflict` or `not_found`). The request stays `pending`: no status, index or CHECK on `status` changes. Not granted to the read-only roles. Chained on `0036_section_locks` | [Claimed 2026-11-11 under the V1 delegation; CANON.md ledger row] |
@@ -2012,6 +2013,7 @@ flowchart LR
 | `listing_items`, `listing_submissions` (+ payload and raw-response objects), `publish_field_results`, `listing_publish` jobs | life of the listing; a listing linked to a marketplace account is deleted with its tree (submissions and objects included) 20 days after the account is revoked or disconnected; a reconnect of the same seller moves the listing and its submissions to the new account first (`purge_marketplace_account`, 0011b; Amazon DPP 1.7) |
 | `listing_issues`, `human_tasks` | open: life of the listing; closed or terminal: 13 months (`prune_closed`); references between them are soft (§5.7), so pruning order doesn't matter |
 | `job_runs` (other kinds) | 90 days (180 if `failed`/`dead_letter`), pruned by whole requeue chain |
+| `listing_snapshots`, `health_scans`, `health_check_results`, `health_issues`, `optimization_versions` (V2, 0042) | Week 1: kept until the tenant or account purge (no prune; `app_rw` holds no DELETE on any of them). A migrator-run prune of old snapshots, scans, results and issues is an open owner step before monitoring (v2-4) turns on |
 | `imports`, `import_rows`, CSV objects | 90 days |
 | `idempotency_keys` / `refresh_tokens` / `invitations` / inactive `brand_chunks` | 24 h / 7 d after expiry / 30 d / 30 d |
 | `oauth_states` / `rate_limit_counters` | deleted hourly once expired, state and pending rows alike (S15 `oauth_states_prune`) / 5 min, deleted every minute |
@@ -2380,3 +2382,138 @@ Import headers are these names verbatim. Level: S = style, C = colourway, V = va
 - **BRD fields outside the 64, also mapped:** model/style number → `style_number`; internal product ID → `products.id`; product dimensions/weight → `product_dimensions`, `product_weight_g`; generic name, net quantity, importer, packer, marketer → §5.6 columns; size declaration → `size` + `size_measurements`; certifications and claims → attributes; stock reference → `stock_ref`.
 - **Deliberately not on the canonical product:** §6.2 "marketplace colour value" and "marketplace size" (adapter value maps, inv. 4); §5.2 account items (`marketplace_accounts.settings`); stock quantity (non-goal); non-image product documents (v1 evidence is images and import rows; T70); URL/website intake (deferred, SSRF).
 - **Import rule:** a child row whose style-level values differ from the style's is an import error, never a silent overwrite. No master column is dropped.
+
+## Appendix B. V2 listing health — revision `0042_v2_listing_health`
+
+Appended here, not inside §5, so the line numbers other files cite stay valid. Source: the Week 1
+tech-lead plan (TL:449-463), v2-0 CODE-PLAN T8-T14. Every tenant table below has the 0005 RLS
+template (ENABLE + FORCE, `t_tenant`, `t_platform`, `t_migrator`), the composite anchor
+`UNIQUE (tenant_id, id)`, `tenant_id → tenants ON DELETE CASCADE`, and composite
+`(tenant_id, <ref>) → <table> (tenant_id, id)` foreign keys to every tenant parent, so no row can
+name another tenant's parent. CHECK constraints live only in `apps/api/alembic/sql/0042/`.
+
+#### `evaluation_dimensions` (platform) — 0042/01
+One dimension weight per `(marketplace, category, checks_version, dimension)`. Columns:
+`marketplace` (`amazon|flipkart`), `category` (1..64), `checks_version` (≥ 1), `dimension`
+(`T|S|A|K|C`; images are V3), `name` (1..120), `weight numeric(6,3)` (> 0, ≤ 100),
+`effective_from`, `is_current`, `created_at`. Keys: `uq_evaluation_dimensions_key` on the four
+columns (the target of the checks' dimension FK); one current row per `(marketplace, category,
+dimension)` (`uq_evaluation_dimensions_current`). No rule on a version's weight sum: the seed
+validator owns it (the founder weights sum to 100.1 and the engine divides by the sum).
+
+#### `evaluation_checks` (platform) — 0042/02
+One check per `(marketplace, category, checks_version, check_id)` with the TL:453 fields:
+`check_id` (`^[TSAKC][0-9]{2}$`, its letter = `dimension`), `name` (1..200), `weight` (0..100),
+`check_type` (`code|judge|code_judge`), `required_inputs text[]` (≤ 20), `severity_rule jsonb?`,
+`hard_gate`, `owner_check_id?` (a check id, never itself: the check that takes the penalty for a
+finding this one also sees, TL:163), `evidence_required` (DEFAULT true), `remediation_route?`
+(1..40), `applicability jsonb?` (both jsonb are objects ≤ 16 KiB), `effective_from`,
+`is_current`. FK `(marketplace, category, checks_version, dimension)` → `evaluation_dimensions`;
+one current row per `(marketplace, category, check_id)`.
+
+**Guard and privileges (0042/03).** `evaluation_defs_guard()` on both: content is immutable, only
+`is_current` moves (a promotion is two ordered UPDATEs), and no row is ever deleted (a scan pins its
+`checks_version`; no purge GUC applies to rows without a tenant). The app roles have SELECT only;
+the `checks load` CLI writes as migrator and audits each promotion (`audit_allowlist
+('evaluation_checks') = {is_current}`).
+
+#### `listing_snapshots` (tenant) — 0042/04
+What a marketplace showed for one seller SKU at `fetched_at`: `marketplace_account_id`
+(→ marketplace_accounts, and `(marketplace_account_id, marketplace)` → its own marketplace),
+`seller_sku` (1..200), `asin?`, `listing_id?` (the Kuinn listing; NULL = not in Kuinn; deleting the
+listing clears only it, `SET NULL (listing_id)`), `origin` (`status_sync|catalog_import|monitor|
+fix_verify`), `product_type?`, `statuses text[]`, `suppressed` with `suppressed_signal?`
+(`search_suppressed|listing_suppressed|buyable_not_discoverable`, set exactly when suppressed),
+`attributes`, `issues`, `offers`, `content` (each jsonb ≤ 1 MiB), `content_digest bytea(32)`,
+`changes jsonb?` (the diff against the SKU's previous row). Indexes: `(tenant_id,
+marketplace_account_id, seller_sku, fetched_at DESC)`, `(tenant_id, listing_id, fetched_at DESC)`,
+`(tenant_id, content_digest)`. `app_rw`: SELECT, INSERT only. The read roles see every column but
+the five jsonb ones (seller and marketplace text).
+
+#### `health_scans` (tenant, append-only) — 0042/05
+One finished scan, of a Kuinn draft (`listing_version_id` with its `listing_id`; FK `(listing_id,
+listing_version_id)` → `listing_versions (listing_id, id)`) or of a snapshot (`snapshot_id`,
+`listing_id` NULL), exactly one. `reason` (`creation_gate|manual|bulk|monitor|fix_verify`),
+`status` (`succeeded|unavailable|failed`: the outcome; `queued`/`running` live on `job_runs`),
+`job_run_id?` (`UNIQUE (tenant_id, job_run_id)`: a retried job never writes a second scan;
+`SET NULL (job_run_id)` when job retention deletes the job), `previous_scan_id?` (TL:457;
+DEFERRABLE, so a purge deletes a chain in one statement), `engine_version?`, `checks_version?`,
+`model_versions jsonb?` (≤ 16 KiB), `score numeric(5,2)?` (0..100), `band?`
+(`healthy|needs_work|at_risk|critical`; `critical` exactly when `hard_gates` is non-empty),
+`coverage numeric(5,4)?` (0..1), `confidence?`, `hard_gates text[]`, `not_measured text[]`,
+`data_as_of?`, `report jsonb?` (the HealthReport, ≤ 1 MiB), `input_digest bytea(32)?`,
+`cost_usd numeric(10,4)` (≥ 0), `created_at` (= when the scan finished). A `succeeded` row carries
+the report, engine and checks versions, band, coverage and confidence; an `unavailable` or
+`failed` one may carry none. The row is inserted once, never updated: there is no `updated_at`.
+The scan id is drawn first and held in `job_runs.entity_id` (entity `health_scan`) until the row
+exists. Indexes: `(tenant_id, listing_id, created_at DESC)`, `(tenant_id, snapshot_id,
+created_at DESC)`. `app_ro` reads every column but `report`; `app_platform_ro` reads only `id,
+tenant_id, reason, status, score, band, coverage, confidence, checks_version, engine_version,
+cost_usd, created_at, job_run_id`.
+
+#### `health_check_results` (tenant, append-only) — 0042/06
+One check's result in one scan, inserted with the scan row: `scan_id`, `check_id`, `dimension`
+(its letter), `result` (`score|not_applicable|no_data`), `score smallint?` (0..100), `status?`
+(`pass ≥ 80`, `warn 50-79`, `fail < 50`; both set exactly for `score`, the contract's
+`CheckResult` rule), `evidence jsonb` (an array of EvidenceItem, ≤ 64 KiB), `source`
+(`code|judge|code_judge`). `UNIQUE (tenant_id, scan_id, check_id)`. `app_ro` reads every column
+but `evidence`; `app_platform_ro` reads nothing.
+
+**Append-only rule (0042/07).** `listing_health_append_only()` (modelled on 0004's
+`append_only_guard()`, kept separate so the V1 tables keep their exact rule) on both tables refuses
+UPDATE, DELETE and TRUNCATE for every role, a superuser included (GRD01), except: a DELETE when
+the session user is `migrator` and `app.purge_tenant` names the row's tenant (both purges) or
+`app.prune_table` names the table (a future prune); and on `health_scans` the one UPDATE whose
+only change is `job_run_id` going to NULL (the FK's own SET NULL under job retention). `app_rw`
+holds SELECT and INSERT only.
+
+#### `health_issues` (tenant) — 0042/08
+The issues one scan reported: `scan_id`, `issue_key` (1..120, `[a-z0-9_.:-]`; `UNIQUE (tenant_id,
+scan_id, issue_key)`), `check_ids text[]` (1..20 check ids), `severity`
+(`critical|high|medium|low`), `impact`, `confidence`, `priority` (`numeric(4,3)`, 0..1),
+`effort` (1..3), `root_cause?` (the five TL:433-447 ids), `label`
+(`confirmed_violation|suspected_policy|content_quality|technical|unknown`), `recommendation`
+(1..1000), `approval_required` (always true: `CHECK (approval_required)`, TL:475), `status`
+(`open|resolved|dismissed`, DEFAULT `open`), `fix jsonb?` (≤ 64 KiB), `listing_issue_id?` (the
+Inbox mirror, v2-3; `SET NULL (listing_issue_id)` when that row goes), `created_at`, `updated_at`.
+`app_rw` may change `status` and `listing_issue_id` only. The read roles never see
+`recommendation` or `fix`.
+
+#### `optimization_versions` (tenant) — 0042/09
+One proposed fix of a listing (v2-5): `listing_id`, `before_version_id`, `after_version_id?`
+(both → `listing_versions (listing_id, id)` of that listing), `before_digest bytea(32)`,
+`after_digest bytea(32)?` (NULL exactly with `after_version_id`, v2-5 CR3), `before_scan_id`,
+`after_scan_id?`, `verify_scan_id?`, `state` (`proposed|approved|rejected|published|
+verified_live|verify_failed`), `proposed_at`, `approved_at?`, `published_at?`, `verified_at?`
+(each set exactly from its state on; a rejected fix keeps the approval time it had),
+`created_at`, `updated_at`. One open fix per listing (`proposed`, `approved` or `published`).
+`optimization_versions_guard()`: a fix is inserted `proposed`; it moves only forward
+(proposed → approved | rejected; approved → published | rejected; published → verified_live |
+verify_failed); `approved` needs an after-version a person approved
+(`listing_versions.approved_by_user_id`, whose maker-checker CHECK already holds); the version ids
+and the after-digest freeze once the fix leaves `proposed`. `app_rw` may UPDATE only the state, its
+timestamps, the after side, `after_scan_id` and `verify_scan_id`; it has no DELETE. No free-text
+column, so the read roles see the whole row.
+
+**Purges (0042/10, 0042/11).** `purge_tenant_order()` deletes `health_check_results`,
+`health_issues`, `optimization_versions`, `health_scans`, `listing_snapshots` ahead of
+`listing_issues`, `job_runs`, `listing_versions`, `listings` and `marketplace_accounts`.
+`purge_marketplace_account(t, a)` (0011b's body otherwise unchanged) deletes and counts, before
+`listing_issues`: the fixes of the account's listings; the results and issues of its scans, which
+are the scans of those listings' drafts **or** of the account's snapshots (a snapshot scan has no
+listing); those scans in one statement; then the account's snapshots.
+
+**Vocabulary widenings (0042/12-13; contract 3.0.0).** `agent_runs.agent_name` + `health`,
+`trigger` + `evaluate`, `run_reason` + `health_fix`; `listing_issues.source` and
+`validation_runs.source` + `health`, `monitor`; `job_runs.kind` + `health_scan`, `monitor_pass`;
+`job_runs.queue` + `scan`; `job_runs.entity_type` + `health_scan`, `optimization_version`,
+`monitor_pass`, `catalog_import`, `import_draft`, `competitor_refresh`, `fee_estimate`. Each is
+dropped, re-added NOT VALID and validated. `job_runs_set_queue()` sends `health_scan` and
+`monitor_pass` to `scan`. A draft-scan job carries `job_runs.listing_id` (one live scan per
+listing, `ux_job_runs_live`); a snapshot scan and a monitor pass carry NULL.
+
+**Budget indexes (0042 step 00).** `ix_job_runs_budget_started_at` and
+`ix_job_runs_budget_tenant_started_at` are rebuilt CONCURRENTLY, before the transaction, with
+`kind IN ('listing_generate', 'brand_embed', 'image_compliance', 'health_scan')`
+(= `RESERVING_KINDS`). A failed build leaves nothing else run; a later failure rolls back the
+whole transaction and keeps only the wider index, which the three-kind queries still use.
