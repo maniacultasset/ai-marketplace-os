@@ -93,7 +93,7 @@ from app.api.v1.schemas.images import (
     PhotoMatchKeptOut,
     UploadUrlOut,
 )
-from app.api.v1.schemas.imports import ImportAccepted, ImportRowPage
+from app.api.v1.schemas.imports import ImportAccepted, ImportRowPage, SheetRead
 from app.api.v1.schemas.inbox_groups import InboxGroupAnswerOut, InboxGroupsOut
 from app.api.v1.schemas.invites import (
     InviteAccepted,
@@ -1100,6 +1100,13 @@ _ROWS: Final[tuple[Operation, ...]] = (
     Operation("listing_health_fixes_get", "GET", "/listing-health/fixes/{fix_id}", 200,
               HealthFixOut, "listing_health", "One fix and its before, after and verify scores",
               "v2-5", extra_codes=_501, action=A.TENANT_READ),
+    # ---- V2 (v2-2): bulk listing; 501 while the V2 switch is off for the caller's tenant ----
+    # B15: one XLSX parse per tenant at a time (429); nothing is stored, so not idempotent
+    Operation("imports_sheet_read", "POST", "/imports/sheet-read", 200, SheetRead, "imports",
+              "Read one sheet of an XLSX file as CSV (nothing is stored)", "v2-2", has_body=True,
+              action=A.PRODUCT_IMPORT,
+              extra_codes=MappingProxyType({422: (E.IMPORT_FAILED,), 429: (E.RATE_LIMITED,),
+                                            **_501})),
 )  # fmt: skip
 
 OPS: Final[Mapping[str, Operation]] = MappingProxyType({op.op_id: op for op in _ROWS})

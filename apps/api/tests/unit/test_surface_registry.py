@@ -196,6 +196,8 @@ FROZEN: tuple[tuple[str, str, str], ...] = (
     ("listing_health_snapshots_list", "GET", "/listing-health/snapshots"),
     ("listing_health_snapshots_adopt", "POST", "/listing-health/snapshots/{snapshot_id}/adopt"),
     ("listing_health_fixes_get", "GET", "/listing-health/fixes/{fix_id}"),
+    # v2-2 (143 + 4): bulk listing
+    ("imports_sheet_read", "POST", "/imports/sheet-read"),
 )
 
 E = ErrorCode
@@ -544,7 +546,8 @@ def test_operation_count() -> None:
     # G1 adds the grouped Inbox read and the answer for many products; G2 the two sheet photo
     # retries and the link dismiss
     # v2-0 adds the seven Listing Health ops (final shapes; 501 until their owner steps)
-    assert len(OPS) == 143
+    # v2-2 adds the XLSX sheet read
+    assert len(OPS) == 144
 
 
 def test_error_codes_per_d2() -> None:
@@ -714,6 +717,7 @@ def test_error_codes_per_d2() -> None:
                 "imports_column_map_confirm": (E.IMPORT_FAILED,),  # SI14: required columns
                 # V1.1: a variant; a colour style or a standalone holding a barcode
                 "products_size_run_create": (E.FACT_LEVEL_INVALID, E.VARIATION_INVALID),
+                "imports_sheet_read": (E.IMPORT_FAILED,),  # v2-2: the reader's file report
             }
             expected_422 = (E.VALIDATION_FAILED, *extra_422.get(op.op_id, ()))
             assert codes[422] == expected_422, op.op_id
@@ -725,7 +729,7 @@ def test_owner_steps_known() -> None:
     allowed = {
         "S10", "S12", "S13", "S14b", "S15", "S16", "S17b", "S18", "S19", "S20", "S21", "S23",
         "ADR-0019", "DPP-1", "ADR-0020", "ADR-0023", "SI1", "SI3", "SI5", "SI7", "SI9", "SI10", "SI11",
-        "SI12", "SI14", "PD1", "FB6", "FB18", "ADR-0032", "G1", "G2", "v2-1", "v2-3", "v2-5",
+        "SI12", "SI14", "PD1", "FB6", "FB18", "ADR-0032", "G1", "G2", "v2-1", "v2-2", "v2-3", "v2-5",
     }  # fmt: skip
     for op in OPS.values():
         assert op.owner_step in allowed, op.op_id

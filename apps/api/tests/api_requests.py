@@ -141,7 +141,7 @@ _INVALID_JSON: dict[str, dict[str, Any]] = {
     "skus_suggest": {"category": "Bad-Slug"},  # client feedback 11 Nov
     "skus_availability_check": {"skus": ["has space"]},  # client feedback item 3
 }
-_FORM_OPS = {"brand_documents_upload", "products_bulk", "images_upload"}
+_FORM_OPS = {"brand_documents_upload", "products_bulk", "images_upload", "imports_sheet_read"}
 _QUERY: dict[str, dict[str, str]] = {
     "marketplaces_callback": {"code": "auth-code", "state": "st_0123456789"},
     "analytics_get": {"from": "2026-09-01", "to": "2026-09-30"},

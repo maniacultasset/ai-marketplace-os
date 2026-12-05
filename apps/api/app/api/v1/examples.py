@@ -1925,6 +1925,12 @@ SUCCESS_EXAMPLES: Final[Mapping[str, Any]] = MappingProxyType(
             "created": True,
         },
         "listing_health_fixes_get": _FIX,
+        # v2-2: bulk listing
+        "imports_sheet_read": {
+            "sheets": ["Products", "Sizes"],
+            "sheet": "Products",
+            "csv": "seller_sku,product_name,category\r\nKUR-001,Cotton Kurta,kurta\r\n",
+        },
         "inbox_groups_list": _INBOX_GROUPS,
         "inbox_groups_answer": _INBOX_ANSWER,
         "admin_ai_credit_resume": {
