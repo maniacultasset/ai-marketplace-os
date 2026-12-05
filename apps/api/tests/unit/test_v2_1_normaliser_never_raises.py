@@ -5,7 +5,8 @@ error can change the V1 read.
   nested past the interpreter's recursion limit (the client's `json.loads` accepts ~6,000) never
   raises in any jsonb column.
 - `AmazonAdapter.get_listing(with_snapshot=True)`: if the normaliser raises anyway, the snapshot
-  is None, one `snapshot.normalise_failed` warning is logged (the SKU and the error class only),
+  is None, one `snapshot.normalise_failed` warning is logged (the listing id and the error class
+  only, never the SKU),
   and the read is the V1 read.
 
 Moved from docs/plans/v2-1/repro/test_normaliser_never_raises_repro.py."""
@@ -13,6 +14,7 @@ Moved from docs/plans/v2-1/repro/test_normaliser_never_raises_repro.py."""
 from __future__ import annotations
 
 import json
+import uuid
 from typing import Any
 
 import pytest
@@ -94,10 +96,11 @@ async def test_a_normaliser_error_leaves_the_v1_read_and_logs_one_warning(
         raise RecursionError("body text that must not be logged")
 
     adapter = amazon_adapter(_deep_fake())
-    v1 = await adapter.get_listing("SKU-1")
+    listing_id = uuid.uuid4()
+    v1 = await adapter.get_listing("SKU-1", listing_id=listing_id)
     monkeypatch.setattr(amazon_adapter_module, "normalise_item", boom)
     with capture_logs() as logs:
-        on = await adapter.get_listing("SKU-1", with_snapshot=True)
+        on = await adapter.get_listing("SKU-1", listing_id=listing_id, with_snapshot=True)
     assert on.snapshot is None
     assert _without_snapshot(on) == _without_snapshot(v1)
     warnings = [e for e in logs if e["event"] == "snapshot.normalise_failed"]
@@ -105,8 +108,9 @@ async def test_a_normaliser_error_leaves_the_v1_read_and_logs_one_warning(
         {
             "event": "snapshot.normalise_failed",
             "log_level": "warning",
-            "seller_sku": "SKU-1",
+            "listing_id": str(listing_id),
             "error": "RecursionError",
         }
     ]
     assert "must not be logged" not in repr(logs)
+    assert "SKU-1" not in repr(logs)
