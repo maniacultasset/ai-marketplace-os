@@ -328,3 +328,45 @@ def test_millions_of_ascii_shared_string_pieces_stay_under_the_memory_bound() ->
     assert len(data) < 10 * MiB
     rss = peak_rss(data, timeout=300)
     assert rss.growth <= BOUND, f"growth {rss.growth / MiB:.0f} MiB, outcome {rss.outcome}"
+
+
+# ---- F31 re-check: any splitter, at the part cap, with the big string never referenced ----
+
+
+def _split_sst_book(splitter: str, pieces: int) -> bytes:
+    # cell A1 reads the small string 0; string 1 is one `<t>` cut into `pieces` two-letter pieces
+    # (a one-letter str is a shared singleton, so it would cost the old reader nothing),
+    # never referenced, so no row budget can refuse the upload before the whole part is read
+    rnd = random.Random(pieces)  # noqa: S311 - a fixed fixture seed, not security
+    pairs = [a + b for a in "abcd" for b in "abcd"]
+    big = splitter.join(rnd.choices(pairs, k=pieces))  # random: a repeat would trip the ratio cap
+    shared = [f"<si><t>ok</t></si><si><t>{big}</t></si>"]
+    sheet = Sheet("S", '<sheetData><row r="1"><c r="A1" t="s"><v>0</v></c></row></sheetData>')
+    return zip_parts(Book(sheets=[sheet], shared=shared).parts(), level=9)
+
+
+def test_shared_string_split_by_elements_to_the_part_cap_stays_under_the_memory_bound() -> None:
+    data = _split_sst_book("<b/>", 4_000_000)  # 24.0 MB of XML, just under the 24 MiB cap
+    assert len(data) < 4 * MiB
+    start = time.perf_counter()
+    rss = peak_rss(data, timeout=300)
+    assert time.perf_counter() - start < 60
+    assert rss.outcome == "accepted", rss.outcome
+    assert rss.growth <= BOUND, f"growth {rss.growth / MiB:.0f} MiB"
+
+
+@pytest.mark.parametrize("splitter", ["<!---->", "<?p?>"], ids=["comment", "pi"])
+def test_shared_string_split_by_comments_or_pis_is_refused_as_long_text(splitter: str) -> None:
+    # comments and processing instructions are not tags: the text-length check spans them
+    rss = peak_rss(_split_sst_book(splitter, 1_000_000), timeout=300)
+    assert rss.outcome == xlsx_reader.LONG_TEXT
+    assert rss.growth <= BOUND, f"growth {rss.growth / MiB:.0f} MiB"
+
+
+def test_shared_string_split_by_cdata_reads_whole() -> None:
+    converted = xlsx_to_csv(_split_sst_book("<![CDATA[]]>", 2_000))
+    assert converted.csv == b"ok\r\n"
+    sst = "<si><t>a<![CDATA[<b>]]>c<!--x--><?p?>d<e>f</e></t></si>"
+    sheet = Sheet("S", '<sheetData><row r="1"><c r="A1" t="s"><v>0</v></c></row></sheetData>')
+    book = Book(sheets=[sheet], shared=[sst])
+    assert xlsx_to_csv(zip_parts(book.parts())).csv == b"a<b>cdf\r\n"
