@@ -20,10 +20,11 @@ from mkos_schemas.enums import JobKind
 from . import factories as f
 from .conftest import LOCAL_HOSTS
 from .generation_support import GenWorld, gen_world
+from .jobs_support import override_body
 from .review_support import OWNER, generated, run_job
 
 pytestmark = pytest.mark.allow_hosts(LOCAL_HOSTS)
-__all__ = ["gen_world"]
+__all__ = ["gen_world", "override_body"]
 
 
 async def _enqueue(
@@ -167,3 +168,64 @@ async def test_product_delete_refused_while_a_draft_scan_runs(
     assert response.status_code == 409
     assert response.json()["error"]["type"] == "LISTING_BUSY"
     assert gen_world.scalar("SELECT status FROM job_runs WHERE id = %s", [job]) == "running"
+
+
+async def test_reaped_scan_attempt_writes_no_scan_row(
+    gen_world: GenWorld, override_body: Any
+) -> None:
+    """v2-0c round 2 (tester, R1-2): the lease is reaped while the body runs (the row goes back to
+    `queued`), so the fenced terminal write is dropped, and the scan row with it: no `unavailable`
+    row sits beside a job another attempt now owns. (Against the round-1 body, which inserted in
+    its own unit of work, the row is already committed here.)"""
+    from app.workers.health_jobs import run_health_scan
+    from app.workers.registry import JobContext, Outcome
+
+    job, scan_id, _listing, _product = await _queue_draft_scan(gen_world)
+
+    async def reaped_meanwhile(ctx: JobContext) -> Outcome:
+        outcome = await run_health_scan(ctx)
+        with gen_world.conn.transaction():
+            gen_world.conn.execute("SET LOCAL session_replication_role = replica")
+            gen_world.conn.execute(
+                "UPDATE job_runs SET status = 'queued', lease_expires_at = NULL WHERE id = %s",
+                [job],
+            )
+        return outcome
+
+    override_body(JobKind.HEALTH_SCAN, reaped_meanwhile)
+    await run_job(job)
+    assert gen_world.scalar("SELECT status FROM job_runs WHERE id = %s", [job]) == "queued"
+    assert gen_world.scalar("SELECT count(*) FROM health_scans WHERE id = %s", [scan_id]) == 0
+
+
+async def test_failed_terminal_write_rolls_the_scan_row_back(
+    gen_world: GenWorld, override_body: Any
+) -> None:
+    """v2-0c round 2 (tester, R1-2): the scan insert shares the terminal transaction, so an error
+    after it (here raised right after the real `persist`) rolls it back; the fallback write ends
+    the job `failed` + INTERNAL_ERROR and no scan row exists."""
+    import dataclasses
+
+    from app.workers.health_jobs import run_health_scan
+    from app.workers.registry import JobContext, Outcome
+
+    job, scan_id, _listing, _product = await _queue_draft_scan(gen_world)
+
+    async def persist_then_crash(ctx: JobContext) -> Outcome:
+        outcome = await run_health_scan(ctx)
+        real = outcome.persist
+        assert real is not None
+
+        async def persist(uow: Any) -> None:
+            await real(uow)
+            raise RuntimeError("terminal write fails after the scan insert")
+
+        return dataclasses.replace(outcome, persist=persist)
+
+    override_body(JobKind.HEALTH_SCAN, persist_then_crash)
+    await run_job(job)
+    row = gen_world.conn.execute(
+        "SELECT status, error_code FROM job_runs WHERE id = %s", [job]
+    ).fetchone()
+    assert row == ("failed", "INTERNAL_ERROR")
+    assert gen_world.scalar("SELECT count(*) FROM health_scans WHERE id = %s", [scan_id]) == 0
