@@ -130,14 +130,20 @@ async def test_forged_driver_payload_sends_nothing(
         [b, batch[0], Jsonb(payload), principal.user_id],
     ).fetchone()
     assert job is not None
-    outcome = await run_draft(
-        JobContext(uuid.UUID(str(job[0])), b, JobKind.BULK_IMPORT, "req", payload)
-    )
-    assert outcome.result is not None and outcome.result["sent"] == 0
-    generated = clean_module_admin_conn.execute(
-        "SELECT count(*) FROM job_runs WHERE batch_id = %s", [batch[0]]
-    ).fetchone()
-    assert generated == (0,)
+    try:
+        outcome = await run_draft(
+            JobContext(uuid.UUID(str(job[0])), b, JobKind.BULK_IMPORT, "req", payload)
+        )
+        assert outcome.result is not None and outcome.result["sent"] == 0
+        generated = clean_module_admin_conn.execute(
+            "SELECT count(*) FROM job_runs WHERE batch_id = %s", [batch[0]]
+        ).fetchone()
+        assert generated == (0,)
+    finally:
+        # the forged driver row is B's own live run: left behind, every later test in this
+        # module would see B already running a draft (the module shares one world)
+        clean_module_admin_conn.execute("DELETE FROM job_runs WHERE id = %s", [job[0]])
+        clean_module_admin_conn.execute("DELETE FROM batches WHERE id = %s", [batch[0]])
 
 
 Read = Callable[[Any, World, uuid.UUID], Awaitable[Any]]
