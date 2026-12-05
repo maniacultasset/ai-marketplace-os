@@ -15,9 +15,10 @@ from __future__ import annotations
 from collections import Counter
 from collections.abc import Iterable, Iterator, Sequence
 from dataclasses import dataclass
-from datetime import datetime
 from typing import Final, Literal
 from uuid import UUID
+
+from app.repositories.products import ProductFacts as ProductFacts
 
 CHUNK_ITEMS: Final = 100
 
@@ -28,14 +29,6 @@ Action = Literal["generate", "regenerate", "skip:busy", "skip:not_draftable"]
 class DraftItem:
     product_id: UUID  # the style (a standalone product, or a variant's parent)
     marketplace: str
-
-
-@dataclass(frozen=True)
-class ProductFacts:
-    id: UUID
-    parent_product_id: UUID | None
-    archived_at: datetime | None
-    category: str | None
 
 
 def expand(

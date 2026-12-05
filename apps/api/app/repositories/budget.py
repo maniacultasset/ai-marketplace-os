@@ -137,6 +137,22 @@ async def global_state(platform_session: Any, day: date, *, cap: Decimal) -> Bud
     )
 
 
+async def global_unstarted(platform_session: Any) -> dict[tuple[str, str], int]:
+    """v2-2 B5: every tenant's jobs of a reserving kind that are `queued` and not yet started
+    (waiting ones included), per `(kind, entity_type)`: counts only, no ids. Cross-tenant: run it
+    only in the read-only `platform_scope()` session (`app/workers/budget.py`)."""
+    stmt = (
+        select(JobRun.kind, JobRun.entity_type, func.count())
+        .where(
+            JobRun.kind.in_(RESERVING_KINDS),
+            JobRun.status == "queued",
+            JobRun.started_at.is_(None),
+        )
+        .group_by(JobRun.kind, JobRun.entity_type)
+    )
+    return {(row[0], row[1]): int(row[2]) for row in (await platform_session.execute(stmt)).all()}
+
+
 async def image_edit_spend(platform_session: Any, day: date) -> Decimal:
     """PLAN D21: today's platform spend on image edits (the stored `image_edit/` runs) plus the
     open reservations of candidate jobs. Cross-tenant: only in the read-only `platform_scope()`
