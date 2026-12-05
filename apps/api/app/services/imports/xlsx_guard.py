@@ -4,7 +4,8 @@
 rests on the library's own hardening (B11). It refuses, as one `IMPORT_FAILED` item at `file.row`
 with a fixed message (never a part name or a cell):
 - anything that is not a readable zip, or holds an encrypted entry;
-- more than `MAX_ENTRIES` entries, an unsafe or duplicate entry name;
+- more than `MAX_ENTRIES` entries, an unsafe or duplicate entry name, or one not in normal form
+  (`xl/./a.xml`, `xl//a.xml`);
 - macros, binary parts and encryption (`xl/vbaProject.bin`, any `.bin` under `xl/`, `.xlsb`,
   `EncryptionInfo`), and any workbook type but `.xlsx` (`.xlsm`, `.xltx`, `.xltm`);
 - more than `MAX_INFLATED_BYTES` inflated in total, or one entry inflated beyond `MAX_RATIO` x its
@@ -23,7 +24,10 @@ with a fixed message (never a part name or a cell):
   whole (`[Content_Types].xml`, every `.rels`, the workbook, `docProps/*`, the theme) and the
   chart sheets keep that cap whatever role is declared for them;
 - the workbook declared in another role, or one part declared in two roles (worksheet, chart
-  sheet, shared strings, styles);
+  sheet, shared strings, styles); the workbook or the shared strings named by a `<sheet>`'s
+  rel id (every target of a repeated id counts); and a worksheet, shared-strings or styles
+  part that any `.rels` but the workbook rels names (openpyxl parses a chart sheet's drawing
+  and charts whole);
 - in a worksheet (any internal target of the workbook rels), counted while streaming with expat
   because openpyxl builds a whole `<row>` before the reader sees it: more than
   `MAX_SHEET_COLUMNS` `<c>` or `MAX_ROW_ELEMENTS` elements in one row, or more than
@@ -237,6 +241,9 @@ def _check_name(info: zipfile.ZipInfo) -> None:
         or "\x00" in name
         or ".." in segments
         or re.match(r"^[A-Za-z]:", name)
+        # openpyxl never normalises an absolute rel Target, so every part name must already be
+        # in normal form for the guard's resolved roles to match it (round 2, F14)
+        or posixpath.normpath(name.rstrip("/")) != name.rstrip("/")
     ):
         _refuse(BAD_NAME)
 
@@ -263,7 +270,8 @@ class _Roles:
     # every internal target of the workbook rels: openpyxl opens a sheet through whatever rel its
     # `<sheet r:id>` names, whatever that rel's Type, so the name rule covers them all
     linked: set[str] = field(default_factory=set)
-    by_id: dict[str, str] = field(default_factory=dict)  # workbook rel Id -> target
+    # workbook rel Id -> every target under it (a repeated Id keeps them all)
+    by_id: dict[str, set[str]] = field(default_factory=dict)
     # the targets of the workbook's `<sheet r:id>`: the parts openpyxl streams as worksheets
     sheet_targets: set[str] = field(default_factory=set)
     # the shared strings declared in `[Content_Types].xml`: the ones openpyxl reads as such
@@ -613,7 +621,7 @@ def _add_rels(roles: _Roles, root: Element) -> None:
         path = target[1:] if target.startswith("/") else posixpath.join(folder, target)
         path = posixpath.normpath(path)
         roles.linked.add(path)
-        roles.by_id[element.get("Id", "")] = path
+        roles.by_id.setdefault(element.get("Id", ""), set()).add(path)
         # openpyxl reads a sheet whole when `"chartsheet" in rel.Type`, whatever the prefix
         if "chartsheet" in kind:
             roles.chart_sheets.add(path)
@@ -637,7 +645,7 @@ def _add_sheet_targets(roles: _Roles, workbook: Element) -> None:
             continue
         for key, value in element.attrib.items():
             if _local(key) == "id" and value in roles.by_id:
-                roles.sheet_targets.add(roles.by_id[value])
+                roles.sheet_targets |= roles.by_id[value]
 
 
 def _check_roles(roles: _Roles) -> None:
@@ -653,16 +661,28 @@ def _check_roles(roles: _Roles) -> None:
         _refuse(ROLES)
 
 
-def _rel_targets(name: str, root: Element) -> set[str]:
-    """The internal targets of the `.rels` part `name`, resolved against its source part."""
+def _rel_targets(name: str, data: bytes) -> set[str]:
+    """The internal targets of the `.rels` part `name`, resolved against its source part.
+    Streamed with expat (no tree): a package may hold many `.rels` parts of up to 1 MiB."""
     folder = posixpath.dirname(posixpath.dirname(name))
     targets: set[str] = set()
-    for element in root.iter():
-        if _local(element.tag) != "Relationship" or element.get("TargetMode") == "External":
-            continue
-        target = element.get("Target", "")
+
+    def start(tag: str, attrs: dict[str, str]) -> None:
+        if tag[tag.rfind(_NS_END) + 1 :] != "Relationship" or attrs.get("TargetMode") == "External":
+            return
+        target = attrs.get("Target", "")
         path = target[1:] if target.startswith("/") else posixpath.join(folder, target)
         targets.add(posixpath.normpath(path))
+
+    parser = expat.ParserCreate(namespace_separator=_NS_END)
+    parser.StartElementHandler = start
+    parser.StartDoctypeDeclHandler = _no_dtd
+    parser.EntityDeclHandler = _no_dtd
+    parser.ExternalEntityRefHandler = _no_dtd
+    try:
+        parser.Parse(data, True)
+    except _EXPAT_ERRORS:
+        _refuse(NOT_XLSX)
     return targets
 
 
@@ -710,9 +730,7 @@ def check_container(data: bytes) -> None:
             if name in (CONTENT_TYPES, rels_name, roles.workbook):
                 continue
             if name.endswith(".rels"):
-                reached |= _rel_targets(
-                    name, _parse(_scan(archive, info, roles, budget, keep=True))
-                )
+                reached |= _rel_targets(name, _scan(archive, info, roles, budget, keep=True))
             else:
                 _scan(archive, info, roles, budget)
         if reached & roles.big():

@@ -636,3 +636,29 @@ def test_part_parsed_whole_through_other_rels_cannot_take_a_big_cap(kind: str) -
 def test_reached_part_guard_must_fail(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(xlsx_guard._Roles, "big", lambda self: set())
     assert guard_message(_chart_with_drawing(SHEET_TYPE)) is None
+
+
+def test_repeated_rel_id_counts_every_target_as_a_sheet() -> None:
+    # two rels share the id a `<sheet>` names: whichever target a reader keeps, neither may be
+    # the shared strings
+    parts = Book(sheets=[Sheet("S", rows_xml([["a"]]))], shared=["<t>a</t>"]).parts()
+    rels = parts["xl/_rels/workbook.xml.rels"].decode()
+    first = rels.index("<Relationship ")
+    duplicate = '<Relationship Id="rId1" Type="http://example.com/x" Target="sharedStrings.xml"/>'
+    parts["xl/_rels/workbook.xml.rels"] = (rels[:first] + duplicate + rels[first:]).encode()
+    assert guard_message(zip_parts(parts)) == xlsx_guard.ROLES
+
+
+@pytest.mark.parametrize("name", ["xl/./sharedStrings.xml", "xl//sharedStrings.xml", "./x.xml"])
+def test_non_canonical_part_name_is_refused(name: str) -> None:
+    # openpyxl strips the `/` of an absolute Target but never normalises it, so a part whose
+    # name is not its own normal form could dodge the guard's resolved roles
+    parts = Book().parts()
+    parts[name] = (XML_DECL + "<x/>").encode()
+    assert guard_message(zip_parts(parts)) == xlsx_guard.BAD_NAME
+
+
+def test_directory_entries_are_still_accepted() -> None:
+    parts = Book().parts()
+    parts["xl/"] = b""
+    assert guard_message(zip_parts(parts)) is None
