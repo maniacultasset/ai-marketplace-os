@@ -8,7 +8,6 @@ a silent drop. Images are out of scope until V3, so no model here carries one.
 
 from __future__ import annotations
 
-import json
 import math
 import re
 import unicodedata
@@ -25,6 +24,7 @@ from pydantic import (
     Field,
     JsonValue,
     StringConstraints,
+    TypeAdapter,
     model_validator,
 )
 
@@ -460,8 +460,7 @@ _DRAFT_TERMS: Final = 50
 # the price keys: a snapshot's price has its own field, so neither builder sends them as attributes
 _PRICE_KEYS: Final = frozenset({"mrp", "selling_price"})
 _ATTR_KEY: Final = re.compile(r"[a-z0-9_]{1,64}", re.ASCII)
-# room for every other field under the 1 MiB cap (content is at most ~25 KiB)
-_ATTRIBUTES_BUDGET: Final = MAX_HEALTH_LISTING_BYTES - 64 * 1024
+_ATTRS_JSON: Final = TypeAdapter(dict[str, JsonValue])
 
 
 def health_listing_from_canonical(listing: CanonicalListing) -> HealthListing:
@@ -478,14 +477,20 @@ def health_listing_from_canonical(listing: CanonicalListing) -> HealthListing:
     - `brand`, `product_type`, `price`: None (a canonical listing carries none of them).
     """
     content = listing.content
-    return HealthListing(
+    bare = HealthListing(
         source="kuinn_draft",
         title=_draft_text(getattr(content, "title", None), _DRAFT_TITLE),
         bullets=_draft_bullets(getattr(content, "bullets", None)),
         description=_draft_text(getattr(content, "description", None), _DRAFT_DESCRIPTION),
         backend_terms=_draft_terms(listing.keywords),
-        attributes=_draft_attributes(listing.attributes),
     )
+    # the attributes get what the rest leaves under the cap, measured as the cap measures it:
+    # the bare dump already holds `"attributes":{}`, so the filled object adds its size less 2
+    budget = MAX_HEALTH_LISTING_BYTES - len(bare.model_dump_json().encode()) + 2
+    attributes = _draft_attributes(listing.attributes, budget)
+    if not attributes:
+        return bare
+    return HealthListing(**{**dict(bare), "attributes": attributes})
 
 
 def _draft_text(value: object, cap: int) -> str | None:
@@ -539,11 +544,13 @@ def _draft_value(value: object) -> JsonValue | None:
     return None
 
 
-def _json_size(value: object) -> int:
-    return len(json.dumps(value, separators=(",", ":"), ensure_ascii=False).encode("utf-8"))
+def _json_size(value: dict[str, JsonValue]) -> int:
+    """Bytes of `value` as `model_dump_json` writes it (pydantic's serializer, not `json`:
+    floats such as `1e-05` and escapes are written its way)."""
+    return len(_ATTRS_JSON.dump_json(value))
 
 
-def _draft_attributes(raw: object) -> dict[str, JsonValue]:
+def _draft_attributes(raw: object, budget: int) -> dict[str, JsonValue]:
     if not isinstance(raw, Mapping):
         return {}
     out: dict[str, JsonValue] = {}
@@ -557,11 +564,11 @@ def _draft_attributes(raw: object) -> dict[str, JsonValue]:
         if len(out) == MAX_HEALTH_ATTRIBUTES:
             break
     total = _json_size(out)
-    if total > _ATTRIBUTES_BUDGET:
+    if total > budget:
         sizes = {k: _json_size({k: v}) for k, v in out.items()}
         for key in sorted(sizes, key=lambda k: (-sizes[k], k)):
             del out[key]
             total -= sizes[key] - 1  # its `"k":v` text and one comma (the braces stay)
-            if total <= _ATTRIBUTES_BUDGET:
+            if total <= budget:
                 break
     return out

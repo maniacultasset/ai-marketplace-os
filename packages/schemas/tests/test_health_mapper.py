@@ -131,6 +131,75 @@ def test_attribute_count_and_size_are_capped() -> None:
     assert 0 < len(health.attributes) < 4
 
 
+def _at_the_caps(char: str, attributes: dict[str, Any]) -> CanonicalListing:
+    """A listing valid within every canonical cap, its content made of `char`."""
+    body = _golden().model_dump(mode="json")
+    body["content"] = {
+        "title": char * 500,
+        "bullets": [char * 1_000] * 10,
+        "description": char * 5_000,
+    }
+    body["keywords"] = {
+        "search_terms": [char * 250 + str(i) for i in range(50)],
+        "hidden_terms": [],
+    }
+    body["attributes"] = attributes
+    return CanonicalListing.model_validate(body)
+
+
+def _fits(health: HealthListing) -> int:
+    size = len(health.model_dump_json().encode())
+    assert size <= MAX_HEALTH_LISTING_BYTES
+    return size
+
+
+def test_valid_listing_of_4_byte_text_at_the_caps_maps_without_raising() -> None:
+    # the content alone is ~113 KiB as UTF-8; list attributes have no item cap
+    listing = _at_the_caps("\U0001f600", {f"k{i:03d}": ["a" * 256] * 30 for i in range(128)})
+    health = health_listing_from_canonical(listing)
+    assert 0 < len(health.attributes) < 128
+    assert _fits(health) > MAX_HEALTH_LISTING_BYTES - 16 * 1024  # trimmed, not emptied
+
+
+def test_valid_devanagari_listing_at_the_caps_maps_without_raising() -> None:
+    listing = _at_the_caps("\u0915", {f"k{i:03d}": ["\u0916" * 256] * 30 for i in range(128)})
+    health = health_listing_from_canonical(listing)
+    assert 0 < len(health.attributes) < 128
+    _fits(health)
+
+
+def test_constructed_4_byte_content_past_the_caps_maps_without_raising() -> None:
+    emoji = "\U0001f600"
+    keywords = ListingKeywords.model_construct(
+        search_terms=[f"{i:02d}" + emoji * 256 for i in range(60)], hidden_terms=[]
+    )
+    listing = _constructed(
+        title=emoji * 600,
+        bullets=[emoji * 1_200] * 12,
+        description=emoji * 6_000,
+        keywords=keywords,
+        attributes={f"k{i:03d}": "a" * 7_660 for i in range(128)},
+    )
+    _fits(health_listing_from_canonical(listing))
+
+
+def test_escaped_text_and_floats_land_just_under_the_cap() -> None:
+    # control characters dump as \\uXXXX (6 bytes each) and floats in pydantic's own form:
+    # the budget is measured the way the size cap measures it, so the listing lands just under
+    ctrl = "\x01" * 1_000
+    listing = _constructed(
+        title=ctrl,
+        bullets=[ctrl] * 10,
+        description=ctrl * 5,
+        attributes={
+            **{f"f{i:03d}": 1e-05 for i in range(40)},
+            **{f"s{i:03d}": ["\x02" * 256] * 60 for i in range(88)},
+        },
+    )
+    health = health_listing_from_canonical(listing)
+    assert MAX_HEALTH_LISTING_BYTES - _fits(health) < 100 * 1024
+
+
 def test_repeated_keyword_terms_dropped_and_capped() -> None:
     keywords = ListingKeywords.model_construct(
         search_terms=["x" * 300, "Kurta kurta", "KURTA set"] + [f"w{i}" for i in range(60)],
