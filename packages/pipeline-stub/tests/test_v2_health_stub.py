@@ -176,6 +176,25 @@ def test_marker_hard_gate_fails_t06_only() -> None:
     assert [i.check_ids for i in gate_issues] == [["T06"]]
 
 
+def test_marker_weak_title_adds_one_high_title_issue() -> None:
+    """v2-3 T26: `[weak-title]` gives one High `content_quality` issue on the first title judge
+    check sent (T01 in the seed, which sends no T02); nothing else changes."""
+    plain = _run(_raw_request())
+    report = _run(_titled("[weak-title]"))
+    added = [i for i in report.issues if i.issue_key.endswith(":weak_title")]
+    assert [(i.check_ids, i.severity, i.label) for i in added] == [
+        (["T01"], "high", "content_quality")
+    ]
+    assert report.band == plain.band and report.hard_gates == plain.hard_gates
+    assert len(report.issues) == len(plain.issues) + 1
+    raw = _titled("[weak-title]")
+    raw["checks"] = [c for c in raw["checks"] if c["check_id"] != "T01"]
+    raw["deterministic_findings"] = [
+        f for f in raw["deterministic_findings"] if f["check_id"] != "T01"
+    ]
+    assert not [i for i in _run(raw).issues if i.issue_key.endswith(":weak_title")]
+
+
 def test_marker_raise() -> None:
     with pytest.raises(RuntimeError):
         _run(_titled("[raise]"))

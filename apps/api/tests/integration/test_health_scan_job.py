@@ -250,3 +250,23 @@ async def test_spent_scan_budget_is_budget_exceeded(
     assert _job(jobs_db, job)[:3] == ("failed", "BUDGET_EXCEEDED", Decimal("0"))
     row = _scan(jobs_db, scan_id)
     assert row is not None and row["status"] == "failed"
+
+
+async def test_weak_title_mirrors_one_warning_with_health_content_weak(
+    jobs_db: JobWorld, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """T26/T30: the stub's `[weak-title]` High judge issue has no V1 code, so it mirrors as a
+    warning with `HEALTH_CONTENT_WEAK` (the seller can dismiss it)."""
+    switch(monkeypatch)
+    category = seed_defs(jobs_db.conn)
+    listing, snapshot = live_snapshot(jobs_db.conn, jobs_db.tenant("acme"), category=category,
+                                      title="Kurta [weak-title]")  # fmt: skip
+    _job, scan_id = await _scan_once(jobs_db, snapshot)
+    row = _scan(jobs_db, scan_id)
+    assert row is not None and row["status"] == "succeeded"
+    inbox = jobs_db.conn.execute(
+        "SELECT severity, error_code, field_path FROM listing_issues"
+        " WHERE listing_id = %s AND source = 'health' AND status = 'open'",
+        [listing],
+    ).fetchall()
+    assert inbox == [("warning", "HEALTH_CONTENT_WEAK", "content.title")]

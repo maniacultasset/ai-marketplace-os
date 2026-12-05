@@ -18,6 +18,8 @@ Title markers drive the backend's edge cases:
 - `[no-data]`: every judge check is `no_data` (as for a listing with no content at all);
 - `[n/a]`: K06 is `not_applicable`;
 - `[hard-gate]`: T06 (a title claim, not backend-owned) fails, so the band is `critical`;
+- `[weak-title]` (v2-3): one High `content_quality` issue on the title's first judge check sent
+  (T02, else T01), the judge's "the title reads weakly" with no V1 code behind it;
 - `[raise]`: raises.
 
 `agent_runs` stays empty until the `health` agent and `evaluate` trigger exist (v2-0 PR-C).
@@ -53,6 +55,7 @@ MODEL_VERSIONS: Final = {"judge": "stub", "prompt": PROMPT_VERSION}
 STALE_AFTER: Final = timedelta(hours=24)
 STALE_CHECKS: Final = ("C01", "C02")
 HARD_GATE_MARKER_CHECK: Final = "T06"
+WEAK_TITLE_CHECKS: Final = ("T02", "T01")
 NOT_APPLICABLE_MARKER_CHECK: Final = "K06"
 UNTEMPLATED_JUDGE_SCORE: Final = 75
 UNTEMPLATED_CODE_SCORE: Final = 80
@@ -245,6 +248,29 @@ def _gate_issue(check: CheckDef, result: CheckResult) -> HealthIssue:
     )
 
 
+def _weak_title_issue(request: EvaluateRequest) -> list[HealthIssue]:
+    """`[weak-title]`: one High judge issue on the first title judge check the request sends."""
+    if "[weak-title]" not in (request.listing.title or ""):
+        return []
+    sent = {c.check_id for c in request.checks}
+    check_id = next((c for c in WEAK_TITLE_CHECKS if c in sent), None)
+    if check_id is None:
+        return []
+    return [
+        HealthIssue(
+            issue_key=f"{check_id.lower()}:weak_title",
+            check_ids=[check_id],
+            severity="high",
+            impact=Decimal("0.6"),
+            confidence=Decimal("0.7"),
+            effort=1,
+            priority=Decimal("0.42"),
+            label="content_quality",
+            recommendation="Say what the product is and who it is for in the title.",
+        )
+    ]
+
+
 async def evaluate_listing(request: EvaluateRequest, credentials: ModelCredentials) -> HealthReport:
     global LAST_REQUEST
     LAST_REQUEST = request
@@ -300,7 +326,9 @@ async def evaluate_listing(request: EvaluateRequest, credentials: ModelCredentia
         confidence=_confidence(request, results, coverage, stale=stale),
         hard_gates=hard_gates,
         dimensions=dimensions,
-        issues=[_gate_issue(c, results[c.check_id]) for c in gates] + kept,
+        issues=[_gate_issue(c, results[c.check_id]) for c in gates]
+        + _weak_title_issue(request)
+        + kept,
         not_measured=template.not_measured,
         data_as_of=template.data_as_of,
         agent_runs=[],
