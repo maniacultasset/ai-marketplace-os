@@ -121,7 +121,7 @@ def test_local_urls_only(load: ModuleType, url: str) -> None:
 
 
 def test_sources_local_only_no_locust(repo_root: Path) -> None:
-    for name in (SCRIPT,):
+    for name in (SCRIPT, WRAPPER):
         text = (repo_root / name).read_text(encoding="utf-8")
         assert not re.search(r"^\s*(import|from) locust", text, re.MULTILINE)
         for url in re.findall(r"https?://[^\s\"'$*|)]+", text):
@@ -129,3 +129,32 @@ def test_sources_local_only_no_locust(repo_root: Path) -> None:
                 ("http://127.0.0.1", "http://localhost", "https://cdn.example.com")
             ), url
     assert "follow_redirects=False" in (repo_root / SCRIPT).read_text(encoding="utf-8")
+
+
+def test_wrapper_turns_on_the_one_switch_only(repo_root: Path) -> None:
+    """T28 1: the extra env holds exactly the V2 switch line, no limit or rate key (Week 1: the
+    one switch `LISTING_HEALTH_ENABLED`, values `off|pilot|on`)."""
+    wrapper = (repo_root / WRAPPER).read_text(encoding="utf-8")
+    lines = re.findall(r"printf '%s\\n' ((?:\"[^\"]*\" ?)+)>\"\$env_file\"", wrapper)
+    assert lines == ['"LISTING_HEALTH_ENABLED=on" '], lines
+    assert not re.search(r"_LIMIT|RATE", wrapper.split("trap cleanup EXIT", 1)[1])
+    assert "set -euo pipefail" in wrapper
+    assert 'FRESH_ENV_FILE="$env_file" scripts/e2e/lib/fresh_stack.sh up --profile acceptance' in (
+        wrapper.replace("\n", " ")
+    )
+    assert "trap cleanup EXIT" in wrapper and "fresh_stack.sh down" in wrapper
+    assert 'rm -f "$env_file"' in wrapper
+    assert "seed --profile demo" in wrapper
+
+
+def test_makefile_target_and_no_workflow(repo_root: Path) -> None:
+    makefile = (repo_root / "Makefile").read_text(encoding="utf-8")
+    assert (
+        ".PHONY: load-bulk-draft\nload-bulk-draft:\n\tscripts/load/bulk_draft.sh --out "
+        "$(LOAD_BULK_DRAFT_OUT)" in makefile
+    )
+    assert "LOAD_BULK_DRAFT_OUT ?= .e2e/load-bulk-draft.json" in makefile
+    workflows = "\n".join(
+        p.read_text(encoding="utf-8") for p in (repo_root / ".github/workflows").glob("*.yml")
+    )
+    assert "load-bulk-draft" not in workflows
