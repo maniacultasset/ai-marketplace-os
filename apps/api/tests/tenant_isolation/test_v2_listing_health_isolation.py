@@ -18,7 +18,6 @@ from psycopg import sql
 from tests.integration import factories as f
 from tests.integration.ops_support import TenantSeed, seed_tenant
 
-pytestmark = pytest.mark.usefixtures("iso_settings")
 Conn = psycopg.Connection[tuple[Any, ...]]
 
 TABLES = (
@@ -145,6 +144,7 @@ def test_iso_parent_of_another_tenant_refused(
         assert label
 
 
+@pytest.mark.usefixtures("iso_settings")
 async def test_iso_repository_get_of_another_tenants_id(
     two: tuple[TenantSeed, TenantSeed, dict[str, Any]],
 ) -> None:
@@ -161,6 +161,7 @@ async def test_iso_repository_get_of_another_tenants_id(
         assert await uow.health_scans.get(rows["health_scans"]) is not None
 
 
+@pytest.mark.usefixtures("iso_settings")
 async def test_iso_scan_write_through_another_tenants_unit_is_refused(
     two: tuple[TenantSeed, TenantSeed, dict[str, Any]],
 ) -> None:

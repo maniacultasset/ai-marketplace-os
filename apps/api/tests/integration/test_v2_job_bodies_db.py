@@ -111,7 +111,12 @@ async def test_one_live_draft_scan_per_listing(gen_world: GenWorld) -> None:
 
 async def test_snapshot_scan_and_monitor_pass_name_no_listing(gen_world: GenWorld) -> None:
     tenant = gen_world.tenant("acme")
-    account = f.marketplace_account(
+    # the world's live Flipkart account, or a new one (one live account per marketplace)
+    account = gen_world.scalar(
+        "SELECT id FROM marketplace_accounts WHERE tenant_id = %s AND marketplace = 'flipkart' "
+        "AND status <> 'revoked'",
+        [tenant],
+    ) or f.marketplace_account(
         gen_world.conn, tenant, marketplace="flipkart", connected_by_user_id=gen_world.user(OWNER)
     )
     snapshot = f.listing_snapshot(gen_world.conn, tenant, account)

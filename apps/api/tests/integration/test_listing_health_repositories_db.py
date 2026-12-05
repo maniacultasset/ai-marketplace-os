@@ -68,11 +68,12 @@ async def test_snapshot_results_and_issues_round_trip(jobs_db: JobWorld) -> None
                 fetched_at=datetime(2026, 12, 7, 4, 30, tzinfo=UTC),
             )
         )
+        snapshot_id = snapshot.id
         scan_id = await uow.health_scans.add_finished(
             uuid.uuid4(),
             reason="monitor",
             status="succeeded",
-            snapshot_id=snapshot.id,
+            snapshot_id=snapshot_id,
             engine_version="health-1.0",
             checks_version=1,
             band="needs_work",
@@ -120,16 +121,16 @@ async def test_snapshot_results_and_issues_round_trip(jobs_db: JobWorld) -> None
             ]
         )
     async with tenant_uow(tenant) as uow:
-        read = await uow.listing_snapshots.get(snapshot.id)
+        read = await uow.listing_snapshots.get(snapshot_id)
         assert read is not None and read.content == {"title": "शुद्ध सूती कुर्ता"}
         scan = await uow.health_scans.get(scan_id)
-        assert scan is not None and scan.snapshot_id == snapshot.id and scan.listing_id is None
+        assert scan is not None and scan.snapshot_id == snapshot_id and scan.listing_id is None
     issue = jobs_db.conn.execute(
         "SELECT approval_required, status FROM health_issues WHERE scan_id = %s", (scan_id,)
     ).fetchone()
     assert issue == (True, "open")
     async with tenant_uow(jobs_db.tenant("bharat")) as uow:
-        assert await uow.listing_snapshots.get(snapshot.id) is None
+        assert await uow.listing_snapshots.get(snapshot_id) is None
 
 
 async def test_definitions_reader_returns_the_current_version(jobs_db: JobWorld) -> None:

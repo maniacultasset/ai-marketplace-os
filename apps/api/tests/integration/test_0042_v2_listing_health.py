@@ -654,13 +654,13 @@ def test_app_rw_changes_only_issue_status_and_link(db: Conn) -> None:
 
 
 def _fix_world(db: Conn) -> tuple[Any, UUID, UUID]:
-    """A flow (v1 current) with a scan of v1 and a drafted v2 (current, not approved)."""
+    """A flow (v1 current) with a scan of v1 and a regenerated v2 (current, not approved)."""
     from . import factories as f
     from .integrity_support import flow, next_version
 
     fl = flow(db)
     scan = f.health_scan(db, fl.tenant_id, listing_id=fl.listing_id, listing_version_id=fl.v1)
-    v2 = next_version(db, fl.tenant_id, fl.listing_id, fl.v1, "generation", fl.operator)
+    v2 = next_version(db, fl.tenant_id, fl.listing_id, fl.v1, "regeneration", fl.operator)
     return fl, scan, v2
 
 
@@ -754,7 +754,7 @@ def test_fix_rows_are_checked(db: Conn) -> None:
     from . import factories as f
 
     fl, scan, v2 = _fix_world(db)
-    other = f.listing(db, fl.tenant_id, fl.product_id)
+    other = f.listing(db, fl.tenant_id)
     other_version = f.version(db, fl.tenant_id, other, generated_by_user_id=fl.operator)
     bad: dict[str, Any]
     for bad in (
