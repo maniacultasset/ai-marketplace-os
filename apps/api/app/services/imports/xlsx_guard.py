@@ -14,13 +14,16 @@ with a fixed message (never a part name or a cell):
   its name, except the allow-listed media (`xl/media/*`, `docProps/thumbnail.*`), which must start
   with an image signature;
 - the parts openpyxl loads (the workbook, every internal target of the workbook rels, including
-  the worksheets and chart sheets (a rel whose Type contains `chartsheet`), the shared strings and the styles, found by role through
-  `[Content_Types].xml` and the workbook rels) under a name that does not end in `.xml`, and those parts over their caps: shared strings over
+  the worksheets and chart sheets (a rel whose Type contains `chartsheet`), the shared strings
+  and the styles, found by role through `[Content_Types].xml` and the workbook rels) under a
+  name that does not end in `.xml`, and those parts over their caps: shared strings over
   `MAX_SHARED_STRINGS_BYTES` or `MAX_SHARED_STRINGS` `<si>` entries, styles over
   `MAX_STYLES_BYTES`, a worksheet over `MAX_WORKSHEET_BYTES`, and every other scanned part
-  (`[Content_Types].xml`, every `.rels`, the workbook, `docProps/*`, the theme, the chart sheets
-  whatever other role they declare, anything else)
-  over `MAX_PART_BYTES`;
+  (the chart sheets, anything else) over `MAX_PART_BYTES`; the package parts openpyxl parses
+  whole (`[Content_Types].xml`, every `.rels`, the workbook, `docProps/*`, the theme) and the
+  chart sheets keep that cap whatever role is declared for them;
+- the workbook declared in another role, or one part declared in two roles (worksheet, chart
+  sheet, shared strings, styles);
 - in a worksheet (any internal target of the workbook rels), counted while streaming with expat
   because openpyxl builds a whole `<row>` before the reader sees it: more than
   `MAX_SHEET_COLUMNS` `<c>` or `MAX_ROW_ELEMENTS` elements in one row, or more than
@@ -107,6 +110,7 @@ ROW_ELEMENTS: Final = f"an XLSX row has more than {MAX_ROW_ELEMENTS:,} elements"
 RUNS: Final = f"an XLSX string has more than {MAX_RUNS:,} formatted runs"
 STRING_ELEMENTS: Final = f"an XLSX shared string has more than {MAX_STRING_ELEMENTS:,} elements"
 LONG_TEXT: Final = "an XLSX part has a text or a tag longer than 256 KiB"
+ROLES: Final = "the XLSX file gives one part more than one role"
 LOOSE_ELEMENTS: Final = (
     f"an XLSX part has more than {MAX_LOOSE_ELEMENTS:,} elements outside its rows or strings"
 )
@@ -135,6 +139,7 @@ MESSAGES: Final = frozenset(
         STRING_ELEMENTS,
         LONG_TEXT,
         LOOSE_ELEMENTS,
+        ROLES,
     }
 )
 
@@ -212,6 +217,16 @@ def _is_image(head: bytes) -> bool:
     return head.startswith(b"\x01\x00\x00\x00") and head[40:44] == b" EMF"
 
 
+def _package_part(name: str, workbook: str) -> bool:
+    """A part openpyxl parses whole whatever role the upload declares for it: it keeps
+    `MAX_PART_BYTES` (round 2, F14)."""
+    return (
+        name in (CONTENT_TYPES, workbook)
+        or name.endswith(".rels")
+        or name.startswith(("docProps/", "xl/theme/"))
+    )
+
+
 def _check_name(info: zipfile.ZipInfo) -> None:
     name = info.orig_filename
     segments = name.split("/")
@@ -248,6 +263,15 @@ class _Roles:
     # every internal target of the workbook rels: openpyxl opens a sheet through whatever rel its
     # `<sheet r:id>` names, whatever that rel's Type, so the name rule covers them all
     linked: set[str] = field(default_factory=set)
+    by_id: dict[str, str] = field(default_factory=dict)  # workbook rel Id -> target
+    # the targets of the workbook's `<sheet r:id>`: the parts openpyxl streams as worksheets
+    sheet_targets: set[str] = field(default_factory=set)
+    # the shared strings declared in `[Content_Types].xml`: the ones openpyxl reads as such
+    read_strings: set[str] = field(default_factory=set)
+
+    def big(self) -> set[str]:
+        """The parts that may take a cap above `MAX_PART_BYTES`."""
+        return self.sheets | self.sheet_targets | self.shared_strings | self.styles
 
     def loaded(self) -> Iterable[str]:
         yield self.workbook
@@ -400,14 +424,18 @@ class _Scanner:
         if self.text:
             self.cap, self.cap_message = MAX_PART_BYTES, PART_BYTES
         self.structure: _Structure | None = None
-        if roles is not None and self.name not in roles.chart_sheets:
-            if self.name in roles.shared_strings:
+        if (
+            roles is not None
+            and self.name not in roles.chart_sheets
+            and not _package_part(self.name, roles.workbook)
+        ):
+            if self.name in roles.shared_strings and self.name not in roles.sheet_targets:
                 self.cap, self.cap_message = MAX_SHARED_STRINGS_BYTES, SST_BYTES
                 if self.text:
                     self.structure = _Structure(shared=True)
             elif self.name in roles.styles:
                 self.cap, self.cap_message = MAX_STYLES_BYTES, STYLES_BYTES
-            elif self.name in roles.sheets:
+            elif self.name in roles.sheets or self.name in roles.sheet_targets:
                 self.cap, self.cap_message = MAX_WORKSHEET_BYTES, SHEET_BYTES
         # openpyxl opens any internal target of the workbook rels as a sheet, whatever the rel's
         # Type (D-16), so every one without the shared-strings pass gets the worksheet pass
@@ -566,6 +594,7 @@ def _roles_from_content_types(root: Element) -> _Roles:
     if len(workbooks) != 1:
         _refuse(WRONG_TYPE)
     roles.workbook = workbooks[0]
+    roles.read_strings = set(roles.shared_strings)
     return roles
 
 
@@ -584,6 +613,7 @@ def _add_rels(roles: _Roles, root: Element) -> None:
         path = target[1:] if target.startswith("/") else posixpath.join(folder, target)
         path = posixpath.normpath(path)
         roles.linked.add(path)
+        roles.by_id[element.get("Id", "")] = path
         # openpyxl reads a sheet whole when `"chartsheet" in rel.Type`, whatever the prefix
         if "chartsheet" in kind:
             roles.chart_sheets.add(path)
@@ -597,6 +627,43 @@ def _add_rels(roles: _Roles, root: Element) -> None:
             roles.shared_strings.add(path)
         elif role == "styles":
             roles.styles.add(path)
+
+
+def _add_sheet_targets(roles: _Roles, workbook: Element) -> None:
+    """The targets of every `<sheet>`'s relationship id (any namespace: a superset of what
+    openpyxl reads)."""
+    for element in workbook.iter():
+        if _local(element.tag) != "sheet":
+            continue
+        for key, value in element.attrib.items():
+            if _local(key) == "id" and value in roles.by_id:
+                roles.sheet_targets.add(roles.by_id[value])
+
+
+def _check_roles(roles: _Roles) -> None:
+    """Refuse the workbook declared in another role, any part declared in two roles, and the
+    shared strings openpyxl reads named as a sheet (read twice, once keeping every element)."""
+    declared = (roles.sheets, roles.chart_sheets, roles.shared_strings, roles.styles)
+    seen: set[str] = {roles.workbook}
+    for parts in declared:
+        if parts & seen:
+            _refuse(ROLES)
+        seen |= parts
+    if roles.workbook in roles.sheet_targets or roles.sheet_targets & roles.read_strings:
+        _refuse(ROLES)
+
+
+def _rel_targets(name: str, root: Element) -> set[str]:
+    """The internal targets of the `.rels` part `name`, resolved against its source part."""
+    folder = posixpath.dirname(posixpath.dirname(name))
+    targets: set[str] = set()
+    for element in root.iter():
+        if _local(element.tag) != "Relationship" or element.get("TargetMode") == "External":
+            continue
+        target = element.get("Target", "")
+        path = target[1:] if target.startswith("/") else posixpath.join(folder, target)
+        targets.add(posixpath.normpath(path))
+    return targets
 
 
 def check_container(data: bytes) -> None:
@@ -628,8 +695,25 @@ def check_container(data: bytes) -> None:
             _refuse(NOT_XLSX)
         rels = _scan(archive, by_name[rels_name], None, budget, keep=True)
         _add_rels(roles, _parse(rels))
+        if roles.workbook not in seen:
+            _refuse(NOT_XLSX)
+        workbook = _scan(archive, by_name[roles.workbook], None, budget, keep=True)
+        _add_sheet_targets(roles, _parse(workbook))
+        _check_roles(roles)
         if any(not part.lower().endswith(".xml") for part in roles.loaded()):
             _refuse(PART_NAME)
+        # a part openpyxl reaches through any other rels (a chart sheet's drawing, its charts)
+        # is parsed whole, so it may not take a bigger cap (round 2, F14)
+        reached: set[str] = set()
         for info in infos:
-            if info.filename not in (CONTENT_TYPES, rels_name):
+            name = info.filename
+            if name in (CONTENT_TYPES, rels_name, roles.workbook):
+                continue
+            if name.endswith(".rels"):
+                reached |= _rel_targets(
+                    name, _parse(_scan(archive, info, roles, budget, keep=True))
+                )
+            else:
                 _scan(archive, info, roles, budget)
+        if reached & roles.big():
+            _refuse(ROLES)

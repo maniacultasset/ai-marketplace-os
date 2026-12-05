@@ -17,8 +17,12 @@ from app.services.imports.csv_file import ImportFileError
 from app.services.imports.xlsx_file import xlsx_to_csv
 from app.services.imports.xlsx_guard import check_container
 from tests.support.xlsx_books import (
+    CHART_SHEET_TYPE,
     MAIN_NS,
     REL_TYPE,
+    SHEET_TYPE,
+    SST_TYPE,
+    STYLES_TYPE,
     XML_DECL,
     Book,
     Sheet,
@@ -501,3 +505,134 @@ def test_padded_chart_sheet_stays_under_the_memory_bound() -> None:
     # the loose-element count (F10-F13) now trips before the 1 MiB chart cap
     assert outcome in (xlsx_guard.LOOSE_ELEMENTS, xlsx_guard.PART_BYTES)
     assert peak <= PEAK, f"peak {peak / MiB:.0f} MiB"
+
+
+# ---- round 2 F14: a declared role never lifts a package part past the 1 MiB cap ----
+
+
+def _relabelled(name: str, kind: str, size: int) -> bytes:
+    """A workbook whose part `name` is `size` bytes of small attributed elements (fewer than the
+    loose cap) and is declared again as `kind` in `[Content_Types].xml`."""
+    parts = Book().parts()
+    base = parts.get(name, (XML_DECL + "<x></x>").encode())
+    cut = base.index(b">", base.index(b"?>") + 2) + 1
+    pad = size - len(base)
+    unit = f'<y a="{os.urandom(32).hex()}"/>'.encode()
+    whole, rest = divmod(pad, len(unit))
+    filler = b"".join(f'<y a="{os.urandom(32).hex()}"/>'.encode() for _ in range(whole))
+    filler += b"<!--" + b"z" * (rest - 7) + b"-->" if rest >= 7 else b" " * rest
+    parts[name] = base[:cut] + filler + base[cut:]
+    assert len(parts[name]) == size
+    override = f'<Override PartName="/{name}" ContentType="{kind}"/></Types>'.encode()
+    parts["[Content_Types].xml"] = parts["[Content_Types].xml"].replace(b"</Types>", override)
+    return zip_parts(parts)
+
+
+@pytest.mark.parametrize(
+    ("name", "kind"),
+    [
+        ("docProps/core.xml", SST_TYPE),
+        ("docProps/app.xml", SHEET_TYPE),
+        ("docProps/custom.xml", SHEET_TYPE),
+        ("xl/theme/theme1.xml", STYLES_TYPE),
+    ],
+)
+def test_relabelled_package_part_keeps_the_part_cap(name: str, kind: str) -> None:
+    assert guard_message(_relabelled(name, kind, PART)) is None
+    assert guard_message(_relabelled(name, kind, PART + 1)) == xlsx_guard.PART_BYTES
+
+
+@pytest.mark.parametrize("kind", [SHEET_TYPE, SST_TYPE, STYLES_TYPE, CHART_SHEET_TYPE])
+def test_workbook_declared_in_another_role_is_refused(kind: str) -> None:
+    assert guard_message(_relabelled("xl/workbook.xml", kind, 4096)) == xlsx_guard.ROLES
+
+
+@pytest.mark.parametrize("kind", [SST_TYPE, STYLES_TYPE, CHART_SHEET_TYPE])
+def test_part_with_two_roles_is_refused(kind: str) -> None:
+    assert guard_message(_relabelled("xl/worksheets/sheet1.xml", kind, 4096)) == xlsx_guard.ROLES
+
+
+def test_rel_typed_chart_sheet_declared_a_worksheet_is_refused() -> None:
+    parts = Book().parts()
+    parts["xl/_rels/workbook.xml.rels"] = parts["xl/_rels/workbook.xml.rels"].replace(
+        f"{REL_TYPE}/worksheet".encode(), b"http://example.com/chartsheet"
+    )
+    assert guard_message(zip_parts(parts)) == xlsx_guard.ROLES
+
+
+def test_role_guard_must_fail(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(xlsx_guard, "_package_part", lambda name, workbook: False)
+    assert guard_message(_relabelled("docProps/core.xml", SST_TYPE, PART + 1)) is None
+
+
+@pytest.mark.parametrize(
+    ("name", "kind", "size"),
+    [("docProps/core.xml", SST_TYPE, 20 * MiB), ("xl/workbook.xml", SHEET_TYPE, 40 * MiB)],
+)
+def test_relabelled_package_part_stays_under_the_memory_bound(
+    name: str, kind: str, size: int
+) -> None:
+    # security-review probes: core.xml as shared strings peaked at 283 MiB, the workbook as a
+    # worksheet at 555 MiB, both accepted
+    parts = Book().parts()
+    base = parts.get(name, (XML_DECL + "<x></x>").encode())
+    cut = base.index(b">", base.index(b"?>") + 2) + 1
+    parts[name] = base[:cut] + noisy("<xAbc/>", size // 7).encode() + base[cut:]
+    override = f'<Override PartName="/{name}" ContentType="{kind}"/></Types>'.encode()
+    parts["[Content_Types].xml"] = parts["[Content_Types].xml"].replace(b"</Types>", override)
+    peak, outcome = peak_of(zip_parts(parts))
+    assert outcome in (xlsx_guard.PART_BYTES, xlsx_guard.ROLES)
+    assert peak <= PEAK, f"peak {peak / MiB:.0f} MiB"
+
+
+def _sst_as_sheet(
+    rel_type: str = "http://example.com/x", target: str = "sharedStrings.xml"
+) -> bytes:
+    """A workbook whose second `<sheet r:id>` names a rel to `target` (round 2 residual (b))."""
+    parts = Book(sheets=[Sheet("S", rows_xml([["a"]]))], shared=["<t>a</t>"]).parts()
+    parts["xl/workbook.xml"] = parts["xl/workbook.xml"].replace(
+        b"<sheets>", b'<sheets><sheet name="X" sheetId="9" r:id="rId9"/>'
+    )
+    rel = f'<Relationship Id="rId9" Type="{rel_type}" Target="{target}"/></Relationships>'
+    parts["xl/_rels/workbook.xml.rels"] = parts["xl/_rels/workbook.xml.rels"].replace(
+        b"</Relationships>", rel.encode()
+    )
+    return zip_parts(parts)
+
+
+def test_shared_strings_named_as_a_sheet_are_refused() -> None:
+    # openpyxl would read the part as the shared strings and again as a worksheet, which keeps
+    # every `<si>` element: 2M elements (0.5 MiB upload) peaked at 154 MiB, accepted
+    assert guard_message(_sst_as_sheet()) == xlsx_guard.ROLES
+    assert guard_message(_sst_as_sheet(target="worksheets/sheet1.xml")) is None
+
+
+def _chart_with_drawing(kind: str | None) -> bytes:
+    """A chart sheet whose rels name a drawing, declared as `kind` (round 2 residual (c))."""
+    parts = Book(sheets=[Sheet("S", rows_xml([["a"]])), Sheet("C", chart=True)]).parts()
+    parts["xl/chartsheets/_rels/sheet2.xml.rels"] = relationships(
+        [(f"{REL_TYPE}/drawing", "../drawings/drawing1.xml")]
+    )
+    parts["xl/drawings/drawing1.xml"] = (
+        XML_DECL + '<xdr:wsDr xmlns:xdr="http://schemas.openxmlformats.org/drawingml/2006/'
+        'spreadsheetDrawing"/>'
+    ).encode()
+    if kind is not None:
+        override = f'<Override PartName="/xl/drawings/drawing1.xml" ContentType="{kind}"/>'
+        parts["[Content_Types].xml"] = parts["[Content_Types].xml"].replace(
+            b"</Types>", override.encode() + b"</Types>"
+        )
+    return zip_parts(parts)
+
+
+@pytest.mark.parametrize("kind", [SHEET_TYPE, SST_TYPE, STYLES_TYPE])
+def test_part_parsed_whole_through_other_rels_cannot_take_a_big_cap(kind: str) -> None:
+    # openpyxl reads a chart sheet's drawing whole: declared a worksheet and filled with rows,
+    # 2M cells (0.5 MiB upload) peaked at 166 MiB, accepted
+    assert guard_message(_chart_with_drawing(None)) is None
+    assert guard_message(_chart_with_drawing(kind)) == xlsx_guard.ROLES
+
+
+def test_reached_part_guard_must_fail(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(xlsx_guard._Roles, "big", lambda self: set())
+    assert guard_message(_chart_with_drawing(SHEET_TYPE)) is None
