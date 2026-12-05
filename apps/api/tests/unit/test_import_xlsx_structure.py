@@ -16,7 +16,16 @@ from app.services.imports import xlsx_guard
 from app.services.imports.csv_file import ImportFileError
 from app.services.imports.xlsx_file import xlsx_to_csv
 from app.services.imports.xlsx_guard import check_container
-from tests.support.xlsx_books import MAIN_NS, XML_DECL, Book, Sheet, relationships, zip_parts
+from tests.support.xlsx_books import (
+    MAIN_NS,
+    REL_TYPE,
+    XML_DECL,
+    Book,
+    Sheet,
+    relationships,
+    rows_xml,
+    zip_parts,
+)
 
 MiB = 1024 * 1024
 PEAK = 200 * MiB  # B15
@@ -429,4 +438,66 @@ def test_loose_worksheet_elements_stay_under_the_memory_bound() -> None:
     # moved from repro test_r8 (D-20): 3M `<x/>` in `<sheetViews>` was accepted at a 230 MiB peak
     peak, outcome = peak_of(_loose_sheet("<x/>", 3_000_000))
     assert outcome == xlsx_guard.LOOSE_ELEMENTS
+    assert peak <= PEAK, f"peak {peak / MiB:.0f} MiB"
+
+
+# ---- round 2 F9: a chart sheet is parsed whole at load time, so it gets the 1 MiB cap ----
+
+CHART = "xl/chartsheets/sheet2.xml"
+
+
+def _chart_book(size: int, rel_type: str | None = None, *, override: bool = True) -> bytes:
+    """A workbook whose chart sheet is exactly `size` bytes, padded with random comments split
+    by tags (each gap under the text cap, so the chart sheet's streaming pass admits them)."""
+    parts = Book(sheets=[Sheet("S", rows_xml([["a"]])), Sheet("C", chart=True)]).parts()
+    head = (XML_DECL + f'<chartsheet xmlns="{MAIN_NS}"><sheetPr/>').encode()
+    tail = b"</chartsheet>"
+    pad = size - len(head) - len(tail)
+    comments = b""
+    while pad:  # `<x/><!--...-->` pieces of up to 64 KiB: a tag between comments
+        body = min(pad - 11, 64 * 1024)
+        if pad - 11 - body < 12:  # leave nothing too small for a last piece
+            body = pad - 11
+        comments += b"<x/><!--" + os.urandom(body // 2 + 1).hex()[:body].encode() + b"-->"
+        pad -= body + 11
+    parts[CHART] = head + comments + tail
+    assert len(parts[CHART]) == size
+    if rel_type is not None:
+        parts["xl/_rels/workbook.xml.rels"] = parts["xl/_rels/workbook.xml.rels"].replace(
+            f"{REL_TYPE}/chartsheet".encode(), rel_type.encode()
+        )
+    if not override:
+        parts["[Content_Types].xml"] = parts["[Content_Types].xml"].replace(
+            f'<Override PartName="/{CHART}"'.encode(), b'<Override PartName="/xl/unused.xml"'
+        )
+    return zip_parts(parts)
+
+
+def test_chart_sheet_at_part_cap_passes_and_one_over_refused() -> None:
+    assert guard_message(_chart_book(PART)) is None
+    assert guard_message(_chart_book(PART + 1)) == xlsx_guard.PART_BYTES
+
+
+@pytest.mark.parametrize("override", [True, False], ids=["override", "rel-only"])
+def test_chart_sheet_found_by_any_rel_type_naming_chartsheet(override: bool) -> None:
+    # openpyxl reads a sheet whole when `"chartsheet" in rel.Type`, whatever the prefix
+    book = _chart_book(PART + 1, "http://example.com/x/chartsheet", override=override)
+    assert guard_message(book) == xlsx_guard.PART_BYTES
+
+
+def test_chart_sheet_cap_guard_must_fail(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(xlsx_guard, "MAX_PART_BYTES", 64 * MiB)
+    assert guard_message(_chart_book(PART + 1)) is None
+
+
+def test_padded_chart_sheet_stays_under_the_memory_bound() -> None:
+    # moved from repro test_r6: 5M `<x/>` in a chart sheet (1.34 MiB upload), 406 MiB peak
+    parts = Book(sheets=[Sheet("S", rows_xml([["a"]])), Sheet("C", chart=True)]).parts()
+    parts[CHART] = (
+        XML_DECL + f'<chartsheet xmlns="{MAIN_NS}"><sheetPr/>'
+        f"{noisy('<x/>', 5_000_000)}</chartsheet>"
+    ).encode()
+    peak, outcome = peak_of(zip_parts(parts))
+    # the loose-element count (F10-F13) now trips before the 1 MiB chart cap
+    assert outcome in (xlsx_guard.LOOSE_ELEMENTS, xlsx_guard.PART_BYTES)
     assert peak <= PEAK, f"peak {peak / MiB:.0f} MiB"

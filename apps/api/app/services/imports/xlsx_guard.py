@@ -14,11 +14,12 @@ with a fixed message (never a part name or a cell):
   its name, except the allow-listed media (`xl/media/*`, `docProps/thumbnail.*`), which must start
   with an image signature;
 - the parts openpyxl loads (the workbook, every internal target of the workbook rels, including
-  the worksheets and chart sheets, the shared strings and the styles, found by role through
+  the worksheets and chart sheets (a rel whose Type contains `chartsheet`), the shared strings and the styles, found by role through
   `[Content_Types].xml` and the workbook rels) under a name that does not end in `.xml`, and those parts over their caps: shared strings over
   `MAX_SHARED_STRINGS_BYTES` or `MAX_SHARED_STRINGS` `<si>` entries, styles over
   `MAX_STYLES_BYTES`, a worksheet over `MAX_WORKSHEET_BYTES`, and every other scanned part
-  (`[Content_Types].xml`, every `.rels`, the workbook, `docProps/*`, the theme, anything else)
+  (`[Content_Types].xml`, every `.rels`, the workbook, `docProps/*`, the theme, the chart sheets
+  whatever other role they declare, anything else)
   over `MAX_PART_BYTES`;
 - in a worksheet (any internal target of the workbook rels), counted while streaming with expat
   because openpyxl builds a whole `<row>` before the reader sees it: more than
@@ -140,7 +141,8 @@ MESSAGES: Final = frozenset(
 CONTENT_TYPES: Final = "[Content_Types].xml"
 _SML: Final = "application/vnd.openxmlformats-officedocument.spreadsheetml"
 MAIN_TYPE: Final = f"{_SML}.sheet.main+xml"
-WORKSHEET_TYPES: Final = frozenset({f"{_SML}.worksheet+xml", f"{_SML}.chartsheet+xml"})
+WORKSHEET_TYPE: Final = f"{_SML}.worksheet+xml"
+CHART_SHEET_TYPE: Final = f"{_SML}.chartsheet+xml"
 SST_TYPE: Final = f"{_SML}.sharedStrings+xml"
 STYLES_TYPE: Final = f"{_SML}.styles+xml"
 STYLES_PART: Final = "xl/styles.xml"  # openpyxl reads this name whatever the content types say
@@ -239,6 +241,8 @@ class _Roles:
 
     workbook: str
     sheets: set[str] = field(default_factory=set)
+    # parsed whole at load time (openpyxl `read_chartsheet`), so they keep `MAX_PART_BYTES`
+    chart_sheets: set[str] = field(default_factory=set)
     shared_strings: set[str] = field(default_factory=set)
     styles: set[str] = field(default_factory=lambda: {STYLES_PART})
     # every internal target of the workbook rels: openpyxl opens a sheet through whatever rel its
@@ -248,6 +252,7 @@ class _Roles:
     def loaded(self) -> Iterable[str]:
         yield self.workbook
         yield from self.sheets
+        yield from self.chart_sheets
         yield from self.shared_strings
         yield from self.styles
         yield from self.linked
@@ -395,7 +400,7 @@ class _Scanner:
         if self.text:
             self.cap, self.cap_message = MAX_PART_BYTES, PART_BYTES
         self.structure: _Structure | None = None
-        if roles is not None:
+        if roles is not None and self.name not in roles.chart_sheets:
             if self.name in roles.shared_strings:
                 self.cap, self.cap_message = MAX_SHARED_STRINGS_BYTES, SST_BYTES
                 if self.text:
@@ -410,7 +415,11 @@ class _Scanner:
             roles is not None
             and self.text
             and self.structure is None
-            and (self.name in roles.sheets or self.name in roles.linked)
+            and (
+                self.name in roles.sheets
+                or self.name in roles.chart_sheets
+                or self.name in roles.linked
+            )
         ):
             self.structure = _Structure()
         self.size = 0
@@ -535,9 +544,10 @@ def _roles_from_content_types(root: Element) -> _Roles:
         if local == "Default":
             if kind == MAIN_TYPE:
                 _refuse(WRONG_TYPE)
-            if (kind in WORKSHEET_TYPES or kind in (SST_TYPE, STYLES_TYPE)) and element.get(
-                "Extension", ""
-            ).lower() != "xml":
+            if (
+                kind in (WORKSHEET_TYPE, CHART_SHEET_TYPE, SST_TYPE, STYLES_TYPE)
+                and element.get("Extension", "").lower() != "xml"
+            ):
                 _refuse(PART_NAME)
             continue
         if local != "Override":
@@ -545,8 +555,10 @@ def _roles_from_content_types(root: Element) -> _Roles:
         part = element.get("PartName", "").lstrip("/")
         if kind == MAIN_TYPE:
             workbooks.append(part)
-        elif kind in WORKSHEET_TYPES:
+        elif kind == WORKSHEET_TYPE:
             roles.sheets.add(part)
+        elif kind == CHART_SHEET_TYPE:
+            roles.chart_sheets.add(part)
         elif kind == SST_TYPE:
             roles.shared_strings.add(part)
         elif kind == STYLES_TYPE:
@@ -572,10 +584,14 @@ def _add_rels(roles: _Roles, root: Element) -> None:
         path = target[1:] if target.startswith("/") else posixpath.join(folder, target)
         path = posixpath.normpath(path)
         roles.linked.add(path)
+        # openpyxl reads a sheet whole when `"chartsheet" in rel.Type`, whatever the prefix
+        if "chartsheet" in kind:
+            roles.chart_sheets.add(path)
+            continue
         if not kind.startswith(_REL):
             continue
         role = kind.removeprefix(_REL)
-        if role in ("worksheet", "chartsheet"):
+        if role == "worksheet":
             roles.sheets.add(path)
         elif role == "sharedStrings":
             roles.shared_strings.add(path)
