@@ -164,9 +164,7 @@ async def test_variants_draft_their_style_once(
 ) -> None:
     tenant = imports_db.tenant("acme")
     style = f.product(imports_db.conn, tenant, "style", category="ethnic_wear_kurta_sets")
-    children = [
-        f.product(imports_db.conn, tenant, "child", parent_product_id=style) for _ in range(3)
-    ]
+    children = [f.product(imports_db.conn, tenant, "child", parent=style) for _ in range(3)]
     response = await post(api, imports_db, children)
     assert response.status_code == 202, response.text
     assert response.json()["item_count"] == 1

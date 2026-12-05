@@ -95,7 +95,7 @@ async def test_selection_facts_drop_a_foreign_id(
 async def test_a_variant_brings_its_style(imports_db: JobWorld) -> None:
     tenant = imports_db.tenant("acme")
     style = f.product(imports_db.conn, tenant, "style")
-    child = f.product(imports_db.conn, tenant, "child", parent_product_id=style)
+    child = f.product(imports_db.conn, tenant, "child", parent=style)
     async with tenant_uow(tenant) as uow:
         found = await uow.products.draft_facts_for_ids([child])
     assert {p.id: p.parent_product_id for p in found} == {child: style, style: None}
