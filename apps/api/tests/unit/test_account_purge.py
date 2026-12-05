@@ -17,9 +17,10 @@ from app.repositories import account_purge
 from app.workers import maintenance, periodic
 from sqlalchemy.dialects import postgresql
 
-SQL = (
-    Path(account_purge.__file__).resolve().parents[2] / "alembic/sql/0011b/01_account_purge.up.sql"
-)
+ALEMBIC_SQL = Path(account_purge.__file__).resolve().parents[2] / "alembic/sql"
+# The head body of purge_marketplace_account: 0042 restates 0011b's with the V2 deletes.
+SQL = ALEMBIC_SQL / "0042/11_account_purge.up.sql"
+SQL_0011B = ALEMBIC_SQL / "0011b/01_account_purge.up.sql"
 
 
 def test_window_matches_the_sql_literal() -> None:
@@ -279,6 +280,59 @@ def test_purge_scope_is_the_account_listings_only() -> None:
     assert "j.status = 'running'\n                AND j.lease_expires_at > now()" in text
 
 
+def test_head_purge_is_0011b_plus_the_listing_health_deletes() -> None:
+    """0042 (V2): the head body is 0011b's with only the listing-health deletes added, all before
+    `listing_issues` (and so before the jobs, versions, listings and account they reference), in
+    FK order, each counted; the 0042 down file restores 0011b's body."""
+    head = SQL.read_text(encoding="utf-8")
+    parent = SQL_0011B.read_text(encoding="utf-8")
+    body = parent[parent.index("CREATE FUNCTION public.purge_marketplace_account") :]
+    v2 = head[head.index("  -- 0042 (V2)") : head.index("  DELETE FROM public.listing_issues")]
+    restored = head.replace(v2, "").replace("  scans uuid[];\n", "")
+    assert restored[restored.index("CREATE OR REPLACE FUNCTION") :] == body.replace(
+        "CREATE FUNCTION", "CREATE OR REPLACE FUNCTION", 1
+    )
+    order = [
+        "public.optimization_versions",
+        "public.health_check_results",
+        "public.health_issues",
+        "public.health_scans",
+        "public.listing_snapshots",
+    ]
+    positions = [v2.index(" ".join(("DELETE", "FROM", table))) for table in order]
+    assert positions == sorted(positions)
+    for table in order:
+        assert f"jsonb_build_object('{table.removeprefix('public.')}', n)" in v2
+    down = (SQL.parent / "11_account_purge.down.sql").read_text(encoding="utf-8")
+    assert down[down.index("CREATE OR REPLACE FUNCTION") :] == body.replace(
+        "CREATE FUNCTION", "CREATE OR REPLACE FUNCTION", 1
+    )
+
+
+def test_purge_takes_scans_chained_after_and_fixes_naming_a_doomed_scan() -> None:
+    """v2-0c round 1 (R1-1): a snapshot may name a listing of another account, so a kept fix or a
+    kept scan can point at one of the account's scans. The doomed scans are a closure over
+    `previous_scan_id` (the append-only guard forbids nulling the link), and a fix goes when any
+    of its three scan columns names one of them (those FKs are not deferrable). The DB test is
+    `test_0011b_account_purge.py::test_purge_takes_a_fix_and_a_chain_on_the_accounts_scans`."""
+    v2 = SQL.read_text(encoding="utf-8")
+    v2 = v2[v2.index("  -- 0042 (V2)") : v2.index("  DELETE FROM public.listing_issues")]
+    closure = v2[v2.index("WITH RECURSIVE doomed_scans") : v2.index("INTO scans")]
+    assert "UNION\n" in closure and "UNION ALL" not in closure  # a cycle still terminates
+    assert "JOIN doomed_scans d ON h.previous_scan_id = d.id" in closure
+    fixes = v2[v2.index("DELETE FROM public.optimization_versions") :]
+    fixes = fixes[: fixes.index(";")]
+    for column in (
+        "listing_id = ANY (doomed)",
+        "before_scan_id",
+        "after_scan_id",
+        "verify_scan_id",
+    ):
+        assert column in fixes, column
+    for column in ("before_scan_id", "after_scan_id", "verify_scan_id"):
+        assert f"o.{column} = ANY (scans)" in fixes, column
+
+
 def test_reconnect_repoints_submission_history() -> None:
     """`_adopt_revoked` moves the listings' submissions with them, and ls_guard allows only that
     move (0011b/02, with the one-column grant)."""
@@ -290,7 +344,7 @@ def test_reconnect_repoints_submission_history() -> None:
     assert adopt.index("uow.listings.repoint_account") < adopt.index(
         "uow.submissions.repoint_account(moved, revoked, account_id)"
     )
-    guard = (SQL.parent / "02_ls_guard_repoint.up.sql").read_text(encoding="utf-8")
+    guard = (SQL_0011B.parent / "02_ls_guard_repoint.up.sql").read_text(encoding="utf-8")
     assert "GRANT UPDATE (marketplace_account_id) ON public.listing_submissions TO app_rw;" in guard
     assert guard.index("NEW.marketplace_account_id IS DISTINCT FROM") < guard.index(
         "submission % is terminal"
@@ -303,3 +357,19 @@ def test_backup_days_match_the_deploy_settings() -> None:
     assert f"SQL_PITR_DAYS={account_purge.BACKUP_DAYS}\n" in env
     deploy = (root / "scripts/deploy/gcp/deploy.sh").read_text(encoding="utf-8")
     assert f"--retained-backups-count={account_purge.BACKUP_DAYS} " in deploy
+
+
+def test_listing_health_rows_are_kept_until_a_purge() -> None:
+    """0042 (V2, Week 1): the five listing-health tenant tables have no retention prune yet; they
+    go only with the tenant or account purge (DATABASE.md retention table). A prune of the
+    append-only scans needs its own migrator-run step before monitoring turns on."""
+    from app.repositories.retention import PRUNED_TABLES
+
+    v2 = {
+        "listing_snapshots",
+        "health_scans",
+        "health_check_results",
+        "health_issues",
+        "optimization_versions",
+    }
+    assert v2.isdisjoint(PRUNED_TABLES)

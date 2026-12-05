@@ -18,6 +18,7 @@ from mkos_schemas.base import (
     walk_seam_dicts_and_text,
 )
 from mkos_schemas.errors import ErrorItem
+from mkos_schemas.health import EvaluateRequest
 from mkos_schemas.jobs import BrandChunkDTO, CategoryTemplate, GenerationContext, ModelCredentials
 from pydantic import BaseModel, ValidationError
 
@@ -44,6 +45,7 @@ def test_seam_secret_names_absent() -> None:
         BrandChunkDTO,
         CategoryTemplate,
         ErrorItem,
+        EvaluateRequest,
     )
     for model in models:
         props = _walk_schema_props(model.model_json_schema())

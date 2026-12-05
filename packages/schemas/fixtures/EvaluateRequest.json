@@ -1,0 +1,444 @@
+{
+  "schema_version": "3.0.0",
+  "request_id": "health-req-0001",
+  "tenant_id": "3f1d2c4b-5a6e-4f70-8a9b-0c1d2e3f4a5b",
+  "as_of": "2026-12-01T10:00:00Z",
+  "listing": {
+    "source": "kuinn_draft",
+    "title": "Fabrica Organic Cotton Kurta Set for Women | Indigo | Handloom Weave",
+    "bullets": [
+      "Handloom organic cotton kurta with matching pants",
+      "Straight fit, three-quarter sleeves, round neck",
+      "Machine wash cold, dry in shade"
+    ],
+    "description": "A breathable handloom cotton kurta set dyed in indigo for everyday wear.",
+    "backend_terms": [
+      "cotton kurta set",
+      "indigo kurta",
+      "handloom kurta women"
+    ],
+    "attributes": {
+      "color": "Indigo",
+      "material": "cotton blend",
+      "fit_type": "Straight"
+    },
+    "product_type": "KURTA",
+    "brand": "Fabrica",
+    "price": "1499.00"
+  },
+  "ref": {
+    "source": "kuinn_draft",
+    "snapshot_id": null,
+    "listing_id": "7a1b2c3d-4e5f-4a6b-8c7d-9e0f1a2b3c4d",
+    "listing_version_id": "9c8b7a6d-5e4f-4321-8fed-cba987654321",
+    "marketplace": "amazon",
+    "category": "ethnic_wear_kurta_sets",
+    "fetched_at": null
+  },
+  "checks_version": 1,
+  "dimensions": [
+    {
+      "dimension": "T",
+      "name": "Title",
+      "weight": "15.4",
+      "effective_from": "2026-12-01T00:00:00Z"
+    },
+    {
+      "dimension": "S",
+      "name": "Description",
+      "weight": "15.4",
+      "effective_from": "2026-12-01T00:00:00Z"
+    },
+    {
+      "dimension": "A",
+      "name": "Attributes and catalog",
+      "weight": "15.4",
+      "effective_from": "2026-12-01T00:00:00Z"
+    },
+    {
+      "dimension": "K",
+      "name": "Search relevance",
+      "weight": "30.8",
+      "effective_from": "2026-12-01T00:00:00Z"
+    },
+    {
+      "dimension": "C",
+      "name": "Compliance and status",
+      "weight": "23.1",
+      "effective_from": "2026-12-01T00:00:00Z"
+    }
+  ],
+  "checks": [
+    {
+      "check_id": "T01",
+      "dimension": "T",
+      "name": "Product type is clear, with no ambiguity",
+      "weight": "15",
+      "check_type": "judge",
+      "required_inputs": [],
+      "severity_rule": null,
+      "hard_gate": false,
+      "owner_check": null,
+      "evidence_required": true,
+      "remediation_route": null,
+      "applicability": null,
+      "effective_from": "2026-12-01T00:00:00Z"
+    },
+    {
+      "check_id": "T03",
+      "dimension": "T",
+      "name": "Key category attributes covered",
+      "weight": "15",
+      "check_type": "code",
+      "required_inputs": [],
+      "severity_rule": null,
+      "hard_gate": false,
+      "owner_check": null,
+      "evidence_required": true,
+      "remediation_route": null,
+      "applicability": null,
+      "effective_from": "2026-12-01T00:00:00Z"
+    },
+    {
+      "check_id": "T06",
+      "dimension": "T",
+      "name": "Accurate: no claim or attribute beyond the facts",
+      "weight": "10",
+      "check_type": "code",
+      "required_inputs": [],
+      "severity_rule": null,
+      "hard_gate": true,
+      "owner_check": null,
+      "evidence_required": true,
+      "remediation_route": null,
+      "applicability": null,
+      "effective_from": "2026-12-01T00:00:00Z"
+    },
+    {
+      "check_id": "T07",
+      "dimension": "T",
+      "name": "Length targets (soft)",
+      "weight": "10",
+      "check_type": "code",
+      "required_inputs": [],
+      "severity_rule": null,
+      "hard_gate": false,
+      "owner_check": "C03",
+      "evidence_required": true,
+      "remediation_route": null,
+      "applicability": null,
+      "effective_from": "2026-12-01T00:00:00Z"
+    },
+    {
+      "check_id": "S01",
+      "dimension": "S",
+      "name": "Product clarity: what it is, who it is for",
+      "weight": "15",
+      "check_type": "judge",
+      "required_inputs": [],
+      "severity_rule": null,
+      "hard_gate": false,
+      "owner_check": null,
+      "evidence_required": true,
+      "remediation_route": null,
+      "applicability": null,
+      "effective_from": "2026-12-01T00:00:00Z"
+    },
+    {
+      "check_id": "A01",
+      "dimension": "A",
+      "name": "Required attributes filled",
+      "weight": "25",
+      "check_type": "code",
+      "required_inputs": [],
+      "severity_rule": null,
+      "hard_gate": true,
+      "owner_check": null,
+      "evidence_required": true,
+      "remediation_route": null,
+      "applicability": null,
+      "effective_from": "2026-12-01T00:00:00Z"
+    },
+    {
+      "check_id": "A03",
+      "dimension": "A",
+      "name": "Values allowed and well formatted",
+      "weight": "15",
+      "check_type": "code",
+      "required_inputs": [],
+      "severity_rule": null,
+      "hard_gate": false,
+      "owner_check": null,
+      "evidence_required": true,
+      "remediation_route": null,
+      "applicability": null,
+      "effective_from": "2026-12-01T00:00:00Z"
+    },
+    {
+      "check_id": "A08",
+      "dimension": "A",
+      "name": "Identifiers valid (GTIN or exemption, ASIN match)",
+      "weight": "5",
+      "check_type": "code",
+      "required_inputs": [],
+      "severity_rule": null,
+      "hard_gate": false,
+      "owner_check": null,
+      "evidence_required": true,
+      "remediation_route": null,
+      "applicability": null,
+      "effective_from": "2026-12-01T00:00:00Z"
+    },
+    {
+      "check_id": "K01",
+      "dimension": "K",
+      "name": "Main keyword cluster covered in title and bullets",
+      "weight": "30",
+      "check_type": "code",
+      "required_inputs": [],
+      "severity_rule": null,
+      "hard_gate": false,
+      "owner_check": null,
+      "evidence_required": true,
+      "remediation_route": null,
+      "applicability": null,
+      "effective_from": "2026-12-01T00:00:00Z"
+    },
+    {
+      "check_id": "K06",
+      "dimension": "K",
+      "name": "Backend search terms used well",
+      "weight": "10",
+      "check_type": "code",
+      "required_inputs": [],
+      "severity_rule": null,
+      "hard_gate": false,
+      "owner_check": null,
+      "evidence_required": true,
+      "remediation_route": null,
+      "applicability": null,
+      "effective_from": "2026-12-01T00:00:00Z"
+    },
+    {
+      "check_id": "C01",
+      "dimension": "C",
+      "name": "Live and buyable",
+      "weight": "30",
+      "check_type": "code",
+      "required_inputs": [],
+      "severity_rule": null,
+      "hard_gate": true,
+      "owner_check": null,
+      "evidence_required": true,
+      "remediation_route": null,
+      "applicability": null,
+      "effective_from": "2026-12-01T00:00:00Z"
+    },
+    {
+      "check_id": "C02",
+      "dimension": "C",
+      "name": "No open marketplace errors or rejection reasons",
+      "weight": "25",
+      "check_type": "code",
+      "required_inputs": [],
+      "severity_rule": null,
+      "hard_gate": true,
+      "owner_check": null,
+      "evidence_required": true,
+      "remediation_route": null,
+      "applicability": null,
+      "effective_from": "2026-12-01T00:00:00Z"
+    },
+    {
+      "check_id": "C03",
+      "dimension": "C",
+      "name": "No rule violations",
+      "weight": "20",
+      "check_type": "code",
+      "required_inputs": [],
+      "severity_rule": null,
+      "hard_gate": true,
+      "owner_check": null,
+      "evidence_required": true,
+      "remediation_route": null,
+      "applicability": null,
+      "effective_from": "2026-12-01T00:00:00Z"
+    },
+    {
+      "check_id": "C04",
+      "dimension": "C",
+      "name": "Category and brand approval in place",
+      "weight": "10",
+      "check_type": "code",
+      "required_inputs": [],
+      "severity_rule": null,
+      "hard_gate": false,
+      "owner_check": null,
+      "evidence_required": true,
+      "remediation_route": null,
+      "applicability": null,
+      "effective_from": "2026-12-01T00:00:00Z"
+    },
+    {
+      "check_id": "C05",
+      "dimension": "C",
+      "name": "Product type schema passes",
+      "weight": "15",
+      "check_type": "code",
+      "required_inputs": [],
+      "severity_rule": null,
+      "hard_gate": false,
+      "owner_check": null,
+      "evidence_required": true,
+      "remediation_route": null,
+      "applicability": null,
+      "effective_from": "2026-12-01T00:00:00Z"
+    }
+  ],
+  "deterministic_findings": [
+    {
+      "check_id": "A01",
+      "result": "score",
+      "score": 100,
+      "status": "pass",
+      "evidence": [
+        {
+          "text": "Every required attribute is filled",
+          "source_type": "kuinn_draft",
+          "fetched_at": null,
+          "field_path": "attributes",
+          "finding_key": null,
+          "penalised": true
+        }
+      ],
+      "error_code": null,
+      "fetched_at": null
+    },
+    {
+      "check_id": "A03",
+      "result": "score",
+      "score": 55,
+      "status": "warn",
+      "evidence": [
+        {
+          "text": "Material 'cotton blend' is not an allowed value",
+          "source_type": "kuinn_draft",
+          "fetched_at": null,
+          "field_path": "attributes.material",
+          "finding_key": null,
+          "penalised": true
+        }
+      ],
+      "error_code": "VALUE_NOT_ALLOWED",
+      "fetched_at": null
+    },
+    {
+      "check_id": "A08",
+      "result": "score",
+      "score": 100,
+      "status": "pass",
+      "evidence": [
+        {
+          "text": "GTIN exemption is on file",
+          "source_type": "kuinn_draft",
+          "fetched_at": null,
+          "field_path": null,
+          "finding_key": null,
+          "penalised": true
+        }
+      ],
+      "error_code": null,
+      "fetched_at": null
+    },
+    {
+      "check_id": "C01",
+      "result": "not_applicable",
+      "score": null,
+      "status": null,
+      "evidence": [
+        {
+          "text": "Not checked on a draft",
+          "source_type": "kuinn_draft",
+          "fetched_at": null,
+          "field_path": null,
+          "finding_key": null,
+          "penalised": true
+        }
+      ],
+      "error_code": null,
+      "fetched_at": null
+    },
+    {
+      "check_id": "C02",
+      "result": "not_applicable",
+      "score": null,
+      "status": null,
+      "evidence": [
+        {
+          "text": "Not checked on a draft",
+          "source_type": "kuinn_draft",
+          "fetched_at": null,
+          "field_path": null,
+          "finding_key": null,
+          "penalised": true
+        }
+      ],
+      "error_code": null,
+      "fetched_at": null
+    },
+    {
+      "check_id": "C03",
+      "result": "score",
+      "score": 100,
+      "status": "pass",
+      "evidence": [
+        {
+          "text": "No rule is broken",
+          "source_type": "kuinn_draft",
+          "fetched_at": null,
+          "field_path": null,
+          "finding_key": null,
+          "penalised": true
+        }
+      ],
+      "error_code": null,
+      "fetched_at": null
+    },
+    {
+      "check_id": "C04",
+      "result": "not_applicable",
+      "score": null,
+      "status": null,
+      "evidence": [
+        {
+          "text": "Not checked on a draft",
+          "source_type": "kuinn_draft",
+          "fetched_at": null,
+          "field_path": null,
+          "finding_key": null,
+          "penalised": true
+        }
+      ],
+      "error_code": null,
+      "fetched_at": null
+    },
+    {
+      "check_id": "C05",
+      "result": "score",
+      "score": 100,
+      "status": "pass",
+      "evidence": [
+        {
+          "text": "The draft passes the stored product type schema",
+          "source_type": "kuinn_draft",
+          "fetched_at": null,
+          "field_path": null,
+          "finding_key": null,
+          "penalised": true
+        }
+      ],
+      "error_code": null,
+      "fetched_at": null
+    }
+  ]
+}
