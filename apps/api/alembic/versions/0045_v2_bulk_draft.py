@@ -6,7 +6,8 @@ single `alembic heads` output when the step started). Expand only, as migrator.
 1. One transaction with `lock_timeout = '5s'`: `ck_batches_item_count` becomes per kind. A
    `generate` batch (a bulk draft of an import or a selection, one item per product and
    marketplace) holds 1..20,000 items; every other kind keeps 1..200. The CHECK is dropped and
-   added again under the same name `NOT VALID`, then validated (no rename, RULES.md "Database").
+   added again under the same name `NOT VALID` (no rename, RULES.md "Database"), then validated
+   after that transaction, in an autocommit block (the 0037 layout).
    The review backstop reads `item_count > 1` for `approve` only, so it is unchanged.
 2. In an autocommit block: `ix_job_runs_waiting_generate` on `job_runs (tenant_id, queued_at, id)`
    where `kind = 'listing_generate' AND status = 'queued' AND queue_job_id IS NULL`, the waiting
@@ -57,14 +58,21 @@ $$;
 
 
 def _replace_check(definition: str) -> None:
-    op.execute(f"ALTER TABLE public.batches DROP CONSTRAINT {CHECK}")
+    op.execute(f"ALTER TABLE public.batches DROP CONSTRAINT IF EXISTS {CHECK}")
     op.execute(f"ALTER TABLE public.batches ADD CONSTRAINT {CHECK} CHECK ({definition}) NOT VALID")
-    op.execute(f"ALTER TABLE public.batches VALIDATE CONSTRAINT {CHECK}")
+
+
+def _validate() -> None:
+    # after the transaction (the 0037 layout): VALIDATE takes SHARE UPDATE EXCLUSIVE only
+    with op.get_context().autocommit_block():
+        op.execute("SET lock_timeout = '5s'")
+        op.execute(f"ALTER TABLE public.batches VALIDATE CONSTRAINT {CHECK}")
 
 
 def upgrade() -> None:
     op.execute("SET lock_timeout = '5s'")
     _replace_check(PER_KIND)
+    _validate()
     with op.get_context().autocommit_block():
         op.execute(f"DROP INDEX CONCURRENTLY IF EXISTS public.{INDEX}")
         op.execute(f"CREATE INDEX CONCURRENTLY IF NOT EXISTS {INDEX} ON {INDEX_ON}")
@@ -77,3 +85,4 @@ def downgrade() -> None:
     op.execute("SET lock_timeout = '5s'")
     op.execute(OVER_200)
     _replace_check(V1)
+    _validate()
