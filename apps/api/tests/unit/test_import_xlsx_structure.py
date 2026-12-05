@@ -430,11 +430,22 @@ def test_padded_chart_sheet_is_never_opened() -> None:
     assert peak <= PEAK, f"peak {peak / MiB:.0f} MiB"
 
 
-def test_one_inline_string_of_many_runs_is_read_in_linear_time() -> None:
-    # 150,000 runs in one inline string, the most the row budget allows now that each kept
-    # piece is charged its cost (fix round 1, F26): joining the string once per run would copy
-    # about 11 GB (quadratic); once per cell it is well under a second
+def test_one_inline_string_of_many_runs_is_read_in_linear_time(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # 150,000 runs in one inline string, near the most the row budget allows now that each
+    # kept piece is charged its cost (fix round 1, F26). Joining the string once per run is
+    # quadratic, but at this size still fast, so the proof is structural: the runs' pieces are
+    # kept and joined exactly once, at `</is>`
     runs = 150_000
+    joins: list[int] = []
+    take = xlsx_reader._Part.take
+
+    def counted(self: xlsx_reader._Part) -> str:
+        joins.append(len(self.pieces))
+        return take(self)
+
+    monkeypatch.setattr(xlsx_reader._Part, "take", counted)
     run = "<r><t>a</t></r>"
     cell = f'<c r="A1" t="inlineStr"><is>{noisy(run, runs)}</is></c>'
     data = row(cell)
@@ -442,6 +453,7 @@ def test_one_inline_string_of_many_runs_is_read_in_linear_time() -> None:
     result = outcome(data)
     seconds = time.perf_counter() - start
     assert result == b"a" * runs + b"\r\n"
+    assert joins == [runs]  # one join, at `</is>`, over every run's piece
     assert seconds < 5, f"{seconds:.1f} s"
 
 
