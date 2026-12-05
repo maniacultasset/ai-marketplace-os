@@ -237,3 +237,56 @@ def test_one_shared_string_of_many_runs_stays_under_the_memory_bound() -> None:
     peak, outcome = peak_of(_shared(noisy(RUN, 300_000)))
     assert outcome == xlsx_guard.RUNS
     assert peak <= PEAK, f"peak {peak / MiB:.0f} MiB"
+
+
+# ---- F4: one text node or tag is bounded before openpyxl builds it ----
+
+TEXT = xlsx_guard.MAX_TEXT_BYTES
+
+
+def _text(size: int) -> str:
+    return os.urandom(size // 2 + 1).hex()[:size]
+
+
+def _inline_text(body: str) -> bytes:
+    return row(f'<c r="A1" t="inlineStr"><is><t>{body}</t></is></c>')
+
+
+def _shared_text(body: str) -> bytes:
+    return _shared(f"<t>{body}</t>")
+
+
+@pytest.mark.parametrize("build", [_inline_text, _shared_text], ids=["inline", "shared"])
+def test_text_node_at_cap_passes_and_one_over_refused(build: Callable[[str], bytes]) -> None:
+    # the gap runs from the `<t>` tag (3 bytes) to `</t>`
+    assert guard_message(build(_text(TEXT - 3))) is None
+    assert guard_message(build(_text(TEXT - 2))) == xlsx_guard.LONG_TEXT
+
+
+@pytest.mark.parametrize(
+    "split",
+    [
+        lambda a, b: f"{a}<!---->{b}",  # a comment splits the text; openpyxl joins it back
+        lambda a, b: f"{a}<![CDATA[<<<]]>{b}",  # CDATA may hold `<`
+    ],
+    ids=["comment", "cdata"],
+)
+def test_split_text_is_still_one_text_node(split: Callable[[str, str], str]) -> None:
+    half = _text(TEXT // 2 + 1)
+    assert guard_message(_inline_text(split(half, half))) == xlsx_guard.LONG_TEXT
+
+
+def test_long_attribute_is_refused() -> None:
+    assert guard_message(row(f'<c r="A1" x="{_text(TEXT)}"/><c/>')) == xlsx_guard.LONG_TEXT
+
+
+def test_text_cap_guard_must_fail(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(xlsx_guard, "MAX_TEXT_BYTES", 10**9)
+    assert guard_message(_inline_text(_text(TEXT))) is None
+
+
+def test_one_huge_cell_stays_under_the_memory_bound() -> None:
+    # code-review probe: a 40 MB inline-string cell peaked at 350 MiB RSS before the CSV cap
+    peak, outcome = peak_of(_inline_text(_text(40_000_000)))
+    assert outcome == xlsx_guard.LONG_TEXT
+    assert peak <= PEAK, f"peak {peak / MiB:.0f} MiB"

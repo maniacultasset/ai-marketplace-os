@@ -23,7 +23,8 @@ with a fixed message (never a part name or a cell):
   `MAX_SHEET_COLUMNS` `<c>` or `MAX_ROW_ELEMENTS` elements in one row, or more than
   `MAX_SHEET_CELLS` `<c>` in the part; in a worksheet or the shared strings, more than
   `MAX_RUNS` `<r>` runs in one `<si>` or `<is>`, or more than `MAX_STRING_ELEMENTS` elements in
-  one `<si>`.
+  one `<si>`; and in either, more than `MAX_TEXT_BYTES` between two tags (one text node, or one
+  tag with its attributes).
 The caps are bomb guards sized for a 10,000 x 64 sheet of distinct text (PLAN D12, B15), not CSV
 limits. The guard keeps no file on disk and logs nothing.
 """
@@ -68,6 +69,9 @@ MAX_ROW_ELEMENTS: Final = 65_536  # every element inside one row: 64 per cell at
 # openpyxl builds every rich-text run of a string as objects (round 1, F7)
 MAX_RUNS: Final = 1_000  # `<r>` runs in one `<si>` or inline `<is>`
 MAX_STRING_ELEMENTS: Final = 16_384  # every element inside one `<si>`
+# openpyxl builds each text node and tag as one Python object; a CSV cell holds at most 5,000
+# characters (round 1, F4)
+MAX_TEXT_BYTES: Final = 256 * 1024
 
 NOT_XLSX: Final = "the file is not a readable XLSX workbook"
 TOO_MANY_ENTRIES: Final = f"the XLSX file has more than {MAX_ENTRIES} parts"
@@ -89,6 +93,7 @@ SHEET_CELLS: Final = f"the sheet has more than {MAX_SHEET_CELLS:,} cells"
 ROW_ELEMENTS: Final = f"an XLSX row has more than {MAX_ROW_ELEMENTS:,} elements"
 RUNS: Final = f"an XLSX string has more than {MAX_RUNS:,} formatted runs"
 STRING_ELEMENTS: Final = f"an XLSX shared string has more than {MAX_STRING_ELEMENTS:,} elements"
+LONG_TEXT: Final = "an XLSX part has a text or a tag longer than 256 KiB"
 MESSAGES: Final = frozenset(
     {
         NOT_XLSX,
@@ -111,6 +116,7 @@ MESSAGES: Final = frozenset(
         ROW_ELEMENTS,
         RUNS,
         STRING_ELEMENTS,
+        LONG_TEXT,
     }
 )
 
@@ -266,6 +272,8 @@ class _Structure:
         self.max_strings = MAX_SHARED_STRINGS
         self.max_runs = MAX_RUNS
         self.max_string_elements = MAX_STRING_ELEMENTS
+        self.max_text = MAX_TEXT_BYTES
+        self.last = 0  # byte offset of the last start or end tag
         self.shared = shared
         self.string_tag = _SI if shared else _IS
         self.strings = 0
@@ -284,7 +292,17 @@ class _Structure:
         except _EXPAT_ERRORS:
             _refuse(NOT_XLSX)
 
+    def _gap(self) -> None:
+        """Refuse when the bytes since the last tag event (text, comments, CDATA, or the last
+        tag itself) exceed `MAX_TEXT_BYTES`: a bound on every text node and tag openpyxl builds,
+        whatever comments or CDATA split it into."""
+        at = self.parser.CurrentByteIndex
+        if at - self.last > self.max_text:
+            _refuse(LONG_TEXT)
+        self.last = at
+
     def _start(self, name: str, _attrs: object) -> None:
+        self._gap()
         self.depth += 1
         local = name[name.rfind(_NS_END) + 1 :]
         if self.row_depth:
@@ -323,6 +341,7 @@ class _Structure:
                 _refuse(SHEET_CELLS)
 
     def _end(self, _name: str) -> None:
+        self._gap()
         if self.depth == self.row_depth:
             self.row_depth = 0
         if self.depth == self.string_depth:

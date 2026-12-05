@@ -403,10 +403,20 @@ def test_media_needs_image_magic() -> None:
 # ---- 10c: per-part caps (B15) ----
 
 
+def xml_filler(size: int) -> bytes:
+    """`size` bytes of small `<p>` elements of filler text (whitespace pads the rest): no text
+    node near the guard's `MAX_TEXT_BYTES`."""
+    unit = 4_096
+    text = filler(size)
+    whole, rest = divmod(size, unit)
+    body = b"".join(b"<p>" + text[i * unit : i * unit + unit - 7] + b"</p>" for i in range(whole))
+    return body + b" " * rest
+
+
 def _sst_of_size(size: int) -> bytes:
     head = XML_DECL.encode() + b'<sst xmlns="x">'
     tail = b"</sst>"
-    return head + filler(size - len(head) - len(tail)) + tail
+    return head + xml_filler(size - len(head) - len(tail)) + tail
 
 
 @functools.cache
