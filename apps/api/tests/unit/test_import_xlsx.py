@@ -10,15 +10,30 @@ from __future__ import annotations
 import csv
 import datetime as dt
 import io
-from collections.abc import Sequence
+import random
+import time
+import tracemalloc
+import zipfile
+from collections.abc import Callable, Sequence
 from typing import Any
+from xml.sax.saxutils import escape
 
 import openpyxl
 import pytest
-from app.services.imports import xlsx_file
-from app.services.imports.csv_file import CsvRow, ImportFileError, iter_rows, parse_upload
+from app.services.imports import xlsx_file, xlsx_guard
+from app.services.imports.csv_file import (
+    MAX_CELL_CHARS,
+    MAX_HEADER_CHARS,
+    CsvRow,
+    ImportFileError,
+    iter_rows,
+    parse_upload,
+)
+from app.services.imports.xlsx_cells import cell_text
 from app.services.imports.xlsx_file import xlsx_to_csv
 from app.services.imports.xlsx_guard import NOT_XLSX
+from hypothesis import given, settings
+from hypothesis import strategies as st
 from mkos_schemas.codes import ErrorCode
 from tests.support.xlsx_books import Book, Sheet, rows_xml, zip_parts
 
@@ -340,3 +355,300 @@ def test_csv_rows_have_no_error_for_simple_book() -> None:
     assert list(iter_rows(converted.csv)) == [
         CsvRow(2, {"seller_sku": "A-1", "product_name": "b", "category": "c"})
     ]
+
+
+# ==== Part 2 (T5): limits, CSV parity, performance and memory (AC7, AC10; B15) ====
+
+MiB = 1024 * 1024
+
+
+def _rnd(seed: int) -> random.Random:
+    return random.Random(seed)  # noqa: S311 - fixture data, not a secret
+
+
+def grid(rows: Sequence[Sequence[str]]) -> bytes:
+    """A workbook of inline-string rows with no cell references (compact for large sheets)."""
+    body = "".join(
+        "<row>"
+        + "".join(
+            f'<c t="inlineStr"><is><t>{escape(value)}</t></is></c>' if value else "<c/>"
+            for value in row
+        )
+        + "</row>"
+        for row in rows
+    )
+    return Book(sheets=[Sheet("S", f"<sheetData>{body}</sheetData>")]).build()
+
+
+def digit_grid(row_count: int, columns: int, seed: int = 1) -> bytes:
+    """`row_count` rows of `columns` one-digit numbers (random, so deflate stays under 100:1)."""
+    rnd = _rnd(seed)
+    digits = [f"<c><v>{d}</v></c>" for d in range(10)]
+    body = "".join(
+        "<row>" + "".join(rnd.choices(digits, k=columns)) + "</row>" for _ in range(row_count)
+    )
+    return Book(sheets=[Sheet("S", f"<sheetData>{body}</sheetData>")]).build()
+
+
+RecordProperty = Callable[[str, object], None]
+
+
+def _record(record_property: RecordProperty, seconds: float, peak: int) -> None:
+    """The measured time and peak memory, in the test report (`-rA` / junit), not on stdout."""
+    record_property("seconds", round(seconds, 2))
+    record_property("peak_mib", round(peak / MiB, 1))
+
+
+def timed_peak(data: bytes, sheet: str | None = None) -> tuple[float, int, object]:
+    """Seconds for one conversion, then the tracemalloc peak bytes of a second, separate one
+    (tracing slows the run, so time and memory are never measured in the same pass)."""
+
+    def run() -> object:
+        try:
+            return xlsx_to_csv(data, sheet)
+        except ImportFileError as error:
+            return error
+
+    start = time.perf_counter()
+    outcome = run()
+    seconds = time.perf_counter() - start
+    tracemalloc.start()
+    try:
+        run()
+        peak = tracemalloc.get_traced_memory()[1]
+    finally:
+        tracemalloc.stop()
+    return seconds, peak, outcome
+
+
+# ---- 1: row limit is the CSV's own ----
+
+
+def _rows(count: int) -> list[list[str]]:
+    return [HEADER] + [[f"A-{i}", "Kurta", "kurtas"] for i in range(count)]
+
+
+def test_ten_thousand_rows_pass_and_one_more_is_the_csv_refusal() -> None:
+    ok = xlsx_to_csv(grid(_rows(10_000)))
+    assert parse_upload(ok.csv).row_count == 10_000
+    over = xlsx_to_csv(grid(_rows(10_001))).csv
+    with pytest.raises(ImportFileError) as from_xlsx:
+        parse_upload(over)
+    with pytest.raises(ImportFileError) as from_csv:
+        parse_upload(csv_bytes(_rows(10_001)))
+    assert from_xlsx.value.report == from_csv.value.report
+
+
+# ---- 2: column limits ----
+
+
+def _header(width: int) -> list[str]:
+    return ["seller_sku", "product_name", "category"] + [f"bullet_{i}" for i in range(1, width - 2)]
+
+
+def test_header_of_256_columns_passes_257_is_the_csv_refusal() -> None:
+    wide = [f"col_{i}" for i in range(256)]
+    assert parse_upload(xlsx_to_csv(grid([wide, ["x"] * 256])).csv).columns == wide
+    over = [f"col_{i}" for i in range(257)]
+    converted = xlsx_to_csv(grid([over, ["x"] * 257])).csv
+    with pytest.raises(ImportFileError) as from_xlsx:
+        parse_upload(converted)
+    with pytest.raises(ImportFileError) as from_csv:
+        parse_upload(csv_bytes([over, ["x"] * 257]))
+    assert from_xlsx.value.report == from_csv.value.report
+    assert from_xlsx.value.report.errors[0].field == "file.header"
+
+
+def test_row_wider_than_header_is_a_row_error() -> None:
+    header = _header(64)
+    rows = [header, ["A-1"] + ["v"] * 299, ["A-2", "Kurta", "kurtas"]]
+    converted = xlsx_to_csv(grid(rows)).csv
+    parse_upload(converted)
+    parsed = list(iter_rows(converted))
+    assert parsed == list(iter_rows(csv_bytes(rows)))
+    assert parsed[0].row_number == 2
+    assert parsed[0].error == (
+        ErrorCode.VALUE_NOT_ALLOWED,
+        "the row has more cells than the header",
+    )
+    assert parsed[1].error is None
+
+
+def test_cell_past_column_1024_refused_before_any_parse() -> None:
+    sheet = (
+        '<sheetData><row r="1"><c r="A1" t="inlineStr"><is><t>sku</t></is></c>'
+        '<c r="AMK1" t="inlineStr"><is><t>far</t></is></c></row></sheetData>'
+    )
+    assert refused(Book(sheets=[Sheet("S", sheet)]).build()) == (
+        "file.row",
+        xlsx_file.TOO_MANY_COLUMNS,
+    )
+    at_cap = sheet.replace('r="AMK1"', 'r="AMJ1"')  # column 1,024
+    assert xlsx_to_csv(Book(sheets=[Sheet("S", at_cap)]).build()).csv.endswith(b",far\r\n")
+
+
+# ---- 2b: bomb guards (B15) ----
+
+
+def test_full_width_ten_thousand_rows_pass_the_cell_guard(record_property: RecordProperty) -> None:
+    data = digit_grid(10_001, 256)  # a header row and 10,000 rows: 2,560,256 cells
+    seconds, peak, outcome = timed_peak(data)
+    assert isinstance(outcome, xlsx_file.XlsxConverted), outcome
+    assert outcome.row_count == 10_000
+    assert len(outcome.csv) < xlsx_file.MAX_CSV_BYTES
+    _record(record_property, seconds, peak)
+    assert seconds <= 30
+    assert peak <= 200 * MiB
+
+
+def _sparse(rows: int) -> bytes:
+    body = "".join(f'<row r="{r}"><c r="AMJ{r}"><v>1</v></c></row>' for r in range(1, rows + 1))
+    return Book(sheets=[Sheet("S", f"<sheetData>{body}</sheetData>")]).build()
+
+
+def test_sparse_sheet_hits_the_cell_cap_fast(record_property: RecordProperty) -> None:
+    # one cell in column 1,024 a row: 2,560 rows are exactly 2,621,440 cells, 2,561 one row over
+    assert xlsx_to_csv(_sparse(2_560)).row_count == 2_559
+    seconds, peak, outcome = timed_peak(_sparse(2_600))
+    assert isinstance(outcome, ImportFileError)
+    assert outcome.report.errors[0].message == xlsx_file.TOO_MANY_CELLS
+    _record(record_property, seconds, peak)
+    assert seconds < 5
+    assert peak <= 200 * MiB
+
+
+def test_shared_strings_at_their_caps(record_property: RecordProperty) -> None:
+    rnd = _rnd(5)
+    alphabet = [chr(0x4E00 + i) for i in range(1_000)]
+    count = xlsx_guard.MAX_SHARED_STRINGS
+    # 1,000,000 entries of 3 CJK characters: 25,000,000 bytes, just under the 24 MiB cap
+    shared = [f"<si><t>{''.join(rnd.choices(alphabet, k=3))}</t></si>" for _ in range(count)]
+    pool = [f'<c t="s"><v>{rnd.randrange(count)}</v></c>' for _ in range(4_096)]
+    body = "".join("<row>" + "".join(rnd.choices(pool, k=64)) + "</row>" for _ in range(1_000))
+    data = Book(sheets=[Sheet("S", f"<sheetData>{body}</sheetData>")], shared=shared).build()
+    sst = zipfile.ZipFile(io.BytesIO(data)).getinfo("xl/sharedStrings.xml").file_size
+    assert 23 * MiB < sst <= xlsx_guard.MAX_SHARED_STRINGS_BYTES
+    seconds, peak, outcome = timed_peak(data)
+    assert isinstance(outcome, xlsx_file.XlsxConverted), outcome
+    _record(record_property, seconds, peak)
+    assert seconds <= 30
+    assert peak <= 200 * MiB
+
+
+# ---- 3, 4: cell and header length are the CSV's rules ----
+
+
+def test_long_cell_is_a_row_error_and_the_file_goes_on() -> None:
+    rows = [HEADER, ["A-1", "x" * (MAX_CELL_CHARS + 1), "k"], ["A-2", "ok", "k"]]
+    converted = xlsx_to_csv(grid(rows)).csv
+    parse_upload(converted)
+    parsed = list(iter_rows(converted))
+    assert parsed[0].error is not None
+    assert parsed[0].error[0] is ErrorCode.FIELD_TOO_LONG
+    assert parsed[1].cells["seller_sku"] == "A-2"
+
+
+def test_header_over_max_chars_is_the_header_refusal() -> None:
+    rnd = _rnd(3)
+    header = [f"h{i}" + "".join(rnd.choices("abcdefghij", k=4_000)) for i in range(10)]
+    assert sum(len(h) + 1 for h in header) > MAX_HEADER_CHARS
+    with pytest.raises(ImportFileError) as caught:
+        parse_upload(xlsx_to_csv(grid([header, ["a"] * 10])).csv)
+    assert caught.value.report.errors[0].field == "file.header"
+
+
+# ---- 5, 6: row cap while streaming, CSV size ----
+
+
+def test_cell_at_row_one_million_refused_fast() -> None:
+    sheet = (
+        '<sheetData><row r="1"><c r="A1" t="inlineStr"><is><t>sku</t></is></c></row>'
+        '<row r="1000000"><c r="A1000000"><v>1</v></c></row></sheetData>'
+    )
+    start = time.perf_counter()
+    assert refused(Book(sheets=[Sheet("S", sheet)]).build()) == (
+        "file.row",
+        xlsx_file.TOO_MANY_ROWS,
+    )
+    assert time.perf_counter() - start < 2
+
+
+def test_row_20000_passes_the_row_cap() -> None:
+    sheet = (
+        '<sheetData><row r="1"><c r="A1" t="inlineStr"><is><t>sku</t></is></c></row>'
+        '<row r="20000"><c r="A20000"><v>1</v></c></row></sheetData>'
+    )
+    converted = xlsx_to_csv(Book(sheets=[Sheet("S", sheet)]).build())
+    assert [row.row_number for row in iter_rows(converted.csv)] == [20_000]
+
+
+def test_csv_over_ten_mib_refused() -> None:
+    rnd = _rnd(9)
+    letters = "abcdefghijklmnopqrstuvwxyz"
+    rows = [HEADER] + [
+        ["".join(rnd.choices(letters, k=1_800)) for _ in range(3)] for _ in range(2_000)
+    ]
+    assert refused(grid(rows)) == ("file.row", xlsx_file.TOO_LARGE)
+
+
+# ---- 7: CSV parity [property] ----
+
+_TEXT = st.text(
+    alphabet=st.characters(
+        blacklist_categories=("Cs", "Cc"), blacklist_characters="\r", min_codepoint=32
+    ),
+    max_size=20,
+).filter(lambda s: not s.startswith("="))
+_CELL = st.one_of(
+    _TEXT,
+    st.integers(min_value=-(10**15), max_value=10**15),
+    st.decimals(
+        min_value=-(10**9), max_value=10**9, places=2, allow_nan=False, allow_infinity=False
+    ).map(float),
+    st.booleans(),
+    st.dates(min_value=dt.date(1900, 3, 1), max_value=dt.date(9999, 12, 31)),
+)
+_TABLE = st.integers(min_value=1, max_value=10).flatmap(
+    lambda width: st.lists(st.lists(_CELL, min_size=width, max_size=width), min_size=1, max_size=20)
+)
+
+
+def _expected_text(value: object) -> str:
+    return cell_text(value, "General", is_date=isinstance(value, dt.date))
+
+
+@settings(deadline=None, max_examples=60)
+@given(_TABLE)
+def test_xlsx_and_csv_give_the_same_rows(table: list[list[object]]) -> None:
+    expected = csv_bytes([[_expected_text(v) for v in row] for row in table])
+    converted = xlsx_to_csv(written(table)).csv
+    assert list(iter_rows(converted)) == list(iter_rows(expected))
+
+
+# ---- 8: performance and memory on 10,000 x 64 distinct strings (AC10; B15) ----
+
+
+def test_ten_thousand_by_sixty_four_distinct_strings(record_property: RecordProperty) -> None:
+    rnd = _rnd(11)
+    letters = "abcdefghijklmnopqrstuvwxyz"
+    count = 10_000 * 64
+    shared = [f"<si><t>{i:07d}{''.join(rnd.choices(letters, k=8))}</t></si>" for i in range(count)]
+    header = "<row>" + "".join(f'<c t="inlineStr"><is><t>c{i}</t></is></c>' for i in range(64))
+    body = [header + "</row>"]
+    for r in range(10_000):
+        body.append(
+            "<row>" + "".join(f'<c t="s"><v>{r * 64 + c}</v></c>' for c in range(64)) + "</row>"
+        )
+    data = Book(
+        sheets=[Sheet("S", "<sheetData>" + "".join(body) + "</sheetData>")], shared=shared
+    ).build()
+    sst = zipfile.ZipFile(io.BytesIO(data)).getinfo("xl/sharedStrings.xml").file_size
+    assert 18 * MiB < sst < xlsx_guard.MAX_SHARED_STRINGS_BYTES
+    seconds, peak, outcome = timed_peak(data)
+    assert isinstance(outcome, xlsx_file.XlsxConverted), outcome
+    assert outcome.row_count == 10_000
+    assert parse_upload(outcome.csv).row_count == 10_000
+    _record(record_property, seconds, peak)
+    record_property("shared_strings_mib", round(sst / MiB, 1))
+    assert seconds <= 30  # no `slow` marker exists: the CI-safe bound; the local time is printed
+    assert peak <= 200 * MiB
