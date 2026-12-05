@@ -146,6 +146,15 @@ class CheckResult(_HealthModel):
         return self
 
 
+def _refuse_duplicates(what: str, values: list[str]) -> None:
+    """Refuse a repeated key: each one maps to a UNIQUE row or a single registry entry."""
+    seen: set[str] = set()
+    for value in values:
+        if value in seen:
+            raise ValueError(f"duplicate {what} {value!r}")
+        seen.add(value)
+
+
 # ---- T2: the engine's input, the registry rows, the report and the fix request ----
 
 MAX_HEALTH_LISTING_BYTES: Final = 1024 * 1024
@@ -281,9 +290,20 @@ class EvaluateRequest(_HealthModel):
 
     @model_validator(mode="after")
     def _references(self) -> EvaluateRequest:
+        if self.listing.source != self.ref.source:
+            raise ValueError(
+                f"listing source {self.listing.source} does not match ref source {self.ref.source}"
+            )
+        _refuse_duplicates("dimension", [d.dimension for d in self.dimensions])
+        _refuse_duplicates("check", [c.check_id for c in self.checks])
+        _refuse_duplicates("finding for check", [f.check_id for f in self.deterministic_findings])
         dims = {d.dimension for d in self.dimensions}
         check_ids = {c.check_id for c in self.checks}
         for check in self.checks:
+            if check.check_id[0] != check.dimension:
+                raise ValueError(
+                    f"check {check.check_id} is filed under dimension {check.dimension}"
+                )
             if check.dimension not in dims:
                 raise ValueError(
                     f"check {check.check_id}: dimension {check.dimension} is not in dimensions"
@@ -362,7 +382,20 @@ class HealthReport(_HealthModel):
     def _rules(self) -> HealthReport:
         if (self.band == "critical") != bool(self.hard_gates):
             raise ValueError("band is critical exactly when a hard gate fails")
+        _refuse_duplicates("dimension", [d.dimension for d in self.dimensions])
+        for dim in self.dimensions:
+            for check in dim.checks:
+                if check.id[0] != dim.dimension:
+                    raise ValueError(f"check {check.id} is filed under dimension {dim.dimension}")
         checks = [check for dim in self.dimensions for check in dim.checks]
+        _refuse_duplicates("check", [check.id for check in checks])
+        _refuse_duplicates("issue_key", [issue.issue_key for issue in self.issues])
+        _refuse_duplicates("hard gate", self.hard_gates)
+        # Every hard gate is a check `fail` (TL:166-167); a stale C01/C02 is `no_data`, never a gate.
+        status_by_id = {check.id: check.status for check in checks}
+        for gate in self.hard_gates:
+            if status_by_id.get(gate) != "fail":
+                raise ValueError(f"hard gate {gate} names no failing check in the report")
         penalised: Counter[tuple[str, str | None]] = Counter(
             (item.finding_key, item.field_path)
             for check in checks
