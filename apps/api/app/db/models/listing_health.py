@@ -1,7 +1,8 @@
 """The V2 listing-health tables of revision 0042_v2_listing_health (Week 1 plan TL:449-463).
 
 Platform: `evaluation_dimensions`, `evaluation_checks` (no tenant, versioned by
-`checks_version`). Tenant: `listing_snapshots` (append-only by grant). Columns, defaults, keys and indexes mirror the revision under the same names;
+`checks_version`). Tenant: `listing_snapshots` (append-only by grant), `health_scans` and
+`health_check_results` (append-only: the `listing_health_append_only()` guard). Columns, defaults, keys and indexes mirror the revision under the same names;
 the CHECK constraints, guards, grants and RLS policies live only in `alembic/sql/0042/`."""
 
 from __future__ import annotations
@@ -20,6 +21,7 @@ from sqlalchemy import (
     LargeBinary,
     Numeric,
     PrimaryKeyConstraint,
+    SmallInteger,
     Text,
     UniqueConstraint,
     Uuid,
@@ -176,4 +178,91 @@ class ListingSnapshot(TenantScoped, Base):
     content_digest: Mapped[bytes] = mapped_column(LargeBinary)
     changes: Mapped[dict[str, Any] | None] = mapped_column(JSONB)
     fetched_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    created_at: Mapped[datetime] = created_at_column()
+
+
+class HealthScan(TenantScoped, Base):
+    """One finished listing-health scan (TL:456-457), of a draft version or of a snapshot.
+    Append-only: inserted once when the scan ends (`created_at`), never updated; the only change
+    the guard lets through is the job-retention `job_run_id` SET NULL."""
+
+    __tablename__ = "health_scans"
+    __table_args__ = (
+        PrimaryKeyConstraint("id", name=conv("pk_health_scans")),
+        anchor("health_scans"),
+        UniqueConstraint("tenant_id", "job_run_id", name=conv("uq_health_scans_job_run_id")),
+        tenant_fk("health_scans"),
+        to_row("health_scans", "listing_id", "listings"),
+        to_row("health_scans", "listing_version_id", "listing_versions"),
+        ForeignKeyConstraint(
+            ["listing_id", "listing_version_id"],
+            ["listing_versions.listing_id", "listing_versions.id"],
+            name=conv("fk_health_scans_listing_id_listing_version_id"),
+        ),
+        to_row("health_scans", "snapshot_id", "listing_snapshots"),
+        ForeignKeyConstraint(
+            ["tenant_id", "previous_scan_id"],
+            ["health_scans.tenant_id", "health_scans.id"],
+            name=conv("fk_health_scans_previous_scan_id"),
+            deferrable=True,
+            initially="IMMEDIATE",
+        ),
+        to_row("health_scans", "job_run_id", "job_runs", ondelete="SET NULL (job_run_id)"),
+        Index(conv("ix_health_scans_listing"), "tenant_id", "listing_id", text("created_at DESC")),
+        Index(
+            conv("ix_health_scans_snapshot"), "tenant_id", "snapshot_id", text("created_at DESC")
+        ),
+    )
+
+    id: Mapped[uuid.UUID] = id_column()
+    tenant_id: Mapped[uuid.UUID] = mapped_column(Uuid)
+    listing_id: Mapped[uuid.UUID | None] = mapped_column(Uuid)
+    listing_version_id: Mapped[uuid.UUID | None] = mapped_column(Uuid)
+    snapshot_id: Mapped[uuid.UUID | None] = mapped_column(Uuid)
+    reason: Mapped[str] = mapped_column(Text)
+    status: Mapped[str] = mapped_column(Text)
+    job_run_id: Mapped[uuid.UUID | None] = mapped_column(Uuid)
+    previous_scan_id: Mapped[uuid.UUID | None] = mapped_column(Uuid)
+    engine_version: Mapped[str | None] = mapped_column(Text)
+    checks_version: Mapped[int | None] = mapped_column(Integer)
+    model_versions: Mapped[dict[str, Any] | None] = mapped_column(JSONB)
+    score: Mapped[Decimal | None] = mapped_column(Numeric(5, 2))
+    band: Mapped[str | None] = mapped_column(Text)
+    coverage: Mapped[Decimal | None] = mapped_column(Numeric(5, 4))
+    confidence: Mapped[str | None] = mapped_column(Text)
+    hard_gates: Mapped[list[str]] = mapped_column(ARRAY(Text), server_default=EMPTY_TEXT_ARRAY)
+    not_measured: Mapped[list[str]] = mapped_column(ARRAY(Text), server_default=EMPTY_TEXT_ARRAY)
+    data_as_of: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    # the HealthReport document; never granted to the read roles
+    report: Mapped[dict[str, Any] | None] = mapped_column(JSONB)
+    input_digest: Mapped[bytes | None] = mapped_column(LargeBinary)
+    cost_usd: Mapped[Decimal] = mapped_column(Numeric(10, 4), server_default=text("0"))
+    created_at: Mapped[datetime] = created_at_column()
+
+
+class HealthCheckResult(TenantScoped, Base):
+    """One check's result in one scan (TL:458-459); append-only, inserted with its scan row."""
+
+    __tablename__ = "health_check_results"
+    __table_args__ = (
+        PrimaryKeyConstraint("id", name=conv("pk_health_check_results")),
+        anchor("health_check_results"),
+        UniqueConstraint(
+            "tenant_id", "scan_id", "check_id", name=conv("uq_health_check_results_scan_check")
+        ),
+        tenant_fk("health_check_results"),
+        to_row("health_check_results", "scan_id", "health_scans"),
+    )
+
+    id: Mapped[uuid.UUID] = id_column()
+    tenant_id: Mapped[uuid.UUID] = mapped_column(Uuid)
+    scan_id: Mapped[uuid.UUID] = mapped_column(Uuid)
+    check_id: Mapped[str] = mapped_column(Text)
+    dimension: Mapped[str] = mapped_column(Text)
+    result: Mapped[str] = mapped_column(Text)
+    score: Mapped[int | None] = mapped_column(SmallInteger)
+    status: Mapped[str | None] = mapped_column(Text)
+    # the EvidenceItem list; never granted to the read roles
+    evidence: Mapped[list[Any]] = mapped_column(JSONB, server_default=EMPTY_LIST)
+    source: Mapped[str] = mapped_column(Text)
     created_at: Mapped[datetime] = created_at_column()

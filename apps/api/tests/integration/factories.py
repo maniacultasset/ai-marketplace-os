@@ -617,3 +617,36 @@ def listing_snapshot(
         "fetched_at": "2026-12-07T10:00:00+05:30",
     }
     return insert(conn, "listing_snapshots", **{**defaults, **columns})  # type: ignore[no-any-return]
+
+
+def health_scan(conn: Conn, tenant_id: UUID, **columns: Any) -> UUID:
+    """An `unavailable` `manual` scan: of a fresh listing's version unless `snapshot_id` or
+    `listing_version_id` is given (a draft scan names its `listing_id` too)."""
+    values: dict[str, Any] = {
+        "tenant_id": tenant_id,
+        "reason": "manual",
+        "status": "unavailable",
+        **columns,
+    }
+    if "snapshot_id" not in values and "listing_version_id" not in values:
+        listing_id = listing(conn, tenant_id)
+        values["listing_id"] = listing_id
+        values["listing_version_id"] = version(conn, tenant_id, listing_id)
+    return insert(conn, "health_scans", **values)  # type: ignore[no-any-return]
+
+
+def health_check_result(conn: Conn, tenant_id: UUID, scan_id: UUID, **columns: Any) -> UUID:
+    """A passing code check T01 (score 85) of `scan_id`, with one draft evidence item."""
+    values: dict[str, Any] = {
+        "tenant_id": tenant_id,
+        "scan_id": scan_id,
+        "check_id": "T01",
+        "dimension": "T",
+        "result": "score",
+        "score": 85,
+        "status": "pass",
+        "source": "code",
+        "evidence": Jsonb([{"text": "The title is 120 characters.", "source_type": "kuinn_draft"}]),
+        **columns,
+    }
+    return insert(conn, "health_check_results", **values)  # type: ignore[no-any-return]

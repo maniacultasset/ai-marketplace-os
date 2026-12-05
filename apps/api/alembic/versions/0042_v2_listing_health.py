@@ -12,6 +12,11 @@ Steps, in `sql/0042/` (each an up/down pair):
    the app roles; `audit_allowlist()` gains `evaluation_checks`.
 3. `04_listing_snapshots`: what a marketplace showed for one SKU (v2-1 writes it); append-only by
    grant; the 0005 RLS template; the read roles never see its five jsonb columns.
+4. `05_health_scans`, `06_health_check_results`: one finished scan (of a draft version or of a
+   snapshot, exactly one) and its check results, SELECT and INSERT only for app_rw; the result
+   CHECK mirrors the contract's `CheckResult` rule.
+5. `07_append_only_guard`: `listing_health_append_only()` refuses UPDATE, DELETE and TRUNCATE on
+   both, except the migrator's purge or prune DELETE and the job-retention `job_run_id` SET NULL.
 
 Downgrade (local and CI only, RULES.md "No prod downgrade") runs the down files in reverse.
 
@@ -40,6 +45,9 @@ STEPS: Final = (
     "02_evaluation_checks",
     "03_platform_guards",
     "04_listing_snapshots",
+    "05_health_scans",
+    "06_health_check_results",
+    "07_append_only_guard",
 )
 
 
