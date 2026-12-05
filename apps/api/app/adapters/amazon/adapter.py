@@ -93,6 +93,7 @@ from app.adapters.base import (
     party_secrets,
 )
 from app.adapters.error_map import ErrorMapper, ListingRead, fold_read_issue, read_issue
+from app.adapters.snapshots import SnapshotRead
 from app.core.logging import get_logger
 
 log = get_logger(__name__)
@@ -750,16 +751,24 @@ class AmazonAdapter(MarketplaceAdapter):
             raw_response_digest=hashlib.sha256(response.raw).hexdigest(),
             not_buyable=not_buyable,
             product_type=_read_product_type(summary),
-            snapshot=(
-                normalise_item(
-                    response.json,
-                    marketplace_id=self._marketplace_id,
-                    secrets=self._client.used_secrets(),
-                )
-                if with_snapshot
-                else None
-            ),
+            snapshot=self._snapshot(response.json, seller_sku) if with_snapshot else None,
         )
+
+    def _snapshot(self, body: Any, seller_sku: str) -> SnapshotRead | None:
+        """The reply's snapshot (v2-1 T16). The normaliser is total; should it raise anyway, the
+        snapshot is None and one warning names the SKU and the error class (never its text,
+        which can carry the body), so no snapshot error changes the V1 read (R1-1)."""
+        try:
+            return normalise_item(
+                body, marketplace_id=self._marketplace_id, secrets=self._client.used_secrets()
+            )
+        except Exception as exc:  # logged; the V1 read must stand (R1-1)
+            log.warning(
+                "snapshot.normalise_failed",
+                seller_sku=seller_sku[:255],
+                error=type(exc).__name__,
+            )
+            return None
 
     def _read_fields(
         self, paths: Sequence[str], issues: Sequence[Any], index: Mapping[str, tuple[str, ...]]

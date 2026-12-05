@@ -16,7 +16,8 @@
   INR amount.
 - `content` (B2) from `item_name`, `bullet_point`, `product_description`, `generic_keyword` and
   `brand`: the value for this marketplace (or one naming none), NFC, trimmed, blank -> None.
-- Every string loses NUL (jsonb refuses it) and lone surrogates; non-finite numbers become null.
+- Every string loses NUL (jsonb refuses it) and lone surrogates; non-finite numbers become null,
+  and so does a container nested deeper than `MAX_DEPTH` (no RecursionError on deep bodies).
 - Each jsonb column fits `SNAPSHOT_COLUMN_MAX_TEXT`: `attributes` and `content` drop their
   largest keys, `issues` and `offers` their trailing entries, and the column is named in
   `truncated`.
@@ -36,11 +37,13 @@ from app.adapters.amazon import constants as c
 from app.adapters.error_map import scrub
 from app.adapters.snapshots import SNAPSHOT_COLUMN_MAX_TEXT, SnapshotRead, SuppressedSignal
 
-__all__ = ["MAX_ISSUES", "MAX_ISSUE_MESSAGE", "normalise_item", "offer_price"]
+__all__ = ["MAX_DEPTH", "MAX_ISSUES", "MAX_ISSUE_MESSAGE", "normalise_item", "offer_price"]
 
 MAX_ISSUES: Final = 100
 MAX_ISSUE_MESSAGE: Final = 1_000
 MAX_ASIN: Final = 64
+# nested containers `_clean` keeps; a deeper value becomes null (R1-1: never a RecursionError)
+MAX_DEPTH: Final = 64
 # the same rule as the adapter's `PRODUCT_TYPE_READ` (SI13)
 PRODUCT_TYPE_READ: Final = re.compile(r"[A-Z0-9_]{1,64}", re.ASCII)
 SEARCH_SUPPRESSED: Final = "SEARCH_SUPPRESSED"
@@ -270,19 +273,21 @@ def _text(value: str) -> str:
     return value.replace("\x00", "").encode("utf-8", "replace").decode("utf-8")
 
 
-def _clean(value: Any) -> Any:
-    """Any JSON-like value as one jsonb accepts: clean text, finite numbers, string keys."""
+def _clean(value: Any, depth: int = 1) -> Any:
+    """Any JSON-like value as one jsonb accepts: clean text, finite numbers, string keys. A
+    container nested deeper than `MAX_DEPTH` becomes null, so no body can recurse past the
+    interpreter's limit (here, in `_size` or in the jsonb encoder)."""
     if isinstance(value, str):
         return _text(value)
     if value is None or isinstance(value, bool | int):
         return value
     if isinstance(value, float):
         return value if math.isfinite(value) else None
+    if not isinstance(value, Mapping | list | tuple) or depth > MAX_DEPTH:
+        return None
     if isinstance(value, Mapping):
-        return {_text(str(k)): _clean(v) for k, v in value.items()}
-    if isinstance(value, list | tuple):
-        return [_clean(v) for v in value]
-    return None
+        return {_text(str(k)): _clean(v, depth + 1) for k, v in value.items()}
+    return [_clean(v, depth + 1) for v in value]
 
 
 def _size(value: Any) -> int:
