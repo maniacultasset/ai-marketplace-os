@@ -44424,7 +44424,7 @@
     },
     "/api/v1/listing-health/scans": {
       "get": {
-        "description": "Scan history, newest first (v2-3).",
+        "description": "Finished scans, newest first; `listing_id` also lists the scans of its snapshots. A scan\nstill queued or running is read with `GET /listing-health/scans/{scan_id}`.",
         "operationId": "listing_health_scans_list",
         "parameters": [
           {
@@ -44829,7 +44829,7 @@
         "x-mkos-action": "tenant:read"
       },
       "post": {
-        "description": "Scan one listing or a selection (v2-3).",
+        "description": "Scan one listing or a selection (up to 200). A Kuinn listing is scanned as its latest\nmarketplace snapshot when it has one, else as its current draft. 202 names one scan per\ntarget, in request order (`queued`; a scan already queued or running for a target is\nreturned, not queued again). Poll `GET /listing-health/scans/{scan_id}`.",
         "operationId": "listing_health_scans_create",
         "parameters": [
           {
@@ -44993,6 +44993,44 @@
             },
             "description": "Permission denied. Codes: `PERMISSION_DENIED`."
           },
+          "404": {
+            "content": {
+              "application/json": {
+                "example": {
+                  "error": {
+                    "correlation_id": "req-example-0001",
+                    "error_report": {
+                      "attempts_used": 0,
+                      "error_code": "NOT_FOUND",
+                      "errors": [
+                        {
+                          "auto_fixable": false,
+                          "error_code": "NOT_FOUND",
+                          "field": "request",
+                          "message": "Not found.",
+                          "retryable": false,
+                          "severity": "error",
+                          "source": "system"
+                        }
+                      ],
+                      "max_attempts": 3,
+                      "request_id": "req-example-0001",
+                      "retryable": false,
+                      "schema_version": "3.0.0",
+                      "status": "failed"
+                    },
+                    "message": "Not found.",
+                    "status": 404,
+                    "type": "NOT_FOUND"
+                  }
+                },
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Not found. Codes: `NOT_FOUND`."
+          },
           "409": {
             "content": {
               "application/json": {
@@ -45114,7 +45152,7 @@
                 }
               }
             },
-            "description": "Request validation failed. Codes: `VALIDATION_FAILED`."
+            "description": "Request validation failed. Codes: `VALIDATION_FAILED`, `BATCH_TOO_LARGE`."
           },
           "429": {
             "content": {
@@ -45293,7 +45331,7 @@
     },
     "/api/v1/listing-health/scans/{scan_id}": {
       "get": {
-        "description": "One scan and its report. Until v2-3: the fixture report under `scan_id` while Listing\nHealth is on for the caller's tenant; 501 while it is off.",
+        "description": "One scan and, once `succeeded`, its health report (`agent_runs` left out).",
         "operationId": "listing_health_scans_get",
         "parameters": [
           {
@@ -45745,6 +45783,44 @@
               }
             },
             "description": "Authentication required. Codes: `UNAUTHENTICATED`."
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "example": {
+                  "error": {
+                    "correlation_id": "req-example-0001",
+                    "error_report": {
+                      "attempts_used": 0,
+                      "error_code": "NOT_FOUND",
+                      "errors": [
+                        {
+                          "auto_fixable": false,
+                          "error_code": "NOT_FOUND",
+                          "field": "request",
+                          "message": "Not found.",
+                          "retryable": false,
+                          "severity": "error",
+                          "source": "system"
+                        }
+                      ],
+                      "max_attempts": 3,
+                      "request_id": "req-example-0001",
+                      "retryable": false,
+                      "schema_version": "3.0.0",
+                      "status": "failed"
+                    },
+                    "message": "Not found.",
+                    "status": 404,
+                    "type": "NOT_FOUND"
+                  }
+                },
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Not found. Codes: `NOT_FOUND`."
           },
           "413": {
             "content": {

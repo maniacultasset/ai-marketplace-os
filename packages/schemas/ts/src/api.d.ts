@@ -1662,13 +1662,17 @@ export interface paths {
         };
         /**
          * Scan history, newest first
-         * @description Scan history, newest first (v2-3).
+         * @description Finished scans, newest first; `listing_id` also lists the scans of its snapshots. A scan
+         *     still queued or running is read with `GET /listing-health/scans/{scan_id}`.
          */
         get: operations["listing_health_scans_list"];
         put?: never;
         /**
          * Scan one listing or a selection
-         * @description Scan one listing or a selection (v2-3).
+         * @description Scan one listing or a selection (up to 200). A Kuinn listing is scanned as its latest
+         *     marketplace snapshot when it has one, else as its current draft. 202 names one scan per
+         *     target, in request order (`queued`; a scan already queued or running for a target is
+         *     returned, not queued again). Poll `GET /listing-health/scans/{scan_id}`.
          */
         post: operations["listing_health_scans_create"];
         delete?: never;
@@ -1686,8 +1690,7 @@ export interface paths {
         };
         /**
          * One scan and its health report
-         * @description One scan and its report. Until v2-3: the fixture report under `scan_id` while Listing
-         *     Health is on for the caller's tenant; 501 while it is off.
+         * @description One scan and, once `succeeded`, its health report (`agent_runs` left out).
          */
         get: operations["listing_health_scans_get"];
         put?: never;
@@ -35833,6 +35836,45 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorEnvelope"];
                 };
             };
+            /** @description Not found. Codes: `NOT_FOUND`. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    /**
+                     * @example {
+                     *       "error": {
+                     *         "correlation_id": "req-example-0001",
+                     *         "error_report": {
+                     *           "attempts_used": 0,
+                     *           "error_code": "NOT_FOUND",
+                     *           "errors": [
+                     *             {
+                     *               "auto_fixable": false,
+                     *               "error_code": "NOT_FOUND",
+                     *               "field": "request",
+                     *               "message": "Not found.",
+                     *               "retryable": false,
+                     *               "severity": "error",
+                     *               "source": "system"
+                     *             }
+                     *           ],
+                     *           "max_attempts": 3,
+                     *           "request_id": "req-example-0001",
+                     *           "retryable": false,
+                     *           "schema_version": "3.0.0",
+                     *           "status": "failed"
+                     *         },
+                     *         "message": "Not found.",
+                     *         "status": 404,
+                     *         "type": "NOT_FOUND"
+                     *       }
+                     *     }
+                     */
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
             /** @description The request conflicts with the current state. Codes: `IDEMPOTENCY_KEY_REUSED`. */
             409: {
                 headers: {
@@ -35911,7 +35953,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorEnvelope"];
                 };
             };
-            /** @description Request validation failed. Codes: `VALIDATION_FAILED`. */
+            /** @description Request validation failed. Codes: `VALIDATION_FAILED`, `BATCH_TOO_LARGE`. */
             422: {
                 headers: {
                     [name: string]: unknown;
@@ -36568,6 +36610,45 @@ export interface operations {
                      *         "message": "Authentication required.",
                      *         "status": 401,
                      *         "type": "UNAUTHENTICATED"
+                     *       }
+                     *     }
+                     */
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Not found. Codes: `NOT_FOUND`. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    /**
+                     * @example {
+                     *       "error": {
+                     *         "correlation_id": "req-example-0001",
+                     *         "error_report": {
+                     *           "attempts_used": 0,
+                     *           "error_code": "NOT_FOUND",
+                     *           "errors": [
+                     *             {
+                     *               "auto_fixable": false,
+                     *               "error_code": "NOT_FOUND",
+                     *               "field": "request",
+                     *               "message": "Not found.",
+                     *               "retryable": false,
+                     *               "severity": "error",
+                     *               "source": "system"
+                     *             }
+                     *           ],
+                     *           "max_attempts": 3,
+                     *           "request_id": "req-example-0001",
+                     *           "retryable": false,
+                     *           "schema_version": "3.0.0",
+                     *           "status": "failed"
+                     *         },
+                     *         "message": "Not found.",
+                     *         "status": 404,
+                     *         "type": "NOT_FOUND"
                      *       }
                      *     }
                      */
