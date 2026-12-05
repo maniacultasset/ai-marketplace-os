@@ -459,7 +459,7 @@ def test_shared_strings_count_sees_prefixed_and_split_tags(
 def test_styles_bytes_cap() -> None:
     cap = xlsx_guard.MAX_STYLES_BYTES
     head = STYLES.encode()[: -len("</styleSheet>")]
-    body = head + filler(cap + 1 - len(head) - len(b"</styleSheet>")) + b"</styleSheet>"
+    body = head + xml_filler(cap + 1 - len(head) - len(b"</styleSheet>")) + b"</styleSheet>"
     assert refusal(with_replaced("xl/styles.xml", body)) == xlsx_guard.STYLES_BYTES
     check_container(with_replaced("xl/styles.xml", body[:-14] + b"</styleSheet>"))
 
@@ -481,7 +481,7 @@ def test_shared_strings_caps_guard_must_fail(
 def test_styles_cap_guard_must_fail(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(xlsx_guard, "MAX_STYLES_BYTES", 64 * MiB)
     head = STYLES.encode()[: -len("</styleSheet>")]
-    body = head + filler(4 * MiB + 1 - len(head) - 13) + b"</styleSheet>"
+    body = head + xml_filler(4 * MiB + 1 - len(head) - 13) + b"</styleSheet>"
     check_container(with_replaced("xl/styles.xml", body))
 
 

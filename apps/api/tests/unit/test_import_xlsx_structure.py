@@ -131,21 +131,35 @@ def test_elements_per_row_at_cap_pass_and_one_over_refused() -> None:
     assert guard_message(row(noisy("<x/>", cap + 1))) == xlsx_guard.ROW_ELEMENTS
 
 
-def test_sheet_linked_through_an_unknown_rel_type_is_counted() -> None:
+@pytest.mark.parametrize(
+    "rel_type",
+    [
+        "http://example.com/not-a-worksheet",
+        "http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles",
+        "http://schemas.openxmlformats.org/officeDocument/2006/relationships/sharedStrings",
+    ],
+    ids=["unknown", "styles", "sharedStrings"],
+)
+def test_sheet_linked_through_another_rel_type_is_counted(rel_type: str) -> None:
     # openpyxl opens `<sheet r:id>`'s target whatever the rel's Type says (D-16)
     def linked(count: int) -> bytes:
-        parts = Book(sheets=[Sheet("S", f"<sheetData><row>{'<c/>' * count}</row></sheetData>")])
-        found = parts.parts()
-        found["[Content_Types].xml"] = found["[Content_Types].xml"].replace(
+        parts = Book(
+            sheets=[Sheet("S", noisy_row(count))],
+            styles=False,
+        ).parts()
+        parts["[Content_Types].xml"] = parts["[Content_Types].xml"].replace(
             b'<Override PartName="/xl/worksheets/sheet1.xml"', b'<Override PartName="/xl/w.xml"'
         )
-        found["xl/_rels/workbook.xml.rels"] = relationships(
-            [("http://example.com/not-a-worksheet", "worksheets/sheet1.xml")]
-        )
-        return zip_parts(found)
+        parts["xl/_rels/workbook.xml.rels"] = relationships([(rel_type, "worksheets/sheet1.xml")])
+        return zip_parts(parts)
 
     assert guard_message(linked(CAP)) is None
+    assert xlsx_to_csv(linked(CAP)).sheet == "S"  # openpyxl really reads the part as a sheet
     assert guard_message(linked(CAP + 1)) == xlsx_guard.ROW_CELLS
+
+
+def noisy_row(count: int) -> str:
+    return f'<sheetData><row r="1">{noisy("<c/>", count)}</row></sheetData>'
 
 
 def test_one_row_of_duplicate_cells_stays_under_the_memory_bound() -> None:

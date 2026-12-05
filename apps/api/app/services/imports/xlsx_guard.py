@@ -381,19 +381,13 @@ class _Scanner:
                 self.cap, self.cap_message = MAX_STYLES_BYTES, STYLES_BYTES
             elif self.name in roles.sheets:
                 self.cap, self.cap_message = MAX_WORKSHEET_BYTES, SHEET_BYTES
-        # openpyxl opens any internal target of the workbook rels as a sheet (D-16)
+        # openpyxl opens any internal target of the workbook rels as a sheet, whatever the rel's
+        # Type (D-16), so every one without the shared-strings pass gets the worksheet pass
         if (
             roles is not None
             and self.text
             and self.structure is None
-            and (
-                self.name in roles.sheets
-                or (
-                    self.name in roles.linked
-                    and self.name not in roles.shared_strings
-                    and self.name not in roles.styles
-                )
-            )
+            and (self.name in roles.sheets or self.name in roles.linked)
         ):
             self.structure = _Structure()
         self.size = 0
