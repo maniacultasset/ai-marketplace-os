@@ -268,3 +268,13 @@ def test_millions_of_inline_pieces_stay_under_the_memory_bound() -> None:
     rss = peak_rss(data, timeout=300)
     assert rss.growth <= BOUND, f"growth {rss.growth / MiB:.0f} MiB, outcome {rss.outcome}"
     assert rss.outcome == xlsx_reader.TOO_LARGE_CSV
+
+
+def test_styles_full_of_max_length_bracket_codes_parse_fast() -> None:
+    # F27/F30 re-check: at the 255-character cap, a 4 MiB styles part of distinct unclosed-bracket
+    # codes, each referenced by a cell format, costs well under a second of date checks
+    count = 13_000
+    data = _styled_book(_styles(*["[" * 254 + "d"] * count), "<sheetData/>")
+    start = time.perf_counter()
+    assert xlsx_to_csv(data).sheet == "S"
+    assert time.perf_counter() - start < 5
