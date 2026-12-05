@@ -1,0 +1,31 @@
+{
+  "sku": "KURTA-NAVY-M",
+  "summaries": [
+    {
+      "marketplaceId": "A21TJRUUN4KGV",
+      "asin": "B0FIXTURE1",
+      "productType": "KURTA",
+      "status": ["BUYABLE", "DISCOVERABLE"]
+    }
+  ],
+  "attributes": {
+    "item_name": [{"value": "Navy Cotton Kurta for Women", "marketplace_id": "A21TJRUUN4KGV"}],
+    "bullet_point": [
+      {"value": "100% cotton, breathable for daily wear", "marketplace_id": "A21TJRUUN4KGV"},
+      {"value": "Hand block printed in Jaipur", "marketplace_id": "A21TJRUUN4KGV"}
+    ],
+    "product_description": [{"value": "A straight-cut navy kurta.", "marketplace_id": "A21TJRUUN4KGV"}],
+    "generic_keyword": [{"value": "kurta cotton  navy kurta", "marketplace_id": "A21TJRUUN4KGV"}],
+    "brand": [{"value": "Test Brand", "marketplace_id": "A21TJRUUN4KGV"}],
+    "color": [{"value": "Navy", "marketplace_id": "A21TJRUUN4KGV"}],
+    "fabric_type": [{"value": "Cotton", "marketplace_id": "A21TJRUUN4KGV"}],
+    "main_product_image_locator": [{"media_location": "https://example.invalid/a.jpg", "marketplace_id": "A21TJRUUN4KGV"}],
+    "purchasable_offer": [{"currency": "INR", "our_price": [{"schedule": [{"value_with_tax": 499}]}], "marketplace_id": "A21TJRUUN4KGV"}],
+    "item_package_weight": [{"unit": "grams", "value": 250}],
+    "made_up_attribute": [{"value": "unmapped"}]
+  },
+  "issues": [],
+  "offers": [
+    {"marketplaceId": "A21TJRUUN4KGV", "offerType": "B2C", "price": {"currencyCode": "INR", "amount": "499.00"}}
+  ]
+}

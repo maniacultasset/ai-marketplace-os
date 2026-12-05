@@ -16,10 +16,12 @@ names a marketplace field (invariant 4). Stdlib only: the status sync may import
 from __future__ import annotations
 
 from dataclasses import dataclass, field
+from datetime import datetime
 from decimal import Decimal
 from typing import Any, Final, Literal
+from uuid import UUID
 
-__all__ = ["SNAPSHOT_COLUMN_MAX_TEXT", "SnapshotRead", "SuppressedSignal"]
+__all__ = ["SNAPSHOT_COLUMN_MAX_TEXT", "SnapshotRead", "SnapshotRow", "SuppressedSignal"]
 
 SuppressedSignal = Literal["search_suppressed", "listing_suppressed", "buyable_not_discoverable"]
 
@@ -47,3 +49,19 @@ class SnapshotRead:
     content: dict[str, Any]
     digest_basis: dict[str, Any]
     truncated: tuple[str, ...] = field(default=())
+
+
+@dataclass(frozen=True, slots=True)
+class SnapshotRow:
+    """v2-1 T29/T30: a stored `listing_snapshots` row as the listing-health builder reads it.
+    `price` is the row's offer price as the marketplace's normaliser picks it
+    (`app.adapters.registry.snapshot_price`); `listing_id` None means not in Kuinn."""
+
+    id: UUID
+    listing_id: UUID | None
+    marketplace: str
+    product_type: str | None
+    content: dict[str, Any]
+    attributes: dict[str, Any]
+    price: Decimal | None
+    fetched_at: datetime
