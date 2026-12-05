@@ -9,7 +9,7 @@ error can change the V1 read.
   only, never the SKU),
   and the read is the V1 read.
 
-Moved from docs/plans/v2-1/repro/test_normaliser_never_raises_repro.py."""
+Moved from the v2-1 fix round repro."""
 
 from __future__ import annotations
 
