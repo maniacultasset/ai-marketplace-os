@@ -1,4 +1,4 @@
-"""Independent attacks on the XLSX guard and reader (v2-2 T2-T4; AC7, AC9, AC11, B13).
+"""Independent attacks on the XLSX reader (v2-2 T2-T4; AC7, AC9, AC11, B13).
 
 Cases the implementer's files do not cover: other zip compression methods, row and cell
 references that disagree or are missing, a duration and an overflowing number read through the
@@ -12,11 +12,11 @@ import zipfile
 import pytest
 from app.services.imports.csv_file import ImportFileError, iter_rows
 from app.services.imports.xlsx_cells import DURATION
-from app.services.imports.xlsx_file import xlsx_to_csv
-from app.services.imports.xlsx_guard import DTD, RATIO, check_container
+from app.services.imports.xlsx_reader import DTD, RATIO, xlsx_to_csv
 from tests.support.xlsx_books import MAIN_NS, STYLES, XML_DECL, Book, Sheet, cell_xml, zip_parts
 
 COMPRESSIONS = [zipfile.ZIP_BZIP2, zipfile.ZIP_LZMA]
+MiB = 1024 * 1024
 
 
 def _message(error: pytest.ExceptionInfo[ImportFileError]) -> tuple[str, str]:
@@ -37,16 +37,17 @@ def test_other_compression_methods_still_get_the_dtd_scan(compression: int) -> N
         "</worksheet>"
     ).encode()
     with pytest.raises(ImportFileError) as error:
-        check_container(zip_parts(parts, compression))
+        xlsx_to_csv(zip_parts(parts, compression))
     assert _message(error) == ("file.row", DTD)
 
 
 @pytest.mark.parametrize("compression", COMPRESSIONS)
 def test_other_compression_methods_still_get_the_ratio_cap(compression: int) -> None:
     parts = Book().parts()
-    parts["docProps/pad.xml"] = b"<a>" + b" " * (4 * 1024 * 1024) + b"</a>"
+    head = f'<worksheet xmlns="{MAIN_NS}"><sheetData/>'.encode()
+    parts["xl/worksheets/sheet1.xml"] = XML_DECL.encode() + head + b"<x/>" * MiB + b"</worksheet>"
     with pytest.raises(ImportFileError) as error:
-        check_container(zip_parts(parts, compression))
+        xlsx_to_csv(zip_parts(parts, compression))
     assert _message(error) == ("file.row", RATIO)
 
 

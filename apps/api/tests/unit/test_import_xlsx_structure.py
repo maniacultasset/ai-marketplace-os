@@ -1,32 +1,34 @@
-"""v2-2 round 1 fixes (B15): the guard's streaming counts of what openpyxl builds whole.
+"""v2-2 T2/T4/T5 (B13, B15; reader switch, VD answer 19): the XLSX reader's streaming checks.
 
-openpyxl's read-only reader builds a whole `<row>` (and a whole `<si>`) before the reader's own
-caps see it, and parses some package parts whole. These tests check the guard counts and bounds
-them before openpyxl runs. Each refusal is asserted on the guard's own message.
+The reader never builds a tree: it reads the sheet and the shared strings tag by tag with expat
+and checks every cap on the start tag, before a row is padded or a gap filled. These tests hold
+the caps at their edges and replay every hostile fixture from the openpyxl rounds (the repros of
+rounds 1-4 in `docs/plans/v2-2/repro/`, moved here), each now refused or read within the 200 MiB
+bound (B15). In-process peaks are `tracemalloc` (it sees expat's buffers too); the large
+legitimate fixtures measure peak RSS in a fresh process (`test_import_xlsx.py` part 2).
 """
 
 from __future__ import annotations
 
 import io
+import itertools
 import os
+import string
 import tracemalloc
+import zipfile
 from collections.abc import Callable
 
 import pytest
-from app.services.imports import xlsx_guard
+from app.services.imports import xlsx_reader
 from app.services.imports.csv_file import ImportFileError
-from app.services.imports.xlsx_file import xlsx_to_csv
-from app.services.imports.xlsx_guard import check_container
+from app.services.imports.xlsx_reader import xlsx_to_csv
 from tests.support.xlsx_books import (
-    CHART_SHEET_TYPE,
     MAIN_NS,
     REL_TYPE,
-    SHEET_TYPE,
-    SST_TYPE,
-    STYLES_TYPE,
     XML_DECL,
     Book,
     Sheet,
+    cell_xml,
     relationships,
     rows_xml,
     zip_parts,
@@ -34,17 +36,17 @@ from tests.support.xlsx_books import (
 
 MiB = 1024 * 1024
 PEAK = 200 * MiB  # B15
+CELL = '<c r="A1" t="inlineStr"><is><t>a</t></is></c>'
 
 
-def guard_message(data: bytes) -> str | None:
-    """The guard's refusal message, or None when it passes the file."""
+def outcome(data: bytes, sheet_name: str | None = None) -> bytes | str:
+    """The CSV bytes, or the refusal message."""
     try:
-        check_container(data)
+        return xlsx_to_csv(data, sheet_name).csv
     except ImportFileError as error:
         message = error.report.errors[0].message
-        assert message in xlsx_guard.MESSAGES
+        assert message in xlsx_reader.MESSAGES
         return message
-    return None
 
 
 def sheet(data: str) -> bytes:
@@ -62,214 +64,131 @@ def noisy(unit: str, count: int, every: int = 40) -> str:
     return noise + unit * rest
 
 
-def peak_of(data: bytes) -> tuple[int, str]:
+def peak_of(data: bytes) -> tuple[int, bytes | str]:
     tracemalloc.start()
     try:
-        try:
-            xlsx_to_csv(data)
-            outcome = "accepted"
-        except ImportFileError as error:
-            outcome = error.report.errors[0].message
-        return tracemalloc.get_traced_memory()[1], outcome
+        result = outcome(data)
+        return tracemalloc.get_traced_memory()[1], result
     finally:
         tracemalloc.stop()
 
 
-# ---- F0, F3, F6: cells per row and per sheet, counted before openpyxl builds a row ----
+# ---- columns and cells, on the start tag ----
 
-CAP = xlsx_guard.MAX_SHEET_COLUMNS
-
-
-@pytest.mark.parametrize(
-    "cell", ["<c/>", '<c r="A1"/>', '<c r="A1" t="inlineStr"><is><t>a</t></is></c>']
-)
-def test_cells_per_row_at_cap_pass_and_one_over_refused(cell: str) -> None:
-    assert guard_message(row(noisy(cell, CAP))) is None
-    assert guard_message(row(noisy(cell, CAP + 1))) == xlsx_guard.ROW_CELLS
+COLUMNS = xlsx_reader.MAX_SHEET_COLUMNS
 
 
-def test_prefixed_namespace_row_is_counted() -> None:
-    def prefixed(count: int) -> bytes:
-        body = f'<x:sheetData xmlns:x="{MAIN_NS}"><x:row>{"<x:c/>" * count}</x:row></x:sheetData>'
-        return sheet(body)
-
-    assert guard_message(prefixed(CAP)) is None
-    assert guard_message(prefixed(CAP + 1)) == xlsx_guard.ROW_CELLS
+def test_cells_per_row_at_cap_pass_and_one_over_refused() -> None:
+    assert outcome(row("<c/>" * COLUMNS)) == b"," * (COLUMNS - 1) + b"\r\n"
+    assert outcome(row("<c/>" * (COLUMNS + 1))) == xlsx_reader.TOO_MANY_COLUMNS
 
 
-@pytest.mark.parametrize(
-    "splitter",
-    [
-        "<!--</row><row>-->",  # a row tag inside a comment
-        "<![CDATA[</row><row>]]>",  # inside CDATA
-        "<row/>",  # a row nested in the row
-        '<f:row xmlns:f="urn:other"/>',  # a row in another namespace
-        "<?row x?>",  # a processing instruction
-    ],
-)
-def test_row_count_is_not_reset_by_a_fake_row(splitter: str) -> None:
-    half = "<c/>" * (CAP // 2 + 1)
-    assert guard_message(row(half + splitter + half)) == xlsx_guard.ROW_CELLS
+def test_column_cap_guard_must_fail(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(xlsx_reader, "MAX_SHEET_COLUMNS", 10 * COLUMNS)
+    assert outcome(row("<c/>" * (COLUMNS + 1))) == b"," * COLUMNS + b"\r\n"
 
 
-def test_cells_outside_rows_do_not_count_as_a_row() -> None:
-    # rows separated properly each get their own count
-    body = "".join(f"<row>{'<c/>' * CAP}</row>" for _ in range(3))
-    assert guard_message(sheet(f"<sheetData>{body}</sheetData>")) is None
+def test_prefixed_main_namespace_is_read() -> None:
+    data = (
+        XML_DECL + f'<x:worksheet xmlns:x="{MAIN_NS}"><x:sheetData><x:row r="1">'
+        '<x:c r="A1" t="inlineStr"><x:is><x:t>p</x:t></x:is></x:c></x:row></x:sheetData>'
+        "</x:worksheet>"
+    ).encode()
+    parts = Book().parts()
+    parts["xl/worksheets/sheet1.xml"] = data
+    assert outcome(zip_parts(parts)) == b"p\r\n"
+
+
+def test_foreign_namespace_rows_and_cells_are_not_read() -> None:
+    foreign = '<f:row xmlns:f="urn:x" r="2"><f:c r="A2"><f:v>1</f:v></f:c></f:row>'
+    data = f'<sheetData><row r="1">{CELL}<f:c xmlns:f="urn:x"/></row>{foreign}</sheetData>'
+    assert outcome(sheet(data)) == b"a\r\n"
+
+
+def test_row_children_that_are_not_cells_are_never_read_as_cells(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # moved from repro r9 (round 2): openpyxl read every row child as a cell, the guard counted
+    # only `<c>`; the reader reads only `<c>`, so there is nothing left to disagree about
+    monkeypatch.setattr(xlsx_reader, "MAX_SHEET_COLUMNS", 2)
+    cells = '<x r="A1"><v>1</v></x><x r="B1"><v>2</v></x><x r="C1"><v>3</v></x>'
+    assert outcome(row(cells)) == b"\r\n"
+    real = '<c r="A1"><v>1</v></c><c r="B1"><v>2</v></c><c r="C1"><v>3</v></c>'
+    assert outcome(row(real)) == xlsx_reader.TOO_MANY_COLUMNS
 
 
 def test_sheet_cell_cap_at_cap_and_one_over(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(xlsx_guard, "MAX_SHEET_CELLS", 10)
-    assert (
-        guard_message(
-            sheet(f"<sheetData><row>{'<c/>' * 5}</row><row>{'<c/>' * 5}</row></sheetData>")
-        )
-        is None
+    monkeypatch.setattr(xlsx_reader, "MAX_SHEET_CELLS", 10)
+    rows = "".join(f'<row r="{r}"><c r="E{r}"/></row>' for r in (1, 2))
+    assert outcome(sheet(f"<sheetData>{rows}</sheetData>")) == b",,,,\r\n,,,,\r\n"
+    over = rows + '<row r="3"><c r="A3"/></row>'
+    assert outcome(sheet(f"<sheetData>{over}</sheetData>")) == xlsx_reader.TOO_MANY_CELLS
+
+
+def test_cell_cap_counts_padding_before_it_is_built(monkeypatch: pytest.MonkeyPatch) -> None:
+    # one far cell is refused on its start tag, before the row is padded out to it
+    monkeypatch.setattr(xlsx_reader, "MAX_SHEET_CELLS", 100)
+    assert outcome(row('<c r="CW1"/>')) == xlsx_reader.TOO_MANY_CELLS  # column 101
+
+
+# ---- rows and cells out of order (moved from repros r4 and r5, round 1) ----
+
+
+def test_r4_rows_out_of_order_are_refused() -> None:
+    data = (
+        f'<sheetData><row r="1">{cell_xml(1, 1, "h")}</row>'
+        f'<row r="5">{cell_xml(5, 1, "five")}</row>'
+        f'<row r="3">{cell_xml(3, 1, "three")}</row></sheetData>'
     )
-    assert (
-        guard_message(
-            sheet(f"<sheetData><row>{'<c/>' * 5}</row><row>{'<c/>' * 6}</row></sheetData>")
-        )
-        == xlsx_guard.SHEET_CELLS
-    )
+    assert outcome(sheet(data)) == xlsx_reader.ORDER
 
 
-def test_row_cell_cap_guard_must_fail(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(xlsx_guard, "MAX_SHEET_COLUMNS", 10**9)
-    assert guard_message(row('<c r="A1"/>' * (CAP + 1))) is None
-
-
-def test_elements_per_row_at_cap_pass_and_one_over_refused() -> None:
-    cap = xlsx_guard.MAX_ROW_ELEMENTS
-    assert guard_message(row(noisy("<x/>", cap))) is None
-    assert guard_message(row(noisy("<x/>", cap + 1))) == xlsx_guard.ROW_ELEMENTS
+def test_r5_cells_out_of_order_are_refused() -> None:
+    data = f'<sheetData><row r="1">{cell_xml(1, 3, "C")}{cell_xml(1, 1, "A")}</row></sheetData>'
+    assert outcome(sheet(data)) == xlsx_reader.ORDER
 
 
 @pytest.mark.parametrize(
-    "rel_type",
+    "data",
     [
-        "http://example.com/not-a-worksheet",
-        "http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles",
-        "http://schemas.openxmlformats.org/officeDocument/2006/relationships/sharedStrings",
+        '<sheetData><row r="1"/><row r="1"/></sheetData>',
+        '<sheetData><row r="1"><c r="A1"/><c r="A1"/></row></sheetData>',
+        '<sheetData><row r="2"/><row r="1"/></sheetData>',
+        '<sheetData><row r="1"><c r="B1"/><c/><c r="B1"/></row></sheetData>',
     ],
-    ids=["unknown", "styles", "sharedStrings"],
+    ids=["row-repeated", "cell-repeated", "row-backwards", "cell-backwards-after-unreferenced"],
 )
-def test_sheet_linked_through_another_rel_type_is_counted(rel_type: str) -> None:
-    # openpyxl opens `<sheet r:id>`'s target whatever the rel's Type says (D-16)
-    def linked(count: int) -> bytes:
-        parts = Book(
-            sheets=[Sheet("S", noisy_row(count))],
-            styles=False,
-        ).parts()
-        parts["[Content_Types].xml"] = parts["[Content_Types].xml"].replace(
-            b'<Override PartName="/xl/worksheets/sheet1.xml"', b'<Override PartName="/xl/w.xml"'
-        )
-        parts["xl/_rels/workbook.xml.rels"] = relationships([(rel_type, "worksheets/sheet1.xml")])
-        return zip_parts(parts)
-
-    assert guard_message(linked(CAP)) is None
-    assert xlsx_to_csv(linked(CAP)).sheet == "S"  # openpyxl really reads the part as a sheet
-    assert guard_message(linked(CAP + 1)) == xlsx_guard.ROW_CELLS
+def test_repeated_or_backwards_rows_and_cells_are_refused(data: str) -> None:
+    assert outcome(sheet(data)) == xlsx_reader.ORDER
 
 
-def noisy_row(count: int) -> str:
-    return f'<sheetData><row r="1">{noisy("<c/>", count)}</row></sheetData>'
+def test_order_guard_must_fail(monkeypatch: pytest.MonkeyPatch) -> None:
+    # without the order check a backwards row would be written in the wrong place
+    data = f'<sheetData><row r="2">{cell_xml(2, 1, "b")}</row><row r="1">{cell_xml(1, 1, "a")}</row></sheetData>'
+    real = xlsx_reader._Sheet._row
+
+    def no_order(self: xlsx_reader._Sheet, attrs: list[str]) -> None:
+        self.row_number = 0
+        real(self, attrs)
+
+    monkeypatch.setattr(xlsx_reader._Sheet, "_row", no_order)
+    assert outcome(sheet(data)) != xlsx_reader.ORDER
 
 
-def test_one_row_of_duplicate_cells_stays_under_the_memory_bound() -> None:
-    # moved from repro test_r1: 1.2M `<c r="A1"/>` in one row was accepted at a 646 MiB peak
-    peak, outcome = peak_of(row(noisy('<c r="A1"/>', 1_200_000)))
-    assert outcome == xlsx_guard.ROW_CELLS
-    assert peak <= PEAK, f"peak {peak / MiB:.0f} MiB"
+def test_row_cap_is_checked_on_the_start_tag() -> None:
+    cap = xlsx_reader.MAX_SHEET_ROWS
+    assert outcome(sheet(f'<sheetData><row r="{cap + 1}"/></sheetData>')) == (
+        xlsx_reader.TOO_MANY_ROWS
+    )
+    unnumbered = "<sheetData>" + noisy("<row/>", cap + 1) + "</sheetData>"
+    assert outcome(sheet(unnumbered)) == xlsx_reader.TOO_MANY_ROWS
+    at_cap = "<sheetData>" + noisy("<row/>", cap) + "</sheetData>"
+    assert outcome(sheet(at_cap)) == b"\r\n" * cap
 
 
-# ---- F2: the shared-strings count sees every namespace prefix ----
+# ---- text nodes and tags ----
 
-
-def _sst(prefix: str, count: int) -> bytes:
-    p = prefix
-    sst = (
-        XML_DECL
-        + f'<{p}:sst xmlns:{p}="{MAIN_NS}">'
-        + f"<{p}:si><{p}:t>v</{p}:t></{p}:si>" * count
-        + f"</{p}:sst>"
-    ).encode()
-    parts = Book(
-        sheets=[Sheet("S", '<sheetData><row r="1"><c r="A1" t="s"><v>0</v></c></row></sheetData>')],
-        shared=["<si><t>a</t></si>"],
-    ).parts()
-    parts["xl/sharedStrings.xml"] = sst
-    return zip_parts(parts)
-
-
-@pytest.mark.parametrize("prefix", ["é", "p" * 70, "x"])
-def test_shared_string_count_cap_sees_any_prefix(
-    monkeypatch: pytest.MonkeyPatch, prefix: str
-) -> None:
-    # moved from repro test_r3: `é:si` and a 70-character prefix were not counted
-    monkeypatch.setattr(xlsx_guard, "MAX_SHARED_STRINGS", 3)
-    assert guard_message(_sst(prefix, 3)) is None
-    assert guard_message(_sst(prefix, 4)) == xlsx_guard.SST_COUNT
-
-
-# ---- F7: rich-text runs per string, elements per shared string ----
-
-RUNS = xlsx_guard.MAX_RUNS
-RUN = "<r><t>a</t></r>"
-
-
-def _shared(body: str) -> bytes:
-    return Book(
-        sheets=[Sheet("S", '<sheetData><row r="1"><c r="A1" t="s"><v>0</v></c></row></sheetData>')],
-        shared=[f"<si>{body}</si>"],
-    ).build()
-
-
-def _inline(body: str) -> bytes:
-    return row(f'<c r="A1" t="inlineStr"><is>{body}</is></c>')
-
-
-@pytest.mark.parametrize("build", [_shared, _inline], ids=["shared", "inline"])
-def test_runs_per_string_at_cap_pass_and_one_over_refused(build: Callable[[str], bytes]) -> None:
-    assert guard_message(build(noisy(RUN, RUNS))) is None
-    assert guard_message(build(noisy(RUN, RUNS + 1))) == xlsx_guard.RUNS
-
-
-@pytest.mark.parametrize("splitter", ["<!--</si><si>-->", "<si/>", '<f:si xmlns:f="urn:x"/>'])
-def test_run_count_is_not_reset_by_a_fake_string(splitter: str) -> None:
-    half = RUN * (RUNS // 2 + 1)
-    assert guard_message(_shared(half + splitter + half)) == xlsx_guard.RUNS
-
-
-def test_runs_in_separate_strings_count_separately() -> None:
-    data = Book(
-        sheets=[Sheet("S", '<sheetData><row r="1"><c r="A1" t="s"><v>0</v></c></row></sheetData>')],
-        shared=[f"<si>{noisy(RUN, RUNS)}</si>"] * 3,
-    ).build()
-    assert guard_message(data) is None
-
-
-def test_elements_per_shared_string_at_cap_pass_and_one_over_refused() -> None:
-    cap = xlsx_guard.MAX_STRING_ELEMENTS
-    assert guard_message(_shared(noisy("<x/>", cap))) is None
-    assert guard_message(_shared(noisy("<x/>", cap + 1))) == xlsx_guard.STRING_ELEMENTS
-
-
-def test_run_cap_guard_must_fail(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(xlsx_guard, "MAX_RUNS", 10**9)
-    assert guard_message(_shared(noisy(RUN, RUNS + 1))) is None
-
-
-def test_one_shared_string_of_many_runs_stays_under_the_memory_bound() -> None:
-    # security-review probe: 1.5M runs in one <si> were accepted at a 681 MiB peak RSS
-    peak, outcome = peak_of(_shared(noisy(RUN, 300_000)))
-    assert outcome == xlsx_guard.RUNS
-    assert peak <= PEAK, f"peak {peak / MiB:.0f} MiB"
-
-
-# ---- F4: one text node or tag is bounded before openpyxl builds it ----
-
-TEXT = xlsx_guard.MAX_TEXT_BYTES
+TEXT = xlsx_reader.MAX_TEXT_BYTES
 
 
 def _text(size: int) -> str:
@@ -281,458 +200,271 @@ def _inline_text(body: str) -> bytes:
 
 
 def _shared_text(body: str) -> bytes:
-    return _shared(f"<t>{body}</t>")
+    data = '<sheetData><row r="1"><c r="A1" t="s"><v>0</v></c></row></sheetData>'
+    return Book(sheets=[Sheet("S", data)], shared=[f"<si><t>{body}</t></si>"]).build()
 
 
 @pytest.mark.parametrize("build", [_inline_text, _shared_text], ids=["inline", "shared"])
 def test_text_node_at_cap_passes_and_one_over_refused(build: Callable[[str], bytes]) -> None:
-    # the gap runs from the `<t>` tag (3 bytes) to `</t>`
-    assert guard_message(build(_text(TEXT - 3))) is None
-    assert guard_message(build(_text(TEXT - 2))) == xlsx_guard.LONG_TEXT
+    # the cap is on the bytes from one tag's start to the next: `<t>` and its text
+    text = _text(TEXT - len("<t>"))
+    assert outcome(build(text)) == text.encode() + b"\r\n"
+    assert outcome(build(_text(TEXT - len("<t>") + 1))) == xlsx_reader.LONG_TEXT
 
 
 @pytest.mark.parametrize(
     "split",
     [
-        lambda a, b: f"{a}<!---->{b}",  # a comment splits the text; openpyxl joins it back
-        lambda a, b: f"{a}<![CDATA[<<<]]>{b}",  # CDATA may hold `<`
+        lambda a, b: f"{a}<!--x-->{b}",
+        lambda a, b: f"{a}<![CDATA[{b}]]>",
     ],
     ids=["comment", "cdata"],
 )
 def test_split_text_is_still_one_text_node(split: Callable[[str, str], str]) -> None:
     half = _text(TEXT // 2 + 1)
-    assert guard_message(_inline_text(split(half, half))) == xlsx_guard.LONG_TEXT
+    assert outcome(_inline_text(split(half, half))) == xlsx_reader.LONG_TEXT
 
 
 def test_long_attribute_is_refused() -> None:
-    assert guard_message(row(f'<c r="A1" x="{_text(TEXT)}"/><c/>')) == xlsx_guard.LONG_TEXT
+    assert outcome(row(f'<c r="A1" x="{_text(TEXT + 1)}"/>')) == xlsx_reader.LONG_TEXT
+
+
+def test_unfinished_tag_is_refused_while_expat_buffers_it() -> None:
+    # a tag that never closes: refused once more than two caps are pending, not at the end
+    data = f'<sheetData><row r="1"><c r="A1" x="{_text(3 * TEXT)}'
+    parts = Book().parts()
+    parts["xl/worksheets/sheet1.xml"] = (XML_DECL + f'<worksheet xmlns="{MAIN_NS}">{data}').encode()
+    assert outcome(zip_parts(parts)) == xlsx_reader.LONG_TEXT
+
+
+def test_unfinished_tag_guard_must_fail(monkeypatch: pytest.MonkeyPatch) -> None:
+    real = xlsx_reader._Part._feed
+
+    def no_pending_check(self: xlsx_reader._Part, chunk: bytes, fed: int, *, final: bool) -> None:
+        real(self, chunk, 0, final=final)
+
+    monkeypatch.setattr(xlsx_reader._Part, "_feed", no_pending_check)
+    data = f'<sheetData><row r="1"><c r="A1" x="{_text(3 * TEXT)}'
+    parts = Book().parts()
+    parts["xl/worksheets/sheet1.xml"] = (XML_DECL + f'<worksheet xmlns="{MAIN_NS}">{data}').encode()
+    assert outcome(zip_parts(parts)) == xlsx_reader.NOT_XLSX
 
 
 def test_text_cap_guard_must_fail(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(xlsx_guard, "MAX_TEXT_BYTES", 10**9)
-    assert guard_message(_inline_text(_text(TEXT))) is None
+    monkeypatch.setattr(xlsx_reader, "MAX_TEXT_BYTES", 4 * TEXT)
+    text = _text(TEXT + 1)
+    assert outcome(_inline_text(text)) == text.encode() + b"\r\n"
 
 
 def test_one_huge_cell_stays_under_the_memory_bound() -> None:
-    # code-review probe: a 40 MB inline-string cell peaked at 350 MiB RSS before the CSV cap
-    peak, outcome = peak_of(_inline_text(_text(40_000_000)))
-    assert outcome == xlsx_guard.LONG_TEXT
+    # code-review probe (round 1): a 40 MB inline-string cell peaked at 350 MiB under openpyxl
+    peak, result = peak_of(_inline_text(_text(40_000_000)))
+    assert result == xlsx_reader.LONG_TEXT
     assert peak <= PEAK, f"peak {peak / MiB:.0f} MiB"
 
 
-# ---- F1, F5: every part openpyxl may parse whole is capped at 1 MiB (D-15) ----
-
-PART = xlsx_guard.MAX_PART_BYTES
-SMALL_PARTS = [
-    "[Content_Types].xml",
-    "_rels/.rels",
-    "xl/_rels/workbook.xml.rels",
-    "xl/workbook.xml",
-    "docProps/core.xml",
-    "docProps/app.xml",
-    "docProps/custom.xml",
-    "xl/theme/theme1.xml",
-]
+def test_row_text_over_the_csv_cap_is_refused_while_streaming() -> None:
+    # 48 cells of 250 KiB: each text node is legal, the row is not
+    cells = "".join(f'<c t="inlineStr"><is><t>{_text(250_000)}</t></is></c>' for _ in range(48))
+    assert outcome(row(cells)) == xlsx_reader.TOO_LARGE_CSV
 
 
-def _padded(name: str, size: int) -> bytes:
-    """A workbook whose part `name` is exactly `size` bytes, padded with a random comment after
-    its root's start tag (so it stays well-formed and under 100:1)."""
-    parts = Book().parts()
-    base = parts.get(name, (XML_DECL + "<x></x>").encode())
-    cut = base.index(b">", base.index(b"?>") + 2) + 1
-    pad = size - len(base) - len(b"<!---->")
-    comment = b"<!--" + os.urandom(pad // 2 + 1).hex()[:pad].encode() + b"-->"
-    parts[name] = base[:cut] + comment + base[cut:]
-    assert len(parts[name]) == size
-    return zip_parts(parts)
+def test_shared_string_reuse_is_counted_before_it_is_decoded() -> None:
+    # one 200 KiB shared string named by 1,000 cells: refused on the row's text, not built
+    text = _text(200_000)
+    cells = '<c t="s"><v>0</v></c>' * 1_000
+    data = f'<sheetData><row r="1">{cells}</row></sheetData>'
+    book = Book(sheets=[Sheet("S", data)], shared=[f"<si><t>{text}</t></si>"]).build()
+    peak, result = peak_of(book)
+    assert result == xlsx_reader.TOO_LARGE_CSV
+    assert peak <= PEAK
 
 
-@pytest.mark.parametrize("name", SMALL_PARTS)
-def test_package_part_at_cap_passes_and_one_over_refused(name: str) -> None:
-    assert guard_message(_padded(name, PART)) is None
-    assert guard_message(_padded(name, PART + 1)) == xlsx_guard.PART_BYTES
+# ---- attributes and depth ----
 
 
-def test_part_cap_guard_must_fail(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(xlsx_guard, "MAX_PART_BYTES", 64 * MiB)
-    assert guard_message(_padded("docProps/core.xml", PART + 1)) is None
+def _attributes(count: int) -> str:
+    names = (f"a{i}" for i in range(count))
+    return "".join(f' {name}=""' for name in names)
+
+
+def test_attributes_at_cap_pass_and_one_over_refused() -> None:
+    cap = xlsx_reader.MAX_ATTRIBUTES
+    assert outcome(row(f'<c r="A1"{_attributes(cap - 1)}/>')) == b'""\r\n'  # r is one of them
+    assert outcome(row(f'<c r="A1"{_attributes(cap)}/>')) == xlsx_reader.ATTRIBUTES
+
+
+def test_attribute_cap_guard_must_fail(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(xlsx_reader, "MAX_ATTRIBUTES", 10_000)
+    assert outcome(row(f'<c r="A1"{_attributes(256)}/>')) == b'""\r\n'
+
+
+def _attribute_bomb(where: str, attributes: int = 2_731, elements: int = 4_000) -> bytes:
+    letters = string.ascii_letters
+    names = [a for n in (1, 2) for a in map("".join, itertools.product(letters, repeat=n))]
+    head = "<x" + "".join(f' {a}=""' for a in names[:attributes])
+    body = "".join(f'{head} zzz="{os.urandom(100).hex()}"/>' for _ in range(elements))
+    if where == "loose":
+        data = f'<sheetData><row r="1">{CELL}</row></sheetData>{body}'
+    else:
+        data = f'<sheetData><row r="1">{CELL}{body}</row></sheetData>'
+    return sheet(data)
+
+
+@pytest.mark.parametrize("where", ["loose", "row"])
+def test_attribute_heavy_elements_stay_under_the_memory_bound(where: str) -> None:
+    # moved from the round 4 repro (F20): a 0.94 MiB upload peaked near 400 MiB under openpyxl
+    book = _attribute_bomb(where)
+    assert len(book) < MiB
+    peak, result = peak_of(book)
+    assert result == xlsx_reader.ATTRIBUTES
+    assert peak < PEAK, f"{where}: peak {peak / MiB:.1f} MiB"
+
+
+def test_depth_at_cap_passes_and_one_over_refused() -> None:
+    cap = xlsx_reader.MAX_DEPTH
+
+    def nested(depth: int) -> bytes:  # the worksheet root is depth 1
+        inner = "<x>" * (depth - 1) + "</x>" * (depth - 1)
+        return sheet(f"<sheetData/>{inner}")
+
+    assert outcome(nested(cap)) == b""
+    assert outcome(nested(cap + 1)) == xlsx_reader.DEPTH
+
+
+def test_deep_nesting_stays_under_the_memory_bound() -> None:
+    # 5M unclosed elements would make expat keep a 5M-entry tag stack
+    peak, result = peak_of(sheet(noisy("<x>", 5_000_000)))
+    assert result == xlsx_reader.DEPTH
+    assert peak <= PEAK
+
+
+# ---- the openpyxl-round fixtures, each now refused or read within the bound ----
+
+
+def test_one_row_of_duplicate_cells_stays_under_the_memory_bound() -> None:
+    # round 1 r1 (F0/F3/F6): 1.2M `<c r="A1"/>` in one row peaked at 646 MiB under openpyxl
+    peak, result = peak_of(row(noisy('<c r="A1"/>', 1_200_000)))
+    assert result == xlsx_reader.ORDER
+    assert peak <= PEAK, f"peak {peak / MiB:.0f} MiB"
+
+
+def test_one_wide_row_of_bare_cells_stays_under_the_memory_bound() -> None:
+    # round 1 F3: one row of bare `<c/>`
+    peak, result = peak_of(row(noisy("<c/>", 1_200_000)))
+    assert result == xlsx_reader.TOO_MANY_COLUMNS
+    assert peak <= PEAK
+
+
+def test_one_row_of_many_elements_stays_under_the_memory_bound() -> None:
+    # round 1 D-19: one row of 1M `<x/>` peaked at 306 MiB under openpyxl
+    peak, result = peak_of(row(noisy("<x/>", 1_000_000)))
+    assert result == b"\r\n"
+    assert peak <= PEAK
+
+
+def test_one_shared_string_of_many_runs_stays_under_the_memory_bound() -> None:
+    # round 1 F7: 1.5M runs in one <si> peaked at 681 MiB RSS under openpyxl
+    run = "<r><t>a</t></r>"
+    data = '<sheetData><row r="1"><c r="A1" t="s"><v>0</v></c></row></sheetData>'
+    book = Book(sheets=[Sheet("S", data)], shared=[f"<si>{noisy(run, 300_000)}</si>"]).build()
+    peak, result = peak_of(book)
+    assert result == b"a" * 300_000 + b"\r\n"
+    assert peak <= PEAK, f"peak {peak / MiB:.0f} MiB"
 
 
 @pytest.mark.parametrize("name", ["docProps/core.xml", "xl/workbook.xml"])
 def test_padded_package_part_stays_under_the_memory_bound(name: str) -> None:
-    # moved from repro test_r2: 3M small elements in core.xml peaked at 245 MiB, accepted
+    # round 1 r2 (F1/F5): 3M small elements in core.xml peaked at 245 MiB under openpyxl
     parts = Book().parts()
     head = parts.get(name, (XML_DECL + "<x></x>").encode())
     cut = head.index(b">", head.index(b"?>") + 2) + 1
     parts[name] = head[:cut] + noisy("<x/>", 3_000_000).encode() + head[cut:]
-    peak, outcome = peak_of(zip_parts(parts))
-    assert outcome == xlsx_guard.PART_BYTES
+    peak, result = peak_of(zip_parts(parts))
+    # core.xml is never opened; the workbook keeps its 1 MiB cap
+    assert result == (b"a\r\n" if name.startswith("docProps") else xlsx_reader.PART_BYTES)
     assert peak <= PEAK, f"peak {peak / MiB:.0f} MiB"
-
-
-# ---- round 2 F10-F13, F15 (D-20): elements outside a row or a string are counted ----
-# openpyxl clears only the rows of a worksheet and the main-namespace `<si>` of the shared
-# strings; every other element stays in its tree until the part is done.
-
-LOOSE = xlsx_guard.MAX_LOOSE_ELEMENTS
-
-
-def _loose_sheet(unit: str, count: int) -> bytes:
-    # `<sheetViews>` is one loose element itself
-    return sheet(f"<sheetViews>{noisy(unit, count - 1)}</sheetViews>")
-
-
-def _loose_sst(body: str) -> bytes:
-    parts = Book(
-        sheets=[Sheet("S", '<sheetData><row r="1"><c r="A1" t="s"><v>0</v></c></row></sheetData>')],
-        shared=["<t>a</t>"],
-    ).parts()
-    parts["xl/sharedStrings.xml"] = (XML_DECL + f'<sst xmlns="{MAIN_NS}">{body}</sst>').encode()
-    return zip_parts(parts)
-
-
-@pytest.mark.parametrize("unit", ["<x/>", "<c/>"], ids=["element", "cell"])
-def test_loose_worksheet_elements_at_cap_pass_and_one_over_refused(unit: str) -> None:
-    # D-20(a) any element, D-20(b) a `<c>` outside every row
-    assert guard_message(_loose_sheet(unit, LOOSE)) is None
-    assert guard_message(_loose_sheet(unit, LOOSE + 1)) == xlsx_guard.LOOSE_ELEMENTS
-
-
-def test_row_children_are_not_loose() -> None:
-    # each row shell counts once (round 3, F16-F18), `<sheetData>` once; the cells and values
-    # inside a row never do
-    rows = noisy('<row><c r="A1"><v>1</v></c></row>', LOOSE - 1)
-    assert guard_message(sheet(f"<sheetData>{rows}</sheetData>")) is None
-
-
-# ---- round 3 F16-F18: openpyxl keeps every cleared `<row>` shell attached to `<sheetData>` ----
-# and the read-only reader skips a row whose `r` is not above the last one, so the reader's own
-# row cap never sees them: every outermost row counts toward the loose budget.
-
-_REPEAT_ROW = '<row r="1"/>'
-
-
-def _rows(count: int, extra: str = "") -> bytes:
-    return sheet(f"<sheetData>{noisy(_REPEAT_ROW, count)}</sheetData>{extra}")
-
-
-def test_empty_rows_at_cap_pass_and_one_over_refused() -> None:
-    # `<sheetData>` is one loose element itself
-    assert guard_message(_rows(LOOSE - 1)) is None
-    assert guard_message(_rows(LOOSE)) == xlsx_guard.LOOSE_ELEMENTS
-
-
-def test_rows_and_loose_elements_share_one_budget() -> None:
-    assert guard_message(_rows(LOOSE - 2, "<x/>")) is None
-    assert guard_message(_rows(LOOSE - 1, "<x/>")) == xlsx_guard.LOOSE_ELEMENTS
-
-
-def test_real_sheet_past_the_reader_row_cap_passes_the_guard() -> None:
-    # blank formatted rows past 20,000 stay the reader's call, not the guard's
-    rows = "".join(f'<row r="{n}"><c r="A{n}"><v>1</v></c></row>' for n in range(1, 25_001))
-    assert guard_message(sheet(f"<sheetData>{rows}</sheetData>")) is None
-
-
-def test_row_count_guard_must_fail(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(xlsx_guard, "MAX_LOOSE_ELEMENTS", 10**9)
-    assert guard_message(_rows(LOOSE + 1)) is None
 
 
 def test_repeated_row_numbers_stay_under_the_memory_bound() -> None:
-    # moved from repro test_r10: 3M `<row r="1"/>` (1.02 MiB upload) was accepted at 239 MiB
+    # round 3 r10 (F16-F18): 3M `<row r="1"/>` peaked at 239 MiB under openpyxl
     header = '<row r="1"><c t="inlineStr"><is><t>sku</t></is></c></row>'
-    body = f"<sheetData>{header}{noisy(_REPEAT_ROW, 3_000_000)}</sheetData>"
-    peak, outcome = peak_of(sheet(body))
-    assert outcome == xlsx_guard.LOOSE_ELEMENTS
+    repeated = noisy('<row r="1"/>', 3_000_000)
+    peak, result = peak_of(sheet(f"<sheetData>{header}{repeated}</sheetData>"))
+    assert result == xlsx_reader.ORDER
     assert peak <= PEAK, f"peak {peak / MiB:.0f} MiB"
-
-
-@pytest.mark.parametrize(
-    ("head", "unit", "per_unit"),
-    [
-        ("<si><t>a</t></si>", "<x/>", 1),
-        ("", "<x/>", 1),  # no `<si>` at all
-        ("<si><t>a</t></si>", '<f:si xmlns:f="urn:x"><f:t/></f:si>', 2),  # a foreign si
-    ],
-    ids=["after-si", "no-si", "foreign-si"],
-)
-def test_loose_shared_string_elements_at_cap_pass_and_one_over_refused(
-    head: str, unit: str, per_unit: int
-) -> None:
-    count = LOOSE // per_unit
-    assert guard_message(_loose_sst(head + noisy(unit, count))) is None
-    over = head + noisy(unit, count) + "<x/>" * (LOOSE - count * per_unit + 1)
-    assert guard_message(_loose_sst(over)) == xlsx_guard.LOOSE_ELEMENTS
-
-
-def test_shared_strings_are_not_loose() -> None:
-    assert guard_message(_loose_sst(noisy("<si><t>a</t></si>", LOOSE + 1))) is None
-
-
-def test_loose_element_cap_guard_must_fail(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(xlsx_guard, "MAX_LOOSE_ELEMENTS", 10**9)
-    assert guard_message(_loose_sheet("<x/>", LOOSE + 1)) is None
-    assert guard_message(_loose_sst(noisy("<x/>", LOOSE + 1))) is None
 
 
 def test_loose_shared_string_elements_stay_under_the_memory_bound() -> None:
-    # moved from repro test_r7: 5M loose `<x/>` (1.34 MiB upload) was accepted at a 382 MiB peak
-    peak, outcome = peak_of(_loose_sst("<si><t>a</t></si>" + noisy("<x/>", 5_000_000)))
-    assert outcome == xlsx_guard.LOOSE_ELEMENTS
+    # round 2 r7 (F10/F12/F15): 5M loose `<x/>` peaked at 382 MiB under openpyxl
+    parts = Book(
+        sheets=[Sheet("S", '<sheetData><row r="1"><c r="A1" t="s"><v>0</v></c></row></sheetData>')],
+        shared=["<si><t>a</t></si>"],
+    ).parts()
+    body = "<si><t>a</t></si>" + noisy("<x/>", 5_000_000)
+    parts["xl/sharedStrings.xml"] = (XML_DECL + f'<sst xmlns="{MAIN_NS}">{body}</sst>').encode()
+    peak, result = peak_of(zip_parts(parts))
+    assert result == b"a\r\n"
     assert peak <= PEAK, f"peak {peak / MiB:.0f} MiB"
 
 
-def test_loose_worksheet_elements_stay_under_the_memory_bound() -> None:
-    # moved from repro test_r8 (D-20): 3M `<x/>` in `<sheetViews>` was accepted at a 230 MiB peak
-    peak, outcome = peak_of(_loose_sheet("<x/>", 3_000_000))
-    assert outcome == xlsx_guard.LOOSE_ELEMENTS
+@pytest.mark.parametrize("unit", ["<x/>", "<c/>"], ids=["element", "cell"])
+def test_loose_worksheet_elements_stay_under_the_memory_bound(unit: str) -> None:
+    # round 2 r8 (F11/F13; D-20): 3M `<x/>` in `<sheetViews>` peaked at 230 MiB under openpyxl
+    peak, result = peak_of(sheet(f"<sheetViews>{noisy(unit, 3_000_000)}</sheetViews>"))
+    assert result == b""
     assert peak <= PEAK, f"peak {peak / MiB:.0f} MiB"
 
 
-# ---- round 2 F9: a chart sheet is parsed whole at load time, so it gets the 1 MiB cap ----
-
-CHART = "xl/chartsheets/sheet2.xml"
-
-
-def _chart_book(size: int, rel_type: str | None = None, *, override: bool = True) -> bytes:
-    """A workbook whose chart sheet is exactly `size` bytes, padded with random comments split
-    by tags (each gap under the text cap, so the chart sheet's streaming pass admits them)."""
+def test_padded_chart_sheet_is_never_opened() -> None:
+    # round 2 r6 (F9): 5M `<x/>` in a chart sheet peaked at 406 MiB under openpyxl
+    chart = "xl/chartsheets/sheet2.xml"
     parts = Book(sheets=[Sheet("S", rows_xml([["a"]])), Sheet("C", chart=True)]).parts()
-    head = (XML_DECL + f'<chartsheet xmlns="{MAIN_NS}"><sheetPr/>').encode()
-    tail = b"</chartsheet>"
-    pad = size - len(head) - len(tail)
-    comments = b""
-    while pad:  # `<x/><!--...-->` pieces of up to 64 KiB: a tag between comments
-        body = min(pad - 11, 64 * 1024)
-        if pad - 11 - body < 12:  # leave nothing too small for a last piece
-            body = pad - 11
-        comments += b"<x/><!--" + os.urandom(body // 2 + 1).hex()[:body].encode() + b"-->"
-        pad -= body + 11
-    parts[CHART] = head + comments + tail
-    assert len(parts[CHART]) == size
-    if rel_type is not None:
-        parts["xl/_rels/workbook.xml.rels"] = parts["xl/_rels/workbook.xml.rels"].replace(
-            f"{REL_TYPE}/chartsheet".encode(), rel_type.encode()
-        )
-    if not override:
-        parts["[Content_Types].xml"] = parts["[Content_Types].xml"].replace(
-            f'<Override PartName="/{CHART}"'.encode(), b'<Override PartName="/xl/unused.xml"'
-        )
-    return zip_parts(parts)
-
-
-def test_chart_sheet_at_part_cap_passes_and_one_over_refused() -> None:
-    assert guard_message(_chart_book(PART)) is None
-    assert guard_message(_chart_book(PART + 1)) == xlsx_guard.PART_BYTES
-
-
-@pytest.mark.parametrize("override", [True, False], ids=["override", "rel-only"])
-def test_chart_sheet_found_by_any_rel_type_naming_chartsheet(override: bool) -> None:
-    # openpyxl reads a sheet whole when `"chartsheet" in rel.Type`, whatever the prefix
-    book = _chart_book(PART + 1, "http://example.com/x/chartsheet", override=override)
-    assert guard_message(book) == xlsx_guard.PART_BYTES
-
-
-def test_chart_sheet_cap_guard_must_fail(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(xlsx_guard, "MAX_PART_BYTES", 64 * MiB)
-    assert guard_message(_chart_book(PART + 1)) is None
-
-
-def test_padded_chart_sheet_stays_under_the_memory_bound() -> None:
-    # moved from repro test_r6: 5M `<x/>` in a chart sheet (1.34 MiB upload), 406 MiB peak
-    parts = Book(sheets=[Sheet("S", rows_xml([["a"]])), Sheet("C", chart=True)]).parts()
-    parts[CHART] = (
+    parts[chart] = (
         XML_DECL + f'<chartsheet xmlns="{MAIN_NS}"><sheetPr/>'
         f"{noisy('<x/>', 5_000_000)}</chartsheet>"
     ).encode()
-    peak, outcome = peak_of(zip_parts(parts))
-    # the loose-element count (F10-F13) now trips before the 1 MiB chart cap
-    assert outcome in (xlsx_guard.LOOSE_ELEMENTS, xlsx_guard.PART_BYTES)
+    peak, result = peak_of(zip_parts(parts))
+    assert result == b"a\r\n"
     assert peak <= PEAK, f"peak {peak / MiB:.0f} MiB"
 
 
-# ---- round 2 F14: a declared role never lifts a package part past the 1 MiB cap ----
-
-
-def _relabelled(name: str, kind: str, size: int) -> bytes:
-    """A workbook whose part `name` is `size` bytes of small attributed elements (fewer than the
-    loose cap) and is declared again as `kind` in `[Content_Types].xml`."""
-    parts = Book().parts()
-    base = parts.get(name, (XML_DECL + "<x></x>").encode())
-    cut = base.index(b">", base.index(b"?>") + 2) + 1
-    pad = size - len(base)
-    unit = f'<y a="{os.urandom(32).hex()}"/>'.encode()
-    whole, rest = divmod(pad, len(unit))
-    filler = b"".join(f'<y a="{os.urandom(32).hex()}"/>'.encode() for _ in range(whole))
-    filler += b"<!--" + b"z" * (rest - 7) + b"-->" if rest >= 7 else b" " * rest
-    parts[name] = base[:cut] + filler + base[cut:]
-    assert len(parts[name]) == size
-    override = f'<Override PartName="/{name}" ContentType="{kind}"/></Types>'.encode()
-    parts["[Content_Types].xml"] = parts["[Content_Types].xml"].replace(b"</Types>", override)
-    return zip_parts(parts)
-
-
 @pytest.mark.parametrize(
-    ("name", "kind"),
-    [
-        ("docProps/core.xml", SST_TYPE),
-        ("docProps/app.xml", SHEET_TYPE),
-        ("docProps/custom.xml", SHEET_TYPE),
-        ("xl/theme/theme1.xml", STYLES_TYPE),
-    ],
+    ("name", "size"), [("docProps/core.xml", 20 * MiB), ("xl/workbook.xml", 40 * MiB)]
 )
-def test_relabelled_package_part_keeps_the_part_cap(name: str, kind: str) -> None:
-    assert guard_message(_relabelled(name, kind, PART)) is None
-    assert guard_message(_relabelled(name, kind, PART + 1)) == xlsx_guard.PART_BYTES
-
-
-@pytest.mark.parametrize("kind", [SHEET_TYPE, SST_TYPE, STYLES_TYPE, CHART_SHEET_TYPE])
-def test_workbook_declared_in_another_role_is_refused(kind: str) -> None:
-    assert guard_message(_relabelled("xl/workbook.xml", kind, 4096)) == xlsx_guard.ROLES
-
-
-@pytest.mark.parametrize("kind", [SST_TYPE, STYLES_TYPE, CHART_SHEET_TYPE])
-def test_part_with_two_roles_is_refused(kind: str) -> None:
-    assert guard_message(_relabelled("xl/worksheets/sheet1.xml", kind, 4096)) == xlsx_guard.ROLES
-
-
-def test_rel_typed_chart_sheet_declared_a_worksheet_is_refused() -> None:
-    parts = Book().parts()
-    parts["xl/_rels/workbook.xml.rels"] = parts["xl/_rels/workbook.xml.rels"].replace(
-        f"{REL_TYPE}/worksheet".encode(), b"http://example.com/chartsheet"
-    )
-    assert guard_message(zip_parts(parts)) == xlsx_guard.ROLES
-
-
-def test_role_guard_must_fail(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(xlsx_guard, "_package_part", lambda name, workbook: False)
-    assert guard_message(_relabelled("docProps/core.xml", SST_TYPE, PART + 1)) is None
-
-
-@pytest.mark.parametrize(
-    ("name", "kind", "size"),
-    [("docProps/core.xml", SST_TYPE, 20 * MiB), ("xl/workbook.xml", SHEET_TYPE, 40 * MiB)],
-)
-def test_relabelled_package_part_stays_under_the_memory_bound(
-    name: str, kind: str, size: int
-) -> None:
-    # security-review probes: core.xml as shared strings peaked at 283 MiB, the workbook as a
-    # worksheet at 555 MiB, both accepted
+def test_relabelled_package_part_stays_under_the_memory_bound(name: str, size: int) -> None:
+    # round 2 F14: core.xml declared as shared strings peaked at 283 MiB, the workbook declared
+    # as a worksheet at 555 MiB, under openpyxl; the reader never reads the content types
     parts = Book().parts()
     base = parts.get(name, (XML_DECL + "<x></x>").encode())
     cut = base.index(b">", base.index(b"?>") + 2) + 1
     parts[name] = base[:cut] + noisy("<xAbc/>", size // 7).encode() + base[cut:]
-    override = f'<Override PartName="/{name}" ContentType="{kind}"/></Types>'.encode()
+    override = f'<Override PartName="/{name}" ContentType="x"/></Types>'.encode()
     parts["[Content_Types].xml"] = parts["[Content_Types].xml"].replace(b"</Types>", override)
-    peak, outcome = peak_of(zip_parts(parts))
-    assert outcome in (xlsx_guard.PART_BYTES, xlsx_guard.ROLES)
+    peak, result = peak_of(zip_parts(parts))
+    assert result == (b"a\r\n" if name.startswith("docProps") else xlsx_reader.PART_BYTES)
     assert peak <= PEAK, f"peak {peak / MiB:.0f} MiB"
 
 
-def _sst_as_sheet(
-    rel_type: str = "http://example.com/x", target: str = "sharedStrings.xml"
-) -> bytes:
-    """A workbook whose second `<sheet r:id>` names a rel to `target` (round 2 residual (b))."""
-    parts = Book(sheets=[Sheet("S", rows_xml([["a"]]))], shared=["<t>a</t>"]).parts()
-    parts["xl/workbook.xml"] = parts["xl/workbook.xml"].replace(
-        b"<sheets>", b'<sheets><sheet name="X" sheetId="9" r:id="rId9"/>'
-    )
-    rel = f'<Relationship Id="rId9" Type="{rel_type}" Target="{target}"/></Relationships>'
-    parts["xl/_rels/workbook.xml.rels"] = parts["xl/_rels/workbook.xml.rels"].replace(
-        b"</Relationships>", rel.encode()
-    )
-    return zip_parts(parts)
-
-
-def test_shared_strings_named_as_a_sheet_are_refused() -> None:
-    # openpyxl would read the part as the shared strings and again as a worksheet, which keeps
-    # every `<si>` element: 2M elements (0.5 MiB upload) peaked at 154 MiB, accepted
-    assert guard_message(_sst_as_sheet()) == xlsx_guard.ROLES
-    assert guard_message(_sst_as_sheet(target="worksheets/sheet1.xml")) is None
-
+# ---- chart sheets (B13; round 3 F19, round 4 F22, D-23, D-24): skipped, never opened ----
 
 _XDR = "http://schemas.openxmlformats.org/drawingml/2006/spreadsheetDrawing"
 _DML = "http://schemas.openxmlformats.org/drawingml/2006/main"
-_CHART_RELS = "xl/chartsheets/_rels/sheet2.xml.rels"
-_SHEET_RELS = "xl/worksheets/_rels/sheet1.xml.rels"
+_CHART_RELS = "xl/chartsheets/_rels/sheet3.xml.rels"  # the tab "C"
 
 
-def _with_drawing(kind: str | None, rels: str = _SHEET_RELS) -> bytes:
-    """A workbook with a chart sheet whose `rels` part names a drawing, declared as `kind`
-    (round 2 residual (c)); the drawing is reached from the worksheet's rels by default."""
-    parts = Book(sheets=[Sheet("S", rows_xml([["a"]])), Sheet("C", chart=True)]).parts()
-    parts[rels] = relationships([(f"{REL_TYPE}/drawing", "../drawings/drawing1.xml")])
-    parts["xl/drawings/drawing1.xml"] = (XML_DECL + f'<xdr:wsDr xmlns:xdr="{_XDR}"/>').encode()
-    if kind is not None:
-        override = f'<Override PartName="/xl/drawings/drawing1.xml" ContentType="{kind}"/>'
-        parts["[Content_Types].xml"] = parts["[Content_Types].xml"].replace(
-            b"</Types>", override.encode() + b"</Types>"
-        )
-    return zip_parts(parts)
-
-
-@pytest.mark.parametrize("kind", [SHEET_TYPE, SST_TYPE, STYLES_TYPE])
-def test_part_parsed_whole_through_other_rels_cannot_take_a_big_cap(kind: str) -> None:
-    # a drawing declared a worksheet and filled with rows, 2M cells (0.5 MiB upload) peaked at
-    # 166 MiB, accepted
-    assert guard_message(_with_drawing(None)) is None
-    assert guard_message(_with_drawing(kind)) == xlsx_guard.ROLES
-
-
-def test_reached_part_guard_must_fail(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(xlsx_guard._Roles, "big", lambda self: set())
-    assert guard_message(_with_drawing(SHEET_TYPE)) is None
-
-
-# ---- round 3 F19 (D-23): openpyxl reads a chart sheet's drawings, charts and pictures at load ----
-# time, one copy per anchor; the reader drops chart sheets, so one with any relationship is
-# refused. An empty rels part (openpyxl 3.1.5 needs one) still passes.
-
-
-def test_chart_sheet_with_empty_rels_passes() -> None:
-    book = Book(sheets=[Sheet("S", rows_xml([["a"]])), Sheet("C", chart=True)]).build()
-    assert guard_message(book) is None
-
-
-@pytest.mark.parametrize(
-    ("kind", "target", "mode"),
-    [
-        (f"{REL_TYPE}/drawing", "../drawings/drawing1.xml", ""),
-        ("http://example.com/x", "../media/image1.png", ""),
-        (f"{REL_TYPE}/drawing", "https://example.com/d.xml", ' TargetMode="External"'),
-    ],
-    ids=["drawing", "any-type", "external"],
-)
-def test_chart_sheet_with_any_relationship_is_refused(kind: str, target: str, mode: str) -> None:
-    book = _with_drawing(None, rels=_CHART_RELS)
-    parts = Book(sheets=[Sheet("S", rows_xml([["a"]])), Sheet("C", chart=True)]).parts()
-    parts[_CHART_RELS] = (
-        XML_DECL + f'<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/'
-        f'relationships"><Relationship Id="rId1" Type="{kind}" Target="{target}"{mode}/>'
-        "</Relationships>"
-    ).encode()
-    assert guard_message(book) == xlsx_guard.CHART_LINKS
-    assert guard_message(zip_parts(parts)) == xlsx_guard.CHART_LINKS
-
-
-def test_chart_sheet_relationship_guard_must_fail(monkeypatch: pytest.MonkeyPatch) -> None:
-    targets = xlsx_guard._rel_targets
-    monkeypatch.setattr(xlsx_guard, "_rel_targets", lambda name, data: (targets(name, data)[0], 0))
-    assert guard_message(_with_drawing(None, rels=_CHART_RELS)) is None
-
-
-def _png(extra: int) -> bytes:
+def _png(size: int) -> bytes:
     from PIL import Image
 
     out = io.BytesIO()
-    Image.new("RGB", (1, 1)).save(out, format="PNG")
-    return out.getvalue() + os.urandom(extra)
+    Image.new("RGB", (8, 8), "red").save(out, format="PNG")
+    return out.getvalue() + os.urandom(size)
 
 
-def test_repeated_chart_sheet_pictures_stay_under_the_memory_bound() -> None:
-    # security-review probe: 300 `<xdr:pic>` anchors embedding one 1 MiB image (1.01 MiB upload)
-    # were accepted at a 306 MiB peak
+def _real_chart_book() -> bytes:
+    """A chart tab as Excel saves one: its rels link a drawing, the drawing links a chart, and
+    the drawing repeats one 1 MiB picture in 300 anchors (round 3 F19's probe, 306 MiB under
+    openpyxl)."""
     anchor = (
         "<xdr:oneCellAnchor><xdr:from><xdr:col>0</xdr:col><xdr:colOff>0</xdr:colOff>"
         "<xdr:row>0</xdr:row><xdr:rowOff>0</xdr:rowOff></xdr:from>"
@@ -745,40 +477,57 @@ def test_repeated_chart_sheet_pictures_stay_under_the_memory_bound() -> None:
         XML_DECL
         + f'<xdr:wsDr xmlns:xdr="{_XDR}" xmlns:r="{REL_TYPE}">{noisy(anchor, 300, every=1)}</xdr:wsDr>'
     ).encode()
-    book = Book(sheets=[Sheet("S", rows_xml([["a"]])), Sheet("C", chart=True)]).parts()
-    book[_CHART_RELS] = relationships([(f"{REL_TYPE}/drawing", "../drawings/drawing1.xml")])
+    book = Book(
+        sheets=[Sheet("C1", chart=True), Sheet("S", rows_xml([["a"]])), Sheet("C", chart=True)]
+    ).parts()
+    book[_CHART_RELS] = relationships(
+        [
+            (f"{REL_TYPE}/drawing", "../drawings/drawing1.xml"),
+            (f"{REL_TYPE}/chart", "../charts/chart1.xml"),
+        ]
+    )
     book["xl/drawings/drawing1.xml"] = drawing
     book["xl/drawings/_rels/drawing1.xml.rels"] = relationships(
         [(f"{REL_TYPE}/image", "../media/image1.png")]
     )
+    book["xl/charts/chart1.xml"] = (XML_DECL + "<c:chartSpace xmlns:c='urn:c'/>").encode()
     book["xl/media/image1.png"] = _png(MiB)
-    parts = zip_parts(book)
-    peak, outcome = peak_of(parts)
-    assert outcome == xlsx_guard.CHART_LINKS
+    return zip_parts(book)
+
+
+def test_real_chart_tabs_are_skipped_not_refused() -> None:
+    data = _real_chart_book()
+    converted = xlsx_to_csv(data)
+    assert converted.csv == b"a\r\n"
+    assert converted.sheet == "S"
+    assert converted.sheets == ["S"]
+
+
+@pytest.mark.parametrize("name", ["C", "C1"])
+def test_a_named_chart_tab_is_unknown(name: str) -> None:
+    with pytest.raises(ImportFileError) as caught:
+        xlsx_to_csv(_real_chart_book(), name)
+    assert caught.value.report.errors[0].field == "request"
+    assert caught.value.report.errors[0].message == xlsx_reader.UNKNOWN_SHEET
+
+
+def test_repeated_chart_sheet_pictures_stay_under_the_memory_bound() -> None:
+    peak, result = peak_of(_real_chart_book())
+    assert result == b"a\r\n"
     assert peak <= PEAK, f"peak {peak / MiB:.0f} MiB"
 
 
-def test_repeated_rel_id_counts_every_target_as_a_sheet() -> None:
-    # two rels share the id a `<sheet>` names: whichever target a reader keeps, neither may be
-    # the shared strings
-    parts = Book(sheets=[Sheet("S", rows_xml([["a"]]))], shared=["<t>a</t>"]).parts()
-    rels = parts["xl/_rels/workbook.xml.rels"].decode()
-    first = rels.index("<Relationship ")
-    duplicate = '<Relationship Id="rId1" Type="http://example.com/x" Target="sharedStrings.xml"/>'
-    parts["xl/_rels/workbook.xml.rels"] = (rels[:first] + duplicate + rels[first:]).encode()
-    assert guard_message(zip_parts(parts)) == xlsx_guard.ROLES
+# ---- the zip directory ----
 
 
-@pytest.mark.parametrize("name", ["xl/./sharedStrings.xml", "xl//sharedStrings.xml", "./x.xml"])
-def test_non_canonical_part_name_is_refused(name: str) -> None:
-    # openpyxl strips the `/` of an absolute Target but never normalises it, so a part whose
-    # name is not its own normal form could dodge the guard's resolved roles
-    parts = Book().parts()
-    parts[name] = (XML_DECL + "<x/>").encode()
-    assert guard_message(zip_parts(parts)) == xlsx_guard.BAD_NAME
-
-
-def test_directory_entries_are_still_accepted() -> None:
-    parts = Book().parts()
-    parts["xl/"] = b""
-    assert guard_message(zip_parts(parts)) is None
+def test_entry_flood_is_refused_before_zipfile_builds_its_directory() -> None:
+    # 60,000 empty entries (about 3 MiB of directory, no Zip64): refused from the end record
+    buffer = io.BytesIO()
+    with zipfile.ZipFile(buffer, "w", zipfile.ZIP_STORED) as archive:
+        for name, data in Book().parts().items():
+            archive.writestr(name, data)
+        for index in range(60_000):
+            archive.writestr(f"d/{index}", b"")
+    peak, result = peak_of(buffer.getvalue())
+    assert result == xlsx_reader.TOO_MANY_ENTRIES
+    assert peak <= 32 * MiB, f"peak {peak / MiB:.0f} MiB"

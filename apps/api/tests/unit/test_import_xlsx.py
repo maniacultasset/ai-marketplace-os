@@ -1,8 +1,11 @@
-"""v2-2 T4 (AC7, AC8; D9, D12, D13, B11, B13): one XLSX worksheet as CSV bytes.
+"""v2-2 T4 (AC7, AC8; D9, D12, D13, B13; reader switch, VD answer 19): one XLSX worksheet as
+CSV bytes, through our own streaming reader.
 
-Part 1 (T4): the reader. Part 2 (T5): limits, CSV parity, performance and memory bounds.
-Workbooks are built in memory: with openpyxl's writer, or by hand (`tests/support/xlsx_books.py`)
-where the writer cannot store cached formula values, error cells or a lying `<dimension>`.
+Part 1 (T4): the reader. Part 2 (T5): limits, CSV parity, performance and memory bounds; the
+large fixtures assert peak RSS in a fresh process (`tests/support/rss.py`). Workbooks are built in
+memory: with openpyxl's writer (a dev-only dependency, the shape Excel and Sheets exports have),
+or by hand (`tests/support/xlsx_books.py`) where the writer cannot store cached formula values,
+error cells or a lying `<dimension>`.
 """
 
 from __future__ import annotations
@@ -12,7 +15,6 @@ import datetime as dt
 import io
 import random
 import time
-import tracemalloc
 import zipfile
 from collections.abc import Callable, Sequence
 from typing import Any
@@ -20,7 +22,7 @@ from xml.sax.saxutils import escape
 
 import openpyxl
 import pytest
-from app.services.imports import xlsx_file, xlsx_guard
+from app.services.imports import xlsx_reader
 from app.services.imports.csv_file import (
     MAX_CELL_CHARS,
     MAX_HEADER_CHARS,
@@ -30,11 +32,11 @@ from app.services.imports.csv_file import (
     parse_upload,
 )
 from app.services.imports.xlsx_cells import cell_text
-from app.services.imports.xlsx_file import xlsx_to_csv
-from app.services.imports.xlsx_guard import NOT_XLSX
+from app.services.imports.xlsx_reader import NOT_XLSX, xlsx_to_csv
 from hypothesis import given, settings
 from hypothesis import strategies as st
 from mkos_schemas.codes import ErrorCode
+from tests.support.rss import peak_rss
 from tests.support.xlsx_books import Book, Sheet, rows_xml, zip_parts
 
 HEADER = ["seller_sku", "product_name", "category"]
@@ -140,7 +142,7 @@ def test_named_sheet_even_hidden() -> None:
 
 @pytest.mark.parametrize("name", ["Missing", "main", "MAIN", "Chart", " Main"])
 def test_unknown_or_case_different_name_refused(name: str) -> None:
-    assert refused(_sheets(), name) == ("request", xlsx_file.UNKNOWN_SHEET)
+    assert refused(_sheets(), name) == ("request", xlsx_reader.UNKNOWN_SHEET)
 
 
 def test_thirty_one_character_unicode_name() -> None:
@@ -153,14 +155,14 @@ def test_thirty_one_character_unicode_name() -> None:
 
 def test_long_sheet_name_refused() -> None:
     data = Book(sheets=[Sheet("x" * 32, rows_xml([["a"]]))]).build()
-    assert refused(data) == ("file.row", xlsx_file.LONG_SHEET_NAME)
+    assert refused(data) == ("file.row", xlsx_reader.LONG_SHEET_NAME)
 
 
 def test_no_visible_worksheet_refused() -> None:
     data = Book(
         sheets=[Sheet("H", rows_xml([["a"]]), state="hidden"), Sheet("C", chart=True)]
     ).build()
-    assert refused(data) == ("file.row", xlsx_file.NO_VISIBLE_SHEET)
+    assert refused(data) == ("file.row", xlsx_reader.NO_VISIBLE_SHEET)
     assert xlsx_to_csv(data, "H").csv == b"a\r\n"
 
 
@@ -234,89 +236,120 @@ def test_lying_dimension_is_ignored() -> None:
     assert converted.csv == csv_bytes([HEADER, ["A-1", "b", "c"], ["A-2", "d", "e"]])
 
 
-# ---- 9: NUL and lone surrogates (B13) ----
+# ---- 9: `_xHHHH_` escapes; NUL and lone surrogates (B13) ----
 
 
-def test_ooxml_escapes_stay_literal() -> None:
-    # openpyxl 3.1.5 never decodes `_xHHHH_` on read, so `_x0000_` and `_xD800_` arrive as text
-    sheet = rows_xml([["a_x0000_b", "c_xD800_d"]])
-    assert sheet_rows(Book(sheets=[Sheet("S", sheet)]).build()) == [["a_x0000_b", "c_xD800_d"]]
-
-
-class _FakeCell:
-    def __init__(self, value: object) -> None:
-        self.value = value
-        self.data_type = "s"
-        self.number_format = "General"
-        self.is_date = False
-
-
-class _FakeSheet:
-    title = "S"
-    sheet_state = "visible"
-
-    def __init__(self, rows: list[list[object]]) -> None:
-        self._rows = rows
-        self.reset = False
-
-    def reset_dimensions(self) -> None:
-        self.reset = True
-
-    def iter_rows(self) -> Any:
-        return iter([tuple(_FakeCell(v) for v in row) for row in self._rows])
-
-
-class _FakeBook:
-    def __init__(self, sheet: _FakeSheet) -> None:
-        self.worksheets = [sheet]
-        self.closed = False
-
-    def close(self) -> None:
-        self.closed = True
+def test_ooxml_escapes_are_decoded() -> None:
+    # Excel writes `_x000D_` for a carriage return; `_x005F_` escapes a literal underscore
+    sheet = (
+        '<sheetData><row r="1"><c r="A1" t="inlineStr"><is><t>a_x000D_b</t></is></c>'
+        '<c r="B1" t="s"><v>0</v></c><c r="C1" t="str"><v>_x0041__x005F_x0041_</v></c>'
+        '<c r="D1" t="inlineStr"><is><t>_x00e9_ _xZZZZ_ _x41_</t></is></c></row></sheetData>'
+    )
+    data = Book(sheets=[Sheet("S", sheet)], shared=["<si><t>tab_x0009_end</t></si>"]).build()
+    assert xlsx_to_csv(data).csv == b'"a\rb",tab\tend,A_x0041_,\xc3\xa9 _xZZZZ_ _x41_\r\n'
 
 
 @pytest.mark.parametrize(
-    ("value", "message"),
-    [("a\x00b", xlsx_file.NUL_CELL), ("c\ud800d", xlsx_file.BAD_TEXT)],
+    ("text", "message"),
+    [("a_x0000_b", xlsx_reader.NUL_CELL), ("c_xD800_d", xlsx_reader.BAD_TEXT)],
 )
-def test_nul_and_lone_surrogate_refused(
-    monkeypatch: pytest.MonkeyPatch, value: str, message: str
-) -> None:
-    book = _FakeBook(_FakeSheet([["seller_sku"], [value]]))
-    monkeypatch.setattr(openpyxl, "load_workbook", lambda *a, **k: book)
-    assert refused(Book().build()) == ("file.row", message)
-    assert book.closed
+@pytest.mark.parametrize("kind", ["inline", "shared"])
+def test_nul_and_lone_surrogate_refused(text: str, message: str, kind: str) -> None:
+    if kind == "inline":
+        cell = f'<c r="A2" t="inlineStr"><is><t>{text}</t></is></c>'
+        book = Book(
+            sheets=[
+                Sheet(
+                    "S",
+                    f'<sheetData><row r="1"><c r="A1" t="inlineStr"><is><t>sku</t></is></c></row><row r="2">{cell}</row></sheetData>',
+                )
+            ]
+        )
+    else:
+        sheet = '<sheetData><row r="1"><c r="A1" t="s"><v>0</v></c></row></sheetData>'
+        book = Book(sheets=[Sheet("S", sheet)], shared=[f"<si><t>{text}</t></si>"])
+    assert refused(book.build()) == ("file.row", message)
 
 
-# ---- 10: B11 pins ----
+def test_escape_decoding_guard_must_fail(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(xlsx_reader, "decode_escapes", lambda text: text)
+    sheet = '<sheetData><row r="1"><c r="A1" t="inlineStr"><is><t>a_x0000_b</t></is></c></row></sheetData>'
+    assert xlsx_to_csv(Book(sheets=[Sheet("S", sheet)]).build()).csv == b"a_x0000_b\r\n"
 
 
-def test_reader_options_pinned(monkeypatch: pytest.MonkeyPatch) -> None:
-    calls: list[dict[str, Any]] = []
-    sheets: list[_FakeSheet] = []
-    real = openpyxl.load_workbook
-
-    def spy(*args: Any, **kwargs: Any) -> Any:
-        calls.append(kwargs)
-        assert real(*args, **kwargs) is not None
-        sheet = _FakeSheet([["seller_sku"], ["A-1"]])
-        sheets.append(sheet)
-        return _FakeBook(sheet)
-
-    monkeypatch.setattr(openpyxl, "load_workbook", spy)
-    assert xlsx_to_csv(Book().build()).csv == b"seller_sku\r\nA-1\r\n"
-    assert calls == [{"read_only": True, "data_only": True, "keep_links": False}]
-    assert sheets[0].reset
+# ---- 10: phonetic runs, sparse cells, typed cells ----
 
 
-def test_workbook_closed_after_refusal(monkeypatch: pytest.MonkeyPatch) -> None:
-    book = _FakeBook(_FakeSheet([["a"]] * (xlsx_file.MAX_SHEET_ROWS + 1)))
-    monkeypatch.setattr(openpyxl, "load_workbook", lambda *a, **k: book)
-    assert refused(Book().build()) == ("file.row", xlsx_file.TOO_MANY_ROWS)
-    assert book.closed
+def test_phonetic_runs_are_left_out() -> None:
+    sheet = (
+        '<sheetData><row r="1"><c r="A1" t="inlineStr"><is><t>kan</t><r><t>ji</t></r>'
+        '<rPh sb="0" eb="1"><t>KANA</t></rPh></is></c><c r="B1" t="s"><v>0</v></c></row>'
+        "</sheetData>"
+    )
+    shared = ['<si><r><t>sh</t></r><rPh sb="0" eb="1"><t>X</t></rPh><t>ared</t></si>']
+    assert sheet_rows(Book(sheets=[Sheet("S", sheet)], shared=shared).build()) == [
+        ["kanji", "shared"]
+    ]
 
 
-# ---- malformed workbooks that pass the guard ----
+def test_sparse_cells_are_padded_to_the_last_cell() -> None:
+    sheet = (
+        '<sheetData><row r="1"><c r="B1"><v>2</v></c><c r="E1"><v>5</v></c></row>'
+        '<row r="2"><c r="C2"/></row></sheetData>'
+    )
+    assert xlsx_to_csv(Book(sheets=[Sheet("S", sheet)]).build()).csv == b",2,,,5\r\n,,\r\n"
+
+
+def test_iso_date_cell_and_time_only_serial() -> None:
+    sheet = (
+        '<sheetData><row r="1"><c r="A1" t="d"><v>2026-12-05T10:30:00</v></c>'
+        '<c r="B1" s="5"><v>0.75</v></c><c r="C1" s="1"><v>60</v></c><c r="D1" s="1"><v>61</v></c>'
+        '<c r="E1" s="1"><v>9999999</v></c></row></sheetData>'
+    )
+    assert sheet_rows(Book(sheets=[Sheet("S", sheet)]).build()) == [
+        ["2026-12-05T10:30:00", "18:00:00", "1900-02-28", "1900-03-01", ""]
+    ]
+
+
+def test_cells_match_openpyxl_on_a_written_workbook() -> None:
+    # the reader against openpyxl (a dev-only oracle) on one workbook of every common type
+    rows: list[list[object]] = [
+        ["text", "int", "float", "bool", "date", "datetime", "empty", "formula"],
+        [
+            "Kurta",
+            1399,
+            1099.5,
+            True,
+            dt.date(2026, 12, 5),
+            dt.datetime(2026, 12, 5, 8, 15),
+            None,
+            "=1+1",
+        ],
+        [
+            "  x  ",
+            -7,
+            0.1,
+            False,
+            dt.date(1999, 1, 1),
+            dt.datetime(2000, 2, 29, 23, 59, 59),
+            None,
+            None,
+        ],
+    ]
+    data = written(rows)
+    book = openpyxl.load_workbook(io.BytesIO(data), read_only=True, data_only=True)
+    sheet = book.worksheets[0]
+    sheet.reset_dimensions()  # pad each row to its own last cell, as the reader does
+    oracle = [
+        [cell_text(c.value, c.number_format or "General", is_date=bool(c.is_date)) for c in row]
+        for row in sheet.iter_rows()
+    ]
+    book.close()
+    assert sheet_rows(data) == oracle
+
+
+# ---- malformed workbooks ----
 
 
 @pytest.mark.parametrize(
@@ -328,8 +361,27 @@ def test_workbook_closed_after_refusal(monkeypatch: pytest.MonkeyPatch) -> None:
         '<sheetData><row r="1"><c r="!!"><v>1</v></c></row></sheetData>',
         '<sheetData><row r="1"><c r="A1"><v>1</v></row></sheetData>',
         '<sheetData><row r="1"><c r="A1"><v>abc</v></c></row></sheetData>',
+        '<sheetData><row r="1"><c r="A1" s="-1"><v>1</v></c></row></sheetData>',
+        '<sheetData><row r="1"><c r="A1" t="s"><v>-1</v></c></row></sheetData>',
+        '<sheetData><row r="1"><c r="A1" t="b"><v>yes</v></c></row></sheetData>',
+        '<sheetData><row r="1"><c r="A1" t="d"><v>not a date</v></c></row></sheetData>',
+        '<sheetData><row r="1"><c r="A1" t="x"><v>1</v></c></row></sheetData>',
+        '<sheetData><row r="x"><c r="A1"><v>1</v></c></row></sheetData>',
     ],
-    ids=["bad-style", "bad-shared-index", "long-number", "bad-ref", "broken-xml", "not-a-number"],
+    ids=[
+        "bad-style",
+        "bad-shared-index",
+        "long-number",
+        "bad-ref",
+        "broken-xml",
+        "not-a-number",
+        "negative-style",
+        "negative-shared-index",
+        "bad-boolean",
+        "bad-iso-date",
+        "unknown-type",
+        "bad-row-number",
+    ],
 )
 def test_malformed_sheet_refused_as_not_readable(sheet: str) -> None:
     data = Book(sheets=[Sheet("S", sheet)], shared=["<si><t>a</t></si>"]).build()
@@ -394,31 +446,26 @@ RecordProperty = Callable[[str, object], None]
 
 
 def _record(record_property: RecordProperty, seconds: float, peak: int) -> None:
-    """The measured time and peak memory, in the test report (`-rA` / junit), not on stdout."""
+    """The measured time and peak RSS growth, in the test report (`-rA` / junit), not on
+    stdout."""
     record_property("seconds", round(seconds, 2))
     record_property("peak_mib", round(peak / MiB, 1))
 
 
 def timed_peak(data: bytes, sheet: str | None = None) -> tuple[float, int, object]:
-    """Seconds for one conversion, then the tracemalloc peak bytes of a second, separate one
-    (tracing slows the run, so time and memory are never measured in the same pass)."""
-
-    def run() -> object:
-        try:
-            return xlsx_to_csv(data, sheet)
-        except ImportFileError as error:
-            return error
-
+    """Seconds for one conversion in this process, then the peak RSS growth of a second one in a
+    fresh process (B15: what one parse costs, measured as the operating system sees it)."""
     start = time.perf_counter()
-    outcome = run()
-    seconds = time.perf_counter() - start
-    tracemalloc.start()
     try:
-        run()
-        peak = tracemalloc.get_traced_memory()[1]
-    finally:
-        tracemalloc.stop()
-    return seconds, peak, outcome
+        outcome: object = xlsx_to_csv(data, sheet)
+    except ImportFileError as error:
+        outcome = error
+    seconds = time.perf_counter() - start
+    rss = peak_rss(data, sheet)
+    expected = "accepted" if isinstance(outcome, xlsx_reader.XlsxConverted) else None
+    if expected is not None:
+        assert rss.outcome == expected
+    return seconds, rss.growth, outcome
 
 
 # ---- 1: row limit is the CSV's own ----
@@ -481,7 +528,7 @@ def test_cell_past_column_1024_refused_before_any_parse() -> None:
     )
     assert refused(Book(sheets=[Sheet("S", sheet)]).build()) == (
         "file.row",
-        xlsx_file.TOO_MANY_COLUMNS,
+        xlsx_reader.TOO_MANY_COLUMNS,
     )
     at_cap = sheet.replace('r="AMK1"', 'r="AMJ1"')  # column 1,024
     assert xlsx_to_csv(Book(sheets=[Sheet("S", at_cap)]).build()).csv.endswith(b",far\r\n")
@@ -493,9 +540,9 @@ def test_cell_past_column_1024_refused_before_any_parse() -> None:
 def test_full_width_ten_thousand_rows_pass_the_cell_guard(record_property: RecordProperty) -> None:
     data = digit_grid(10_001, 256)  # a header row and 10,000 rows: 2,560,256 cells
     seconds, peak, outcome = timed_peak(data)
-    assert isinstance(outcome, xlsx_file.XlsxConverted), outcome
+    assert isinstance(outcome, xlsx_reader.XlsxConverted), outcome
     assert outcome.row_count == 10_000
-    assert len(outcome.csv) < xlsx_file.MAX_CSV_BYTES
+    assert len(outcome.csv) < xlsx_reader.MAX_CSV_BYTES
     _record(record_property, seconds, peak)
     assert seconds <= 30
     assert peak <= 200 * MiB
@@ -511,7 +558,7 @@ def test_sparse_sheet_hits_the_cell_cap_fast(record_property: RecordProperty) ->
     assert xlsx_to_csv(_sparse(2_560)).row_count == 2_559
     seconds, peak, outcome = timed_peak(_sparse(2_600))
     assert isinstance(outcome, ImportFileError)
-    assert outcome.report.errors[0].message == xlsx_file.TOO_MANY_CELLS
+    assert outcome.report.errors[0].message == xlsx_reader.TOO_MANY_CELLS
     _record(record_property, seconds, peak)
     assert seconds < 5
     assert peak <= 200 * MiB
@@ -520,16 +567,16 @@ def test_sparse_sheet_hits_the_cell_cap_fast(record_property: RecordProperty) ->
 def test_shared_strings_at_their_caps(record_property: RecordProperty) -> None:
     rnd = _rnd(5)
     alphabet = [chr(0x4E00 + i) for i in range(1_000)]
-    count = xlsx_guard.MAX_SHARED_STRINGS
+    count = xlsx_reader.MAX_SHARED_STRINGS
     # 1,000,000 entries of 3 CJK characters: 25,000,000 bytes, just under the 24 MiB cap
     shared = [f"<si><t>{''.join(rnd.choices(alphabet, k=3))}</t></si>" for _ in range(count)]
     pool = [f'<c t="s"><v>{rnd.randrange(count)}</v></c>' for _ in range(4_096)]
     body = "".join("<row>" + "".join(rnd.choices(pool, k=64)) + "</row>" for _ in range(1_000))
     data = Book(sheets=[Sheet("S", f"<sheetData>{body}</sheetData>")], shared=shared).build()
     sst = zipfile.ZipFile(io.BytesIO(data)).getinfo("xl/sharedStrings.xml").file_size
-    assert 23 * MiB < sst <= xlsx_guard.MAX_SHARED_STRINGS_BYTES
+    assert 23 * MiB < sst <= xlsx_reader.MAX_SHARED_STRINGS_BYTES
     seconds, peak, outcome = timed_peak(data)
-    assert isinstance(outcome, xlsx_file.XlsxConverted), outcome
+    assert isinstance(outcome, xlsx_reader.XlsxConverted), outcome
     _record(record_property, seconds, peak)
     assert seconds <= 30
     assert peak <= 200 * MiB
@@ -568,7 +615,7 @@ def test_cell_at_row_one_million_refused_fast() -> None:
     start = time.perf_counter()
     assert refused(Book(sheets=[Sheet("S", sheet)]).build()) == (
         "file.row",
-        xlsx_file.TOO_MANY_ROWS,
+        xlsx_reader.TOO_MANY_ROWS,
     )
     assert time.perf_counter() - start < 2
 
@@ -588,7 +635,7 @@ def test_csv_over_ten_mib_refused() -> None:
     rows = [HEADER] + [
         ["".join(rnd.choices(letters, k=1_800)) for _ in range(3)] for _ in range(2_000)
     ]
-    assert refused(grid(rows)) == ("file.row", xlsx_file.TOO_LARGE)
+    assert refused(grid(rows)) == ("file.row", xlsx_reader.TOO_LARGE_CSV)
 
 
 # ---- 7: CSV parity [property] ----
@@ -645,9 +692,9 @@ def test_ten_thousand_by_sixty_four_distinct_strings(record_property: RecordProp
         sheets=[Sheet("S", "<sheetData>" + "".join(body) + "</sheetData>")], shared=shared
     ).build()
     sst = zipfile.ZipFile(io.BytesIO(data)).getinfo("xl/sharedStrings.xml").file_size
-    assert 18 * MiB < sst < xlsx_guard.MAX_SHARED_STRINGS_BYTES
+    assert 18 * MiB < sst < xlsx_reader.MAX_SHARED_STRINGS_BYTES
     seconds, peak, outcome = timed_peak(data)
-    assert isinstance(outcome, xlsx_file.XlsxConverted), outcome
+    assert isinstance(outcome, xlsx_reader.XlsxConverted), outcome
     assert outcome.row_count == 10_000
     assert parse_upload(outcome.csv).row_count == 10_000
     _record(record_property, seconds, peak)
