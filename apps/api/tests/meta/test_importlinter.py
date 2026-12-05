@@ -85,3 +85,22 @@ def test_probe_import_from_api_fails(repo_root: Path) -> None:
         probe.unlink()
     assert result.returncode != 0
     assert "mfa_secrets" in result.stdout + result.stderr
+
+
+def test_listing_health_pure_contract_present(repo_root: Path) -> None:
+    """v2-1 T31 (AC12): listing health never imports a marketplace client or adapter, the fake,
+    a worker or the pipeline."""
+    parser = configparser.ConfigParser()
+    parser.read(repo_root / ".importlinter", encoding="utf-8")
+    pure = parser["importlinter:contract:listing-health-pure"]
+    assert pure["type"] == "forbidden"
+    assert pure["source_modules"].split() == ["app.services.listing_health"]
+    assert {
+        "app.adapters.amazon.client",
+        "app.adapters.amazon.adapter",
+        "app.adapters.flipkart.client",
+        "app.adapters.flipkart.adapter",
+        "app.adapters.fake",
+        "app.workers",
+        "mkos_pipeline",
+    } <= set(pure["forbidden_modules"].split())
