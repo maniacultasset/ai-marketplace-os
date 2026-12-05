@@ -124,12 +124,20 @@ async def admit(tenant_id: UUID, now: datetime, *, amount: Decimal | None = None
     return await admission(tenant_id, now, amount=amount)
 
 
-def refuse(refusal: Refusal | None, now: datetime) -> None:
-    """Raise the API error for an admission refusal; nothing for None."""
+ScanRefusal = Literal["scan_tenant", "scan_global"]
+
+
+def refuse(refusal: Refusal | ScanRefusal | None, now: datetime) -> None:
+    """Raise the API error for an admission refusal; nothing for None. A scan-budget scope
+    (v2-3 T12) is a daily cap like the tenant's or the platform's: 429, never "credit paused"."""
     if refusal is None:
         return
     if refusal == "tenant" or refusal == "global":
         raise BudgetExceededError(seconds_to_utc_midnight(now), refusal)
+    if refusal == "scan_tenant":
+        raise BudgetExceededError(seconds_to_utc_midnight(now), "tenant")
+    if refusal == "scan_global":
+        raise BudgetExceededError(seconds_to_utc_midnight(now), "global")
     raise CreditPausedError(refusal)
 
 
