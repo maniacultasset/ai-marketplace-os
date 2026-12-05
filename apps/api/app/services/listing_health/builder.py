@@ -16,6 +16,11 @@ row: every value is cut to the v2-0 caps or left out.
   more than a `value`). Image, `content.*`, `keywords.*`, `variants` and price paths are left
   out, and so is an unmapped name. At most 128, and the whole listing under 1 MiB.
 - `price`: the row's price (the marketplace normaliser's pick) at 2 dp, or None.
+
+`build_draft_health_listing` (v2-3 T6; AC1) is the draft half: a stored Kuinn version through
+the contract's `health_listing_from_canonical`, with a `kuinn_draft` ref naming the listing and
+the version. Its `attributes` use the same keys as a snapshot's `attributes.<key>` paths; a
+draft carries no seller facts, so the `facts.<key>` ones (brand, fibre, package) are absent.
 """
 
 from __future__ import annotations
@@ -23,6 +28,7 @@ from __future__ import annotations
 import json
 import math
 import re
+import uuid
 from collections.abc import Mapping
 from decimal import ROUND_HALF_UP, Decimal, InvalidOperation
 from typing import Any, Final
@@ -33,11 +39,13 @@ from mkos_schemas.health import (
     MAX_HEALTH_LISTING_BYTES,
     HealthListing,
     HealthListingRef,
+    health_listing_from_canonical,
 )
+from mkos_schemas.listing import CanonicalListing
 
 from app.adapters.snapshots import SnapshotRow
 
-__all__ = ["SKIPPED_PATHS", "build_health_listing"]
+__all__ = ["SKIPPED_PATHS", "build_draft_health_listing", "build_health_listing"]
 
 MAX_TITLE: Final = 500
 MAX_BULLET: Final = 1_000
@@ -89,6 +97,24 @@ def build_health_listing(
         fetched_at=row.fetched_at,
     )
     return listing, ref
+
+
+def build_draft_health_listing(
+    version_content: CanonicalListing,
+    *,
+    listing_id: uuid.UUID,
+    listing_version_id: uuid.UUID,
+    category: str | None,
+) -> tuple[HealthListing, HealthListingRef]:
+    """The engine input and its ref for one stored Kuinn version (module docstring)."""
+    ref = HealthListingRef(
+        source="kuinn_draft",
+        listing_id=listing_id,
+        listing_version_id=listing_version_id,
+        marketplace=Marketplace(version_content.marketplace),
+        category=category if isinstance(category, str) and SLUG_RE.fullmatch(category) else None,
+    )
+    return health_listing_from_canonical(version_content), ref
 
 
 # ---- content ----
