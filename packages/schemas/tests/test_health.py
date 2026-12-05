@@ -431,3 +431,22 @@ def test_request_and_report_fixtures_are_one_pair() -> None:
     assert request["listing"]["source"] == request["ref"]["source"] == "kuinn_draft"
     critical = copy.deepcopy(_fixture("HealthReport.critical"))
     assert critical["listing_ref"] == request["ref"]
+
+
+# ---- T3: the EvaluateListingFn Protocol ----
+
+
+def test_protocol_signature() -> None:
+    import inspect
+
+    import mkos_schemas.pipeline as pipeline_mod
+
+    fn = pipeline_mod.EvaluateListingFn
+    assert "EvaluateListingFn" in pipeline_mod.__all__
+    assert "EvaluateRequest" in pipeline_mod.__all__ and "HealthReport" in pipeline_mod.__all__
+    sig = inspect.signature(fn.__call__)
+    assert list(sig.parameters) == ["self", "request", "credentials"]
+    assert sig.parameters["request"].annotation == "EvaluateRequest"
+    assert sig.parameters["credentials"].annotation == "ModelCredentials"
+    assert sig.return_annotation == "HealthReport"
+    assert inspect.iscoroutinefunction(fn.__call__)
