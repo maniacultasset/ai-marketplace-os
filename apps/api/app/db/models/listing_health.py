@@ -1,7 +1,7 @@
 """The V2 listing-health tables of revision 0042_v2_listing_health (Week 1 plan TL:449-463).
 
 Platform: `evaluation_dimensions`, `evaluation_checks` (no tenant, versioned by
-`checks_version`). Columns, defaults, keys and indexes mirror the revision under the same names;
+`checks_version`). Tenant: `listing_snapshots` (append-only by grant). Columns, defaults, keys and indexes mirror the revision under the same names;
 the CHECK constraints, guards, grants and RLS policies live only in `alembic/sql/0042/`."""
 
 from __future__ import annotations
@@ -17,10 +17,12 @@ from sqlalchemy import (
     ForeignKeyConstraint,
     Index,
     Integer,
+    LargeBinary,
     Numeric,
     PrimaryKeyConstraint,
     Text,
     UniqueConstraint,
+    Uuid,
     text,
 )
 from sqlalchemy.dialects.postgresql import ARRAY, JSONB
@@ -28,9 +30,12 @@ from sqlalchemy.orm import Mapped, mapped_column
 from sqlalchemy.sql.elements import conv
 
 from app.db.base import Base
-from app.db.models.tenancy import created_at_column, id_column
+from app.db.models._tenant import TenantScoped
+from app.db.models.tenancy import anchor, created_at_column, id_column, tenant_fk, to_row
 
 EMPTY_TEXT_ARRAY = text("'{}'::text[]")
+EMPTY_OBJECT = text("'{}'::jsonb")
+EMPTY_LIST = text("'[]'::jsonb")
 
 
 class EvaluationDimension(Base):
@@ -119,4 +124,56 @@ class EvaluationCheck(Base):
     applicability: Mapped[dict[str, Any] | None] = mapped_column(JSONB)
     effective_from: Mapped[datetime] = mapped_column(DateTime(timezone=True))
     is_current: Mapped[bool] = mapped_column(Boolean)
+    created_at: Mapped[datetime] = created_at_column()
+
+
+class ListingSnapshot(TenantScoped, Base):
+    """What a marketplace showed for one seller SKU at `fetched_at` (TL:455). Append-only by grant;
+    the five jsonb columns are never granted to the read roles."""
+
+    __tablename__ = "listing_snapshots"
+    __table_args__ = (
+        PrimaryKeyConstraint("id", name=conv("pk_listing_snapshots")),
+        anchor("listing_snapshots"),
+        tenant_fk("listing_snapshots"),
+        to_row("listing_snapshots", "marketplace_account_id", "marketplace_accounts"),
+        ForeignKeyConstraint(
+            ["marketplace_account_id", "marketplace"],
+            ["marketplace_accounts.id", "marketplace_accounts.marketplace"],
+            name=conv("fk_listing_snapshots_marketplace_account_id_marketplace"),
+        ),
+        to_row("listing_snapshots", "listing_id", "listings", ondelete="SET NULL (listing_id)"),
+        Index(
+            conv("ix_listing_snapshots_sku"),
+            "tenant_id",
+            "marketplace_account_id",
+            "seller_sku",
+            text("fetched_at DESC"),
+        ),
+        Index(
+            conv("ix_listing_snapshots_listing"), "tenant_id", "listing_id", text("fetched_at DESC")
+        ),
+        Index(conv("ix_listing_snapshots_digest"), "tenant_id", "content_digest"),
+    )
+
+    id: Mapped[uuid.UUID] = id_column()
+    tenant_id: Mapped[uuid.UUID] = mapped_column(Uuid)
+    marketplace_account_id: Mapped[uuid.UUID] = mapped_column(Uuid)
+    marketplace: Mapped[str] = mapped_column(Text)
+    seller_sku: Mapped[str] = mapped_column(Text)
+    asin: Mapped[str | None] = mapped_column(Text)
+    # NULL: the SKU is not a Kuinn listing (cleared when the listing is deleted)
+    listing_id: Mapped[uuid.UUID | None] = mapped_column(Uuid)
+    origin: Mapped[str] = mapped_column(Text)
+    product_type: Mapped[str | None] = mapped_column(Text)
+    statuses: Mapped[list[str]] = mapped_column(ARRAY(Text), server_default=EMPTY_TEXT_ARRAY)
+    suppressed: Mapped[bool] = mapped_column(Boolean, server_default=text("false"))
+    suppressed_signal: Mapped[str | None] = mapped_column(Text)
+    attributes: Mapped[dict[str, Any]] = mapped_column(JSONB, server_default=EMPTY_OBJECT)
+    issues: Mapped[list[Any]] = mapped_column(JSONB, server_default=EMPTY_LIST)
+    offers: Mapped[list[Any]] = mapped_column(JSONB, server_default=EMPTY_LIST)
+    content: Mapped[dict[str, Any]] = mapped_column(JSONB, server_default=EMPTY_OBJECT)
+    content_digest: Mapped[bytes] = mapped_column(LargeBinary)
+    changes: Mapped[dict[str, Any] | None] = mapped_column(JSONB)
+    fetched_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
     created_at: Mapped[datetime] = created_at_column()

@@ -5,7 +5,8 @@ and the round trip."""
 
 from __future__ import annotations
 
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
 from pathlib import Path
 from typing import Any
 from uuid import UUID, uuid4
@@ -29,6 +30,16 @@ MakeConfig = Callable[[Path | None], Config]
 PREVIOUS = "0041_category_suggestion_flags"
 REVISION = "0042_v2_listing_health"
 EFFECTIVE = "2026-12-07T00:00:00+05:30"
+
+
+@contextmanager
+def as_role(conn: Conn, role: str) -> Iterator[Conn]:
+    """`SET ROLE <role>` for the block (the caller logs in as a superuser)."""
+    conn.execute(sql.SQL("SET ROLE {}").format(sql.Identifier(role)))
+    try:
+        yield conn
+    finally:
+        conn.execute("RESET ROLE")
 
 
 def test_chained_on_0041() -> None:
@@ -201,6 +212,99 @@ def test_evaluation_checks_audit_allowlist(db: Conn) -> None:
         db.execute("SELECT audit_allowlist(%s)", (entity,))
 
 
+# ---- T9: listing_snapshots ----
+
+
+def _big_json() -> dict[str, str]:
+    """Over 1 MiB of incompressible text (a CHECK sees the value before TOAST compresses it)."""
+    return {"blob": "".join(uuid4().hex for _ in range(34_000))}
+
+
+def test_snapshot_insert_and_read_in_its_tenant(db: Conn) -> None:
+    from . import factories as f
+    from .ops_support import seed_tenant
+
+    side = seed_tenant(db)
+    with as_app_rw(db, side.tenant_id):
+        snapshot = f.listing_snapshot(
+            db, side.tenant_id, side.account_id, listing_id=side.listing_id
+        )
+        assert scalar(
+            db, "SELECT listing_id FROM listing_snapshots WHERE id = %s", (snapshot,)
+        ) == (side.listing_id)
+        # append-only by grant (guard-must-fail: app_rw holds neither privilege)
+        expect_sqlstate(
+            db,
+            "42501",
+            "UPDATE listing_snapshots SET origin = 'monitor' WHERE id = %s",
+            (snapshot,),
+        )
+        expect_sqlstate(db, "42501", "DELETE FROM listing_snapshots WHERE id = %s", (snapshot,))
+
+
+def test_snapshot_refuses_another_tenants_account(db: Conn) -> None:
+    from . import factories as f
+    from .ops_support import seed_tenant
+
+    mine, theirs = seed_tenant(db), seed_tenant(db)
+    with pytest.raises(psycopg.errors.ForeignKeyViolation), db.transaction():
+        f.listing_snapshot(db, mine.tenant_id, theirs.account_id)
+    with pytest.raises(psycopg.errors.ForeignKeyViolation), db.transaction():
+        f.listing_snapshot(db, mine.tenant_id, mine.account_id, listing_id=theirs.listing_id)
+    # the row's marketplace is its account's
+    with pytest.raises(psycopg.errors.ForeignKeyViolation), db.transaction():
+        f.listing_snapshot(db, mine.tenant_id, mine.account_id, marketplace="flipkart")
+
+
+@pytest.mark.parametrize(
+    "bad",
+    [
+        {"content_digest": bytes(31)},
+        {"suppressed": True},
+        {"suppressed_signal": "listing_suppressed"},
+        {"suppressed": True, "suppressed_signal": "hidden"},
+        {"origin": "scan"},
+        {"seller_sku": ""},
+        {"issues": Jsonb({})},
+        {"content": _big_json()},
+        {"attributes": _big_json()},
+        {"changes": _big_json()},
+    ],
+)
+def test_snapshot_rows_are_checked(db: Conn, bad: dict[str, Any]) -> None:
+    from . import factories as f
+    from .ops_support import seed_tenant
+
+    side = seed_tenant(db)
+    with pytest.raises(psycopg.errors.CheckViolation), db.transaction():
+        f.listing_snapshot(db, side.tenant_id, side.account_id, **bad)
+    f.listing_snapshot(
+        db,
+        side.tenant_id,
+        side.account_id,
+        suppressed=True,
+        suppressed_signal="buyable_not_discoverable",
+    )
+
+
+def test_snapshot_seller_text_hidden_from_read_roles(db: Conn) -> None:
+    for role in ("app_ro", "app_platform_ro"):
+        for column in ("attributes", "issues", "offers", "content", "changes"):
+            assert not scalar(
+                db,
+                "SELECT has_column_privilege(%s, 'listing_snapshots', %s, 'SELECT')",
+                (role, column),
+            ), (role, column)
+        assert scalar(
+            db,
+            "SELECT has_column_privilege(%s, 'listing_snapshots', 'seller_sku', 'SELECT')",
+            (role,),
+        )
+    with as_role(db, "app_ro"):
+        expect_sqlstate(db, "42501", "SELECT content FROM listing_snapshots")
+        db.execute("SELECT seller_sku FROM listing_snapshots LIMIT 1")
+
+
 # ---- the round trip ----
 
 
@@ -212,7 +316,7 @@ def _tables(conn: Conn) -> set[str]:
     return {str(r[0]) for r in rows}
 
 
-V2_TABLES = frozenset({"evaluation_dimensions", "evaluation_checks"})
+V2_TABLES = frozenset({"evaluation_dimensions", "evaluation_checks", "listing_snapshots"})
 
 
 def test_upgrade_downgrade_upgrade(alembic_env: MakeConfig, scratch_db: ScratchDb) -> None:

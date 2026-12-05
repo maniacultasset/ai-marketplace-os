@@ -10,6 +10,8 @@ Steps, in `sql/0042/` (each an up/down pair):
    by `checks_version` like `category_templates` (no tenant, no RLS).
 2. `03_platform_guards`: content immutable, only `is_current` moves, never deleted; SELECT only for
    the app roles; `audit_allowlist()` gains `evaluation_checks`.
+3. `04_listing_snapshots`: what a marketplace showed for one SKU (v2-1 writes it); append-only by
+   grant; the 0005 RLS template; the read roles never see its five jsonb columns.
 
 Downgrade (local and CI only, RULES.md "No prod downgrade") runs the down files in reverse.
 
@@ -37,6 +39,7 @@ STEPS: Final = (
     "01_evaluation_dimensions",
     "02_evaluation_checks",
     "03_platform_guards",
+    "04_listing_snapshots",
 )
 
 

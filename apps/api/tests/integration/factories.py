@@ -592,3 +592,28 @@ def listing_repair(conn: Conn, tenant_id: UUID, listing_id: UUID, **columns: Any
     if values["value_json"] is not None:
         values["value_json"] = Jsonb(values["value_json"])
     return insert(conn, "listing_repairs", **values)  # type: ignore[no-any-return]
+
+
+# ---- 0042 (V2 listing health) ----
+
+
+def listing_snapshot(
+    conn: Conn, tenant_id: UUID, marketplace_account_id: UUID, **columns: Any
+) -> UUID:
+    """A `status_sync` snapshot of a fresh SKU on the account (in its marketplace), not in Kuinn
+    unless `listing_id` is given."""
+    n = _next()
+    found = conn.execute(
+        "SELECT marketplace FROM marketplace_accounts WHERE id = %s", (marketplace_account_id,)
+    ).fetchone()
+    defaults: dict[str, Any] = {
+        "tenant_id": tenant_id,
+        "marketplace_account_id": marketplace_account_id,
+        "marketplace": found[0] if found else "amazon",
+        "seller_sku": f"SKU-{n}",
+        "origin": "status_sync",
+        "content": {"title": f"Snapshot {n}"},
+        "content_digest": n.to_bytes(32, "big"),
+        "fetched_at": "2026-12-07T10:00:00+05:30",
+    }
+    return insert(conn, "listing_snapshots", **{**defaults, **columns})  # type: ignore[no-any-return]

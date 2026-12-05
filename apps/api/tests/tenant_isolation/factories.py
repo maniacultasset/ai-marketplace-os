@@ -140,6 +140,9 @@ def _tenant_rows(conn: Conn, world: World) -> None:
     )
     # 0040 (G2): a sheet photo link of the product
     put("photo_links", f.photo_link(conn, t, side.product_id))
+    # 0042 (V2): a marketplace snapshot of the listing's SKU
+    snapshot = f.listing_snapshot(conn, t, side.account_id, listing_id=side.listing_id)
+    put("listing_snapshots", snapshot)
     ops.idempotency_key(conn, side)
     put("idempotency_keys", None)
     put("refresh_tokens", ops.refresh_token(conn, side))
