@@ -24,9 +24,15 @@ Steps, in `sql/0042/` (each an up/down pair):
 8. `10_purge_order`: `purge_tenant_order()` with the five tables ahead of what they reference.
 9. `11_account_purge`: `purge_marketplace_account()` (0011b's body) also deletes, and counts, the
    account's fixes, scan results, issues, scans and snapshots.
+10. `12_vocab_checks`: the CHECKs widened for the 3.0.0 members (`agent_runs` agent `health`,
+    trigger `evaluate`, run reason `health_fix`; `listing_issues` and `validation_runs` source
+    `health` and `monitor`; `job_runs` kind `health_scan` and `monitor_pass`, queue `scan`, seven
+    V2 entity types), each NOT VALID then validated.
+11. `13_queue_trigger`: `job_runs_set_queue()` puts both scan kinds on `scan`.
 
 Downgrade (local and CI only, RULES.md "No prod downgrade") runs the down files in reverse; it
-refuses (GRD01) while any listing-health row exists (10's down file), before anything is dropped.
+refuses (GRD01) while any listing-health row exists (10's down file) or any row holds a V2
+vocabulary value (12's), so nothing is lost.
 
 Revision ID: 0042_v2_listing_health
 Revises: 0041_category_suggestion_flags
@@ -60,6 +66,8 @@ STEPS: Final = (
     "09_optimization_versions",
     "10_purge_order",
     "11_account_purge",
+    "12_vocab_checks",
+    "13_queue_trigger",
 )
 
 

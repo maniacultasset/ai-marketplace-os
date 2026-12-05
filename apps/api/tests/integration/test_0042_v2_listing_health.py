@@ -5,10 +5,11 @@ and the round trip."""
 
 from __future__ import annotations
 
+import re
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from pathlib import Path
-from typing import Any
+from typing import Any, get_args
 from uuid import UUID, uuid4
 
 import psycopg
@@ -810,6 +811,88 @@ def test_fix_table_holds_no_free_text(db: Conn) -> None:
     assert [r[0] for r in rows] == ["state"]
 
 
+# ---- T13: the widened vocabulary CHECKs and the queue trigger ----
+
+V2_ENTITY_KINDS = {
+    "health_scan": "health_scan",
+    "optimization_version": "health_scan",
+    "monitor_pass": "monitor_pass",
+    "catalog_import": "bulk_import",
+    "import_draft": "bulk_import",
+    "competitor_refresh": "bulk_import",
+    "fee_estimate": "bulk_import",
+}
+
+
+def _check_values(db: Conn, constraint: str) -> set[str]:
+    definition = scalar(
+        db,
+        "SELECT pg_get_constraintdef(oid) FROM pg_constraint WHERE conname = %s "
+        "AND connamespace = 'public'::regnamespace",
+        (constraint,),
+    )
+    return set(re.findall(r"'([a-z_]+)'", str(definition)))
+
+
+def test_scan_kinds_run_on_the_scan_queue(db: Conn) -> None:
+    from .ops_support import job_run, seed_tenant
+
+    side = seed_tenant(db)
+    for kind, entity in (("health_scan", "health_scan"), ("monitor_pass", "monitor_pass")):
+        job = job_run(db, side.tenant_id, kind=kind, entity_type=entity, queue="default")
+        assert scalar(db, "SELECT queue FROM job_runs WHERE id = %s", (job,)) == "scan"
+    job = job_run(db, side.tenant_id, kind="bulk_import")
+    assert scalar(db, "SELECT queue FROM job_runs WHERE id = %s", (job,)) == "default"
+    with pytest.raises(psycopg.errors.CheckViolation), db.transaction():
+        job_run(db, side.tenant_id, kind="healthscan")
+
+
+def test_each_v2_entity_type_inserts_with_its_kind(db: Conn) -> None:
+    from app.repositories.jobs import ENTITY_TYPES
+
+    from .ops_support import job_run, seed_tenant
+
+    side = seed_tenant(db)
+    for entity, kind in V2_ENTITY_KINDS.items():
+        job_run(db, side.tenant_id, kind=kind, entity_type=entity)
+    assert _check_values(db, "ck_job_runs_entity_type") == set(ENTITY_TYPES)
+    with pytest.raises(psycopg.errors.CheckViolation), db.transaction():
+        job_run(db, side.tenant_id, entity_type="health")
+
+
+def test_v2_agent_run_and_issue_sources(db: Conn) -> None:
+    from app.workers.payloads import RunReason
+
+    from . import factories as f
+    from .ops_support import seed_tenant
+
+    side = seed_tenant(db)
+    f.agent_run(db, side.tenant_id, agent_name="health", trigger="evaluate")
+    f.agent_run(db, side.tenant_id, run_reason="health_fix")
+    assert _check_values(db, "ck_agent_runs_run_reason") == set(get_args(RunReason))
+    with pytest.raises(psycopg.errors.CheckViolation), db.transaction():
+        f.agent_run(db, side.tenant_id, agent_name="listing_health")
+    for source in ("health", "monitor"):
+        f.listing_issue(db, side.tenant_id, side.listing_id, source=source)
+        f.validation_run(db, side.tenant_id, side.listing_id, source=source)
+
+
+def test_vocabulary_checks_are_validated(db: Conn) -> None:
+    for constraint in (
+        "ck_agent_runs_agent_name",
+        "ck_agent_runs_trigger",
+        "ck_agent_runs_run_reason",
+        "ck_listing_issues_source",
+        "ck_validation_runs_source",
+        "ck_job_runs_kind",
+        "ck_job_runs_queue",
+        "ck_job_runs_entity_type",
+    ):
+        assert scalar(
+            db, "SELECT convalidated FROM pg_constraint WHERE conname = %s", (constraint,)
+        ), constraint
+
+
 # ---- the round trip ----
 
 
@@ -876,4 +959,26 @@ def test_downgrade_refuses_while_listing_health_rows_exist(
         assert scalar(conn, "SELECT to_regclass('public.listing_snapshots')") is not None
         conn.execute("DELETE FROM listing_snapshots WHERE id = %s", (snapshot,))
     command.downgrade(cfg, PREVIOUS)
+    command.upgrade(cfg, "head")
+
+
+def test_downgrade_refuses_while_a_scan_job_exists(
+    alembic_env: MakeConfig, scratch_db: ScratchDb
+) -> None:
+    from . import factories as f
+    from .ops_support import job_run
+
+    cfg = alembic_env(None)
+    command.upgrade(cfg, REVISION)
+    with psycopg.connect(scratch_db.libpq, autocommit=True) as conn:
+        job = job_run(conn, f.tenant(conn), kind="health_scan", entity_type="health_scan")
+    with pytest.raises(Exception, match="V2 vocabulary values exist"):
+        command.downgrade(cfg, PREVIOUS)
+    with psycopg.connect(scratch_db.libpq, autocommit=True) as conn:
+        assert scalar(conn, "SELECT queue FROM job_runs WHERE id = %s", (job,)) == "scan"
+        conn.execute("DELETE FROM job_runs WHERE id = %s", (job,))
+    command.downgrade(cfg, PREVIOUS)
+    with psycopg.connect(scratch_db.libpq, autocommit=True) as conn:
+        assert "scan" not in _check_values(conn, "ck_job_runs_queue")
+        assert "health_scan" not in _check_values(conn, "ck_job_runs_kind")
     command.upgrade(cfg, "head")
