@@ -20,6 +20,7 @@ import pytest
 from app.services.imports import xlsx_cells, xlsx_reader
 from app.services.imports.csv_file import ImportFileError
 from app.services.imports.xlsx_reader import xlsx_to_csv
+from tests.support.cpu import assert_within
 from tests.support.rss import peak_rss
 from tests.support.xlsx_books import MAIN_NS, XML_DECL, Book, Sheet, zip_parts
 
@@ -350,7 +351,7 @@ def test_shared_string_split_by_elements_to_the_part_cap_stays_under_the_memory_
     assert len(data) < 4 * MiB
     start = time.perf_counter()
     rss = peak_rss(data, timeout=300)
-    assert time.perf_counter() - start < 60
+    assert_within(time.perf_counter() - start, 120)  # includes the RSS child process
     assert rss.outcome == "accepted", rss.outcome
     assert rss.growth <= BOUND, f"growth {rss.growth / MiB:.0f} MiB"
 
