@@ -1686,7 +1686,8 @@ export interface paths {
         };
         /**
          * One scan and its health report
-         * @description One scan and its report (v2-3).
+         * @description One scan and its report. Until v2-3: the fixture report under `scan_id` while Listing
+         *     Health is on for the caller's tenant; 501 while it is off.
          */
         get: operations["listing_health_scans_get"];
         put?: never;
@@ -36606,45 +36607,6 @@ export interface operations {
                      *         "message": "Authentication required.",
                      *         "status": 401,
                      *         "type": "UNAUTHENTICATED"
-                     *       }
-                     *     }
-                     */
-                    "application/json": components["schemas"]["ErrorEnvelope"];
-                };
-            };
-            /** @description Not found. Codes: `NOT_FOUND`. */
-            404: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    /**
-                     * @example {
-                     *       "error": {
-                     *         "correlation_id": "req-example-0001",
-                     *         "error_report": {
-                     *           "attempts_used": 0,
-                     *           "error_code": "NOT_FOUND",
-                     *           "errors": [
-                     *             {
-                     *               "auto_fixable": false,
-                     *               "error_code": "NOT_FOUND",
-                     *               "field": "request",
-                     *               "message": "Not found.",
-                     *               "retryable": false,
-                     *               "severity": "error",
-                     *               "source": "system"
-                     *             }
-                     *           ],
-                     *           "max_attempts": 3,
-                     *           "request_id": "req-example-0001",
-                     *           "retryable": false,
-                     *           "schema_version": "3.0.0",
-                     *           "status": "failed"
-                     *         },
-                     *         "message": "Not found.",
-                     *         "status": 404,
-                     *         "type": "NOT_FOUND"
                      *       }
                      *     }
                      */

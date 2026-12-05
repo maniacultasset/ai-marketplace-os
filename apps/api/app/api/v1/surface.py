@@ -1083,7 +1083,7 @@ _ROWS: Final[tuple[Operation, ...]] = (
               action=A.TENANT_READ),
     Operation("listing_health_scans_get", "GET", "/listing-health/scans/{scan_id}", 200,
               HealthScanOut, "listing_health", "One scan and its health report", "v2-3",
-              path_id="scan_id", extra_codes=_501, action=A.TENANT_READ),
+              extra_codes=_501, action=A.TENANT_READ),
     Operation("listing_health_scans_fix", "POST", "/listing-health/scans/{scan_id}/fix", 202,
               HealthFixAcceptedOut, "listing_health", "Fix a scan's issues (a human approves)",
               "v2-5", path_id="scan_id", has_body=True, idempotency=True,

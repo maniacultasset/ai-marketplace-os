@@ -37,7 +37,6 @@ def test_the_listing_health_stubs() -> None:
     assert {o.op_id for o in STUBS} == {
         "listing_health_scans_create",
         "listing_health_scans_list",
-        "listing_health_scans_get",
         "listing_health_scans_fix",
         "listing_health_snapshots_list",
         "listing_health_snapshots_adopt",

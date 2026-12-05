@@ -184,6 +184,8 @@ IMPLEMENTED: frozenset[str] = frozenset(
         "admin_tenants_list",
         "admin_tenants_activate",
         "admin_tenants_extend_trial",
+        # v2-0 (B11 option a): the fixture scan read while Listing Health is on
+        "listing_health_scans_get",
     }
 )
 

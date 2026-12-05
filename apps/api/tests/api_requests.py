@@ -171,7 +171,8 @@ def _path(op: Operation, value: str = ID) -> str:
         path = path.replace("{" + op.path_id + "}", value)
     # ADR-0019: a platform row's id, not a tenant-owned one (so no `path_id`); ADR-0023: a
     # trusted browser is the user's own, not the tenant's; SI5: a platform admin's target tenant
-    for name in ("request_id", "device_id", "target_tenant_id"):
+    # v2-0: the fixture scan read names no stored row until v2-3 (so no `path_id` yet)
+    for name in ("request_id", "device_id", "target_tenant_id", "scan_id"):
         path = path.replace("{" + name + "}", value)
     return PREFIX + path.replace("{marketplace}", "amazon")
 
@@ -196,7 +197,8 @@ def invalid_request(op: Operation) -> Call:
     """Break one input. Raises when an op has no input (it then declares no 422)."""
     call = valid_request(op)
     if op.path_id or any(
-        "{" + name + "}" in op.path for name in ("request_id", "device_id", "target_tenant_id")
+        "{" + name + "}" in op.path
+        for name in ("request_id", "device_id", "target_tenant_id", "scan_id")
     ):
         call.url = _path(op, "not-a-uuid")
     elif op.op_id == "marketplaces_callback":
