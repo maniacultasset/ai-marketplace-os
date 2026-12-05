@@ -343,3 +343,47 @@ def test_purge_takes_the_account_listing_health_rows(db: Conn) -> None:
     assert (
         _count(db, "SELECT count(*) FROM health_check_results WHERE scan_id = %s", kept_scan) == 1
     )
+
+
+def test_purge_takes_a_fix_and_a_chain_on_the_accounts_scans(db: Conn) -> None:
+    """v2-0c round 1 (R1-1; the tester's repro): a snapshot of the purged account may name a listing
+    of another account. A fix of that listing whose `before_scan_id` is the snapshot's scan, and a
+    later scan of the kept listing chained to it (`previous_scan_id`), go with the account's scans;
+    the listing stays. (Without the closure and the widened fix DELETE, the non-deferrable
+    `fk_optimization_versions_before_scan_id` refuses the purge, and the deferred chain FK fails at
+    the IMMEDIATE check below.)"""
+    from .integrity_support import flow
+
+    fl = flow(db)
+    other = f.marketplace_account(
+        db, fl.tenant_id, marketplace="flipkart", connected_by_user_id=fl.owner
+    )
+    # a snapshot of `other` that names fl's listing (which lives on fl.account_id)
+    snapshot = f.listing_snapshot(db, fl.tenant_id, other, listing_id=fl.listing_id)
+    snapshot_scan = f.health_scan(db, fl.tenant_id, snapshot_id=snapshot)
+    chained = f.health_scan(
+        db,
+        fl.tenant_id,
+        listing_id=fl.listing_id,
+        listing_version_id=fl.v1,
+        previous_scan_id=snapshot_scan,
+    )
+    f.health_issue(db, fl.tenant_id, chained)
+    f.optimization_version(db, fl.tenant_id, fl.listing_id, fl.v1, snapshot_scan)
+    with as_migrator(db):
+        result = db.execute(FORCE, (fl.tenant_id, other)).fetchone()
+        db.execute("SET CONSTRAINTS ALL IMMEDIATE")  # the deferred chain FK is checked here
+    assert result is not None
+    counts = result[0]["row_counts"]
+    assert {
+        table: counts[table]
+        for table in ("optimization_versions", "health_issues", "health_scans", "listing_snapshots")
+    } == {
+        "optimization_versions": 1,
+        "health_issues": 1,
+        "health_scans": 2,
+        "listing_snapshots": 1,
+    }
+    assert _count(db, "SELECT count(*) FROM listings WHERE id = %s", fl.listing_id) == 1
+    assert _count(db, "SELECT count(*) FROM marketplace_accounts WHERE id = %s", other) == 0
+    assert _count(db, "SELECT count(*) FROM health_scans WHERE tenant_id = %s", fl.tenant_id) == 0

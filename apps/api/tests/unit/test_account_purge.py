@@ -309,6 +309,30 @@ def test_head_purge_is_0011b_plus_the_listing_health_deletes() -> None:
     )
 
 
+def test_purge_takes_scans_chained_after_and_fixes_naming_a_doomed_scan() -> None:
+    """v2-0c round 1 (R1-1): a snapshot may name a listing of another account, so a kept fix or a
+    kept scan can point at one of the account's scans. The doomed scans are a closure over
+    `previous_scan_id` (the append-only guard forbids nulling the link), and a fix goes when any
+    of its three scan columns names one of them (those FKs are not deferrable). The DB test is
+    `test_0011b_account_purge.py::test_purge_takes_a_fix_and_a_chain_on_the_accounts_scans`."""
+    v2 = SQL.read_text(encoding="utf-8")
+    v2 = v2[v2.index("  -- 0042 (V2)") : v2.index("  DELETE FROM public.listing_issues")]
+    closure = v2[v2.index("WITH RECURSIVE doomed_scans") : v2.index("INTO scans")]
+    assert "UNION\n" in closure and "UNION ALL" not in closure  # a cycle still terminates
+    assert "JOIN doomed_scans d ON h.previous_scan_id = d.id" in closure
+    fixes = v2[v2.index("DELETE FROM public.optimization_versions") :]
+    fixes = fixes[: fixes.index(";")]
+    for column in (
+        "listing_id = ANY (doomed)",
+        "before_scan_id",
+        "after_scan_id",
+        "verify_scan_id",
+    ):
+        assert column in fixes, column
+    for column in ("before_scan_id", "after_scan_id", "verify_scan_id"):
+        assert f"o.{column} = ANY (scans)" in fixes, column
+
+
 def test_reconnect_repoints_submission_history() -> None:
     """`_adopt_revoked` moves the listings' submissions with them, and ls_guard allows only that
     move (0011b/02, with the one-column grant)."""

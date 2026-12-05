@@ -1,10 +1,14 @@
 -- 0042/11_account_purge.up.sql (V2 M1-03): purge_marketplace_account() is 0011b's body
 -- (0011b/01_account_purge; no later revision redefines it) with the account's listing-health rows
--- deleted and counted ahead of `listing_issues`: the fixes of its listings, the results and issues
--- of its scans, the scans themselves (of a doomed listing's draft, or of one of its snapshots,
--- which have no listing), then its snapshots. It still runs as migrator with app.purge_tenant set
--- and the constraints deferred, so the append-only guard (07) and the deferrable scan chain let
--- the DELETEs through. Everything else (preconditions, order, tombstone) is unchanged.
+-- deleted and counted ahead of `listing_issues`: the fixes of its listings or naming one of its
+-- scans, the results and issues of its scans, the scans themselves, then its snapshots. Its scans
+-- are those of a doomed listing's draft or of one of its snapshots (which have no listing), plus
+-- every later scan chained to one of them through previous_scan_id: a snapshot may name a listing
+-- of another account (or of none), so a kept fix or a kept scan can point at a doomed scan, and
+-- the append-only guard (07) forbids nulling the link. It still runs as migrator with
+-- app.purge_tenant set and the constraints deferred, so the append-only guard and the deferrable
+-- scan chain let the DELETEs through. Everything else (preconditions, order, tombstone) is
+-- unchanged.
 CREATE OR REPLACE FUNCTION public.purge_marketplace_account(t uuid, a uuid, force boolean DEFAULT false)
   RETURNS jsonb
   LANGUAGE plpgsql SECURITY INVOKER
@@ -64,16 +68,30 @@ BEGIN
   counts := counts || jsonb_build_object('listing_submissions', n);
   -- 0042 (V2): the account's listing-health rows, before the issues, jobs, versions, listings
   -- and the account they reference. A scan goes when it is of a doomed listing's draft or of one
-  -- of the account's snapshots (a snapshot scan has no listing); one DELETE takes a whole scan
-  -- chain, and the deferred previous_scan_id lets it through.
-  SELECT coalesce(array_agg(h.id), ARRAY[]::uuid[]) INTO scans
-    FROM public.health_scans h
-   WHERE h.tenant_id = t
-     AND (h.listing_id = ANY (doomed)
-          OR h.snapshot_id IN (SELECT ls.id FROM public.listing_snapshots ls
-                                WHERE ls.tenant_id = t AND ls.marketplace_account_id = a));
+  -- of the account's snapshots (a snapshot scan has no listing), and so does every scan chained
+  -- after one of those (previous_scan_id), whatever its listing: the link cannot be nulled (07).
+  -- One DELETE takes a whole scan chain, and the deferred previous_scan_id lets it through. A fix
+  -- goes when it is of a doomed listing or names a doomed scan (its scan FKs are not deferrable).
+  WITH RECURSIVE doomed_scans (id) AS (
+    SELECT h.id
+      FROM public.health_scans h
+     WHERE h.tenant_id = t
+       AND (h.listing_id = ANY (doomed)
+            OR h.snapshot_id IN (SELECT ls.id FROM public.listing_snapshots ls
+                                  WHERE ls.tenant_id = t AND ls.marketplace_account_id = a))
+    UNION
+    SELECT h.id
+      FROM public.health_scans h
+      JOIN doomed_scans d ON h.previous_scan_id = d.id
+     WHERE h.tenant_id = t
+  )
+  SELECT coalesce(array_agg(d.id), ARRAY[]::uuid[]) INTO scans FROM doomed_scans d;
   DELETE FROM public.optimization_versions o
-   WHERE o.tenant_id = t AND o.listing_id = ANY (doomed);
+   WHERE o.tenant_id = t
+     AND (o.listing_id = ANY (doomed)
+          OR o.before_scan_id = ANY (scans)
+          OR o.after_scan_id = ANY (scans)
+          OR o.verify_scan_id = ANY (scans));
   GET DIAGNOSTICS n = ROW_COUNT;
   counts := counts || jsonb_build_object('optimization_versions', n);
   DELETE FROM public.health_check_results r WHERE r.tenant_id = t AND r.scan_id = ANY (scans);

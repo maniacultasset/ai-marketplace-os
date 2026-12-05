@@ -2499,9 +2499,13 @@ column, so the read roles see the whole row.
 `health_issues`, `optimization_versions`, `health_scans`, `listing_snapshots` ahead of
 `listing_issues`, `job_runs`, `listing_versions`, `listings` and `marketplace_accounts`.
 `purge_marketplace_account(t, a)` (0011b's body otherwise unchanged) deletes and counts, before
-`listing_issues`: the fixes of the account's listings; the results and issues of its scans, which
-are the scans of those listings' drafts **or** of the account's snapshots (a snapshot scan has no
-listing); those scans in one statement; then the account's snapshots.
+`listing_issues`: the fixes of the account's listings or naming one of its scans
+(`before_scan_id`, `after_scan_id` or `verify_scan_id`; those FKs are not deferrable); the results
+and issues of its scans, which are the scans of those listings' drafts **or** of the account's
+snapshots (a snapshot scan has no listing), plus every scan chained after one of them through
+`previous_scan_id`, whatever its listing (a snapshot may name another account's listing, and the
+append-only guard forbids nulling the link); those scans in one statement; then the account's
+snapshots.
 
 **Vocabulary widenings (0042/12-13; contract 3.0.0).** `agent_runs.agent_name` + `health`,
 `trigger` + `evaluate`, `run_reason` + `health_fix`; `listing_issues.source` and
