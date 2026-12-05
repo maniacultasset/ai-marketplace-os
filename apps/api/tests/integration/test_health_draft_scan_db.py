@@ -18,6 +18,7 @@ version through the real job wrapper, the real rules and the stub pipeline, as a
 from __future__ import annotations
 
 import uuid
+from collections.abc import Iterator
 from typing import Any
 
 import httpx
@@ -33,6 +34,22 @@ __all__ = ["gen_world"]
 pytestmark = pytest.mark.allow_hosts(LOCAL_HOSTS)
 
 URL = "/api/v1/listing-health/scans"
+
+
+@pytest.fixture
+def demo_defs(gen_world: GenWorld) -> Iterator[str]:
+    """The seed definitions for the demo kurta category, removed afterwards (the definitions
+    guard refuses a delete, so the teardown is a test arrangement with triggers off), so no other
+    test of the shared database sees the demo category mapped."""
+    seed_defs(gen_world.conn, CATEGORY)
+    yield CATEGORY
+    with gen_world.conn.transaction():
+        gen_world.conn.execute("SET LOCAL session_replication_role = replica")
+        for table in ("evaluation_checks", "evaluation_dimensions"):
+            gen_world.conn.execute(
+                f"DELETE FROM {table} WHERE marketplace = 'amazon' AND category = %s",  # noqa: S608
+                [CATEGORY],
+            )
 
 
 def _job(world: GenWorld, job: uuid.UUID) -> tuple[Any, ...]:
@@ -72,10 +89,9 @@ async def _scan_draft(world: GenWorld, made: Made) -> tuple[uuid.UUID, uuid.UUID
 
 
 async def test_generated_draft_scan_stores_the_report(
-    gen_world: GenWorld, monkeypatch: pytest.MonkeyPatch
+    gen_world: GenWorld, monkeypatch: pytest.MonkeyPatch, demo_defs: str
 ) -> None:
     switch(monkeypatch)
-    seed_defs(gen_world.conn, CATEGORY)
     made = await generated(gen_world)
     job, scan_id = await _scan_draft(gen_world, made)
     status, code, reserved, result = _job(gen_world, job)
@@ -97,12 +113,11 @@ async def test_generated_draft_scan_stores_the_report(
 
 
 async def test_manual_scan_draft_echoes_c03_and_mirrors_no_duplicate(
-    api: httpx.AsyncClient, gen_world: GenWorld, monkeypatch: pytest.MonkeyPatch
+    api: httpx.AsyncClient, gen_world: GenWorld, monkeypatch: pytest.MonkeyPatch, demo_defs: str
 ) -> None:
     from .products_support import bearer_for
 
     switch(monkeypatch)
-    seed_defs(gen_world.conn, CATEGORY)
     made = await generated(gen_world)
     # a seller title over the template's length: a human edit skips the fix pass
     response = await api.patch(
@@ -135,6 +150,12 @@ async def test_manual_scan_draft_echoes_c03_and_mirrors_no_duplicate(
         [made.listing_id],
     ).fetchall()
     assert not set(map(tuple, health_rows)) & set(map(tuple, open_rules)), health_rows
+    # the stub did raise its C03 issue: the scan keeps it, unlinked, as the Inbox already has it
+    c03 = gen_world.conn.execute(
+        "SELECT listing_issue_id FROM health_issues WHERE scan_id = %s AND issue_key = 'c03:hard_gate'",
+        [scan_id],
+    ).fetchall()
+    assert c03 == [(None,)], c03
 
 
 async def _edit_title(api: httpx.AsyncClient, world: GenWorld, made: Made, title: str) -> Made:
@@ -164,10 +185,9 @@ def _health_rows(world: GenWorld, listing: uuid.UUID) -> list[tuple[Any, ...]]:
 
 
 async def test_weak_title_on_the_current_draft_mirrors_one_warning(
-    api: httpx.AsyncClient, gen_world: GenWorld, monkeypatch: pytest.MonkeyPatch
+    api: httpx.AsyncClient, gen_world: GenWorld, monkeypatch: pytest.MonkeyPatch, demo_defs: str
 ) -> None:
     switch(monkeypatch)
-    seed_defs(gen_world.conn, CATEGORY)
     made = await generated(gen_world)
     weak = await _edit_title(api, gen_world, made, "Cotton Kurta Set [weak-title]")
     _job_id, scan_id = await _scan_draft(gen_world, weak)
@@ -178,10 +198,9 @@ async def test_weak_title_on_the_current_draft_mirrors_one_warning(
 
 
 async def test_an_older_version_is_never_mirrored(
-    api: httpx.AsyncClient, gen_world: GenWorld, monkeypatch: pytest.MonkeyPatch
+    api: httpx.AsyncClient, gen_world: GenWorld, monkeypatch: pytest.MonkeyPatch, demo_defs: str
 ) -> None:
     switch(monkeypatch)
-    seed_defs(gen_world.conn, CATEGORY)
     made = await generated(gen_world)
     weak = await _edit_title(api, gen_world, made, "Cotton Kurta Set [weak-title]")
     await _edit_title(api, gen_world, weak, "Cotton Kurta Set")
@@ -191,10 +210,9 @@ async def test_an_older_version_is_never_mirrored(
 
 
 async def test_scan_a_listing_through_the_api_scans_its_current_draft(
-    api: httpx.AsyncClient, gen_world: GenWorld, monkeypatch: pytest.MonkeyPatch
+    api: httpx.AsyncClient, gen_world: GenWorld, monkeypatch: pytest.MonkeyPatch, demo_defs: str
 ) -> None:
     switch(monkeypatch)
-    seed_defs(gen_world.conn, CATEGORY)
     made = await generated(gen_world)
     created = await api.post(
         URL,
