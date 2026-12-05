@@ -21,9 +21,23 @@ counts only, never a cell or the filename.
 SI14 (AC8): with `column_map_id`, the confirmed column map of this brand renames the seller's own
 header before the check. A missing, foreign or unconfirmed map is 422 `IMPORT_FAILED` at
 `column_map_id` (one answer for all three, so no map's existence leaks); a header row that differs
-from the map's (the same names, in any order) is 422 at `file.header`. The stored object stays the
-seller's original file: the import job applies the same renamer to every row. The request hash
-then also covers the map id. Without the field nothing changes.
+from the map's (the same names, in any order) is 422 at `file.header`. The import job applies the
+same renamer to every row. The request hash then also covers the map id. Without the field nothing
+changes.
+
+XLSX (v2-2 T6; AC6, AC8, D9, B12, B15). The stored object is the file as CSV: an XLSX is stored
+converted. The XLSX path is open only while `xlsx_enabled(tenant)` holds (Week 1: the one V2
+switch `LISTING_HEALTH_ENABLED` through `v2_feature_on`). While it is closed nothing below runs:
+no sniff, `sheet` is ignored and not hashed, and the upload is today's CSV path byte for byte.
+While it is open, after the peek and the pre-check the upload's first bytes are sniffed:
+- an OLE file (`.xls`, or an encrypted workbook) is the stored 422 `IMPORT_FAILED` `OLE_MESSAGE`;
+- a zip is read by `xlsx_reader.xlsx_to_csv` (the first visible sheet, or `sheet`) through
+  `convert_for_tenant`: one XLSX parse per tenant at a time in this process (a second one is 429
+  `RATE_LIMITED`, raised before anything is stored under the key), in the parse thread limiter.
+  Its refusals are stored like any file refusal, and the CSV it gives is checked, stored and
+  imported like an uploaded CSV; `imports.filename` keeps the seller's file name;
+- anything else with `sheet` set is the stored 422 at `request` (`SHEET_ON_CSV`).
+With `sheet` given, the request hash also covers it, so the same key with another sheet is 409.
 """
 
 from __future__ import annotations
@@ -39,6 +53,9 @@ from mkos_schemas.enums import JobKind
 from mkos_schemas.errors import ErrorReport
 
 from app.adapters.storage import csv_bucket, get_storage, import_object_key
+from app.core.config import get_settings
+from app.core.errors import LimitError
+from app.core.flags import v2_feature_on
 from app.core.logging import get_logger
 from app.core.rbac import Principal
 from app.repositories.column_maps import ImportColumnMapRepository
@@ -51,6 +68,7 @@ from app.services.imports.cap import enforce_live_cap
 from app.services.imports.column_map import Renamer, apply_map
 from app.services.imports.csv_file import ImportFileError, file_report, parse_upload
 from app.services.imports.headers import HEADER_FIELD, check_header, header_report, normalize_header
+from app.services.imports.xlsx_reader import REQUEST_FIELD, XlsxConverted, sniff, xlsx_to_csv
 
 log = get_logger(__name__)
 API_V1: Final = "/api/v1"
@@ -156,11 +174,60 @@ async def _confirmed_map(principal: Principal, map_id: uuid.UUID) -> _ConfirmedM
         return _ConfirmedMap(headers, apply_map(headers, list(row.mappings or [])))
 
 
-def hashed_body(data: bytes, column_map_id: uuid.UUID | None) -> bytes:
-    """The bytes the Idempotency-Key hash covers: the file, and with SI14 the map id."""
-    if column_map_id is None:
-        return data
-    return data + b"\x00column_map_id=" + str(column_map_id).encode()
+def hashed_body(data: bytes, column_map_id: uuid.UUID | None, sheet: str | None = None) -> bytes:
+    """The bytes the Idempotency-Key hash covers: the file, with SI14 the map id, and with v2-2
+    the `sheet` (given only while the XLSX path is open, so every earlier hash is unchanged)."""
+    hashed = data
+    if column_map_id is not None:
+        hashed += b"\x00column_map_id=" + str(column_map_id).encode()
+    if sheet is not None:
+        hashed += b"\x00sheet=" + sheet.encode()
+    return hashed
+
+
+OLE_MESSAGE: Final = (
+    "XLS files and password-protected workbooks are not accepted; save as XLSX or CSV"
+)
+SHEET_ON_CSV: Final = "sheet applies to XLSX files only"
+XLSX_PARSE_LIMIT: Final = "xlsx parses per tenant"
+
+
+def xlsx_enabled(tenant_id: uuid.UUID) -> bool:
+    """Is the XLSX path open for this tenant? Week 1: the one V2 switch (CODE-PLAN slice)."""
+    return v2_feature_on("LISTING_HEALTH_ENABLED", tenant_id, get_settings())
+
+
+# B15: one XLSX parse per tenant at a time, per API instance (like `_PARSE_LIMITER`). The check
+# and the add run with no await between them, so on one event loop they cannot interleave.
+_XLSX_BUSY: Final[set[uuid.UUID]] = set()
+
+
+async def convert_for_tenant(tenant_id: uuid.UUID, data: bytes, sheet: str | None) -> XlsxConverted:
+    """`xlsx_to_csv` in the parse thread limiter, at most one per tenant at a time: a second one
+    while the first runs is `LimitError` (429 `RATE_LIMITED`). Raises `ImportFileError`."""
+    if tenant_id in _XLSX_BUSY:
+        raise LimitError(XLSX_PARSE_LIMIT)
+    _XLSX_BUSY.add(tenant_id)
+    try:
+        return await anyio.to_thread.run_sync(xlsx_to_csv, data, sheet, limiter=_PARSE_LIMITER)
+    finally:
+        _XLSX_BUSY.discard(tenant_id)
+
+
+async def _as_csv(
+    tenant_id: uuid.UUID, data: bytes, sheet: str | None
+) -> tuple[bytes, ErrorReport | None]:
+    """The upload as CSV bytes (XLSX path open), or the file's refusal."""
+    kind = sniff(data)
+    if kind == "ole":
+        return data, file_report(OLE_MESSAGE)
+    if kind == "other":
+        return data, (None if sheet is None else file_report(SHEET_ON_CSV, REQUEST_FIELD))
+    try:
+        converted = await convert_for_tenant(tenant_id, data, sheet)
+    except ImportFileError as exc:
+        return data, exc.report
+    return converted.csv, None
 
 
 async def accept_upload(
@@ -170,8 +237,12 @@ async def accept_upload(
     filename: str | None,
     data: bytes,
     column_map_id: uuid.UUID | None = None,
+    sheet: str | None = None,
 ) -> UploadResult:
-    hashed = hashed_body(data, column_map_id)
+    xlsx = xlsx_enabled(principal.tenant_id)
+    if not xlsx:
+        sheet = None  # B12: ignored and not hashed while the XLSX path is closed
+    hashed = hashed_body(data, column_map_id, sheet)
     replayed = await _peek_and_precheck(principal, key, path, hashed)
     if replayed is not None:
         return replayed
@@ -183,9 +254,14 @@ async def accept_upload(
         )
         row_count = 0
     else:
-        report, row_count = await anyio.to_thread.run_sync(
-            _file_problem, data, column_map, limiter=_PARSE_LIMITER
-        )
+        report = None
+        if xlsx:
+            data, report = await _as_csv(principal.tenant_id, data, sheet)
+        row_count = 0
+        if report is None:
+            report, row_count = await anyio.to_thread.run_sync(
+                _file_problem, data, column_map, limiter=_PARSE_LIMITER
+            )
     if report is not None:
         refused = {"report": report.model_dump(mode="json")}
 
