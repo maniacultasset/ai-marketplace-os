@@ -621,3 +621,86 @@ async def test_flipkart_and_fake_ignore_with_snapshot() -> None:
     assert getattr(got, "snapshot", None) is None
     param = inspect.signature(FlipkartAdapter.get_listing).parameters["with_snapshot"]
     assert param.default is False and param.kind is inspect.Parameter.KEYWORD_ONLY
+
+
+# ---- v2-1 T35 (AC4; TL:604, TL:853): adapter-contract cases for the offers GET ----
+
+
+async def _outcome(app: Any, sku: str, *, with_snapshot: bool) -> Any:
+    """The read's result, or the exception type and report code it raised."""
+    adapter = amazon_adapter(app)
+    try:
+        return await adapter.get_listing(sku, with_snapshot=with_snapshot)
+    except Exception as exc:  # the outcome under test, compared below
+        report = getattr(exc, "report", None)
+        return (type(exc).__name__, str(getattr(report, "error_code", None)))
+
+
+async def test_offers_get_refreshes_an_expired_token_once() -> None:
+    app = build_fake()
+    sent = await _stored(app)
+    tokens = FakeTokens(app)
+    app.state.fake.spapi_auth_mode, app.state.fake.spapi_auth_times = "expired", 1
+    got = await amazon_adapter(app, tokens=tokens).get_listing(sent.seller_sku, with_snapshot=True)
+    assert got.snapshot is not None and got.snapshot.seller_sku == sent.seller_sku
+    assert _gets(app) == [SNAPSHOT_QUERY, SNAPSHOT_QUERY]  # the 401, then the retry
+    assert tokens.refreshes == 1
+
+
+async def test_offers_get_throttled_is_handled_as_the_v1_get() -> None:
+    app = build_fake()
+    sent = await _stored(app)
+    app.state.fake.spapi_429 = 1  # within the retry budget: one retry, then the read
+    got = await amazon_adapter(app).get_listing(sent.seller_sku, with_snapshot=True)
+    assert got.snapshot is not None and _gets(app) == [SNAPSHOT_QUERY] * 2
+    outcomes = []
+    for flag in (False, True):
+        app.state.fake.spapi_429 = 10  # past the budget: the existing retryable error
+        outcomes.append(await _outcome(app, sent.seller_sku, with_snapshot=flag))
+    assert outcomes[0] == outcomes[1] == ("RateLimited", "RATE_LIMITED")
+
+
+@pytest.mark.parametrize(
+    ("fault", "expected"),
+    [
+        ("denied", ("PermissionDenied", None)),
+        ("gone", ("ListingNotFound", None)),
+        ("server", ("MarketplaceUnavailable", "MARKETPLACE_UNAVAILABLE")),
+    ],
+)
+async def test_offers_get_errors_map_as_the_v1_get(fault: str, expected: tuple[str, Any]) -> None:
+    """A 403, a 404 and a 5xx give the V1 outcome for the same reply, never a snapshot."""
+    app = build_fake()
+    sent = await _stored(app)
+    outcomes: list[tuple[str, str | None]] = []
+    for flag in (False, True):
+        if fault == "denied":
+            app.state.fake.spapi_auth_mode, app.state.fake.spapi_auth_times = "denied", 5
+        elif fault == "gone":
+            app.state.fake.spapi_get[sent.seller_sku] = "gone"
+        transport = (
+            SkuFault(httpx.ASGITransport(app), sent.seller_sku, status=503)
+            if fault == "server"
+            else None
+        )
+        adapter = amazon_adapter(app, transport=transport)
+        try:
+            await adapter.get_listing(sent.seller_sku, with_snapshot=flag)
+            outcomes.append(("no error", None))
+        except Exception as exc:
+            report = getattr(exc, "report", None)
+            outcomes.append((type(exc).__name__, str(getattr(report, "error_code", None))))
+    assert outcomes[0] == outcomes[1]
+    name, code = outcomes[0]
+    assert name == expected[0]
+    if expected[1] is not None:
+        assert code == expected[1]
+
+
+async def test_offers_get_has_no_pagination_one_call_per_sku() -> None:
+    """getListingsItem reads one SKU and has no pages: one call per SKU, never a `pageToken`."""
+    app = build_fake()
+    sent = await _stored(app)
+    await amazon_adapter(app).get_listing(sent.seller_sku, with_snapshot=True)
+    assert _gets(app) == [SNAPSHOT_QUERY]
+    assert "pageToken" not in _gets(app)[0]
