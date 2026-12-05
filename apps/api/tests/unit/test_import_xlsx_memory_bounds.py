@@ -1,0 +1,114 @@
+"""Peak-memory regressions for the stdlib XLSX reader (v2-2 T5; B15; reader switch fix round 1).
+
+Each case is a small upload that once grew peak RSS past the 200 MiB bound before a cap fired.
+Peak RSS is measured in a fresh interpreter (`tests.support.rss.peak_rss`), as the operating
+system sees it, not with tracemalloc. macOS `ru_maxrss` can under-report many small objects, so
+the Linux CI run is the strict one.
+"""
+
+from __future__ import annotations
+
+import bz2
+import io
+import struct
+import zipfile
+import zlib
+
+import pytest
+from tests.support.rss import peak_rss
+from tests.support.xlsx_books import MAIN_NS, XML_DECL, Book
+
+MiB = 1024 * 1024
+BOUND = 200 * MiB
+SHEET = "xl/worksheets/sheet1.xml"
+
+
+# ---- F23: bzip2 and LZMA members (moved from repro r1 tester) ----
+
+
+def _zip(parts: dict[str, bytes], method: int, payload: bytes, crc: int) -> bytes:
+    """A zip whose worksheet member is `payload` in `method`, declaring a small size (a lie)."""
+    body, directory, count = io.BytesIO(), io.BytesIO(), 0
+
+    def add(name: str, kind: int, data: bytes, crc32: int, size: int) -> None:
+        nonlocal count
+        offset, raw = body.tell(), name.encode()
+        body.write(
+            struct.pack(
+                "<4sHHHHHIIIHH",
+                b"PK\x03\x04",
+                63,
+                0,
+                kind,
+                0,
+                0,
+                crc32,
+                len(data),
+                size,
+                len(raw),
+                0,
+            )
+            + raw
+            + data
+        )
+        directory.write(
+            struct.pack(
+                "<4sHHHHHHIIIHHHHHII",
+                b"PK\x01\x02",
+                63,
+                63,
+                0,
+                kind,
+                0,
+                0,
+                crc32,
+                len(data),
+                size,
+                len(raw),
+                0,
+                0,
+                0,
+                0,
+                0,
+                offset,
+            )
+            + raw
+        )
+        count += 1
+
+    for name, data in parts.items():
+        if name != SHEET:
+            packer = zlib.compressobj(9, zlib.DEFLATED, -15)
+            add(
+                name,
+                zipfile.ZIP_DEFLATED,
+                packer.compress(data) + packer.flush(),
+                zlib.crc32(data),
+                len(data),
+            )
+    add(SHEET, method, payload, crc, 4_000)
+    cd, at = directory.getvalue(), body.tell()
+    end = struct.pack("<4sHHHHIIH", b"PK\x05\x06", 0, 0, count, count, len(cd), at, 0)
+    return body.getvalue() + cd + end
+
+
+def _compression_bomb(method: int, mib: int) -> bytes:
+    head = (XML_DECL + f'<worksheet xmlns="{MAIN_NS}"><sheetData/>').encode()
+    tail = b"</worksheet>"
+    # zipfile's own LZMA member framing (a private class, absent from the type stubs)
+    lzma_packer = zipfile.LZMACompressor()  # type: ignore[attr-defined]
+    packer = bz2.BZ2Compressor(9) if method == zipfile.ZIP_BZIP2 else lzma_packer
+    block = b" " * MiB
+    out, crc = [packer.compress(head)], zlib.crc32(head)
+    for _ in range(mib):
+        out.append(packer.compress(block))
+        crc = zlib.crc32(block, crc)
+    out += [packer.compress(tail), packer.flush()]
+    return _zip(Book().parts(), method, b"".join(out), zlib.crc32(tail, crc))
+
+
+@pytest.mark.parametrize("method", [zipfile.ZIP_BZIP2, zipfile.ZIP_LZMA], ids=["bzip2", "lzma"])
+def test_compression_bomb_stays_under_the_memory_bound(method: int) -> None:
+    rss = peak_rss(_compression_bomb(method, 1_024), timeout=300)
+    assert rss.growth <= BOUND, f"growth {rss.growth / MiB:.0f} MiB, outcome {rss.outcome}"
+    assert rss.outcome == "the file is not a readable XLSX workbook"

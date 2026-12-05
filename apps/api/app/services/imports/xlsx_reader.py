@@ -15,6 +15,8 @@ What it refuses, as one `IMPORT_FAILED` item with a fixed message (never a part 
 at `file.row` (an unknown `sheet` name at `request`):
 - a zip it cannot read, a central directory over `MAX_DIRECTORY_BYTES` or a Zip64 one (checked
   before `zipfile` parses it), more than `MAX_ENTRIES` entries, an unsafe or repeated entry name;
+- an opened member stored in any method but stored or deflate (`zipfile` inflates bzip2 and
+  LZMA with no output limit, so no cap could run in time);
 - macros, binary parts and encryption by entry name (`xl/vbaProject.bin`, any `.bin` under `xl/`,
   `.xlsb`, `EncryptionInfo`), and an opened member with the zip encryption flag;
 - a workbook rel with `TargetMode="External"` (a link to an outside file);
@@ -166,6 +168,7 @@ _STYLES_REL: Final = _REL + "/styles"
 _SST_REL: Final = _REL + "/sharedStrings"
 _STRING_KINDS: Final = frozenset({"s", "inlineStr", "str"})
 
+_METHODS: Final = frozenset({zipfile.ZIP_STORED, zipfile.ZIP_DEFLATED})
 _EOCD: Final = b"PK\x05\x06"
 _EOCD_SIZE: Final = 22
 _ZIP64_LOCATOR: Final = b"PK\x06\x07"
@@ -302,6 +305,10 @@ class _Part:
     def read(self, archive: zipfile.ZipFile, info: zipfile.ZipInfo, budget: _Budget) -> None:
         if info.flag_bits & 0x1:
             _refuse(MACRO)
+        # zipfile inflates bzip2 and LZMA with no output limit: one read could expand a whole
+        # compressed chunk (about 1 GiB from 1 KB of bzip2) before any cap below runs
+        if info.compress_type not in _METHODS:
+            _refuse(NOT_XLSX)
         ratio_limit = MAX_RATIO * info.compress_size + RATIO_SLACK
         decoder = codecs.getincrementaldecoder("utf-8")("strict")
         size = 0

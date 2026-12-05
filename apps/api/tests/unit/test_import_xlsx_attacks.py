@@ -1,18 +1,19 @@
 """Independent attacks on the XLSX reader (v2-2 T2-T4; AC7, AC9, AC11, B13).
 
-Cases the implementer's files do not cover: other zip compression methods, row and cell
+Cases the implementer's files do not cover: other zip compression methods (refused), row and cell
 references that disagree or are missing, a duration and an overflowing number read through the
 whole reader, and refusal messages that must never echo the cell. Fixtures are built in memory.
 """
 
 from __future__ import annotations
 
+import io
 import zipfile
 
 import pytest
 from app.services.imports.csv_file import ImportFileError, iter_rows
 from app.services.imports.xlsx_cells import DURATION
-from app.services.imports.xlsx_reader import DTD, RATIO, xlsx_to_csv
+from app.services.imports.xlsx_reader import DTD, NOT_XLSX, RATIO, xlsx_to_csv
 from tests.support.xlsx_books import MAIN_NS, STYLES, XML_DECL, Book, Sheet, cell_xml, zip_parts
 
 COMPRESSIONS = [zipfile.ZIP_BZIP2, zipfile.ZIP_LZMA]
@@ -25,29 +26,44 @@ def _message(error: pytest.ExceptionInfo[ImportFileError]) -> tuple[str, str]:
 
 
 @pytest.mark.parametrize("compression", COMPRESSIONS)
-def test_other_compression_methods_read_clean_books(compression: int) -> None:
-    assert xlsx_to_csv(zip_parts(Book().parts(), compression)).csv == b"a\r\n"
+def test_other_compression_methods_are_refused(compression: int) -> None:
+    # zipfile inflates bzip2 and LZMA with no output limit, so the caps could not run in time
+    with pytest.raises(ImportFileError) as error:
+        xlsx_to_csv(zip_parts(Book().parts(), compression))
+    assert _message(error) == ("file.row", NOT_XLSX)
 
 
 @pytest.mark.parametrize("compression", COMPRESSIONS)
-def test_other_compression_methods_still_get_the_dtd_scan(compression: int) -> None:
+def test_one_member_in_another_method_is_refused(compression: int) -> None:
+    parts = Book().parts()
+    archive = zipfile.ZipFile(io.BytesIO(zip_parts(parts)))
+    buffer = io.BytesIO()
+    with zipfile.ZipFile(buffer, "w", zipfile.ZIP_DEFLATED) as out:
+        for name in archive.namelist():
+            method = compression if name == "xl/worksheets/sheet1.xml" else zipfile.ZIP_DEFLATED
+            out.writestr(name, archive.read(name), compress_type=method)
+    with pytest.raises(ImportFileError) as error:
+        xlsx_to_csv(buffer.getvalue())
+    assert _message(error) == ("file.row", NOT_XLSX)
+
+
+def test_stored_members_still_read() -> None:
+    assert xlsx_to_csv(zip_parts(Book().parts(), zipfile.ZIP_STORED)).csv == b"a\r\n"
+
+
+def test_dtd_scan_and_ratio_cap_still_apply_to_deflate() -> None:
     parts = Book().parts()
     parts["xl/worksheets/sheet1.xml"] = (
         XML_DECL + f'<!DOCTYPE x [<!ENTITY a "b">]><worksheet xmlns="{MAIN_NS}"><sheetData/>'
         "</worksheet>"
     ).encode()
     with pytest.raises(ImportFileError) as error:
-        xlsx_to_csv(zip_parts(parts, compression))
+        xlsx_to_csv(zip_parts(parts))
     assert _message(error) == ("file.row", DTD)
-
-
-@pytest.mark.parametrize("compression", COMPRESSIONS)
-def test_other_compression_methods_still_get_the_ratio_cap(compression: int) -> None:
-    parts = Book().parts()
     head = f'<worksheet xmlns="{MAIN_NS}"><sheetData/>'.encode()
     parts["xl/worksheets/sheet1.xml"] = XML_DECL.encode() + head + b"<x/>" * MiB + b"</worksheet>"
     with pytest.raises(ImportFileError) as error:
-        xlsx_to_csv(zip_parts(parts, compression))
+        xlsx_to_csv(zip_parts(parts, level=9))
     assert _message(error) == ("file.row", RATIO)
 
 
