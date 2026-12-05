@@ -34,6 +34,7 @@ from tests.support.xlsx_books import (
     content_types,
     lie_about_size,
     relationships,
+    rows_xml,
     shared_strings,
     zip_parts,
 )
@@ -560,3 +561,48 @@ def test_guard_writes_nothing(case: str) -> None:
     data = REFUSED[case]()
     refusal(data)
     check_container(Book(shared=["<si><t>a</t></si>"]).build())
+
+
+# ---- 12: openpyxl is never reached on a refused file (B11) ----
+
+REFUSED_ALL: dict[str, Callable[[], bytes]] = {
+    **REFUSED,
+    "total": _over_total,
+    "lying": lambda: lie_about_size(
+        with_parts(**{"docProps/pad.xml": filler(65 * MiB)}), "docProps/pad.xml", 1_024
+    ),
+    "sst-bytes": lambda: with_replaced(
+        "xl/sharedStrings.xml", _sst_of_size(xlsx_guard.MAX_SHARED_STRINGS_BYTES + 1)
+    ),
+    "sst-count": lambda: with_replaced(
+        "xl/sharedStrings.xml", _sst_count(xlsx_guard.MAX_SHARED_STRINGS + 1)
+    ),
+    "ole": lambda: OLE + b"\x00" * 512,
+    "entity": lambda: with_replaced(
+        "xl/sharedStrings.xml", shared_strings(['<si><t>a</t></si><!ENTITY e "x">'])
+    ),
+}
+
+
+@pytest.mark.parametrize("case", sorted(REFUSED_ALL))
+def test_openpyxl_never_reached_on_refusal(monkeypatch: pytest.MonkeyPatch, case: str) -> None:
+    from app.services.imports.xlsx_file import xlsx_to_csv
+
+    def unreachable(*args: Any, **kwargs: Any) -> Any:
+        raise AssertionError("openpyxl reached on a refused file")
+
+    monkeypatch.setattr(openpyxl, "load_workbook", unreachable)
+    with pytest.raises(ImportFileError) as caught:
+        xlsx_to_csv(REFUSED_ALL[case]())
+    assert caught.value.report.errors[0].message in xlsx_guard.MESSAGES
+
+
+@pytest.mark.usefixtures("no_writes")
+def test_reader_writes_nothing() -> None:
+    from app.services.imports.xlsx_file import xlsx_to_csv
+
+    assert xlsx_to_csv(Book(sheets=[Sheet("S", rows_xml([["a"], ["b"]]))]).build()).csv == (
+        b"a\r\nb\r\n"
+    )
+    with pytest.raises(ImportFileError):
+        xlsx_to_csv(REFUSED["dtd"]())

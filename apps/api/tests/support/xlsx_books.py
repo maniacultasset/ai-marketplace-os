@@ -34,10 +34,16 @@ STYLES = (
     XML_DECL + f'<styleSheet xmlns="{MAIN_NS}">'
     '<numFmts count="2"><numFmt numFmtId="164" formatCode="00000"/>'
     '<numFmt numFmtId="165" formatCode="yyyy-mm-dd hh:mm:ss"/></numFmts>'
+    '<fonts count="1"><font><sz val="11"/></font></fonts>'
+    '<fills count="1"><fill><patternFill patternType="none"/></fill></fills>'
+    '<borders count="1"><border><left/><right/><top/><bottom/><diagonal/></border></borders>'
+    '<cellStyleXfs count="1"><xf numFmtId="0" fontId="0" fillId="0" borderId="0"/></cellStyleXfs>'
     '<cellXfs count="6"><xf numFmtId="0"/><xf numFmtId="14" applyNumberFormat="1"/>'
     '<xf numFmtId="164" applyNumberFormat="1"/><xf numFmtId="9" applyNumberFormat="1"/>'
     '<xf numFmtId="10" applyNumberFormat="1"/><xf numFmtId="165" applyNumberFormat="1"/>'
-    "</cellXfs></styleSheet>"
+    "</cellXfs>"
+    '<cellStyles count="1"><cellStyle name="Normal" xfId="0" builtinId="0"/></cellStyles>'
+    "</styleSheet>"
 )
 
 
@@ -78,6 +84,9 @@ class Book:
             )
             if sheet.chart:
                 body = f'<chartsheet xmlns="{MAIN_NS}"><sheetPr/></chartsheet>'
+                # openpyxl 3.1.5 needs a chart sheet's rels part (Excel always writes one)
+                folder_name, base = part.rsplit("/", 1)
+                sheet_parts[f"{folder_name}/_rels/{base}.rels"] = relationships([])
             else:
                 body = f'<worksheet xmlns="{MAIN_NS}">{sheet.data}</worksheet>'
             sheet_parts[part] = (XML_DECL + body).encode()
