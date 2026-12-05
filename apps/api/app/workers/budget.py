@@ -49,7 +49,13 @@ from app.core.logging import get_logger
 from app.core.model_prices import is_usable_openai_key
 from app.db.session import platform_scope, unit_of_work
 from app.repositories.ai_credit import AiCreditRepository
-from app.repositories.budget import BudgetRepository, BudgetState, global_state, image_edit_spend
+from app.repositories.budget import (
+    BudgetRepository,
+    BudgetState,
+    global_state,
+    global_unstarted,
+    image_edit_spend,
+)
 from app.repositories.image_candidates import ImageCandidateRepository
 from app.repositories.jobs import JobRunRepository
 from app.repositories.transactions import identity_session
@@ -167,6 +173,17 @@ async def platform_view(day: date) -> PlatformView:
         credit = await AiCreditRepository(platform).read()
         everyone = await global_state(platform, day, cap=platform_cap())
     return PlatformView(credit=credit, everyone=everyone)
+
+
+async def global_room(now: datetime) -> tuple[BudgetState, dict[tuple[str, str], int]]:
+    """v2-2 (B5): the platform's spend and reservations of today, and every tenant's unstarted
+    jobs of a reserving kind per `(kind, entity_type)` (counts only, no ids), in one short
+    read-only `platform_scope()` session, for the bulk draft driver's platform allowance. This
+    module is the one non-admin place R5 lets open `platform_scope` for the budget."""
+    async with platform_scope() as platform:
+        everyone = await global_state(platform, _day(now), cap=platform_cap())
+        unstarted = await global_unstarted(platform)
+    return everyone, unstarted
 
 
 @dataclass(frozen=True, slots=True)
