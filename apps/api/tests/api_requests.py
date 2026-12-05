@@ -14,6 +14,20 @@ from app.api.v1.examples import SUCCESS_EXAMPLES
 from app.api.v1.surface import Operation
 
 PREFIX = "/api/v1"
+# v2-0 (M1-02): the Listing Health ops that still answer 501 NOT_IMPLEMENTED, whatever the flag,
+# until their owner step builds them. Suites that treat a 5xx as a failure skip exactly these;
+# each owner step removes its op here when it lands.
+V2_STUB_OPS: frozenset[str] = frozenset(
+    {
+        "listing_health_scans_create",  # v2-3
+        "listing_health_scans_list",  # v2-3
+        "listing_health_scans_fix",  # v2-5
+        "listing_health_snapshots_list",  # v2-1
+        "listing_health_snapshots_adopt",  # v2-5
+        "listing_health_fixes_get",  # v2-5
+    }
+)
+_V2_PATH_IDS = ("scan_id", "snapshot_id", "fix_id")
 BEARER = {"Authorization": "Bearer test"}
 ID = str(uuid.UUID("0b1c2d3e-0000-4000-8000-00000000abcd"))
 VERSION_ID = str(uuid.UUID("0b1c2d3e-0000-4000-8000-00000000abce"))
@@ -171,8 +185,8 @@ def _path(op: Operation, value: str = ID) -> str:
         path = path.replace("{" + op.path_id + "}", value)
     # ADR-0019: a platform row's id, not a tenant-owned one (so no `path_id`); ADR-0023: a
     # trusted browser is the user's own, not the tenant's; SI5: a platform admin's target tenant
-    # v2-0: the fixture scan read names no stored row until v2-3 (so no `path_id` yet)
-    for name in ("request_id", "device_id", "target_tenant_id", "scan_id"):
+    # v2-0: the Listing Health ids name no stored row until their owner steps (no `path_id` yet)
+    for name in ("request_id", "device_id", "target_tenant_id", *_V2_PATH_IDS):
         path = path.replace("{" + name + "}", value)
     return PREFIX + path.replace("{marketplace}", "amazon")
 
@@ -198,7 +212,7 @@ def invalid_request(op: Operation) -> Call:
     call = valid_request(op)
     if op.path_id or any(
         "{" + name + "}" in op.path
-        for name in ("request_id", "device_id", "target_tenant_id", "scan_id")
+        for name in ("request_id", "device_id", "target_tenant_id", *_V2_PATH_IDS)
     ):
         call.url = _path(op, "not-a-uuid")
     elif op.op_id == "marketplaces_callback":

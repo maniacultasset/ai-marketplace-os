@@ -18,7 +18,7 @@ from fastapi import FastAPI
 from fastapi.testclient import TestClient
 from mkos_schemas.auth import Role
 from mkos_schemas.codes import ErrorCode
-from tests.api_requests import valid_request
+from tests.api_requests import V2_STUB_OPS, valid_request
 from tests.support.fake_auth import FAKE_TENANT, FAKE_USER
 from tests.unit.test_case_matrix_guard import IMPLEMENTED
 
@@ -34,14 +34,9 @@ def client(v1_app: FastAPI) -> Iterator[TestClient]:
 
 
 def test_the_listing_health_stubs() -> None:
-    assert {o.op_id for o in STUBS} == {
-        "listing_health_scans_create",
-        "listing_health_scans_list",
-        "listing_health_scans_fix",
-        "listing_health_snapshots_list",
-        "listing_health_snapshots_adopt",
-        "listing_health_fixes_get",
-    }
+    # the shared list the 5xx-sensitive DB suites skip is exactly the stubs on the surface
+    assert {o.op_id for o in STUBS} == V2_STUB_OPS
+    assert len(V2_STUB_OPS) == 6
 
 
 @pytest.mark.parametrize(("op", "role"), CASES, ids=[f"{o.op_id}-{r}" for o, r in CASES])

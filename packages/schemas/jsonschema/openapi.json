@@ -44194,44 +44194,6 @@
             },
             "description": "Authentication required. Codes: `UNAUTHENTICATED`."
           },
-          "404": {
-            "content": {
-              "application/json": {
-                "example": {
-                  "error": {
-                    "correlation_id": "req-example-0001",
-                    "error_report": {
-                      "attempts_used": 0,
-                      "error_code": "NOT_FOUND",
-                      "errors": [
-                        {
-                          "auto_fixable": false,
-                          "error_code": "NOT_FOUND",
-                          "field": "request",
-                          "message": "Not found.",
-                          "retryable": false,
-                          "severity": "error",
-                          "source": "system"
-                        }
-                      ],
-                      "max_attempts": 3,
-                      "request_id": "req-example-0001",
-                      "retryable": false,
-                      "schema_version": "3.0.0",
-                      "status": "failed"
-                    },
-                    "message": "Not found.",
-                    "status": 404,
-                    "type": "NOT_FOUND"
-                  }
-                },
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorEnvelope"
-                }
-              }
-            },
-            "description": "Not found. Codes: `NOT_FOUND`."
-          },
           "413": {
             "content": {
               "application/json": {
@@ -46200,44 +46162,6 @@
             },
             "description": "Permission denied. Codes: `PERMISSION_DENIED`."
           },
-          "404": {
-            "content": {
-              "application/json": {
-                "example": {
-                  "error": {
-                    "correlation_id": "req-example-0001",
-                    "error_report": {
-                      "attempts_used": 0,
-                      "error_code": "NOT_FOUND",
-                      "errors": [
-                        {
-                          "auto_fixable": false,
-                          "error_code": "NOT_FOUND",
-                          "field": "request",
-                          "message": "Not found.",
-                          "retryable": false,
-                          "severity": "error",
-                          "source": "system"
-                        }
-                      ],
-                      "max_attempts": 3,
-                      "request_id": "req-example-0001",
-                      "retryable": false,
-                      "schema_version": "3.0.0",
-                      "status": "failed"
-                    },
-                    "message": "Not found.",
-                    "status": 404,
-                    "type": "NOT_FOUND"
-                  }
-                },
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorEnvelope"
-                }
-              }
-            },
-            "description": "Not found. Codes: `NOT_FOUND`."
-          },
           "409": {
             "content": {
               "application/json": {
@@ -47073,44 +46997,6 @@
               }
             },
             "description": "Permission denied. Codes: `PERMISSION_DENIED`."
-          },
-          "404": {
-            "content": {
-              "application/json": {
-                "example": {
-                  "error": {
-                    "correlation_id": "req-example-0001",
-                    "error_report": {
-                      "attempts_used": 0,
-                      "error_code": "NOT_FOUND",
-                      "errors": [
-                        {
-                          "auto_fixable": false,
-                          "error_code": "NOT_FOUND",
-                          "field": "request",
-                          "message": "Not found.",
-                          "retryable": false,
-                          "severity": "error",
-                          "source": "system"
-                        }
-                      ],
-                      "max_attempts": 3,
-                      "request_id": "req-example-0001",
-                      "retryable": false,
-                      "schema_version": "3.0.0",
-                      "status": "failed"
-                    },
-                    "message": "Not found.",
-                    "status": 404,
-                    "type": "NOT_FOUND"
-                  }
-                },
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorEnvelope"
-                }
-              }
-            },
-            "description": "Not found. Codes: `NOT_FOUND`."
           },
           "409": {
             "content": {
