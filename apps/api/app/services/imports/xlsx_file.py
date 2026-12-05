@@ -14,7 +14,8 @@ unchanged:
    sheet row.
 5. Bomb guards while streaming (D12, B15): data past row `MAX_SHEET_ROWS`, past column
    `MAX_SHEET_COLUMNS`, more than `MAX_SHEET_CELLS` cells, or more than `MAX_CSV_BYTES` of CSV
-   refuse. The column cap is above the CSV's 256 on purpose: a wider header or row reaches the CSV
+   refuse. The column and cell caps are shared with the guard, which counts `<c>` elements per
+   row and per sheet before openpyxl builds a row; the reader counts the padded width. The column cap is above the CSV's 256 on purpose: a wider header or row reaches the CSV
    parser and gets its answer. The row and cell caps are bomb guards, not CSV limits.
 6. Each cell becomes text through `cell_text` (`xlsx_cells.py`). A NUL, or text that is not valid
    Unicode, refuses the file at `file.row` (B13).
@@ -39,11 +40,15 @@ from defusedxml import DefusedXmlException
 
 from app.services.imports.csv_file import ImportFileError, file_report
 from app.services.imports.xlsx_cells import CellError, cell_text
-from app.services.imports.xlsx_guard import NOT_XLSX, check_container
+from app.services.imports.xlsx_guard import (
+    MAX_SHEET_CELLS,
+    MAX_SHEET_COLUMNS,
+    NOT_XLSX,
+    SHEET_CELLS,
+    check_container,
+)
 
 MAX_SHEET_ROWS: Final = 20_000
-MAX_SHEET_COLUMNS: Final = 1_024
-MAX_SHEET_CELLS: Final = 2_621_440  # 10,240 x 256: a header and 10,000 full rows, 239 spare
 MAX_CSV_BYTES: Final = 10 * 1024 * 1024
 MAX_SHEET_NAME: Final = 31  # Excel's own limit
 REQUEST_FIELD: Final = "request"
@@ -53,7 +58,7 @@ NO_VISIBLE_SHEET: Final = "the workbook has no visible worksheet"
 LONG_SHEET_NAME: Final = f"a sheet name is longer than {MAX_SHEET_NAME} characters"
 TOO_MANY_ROWS: Final = f"the sheet has data past row {MAX_SHEET_ROWS:,}"
 TOO_MANY_COLUMNS: Final = f"the sheet has data past column {MAX_SHEET_COLUMNS:,}"
-TOO_MANY_CELLS: Final = f"the sheet has more than {MAX_SHEET_CELLS:,} cells"
+TOO_MANY_CELLS: Final = SHEET_CELLS
 TOO_LARGE: Final = "the sheet converts to more than 10 MiB of CSV"
 NUL_CELL: Final = "a cell contains a NUL character"
 BAD_TEXT: Final = "a cell contains text that is not valid Unicode"

@@ -17,7 +17,11 @@ with a fixed message (never a part name or a cell):
   the worksheets and chart sheets, the shared strings and the styles, found by role through
   `[Content_Types].xml` and the workbook rels) under a name that does not end in `.xml`, and those parts over their caps: shared strings over
   `MAX_SHARED_STRINGS_BYTES` or `MAX_SHARED_STRINGS` `<si>` entries, styles over
-  `MAX_STYLES_BYTES`, a worksheet over `MAX_WORKSHEET_BYTES`.
+  `MAX_STYLES_BYTES`, a worksheet over `MAX_WORKSHEET_BYTES`;
+- in a worksheet (any internal target of the workbook rels), counted while streaming with expat
+  because openpyxl builds a whole `<row>` before the reader sees it: more than
+  `MAX_SHEET_COLUMNS` `<c>` or `MAX_ROW_ELEMENTS` elements in one row, or more than
+  `MAX_SHEET_CELLS` `<c>` in the part.
 The caps are bomb guards sized for a 10,000 x 64 sheet of distinct text (PLAN D12, B15), not CSV
 limits. The guard keeps no file on disk and logs nothing.
 """
@@ -34,6 +38,7 @@ from collections.abc import Iterable
 from dataclasses import dataclass, field
 from typing import Final, Literal, NoReturn
 from xml.etree.ElementTree import Element, ParseError
+from xml.parsers import expat
 
 from defusedxml import DefusedXmlException
 from defusedxml.ElementTree import fromstring
@@ -53,6 +58,11 @@ MAX_SHARED_STRINGS_BYTES: Final = 24 * MiB
 MAX_SHARED_STRINGS: Final = 1_000_000
 MAX_STYLES_BYTES: Final = 4 * MiB
 MAX_WORKSHEET_BYTES: Final = MAX_INFLATED_BYTES
+# openpyxl builds a whole <row> (every element in it) before the reader sees the row, so the
+# guard counts them while streaming (round 1, F0/F3/F6)
+MAX_SHEET_COLUMNS: Final = 1_024
+MAX_SHEET_CELLS: Final = 2_621_440  # 10,240 x 256: a header and 10,000 full rows, 239 spare
+MAX_ROW_ELEMENTS: Final = 65_536  # every element inside one row: 64 per cell at the column cap
 
 NOT_XLSX: Final = "the file is not a readable XLSX workbook"
 TOO_MANY_ENTRIES: Final = f"the XLSX file has more than {MAX_ENTRIES} parts"
@@ -69,6 +79,9 @@ SST_BYTES: Final = "the XLSX shared strings are larger than 24 MiB"
 SST_COUNT: Final = f"the XLSX file has more than {MAX_SHARED_STRINGS:,} shared strings"
 STYLES_BYTES: Final = "the XLSX styles are larger than 4 MiB"
 SHEET_BYTES: Final = "an XLSX worksheet expands to more than 64 MiB"
+ROW_CELLS: Final = f"an XLSX row has more than {MAX_SHEET_COLUMNS:,} cells"
+SHEET_CELLS: Final = f"the sheet has more than {MAX_SHEET_CELLS:,} cells"
+ROW_ELEMENTS: Final = f"an XLSX row has more than {MAX_ROW_ELEMENTS:,} elements"
 MESSAGES: Final = frozenset(
     {
         NOT_XLSX,
@@ -86,6 +99,9 @@ MESSAGES: Final = frozenset(
         SST_COUNT,
         STYLES_BYTES,
         SHEET_BYTES,
+        ROW_CELLS,
+        SHEET_CELLS,
+        ROW_ELEMENTS,
     }
 )
 
@@ -97,11 +113,15 @@ SST_TYPE: Final = f"{_SML}.sharedStrings+xml"
 STYLES_TYPE: Final = f"{_SML}.styles+xml"
 STYLES_PART: Final = "xl/styles.xml"  # openpyxl reads this name whatever the content types say
 _REL: Final = "http://schemas.openxmlformats.org/officeDocument/2006/relationships/"
+_MAIN_NS: Final = "http://schemas.openxmlformats.org/spreadsheetml/2006/main"
+_NS_END: Final = "}"  # expat joins a namespace and a local name with this
+_ROW: Final = f"{_MAIN_NS}{_NS_END}row"  # the only row tag openpyxl reads
 
 # Zip errors from reading a damaged or unsupported archive (bad CRC, truncated deflate stream,
 # an unknown compression method).
 _ZIP_ERRORS: Final = (zipfile.BadZipFile, zlib.error, EOFError, NotImplementedError)
 _XML_ERRORS: Final = (ParseError, DefusedXmlException, ValueError)
+_EXPAT_ERRORS: Final = (expat.ExpatError, ValueError)
 
 _DTD_RE: Final = re.compile(rb"<!(?:DOCTYPE|ENTITY)", re.IGNORECASE)
 _SI_RE: Final = re.compile(rb"<(?:[A-Za-z_][A-Za-z0-9_.-]{0,63}:)?si[\s/>]")
@@ -205,6 +225,69 @@ class _Budget:
     total: int = 0
 
 
+def _no_dtd(*_: object) -> NoReturn:
+    _refuse(DTD)
+
+
+class _Structure:
+    """Element counts of a part openpyxl reads element by element (a worksheet, or any target of
+    the workbook rels), taken while streaming with expat: no tree is built, and comments,
+    CDATA and processing instructions are never mistaken for tags.
+
+    Cells (`c`) and elements count in any namespace (a superset of what openpyxl reads). A row is
+    only the outermost main-namespace `<row>`, the one openpyxl builds whole; a row nested in a
+    row, or in another namespace, never resets the count."""
+
+    def __init__(self) -> None:
+        parser = expat.ParserCreate(namespace_separator=_NS_END)
+        parser.StartElementHandler = self._start
+        parser.EndElementHandler = self._end
+        # the byte scan refuses a DTD first; these keep expat from ever acting on one
+        parser.StartDoctypeDeclHandler = _no_dtd
+        parser.EntityDeclHandler = _no_dtd
+        parser.ExternalEntityRefHandler = _no_dtd
+        self.parser = parser
+        self.max_columns = MAX_SHEET_COLUMNS
+        self.max_cells = MAX_SHEET_CELLS
+        self.max_row_elements = MAX_ROW_ELEMENTS
+        self.depth = 0
+        self.row_depth = 0  # depth of the open outermost row, 0 outside one
+        self.row_cells = 0
+        self.row_elements = 0
+        self.cells = 0
+
+    def feed(self, chunk: bytes, final: bool = False) -> None:
+        try:
+            self.parser.Parse(chunk, final)
+        except _EXPAT_ERRORS:
+            _refuse(NOT_XLSX)
+
+    def _start(self, name: str, _attrs: object) -> None:
+        self.depth += 1
+        local = name[name.rfind(_NS_END) + 1 :]
+        if self.row_depth:
+            self.row_elements += 1
+            if self.row_elements > self.max_row_elements:
+                _refuse(ROW_ELEMENTS)
+            if local == "c":
+                self.row_cells += 1
+                if self.row_cells > self.max_columns:
+                    _refuse(ROW_CELLS)
+        elif name == _ROW:
+            self.row_depth = self.depth
+            self.row_cells = 0
+            self.row_elements = 0
+        if local == "c":
+            self.cells += 1
+            if self.cells > self.max_cells:
+                _refuse(SHEET_CELLS)
+
+    def _end(self, _name: str) -> None:
+        if self.depth == self.row_depth:
+            self.row_depth = 0
+        self.depth -= 1
+
+
 class _Scanner:
     """One entry's streaming checks: inflated size, ratio, per-role cap, UTF-8, DTD, `<si>` count,
     image signature. Each check carries the last `_TAIL` bytes across chunk boundaries."""
@@ -225,6 +308,21 @@ class _Scanner:
                 self.cap, self.cap_message = MAX_STYLES_BYTES, STYLES_BYTES
             elif self.name in roles.sheets:
                 self.cap, self.cap_message = MAX_WORKSHEET_BYTES, SHEET_BYTES
+        # openpyxl opens any internal target of the workbook rels as a sheet (D-16)
+        self.structure: _Structure | None = None
+        if (
+            roles is not None
+            and self.text
+            and (
+                self.name in roles.sheets
+                or (
+                    self.name in roles.linked
+                    and self.name not in roles.shared_strings
+                    and self.name not in roles.styles
+                )
+            )
+        ):
+            self.structure = _Structure()
         self.size = 0
         self.si_count = 0
         self.head = b""
@@ -262,6 +360,8 @@ class _Scanner:
             if self.si_count > MAX_SHARED_STRINGS:
                 _refuse(SST_COUNT)
         self.tail = window[-_TAIL:]
+        if self.structure is not None:  # after the DTD scan of this chunk
+            self.structure.feed(chunk)
 
     def _check_head(self) -> None:
         self.head_done = True
@@ -290,6 +390,8 @@ class _Scanner:
             self.decoder.decode(b"", final=True)
         except UnicodeDecodeError:
             _refuse(ENCODING)
+        if self.structure is not None:
+            self.structure.feed(b"", final=True)
 
 
 def _scan(

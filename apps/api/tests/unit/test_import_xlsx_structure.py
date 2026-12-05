@@ -1,0 +1,154 @@
+"""v2-2 round 1 fixes (B15): the guard's streaming counts of what openpyxl builds whole.
+
+openpyxl's read-only reader builds a whole `<row>` (and a whole `<si>`) before the reader's own
+caps see it, and parses some package parts whole. These tests check the guard counts and bounds
+them before openpyxl runs. Each refusal is asserted on the guard's own message.
+"""
+
+from __future__ import annotations
+
+import os
+import tracemalloc
+
+import pytest
+from app.services.imports import xlsx_guard
+from app.services.imports.csv_file import ImportFileError
+from app.services.imports.xlsx_file import xlsx_to_csv
+from app.services.imports.xlsx_guard import check_container
+from tests.support.xlsx_books import MAIN_NS, Book, Sheet, relationships, zip_parts
+
+MiB = 1024 * 1024
+PEAK = 200 * MiB  # B15
+
+
+def guard_message(data: bytes) -> str | None:
+    """The guard's refusal message, or None when it passes the file."""
+    try:
+        check_container(data)
+    except ImportFileError as error:
+        message = error.report.errors[0].message
+        assert message in xlsx_guard.MESSAGES
+        return message
+    return None
+
+
+def sheet(data: str) -> bytes:
+    return Book(sheets=[Sheet("S", data)]).build()
+
+
+def row(cells: str) -> bytes:
+    return sheet(f'<sheetData><row r="1">{cells}</row></sheetData>')
+
+
+def noisy(unit: str, count: int, every: int = 40) -> str:
+    """`count` copies of `unit` with a random comment every `every`: stays under 100:1."""
+    whole, rest = divmod(count, every)
+    noise = "".join(unit * every + f"<!--{os.urandom(8).hex()}-->" for _ in range(whole))
+    return noise + unit * rest
+
+
+def peak_of(data: bytes) -> tuple[int, str]:
+    tracemalloc.start()
+    try:
+        try:
+            xlsx_to_csv(data)
+            outcome = "accepted"
+        except ImportFileError as error:
+            outcome = error.report.errors[0].message
+        return tracemalloc.get_traced_memory()[1], outcome
+    finally:
+        tracemalloc.stop()
+
+
+# ---- F0, F3, F6: cells per row and per sheet, counted before openpyxl builds a row ----
+
+CAP = xlsx_guard.MAX_SHEET_COLUMNS
+
+
+@pytest.mark.parametrize(
+    "cell", ["<c/>", '<c r="A1"/>', '<c r="A1" t="inlineStr"><is><t>a</t></is></c>']
+)
+def test_cells_per_row_at_cap_pass_and_one_over_refused(cell: str) -> None:
+    assert guard_message(row(noisy(cell, CAP))) is None
+    assert guard_message(row(noisy(cell, CAP + 1))) == xlsx_guard.ROW_CELLS
+
+
+def test_prefixed_namespace_row_is_counted() -> None:
+    def prefixed(count: int) -> bytes:
+        body = f'<x:sheetData xmlns:x="{MAIN_NS}"><x:row>{"<x:c/>" * count}</x:row></x:sheetData>'
+        return sheet(body)
+
+    assert guard_message(prefixed(CAP)) is None
+    assert guard_message(prefixed(CAP + 1)) == xlsx_guard.ROW_CELLS
+
+
+@pytest.mark.parametrize(
+    "splitter",
+    [
+        "<!--</row><row>-->",  # a row tag inside a comment
+        "<![CDATA[</row><row>]]>",  # inside CDATA
+        "<row/>",  # a row nested in the row
+        '<f:row xmlns:f="urn:other"/>',  # a row in another namespace
+        "<?row x?>",  # a processing instruction
+    ],
+)
+def test_row_count_is_not_reset_by_a_fake_row(splitter: str) -> None:
+    half = "<c/>" * (CAP // 2 + 1)
+    assert guard_message(row(half + splitter + half)) == xlsx_guard.ROW_CELLS
+
+
+def test_cells_outside_rows_do_not_count_as_a_row() -> None:
+    # rows separated properly each get their own count
+    body = "".join(f"<row>{'<c/>' * CAP}</row>" for _ in range(3))
+    assert guard_message(sheet(f"<sheetData>{body}</sheetData>")) is None
+
+
+def test_sheet_cell_cap_at_cap_and_one_over(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(xlsx_guard, "MAX_SHEET_CELLS", 10)
+    assert (
+        guard_message(
+            sheet(f"<sheetData><row>{'<c/>' * 5}</row><row>{'<c/>' * 5}</row></sheetData>")
+        )
+        is None
+    )
+    assert (
+        guard_message(
+            sheet(f"<sheetData><row>{'<c/>' * 5}</row><row>{'<c/>' * 6}</row></sheetData>")
+        )
+        == xlsx_guard.SHEET_CELLS
+    )
+
+
+def test_row_cell_cap_guard_must_fail(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(xlsx_guard, "MAX_SHEET_COLUMNS", 10**9)
+    assert guard_message(row('<c r="A1"/>' * (CAP + 1))) is None
+
+
+def test_elements_per_row_at_cap_pass_and_one_over_refused() -> None:
+    cap = xlsx_guard.MAX_ROW_ELEMENTS
+    assert guard_message(row(noisy("<x/>", cap))) is None
+    assert guard_message(row(noisy("<x/>", cap + 1))) == xlsx_guard.ROW_ELEMENTS
+
+
+def test_sheet_linked_through_an_unknown_rel_type_is_counted() -> None:
+    # openpyxl opens `<sheet r:id>`'s target whatever the rel's Type says (D-16)
+    def linked(count: int) -> bytes:
+        parts = Book(sheets=[Sheet("S", f"<sheetData><row>{'<c/>' * count}</row></sheetData>")])
+        found = parts.parts()
+        found["[Content_Types].xml"] = found["[Content_Types].xml"].replace(
+            b'<Override PartName="/xl/worksheets/sheet1.xml"', b'<Override PartName="/xl/w.xml"'
+        )
+        found["xl/_rels/workbook.xml.rels"] = relationships(
+            [("http://example.com/not-a-worksheet", "worksheets/sheet1.xml")]
+        )
+        return zip_parts(found)
+
+    assert guard_message(linked(CAP)) is None
+    assert guard_message(linked(CAP + 1)) == xlsx_guard.ROW_CELLS
+
+
+def test_one_row_of_duplicate_cells_stays_under_the_memory_bound() -> None:
+    # moved from repro test_r1: 1.2M `<c r="A1"/>` in one row was accepted at a 646 MiB peak
+    peak, outcome = peak_of(row(noisy('<c r="A1"/>', 1_200_000)))
+    assert outcome == xlsx_guard.ROW_CELLS
+    assert peak <= PEAK, f"peak {peak / MiB:.0f} MiB"
