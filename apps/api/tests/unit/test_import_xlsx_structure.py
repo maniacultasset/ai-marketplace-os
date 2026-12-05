@@ -14,6 +14,7 @@ import io
 import itertools
 import os
 import string
+import time
 import tracemalloc
 import zipfile
 from collections.abc import Callable
@@ -427,6 +428,19 @@ def test_padded_chart_sheet_is_never_opened() -> None:
     peak, result = peak_of(zip_parts(parts))
     assert result == b"a\r\n"
     assert peak <= PEAK, f"peak {peak / MiB:.0f} MiB"
+
+
+def test_one_inline_string_of_many_runs_is_read_in_linear_time() -> None:
+    # 2M runs in one inline string (about 34 MiB of sheet from a small upload): joining the
+    # string once per run made this quadratic (about a minute); once per cell it is seconds
+    run = "<r><t>a</t></r>"
+    cell = f'<c r="A1" t="inlineStr"><is>{noisy(run, 2_000_000)}</is></c>'
+    data = row(cell)
+    start = time.perf_counter()
+    result = outcome(data)
+    seconds = time.perf_counter() - start
+    assert result == b"a" * 2_000_000 + b"\r\n"
+    assert seconds < 15, f"{seconds:.1f} s"
 
 
 @pytest.mark.parametrize(

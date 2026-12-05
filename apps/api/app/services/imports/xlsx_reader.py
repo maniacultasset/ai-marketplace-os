@@ -651,7 +651,7 @@ class _Sheet(_Part):
                 self.capture = depth
             elif name == _MAIN + "is":
                 self.in_is = True
-                self.raw = ""
+                self.pieces.clear()
         elif depth == 4 and self.in_row:
             if name == _MAIN + "c":
                 self._cell(attrs)
@@ -670,15 +670,17 @@ class _Sheet(_Part):
     def end(self, name: str) -> None:
         depth = self.depth
         if depth == self.capture:
-            text = self.take()
             if self.in_is:
-                self.raw = (self.raw or "") + text
+                # the runs' pieces stay in `pieces` and are joined once, at `</is>`: joining per
+                # run would copy the string so far for every run (quadratic in the run count)
+                self.capture = 0
             else:
-                self.raw = text or None
+                self.raw = self.take() or None
         elif depth == 6 and self.in_run:
             self.in_run = False
         elif depth == 5 and self.in_is:
             self.in_is = False
+            self.raw = self.take()
         elif depth == 4 and self.in_cell:
             self._end_cell()
         elif depth == 3 and self.in_row:

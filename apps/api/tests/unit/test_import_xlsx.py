@@ -699,5 +699,6 @@ def test_ten_thousand_by_sixty_four_distinct_strings(record_property: RecordProp
     assert parse_upload(outcome.csv).row_count == 10_000
     _record(record_property, seconds, peak)
     record_property("shared_strings_mib", round(sst / MiB, 1))
+    assert peak >= len(outcome.csv)  # the probe sees the conversion: it holds the CSV at least
     assert seconds <= 30  # no `slow` marker exists: the CI-safe bound; the local time is printed
     assert peak <= 200 * MiB

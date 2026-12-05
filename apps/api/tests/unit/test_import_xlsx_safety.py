@@ -233,17 +233,18 @@ def test_a_book_without_styles_or_strings_opens_three(opened: list[str]) -> None
 
 
 def test_members_opened_guard_must_fail(monkeypatch: pytest.MonkeyPatch, opened: list[str]) -> None:
-    # the reader made to read one more member: the spy sees it, so the exact-set test would fail
-    real = xlsx_reader._single
+    # the reader made to open one more member of the same archive: the spy sees it, so the
+    # exact-list test above would go red
+    real = xlsx_reader._Workbook.read
 
-    def also_core(rels: Any, kind: str) -> str | None:
-        if kind == xlsx_reader._STYLES_REL:
-            zipfile.ZipFile(io.BytesIO(_busy_book())).open("docProps/core.xml").close()
-        return real(rels, kind)
+    def also_core(self: Any, archive: zipfile.ZipFile, info: Any, budget: Any) -> None:
+        archive.open("docProps/core.xml").close()
+        real(self, archive, info, budget)
 
-    monkeypatch.setattr(xlsx_reader, "_single", also_core)
+    monkeypatch.setattr(xlsx_reader._Workbook, "read", also_core)
     xlsx_to_csv(_busy_book())
     assert "docProps/core.xml" in opened
+    assert len(opened) == 6
 
 
 # ---- 2: total inflated bytes over the opened members ----
