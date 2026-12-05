@@ -1,0 +1,407 @@
+{
+  "schema_version": "3.0.0",
+  "listing_ref": {
+    "source": "kuinn_draft",
+    "snapshot_id": null,
+    "listing_id": "7a1b2c3d-4e5f-4a6b-8c7d-9e0f1a2b3c4d",
+    "listing_version_id": "9c8b7a6d-5e4f-4321-8fed-cba987654321",
+    "marketplace": "amazon",
+    "category": "ethnic_wear_kurta_sets",
+    "fetched_at": null
+  },
+  "engine_version": "health-1.0",
+  "checks_version": 1,
+  "model_versions": {
+    "judge": "stub",
+    "prompt": "health/stub"
+  },
+  "score": "75.8",
+  "band": "critical",
+  "coverage": "1.0",
+  "confidence": "high",
+  "hard_gates": [
+    "T06"
+  ],
+  "dimensions": [
+    {
+      "dimension": "T",
+      "score": "57.5",
+      "weight": "15.4",
+      "coverage": "1.0",
+      "checks": [
+        {
+          "id": "T01",
+          "result": "score",
+          "score": 85,
+          "status": "pass",
+          "evidence": [
+            {
+              "text": "The title names a kurta set for women",
+              "source_type": "kuinn_inferred",
+              "fetched_at": null,
+              "field_path": null,
+              "finding_key": null,
+              "penalised": true
+            }
+          ],
+          "source": "judge"
+        },
+        {
+          "id": "T03",
+          "result": "score",
+          "score": 40,
+          "status": "fail",
+          "evidence": [
+            {
+              "text": "Facts say fit_type=Straight; the title omits it",
+              "source_type": "kuinn_draft",
+              "fetched_at": null,
+              "field_path": "content.title",
+              "finding_key": null,
+              "penalised": true
+            }
+          ],
+          "source": "code"
+        },
+        {
+          "id": "T06",
+          "result": "score",
+          "score": 0,
+          "status": "fail",
+          "evidence": [
+            {
+              "text": "'Organic' is not backed by a certification fact",
+              "source_type": "kuinn_draft",
+              "fetched_at": null,
+              "field_path": "content.title",
+              "finding_key": null,
+              "penalised": true
+            }
+          ],
+          "source": "code"
+        },
+        {
+          "id": "T07",
+          "result": "score",
+          "score": 100,
+          "status": "pass",
+          "evidence": [
+            {
+              "text": "Title is 70 characters, inside the soft target",
+              "source_type": "kuinn_draft",
+              "fetched_at": null,
+              "field_path": "content.title",
+              "finding_key": null,
+              "penalised": true
+            }
+          ],
+          "source": "code"
+        }
+      ]
+    },
+    {
+      "dimension": "S",
+      "score": "70.0",
+      "weight": "15.4",
+      "coverage": "1.0",
+      "checks": [
+        {
+          "id": "S01",
+          "result": "score",
+          "score": 70,
+          "status": "warn",
+          "evidence": [
+            {
+              "text": "The description says what it is but not who it is for",
+              "source_type": "kuinn_inferred",
+              "fetched_at": null,
+              "field_path": null,
+              "finding_key": null,
+              "penalised": true
+            }
+          ],
+          "source": "judge"
+        }
+      ]
+    },
+    {
+      "dimension": "A",
+      "score": "85.0",
+      "weight": "15.4",
+      "coverage": "1.0",
+      "checks": [
+        {
+          "id": "A01",
+          "result": "score",
+          "score": 100,
+          "status": "pass",
+          "evidence": [
+            {
+              "text": "Every required attribute is filled",
+              "source_type": "kuinn_draft",
+              "fetched_at": null,
+              "field_path": "attributes",
+              "finding_key": null,
+              "penalised": true
+            }
+          ],
+          "source": "code"
+        },
+        {
+          "id": "A03",
+          "result": "score",
+          "score": 55,
+          "status": "warn",
+          "evidence": [
+            {
+              "text": "Material 'cotton blend' is not an allowed value",
+              "source_type": "kuinn_draft",
+              "fetched_at": null,
+              "field_path": "attributes.material",
+              "finding_key": null,
+              "penalised": true
+            }
+          ],
+          "source": "code"
+        },
+        {
+          "id": "A08",
+          "result": "score",
+          "score": 100,
+          "status": "pass",
+          "evidence": [
+            {
+              "text": "GTIN exemption is on file",
+              "source_type": "kuinn_draft",
+              "fetched_at": null,
+              "field_path": null,
+              "finding_key": null,
+              "penalised": true
+            }
+          ],
+          "source": "code"
+        }
+      ]
+    },
+    {
+      "dimension": "K",
+      "score": "65.0",
+      "weight": "30.8",
+      "coverage": "1.0",
+      "checks": [
+        {
+          "id": "K01",
+          "result": "score",
+          "score": 60,
+          "status": "warn",
+          "evidence": [
+            {
+              "text": "The main keyword is in the title but in no bullet",
+              "source_type": "kuinn_draft",
+              "fetched_at": null,
+              "field_path": "content.bullets",
+              "finding_key": null,
+              "penalised": true
+            }
+          ],
+          "source": "code"
+        },
+        {
+          "id": "K06",
+          "result": "score",
+          "score": 80,
+          "status": "pass",
+          "evidence": [
+            {
+              "text": "Backend terms add three new words",
+              "source_type": "kuinn_draft",
+              "fetched_at": null,
+              "field_path": "keywords.hidden_terms",
+              "finding_key": null,
+              "penalised": true
+            }
+          ],
+          "source": "code"
+        }
+      ]
+    },
+    {
+      "dimension": "C",
+      "score": "100.0",
+      "weight": "23.1",
+      "coverage": "1.0",
+      "checks": [
+        {
+          "id": "C01",
+          "result": "not_applicable",
+          "score": null,
+          "status": null,
+          "evidence": [
+            {
+              "text": "Not checked on a draft",
+              "source_type": "kuinn_draft",
+              "fetched_at": null,
+              "field_path": null,
+              "finding_key": null,
+              "penalised": true
+            }
+          ],
+          "source": "code"
+        },
+        {
+          "id": "C02",
+          "result": "not_applicable",
+          "score": null,
+          "status": null,
+          "evidence": [
+            {
+              "text": "Not checked on a draft",
+              "source_type": "kuinn_draft",
+              "fetched_at": null,
+              "field_path": null,
+              "finding_key": null,
+              "penalised": true
+            }
+          ],
+          "source": "code"
+        },
+        {
+          "id": "C03",
+          "result": "score",
+          "score": 100,
+          "status": "pass",
+          "evidence": [
+            {
+              "text": "No rule is broken",
+              "source_type": "kuinn_draft",
+              "fetched_at": null,
+              "field_path": null,
+              "finding_key": null,
+              "penalised": true
+            }
+          ],
+          "source": "code"
+        },
+        {
+          "id": "C04",
+          "result": "not_applicable",
+          "score": null,
+          "status": null,
+          "evidence": [
+            {
+              "text": "Not checked on a draft",
+              "source_type": "kuinn_draft",
+              "fetched_at": null,
+              "field_path": null,
+              "finding_key": null,
+              "penalised": true
+            }
+          ],
+          "source": "code"
+        },
+        {
+          "id": "C05",
+          "result": "score",
+          "score": 100,
+          "status": "pass",
+          "evidence": [
+            {
+              "text": "The draft passes the stored product type schema",
+              "source_type": "kuinn_draft",
+              "fetched_at": null,
+              "field_path": null,
+              "finding_key": null,
+              "penalised": true
+            }
+          ],
+          "source": "code"
+        }
+      ]
+    }
+  ],
+  "issues": [
+    {
+      "issue_key": "t06:unbacked_claim",
+      "check_ids": [
+        "T06"
+      ],
+      "severity": "critical",
+      "impact": "1.0",
+      "confidence": "1.0",
+      "effort": 1,
+      "priority": "1.0",
+      "root_cause": "facts_incomplete",
+      "label": "suspected_policy",
+      "recommendation": "Remove 'Organic' from the title or add the certification fact",
+      "approval_required": true,
+      "fix": {
+        "target": "content.title",
+        "suggested_value": "Fabrica Cotton Kurta Set for Women | Indigo | Handloom Weave",
+        "validation_required": true
+      }
+    },
+    {
+      "issue_key": "t03:title_missing_fit",
+      "check_ids": [
+        "T03"
+      ],
+      "severity": "medium",
+      "impact": "0.6",
+      "confidence": "1.0",
+      "effort": 1,
+      "priority": "0.6",
+      "root_cause": "facts_incomplete",
+      "label": "content_quality",
+      "recommendation": "Include the straight fit in the title",
+      "approval_required": true,
+      "fix": {
+        "target": "content.title",
+        "suggested_value": "Fabrica Organic Cotton Straight Fit Kurta Set for Women | Indigo",
+        "validation_required": true
+      }
+    },
+    {
+      "issue_key": "a03:material_value",
+      "check_ids": [
+        "A03"
+      ],
+      "severity": "medium",
+      "impact": "0.5",
+      "confidence": "1.0",
+      "effort": 1,
+      "priority": "0.5",
+      "root_cause": "wrong_fact",
+      "label": "technical",
+      "recommendation": "Use an allowed material value such as Cotton",
+      "approval_required": true,
+      "fix": {
+        "target": "attributes.material",
+        "suggested_value": "Cotton",
+        "validation_required": true
+      }
+    },
+    {
+      "issue_key": "k01:main_keyword_bullets",
+      "check_ids": [
+        "K01"
+      ],
+      "severity": "low",
+      "impact": "0.4",
+      "confidence": "1.0",
+      "effort": 2,
+      "priority": "0.2",
+      "root_cause": "keyword_mapping_incomplete",
+      "label": "content_quality",
+      "recommendation": "Use the main keyword in the first bullet",
+      "approval_required": true,
+      "fix": null
+    }
+  ],
+  "not_measured": [
+    "images (V3)",
+    "sales and traffic",
+    "commercial signals"
+  ],
+  "data_as_of": null,
+  "agent_runs": []
+}

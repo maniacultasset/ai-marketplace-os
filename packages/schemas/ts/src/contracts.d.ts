@@ -24,6 +24,7 @@ export type ErrorCode =
   | "BYTE_BUDGET_EXCEEDED"
   | "CATEGORY_MISMATCH"
   | "CATEGORY_NOT_MAPPED"
+  | "CONTENT_DRIFT"
   | "COMPLIANCE_DECLARATION_MISSING"
   | "CRITICAL_FACT_MISSING"
   | "CROSS_FIELD_MISMATCH"
@@ -36,10 +37,13 @@ export type ErrorCode =
   | "FACT_SOURCE_FORBIDDEN"
   | "FIELD_TOO_LONG"
   | "FIELD_TOO_SHORT"
+  | "FIX_VERIFY_FAILED"
   | "GENERATION_FAILED"
   | "HEADER_DUPLICATE_COLUMN"
   | "HEADER_MISSING_COLUMN"
   | "HEADER_UNKNOWN_COLUMN"
+  | "HEALTH_CONTENT_WEAK"
+  | "HEALTH_SCORE_DROP"
   | "IDENTIFIER_DUPLICATE"
   | "IDENTIFIER_INVALID"
   | "IDENTIFIER_MISSING"
@@ -55,6 +59,9 @@ export type ErrorCode =
   | "LISTING_ARCHIVED"
   | "LISTING_BUSY"
   | "LISTING_PAUSED"
+  | "LISTING_NOT_BUYABLE"
+  | "LISTING_NOT_IN_KUINN"
+  | "LISTING_SUPPRESSED"
   | "MAKER_CHECKER_VIOLATION"
   | "MARKETPLACE_UNAVAILABLE"
   | "MARKETPLACE_UNCONFIRMED"
@@ -654,6 +661,412 @@ export interface CategoryTemplate {
   [k: string]: unknown;
 }
 /**
+ * One `evaluation_checks` row (TL:453). `severity_rule`, `remediation_route` and
+ * `applicability` stay loosely typed until the M1-04 seed fills them. `owner_check` names the
+ * check that takes the penalty for a finding this check also sees (TL:163: T07 -> C03).
+ *
+ * This interface was referenced by `MkosContracts`'s JSON-Schema
+ * via the `definition` "CheckDef".
+ */
+export interface CheckDef {
+  applicability?: {
+    [k: string]: JsonValue;
+  } | null;
+  check_id: string;
+  check_type: "code" | "judge" | "code_judge";
+  dimension: "T" | "S" | "A" | "K" | "C";
+  effective_from: string;
+  evidence_required?: boolean;
+  hard_gate?: boolean;
+  name: string;
+  owner_check?: string | null;
+  remediation_route?: string | null;
+  /**
+   * @maxItems 20
+   */
+  required_inputs?:
+    | []
+    | [string]
+    | [string, string]
+    | [string, string, string]
+    | [string, string, string, string]
+    | [string, string, string, string, string]
+    | [string, string, string, string, string, string]
+    | [string, string, string, string, string, string, string]
+    | [string, string, string, string, string, string, string, string]
+    | [string, string, string, string, string, string, string, string, string]
+    | [string, string, string, string, string, string, string, string, string, string]
+    | [string, string, string, string, string, string, string, string, string, string, string]
+    | [string, string, string, string, string, string, string, string, string, string, string, string]
+    | [string, string, string, string, string, string, string, string, string, string, string, string, string]
+    | [string, string, string, string, string, string, string, string, string, string, string, string, string, string]
+    | [
+        string,
+        string,
+        string,
+        string,
+        string,
+        string,
+        string,
+        string,
+        string,
+        string,
+        string,
+        string,
+        string,
+        string,
+        string
+      ]
+    | [
+        string,
+        string,
+        string,
+        string,
+        string,
+        string,
+        string,
+        string,
+        string,
+        string,
+        string,
+        string,
+        string,
+        string,
+        string,
+        string
+      ]
+    | [
+        string,
+        string,
+        string,
+        string,
+        string,
+        string,
+        string,
+        string,
+        string,
+        string,
+        string,
+        string,
+        string,
+        string,
+        string,
+        string,
+        string
+      ]
+    | [
+        string,
+        string,
+        string,
+        string,
+        string,
+        string,
+        string,
+        string,
+        string,
+        string,
+        string,
+        string,
+        string,
+        string,
+        string,
+        string,
+        string,
+        string
+      ]
+    | [
+        string,
+        string,
+        string,
+        string,
+        string,
+        string,
+        string,
+        string,
+        string,
+        string,
+        string,
+        string,
+        string,
+        string,
+        string,
+        string,
+        string,
+        string,
+        string
+      ]
+    | [
+        string,
+        string,
+        string,
+        string,
+        string,
+        string,
+        string,
+        string,
+        string,
+        string,
+        string,
+        string,
+        string,
+        string,
+        string,
+        string,
+        string,
+        string,
+        string,
+        string
+      ];
+  severity_rule?: {
+    [k: string]: JsonValue;
+  } | null;
+  weight: string;
+}
+/**
+ * This interface was referenced by `undefined`'s JSON-Schema definition
+ * via the `patternProperty` "^[a-z0-9_]{1,64}$".
+ *
+ * This interface was referenced by `MkosContracts`'s JSON-Schema
+ * via the `definition` "JsonValue".
+ */
+export interface JsonValue {
+  [k: string]: unknown;
+}
+/**
+ * This interface was referenced by `MkosContracts`'s JSON-Schema
+ * via the `definition` "CheckResult".
+ */
+export interface CheckResult {
+  /**
+   * @maxItems 20
+   */
+  evidence?:
+    | []
+    | [EvidenceItem]
+    | [EvidenceItem, EvidenceItem]
+    | [EvidenceItem, EvidenceItem, EvidenceItem]
+    | [EvidenceItem, EvidenceItem, EvidenceItem, EvidenceItem]
+    | [EvidenceItem, EvidenceItem, EvidenceItem, EvidenceItem, EvidenceItem]
+    | [EvidenceItem, EvidenceItem, EvidenceItem, EvidenceItem, EvidenceItem, EvidenceItem]
+    | [EvidenceItem, EvidenceItem, EvidenceItem, EvidenceItem, EvidenceItem, EvidenceItem, EvidenceItem]
+    | [EvidenceItem, EvidenceItem, EvidenceItem, EvidenceItem, EvidenceItem, EvidenceItem, EvidenceItem, EvidenceItem]
+    | [
+        EvidenceItem,
+        EvidenceItem,
+        EvidenceItem,
+        EvidenceItem,
+        EvidenceItem,
+        EvidenceItem,
+        EvidenceItem,
+        EvidenceItem,
+        EvidenceItem
+      ]
+    | [
+        EvidenceItem,
+        EvidenceItem,
+        EvidenceItem,
+        EvidenceItem,
+        EvidenceItem,
+        EvidenceItem,
+        EvidenceItem,
+        EvidenceItem,
+        EvidenceItem,
+        EvidenceItem
+      ]
+    | [
+        EvidenceItem,
+        EvidenceItem,
+        EvidenceItem,
+        EvidenceItem,
+        EvidenceItem,
+        EvidenceItem,
+        EvidenceItem,
+        EvidenceItem,
+        EvidenceItem,
+        EvidenceItem,
+        EvidenceItem
+      ]
+    | [
+        EvidenceItem,
+        EvidenceItem,
+        EvidenceItem,
+        EvidenceItem,
+        EvidenceItem,
+        EvidenceItem,
+        EvidenceItem,
+        EvidenceItem,
+        EvidenceItem,
+        EvidenceItem,
+        EvidenceItem,
+        EvidenceItem
+      ]
+    | [
+        EvidenceItem,
+        EvidenceItem,
+        EvidenceItem,
+        EvidenceItem,
+        EvidenceItem,
+        EvidenceItem,
+        EvidenceItem,
+        EvidenceItem,
+        EvidenceItem,
+        EvidenceItem,
+        EvidenceItem,
+        EvidenceItem,
+        EvidenceItem
+      ]
+    | [
+        EvidenceItem,
+        EvidenceItem,
+        EvidenceItem,
+        EvidenceItem,
+        EvidenceItem,
+        EvidenceItem,
+        EvidenceItem,
+        EvidenceItem,
+        EvidenceItem,
+        EvidenceItem,
+        EvidenceItem,
+        EvidenceItem,
+        EvidenceItem,
+        EvidenceItem
+      ]
+    | [
+        EvidenceItem,
+        EvidenceItem,
+        EvidenceItem,
+        EvidenceItem,
+        EvidenceItem,
+        EvidenceItem,
+        EvidenceItem,
+        EvidenceItem,
+        EvidenceItem,
+        EvidenceItem,
+        EvidenceItem,
+        EvidenceItem,
+        EvidenceItem,
+        EvidenceItem,
+        EvidenceItem
+      ]
+    | [
+        EvidenceItem,
+        EvidenceItem,
+        EvidenceItem,
+        EvidenceItem,
+        EvidenceItem,
+        EvidenceItem,
+        EvidenceItem,
+        EvidenceItem,
+        EvidenceItem,
+        EvidenceItem,
+        EvidenceItem,
+        EvidenceItem,
+        EvidenceItem,
+        EvidenceItem,
+        EvidenceItem,
+        EvidenceItem
+      ]
+    | [
+        EvidenceItem,
+        EvidenceItem,
+        EvidenceItem,
+        EvidenceItem,
+        EvidenceItem,
+        EvidenceItem,
+        EvidenceItem,
+        EvidenceItem,
+        EvidenceItem,
+        EvidenceItem,
+        EvidenceItem,
+        EvidenceItem,
+        EvidenceItem,
+        EvidenceItem,
+        EvidenceItem,
+        EvidenceItem,
+        EvidenceItem
+      ]
+    | [
+        EvidenceItem,
+        EvidenceItem,
+        EvidenceItem,
+        EvidenceItem,
+        EvidenceItem,
+        EvidenceItem,
+        EvidenceItem,
+        EvidenceItem,
+        EvidenceItem,
+        EvidenceItem,
+        EvidenceItem,
+        EvidenceItem,
+        EvidenceItem,
+        EvidenceItem,
+        EvidenceItem,
+        EvidenceItem,
+        EvidenceItem,
+        EvidenceItem
+      ]
+    | [
+        EvidenceItem,
+        EvidenceItem,
+        EvidenceItem,
+        EvidenceItem,
+        EvidenceItem,
+        EvidenceItem,
+        EvidenceItem,
+        EvidenceItem,
+        EvidenceItem,
+        EvidenceItem,
+        EvidenceItem,
+        EvidenceItem,
+        EvidenceItem,
+        EvidenceItem,
+        EvidenceItem,
+        EvidenceItem,
+        EvidenceItem,
+        EvidenceItem,
+        EvidenceItem
+      ]
+    | [
+        EvidenceItem,
+        EvidenceItem,
+        EvidenceItem,
+        EvidenceItem,
+        EvidenceItem,
+        EvidenceItem,
+        EvidenceItem,
+        EvidenceItem,
+        EvidenceItem,
+        EvidenceItem,
+        EvidenceItem,
+        EvidenceItem,
+        EvidenceItem,
+        EvidenceItem,
+        EvidenceItem,
+        EvidenceItem,
+        EvidenceItem,
+        EvidenceItem,
+        EvidenceItem,
+        EvidenceItem
+      ];
+  id: string;
+  result: "score" | "not_applicable" | "no_data";
+  score?: number | null;
+  source: "code" | "judge" | "code_judge";
+  status?: ("pass" | "warn" | "fail") | null;
+}
+/**
+ * This interface was referenced by `MkosContracts`'s JSON-Schema
+ * via the `definition` "EvidenceItem".
+ */
+export interface EvidenceItem {
+  fetched_at?: string | null;
+  field_path?: string | null;
+  finding_key?: string | null;
+  penalised?: boolean;
+  source_type: "marketplace_observed" | "kuinn_draft" | "seller_entered" | "kuinn_inferred" | "unavailable";
+  text: string;
+}
+/**
  * What a claim needs (DATABASE.md claim_requires_attribute row): the attribute must be
  * present and, when ``any_of`` is set, hold one of those values (``organic`` → certifications
  * any_of ``gots``).
@@ -1064,6 +1477,339 @@ export interface CrossField {
   [k: string]: unknown;
 }
 /**
+ * A backend-owned check result (V2:105), sent with the request and echoed by the engine.
+ *
+ * This interface was referenced by `MkosContracts`'s JSON-Schema
+ * via the `definition` "DeterministicFinding".
+ */
+export interface DeterministicFinding {
+  check_id: string;
+  error_code?: ErrorCode | null;
+  /**
+   * @maxItems 20
+   */
+  evidence?:
+    | []
+    | [EvidenceItem]
+    | [EvidenceItem, EvidenceItem]
+    | [EvidenceItem, EvidenceItem, EvidenceItem]
+    | [EvidenceItem, EvidenceItem, EvidenceItem, EvidenceItem]
+    | [EvidenceItem, EvidenceItem, EvidenceItem, EvidenceItem, EvidenceItem]
+    | [EvidenceItem, EvidenceItem, EvidenceItem, EvidenceItem, EvidenceItem, EvidenceItem]
+    | [EvidenceItem, EvidenceItem, EvidenceItem, EvidenceItem, EvidenceItem, EvidenceItem, EvidenceItem]
+    | [EvidenceItem, EvidenceItem, EvidenceItem, EvidenceItem, EvidenceItem, EvidenceItem, EvidenceItem, EvidenceItem]
+    | [
+        EvidenceItem,
+        EvidenceItem,
+        EvidenceItem,
+        EvidenceItem,
+        EvidenceItem,
+        EvidenceItem,
+        EvidenceItem,
+        EvidenceItem,
+        EvidenceItem
+      ]
+    | [
+        EvidenceItem,
+        EvidenceItem,
+        EvidenceItem,
+        EvidenceItem,
+        EvidenceItem,
+        EvidenceItem,
+        EvidenceItem,
+        EvidenceItem,
+        EvidenceItem,
+        EvidenceItem
+      ]
+    | [
+        EvidenceItem,
+        EvidenceItem,
+        EvidenceItem,
+        EvidenceItem,
+        EvidenceItem,
+        EvidenceItem,
+        EvidenceItem,
+        EvidenceItem,
+        EvidenceItem,
+        EvidenceItem,
+        EvidenceItem
+      ]
+    | [
+        EvidenceItem,
+        EvidenceItem,
+        EvidenceItem,
+        EvidenceItem,
+        EvidenceItem,
+        EvidenceItem,
+        EvidenceItem,
+        EvidenceItem,
+        EvidenceItem,
+        EvidenceItem,
+        EvidenceItem,
+        EvidenceItem
+      ]
+    | [
+        EvidenceItem,
+        EvidenceItem,
+        EvidenceItem,
+        EvidenceItem,
+        EvidenceItem,
+        EvidenceItem,
+        EvidenceItem,
+        EvidenceItem,
+        EvidenceItem,
+        EvidenceItem,
+        EvidenceItem,
+        EvidenceItem,
+        EvidenceItem
+      ]
+    | [
+        EvidenceItem,
+        EvidenceItem,
+        EvidenceItem,
+        EvidenceItem,
+        EvidenceItem,
+        EvidenceItem,
+        EvidenceItem,
+        EvidenceItem,
+        EvidenceItem,
+        EvidenceItem,
+        EvidenceItem,
+        EvidenceItem,
+        EvidenceItem,
+        EvidenceItem
+      ]
+    | [
+        EvidenceItem,
+        EvidenceItem,
+        EvidenceItem,
+        EvidenceItem,
+        EvidenceItem,
+        EvidenceItem,
+        EvidenceItem,
+        EvidenceItem,
+        EvidenceItem,
+        EvidenceItem,
+        EvidenceItem,
+        EvidenceItem,
+        EvidenceItem,
+        EvidenceItem,
+        EvidenceItem
+      ]
+    | [
+        EvidenceItem,
+        EvidenceItem,
+        EvidenceItem,
+        EvidenceItem,
+        EvidenceItem,
+        EvidenceItem,
+        EvidenceItem,
+        EvidenceItem,
+        EvidenceItem,
+        EvidenceItem,
+        EvidenceItem,
+        EvidenceItem,
+        EvidenceItem,
+        EvidenceItem,
+        EvidenceItem,
+        EvidenceItem
+      ]
+    | [
+        EvidenceItem,
+        EvidenceItem,
+        EvidenceItem,
+        EvidenceItem,
+        EvidenceItem,
+        EvidenceItem,
+        EvidenceItem,
+        EvidenceItem,
+        EvidenceItem,
+        EvidenceItem,
+        EvidenceItem,
+        EvidenceItem,
+        EvidenceItem,
+        EvidenceItem,
+        EvidenceItem,
+        EvidenceItem,
+        EvidenceItem
+      ]
+    | [
+        EvidenceItem,
+        EvidenceItem,
+        EvidenceItem,
+        EvidenceItem,
+        EvidenceItem,
+        EvidenceItem,
+        EvidenceItem,
+        EvidenceItem,
+        EvidenceItem,
+        EvidenceItem,
+        EvidenceItem,
+        EvidenceItem,
+        EvidenceItem,
+        EvidenceItem,
+        EvidenceItem,
+        EvidenceItem,
+        EvidenceItem,
+        EvidenceItem
+      ]
+    | [
+        EvidenceItem,
+        EvidenceItem,
+        EvidenceItem,
+        EvidenceItem,
+        EvidenceItem,
+        EvidenceItem,
+        EvidenceItem,
+        EvidenceItem,
+        EvidenceItem,
+        EvidenceItem,
+        EvidenceItem,
+        EvidenceItem,
+        EvidenceItem,
+        EvidenceItem,
+        EvidenceItem,
+        EvidenceItem,
+        EvidenceItem,
+        EvidenceItem,
+        EvidenceItem
+      ]
+    | [
+        EvidenceItem,
+        EvidenceItem,
+        EvidenceItem,
+        EvidenceItem,
+        EvidenceItem,
+        EvidenceItem,
+        EvidenceItem,
+        EvidenceItem,
+        EvidenceItem,
+        EvidenceItem,
+        EvidenceItem,
+        EvidenceItem,
+        EvidenceItem,
+        EvidenceItem,
+        EvidenceItem,
+        EvidenceItem,
+        EvidenceItem,
+        EvidenceItem,
+        EvidenceItem,
+        EvidenceItem
+      ];
+  fetched_at?: string | null;
+  result: "score" | "not_applicable" | "no_data";
+  score?: number | null;
+  status?: ("pass" | "warn" | "fail") | null;
+}
+/**
+ * This interface was referenced by `MkosContracts`'s JSON-Schema
+ * via the `definition` "DimensionDef".
+ */
+export interface DimensionDef {
+  dimension: "T" | "S" | "A" | "K" | "C";
+  effective_from: string;
+  name: string;
+  weight: string;
+}
+/**
+ * This interface was referenced by `MkosContracts`'s JSON-Schema
+ * via the `definition` "DimensionResult".
+ */
+export interface DimensionResult {
+  /**
+   * @maxItems 60
+   */
+  checks?: CheckResult[];
+  coverage: string;
+  dimension: "T" | "S" | "A" | "K" | "C";
+  score?: string | null;
+  weight: string;
+}
+/**
+ * One `evaluate_listing` call. `as_of` is the evaluation clock: the stale-data rule runs
+ * against it, never a wall clock, so the same input gives the same report (TL:173).
+ *
+ * This interface was referenced by `MkosContracts`'s JSON-Schema
+ * via the `definition` "EvaluateRequest".
+ */
+export interface EvaluateRequest {
+  as_of: string;
+  /**
+   * @minItems 1
+   * @maxItems 60
+   */
+  checks: [CheckDef, ...CheckDef[]];
+  checks_version: number;
+  /**
+   * @maxItems 60
+   */
+  deterministic_findings?: DeterministicFinding[];
+  /**
+   * @minItems 1
+   * @maxItems 6
+   */
+  dimensions:
+    | [DimensionDef]
+    | [DimensionDef, DimensionDef]
+    | [DimensionDef, DimensionDef, DimensionDef]
+    | [DimensionDef, DimensionDef, DimensionDef, DimensionDef]
+    | [DimensionDef, DimensionDef, DimensionDef, DimensionDef, DimensionDef]
+    | [DimensionDef, DimensionDef, DimensionDef, DimensionDef, DimensionDef, DimensionDef];
+  listing: HealthListing;
+  ref: HealthListingRef;
+  request_id: string;
+  schema_version?: string;
+  tenant_id: string;
+}
+/**
+ * The engine's input (TL:118): every content field optional, no product id, no images (V3).
+ *
+ * Size caps mirror `CanonicalListing`; a missing field is itself a finding, never an error.
+ *
+ * This interface was referenced by `MkosContracts`'s JSON-Schema
+ * via the `definition` "HealthListing".
+ */
+export interface HealthListing {
+  attributes?: {
+    [k: string]: JsonValue;
+  };
+  backend_terms?: string[] | null;
+  brand?: string | null;
+  bullets?:
+    | []
+    | [string]
+    | [string, string]
+    | [string, string, string]
+    | [string, string, string, string]
+    | [string, string, string, string, string]
+    | [string, string, string, string, string, string]
+    | [string, string, string, string, string, string, string]
+    | [string, string, string, string, string, string, string, string]
+    | [string, string, string, string, string, string, string, string, string]
+    | [string, string, string, string, string, string, string, string, string, string]
+    | null;
+  description?: string | null;
+  price?: string | null;
+  product_type?: string | null;
+  source: "kuinn_draft" | "live_snapshot" | "imported";
+  title?: string | null;
+}
+/**
+ * Which listing a scan read (TL:122): a Kuinn draft version or a marketplace snapshot.
+ *
+ * This interface was referenced by `MkosContracts`'s JSON-Schema
+ * via the `definition` "HealthListingRef".
+ */
+export interface HealthListingRef {
+  category?: string | null;
+  fetched_at?: string | null;
+  listing_id?: string | null;
+  listing_version_id?: string | null;
+  marketplace: Marketplace;
+  snapshot_id?: string | null;
+  source: "kuinn_draft" | "live_snapshot" | "imported";
+}
+/**
  * This interface was referenced by `MkosContracts`'s JSON-Schema
  * via the `definition` "FactBackedAttribute".
  */
@@ -1149,6 +1895,181 @@ export interface FieldResult {
   field: string;
   status: "succeeded" | "failed" | "skipped";
   [k: string]: unknown;
+}
+/**
+ * This interface was referenced by `MkosContracts`'s JSON-Schema
+ * via the `definition` "FixConstraints".
+ */
+export interface FixConstraints {
+  marketplace_compliance: boolean;
+  no_unsupported_claims: boolean;
+}
+/**
+ * Regenerate one target field (TL:135-139; v2-5 CR1). The envelope (request id, tenant,
+ * listing, report) belongs to v2-5's `ProposeFixRequest`.
+ *
+ * This interface was referenced by `MkosContracts`'s JSON-Schema
+ * via the `definition` "FixRequest".
+ */
+export interface FixRequest {
+  constraints: FixConstraints;
+  current_score: number;
+  /**
+   * @maxItems 50
+   */
+  issue_keys?: string[];
+  /**
+   * @maxItems 20
+   */
+  preserve?:
+    | []
+    | [string]
+    | [string, string]
+    | [string, string, string]
+    | [string, string, string, string]
+    | [string, string, string, string, string]
+    | [string, string, string, string, string, string]
+    | [string, string, string, string, string, string, string]
+    | [string, string, string, string, string, string, string, string]
+    | [string, string, string, string, string, string, string, string, string]
+    | [string, string, string, string, string, string, string, string, string, string]
+    | [string, string, string, string, string, string, string, string, string, string, string]
+    | [string, string, string, string, string, string, string, string, string, string, string, string]
+    | [string, string, string, string, string, string, string, string, string, string, string, string, string]
+    | [string, string, string, string, string, string, string, string, string, string, string, string, string, string]
+    | [
+        string,
+        string,
+        string,
+        string,
+        string,
+        string,
+        string,
+        string,
+        string,
+        string,
+        string,
+        string,
+        string,
+        string,
+        string
+      ]
+    | [
+        string,
+        string,
+        string,
+        string,
+        string,
+        string,
+        string,
+        string,
+        string,
+        string,
+        string,
+        string,
+        string,
+        string,
+        string,
+        string
+      ]
+    | [
+        string,
+        string,
+        string,
+        string,
+        string,
+        string,
+        string,
+        string,
+        string,
+        string,
+        string,
+        string,
+        string,
+        string,
+        string,
+        string,
+        string
+      ]
+    | [
+        string,
+        string,
+        string,
+        string,
+        string,
+        string,
+        string,
+        string,
+        string,
+        string,
+        string,
+        string,
+        string,
+        string,
+        string,
+        string,
+        string,
+        string
+      ]
+    | [
+        string,
+        string,
+        string,
+        string,
+        string,
+        string,
+        string,
+        string,
+        string,
+        string,
+        string,
+        string,
+        string,
+        string,
+        string,
+        string,
+        string,
+        string,
+        string
+      ]
+    | [
+        string,
+        string,
+        string,
+        string,
+        string,
+        string,
+        string,
+        string,
+        string,
+        string,
+        string,
+        string,
+        string,
+        string,
+        string,
+        string,
+        string,
+        string,
+        string,
+        string
+      ];
+  /**
+   * @minItems 1
+   * @maxItems 10
+   */
+  required_changes:
+    | [string]
+    | [string, string]
+    | [string, string, string]
+    | [string, string, string, string]
+    | [string, string, string, string, string]
+    | [string, string, string, string, string, string]
+    | [string, string, string, string, string, string, string]
+    | [string, string, string, string, string, string, string, string]
+    | [string, string, string, string, string, string, string, string, string]
+    | [string, string, string, string, string, string, string, string, string, string];
+  target: string;
 }
 /**
  * This interface was referenced by `MkosContracts`'s JSON-Schema
@@ -2241,6 +3162,293 @@ export interface ValidationResult {
   [k: string]: unknown;
 }
 /**
+ * This interface was referenced by `MkosContracts`'s JSON-Schema
+ * via the `definition` "HealthIssue".
+ */
+export interface HealthIssue {
+  approval_required?: true;
+  /**
+   * @minItems 1
+   * @maxItems 20
+   */
+  check_ids:
+    | [string]
+    | [string, string]
+    | [string, string, string]
+    | [string, string, string, string]
+    | [string, string, string, string, string]
+    | [string, string, string, string, string, string]
+    | [string, string, string, string, string, string, string]
+    | [string, string, string, string, string, string, string, string]
+    | [string, string, string, string, string, string, string, string, string]
+    | [string, string, string, string, string, string, string, string, string, string]
+    | [string, string, string, string, string, string, string, string, string, string, string]
+    | [string, string, string, string, string, string, string, string, string, string, string, string]
+    | [string, string, string, string, string, string, string, string, string, string, string, string, string]
+    | [string, string, string, string, string, string, string, string, string, string, string, string, string, string]
+    | [
+        string,
+        string,
+        string,
+        string,
+        string,
+        string,
+        string,
+        string,
+        string,
+        string,
+        string,
+        string,
+        string,
+        string,
+        string
+      ]
+    | [
+        string,
+        string,
+        string,
+        string,
+        string,
+        string,
+        string,
+        string,
+        string,
+        string,
+        string,
+        string,
+        string,
+        string,
+        string,
+        string
+      ]
+    | [
+        string,
+        string,
+        string,
+        string,
+        string,
+        string,
+        string,
+        string,
+        string,
+        string,
+        string,
+        string,
+        string,
+        string,
+        string,
+        string,
+        string
+      ]
+    | [
+        string,
+        string,
+        string,
+        string,
+        string,
+        string,
+        string,
+        string,
+        string,
+        string,
+        string,
+        string,
+        string,
+        string,
+        string,
+        string,
+        string,
+        string
+      ]
+    | [
+        string,
+        string,
+        string,
+        string,
+        string,
+        string,
+        string,
+        string,
+        string,
+        string,
+        string,
+        string,
+        string,
+        string,
+        string,
+        string,
+        string,
+        string,
+        string
+      ]
+    | [
+        string,
+        string,
+        string,
+        string,
+        string,
+        string,
+        string,
+        string,
+        string,
+        string,
+        string,
+        string,
+        string,
+        string,
+        string,
+        string,
+        string,
+        string,
+        string,
+        string
+      ];
+  confidence: string;
+  effort: number;
+  fix?: ProposedFix | null;
+  impact: string;
+  issue_key: string;
+  label: "confirmed_violation" | "suspected_policy" | "content_quality" | "technical" | "unknown";
+  priority: string;
+  recommendation: string;
+  root_cause?:
+    | (
+        | "keyword_mapping_incomplete"
+        | "facts_incomplete"
+        | "wrong_fact"
+        | "required_attribute_missing"
+        | "wrong_product_type"
+      )
+    | null;
+  severity: "critical" | "high" | "medium" | "low";
+}
+/**
+ * A suggested change to one field (TL:132); a human approves it and the rules re-validate it.
+ *
+ * This interface was referenced by `MkosContracts`'s JSON-Schema
+ * via the `definition` "ProposedFix".
+ */
+export interface ProposedFix {
+  suggested_value?: string | null;
+  target: string;
+  validation_required?: boolean;
+}
+/**
+ * One shape for the creation gate, the health API, monitoring and the frontend (TL:121-134).
+ *
+ * This interface was referenced by `MkosContracts`'s JSON-Schema
+ * via the `definition` "HealthReport".
+ */
+export interface HealthReport {
+  /**
+   * @maxItems 12
+   */
+  agent_runs?:
+    | []
+    | [AgentRunRecord]
+    | [AgentRunRecord, AgentRunRecord]
+    | [AgentRunRecord, AgentRunRecord, AgentRunRecord]
+    | [AgentRunRecord, AgentRunRecord, AgentRunRecord, AgentRunRecord]
+    | [AgentRunRecord, AgentRunRecord, AgentRunRecord, AgentRunRecord, AgentRunRecord]
+    | [AgentRunRecord, AgentRunRecord, AgentRunRecord, AgentRunRecord, AgentRunRecord, AgentRunRecord]
+    | [AgentRunRecord, AgentRunRecord, AgentRunRecord, AgentRunRecord, AgentRunRecord, AgentRunRecord, AgentRunRecord]
+    | [
+        AgentRunRecord,
+        AgentRunRecord,
+        AgentRunRecord,
+        AgentRunRecord,
+        AgentRunRecord,
+        AgentRunRecord,
+        AgentRunRecord,
+        AgentRunRecord
+      ]
+    | [
+        AgentRunRecord,
+        AgentRunRecord,
+        AgentRunRecord,
+        AgentRunRecord,
+        AgentRunRecord,
+        AgentRunRecord,
+        AgentRunRecord,
+        AgentRunRecord,
+        AgentRunRecord
+      ]
+    | [
+        AgentRunRecord,
+        AgentRunRecord,
+        AgentRunRecord,
+        AgentRunRecord,
+        AgentRunRecord,
+        AgentRunRecord,
+        AgentRunRecord,
+        AgentRunRecord,
+        AgentRunRecord,
+        AgentRunRecord
+      ]
+    | [
+        AgentRunRecord,
+        AgentRunRecord,
+        AgentRunRecord,
+        AgentRunRecord,
+        AgentRunRecord,
+        AgentRunRecord,
+        AgentRunRecord,
+        AgentRunRecord,
+        AgentRunRecord,
+        AgentRunRecord,
+        AgentRunRecord
+      ]
+    | [
+        AgentRunRecord,
+        AgentRunRecord,
+        AgentRunRecord,
+        AgentRunRecord,
+        AgentRunRecord,
+        AgentRunRecord,
+        AgentRunRecord,
+        AgentRunRecord,
+        AgentRunRecord,
+        AgentRunRecord,
+        AgentRunRecord,
+        AgentRunRecord
+      ];
+  band: "healthy" | "needs_work" | "at_risk" | "critical";
+  checks_version: number;
+  confidence: "high" | "medium" | "low";
+  coverage: string;
+  data_as_of?: string | null;
+  /**
+   * @maxItems 6
+   */
+  dimensions?:
+    | []
+    | [DimensionResult]
+    | [DimensionResult, DimensionResult]
+    | [DimensionResult, DimensionResult, DimensionResult]
+    | [DimensionResult, DimensionResult, DimensionResult, DimensionResult]
+    | [DimensionResult, DimensionResult, DimensionResult, DimensionResult, DimensionResult]
+    | [DimensionResult, DimensionResult, DimensionResult, DimensionResult, DimensionResult, DimensionResult];
+  engine_version: string;
+  /**
+   * @maxItems 60
+   */
+  hard_gates?: string[];
+  /**
+   * @maxItems 100
+   */
+  issues?: HealthIssue[];
+  listing_ref: HealthListingRef;
+  model_versions?: {
+    [k: string]: string;
+  };
+  /**
+   * @maxItems 60
+   */
+  not_measured?: string[];
+  schema_version?: string;
+  score?: string | null;
+}
+/**
  * One edit of one product photo. The image is the backend's square JPEG (at most 1024 px).
  *
  * This interface was referenced by `MkosContracts`'s JSON-Schema
@@ -2526,13 +3734,6 @@ export interface JobEnvelope {
    * True while a `queued` generation waits for a free slot: its brand already has the most generations on the queue (GENERATION_LIVE_JOBS_PER_TENANT). It starts on its own, oldest first, as the brand's earlier ones finish; nothing to retry.
    */
   waiting_for_slot?: boolean;
-  [k: string]: unknown;
-}
-/**
- * This interface was referenced by `MkosContracts`'s JSON-Schema
- * via the `definition` "JsonValue".
- */
-export interface JsonValue {
   [k: string]: unknown;
 }
 /**
