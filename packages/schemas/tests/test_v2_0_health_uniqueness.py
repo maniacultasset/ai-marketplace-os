@@ -109,6 +109,19 @@ def test_duplicate_hard_gate_is_refused() -> None:
         HealthReport.model_validate(raw)
 
 
+def test_double_penalty_with_mixed_none_and_real_paths_is_a_validation_error() -> None:
+    raw = _load("HealthReport")
+    item = {"text": "x", "source_type": "kuinn_inferred", "finding_key": "k", "penalised": True}
+    _check(raw, "T01")["evidence"] = [
+        {**item, "field_path": None},
+        {**item, "field_path": None},
+        {**item, "field_path": "content.title"},
+        {**item, "field_path": "content.title"},
+    ]
+    with pytest.raises(ValidationError, match="penalised more than once"):
+        HealthReport.model_validate(raw)
+
+
 # ---- EvaluateRequest ----
 
 

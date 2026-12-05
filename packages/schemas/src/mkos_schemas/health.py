@@ -402,9 +402,10 @@ class HealthReport(_HealthModel):
             for item in check.evidence
             if item.finding_key is not None and item.penalised
         )
-        twice = sorted(key for key, n in penalised.items() if n > 1)
-        if twice:
-            raise ValueError(f"finding {twice[0][0]!r} is penalised more than once")
+        # `next`, not `sorted`: field_path may be None, and None < str raises a raw TypeError.
+        twice = next((key for key, n in penalised.items() if n > 1), None)
+        if twice is not None:
+            raise ValueError(f"finding {twice[0]!r} is penalised more than once")
         if self.score is None and any(check.result == "score" for check in checks):
             raise ValueError("score is missing but a check was scored")
         return self
