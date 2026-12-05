@@ -41,11 +41,18 @@ Memorystore, and lets the worker run as a Cloud Run **worker pool** (GA 2026-04-
 
 **Connection ledger** (replaces Addendum §24):
 - API: 3 instances × 1 process × (pool 5 + overflow 5) = 30
-- Worker: 2 × (app pool 10 + procrastinate pool 5) = 30
+- Worker: 2 × (app pool 10 + procrastinate pool 5 + one LISTEN connection per queue, 4) = 38
 - Migration job: 5
 - Proxy and admin sessions: 10
 - Reserved: 3
-- **Total 78 of 100.** Recompute whenever instances or pools change.
+- **Total 86 of 100.** Recompute whenever instances, pools or queues change.
+
+Recomputed 2026-12-05 (user via chat; v2-0 CODE-PLAN A10): the V2 `scan` queue is the fourth
+queue a worker process listens on (`default`, `publish`, `scan`, `periodic`), and the LISTEN
+connections, one per queue, were never counted before. `SCAN_CONCURRENCY` is 1, so the jobs one
+process runs at once (4 + 2 + 1 + 2 = 9) stay below its app pool of 10
+(`apps/api/tests/unit/test_worker_settings.py`). The earlier ledger read 2 × (10 + 5) = 30,
+total 78.
 
 ## Estimated cost (list prices, before 18% GST; GST is reclaimable once GST-registered)
 

@@ -4037,7 +4037,7 @@ export interface components {
          * ErrorSource
          * @enum {string}
          */
-        ErrorSource: "schema" | "rules_engine" | "vision_model" | "ai_model" | "amazon_adapter" | "flipkart_adapter" | "system";
+        ErrorSource: "schema" | "rules_engine" | "vision_model" | "ai_model" | "amazon_adapter" | "flipkart_adapter" | "system" | "health" | "monitor";
         /** FibreOut */
         FibreOut: {
             /** Fibre */
@@ -5539,7 +5539,7 @@ export interface components {
          * JobKind
          * @enum {string}
          */
-        JobKind: "listing_generate" | "listing_publish" | "listing_status_sync" | "bulk_import" | "image_compliance" | "brand_embed";
+        JobKind: "listing_generate" | "listing_publish" | "listing_status_sync" | "bulk_import" | "image_compliance" | "brand_embed" | "health_scan" | "monitor_pass";
         /**
          * JobState
          * @enum {string}

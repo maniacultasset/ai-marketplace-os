@@ -1056,7 +1056,7 @@ Std tenant. Timestamps are `queued_at`, `started_at?`, `lease_expires_at?` and `
 
 | Column | Type | Tag | Notes |
 |---|---|---|---|
-| kind | text | Canon / Proposed vocabulary | `listing_generate\|listing_publish\|listing_status_sync\|bulk_import\|image_compliance\|brand_embed`; `listing_status_sync` is required by BRD L1057 (not a reservation) |
+| kind | text | Canon / Proposed vocabulary | `listing_generate\|listing_publish\|listing_status_sync\|bulk_import\|image_compliance\|brand_embed\|health_scan\|monitor_pass`; `listing_status_sync` is required by BRD L1057 (not a reservation); `health_scan` and `monitor_pass` are V2 (0042, contract 3.0.0) |
 | queue | text | Proposed | `default\|publish`, set by a BEFORE INSERT trigger; `publish` for `listing_publish` **and** `listing_status_sync` (they share the per-account limiter, G17). A plain column, not GENERATED |
 | status | text | Canon | DEFAULT `queued`; `queued\|running\|succeeded\|partial\|failed\|cancelled\|dead_letter` |
 | node | text? | Canon | the 12 PipelineStage values, generate only |

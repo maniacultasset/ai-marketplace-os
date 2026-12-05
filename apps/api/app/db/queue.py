@@ -23,7 +23,8 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import get_settings
 
-QUEUES: Final = ("default", "publish")
+# V2 (migration 0042): `scan` holds the health scans and monitor passes (`workers/policy.py`).
+QUEUES: Final = ("default", "publish", "scan")
 # The worker's procrastinate pool (ADR-0001:44: "Worker: 2 x (app pool 10 + procrastinate pool 5)").
 QUEUE_POOL_MIN_SIZE: Final = 1
 QUEUE_POOL_MAX_SIZE: Final = 5

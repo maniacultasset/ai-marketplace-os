@@ -357,7 +357,9 @@
         "ai_model",
         "amazon_adapter",
         "flipkart_adapter",
-        "system"
+        "system",
+        "health",
+        "monitor"
       ],
       "title": "ErrorSource",
       "type": "string"
@@ -395,7 +397,9 @@
         "listing_status_sync",
         "bulk_import",
         "image_compliance",
-        "brand_embed"
+        "brand_embed",
+        "health_scan",
+        "monitor_pass"
       ],
       "title": "JobKind",
       "type": "string"

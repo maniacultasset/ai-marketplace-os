@@ -226,6 +226,8 @@ def test_si7_closed_vocabularies_are_unchanged() -> None:
     from mkos_schemas.agent import AgentName, Trigger
     from mkos_schemas.codes import ErrorCode, ImageIssueCode
 
+    # V2 (3.0.0, recorded out-of-window MAJOR; v2-0 CODE-PLAN A2, A11): the members below are
+    # the only additions since SI7, and migration 0042 widens the matching CHECKs.
     assert _values(JobKind) == {
         "brand_embed",
         "bulk_import",
@@ -233,6 +235,8 @@ def test_si7_closed_vocabularies_are_unchanged() -> None:
         "listing_generate",
         "listing_publish",
         "listing_status_sync",
+        "health_scan",
+        "monitor_pass",
     }
     assert set(typing.get_args(AgentName)) == {
         "content",
@@ -242,8 +246,20 @@ def test_si7_closed_vocabularies_are_unchanged() -> None:
         "correction",
         "embedding",
         "quality",
+        "health",
     }
-    assert set(typing.get_args(Trigger)) == {"generate", "correct", "embed", "vision"}
+    assert set(typing.get_args(Trigger)) == {"generate", "correct", "embed", "vision", "evaluate"}
+    assert _values(ErrorSource) == {
+        "schema",
+        "rules_engine",
+        "vision_model",
+        "ai_model",
+        "amazon_adapter",
+        "flipkart_adapter",
+        "system",
+        "health",
+        "monitor",
+    }
     assert _values(ImageIssueCode) == {
         "BACKGROUND_OFF",
         "CORRUPT",
