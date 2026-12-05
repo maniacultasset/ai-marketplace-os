@@ -1,0 +1,170 @@
+"""Ask for scans (v2-3 T19; AC7; D8, D10, D25, CD5; append-only, Week 1 realign 2026-12-04).
+
+`request_scans(uow, targets, *, user_id, reservation, tenant_cap)` runs inside the request's one
+transaction (the idempotent handler's) and returns one summary per target, in request order:
+
+- more than `MAX_SCAN_TARGETS` targets -> 422 `BATCH_TOO_LARGE`, before any read;
+- every target is resolved first, tenant-scoped (any miss -> 404 `NOT_FOUND`, nothing written):
+  a snapshot as itself; a Kuinn listing as its latest snapshot when it has one, else its current
+  version (a draft; no version -> 404);
+- abuse controls, before any write (D25): the tenant's quota lock, then (a) the tenant's scan
+  spend today plus one reservation past its scan cap -> 429 `BUDGET_EXCEEDED`; then each
+  target's lock (sorted, one order) and its live scan (a live scan's id is returned, no new job);
+  then (b) the tenant's live scan jobs plus the new ones past `MAX_SCAN_TARGETS` -> 429
+  `BUDGET_EXCEEDED`;
+- one `health_scan` job per new target on the `scan` queue (its `entity_id` the pre-drawn scan
+  id; `listing_id` only for a draft); no scan row is written here (the job writes it when it
+  ends). Reason `manual` for one target, `bulk` for more.
+
+The caller passes the reservation and the tenant cap, so this module imports nothing from
+`app.workers` (`.importlinter` `listing-health-pure`); the procrastinate lock `scan:<tenant>`
+comes from the enqueue's default `lock_for`.
+"""
+
+from __future__ import annotations
+
+import uuid
+from collections.abc import Sequence
+from dataclasses import dataclass
+from datetime import UTC, datetime
+from decimal import Decimal
+from typing import TYPE_CHECKING, Any, Final
+
+from mkos_schemas.codes import ErrorCode
+from mkos_schemas.enums import JobKind
+
+from app.core.errors import InputError, NotFoundError
+from app.repositories.jobs import EnqueueSpec
+from app.repositories.listing_health import SCAN_ENTITY
+from app.services.budget import BudgetExceededError, seconds_to_utc_midnight
+
+if TYPE_CHECKING:
+    from app.repositories.uow import TenantUnitOfWork
+
+__all__ = ["MAX_SCAN_TARGETS", "ScanTargetIn", "request_scans"]
+
+MAX_SCAN_TARGETS: Final = 200
+QUOTA_LOCK: Final = "health_scan_quota:"
+TARGET_LOCK: Final = "health_scan:"
+
+
+@dataclass(frozen=True, slots=True)
+class ScanTargetIn:
+    """One requested target: exactly one id (the API model checks it)."""
+
+    listing_id: uuid.UUID | None = None
+    snapshot_id: uuid.UUID | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class _Resolved:
+    index: int
+    lock_key: uuid.UUID  # the listing (a draft) or the snapshot (CD5)
+    listing_id: uuid.UUID | None  # a draft's listing; None for a snapshot
+    version_id: uuid.UUID | None
+    snapshot_id: uuid.UUID | None
+
+
+async def _resolve(uow: TenantUnitOfWork, index: int, target: ScanTargetIn) -> _Resolved:
+    if target.snapshot_id is not None:
+        snapshot = await uow.listing_snapshots.get(target.snapshot_id)
+        if snapshot is None:
+            raise NotFoundError("snapshot_id")
+        return _Resolved(index, snapshot.id, None, None, snapshot.id)
+    if target.listing_id is None:
+        raise NotFoundError("listing_id")
+    listing = await uow.listings.get(target.listing_id)
+    if listing is None:
+        raise NotFoundError("listing_id")
+    latest = await uow.listing_snapshots.latest_for_listing(listing.id)
+    if latest is not None:
+        return _Resolved(index, latest.id, None, None, latest.id)
+    if listing.current_version_id is None:
+        raise NotFoundError("listing_id")
+    return _Resolved(index, listing.id, listing.id, listing.current_version_id, None)
+
+
+def _summary(
+    resolved: _Resolved, scan_id: uuid.UUID, reason: str, status: str, created_at: datetime
+) -> dict[str, Any]:
+    return {
+        "id": str(scan_id),
+        "status": status,
+        "reason": reason,
+        "listing_id": None if resolved.listing_id is None else str(resolved.listing_id),
+        "listing_version_id": None if resolved.version_id is None else str(resolved.version_id),
+        "snapshot_id": None if resolved.snapshot_id is None else str(resolved.snapshot_id),
+        "hard_gates": [],
+        "created_at": created_at.isoformat(),
+    }
+
+
+async def request_scans(
+    uow: TenantUnitOfWork,
+    targets: Sequence[ScanTargetIn],
+    *,
+    user_id: uuid.UUID | None,
+    reservation: Decimal,
+    tenant_cap: Decimal,
+    now: datetime | None = None,
+) -> list[dict[str, Any]]:
+    """One scan summary per target (module docstring)."""
+    if len(targets) > MAX_SCAN_TARGETS:
+        raise InputError(ErrorCode.BATCH_TOO_LARGE, "targets")
+    at = now or datetime.now(UTC)
+    resolved = [await _resolve(uow, n, target) for n, target in enumerate(targets)]
+    reason = "manual" if len(targets) == 1 else "bulk"
+    tenant = uow.job_runs.tenant_id
+    # (a) the tenant's scan budget: one reservation, not one per target (D25)
+    await uow.job_runs.lock_entity(f"{QUOTA_LOCK}{tenant}")
+    spent = await uow.budget.health_scan_spend(at.astimezone(UTC).date())
+    if spent + reservation > tenant_cap:
+        raise BudgetExceededError(seconds_to_utc_midnight(at), "tenant")
+    live: dict[int, uuid.UUID] = {}
+    for one in sorted(resolved, key=lambda r: str(r.lock_key)):
+        await uow.job_runs.lock_entity(f"{TARGET_LOCK}{one.lock_key}")
+        found = await uow.health_scans.live_for_target(
+            listing_id=one.listing_id, snapshot_id=one.snapshot_id
+        )
+        if found is not None:
+            live[one.index] = found
+    # two targets that resolve to one scan (a listing and its own latest snapshot) share one job
+    first_of: dict[uuid.UUID, int] = {}
+    for one in resolved:
+        first_of.setdefault(one.lock_key, one.index)
+    fresh = [r for r in resolved if r.index not in live and first_of[r.lock_key] == r.index]
+    # (b) the tenant's live scan backlog, new jobs only (a live scan returned is not new)
+    if await uow.health_scans.count_live() + len(fresh) > MAX_SCAN_TARGETS:
+        raise BudgetExceededError(seconds_to_utc_midnight(at), "tenant")
+    out: dict[int, dict[str, Any]] = {}
+    for one in resolved:
+        first = first_of[one.lock_key]
+        if first != one.index:  # filled from its twin below
+            continue
+        if one.index in live:
+            scan_id = live[one.index]
+            view = await uow.health_scans.get_view(scan_id)
+            status = "queued" if view is None else view.status
+            created = at if view is None else view.created_at
+            out[one.index] = _summary(
+                one, scan_id, view.reason if view is not None else reason, status, created
+            )
+            continue
+        scan_id = uuid.uuid4()
+        payload: dict[str, Any] = {"scan_id": str(scan_id), "reason": reason}
+        if one.version_id is not None:
+            payload["listing_version_id"] = str(one.version_id)
+        else:
+            payload["snapshot_id"] = str(one.snapshot_id)
+        made = await uow.job_runs.enqueue(
+            EnqueueSpec(
+                kind=JobKind.HEALTH_SCAN,
+                entity_type=SCAN_ENTITY,
+                entity_id=scan_id,
+                created_by=user_id,
+                listing_id=one.listing_id,
+                payload=payload,
+            )
+        )
+        out[one.index] = _summary(one, scan_id, reason, "queued", made.job.queued_at or at)
+    return [out[first_of[r.lock_key]] for r in resolved]
