@@ -1,0 +1,743 @@
+{
+  "$defs": {
+    "CheckDef": {
+      "additionalProperties": false,
+      "description": "One `evaluation_checks` row (TL:453). `severity_rule`, `remediation_route` and\n`applicability` stay loosely typed until the M1-04 seed fills them. `owner_check` names the\ncheck that takes the penalty for a finding this check also sees (TL:163: T07 -> C03).",
+      "properties": {
+        "applicability": {
+          "anyOf": [
+            {
+              "additionalProperties": {
+                "$ref": "#/$defs/JsonValue"
+              },
+              "type": "object"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Applicability"
+        },
+        "check_id": {
+          "pattern": "^[TSAKC][0-9]{2}$",
+          "title": "Check Id",
+          "type": "string"
+        },
+        "check_type": {
+          "enum": [
+            "code",
+            "judge",
+            "code_judge"
+          ],
+          "title": "Check Type",
+          "type": "string"
+        },
+        "dimension": {
+          "enum": [
+            "T",
+            "S",
+            "A",
+            "K",
+            "C"
+          ],
+          "title": "Dimension",
+          "type": "string"
+        },
+        "effective_from": {
+          "format": "date-time",
+          "title": "Effective From",
+          "type": "string"
+        },
+        "evidence_required": {
+          "default": true,
+          "title": "Evidence Required",
+          "type": "boolean"
+        },
+        "hard_gate": {
+          "default": false,
+          "title": "Hard Gate",
+          "type": "boolean"
+        },
+        "name": {
+          "maxLength": 200,
+          "minLength": 1,
+          "title": "Name",
+          "type": "string"
+        },
+        "owner_check": {
+          "anyOf": [
+            {
+              "pattern": "^[TSAKC][0-9]{2}$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Owner Check"
+        },
+        "remediation_route": {
+          "anyOf": [
+            {
+              "maxLength": 120,
+              "minLength": 1,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Remediation Route"
+        },
+        "required_inputs": {
+          "items": {
+            "maxLength": 120,
+            "minLength": 1,
+            "type": "string"
+          },
+          "maxItems": 20,
+          "title": "Required Inputs",
+          "type": "array"
+        },
+        "severity_rule": {
+          "anyOf": [
+            {
+              "additionalProperties": {
+                "$ref": "#/$defs/JsonValue"
+              },
+              "type": "object"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Severity Rule"
+        },
+        "weight": {
+          "pattern": "^(?!^[-+.]*$)[+-]?0*\\d*\\.?\\d*$",
+          "title": "Weight",
+          "type": "string"
+        }
+      },
+      "required": [
+        "check_id",
+        "dimension",
+        "name",
+        "weight",
+        "check_type",
+        "effective_from"
+      ],
+      "title": "CheckDef",
+      "type": "object"
+    },
+    "DeterministicFinding": {
+      "additionalProperties": false,
+      "description": "A backend-owned check result (V2:105), sent with the request and echoed by the engine.",
+      "properties": {
+        "check_id": {
+          "pattern": "^[TSAKC][0-9]{2}$",
+          "title": "Check Id",
+          "type": "string"
+        },
+        "error_code": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ErrorCode"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "evidence": {
+          "items": {
+            "$ref": "#/$defs/EvidenceItem"
+          },
+          "maxItems": 20,
+          "title": "Evidence",
+          "type": "array"
+        },
+        "fetched_at": {
+          "anyOf": [
+            {
+              "format": "date-time",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Fetched At"
+        },
+        "result": {
+          "enum": [
+            "score",
+            "not_applicable",
+            "no_data"
+          ],
+          "title": "Result",
+          "type": "string"
+        },
+        "score": {
+          "anyOf": [
+            {
+              "maximum": 100,
+              "minimum": 0,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Score"
+        },
+        "status": {
+          "anyOf": [
+            {
+              "enum": [
+                "pass",
+                "warn",
+                "fail"
+              ],
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Status"
+        }
+      },
+      "required": [
+        "check_id",
+        "result"
+      ],
+      "title": "DeterministicFinding",
+      "type": "object"
+    },
+    "DimensionDef": {
+      "additionalProperties": false,
+      "properties": {
+        "dimension": {
+          "enum": [
+            "T",
+            "S",
+            "A",
+            "K",
+            "C"
+          ],
+          "title": "Dimension",
+          "type": "string"
+        },
+        "effective_from": {
+          "format": "date-time",
+          "title": "Effective From",
+          "type": "string"
+        },
+        "name": {
+          "maxLength": 120,
+          "minLength": 1,
+          "title": "Name",
+          "type": "string"
+        },
+        "weight": {
+          "pattern": "^(?!^[-+.]*$)[+-]?0*\\d*\\.?\\d*$",
+          "title": "Weight",
+          "type": "string"
+        }
+      },
+      "required": [
+        "dimension",
+        "name",
+        "weight",
+        "effective_from"
+      ],
+      "title": "DimensionDef",
+      "type": "object"
+    },
+    "ErrorCode": {
+      "description": "Every machine-readable error code in v1.0.0.",
+      "enum": [
+        "ACCOUNT_PERMISSION_DENIED",
+        "API_REJECTED_PARTIAL",
+        "AI_CREDIT_EXHAUSTED",
+        "AI_PROVIDER_KEY_INVALID",
+        "AUTH_EXPIRED",
+        "BANNED_TERM",
+        "BATCH_TOO_LARGE",
+        "BUDGET_EXCEEDED",
+        "BULK_APPROVE_REQUIRES_VALIDATED",
+        "BYTE_BUDGET_EXCEEDED",
+        "CATEGORY_MISMATCH",
+        "CATEGORY_NOT_MAPPED",
+        "CONTENT_DRIFT",
+        "COMPLIANCE_DECLARATION_MISSING",
+        "CRITICAL_FACT_MISSING",
+        "CROSS_FIELD_MISMATCH",
+        "DUPLICATE_SKU_IN_FILE",
+        "DUPLICATE_SUBMISSION_BLOCKED",
+        "FACTS_CHANGED_SINCE_APPROVAL",
+        "FACT_LEVEL_INVALID",
+        "FACT_MISMATCH",
+        "FACT_NEEDS_CONFIRMATION",
+        "FACT_SOURCE_FORBIDDEN",
+        "FIELD_TOO_LONG",
+        "FIELD_TOO_SHORT",
+        "FIX_VERIFY_FAILED",
+        "GENERATION_FAILED",
+        "HEADER_DUPLICATE_COLUMN",
+        "HEADER_MISSING_COLUMN",
+        "HEADER_UNKNOWN_COLUMN",
+        "HEALTH_CONTENT_WEAK",
+        "HEALTH_SCORE_DROP",
+        "IDENTIFIER_DUPLICATE",
+        "IDENTIFIER_INVALID",
+        "IDENTIFIER_MISSING",
+        "IMAGE_NON_COMPLIANT",
+        "IMPORT_FAILED",
+        "IDEMPOTENCY_KEY_REUSED",
+        "INTERNAL_ERROR",
+        "INVALID_STATUS_TRANSITION",
+        "JOB_TIMEOUT",
+        "JSON_INVALID",
+        "KEYWORD_DUPLICATE",
+        "LAST_OWNER_REQUIRED",
+        "LISTING_ARCHIVED",
+        "LISTING_BUSY",
+        "LISTING_PAUSED",
+        "LISTING_NOT_BUYABLE",
+        "LISTING_NOT_IN_KUINN",
+        "LISTING_SUPPRESSED",
+        "MAKER_CHECKER_VIOLATION",
+        "MARKETPLACE_UNAVAILABLE",
+        "MARKETPLACE_UNCONFIRMED",
+        "MARKETPLACE_UNKNOWN_ERROR",
+        "MARKETPLACE_ACCOUNT_CONFLICT",
+        "METHOD_NOT_ALLOWED",
+        "MISSING_ATTRIBUTE",
+        "MFA_ENROLLMENT_REQUIRED",
+        "MFA_STEP_UP_REQUIRED",
+        "MODEL_UNAVAILABLE",
+        "NOT_FOUND",
+        "NOT_IMPLEMENTED",
+        "OAUTH_STATE_INVALID",
+        "PAYLOAD_TOO_LARGE",
+        "PERMISSION_DENIED",
+        "PATTERN_MISMATCH",
+        "PRICE_ABOVE_MRP",
+        "PUBLISH_FAILED",
+        "RATE_LIMITED",
+        "REQUIRED_FIELD_MISSING",
+        "RETRY_EXHAUSTED",
+        "SCHEMA_INVALID",
+        "SELLER_SKU_CONFLICT",
+        "SKU_CONFLICT",
+        "STALE_VERSION",
+        "SUBMISSION_ATTEMPTS_EXHAUSTED",
+        "SUBMISSION_IN_FLIGHT",
+        "SUBMISSION_NOT_APPLIED",
+        "TENANT_SUSPENDED",
+        "TIMEOUT",
+        "TOKEN_LIMIT",
+        "UNAUTHENTICATED",
+        "UNKNOWN_FACT_KEY",
+        "UNSUPPORTED_CLAIM",
+        "VALIDATION_FAILED",
+        "VALUE_NOT_ALLOWED",
+        "VARIANT_MATRIX_INCOMPLETE",
+        "VARIATION_INVALID"
+      ],
+      "title": "ErrorCode",
+      "type": "string"
+    },
+    "EvidenceItem": {
+      "additionalProperties": false,
+      "properties": {
+        "fetched_at": {
+          "anyOf": [
+            {
+              "format": "date-time",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Fetched At"
+        },
+        "field_path": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Field Path"
+        },
+        "finding_key": {
+          "anyOf": [
+            {
+              "maxLength": 120,
+              "minLength": 1,
+              "pattern": "^[a-z0-9_.:-]+$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Finding Key"
+        },
+        "penalised": {
+          "default": true,
+          "title": "Penalised",
+          "type": "boolean"
+        },
+        "source_type": {
+          "enum": [
+            "marketplace_observed",
+            "kuinn_draft",
+            "seller_entered",
+            "kuinn_inferred",
+            "unavailable"
+          ],
+          "title": "Source Type",
+          "type": "string"
+        },
+        "text": {
+          "maxLength": 500,
+          "minLength": 1,
+          "title": "Text",
+          "type": "string"
+        }
+      },
+      "required": [
+        "text",
+        "source_type"
+      ],
+      "title": "EvidenceItem",
+      "type": "object"
+    },
+    "HealthListing": {
+      "additionalProperties": false,
+      "description": "The engine's input (TL:118): every content field optional, no product id, no images (V3).\n\nSize caps mirror `CanonicalListing`; a missing field is itself a finding, never an error.",
+      "properties": {
+        "attributes": {
+          "maxProperties": 128,
+          "patternProperties": {
+            "^[a-z0-9_]{1,64}$": {
+              "$ref": "#/$defs/JsonValue"
+            }
+          },
+          "title": "Attributes",
+          "type": "object"
+        },
+        "backend_terms": {
+          "anyOf": [
+            {
+              "items": {
+                "maxLength": 256,
+                "minLength": 1,
+                "type": "string"
+              },
+              "maxItems": 50,
+              "type": "array"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Backend Terms"
+        },
+        "brand": {
+          "anyOf": [
+            {
+              "maxLength": 200,
+              "minLength": 1,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Brand"
+        },
+        "bullets": {
+          "anyOf": [
+            {
+              "items": {
+                "maxLength": 1000,
+                "minLength": 1,
+                "type": "string"
+              },
+              "maxItems": 10,
+              "type": "array"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Bullets"
+        },
+        "description": {
+          "anyOf": [
+            {
+              "maxLength": 5000,
+              "minLength": 1,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Description"
+        },
+        "price": {
+          "anyOf": [
+            {
+              "pattern": "^(?!^[-+.]*$)[+-]?0*(?:\\d{0,10}|(?=[\\d.]{1,13}0*$)\\d{0,10}\\.\\d{0,2}0*$)",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Price"
+        },
+        "product_type": {
+          "anyOf": [
+            {
+              "maxLength": 64,
+              "minLength": 1,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Product Type"
+        },
+        "source": {
+          "enum": [
+            "kuinn_draft",
+            "live_snapshot",
+            "imported"
+          ],
+          "title": "Source",
+          "type": "string"
+        },
+        "title": {
+          "anyOf": [
+            {
+              "maxLength": 500,
+              "minLength": 1,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Title"
+        }
+      },
+      "required": [
+        "source"
+      ],
+      "title": "HealthListing",
+      "type": "object"
+    },
+    "HealthListingRef": {
+      "additionalProperties": false,
+      "description": "Which listing a scan read (TL:122): a Kuinn draft version or a marketplace snapshot.",
+      "properties": {
+        "category": {
+          "anyOf": [
+            {
+              "pattern": "^[a-z0-9_]{2,64}$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Category"
+        },
+        "fetched_at": {
+          "anyOf": [
+            {
+              "format": "date-time",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Fetched At"
+        },
+        "listing_id": {
+          "anyOf": [
+            {
+              "format": "uuid",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Listing Id"
+        },
+        "listing_version_id": {
+          "anyOf": [
+            {
+              "format": "uuid",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Listing Version Id"
+        },
+        "marketplace": {
+          "$ref": "#/$defs/Marketplace"
+        },
+        "snapshot_id": {
+          "anyOf": [
+            {
+              "format": "uuid",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Snapshot Id"
+        },
+        "source": {
+          "enum": [
+            "kuinn_draft",
+            "live_snapshot",
+            "imported"
+          ],
+          "title": "Source",
+          "type": "string"
+        }
+      },
+      "required": [
+        "source",
+        "marketplace"
+      ],
+      "title": "HealthListingRef",
+      "type": "object"
+    },
+    "JsonValue": {},
+    "Marketplace": {
+      "enum": [
+        "amazon",
+        "flipkart"
+      ],
+      "title": "Marketplace",
+      "type": "string"
+    }
+  },
+  "$id": "https://schemas.mkos.internal/EvaluateRequest.schema.json",
+  "additionalProperties": false,
+  "description": "One `evaluate_listing` call. `as_of` is the evaluation clock: the stale-data rule runs\nagainst it, never a wall clock, so the same input gives the same report (TL:173).",
+  "properties": {
+    "as_of": {
+      "format": "date-time",
+      "title": "As Of",
+      "type": "string"
+    },
+    "checks": {
+      "items": {
+        "$ref": "#/$defs/CheckDef"
+      },
+      "maxItems": 60,
+      "minItems": 1,
+      "title": "Checks",
+      "type": "array"
+    },
+    "checks_version": {
+      "minimum": 1,
+      "title": "Checks Version",
+      "type": "integer"
+    },
+    "deterministic_findings": {
+      "items": {
+        "$ref": "#/$defs/DeterministicFinding"
+      },
+      "maxItems": 60,
+      "title": "Deterministic Findings",
+      "type": "array"
+    },
+    "dimensions": {
+      "items": {
+        "$ref": "#/$defs/DimensionDef"
+      },
+      "maxItems": 6,
+      "minItems": 1,
+      "title": "Dimensions",
+      "type": "array"
+    },
+    "listing": {
+      "$ref": "#/$defs/HealthListing"
+    },
+    "ref": {
+      "$ref": "#/$defs/HealthListingRef"
+    },
+    "request_id": {
+      "maxLength": 128,
+      "minLength": 1,
+      "title": "Request Id",
+      "type": "string"
+    },
+    "schema_version": {
+      "default": "3.0.0",
+      "title": "Schema Version",
+      "type": "string"
+    },
+    "tenant_id": {
+      "format": "uuid",
+      "title": "Tenant Id",
+      "type": "string"
+    }
+  },
+  "required": [
+    "request_id",
+    "tenant_id",
+    "as_of",
+    "listing",
+    "ref",
+    "checks_version",
+    "dimensions",
+    "checks"
+  ],
+  "title": "EvaluateRequest",
+  "type": "object"
+}

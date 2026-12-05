@@ -131,6 +131,18 @@ Q7: dict[str, str] = {
     "products_photo_links_retry": "product:import",
     "imports_photo_links_retry": "product:import",
     "photo_links_dismiss": "product:import",
+    # v2-0: Listing Health (a fix request is a regenerate; reviewers may ask for one)
+    "listing_health_scans_create": "product:import",
+    "listing_health_scans_list": "tenant:read",
+    "listing_health_scans_get": "tenant:read",
+    "listing_health_scans_fix": "listing:regenerate",
+    "listing_health_snapshots_list": "tenant:read",
+    "listing_health_snapshots_adopt": "product:import",
+    "listing_health_fixes_get": "tenant:read",
+    "imports_sheet_read": "product:import",  # v2-2
+    "imports_draft": "listing:generate",  # v2-2
+    "listings_generate_batch": "listing:generate",  # v2-2
+    "batches_get": "tenant:read",  # v2-2
     "members_list": "team:manage",
     "members_patch": "team:manage",
     # ADR-0019: the public sign-up and the platform admin's queue (no role in the matrix)

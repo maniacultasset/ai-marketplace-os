@@ -1,0 +1,21 @@
+{
+  "target": "content.title",
+  "current_score": 40,
+  "required_changes": [
+    "Include the straight fit from the product facts",
+    "Keep the main keyword early",
+    "Remove repeated wording"
+  ],
+  "preserve": [
+    "product identity",
+    "verified material",
+    "colour"
+  ],
+  "constraints": {
+    "marketplace_compliance": true,
+    "no_unsupported_claims": true
+  },
+  "issue_keys": [
+    "t03:title_missing_fit"
+  ]
+}

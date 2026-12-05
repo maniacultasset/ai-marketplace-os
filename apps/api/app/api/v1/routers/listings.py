@@ -29,10 +29,13 @@ from app.api.pagination import (
     encode_cursor,
     encode_tagged_cursor,
 )
+from app.api.v1.admission import admission_error
 from app.api.v1.deps import IdempotencyKey, IfMatch, get_current_principal
 from app.api.v1.schemas.batches import (
     ApproveRequest,
     BatchAccepted,
+    BatchDraftAccepted,
+    BatchDraftRequest,
     BatchResult,
     PublishRequest,
 )
@@ -59,6 +62,8 @@ from app.api.v1.schemas.listings import (
 from app.api.v1.schemas.resolution import FixesAppliedOut, ResolutionOut
 from app.api.v1.schemas.submissions import SubmissionPage
 from app.api.v1.surface import OPS, route
+from app.core.config import get_settings
+from app.core.flags import v2_feature_on
 from app.core.rbac import Principal
 from app.services import (
     field_requirements,
@@ -72,6 +77,7 @@ from app.services import (
     submission_reads,
 )
 from app.services.budget import BudgetExceededError, CreditPausedError
+from app.services.bulk_draft import request as bulk_draft
 
 router = APIRouter()
 ListingId = Annotated[UUID, PathParam()]
@@ -109,6 +115,33 @@ async def listings_generate(
     except CreditPausedError as exc:
         raise _credit(exc) from None
     return JobAccepted.model_validate(stored)
+
+
+@route(router, OPS["listings_generate_batch"])
+async def listings_generate_batch(
+    body: BatchDraftRequest,
+    idempotency_key: IdempotencyKey,
+    principal: CurrentPrincipal,
+    request: Request,
+) -> BatchDraftAccepted:
+    """Draft many products (a variant drafts its style) on the given marketplaces, server-side:
+    one call, and the run keeps going after the page closes. 202 with the batch and its driver
+    job. Any product id that is not the brand's is 404 and nothing starts. One run per brand at
+    a time (429 RATE_LIMITED); nothing left to draft is 409; 501 while bulk drafting is off."""
+    if not v2_feature_on("LISTING_HEALTH_ENABLED", principal.tenant_id, get_settings()):
+        raise NotImplementedYet("listings_generate_batch")
+    try:
+        stored = await bulk_draft.accept_selection_draft(
+            principal,
+            idempotency_key,
+            request.url.path,
+            body.product_ids,
+            [m.value for m in body.marketplaces],
+            body.model_dump_json().encode(),
+        )
+    except (BudgetExceededError, CreditPausedError) as exc:
+        raise admission_error(exc) from None
+    return BatchDraftAccepted.model_validate(stored)
 
 
 @route(router, OPS["listings_validate"])

@@ -65,7 +65,10 @@ class AutoFixPayload(_Payload):
     feedback: tuple[str, ...] = Field(default=(), max_length=5)
 
 
-RunReason = Literal["generate", "regenerate", "section_regenerate", "answers_applied", "resolution"]
+# V2 (0042, v2-5 CR2): `health_fix`, a proposed listing-health fix's model call
+RunReason = Literal[
+    "generate", "regenerate", "section_regenerate", "answers_applied", "resolution", "health_fix"
+]
 
 
 class SectionPayload(_Payload):

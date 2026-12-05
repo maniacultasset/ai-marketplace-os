@@ -1,0 +1,307 @@
+"""The stub `evaluate_listing` (v2-0 T6, M1-02): deterministic, no clock, no I/O beyond its fixture.
+
+It scores the request's checks from the golden report (`fixtures/health_report.json`, a copy of
+the contract's `HealthReport.json`), so the golden request gives the golden report. On top of it:
+
+- **Echo.** Every backend-owned check (`BACKEND_OWNED_CHECKS`) with a sent deterministic finding
+  takes that finding's result, score, status and evidence, so a stub scan never contradicts the
+  backend (v2-3 trust rules). A failing hard-gate check goes into `hard_gates` with one Critical
+  issue.
+- **Stale data from the data.** A sent C01 or C02 finding fetched more than 24 h before
+  `request.as_of` makes C01 and C02 `no_data` and caps confidence at `medium` (TL:164-165).
+- **Honest labels.** Judge evidence is `kuinn_inferred` (or `unavailable`); code evidence is
+  `kuinn_draft` on a draft and `marketplace_observed` at the ref's `fetched_at` on a snapshot.
+- **Scores** follow the TL 2.4 formulas over the request's weights, to one decimal.
+
+Title markers drive the backend's edge cases:
+
+- `[no-data]`: every judge check is `no_data` (as for a listing with no content at all);
+- `[n/a]`: K06 is `not_applicable`;
+- `[hard-gate]`: T06 (a title claim, not backend-owned) fails, so the band is `critical`;
+- `[raise]`: raises.
+
+`agent_runs` stays empty until the `health` agent and `evaluate` trigger exist (v2-0 PR-C).
+`LAST_REQUEST` keeps the last request so tests can assert what the backend sent.
+"""
+
+from __future__ import annotations
+
+import json
+from datetime import timedelta
+from decimal import ROUND_HALF_UP, Decimal
+from importlib.resources import files
+from typing import Final
+
+from mkos_schemas.health import (
+    BACKEND_OWNED_CHECKS,
+    CheckDef,
+    CheckResult,
+    DeterministicFinding,
+    DimensionResult,
+    EvaluateRequest,
+    EvidenceItem,
+    HealthBand,
+    HealthConfidence,
+    HealthIssue,
+    HealthReport,
+    status_for_score,
+)
+from mkos_schemas.jobs import ModelCredentials
+
+PROMPT_VERSION: Final = "health/stub"
+MODEL_VERSIONS: Final = {"judge": "stub", "prompt": PROMPT_VERSION}
+STALE_AFTER: Final = timedelta(hours=24)
+STALE_CHECKS: Final = ("C01", "C02")
+HARD_GATE_MARKER_CHECK: Final = "T06"
+NOT_APPLICABLE_MARKER_CHECK: Final = "K06"
+UNTEMPLATED_JUDGE_SCORE: Final = 75
+UNTEMPLATED_CODE_SCORE: Final = 80
+HEALTHY_MIN: Final = Decimal(80)
+NEEDS_WORK_MIN: Final = Decimal(60)
+ONE_PLACE: Final = Decimal("0.1")
+
+LAST_REQUEST: EvaluateRequest | None = None
+
+
+def _template() -> HealthReport:
+    raw = files("mkos_pipeline").joinpath("fixtures/health_report.json").read_text(encoding="utf-8")
+    return HealthReport.model_validate(json.loads(raw))
+
+
+def _round(value: Decimal) -> Decimal:
+    return value.quantize(ONE_PLACE, rounding=ROUND_HALF_UP)
+
+
+def _has_content(request: EvaluateRequest) -> bool:
+    listing = request.listing
+    return any(
+        (
+            listing.title,
+            listing.bullets,
+            listing.description,
+            listing.backend_terms,
+            listing.attributes,
+        )
+    )
+
+
+def _is_stale(request: EvaluateRequest, findings: dict[str, DeterministicFinding]) -> bool:
+    for check_id in STALE_CHECKS:
+        finding = findings.get(check_id)
+        fetched = None if finding is None else finding.fetched_at
+        if fetched is not None and request.as_of - fetched > STALE_AFTER:
+            return True
+    return False
+
+
+def _labelled(
+    check: CheckDef, request: EvaluateRequest, items: list[EvidenceItem]
+) -> list[EvidenceItem]:
+    """Honest labels: a judge never calls its own text observed (`kuinn_inferred`), and a
+    snapshot's code evidence was observed on the marketplace at the ref's read time."""
+    out: list[EvidenceItem] = []
+    for item in items:
+        data = item.model_dump()
+        if check.check_type == "judge":
+            if item.source_type != "unavailable":
+                data.update(source_type="kuinn_inferred", fetched_at=None)
+        elif request.ref.source != "kuinn_draft" and item.source_type == "kuinn_draft":
+            data.update(source_type="marketplace_observed", fetched_at=request.ref.fetched_at)
+        out.append(EvidenceItem.model_validate(data))
+    return out
+
+
+def _unmeasured(check: CheckDef, text: str) -> CheckResult:
+    item = EvidenceItem(text=text, source_type="unavailable")
+    return CheckResult(
+        id=check.check_id, result="no_data", evidence=[item], source=check.check_type
+    )
+
+
+def _scored(check: CheckDef, request: EvaluateRequest, score: int, text: str) -> CheckResult:
+    evidence = _labelled(check, request, [EvidenceItem(text=text, source_type="kuinn_draft")])
+    return CheckResult(
+        id=check.check_id,
+        result="score",
+        score=score,
+        status=status_for_score(score),
+        evidence=evidence,
+        source=check.check_type,
+    )
+
+
+def _result(
+    check: CheckDef,
+    request: EvaluateRequest,
+    template: dict[str, CheckResult],
+    findings: dict[str, DeterministicFinding],
+    *,
+    stale: bool,
+    no_judge: bool,
+) -> CheckResult:
+    check_id = check.check_id
+    title = request.listing.title or ""
+    if stale and check_id in STALE_CHECKS:
+        return _unmeasured(check, "Status data is older than 24 hours")
+    finding = findings.get(check_id)
+    if finding is not None and check_id in BACKEND_OWNED_CHECKS:
+        return CheckResult(
+            id=check_id,
+            result=finding.result,
+            score=finding.score,
+            status=finding.status,
+            evidence=finding.evidence,
+            source="code",
+        )
+    if no_judge and check.check_type == "judge":
+        return _unmeasured(check, "No content to judge")
+    if check_id == NOT_APPLICABLE_MARKER_CHECK and "[n/a]" in title:
+        item = EvidenceItem(text="Not applicable to this listing", source_type="unavailable")
+        return CheckResult(
+            id=check_id, result="not_applicable", evidence=[item], source=check.check_type
+        )
+    if check_id == HARD_GATE_MARKER_CHECK and "[hard-gate]" in title:
+        return _scored(check, request, 0, "A title claim is not backed by a fact")
+    known = template.get(check_id)
+    if known is not None:
+        # validated again (never `model_copy`): the request's check type sets the labels
+        return CheckResult.model_validate(
+            {
+                **known.model_dump(),
+                "evidence": [e.model_dump() for e in _labelled(check, request, known.evidence)],
+                "source": check.check_type,
+            }
+        )
+    if check.check_type == "judge":
+        return _scored(check, request, UNTEMPLATED_JUDGE_SCORE, "The stub's fixed judgement")
+    return _scored(check, request, UNTEMPLATED_CODE_SCORE, "The stub's fixed code result")
+
+
+def _dimension(
+    request: EvaluateRequest, dimension: str, results: dict[str, CheckResult]
+) -> tuple[DimensionResult, Decimal | None, bool]:
+    """The dimension result, its unrounded score (None with no scored check), and whether it has
+    an applicable check (TL 2.4: D over scored checks; coverage over scored + no_data)."""
+    defs = [c for c in request.checks if c.dimension == dimension]
+    scored = [
+        (c.weight, results[c.check_id]) for c in defs if results[c.check_id].result == "score"
+    ]
+    missing = sum((c.weight for c in defs if results[c.check_id].result == "no_data"), Decimal(0))
+    scored_weight = sum((w for w, _ in scored), Decimal(0))
+    score: Decimal | None = None
+    if scored and scored_weight > 0:
+        score = sum((w * Decimal(r.score or 0) for w, r in scored), Decimal(0)) / scored_weight
+    applicable = scored_weight + missing
+    coverage = scored_weight / applicable if applicable > 0 else Decimal(0)
+    weight = next(d.weight for d in request.dimensions if d.dimension == dimension)
+    result = DimensionResult(
+        dimension=dimension,
+        score=None if score is None else _round(score),
+        weight=weight,
+        coverage=_round(coverage),
+        checks=[results[c.check_id] for c in defs],
+    )
+    return result, score, applicable > 0
+
+
+def _confidence(
+    request: EvaluateRequest, results: dict[str, CheckResult], coverage: Decimal, *, stale: bool
+) -> HealthConfidence:
+    """TL 2.4: high at coverage >= 0.85 with judge checks <= 40% of the scored weight; low under
+    0.6 coverage or above 70% judge weight; stale status data caps it at medium (TL:164-165)."""
+    weights = {c.check_id: c.weight for c in request.checks}
+    scored = [cid for cid, r in results.items() if r.result == "score"]
+    total = sum((weights[cid] for cid in scored), Decimal(0))
+    judge = sum((weights[cid] for cid in scored if results[cid].source == "judge"), Decimal(0))
+    share = judge / total if total > 0 else Decimal(1)
+    if coverage < Decimal("0.6") or share > Decimal("0.7"):
+        return "low"
+    if coverage >= Decimal("0.85") and share <= Decimal("0.4") and not stale:
+        return "high"
+    return "medium"
+
+
+def _band(score: Decimal | None, hard_gates: list[str]) -> HealthBand:
+    if hard_gates:
+        return "critical"
+    if score is None or score < NEEDS_WORK_MIN:
+        return "at_risk"
+    return "healthy" if score >= HEALTHY_MIN else "needs_work"
+
+
+def _gate_issue(check: CheckDef, result: CheckResult) -> HealthIssue:
+    backend = check.check_id in BACKEND_OWNED_CHECKS
+    reason = result.evidence[0].text if result.evidence else f"check {check.check_id} fails"
+    return HealthIssue(
+        issue_key=f"{check.check_id.lower()}:hard_gate",
+        check_ids=[check.check_id],
+        severity="critical",
+        impact=Decimal("1.0"),
+        confidence=Decimal("1.0") if result.source != "judge" else Decimal("0.7"),
+        effort=1,
+        priority=Decimal("1.0"),
+        label="confirmed_violation" if backend else "suspected_policy",
+        recommendation=f"Fix what fails {check.check_id}: {reason}"[:1000],
+    )
+
+
+async def evaluate_listing(request: EvaluateRequest, credentials: ModelCredentials) -> HealthReport:
+    global LAST_REQUEST
+    LAST_REQUEST = request
+    del credentials  # the stub calls no model
+    title = request.listing.title or ""
+    if "[raise]" in title:
+        raise RuntimeError("stub evaluate_listing failure")
+    template = _template()
+    template_checks = {c.id: c for dim in template.dimensions for c in dim.checks}
+    findings = {f.check_id: f for f in request.deterministic_findings}
+    stale = _is_stale(request, findings)
+    no_judge = "[no-data]" in title or not _has_content(request)
+    results = {
+        c.check_id: _result(c, request, template_checks, findings, stale=stale, no_judge=no_judge)
+        for c in request.checks
+    }
+
+    dimensions: list[DimensionResult] = []
+    weighted = Decimal(0)
+    score_weight = Decimal(0)
+    covered = Decimal(0)
+    cover_weight = Decimal(0)
+    for dim_def in request.dimensions:
+        result, raw_score, applicable = _dimension(request, dim_def.dimension, results)
+        dimensions.append(result)
+        if raw_score is not None:
+            weighted += dim_def.weight * raw_score
+            score_weight += dim_def.weight
+        if applicable:
+            covered += dim_def.weight * result.coverage
+            cover_weight += dim_def.weight
+    score = _round(weighted / score_weight) if score_weight > 0 else None
+    coverage = _round(covered / cover_weight) if cover_weight > 0 else Decimal(0)
+
+    gates = [c for c in request.checks if c.hard_gate and results[c.check_id].status == "fail"]
+    hard_gates = [c.check_id for c in gates]
+    kept = [
+        issue
+        for issue in template.issues
+        if all(
+            cid in results and results[cid].result == "score" and results[cid].status != "pass"
+            for cid in issue.check_ids
+        )
+    ]
+    return HealthReport(
+        listing_ref=request.ref,
+        engine_version=template.engine_version,
+        checks_version=request.checks_version,
+        model_versions=MODEL_VERSIONS,
+        score=score,
+        band=_band(score, hard_gates),
+        coverage=coverage,
+        confidence=_confidence(request, results, coverage, stale=stale),
+        hard_gates=hard_gates,
+        dimensions=dimensions,
+        issues=[_gate_issue(c, results[c.check_id]) for c in gates] + kept,
+        not_measured=template.not_measured,
+        data_as_of=template.data_as_of,
+        agent_runs=[],
+    )

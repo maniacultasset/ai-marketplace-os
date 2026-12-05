@@ -526,3 +526,18 @@ forbidden_modules =
     boto3
     httpx
     PIL
+
+# The XLSX reader switch (v2-2, VD answer 19): openpyxl is a dev-only dependency that writes and
+# cross-checks test fixtures. The API reads XLSX with its own stdlib reader
+# (app.services.imports.xlsx_reader); no app module may import openpyxl or its et_xmlfile.
+[importlinter:contract:openpyxl-test-only]
+name = openpyxl is test-only (never imported under app)
+type = forbidden
+source_modules =
+    app
+    app_mock
+    mkos_schemas
+    mkos_pipeline
+forbidden_modules =
+    openpyxl
+    et_xmlfile

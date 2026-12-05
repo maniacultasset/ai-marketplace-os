@@ -68,7 +68,12 @@ from app.api.v1.schemas.auth import (
     TotpEnrollOut,
     TrustedDevicesOut,
 )
-from app.api.v1.schemas.batches import BatchAccepted, BatchResult
+from app.api.v1.schemas.batches import (
+    BatchAccepted,
+    BatchDraftAccepted,
+    BatchEnvelope,
+    BatchResult,
+)
 from app.api.v1.schemas.brand import BrandDocumentPage
 from app.api.v1.schemas.brand_profile import BrandProfileOut
 from app.api.v1.schemas.catalog import (
@@ -93,7 +98,7 @@ from app.api.v1.schemas.images import (
     PhotoMatchKeptOut,
     UploadUrlOut,
 )
-from app.api.v1.schemas.imports import ImportAccepted, ImportRowPage
+from app.api.v1.schemas.imports import ImportAccepted, ImportRowPage, SheetRead
 from app.api.v1.schemas.inbox_groups import InboxGroupAnswerOut, InboxGroupsOut
 from app.api.v1.schemas.invites import (
     InviteAccepted,
@@ -106,6 +111,15 @@ from app.api.v1.schemas.invites import (
 )
 from app.api.v1.schemas.issue_history import IssueHistoryOut
 from app.api.v1.schemas.issues import IssueOut, IssuePage
+from app.api.v1.schemas.listing_health import (
+    AdoptOut,
+    HealthFixAcceptedOut,
+    HealthFixOut,
+    HealthScanBatchOut,
+    HealthScanOut,
+    HealthScanPage,
+    ListingSnapshotPage,
+)
 from app.api.v1.schemas.listings import (
     ListingDetail,
     ListingHistoryPage,
@@ -508,6 +522,14 @@ _SIZE_CHART_READ: Final = MappingProxyType(
 )
 # S22 D2: a marketplace that is not configured or is switched off (FLIPKART_ENABLED=false).
 _501: Final = MappingProxyType({501: (E.NOT_IMPLEMENTED,)})
+# v2-2: a bulk draft (one live run per tenant, the SI10 admission, 501 while switched off)
+_BULK_DRAFT: Final = MappingProxyType(
+    {
+        429: (E.RATE_LIMITED, E.BUDGET_EXCEEDED),
+        503: (E.AI_CREDIT_EXHAUSTED, E.AI_PROVIDER_KEY_INVALID),
+        501: (E.NOT_IMPLEMENTED,),
+    }
+)
 # DPP-1: the public challenge routes (a wrong code or burned challenge is 401; 501 under `off`)
 _MFA_PUBLIC: Final = MappingProxyType({401: (E.UNAUTHENTICATED,), 501: (E.NOT_IMPLEMENTED,)})
 # DPP-1: the bearer enrolment pair (403 when replacing without a fresh step-up; 501 under `off`)
@@ -1063,6 +1085,57 @@ _ROWS: Final[tuple[Operation, ...]] = (
     Operation("photo_links_dismiss", "DELETE", "/photo-links/{link_id}", 204, None, "images",
               "Hide a failed or skipped spreadsheet photo link", "G2", path_id="link_id",
               conflict_code=E.INVALID_STATUS_TRANSITION, action=A.PRODUCT_IMPORT),
+    # ---- V2 (v2-0 M1-02): Listing Health, final shapes; 501 until each owner step builds it ----
+    # No `path_id` yet: the scan, snapshot and fix tables arrive with migration 0042, so a path id
+    # names no stored row until the owner step adds `path_id` (and its 404) with the real read.
+    Operation("listing_health_scans_create", "POST", "/listing-health/scans", 202,
+              HealthScanBatchOut, "listing_health", "Scan one listing or a selection", "v2-3",
+              has_body=True, idempotency=True, extra_codes=MappingProxyType({**_501, **_AI_ADMISSION}),
+              action=A.PRODUCT_IMPORT),
+    Operation("listing_health_scans_list", "GET", "/listing-health/scans", 200, HealthScanPage,
+              "listing_health", "Scan history, newest first", "v2-3",
+              query=("listing_id", "snapshot_id", "limit", "cursor"), extra_codes=_501,
+              action=A.TENANT_READ),
+    Operation("listing_health_scans_get", "GET", "/listing-health/scans/{scan_id}", 200,
+              HealthScanOut, "listing_health", "One scan and its health report", "v2-3",
+              extra_codes=_501, action=A.TENANT_READ),
+    Operation("listing_health_scans_fix", "POST", "/listing-health/scans/{scan_id}/fix", 202,
+              HealthFixAcceptedOut, "listing_health", "Fix a scan's issues (a human approves)",
+              "v2-5", has_body=True, idempotency=True,
+              extra_codes=MappingProxyType({**_501, **_AI_ADMISSION}),
+              action=A.LISTING_REGENERATE),
+    Operation("listing_health_snapshots_list", "GET", "/listing-health/snapshots", 200,
+              ListingSnapshotPage, "listing_health", "Live and imported marketplace listings",
+              "v2-1", query=("limit", "cursor"), extra_codes=_501, action=A.TENANT_READ),
+    Operation("listing_health_snapshots_adopt", "POST",
+              "/listing-health/snapshots/{snapshot_id}/adopt", 201, AdoptOut, "listing_health",
+              "Bring a marketplace listing into Kuinn", "v2-5", idempotency=True, extra_codes=_501, action=A.PRODUCT_IMPORT),
+    Operation("listing_health_fixes_get", "GET", "/listing-health/fixes/{fix_id}", 200,
+              HealthFixOut, "listing_health", "One fix and its before, after and verify scores",
+              "v2-5", extra_codes=_501, action=A.TENANT_READ),
+    # ---- V2 (v2-2): bulk listing; 501 while the V2 switch is off for the caller's tenant ----
+    # B15: one XLSX parse per tenant at a time (429); nothing is stored, so not idempotent
+    Operation("imports_sheet_read", "POST", "/imports/sheet-read", 200, SheetRead, "imports",
+              "Read one sheet of an XLSX file as CSV (nothing is stored)", "v2-2", has_body=True,
+              action=A.PRODUCT_IMPORT,
+              extra_codes=MappingProxyType({422: (E.IMPORT_FAILED,), 429: (E.RATE_LIMITED,),
+                                            **_501})),
+    # one live run per tenant (429 RATE_LIMITED) beside the SI10 admission; nothing to draft is
+    # 409 INVALID_STATUS_TRANSITION (B6)
+    Operation("imports_draft", "POST", "/imports/{import_id}/draft", 202, BatchDraftAccepted,
+              "imports", "Draft every product of an import; it keeps going after the page closes",
+              "v2-2", path_id="import_id", has_body=True, idempotency=True,
+              conflict_code=E.INVALID_STATUS_TRANSITION, action=A.LISTING_GENERATE,
+              extra_codes=_BULK_DRAFT),
+    Operation("listings_generate_batch", "POST", "/listings/generate/batch", 202,
+              BatchDraftAccepted, "listings",
+              "Draft many products in one call; it keeps going after the page closes", "v2-2",
+              has_body=True, body_ids=("product_ids[]",), idempotency=True,
+              conflict_code=E.INVALID_STATUS_TRANSITION, action=A.LISTING_GENERATE,
+              extra_codes=_BULK_DRAFT),
+    Operation("batches_get", "GET", "/batches/{batch_id}", 200, BatchEnvelope, "batches",
+              "A batch and its jobs by state", "v2-2", path_id="batch_id", action=A.TENANT_READ,
+              extra_codes=_501),
 )  # fmt: skip
 
 OPS: Final[Mapping[str, Operation]] = MappingProxyType({op.op_id: op for op in _ROWS})

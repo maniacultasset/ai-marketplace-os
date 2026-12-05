@@ -3045,6 +3045,195 @@ def test_prod_bc_release_switches_reach_their_roles(toolkit: Path, tmp_path: Pat
     assert by_role["worker"]["AMAZON_PUBLISH_ENABLED"] == "true"
 
 
+# ---- V2 (v2-0 M1-02): the V2 switches and their pilot scope ----
+
+# Every V2 switch, off in staging and prod (`false`), and the roles it reaches.
+V2_OFF = {"LISTING_HEALTH_ENABLED": ("api", "worker")}
+# The V2 switches prod.env commits as `pilot` (empty in v2-0: no switch is on in prod).
+V2_PROD_PILOT: dict[str, tuple[str, ...]] = {}
+# The allow-list of prod pilot tenants: tenant id -> the V2 switches the owner OKed for that
+# tenant. Empty until the owner OKs the test brand (`# slug test`) in the first flip PR; one
+# V2_PILOT_TENANT_IDS list turns every `pilot` switch on for every listed id, so each id records
+# its own OK.
+PROD_PILOT_TENANT_IDS: dict[str, frozenset[str]] = {}
+V2_TENANT_A = "6a0f1e2d-3c4b-4a59-8e7f-1a2b3c4d5e6f"
+V2_TENANT_B = "7b1f2e3d-4c5b-4a6a-9f80-2b3c4d5e6f70"
+
+
+def _env_values(repo_root: Path, env_name: str) -> dict[str, str]:
+    text = (repo_root / DEPLOY / f"{env_name}.env").read_text(encoding="utf-8")
+    return dict(re.findall(r"^([A-Z0-9_]+)=(.*)$", text, re.MULTILINE))
+
+
+def _pilot_ids(value: str) -> list[str]:
+    return [part for part in value.split(",") if part]
+
+
+def _v2_switch_problems(staging: dict[str, str], prod: dict[str, str]) -> list[str]:
+    """Staging keeps every V2 switch `false` and no pilot id; prod keeps each `false` unless it is
+    in V2_PROD_PILOT, and then exactly `pilot` (never `true` or `on`)."""
+    problems: list[str] = []
+    for name in V2_OFF:
+        if staging.get(name) != "false":
+            problems.append(f"staging {name}={staging.get(name)}")
+        want = "pilot" if name in V2_PROD_PILOT else "false"
+        if prod.get(name) != want:
+            problems.append(f"prod {name}={prod.get(name)}, want {want}")
+    if staging.get("V2_PILOT_TENANT_IDS") != "":
+        problems.append("staging V2_PILOT_TENANT_IDS is not empty")
+    return problems
+
+
+def _pilot_id_problems(
+    prod: dict[str, str],
+    pilot_switches: dict[str, tuple[str, ...]],
+    allow: dict[str, frozenset[str]],
+) -> list[str]:
+    """prod's pilot ids: none unless some switch is `pilot`; each one pinned in the allow-list;
+    and every `pilot` switch OKed for every listed id."""
+    ids = _pilot_ids(prod.get("V2_PILOT_TENANT_IDS", ""))
+    at_pilot = [name for name in V2_OFF if prod.get(name) == "pilot"]
+    problems: list[str] = []
+    if ids and not at_pilot:
+        problems.append("pilot ids listed while every V2 switch is false")
+    for tenant in ids:
+        if tenant not in allow:
+            problems.append(f"{tenant} is not in PROD_PILOT_TENANT_IDS")
+            continue
+        problems += [
+            f"{name} is not OKed for {tenant}" for name in at_pilot if name not in allow[tenant]
+        ]
+    problems += [
+        f"{name} is pilot but not in V2_PROD_PILOT"
+        for name in at_pilot
+        if name not in pilot_switches
+    ]
+    return problems
+
+
+def test_v2_switches_as_committed(repo_root: Path) -> None:
+    staging = _env_values(repo_root, "staging")
+    prod = _env_values(repo_root, "prod")
+    assert _v2_switch_problems(staging, prod) == []
+
+
+def test_v2_pilot_ids_pinned(repo_root: Path) -> None:
+    prod = _env_values(repo_root, "prod")
+    assert _pilot_id_problems(prod, V2_PROD_PILOT, PROD_PILOT_TENANT_IDS) == []
+    assert set(_pilot_ids(prod["V2_PILOT_TENANT_IDS"])) <= set(PROD_PILOT_TENANT_IDS)
+
+
+@pytest.mark.parametrize("value", ["true", "on", "pilot", "", "TRUE"])
+def test_v2_switch_check_refuses_prod_on(repo_root: Path, value: str) -> None:
+    """Guard-must-fail: prod at `true`, `on` or an un-pinned `pilot` is refused."""
+    staging = _env_values(repo_root, "staging")
+    prod = {**_env_values(repo_root, "prod"), "LISTING_HEALTH_ENABLED": value}
+    assert _v2_switch_problems(staging, prod) != []
+
+
+def test_v2_switch_check_refuses_staging_on(repo_root: Path) -> None:
+    staging = {**_env_values(repo_root, "staging"), "LISTING_HEALTH_ENABLED": "pilot"}
+    assert _v2_switch_problems(staging, _env_values(repo_root, "prod")) != []
+    staging = {**_env_values(repo_root, "staging"), "V2_PILOT_TENANT_IDS": V2_TENANT_A}
+    assert _v2_switch_problems(staging, _env_values(repo_root, "prod")) != []
+
+
+@pytest.mark.parametrize(
+    ("switch", "ids", "pilot_switches", "allow"),
+    [
+        # an id listed while every switch is false
+        ("false", V2_TENANT_A, {}, {V2_TENANT_A: frozenset({"LISTING_HEALTH_ENABLED"})}),
+        # an unpinned id
+        ("pilot", V2_TENANT_A, {"LISTING_HEALTH_ENABLED": ("api", "worker")}, {}),
+        # a switch at pilot that the listed id never OKed
+        (
+            "pilot",
+            V2_TENANT_A,
+            {"LISTING_HEALTH_ENABLED": ("api", "worker")},
+            {V2_TENANT_A: frozenset()},
+        ),
+        # a second id whose set lacks the switch already at pilot
+        (
+            "pilot",
+            f"{V2_TENANT_A},{V2_TENANT_B}",
+            {"LISTING_HEALTH_ENABLED": ("api", "worker")},
+            {V2_TENANT_A: frozenset({"LISTING_HEALTH_ENABLED"}), V2_TENANT_B: frozenset()},
+        ),
+        # a switch moved to pilot without its V2_PROD_PILOT row
+        ("pilot", V2_TENANT_A, {}, {V2_TENANT_A: frozenset({"LISTING_HEALTH_ENABLED"})}),
+    ],
+)
+def test_v2_pilot_id_check_refuses(
+    switch: str,
+    ids: str,
+    pilot_switches: dict[str, tuple[str, ...]],
+    allow: dict[str, frozenset[str]],
+) -> None:
+    prod = {"LISTING_HEALTH_ENABLED": switch, "V2_PILOT_TENANT_IDS": ids}
+    assert _pilot_id_problems(prod, pilot_switches, allow) != []
+
+
+def test_v2_pilot_id_check_accepts_an_oked_pilot() -> None:
+    prod = {"LISTING_HEALTH_ENABLED": "pilot", "V2_PILOT_TENANT_IDS": V2_TENANT_A}
+    pilot_switches: dict[str, tuple[str, ...]] = {"LISTING_HEALTH_ENABLED": ("api", "worker")}
+    allow = {V2_TENANT_A: frozenset({"LISTING_HEALTH_ENABLED"})}
+    assert _pilot_id_problems(prod, pilot_switches, allow) == []
+
+
+@pytest.mark.parametrize("env_name", ["staging", "prod"])
+def test_v2_switches_forwarded(toolkit: Path, tmp_path: Path, env_name: str) -> None:
+    """A dry run sends each V2 switch and the pilot id list to the api and the worker."""
+    if env_name == "prod":
+        _set_env(toolkit, "prod", WORKER_ENABLED="true", PIPELINE_REF=PIPELINE_SHA)
+    out = _run(toolkit, tmp_path, env_name, "deploy", "--dry-run", "--sha", SHA).stdout
+    by_role = {"api": _api_env(out), "worker": _worker_container(out)[0]}
+    for name, roles in V2_OFF.items():
+        for role, env in by_role.items():
+            if role in roles:
+                assert env[name] == "false", (name, role)
+            else:
+                assert name not in env, (name, role)
+    for env in by_role.values():
+        assert env["V2_PILOT_TENANT_IDS"] == ""
+
+
+def test_v2_pilot_values_reach_both_roles(toolkit: Path, tmp_path: Path) -> None:
+    ids = f"{V2_TENANT_A},{V2_TENANT_B}"
+    _set_env(toolkit, "staging", LISTING_HEALTH_ENABLED="pilot", V2_PILOT_TENANT_IDS=ids)
+    out = _run(toolkit, tmp_path, "staging", "deploy", "--dry-run", "--sha", SHA).stdout
+    for env in (_api_env(out), _worker_container(out)[0]):
+        assert env["LISTING_HEALTH_ENABLED"] == "pilot"
+        assert env["V2_PILOT_TENANT_IDS"] == ids
+
+
+@pytest.mark.parametrize(
+    ("values", "message"),
+    [
+        ({"LISTING_HEALTH_ENABLED": "on"}, "LISTING_HEALTH_ENABLED must be true, false or pilot"),
+        ({"LISTING_HEALTH_ENABLED": "yes"}, "LISTING_HEALTH_ENABLED must be true, false or pilot"),
+        ({"V2_PILOT_TENANT_IDS": "test"}, "V2_PILOT_TENANT_IDS must be"),
+        # quoted: the env file is sourced by bash
+        ({"V2_PILOT_TENANT_IDS": f'"{V2_TENANT_A};{V2_TENANT_B}"'}, "V2_PILOT_TENANT_IDS must be"),
+        ({"V2_PILOT_TENANT_IDS": f'"{V2_TENANT_A}, {V2_TENANT_B}"'}, "V2_PILOT_TENANT_IDS must be"),
+        ({"V2_PILOT_TENANT_IDS": f"{V2_TENANT_A},"}, "V2_PILOT_TENANT_IDS must be"),
+        ({"V2_PILOT_TENANT_IDS": V2_TENANT_A.upper()}, "V2_PILOT_TENANT_IDS must be"),
+    ],
+)
+def test_v2_values_validated(
+    toolkit: Path, tmp_path: Path, values: dict[str, str], message: str
+) -> None:
+    _set_env(toolkit, "staging", **values)
+    result = _run(toolkit, tmp_path, "staging", "deploy", "--dry-run", "--sha", SHA)
+    assert result.returncode != 0
+    assert message in result.stderr
+
+
+def test_switch_maps_share_no_name() -> None:
+    assert not set(PROD_BC_ON) & set(V2_OFF)
+    assert not set(PROD_BC_ON) & set(V2_PROD_PILOT)
+    assert set(V2_PROD_PILOT) <= set(V2_OFF)
+
+
 # ---- V1 hardening #9: the worker's size and its parallel image check children ----
 
 

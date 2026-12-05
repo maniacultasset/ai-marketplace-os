@@ -23,6 +23,7 @@ from sqlalchemy.dialects.postgresql import insert as pg_insert
 from app.db.guard import TENANT_INFO_KEY, CrossTenantQueryError
 from app.db.models.catalog import Product
 from app.db.models.listings import Listing
+from app.db.models.ops import ImportRow
 from app.repositories.base import TenantScopedRepository
 from app.repositories.home import in_bucket
 
@@ -95,8 +96,57 @@ class Upserted:
     revived: bool = False  # the row was soft-deleted (a product delete) before this write
 
 
+@dataclass(frozen=True)
+class ProductFacts:
+    """What a bulk draft needs of one product (v2-2 T12/T13): its style link, its archive stamp
+    and its category."""
+
+    id: uuid.UUID
+    parent_product_id: uuid.UUID | None
+    archived_at: datetime | None
+    category: str | None
+
+
 class ProductRepository(TenantScopedRepository[Product]):
     model = Product
+
+    async def draft_facts_for_import(self, import_id: uuid.UUID) -> builtins.list[ProductFacts]:
+        """v2-2 T13: the live products of the import's `imported` rows, and each variant's style
+        (a style is read even when no row named it). One read of the rows, one of the products."""
+        rows = self._scoped_read(
+            select(ImportRow.product_id).where(
+                self._criterion_for(ImportRow),
+                ImportRow.import_id == import_id,
+                ImportRow.status == "imported",
+                ImportRow.product_id.is_not(None),
+            )
+        )
+        ids = [r[0] for r in (await self.db.execute(rows)).all()]
+        return await self.draft_facts_for_ids(ids)
+
+    async def draft_facts_for_ids(self, ids: Sequence[uuid.UUID]) -> builtins.list[ProductFacts]:
+        """v2-2 T13: the facts of these live products of this tenant, plus each variant's live
+        style; a missing, deleted or foreign id is absent."""
+        wanted = sorted(set(ids))
+        if not wanted:
+            return []
+        found = await self._facts(wanted)
+        styles = sorted(
+            {f.parent_product_id for f in found if f.parent_product_id is not None}
+            - {f.id for f in found}
+        )
+        return found + (await self._facts(styles) if styles else [])
+
+    async def _facts(self, ids: Sequence[uuid.UUID]) -> builtins.list[ProductFacts]:
+        stmt = (
+            self._select()
+            .where(Product.id.in_(list(ids)), Product.deleted_at.is_(None))
+            .with_only_columns(
+                Product.id, Product.parent_product_id, Product.archived_at, Product.category
+            )
+            .order_by(Product.id)
+        )
+        return [ProductFacts(*row) for row in (await self.db.execute(stmt)).all()]
 
     async def get_by_id(self, id: uuid.UUID) -> Product | None:
         if not isinstance(id, uuid.UUID):

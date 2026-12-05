@@ -6,16 +6,22 @@ the live-import cap and the case matrix."""
 from __future__ import annotations
 
 import asyncio
+import threading
 import uuid
+from collections.abc import Iterator, Mapping
 from typing import Any
 
 import httpx
 import pytest
 from app.adapters.storage import ObjectStorage, csv_bucket, get_storage
+from app.core.config import get_settings
 from app.core.errors import CAP_RETRY_AFTER_S
 from app.services.imports import upload as upload_service
+from app.services.imports import xlsx_reader
 from mkos_schemas.errors import ErrorReport
+from tests.support.xlsx_books import Book, Sheet, rows_xml
 
+from .auth_support import PREFIX
 from .conftest import LOCAL_HOSTS
 from .imports_support import (
     BULK_URL,
@@ -24,6 +30,7 @@ from .imports_support import (
     imports_db,
     one,
     row,
+    run_job,
     upload,
 )
 from .jobs_support import JobWorld, bad_token, count, insert_job, queue_row
@@ -463,3 +470,147 @@ async def test_import_cap_counts_only_live(imports_db: JobWorld, api: httpx.Asyn
         )
     insert_job(imports_db.conn, tenant, kind="image_compliance", entity_type="image")
     assert (await upload(api, headers(imports_db), GOOD)).status_code == 202
+
+
+# ---- v2-2 T7 (AC6, AC8; B12, B15): XLSX through `products_bulk` ----
+
+XLSX_MIME = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+
+
+@pytest.fixture
+def xlsx_on(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
+    """The XLSX path open for every tenant (Week 1: `LISTING_HEALTH_ENABLED=on`)."""
+    monkeypatch.setenv("LISTING_HEALTH_ENABLED", "on")
+    get_settings.cache_clear()
+    yield
+    get_settings.cache_clear()
+
+
+def xlsx_book(rows: list[dict[str, str]], names: tuple[str, ...] = ("Sheet1",)) -> bytes:
+    columns = list(dict.fromkeys(k for r in rows for k in r))
+    table = [columns, *([r.get(k, "") for k in columns] for r in rows)]
+    return Book(sheets=[Sheet(name, rows_xml(table)) for name in names]).build()
+
+
+async def upload_xlsx(
+    api: httpx.AsyncClient, hdrs: Mapping[str, str], data: bytes, sheet: str | None = None
+) -> httpx.Response:
+    return await api.post(
+        BULK_URL,
+        headers=dict(hdrs),
+        files={"file": ("products.xlsx", data, XLSX_MIME)},
+        data={} if sheet is None else {"sheet": sheet},
+    )
+
+
+async def test_xlsx_on_five_rows_import(
+    imports_db: JobWorld, api: httpx.AsyncClient, xlsx_on: None
+) -> None:
+    tenant = imports_db.tenant("acme")
+    rows = [row(n) for n in range(1, 6)]
+    response = await upload_xlsx(api, headers(imports_db), xlsx_book(rows))
+    assert response.status_code == 202, response.text
+    import_id = uuid.UUID(response.json()["import_id"])
+    job_id = uuid.UUID(response.json()["job_id"])
+    key = f"{tenant}/imports/{import_id}.csv"
+    stored_csv = await get_storage().get(csv_bucket(), key)
+    assert stored_csv.startswith(b"seller_sku,product_name,category")
+    assert one(imports_db.conn, "SELECT filename FROM imports WHERE id = %s", [import_id]) == (
+        "products.xlsx"
+    )
+    await run_job(job_id)
+    numbers = imports_db.conn.execute(
+        "SELECT row_number, status FROM import_rows WHERE import_id = %s ORDER BY row_number",
+        [import_id],
+    ).fetchall()
+    assert numbers == [(n, "imported") for n in range(2, 7)]
+
+
+async def test_xlsx_on_replay_and_other_sheet_conflict(
+    imports_db: JobWorld, api: httpx.AsyncClient, xlsx_on: None
+) -> None:
+    book = xlsx_book([row(1)], names=("A", "B"))
+    hdrs = headers(imports_db)
+    first = await upload_xlsx(api, hdrs, book, sheet="A")
+    assert first.status_code == 202, first.text
+    again = await upload_xlsx(api, hdrs, book, sheet="A")
+    assert (again.status_code, again.json()) == (202, first.json())
+    other = await upload_xlsx(api, hdrs, book, sheet="B")
+    assert other.status_code == 409
+    assert other.json()["error"]["type"] == "IDEMPOTENCY_KEY_REUSED"
+
+
+async def test_xlsx_on_unknown_sheet_422_nothing_stored(
+    imports_db: JobWorld, api: httpx.AsyncClient, xlsx_on: None
+) -> None:
+    tenant = imports_db.tenant("acme")
+    response = await upload_xlsx(api, headers(imports_db), xlsx_book([row(1)]), sheet="Nope")
+    assert_import_failed(response, "request")
+    assert stored(imports_db, tenant) == (0, 0)
+    assert objects(tenant) == []
+
+
+async def test_xlsx_on_rows_retry_reads_the_stored_csv(
+    imports_db: JobWorld, api: httpx.AsyncClient, xlsx_on: None
+) -> None:
+    rows = [row(1), row(2, category="not_a_category")]
+    response = await upload_xlsx(api, headers(imports_db), xlsx_book(rows))
+    assert response.status_code == 202, response.text
+    import_id = uuid.UUID(response.json()["import_id"])
+    await run_job(uuid.UUID(response.json()["job_id"]))
+    retried = await api.post(
+        f"{PREFIX}/imports/{import_id}/rows/retry", headers=headers(imports_db)
+    )
+    assert retried.status_code == 202, retried.text
+    await run_job(uuid.UUID(retried.json()["job_id"]))
+    statuses = imports_db.conn.execute(
+        "SELECT row_number, status FROM import_rows WHERE import_id = %s ORDER BY row_number",
+        [import_id],
+    ).fetchall()
+    assert statuses == [(2, "imported"), (3, "failed")]
+
+
+async def test_xlsx_off_is_today_422(imports_db: JobWorld, api: httpx.AsyncClient) -> None:
+    tenant = imports_db.tenant("acme")
+    response = await upload_xlsx(api, headers(imports_db), xlsx_book([row(1)]), sheet="Sheet1")
+    assert_import_failed(response, "file.row")
+    assert stored(imports_db, tenant) == (0, 0)
+
+
+async def test_xlsx_sheet_over_31_characters_422(
+    imports_db: JobWorld, api: httpx.AsyncClient, xlsx_on: None
+) -> None:
+    response = await upload_xlsx(api, headers(imports_db), xlsx_book([row(1)]), sheet="x" * 32)
+    assert response.status_code == 422
+    assert response.json()["error"]["type"] == "VALIDATION_FAILED"
+
+
+async def test_xlsx_one_parse_per_tenant_429(
+    imports_db: JobWorld,
+    api: httpx.AsyncClient,
+    xlsx_on: None,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    tenant = imports_db.tenant("acme")
+    hold = threading.Event()
+    real = xlsx_reader.xlsx_to_csv
+
+    def held(data: bytes, sheet: str | None = None) -> Any:
+        hold.wait(10)
+        return real(data, sheet)
+
+    monkeypatch.setattr(upload_service, "xlsx_to_csv", held)
+    book = xlsx_book([row(1)])
+    first = asyncio.create_task(upload_xlsx(api, headers(imports_db), book))
+    for _ in range(200):
+        if tenant in upload_service._XLSX_BUSY:
+            break
+        await asyncio.sleep(0.01)
+    second = await upload_xlsx(api, headers(imports_db), book)
+    assert second.status_code == 429, second.text
+    assert second.json()["error"]["type"] == "RATE_LIMITED"
+    assert second.headers.get("Retry-After") == str(CAP_RETRY_AFTER_S)
+    hold.set()
+    assert (await first).status_code == 202
+    third = await upload_xlsx(api, headers(imports_db), xlsx_book([row(2)]))
+    assert third.status_code == 202, third.text

@@ -391,6 +391,13 @@ LOAD_SMOKE_OUT ?= .e2e/load-smoke.json
 load-smoke:
 	scripts/load/run.sh --out $(LOAD_SMOKE_OUT)
 
+# The bulk draft load run on a fresh stack with the production limits (v2-2 T28; AC14): a 200-row
+# XLSX import drafted by one call, bharat's generation start, a JSON report. Not a required check.
+LOAD_BULK_DRAFT_OUT ?= .e2e/load-bulk-draft.json
+.PHONY: load-bulk-draft
+load-bulk-draft:
+	scripts/load/bulk_draft.sh --out $(LOAD_BULK_DRAFT_OUT)
+
 # Every e2e script, twice, on a fresh stack (S26 T22; AC 10): profile e2e, `make e2e` with the
 # stack's ports, project and hooks as overrides, then the stack removed. Not a required check.
 .PHONY: e2e-fresh

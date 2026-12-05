@@ -17,6 +17,7 @@ import httpx
 import pytest
 from app.api.v1.surface import OPS, Operation
 from app.core.redaction import DENY_KEYS, DENY_SUFFIXES
+from tests.api_requests import V2_STUB_OPS
 
 from .conftest import World2, call_for, ids_of, send, tenant_fingerprint, walk
 
@@ -24,7 +25,9 @@ MASS_FIELDS = ("tenant_id", "status", "approved_by_user_id", "created_by_user_id
 JSON_OPS = [
     op
     for op in OPS.values()
-    if op.has_body and op.op_id not in {"brand_documents_upload", "products_bulk", "images_upload"}
+    if op.has_body
+    and op.op_id
+    not in {"brand_documents_upload", "products_bulk", "images_upload", "imports_sheet_read"}
 ]
 EXTRA_DENIED = frozenset(
     {"token_enc", "password_hash", "refresh_token_hash", "payload_storage_key"}
@@ -319,7 +322,12 @@ def test_api3_no_response_schema_holds_denied_key(auth_db: Any, op: Operation) -
     assert bad == [], (op.op_id, bad)
 
 
-READ_OPS = [op for op in OPS.values() if op.method == "GET" and not op.public]
+# v2-0: a Listing Health stub answers 501 until its owner step (tests/api_requests.py)
+READ_OPS = [
+    op
+    for op in OPS.values()
+    if op.method == "GET" and not op.public and op.op_id not in V2_STUB_OPS
+]
 
 
 @pytest.mark.parametrize("op", READ_OPS, ids=ids_of(READ_OPS))

@@ -1,5 +1,6 @@
 """The ORM models of revisions 0001_core_tenancy (DATABASE.md §5.1, §5.2, §5.6),
-0002_listing_pipeline (§5.1-§5.7) and 0003_ops_tables (§5.1-§5.6).
+0002_listing_pipeline (§5.1-§5.7) and 0003_ops_tables (§5.1-§5.6), and the later revisions'
+tables (0042_v2_listing_health: `listing_health`).
 
 Importing this package registers every table on `app.db.base.metadata`, which Alembic's
 `env.py` compares against the database (`alembic check`). The DDL itself is hand-written in the
@@ -12,6 +13,7 @@ from app.db.models import (
     catalog_assets,
     facts,
     issues,
+    listing_health,
     listings,
     ops,
     platform,
@@ -27,6 +29,7 @@ __all__ = [
     "catalog_assets",
     "facts",
     "issues",
+    "listing_health",
     "listings",
     "ops",
     "platform",

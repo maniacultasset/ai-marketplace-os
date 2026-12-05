@@ -158,6 +158,18 @@ def _world(db: Conn) -> tuple[UUID, UUID]:
         f.photo_link(
             db, side.tenant_id, style, status="saved", image_id=main, colourway_id=colourway
         )
+        # 0042 (V2): a snapshot, two scans chained by previous_scan_id (a draft scan, then a
+        # snapshot scan), a check result, an issue and a proposed fix
+        snapshot = f.listing_snapshot(
+            db, side.tenant_id, side.account_id, listing_id=side.listing_id
+        )
+        first = f.health_scan(
+            db, side.tenant_id, listing_id=side.listing_id, listing_version_id=side.version_id
+        )
+        second = f.health_scan(db, side.tenant_id, snapshot_id=snapshot, previous_scan_id=first)
+        f.health_check_result(db, side.tenant_id, second)
+        f.health_issue(db, side.tenant_id, first)
+        f.optimization_version(db, side.tenant_id, side.listing_id, side.version_id, first)
         party = f.party(db, side.tenant_id)
         f.brand_profile(db, side.tenant_id, default_manufacturer_party_id=party)
         f.insert(

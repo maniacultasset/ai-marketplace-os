@@ -1,0 +1,139 @@
+{
+  "$defs": {
+    "JsonValue": {}
+  },
+  "$id": "https://schemas.mkos.internal/HealthListing.schema.json",
+  "additionalProperties": false,
+  "description": "The engine's input (TL:118): every content field optional, no product id, no images (V3).\n\nSize caps mirror `CanonicalListing`; a missing field is itself a finding, never an error.",
+  "properties": {
+    "attributes": {
+      "maxProperties": 128,
+      "patternProperties": {
+        "^[a-z0-9_]{1,64}$": {
+          "$ref": "#/$defs/JsonValue"
+        }
+      },
+      "title": "Attributes",
+      "type": "object"
+    },
+    "backend_terms": {
+      "anyOf": [
+        {
+          "items": {
+            "maxLength": 256,
+            "minLength": 1,
+            "type": "string"
+          },
+          "maxItems": 50,
+          "type": "array"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Backend Terms"
+    },
+    "brand": {
+      "anyOf": [
+        {
+          "maxLength": 200,
+          "minLength": 1,
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Brand"
+    },
+    "bullets": {
+      "anyOf": [
+        {
+          "items": {
+            "maxLength": 1000,
+            "minLength": 1,
+            "type": "string"
+          },
+          "maxItems": 10,
+          "type": "array"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Bullets"
+    },
+    "description": {
+      "anyOf": [
+        {
+          "maxLength": 5000,
+          "minLength": 1,
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Description"
+    },
+    "price": {
+      "anyOf": [
+        {
+          "pattern": "^(?!^[-+.]*$)[+-]?0*(?:\\d{0,10}|(?=[\\d.]{1,13}0*$)\\d{0,10}\\.\\d{0,2}0*$)",
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Price"
+    },
+    "product_type": {
+      "anyOf": [
+        {
+          "maxLength": 64,
+          "minLength": 1,
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Product Type"
+    },
+    "source": {
+      "enum": [
+        "kuinn_draft",
+        "live_snapshot",
+        "imported"
+      ],
+      "title": "Source",
+      "type": "string"
+    },
+    "title": {
+      "anyOf": [
+        {
+          "maxLength": 500,
+          "minLength": 1,
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Title"
+    }
+  },
+  "required": [
+    "source"
+  ],
+  "title": "HealthListing",
+  "type": "object"
+}

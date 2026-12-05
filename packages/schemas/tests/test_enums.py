@@ -204,6 +204,18 @@ def test_gate_is_the_nine_quality_gates_in_spec_order() -> None:
 # change slipped in; it waits for a contract window (docs/RULES.md §11). SI10's three codes are the
 # recorded one-time MAJOR exception (CHANGELOG 2.1.0), pinned apart so nothing else slips in.
 _SI10_CODES = frozenset({"AI_CREDIT_EXHAUSTED", "AI_PROVIDER_KEY_INVALID", "TENANT_SUSPENDED"})
+# 3.0.0 (V2 foundation, v2-0 T4a): the seven V2 codes, the second recorded MAJOR exception.
+_V2_CODES = frozenset(
+    {
+        "LISTING_SUPPRESSED",
+        "CONTENT_DRIFT",
+        "HEALTH_SCORE_DROP",
+        "HEALTH_CONTENT_WEAK",
+        "FIX_VERIFY_FAILED",
+        "LISTING_NOT_IN_KUINN",
+        "LISTING_NOT_BUYABLE",
+    }
+)
 _ERROR_CODES_SHA256 = "d1ae0d6934372d9ffc006378cfb1a7ee2583a1c4e8073d6a3ffc6b7c067071a0"
 
 
@@ -214,6 +226,8 @@ def test_si7_closed_vocabularies_are_unchanged() -> None:
     from mkos_schemas.agent import AgentName, Trigger
     from mkos_schemas.codes import ErrorCode, ImageIssueCode
 
+    # V2 (3.0.0, recorded out-of-window MAJOR; v2-0 CODE-PLAN A2, A11): the members below are
+    # the only additions since SI7, and migration 0042 widens the matching CHECKs.
     assert _values(JobKind) == {
         "brand_embed",
         "bulk_import",
@@ -221,6 +235,8 @@ def test_si7_closed_vocabularies_are_unchanged() -> None:
         "listing_generate",
         "listing_publish",
         "listing_status_sync",
+        "health_scan",
+        "monitor_pass",
     }
     assert set(typing.get_args(AgentName)) == {
         "content",
@@ -230,8 +246,20 @@ def test_si7_closed_vocabularies_are_unchanged() -> None:
         "correction",
         "embedding",
         "quality",
+        "health",
     }
-    assert set(typing.get_args(Trigger)) == {"generate", "correct", "embed", "vision"}
+    assert set(typing.get_args(Trigger)) == {"generate", "correct", "embed", "vision", "evaluate"}
+    assert _values(ErrorSource) == {
+        "schema",
+        "rules_engine",
+        "vision_model",
+        "ai_model",
+        "amazon_adapter",
+        "flipkart_adapter",
+        "system",
+        "health",
+        "monitor",
+    }
     assert _values(ImageIssueCode) == {
         "BACKGROUND_OFF",
         "CORRUPT",
@@ -245,7 +273,7 @@ def test_si7_closed_vocabularies_are_unchanged() -> None:
         "WRONG_ASPECT",
     }
     every = {member.value for member in ErrorCode}
-    assert every >= _SI10_CODES and len(every) == 81
-    codes = sorted(every - _SI10_CODES)
+    assert every >= _SI10_CODES | _V2_CODES and len(every) == 88
+    codes = sorted(every - _SI10_CODES - _V2_CODES)
     assert len(codes) == 78
     assert hashlib.sha256("\n".join(codes).encode()).hexdigest() == _ERROR_CODES_SHA256

@@ -7,13 +7,14 @@ JWT subject, and a client-sent one is refused by `extra="forbid"`.
 
 from __future__ import annotations
 
+from datetime import datetime
 from typing import Annotated, Final, Literal
 from uuid import UUID
 
 from mkos_schemas.base import NonBlankStr, Slug, StrictModel, WireModel
-from mkos_schemas.enums import ListingStatus
+from mkos_schemas.enums import JobState, ListingStatus, Marketplace
 from mkos_schemas.errors import ErrorReport
-from pydantic import AfterValidator, Field, model_validator
+from pydantic import AfterValidator, Field, field_validator, model_validator
 from pydantic_core import PydanticCustomError
 
 from app.core.text import reject_control_chars
@@ -111,3 +112,128 @@ class BatchAccepted(WireModel):
     batch_id: UUID
     items: list[BatchItemResult]
     poll_url: NonBlankStr
+
+
+# ---- v2-2: bulk draft (T11; AC17) ----
+
+MAX_DRAFT_PRODUCTS: Final = MAX_BATCH_ITEMS
+MAX_DRAFT_ITEMS: Final = 20_000  # 0045: a `generate` batch holds up to 20,000 items
+COUNT_STATES: Final[tuple[str, ...]] = (
+    "waiting",
+    "queued",
+    "running",
+    "succeeded",
+    "partial",
+    "failed",
+    "cancelled",
+    "dead_letter",
+)
+"""The closed `counts_by_state` keys: `waiting` is a queued generation the per-brand backlog
+holds back; `queued` is one sent to the worker queue."""
+SKIP_REASONS: Final[tuple[str, ...]] = (
+    "variant_style_taken",
+    "archived",
+    "not_draftable",
+    "busy",
+    "no_category",
+    "no_template",
+    "category_off",
+    "no_permission",
+)
+"""The closed `skipped` keys of a bulk draft run."""
+StopReason = Literal["budget", "ai_paused"]
+Marketplaces = Annotated[list[Marketplace], Field(min_length=1, max_length=2)]
+
+
+def _unique_marketplaces(values: list[Marketplace]) -> list[Marketplace]:
+    if len(set(values)) != len(values):
+        raise PydanticCustomError("mkos_invalid", "Each marketplace may appear once.")
+    return values
+
+
+class ImportDraftRequest(StrictModel):
+    """`POST /imports/{import_id}/draft`: draft every imported product on these marketplaces."""
+
+    marketplaces: Marketplaces
+
+    @field_validator("marketplaces")
+    @classmethod
+    def _unique(cls, values: list[Marketplace]) -> list[Marketplace]:
+        return _unique_marketplaces(values)
+
+
+class BatchDraftRequest(StrictModel):
+    """`POST /listings/generate/batch`: draft these products (a variant drafts its style)."""
+
+    product_ids: Annotated[list[UUID], Field(min_length=1, max_length=MAX_DRAFT_PRODUCTS)]
+    marketplaces: Marketplaces
+
+    @field_validator("product_ids")
+    @classmethod
+    def _unique_ids(cls, values: list[UUID]) -> list[UUID]:
+        if len(set(values)) != len(values):
+            raise PydanticCustomError("mkos_invalid", "Each product_id may appear once.")
+        return values
+
+    @field_validator("marketplaces")
+    @classmethod
+    def _unique(cls, values: list[Marketplace]) -> list[Marketplace]:
+        return _unique_marketplaces(values)
+
+
+class BatchDraftAccepted(WireModel):
+    """202 for a bulk draft: the batch and its driver job. Poll `batch_url` at most once per 3 s;
+    the run keeps going after the page closes."""
+
+    batch_id: UUID
+    job_id: UUID
+    item_count: Annotated[int, Field(ge=1, le=MAX_DRAFT_ITEMS)]
+    poll_url: NonBlankStr
+    batch_url: NonBlankStr
+
+
+def _closed_counts(values: dict[str, int], keys: tuple[str, ...], *, all_keys: bool) -> None:
+    unknown = set(values) - set(keys)
+    if unknown:
+        raise PydanticCustomError("mkos_invalid", "Unknown count key.")
+    if all_keys and set(values) != set(keys):
+        raise PydanticCustomError("mkos_invalid", "Every count key must be present.")
+    if any(v < 0 for v in values.values()):
+        raise PydanticCustomError("mkos_invalid", "A count is never negative.")
+
+
+class BatchDriverOut(WireModel):
+    """The bulk draft driver of a batch: how many items it sent, skipped (by reason) or left
+    unsent, and why it stopped early (`budget`: the brand's daily AI budget; `ai_paused`)."""
+
+    job_id: UUID
+    status: JobState
+    sent: Annotated[int, Field(ge=0)]
+    skipped: dict[str, int]
+    not_sent: Annotated[int, Field(ge=0)]
+    stopped_reason: StopReason | None = None
+
+    @field_validator("skipped")
+    @classmethod
+    def _skipped(cls, values: dict[str, int]) -> dict[str, int]:
+        _closed_counts(values, SKIP_REASONS, all_keys=False)
+        return values
+
+
+class BatchEnvelope(WireModel):
+    """A batch and its jobs by state (`GET /batches/{batch_id}`). `driver` is the bulk draft
+    driver, null for a batch without one."""
+
+    batch_id: UUID
+    kind: Literal["generate", "regenerate", "approve", "reject", "publish", "status_refresh"]
+    item_count: Annotated[int, Field(ge=1, le=MAX_DRAFT_ITEMS)]
+    import_id: UUID | None = None
+    counts_by_state: dict[str, int]
+    driver: BatchDriverOut | None = None
+    created_at: datetime
+
+    @field_validator("counts_by_state")
+    @classmethod
+    def _counts(cls, values: dict[str, int]) -> dict[str, int]:
+        _closed_counts(values, COUNT_STATES, all_keys=True)
+        return values

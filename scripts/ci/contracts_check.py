@@ -38,19 +38,21 @@ def main(argv: list[str] | None = None) -> int:
         path = by_stem.get(name)
         if path is None:
             return _fail(f"missing golden fixture: {name}")
+    # `<Model>.<variant>.json` is a second golden fixture of an exported model (3.0.0).
+    by_name = {m.__name__: m for m in MODELS}
     for path in paths:
-        if path.stem not in {m.__name__ for m in MODELS}:
+        if path.stem.split(".")[0] not in by_name:
             return _fail(f"orphan fixture: {path.name}")
-    for model in MODELS:
-        path = by_stem[model.__name__]
+    for path in paths:
+        model = by_name[path.stem.split(".")[0]]
         raw = json.loads(path.read_text(encoding="utf-8"))
         try:
             obj = model.model_validate(raw)
         except Exception:
-            return _fail(f"invalid fixture: {model.__name__}")
+            return _fail(f"invalid fixture: {path.stem}")
         dumped = obj.model_dump(by_alias=True, mode="json")
         if dumped != raw:
-            return _fail(f"round-trip changed: {model.__name__}")
+            return _fail(f"round-trip changed: {path.stem}")
     # AC 3: the serialization schema and a plain model_dump() (no by_alias) both say `pass`.
     props = ImageReport.model_json_schema(mode="serialization").get("properties", {})
     if "pass_" in props or "pass" not in props:

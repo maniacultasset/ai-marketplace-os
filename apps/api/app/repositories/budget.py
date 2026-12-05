@@ -33,11 +33,14 @@ GLOBAL_LOCK_KEY: Final = "budget:global"
 IMAGE_EDIT_PROMPT_PREFIX: Final = "image_edit/"
 # the job kinds that hold a budget reservation while they make paid model calls. SI7: a candidate
 # job (`image_compliance` with `entity_type='image_candidate'`) reserves before its edit call;
-# upload jobs of the same kind keep `cost_reserved_usd = 0` and add nothing.
+# upload jobs of the same kind keep `cost_reserved_usd = 0` and add nothing. V2 (0042): a health
+# scan reserves before its judge call (from v2-3); a monitor pass makes no AI call and never does.
+# The 0042 budget-index predicate lists exactly these kinds.
 RESERVING_KINDS: Final = (
     JobKind.LISTING_GENERATE.value,
     JobKind.BRAND_EMBED.value,
     JobKind.IMAGE_COMPLIANCE.value,
+    JobKind.HEALTH_SCAN.value,
 )
 ZERO: Final = Decimal("0")
 
@@ -132,6 +135,22 @@ async def global_state(platform_session: Any, day: date, *, cap: Decimal) -> Bud
         reserved=Decimal((await platform_session.execute(reserved)).scalar_one()),
         cap=cap,
     )
+
+
+async def global_unstarted(platform_session: Any) -> dict[tuple[str, str], int]:
+    """v2-2 B5: every tenant's jobs of a reserving kind that are `queued` and not yet started
+    (waiting ones included), per `(kind, entity_type)`: counts only, no ids. Cross-tenant: run it
+    only in the read-only `platform_scope()` session (`app/workers/budget.py`)."""
+    stmt = (
+        select(JobRun.kind, JobRun.entity_type, func.count())
+        .where(
+            JobRun.kind.in_(RESERVING_KINDS),
+            JobRun.status == "queued",
+            JobRun.started_at.is_(None),
+        )
+        .group_by(JobRun.kind, JobRun.entity_type)
+    )
+    return {(row[0], row[1]): int(row[2]) for row in (await platform_session.execute(stmt)).all()}
 
 
 async def image_edit_spend(platform_session: Any, day: date) -> Decimal:

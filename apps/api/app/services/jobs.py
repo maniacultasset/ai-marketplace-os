@@ -49,6 +49,9 @@ def _result_url(job: JobRun) -> str | None:
     if job.kind in PUBLISH_KINDS and job.listing_id is not None:
         # S21: a publish or sync job's per-field results are the listing's submissions
         return f"{API_V1}/listings/{job.listing_id}/submissions"
+    if job.kind == JobKind.BULK_IMPORT.value and job.entity_type == "import_draft":
+        # v2-2 (B8): a bulk draft driver's result is its batch
+        return _uuid_url("batches", (job.result_json or {}).get("batch_id"))
     import_id = (job.result_json or {}).get("import_id")
     if isinstance(import_id, str):
         try:
@@ -56,6 +59,15 @@ def _result_url(job: JobRun) -> str | None:
         except ValueError:
             return None
     return None
+
+
+def _uuid_url(collection: str, raw: object) -> str | None:
+    if not isinstance(raw, str):
+        return None
+    try:
+        return f"{API_V1}/{collection}/{UUID(raw)}"
+    except ValueError:
+        return None
 
 
 def to_envelope(job: JobRun) -> JobEnvelope:
