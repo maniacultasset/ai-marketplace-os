@@ -1,0 +1,81 @@
+{
+  "$defs": {
+    "FixConstraints": {
+      "additionalProperties": false,
+      "properties": {
+        "marketplace_compliance": {
+          "title": "Marketplace Compliance",
+          "type": "boolean"
+        },
+        "no_unsupported_claims": {
+          "title": "No Unsupported Claims",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "marketplace_compliance",
+        "no_unsupported_claims"
+      ],
+      "title": "FixConstraints",
+      "type": "object"
+    }
+  },
+  "$id": "https://schemas.mkos.internal/FixRequest.schema.json",
+  "additionalProperties": false,
+  "description": "Regenerate one target field (TL:135-139; v2-5 CR1). The envelope (request id, tenant,\nlisting, report) belongs to v2-5's `ProposeFixRequest`.",
+  "properties": {
+    "constraints": {
+      "$ref": "#/$defs/FixConstraints"
+    },
+    "current_score": {
+      "maximum": 100,
+      "minimum": 0,
+      "title": "Current Score",
+      "type": "integer"
+    },
+    "issue_keys": {
+      "items": {
+        "maxLength": 120,
+        "minLength": 1,
+        "pattern": "^[a-z0-9_.:-]+$",
+        "type": "string"
+      },
+      "maxItems": 50,
+      "title": "Issue Keys",
+      "type": "array"
+    },
+    "preserve": {
+      "items": {
+        "maxLength": 300,
+        "minLength": 1,
+        "type": "string"
+      },
+      "maxItems": 20,
+      "title": "Preserve",
+      "type": "array"
+    },
+    "required_changes": {
+      "items": {
+        "maxLength": 300,
+        "minLength": 1,
+        "type": "string"
+      },
+      "maxItems": 10,
+      "minItems": 1,
+      "title": "Required Changes",
+      "type": "array"
+    },
+    "target": {
+      "title": "Target",
+      "type": "string"
+    }
+  },
+  "required": [
+    "target",
+    "current_score",
+    "required_changes",
+    "constraints"
+  ],
+  "title": "FixRequest",
+  "type": "object"
+}
