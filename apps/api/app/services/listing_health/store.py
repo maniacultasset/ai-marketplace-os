@@ -1,26 +1,205 @@
 """Store a scan's outcome (v2-3 T11, T17; AC4, AC6; B5; D11, CD6).
 
 - `input_digest(request)`: sha256 of the request's canonical JSON (sorted keys, no whitespace)
-  without `request_id`, so a re-scan of an unchanged target with unchanged definitions gives the
+  without `request_id` and `as_of` (the evaluation clock moves on every call; reuse is bounded
+  to `DIGEST_REUSE_S` instead, v2-3 DEVIATIONS DV7), so a re-scan of an unchanged target with unchanged definitions gives the
   same digest and reuses the stored scan for `DIGEST_REUSE_S` (D11: the ref ids are included, so
   reuse hits only a re-scan of the same target).
+- `store_report(uow, target, report, ...)`: one transaction (the job's fenced terminal one,
+  `Outcome.persist`; v2-3 DEVIATIONS DV4), append-only:
+  1. replay guard: a row for the scan id already there -> nothing is written (False). The
+     insert's ON CONFLICT cannot be the guard (it returns the id either way); a racing
+     duplicate is stopped by `UNIQUE (tenant_id, job_run_id)` and the results' unique key,
+     which roll the whole store back;
+  2. the Inbox mirror (`mirror.plan_mirror` / `apply_mirror`) when this scan owns it, so each
+     mirrored issue's `listing_issue_id` is known at insert;
+  3. the scan row, `succeeded`, once (`add_finished`), with the report less `agent_runs`;
+  4. one result row per check; 5. the issues, linked to their Inbox rows.
+  The agent records were committed before, in their own transaction (invariant 7), so a store
+  that fails never loses a paid call's record or its spend.
+- `copy_reused(...)`: the same, from a stored `succeeded` scan of the same digest: a new row with
+  `cost_usd` 0 and that scan as `previous_scan_id`, its report re-read and stored again.
+
+Every report field is read through `report_fields`.
 """
 
 from __future__ import annotations
 
 import hashlib
 import json
-from typing import Final
+import uuid
+from collections.abc import Mapping
+from dataclasses import dataclass, field
+from decimal import Decimal
+from typing import TYPE_CHECKING, Any, Final
 
-from mkos_schemas.health import EvaluateRequest
+from mkos_schemas.health import EvaluateRequest, HealthReport
+from sqlalchemy import null
 
-__all__ = ["DIGEST_REUSE_S", "input_digest"]
+from app.db.models.listing_health import HealthCheckResult, HealthIssue
+from app.services.listing_health import report_fields as rf
+from app.services.listing_health.findings import FindingSet
+from app.services.listing_health.mirror import MIRROR_SOURCE, apply_mirror, plan_mirror
+
+if TYPE_CHECKING:
+    from app.db.models.listing_health import HealthScan
+    from app.repositories.uow import TenantUnitOfWork
+
+__all__ = [
+    "DIGEST_REUSE_S",
+    "MirrorTarget",
+    "ScanTarget",
+    "copy_reused",
+    "input_digest",
+    "store_report",
+]
 
 DIGEST_REUSE_S: Final = 86_400
+DISMISSED: Final = "dismissed"
 
 
 def input_digest(request: EvaluateRequest) -> bytes:
-    """32 bytes: the sha256 of the request without its `request_id` (module docstring)."""
-    body = request.model_dump(mode="json", exclude={"request_id"})
+    """32 bytes: the sha256 of the request without `request_id` and `as_of` (module docstring)."""
+    body = request.model_dump(mode="json", exclude={"request_id", "as_of"})
     text = json.dumps(body, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
     return hashlib.sha256(text.encode("utf-8")).digest()
+
+
+@dataclass(frozen=True, slots=True)
+class ScanTarget:
+    """The scan row's identity: its pre-drawn id, its job, why it ran, and what it scanned (a
+    draft version with its listing, or a snapshot)."""
+
+    scan_id: uuid.UUID
+    job_id: uuid.UUID
+    reason: str
+    listing_id: uuid.UUID | None = None
+    listing_version_id: uuid.UUID | None = None
+    snapshot_id: uuid.UUID | None = None
+
+    def columns(self) -> dict[str, Any]:
+        return {
+            "reason": self.reason,
+            "listing_id": self.listing_id,
+            "listing_version_id": self.listing_version_id,
+            "snapshot_id": self.snapshot_id,
+            "job_run_id": self.job_id,
+        }
+
+
+@dataclass(frozen=True, slots=True)
+class MirrorTarget:
+    """The Kuinn listing whose Inbox this scan may write (None: not mirrored). `listing` is the
+    listing row (its id and marketplace); `version_id` the scanned version (None for a
+    snapshot); `check_names` the definitions' check names (the rows' message)."""
+
+    listing: Any
+    version_id: uuid.UUID | None
+    check_names: Mapping[str, str] = field(default_factory=dict)
+
+
+async def _mirror(
+    uow: TenantUnitOfWork,
+    target: ScanTarget,
+    report: HealthReport,
+    found: FindingSet,
+    mirror: MirrorTarget | None,
+) -> dict[str, uuid.UUID]:
+    if mirror is None:
+        return {}
+    listing = mirror.listing
+    plan_args: dict[str, Any] = {
+        "reason": target.reason,
+        "kuinn": True,
+        "mirror_target": True,
+        "open_other": await uow.listing_issues.open_field_codes(listing.id, (MIRROR_SOURCE,)),
+        "listing": listing,
+        "version_id": mirror.version_id,
+        "check_names": mirror.check_names,
+    }
+    first = plan_mirror(report, found, dismissed=set(), **plan_args)
+    if not first.applies:
+        return {}
+    dismissed: set[str] = set()
+    for key in first.rows:
+        closed = await uow.listing_issues.latest_closed(listing.id, key)
+        if closed is not None and closed.status == DISMISSED:
+            dismissed.add(key)
+    plan = plan_mirror(report, found, dismissed=dismissed, **plan_args) if dismissed else first
+    return await apply_mirror(uow, listing, plan)
+
+
+def _results(scan_id: uuid.UUID, report: HealthReport) -> list[HealthCheckResult]:
+    return [
+        HealthCheckResult(scan_id=scan_id, **rf.result_columns(check_id, result))
+        for check_id, result in sorted(rf.check_results(report).items())
+    ]
+
+
+def _issues(
+    scan_id: uuid.UUID, report: HealthReport, links: Mapping[str, uuid.UUID]
+) -> list[HealthIssue]:
+    rows: list[HealthIssue] = []
+    for issue in rf.issues(report):
+        columns = rf.issue_columns(issue)
+        if columns["fix"] is None:  # SQL NULL, never the JSON `null` `ck_health_issues_fix` refuses
+            columns["fix"] = null()
+        rows.append(
+            HealthIssue(scan_id=scan_id, listing_issue_id=links.get(rf.issue_key(issue)), **columns)
+        )
+    return rows
+
+
+async def store_report(
+    uow: TenantUnitOfWork,
+    target: ScanTarget,
+    report: HealthReport,
+    *,
+    digest: bytes,
+    cost_usd: Decimal,
+    found: FindingSet,
+    mirror: MirrorTarget | None,
+    previous_scan_id: uuid.UUID | None = None,
+) -> bool:
+    """Write the `succeeded` scan, its results and issues, and its Inbox mirror (module
+    docstring); False (nothing written) when the scan's row is already there."""
+    scans = uow.health_scans
+    if await scans.get(target.scan_id) is not None:
+        return False
+    links = await _mirror(uow, target, report, found, mirror)
+    summary = dict(rf.summary_columns(report))
+    if previous_scan_id is not None:
+        summary["previous_scan_id"] = previous_scan_id
+    await scans.add_finished(
+        target.scan_id,
+        status="succeeded",
+        input_digest=digest,
+        cost_usd=cost_usd,
+        **target.columns(),
+        **summary,
+    )
+    await uow.health_check_results.add_many(_results(target.scan_id, report))
+    await uow.health_issues.add_many(_issues(target.scan_id, report, links))
+    return True
+
+
+async def copy_reused(
+    uow: TenantUnitOfWork,
+    target: ScanTarget,
+    source: HealthScan,
+    *,
+    found: FindingSet,
+    mirror: MirrorTarget | None,
+) -> bool:
+    """Store `source`'s report again as this scan's, at no cost (module docstring)."""
+    report = HealthReport.model_validate(source.report)
+    return await store_report(
+        uow,
+        target,
+        report,
+        digest=bytes(source.input_digest or b""),
+        cost_usd=Decimal("0"),
+        found=found,
+        mirror=mirror,
+        previous_scan_id=source.id,
+    )

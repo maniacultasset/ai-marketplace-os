@@ -32,7 +32,9 @@ from __future__ import annotations
 from collections.abc import Collection, Mapping, Sequence
 from datetime import datetime, timedelta
 from typing import Final
+from uuid import UUID
 
+from mkos_schemas.agent import AgentRunRecord
 from mkos_schemas.health import (
     BACKEND_OWNED_CHECKS,
     JUDGE_SOURCE_TYPES,
@@ -53,12 +55,41 @@ __all__ = [
     "check_report",
     "issue_rules",
     "sent_fetched_at",
+    "stamp_health_record",
 ]
 
 HEALTH_AGENT: Final = "health"
 MAX_SCAN_ISSUES: Final = 50
 STALE_AFTER: Final = timedelta(hours=24)
 STALE_CHECKS: Final = frozenset({"C01", "C02"})
+
+
+def stamp_health_record(
+    record: AgentRunRecord,
+    *,
+    tenant_id: UUID,
+    job_id: UUID,
+    request_id: str,
+    listing_id: UUID | None,
+    claim_started_at: datetime,
+    now: datetime,
+) -> AgentRunRecord:
+    """A scan record's identity from the job, never from the pipeline (`stamp_record`'s rule:
+    a `started_at` outside the claim is the claim's)."""
+    started = record.started_at
+    if not claim_started_at <= started <= now:
+        started = claim_started_at
+    return record.model_copy(
+        update={
+            "tenant_id": tenant_id,
+            "product_id": None,
+            "listing_id": listing_id,
+            "listing_version_id": None,
+            "job_id": job_id,
+            "request_id": request_id,
+            "started_at": started,
+        }
+    )
 
 
 def sent_fetched_at(request: EvaluateRequest) -> frozenset[datetime]:

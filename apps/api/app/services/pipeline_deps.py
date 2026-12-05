@@ -233,6 +233,12 @@ def classify_credentials(settings: Settings) -> ModelCredentials:
     return _credentials(models, route, kind)
 
 
+def health_credentials(settings: Settings) -> ModelCredentials:
+    """v2-3 T18 (D18): a listing-health scan's judge call is text only, so it takes the
+    generation route (provider, model, key, base and timeout); no new env var."""
+    return credentials_for(_ModelConfig.from_settings(settings), "generation")
+
+
 def column_map_credentials(settings: Settings) -> ModelCredentials:
     """SI14: the column mapper is one text call, so it takes the generation route under
     `LLM_GATEWAY_COLUMNS`, else `LLM_GATEWAY`."""

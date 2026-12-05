@@ -150,7 +150,11 @@ async def test_product_delete_cancels_a_queued_draft_scan(
     response = await api.delete(f"/api/v1/products/{product}", headers=gen_world.headers(OWNER))
     assert response.status_code in (200, 204), response.text
     assert gen_world.scalar("SELECT status FROM job_runs WHERE id = %s", [job]) == "cancelled"
-    assert gen_world.scalar("SELECT count(*) FROM health_scans WHERE id = %s", [scan_id]) == 0
+    # v2-3 T13 (was "no row" in v2-0): the scan hook records the cancelled scan as `failed`
+    rows = gen_world.conn.execute(
+        "SELECT status, job_run_id FROM health_scans WHERE id = %s", [scan_id]
+    ).fetchall()
+    assert rows == [("failed", job)]
 
 
 async def test_product_delete_refused_while_a_draft_scan_runs(
@@ -203,7 +207,7 @@ async def test_failed_terminal_write_rolls_the_scan_row_back(
 ) -> None:
     """v2-0c round 2 (tester, R1-2): the scan insert shares the terminal transaction, so an error
     after it (here raised right after the real `persist`) rolls it back; the fallback write ends
-    the job `failed` + INTERNAL_ERROR and no scan row exists."""
+    the job `failed` + INTERNAL_ERROR and the only scan row is the hook's `failed` one."""
     import dataclasses
 
     from app.workers.health_jobs import run_health_scan
@@ -228,4 +232,9 @@ async def test_failed_terminal_write_rolls_the_scan_row_back(
         "SELECT status, error_code FROM job_runs WHERE id = %s", [job]
     ).fetchone()
     assert row == ("failed", "INTERNAL_ERROR")
-    assert gen_world.scalar("SELECT count(*) FROM health_scans WHERE id = %s", [scan_id]) == 0
+    # the `unavailable` insert rolled back with its transaction; v2-3 T13's hook then records the
+    # failed job's scan as `failed` in the fallback write (v2-0 pinned no row here)
+    rows = gen_world.conn.execute(
+        "SELECT status, job_run_id FROM health_scans WHERE id = %s", [scan_id]
+    ).fetchall()
+    assert rows == [("failed", job)]

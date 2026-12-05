@@ -24,11 +24,13 @@ __all__ = [
     "evidence_items",
     "fix_field",
     "hard_gates",
+    "issue_columns",
     "issue_key",
     "issue_priority",
     "issues",
     "listing_ref",
     "recommendation",
+    "result_columns",
     "result_kind",
     "result_score",
     "result_status",
@@ -127,4 +129,34 @@ def summary_columns(report: HealthReport) -> Mapping[str, Any]:
         "not_measured": list(report.not_measured),
         "data_as_of": report.data_as_of,
         "report": stored_report(report),
+    }
+
+
+def result_columns(check_id: str, result: CheckResult) -> dict[str, Any]:
+    """A `health_check_results` row's columns (without its scan) for one check result."""
+    return {
+        "check_id": check_id,
+        "dimension": check_id[0],
+        "result": result.result,
+        "score": result.score,
+        "status": result.status,
+        "evidence": [e.model_dump(mode="json") for e in result.evidence],
+        "source": result.source,
+    }
+
+
+def issue_columns(issue: HealthIssue) -> dict[str, Any]:
+    """A `health_issues` row's columns (without its scan and Inbox link) for one issue."""
+    return {
+        "issue_key": issue.issue_key,
+        "check_ids": list(issue.check_ids),
+        "severity": issue.severity,
+        "impact": issue.impact,
+        "confidence": issue.confidence,
+        "effort": issue.effort,
+        "priority": issue.priority,
+        "root_cause": issue.root_cause,
+        "label": issue.label,
+        "recommendation": issue.recommendation,
+        "fix": None if issue.fix is None else issue.fix.model_dump(mode="json"),
     }

@@ -20,8 +20,9 @@ def req(**over: Any) -> EvaluateRequest:
     return EvaluateRequest.model_validate(data)
 
 
-def test_request_id_does_not_count() -> None:
+def test_request_id_and_clock_do_not_count() -> None:
     assert input_digest(req()) == input_digest(req(request_id="another-request-id"))
+    assert input_digest(req()) == input_digest(req(as_of="2027-01-01T00:00:00Z"))
     assert len(input_digest(req())) == 32
 
 
