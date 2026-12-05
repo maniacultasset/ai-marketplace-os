@@ -26,10 +26,11 @@ def _task_body() -> Callable[[str], Awaitable[None]]:
 
 def register_bodies() -> None:
     """The job bodies the steps own (S13b `bulk_import`, S16 `brand_embed`, S17b
-    `image_compliance`, S18 `listing_generate`, S21 `listing_publish`); a body already set is kept (tests install fakes
-    first)."""
+    `image_compliance`, S18 `listing_generate`, S21 `listing_publish`, V2 `health_scan` and
+    `monitor_pass`); a body already set is kept (tests install fakes first)."""
     from app.workers.embed_jobs import run_embed_job
     from app.workers.generation import run_listing_generate
+    from app.workers.health_jobs import run_health_scan, run_monitor_pass
     from app.workers.image_jobs import run_image_job
     from app.workers.publish import run_listing_publish
     from app.workers.sync_jobs import run_sync_job
@@ -49,10 +50,16 @@ def register_bodies() -> None:
     if registry.body_for(JobKind.LISTING_STATUS_SYNC) is None:
         # SI11 T7: the status read, or the marketplace dry run when the payload says `op: preview`
         registry.register(JobKind.LISTING_STATUS_SYNC, run_sync_job)
+    if registry.body_for(JobKind.HEALTH_SCAN) is None:
+        # V2 (v2-0): an `unavailable` scan row; v2-3 runs the engine
+        registry.register(JobKind.HEALTH_SCAN, run_health_scan)
+    if registry.body_for(JobKind.MONITOR_PASS) is None:
+        # V2 (v2-0): `unavailable`; v2-4 runs the pass
+        registry.register(JobKind.MONITOR_PASS, run_monitor_pass)
 
 
 def register_tasks(app: procrastinate.App) -> None:
-    """Register the job bodies and the six kind tasks on `app`; a second call is a no-op."""
+    """Register the job bodies and one task per kind on `app`; a second call is a no-op."""
     register_bodies()
     for kind, policy in POLICIES.items():
         if kind.value in app.tasks:
