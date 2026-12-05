@@ -139,3 +139,24 @@ async def test_iso_page_property_over_tenant_pairs(
         assert len(rows) == n
     async with tenant_uow(b.tenant_id) as uow:
         assert await uow.health_scans.page(listing_id=a.listing_id, limit=50) == ([], False)
+
+
+async def test_iso_draft_scan_inputs_never_cross_tenants(
+    iso_settings: None, two: tuple[TenantSeed, TenantSeed, dict[str, Any]], admin_conn: Conn
+) -> None:
+    """T17a draft half: B naming A's listing and version reads nothing (the job then fails
+    `NOT_FOUND`); A reads its own draft."""
+    from app.repositories.uow import tenant_uow
+    from app.services.listing_health.inputs import draft_scan_inputs
+
+    a, b, _rows = two
+    content = {
+        "content": {"title": "Kurta", "bullets": ["Soft"], "description": "A kurta."},
+        "attributes": {"color": "Navy"},
+    }
+    version = f.version(admin_conn, a.tenant_id, a.listing_id, content_json=content)
+    async with tenant_uow(a.tenant_id) as uow:
+        mine = await draft_scan_inputs(uow, a.listing_id, version)
+        assert mine is not None and mine.ref.listing_version_id == version
+    async with tenant_uow(b.tenant_id) as uow:
+        assert await draft_scan_inputs(uow, a.listing_id, version) is None
