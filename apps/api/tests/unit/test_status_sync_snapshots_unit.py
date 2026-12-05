@@ -1,0 +1,378 @@
+"""v2-1 T19 (AC7; B7, D5): the status sync writes listing snapshots, only for a tenant the one
+switch is on for, and a snapshot failure never changes the sync.
+
+The real job body runs over the in-process fake SP-API through the real reader view and Amazon
+adapter; only the database is faked (the step-1 read, `apply_sync`, the persist unit of work).
+
+Proof 1: with `LISTING_HEALTH_ENABLED` off, or `pilot` without this tenant, the Amazon request is
+today's byte for byte (the fake's recorded query), the reads handed to `apply_sync` carry no
+snapshot, the result is `{"skus": n}`, and the snapshot writer is never called.
+Proof 2: a snapshot write that fails with a database or value error (inside its savepoint) is
+logged and swallowed: `apply_sync` has already run, the job outcome is the same, and the V1
+writes were flushed before the savepoint opened. A broken tenant guard still fails the job.
+"""
+
+from __future__ import annotations
+
+import uuid
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
+from dataclasses import dataclass, field
+from typing import Any
+
+import pytest
+from app.core.config import get_settings
+from app.db.guard import CrossTenantQueryError
+from app.services import listing_snapshots
+from app.workers import status_sync as worker
+from app.workers.readers import ReaderView
+from app.workers.registry import JobContext
+from mkos_schemas.enums import JobKind
+from sqlalchemy.exc import DataError, OperationalError
+from tests.adapters.amazon_support import SELLER, amazon_adapter
+from tests.support.fake_marketplace import build_fake
+
+TENANT = uuid.UUID("00000000-0000-4000-8000-00000000aa01")
+OTHER = uuid.UUID("00000000-0000-4000-8000-00000000aa02")
+LISTING = uuid.UUID("00000000-0000-4000-8000-00000000bb01")
+ACCOUNT = uuid.UUID("00000000-0000-4000-8000-00000000cc01")
+V1_QUERY = "marketplaceIds=A21TJRUUN4KGV&includedData=summaries%2Cattributes%2Cissues"
+SNAPSHOT_QUERY = V1_QUERY + "%2Coffers"
+
+
+# ---- the faked database ----
+
+
+@dataclass
+class _Listing:
+    id: uuid.UUID = LISTING
+    status: str = "published"
+    paused_at: Any = None
+    archived_at: Any = None
+    marketplace_account_id: uuid.UUID | None = ACCOUNT
+    marketplace: str = "amazon"
+
+
+@dataclass
+class _Item:
+    seller_sku: str
+    item_role: str
+
+
+class _Listings:
+    async def get(self, listing_id: uuid.UUID) -> _Listing:
+        assert listing_id == LISTING
+        return _Listing()
+
+
+class _Accounts:
+    async def active_by_id(self, account_id: uuid.UUID) -> Any:
+        assert account_id == ACCOUNT
+        return type("State", (), {"status": "active"})()
+
+
+class _Items:
+    def __init__(self, skus: list[tuple[str, str]]) -> None:
+        self.skus = skus
+
+    async def for_listing(self, listing_id: uuid.UUID) -> list[_Item]:
+        return [_Item(sku, role) for sku, role in self.skus]
+
+
+class _Session:
+    def __init__(self, log: list[str]) -> None:
+        self.log = log
+
+    async def flush(self) -> None:
+        self.log.append("flush")
+
+    @asynccontextmanager
+    async def begin_nested(self) -> AsyncIterator[None]:
+        self.log.append("savepoint")
+        try:
+            yield
+        except BaseException:
+            self.log.append("rollback_to_savepoint")
+            raise
+        self.log.append("release")
+
+
+@dataclass
+class World:
+    app: Any
+    skus: list[tuple[str, str]]
+    log: list[str] = field(default_factory=list)
+    reads: list[Any] = field(default_factory=list)
+    recorded: list[dict[str, Any]] = field(default_factory=list)
+    reader_kwargs: list[dict[str, Any]] = field(default_factory=list)
+    decision: Any = "decision"
+    record_error: BaseException | None = None
+
+    def queries(self) -> list[str]:
+        return [c["query"] for c in self.app.state.fake.calls if c["method"] == "GET"]
+
+
+def _store(app: Any, sku: str) -> None:
+    app.state.fake.spapi_items[(SELLER, sku)] = {
+        "productType": "KURTA",
+        "attributes": {"item_name": [{"value": f"Kurta {sku}"}]},
+        "issues": [],
+    }
+    app.state.fake.spapi_summary[sku] = "BUYABLE"
+
+
+@pytest.fixture
+def world(monkeypatch: pytest.MonkeyPatch) -> World:
+    app = build_fake()
+    w = World(app=app, skus=[("SKU-P", "parent"), ("SKU-C", "child")])
+    for sku, _ in w.skus:
+        _store(app, sku)
+
+    @asynccontextmanager
+    async def step_one(tenant_id: uuid.UUID) -> AsyncIterator[Any]:
+        assert tenant_id in (TENANT, OTHER)
+        yield type(
+            "Uow",
+            (),
+            {
+                "listings": _Listings(),
+                "marketplace_accounts": _Accounts(),
+                "listing_items": _Items(w.skus),
+            },
+        )()
+
+    class _Spy(ReaderView):
+        __slots__ = ()
+
+        async def get_listing(self, seller_sku: str, **kwargs: Any) -> Any:
+            w.reader_kwargs.append(dict(kwargs))
+            return await super().get_listing(seller_sku, **kwargs)
+
+    async def open_reader(tenant_id: uuid.UUID, account_id: uuid.UUID) -> ReaderView:
+        return _Spy(amazon_adapter(app))
+
+    async def apply_sync(uow: Any, job_id: uuid.UUID, listing_id: uuid.UUID, reads: Any) -> Any:
+        w.log.append("apply_sync")
+        w.reads = list(reads)
+        return w.decision
+
+    async def record(uow: Any, **kwargs: Any) -> listing_snapshots.RecordCounts:
+        w.log.append("record")
+        w.recorded.append(kwargs)
+        if w.record_error is not None:
+            raise w.record_error
+        return listing_snapshots.RecordCounts(inserted=len(kwargs["items"]))
+
+    monkeypatch.setattr(worker, "tenant_uow", step_one)
+    monkeypatch.setattr(worker, "open_reader", open_reader)
+    monkeypatch.setattr(worker, "apply_sync", apply_sync)
+    monkeypatch.setattr(listing_snapshots, "record", record)
+    return w
+
+
+def _switch(
+    monkeypatch: pytest.MonkeyPatch, value: str, pilot: frozenset[uuid.UUID] = frozenset()
+) -> None:
+    settings = get_settings().model_copy(
+        update={"listing_health_enabled": value, "v2_pilot_tenant_ids": pilot}
+    )
+    monkeypatch.setattr(worker, "get_settings", lambda: settings)
+
+
+async def _run(w: World, tenant: uuid.UUID = TENANT) -> Any:
+    ctx = JobContext(
+        job_run_id=uuid.uuid4(),
+        tenant_id=tenant,
+        kind=JobKind.LISTING_STATUS_SYNC,
+        request_id="req-1",
+        payload={"listing_id": str(LISTING)},
+    )
+    outcome = await worker.run_listing_status_sync(ctx)
+    assert outcome.persist is not None
+    uow = type("PersistUow", (), {"session": _Session(w.log)})()
+    await outcome.persist(uow)
+    return outcome
+
+
+def _v1_view(reads: list[Any]) -> list[tuple[Any, ...]]:
+    return [
+        (
+            r.seller_sku,
+            r.state,
+            r.external_id,
+            r.parent,
+            r.errors,
+            r.fields,
+            r.not_buyable,
+            r.product_type,
+        )
+        for r in reads
+    ]
+
+
+# ---- 2, 2b, proof 1: off, and pilot without this tenant, are today's sync ----
+
+
+@pytest.mark.parametrize(
+    ("value", "pilot"),
+    [
+        ("off", frozenset()),
+        ("off", frozenset({TENANT})),
+        ("pilot", frozenset()),
+        ("pilot", frozenset({OTHER})),
+    ],
+)
+async def test_off_is_todays_request_result_and_reads(
+    world: World, monkeypatch: pytest.MonkeyPatch, value: str, pilot: frozenset[uuid.UUID]
+) -> None:
+    _switch(monkeypatch, value, pilot)
+    outcome = await _run(world)
+    assert world.queries() == [V1_QUERY, V1_QUERY]  # same URL, params and includedData
+    assert world.reader_kwargs == [{"listing_id": LISTING}] * 2  # no snapshot keyword at all
+    assert outcome.status == "succeeded" and outcome.result == {"skus": 2}
+    assert [r.snapshot for r in world.reads] == [None, None]
+    assert world.log == ["apply_sync"]  # no flush, no savepoint, no snapshot write
+    assert world.recorded == []
+
+
+async def test_off_and_on_hand_apply_sync_the_same_v1_reads(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _switch(monkeypatch, "off")
+    off = await _run(world)
+    off_reads = _v1_view(world.reads)
+    _switch(monkeypatch, "on")
+    on = await _run(world)
+    assert _v1_view(world.reads) == off_reads
+    assert on.status == off.status and on.result == off.result
+
+
+# ---- 1, 2b, 4: on, and pilot with this tenant, write one row per SKU ----
+
+
+@pytest.mark.parametrize(("value", "pilot"), [("on", frozenset()), ("pilot", frozenset({TENANT}))])
+async def test_on_reads_offers_and_records_each_sku(
+    world: World, monkeypatch: pytest.MonkeyPatch, value: str, pilot: frozenset[uuid.UUID]
+) -> None:
+    _switch(monkeypatch, value, pilot)
+    outcome = await _run(world)
+    assert world.queries() == [SNAPSHOT_QUERY, SNAPSHOT_QUERY]  # one GET per SKU, with offers
+    assert world.reader_kwargs == [{"listing_id": LISTING, "with_snapshot": True}] * 2
+    assert outcome.result == {"skus": 2}
+    assert world.log == ["apply_sync", "flush", "savepoint", "record", "release"]
+    (call,) = world.recorded
+    assert call["account_id"] == ACCOUNT and call["marketplace"] == "amazon"
+    assert call["origin"] == "status_sync"
+    assert [(s.seller_sku, lid) for s, lid in call["items"]] == [
+        ("SKU-P", LISTING),
+        ("SKU-C", LISTING),
+    ]
+
+
+async def test_the_pilot_is_the_jobs_tenant(world: World, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Guard-must-fail pair: the same pilot list, another tenant's job reads as today."""
+    _switch(monkeypatch, "pilot", frozenset({TENANT}))
+    await _run(world, tenant=OTHER)
+    assert world.queries() == [V1_QUERY, V1_QUERY] and world.recorded == []
+
+
+# ---- 3, 5 ----
+
+
+async def test_no_decision_writes_no_snapshot(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _switch(monkeypatch, "on")
+    world.decision = None  # the listing went away or is no longer syncable
+    await _run(world)
+    assert world.log == ["apply_sync"] and world.recorded == []
+
+
+async def test_unreadable_and_unknown_skus_are_skipped(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _switch(monkeypatch, "on")
+    world.skus.append(("SKU-GONE", "child"))  # 404: the reader answers None
+    await _run(world)
+    (call,) = world.recorded
+    assert [s.seller_sku for s, _ in call["items"]] == ["SKU-P", "SKU-C"]
+
+
+async def test_no_snapshot_at_all_opens_no_savepoint(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _switch(monkeypatch, "on")
+    world.skus[:] = [("SKU-GONE", "standalone")]
+    await _run(world)
+    assert world.log == ["apply_sync"] and world.recorded == []
+
+
+# ---- 6, 7, proof 2: a failed snapshot write never fails or changes the sync ----
+
+
+@pytest.mark.parametrize(
+    "error",
+    [
+        DataError("INSERT", {}, Exception("value too long")),
+        OperationalError("SELECT", {}, Exception("statement timeout")),
+        ValueError("bad row"),
+    ],
+)
+async def test_failed_snapshot_write_is_logged_and_swallowed(
+    world: World, monkeypatch: pytest.MonkeyPatch, log_lines: Any, error: Exception
+) -> None:
+    _switch(monkeypatch, "off")
+    expected = await _run(world)
+    world.log.clear()
+    world.app.state.fake.calls.clear()
+    _switch(monkeypatch, "on")
+    capture = log_lines()
+    world.record_error = error
+    outcome = await _run(world)
+    assert outcome.status == expected.status and outcome.result == expected.result
+    # V1 first and flushed; the snapshot savepoint rolled back on its own
+    assert world.log == ["apply_sync", "flush", "savepoint", "record", "rollback_to_savepoint"]
+    (line,) = [x for x in capture.lines() if x.get("message") == "snapshot.write_failed"]
+    assert line["skus"] == 2 and line["error"] == type(error).__name__
+    assert "SKU-P" not in capture.text()
+
+
+async def test_cross_tenant_error_fails_the_job(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _switch(monkeypatch, "on")
+    world.record_error = CrossTenantQueryError("other tenant")
+    with pytest.raises(CrossTenantQueryError):
+        await _run(world)
+
+
+async def test_any_other_error_propagates(world: World, monkeypatch: pytest.MonkeyPatch) -> None:
+    _switch(monkeypatch, "on")
+    world.record_error = RuntimeError("a bug")
+    with pytest.raises(RuntimeError):
+        await _run(world)
+
+
+async def test_the_v1_flush_error_is_not_swallowed(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """`apply_sync`'s own writes go out before the snapshot savepoint, so their failure is the
+    sync's (as today), never logged as a snapshot failure."""
+    _switch(monkeypatch, "on")
+
+    class _Boom(_Session):
+        async def flush(self) -> None:
+            raise DataError("UPDATE listings", {}, Exception("v1 write failed"))
+
+    ctx = JobContext(
+        job_run_id=uuid.uuid4(),
+        tenant_id=TENANT,
+        kind=JobKind.LISTING_STATUS_SYNC,
+        request_id="req-1",
+        payload={"listing_id": str(LISTING)},
+    )
+    outcome = await worker.run_listing_status_sync(ctx)
+    assert outcome.persist is not None
+    with pytest.raises(DataError):
+        await outcome.persist(type("PersistUow", (), {"session": _Boom(world.log)})())
+    assert world.recorded == []
