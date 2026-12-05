@@ -28,6 +28,9 @@ with a fixed message (never a part name or a cell):
   rel id (every target of a repeated id counts); and a worksheet, shared-strings or styles
   part that any `.rels` but the workbook rels names (openpyxl parses a chart sheet's drawing
   and charts whole);
+- a chart sheet whose `.rels` part holds any relationship: openpyxl reads its drawings, charts
+  and pictures at load time, one copy per anchor, and the reader drops chart sheets anyway (an
+  empty `.rels` part, which openpyxl needs, still passes);
 - in a worksheet (any internal target of the workbook rels), counted while streaming with expat
   because openpyxl builds a whole `<row>` before the reader sees it: more than
   `MAX_SHEET_COLUMNS` `<c>` or `MAX_ROW_ELEMENTS` elements in one row, or more than
@@ -117,6 +120,7 @@ RUNS: Final = f"an XLSX string has more than {MAX_RUNS:,} formatted runs"
 STRING_ELEMENTS: Final = f"an XLSX shared string has more than {MAX_STRING_ELEMENTS:,} elements"
 LONG_TEXT: Final = "an XLSX part has a text or a tag longer than 256 KiB"
 ROLES: Final = "the XLSX file gives one part more than one role"
+CHART_LINKS: Final = "XLSX chart sheets with charts or pictures are not accepted; remove them"
 LOOSE_ELEMENTS: Final = (
     f"an XLSX part has more than {MAX_LOOSE_ELEMENTS:,} rows or elements outside its rows or"
     " strings"
@@ -147,6 +151,7 @@ MESSAGES: Final = frozenset(
         LONG_TEXT,
         LOOSE_ELEMENTS,
         ROLES,
+        CHART_LINKS,
     }
 )
 
@@ -670,14 +675,20 @@ def _check_roles(roles: _Roles) -> None:
         _refuse(ROLES)
 
 
-def _rel_targets(name: str, data: bytes) -> set[str]:
-    """The internal targets of the `.rels` part `name`, resolved against its source part.
-    Streamed with expat (no tree): a package may hold many `.rels` parts of up to 1 MiB."""
+def _rel_targets(name: str, data: bytes) -> tuple[set[str], int]:
+    """The internal targets of the `.rels` part `name`, resolved against its source part, and
+    how many relationships it holds (external ones included). Streamed with expat (no tree): a
+    package may hold many `.rels` parts of up to 1 MiB."""
     folder = posixpath.dirname(posixpath.dirname(name))
     targets: set[str] = set()
+    count = 0
 
     def start(tag: str, attrs: dict[str, str]) -> None:
-        if tag[tag.rfind(_NS_END) + 1 :] != "Relationship" or attrs.get("TargetMode") == "External":
+        nonlocal count
+        if tag[tag.rfind(_NS_END) + 1 :] != "Relationship":
+            return
+        count += 1
+        if attrs.get("TargetMode") == "External":
             return
         target = attrs.get("Target", "")
         path = target[1:] if target.startswith("/") else posixpath.join(folder, target)
@@ -692,7 +703,7 @@ def _rel_targets(name: str, data: bytes) -> set[str]:
         parser.Parse(data, True)
     except _EXPAT_ERRORS:
         _refuse(NOT_XLSX)
-    return targets
+    return targets, count
 
 
 def check_container(data: bytes) -> None:
@@ -734,12 +745,18 @@ def check_container(data: bytes) -> None:
         # a part openpyxl reaches through any other rels (a chart sheet's drawing, its charts)
         # is parsed whole, so it may not take a bigger cap (round 2, F14)
         reached: set[str] = set()
+        # openpyxl loads a chart sheet's drawings, charts and pictures, one copy per anchor
+        # (round 3, F19; D-23); the reader drops chart sheets, so none may link anything
+        chart_rels = {_rels_path(part) for part in roles.chart_sheets}
         for info in infos:
             name = info.filename
             if name in (CONTENT_TYPES, rels_name, roles.workbook):
                 continue
             if name.endswith(".rels"):
-                reached |= _rel_targets(name, _scan(archive, info, roles, budget, keep=True))
+                targets, count = _rel_targets(name, _scan(archive, info, roles, budget, keep=True))
+                if count and name in chart_rels:
+                    _refuse(CHART_LINKS)
+                reached |= targets
             else:
                 _scan(archive, info, roles, budget)
         if reached & roles.big():

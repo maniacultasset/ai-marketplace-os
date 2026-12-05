@@ -7,6 +7,7 @@ them before openpyxl runs. Each refusal is asserted on the guard's own message.
 
 from __future__ import annotations
 
+import io
 import os
 import tracemalloc
 from collections.abc import Callable
@@ -651,16 +652,18 @@ def test_shared_strings_named_as_a_sheet_are_refused() -> None:
     assert guard_message(_sst_as_sheet(target="worksheets/sheet1.xml")) is None
 
 
-def _chart_with_drawing(kind: str | None) -> bytes:
-    """A chart sheet whose rels name a drawing, declared as `kind` (round 2 residual (c))."""
+_XDR = "http://schemas.openxmlformats.org/drawingml/2006/spreadsheetDrawing"
+_DML = "http://schemas.openxmlformats.org/drawingml/2006/main"
+_CHART_RELS = "xl/chartsheets/_rels/sheet2.xml.rels"
+_SHEET_RELS = "xl/worksheets/_rels/sheet1.xml.rels"
+
+
+def _with_drawing(kind: str | None, rels: str = _SHEET_RELS) -> bytes:
+    """A workbook with a chart sheet whose `rels` part names a drawing, declared as `kind`
+    (round 2 residual (c)); the drawing is reached from the worksheet's rels by default."""
     parts = Book(sheets=[Sheet("S", rows_xml([["a"]])), Sheet("C", chart=True)]).parts()
-    parts["xl/chartsheets/_rels/sheet2.xml.rels"] = relationships(
-        [(f"{REL_TYPE}/drawing", "../drawings/drawing1.xml")]
-    )
-    parts["xl/drawings/drawing1.xml"] = (
-        XML_DECL + '<xdr:wsDr xmlns:xdr="http://schemas.openxmlformats.org/drawingml/2006/'
-        'spreadsheetDrawing"/>'
-    ).encode()
+    parts[rels] = relationships([(f"{REL_TYPE}/drawing", "../drawings/drawing1.xml")])
+    parts["xl/drawings/drawing1.xml"] = (XML_DECL + f'<xdr:wsDr xmlns:xdr="{_XDR}"/>').encode()
     if kind is not None:
         override = f'<Override PartName="/xl/drawings/drawing1.xml" ContentType="{kind}"/>'
         parts["[Content_Types].xml"] = parts["[Content_Types].xml"].replace(
@@ -671,15 +674,88 @@ def _chart_with_drawing(kind: str | None) -> bytes:
 
 @pytest.mark.parametrize("kind", [SHEET_TYPE, SST_TYPE, STYLES_TYPE])
 def test_part_parsed_whole_through_other_rels_cannot_take_a_big_cap(kind: str) -> None:
-    # openpyxl reads a chart sheet's drawing whole: declared a worksheet and filled with rows,
-    # 2M cells (0.5 MiB upload) peaked at 166 MiB, accepted
-    assert guard_message(_chart_with_drawing(None)) is None
-    assert guard_message(_chart_with_drawing(kind)) == xlsx_guard.ROLES
+    # a drawing declared a worksheet and filled with rows, 2M cells (0.5 MiB upload) peaked at
+    # 166 MiB, accepted
+    assert guard_message(_with_drawing(None)) is None
+    assert guard_message(_with_drawing(kind)) == xlsx_guard.ROLES
 
 
 def test_reached_part_guard_must_fail(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(xlsx_guard._Roles, "big", lambda self: set())
-    assert guard_message(_chart_with_drawing(SHEET_TYPE)) is None
+    assert guard_message(_with_drawing(SHEET_TYPE)) is None
+
+
+# ---- round 3 F19 (D-23): openpyxl reads a chart sheet's drawings, charts and pictures at load ----
+# time, one copy per anchor; the reader drops chart sheets, so one with any relationship is
+# refused. An empty rels part (openpyxl 3.1.5 needs one) still passes.
+
+
+def test_chart_sheet_with_empty_rels_passes() -> None:
+    book = Book(sheets=[Sheet("S", rows_xml([["a"]])), Sheet("C", chart=True)]).build()
+    assert guard_message(book) is None
+
+
+@pytest.mark.parametrize(
+    ("kind", "target", "mode"),
+    [
+        (f"{REL_TYPE}/drawing", "../drawings/drawing1.xml", ""),
+        ("http://example.com/x", "../media/image1.png", ""),
+        (f"{REL_TYPE}/drawing", "https://example.com/d.xml", ' TargetMode="External"'),
+    ],
+    ids=["drawing", "any-type", "external"],
+)
+def test_chart_sheet_with_any_relationship_is_refused(kind: str, target: str, mode: str) -> None:
+    book = _with_drawing(None, rels=_CHART_RELS)
+    parts = Book(sheets=[Sheet("S", rows_xml([["a"]])), Sheet("C", chart=True)]).parts()
+    parts[_CHART_RELS] = (
+        XML_DECL + f'<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/'
+        f'relationships"><Relationship Id="rId1" Type="{kind}" Target="{target}"{mode}/>'
+        "</Relationships>"
+    ).encode()
+    assert guard_message(book) == xlsx_guard.CHART_LINKS
+    assert guard_message(zip_parts(parts)) == xlsx_guard.CHART_LINKS
+
+
+def test_chart_sheet_relationship_guard_must_fail(monkeypatch: pytest.MonkeyPatch) -> None:
+    targets = xlsx_guard._rel_targets
+    monkeypatch.setattr(xlsx_guard, "_rel_targets", lambda name, data: (targets(name, data)[0], 0))
+    assert guard_message(_with_drawing(None, rels=_CHART_RELS)) is None
+
+
+def _png(extra: int) -> bytes:
+    from PIL import Image
+
+    out = io.BytesIO()
+    Image.new("RGB", (1, 1)).save(out, format="PNG")
+    return out.getvalue() + os.urandom(extra)
+
+
+def test_repeated_chart_sheet_pictures_stay_under_the_memory_bound() -> None:
+    # security-review probe: 300 `<xdr:pic>` anchors embedding one 1 MiB image (1.01 MiB upload)
+    # were accepted at a 306 MiB peak
+    anchor = (
+        "<xdr:oneCellAnchor><xdr:from><xdr:col>0</xdr:col><xdr:colOff>0</xdr:colOff>"
+        "<xdr:row>0</xdr:row><xdr:rowOff>0</xdr:rowOff></xdr:from>"
+        '<xdr:ext cx="1" cy="1"/><xdr:pic><xdr:nvPicPr><xdr:cNvPr id="1" name="p"/>'
+        "<xdr:cNvPicPr/></xdr:nvPicPr><xdr:blipFill>"
+        f'<a:blip xmlns:a="{_DML}" r:embed="rId1"/></xdr:blipFill><xdr:spPr/></xdr:pic>'
+        "<xdr:clientData/></xdr:oneCellAnchor>"
+    )
+    drawing = (
+        XML_DECL
+        + f'<xdr:wsDr xmlns:xdr="{_XDR}" xmlns:r="{REL_TYPE}">{noisy(anchor, 300, every=1)}</xdr:wsDr>'
+    ).encode()
+    book = Book(sheets=[Sheet("S", rows_xml([["a"]])), Sheet("C", chart=True)]).parts()
+    book[_CHART_RELS] = relationships([(f"{REL_TYPE}/drawing", "../drawings/drawing1.xml")])
+    book["xl/drawings/drawing1.xml"] = drawing
+    book["xl/drawings/_rels/drawing1.xml.rels"] = relationships(
+        [(f"{REL_TYPE}/image", "../media/image1.png")]
+    )
+    book["xl/media/image1.png"] = _png(MiB)
+    parts = zip_parts(book)
+    peak, outcome = peak_of(parts)
+    assert outcome == xlsx_guard.CHART_LINKS
+    assert peak <= PEAK, f"peak {peak / MiB:.0f} MiB"
 
 
 def test_repeated_rel_id_counts_every_target_as_a_sheet() -> None:
