@@ -24,7 +24,15 @@ from pydantic import (
 )
 
 from .agent import AgentRunRecord
-from .base import SCHEMA_VERSION, AttrKey, NonBlankStr, RequestId, Slug, WireModel
+from .base import (
+    SCHEMA_VERSION,
+    AttrKey,
+    NonBlankStr,
+    RequestId,
+    Slug,
+    WireModel,
+    walk_seam_dicts_and_text,
+)
 from .codes import ErrorCode
 from .enums import Marketplace
 from .paths import is_valid_field_path
@@ -315,6 +323,9 @@ class EvaluateRequest(_HealthModel):
         for finding in self.deterministic_findings:
             if finding.check_id not in check_ids:
                 raise ValueError(f"finding {finding.check_id} names no check in checks")
+        # The listing (seller CSV, marketplace JSON) and the registry's free dicts reach the judge
+        # prompt: refuse secret-named keys at any depth, as GenerationContext does (invariant 6).
+        walk_seam_dicts_and_text(self)
         return self
 
 

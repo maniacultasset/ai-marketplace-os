@@ -158,3 +158,31 @@ def test_check_id_letter_must_match_its_dimension() -> None:
     raw["checks"][0]["dimension"] = "K"  # T01 filed under K
     with pytest.raises(ValidationError, match="T01 is filed under dimension K"):
         EvaluateRequest.model_validate(raw)
+
+
+# ---- EvaluateRequest secret-key walk (invariant 6: its content reaches the judge prompt) ----
+
+_SECRET = "Atzr|not-a-real-token"
+
+
+@pytest.mark.parametrize(
+    "plant",
+    [
+        lambda r: r["listing"]["attributes"].__setitem__("lwa_client_secret", _SECRET),
+        lambda r: r["listing"]["attributes"].__setitem__("care", {"nested": {"api_key": _SECRET}}),
+        lambda r: r["listing"]["attributes"].__setitem__("notes", '{"refresh_token": "x"}'),
+        lambda r: r["checks"][0].__setitem__("severity_rule", {"api_key": _SECRET}),
+        lambda r: r["checks"][0].__setitem__("applicability", {"when": [{"password": _SECRET}]}),
+    ],
+    ids=["attribute", "nested-attribute", "json-in-text", "severity_rule", "applicability"],
+)
+def test_request_refuses_secret_named_keys(plant: Any) -> None:
+    raw = _load("EvaluateRequest")
+    plant(raw)
+    with pytest.raises(ValidationError, match="forbidden seam key") as caught:
+        EvaluateRequest.model_validate(raw)
+    assert _SECRET not in str(caught.value)
+
+
+def test_request_fixture_passes_the_secret_walk() -> None:
+    EvaluateRequest.model_validate(_load("EvaluateRequest"))
