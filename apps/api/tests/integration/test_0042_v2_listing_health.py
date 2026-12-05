@@ -1037,6 +1037,7 @@ def test_rerun_after_failed_index_build(alembic_env: MakeConfig, scratch_db: Scr
         assert all(
             "health_scan" in kinds and valid for kinds, valid in _budget_index_kinds(conn).values()
         )
+    command.upgrade(cfg, "head")  # `check` compares with the newest revision, which may follow 0042
     command.check(cfg)
 
 
@@ -1064,4 +1065,5 @@ def test_rerun_after_failed_transaction(alembic_env: MakeConfig, scratch_db: Scr
     with psycopg.connect(scratch_db.libpq, autocommit=True) as conn:
         assert _state(conn)[0] == REVISION
         assert scalar(conn, "SELECT to_regclass('public.evaluation_dimensions')") is not None
+    command.upgrade(cfg, "head")  # `check` compares with the newest revision, which may follow 0042
     command.check(cfg)
