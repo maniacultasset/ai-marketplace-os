@@ -9,9 +9,10 @@
   2. switch: Listing Health off for the job's tenant (`v2_feature_on`) -> `unavailable`, no
      reservation, no seam call;
   3. target: a snapshot loads through `inputs.snapshot_scan_inputs` (its rules view, schema
-     items and findings); gone -> `failed` `NOT_FOUND` (no row when the FK refuses it); no
-     category or no loaded definitions -> `failed` `CATEGORY_NOT_MAPPED`. A draft waits for the
-     3.1.0 contract mapper and ends `unavailable` (log `health_scan.draft_unbuilt`);
+     items and findings), a draft version through `inputs.draft_scan_inputs` (its rules report
+     and PTD check); gone -> `failed` `NOT_FOUND` (no row when the FK refuses it); a version
+     whose content is not a listing -> `failed` `INTERNAL_ERROR`; no category or no loaded
+     definitions -> `failed` `CATEGORY_NOT_MAPPED`;
   4. reuse: a `succeeded` scan of the same input digest and definitions in the last 24 h is
      copied at no cost (`health_scan.reused`), no reservation, no seam call;
   5. reserve `HEALTH_SCAN_RESERVATION_USD` under the scan caps (`HealthScanLimits`) and the
@@ -24,7 +25,8 @@
      committed first in their own transaction (invariant 7), then the store
      (`store.store_report`) writes the row, results, issues and the Inbox mirror.
   Every terminal path zeroes the reservation. The mirror target (CD8): a snapshot scan of a
-  Kuinn listing whose snapshot is still the listing's latest.
+  Kuinn listing whose snapshot is still the listing's latest, or a draft scan of the listing's
+  current version while the listing has no snapshot.
 - `run_monitor_pass(ctx)`: succeeds `unavailable` and writes nothing (v2-4 owns the pass).
 
 A missing or malformed scan id, an id other than the job's entity, both or neither target, an
@@ -53,7 +55,12 @@ from app.core.logging import get_logger
 from app.repositories.listing_health import SCAN_REASONS
 from app.repositories.uow import TenantUnitOfWork, tenant_uow
 from app.services.ai_credit import REASON_CODE
-from app.services.listing_health.inputs import ScanInputs, snapshot_scan_inputs
+from app.services.listing_health.inputs import (
+    ScanInputs,
+    UnreadableDraftError,
+    draft_scan_inputs,
+    snapshot_scan_inputs,
+)
 from app.services.listing_health.store import (
     DIGEST_REUSE_S,
     MirrorTarget,
@@ -200,16 +207,25 @@ async def _insert_records(
 
 
 async def _mirror_target(uow: TenantUnitOfWork, inputs: ScanInputs) -> MirrorTarget | None:
-    """CD8: a snapshot scan mirrors when its snapshot is still its Kuinn listing's latest."""
+    """CD8: a snapshot scan mirrors when its snapshot is still its Kuinn listing's latest; a
+    draft scan when its version is still the listing's current one and the listing has no
+    snapshot (once the marketplace has one, the live copy is the one the Inbox speaks for)."""
     ref = inputs.ref
-    if ref.listing_id is None or ref.snapshot_id is None or inputs.defs is None:
+    if ref.listing_id is None or inputs.defs is None:
         return None
     latest = await uow.listing_snapshots.latest_for_listing(ref.listing_id)
     listing = await uow.listings.get(ref.listing_id)
-    if latest is None or latest.id != ref.snapshot_id or listing is None:
+    if listing is None:
         return None
     names = {c.check_id: c.name for c in inputs.defs.checks}
-    return MirrorTarget(listing=listing, version_id=None, check_names=names)
+    if ref.snapshot_id is not None:
+        if latest is None or latest.id != ref.snapshot_id:
+            return None
+        return MirrorTarget(listing=listing, version_id=None, check_names=names)
+    version = ref.listing_version_id
+    if version is None or latest is not None or listing.current_version_id != version:
+        return None
+    return MirrorTarget(listing=listing, version_id=version, check_names=names)
 
 
 async def run_health_scan(ctx: JobContext) -> Outcome:
@@ -246,10 +262,18 @@ async def run_health_scan(ctx: JobContext) -> Outcome:
             log.info("health_scan.unavailable", scan_id=str(scan_id), cause="switch")
             return _settled(target, UNAVAILABLE)
         # 3. the target
-        if snapshot is None:
-            log.info("health_scan.draft_unbuilt", scan_id=str(scan_id), job_run_id=str(job.id))
-            return _settled(target, UNAVAILABLE)
-        inputs = await snapshot_scan_inputs(uow, snapshot)
+        inputs: ScanInputs | None
+        if snapshot is not None:
+            inputs = await snapshot_scan_inputs(uow, snapshot)
+        elif listing_id is not None and version is not None:
+            try:
+                inputs = await draft_scan_inputs(uow, listing_id, version)
+            except UnreadableDraftError:
+                raise _fail(
+                    ctx, target, ErrorCode.INTERNAL_ERROR, "The draft could not be read."
+                ) from None
+        else:  # `_payload` and the draft check above leave no other case
+            raise _failed(ctx, "a health scan names no target")
         if inputs is None:
             raise _fail(ctx, target, ErrorCode.NOT_FOUND, "The listing to scan is gone.")
         if inputs.category is None or inputs.defs is None:

@@ -32,8 +32,15 @@ LIVE_CONTENT = {
 
 def seed_defs(conn: Any, category: str | None = None, *, marketplace: str = "amazon") -> str:
     """The seed definitions, current, for a fresh `category` (definitions are never deleted, so
-    each test takes its own)."""
+    each test takes its own), or for a named one (seeded once: a seed category such as the demo
+    kurta category, which a draft scan of a generated listing needs)."""
     category = category or f"hs_{uuid.uuid4().hex[:12]}"
+    seeded = conn.execute(
+        "SELECT 1 FROM evaluation_checks WHERE marketplace = %s AND category = %s AND is_current",
+        [marketplace, category],
+    ).fetchone()
+    if seeded is not None:  # a named category another test already seeded
+        return category
     for dim in SEED["dimensions"]:
         f.insert(
             conn,

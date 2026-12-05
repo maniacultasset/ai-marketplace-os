@@ -2,8 +2,9 @@
 /listing-health/scans` for a live snapshot, the worker runs the job, `GET
 /listing-health/scans/{id}` returns the stub's report (no `agent_runs`) and history lists it; a
 second request within 24 h is reused (cost 0, no seam call); `[hard-gate]` gives band `critical`
-and its Critical T06 issue in the Inbox as an `UNSUPPORTED_CLAIM` error. The draft leg waits for
-the 3.1.0 contract mapper; the gate-draft leg is M5-01's."""
+and its Critical T06 issue in the Inbox as an `UNSUPPORTED_CLAIM` error. The draft legs (the
+manual-scan draft's echoed C03, a listing scanned through the API) are in
+`test_health_draft_scan_db.py`; the gate-draft leg is M5-01's."""
 
 from __future__ import annotations
 
