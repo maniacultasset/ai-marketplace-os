@@ -398,9 +398,53 @@ def test_loose_worksheet_elements_at_cap_pass_and_one_over_refused(unit: str) ->
     assert guard_message(_loose_sheet(unit, LOOSE + 1)) == xlsx_guard.LOOSE_ELEMENTS
 
 
-def test_rows_and_their_children_are_not_loose() -> None:
-    rows = noisy('<row><c r="A1"><v>1</v></c></row>', LOOSE)
+def test_row_children_are_not_loose() -> None:
+    # each row shell counts once (round 3, F16-F18), `<sheetData>` once; the cells and values
+    # inside a row never do
+    rows = noisy('<row><c r="A1"><v>1</v></c></row>', LOOSE - 1)
     assert guard_message(sheet(f"<sheetData>{rows}</sheetData>")) is None
+
+
+# ---- round 3 F16-F18: openpyxl keeps every cleared `<row>` shell attached to `<sheetData>` ----
+# and the read-only reader skips a row whose `r` is not above the last one, so the reader's own
+# row cap never sees them: every outermost row counts toward the loose budget.
+
+_REPEAT_ROW = '<row r="1"/>'
+
+
+def _rows(count: int, extra: str = "") -> bytes:
+    return sheet(f"<sheetData>{noisy(_REPEAT_ROW, count)}</sheetData>{extra}")
+
+
+def test_empty_rows_at_cap_pass_and_one_over_refused() -> None:
+    # `<sheetData>` is one loose element itself
+    assert guard_message(_rows(LOOSE - 1)) is None
+    assert guard_message(_rows(LOOSE)) == xlsx_guard.LOOSE_ELEMENTS
+
+
+def test_rows_and_loose_elements_share_one_budget() -> None:
+    assert guard_message(_rows(LOOSE - 2, "<x/>")) is None
+    assert guard_message(_rows(LOOSE - 1, "<x/>")) == xlsx_guard.LOOSE_ELEMENTS
+
+
+def test_real_sheet_past_the_reader_row_cap_passes_the_guard() -> None:
+    # blank formatted rows past 20,000 stay the reader's call, not the guard's
+    rows = "".join(f'<row r="{n}"><c r="A{n}"><v>1</v></c></row>' for n in range(1, 25_001))
+    assert guard_message(sheet(f"<sheetData>{rows}</sheetData>")) is None
+
+
+def test_row_count_guard_must_fail(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(xlsx_guard, "MAX_LOOSE_ELEMENTS", 10**9)
+    assert guard_message(_rows(LOOSE + 1)) is None
+
+
+def test_repeated_row_numbers_stay_under_the_memory_bound() -> None:
+    # moved from repro test_r10: 3M `<row r="1"/>` (1.02 MiB upload) was accepted at 239 MiB
+    header = '<row r="1"><c t="inlineStr"><is><t>sku</t></is></c></row>'
+    body = f"<sheetData>{header}{noisy(_REPEAT_ROW, 3_000_000)}</sheetData>"
+    peak, outcome = peak_of(sheet(body))
+    assert outcome == xlsx_guard.LOOSE_ELEMENTS
+    assert peak <= PEAK, f"peak {peak / MiB:.0f} MiB"
 
 
 @pytest.mark.parametrize(

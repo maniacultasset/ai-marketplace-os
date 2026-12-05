@@ -34,9 +34,9 @@ with a fixed message (never a part name or a cell):
   `MAX_SHEET_CELLS` `<c>` in the part; in a worksheet or the shared strings, more than
   `MAX_RUNS` `<r>` runs in one `<si>` or `<is>`, or more than `MAX_STRING_ELEMENTS` elements in
   one `<si>`; in either, more than `MAX_TEXT_BYTES` between two tags (one text node, or one
-  tag with its attributes); and more than `MAX_LOOSE_ELEMENTS` elements below the root outside
-  every row (a worksheet) or every main-namespace `<si>` (the shared strings), which openpyxl
-  never clears.
+  tag with its attributes); and more than `MAX_LOOSE_ELEMENTS` rows and elements below the root
+  outside every row (a worksheet) or elements outside every main-namespace `<si>` (the shared
+  strings), which openpyxl never frees until the part is done.
 The caps are bomb guards sized for a 10,000 x 64 sheet of distinct text (PLAN D12, B15), not CSV
 limits. The guard keeps no file on disk and logs nothing.
 """
@@ -89,7 +89,9 @@ MAX_STRING_ELEMENTS: Final = 16_384  # every element inside one `<si>`
 MAX_TEXT_BYTES: Final = 256 * 1024
 # openpyxl clears only the rows of a worksheet and the main-namespace `<si>` of the shared
 # strings; every other element stays in the tree until the part is done (round 2, F10-F13, F15;
-# D-20). Real ones are cols, merges, hyperlinks, validations and formats: far fewer.
+# D-20). Real ones are cols, merges, hyperlinks, validations and formats: far fewer. A cleared
+# row's empty shell stays too, so every outermost row counts (round 3, F16-F18): 200,000 keeps
+# real sheets whose blank formatted rows run past the reader's 20,000-row cap.
 MAX_LOOSE_ELEMENTS: Final = 200_000
 
 NOT_XLSX: Final = "the file is not a readable XLSX workbook"
@@ -116,7 +118,8 @@ STRING_ELEMENTS: Final = f"an XLSX shared string has more than {MAX_STRING_ELEME
 LONG_TEXT: Final = "an XLSX part has a text or a tag longer than 256 KiB"
 ROLES: Final = "the XLSX file gives one part more than one role"
 LOOSE_ELEMENTS: Final = (
-    f"an XLSX part has more than {MAX_LOOSE_ELEMENTS:,} elements outside its rows or strings"
+    f"an XLSX part has more than {MAX_LOOSE_ELEMENTS:,} rows or elements outside its rows or"
+    " strings"
 )
 MESSAGES: Final = frozenset(
     {
@@ -373,6 +376,12 @@ class _Structure:
             self.row_depth = self.depth
             self.row_cells = 0
             self.row_elements = 0
+            # openpyxl clears a row but keeps its empty shell attached until the sheet is done,
+            # and the reader never sees a row whose `r` repeats (round 3, F16-F18)
+            if not self.shared:
+                self.loose += 1
+                if self.loose > self.max_loose:
+                    _refuse(LOOSE_ELEMENTS)
         elif not self.shared and self.depth > 1:  # below the root, outside every row
             self.loose += 1
             if self.loose > self.max_loose:
