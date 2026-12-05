@@ -1,0 +1,427 @@
+"""The zip and XML container guard of an XLSX upload (v2-2 T2; AC11, D12, B15).
+
+`check_container(data)` runs before openpyxl ever sees the file, so the upload's safety never
+rests on the library's own hardening (B11). It refuses, as one `IMPORT_FAILED` item at `file.row`
+with a fixed message (never a part name or a cell):
+- anything that is not a readable zip, or holds an encrypted entry;
+- more than `MAX_ENTRIES` entries, an unsafe or duplicate entry name;
+- macros, binary parts and encryption (`xl/vbaProject.bin`, any `.bin` under `xl/`, `.xlsb`,
+  `EncryptionInfo`), and any workbook type but `.xlsx` (`.xlsm`, `.xltx`, `.xltm`);
+- more than `MAX_INFLATED_BYTES` inflated in total, or one entry inflated beyond `MAX_RATIO` x its
+  compressed size. Real bytes are counted while reading; declared sizes are never trusted;
+- a part that is not UTF-8 (a UTF-16/32 BOM, an XML declaration naming another encoding, a NUL
+  byte, or bytes that do not decode), or that holds `<!DOCTYPE` or `<!ENTITY`. Every entry is scanned, whatever
+  its name, except the allow-listed media (`xl/media/*`, `docProps/thumbnail.*`), which must start
+  with an image signature;
+- the parts openpyxl loads (the workbook, its worksheets and chart sheets, the shared strings and
+  the styles, found by role through `[Content_Types].xml` and the workbook rels) under a name that
+  does not end in `.xml`, and those parts over their caps: shared strings over
+  `MAX_SHARED_STRINGS_BYTES` or `MAX_SHARED_STRINGS` `<si>` entries, styles over
+  `MAX_STYLES_BYTES`, a worksheet over `MAX_WORKSHEET_BYTES`.
+The caps are bomb guards sized for a 10,000 x 64 sheet of distinct text (PLAN D12, B15), not CSV
+limits. The guard keeps no file on disk and logs nothing.
+"""
+
+from __future__ import annotations
+
+import codecs
+import io
+import posixpath
+import re
+import zipfile
+import zlib
+from collections.abc import Iterable
+from dataclasses import dataclass, field
+from typing import Final, Literal, NoReturn
+from xml.etree.ElementTree import Element, ParseError
+
+from defusedxml import DefusedXmlException
+from defusedxml.ElementTree import fromstring
+
+from app.services.imports.csv_file import ImportFileError, file_report
+
+MiB: Final = 1024 * 1024
+XLSX_MAGIC: Final = b"PK\x03\x04"
+OLE_MAGIC: Final = b"\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1"
+
+MAX_INFLATED_BYTES: Final = 64 * MiB
+MAX_ENTRIES: Final = 1_000
+MAX_RATIO: Final = 100
+RATIO_SLACK: Final = 1_024
+CHUNK: Final = 64 * 1024
+MAX_SHARED_STRINGS_BYTES: Final = 24 * MiB
+MAX_SHARED_STRINGS: Final = 1_000_000
+MAX_STYLES_BYTES: Final = 4 * MiB
+MAX_WORKSHEET_BYTES: Final = MAX_INFLATED_BYTES
+
+NOT_XLSX: Final = "the file is not a readable XLSX workbook"
+TOO_MANY_ENTRIES: Final = f"the XLSX file has more than {MAX_ENTRIES} parts"
+BAD_NAME: Final = "the XLSX file has an unsafe or repeated part name"
+MACRO: Final = "XLSX files with macros, binary parts or encryption are not accepted"
+WRONG_TYPE: Final = "only .xlsx workbooks are accepted (not .xlsm, .xltx, .xltm or .xlsb)"
+TOO_LARGE: Final = "the XLSX file expands to more than 64 MiB"
+RATIO: Final = "the XLSX file is compressed beyond the allowed ratio"
+ENCODING: Final = "the XLSX file has a part that is not UTF-8"
+DTD: Final = "the XLSX file has a part with a DTD or an entity declaration"
+MEDIA: Final = "the XLSX file has a media part that is not an image"
+PART_NAME: Final = "the XLSX file has a workbook part whose name does not end in .xml"
+SST_BYTES: Final = "the XLSX shared strings are larger than 24 MiB"
+SST_COUNT: Final = f"the XLSX file has more than {MAX_SHARED_STRINGS:,} shared strings"
+STYLES_BYTES: Final = "the XLSX styles are larger than 4 MiB"
+SHEET_BYTES: Final = "an XLSX worksheet expands to more than 64 MiB"
+MESSAGES: Final = frozenset(
+    {
+        NOT_XLSX,
+        TOO_MANY_ENTRIES,
+        BAD_NAME,
+        MACRO,
+        WRONG_TYPE,
+        TOO_LARGE,
+        RATIO,
+        ENCODING,
+        DTD,
+        MEDIA,
+        PART_NAME,
+        SST_BYTES,
+        SST_COUNT,
+        STYLES_BYTES,
+        SHEET_BYTES,
+    }
+)
+
+CONTENT_TYPES: Final = "[Content_Types].xml"
+_SML: Final = "application/vnd.openxmlformats-officedocument.spreadsheetml"
+MAIN_TYPE: Final = f"{_SML}.sheet.main+xml"
+WORKSHEET_TYPES: Final = frozenset({f"{_SML}.worksheet+xml", f"{_SML}.chartsheet+xml"})
+SST_TYPE: Final = f"{_SML}.sharedStrings+xml"
+STYLES_TYPE: Final = f"{_SML}.styles+xml"
+STYLES_PART: Final = "xl/styles.xml"  # openpyxl reads this name whatever the content types say
+_REL: Final = "http://schemas.openxmlformats.org/officeDocument/2006/relationships/"
+
+# Zip errors from reading a damaged or unsupported archive (bad CRC, truncated deflate stream,
+# an unknown compression method).
+_ZIP_ERRORS: Final = (zipfile.BadZipFile, zlib.error, EOFError, NotImplementedError)
+_XML_ERRORS: Final = (ParseError, DefusedXmlException, ValueError)
+
+_DTD_RE: Final = re.compile(rb"<!(?:DOCTYPE|ENTITY)", re.IGNORECASE)
+_SI_RE: Final = re.compile(rb"<(?:[A-Za-z_][A-Za-z0-9_.-]{0,63}:)?si[\s/>]")
+_TAIL: Final = 80  # bytes carried across chunks: longer than any token the scans look for
+_ENCODING_RE: Final = re.compile(rb"""encoding\s*=\s*["']([A-Za-z0-9._-]+)["']""")
+_FOREIGN_BOMS: Final = (
+    codecs.BOM_UTF32_LE,
+    codecs.BOM_UTF32_BE,
+    codecs.BOM_UTF16_LE,
+    codecs.BOM_UTF16_BE,
+)
+_HEAD: Final = 1_024
+_IMAGE_MAGIC: Final = (
+    b"\x89PNG\r\n\x1a\n",
+    b"\xff\xd8\xff",
+    b"GIF87a",
+    b"GIF89a",
+    b"BM",
+    b"II*\x00",
+    b"MM\x00*",
+    b"\xd7\xcd\xc6\x9a",  # placeable WMF
+    b"\x01\x00\x09\x00",  # WMF in memory
+    b"\x02\x00\x09\x00",  # WMF on disk
+)
+
+
+def _refuse(message: str) -> NoReturn:
+    raise ImportFileError(file_report(message))
+
+
+def sniff(data: bytes) -> Literal["xlsx", "ole", "other"]:
+    """What the upload's first bytes say it is: a zip (an XLSX candidate), an OLE compound file
+    (an `.xls`, or an encrypted OOXML), or anything else (CSV)."""
+    if data.startswith(XLSX_MAGIC):
+        return "xlsx"
+    if data.startswith(OLE_MAGIC):
+        return "ole"
+    return "other"
+
+
+def _is_media(name: str) -> bool:
+    return name.startswith("xl/media/") or name.startswith("docProps/thumbnail.")
+
+
+def _scanned(name: str) -> bool:
+    """Whether an entry gets the UTF-8 and DTD scan: every entry but the allow-listed media."""
+    return not _is_media(name)
+
+
+def _is_image(head: bytes) -> bool:
+    if head.startswith(_IMAGE_MAGIC):
+        return True
+    return head.startswith(b"\x01\x00\x00\x00") and head[40:44] == b" EMF"
+
+
+def _check_name(info: zipfile.ZipInfo) -> None:
+    name = info.orig_filename
+    segments = name.split("/")
+    if (
+        not name
+        or name.startswith("/")
+        or "\\" in name
+        or "\x00" in name
+        or ".." in segments
+        or re.match(r"^[A-Za-z]:", name)
+    ):
+        _refuse(BAD_NAME)
+
+
+def _blocked(name: str) -> bool:
+    lowered = name.lower()
+    return (
+        lowered == "xl/vbaproject.bin"
+        or (lowered.startswith("xl/") and lowered.endswith(".bin"))
+        or posixpath.basename(lowered) == "encryptioninfo"
+    )
+
+
+@dataclass(slots=True)
+class _Roles:
+    """The parts openpyxl loads, by role."""
+
+    workbook: str
+    sheets: set[str] = field(default_factory=set)
+    shared_strings: set[str] = field(default_factory=set)
+    styles: set[str] = field(default_factory=lambda: {STYLES_PART})
+
+    def loaded(self) -> Iterable[str]:
+        yield self.workbook
+        yield from self.sheets
+        yield from self.shared_strings
+        yield from self.styles
+
+
+@dataclass(slots=True)
+class _Budget:
+    total: int = 0
+
+
+class _Scanner:
+    """One entry's streaming checks: inflated size, ratio, per-role cap, UTF-8, DTD, `<si>` count,
+    image signature. Each check carries the last `_TAIL` bytes across chunk boundaries."""
+
+    def __init__(self, info: zipfile.ZipInfo, roles: _Roles | None, budget: _Budget) -> None:
+        self.name = info.filename
+        self.budget = budget
+        self.ratio_limit = MAX_RATIO * info.compress_size + RATIO_SLACK
+        self.media = _is_media(self.name)
+        self.text = _scanned(self.name)
+        self.cap, self.cap_message = MAX_INFLATED_BYTES, TOO_LARGE
+        self.count_si = False
+        if roles is not None:
+            if self.name in roles.shared_strings:
+                self.cap, self.cap_message = MAX_SHARED_STRINGS_BYTES, SST_BYTES
+                self.count_si = True
+            elif self.name in roles.styles:
+                self.cap, self.cap_message = MAX_STYLES_BYTES, STYLES_BYTES
+            elif self.name in roles.sheets:
+                self.cap, self.cap_message = MAX_WORKSHEET_BYTES, SHEET_BYTES
+        self.size = 0
+        self.si_count = 0
+        self.head = b""
+        self.head_done = False
+        self.tail = b""
+        self.decoder = codecs.getincrementaldecoder("utf-8")("strict")
+
+    def feed(self, chunk: bytes) -> None:
+        self.size += len(chunk)
+        self.budget.total += len(chunk)
+        if self.size > self.ratio_limit:
+            _refuse(RATIO)
+        if self.budget.total > MAX_INFLATED_BYTES:
+            _refuse(TOO_LARGE)
+        if self.size > self.cap:
+            _refuse(self.cap_message)
+        if not self.head_done:
+            self.head += chunk[: _HEAD - len(self.head)]
+            if len(self.head) >= _HEAD:
+                self._check_head()
+        if not self.text:
+            return
+        # NUL is never in XML 1.0; refusing it also refuses UTF-16/32 text that has no BOM
+        if b"\x00" in chunk:
+            _refuse(ENCODING)
+        try:
+            self.decoder.decode(chunk)
+        except UnicodeDecodeError:
+            _refuse(ENCODING)
+        window = self.tail + chunk
+        if _DTD_RE.search(window):
+            _refuse(DTD)
+        if self.count_si:
+            self.si_count += sum(1 for m in _SI_RE.finditer(window) if m.end() > len(self.tail))
+            if self.si_count > MAX_SHARED_STRINGS:
+                _refuse(SST_COUNT)
+        self.tail = window[-_TAIL:]
+
+    def _check_head(self) -> None:
+        self.head_done = True
+        head = self.head
+        if self.media and not _is_image(head):
+            _refuse(MEDIA)
+        if not self.text:
+            return
+        if head.startswith(_FOREIGN_BOMS):
+            _refuse(ENCODING)
+        body = head.removeprefix(codecs.BOM_UTF8)
+        if body.startswith(b"<?xml"):
+            end = body.find(b"?>")
+            if end == -1:
+                _refuse(ENCODING)
+            declared = _ENCODING_RE.search(body[:end])
+            if declared is not None and declared.group(1).lower() not in (b"utf-8", b"utf8"):
+                _refuse(ENCODING)
+
+    def finish(self) -> None:
+        if not self.head_done:
+            self._check_head()
+        if not self.text:
+            return
+        try:
+            self.decoder.decode(b"", final=True)
+        except UnicodeDecodeError:
+            _refuse(ENCODING)
+
+
+def _scan(
+    archive: zipfile.ZipFile,
+    info: zipfile.ZipInfo,
+    roles: _Roles | None,
+    budget: _Budget,
+    *,
+    keep: bool = False,
+) -> bytes:
+    """Stream one entry through the checks; return its bytes only when `keep` (small parts)."""
+    if info.flag_bits & 0x1:
+        _refuse(MACRO)
+    scanner = _Scanner(info, roles, budget)
+    kept = bytearray()
+    try:
+        with archive.open(info) as handle:
+            while chunk := handle.read(CHUNK):
+                scanner.feed(chunk)
+                if keep:
+                    kept += chunk
+    except _ZIP_ERRORS:
+        _refuse(NOT_XLSX)
+    scanner.finish()
+    return bytes(kept)
+
+
+def _local(tag: object) -> str:
+    return tag.rsplit("}", 1)[-1] if isinstance(tag, str) else ""
+
+
+def _parse(data: bytes) -> Element:
+    try:
+        root: Element = fromstring(
+            data, forbid_dtd=True, forbid_entities=True, forbid_external=True
+        )
+    except _XML_ERRORS:
+        _refuse(NOT_XLSX)
+    return root
+
+
+def _roles_from_content_types(root: Element) -> _Roles:
+    workbooks: list[str] = []
+    roles = _Roles(workbook="")
+    for element in root.iter():
+        kind = element.get("ContentType", "")
+        local = _local(element.tag)
+        lowered = kind.lower()
+        if (
+            "macroenabled" in lowered
+            or "vbaproject" in lowered
+            or ".binary" in lowered
+            or (lowered.endswith(".main+xml") and kind != MAIN_TYPE)
+        ):
+            _refuse(WRONG_TYPE)
+        if local == "Default":
+            if kind == MAIN_TYPE:
+                _refuse(WRONG_TYPE)
+            if (kind in WORKSHEET_TYPES or kind in (SST_TYPE, STYLES_TYPE)) and element.get(
+                "Extension", ""
+            ).lower() != "xml":
+                _refuse(PART_NAME)
+            continue
+        if local != "Override":
+            continue
+        part = element.get("PartName", "").lstrip("/")
+        if kind == MAIN_TYPE:
+            workbooks.append(part)
+        elif kind in WORKSHEET_TYPES:
+            roles.sheets.add(part)
+        elif kind == SST_TYPE:
+            roles.shared_strings.add(part)
+        elif kind == STYLES_TYPE:
+            roles.styles.add(part)
+    if len(workbooks) != 1:
+        _refuse(WRONG_TYPE)
+    roles.workbook = workbooks[0]
+    return roles
+
+
+def _rels_path(part: str) -> str:
+    folder, name = posixpath.split(part)
+    return posixpath.join(folder, "_rels", f"{name}.rels")
+
+
+def _add_rels(roles: _Roles, root: Element) -> None:
+    folder = posixpath.dirname(roles.workbook)
+    for element in root.iter():
+        if _local(element.tag) != "Relationship" or element.get("TargetMode") == "External":
+            continue
+        kind = element.get("Type", "")
+        target = element.get("Target", "")
+        if not kind.startswith(_REL):
+            continue
+        role = kind.removeprefix(_REL)
+        path = target[1:] if target.startswith("/") else posixpath.join(folder, target)
+        path = posixpath.normpath(path)
+        if role in ("worksheet", "chartsheet"):
+            roles.sheets.add(path)
+        elif role == "sharedStrings":
+            roles.shared_strings.add(path)
+        elif role == "styles":
+            roles.styles.add(path)
+
+
+def check_container(data: bytes) -> None:
+    """Refuse an unsafe XLSX container (module docstring), or return None."""
+    try:
+        archive = zipfile.ZipFile(io.BytesIO(data))
+    except _ZIP_ERRORS:
+        _refuse(NOT_XLSX)
+    with archive:
+        infos = archive.infolist()
+        if len(infos) > MAX_ENTRIES:
+            _refuse(TOO_MANY_ENTRIES)
+        seen: set[str] = set()
+        for info in infos:
+            _check_name(info)
+            if info.filename in seen:
+                _refuse(BAD_NAME)
+            seen.add(info.filename)
+        if any(_blocked(info.filename) for info in infos):
+            _refuse(MACRO)
+        if CONTENT_TYPES not in seen:
+            _refuse(NOT_XLSX)
+        budget = _Budget()
+        by_name = {info.filename: info for info in infos}
+        types = _scan(archive, by_name[CONTENT_TYPES], None, budget, keep=True)
+        roles = _roles_from_content_types(_parse(types))
+        rels_name = _rels_path(roles.workbook)
+        if rels_name not in seen:
+            _refuse(NOT_XLSX)
+        rels = _scan(archive, by_name[rels_name], None, budget, keep=True)
+        _add_rels(roles, _parse(rels))
+        if any(not part.lower().endswith(".xml") for part in roles.loaded()):
+            _refuse(PART_NAME)
+        for info in infos:
+            if info.filename not in (CONTENT_TYPES, rels_name):
+                _scan(archive, info, roles, budget)
