@@ -2,16 +2,35 @@
 
 from __future__ import annotations
 
+import copy
 import json
+from pathlib import Path
 from typing import Any
 
 import pytest
 from hypothesis import given
 from hypothesis import strategies as st
-from mkos_schemas.health import CheckResult, EvidenceItem, status_for_score
-from pydantic import ValidationError
+from mkos_schemas.export import MODELS
+from mkos_schemas.health import (
+    BACKEND_OWNED_CHECKS,
+    MAX_HEALTH_LISTING_BYTES,
+    CheckResult,
+    EvaluateRequest,
+    EvidenceItem,
+    FixRequest,
+    HealthIssue,
+    HealthListing,
+    HealthListingRef,
+    HealthReport,
+    status_for_score,
+)
+from pydantic import BaseModel, ValidationError
 
 FETCHED = "2026-12-01T10:00:00Z"
+FIXTURES = Path(__file__).resolve().parents[1] / "fixtures"
+HEALTH_MODELS: dict[str, type[BaseModel]] = {
+    m.__name__: m for m in (EvaluateRequest, HealthListing, HealthReport, FixRequest)
+}
 
 
 # ---- T1: evidence and check results ----
@@ -202,3 +221,213 @@ def test_status_for_score_matches_the_thresholds(score: int) -> None:
     expected = "pass" if score >= 80 else "warn" if score >= 50 else "fail"
     assert status == expected
     assert CheckResult.model_validate(_check(score=score, status=status)).status == expected
+
+
+# ---- T2: listing, request, report and fix request ----
+
+
+def _fixture(name: str) -> dict[str, Any]:
+    data: dict[str, Any] = json.loads((FIXTURES / f"{name}.json").read_text(encoding="utf-8"))
+    return data
+
+
+def _all_checks(report: dict[str, Any]) -> list[dict[str, Any]]:
+    return [check for dim in report["dimensions"] for check in dim["checks"]]
+
+
+def test_the_four_models_are_exported() -> None:
+    assert set(HEALTH_MODELS.values()) <= set(MODELS)
+
+
+@pytest.mark.parametrize(
+    "name",
+    ["EvaluateRequest", "HealthListing", "HealthReport", "HealthReport.critical", "FixRequest"],
+)
+def test_fixture_parses_and_round_trips_byte_stable(name: str) -> None:
+    model = HEALTH_MODELS[name.split(".")[0]]
+    text = (FIXTURES / f"{name}.json").read_text(encoding="utf-8")
+    obj = model.model_validate_json(text)
+    dumped = json.dumps(obj.model_dump(mode="json"), indent=2, ensure_ascii=False) + "\n"
+    assert dumped == text
+
+
+def test_listing_with_only_a_source_is_valid() -> None:
+    listing = HealthListing.model_validate({"source": "imported"})
+    assert listing.title is None and listing.bullets is None and listing.attributes == {}
+
+
+@pytest.mark.parametrize(
+    "extra", [{"product_id": "8d3f9a1e-2b4c-4d5e-8f60-718293a4b5c6"}, {"images": []}]
+)
+def test_listing_refuses_a_product_id_or_images(extra: dict[str, Any]) -> None:
+    with pytest.raises(ValidationError, match="Extra inputs are not permitted"):
+        HealthListing.model_validate({"source": "imported", **extra})
+
+
+@pytest.mark.parametrize("source", ["live_snapshot", "imported"])
+@pytest.mark.parametrize("missing", ["snapshot_id", "fetched_at"])
+def test_snapshot_ref_needs_snapshot_id_and_fetched_at(source: str, missing: str) -> None:
+    raw: dict[str, Any] = {
+        "source": source,
+        "snapshot_id": "5b6c7d8e-9f01-4a2b-8c3d-4e5f60718293",
+        "marketplace": "amazon",
+        "fetched_at": FETCHED,
+    }
+    assert HealthListingRef.model_validate(raw).source == source
+    raw[missing] = None
+    with pytest.raises(ValidationError, match="needs snapshot_id and fetched_at"):
+        HealthListingRef.model_validate(raw)
+
+
+def test_draft_ref_needs_listing_version_id() -> None:
+    raw = _fixture("EvaluateRequest")["ref"]
+    assert HealthListingRef.model_validate(raw).source == "kuinn_draft"
+    raw["listing_version_id"] = None
+    with pytest.raises(ValidationError, match="kuinn_draft needs listing_version_id"):
+        HealthListingRef.model_validate(raw)
+
+
+def test_marketplace_amazon_in_is_refused() -> None:
+    raw = _fixture("EvaluateRequest")["ref"]
+    raw["marketplace"] = "amazon_in"
+    with pytest.raises(ValidationError):
+        HealthListingRef.model_validate(raw)
+
+
+def test_hard_gate_and_critical_band_go_together() -> None:
+    critical = _fixture("HealthReport.critical")
+    assert critical["band"] == "critical" and critical["hard_gates"] == ["T06"]
+    critical["band"] = "at_risk"
+    with pytest.raises(ValidationError, match="critical exactly when a hard gate fails"):
+        HealthReport.model_validate(critical)
+    report = _fixture("HealthReport")
+    assert report["hard_gates"] == []
+    report["band"] = "critical"
+    with pytest.raises(ValidationError, match="critical exactly when a hard gate fails"):
+        HealthReport.model_validate(report)
+
+
+def test_finding_for_an_unknown_check_is_refused() -> None:
+    raw = _fixture("EvaluateRequest")
+    raw["deterministic_findings"][0]["check_id"] = "A09"
+    with pytest.raises(ValidationError, match="finding A09 names no check"):
+        EvaluateRequest.model_validate(raw)
+
+
+def test_owner_check_outside_the_checks_is_refused() -> None:
+    raw = _fixture("EvaluateRequest")
+    t07 = next(c for c in raw["checks"] if c["check_id"] == "T07")
+    assert t07["owner_check"] == "C03"
+    t07["owner_check"] = "C09"
+    with pytest.raises(ValidationError, match="owner check C09 is not in checks"):
+        EvaluateRequest.model_validate(raw)
+
+
+def test_check_in_an_unknown_dimension_is_refused() -> None:
+    raw = _fixture("EvaluateRequest")
+    raw["dimensions"] = [d for d in raw["dimensions"] if d["dimension"] != "K"]
+    with pytest.raises(ValidationError, match="dimension K is not in dimensions"):
+        EvaluateRequest.model_validate(raw)
+
+
+def _double_penalty(t07_penalised: bool) -> dict[str, Any]:
+    report = _fixture("HealthReport")
+    key = {"finding_key": "rule:title_length", "field_path": "content.title"}
+    for check in _all_checks(report):
+        if check["id"] in ("T07", "C03"):
+            check["evidence"] = [
+                {
+                    "text": "Title is 205 characters; the limit is 200",
+                    "source_type": "kuinn_draft",
+                    "fetched_at": None,
+                    **key,
+                    "penalised": t07_penalised if check["id"] == "T07" else True,
+                }
+            ]
+    return report
+
+
+def test_one_finding_penalised_by_two_checks_is_refused() -> None:
+    with pytest.raises(ValidationError, match="penalised more than once"):
+        HealthReport.model_validate(_double_penalty(t07_penalised=True))
+    assert HealthReport.model_validate(_double_penalty(t07_penalised=False)).band == "needs_work"
+
+
+def test_no_score_with_a_scored_check_is_refused() -> None:
+    report = _fixture("HealthReport")
+    report["score"] = None
+    with pytest.raises(ValidationError, match="score is missing but a check was scored"):
+        HealthReport.model_validate(report)
+
+
+def test_listing_json_is_capped() -> None:
+    assert MAX_HEALTH_LISTING_BYTES == 1024 * 1024
+    base = HealthListing(source="imported").model_dump_json()
+    # `{"source":...,"attributes":{"big":"<pad>"}}`: grow the pad until the document is one byte over.
+    overhead = len(base.encode()) - len('"attributes":{}') + len('"attributes":{"big":""}')
+    pad = "x" * (MAX_HEALTH_LISTING_BYTES + 1 - overhead)
+    with pytest.raises(ValidationError, match="listing JSON exceeds 1048576 bytes"):
+        HealthListing.model_validate({"source": "imported", "attributes": {"big": pad}})
+    fits = HealthListing.model_validate({"source": "imported", "attributes": {"big": pad[:-1]}})
+    assert len(fits.model_dump_json().encode()) == MAX_HEALTH_LISTING_BYTES
+
+
+def test_blank_title_follows_the_canonical_listing_rule() -> None:
+    # CanonicalListing.content.title is NonBlankStr: empty or whitespace-only is refused.
+    for title in ("", "   "):
+        with pytest.raises(ValidationError):
+            HealthListing.model_validate({"source": "imported", "title": title})
+
+
+@pytest.mark.parametrize("count", [0, 11])
+def test_fix_request_needs_one_to_ten_required_changes(count: int) -> None:
+    raw = _fixture("FixRequest")
+    raw["required_changes"] = [f"Change {i}" for i in range(count)]
+    with pytest.raises(ValidationError):
+        FixRequest.model_validate(raw)
+
+
+def test_fix_request_refuses_an_unknown_constraint() -> None:
+    raw = _fixture("FixRequest")
+    raw["constraints"]["keep_length"] = True
+    with pytest.raises(ValidationError, match="Extra inputs are not permitted"):
+        FixRequest.model_validate(raw)
+
+
+def test_issue_always_needs_approval() -> None:
+    issue = _fixture("HealthReport")["issues"][0]
+    assert HealthIssue.model_validate(issue).approval_required is True
+    issue["approval_required"] = False
+    with pytest.raises(ValidationError):
+        HealthIssue.model_validate(issue)
+
+
+@pytest.mark.parametrize("name", ["HealthReport", "HealthReport.critical"])
+def test_fixture_judge_evidence_is_inferred_or_unavailable(name: str) -> None:
+    for check in _all_checks(_fixture(name)):
+        if check["source"] == "judge":
+            assert check["evidence"]
+            for item in check["evidence"]:
+                assert item["source_type"] in ("kuinn_inferred", "unavailable")
+
+
+def test_report_fixture_echoes_the_backend_findings() -> None:
+    """The stub (T6) returns this report for this request, so the backend-owned results match."""
+    request = _fixture("EvaluateRequest")
+    checks = {c["id"]: c for c in _all_checks(_fixture("HealthReport"))}
+    sent = {f["check_id"]: f for f in request["deterministic_findings"]}
+    assert set(sent) == BACKEND_OWNED_CHECKS
+    for check_id, finding in sent.items():
+        got = checks[check_id]
+        for key in ("result", "score", "status", "evidence"):
+            assert got[key] == finding[key], (check_id, key)
+
+
+def test_request_and_report_fixtures_are_one_pair() -> None:
+    request = _fixture("EvaluateRequest")
+    report = _fixture("HealthReport")
+    assert report["listing_ref"] == request["ref"]
+    assert report["checks_version"] == request["checks_version"]
+    assert request["listing"]["source"] == request["ref"]["source"] == "kuinn_draft"
+    critical = copy.deepcopy(_fixture("HealthReport.critical"))
+    assert critical["listing_ref"] == request["ref"]
