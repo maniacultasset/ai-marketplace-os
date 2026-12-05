@@ -39,6 +39,7 @@ def test_only_three_modules_reach_the_pipeline() -> None:
         "workers/column_map_seam.py",  # SI14: `map_columns`
         "workers/error_diagnosis.py",  # SI13: the diagnosis prompt over `complete_json`
         "workers/generation.py",
+        "workers/health_seam.py",  # V2 (v2-0 M1-02): `evaluate_listing`
         "workers/image_edit_seam.py",
         "workers/photo_facts_seam.py",  # V1.1: `read_photo_facts`
         "workers/photo_match_seam.py",  # V1.1: `photo_match` (client feedback item 9)
@@ -56,6 +57,7 @@ def test_only_three_modules_reach_the_pipeline() -> None:
         "column_map_seam.py",
         "photo_facts_seam.py",
         "photo_match_seam.py",
+        "health_seam.py",
     ],
 )
 def test_the_seam_imports_lazily(seam: str) -> None:
