@@ -222,3 +222,35 @@ def test_snapshot_schema_items_by_marketplace(monkeypatch: pytest.MonkeyPatch) -
     got = registry.snapshot_schema_items("amazon", {"a": 1}, schema, {"a": ("attributes.a",)})
     assert [i.error_code for i in got] == [ErrorCode.SCHEMA_INVALID]
     assert seen == [({"a": 1}, schema, {"a": ("attributes.a",)})]
+
+
+def test_rules_view_runs_the_real_engine_on_stored_content() -> None:
+    """A real ruleset on a snapshot's content: a banned term in the stored title fails C03; no
+    product facts are passed, so a fact-backed claim is judged on the listing alone (lenient:
+    a missing fact never fails a check here)."""
+    from app.services.listing_health.findings import SnapshotSignals, snapshot_findings
+    from tests.rules_engine_builders import CATEGORY, rule, ruleset
+
+    listing = HealthListing(
+        source="live_snapshot",
+        title="Best seller cotton kurta",
+        bullets=["Soft cotton"],
+        description="A navy kurta.",
+        attributes={"color": "navy"},
+    )
+    rules = LoadedRules(
+        ruleset=ruleset(rule({"type": "banned_terms", "terms": ["best seller"]}, field="*")),
+        template=None,
+    )
+    view = rules_view(listing, marketplace="amazon", category=CATEGORY, rules=rules)
+    assert view is not None and view.blocking
+    signals = SnapshotSignals(("BUYABLE",), False, (), FETCHED)
+    found = snapshot_findings(signals, rules_view=view, schema_items=[], imported=False,
+                              defs={"C03", "A01"})  # fmt: skip
+    by = {f.check_id: f for f in found.findings}
+    assert by["C03"].status == "fail" and by["A01"].status == "pass"
+    clean = HealthListing(
+        source="live_snapshot", title="Cotton kurta", bullets=["Soft"], description="Navy."
+    )
+    ok = rules_view(clean, marketplace="amazon", category=CATEGORY, rules=rules)
+    assert ok is not None and not ok.blocking
