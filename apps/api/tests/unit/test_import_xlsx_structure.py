@@ -2,8 +2,8 @@
 
 The reader never builds a tree: it reads the sheet and the shared strings tag by tag with expat
 and checks every cap on the start tag, before a row is padded or a gap filled. These tests hold
-the caps at their edges and replay every hostile fixture from the openpyxl rounds (the repros of
-rounds 1-4 in `docs/plans/v2-2/repro/`, moved here), each now refused or read within the 200 MiB
+the caps at their edges and replay every hostile fixture from the four review rounds of the
+earlier openpyxl reader (their repros moved here), each now refused or read within the 200 MiB
 bound (B15). In-process peaks are `tracemalloc` (it sees expat's buffers too); the large
 legitimate fixtures measure peak RSS in a fresh process (`test_import_xlsx.py` part 2).
 """
