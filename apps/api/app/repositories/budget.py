@@ -107,6 +107,40 @@ class BudgetRepository(TenantScopedRepository[AgentRun]):
             cap=default_cap if own_cap is None else Decimal(own_cap),
         )
 
+    async def health_scan_spend(self, day: date) -> Decimal:
+        """v2-3 T10 (D7): this tenant's `day` spend on scans: the records of its `health_scan`
+        jobs plus their open reservations. Keyed on the job kind, never on agent `health`, so the
+        creation gate's records inside a `listing_generate` job never count."""
+        start, end = day_bounds(day)
+        scan_jobs = (
+            _Jobs(self.db, self.tenant_id)
+            ._select()
+            .where(JobRun.kind == JobKind.HEALTH_SCAN.value)
+            .with_only_columns(JobRun.id)
+        )
+        spent = (
+            self._select()
+            .where(
+                AgentRun.started_at >= start,
+                AgentRun.started_at < end,
+                AgentRun.job_id.in_(scan_jobs),
+            )
+            .with_only_columns(func.coalesce(func.sum(AgentRun.cost_usd), ZERO))
+        )
+        reserved = (
+            _Jobs(self.db, self.tenant_id)
+            ._select()
+            .where(
+                JobRun.kind == JobKind.HEALTH_SCAN.value,
+                JobRun.started_at >= start,
+                JobRun.started_at < end,
+            )
+            .with_only_columns(func.coalesce(func.sum(JobRun.cost_reserved_usd), ZERO))
+        )
+        return Decimal((await self.db.execute(spent)).scalar_one()) + Decimal(
+            (await self.db.execute(reserved)).scalar_one()
+        )
+
     async def lock_tenant(self) -> None:
         self._own_session()
         await self.db.execute(
@@ -151,6 +185,26 @@ async def image_edit_spend(platform_session: Any, day: date) -> Decimal:
     reserved = select(func.coalesce(func.sum(JobRun.cost_reserved_usd), ZERO)).where(
         JobRun.kind == JobKind.IMAGE_COMPLIANCE.value,
         JobRun.entity_type == "image_candidate",
+        JobRun.started_at >= start,
+        JobRun.started_at < end,
+    )
+    return Decimal((await platform_session.execute(spent)).scalar_one()) + Decimal(
+        (await platform_session.execute(reserved)).scalar_one()
+    )
+
+
+async def global_health_scan_spend(platform_session: Any, day: date) -> Decimal:
+    """v2-3 T10 (D7): every tenant's `day` spend on scans (the records of `health_scan` jobs plus
+    their open reservations). Cross-tenant: only in the read-only `platform_scope()` session."""
+    start, end = day_bounds(day)
+    scan_jobs = select(JobRun.id).where(JobRun.kind == JobKind.HEALTH_SCAN.value)
+    spent = select(func.coalesce(func.sum(AgentRun.cost_usd), ZERO)).where(
+        AgentRun.started_at >= start,
+        AgentRun.started_at < end,
+        AgentRun.job_id.in_(scan_jobs),
+    )
+    reserved = select(func.coalesce(func.sum(JobRun.cost_reserved_usd), ZERO)).where(
+        JobRun.kind == JobKind.HEALTH_SCAN.value,
         JobRun.started_at >= start,
         JobRun.started_at < end,
     )

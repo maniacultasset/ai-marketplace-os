@@ -10,6 +10,17 @@ issues, v2-5 fixes).
 - `HealthCheckResultRepository.add_many`, `HealthIssueRepository.add_many`.
 - `OptimizationVersionRepository.get`.
 
+v2-3 (T10) adds the scan service's reads. A scan has no row while it is queued or running (the
+row is inserted once, when its job ends), so its live state is read from `job_runs` (kind
+`health_scan`):
+- `HealthScanRepository.live_for_target` (a draft target matches on the job's `listing_id`, as
+  `ux_job_runs_live` does; a snapshot target on the payload's `snapshot_id`), `count_live`,
+  `get_view` (the row when written, else its job), `reusable` (a `succeeded` scan of the same
+  input digest), `page` (finished scans, newest first; a listing's page includes the scans of
+  its snapshots);
+- `HealthCheckResultRepository.for_scan`, `HealthIssueRepository.for_scan`;
+- `ListingSnapshotRepository.latest_for_listing` / `latest_for_listings`.
+
 `health_scans` and `health_check_results` are append-only (the `listing_health_append_only()`
 guard, and app_rw holds no UPDATE or DELETE): their repositories refuse the base `update_one`,
 and nothing here issues an UPDATE or DELETE on them.
@@ -25,7 +36,7 @@ from decimal import Decimal
 from typing import Any, Final, NoReturn
 from uuid import UUID
 
-from sqlalchemy import insert, null
+from sqlalchemy import and_, func, insert, null, or_
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 
 from app.db.guard import TENANT_INFO_KEY, CrossTenantQueryError
@@ -36,9 +47,11 @@ from app.db.models.listing_health import (
     ListingSnapshot,
     OptimizationVersion,
 )
+from app.db.models.ops import JobRun
 from app.repositories.base import TenantScopedRepository
 
 __all__ = [
+    "SCAN_ENTITY",
     "SCAN_REASONS",
     "SCAN_STATUSES",
     "HealthCheckResultRepository",
@@ -47,11 +60,16 @@ __all__ = [
     "LatestSnapshot",
     "ListingSnapshotRepository",
     "OptimizationVersionRepository",
+    "ScanView",
 ]
 
 # the `ck_health_scans_reason` and `ck_health_scans_status` values (0042/05)
 SCAN_REASONS: Final = frozenset({"creation_gate", "manual", "bulk", "monitor", "fix_verify"})
 SCAN_STATUSES: Final = frozenset({"succeeded", "unavailable", "failed"})
+# the `job_runs.entity_type` of a scan job (its `entity_id` is the pre-drawn scan id)
+SCAN_ENTITY: Final = "health_scan"
+SCAN_KIND: Final = "health_scan"
+LIVE_JOB: Final = ("queued", "running")
 
 
 def _uuid(name: str, value: object) -> UUID:
@@ -81,11 +99,60 @@ class LatestSnapshot:
     attributes: dict[str, Any]
 
 
+class _Jobs(TenantScopedRepository[JobRun]):
+    model = JobRun
+
+
+@dataclass(frozen=True, slots=True)
+class ScanView:
+    """One scan as the API shows it: its row once written, else its live or ended job."""
+
+    id: UUID
+    status: str
+    reason: str
+    listing_id: UUID | None
+    listing_version_id: UUID | None
+    snapshot_id: UUID | None
+    created_at: datetime
+    finished_at: datetime | None
+    row: HealthScan | None
+    error_code: str | None
+
+
+def _payload_uuid(payload: Any, key: str) -> UUID | None:
+    raw = payload.get(key) if isinstance(payload, dict) else None
+    try:
+        return None if raw is None else UUID(str(raw))
+    except ValueError:
+        return None
+
+
 class ListingSnapshotRepository(TenantScopedRepository[ListingSnapshot]):
     model = ListingSnapshot
 
     async def get(self, snapshot_id: UUID) -> ListingSnapshot | None:
         return await self.get_by_id(_uuid("snapshot_id", snapshot_id))
+
+    async def latest_for_listing(self, listing_id: UUID) -> ListingSnapshot | None:
+        """v2-3 B6: the newest snapshot of one Kuinn listing, or None."""
+        found = await self.latest_for_listings([_uuid("listing_id", listing_id)])
+        return found.get(listing_id)
+
+    async def latest_for_listings(self, listing_ids: Sequence[UUID]) -> dict[UUID, ListingSnapshot]:
+        """v2-3 B6: the newest snapshot of each listing, one `DISTINCT ON (listing_id)` query over
+        `ix_listing_snapshots_listing`."""
+        wanted = sorted({_uuid("listing_id", i) for i in listing_ids})
+        if not wanted:
+            return {}
+        t = ListingSnapshot
+        stmt = (
+            self._select()
+            .where(t.listing_id.in_(wanted))
+            .order_by(t.listing_id, t.fetched_at.desc(), t.id.desc())
+            .distinct(t.listing_id)
+        )
+        rows = (await self.db.execute(stmt)).scalars().all()
+        return {row.listing_id: row for row in rows if row.listing_id is not None}
 
     async def latest_for_skus(
         self,
@@ -215,6 +282,139 @@ class HealthScanRepository(TenantScopedRepository[HealthScan]):
     async def get(self, scan_id: UUID) -> HealthScan | None:
         return await self.get_by_id(_uuid("scan_id", scan_id))
 
+    def _jobs(self) -> Any:
+        return _Jobs(self.db, self.tenant_id)._select()
+
+    async def live_for_target(
+        self, *, listing_id: UUID | None = None, snapshot_id: UUID | None = None
+    ) -> UUID | None:
+        """The scan id of the live (`queued`/`running`) scan job of one target, or None. A draft
+        target is keyed on its listing (so an edit between two requests still finds the live
+        scan), a snapshot target on the job payload's `snapshot_id`."""
+        if (listing_id is None) == (snapshot_id is None):
+            raise ValueError("name exactly one of listing_id and snapshot_id")
+        stmt = self._jobs().where(JobRun.kind == SCAN_KIND, JobRun.status.in_(LIVE_JOB))
+        if listing_id is not None:
+            stmt = stmt.where(JobRun.listing_id == _uuid("listing_id", listing_id))
+        else:
+            stmt = stmt.where(
+                JobRun.listing_id.is_(None),
+                JobRun.payload_json["snapshot_id"].astext == str(_uuid("snapshot_id", snapshot_id)),
+            )
+        stmt = stmt.order_by(JobRun.queued_at, JobRun.id).limit(1)
+        job = (await self.db.execute(stmt)).scalar_one_or_none()
+        return None if job is None else job.entity_id
+
+    async def count_live(self) -> int:
+        """This tenant's live scan jobs (kind `health_scan`, `queued` or `running`), whatever
+        their entity, so verify scans count too: they share the one-slot `scan` queue."""
+        stmt = (
+            self._jobs()
+            .where(JobRun.kind == SCAN_KIND, JobRun.status.in_(LIVE_JOB))
+            .with_only_columns(func.count())
+        )
+        return int((await self.db.execute(stmt)).scalar_one())
+
+    async def _job(self, *, job_id: UUID | None = None, scan_id: UUID | None = None) -> Any:
+        stmt = self._jobs()
+        if job_id is not None:
+            stmt = stmt.where(JobRun.id == job_id)
+        else:
+            stmt = stmt.where(JobRun.entity_type == SCAN_ENTITY, JobRun.entity_id == scan_id)
+        stmt = stmt.order_by(JobRun.queued_at.desc(), JobRun.id.desc()).limit(1)
+        return (await self.db.execute(stmt)).scalar_one_or_none()
+
+    async def get_view(self, scan_id: UUID) -> ScanView | None:
+        """The scan as the API shows it: the row once written (its job's `queued_at` as
+        `created_at` while the job is kept), else the job whose entity is the scan (`queued`,
+        `running`, or `failed` when it ended without a row); None when neither exists."""
+        _uuid("scan_id", scan_id)
+        row = await self.get(scan_id)
+        if row is not None:
+            job = None if row.job_run_id is None else await self._job(job_id=row.job_run_id)
+            return ScanView(
+                id=row.id,
+                status=row.status,
+                reason=row.reason,
+                listing_id=row.listing_id,
+                listing_version_id=row.listing_version_id,
+                snapshot_id=row.snapshot_id,
+                created_at=row.created_at if job is None else job.queued_at,
+                finished_at=row.created_at,
+                row=row,
+                error_code=None if job is None or row.status != "failed" else job.error_code,
+            )
+        job = await self._job(scan_id=scan_id)
+        if job is None:
+            return None
+        payload = job.payload_json
+        reason = payload.get("reason") if isinstance(payload, dict) else None
+        version = _payload_uuid(payload, "listing_version_id")
+        return ScanView(
+            id=scan_id,
+            status=job.status if job.status in LIVE_JOB else "failed",
+            reason=reason if reason in SCAN_REASONS else "manual",
+            listing_id=job.listing_id if version is not None else None,
+            listing_version_id=version,
+            snapshot_id=_payload_uuid(payload, "snapshot_id"),
+            created_at=job.queued_at,
+            finished_at=None if job.status in LIVE_JOB else job.finished_at,
+            row=None,
+            error_code=None if job.status in LIVE_JOB else job.error_code,
+        )
+
+    async def reusable(
+        self, input_digest: bytes, checks_version: int, since: datetime
+    ) -> HealthScan | None:
+        """The newest `succeeded` scan of the same input digest and definitions since `since`."""
+        stmt = (
+            self._select()
+            .where(
+                HealthScan.input_digest == input_digest,
+                HealthScan.checks_version == checks_version,
+                HealthScan.status == "succeeded",
+                HealthScan.created_at >= since,
+            )
+            .order_by(HealthScan.created_at.desc(), HealthScan.id.desc())
+            .limit(1)
+        )
+        return (await self.db.execute(stmt)).scalar_one_or_none()
+
+    async def page(
+        self,
+        *,
+        listing_id: UUID | None = None,
+        snapshot_id: UUID | None = None,
+        after: tuple[datetime, UUID] | None = None,
+        limit: int = 50,
+    ) -> tuple[builtins.list[HealthScan], bool]:
+        """Finished scans, newest first, keyset `(created_at, id)`; `(rows, has_more)`. A listing's
+        page also holds the scans of its snapshots. A live scan is not history."""
+        stmt = self._select()
+        if listing_id is not None:
+            snapshots = (
+                ListingSnapshotRepository(self.db, self.tenant_id)
+                ._select()
+                .where(ListingSnapshot.listing_id == _uuid("listing_id", listing_id))
+                .with_only_columns(ListingSnapshot.id)
+            )
+            stmt = stmt.where(
+                or_(HealthScan.listing_id == listing_id, HealthScan.snapshot_id.in_(snapshots))
+            )
+        if snapshot_id is not None:
+            stmt = stmt.where(HealthScan.snapshot_id == _uuid("snapshot_id", snapshot_id))
+        if after is not None:
+            at, last = after
+            stmt = stmt.where(
+                or_(
+                    HealthScan.created_at < at,
+                    and_(HealthScan.created_at == at, HealthScan.id < last),
+                )
+            )
+        stmt = stmt.order_by(HealthScan.created_at.desc(), HealthScan.id.desc()).limit(limit + 1)
+        rows = builtins.list((await self.db.execute(stmt)).scalars())
+        return rows[:limit], len(rows) > limit
+
     async def update_one(self, id: UUID, /, **values: object) -> None:
         _append_only("health_scans")
 
@@ -226,6 +426,14 @@ class HealthCheckResultRepository(TenantScopedRepository[HealthCheckResult]):
         """Insert a scan's check results (in the scan row's transaction)."""
         return [await self.add(row) for row in rows]
 
+    async def for_scan(self, scan_id: UUID) -> builtins.list[HealthCheckResult]:
+        stmt = (
+            self._select()
+            .where(HealthCheckResult.scan_id == _uuid("scan_id", scan_id))
+            .order_by(HealthCheckResult.check_id)
+        )
+        return builtins.list((await self.db.execute(stmt)).scalars())
+
     async def update_one(self, id: UUID, /, **values: object) -> None:
         _append_only("health_check_results")
 
@@ -236,6 +444,14 @@ class HealthIssueRepository(TenantScopedRepository[HealthIssue]):
     async def add_many(self, rows: Sequence[HealthIssue]) -> builtins.list[HealthIssue]:
         """Insert a scan's issues (`approval_required` stays its default, true)."""
         return [await self.add(row) for row in rows]
+
+    async def for_scan(self, scan_id: UUID) -> builtins.list[HealthIssue]:
+        stmt = (
+            self._select()
+            .where(HealthIssue.scan_id == _uuid("scan_id", scan_id))
+            .order_by(HealthIssue.issue_key)
+        )
+        return builtins.list((await self.db.execute(stmt)).scalars())
 
 
 class OptimizationVersionRepository(TenantScopedRepository[OptimizationVersion]):
