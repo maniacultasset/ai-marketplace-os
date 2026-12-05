@@ -829,6 +829,15 @@ _BRAND_PROFILE_UPDATED: Final[dict[str, Any]] = {
     ],
 }
 
+# v2-2: a bulk draft's 202 (the batch, its driver job and the two poll URLs)
+_DRAFT_ACCEPTED: Final = {
+    "batch_id": "0b1c2d3e-0000-4000-8000-0000000000b1",
+    "job_id": "0b1c2d3e-0000-4000-8000-0000000000b2",
+    "item_count": 200,
+    "poll_url": "/api/v1/jobs/0b1c2d3e-0000-4000-8000-0000000000b2",
+    "batch_url": "/api/v1/batches/0b1c2d3e-0000-4000-8000-0000000000b1",
+}
+
 SUCCESS_EXAMPLES: Final[Mapping[str, Any]] = MappingProxyType(
     {
         "auth_login": {
@@ -1926,6 +1935,8 @@ SUCCESS_EXAMPLES: Final[Mapping[str, Any]] = MappingProxyType(
         },
         "listing_health_fixes_get": _FIX,
         # v2-2: bulk listing
+        "imports_draft": _DRAFT_ACCEPTED,
+        "listings_generate_batch": {**_DRAFT_ACCEPTED, "item_count": 2},
         "imports_sheet_read": {
             "sheets": ["Products", "Sizes"],
             "sheet": "Products",

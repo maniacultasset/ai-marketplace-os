@@ -198,6 +198,8 @@ FROZEN: tuple[tuple[str, str, str], ...] = (
     ("listing_health_fixes_get", "GET", "/listing-health/fixes/{fix_id}"),
     # v2-2 (143 + 4): bulk listing
     ("imports_sheet_read", "POST", "/imports/sheet-read"),
+    ("imports_draft", "POST", "/imports/{import_id}/draft"),
+    ("listings_generate_batch", "POST", "/listings/generate/batch"),
 )
 
 E = ErrorCode
@@ -352,6 +354,8 @@ D9_IDEMPOTENT = {
     "listing_health_scans_create",  # v2-0 (v2-3 builds it)
     "listing_health_scans_fix",  # v2-0 (v2-5 builds it)
     "listing_health_snapshots_adopt",  # v2-0 (v2-5 builds it)
+    "imports_draft",  # v2-2
+    "listings_generate_batch",  # v2-2
 }
 
 
@@ -546,8 +550,8 @@ def test_operation_count() -> None:
     # G1 adds the grouped Inbox read and the answer for many products; G2 the two sheet photo
     # retries and the link dismiss
     # v2-0 adds the seven Listing Health ops (final shapes; 501 until their owner steps)
-    # v2-2 adds the XLSX sheet read
-    assert len(OPS) == 144
+    # v2-2 adds the XLSX sheet read and the two bulk drafts
+    assert len(OPS) == 146
 
 
 def test_error_codes_per_d2() -> None:
@@ -559,6 +563,9 @@ def test_error_codes_per_d2() -> None:
         "tenants_me_update": (E.STALE_VERSION,),
         "jobs_cancel": (E.IDEMPOTENCY_KEY_REUSED, E.INVALID_STATUS_TRANSITION),
         "imports_rows_retry": (E.IDEMPOTENCY_KEY_REUSED, E.INVALID_STATUS_TRANSITION),
+        # v2-2: nothing left to draft, or the import's own job still live
+        "imports_draft": (E.IDEMPOTENCY_KEY_REUSED, E.INVALID_STATUS_TRANSITION),
+        "listings_generate_batch": (E.IDEMPOTENCY_KEY_REUSED, E.INVALID_STATUS_TRANSITION),
         "marketplaces_callback": (E.OAUTH_STATE_INVALID,),
         "marketplaces_connect_confirm": (E.MARKETPLACE_ACCOUNT_CONFLICT, E.OAUTH_STATE_INVALID),
         "members_patch": (E.LAST_OWNER_REQUIRED,),
@@ -639,6 +646,8 @@ def test_error_codes_per_d2() -> None:
         "catalog_category_suggest",  # client feedback 11 Nov
         "listing_health_scans_create",  # v2-0: a paid judge call per scan (v2-3)
         "listing_health_scans_fix",  # v2-0: a paid propose_fix call (v2-5)
+        "imports_draft",  # v2-2: a bulk draft sends paid generations
+        "listings_generate_batch",  # v2-2
     }
     for op in OPS.values():
         codes = op.error_codes

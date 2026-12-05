@@ -68,7 +68,7 @@ from app.api.v1.schemas.auth import (
     TotpEnrollOut,
     TrustedDevicesOut,
 )
-from app.api.v1.schemas.batches import BatchAccepted, BatchResult
+from app.api.v1.schemas.batches import BatchAccepted, BatchDraftAccepted, BatchResult
 from app.api.v1.schemas.brand import BrandDocumentPage
 from app.api.v1.schemas.brand_profile import BrandProfileOut
 from app.api.v1.schemas.catalog import (
@@ -517,6 +517,14 @@ _SIZE_CHART_READ: Final = MappingProxyType(
 )
 # S22 D2: a marketplace that is not configured or is switched off (FLIPKART_ENABLED=false).
 _501: Final = MappingProxyType({501: (E.NOT_IMPLEMENTED,)})
+# v2-2: a bulk draft (one live run per tenant, the SI10 admission, 501 while switched off)
+_BULK_DRAFT: Final = MappingProxyType(
+    {
+        429: (E.RATE_LIMITED, E.BUDGET_EXCEEDED),
+        503: (E.AI_CREDIT_EXHAUSTED, E.AI_PROVIDER_KEY_INVALID),
+        501: (E.NOT_IMPLEMENTED,),
+    }
+)
 # DPP-1: the public challenge routes (a wrong code or burned challenge is 401; 501 under `off`)
 _MFA_PUBLIC: Final = MappingProxyType({401: (E.UNAUTHENTICATED,), 501: (E.NOT_IMPLEMENTED,)})
 # DPP-1: the bearer enrolment pair (403 when replacing without a fresh step-up; 501 under `off`)
@@ -1107,6 +1115,19 @@ _ROWS: Final[tuple[Operation, ...]] = (
               action=A.PRODUCT_IMPORT,
               extra_codes=MappingProxyType({422: (E.IMPORT_FAILED,), 429: (E.RATE_LIMITED,),
                                             **_501})),
+    # one live run per tenant (429 RATE_LIMITED) beside the SI10 admission; nothing to draft is
+    # 409 INVALID_STATUS_TRANSITION (B6)
+    Operation("imports_draft", "POST", "/imports/{import_id}/draft", 202, BatchDraftAccepted,
+              "imports", "Draft every product of an import; it keeps going after the page closes",
+              "v2-2", path_id="import_id", has_body=True, idempotency=True,
+              conflict_code=E.INVALID_STATUS_TRANSITION, action=A.LISTING_GENERATE,
+              extra_codes=_BULK_DRAFT),
+    Operation("listings_generate_batch", "POST", "/listings/generate/batch", 202,
+              BatchDraftAccepted, "listings",
+              "Draft many products in one call; it keeps going after the page closes", "v2-2",
+              has_body=True, body_ids=("product_ids[]",), idempotency=True,
+              conflict_code=E.INVALID_STATUS_TRANSITION, action=A.LISTING_GENERATE,
+              extra_codes=_BULK_DRAFT),
 )  # fmt: skip
 
 OPS: Final[Mapping[str, Operation]] = MappingProxyType({op.op_id: op for op in _ROWS})

@@ -128,6 +128,9 @@ _JSON_BODIES: dict[str, dict[str, Any]] = {
     # G1
     # v2-0: Listing Health (the fix body is optional, so it is not listed)
     "listing_health_scans_create": {"targets": [{"listing_id": ID}]},
+    # v2-2: bulk draft
+    "imports_draft": {"marketplaces": ["amazon"]},
+    "listings_generate_batch": {"product_ids": [ID], "marketplaces": ["amazon"]},
     "inbox_groups_answer": {
         "group": "t|missing_fact|facts.gender|503f4d45ede0",
         "task_ids": [ID],

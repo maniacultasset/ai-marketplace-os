@@ -17,11 +17,17 @@ from mkos_schemas.jobs import JobAccepted
 
 from app.api.errors import ApiError, NotImplementedYet
 from app.api.pagination import PageInfo, PageParams, encode_cursor
+from app.api.v1.admission import admission_error
 from app.api.v1.deps import IdempotencyKey, get_current_principal
+from app.api.v1.schemas.batches import BatchDraftAccepted, ImportDraftRequest
 from app.api.v1.schemas.imports import ImportRowPage, ImportRowStatus, SheetRead
 from app.api.v1.surface import OPS, route
+from app.core.config import get_settings
 from app.core.errors import ConflictError
+from app.core.flags import v2_feature_on
 from app.core.rbac import Principal
+from app.services.budget import BudgetExceededError, CreditPausedError
+from app.services.bulk_draft import request as bulk_draft
 from app.services.imports import reports, retry, sheet_read, upload
 from app.services.imports.csv_file import ImportFileError
 
@@ -112,3 +118,31 @@ async def imports_sheet_read(
     return SheetRead(
         sheets=converted.sheets, sheet=converted.sheet, csv=converted.csv.decode("utf-8")
     )
+
+
+@route(router, OPS["imports_draft"])
+async def imports_draft(
+    import_id: Annotated[UUID, PathParam()],
+    body: ImportDraftRequest,
+    idempotency_key: IdempotencyKey,
+    principal: CurrentPrincipal,
+    request: Request,
+) -> BatchDraftAccepted:
+    """Draft every product of the import on the given marketplaces, server-side: one call, and
+    the run keeps going after the page closes. 202 with the batch and its driver job; poll
+    `batch_url` at most once per 3 s. One run per brand at a time (429 RATE_LIMITED); nothing
+    left to draft is 409; 501 while bulk drafting is off for the brand."""
+    if not v2_feature_on("LISTING_HEALTH_ENABLED", principal.tenant_id, get_settings()):
+        raise NotImplementedYet("imports_draft")
+    try:
+        stored = await bulk_draft.accept_import_draft(
+            principal,
+            idempotency_key,
+            request.url.path,
+            import_id,
+            [m.value for m in body.marketplaces],
+            body.model_dump_json().encode(),
+        )
+    except (BudgetExceededError, CreditPausedError) as exc:
+        raise admission_error(exc) from None
+    return BatchDraftAccepted.model_validate(stored)
