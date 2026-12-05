@@ -8,8 +8,9 @@
 -- A succeeded row carries the report and its summary; the others may carry none.
 -- `job_run_id` is cleared, never kept dangling, when job retention deletes an old job
 -- (`SET NULL (job_run_id)`; the append-only guard, 07, allows exactly that one UPDATE).
--- `previous_scan_id` (TL:457) chains a listing's scans; it is DEFERRABLE because both purges
--- defer constraints and delete a chain in one statement.
+-- `previous_scan_id` (TL:457) chains a listing's scans. It is NOT deferrable (DATABASE.md §1: only
+-- the version pointers defer): both purges delete a whole chain in one DELETE, and a NO ACTION
+-- foreign key is checked at the end of that statement.
 CREATE TABLE public.health_scans (
   id uuid NOT NULL DEFAULT gen_random_uuid(),
   tenant_id uuid NOT NULL,
@@ -51,7 +52,7 @@ CREATE TABLE public.health_scans (
   CONSTRAINT fk_health_scans_snapshot_id FOREIGN KEY (tenant_id, snapshot_id)
     REFERENCES public.listing_snapshots (tenant_id, id),
   CONSTRAINT fk_health_scans_previous_scan_id FOREIGN KEY (tenant_id, previous_scan_id)
-    REFERENCES public.health_scans (tenant_id, id) DEFERRABLE INITIALLY IMMEDIATE,
+    REFERENCES public.health_scans (tenant_id, id),
   CONSTRAINT fk_health_scans_job_run_id FOREIGN KEY (tenant_id, job_run_id)
     REFERENCES public.job_runs (tenant_id, id) ON DELETE SET NULL (job_run_id),
   CONSTRAINT ck_health_scans_target CHECK (num_nonnulls(listing_version_id, snapshot_id) = 1),

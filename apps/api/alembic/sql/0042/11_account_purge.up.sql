@@ -70,7 +70,7 @@ BEGIN
   -- and the account they reference. A scan goes when it is of a doomed listing's draft or of one
   -- of the account's snapshots (a snapshot scan has no listing), and so does every scan chained
   -- after one of those (previous_scan_id), whatever its listing: the link cannot be nulled (07).
-  -- One DELETE takes a whole scan chain, and the deferred previous_scan_id lets it through. A fix
+  -- One DELETE takes a whole scan chain; the previous_scan_id check runs at the end of that statement. A fix
   -- goes when it is of a doomed listing or names a doomed scan (its scan FKs are not deferrable).
   WITH RECURSIVE doomed_scans (id) AS (
     SELECT h.id

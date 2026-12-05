@@ -2,7 +2,7 @@
 -- leaves it alone) with the five listing-health tables ahead of what they reference: results and
 -- issues before their scans, fixes before the scans and versions they name, scans before their
 -- snapshots, and all five before listing_issues, job_runs, listing_versions, listings and
--- marketplace_accounts. The scan chain (`previous_scan_id`) is deferred by the purge.
+-- marketplace_accounts. The scan chain (`previous_scan_id`) is deleted in one statement, so its check passes at statement end.
 CREATE OR REPLACE FUNCTION public.purge_tenant_order() RETURNS text[]
   LANGUAGE sql IMMUTABLE PARALLEL SAFE
 BEGIN ATOMIC

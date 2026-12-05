@@ -212,8 +212,6 @@ class HealthScan(TenantScoped, Base):
             ["tenant_id", "previous_scan_id"],
             ["health_scans.tenant_id", "health_scans.id"],
             name=conv("fk_health_scans_previous_scan_id"),
-            deferrable=True,
-            initially="IMMEDIATE",
         ),
         to_row("health_scans", "job_run_id", "job_runs", ondelete="SET NULL (job_run_id)"),
         Index(conv("ix_health_scans_listing"), "tenant_id", "listing_id", text("created_at DESC")),
