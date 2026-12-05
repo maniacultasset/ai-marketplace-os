@@ -93,8 +93,8 @@ def ratio_entry(limit_ok: bool) -> bytes:
     seed = _block(4_096, every=8)
 
     def zipped(run: int) -> tuple[bytes, zipfile.ZipInfo]:
-        data = zip_parts({**Book().parts(), "docProps/pad.xml": seed + b"a" * run})
-        info = zipfile.ZipFile(io.BytesIO(data)).getinfo("docProps/pad.xml")
+        data = zip_parts({**Book().parts(), "xl/media/pad.png": PNG + seed + b"a" * run})
+        info = zipfile.ZipFile(io.BytesIO(data)).getinfo("xl/media/pad.png")
         return data, info
 
     low, high = 0, 8 * MiB
@@ -171,7 +171,7 @@ def test_clean_excel_shaped_workbook_passes() -> None:
 @functools.cache
 def _over_total() -> bytes:
     # three entries of 22 MiB each, every one well under 100:1 and under its own role cap
-    return with_parts(**{f"docProps/pad{i}.xml": filler(22 * MiB) for i in range(3)})
+    return with_parts(**{f"xl/media/pad{i}.png": PNG + filler(22 * MiB) for i in range(3)})
 
 
 def test_total_inflation_over_64_mib_refused() -> None:
@@ -186,8 +186,8 @@ def test_total_inflation_guard_must_fail(monkeypatch: pytest.MonkeyPatch) -> Non
 
 def test_lying_declared_size_refused() -> None:
     # 65 MiB really inflated, declared as 1 KiB: the declared size is never trusted
-    data = with_parts(**{"docProps/pad.xml": filler(65 * MiB)})
-    assert refusal(lie_about_size(data, "docProps/pad.xml", 1_024)) in {
+    data = with_parts(**{"xl/media/pad.png": PNG + filler(65 * MiB)})
+    assert refusal(lie_about_size(data, "xl/media/pad.png", 1_024)) in {
         xlsx_guard.TOO_LARGE,
         xlsx_guard.RATIO,
         xlsx_guard.NOT_XLSX,
@@ -592,7 +592,7 @@ REFUSED_ALL: dict[str, Callable[[], bytes]] = {
     **REFUSED,
     "total": _over_total,
     "lying": lambda: lie_about_size(
-        with_parts(**{"docProps/pad.xml": filler(65 * MiB)}), "docProps/pad.xml", 1_024
+        with_parts(**{"xl/media/pad.png": PNG + filler(65 * MiB)}), "xl/media/pad.png", 1_024
     ),
     "sst-bytes": lambda: with_replaced(
         "xl/sharedStrings.xml", _sst_of_size(xlsx_guard.MAX_SHARED_STRINGS_BYTES + 1)

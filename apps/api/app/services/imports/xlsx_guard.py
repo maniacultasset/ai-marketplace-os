@@ -17,7 +17,9 @@ with a fixed message (never a part name or a cell):
   the worksheets and chart sheets, the shared strings and the styles, found by role through
   `[Content_Types].xml` and the workbook rels) under a name that does not end in `.xml`, and those parts over their caps: shared strings over
   `MAX_SHARED_STRINGS_BYTES` or `MAX_SHARED_STRINGS` `<si>` entries, styles over
-  `MAX_STYLES_BYTES`, a worksheet over `MAX_WORKSHEET_BYTES`;
+  `MAX_STYLES_BYTES`, a worksheet over `MAX_WORKSHEET_BYTES`, and every other scanned part
+  (`[Content_Types].xml`, every `.rels`, the workbook, `docProps/*`, the theme, anything else)
+  over `MAX_PART_BYTES`;
 - in a worksheet (any internal target of the workbook rels), counted while streaming with expat
   because openpyxl builds a whole `<row>` before the reader sees it: more than
   `MAX_SHEET_COLUMNS` `<c>` or `MAX_ROW_ELEMENTS` elements in one row, or more than
@@ -61,6 +63,9 @@ MAX_SHARED_STRINGS_BYTES: Final = 24 * MiB
 MAX_SHARED_STRINGS: Final = 1_000_000
 MAX_STYLES_BYTES: Final = 4 * MiB
 MAX_WORKSHEET_BYTES: Final = MAX_INFLATED_BYTES
+# every other scanned part: openpyxl parses the package parts whole (content types, rels, the
+# workbook, docProps/*, the theme), and real ones are a few KiB (round 1, F1/F5; D-15)
+MAX_PART_BYTES: Final = 1 * MiB
 # openpyxl builds a whole <row> (every element in it) before the reader sees the row, so the
 # guard counts them while streaming (round 1, F0/F3/F6)
 MAX_SHEET_COLUMNS: Final = 1_024
@@ -88,6 +93,7 @@ SST_BYTES: Final = "the XLSX shared strings are larger than 24 MiB"
 SST_COUNT: Final = f"the XLSX file has more than {MAX_SHARED_STRINGS:,} shared strings"
 STYLES_BYTES: Final = "the XLSX styles are larger than 4 MiB"
 SHEET_BYTES: Final = "an XLSX worksheet expands to more than 64 MiB"
+PART_BYTES: Final = "an XLSX package part expands to more than 1 MiB"
 ROW_CELLS: Final = f"an XLSX row has more than {MAX_SHEET_COLUMNS:,} cells"
 SHEET_CELLS: Final = f"the sheet has more than {MAX_SHEET_CELLS:,} cells"
 ROW_ELEMENTS: Final = f"an XLSX row has more than {MAX_ROW_ELEMENTS:,} elements"
@@ -111,6 +117,7 @@ MESSAGES: Final = frozenset(
         SST_COUNT,
         STYLES_BYTES,
         SHEET_BYTES,
+        PART_BYTES,
         ROW_CELLS,
         SHEET_CELLS,
         ROW_ELEMENTS,
@@ -360,7 +367,10 @@ class _Scanner:
         self.ratio_limit = MAX_RATIO * info.compress_size + RATIO_SLACK
         self.media = _is_media(self.name)
         self.text = _scanned(self.name)
+        # media count only toward the total; every other part is capped by its role
         self.cap, self.cap_message = MAX_INFLATED_BYTES, TOO_LARGE
+        if self.text:
+            self.cap, self.cap_message = MAX_PART_BYTES, PART_BYTES
         self.structure: _Structure | None = None
         if roles is not None:
             if self.name in roles.shared_strings:

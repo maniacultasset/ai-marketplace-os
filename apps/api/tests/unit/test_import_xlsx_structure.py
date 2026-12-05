@@ -290,3 +290,54 @@ def test_one_huge_cell_stays_under_the_memory_bound() -> None:
     peak, outcome = peak_of(_inline_text(_text(40_000_000)))
     assert outcome == xlsx_guard.LONG_TEXT
     assert peak <= PEAK, f"peak {peak / MiB:.0f} MiB"
+
+
+# ---- F1, F5: every part openpyxl may parse whole is capped at 1 MiB (D-15) ----
+
+PART = xlsx_guard.MAX_PART_BYTES
+SMALL_PARTS = [
+    "[Content_Types].xml",
+    "_rels/.rels",
+    "xl/_rels/workbook.xml.rels",
+    "xl/workbook.xml",
+    "docProps/core.xml",
+    "docProps/app.xml",
+    "docProps/custom.xml",
+    "xl/theme/theme1.xml",
+]
+
+
+def _padded(name: str, size: int) -> bytes:
+    """A workbook whose part `name` is exactly `size` bytes, padded with a random comment after
+    its root's start tag (so it stays well-formed and under 100:1)."""
+    parts = Book().parts()
+    base = parts.get(name, (XML_DECL + "<x></x>").encode())
+    cut = base.index(b">", base.index(b"?>") + 2) + 1
+    pad = size - len(base) - len(b"<!---->")
+    comment = b"<!--" + os.urandom(pad // 2 + 1).hex()[:pad].encode() + b"-->"
+    parts[name] = base[:cut] + comment + base[cut:]
+    assert len(parts[name]) == size
+    return zip_parts(parts)
+
+
+@pytest.mark.parametrize("name", SMALL_PARTS)
+def test_package_part_at_cap_passes_and_one_over_refused(name: str) -> None:
+    assert guard_message(_padded(name, PART)) is None
+    assert guard_message(_padded(name, PART + 1)) == xlsx_guard.PART_BYTES
+
+
+def test_part_cap_guard_must_fail(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(xlsx_guard, "MAX_PART_BYTES", 64 * MiB)
+    assert guard_message(_padded("docProps/core.xml", PART + 1)) is None
+
+
+@pytest.mark.parametrize("name", ["docProps/core.xml", "xl/workbook.xml"])
+def test_padded_package_part_stays_under_the_memory_bound(name: str) -> None:
+    # moved from repro test_r2: 3M small elements in core.xml peaked at 245 MiB, accepted
+    parts = Book().parts()
+    head = parts.get(name, (XML_DECL + "<x></x>").encode())
+    cut = head.index(b">", head.index(b"?>") + 2) + 1
+    parts[name] = head[:cut] + noisy("<x/>", 3_000_000).encode() + head[cut:]
+    peak, outcome = peak_of(zip_parts(parts))
+    assert outcome == xlsx_guard.PART_BYTES
+    assert peak <= PEAK, f"peak {peak / MiB:.0f} MiB"
