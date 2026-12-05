@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import json
 import uuid
+from collections import Counter
 from contextlib import asynccontextmanager
 from types import SimpleNamespace
 from typing import Any
@@ -16,12 +17,12 @@ from app.core.rbac import Principal
 from app.repositories.listings import ListingFacts
 from app.services.bulk_draft import budget as draft_budget
 from app.services.bulk_draft import driver
-from app.services.bulk_draft.driver import Tally, drive, refusal_bucket
+from app.services.bulk_draft.driver import Tally, drive, refusal_bucket, run_draft
 from app.services.bulk_draft.items import DraftItem
 from app.services.generation import ItemAccepted, ItemRefused
 from app.services.imports.runner import StaleAttempt
 from app.workers.errors import RetryableJobError
-from app.workers.registry import JobContext
+from app.workers.registry import JobContext, Outcome
 from mkos_schemas.codes import ErrorCode
 from mkos_schemas.enums import JobKind
 from sqlalchemy.exc import DBAPIError, IntegrityError
@@ -79,6 +80,9 @@ def world(monkeypatch: pytest.MonkeyPatch) -> World:
             return w.fence
 
     class _Listings:
+        async def statuses_for_pairs(self, pairs: Any) -> dict[Any, ListingFacts]:
+            return {p: w.listings[p] for p in pairs if p in w.listings}
+
         async def lock_pairs(self, pairs: Any) -> dict[Any, ListingFacts]:
             if w.fail_with is not None:
                 raise w.fail_with
@@ -193,7 +197,8 @@ async def test_a_lost_fence_raises_and_rolls_back(world: World) -> None:
 
 async def test_chunks_run_in_the_requesters_unit_of_work(world: World) -> None:
     await drive(CTX, OPERATOR, BATCH, items(150))
-    assert world.uow_users == [USER, USER]
+    # the sent-set read first is a plain tenant read; each chunk runs as the requester
+    assert world.uow_users == [None, USER, USER]
 
 
 async def test_empty_send_lists_skip_generation_but_write_progress(world: World) -> None:
@@ -276,3 +281,126 @@ def test_result_has_no_import_id_and_stays_small() -> None:
     result = tally.result(BATCH, 100, 20_000)
     assert "import_id" not in result
     assert len(json.dumps(result).encode()) < 4096
+
+
+# ---- fix round 1 (F32, F33; AC3, AC5; B3, B14): a retried attempt at the budget wall ----
+# A retried attempt (a transient error, a killed worker, a staff requeue) walks the same list
+# from chunk 0; the earlier attempt's sends sit in the tenant's budget, so the first allowance can
+# be 0. Before the fix the run reported `sent` plus `not_sent` above the item count, progress 0
+# and `partial`. Moved from the round's repro r1 tester.
+
+
+def _already_sent(w: World, run: list[DraftItem]) -> None:
+    """An earlier attempt sent `run`: each listing exists (now `generating`) and carries a
+    `listing_generate` job of this batch."""
+    for item in run:
+        listing = uuid.uuid4()
+        w.listings[(item.product_id, item.marketplace)] = ListingFacts(
+            listing, "generating", False, False
+        )
+        w.sent.add(listing)
+
+
+async def test_resume_at_the_wall_does_not_count_sent_items_as_not_sent(world: World) -> None:
+    run = items(300)
+    _already_sent(world, run[:200])  # attempt 1 sent chunks 0 and 1, then the worker died
+    world.stop = "budget"  # attempt 2: those 200 now price the brand to the wall
+    tally = await drive(CTX, OPERATOR, BATCH, run)
+    assert (tally.not_sent, tally.stopped_reason) == (100, "budget")
+    assert world.sent_requests == []
+
+
+async def test_chunks_sent_whole_ask_no_allowance(world: World) -> None:
+    run = items(250)
+    _already_sent(world, run)
+    world.stop = "budget"  # no room at all
+    tally = await drive(CTX, OPERATOR, BATCH, run)
+    assert (tally.not_sent, tally.stopped_reason) == (0, None)
+    assert world.sent_requests == []
+    assert [r["progress_pct"] for r in world.results] == [33, 66, 100]
+
+
+async def test_a_cut_counts_only_the_unsent_rest(world: World) -> None:
+    run = items(300)
+    _already_sent(world, run[200:])  # an earlier attempt sent the last chunk
+    world.allowances = [10_000, 50]
+    tally = await drive(CTX, OPERATOR, BATCH, run)
+    assert tally.sent_now == 150
+    assert (tally.not_sent, tally.stopped_reason) == (50, "budget")
+
+
+def _ctx() -> JobContext:
+    return JobContext(
+        CTX.job_run_id,
+        CTX.tenant_id,
+        CTX.kind,
+        CTX.request_id,
+        {"op": "import_draft", "batch_id": str(BATCH), "marketplaces": ["amazon"]},
+        attempt=2,
+    )
+
+
+@pytest.fixture
+def wired(world: World, monkeypatch: pytest.MonkeyPatch) -> list[DraftItem]:
+    """`run_draft` over the loop fakes: an `import_draft` job of `BATCH` whose requester is
+    `OPERATOR`, over 250 items."""
+    run = items(250)
+
+    class _Job:
+        entity_type = "import_draft"
+        entity_id = BATCH
+        tenant_id = CTX.tenant_id
+        created_by = OPERATOR.user_id
+
+    async def get_by_id(_job_id: Any) -> Any:
+        return _Job()
+
+    async def actor_for(*_a: Any) -> Any:
+        return OPERATOR
+
+    async def run_items(*_a: Any) -> Any:
+        return run, Counter()
+
+    fake_uow: Any = vars(driver)["tenant_uow"]  # the loop fakes' unit of work
+
+    @asynccontextmanager
+    async def uow(tenant: Any, *, user_id: Any = None) -> Any:
+        async with fake_uow(tenant, user_id=user_id) as inner:
+            inner.job_runs.get_by_id = get_by_id
+            yield inner
+
+    monkeypatch.setattr(driver, "tenant_uow", uow)
+    monkeypatch.setattr(driver, "actor_for", actor_for)
+    monkeypatch.setattr(driver, "_items", run_items)
+    monkeypatch.setattr(driver, "get_settings", lambda: None)
+    monkeypatch.setattr(driver, "v2_feature_on", lambda *_a: True)
+    return run
+
+
+async def test_resume_after_every_item_was_sent_settles_succeeded(
+    world: World, wired: list[DraftItem]
+) -> None:
+    """Attempt 1 committed every chunk and died before the job settled; attempt 2 finds no
+    room. The run settles `succeeded`, not `partial` with every item `not_sent`."""
+    _already_sent(world, wired)
+    world.stop = "budget"
+    outcome = await run_draft(_ctx())
+    result = outcome.result or {}
+    assert (result["sent"], result["not_sent"], result["progress_pct"]) == (250, 0, 100)
+    assert outcome.status == "succeeded", (outcome.status, result)
+
+
+async def test_not_sent_is_capped_at_the_items_the_batch_has_not_sent(
+    world: World, wired: list[DraftItem], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A slip in the loop's counting cannot report a fully sent run `partial`."""
+    _already_sent(world, wired)
+
+    async def over_count(*_a: Any) -> Tally:
+        return Tally(not_sent=len(wired), stopped_reason="budget")
+
+    monkeypatch.setattr(driver, "drive", over_count)
+    outcome: Outcome = await run_draft(_ctx())
+    result = outcome.result or {}
+    assert (result["sent"], result["not_sent"]) == (250, 0)
+    assert outcome.status == "succeeded"

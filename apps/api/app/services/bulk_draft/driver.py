@@ -12,8 +12,9 @@ AC4; B1-B4, B7, B14).
 3. The items, expanded once (the import's imported products, or the selection) to styles and
    marketplaces, in a stable order (B3).
 4. Each chunk of `CHUNK_ITEMS`:
-   1. `chunk_allowance` (B5): a refusal, or no room, stops the run; every item not yet sent is
-      `not_sent`, and `stopped_reason` says why.
+   1. `chunk_allowance` (B5): a refusal, or no room, stops the run; every item no attempt has
+      sent (re-read from the batch's sent set) is `not_sent`, and `stopped_reason` says why. A
+      chunk an earlier attempt sent whole asks no allowance (a retried attempt, B3).
    2. One transaction in the requester's unit of work (`user_id=created_by`, B7), so each send
       moves its listing as that user: the generate lock; the sent set (`listing_id`s of this
       batch's generations, B3); the chunk's listings locked `FOR UPDATE` in id order and each
@@ -27,7 +28,8 @@ AC4; B1-B4, B7, B14).
       (the attempt retries and resumes through the sent set); any other error is a bug and
       fails the job (B14).
 5. `succeeded` when nothing is left unsent, else `partial`; `sent` is re-read from the batch,
-   so a retried attempt reports the true total.
+   so a retried attempt reports the true total, and `not_sent` is capped at the items the batch
+   has not sent.
 
 `result_json` holds counts only (`batch_id`, `progress_pct`, `sent`, `skipped`, `not_sent`,
 `stopped_reason`), never an `import_id` (B8). Logs carry counts and ids only.
@@ -253,18 +255,59 @@ async def _send(
             tally.skipped[refusal_bucket(result.error)] += 1
 
 
+async def _sent_pairs(
+    ctx: JobContext, batch_id: uuid.UUID, items: Sequence[DraftItem]
+) -> set[tuple[uuid.UUID, str]]:
+    """The `(product_id, marketplace)` pairs of `items` an attempt of this batch already sent
+    (their listing is in the batch's sent set, B3), read in a short tenant unit of work."""
+    if not items:
+        return set()
+    try:
+        async with tenant_uow(ctx.tenant_id) as uow:
+            sent = await uow.job_runs.sent_in_batch(batch_id)
+            if not sent:
+                return set()
+            found: set[tuple[uuid.UUID, str]] = set()
+            for part in chunks(items):
+                rows = await uow.listings.statuses_for_pairs(
+                    [(i.product_id, i.marketplace) for i in part]
+                )
+                found.update(pair for pair, facts in rows.items() if facts.listing_id in sent)
+    except Exception as exc:
+        wrapped = _wrap(exc)
+        if wrapped is exc:
+            raise
+        raise wrapped from exc
+    return found
+
+
+async def _unsent(
+    ctx: JobContext, batch_id: uuid.UUID, parts: Sequence[Sequence[DraftItem]]
+) -> int:
+    """How many items of `parts` no attempt of this batch has sent (a stop's `not_sent`)."""
+    rest = [item for part in parts for item in part]
+    done = await _sent_pairs(ctx, batch_id, rest)
+    return sum(1 for item in rest if (item.product_id, item.marketplace) not in done)
+
+
 async def drive(
     ctx: JobContext, actor: Principal, batch_id: uuid.UUID, items: Sequence[DraftItem]
 ) -> Tally:
-    """T20: the chunk loop (module docstring, step 4)."""
+    """T20: the chunk loop (module docstring, step 4). A retried attempt reads the batch's sent
+    set first: a chunk an earlier attempt sent whole needs no allowance (it only writes progress),
+    and a stop counts as `not_sent` only the items no attempt has sent."""
     tally = Tally()
     parts = list(chunks(items))
+    done = await _sent_pairs(ctx, batch_id, items)
     for index, chunk in enumerate(parts):
-        allowance, stop = await draft_budget.chunk_allowance(ctx.tenant_id, datetime.now(UTC))
-        if stop is not None or allowance <= 0:
-            tally.stopped_reason = stop or "budget"
-            tally.not_sent += sum(len(c) for c in parts[index:])
-            break
+        whole = all((i.product_id, i.marketplace) in done for i in chunk)
+        allowance = 0
+        if not whole:
+            allowance, stop = await draft_budget.chunk_allowance(ctx.tenant_id, datetime.now(UTC))
+            if stop is not None or allowance <= 0:
+                tally.stopped_reason = stop or "budget"
+                tally.not_sent += await _unsent(ctx, batch_id, parts[index:])
+                break
         progress = (index + 1) * 100 // len(parts)
         try:
             cut = await _chunk(ctx, actor, batch_id, chunk, allowance, tally, progress)
@@ -276,7 +319,7 @@ async def drive(
                 raise
             raise wrapped from exc
         if cut:
-            tally.not_sent += sum(len(c) for c in parts[index + 1 :])
+            tally.not_sent += await _unsent(ctx, batch_id, parts[index + 1 :])
             break
     return tally
 
@@ -302,6 +345,9 @@ async def run_draft(ctx: JobContext) -> Outcome:
     tally.skipped.update(skipped)
     async with tenant_uow(ctx.tenant_id) as uow:
         sent = len(await uow.job_runs.sent_in_batch(batch_id))
+    # an item is sent, skipped or not sent, never two of them: `not_sent` never exceeds the items
+    # the batch has not sent, so a slip in the loop's counting cannot report a sent run `partial`
+    tally.not_sent = min(tally.not_sent, max(0, len(items) - sent))
     result = tally.result(batch_id, 100 if tally.not_sent == 0 else _progress(tally, items), sent)
     log.info(
         "bulk_draft.finished",
