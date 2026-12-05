@@ -35,7 +35,14 @@ from typing import Annotated, Final, Literal
 from urllib.parse import urlsplit
 from uuid import UUID
 
-from pydantic import AwareDatetime, Field, SecretStr, ValidationError, field_validator
+from pydantic import (
+    AwareDatetime,
+    BeforeValidator,
+    Field,
+    SecretStr,
+    ValidationError,
+    field_validator,
+)
 from pydantic_settings import BaseSettings, NoDecode, SettingsConfigDict
 
 from app.core.model_prices import EMBEDDING_PRICE_USD_PER_MTOK, is_usable_openai_key
@@ -58,12 +65,28 @@ OPENROUTER_BASE_URL: Final = "https://openrouter.ai/api/v1"
 # SI14 (the India-route seam, D13): each model purpose may take its own gateway; unset means
 # `LLM_GATEWAY`. `classify` rides the vision route and `columns` the generation route.
 LlmPurpose = Literal["generation", "vision", "embedding", "classify", "columns"]
-# V2 (v2-0 M1-02): a V2 switch's value. `pilot` is on only for the tenants in
-# `V2_PILOT_TENANT_IDS`; every gate asks `app.core.flags.v2_feature_on`, never the setting itself.
-V2SwitchValue = Literal["off", "pilot", "on"]
 _V2_SWITCH_SPELLINGS: Final[Mapping[str, str]] = MappingProxyType(
     {"off": "off", "pilot": "pilot", "on": "on", "false": "off", "true": "on"}
 )
+
+
+def _v2_spelling(value: object) -> object:
+    """A V2 switch's spelling: trimmed and case-folded, `true`/`false` map to `on`/`off`, anything
+    else is refused. deploy.sh and prod.env commit the switches as `true`/`false`."""
+    if isinstance(value, bool):
+        return "on" if value else "off"
+    if isinstance(value, str):
+        spelled = _V2_SWITCH_SPELLINGS.get(value.strip().lower())
+        if spelled is None:
+            raise ValueError("must be off, pilot or on (true and false also parse)")
+        return spelled
+    return value
+
+
+# V2 (v2-0 M1-02): a V2 switch's value. `pilot` is on only for the tenants in
+# `V2_PILOT_TENANT_IDS`; every gate asks `app.core.flags.v2_feature_on`, never the setting itself.
+# The spelling rule rides on the type, so every switch field typed `V2SwitchValue` gets it.
+V2SwitchValue = Annotated[Literal["off", "pilot", "on"], BeforeValidator(_v2_spelling)]
 LLM_PURPOSES: Final[tuple[LlmPurpose, ...]] = (
     "generation",
     "vision",
@@ -439,19 +462,6 @@ class Settings(BaseSettings):
         # `AMAZON_APP_ID=`: blank means unset.
         if isinstance(value, str) and not value.strip():
             return None
-        return value
-
-    @field_validator("listing_health_enabled", mode="before")
-    @classmethod
-    def _v2_switch_value(cls, value: object) -> object:
-        # Trimmed and case-folded; the V1 bool spelling maps to on/off; anything else is refused.
-        if isinstance(value, bool):
-            return "on" if value else "off"
-        if isinstance(value, str):
-            spelled = _V2_SWITCH_SPELLINGS.get(value.strip().lower())
-            if spelled is None:
-                raise ValueError("must be off, pilot or on (true and false also parse)")
-            return spelled
         return value
 
     @field_validator("v2_pilot_tenant_ids", mode="before")
