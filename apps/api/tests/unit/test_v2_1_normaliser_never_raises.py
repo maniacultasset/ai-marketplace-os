@@ -7,9 +7,7 @@ error can change the V1 read.
 - `AmazonAdapter.get_listing(with_snapshot=True)`: if the normaliser raises anyway, the snapshot
   is None, one `snapshot.normalise_failed` warning is logged (the listing id and the error class
   only, never the SKU),
-  and the read is the V1 read.
-
-Moved from docs/plans/v2-1/repro/test_normaliser_never_raises_repro.py."""
+  and the read is the V1 read."""
 
 from __future__ import annotations
 
