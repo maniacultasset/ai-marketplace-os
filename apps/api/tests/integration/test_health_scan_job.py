@@ -270,3 +270,17 @@ async def test_weak_title_mirrors_one_warning_with_health_content_weak(
         [listing],
     ).fetchall()
     assert inbox == [("warning", "HEALTH_CONTENT_WEAK", "content.title")]
+
+
+async def test_target_gone_fails_not_found_with_no_row(
+    jobs_db: JobWorld, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    """A snapshot id that names no row (gone, or never this tenant's): the job ends `failed`
+    `NOT_FOUND`; the FK refuses the terminal row inside its savepoint, so no row is written and
+    the terminal transaction still commits (no `job.persist_error`)."""
+    switch(monkeypatch)
+    job, scan_id = await enqueue_scan(jobs_db.tenant("acme"), snapshot=uuid.uuid4())
+    await run_job(job)
+    assert _job(jobs_db, job)[:3] == ("failed", "NOT_FOUND", Decimal("0"))
+    assert _scan(jobs_db, scan_id) is None
+    assert "job.persist_error" not in caplog.text

@@ -3,7 +3,7 @@
 /listing-health/scans/{id}` returns the stub's report (no `agent_runs`) and history lists it; a
 second request within 24 h is reused (cost 0, no seam call); `[hard-gate]` gives band `critical`
 and its Critical T06 issue in the Inbox as an `UNSUPPORTED_CLAIM` error. The draft leg waits for
-the 3.1.0 mapper (DEVIATIONS DV2); the gate-draft leg is M5-01's."""
+the 3.1.0 contract mapper; the gate-draft leg is M5-01's."""
 
 from __future__ import annotations
 

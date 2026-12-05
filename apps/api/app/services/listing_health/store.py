@@ -2,11 +2,11 @@
 
 - `input_digest(request)`: sha256 of the request's canonical JSON (sorted keys, no whitespace)
   without `request_id` and `as_of` (the evaluation clock moves on every call; reuse is bounded
-  to `DIGEST_REUSE_S` instead, v2-3 DEVIATIONS DV7), so a re-scan of an unchanged target with unchanged definitions gives the
+  to `DIGEST_REUSE_S` instead), so a re-scan of an unchanged target with unchanged definitions gives the
   same digest and reuses the stored scan for `DIGEST_REUSE_S` (D11: the ref ids are included, so
   reuse hits only a re-scan of the same target).
 - `store_report(uow, target, report, ...)`: one transaction (the job's fenced terminal one,
-  `Outcome.persist`; v2-3 DEVIATIONS DV4), append-only:
+  `Outcome.persist`, as v2-0's scan body writes its row), append-only:
   1. replay guard: a row for the scan id already there -> nothing is written (False). The
      insert's ON CONFLICT cannot be the guard (it returns the id either way); a racing
      duplicate is stopped by `UNIQUE (tenant_id, job_run_id)` and the results' unique key,

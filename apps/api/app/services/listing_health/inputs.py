@@ -19,8 +19,8 @@ stored content (the category's rules run on a placeholder listing that is never 
 the content is not complete enough or the rules cannot run, so those checks are `no_data`, D13)
 and the product type schema check of its raw attributes (None when no PTD is stored).
 
-The draft half (`draft_scan_inputs`) waits for the 3.1.0 mapper `health_listing_from_canonical`
-(v2-3 DEVIATIONS DV2).
+The draft half (`draft_scan_inputs`) waits for the 3.1.0 contract mapper
+`health_listing_from_canonical`, which is not in the contracts package yet.
 """
 
 from __future__ import annotations

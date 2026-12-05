@@ -363,6 +363,17 @@ class HealthScanRepository(TenantScopedRepository[HealthScan]):
             error_code=None if job.status in LIVE_JOB else job.error_code,
         )
 
+    async def queued_at(self, job_ids: Sequence[UUID]) -> dict[UUID, datetime]:
+        """When each scan job was queued (the scan's `created_at` in the API), one query; a job
+        removed by retention is simply absent."""
+        wanted = sorted({j for j in job_ids if isinstance(j, UUID)})
+        if not wanted:
+            return {}
+        stmt = (
+            self._jobs().where(JobRun.id.in_(wanted)).with_only_columns(JobRun.id, JobRun.queued_at)
+        )
+        return {row[0]: row[1] for row in (await self.db.execute(stmt)).all()}
+
     async def reusable(
         self, input_digest: bytes, checks_version: int, since: datetime
     ) -> HealthScan | None:

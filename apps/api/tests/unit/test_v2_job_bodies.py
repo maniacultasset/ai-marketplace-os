@@ -5,7 +5,7 @@ through `add_finished` (in the wrapper's fenced terminal transaction); it never 
 pipeline, never reserves budget, and never updates a row; a bad payload fails the job, never
 retried; a replay returns the same outcome. v2-3 replaced the v2-0 "no seam" pin: the body now
 reaches the pipeline only through `health_seam` (the switch-on paths are
-`test_health_scan_body.py` and the DB tests)."""
+`tests/integration/test_health_scan_job.py`)."""
 
 from __future__ import annotations
 

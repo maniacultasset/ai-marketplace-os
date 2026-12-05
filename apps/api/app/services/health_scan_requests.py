@@ -119,7 +119,7 @@ def _summary(view: ScanView) -> dict[str, Any]:
     return out
 
 
-def _row_view(row: Any) -> ScanView:
+def _row_view(row: Any, asked: datetime | None) -> ScanView:
     return ScanView(
         id=row.id,
         status=row.status,
@@ -127,7 +127,7 @@ def _row_view(row: Any) -> ScanView:
         listing_id=row.listing_id,
         listing_version_id=row.listing_version_id,
         snapshot_id=row.snapshot_id,
-        created_at=row.created_at,
+        created_at=asked or row.created_at,
         finished_at=row.created_at,
         row=row,
         error_code=None,
@@ -161,4 +161,6 @@ async def page(
         rows, more = await uow.health_scans.page(
             listing_id=listing_id, snapshot_id=snapshot_id, after=after, limit=limit
         )
-    return [_summary(_row_view(row)) for row in rows], more
+        asked = await uow.health_scans.queued_at([r.job_run_id for r in rows if r.job_run_id])
+    views = [_row_view(row, asked.get(row.job_run_id) if row.job_run_id else None) for row in rows]
+    return [_summary(view) for view in views], more

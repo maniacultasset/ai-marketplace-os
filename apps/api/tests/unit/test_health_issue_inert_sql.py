@@ -50,3 +50,30 @@ async def test_home_newest_open_errors_leaves_health_out() -> None:
     session = _Capture()
     await HomeIssueReads(session, TENANT).newest_open_errors([(uuid.uuid4(), None)])  # type: ignore[arg-type]
     assert "listing_issues.source NOT IN ('health')" in _sql(session.statements[0])
+
+
+def test_resolution_planner_never_takes_a_health_row() -> None:
+    """v2-3 (AC11): an open health ERROR gets no lane, so no resolution run, auto-fix or question
+    is planned for it (the planner's own copy of the inert set equals the repository's)."""
+    from app.services.resolution.plan import INERT_SOURCES, IssueView, PlanContext, label
+
+    assert INERT_SOURCES == INERT_ISSUE_SOURCES
+    view = IssueView(
+        id=uuid.uuid4(),
+        source="health",
+        field_path="content.title",
+        error_code="UNSUPPORTED_CLAIM",
+        error_class="content_error",
+        severity="error",
+    )
+    ctx = PlanContext(ai_allowed=True, auto_fix_enabled=True)
+    assert label(view, ctx) is None
+    rules = IssueView(
+        id=uuid.uuid4(),
+        source="rules_engine",
+        field_path="content.title",
+        error_code="UNSUPPORTED_CLAIM",
+        error_class="content_error",
+        severity="error",
+    )
+    assert label(rules, ctx) is not None  # the same row from a V1 source is planned

@@ -4,15 +4,14 @@
   `health_scan` entity, whose `entity_id` is the scan id drawn when the scan was asked for.
   Payload `{scan_id, listing_version_id | snapshot_id, reason}`. The scan has no row until this
   body ends: every outcome is exactly one `add_finished` insert, made by the outcome's `persist`
-  in the wrapper's fenced terminal transaction (so a reaped attempt writes nothing; v2-3
-  DEVIATIONS DV4). In order:
+  in the wrapper's fenced terminal transaction (so a reaped attempt writes nothing). In order:
   1. replay: the scan's row already exists -> the same outcome, nothing written;
   2. switch: Listing Health off for the job's tenant (`v2_feature_on`) -> `unavailable`, no
      reservation, no seam call;
   3. target: a snapshot loads through `inputs.snapshot_scan_inputs` (its rules view, schema
      items and findings); gone -> `failed` `NOT_FOUND` (no row when the FK refuses it); no
      category or no loaded definitions -> `failed` `CATEGORY_NOT_MAPPED`. A draft waits for the
-     3.1.0 mapper and ends `unavailable` (log `health_scan.draft_unbuilt`; DEVIATIONS DV2);
+     3.1.0 contract mapper and ends `unavailable` (log `health_scan.draft_unbuilt`);
   4. reuse: a `succeeded` scan of the same input digest and definitions in the last 24 h is
      copied at no cost (`health_scan.reused`), no reservation, no seam call;
   5. reserve `HEALTH_SCAN_RESERVATION_USD` under the scan caps (`HealthScanLimits`) and the
@@ -360,16 +359,17 @@ async def _evaluate(
     trusted: HealthReport = checked
 
     async def persist(terminal: TenantUnitOfWork) -> None:
-        await store_report(
+        stored = await store_report(
             terminal, target, trusted, digest=digest, cost_usd=cost, found=found, mirror=mirror
         )
+        log.info(
+            "health_scan.stored",
+            scan_id=str(target.scan_id),
+            job_run_id=str(ctx.job_run_id),
+            band=trusted.band,
+            written=stored,
+        )
 
-    log.info(
-        "health_scan.stored",
-        scan_id=str(target.scan_id),
-        job_run_id=str(ctx.job_run_id),
-        band=trusted.band,
-    )
     return Outcome(
         "succeeded",
         {"status": SUCCEEDED, "scan_id": str(target.scan_id)},
