@@ -1,0 +1,102 @@
+"""Independent attacks on the XLSX guard and reader (v2-2 T2-T4; AC7, AC9, AC11, B13).
+
+Cases the implementer's files do not cover: other zip compression methods, row and cell
+references that disagree or are missing, a duration and an overflowing number read through the
+whole reader, and refusal messages that must never echo the cell. Fixtures are built in memory.
+"""
+
+from __future__ import annotations
+
+import zipfile
+
+import pytest
+from app.services.imports.csv_file import ImportFileError, iter_rows
+from app.services.imports.xlsx_cells import DURATION
+from app.services.imports.xlsx_file import xlsx_to_csv
+from app.services.imports.xlsx_guard import DTD, RATIO, check_container
+from tests.support.xlsx_books import MAIN_NS, STYLES, XML_DECL, Book, Sheet, cell_xml, zip_parts
+
+COMPRESSIONS = [zipfile.ZIP_BZIP2, zipfile.ZIP_LZMA]
+
+
+def _message(error: pytest.ExceptionInfo[ImportFileError]) -> tuple[str, str]:
+    item = error.value.report.errors[0]
+    return item.field, item.message
+
+
+@pytest.mark.parametrize("compression", COMPRESSIONS)
+def test_other_compression_methods_read_clean_books(compression: int) -> None:
+    assert xlsx_to_csv(zip_parts(Book().parts(), compression)).csv == b"a\r\n"
+
+
+@pytest.mark.parametrize("compression", COMPRESSIONS)
+def test_other_compression_methods_still_get_the_dtd_scan(compression: int) -> None:
+    parts = Book().parts()
+    parts["xl/worksheets/sheet1.xml"] = (
+        XML_DECL + f'<!DOCTYPE x [<!ENTITY a "b">]><worksheet xmlns="{MAIN_NS}"><sheetData/>'
+        "</worksheet>"
+    ).encode()
+    with pytest.raises(ImportFileError) as error:
+        check_container(zip_parts(parts, compression))
+    assert _message(error) == ("file.row", DTD)
+
+
+@pytest.mark.parametrize("compression", COMPRESSIONS)
+def test_other_compression_methods_still_get_the_ratio_cap(compression: int) -> None:
+    parts = Book().parts()
+    parts["docProps/pad.xml"] = b"<a>" + b" " * (4 * 1024 * 1024) + b"</a>"
+    with pytest.raises(ImportFileError) as error:
+        check_container(zip_parts(parts, compression))
+    assert _message(error) == ("file.row", RATIO)
+
+
+def test_row_reference_wins_over_a_disagreeing_cell_reference() -> None:
+    # row r=2 holding a cell that claims A7: the record lands on sheet row 2
+    data = (
+        f'<sheetData><row r="1">{cell_xml(1, 1, "sku")}</row>'
+        f'<row r="2">{cell_xml(7, 1, "S-1")}</row></sheetData>'
+    )
+    converted = xlsx_to_csv(Book(sheets=[Sheet("S", data)]).build())
+    assert converted.csv == b"sku\r\nS-1\r\n"
+    rows = list(iter_rows(converted.csv))
+    assert [(row.row_number, row.cells) for row in rows] == [(2, {"sku": "S-1"})]
+
+
+def test_rows_and_cells_without_references_are_sequential() -> None:
+    inline = '<c t="inlineStr"><is><t>{}</t></is></c>'
+    data = (
+        "<sheetData>"
+        f"<row>{inline.format('sku')}{inline.format('title')}</row>"
+        f"<row>{inline.format('S-1')}{inline.format('Kurta')}</row>"
+        "</sheetData>"
+    )
+    converted = xlsx_to_csv(Book(sheets=[Sheet("S", data)]).build())
+    assert converted.csv == b"sku,title\r\nS-1,Kurta\r\n"
+
+
+def test_overflowing_number_reads_as_infinity_not_a_blank() -> None:
+    data = '<sheetData><row r="1"><c r="A1"><v>1E+400</v></c><c r="B1"><v>-1E+400</v></c></row></sheetData>'
+    assert xlsx_to_csv(Book(sheets=[Sheet("S", data)]).build()).csv == b"Infinity,-Infinity\r\n"
+
+
+def test_duration_cell_refuses_without_echoing_the_value() -> None:
+    styles = STYLES.replace('formatCode="yyyy-mm-dd hh:mm:ss"', 'formatCode="[h]:mm:ss"')
+    parts = Book(
+        sheets=[
+            Sheet("S", '<sheetData><row r="1"><c r="A1" s="5"><v>1.75</v></c></row></sheetData>')
+        ]
+    ).parts()
+    parts["xl/styles.xml"] = styles.encode()
+    with pytest.raises(ImportFileError) as error:
+        xlsx_to_csv(zip_parts(parts))
+    field, message = _message(error)
+    assert (field, message) == ("file.row", DURATION)
+    assert "1.75" not in message and "42:00" not in message
+
+
+def test_unknown_sheet_refusal_never_echoes_the_requested_name() -> None:
+    with pytest.raises(ImportFileError) as error:
+        xlsx_to_csv(Book().build(), sheet="<script>secret</script>")
+    field, message = _message(error)
+    assert field == "request"
+    assert "secret" not in message and "script" not in message
