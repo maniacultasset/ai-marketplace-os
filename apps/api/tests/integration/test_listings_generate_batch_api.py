@@ -25,6 +25,7 @@ from .bulk_draft_support import (
     written,
 )
 from .conftest import LOCAL_HOSTS
+from .family_support import family
 from .imports_support import headers, imports_db
 from .jobs_support import JobWorld, bad_token
 
@@ -163,8 +164,13 @@ async def test_variants_draft_their_style_once(
     imports_db: JobWorld, api: httpx.AsyncClient, draft_on: None
 ) -> None:
     tenant = imports_db.tenant("acme")
-    style = f.product(imports_db.conn, tenant, "style", category="ethnic_wear_kurta_sets")
-    children = [f.product(imports_db.conn, tenant, "child", parent=style) for _ in range(3)]
+    # a complete family (one available matrix cell per child, the style's category), so the
+    # 0004 variant guard and the deferred matrix check accept it
+    _style, family_children = family(
+        imports_db.conn, tenant, f"KURTA-{uuid.uuid4().hex[:6]}", sizes=("s", "m", "l"),
+        colours=("maroon",), category="ethnic_wear_kurta_sets",
+    )  # fmt: skip
+    children = list(family_children.values())
     response = await post(api, imports_db, children)
     assert response.status_code == 202, response.text
     assert response.json()["item_count"] == 1

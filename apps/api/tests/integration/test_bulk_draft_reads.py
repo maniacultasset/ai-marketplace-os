@@ -21,6 +21,7 @@ from app.repositories.uow import tenant_uow
 
 from . import factories as f
 from .conftest import LOCAL_HOSTS
+from .family_support import family
 from .imports_support import csv_bytes, import_fixture, imports_db, row, run_job
 from .jobs_support import JobWorld, insert_job
 
@@ -94,8 +95,10 @@ async def test_selection_facts_drop_a_foreign_id(
 
 async def test_a_variant_brings_its_style(imports_db: JobWorld) -> None:
     tenant = imports_db.tenant("acme")
-    style = f.product(imports_db.conn, tenant, "style")
-    child = f.product(imports_db.conn, tenant, "child", parent=style)
+    style, children = family(
+        imports_db.conn, tenant, f"TEE-{uuid.uuid4().hex[:6]}", sizes=("s",), colours=("maroon",)
+    )
+    child = next(iter(children.values()))
     async with tenant_uow(tenant) as uow:
         found = await uow.products.draft_facts_for_ids([child])
     assert {p.id: p.parent_product_id for p in found} == {child: style, style: None}
