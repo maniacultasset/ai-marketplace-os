@@ -23,13 +23,14 @@ from dataclasses import dataclass
 from datetime import datetime
 from typing import Any, Final, Literal
 
-from sqlalchemy import func, literal, null, select, tuple_, update
+from sqlalchemy import and_, func, literal, null, select, tuple_, update
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.exc import DBAPIError, IntegrityError
 
+from app.core.logging import get_logger
 from app.db.guard import TENANT_INFO_KEY, CrossTenantQueryError
 from app.db.integrity import map_db_error, to_conflict
-from app.db.models.listings import ListingItem
+from app.db.models.listings import Listing, ListingItem
 from app.db.models.ops import ListingSubmission, PublishFieldResult
 from app.repositories.base import TenantScopedRepository
 from app.repositories.listings import db_values, job_actor
@@ -38,6 +39,9 @@ PAGE_LIMIT_MAX: Final = 200
 TERMINAL_OUTCOMES: Final = frozenset(
     {"partially_accepted", "rejected", "error", "live", "superseded"}
 )
+
+
+_log = get_logger(__name__)
 
 
 @dataclass(frozen=True, slots=True)
@@ -428,6 +432,42 @@ class NewItem:
 
 class ListingItemRepository(TenantScopedRepository[ListingItem]):
     model = ListingItem
+
+    async def listing_ids_by_sku(
+        self, account_id: uuid.UUID, skus: Sequence[str]
+    ) -> dict[str, uuid.UUID]:
+        """v2-1 T18: the Kuinn listing each seller SKU belongs to on the account (non-archived
+        listings only). When one SKU is on two listings of the account, the most recently
+        published wins (`last_published_at DESC NULLS LAST, id`); a tie is logged with counts
+        only."""
+        if not isinstance(account_id, uuid.UUID):
+            raise ValueError("account_id must be a UUID")
+        wanted = sorted({sku for sku in skus if isinstance(sku, str)})
+        if not wanted:
+            return {}
+        item, listing = ListingItem, Listing
+        stmt = self._scoped_read(
+            select(item.seller_sku, listing.id)
+            .join(listing, and_(listing.id == item.listing_id, listing.tenant_id == item.tenant_id))
+            .where(
+                self._criterion_for(item),
+                self._criterion_for(listing),
+                listing.marketplace_account_id == account_id,
+                listing.archived_at.is_(None),
+                item.seller_sku.in_(wanted),
+            )
+            .order_by(item.seller_sku, listing.last_published_at.desc().nulls_last(), listing.id)
+        )
+        out: dict[str, uuid.UUID] = {}
+        shared = 0
+        for sku, listing_id in (await self.db.execute(stmt)).all():
+            if sku in out:
+                shared += int(out[sku] != listing_id)
+                continue
+            out[sku] = listing_id
+        if shared:
+            _log.info("listing_items.sku_on_two_listings", skus=len(out), shared=shared)
+        return out
 
     async def upsert_for_submission(
         self, listing_id: uuid.UUID, marketplace: str, items: Sequence[NewItem]

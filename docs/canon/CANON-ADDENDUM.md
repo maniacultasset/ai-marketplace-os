@@ -446,11 +446,11 @@ Deleted members, never to reappear: `LOADING_CONTEXT`, `RETRIEVING_BRAND`, `GENE
 - a CSV row that fails a rules/catalog lookup, i.e. `CATEGORY_NOT_MAPPED` → `source=ErrorSource.RULES_ENGINE` (`"rules_engine"`)
 The CSV intro sentence becomes: "a failed import row writes `error_report_json` carrying `source="schema"` (row shape) or `source="rules_engine"` (category/rule lookup)". The literal `"rules"` is forbidden in code, fixtures and prose.
 
-`validation_runs.source` CHECK carries ALL SEVEN ErrorSource values, not five:
+`validation_runs.source` CHECK carries EVERY ErrorSource value, not five (seven at 1.0.0; nine since contract 3.0.0 and migration 0042 added `health` and `monitor`, a recorded out-of-window MAJOR, user via chat 2026-12-05, v2-0 CODE-PLAN A2, A11):
 ```sql
   source TEXT NOT NULL CHECK (source IN
     ('schema','rules_engine','vision_model','ai_model','amazon_adapter',
-     'flipkart_adapter','system'))
+     'flipkart_adapter','system','health','monitor'))
 ```
 `ai_model` and `system` are restored — a generation-model failure and a handler failure both need a validation_runs row, and dropping them reproduces exactly the `source="api"` 500 the canon was written to end.
 

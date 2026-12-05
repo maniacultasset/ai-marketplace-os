@@ -129,9 +129,10 @@ def test_codes_match_sources() -> None:
         | canon_sources.ba_api_codes()
         | DPP_1_CODES
         | SI10_CODES
+        | V2_CODES
     )
     assert {m.name for m in ErrorCode} == expected
-    assert len(ErrorCode) == 81
+    assert len(ErrorCode) == 88
 
 
 # 2.0.0 (DPP-1, ADR-0021; Tech Lead OK 2026-10-27): the two step-up and enrolment refusals (403).
@@ -317,3 +318,44 @@ def test_codes_values_are_upper_snake() -> None:
     pat = re.compile(r"^[A-Z][A-Z0-9_]{2,63}$")
     for m in ErrorCode:
         assert pat.match(m.value), m.value
+
+
+# 3.0.0 (V2 foundation, v2-0 T4a; user via chat 2026-12-05, a recorded out-of-window MAJOR
+# exception): every V2 code is added here, so no later V2 step adds its own.
+V2_CODES = frozenset(
+    {
+        "LISTING_SUPPRESSED",
+        "CONTENT_DRIFT",
+        "HEALTH_SCORE_DROP",
+        "HEALTH_CONTENT_WEAK",
+        "FIX_VERIFY_FAILED",
+        "LISTING_NOT_IN_KUINN",
+        "LISTING_NOT_BUYABLE",
+    }
+)
+
+# The meta of each code, from the step plan that first emits it (v2-3 T3, v2-4 T1, v2-5 T3).
+_V2_META = {
+    "LISTING_SUPPRESSED": ("compliance_error", "ai_correct", None),
+    "CONTENT_DRIFT": ("content_error", "ai_correct", None),
+    "HEALTH_SCORE_DROP": ("content_error", "ai_correct", None),
+    "LISTING_NOT_BUYABLE": ("compliance_error", "ai_correct", None),
+    "HEALTH_CONTENT_WEAK": ("content_error", "ai_correct", None),
+    "FIX_VERIFY_FAILED": ("marketplace_technical", "ai_correct", None),
+    "LISTING_NOT_IN_KUINN": (None, "user_action", None),
+}
+
+
+def test_v2_codes_are_listed_with_meta() -> None:
+    assert set(_V2_META) == V2_CODES
+    for name, meta in _V2_META.items():
+        code = ErrorCode(name)
+        assert code.name == name
+        assert _meta_tuple(ERROR_CODE_META[code]) == meta, name
+
+
+def test_v2_listing_issue_codes_never_block_as_seller_action() -> None:
+    # v2-3 AC11 and v2-4 AC8: the publish gate (sql/0004/09_publish_gate) fires on `user_action`,
+    # so no V2 code a listing issue carries is `user_action`. LISTING_NOT_IN_KUINN is an API 409.
+    for name in V2_CODES - {"LISTING_NOT_IN_KUINN"}:
+        assert ERROR_CODE_META[ErrorCode(name)].retry_class is not RetryClass.USER_ACTION, name

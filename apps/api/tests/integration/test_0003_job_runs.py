@@ -250,6 +250,9 @@ def test_job_runs_queue_trigger(db: Conn, seed: Seed) -> None:
         "bulk_import": "default",
         "image_compliance": "default",
         "brand_embed": "default",
+        # V2 (0042/13): the scan kinds run on their own queue
+        "health_scan": "scan",
+        "monitor_pass": "scan",
     }
     assert set(expected) == {k.value for k in JobKind}
     for kind, queue in expected.items():

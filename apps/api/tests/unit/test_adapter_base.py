@@ -116,7 +116,7 @@ def test_adapter_abc_requires_preview() -> None:
     assert "preview" in MarketplaceAdapter.__abstractmethods__
 
     class NoPreview(MarketplaceAdapter):
-        async def get_listing(self, seller_sku, *, listing_id=None):  # type: ignore[no-untyped-def]
+        async def get_listing(self, seller_sku, *, listing_id=None, with_snapshot=False):  # type: ignore[no-untyped-def]
             raise NotImplementedError
 
         async def create_listing(self, item):  # type: ignore[no-untyped-def]

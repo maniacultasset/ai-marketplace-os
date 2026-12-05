@@ -592,3 +592,101 @@ def listing_repair(conn: Conn, tenant_id: UUID, listing_id: UUID, **columns: Any
     if values["value_json"] is not None:
         values["value_json"] = Jsonb(values["value_json"])
     return insert(conn, "listing_repairs", **values)  # type: ignore[no-any-return]
+
+
+# ---- 0042 (V2 listing health) ----
+
+
+def listing_snapshot(
+    conn: Conn, tenant_id: UUID, marketplace_account_id: UUID, **columns: Any
+) -> UUID:
+    """A `status_sync` snapshot of a fresh SKU on the account (in its marketplace), not in Kuinn
+    unless `listing_id` is given."""
+    n = _next()
+    found = conn.execute(
+        "SELECT marketplace FROM marketplace_accounts WHERE id = %s", (marketplace_account_id,)
+    ).fetchone()
+    defaults: dict[str, Any] = {
+        "tenant_id": tenant_id,
+        "marketplace_account_id": marketplace_account_id,
+        "marketplace": found[0] if found else "amazon",
+        "seller_sku": f"SKU-{n}",
+        "origin": "status_sync",
+        "content": {"title": f"Snapshot {n}"},
+        "content_digest": n.to_bytes(32, "big"),
+        "fetched_at": "2026-12-07T10:00:00+05:30",
+    }
+    return insert(conn, "listing_snapshots", **{**defaults, **columns})  # type: ignore[no-any-return]
+
+
+def health_scan(conn: Conn, tenant_id: UUID, **columns: Any) -> UUID:
+    """An `unavailable` `manual` scan: of a fresh listing's version unless `snapshot_id` or
+    `listing_version_id` is given (a draft scan names its `listing_id` too)."""
+    values: dict[str, Any] = {
+        "tenant_id": tenant_id,
+        "reason": "manual",
+        "status": "unavailable",
+        **columns,
+    }
+    if "snapshot_id" not in values and "listing_version_id" not in values:
+        listing_id = listing(conn, tenant_id)
+        values["listing_id"] = listing_id
+        values["listing_version_id"] = version(conn, tenant_id, listing_id)
+    return insert(conn, "health_scans", **values)  # type: ignore[no-any-return]
+
+
+def health_check_result(conn: Conn, tenant_id: UUID, scan_id: UUID, **columns: Any) -> UUID:
+    """A passing code check T01 (score 85) of `scan_id`, with one draft evidence item."""
+    values: dict[str, Any] = {
+        "tenant_id": tenant_id,
+        "scan_id": scan_id,
+        "check_id": "T01",
+        "dimension": "T",
+        "result": "score",
+        "score": 85,
+        "status": "pass",
+        "source": "code",
+        "evidence": Jsonb([{"text": "The title is 120 characters.", "source_type": "kuinn_draft"}]),
+        **columns,
+    }
+    return insert(conn, "health_check_results", **values)  # type: ignore[no-any-return]
+
+
+def health_issue(conn: Conn, tenant_id: UUID, scan_id: UUID, **columns: Any) -> UUID:
+    """A `high` open content issue on T01 of `scan_id`, with a fresh key."""
+    n = _next()
+    values: dict[str, Any] = {
+        "tenant_id": tenant_id,
+        "scan_id": scan_id,
+        "issue_key": f"t01.title_short.{n}",
+        "check_ids": ["T01"],
+        "severity": "high",
+        "impact": "0.6",
+        "confidence": "0.8",
+        "effort": 1,
+        "priority": "0.48",
+        "label": "content_quality",
+        "recommendation": "Name the fabric and the fit in the title.",
+        **columns,
+    }
+    return insert(conn, "health_issues", **values)  # type: ignore[no-any-return]
+
+
+def optimization_version(
+    conn: Conn,
+    tenant_id: UUID,
+    listing_id: UUID,
+    before_version_id: UUID,
+    before_scan_id: UUID,
+    **columns: Any,
+) -> UUID:
+    """A `proposed` fix of `listing_id` from `before_version_id`, not drafted yet."""
+    values: dict[str, Any] = {
+        "tenant_id": tenant_id,
+        "listing_id": listing_id,
+        "before_version_id": before_version_id,
+        "before_digest": bytes([7]) * 32,
+        "before_scan_id": before_scan_id,
+        **columns,
+    }
+    return insert(conn, "optimization_versions", **values)  # type: ignore[no-any-return]

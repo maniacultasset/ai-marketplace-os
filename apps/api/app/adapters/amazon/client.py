@@ -235,8 +235,11 @@ class SpApiClient:
     async def patch(self, sku: str, body: Mapping[str, Any]) -> SpApiResponse:
         return await self._call(self._item_route("patch", "PATCH", sku), body)
 
-    async def get(self, sku: str) -> SpApiResponse:
-        return await self._call(self._item_route("get", "GET", sku), None)
+    async def get(self, sku: str, *, offers: bool = False) -> SpApiResponse:
+        """getListingsItem. `offers` (v2-1, D3) asks for the offers too, for a listing snapshot;
+        without it the request is the V1 one, byte for byte. Both count on the `get` op."""
+        included = c.LISTINGS_INCLUDED_SNAPSHOT if offers else GET_INCLUDED
+        return await self._call(self._item_route("get", "GET", sku, included=included), None)
 
     async def put_preview(self, sku: str, body: Mapping[str, Any]) -> SpApiResponse:
         """SI11: the dry run of a PUT. Amazon answers VALID or INVALID and stores nothing."""
@@ -346,7 +349,13 @@ class SpApiClient:
         )
 
     def _item_route(
-        self, operation: str, method: str, sku: str, *, preview: bool = False
+        self,
+        operation: str,
+        method: str,
+        sku: str,
+        *,
+        preview: bool = False,
+        included: str = GET_INCLUDED,
     ) -> _Route:
         if self._seller is None:
             raise ValueError("seller_id is required")
@@ -355,7 +364,7 @@ class SpApiClient:
         path = f"{c.ITEMS_PATH}/{quote(self._seller, safe='')}/{quote(sku, safe='')}"
         query: dict[str, str] = {"marketplaceIds": self._marketplace_id}
         if method == "GET":
-            query["includedData"] = GET_INCLUDED
+            query["includedData"] = included
         if preview:
             query["mode"] = PREVIEW_MODE
         raw = f"{path}?{urlencode(query, safe='')}"

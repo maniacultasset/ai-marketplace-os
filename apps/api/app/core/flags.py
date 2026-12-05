@@ -28,11 +28,22 @@ refresh query and `open_adapter`) asks the same question the same way:
   is India only and has no marketplace id.
 
 The message names the marketplace only: never a URL, an id or a setting value.
+
+V2 switches (v2-0 M1-02; PLAN NAMES "Pilot scope"):
+
+- `V2Switch`: the env names of the V2 switches, each a `V2SwitchValue` setting (`off|pilot|on`).
+  Each later V2 step appends its own name; `V2_SWITCHES` is the same set as a tuple.
+- `v2_feature_on(switch, tenant_id, settings)`: the one question every V2 gate asks. `off` is
+  False, `on` True, `pilot` True only for a tenant in `V2_PILOT_TENANT_IDS`. Routes pass the
+  principal's `tid`, workers the job row's tenant. Nothing else reads a V2 switch setting
+  (`tests/meta/test_v2_switch_reads.py`): the string `off` is truthy.
+- `v2_pilot_tenants(settings)`: the pilot tenant ids.
 """
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING, Final
+from typing import TYPE_CHECKING, Final, Literal, get_args
+from uuid import UUID
 
 from mkos_schemas.codes import ERROR_CODE_META, ErrorCode
 from mkos_schemas.enums import ErrorSource, Marketplace, RetryClass
@@ -46,6 +57,26 @@ PAUSED_MESSAGE: Final = (
     "Publishing to Amazon is paused for this workspace. Nothing was sent to Amazon."
 )
 PAUSED_REASON: Final = "publishing_paused"
+
+V2Switch = Literal["LISTING_HEALTH_ENABLED"]
+V2_SWITCHES: Final[tuple[str, ...]] = get_args(V2Switch)
+
+
+def v2_pilot_tenants(settings: Settings) -> frozenset[UUID]:
+    """The tenants a `pilot` V2 switch is on for (`V2_PILOT_TENANT_IDS`)."""
+    return settings.v2_pilot_tenant_ids
+
+
+def v2_feature_on(switch: V2Switch, tenant_id: UUID, settings: Settings) -> bool:
+    """Is the V2 `switch` on for `tenant_id`? `off` no, `on` yes, `pilot` only for a pilot tenant."""
+    if switch not in V2_SWITCHES:
+        raise ValueError(f"{switch!r} is not a V2 switch")
+    value = getattr(settings, switch.lower())
+    if value == "on":
+        return True
+    if value == "pilot":
+        return tenant_id in v2_pilot_tenants(settings)
+    return False
 
 
 def marketplace_enabled(marketplace: Marketplace | str, settings: Settings) -> bool:

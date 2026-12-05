@@ -12,15 +12,21 @@ mappings, never a client, a token or a socket (`.importlinter` `pure-mapping-no-
 - `readiness_warnings(marketplace)`: the marketplace's pure warnings for what it asks for but
   does not require (item 15: Amazon's package), or None. Only the check before approval adds
   them; the preview and the payload are unchanged.
+- `snapshot_price(marketplace, offers)` (v2-1 T15): the price of a stored snapshot's offers as
+  the marketplace's normaliser picks it, so the snapshot service names no offer field.
+- `snapshot_index(marketplace, template)` (v2-1 T30): raw marketplace attribute -> the Kuinn
+  paths it feeds, for the listing-health builder (Amazon: `reverse_index`; others: none).
 """
 
 from __future__ import annotations
 
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
+from decimal import Decimal
 from typing import Any
 
 from mkos_schemas.enums import Marketplace
 from mkos_schemas.errors import ErrorItem
+from mkos_schemas.jobs import CategoryTemplate
 
 from app.adapters.amazon import mapping as amazon_mapping
 from app.adapters.base import AdapterListing, AdapterPreview
@@ -69,3 +75,23 @@ def repairer(marketplace: Marketplace | str) -> Any:
 
         return repairs
     return None
+
+
+def snapshot_price(marketplace: Marketplace | str, offers: Any) -> Decimal | None:
+    """v2-1 T15: the price a snapshot's stored `offers` carry (Amazon: the B2C INR offer), or
+    None; a marketplace with no snapshot read has none."""
+    if Marketplace(marketplace) is Marketplace.AMAZON:
+        from app.adapters.amazon.snapshot import offer_price
+
+        return offer_price(offers)
+    return None
+
+
+def snapshot_index(
+    marketplace: Marketplace | str, template: CategoryTemplate | None
+) -> Mapping[str, tuple[str, ...]]:
+    """v2-1 T30 (B2): raw marketplace attribute -> the Kuinn paths it feeds under `template`, so
+    a snapshot is mapped at build time (its digest never depends on a template)."""
+    if Marketplace(marketplace) is Marketplace.AMAZON:
+        return amazon_mapping.reverse_index(template)
+    return {}

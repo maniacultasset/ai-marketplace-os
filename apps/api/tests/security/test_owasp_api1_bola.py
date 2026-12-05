@@ -14,6 +14,7 @@ from typing import Any
 import httpx
 import pytest
 from app.api.v1.surface import OPS, Operation
+from tests.api_requests import V2_STUB_OPS
 
 from .conftest import World2, call_for, ids_of, ops, send, tenant_fingerprint
 
@@ -25,6 +26,8 @@ LIST_OPS = [
     op
     for op in OPS.values()
     if op.method == "GET" and "cursor" in op.query and not op.platform_admin
+    # v2-0: a Listing Health stub answers 501 until its owner step (tests/api_requests.py)
+    and op.op_id not in V2_STUB_OPS
 ]
 BATCH_OPS = {"listings_approve", "listings_publish", "products_bulk_delete"}
 # A role of bharat allowed to call the op (the owner holds every action but none of these).

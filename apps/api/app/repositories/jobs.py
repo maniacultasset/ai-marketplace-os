@@ -62,6 +62,7 @@ _KEY_BEGAN: Final = text(
 RUNNING_TENANT: Final = ("trial", "active")
 TERMINAL: Final = frozenset({"succeeded", "partial", "failed", "cancelled", "dead_letter"})
 LIVE: Final = ("queued", "running")
+_ENTITY_LOCK: Final = text("SELECT pg_advisory_xact_lock(hashtextextended(:k, 0))")
 _ENQUEUE_REFUSED: ContextVar[str | None] = ContextVar("enqueue_refused", default=None)
 
 
@@ -95,6 +96,16 @@ ENTITY_TYPES: Final = frozenset(
         "photo_facts_read",
         "photo_match",
         "photo_links",  # G2 (0040)
+        # V2 (0042, O4): a scan (entity = the pre-drawn scan id) and a proposed fix are
+        # `health_scan` jobs; a monitor pass is a `monitor_pass` job about its account; a catalog
+        # import, a bulk draft, a competitor refresh and a fee estimate are `bulk_import` jobs
+        "health_scan",
+        "optimization_version",
+        "monitor_pass",
+        "catalog_import",
+        "import_draft",
+        "competitor_refresh",
+        "fee_estimate",
     }
 )
 
@@ -619,6 +630,36 @@ class JobRunRepository(TenantScopedRepository[JobRun]):
         began = await self.db.execute(_KEY_BEGAN, {"t": self.tenant_id, "k": http_key})
         value = began.scalar_one_or_none()
         return value if isinstance(value, datetime) else None
+
+    async def live_for_entity(
+        self, kind: JobKind, entity_type: str, entity_id: uuid.UUID
+    ) -> JobRun | None:
+        """v2-1 T18 (B4): the newest live (`queued`/`running`) job of `kind` on one entity, for a
+        job whose `listing_id` is NULL (the `ux_job_runs_live` index cannot hold it). Callers
+        take `lock_entity` first, in the same transaction."""
+        if not isinstance(entity_id, uuid.UUID):
+            raise ValueError("entity_id must be a UUID")
+        stmt = (
+            self._select()
+            .where(
+                JobRun.kind == JobKind(kind).value,
+                JobRun.entity_type == entity_type,
+                JobRun.entity_id == entity_id,
+                JobRun.status.in_(LIVE),
+            )
+            .order_by(JobRun.queued_at.desc(), JobRun.id.desc())
+            .limit(1)
+        )
+        return (await self.db.execute(stmt)).scalar_one_or_none()
+
+    async def lock_entity(self, name: str) -> None:
+        """v2-1 T18 (B4): a transaction advisory lock on `name` (for example
+        `catalog_import:<account id>`), held until the transaction ends: the
+        `imports.lock_tenant_imports` statement, parameterised."""
+        if not isinstance(name, str) or not name.strip() or len(name) > 200:
+            raise ValueError("lock name must be 1-200 characters")
+        self._own_session()
+        await self.db.execute(_ENTITY_LOCK, {"k": name})
 
     async def live_for_listing(self, listing_id: uuid.UUID, kind: JobKind) -> JobRun | None:
         """The listing's live (`queued`/`running`) job of `kind`, if any."""
