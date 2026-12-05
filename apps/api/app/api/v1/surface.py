@@ -106,6 +106,15 @@ from app.api.v1.schemas.invites import (
 )
 from app.api.v1.schemas.issue_history import IssueHistoryOut
 from app.api.v1.schemas.issues import IssueOut, IssuePage
+from app.api.v1.schemas.listing_health import (
+    AdoptOut,
+    HealthFixAcceptedOut,
+    HealthFixOut,
+    HealthScanBatchOut,
+    HealthScanOut,
+    HealthScanPage,
+    ListingSnapshotPage,
+)
 from app.api.v1.schemas.listings import (
     ListingDetail,
     ListingHistoryPage,
@@ -1063,6 +1072,33 @@ _ROWS: Final[tuple[Operation, ...]] = (
     Operation("photo_links_dismiss", "DELETE", "/photo-links/{link_id}", 204, None, "images",
               "Hide a failed or skipped spreadsheet photo link", "G2", path_id="link_id",
               conflict_code=E.INVALID_STATUS_TRANSITION, action=A.PRODUCT_IMPORT),
+    # ---- V2 (v2-0 M1-02): Listing Health, final shapes; 501 until each owner step builds it ----
+    Operation("listing_health_scans_create", "POST", "/listing-health/scans", 202,
+              HealthScanBatchOut, "listing_health", "Scan one listing or a selection", "v2-3",
+              has_body=True, idempotency=True, extra_codes=MappingProxyType({**_501, **_AI_ADMISSION}),
+              action=A.PRODUCT_IMPORT),
+    Operation("listing_health_scans_list", "GET", "/listing-health/scans", 200, HealthScanPage,
+              "listing_health", "Scan history, newest first", "v2-3",
+              query=("listing_id", "snapshot_id", "limit", "cursor"), extra_codes=_501,
+              action=A.TENANT_READ),
+    Operation("listing_health_scans_get", "GET", "/listing-health/scans/{scan_id}", 200,
+              HealthScanOut, "listing_health", "One scan and its health report", "v2-3",
+              path_id="scan_id", extra_codes=_501, action=A.TENANT_READ),
+    Operation("listing_health_scans_fix", "POST", "/listing-health/scans/{scan_id}/fix", 202,
+              HealthFixAcceptedOut, "listing_health", "Fix a scan's issues (a human approves)",
+              "v2-5", path_id="scan_id", has_body=True, idempotency=True,
+              extra_codes=MappingProxyType({**_501, **_AI_ADMISSION}),
+              action=A.LISTING_REGENERATE),
+    Operation("listing_health_snapshots_list", "GET", "/listing-health/snapshots", 200,
+              ListingSnapshotPage, "listing_health", "Live and imported marketplace listings",
+              "v2-1", query=("limit", "cursor"), extra_codes=_501, action=A.TENANT_READ),
+    Operation("listing_health_snapshots_adopt", "POST",
+              "/listing-health/snapshots/{snapshot_id}/adopt", 201, AdoptOut, "listing_health",
+              "Bring a marketplace listing into Kuinn", "v2-5", path_id="snapshot_id",
+              idempotency=True, extra_codes=_501, action=A.PRODUCT_IMPORT),
+    Operation("listing_health_fixes_get", "GET", "/listing-health/fixes/{fix_id}", 200,
+              HealthFixOut, "listing_health", "One fix and its before, after and verify scores",
+              "v2-5", path_id="fix_id", extra_codes=_501, action=A.TENANT_READ),
 )  # fmt: skip
 
 OPS: Final[Mapping[str, Operation]] = MappingProxyType({op.op_id: op for op in _ROWS})

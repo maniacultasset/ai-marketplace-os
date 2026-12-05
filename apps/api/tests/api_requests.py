@@ -112,6 +112,8 @@ _JSON_BODIES: dict[str, dict[str, Any]] = {
     # ADR-0032
     "tenants_create": {"name": "Kalakar Home", "website": "https://kalakar.example"},
     # G1
+    # v2-0: Listing Health (the fix body is optional, so it is not listed)
+    "listing_health_scans_create": {"targets": [{"listing_id": ID}]},
     "inbox_groups_answer": {
         "group": "t|missing_fact|facts.gender|503f4d45ede0",
         "task_ids": [ID],
