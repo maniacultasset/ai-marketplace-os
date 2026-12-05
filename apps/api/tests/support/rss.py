@@ -4,7 +4,9 @@
 large fixtures cannot measure one conversion. `peak_rss(data)` writes the upload to a temporary
 file, runs `xlsx_to_csv` on it in a new Python process, and returns the growth of that process's
 peak RSS over its own baseline (the interpreter, the app modules and the upload already in
-memory), plus the absolute peak and the outcome. `ru_maxrss` is bytes on macOS and KiB on Linux.
+memory), plus the absolute peak and the outcome. `ru_maxrss` is bytes on macOS and KiB on Linux. On Linux the child resets its peak through
+`/proc/self/clear_refs` and reads `VmHWM`, so the app's own import peak never masks the
+conversion (it did on CI, where the growth read as 0).
 """
 
 from __future__ import annotations
@@ -28,13 +30,29 @@ scale = 1 if sys.platform == "darwin" else 1024
 data = Path(sys.argv[1]).read_bytes()
 sheet = sys.argv[2] or None
 gc.collect()
-before = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss * scale
+
+
+def _proc(field):
+    for line in Path("/proc/self/status").read_text().splitlines():
+        if line.startswith(field + ":"):
+            return int(line.split()[1]) * 1024  # kB
+    return None
+
+
+linux_hwm = False
+if sys.platform.startswith("linux"):
+    try:  # reset the peak (VmHWM) so loading the app does not hide the conversion's own peak
+        Path("/proc/self/clear_refs").write_text("5")
+        linux_hwm = _proc("VmHWM") is not None
+    except OSError:
+        linux_hwm = False
+before = _proc("VmRSS") if linux_hwm else resource.getrusage(resource.RUSAGE_SELF).ru_maxrss * scale
 try:
     xlsx_to_csv(data, sheet)
     outcome = "accepted"
 except ImportFileError as error:
     outcome = error.report.errors[0].message
-after = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss * scale
+after = _proc("VmHWM") if linux_hwm else resource.getrusage(resource.RUSAGE_SELF).ru_maxrss * scale
 print(json.dumps({"baseline": before, "peak": after, "outcome": outcome}))
 """
 
