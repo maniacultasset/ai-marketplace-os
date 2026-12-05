@@ -8,7 +8,12 @@ a silent drop. Images are out of scope until V3, so no model here carries one.
 
 from __future__ import annotations
 
+import json
+import math
+import re
+import unicodedata
 from collections import Counter
+from collections.abc import Mapping
 from decimal import Decimal
 from typing import Annotated, Final, Literal
 from uuid import UUID
@@ -35,6 +40,7 @@ from .base import (
 )
 from .codes import ErrorCode
 from .enums import Marketplace
+from .listing import CanonicalListing
 from .paths import is_valid_field_path
 
 # ---- vocabularies (TL:117-169, V2:97, V2:158-162, V2:280) ----
@@ -441,3 +447,121 @@ class FixRequest(_HealthModel):
     ] = Field(default_factory=list)
     constraints: FixConstraints
     issue_keys: Annotated[list[IssueKey], Field(max_length=50)] = Field(default_factory=list)
+
+
+# ---- v2-3 T2: a Kuinn draft as the engine's input ----
+
+_DRAFT_TITLE: Final = 500
+_DRAFT_BULLET: Final = 1_000
+_DRAFT_BULLETS: Final = 10
+_DRAFT_DESCRIPTION: Final = 5_000
+_DRAFT_TERM: Final = 256
+_DRAFT_TERMS: Final = 50
+# the price keys: a snapshot's price has its own field, so neither builder sends them as attributes
+_PRICE_KEYS: Final = frozenset({"mrp", "selling_price"})
+_ATTR_KEY: Final = re.compile(r"[a-z0-9_]{1,64}", re.ASCII)
+# room for every other field under the 1 MiB cap (content is at most ~25 KiB)
+_ATTRIBUTES_BUDGET: Final = MAX_HEALTH_LISTING_BYTES - 64 * 1024
+
+
+def health_listing_from_canonical(listing: CanonicalListing) -> HealthListing:
+    """A Kuinn draft version as the engine's input (`source` `kuinn_draft`). Pure; never raises
+    on length, so it maps a constructed listing past the canonical caps too.
+
+    - Title (500), bullets (10 x 1,000, blanks dropped), description (5,000), each stripped and
+      cut; blank -> None.
+    - `backend_terms`: the one keyword value the adapters send (the search then the hidden terms,
+      a repeat dropped, joined by one space) read back word by word, a repeat dropped, 50 x 256:
+      what a snapshot of the published listing reads.
+    - `attributes`: the listing's own keys (the snapshot builder's key vocabulary), at most 128,
+      the price keys and non-JSON or non-finite values left out, the whole listing under 1 MiB.
+    - `brand`, `product_type`, `price`: None (a canonical listing carries none of them).
+    """
+    content = listing.content
+    return HealthListing(
+        source="kuinn_draft",
+        title=_draft_text(getattr(content, "title", None), _DRAFT_TITLE),
+        bullets=_draft_bullets(getattr(content, "bullets", None)),
+        description=_draft_text(getattr(content, "description", None), _DRAFT_DESCRIPTION),
+        backend_terms=_draft_terms(listing.keywords),
+        attributes=_draft_attributes(listing.attributes),
+    )
+
+
+def _draft_text(value: object, cap: int) -> str | None:
+    if not isinstance(value, str):
+        return None
+    text = value.strip()[:cap].strip()
+    return text or None
+
+
+def _draft_bullets(value: object) -> list[str] | None:
+    if not isinstance(value, list | tuple):
+        return None
+    kept = (_draft_text(v, _DRAFT_BULLET) for v in value)
+    out = [t for t in kept if t is not None][:_DRAFT_BULLETS]
+    return out or None
+
+
+def _draft_terms(keywords: object) -> list[str] | None:
+    phrases: list[str] = []
+    seen: set[str] = set()
+    for name in ("search_terms", "hidden_terms"):
+        terms = getattr(keywords, name, None)
+        for term in terms if isinstance(terms, list | tuple) else ():
+            if not isinstance(term, str):
+                continue
+            key = unicodedata.normalize("NFKC", term).strip().casefold()
+            if key and key not in seen:
+                seen.add(key)
+                phrases.append(term.strip())
+    words: list[str] = []
+    seen_words: set[str] = set()
+    for word in " ".join(phrases).split():
+        term = word[:_DRAFT_TERM]
+        key = term.casefold()
+        if key not in seen_words:
+            seen_words.add(key)
+            words.append(term)
+        if len(words) == _DRAFT_TERMS:
+            break
+    return words or None
+
+
+def _draft_value(value: object) -> JsonValue | None:
+    if isinstance(value, bool | int | str):
+        return value
+    if isinstance(value, float):
+        return value if math.isfinite(value) else None
+    if isinstance(value, list | tuple):
+        items: list[JsonValue] = [v for v in value if isinstance(v, str)]
+        return items if len(items) == len(value) else None
+    return None
+
+
+def _json_size(value: object) -> int:
+    return len(json.dumps(value, separators=(",", ":"), ensure_ascii=False).encode("utf-8"))
+
+
+def _draft_attributes(raw: object) -> dict[str, JsonValue]:
+    if not isinstance(raw, Mapping):
+        return {}
+    out: dict[str, JsonValue] = {}
+    for key in sorted(k for k in raw if isinstance(k, str)):
+        if key in _PRICE_KEYS or not _ATTR_KEY.fullmatch(key):
+            continue
+        value = _draft_value(raw[key])
+        if value is None:
+            continue
+        out[key] = value
+        if len(out) == MAX_HEALTH_ATTRIBUTES:
+            break
+    total = _json_size(out)
+    if total > _ATTRIBUTES_BUDGET:
+        sizes = {k: _json_size({k: v}) for k, v in out.items()}
+        for key in sorted(sizes, key=lambda k: (-sizes[k], k)):
+            del out[key]
+            total -= sizes[key] - 1  # its `"k":v` text and one comma (the braces stay)
+            if total <= _ATTRIBUTES_BUDGET:
+                break
+    return out
