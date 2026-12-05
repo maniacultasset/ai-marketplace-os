@@ -1,0 +1,278 @@
+"""v2-2 T20 (AC3, AC4; B2-B4, B7, B14): the bulk draft chunk loop, with fakes for the units of
+work, the repositories, `request_generation`, `promote` and the allowance."""
+
+from __future__ import annotations
+
+import json
+import uuid
+from contextlib import asynccontextmanager
+from types import SimpleNamespace
+from typing import Any
+
+import psycopg
+import pytest
+from app.core.errors import ConflictError, DomainError, InputError, NotFoundError
+from app.core.rbac import Principal
+from app.repositories.listings import ListingFacts
+from app.services.bulk_draft import budget as draft_budget
+from app.services.bulk_draft import driver
+from app.services.bulk_draft.driver import Tally, drive, refusal_bucket
+from app.services.bulk_draft.items import DraftItem
+from app.services.generation import ItemAccepted, ItemRefused
+from app.services.imports.runner import StaleAttempt
+from app.workers.errors import RetryableJobError
+from app.workers.registry import JobContext
+from mkos_schemas.codes import ErrorCode
+from mkos_schemas.enums import JobKind
+from sqlalchemy.exc import DBAPIError, IntegrityError
+
+TENANT = uuid.uuid4()
+USER = uuid.uuid4()
+BATCH = uuid.uuid4()
+OPERATOR = Principal(USER, TENANT, "operator", "op@acme.test", "job:x")
+CTX = JobContext(uuid.uuid4(), TENANT, JobKind.BULK_IMPORT, "req", {}, attempt=1)
+
+
+def items(n: int, market: str = "amazon") -> list[DraftItem]:
+    return sorted(DraftItem(uuid.UUID(int=k + 1), market) for k in range(n))
+
+
+class World:
+    def __init__(self) -> None:
+        self.allowances: list[int] = []
+        self.stop: str | None = None
+        self.listings: dict[tuple[uuid.UUID, str], ListingFacts] = {}
+        self.sent: set[uuid.UUID] = set()
+        self.sent_requests: list[list[Any]] = []
+        self.refuse: dict[uuid.UUID, Exception] = {}
+        self.results: list[dict[str, Any]] = []
+        self.fence = True
+        self.uow_users: list[uuid.UUID | None] = []
+        self.rollbacks = 0
+        self.promotes = 0
+        self.fail_with: Exception | None = None
+
+    def allowance(self) -> tuple[int, str | None]:
+        if self.stop is not None:
+            return 0, self.stop
+        if self.allowances:
+            return self.allowances.pop(0), None
+        return 10_000, None
+
+
+@pytest.fixture
+def world(monkeypatch: pytest.MonkeyPatch) -> World:
+    w = World()
+
+    async def chunk_allowance(tenant: Any, now: Any) -> tuple[int, str | None]:
+        return w.allowance()
+
+    class _Jobs:
+        async def lock_generate_enqueue(self) -> None:
+            return None
+
+        async def sent_in_batch(self, batch: Any) -> set[uuid.UUID]:
+            return set(w.sent)
+
+        async def set_result(self, job: Any, attempt: int, result: dict[str, Any]) -> bool:
+            w.results.append(result)
+            return w.fence
+
+    class _Listings:
+        async def lock_pairs(self, pairs: Any) -> dict[Any, ListingFacts]:
+            if w.fail_with is not None:
+                raise w.fail_with
+            return {p: w.listings[p] for p in pairs if p in w.listings}
+
+    @asynccontextmanager
+    async def tenant_uow(tenant: Any, *, user_id: Any = None) -> Any:
+        w.uow_users.append(user_id)
+        try:
+            yield SimpleNamespace(job_runs=_Jobs(), listings=_Listings())
+        except BaseException:
+            w.rollbacks += 1
+            raise
+
+    async def request_generation(
+        uow: Any, actor: Any, key: str, gen: list[Any], *, wait: bool, batch_id: Any
+    ) -> list[Any]:
+        assert gen, "request_generation refuses an empty list"
+        assert key == f"bulk-draft:{BATCH}" and wait is True and batch_id == BATCH
+        w.sent_requests.append(list(gen))
+        out: list[Any] = []
+        for item in gen:
+            if item.product_id in w.refuse:
+                out.append(ItemRefused(w.refuse[item.product_id]))  # type: ignore[arg-type]
+                continue
+            listing = uuid.uuid4()
+            w.sent.add(listing)
+            out.append(ItemAccepted(job_id=uuid.uuid4(), listing_id=listing))
+        return out
+
+    async def promote(jobs: Any) -> list[Any]:
+        w.promotes += 1
+        return []
+
+    monkeypatch.setattr(draft_budget, "chunk_allowance", chunk_allowance)
+    monkeypatch.setattr(driver, "tenant_uow", tenant_uow)
+    monkeypatch.setattr(driver, "request_generation", request_generation)
+    monkeypatch.setattr(driver, "promote", promote)
+    return w
+
+
+async def test_450_items_unlimited(world: World) -> None:
+    tally = await drive(CTX, OPERATOR, BATCH, items(450))
+    assert tally.sent_now == 450 and tally.not_sent == 0 and tally.stopped_reason is None
+    assert [r["progress_pct"] for r in world.results] == [20, 40, 60, 80, 100]
+    assert [len(r) for r in world.sent_requests] == [100, 100, 100, 100, 50]
+    assert world.results[-1]["sent"] == 450
+
+
+async def test_allowance_120_stops_at_the_wall(world: World) -> None:
+    world.allowances = [100, 20]
+    tally = await drive(CTX, OPERATOR, BATCH, items(450))
+    assert tally.sent_now == 120 and tally.not_sent == 330
+    assert tally.stopped_reason == "budget"
+    assert [len(r) for r in world.sent_requests] == [100, 20]
+
+
+async def test_a_refusal_before_a_chunk_counts_the_rest_unsent(world: World) -> None:
+    world.allowances = [100]
+    calls = 0
+
+    def allowance() -> tuple[int, str | None]:
+        nonlocal calls
+        calls += 1
+        return (100, None) if calls == 1 else (0, "ai_paused")
+
+    world.allowance = allowance  # type: ignore[method-assign]
+    tally = await drive(CTX, OPERATOR, BATCH, items(250))
+    assert (tally.sent_now, tally.not_sent, tally.stopped_reason) == (100, 150, "ai_paused")
+
+
+async def test_an_item_already_sent_is_not_resent(world: World) -> None:
+    run = items(3)
+    done = uuid.uuid4()
+    world.listings[(run[0].product_id, "amazon")] = ListingFacts(done, "generating", False, False)
+    world.sent.add(done)
+    tally = await drive(CTX, OPERATOR, BATCH, run)
+    [sent] = world.sent_requests
+    assert [g.product_id for g in sent] == [run[1].product_id, run[2].product_id]
+    assert not tally.skipped  # silently skipped, not `busy`
+
+
+@pytest.mark.parametrize(
+    ("error", "bucket"),
+    [
+        (ConflictError(ErrorCode.LISTING_BUSY, "listings"), "busy"),
+        (ConflictError(ErrorCode.LISTING_PAUSED, "paused"), "not_draftable"),
+        (ConflictError(ErrorCode.LISTING_ARCHIVED, "archived"), "not_draftable"),
+        (ConflictError(ErrorCode.INVALID_STATUS_TRANSITION, "listings"), "not_draftable"),
+        (InputError(ErrorCode.VALIDATION_FAILED, "category"), "no_category"),
+        (InputError(ErrorCode.VALIDATION_FAILED, "product_id"), "not_draftable"),
+        (NotFoundError("product_id"), "not_draftable"),
+    ],
+)
+def test_bucket_table(error: DomainError, bucket: str) -> None:
+    assert refusal_bucket(error) == bucket
+
+
+async def test_refusals_land_in_their_buckets(world: World) -> None:
+    run = items(2)
+    world.refuse[run[0].product_id] = InputError(ErrorCode.VALIDATION_FAILED, "category")
+    tally = await drive(CTX, OPERATOR, BATCH, run)
+    assert tally.skipped == {"no_category": 1} and tally.sent_now == 1
+
+
+async def test_a_lost_fence_raises_and_rolls_back(world: World) -> None:
+    world.fence = False
+    with pytest.raises(StaleAttempt):
+        await drive(CTX, OPERATOR, BATCH, items(5))
+    assert world.rollbacks == 1
+
+
+async def test_chunks_run_in_the_requesters_unit_of_work(world: World) -> None:
+    await drive(CTX, OPERATOR, BATCH, items(150))
+    assert world.uow_users == [USER, USER]
+
+
+async def test_empty_send_lists_skip_generation_but_write_progress(world: World) -> None:
+    """5c: a chunk fully sent, and a chunk where every item is skipped: no `request_generation`,
+    no `promote`, progress still written, and the loop goes on."""
+    run = items(200)
+    for item in run[:100]:
+        listing = uuid.uuid4()
+        world.listings[(item.product_id, "amazon")] = ListingFacts(
+            listing, "generating", False, False
+        )
+        world.sent.add(listing)
+    for item in run[100:]:
+        world.listings[(item.product_id, "amazon")] = ListingFacts(
+            uuid.uuid4(), "validated", False, False
+        )
+    tally = await drive(CTX, OPERATOR, BATCH, run)
+    assert world.sent_requests == [] and world.promotes == 0
+    assert [r["progress_pct"] for r in world.results] == [50, 100]
+    assert tally.skipped == {"not_draftable": 100}
+
+
+def _db_lost() -> DBAPIError:
+    return DBAPIError("SELECT 1", {}, Exception("gone"), connection_invalidated=True)
+
+
+class _Lost(psycopg.OperationalError):
+    sqlstate = "08006"
+
+
+@pytest.mark.parametrize(
+    "error", [_db_lost(), _Lost("lost"), OSError("reset"), TimeoutError()], ids=str
+)
+async def test_transient_errors_retry(world: World, error: Exception) -> None:
+    world.fail_with = error
+    with pytest.raises(RetryableJobError) as caught:
+        await drive(CTX, OPERATOR, BATCH, items(3))
+    assert caught.value.code is ErrorCode.INTERNAL_ERROR
+
+
+@pytest.mark.parametrize(
+    "error", [IntegrityError("INSERT", {}, Exception("dup")), ValueError("bug")], ids=str
+)
+async def test_other_errors_are_not_retried(world: World, error: Exception) -> None:
+    world.fail_with = error
+    with pytest.raises(type(error)):
+        await drive(CTX, OPERATOR, BATCH, items(3))
+
+
+async def test_failed_is_forced_and_validated_is_not(world: World) -> None:
+    run = items(2)
+    world.listings[(run[0].product_id, "amazon")] = ListingFacts(
+        uuid.uuid4(), "failed", False, False
+    )
+    world.listings[(run[1].product_id, "amazon")] = ListingFacts(
+        uuid.uuid4(), "validated", False, False
+    )
+    tally = await drive(CTX, OPERATOR, BATCH, run)
+    [sent] = world.sent_requests
+    assert [(g.product_id, g.force_regenerate) for g in sent] == [(run[0].product_id, True)]
+    assert tally.skipped == {"not_draftable": 1}
+
+
+async def test_a_role_without_regenerate_skips_failed(world: World) -> None:
+    run = items(1)
+    world.listings[(run[0].product_id, "amazon")] = ListingFacts(
+        uuid.uuid4(), "failed", False, False
+    )
+    # no role in the matrix holds `listing:generate` without `listing:regenerate` today
+    no_regen = Principal(USER, TENANT, "ghost", "g@acme.test", "job:x")  # type: ignore[arg-type]
+    tally = await drive(CTX, no_regen, BATCH, run)
+    assert tally.skipped == {"no_permission": 1} and world.sent_requests == []
+
+
+def test_result_has_no_import_id_and_stays_small() -> None:
+    tally = Tally(sent_now=20_000, not_sent=0)
+    tally.skipped.update(dict.fromkeys(
+        ["variant_style_taken", "archived", "not_draftable", "busy", "no_category",
+         "no_template", "category_off", "no_permission"], 20_000))  # fmt: skip
+    result = tally.result(BATCH, 100, 20_000)
+    assert "import_id" not in result
+    assert len(json.dumps(result).encode()) < 4096
