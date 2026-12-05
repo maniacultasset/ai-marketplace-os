@@ -15,7 +15,7 @@ from app.services.imports import xlsx_guard
 from app.services.imports.csv_file import ImportFileError
 from app.services.imports.xlsx_file import xlsx_to_csv
 from app.services.imports.xlsx_guard import check_container
-from tests.support.xlsx_books import MAIN_NS, Book, Sheet, relationships, zip_parts
+from tests.support.xlsx_books import MAIN_NS, XML_DECL, Book, Sheet, relationships, zip_parts
 
 MiB = 1024 * 1024
 PEAK = 200 * MiB  # B15
@@ -152,3 +152,32 @@ def test_one_row_of_duplicate_cells_stays_under_the_memory_bound() -> None:
     peak, outcome = peak_of(row(noisy('<c r="A1"/>', 1_200_000)))
     assert outcome == xlsx_guard.ROW_CELLS
     assert peak <= PEAK, f"peak {peak / MiB:.0f} MiB"
+
+
+# ---- F2: the shared-strings count sees every namespace prefix ----
+
+
+def _sst(prefix: str, count: int) -> bytes:
+    p = prefix
+    sst = (
+        XML_DECL
+        + f'<{p}:sst xmlns:{p}="{MAIN_NS}">'
+        + f"<{p}:si><{p}:t>v</{p}:t></{p}:si>" * count
+        + f"</{p}:sst>"
+    ).encode()
+    parts = Book(
+        sheets=[Sheet("S", '<sheetData><row r="1"><c r="A1" t="s"><v>0</v></c></row></sheetData>')],
+        shared=["<si><t>a</t></si>"],
+    ).parts()
+    parts["xl/sharedStrings.xml"] = sst
+    return zip_parts(parts)
+
+
+@pytest.mark.parametrize("prefix", ["é", "p" * 70, "x"])
+def test_shared_string_count_cap_sees_any_prefix(
+    monkeypatch: pytest.MonkeyPatch, prefix: str
+) -> None:
+    # moved from repro test_r3: `é:si` and a 70-character prefix were not counted
+    monkeypatch.setattr(xlsx_guard, "MAX_SHARED_STRINGS", 3)
+    assert guard_message(_sst(prefix, 3)) is None
+    assert guard_message(_sst(prefix, 4)) == xlsx_guard.SST_COUNT

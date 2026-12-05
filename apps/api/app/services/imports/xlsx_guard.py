@@ -124,7 +124,6 @@ _XML_ERRORS: Final = (ParseError, DefusedXmlException, ValueError)
 _EXPAT_ERRORS: Final = (expat.ExpatError, ValueError)
 
 _DTD_RE: Final = re.compile(rb"<!(?:DOCTYPE|ENTITY)", re.IGNORECASE)
-_SI_RE: Final = re.compile(rb"<(?:[A-Za-z_][A-Za-z0-9_.-]{0,63}:)?si[\s/>]")
 _TAIL: Final = 80  # bytes carried across chunks: longer than any token the scans look for
 _ENCODING_RE: Final = re.compile(rb"""encoding\s*=\s*["']([A-Za-z0-9._-]+)["']""")
 _FOREIGN_BOMS: Final = (
@@ -230,15 +229,16 @@ def _no_dtd(*_: object) -> NoReturn:
 
 
 class _Structure:
-    """Element counts of a part openpyxl reads element by element (a worksheet, or any target of
-    the workbook rels), taken while streaming with expat: no tree is built, and comments,
-    CDATA and processing instructions are never mistaken for tags.
+    """Element counts of a part openpyxl reads element by element (a worksheet, any target of
+    the workbook rels, or the shared strings), taken while streaming with expat: no tree is
+    built, comments, CDATA and processing instructions are never mistaken for tags, and every
+    namespace prefix resolves exactly.
 
-    Cells (`c`) and elements count in any namespace (a superset of what openpyxl reads). A row is
-    only the outermost main-namespace `<row>`, the one openpyxl builds whole; a row nested in a
-    row, or in another namespace, never resets the count."""
+    Cells (`c`), strings (`si`) and elements count by local name in any namespace (a superset of
+    what openpyxl reads). A row is only the outermost main-namespace `<row>`, the one openpyxl
+    builds whole; a row nested in a row, or in another namespace, never resets the count."""
 
-    def __init__(self) -> None:
+    def __init__(self, *, shared: bool = False) -> None:
         parser = expat.ParserCreate(namespace_separator=_NS_END)
         parser.StartElementHandler = self._start
         parser.EndElementHandler = self._end
@@ -250,6 +250,9 @@ class _Structure:
         self.max_columns = MAX_SHEET_COLUMNS
         self.max_cells = MAX_SHEET_CELLS
         self.max_row_elements = MAX_ROW_ELEMENTS
+        self.max_strings = MAX_SHARED_STRINGS
+        self.shared = shared
+        self.strings = 0
         self.depth = 0
         self.row_depth = 0  # depth of the open outermost row, 0 outside one
         self.row_cells = 0
@@ -277,7 +280,12 @@ class _Structure:
             self.row_depth = self.depth
             self.row_cells = 0
             self.row_elements = 0
-        if local == "c":
+        if self.shared:
+            if local == "si":
+                self.strings += 1
+                if self.strings > self.max_strings:
+                    _refuse(SST_COUNT)
+        elif local == "c":
             self.cells += 1
             if self.cells > self.max_cells:
                 _refuse(SHEET_CELLS)
@@ -289,8 +297,9 @@ class _Structure:
 
 
 class _Scanner:
-    """One entry's streaming checks: inflated size, ratio, per-role cap, UTF-8, DTD, `<si>` count,
-    image signature. Each check carries the last `_TAIL` bytes across chunk boundaries."""
+    """One entry's streaming checks: inflated size, ratio, per-role cap, UTF-8, DTD, image
+    signature, and the element counts (`_Structure`). The DTD scan carries the last `_TAIL`
+    bytes across chunk boundaries; expat carries its own state."""
 
     def __init__(self, info: zipfile.ZipInfo, roles: _Roles | None, budget: _Budget) -> None:
         self.name = info.filename
@@ -299,20 +308,21 @@ class _Scanner:
         self.media = _is_media(self.name)
         self.text = _scanned(self.name)
         self.cap, self.cap_message = MAX_INFLATED_BYTES, TOO_LARGE
-        self.count_si = False
+        self.structure: _Structure | None = None
         if roles is not None:
             if self.name in roles.shared_strings:
                 self.cap, self.cap_message = MAX_SHARED_STRINGS_BYTES, SST_BYTES
-                self.count_si = True
+                if self.text:
+                    self.structure = _Structure(shared=True)
             elif self.name in roles.styles:
                 self.cap, self.cap_message = MAX_STYLES_BYTES, STYLES_BYTES
             elif self.name in roles.sheets:
                 self.cap, self.cap_message = MAX_WORKSHEET_BYTES, SHEET_BYTES
         # openpyxl opens any internal target of the workbook rels as a sheet (D-16)
-        self.structure: _Structure | None = None
         if (
             roles is not None
             and self.text
+            and self.structure is None
             and (
                 self.name in roles.sheets
                 or (
@@ -324,7 +334,6 @@ class _Scanner:
         ):
             self.structure = _Structure()
         self.size = 0
-        self.si_count = 0
         self.head = b""
         self.head_done = False
         self.tail = b""
@@ -355,10 +364,6 @@ class _Scanner:
         window = self.tail + chunk
         if _DTD_RE.search(window):
             _refuse(DTD)
-        if self.count_si:
-            self.si_count += sum(1 for m in _SI_RE.finditer(window) if m.end() > len(self.tail))
-            if self.si_count > MAX_SHARED_STRINGS:
-                _refuse(SST_COUNT)
         self.tail = window[-_TAIL:]
         if self.structure is not None:  # after the DTD scan of this chunk
             self.structure.feed(chunk)

@@ -23,6 +23,7 @@ from mkos_schemas.codes import ErrorCode
 from mkos_schemas.enums import ErrorSource
 from PIL import Image
 from tests.support.xlsx_books import (
+    MAIN_NS,
     MAIN_TYPE,
     SHEET_TYPE,
     SST_TYPE,
@@ -432,22 +433,17 @@ def test_shared_strings_count_cap() -> None:
     check_container(with_replaced("xl/sharedStrings.xml", _sst_count(cap)))
 
 
-def test_shared_strings_count_sees_prefixed_and_split_tags() -> None:
+def test_shared_strings_count_sees_prefixed_and_split_tags(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     # a namespace prefix, and a tag split across the 64 KiB chunk boundary, both count
-    pad = filler(xlsx_guard.CHUNK - 2 - len(XML_DECL) - len(b"<x:sst><!--") - 3)
-    body = XML_DECL.encode() + b"<x:sst><!--" + pad + b"--><x:si><x:t>a</x:t></x:si></x:sst>"
+    head = XML_DECL.encode() + f'<x:sst xmlns:x="{MAIN_NS}"><!--'.encode()
+    pad = filler(xlsx_guard.CHUNK - 2 - len(head) - 3)
+    body = head + pad + b"--><x:si><x:t>a</x:t></x:si></x:sst>"
     assert body.find(b"<x:si>") < xlsx_guard.CHUNK < body.find(b"<x:si>") + 6
-    counts: list[int] = []
-    real = xlsx_guard._Scanner.finish
-
-    def spy(self: Any) -> None:
-        counts.append(self.si_count)
-        real(self)
-
-    with pytest.MonkeyPatch.context() as patch:
-        patch.setattr(xlsx_guard._Scanner, "finish", spy)
-        check_container(with_replaced("xl/sharedStrings.xml", body))
-    assert 1 in counts
+    check_container(with_replaced("xl/sharedStrings.xml", body))
+    monkeypatch.setattr(xlsx_guard, "MAX_SHARED_STRINGS", 0)
+    assert refusal(with_replaced("xl/sharedStrings.xml", body)) == xlsx_guard.SST_COUNT
 
 
 def test_styles_bytes_cap() -> None:
