@@ -2401,9 +2401,10 @@ export interface paths {
         put?: never;
         /**
          * Import products from a CSV file
-         * @description Start a CSV import: 202 with the import and its job. Bad rows are isolated, never failing
-         *     the batch, and the import does not start generation. With `column_map_id` the seller's own
-         *     header names are mapped by the confirmed map; the file is stored as sent.
+         * @description Start a CSV or XLSX import: 202 with the import and its job. Bad rows are isolated, never
+         *     failing the batch, and the import does not start generation. With `column_map_id` the
+         *     seller's own header names are mapped by the confirmed map. An XLSX is stored as its sheet's
+         *     CSV; one XLSX is read per brand at a time (429 RATE_LIMITED for a second).
          */
         post: operations["products_bulk"];
         delete?: never;
@@ -3645,9 +3646,14 @@ export interface components {
             column_map_id?: string | null;
             /**
              * File
-             * @description The CSV file (multipart only, 10 MiB cap).
+             * @description The CSV or XLSX file (XLSX while the brand capability `listing_health_enabled` is on; multipart only, 10 MiB cap).
              */
             file: string;
+            /**
+             * Sheet
+             * @description v2-2: the XLSX sheet to read (an exact name, hidden sheets included); the first visible sheet when absent. 422 IMPORT_FAILED (at `request`) for a name not in the workbook, or with a CSV file. Ignored while XLSX upload is off.
+             */
+            sheet?: string | null;
         };
         /** BrandDocumentOut */
         BrandDocumentOut: {

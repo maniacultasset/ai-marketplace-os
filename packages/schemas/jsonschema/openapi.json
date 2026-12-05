@@ -1445,9 +1445,22 @@
           },
           "file": {
             "contentMediaType": "application/octet-stream",
-            "description": "The CSV file (multipart only, 10 MiB cap).",
+            "description": "The CSV or XLSX file (XLSX while the brand capability `listing_health_enabled` is on; multipart only, 10 MiB cap).",
             "title": "File",
             "type": "string"
+          },
+          "sheet": {
+            "anyOf": [
+              {
+                "maxLength": 31,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "v2-2: the XLSX sheet to read (an exact name, hidden sheets included); the first visible sheet when absent. 422 IMPORT_FAILED (at `request`) for a name not in the workbook, or with a CSV file. Ignored while XLSX upload is off.",
+            "title": "Sheet"
           }
         },
         "required": [
@@ -59501,7 +59514,7 @@
     },
     "/api/v1/products/bulk": {
       "post": {
-        "description": "Start a CSV import: 202 with the import and its job. Bad rows are isolated, never failing\nthe batch, and the import does not start generation. With `column_map_id` the seller's own\nheader names are mapped by the confirmed map; the file is stored as sent.",
+        "description": "Start a CSV or XLSX import: 202 with the import and its job. Bad rows are isolated, never\nfailing the batch, and the import does not start generation. With `column_map_id` the\nseller's own header names are mapped by the confirmed map. An XLSX is stored as its sheet's\nCSV; one XLSX is read per brand at a time (429 RATE_LIMITED for a second).",
         "operationId": "products_bulk",
         "parameters": [
           {
