@@ -278,3 +278,53 @@ def test_styles_full_of_max_length_bracket_codes_parse_fast() -> None:
     start = time.perf_counter()
     assert xlsx_to_csv(data).sheet == "S"
     assert time.perf_counter() - start < 5
+
+
+# ---- F31: shared-string text goes straight into the buffer (moved from repro r2 tester) ----
+
+
+def _sst_book(text: str) -> bytes:
+    sheet = Sheet("S", '<sheetData><row r="1"><c r="A1" t="s"><v>0</v></c></row></sheetData>')
+    return zip_parts(Book(sheets=[sheet], shared=[f"<si><t>{text}</t></si>"]).parts(), level=9)
+
+
+def test_shared_string_pieces_are_never_kept(monkeypatch: pytest.MonkeyPatch) -> None:
+    # child elements split one `<t>` into many pieces; none may wait in a list until `</t>`
+    kept: list[int] = []
+    original = xlsx_reader._SharedStrings.end
+
+    def end(self: xlsx_reader._SharedStrings, name: str) -> None:
+        kept.append(len(self.pieces))
+        original(self, name)
+
+    monkeypatch.setattr(xlsx_reader._SharedStrings, "end", end)
+    converted = xlsx_to_csv(_sst_book("<b/>".join("ab" * 1_000)))
+    assert converted.csv == b"ab" * 1_000 + b"\r\n"
+    assert max(kept) == 0
+
+
+def test_shared_string_runs_still_join_in_order() -> None:
+    sst = "<si><t>x</t></si><si><r><t>a<b/>b</t></r><rPh><t>skip</t></rPh><r><t>c</t></r></si>"
+    sheet = Sheet("S", '<sheetData><row r="1"><c r="A1" t="s"><v>1</v></c></row></sheetData>')
+    book = Book(sheets=[sheet], shared=[sst])
+    assert xlsx_to_csv(zip_parts(book.parts())).csv == b"abc\r\n"
+
+
+def test_millions_of_cjk_shared_string_pieces_stay_under_the_memory_bound() -> None:
+    rnd = random.Random(7)  # noqa: S311 - a fixed fixture seed, not security
+    # one 3-byte CJK character (never an interned str) then `<b/>`: about 3.5M pieces
+    letters = rnd.choices([chr(0x4E00 + i) for i in range(16)], k=3_500_000)
+    data = _sst_book("<b/>".join(letters))
+    assert len(data) < 10 * MiB
+    rss = peak_rss(data, timeout=300)
+    assert rss.growth <= BOUND, f"growth {rss.growth / MiB:.0f} MiB, outcome {rss.outcome}"
+
+
+def test_millions_of_ascii_shared_string_pieces_stay_under_the_memory_bound() -> None:
+    rnd = random.Random(31)  # noqa: S311 - a fixed fixture seed, not security
+    chars = rnd.choices("abcd", k=8_000_000)
+    pieces = "<b/>".join(f"{a}{b}" for a, b in zip(chars[::2], chars[1::2], strict=True))
+    data = _sst_book(pieces)
+    assert len(data) < 10 * MiB
+    rss = peak_rss(data, timeout=300)
+    assert rss.growth <= BOUND, f"growth {rss.growth / MiB:.0f} MiB, outcome {rss.outcome}"

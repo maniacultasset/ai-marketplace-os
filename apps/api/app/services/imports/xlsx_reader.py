@@ -592,6 +592,12 @@ class _SharedStrings(_Part):
             _refuse(NOT_XLSX)
         return self.offsets[index + 1] - self.offsets[index]
 
+    def _chars(self, data: str) -> None:
+        # straight into the buffer: child elements can split one `<t>` into millions of pieces,
+        # and the part cap bounds the buffer however many there are
+        if self.capture:
+            self.buffer += data.encode("utf-8")
+
     def start(self, name: str, attrs: list[str]) -> None:
         depth = self.depth
         if depth == 1 and name != _MAIN + "sst":
@@ -608,7 +614,7 @@ class _SharedStrings(_Part):
     def end(self, name: str) -> None:
         depth = self.depth
         if depth == self.capture:
-            self.buffer += self.take().encode("utf-8")
+            self.capture = 0
         elif depth == 3 and self.in_run and name == _MAIN + "r":
             self.in_run = False
         elif depth == 2 and self.in_si:
