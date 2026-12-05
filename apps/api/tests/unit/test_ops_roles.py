@@ -142,6 +142,7 @@ Q7: dict[str, str] = {
     "imports_sheet_read": "product:import",  # v2-2
     "imports_draft": "listing:generate",  # v2-2
     "listings_generate_batch": "listing:generate",  # v2-2
+    "batches_get": "tenant:read",  # v2-2
     "members_list": "team:manage",
     "members_patch": "team:manage",
     # ADR-0019: the public sign-up and the platform admin's queue (no role in the matrix)

@@ -189,6 +189,7 @@ IMPLEMENTED: frozenset[str] = frozenset(
         "imports_sheet_read",  # v2-2
         "imports_draft",  # v2-2
         "listings_generate_batch",  # v2-2
+        "batches_get",  # v2-2
     }
 )
 

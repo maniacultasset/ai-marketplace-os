@@ -200,6 +200,7 @@ FROZEN: tuple[tuple[str, str, str], ...] = (
     ("imports_sheet_read", "POST", "/imports/sheet-read"),
     ("imports_draft", "POST", "/imports/{import_id}/draft"),
     ("listings_generate_batch", "POST", "/listings/generate/batch"),
+    ("batches_get", "GET", "/batches/{batch_id}"),
 )
 
 E = ErrorCode
@@ -550,8 +551,8 @@ def test_operation_count() -> None:
     # G1 adds the grouped Inbox read and the answer for many products; G2 the two sheet photo
     # retries and the link dismiss
     # v2-0 adds the seven Listing Health ops (final shapes; 501 until their owner steps)
-    # v2-2 adds the XLSX sheet read and the two bulk drafts
-    assert len(OPS) == 146
+    # v2-2 adds the XLSX sheet read, the two bulk drafts and the batch read
+    assert len(OPS) == 147
 
 
 def test_error_codes_per_d2() -> None:

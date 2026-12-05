@@ -68,7 +68,12 @@ from app.api.v1.schemas.auth import (
     TotpEnrollOut,
     TrustedDevicesOut,
 )
-from app.api.v1.schemas.batches import BatchAccepted, BatchDraftAccepted, BatchResult
+from app.api.v1.schemas.batches import (
+    BatchAccepted,
+    BatchDraftAccepted,
+    BatchEnvelope,
+    BatchResult,
+)
 from app.api.v1.schemas.brand import BrandDocumentPage
 from app.api.v1.schemas.brand_profile import BrandProfileOut
 from app.api.v1.schemas.catalog import (
@@ -1128,6 +1133,9 @@ _ROWS: Final[tuple[Operation, ...]] = (
               has_body=True, body_ids=("product_ids[]",), idempotency=True,
               conflict_code=E.INVALID_STATUS_TRANSITION, action=A.LISTING_GENERATE,
               extra_codes=_BULK_DRAFT),
+    Operation("batches_get", "GET", "/batches/{batch_id}", 200, BatchEnvelope, "batches",
+              "A batch and its jobs by state", "v2-2", path_id="batch_id", action=A.TENANT_READ,
+              extra_codes=_501),
 )  # fmt: skip
 
 OPS: Final[Mapping[str, Operation]] = MappingProxyType({op.op_id: op for op in _ROWS})

@@ -11,6 +11,7 @@ from app.api.v1.routers import (
     admin,
     analytics,
     auth,
+    batches,
     brand,
     catalog,
     category_suggestion,
@@ -72,5 +73,6 @@ for module in (
     inbox_groups,
     photo_links,
     listing_health,
+    batches,
 ):
     router.include_router(module.router)
