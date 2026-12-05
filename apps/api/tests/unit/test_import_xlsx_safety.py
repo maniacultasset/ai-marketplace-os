@@ -368,6 +368,16 @@ def test_renamed_shared_strings_part_refused() -> None:
     assert refusal(data) == xlsx_guard.PART_NAME
 
 
+def test_sheet_reached_through_an_unknown_rel_type_is_name_checked() -> None:
+    # openpyxl opens `<sheet r:id>`'s target whatever the rel's Type says
+    parts = Book().parts()
+    parts["xl/_rels/workbook.xml.rels"] = relationships(
+        [("http://example.com/not-a-worksheet", "worksheets/s1.dat")]
+    )
+    parts["xl/worksheets/s1.dat"] = parts.pop("xl/worksheets/sheet1.xml")
+    assert refusal(zip_parts(parts)) == xlsx_guard.PART_NAME
+
+
 def test_unreferenced_non_xml_entry_is_scanned() -> None:
     assert refusal(with_parts(**{"xl/s1.dat": b"<!DOCTYPE w><w/>"})) == xlsx_guard.DTD
 
@@ -494,7 +504,7 @@ def test_missing_workbook_rels_refused() -> None:
 
 def test_external_rel_targets_are_not_name_checked() -> None:
     parts = Book().parts()
-    parts["xl/_rels/workbook.xml.rels"] = relationships(
+    rels = relationships(
         [
             (
                 "http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet",
@@ -503,7 +513,14 @@ def test_external_rel_targets_are_not_name_checked() -> None:
             ("http://example.com/hyperlink", "https://example.com/a.dat"),
         ]
     )
+    parts["xl/_rels/workbook.xml.rels"] = rels.replace(
+        b'Target="https://example.com/a.dat"',
+        b'Target="https://example.com/a.dat" TargetMode="External"',
+    )
     check_container(zip_parts(parts))
+    # the same target without TargetMode="External" is a part openpyxl could open
+    parts["xl/_rels/workbook.xml.rels"] = rels
+    assert refusal(zip_parts(parts)) == xlsx_guard.PART_NAME
 
 
 # ---- 11: one fixed message, never a part name ----

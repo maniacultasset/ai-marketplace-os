@@ -595,7 +595,9 @@ def test_csv_over_ten_mib_refused() -> None:
 
 _TEXT = st.text(
     alphabet=st.characters(
-        blacklist_categories=("Cs", "Cc"), blacklist_characters="\r", min_codepoint=32
+        blacklist_categories=("Cs", "Cc"),
+        blacklist_characters="\r\ufffe\uffff",
+        min_codepoint=32,
     ),
     max_size=20,
 ).filter(lambda s: not s.startswith("="))

@@ -13,9 +13,9 @@ with a fixed message (never a part name or a cell):
   byte, or bytes that do not decode), or that holds `<!DOCTYPE` or `<!ENTITY`. Every entry is scanned, whatever
   its name, except the allow-listed media (`xl/media/*`, `docProps/thumbnail.*`), which must start
   with an image signature;
-- the parts openpyxl loads (the workbook, its worksheets and chart sheets, the shared strings and
-  the styles, found by role through `[Content_Types].xml` and the workbook rels) under a name that
-  does not end in `.xml`, and those parts over their caps: shared strings over
+- the parts openpyxl loads (the workbook, every internal target of the workbook rels, including
+  the worksheets and chart sheets, the shared strings and the styles, found by role through
+  `[Content_Types].xml` and the workbook rels) under a name that does not end in `.xml`, and those parts over their caps: shared strings over
   `MAX_SHARED_STRINGS_BYTES` or `MAX_SHARED_STRINGS` `<si>` entries, styles over
   `MAX_STYLES_BYTES`, a worksheet over `MAX_WORKSHEET_BYTES`.
 The caps are bomb guards sized for a 10,000 x 64 sheet of distinct text (PLAN D12, B15), not CSV
@@ -188,12 +188,16 @@ class _Roles:
     sheets: set[str] = field(default_factory=set)
     shared_strings: set[str] = field(default_factory=set)
     styles: set[str] = field(default_factory=lambda: {STYLES_PART})
+    # every internal target of the workbook rels: openpyxl opens a sheet through whatever rel its
+    # `<sheet r:id>` names, whatever that rel's Type, so the name rule covers them all
+    linked: set[str] = field(default_factory=set)
 
     def loaded(self) -> Iterable[str]:
         yield self.workbook
         yield from self.sheets
         yield from self.shared_strings
         yield from self.styles
+        yield from self.linked
 
 
 @dataclass(slots=True)
@@ -378,11 +382,12 @@ def _add_rels(roles: _Roles, root: Element) -> None:
             continue
         kind = element.get("Type", "")
         target = element.get("Target", "")
+        path = target[1:] if target.startswith("/") else posixpath.join(folder, target)
+        path = posixpath.normpath(path)
+        roles.linked.add(path)
         if not kind.startswith(_REL):
             continue
         role = kind.removeprefix(_REL)
-        path = target[1:] if target.startswith("/") else posixpath.join(folder, target)
-        path = posixpath.normpath(path)
         if role in ("worksheet", "chartsheet"):
             roles.sheets.add(path)
         elif role == "sharedStrings":
