@@ -1,0 +1,208 @@
+"""v2-3 T14 (AC9, AC10; B2, B3, CD7, CD8, CD9): the Inbox mirror plan. Critical -> error, High ->
+warning, Medium/Low none; only manual and bulk scans of a Kuinn listing that is the mirror target;
+never C01; a (field, code) already open under another source is skipped, matched on the V1
+item's own field for a backend-owned check; rows are advisory (never auto-fixable); a dismissed
+High stays dismissed unless it turns Critical."""
+
+from __future__ import annotations
+
+import copy
+import json
+import types
+import uuid
+from pathlib import Path
+from typing import Any
+
+import pytest
+from app.services.listing_health.findings import FindingSet
+from app.services.listing_health.mirror import (
+    DIMENSION_FIELD,
+    MIRROR_CODE,
+    MirrorPlan,
+    plan_mirror,
+)
+from mkos_schemas.codes import ErrorCode
+from mkos_schemas.enums import ErrorSource, Severity
+from mkos_schemas.errors import ErrorItem
+from mkos_schemas.health import HealthReport
+from mkos_schemas.paths import is_valid_field_path
+
+FIXTURE = Path(__file__).resolve().parents[4] / "packages/schemas/fixtures/HealthReport.json"
+BASE: dict[str, Any] = json.loads(FIXTURE.read_text(encoding="utf-8"))
+LISTING = types.SimpleNamespace(id=uuid.uuid4(), marketplace="amazon")
+VERSION = uuid.uuid4()
+NAMES = {"A01": "Required attributes are filled", "T02": "Title reads well", "C03": "Rules pass"}
+
+
+def issue(
+    key: str, checks: list[str], severity: str = "critical", fix_target: str | None = None
+) -> dict[str, Any]:
+    body: dict[str, Any] = {
+        "issue_key": key,
+        "check_ids": checks,
+        "severity": severity,
+        "impact": "0.5",
+        "confidence": "0.8",
+        "effort": 1,
+        "priority": "0.4",
+        "label": "content_quality",
+        "recommendation": "Model words that stay on the health page",
+    }
+    if fix_target is not None:
+        body["fix"] = {"target": fix_target}
+    return body
+
+
+def report(*issues: dict[str, Any]) -> HealthReport:
+    data = copy.deepcopy(BASE)
+    data["issues"] = list(issues)
+    return HealthReport.model_validate(data)
+
+
+def item(field: str, code: ErrorCode, severity: Severity = Severity.ERROR) -> ErrorItem:
+    return ErrorItem(
+        field=field,
+        error_code=code,
+        severity=severity,
+        message="m",
+        source=ErrorSource.RULES_ENGINE,
+        retryable=False,
+    )
+
+
+def plan(rep: HealthReport, found: FindingSet | None = None, **over: Any) -> MirrorPlan:
+    values: dict[str, Any] = {
+        "reason": "manual",
+        "kuinn": True,
+        "mirror_target": True,
+        "open_other": set(),
+        "dismissed": set(),
+        "listing": LISTING,
+        "version_id": VERSION,
+        "check_names": NAMES,
+    }
+    values.update(over)
+    return plan_mirror(rep, found or FindingSet(findings=()), **values)
+
+
+def test_critical_error_high_warning_medium_low_none() -> None:
+    got = plan(
+        report(
+            issue("t02:a", ["T02"], "critical"),
+            issue("t03:b", ["T03"], "high"),
+            issue("t07:c", ["T07"], "medium"),
+            issue("k01:d", ["K01"], "low"),
+        )
+    )
+    assert got.applies
+    severities = sorted((r.error_code, r.severity) for r in got.rows.values())
+    assert severities == [("HEALTH_CONTENT_WEAK", "error"), ("HEALTH_CONTENT_WEAK", "warning")]
+    assert set(got.link) == {"t02:a", "t03:b"}
+
+
+@pytest.mark.parametrize(
+    "over",
+    [
+        {"kuinn": False},
+        {"reason": "creation_gate"},
+        {"reason": "monitor"},
+        {"reason": "fix_verify"},
+        {"mirror_target": False},
+    ],
+)
+def test_never_mirrored(over: dict[str, Any]) -> None:
+    got = plan(report(issue("t02:a", ["T02"])), **over)
+    assert got == MirrorPlan(applies=False)
+
+
+def test_bulk_mirrors() -> None:
+    assert plan(report(issue("t02:a", ["T02"])), reason="bulk").rows
+
+
+def test_c01_not_mirrored() -> None:
+    got = plan(report(issue("c01:a", ["C01"])))
+    assert got.applies and not got.rows
+
+
+def test_row_is_advisory_and_keyed_on_the_check() -> None:
+    found = FindingSet(
+        findings=(), items={"A01": item("attributes.color", ErrorCode.MISSING_ATTRIBUTE)}
+    )
+    (row,) = plan(report(issue("a01:a", ["A01"])), found).rows.values()
+    assert row.source == "health" and row.severity == "error"
+    assert (row.field_path, row.error_code) == ("attributes.color", "MISSING_ATTRIBUTE")
+    assert row.dedupe_key == "health|attributes.color|MISSING_ATTRIBUTE|check:A01"
+    # guard-must-fail (B3): never auto-fixable, never `classify`d
+    assert row.retry_class == "ai_correct" and row.auto_fixable is False and row.fix_action is None
+    assert row.rule_id is None and row.marketplace_code is None
+    assert row.message == NAMES["A01"]  # never the model's recommendation (L11)
+    assert row.listing_version_id == VERSION
+
+
+def test_open_under_another_source_is_skipped() -> None:
+    found = FindingSet(findings=(), items={"C03": item("content.title", ErrorCode.FIELD_TOO_LONG)})
+    rep = report(issue("c03:hard_gate", ["C03"]))
+    assert plan(rep, found, open_other={("content.title", "FIELD_TOO_LONG")}).rows == {}
+    assert plan(rep, found).rows
+
+
+def test_be_check_matches_the_v1_item_field_not_the_fix_target() -> None:
+    """CD9 (guard-must-fail): the engine's fix target `attributes` differs from the open V1 row's
+    `attributes.color`; the skip still matches, so the Inbox holds no double."""
+    found = FindingSet(
+        findings=(), items={"A01": item("attributes.color", ErrorCode.MISSING_ATTRIBUTE)}
+    )
+    rep = report(issue("a01:a", ["A01"], fix_target="attributes"))
+    got = plan(rep, found, open_other={("attributes.color", "MISSING_ATTRIBUTE")})
+    assert got.rows == {}
+
+
+def test_engine_only_check_keeps_the_fix_target_first() -> None:
+    found = FindingSet(findings=(), items={})
+    rep = report(issue("t06:a", ["T06"], fix_target="content.bullets"))
+    (row,) = plan(rep, found).rows.values()
+    assert row.field_path == "content.bullets" and row.error_code == "UNSUPPORTED_CLAIM"
+
+
+def test_field_fallback_is_the_dimension() -> None:
+    (row,) = plan(report(issue("k01:a", ["K01"], "high"))).rows.values()
+    assert row.field_path == DIMENSION_FIELD["K"]
+
+
+def test_every_fallback_field_and_code_is_legal() -> None:
+    for path in DIMENSION_FIELD.values():
+        assert is_valid_field_path(path), path
+    assert set(MIRROR_CODE.values()) <= set(ErrorCode)
+
+
+def test_warn_only_check_uses_its_warning_item() -> None:
+    warn = item("attributes.size", ErrorCode.VALUE_NOT_ALLOWED, Severity.WARNING)
+    found = FindingSet(findings=(), items={"A03": warn})
+    (row,) = plan(report(issue("a03:a", ["A03"], "high")), found).rows.values()
+    assert (row.field_path, row.error_code) == ("attributes.size", "VALUE_NOT_ALLOWED")
+
+
+def test_dismissed_high_stays_dismissed_unless_critical() -> None:
+    key = "health|content.title|HEALTH_CONTENT_WEAK|check:T02"
+    assert plan(report(issue("t02:a", ["T02"], "high")), dismissed={key}).rows == {}
+    assert key in plan(report(issue("t02:a", ["T02"], "critical")), dismissed={key}).rows
+
+
+def test_same_report_same_keys() -> None:
+    rep = report(issue("t02:a", ["T02"]), issue("t03:b", ["T03"], "high"))
+    assert plan(rep).rows == plan(rep).rows
+
+
+def test_two_issues_one_key_link_to_one_row() -> None:
+    rep = report(issue("t02:a", ["T02"], "high"), issue("t02:b", ["T02"], "critical"))
+    got = plan(rep)
+    (row,) = got.rows.values()
+    assert row.severity == "error"
+    assert got.link == {"t02:a": row.dedupe_key, "t02:b": row.dedupe_key}
+
+
+def test_only_critical_and_high_count_among_many() -> None:
+    issues = [issue(f"t0{n % 7 + 1}:{n}", [f"T0{n % 7 + 1}"], "medium") for n in range(40)]
+    issues.append(issue("t02:x", ["T02"], "high"))
+    got = plan(report(*issues))
+    assert len(got.rows) == 1 and got.link == {"t02:x": next(iter(got.rows))}

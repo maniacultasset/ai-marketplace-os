@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import types
 import uuid
 
 import pytest
@@ -139,7 +140,8 @@ class _Issues:
 
     async def upsert_open(self, new: object) -> tuple[object, bool]:
         self.upserts.append(new)
-        return new, len(self.upserts) == 1
+        # the stored row, as the repository returns it (v2-3 `sync_rows` reads its id)
+        return types.SimpleNamespace(id=uuid.uuid4(), new=new), len(self.upserts) == 1
 
     async def close_missing(self, *args: object, **kwargs: object) -> int:
         self.closes += 1

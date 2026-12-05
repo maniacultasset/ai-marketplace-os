@@ -48,7 +48,11 @@ from app.db.models.listings import Listing, ListingVersion
 from app.db.models.ops import JobRun
 from app.repositories.base import TenantScopedRepository
 from app.repositories.human_tasks import task_in_inbox
-from app.repositories.listing_issues import issue_in_inbox, waits_on_open_question
+from app.repositories.listing_issues import (
+    INERT_ISSUE_SOURCES,
+    issue_in_inbox,
+    waits_on_open_question,
+)
 
 LIVE_STATES: Final = ("live", "partially_live")
 NEEDS_YOU_STATUSES: Final = ("validated", "needs_review", "blocked")
@@ -174,6 +178,7 @@ def open_errors(*extra: ColumnElement[bool]) -> ColumnElement[bool]:
             ListingIssue.listing_id == Listing.id,
             ListingIssue.status == OPEN,
             ListingIssue.severity == "error",
+            ListingIssue.source.not_in(INERT_ISSUE_SOURCES),
             or_(
                 ListingIssue.listing_version_id.is_(None),
                 ListingIssue.listing_version_id == Listing.current_version_id,
@@ -428,6 +433,7 @@ class HomeIssueReads(TenantScopedRepository[ListingIssue]):
             .where(
                 ListingIssue.listing_id.in_(list(current)),
                 ListingIssue.status == "open",
+                ListingIssue.source.not_in(INERT_ISSUE_SOURCES),
                 ListingIssue.severity == "error",
             )
             .with_only_columns(

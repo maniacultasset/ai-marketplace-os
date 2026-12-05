@@ -51,6 +51,10 @@ from app.repositories.human_tasks import task_in_inbox
 
 PAGE_LIMIT_MAX: Final = 200
 OPEN: Final = "open"
+# v2-3 (B1, AC11): sources whose rows are advisory. The Inbox list, its groups and its count show
+# them; Home's tiles, the needs-you count and the display state never count them, so a health
+# mirror row changes nothing a V1 seller already sees.
+INERT_ISSUE_SOURCES: Final = frozenset({"health"})
 # SI11 (CP-D4): the dry run's rows (`services.issues.PREVIEW_SUFFIX`); `|` is not a LIKE wildcard
 PREVIEW_KEY_LIKE: Final = "%|preview"
 
@@ -258,6 +262,7 @@ class ListingIssueRepository(TenantScopedRepository[ListingIssue]):
                 ListingIssue.listing_id.in_(tuple(current)),
                 ListingIssue.status == OPEN,
                 ListingIssue.severity == "error",
+                ListingIssue.source.not_in(INERT_ISSUE_SOURCES),
             )
             .with_only_columns(
                 ListingIssue.listing_id, ListingIssue.listing_version_id, func.count()
@@ -520,6 +525,22 @@ class ListingIssueRepository(TenantScopedRepository[ListingIssue]):
             )
         ).returning(ListingIssue.id)
         return len((await self._run(stmt)).all())
+
+    async def open_field_codes(
+        self, listing_id: uuid.UUID, exclude_sources: Sequence[str]
+    ) -> set[tuple[str, str]]:
+        """v2-3 (AC9): the `(field_path, error_code)` of every open row (errors and warnings) of
+        the listing from a source not in `exclude_sources`; the health mirror skips these."""
+        stmt = (
+            self._select()
+            .where(
+                ListingIssue.listing_id == listing_id,
+                ListingIssue.status == OPEN,
+                ListingIssue.source.not_in(tuple(exclude_sources)),
+            )
+            .with_only_columns(ListingIssue.field_path, ListingIssue.error_code)
+        )
+        return {(str(f), str(c)) for f, c in (await self.db.execute(stmt)).all()}
 
     async def open_row(self, listing_id: uuid.UUID, key: str) -> ListingIssue | None:
         """The listing's open row with this key (`li_one_open`: at most one)."""
