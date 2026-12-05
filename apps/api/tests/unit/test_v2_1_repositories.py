@@ -151,3 +151,89 @@ async def test_latest_for_skus_with_no_skus_reads_nothing() -> None:
     repo = ListingSnapshotRepository(session, TENANT)  # type: ignore[arg-type]
     assert await repo.latest_for_skus(ACCOUNT, [], price_of=lambda o: None) == {}
     assert session.executed == []
+
+
+# ---- the listing ids by SKU, the live job on an entity, the entity lock ----
+
+
+class _Rows:
+    def __init__(self, rows: list[tuple[Any, ...]]) -> None:
+        self._rows = rows
+
+    def all(self) -> list[tuple[Any, ...]]:
+        return self._rows
+
+    def scalar_one_or_none(self) -> Any:
+        return self._rows[0] if self._rows else None
+
+
+class _RowSession(_Session):
+    def __init__(self, rows: list[tuple[Any, ...]], tenant: UUID = TENANT) -> None:
+        super().__init__(tenant)
+        self._rows_out = rows
+
+    async def execute(self, stmt: Any, params: Any = None) -> Any:
+        self.executed.append((stmt, params))
+        return _Rows(self._rows_out)
+
+
+async def test_listing_ids_by_sku_scopes_both_tables_and_picks_the_newest(log_lines: Any) -> None:
+    from app.repositories.submissions import ListingItemRepository
+
+    capture = log_lines()
+    a, b = UUID(int=10), UUID(int=11)
+    session = _RowSession([("SKU-1", a), ("SKU-1", b), ("SKU-2", b)])
+    repo = ListingItemRepository(session, TENANT)  # type: ignore[arg-type]
+    out = await repo.listing_ids_by_sku(ACCOUNT, ["SKU-2", "SKU-1"])
+    assert out == {"SKU-1": a, "SKU-2": b}
+    ((stmt, _),) = session.executed
+    sql = _sql(stmt)
+    assert "listing_items.tenant_id = " in sql and "listings.tenant_id = " in sql
+    assert "listings.marketplace_account_id = " in sql
+    assert "listings.archived_at IS NULL" in sql
+    assert "listings.last_published_at DESC NULLS LAST, listings.id" in sql
+    (line,) = [
+        x for x in capture.lines() if x.get("message") == "listing_items.sku_on_two_listings"
+    ]
+    assert line["shared"] == 1 and "SKU-1" not in capture.text()
+
+
+async def test_listing_ids_by_sku_with_no_skus_reads_nothing() -> None:
+    from app.repositories.submissions import ListingItemRepository
+
+    session = _RowSession([])
+    repo = ListingItemRepository(session, TENANT)  # type: ignore[arg-type]
+    assert await repo.listing_ids_by_sku(ACCOUNT, []) == {}
+    assert session.executed == []
+
+
+async def test_live_for_entity_is_scoped_and_live_only() -> None:
+    from app.repositories.jobs import JobRunRepository
+    from mkos_schemas.enums import JobKind
+
+    session = _RowSession([])
+    repo = JobRunRepository(session, TENANT)  # type: ignore[arg-type]
+    assert await repo.live_for_entity(JobKind.BULK_IMPORT, "catalog_import", ACCOUNT) is None
+    ((stmt, _),) = session.executed
+    sql = _sql(stmt)
+    assert "job_runs.tenant_id = " in sql
+    assert "job_runs.status IN" in sql and "job_runs.entity_type = " in sql
+    params = stmt.compile(dialect=DIALECT).params
+    assert sorted(params["status_1"]) == ["queued", "running"]
+
+
+async def test_lock_entity_takes_a_transaction_lock_in_its_own_unit_of_work() -> None:
+    from app.repositories.jobs import JobRunRepository
+
+    session = _RowSession([])
+    repo = JobRunRepository(session, TENANT)  # type: ignore[arg-type]
+    await repo.lock_entity(f"catalog_import:{ACCOUNT}")
+    ((stmt, params),) = session.executed
+    assert "pg_advisory_xact_lock(hashtextextended(:k, 0))" in str(stmt)
+    assert params == {"k": f"catalog_import:{ACCOUNT}"}
+    for bad in ("", "  ", "x" * 201):
+        with pytest.raises(ValueError):
+            await repo.lock_entity(bad)
+    other = JobRunRepository(_RowSession([], tenant=OTHER), TENANT)  # type: ignore[arg-type]
+    with pytest.raises(CrossTenantQueryError):
+        await other.lock_entity("x")
