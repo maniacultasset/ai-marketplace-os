@@ -67,7 +67,12 @@ def test_v2_scan_kinds_policy() -> None:
     assert scan.max_attempts == 1 and scan.retry_transport is False
     for kind in (JobKind.HEALTH_SCAN, JobKind.MONITOR_PASS):
         assert policy.priority_for(kind) == 0
-        assert policy.lock_for(kind, "health_scan", uuid4()) is None
+    # v2-3 T13 (was None in v2-0): a tenant's scans run one at a time; a monitor pass is unlocked
+    tenant = uuid4()
+    assert policy.lock_for(JobKind.HEALTH_SCAN, "health_scan", tenant) == f"scan:{tenant}"
+    assert policy.lock_for(JobKind.MONITOR_PASS, "health_scan", tenant) is None
+    with pytest.raises(ValueError, match="tenant"):
+        policy.lock_for(JobKind.HEALTH_SCAN, "health_scan", None)
 
 
 def test_lease_is_timeout_plus_60() -> None:

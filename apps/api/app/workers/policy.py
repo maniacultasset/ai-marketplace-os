@@ -108,6 +108,8 @@ PHOTO_MATCH_ENTITY: Final = "photo_match"
 # download holds no worker slot, and neither uploads nor the AI image jobs wait on it.
 PHOTO_LINKS_ENTITY: Final = "photo_links"
 PHOTO_LINK_LOCK: Final = "photo_link"
+# V2 (v2-3 T13): a tenant's health scans run one at a time (the `scan` queue has one slot too)
+SCAN_LOCK_PREFIX: Final = "scan:"
 TENANT_LOCKED_ENTITIES: Final = frozenset(
     {
         CANDIDATE_ENTITY,
@@ -127,8 +129,13 @@ def lock_for(
     upload image job takes `image_compliance:<tenant_id>`; a candidate job
     (`entity_type='image_candidate'`) and a size-chart read (`size_chart_read`, SI12) take
     `image_candidate:<tenant_id>`; a sheet photo download (`photo_links`, G2) takes the one
-    platform-wide `photo_link`."""
+    platform-wide `photo_link`. A listing-health scan (v2-3 T13, V20:41) takes `scan:<tenant_id>`,
+    so a tenant's scans run one at a time; a monitor pass takes none."""
     known = JobKind(kind)
+    if known is JobKind.HEALTH_SCAN:
+        if tenant_id is None:
+            raise ValueError("a health scan job's lock needs its tenant")
+        return f"{SCAN_LOCK_PREFIX}{tenant_id}"
     if known is not JobKind.IMAGE_COMPLIANCE:
         return None
     if entity_type == PHOTO_LINKS_ENTITY:

@@ -39,6 +39,7 @@ def _register_owned_hooks() -> None:
     """Hooks of the kinds a merged step owns, present from import time (the API cancel path and
     the reaper need them as much as the worker does)."""
     from app.services.generation_hooks import on_generate_requeue, on_generate_terminal
+    from app.services.health_scan_hooks import on_scan_requeue, on_scan_terminal
     from app.services.image_candidate_hooks import on_image_requeue, on_image_terminal
     from app.services.publish_outcome import on_publish_requeue, on_publish_terminal
     from app.services.status_sync_outcome import refuse_requeue
@@ -57,6 +58,9 @@ def _register_owned_hooks() -> None:
     # SI11 T7: one kind, two bodies (the status read and the marketplace dry run)
     TERMINAL_HOOKS.setdefault(JobKind.LISTING_STATUS_SYNC, on_sync_terminal)
     REQUEUE_HOOKS.setdefault(JobKind.LISTING_STATUS_SYNC, refuse_requeue)
+    # v2-3 T13: a scan job that ends without its row writes the `failed` row; no staff requeue
+    TERMINAL_HOOKS.setdefault(JobKind.HEALTH_SCAN, on_scan_terminal)
+    REQUEUE_HOOKS.setdefault(JobKind.HEALTH_SCAN, on_scan_requeue)
 
 
 async def on_embed_terminal(session: Any, job: JobRun, outcome: Outcome | None) -> None:
