@@ -16,7 +16,7 @@ import zipfile
 import zlib
 
 import pytest
-from app.services.imports import xlsx_reader
+from app.services.imports import xlsx_cells, xlsx_reader
 from app.services.imports.csv_file import ImportFileError
 from app.services.imports.xlsx_reader import xlsx_to_csv
 from tests.support.rss import peak_rss
@@ -187,3 +187,20 @@ def test_cell_output_is_charged_before_the_row_is_built(monkeypatch: pytest.Monk
     cells = "".join('<c s="1"><v>1</v></c>' for _ in range(10))
     data = _styled_book(_styles("0" * 200), f"<sheetData><row>{cells}</row></sheetData>")
     assert _refusal(data) == xlsx_reader.TOO_LARGE_CSV
+
+
+def test_duration_check_runs_once_per_cell_format(monkeypatch: pytest.MonkeyPatch) -> None:
+    # F25: the elapsed-time check ran once per numeric cell, not once per cell format
+    calls: list[str] = []
+    original = xlsx_cells.is_duration_format
+
+    def counted(fmt: str) -> bool:
+        calls.append(fmt)
+        return original(fmt)
+
+    monkeypatch.setattr(xlsx_cells, "is_duration_format", counted)
+    monkeypatch.setattr(xlsx_reader, "is_duration_format", counted, raising=False)
+    rows = "".join(f'<row><c s="1"><v>{45000 + i}</v></c></row>' for i in range(200))
+    converted = xlsx_to_csv(_styled_book(_styles("yyyy-mm-dd"), f"<sheetData>{rows}</sheetData>"))
+    assert converted.csv.startswith(b"2023-03-15\r\n")
+    assert len(calls) <= 2  # one per cell format (General, then the date format)

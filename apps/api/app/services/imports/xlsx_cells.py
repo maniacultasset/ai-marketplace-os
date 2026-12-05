@@ -172,16 +172,26 @@ def from_serial(
 
 
 def cell_value(
-    kind: str, raw: str | None, fmt: str, *, is_date: bool, date1904: bool
+    kind: str,
+    raw: str | None,
+    fmt: str,
+    *,
+    is_date: bool,
+    date1904: bool,
+    duration: bool | None = None,
 ) -> tuple[object, bool]:
     """A non-string cell's value and whether it is a date (module docstring). `raw` is the
-    cached `<v>` text, `None` when absent or empty. Raises `ValueError` on malformed text."""
+    cached `<v>` text, `None` when absent or empty. `duration` is `is_duration_format(fmt)`,
+    passed in by a caller that computed it once per cell format; `None` computes it here.
+    Raises `ValueError` on malformed text."""
     if raw is None:
         return None, False
     if kind == "n":
         number = _number(raw)
         if is_date:
-            value = from_serial(number, date1904=date1904, duration=is_duration_format(fmt))
+            if duration is None:
+                duration = is_duration_format(fmt)
+            value = from_serial(number, date1904=date1904, duration=duration)
             return value, not isinstance(value, CellError)
         return number, False
     if kind == "b":

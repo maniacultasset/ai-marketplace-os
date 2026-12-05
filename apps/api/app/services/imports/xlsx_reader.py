@@ -70,6 +70,7 @@ from app.services.imports.xlsx_cells import (
     cell_value,
     decode_escapes,
     is_date_format,
+    is_duration_format,
     number_format,
 )
 
@@ -526,24 +527,30 @@ class _Styles(_Part):
 
 @dataclass(slots=True)
 class _Formats:
-    """Per cell-format index: its format code and whether it is a date format."""
+    """Per cell-format index: its format code and whether it is a date and a duration format,
+    computed once per distinct format, never per cell."""
 
     codes: list[str] = field(default_factory=lambda: [GENERAL])
     dates: list[bool] = field(default_factory=lambda: [False])
+    durations: list[bool] = field(default_factory=lambda: [False])
 
     @classmethod
     def of(cls, styles: _Styles) -> _Formats:
         codes: list[str] = []
         dates: list[bool] = []
-        known: dict[int, tuple[str, bool]] = {}
+        durations: list[bool] = []
+        known: dict[int, tuple[str, bool, bool]] = {}
         for fmt_id in styles.xf_ids:
             if fmt_id not in known:
                 code = number_format(fmt_id, styles.custom)
-                known[fmt_id] = (code, is_date_format(code))
-            code, is_date = known[fmt_id]
+                known[fmt_id] = (code, is_date_format(code), is_duration_format(code))
+            code, is_date, is_duration = known[fmt_id]
             codes.append(code)
             dates.append(is_date)
-        return cls(codes or [GENERAL], dates or [False])
+            durations.append(is_duration)
+        if not codes:
+            return cls()
+        return cls(codes, dates, durations)
 
 
 def _int(text: str) -> int:
@@ -767,7 +774,12 @@ class _Sheet(_Part):
         else:
             try:
                 value, is_date = cell_value(
-                    kind, raw, fmt, is_date=self.formats.dates[style], date1904=self.date1904
+                    kind,
+                    raw,
+                    fmt,
+                    is_date=self.formats.dates[style],
+                    date1904=self.date1904,
+                    duration=self.formats.durations[style],
                 )
             except (ValueError, OverflowError):
                 _refuse(NOT_XLSX)
