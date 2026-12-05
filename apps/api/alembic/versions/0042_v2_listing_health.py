@@ -17,6 +17,10 @@ Steps, in `sql/0042/` (each an up/down pair):
    CHECK mirrors the contract's `CheckResult` rule.
 5. `07_append_only_guard`: `listing_health_append_only()` refuses UPDATE, DELETE and TRUNCATE on
    both, except the migrator's purge or prune DELETE and the job-retention `job_run_id` SET NULL.
+6. `08_health_issues`: a scan's issues (`approval_required` always true); app_rw changes only
+   `status` and the Inbox link.
+7. `09_optimization_versions`: a proposed fix (six states, v2-5 CR3 digests) and its forward-only
+   guard: `approved` needs an approved after-version, and the versions freeze after `proposed`.
 
 Downgrade (local and CI only, RULES.md "No prod downgrade") runs the down files in reverse.
 
@@ -48,6 +52,8 @@ STEPS: Final = (
     "05_health_scans",
     "06_health_check_results",
     "07_append_only_guard",
+    "08_health_issues",
+    "09_optimization_versions",
 )
 
 

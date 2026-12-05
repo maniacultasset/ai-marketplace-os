@@ -576,6 +576,240 @@ def test_scan_read_roles_see_no_report_or_evidence(db: Conn) -> None:
         db.execute("SELECT score FROM health_scans LIMIT 1")
 
 
+# ---- T11: health_issues, optimization_versions ----
+
+
+def test_issue_rows_are_checked(db: Conn) -> None:
+    from . import factories as f
+
+    side = _scan_world(db)
+    scan = f.health_scan(db, side.tenant_id)
+    f.health_issue(
+        db, side.tenant_id, scan, root_cause="wrong_fact", fix={"target": "content.title"}
+    )
+    bad: dict[str, Any]
+    for bad in (
+        {"approval_required": False},  # guard-must-fail: a stored issue never skips review
+        {"effort": 0},
+        {"effort": 4},
+        {"severity": "blocker"},
+        {"label": "spam"},
+        {"root_cause": "typo"},
+        {"status": "closed"},
+        {"impact": "1.001"},
+        {"check_ids": []},
+        {"check_ids": ["I01"]},
+        {"issue_key": "Has Spaces"},
+        {"recommendation": ""},
+        {"fix": Jsonb(["x"])},
+    ):
+        with pytest.raises(psycopg.errors.CheckViolation), db.transaction():
+            f.health_issue(db, side.tenant_id, scan, **bad)
+    key = f"dup.{uuid4().hex}"
+    f.health_issue(db, side.tenant_id, scan, issue_key=key)
+    with pytest.raises(psycopg.errors.UniqueViolation), db.transaction():
+        f.health_issue(db, side.tenant_id, scan, issue_key=key)
+
+
+def test_issue_inbox_link_stays_in_its_tenant(db: Conn) -> None:
+    from . import factories as f
+
+    mine, theirs = _scan_world(db), _scan_world(db)
+    scan = f.health_scan(db, mine.tenant_id)
+    their_issue = f.listing_issue(db, theirs.tenant_id, theirs.listing_id)
+    with pytest.raises(psycopg.errors.ForeignKeyViolation), db.transaction():
+        f.health_issue(db, mine.tenant_id, scan, listing_issue_id=their_issue)
+    my_issue = f.listing_issue(db, mine.tenant_id, mine.listing_id)
+    f.health_issue(db, mine.tenant_id, scan, listing_issue_id=my_issue)
+
+
+def test_app_rw_changes_only_issue_status_and_link(db: Conn) -> None:
+    from . import factories as f
+
+    side = _scan_world(db)
+    scan = f.health_scan(db, side.tenant_id)
+    issue = f.health_issue(db, side.tenant_id, scan)
+    with as_app_rw(db, side.tenant_id):
+        db.execute("UPDATE health_issues SET status = 'dismissed' WHERE id = %s", (issue,))
+        expect_sqlstate(
+            db, "42501", "UPDATE health_issues SET severity = 'low' WHERE id = %s", (issue,)
+        )
+        expect_sqlstate(
+            db,
+            "42501",
+            "UPDATE health_issues SET approval_required = false WHERE id = %s",
+            (issue,),
+        )
+        expect_sqlstate(db, "42501", "DELETE FROM health_issues WHERE id = %s", (issue,))
+    for role in ("app_ro", "app_platform_ro"):
+        for column in ("recommendation", "fix"):
+            assert not scalar(
+                db,
+                "SELECT has_column_privilege(%s, 'health_issues', %s, 'SELECT')",
+                (role, column),
+            )
+    with as_role(db, "app_ro"):
+        expect_sqlstate(db, "42501", "SELECT fix FROM health_issues")
+
+
+def _fix_world(db: Conn) -> tuple[Any, UUID, UUID]:
+    """A flow (v1 current) with a scan of v1 and a drafted v2 (current, not approved)."""
+    from . import factories as f
+    from .integrity_support import flow, next_version
+
+    fl = flow(db)
+    scan = f.health_scan(db, fl.tenant_id, listing_id=fl.listing_id, listing_version_id=fl.v1)
+    v2 = next_version(db, fl.tenant_id, fl.listing_id, fl.v1, "generation", fl.operator)
+    return fl, scan, v2
+
+
+DRAFTED = "UPDATE optimization_versions SET after_version_id = %s, after_digest = %s WHERE id = %s"
+
+
+def _move(db: Conn, fix: UUID, state: str, stamp: str) -> None:
+    db.execute(
+        sql.SQL("UPDATE optimization_versions SET state = %s, {} = now() WHERE id = %s").format(
+            sql.Identifier(stamp)
+        ),
+        (state, fix),
+    )
+
+
+def test_fix_lifecycle_moves_forward_only(db: Conn) -> None:
+    """Guard-must-fail, each refusal: the revise-1 item 13 set."""
+    from . import factories as f
+    from .integrity_support import approve
+
+    fl, scan, v2 = _fix_world(db)
+    # a fix starts proposed
+    expect_sqlstate(
+        db,
+        "GRD01",
+        "INSERT INTO optimization_versions (tenant_id, listing_id, before_version_id, "
+        "before_digest, before_scan_id, state, approved_at) "
+        "VALUES (%s, %s, %s, %s, %s, 'approved', now())",
+        (fl.tenant_id, fl.listing_id, fl.v1, bytes([7]) * 32, scan),
+    )
+    fix = f.optimization_version(db, fl.tenant_id, fl.listing_id, fl.v1, scan)
+    # not straight to published, and never approved without an approved after-version
+    expect_sqlstate(
+        db,
+        "GRD01",
+        "UPDATE optimization_versions SET state = 'published', approved_at = now(), "
+        "published_at = now() WHERE id = %s",
+        (fix,),
+    )
+    expect_sqlstate(
+        db,
+        "GRD01",
+        "UPDATE optimization_versions SET state = 'approved', approved_at = now() WHERE id = %s",
+        (fix,),
+    )
+    db.execute(DRAFTED, (v2, bytes([9]) * 32, fix))
+    expect_sqlstate(
+        db,
+        "GRD01",
+        "UPDATE optimization_versions SET state = 'approved', approved_at = now() WHERE id = %s",
+        (fix,),
+    )
+    approve(db, v2, fl.reviewer)
+    _move(db, fix, "approved", "approved_at")
+    # frozen once it leaves proposed, and never back
+    expect_sqlstate(db, "GRD01", DRAFTED, (fl.v1, bytes([9]) * 32, fix))
+    expect_sqlstate(
+        db,
+        "GRD01",
+        "UPDATE optimization_versions SET state = 'proposed', approved_at = NULL WHERE id = %s",
+        (fix,),
+    )
+    _move(db, fix, "published", "published_at")
+    _move(db, fix, "verified_live", "verified_at")
+    expect_sqlstate(
+        db,
+        "GRD01",
+        "UPDATE optimization_versions SET state = 'verify_failed' WHERE id = %s",
+        (fix,),
+    )
+    # an unknown state is refused too
+    expect_sqlstate(
+        db, "GRD01", "UPDATE optimization_versions SET state = 'draft' WHERE id = %s", (fix,)
+    )
+    # the fix is closed, so the listing may take a new one
+    f.optimization_version(db, fl.tenant_id, fl.listing_id, v2, scan)
+
+
+def test_fix_reject_paths_and_one_open_fix(db: Conn) -> None:
+    from . import factories as f
+
+    fl, scan, _v2 = _fix_world(db)
+    fix = f.optimization_version(db, fl.tenant_id, fl.listing_id, fl.v1, scan)
+    with pytest.raises(psycopg.errors.UniqueViolation), db.transaction():
+        f.optimization_version(db, fl.tenant_id, fl.listing_id, fl.v1, scan)
+    db.execute("UPDATE optimization_versions SET state = 'rejected' WHERE id = %s", (fix,))
+    f.optimization_version(db, fl.tenant_id, fl.listing_id, fl.v1, scan)
+
+
+def test_fix_rows_are_checked(db: Conn) -> None:
+    from . import factories as f
+
+    fl, scan, v2 = _fix_world(db)
+    other = f.listing(db, fl.tenant_id, fl.product_id)
+    other_version = f.version(db, fl.tenant_id, other, generated_by_user_id=fl.operator)
+    bad: dict[str, Any]
+    for bad in (
+        {"after_version_id": v2},  # CR3: the digest pairs with the version
+        {"after_digest": bytes([9]) * 32},
+        {"before_digest": bytes(31)},
+    ):
+        with pytest.raises(psycopg.errors.CheckViolation), db.transaction():
+            f.optimization_version(db, fl.tenant_id, fl.listing_id, fl.v1, scan, **bad)
+    # both versions belong to the fix's listing
+    with pytest.raises(psycopg.errors.ForeignKeyViolation), db.transaction():
+        f.optimization_version(
+            db,
+            fl.tenant_id,
+            fl.listing_id,
+            fl.v1,
+            scan,
+            after_version_id=other_version,
+            after_digest=bytes([9]) * 32,
+        )
+    with pytest.raises(psycopg.errors.ForeignKeyViolation), db.transaction():
+        f.optimization_version(db, fl.tenant_id, fl.listing_id, other_version, scan)
+    fix = f.optimization_version(db, fl.tenant_id, fl.listing_id, fl.v1, scan)
+    # a timestamp follows its state
+    expect_sqlstate(
+        db,
+        "23514",
+        "UPDATE optimization_versions SET published_at = now() WHERE id = %s",
+        (fix,),
+        constraint="ck_optimization_versions_published_at",
+    )
+    # app_rw: the CR3 columns, the state and the verify scan; never the before side
+    verify = f.health_scan(db, fl.tenant_id, listing_id=fl.listing_id, listing_version_id=v2)
+    with as_app_rw(db, fl.tenant_id):
+        db.execute(DRAFTED, (v2, bytes([9]) * 32, fix))
+        db.execute(
+            "UPDATE optimization_versions SET verify_scan_id = %s WHERE id = %s", (verify, fix)
+        )
+        expect_sqlstate(
+            db,
+            "42501",
+            "UPDATE optimization_versions SET before_version_id = %s WHERE id = %s",
+            (v2, fix),
+        )
+        expect_sqlstate(db, "42501", "DELETE FROM optimization_versions WHERE id = %s", (fix,))
+
+
+def test_fix_table_holds_no_free_text(db: Conn) -> None:
+    rows = db.execute(
+        "SELECT attname FROM pg_attribute WHERE attrelid = 'public.optimization_versions'::regclass "
+        "AND attnum > 0 AND NOT attisdropped "
+        "AND atttypid IN ('text'::regtype, 'jsonb'::regtype, 'text[]'::regtype)"
+    ).fetchall()
+    assert [r[0] for r in rows] == ["state"]
+
+
 # ---- the round trip ----
 
 
@@ -594,6 +828,8 @@ V2_TABLES = frozenset(
         "listing_snapshots",
         "health_scans",
         "health_check_results",
+        "health_issues",
+        "optimization_versions",
     }
 )
 

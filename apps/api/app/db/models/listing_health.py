@@ -2,7 +2,8 @@
 
 Platform: `evaluation_dimensions`, `evaluation_checks` (no tenant, versioned by
 `checks_version`). Tenant: `listing_snapshots` (append-only by grant), `health_scans` and
-`health_check_results` (append-only: the `listing_health_append_only()` guard). Columns, defaults, keys and indexes mirror the revision under the same names;
+`health_check_results` (append-only: the `listing_health_append_only()` guard), `health_issues`
+and `optimization_versions` (the forward-only `optimization_versions_guard()`). Columns, defaults, keys and indexes mirror the revision under the same names;
 the CHECK constraints, guards, grants and RLS policies live only in `alembic/sql/0042/`."""
 
 from __future__ import annotations
@@ -33,7 +34,14 @@ from sqlalchemy.sql.elements import conv
 
 from app.db.base import Base
 from app.db.models._tenant import TenantScoped
-from app.db.models.tenancy import anchor, created_at_column, id_column, tenant_fk, to_row
+from app.db.models.tenancy import (
+    anchor,
+    created_at_column,
+    id_column,
+    tenant_fk,
+    to_row,
+    updated_at_column,
+)
 
 EMPTY_TEXT_ARRAY = text("'{}'::text[]")
 EMPTY_OBJECT = text("'{}'::jsonb")
@@ -266,3 +274,104 @@ class HealthCheckResult(TenantScoped, Base):
     evidence: Mapped[list[Any]] = mapped_column(JSONB, server_default=EMPTY_LIST)
     source: Mapped[str] = mapped_column(Text)
     created_at: Mapped[datetime] = created_at_column()
+
+
+class HealthIssue(TenantScoped, Base):
+    """One issue a scan reported (TL:461). `approval_required` is always true; app_rw changes only
+    `status` and the Inbox link; `recommendation` and `fix` are never granted to the read roles."""
+
+    __tablename__ = "health_issues"
+    __table_args__ = (
+        PrimaryKeyConstraint("id", name=conv("pk_health_issues")),
+        anchor("health_issues"),
+        UniqueConstraint(
+            "tenant_id", "scan_id", "issue_key", name=conv("uq_health_issues_scan_issue")
+        ),
+        tenant_fk("health_issues"),
+        to_row("health_issues", "scan_id", "health_scans"),
+        to_row(
+            "health_issues",
+            "listing_issue_id",
+            "listing_issues",
+            ondelete="SET NULL (listing_issue_id)",
+        ),
+    )
+
+    id: Mapped[uuid.UUID] = id_column()
+    tenant_id: Mapped[uuid.UUID] = mapped_column(Uuid)
+    scan_id: Mapped[uuid.UUID] = mapped_column(Uuid)
+    issue_key: Mapped[str] = mapped_column(Text)
+    check_ids: Mapped[list[str]] = mapped_column(ARRAY(Text))
+    severity: Mapped[str] = mapped_column(Text)
+    impact: Mapped[Decimal] = mapped_column(Numeric(4, 3))
+    confidence: Mapped[Decimal] = mapped_column(Numeric(4, 3))
+    effort: Mapped[int] = mapped_column(SmallInteger)
+    priority: Mapped[Decimal] = mapped_column(Numeric(4, 3))
+    root_cause: Mapped[str | None] = mapped_column(Text)
+    label: Mapped[str] = mapped_column(Text)
+    recommendation: Mapped[str] = mapped_column(Text)
+    approval_required: Mapped[bool] = mapped_column(Boolean, server_default=text("true"))
+    status: Mapped[str] = mapped_column(Text, server_default=text("'open'"))
+    fix: Mapped[dict[str, Any] | None] = mapped_column(JSONB)
+    # the Inbox mirror (v2-3), cleared when that Inbox row is deleted
+    listing_issue_id: Mapped[uuid.UUID | None] = mapped_column(Uuid)
+    created_at: Mapped[datetime] = created_at_column()
+    updated_at: Mapped[datetime] = updated_at_column()
+
+
+OPEN_FIX_STATES_WHERE = "state IN ('proposed', 'approved', 'published')"
+
+
+class OptimizationVersion(TenantScoped, Base):
+    """One proposed fix of a listing (TL:463), from its before-version to its after-version; the
+    state moves forward only, and `approved` needs an approved after-version."""
+
+    __tablename__ = "optimization_versions"
+    __table_args__ = (
+        PrimaryKeyConstraint("id", name=conv("pk_optimization_versions")),
+        anchor("optimization_versions"),
+        tenant_fk("optimization_versions"),
+        to_row("optimization_versions", "listing_id", "listings"),
+        to_row("optimization_versions", "before_version_id", "listing_versions"),
+        to_row("optimization_versions", "after_version_id", "listing_versions"),
+        ForeignKeyConstraint(
+            ["listing_id", "before_version_id"],
+            ["listing_versions.listing_id", "listing_versions.id"],
+            name=conv("fk_optimization_versions_listing_id_before_version_id"),
+        ),
+        ForeignKeyConstraint(
+            ["listing_id", "after_version_id"],
+            ["listing_versions.listing_id", "listing_versions.id"],
+            name=conv("fk_optimization_versions_listing_id_after_version_id"),
+        ),
+        to_row("optimization_versions", "before_scan_id", "health_scans"),
+        to_row("optimization_versions", "after_scan_id", "health_scans"),
+        to_row("optimization_versions", "verify_scan_id", "health_scans"),
+        Index(
+            conv("uq_optimization_versions_open"),
+            "tenant_id",
+            "listing_id",
+            unique=True,
+            postgresql_where=text(OPEN_FIX_STATES_WHERE),
+        ),
+    )
+
+    id: Mapped[uuid.UUID] = id_column()
+    tenant_id: Mapped[uuid.UUID] = mapped_column(Uuid)
+    listing_id: Mapped[uuid.UUID] = mapped_column(Uuid)
+    before_version_id: Mapped[uuid.UUID] = mapped_column(Uuid)
+    after_version_id: Mapped[uuid.UUID | None] = mapped_column(Uuid)
+    before_digest: Mapped[bytes] = mapped_column(LargeBinary)
+    after_digest: Mapped[bytes | None] = mapped_column(LargeBinary)
+    before_scan_id: Mapped[uuid.UUID] = mapped_column(Uuid)
+    after_scan_id: Mapped[uuid.UUID | None] = mapped_column(Uuid)
+    verify_scan_id: Mapped[uuid.UUID | None] = mapped_column(Uuid)
+    state: Mapped[str] = mapped_column(Text, server_default=text("'proposed'"))
+    proposed_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=text("now()")
+    )
+    approved_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    published_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    verified_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    created_at: Mapped[datetime] = created_at_column()
+    updated_at: Mapped[datetime] = updated_at_column()
