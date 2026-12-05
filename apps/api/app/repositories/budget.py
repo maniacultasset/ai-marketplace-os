@@ -33,11 +33,14 @@ GLOBAL_LOCK_KEY: Final = "budget:global"
 IMAGE_EDIT_PROMPT_PREFIX: Final = "image_edit/"
 # the job kinds that hold a budget reservation while they make paid model calls. SI7: a candidate
 # job (`image_compliance` with `entity_type='image_candidate'`) reserves before its edit call;
-# upload jobs of the same kind keep `cost_reserved_usd = 0` and add nothing.
+# upload jobs of the same kind keep `cost_reserved_usd = 0` and add nothing. V2 (0042): a health
+# scan reserves before its judge call (from v2-3); a monitor pass makes no AI call and never does.
+# The 0042 budget-index predicate lists exactly these kinds.
 RESERVING_KINDS: Final = (
     JobKind.LISTING_GENERATE.value,
     JobKind.BRAND_EMBED.value,
     JobKind.IMAGE_COMPLIANCE.value,
+    JobKind.HEALTH_SCAN.value,
 )
 ZERO: Final = Decimal("0")
 

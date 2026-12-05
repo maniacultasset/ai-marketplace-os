@@ -15,6 +15,18 @@ def test_image_compliance_reserves() -> None:
     assert {JobKind.LISTING_GENERATE.value, JobKind.BRAND_EMBED.value} <= set(RESERVING_KINDS)
 
 
+def test_v2_reserving_kinds() -> None:
+    """V2 (CODE-PLAN T5, O8): a health scan reserves (its judge call, from v2-3); a monitor pass
+    makes no AI call and never reserves. The 0042 budget-index predicate is this tuple."""
+    assert (
+        JobKind.LISTING_GENERATE.value,
+        JobKind.BRAND_EMBED.value,
+        JobKind.IMAGE_COMPLIANCE.value,
+        JobKind.HEALTH_SCAN.value,
+    ) == RESERVING_KINDS
+    assert JobKind.MONITOR_PASS.value not in RESERVING_KINDS
+
+
 def test_upload_jobs_add_nothing() -> None:
     """An upload `image_compliance` job never writes `cost_reserved_usd` (it stays 0): summing
     it with the reserving kinds adds 0."""

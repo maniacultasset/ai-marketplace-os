@@ -95,6 +95,16 @@ ENTITY_TYPES: Final = frozenset(
         "photo_facts_read",
         "photo_match",
         "photo_links",  # G2 (0040)
+        # V2 (0042, O4): a scan (entity = the pre-drawn scan id) and a proposed fix are
+        # `health_scan` jobs; a monitor pass is a `monitor_pass` job about its account; a catalog
+        # import, a bulk draft, a competitor refresh and a fee estimate are `bulk_import` jobs
+        "health_scan",
+        "optimization_version",
+        "monitor_pass",
+        "catalog_import",
+        "import_draft",
+        "competitor_refresh",
+        "fee_estimate",
     }
 )
 

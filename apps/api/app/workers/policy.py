@@ -1,6 +1,7 @@
 """The per-kind job policy (ADR-0004 §5-§6; DATABASE.md:937, :944; PLAN Decision 5).
 
-One literal row per `JobKind`: the queue (it matches the `job_runs_set_queue` trigger), the body
+One literal row per `JobKind`: the queue (it matches the `job_runs_set_queue` trigger; the V2
+scan kinds run on `scan`, migration 0042), the body
 timeout, `max_attempts` (generation 1, the rest 3) and whether transport, 5xx and 429 failures are
 retried. The lease a claim takes is the timeout plus `LEASE_GRACE_S`. Backoff between transport
 retries is 1 s doubling with jitter, capped at 60 s (BACKEND-ARCHITECTURE §8.3).
@@ -40,6 +41,11 @@ POLICIES: Final[Mapping[JobKind, JobPolicy]] = MappingProxyType(
         JobKind.BULK_IMPORT: _row(JobKind.BULK_IMPORT, "default", 1800, 3, True),
         JobKind.IMAGE_COMPLIANCE: _row(JobKind.IMAGE_COMPLIANCE, "default", 300, 3, True),
         JobKind.BRAND_EMBED: _row(JobKind.BRAND_EMBED, "default", 300, 3, True),
+        # V2 (v2-0 CODE-PLAN B4): both on their own `scan` queue so scans never starve drafting.
+        # A health scan is one paid judge call, so generation's rule: one attempt, no transport
+        # retry. A monitor pass reads the marketplace only and retries like a status sync.
+        JobKind.HEALTH_SCAN: _row(JobKind.HEALTH_SCAN, "scan", 300, 1, False),
+        JobKind.MONITOR_PASS: _row(JobKind.MONITOR_PASS, "scan", 900, 3, True),
     }
 )
 

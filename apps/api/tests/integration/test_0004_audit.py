@@ -57,6 +57,8 @@ ALLOWLIST: dict[str, set[str]] = {
     "listing_repair": {"rule", "attribute"},
     # 0024 (SI13)
     "marketplace_error_proposal": {"status"},
+    # 0042 (V2): `checks load` promotions
+    "evaluation_checks": {"is_current"},
 }
 AUDIT_SQL = "SELECT audit(%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)"
 
