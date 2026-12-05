@@ -67,7 +67,7 @@ async def test_batches_get_success(
     generation(imports_db, batch_id, queue_job_id="1")  # queued
     generation(
         imports_db, batch_id, status="running", attempt=1, started_at="2026-12-05T00:00:00Z",
-        queue_job_id="2",
+        queue_job_id="2", lease_expires_at="2099-01-01T00:00:00Z",
     )  # fmt: skip
     generation(
         imports_db, batch_id, status="succeeded", attempt=1, started_at="2026-12-05T00:00:00Z",

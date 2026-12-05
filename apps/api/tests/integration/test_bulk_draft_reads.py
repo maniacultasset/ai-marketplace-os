@@ -104,7 +104,9 @@ async def test_a_variant_brings_its_style(imports_db: JobWorld) -> None:
 async def test_listing_facts_and_the_pair_lock(imports_db: JobWorld) -> None:
     tenant = imports_db.tenant("acme")
     product = f.product(imports_db.conn, tenant)
-    listing = f.listing(imports_db.conn, tenant, product, status="failed")
+    listing = f.listing(
+        imports_db.conn, tenant, product, status="failed", status_reason="generation_failed"
+    )
     pair = (product, "amazon")
     async with tenant_uow(tenant) as uow:
         facts = await uow.listings.statuses_for_pairs([pair, (uuid.uuid4(), "amazon")])
@@ -120,7 +122,7 @@ async def test_listing_facts_and_the_pair_lock(imports_db: JobWorld) -> None:
             with psycopg.connect(url, autocommit=True) as conn:
                 conn.execute("SELECT set_config('app.tenant_id', %s, false)", [str(tenant)])
                 conn.execute("SET lock_timeout = '1s'")
-                conn.execute("UPDATE listings SET status_reason = 'x' WHERE id = %s", [listing])
+                conn.execute("UPDATE listings SET category = category WHERE id = %s", [listing])
 
         await asyncio.to_thread(run)
 
@@ -152,7 +154,7 @@ async def test_unstarted_reserving_counts(imports_db: JobWorld) -> None:
     generation(imports_db, acme, f.listing(imports_db.conn, acme), queue_job_id="2")
     generation(
         imports_db, acme, f.listing(imports_db.conn, acme), status="running",
-        started_at="2026-12-05T00:00:00Z", attempt=1,
+        started_at="2026-12-05T00:00:00Z", attempt=1, lease_expires_at="2099-01-01T00:00:00Z",
     )  # fmt: skip
     insert_job(
         imports_db.conn, acme, kind="image_compliance", entity_type="photo_match",

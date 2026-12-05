@@ -16,7 +16,9 @@ from .bulk_draft_support import (
     draft_on,
     draft_url,
     driver_row,
+    forced,
     imported,
+    listing_at,
     switch,
     written,
 )
@@ -175,7 +177,8 @@ async def test_a_live_import_job_is_409(
     imports_db: JobWorld, api: httpx.AsyncClient, draft_on: None
 ) -> None:
     import_id = await imported(imports_db, api, n=1)
-    imports_db.conn.execute(
+    forced(
+        imports_db,
         "UPDATE job_runs SET status = 'queued', finished_at = NULL "
         "WHERE id = (SELECT job_id FROM imports WHERE id = %s)",
         [import_id],
@@ -194,13 +197,13 @@ async def test_one_live_run_per_tenant(
     second = await draft(api, imports_db, import_id)
     assert second.status_code == 429
     assert second.json()["error"]["type"] == "RATE_LIMITED"
-    imports_db.conn.execute(
+    forced(
+        imports_db,
         "UPDATE job_runs SET status = 'succeeded', finished_at = now() WHERE id = %s",
         [uuid.UUID(first.json()["job_id"])],
     )
-    imports_db.conn.execute("UPDATE listings SET status = 'created'")
     third = await draft(api, imports_db, import_id)
-    assert third.status_code in (202, 409), third.text  # 409 when every listing moved on
+    assert third.status_code == 202, third.text  # the first run never sent: still `created`
 
 
 async def test_budget_refused_writes_nothing(
@@ -227,11 +230,7 @@ async def test_nothing_eligible_is_409_and_nothing_written(
             "SELECT product_id FROM import_rows WHERE import_id = %s", [import_id]
         ).fetchall()
     ]:
-        imports_db.conn.execute(
-            "INSERT INTO listings (tenant_id, product_id, marketplace, category, status) "
-            "SELECT tenant_id, id, 'amazon', category, 'validated' FROM products WHERE id = %s",
-            [product_id],
-        )
+        listing_at(imports_db, product_id, "validated")
     before = keys(imports_db, tenant)
     response = await draft(api, imports_db, import_id)
     assert response.status_code == 409

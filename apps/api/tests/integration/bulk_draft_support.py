@@ -90,3 +90,23 @@ def driver_row(jw: JobWorld, job_id: uuid.UUID) -> dict[str, Any]:
     found = cur.fetchone()
     assert found is not None
     return dict(zip(names, found, strict=True))
+
+
+REASONS = {"blocked": "corrections_exhausted", "failed": "generation_failed"}
+
+
+def forced(jw: JobWorld, query: str, params: list[Any] | None = None) -> None:
+    """A test arrangement with the row guards off for one statement (the admin login), the
+    `generation_support.set_status` pattern: never what the app does."""
+    with jw.conn.transaction():
+        jw.conn.execute("SET LOCAL session_replication_role = replica")
+        jw.conn.execute(query, params or [])
+
+
+def listing_at(jw: JobWorld, product_id: uuid.UUID, status: str, market: str = "amazon") -> None:
+    """A listing of `product_id` already at `status` (with the reason its CHECK needs)."""
+    jw.conn.execute(
+        "INSERT INTO listings (tenant_id, product_id, marketplace, category, status, "
+        "status_reason) SELECT tenant_id, id, %s, category, %s, %s FROM products WHERE id = %s",
+        [market, status, REASONS.get(status), product_id],
+    )

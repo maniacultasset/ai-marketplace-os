@@ -14,6 +14,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import uuid
+from collections.abc import Iterator
 from typing import Any
 
 import httpx
@@ -28,7 +29,9 @@ from .bulk_draft_support import (
     BATCH_URL,
     draft_on,
     draft_url,
+    forced,
     imported,
+    listing_at,
     product_ids,
 )
 from .conftest import LOCAL_HOSTS
@@ -37,6 +40,15 @@ from .jobs_support import JobWorld, job_row
 
 pytestmark = pytest.mark.allow_hosts(LOCAL_HOSTS)
 __all__ = ["draft_on", "imports_db"]
+
+
+@pytest.fixture(autouse=True)
+def _stub_pipeline(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
+    """The generations run against the stub pipeline, as `gen_world` arranges: no model keys."""
+    from .generation_support import no_model_keys
+
+    with no_model_keys(monkeypatch):
+        yield
 
 
 async def run(job_id: uuid.UUID) -> None:
@@ -109,11 +121,7 @@ async def test_450_items_one_job_each_capped_slots(
 ) -> None:
     import_id = await imported(imports_db, api, n=450)
     first = product_ids(imports_db, import_id)[0]
-    imports_db.conn.execute(
-        "INSERT INTO listings (tenant_id, product_id, marketplace, category, status) "
-        "SELECT tenant_id, id, 'amazon', category, 'failed' FROM products WHERE id = %s",
-        [first],
-    )
+    listing_at(imports_db, first, "failed")
     batch_id, job_id = await start(imports_db, api, import_id)
     await run(job_id)
     driver_job = job_row(imports_db.conn, job_id)
@@ -161,15 +169,12 @@ async def test_a_bug_fails_the_driver_and_a_new_call_sends_the_rest(
         "failed", "INTERNAL_ERROR", 1,
     )  # fmt: skip
     assert len(generations(imports_db, batch_id)) == 200
-    imports_db.conn.execute("UPDATE listings SET status = 'created' WHERE status = 'generating'")
-    imports_db.conn.execute(
-        "UPDATE job_runs SET status = 'succeeded', finished_at = now() WHERE batch_id = %s",
-        [batch_id],
-    )
     next_batch, next_job = await start(imports_db, api, import_id)
     await run(next_job)
-    assert job_row(imports_db.conn, next_job)["status"] == "succeeded"
-    assert len(generations(imports_db, next_batch)) == 450  # every listing back to `created`
+    done = job_row(imports_db.conn, next_job)
+    assert done["status"] == "succeeded"
+    assert len(generations(imports_db, next_batch)) == 250  # only the remainder
+    assert done["result_json"]["skipped"] == {"busy": 200}  # the first 200 are generating
 
 
 async def test_staff_requeue_sends_only_the_remainder(
@@ -248,14 +253,12 @@ async def test_a_listing_that_moved_on_is_not_regenerated(
     its approval fields intact."""
     import_id = await imported(imports_db, api, n=1)
     [product] = product_ids(imports_db, import_id)
-    imports_db.conn.execute(
-        "INSERT INTO listings (tenant_id, product_id, marketplace, category, status) "
-        "SELECT tenant_id, id, 'amazon', category, 'failed' FROM products WHERE id = %s",
-        [product],
-    )
+    listing_at(imports_db, product, "failed")
     batch_id, job_id = await start(imports_db, api, import_id)
-    imports_db.conn.execute(
-        "UPDATE listings SET status = 'validated' WHERE product_id = %s", [product]
+    forced(
+        imports_db,
+        "UPDATE listings SET status = 'validated', status_reason = NULL WHERE product_id = %s",
+        [product],
     )
     await run(job_id)
     assert generations(imports_db, batch_id) == []
@@ -323,9 +326,10 @@ async def test_concurrent_requests_start_one_run(
     assert statuses == [202, 429]
     other = await imported(imports_db, api, n=2)
     ids = product_ids(imports_db, other)
-    imports_db.conn.execute(
+    forced(
+        imports_db,
         "UPDATE job_runs SET status = 'succeeded', finished_at = now() "
-        "WHERE entity_type = 'import_draft'"
+        "WHERE entity_type = 'import_draft'",
     )
     body = {"product_ids": [str(i) for i in ids], "marketplaces": ["amazon"]}
     picks = [api.post(BATCH_URL, headers=headers(imports_db), json=body) for _ in range(2)]

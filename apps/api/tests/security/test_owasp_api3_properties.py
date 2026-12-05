@@ -25,7 +25,9 @@ MASS_FIELDS = ("tenant_id", "status", "approved_by_user_id", "created_by_user_id
 JSON_OPS = [
     op
     for op in OPS.values()
-    if op.has_body and op.op_id not in {"brand_documents_upload", "products_bulk", "images_upload"}
+    if op.has_body
+    and op.op_id
+    not in {"brand_documents_upload", "products_bulk", "images_upload", "imports_sheet_read"}
 ]
 EXTRA_DENIED = frozenset(
     {"token_enc", "password_hash", "refresh_token_hash", "payload_storage_key"}

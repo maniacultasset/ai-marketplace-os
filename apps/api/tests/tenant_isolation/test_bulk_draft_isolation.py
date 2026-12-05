@@ -159,22 +159,39 @@ READS: dict[str, Read] = {
 async def test_every_new_read_sees_none_of_another_tenant(
     iso_settings: None, world: World, clean_module_admin_conn: Conn, name: str
 ) -> None:
+    """A's live driver and a queued generation of A (a reserving kind) are in place; B's read
+    names A's rows and finds nothing of them (B's own unstarted count does not move)."""
     from app.repositories.uow import tenant_uow
 
     a, b = world.tenants
-    clean_module_admin_conn.execute(
+    async with tenant_uow(b) as uow:
+        before = await uow.job_runs.count_unstarted_reserving()
+    listing = world.rows["listings"][a]
+    conn = clean_module_admin_conn
+    conn.execute(
         "INSERT INTO job_runs (tenant_id, kind, queue, entity_type, entity_id, payload_json, "
         "correlation_id) VALUES (%s, 'bulk_import', 'default', 'import_draft', %s, '{}', "
         "gen_random_uuid())",
         [a, world.rows["batches"][a]],
     )
+    conn.execute(
+        "INSERT INTO job_runs (tenant_id, kind, queue, entity_type, entity_id, listing_id, "
+        "batch_id, payload_json, correlation_id) VALUES (%s, 'listing_generate', 'default', "
+        "'listing', %s, %s, %s, '{}', gen_random_uuid())",
+        [a, listing, listing, world.rows["batches"][a]],
+    )
     try:
         async with tenant_uow(b) as uow:
             found = await READS[name](uow, world, a)
-        assert not found, (name, found)
+        if name == "count_unstarted_reserving":
+            assert found == before
+        else:
+            assert not found, (name, found)
     finally:
-        clean_module_admin_conn.execute(
-            "DELETE FROM job_runs WHERE tenant_id = %s AND entity_type = 'import_draft'", [a]
+        conn.execute(
+            "DELETE FROM job_runs WHERE tenant_id = %s AND (entity_type = 'import_draft' "
+            "OR (kind = 'listing_generate' AND batch_id = %s))",
+            [a, world.rows["batches"][a]],
         )
 
 
