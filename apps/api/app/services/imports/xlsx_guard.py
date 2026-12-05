@@ -266,6 +266,7 @@ class _Structure:
 
     def __init__(self, *, shared: bool = False) -> None:
         parser = expat.ParserCreate(namespace_separator=_NS_END)
+        parser.ordered_attributes = True  # a list per tag is cheaper than a dict; never read
         parser.StartElementHandler = self._start
         parser.EndElementHandler = self._end
         # the byte scan refuses a DTD first; these keep expat from ever acting on one
@@ -299,17 +300,16 @@ class _Structure:
         except _EXPAT_ERRORS:
             _refuse(NOT_XLSX)
 
-    def _gap(self) -> None:
-        """Refuse when the bytes since the last tag event (text, comments, CDATA, or the last
-        tag itself) exceed `MAX_TEXT_BYTES`: a bound on every text node and tag openpyxl builds,
-        whatever comments or CDATA split it into."""
+    # The handlers run once per tag (about 10M times for a full 10,000 x 256 sheet), so the
+    # text-gap check is inlined in both rather than a method call.
+
+    def _start(self, name: str, _attrs: object) -> None:
+        # the bytes since the last tag event (text, comments, CDATA, or the last tag itself):
+        # a bound on every text node and tag openpyxl builds, however comments or CDATA split it
         at = self.parser.CurrentByteIndex
         if at - self.last > self.max_text:
             _refuse(LONG_TEXT)
         self.last = at
-
-    def _start(self, name: str, _attrs: object) -> None:
-        self._gap()
         self.depth += 1
         local = name[name.rfind(_NS_END) + 1 :]
         if self.row_depth:
@@ -348,7 +348,10 @@ class _Structure:
                 _refuse(SHEET_CELLS)
 
     def _end(self, _name: str) -> None:
-        self._gap()
+        at = self.parser.CurrentByteIndex
+        if at - self.last > self.max_text:
+            _refuse(LONG_TEXT)
+        self.last = at
         if self.depth == self.row_depth:
             self.row_depth = 0
         if self.depth == self.string_depth:
