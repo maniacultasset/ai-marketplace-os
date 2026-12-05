@@ -2,8 +2,11 @@
 
 - `run_health_scan(ctx)`: a `health_scan` job about a `health_scan` entity, whose `entity_id` is
   the scan id drawn before the job was queued. Payload `{scan_id, listing_version_id | snapshot_id,
-  reason}`. In v2-0 no engine runs: the body inserts the scan row once, finished and
-  `unavailable`, and succeeds. It never calls the pipeline seam, never reserves budget and never
+  reason}`. In v2-0 no engine runs: the body checks the payload against the job row (a read in
+  its own tenant unit of work) and succeeds with a `persist` that inserts the scan row once,
+  finished and `unavailable`. The insert runs in the wrapper's fenced terminal transaction
+  (`app/workers/wrapper.py`, step 5), so a reaped attempt or a failed terminal write leaves no
+  scan row beside a failed job. It never calls the pipeline seam, never reserves budget and never
   updates a scan row (the scans are append-only); v2-3 wires reserve, seam call and store. A draft
   scan takes its listing from the job row (`job_runs.listing_id`, set for a draft scan), so the
   scan's version always belongs to it. A replayed job writes nothing new (the insert is ON
@@ -25,7 +28,7 @@ from mkos_schemas.enums import JobKind
 
 from app.core.logging import get_logger
 from app.repositories.listing_health import SCAN_REASONS
-from app.repositories.uow import tenant_uow
+from app.repositories.uow import TenantUnitOfWork, tenant_uow
 from app.workers.errors import JobFailed, system_report
 from app.workers.policy import POLICIES
 from app.workers.registry import JobContext, Outcome
@@ -85,7 +88,9 @@ async def run_health_scan(ctx: JobContext) -> Outcome:
             if job.listing_id is None:
                 raise _failed(ctx, "a draft health scan job names no listing")
             listing_id = job.listing_id
-        await uow.health_scans.add_finished(
+
+    async def persist(terminal: TenantUnitOfWork) -> None:
+        await terminal.health_scans.add_finished(
             scan_id,
             reason=reason,
             status=UNAVAILABLE,
@@ -94,6 +99,7 @@ async def run_health_scan(ctx: JobContext) -> Outcome:
             snapshot_id=snapshot,
             job_run_id=ctx.job_run_id,
         )
+
     log.info(
         "health_scan.unavailable",
         scan_id=str(scan_id),
@@ -101,7 +107,10 @@ async def run_health_scan(ctx: JobContext) -> Outcome:
         target="draft" if version is not None else "snapshot",
     )
     return Outcome(
-        "succeeded", {"status": UNAVAILABLE, "scan_id": str(scan_id)}, zero_reservation=True
+        "succeeded",
+        {"status": UNAVAILABLE, "scan_id": str(scan_id)},
+        zero_reservation=True,
+        persist=persist,
     )
 
 

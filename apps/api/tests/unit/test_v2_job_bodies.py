@@ -1,6 +1,7 @@
 """V2 (v2-0 CODE-PLAN T19, B2): the v2-0 bodies of `health_scan` and `monitor_pass`, with the
-unit of work faked. The scan body inserts its one `unavailable` row through `add_finished` and
-succeeds; it never calls the pipeline, never reserves budget, and never updates a row; a bad
+unit of work faked. The scan body only reads in its own unit of work and succeeds with a `persist`
+that inserts its one `unavailable` row through `add_finished` (in the wrapper's fenced terminal
+transaction); it never calls the pipeline, never reserves budget, and never updates a row; a bad
 payload fails the job, never retried; a replay returns the same outcome."""
 
 from __future__ import annotations
@@ -39,10 +40,23 @@ class _Scans:
         raise AssertionError(f"the v2-0 scan body called health_scans.{name}")
 
 
+class _NoWrite:
+    """The body's own unit of work: any scan call there writes outside the fenced terminal
+    transaction (v2-0c round 1, R1-2)."""
+
+    def __getattr__(self, name: str) -> Any:
+        raise AssertionError(f"the scan body called health_scans.{name} outside persist")
+
+
 @dataclass
 class _World:
     scans: _Scans
     job: Any
+
+    async def persist(self, outcome: Any) -> None:
+        """Run the outcome's `persist` as the wrapper's terminal transaction does."""
+        assert outcome.persist is not None
+        await outcome.persist(SimpleNamespace(health_scans=self.scans))
 
     @asynccontextmanager
     async def uow(self, tenant_id: UUID) -> AsyncIterator[Any]:
@@ -54,7 +68,7 @@ class _World:
             return job
 
         yield SimpleNamespace(
-            job_runs=SimpleNamespace(get_by_id=get_by_id), health_scans=self.scans
+            job_runs=SimpleNamespace(get_by_id=get_by_id), health_scans=_NoWrite()
         )
 
 
@@ -98,7 +112,9 @@ async def test_draft_scan_inserts_one_unavailable_row(world: _World) -> None:
         "succeeded",
         {"status": "unavailable", "scan_id": str(scan_id)},
     )
-    assert outcome.zero_reservation and outcome.persist is None
+    assert outcome.zero_reservation and outcome.persist is not None
+    assert world.scans.added == {}  # the body itself writes nothing (R1-2)
+    await world.persist(outcome)
     assert world.scans.added == {
         scan_id: {
             "reason": "manual",
@@ -111,15 +127,17 @@ async def test_draft_scan_inserts_one_unavailable_row(world: _World) -> None:
     }
     # a replay (attempt 2) writes nothing new and returns the same outcome
     again = await health_jobs.run_health_scan(_ctx(payload, attempt=2))
+    await world.persist(again)
     assert again.result == outcome.result and len(world.scans.added) == 1
 
 
 async def test_snapshot_scan_names_no_listing(world: _World) -> None:
     scan_id, snapshot = uuid4(), uuid4()
     world.job = _job(scan_id, listing_id=None)
-    await health_jobs.run_health_scan(
+    outcome = await health_jobs.run_health_scan(
         _ctx({"scan_id": str(scan_id), "snapshot_id": str(snapshot), "reason": "monitor"})
     )
+    await world.persist(outcome)
     added = world.scans.added[scan_id]
     assert (added["listing_id"], added["snapshot_id"], added["listing_version_id"]) == (
         None,
