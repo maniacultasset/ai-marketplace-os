@@ -1,0 +1,57 @@
+"""v2_listing_health: the V2 listing-health foundation (Week 1 M1-03)
+
+CANON.md ledger row 0042 (claimed with the user's OK, 2026-12-05; chained on
+`0041_category_suggestion_flags`). ONE revision for the Week 1 plan's tables (TL:449-463, TL:552).
+Expand only, as migrator, with `lock_timeout = '5s'`.
+
+Steps, in `sql/0042/` (each an up/down pair):
+
+1. `01_evaluation_dimensions`, `02_evaluation_checks`: the platform definition tables, versioned
+   by `checks_version` like `category_templates` (no tenant, no RLS).
+2. `03_platform_guards`: content immutable, only `is_current` moves, never deleted; SELECT only for
+   the app roles; `audit_allowlist()` gains `evaluation_checks`.
+
+Downgrade (local and CI only, RULES.md "No prod downgrade") runs the down files in reverse.
+
+Revision ID: 0042_v2_listing_health
+Revises: 0041_category_suggestion_flags
+Create Date: 2026-12-05
+
+"""
+
+from collections.abc import Sequence
+from pathlib import Path
+from typing import Final
+
+import sqlalchemy as sa
+from alembic import op
+
+# revision identifiers, used by Alembic.
+revision: str = "0042_v2_listing_health"
+down_revision: str | Sequence[str] | None = "0041_category_suggestion_flags"
+branch_labels: str | Sequence[str] | None = None
+depends_on: str | Sequence[str] | None = None
+
+SQL_DIR: Final = Path(__file__).resolve().parents[1] / "sql" / "0042"
+STEPS: Final = (
+    "01_evaluation_dimensions",
+    "02_evaluation_checks",
+    "03_platform_guards",
+)
+
+
+def _run_sql(name: str) -> None:
+    # Every colon is escaped (as in 0004, 0011 to 0041), so `text()` never reads one as a bind.
+    op.execute(sa.text((SQL_DIR / name).read_text(encoding="utf-8").replace(":", "\\:")))
+
+
+def upgrade() -> None:
+    op.execute("SET lock_timeout = '5s'")
+    for step in STEPS:
+        _run_sql(f"{step}.up.sql")
+
+
+def downgrade() -> None:
+    op.execute("SET lock_timeout = '5s'")
+    for step in reversed(STEPS):
+        _run_sql(f"{step}.down.sql")

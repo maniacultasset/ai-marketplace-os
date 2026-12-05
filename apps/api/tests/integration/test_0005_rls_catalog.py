@@ -77,6 +77,9 @@ NO_RLS = frozenset(
         "category_attributes",
         "listing_status_transitions",
         "product_type_definitions",
+        # 0042 (V2): the listing-health definitions, versioned like category_templates
+        "evaluation_dimensions",
+        "evaluation_checks",
         "rate_limit_counters",
         "alembic_version",
     }
