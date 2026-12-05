@@ -25,8 +25,10 @@ with a fixed message (never a part name or a cell):
   `MAX_SHEET_COLUMNS` `<c>` or `MAX_ROW_ELEMENTS` elements in one row, or more than
   `MAX_SHEET_CELLS` `<c>` in the part; in a worksheet or the shared strings, more than
   `MAX_RUNS` `<r>` runs in one `<si>` or `<is>`, or more than `MAX_STRING_ELEMENTS` elements in
-  one `<si>`; and in either, more than `MAX_TEXT_BYTES` between two tags (one text node, or one
-  tag with its attributes).
+  one `<si>`; in either, more than `MAX_TEXT_BYTES` between two tags (one text node, or one
+  tag with its attributes); and more than `MAX_LOOSE_ELEMENTS` elements below the root outside
+  every row (a worksheet) or every main-namespace `<si>` (the shared strings), which openpyxl
+  never clears.
 The caps are bomb guards sized for a 10,000 x 64 sheet of distinct text (PLAN D12, B15), not CSV
 limits. The guard keeps no file on disk and logs nothing.
 """
@@ -77,6 +79,10 @@ MAX_STRING_ELEMENTS: Final = 16_384  # every element inside one `<si>`
 # openpyxl builds each text node and tag as one Python object; a CSV cell holds at most 5,000
 # characters (round 1, F4)
 MAX_TEXT_BYTES: Final = 256 * 1024
+# openpyxl clears only the rows of a worksheet and the main-namespace `<si>` of the shared
+# strings; every other element stays in the tree until the part is done (round 2, F10-F13, F15;
+# D-20). Real ones are cols, merges, hyperlinks, validations and formats: far fewer.
+MAX_LOOSE_ELEMENTS: Final = 200_000
 
 NOT_XLSX: Final = "the file is not a readable XLSX workbook"
 TOO_MANY_ENTRIES: Final = f"the XLSX file has more than {MAX_ENTRIES} parts"
@@ -100,6 +106,9 @@ ROW_ELEMENTS: Final = f"an XLSX row has more than {MAX_ROW_ELEMENTS:,} elements"
 RUNS: Final = f"an XLSX string has more than {MAX_RUNS:,} formatted runs"
 STRING_ELEMENTS: Final = f"an XLSX shared string has more than {MAX_STRING_ELEMENTS:,} elements"
 LONG_TEXT: Final = "an XLSX part has a text or a tag longer than 256 KiB"
+LOOSE_ELEMENTS: Final = (
+    f"an XLSX part has more than {MAX_LOOSE_ELEMENTS:,} elements outside its rows or strings"
+)
 MESSAGES: Final = frozenset(
     {
         NOT_XLSX,
@@ -124,6 +133,7 @@ MESSAGES: Final = frozenset(
         RUNS,
         STRING_ELEMENTS,
         LONG_TEXT,
+        LOOSE_ELEMENTS,
     }
 )
 
@@ -281,6 +291,7 @@ class _Structure:
         self.max_runs = MAX_RUNS
         self.max_string_elements = MAX_STRING_ELEMENTS
         self.max_text = MAX_TEXT_BYTES
+        self.max_loose = MAX_LOOSE_ELEMENTS
         self.last = 0  # byte offset of the last start or end tag
         self.shared = shared
         self.string_tag = _SI if shared else _IS
@@ -293,6 +304,7 @@ class _Structure:
         self.row_cells = 0
         self.row_elements = 0
         self.cells = 0
+        self.loose = 0  # elements outside every row (worksheet) or string (shared strings)
 
     def feed(self, chunk: bytes, final: bool = False) -> None:
         try:
@@ -324,6 +336,10 @@ class _Structure:
             self.row_depth = self.depth
             self.row_cells = 0
             self.row_elements = 0
+        elif not self.shared and self.depth > 1:  # below the root, outside every row
+            self.loose += 1
+            if self.loose > self.max_loose:
+                _refuse(LOOSE_ELEMENTS)
         if self.string_depth:
             if local == "r":
                 self.runs += 1
@@ -337,6 +353,10 @@ class _Structure:
             self.string_depth = self.depth
             self.runs = 0
             self.string_elements = 0
+        elif self.shared and self.depth > 1:  # below the root, outside every main-namespace si
+            self.loose += 1
+            if self.loose > self.max_loose:
+                _refuse(LOOSE_ELEMENTS)
         if self.shared:
             if local == "si":
                 self.strings += 1

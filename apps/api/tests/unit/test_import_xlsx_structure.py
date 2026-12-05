@@ -355,3 +355,78 @@ def test_padded_package_part_stays_under_the_memory_bound(name: str) -> None:
     peak, outcome = peak_of(zip_parts(parts))
     assert outcome == xlsx_guard.PART_BYTES
     assert peak <= PEAK, f"peak {peak / MiB:.0f} MiB"
+
+
+# ---- round 2 F10-F13, F15 (D-20): elements outside a row or a string are counted ----
+# openpyxl clears only the rows of a worksheet and the main-namespace `<si>` of the shared
+# strings; every other element stays in its tree until the part is done.
+
+LOOSE = xlsx_guard.MAX_LOOSE_ELEMENTS
+
+
+def _loose_sheet(unit: str, count: int) -> bytes:
+    # `<sheetViews>` is one loose element itself
+    return sheet(f"<sheetViews>{noisy(unit, count - 1)}</sheetViews>")
+
+
+def _loose_sst(body: str) -> bytes:
+    parts = Book(
+        sheets=[Sheet("S", '<sheetData><row r="1"><c r="A1" t="s"><v>0</v></c></row></sheetData>')],
+        shared=["<t>a</t>"],
+    ).parts()
+    parts["xl/sharedStrings.xml"] = (XML_DECL + f'<sst xmlns="{MAIN_NS}">{body}</sst>').encode()
+    return zip_parts(parts)
+
+
+@pytest.mark.parametrize("unit", ["<x/>", "<c/>"], ids=["element", "cell"])
+def test_loose_worksheet_elements_at_cap_pass_and_one_over_refused(unit: str) -> None:
+    # D-20(a) any element, D-20(b) a `<c>` outside every row
+    assert guard_message(_loose_sheet(unit, LOOSE)) is None
+    assert guard_message(_loose_sheet(unit, LOOSE + 1)) == xlsx_guard.LOOSE_ELEMENTS
+
+
+def test_rows_and_their_children_are_not_loose() -> None:
+    rows = noisy('<row><c r="A1"><v>1</v></c></row>', LOOSE)
+    assert guard_message(sheet(f"<sheetData>{rows}</sheetData>")) is None
+
+
+@pytest.mark.parametrize(
+    ("head", "unit", "per_unit"),
+    [
+        ("<si><t>a</t></si>", "<x/>", 1),
+        ("", "<x/>", 1),  # no `<si>` at all
+        ("<si><t>a</t></si>", '<f:si xmlns:f="urn:x"><f:t/></f:si>', 2),  # a foreign si
+    ],
+    ids=["after-si", "no-si", "foreign-si"],
+)
+def test_loose_shared_string_elements_at_cap_pass_and_one_over_refused(
+    head: str, unit: str, per_unit: int
+) -> None:
+    count = LOOSE // per_unit
+    assert guard_message(_loose_sst(head + noisy(unit, count))) is None
+    over = head + noisy(unit, count) + "<x/>" * (LOOSE - count * per_unit + 1)
+    assert guard_message(_loose_sst(over)) == xlsx_guard.LOOSE_ELEMENTS
+
+
+def test_shared_strings_are_not_loose() -> None:
+    assert guard_message(_loose_sst(noisy("<si><t>a</t></si>", LOOSE + 1))) is None
+
+
+def test_loose_element_cap_guard_must_fail(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(xlsx_guard, "MAX_LOOSE_ELEMENTS", 10**9)
+    assert guard_message(_loose_sheet("<x/>", LOOSE + 1)) is None
+    assert guard_message(_loose_sst(noisy("<x/>", LOOSE + 1))) is None
+
+
+def test_loose_shared_string_elements_stay_under_the_memory_bound() -> None:
+    # moved from repro test_r7: 5M loose `<x/>` (1.34 MiB upload) was accepted at a 382 MiB peak
+    peak, outcome = peak_of(_loose_sst("<si><t>a</t></si>" + noisy("<x/>", 5_000_000)))
+    assert outcome == xlsx_guard.LOOSE_ELEMENTS
+    assert peak <= PEAK, f"peak {peak / MiB:.0f} MiB"
+
+
+def test_loose_worksheet_elements_stay_under_the_memory_bound() -> None:
+    # moved from repro test_r8 (D-20): 3M `<x/>` in `<sheetViews>` was accepted at a 230 MiB peak
+    peak, outcome = peak_of(_loose_sheet("<x/>", 3_000_000))
+    assert outcome == xlsx_guard.LOOSE_ELEMENTS
+    assert peak <= PEAK, f"peak {peak / MiB:.0f} MiB"
