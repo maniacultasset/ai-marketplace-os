@@ -12,6 +12,7 @@ from typing import Any
 import pytest
 from app.repositories.uow import tenant_uow
 from mkos_schemas.enums import JobKind
+from psycopg.types.json import Jsonb
 
 from . import factories as f
 from .conftest import LOCAL_HOSTS
@@ -37,8 +38,8 @@ async def test_latest_for_skus_returns_the_newest_row_per_sku(jobs_db: JobWorld)
             account,
             seller_sku="SKU-A",
             content={"title": title},
-            issues=[{"code": f"c{hour}"}],
-            offers=[{"amount": hour}],
+            issues=Jsonb([{"code": f"c{hour}"}]),
+            offers=Jsonb([{"amount": hour}]),
             fetched_at=datetime(2026, 12, 7, hour, tzinfo=UTC),
         )
     f.listing_snapshot(jobs_db.conn, tenant, account, seller_sku="SKU-B")
@@ -96,7 +97,16 @@ async def test_listing_ids_by_sku_ignores_another_account(jobs_db: JobWorld) -> 
     conn, tenant = jobs_db.conn, jobs_db.tenant("acme")
     owner = jobs_db.owner("acme")
     mine = f.marketplace_account(conn, tenant, connected_by_user_id=owner)
-    other = f.marketplace_account(conn, tenant, connected_by_user_id=owner)
+    # one live account per tenant and marketplace (`uq_marketplace_accounts_tenant_id_marketplace`)
+    other = f.marketplace_account(
+        conn,
+        tenant,
+        connected_by_user_id=owner,
+        status="revoked",
+        token_enc=None,
+        kms_key_version=None,
+        revoked_at="now",
+    )
     product = f.product(conn, tenant)
     on_mine = f.listing(conn, tenant, product, marketplace_account_id=mine)
     f.listing_item(conn, tenant, on_mine, product)
