@@ -857,3 +857,23 @@ def test_upgrade_downgrade_upgrade(alembic_env: MakeConfig, scratch_db: ScratchD
         )
     command.upgrade(cfg, "head")
     command.check(cfg)
+
+
+def test_downgrade_refuses_while_listing_health_rows_exist(
+    alembic_env: MakeConfig, scratch_db: ScratchDb
+) -> None:
+    from . import factories as f
+
+    cfg = alembic_env(None)
+    command.upgrade(cfg, REVISION)
+    with psycopg.connect(scratch_db.libpq, autocommit=True) as conn:
+        tenant = f.tenant(conn)
+        account = f.marketplace_account(conn, tenant)
+        snapshot = f.listing_snapshot(conn, tenant, account)
+    with pytest.raises(Exception, match="listing-health rows exist"):
+        command.downgrade(cfg, PREVIOUS)
+    with psycopg.connect(scratch_db.libpq, autocommit=True) as conn:
+        assert scalar(conn, "SELECT to_regclass('public.listing_snapshots')") is not None
+        conn.execute("DELETE FROM listing_snapshots WHERE id = %s", (snapshot,))
+    command.downgrade(cfg, PREVIOUS)
+    command.upgrade(cfg, "head")

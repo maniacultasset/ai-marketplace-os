@@ -61,6 +61,10 @@ TENANT_COLUMN: dict[str, str] = {
     "sku_counters": "tenant_id",  # 0029 (client feedback 11 Nov)
     "photo_links": "tenant_id",  # 0040 (G2)
     "listing_snapshots": "tenant_id",  # 0042 (V2)
+    "health_scans": "tenant_id",  # 0042 (V2)
+    "health_check_results": "tenant_id",  # 0042 (V2)
+    "health_issues": "tenant_id",  # 0042 (V2)
+    "optimization_versions": "tenant_id",  # 0042 (V2)
     "tenant_memberships": "tenant_id",
     "tenants": "id",
     "validation_runs": "tenant_id",

@@ -21,8 +21,12 @@ Steps, in `sql/0042/` (each an up/down pair):
    `status` and the Inbox link.
 7. `09_optimization_versions`: a proposed fix (six states, v2-5 CR3 digests) and its forward-only
    guard: `approved` needs an approved after-version, and the versions freeze after `proposed`.
+8. `10_purge_order`: `purge_tenant_order()` with the five tables ahead of what they reference.
+9. `11_account_purge`: `purge_marketplace_account()` (0011b's body) also deletes, and counts, the
+   account's fixes, scan results, issues, scans and snapshots.
 
-Downgrade (local and CI only, RULES.md "No prod downgrade") runs the down files in reverse.
+Downgrade (local and CI only, RULES.md "No prod downgrade") runs the down files in reverse; it
+refuses (GRD01) while any listing-health row exists (10's down file), before anything is dropped.
 
 Revision ID: 0042_v2_listing_health
 Revises: 0041_category_suggestion_flags
@@ -54,6 +58,8 @@ STEPS: Final = (
     "07_append_only_guard",
     "08_health_issues",
     "09_optimization_versions",
+    "10_purge_order",
+    "11_account_purge",
 )
 
 

@@ -63,6 +63,10 @@ POLICIES: dict[str, frozenset[str]] = {
     "photo_links": TEMPLATE,
     # 0042 (V2): the plain template on the five listing-health tables
     "listing_snapshots": TEMPLATE,
+    "health_scans": TEMPLATE,
+    "health_check_results": TEMPLATE,
+    "health_issues": TEMPLATE,
+    "optimization_versions": TEMPLATE,
 }
 MFA_TABLES = frozenset(
     {"user_mfa_factors", "user_recovery_codes", "mfa_challenges", "user_password_history"}

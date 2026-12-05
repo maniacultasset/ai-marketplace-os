@@ -143,6 +143,17 @@ def _tenant_rows(conn: Conn, world: World) -> None:
     # 0042 (V2): a marketplace snapshot of the listing's SKU
     snapshot = f.listing_snapshot(conn, t, side.account_id, listing_id=side.listing_id)
     put("listing_snapshots", snapshot)
+    # 0042 (V2): a draft scan of the listing's version with a result, an issue and a fix, and a
+    # snapshot scan chained after it
+    scan = f.health_scan(conn, t, listing_id=side.listing_id, listing_version_id=side.version_id)
+    f.health_scan(conn, t, snapshot_id=snapshot, previous_scan_id=scan)
+    put("health_scans", scan)
+    put("health_check_results", f.health_check_result(conn, t, scan))
+    put("health_issues", f.health_issue(conn, t, scan))
+    put(
+        "optimization_versions",
+        f.optimization_version(conn, t, side.listing_id, side.version_id, scan),
+    )
     ops.idempotency_key(conn, side)
     put("idempotency_keys", None)
     put("refresh_tokens", ops.refresh_token(conn, side))

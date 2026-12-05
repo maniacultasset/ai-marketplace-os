@@ -286,3 +286,60 @@ def test_a_stale_running_job_never_blocks_the_purge(db: Conn) -> None:
     with as_migrator(db):
         db.execute(PURGE, (a.tenant_id, a.account_id))  # the expired lease does not
     assert _count(db, "SELECT count(*) FROM marketplace_accounts WHERE id = %s", a.account_id) == 0
+
+
+def test_purge_takes_the_account_listing_health_rows(db: Conn) -> None:
+    """0042 (V2): the account's draft scans (a chain of two), its snapshot scan (no listing), their
+    results and issues, the listing's fix and the account's snapshots all go, counted, with no FK or
+    append-only refusal; another account's V2 rows stay. (Against 0011b's body the scans' FK to the
+    listing versions refuses the purge.)"""
+    from .integrity_support import flow
+
+    fl = flow(db)
+    other = f.marketplace_account(
+        db, fl.tenant_id, marketplace="flipkart", connected_by_user_id=fl.owner
+    )
+    kept_snapshot = f.listing_snapshot(db, fl.tenant_id, other)
+    kept_scan = f.health_scan(db, fl.tenant_id, snapshot_id=kept_snapshot)
+    f.health_check_result(db, fl.tenant_id, kept_scan)
+
+    first = f.health_scan(db, fl.tenant_id, listing_id=fl.listing_id, listing_version_id=fl.v1)
+    second = f.health_scan(
+        db,
+        fl.tenant_id,
+        listing_id=fl.listing_id,
+        listing_version_id=fl.v1,
+        previous_scan_id=first,
+    )
+    snapshot = f.listing_snapshot(db, fl.tenant_id, fl.account_id)
+    snapshot_scan = f.health_scan(db, fl.tenant_id, snapshot_id=snapshot)
+    f.health_check_result(db, fl.tenant_id, first)
+    f.health_check_result(db, fl.tenant_id, snapshot_scan)
+    f.health_issue(db, fl.tenant_id, second)
+    f.optimization_version(db, fl.tenant_id, fl.listing_id, fl.v1, first)
+    with as_migrator(db):
+        result = db.execute(FORCE, (fl.tenant_id, fl.account_id)).fetchone()
+    assert result is not None
+    counts = result[0]["row_counts"]
+    assert {
+        table: counts[table]
+        for table in (
+            "optimization_versions",
+            "health_check_results",
+            "health_issues",
+            "health_scans",
+            "listing_snapshots",
+        )
+    } == {
+        "optimization_versions": 1,
+        "health_check_results": 2,
+        "health_issues": 1,
+        "health_scans": 3,
+        "listing_snapshots": 1,
+    }
+    assert _count(db, "SELECT count(*) FROM health_scans WHERE tenant_id = %s", fl.tenant_id) == 1
+    assert _count(db, "SELECT count(*) FROM health_scans WHERE id = %s", kept_scan) == 1
+    assert _count(db, "SELECT count(*) FROM listing_snapshots WHERE id = %s", kept_snapshot) == 1
+    assert (
+        _count(db, "SELECT count(*) FROM health_check_results WHERE scan_id = %s", kept_scan) == 1
+    )
