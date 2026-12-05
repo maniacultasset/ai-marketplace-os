@@ -431,16 +431,18 @@ def test_padded_chart_sheet_is_never_opened() -> None:
 
 
 def test_one_inline_string_of_many_runs_is_read_in_linear_time() -> None:
-    # 2M runs in one inline string (about 34 MiB of sheet from a small upload): joining the
-    # string once per run made this quadratic (about a minute); once per cell it is seconds
+    # 150,000 runs in one inline string, the most the row budget allows now that each kept
+    # piece is charged its cost (fix round 1, F26): joining the string once per run would copy
+    # about 11 GB (quadratic); once per cell it is well under a second
+    runs = 150_000
     run = "<r><t>a</t></r>"
-    cell = f'<c r="A1" t="inlineStr"><is>{noisy(run, 2_000_000)}</is></c>'
+    cell = f'<c r="A1" t="inlineStr"><is>{noisy(run, runs)}</is></c>'
     data = row(cell)
     start = time.perf_counter()
     result = outcome(data)
     seconds = time.perf_counter() - start
-    assert result == b"a" * 2_000_000 + b"\r\n"
-    assert seconds < 15, f"{seconds:.1f} s"
+    assert result == b"a" * runs + b"\r\n"
+    assert seconds < 5, f"{seconds:.1f} s"
 
 
 @pytest.mark.parametrize(

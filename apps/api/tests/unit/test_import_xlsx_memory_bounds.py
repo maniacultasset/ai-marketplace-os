@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import bz2
 import io
+import random
 import struct
 import time
 import zipfile
@@ -204,3 +205,66 @@ def test_duration_check_runs_once_per_cell_format(monkeypatch: pytest.MonkeyPatc
     converted = xlsx_to_csv(_styled_book(_styles("yyyy-mm-dd"), f"<sheetData>{rows}</sheetData>"))
     assert converted.csv.startswith(b"2023-03-15\r\n")
     assert len(calls) <= 2  # one per cell format (General, then the date format)
+
+
+# ---- F24: the row budget counts UTF-8 bytes; F26: and the cost of each kept piece ----
+
+EMOJI = [chr(0x1F600 + i) for i in range(64)]
+
+
+def _inline_book(inner: str) -> bytes:
+    cell = f'<c r="A1" t="inlineStr"><is>{inner}</is></c>'
+    book = Book(sheets=[Sheet("S", f'<sheetData><row r="1">{cell}</row></sheetData>')])
+    return zip_parts(book.parts(), level=9)
+
+
+def _row_never_built(monkeypatch: pytest.MonkeyPatch, cap: int) -> None:
+    monkeypatch.setattr(xlsx_reader, "MAX_CSV_BYTES", cap)
+
+    def built(self: object) -> None:
+        raise AssertionError("the over-budget row was built and written")
+
+    monkeypatch.setattr(xlsx_reader._Sheet, "_end_row", built)
+
+
+def test_astral_text_is_charged_in_utf8_bytes(monkeypatch: pytest.MonkeyPatch) -> None:
+    # 300 characters of 4 bytes each: 1,200 bytes against a 1,000-byte budget
+    _row_never_built(monkeypatch, 1_000)
+    assert _refusal(_inline_book(f"<t>{EMOJI[0] * 300}</t>")) == xlsx_reader.TOO_LARGE_CSV
+
+
+def test_many_short_inline_pieces_are_charged_their_overhead(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # 1,000 bytes of text in 500 kept pieces: each piece is a Python object, not 2 bytes
+    _row_never_built(monkeypatch, 10_000)
+    assert _refusal(_inline_book("<t>ab</t>" * 500)) == xlsx_reader.TOO_LARGE_CSV
+
+
+def test_ascii_inline_text_under_the_budget_still_reads() -> None:
+    converted = xlsx_to_csv(_inline_book("<r><t>ab</t></r>" * 500))
+    assert converted.csv == b"ab" * 500 + b"\r\n"
+
+
+def test_astral_inline_text_stays_under_the_memory_bound() -> None:
+    rnd = random.Random(24)  # noqa: S311 - a fixed fixture seed, not security
+    runs = "".join(
+        f"<r><t>_x0041_{''.join(rnd.choices(EMOJI, k=60_000))}</t></r>" for _ in range(166)
+    )
+    data = _inline_book(runs)
+    assert len(data) < 10 * MiB
+    rss = peak_rss(data, timeout=300)
+    assert rss.growth <= BOUND, f"growth {rss.growth / MiB:.0f} MiB, outcome {rss.outcome}"
+    assert rss.outcome == xlsx_reader.TOO_LARGE_CSV
+
+
+def test_millions_of_inline_pieces_stay_under_the_memory_bound() -> None:
+    rnd = random.Random(26)  # noqa: S311 - a fixed fixture seed, not security
+    letters = "abcd"  # random enough to keep the ratio under the cap, small enough to upload
+    chars = rnd.choices(letters, k=13_000_000)
+    pieces = "".join(f"<t>{a}{b}</t>" for a, b in zip(chars[::2], chars[1::2], strict=True))
+    data = _inline_book(pieces)
+    assert len(data) < 10 * MiB
+    rss = peak_rss(data, timeout=300)
+    assert rss.growth <= BOUND, f"growth {rss.growth / MiB:.0f} MiB, outcome {rss.outcome}"
+    assert rss.outcome == xlsx_reader.TOO_LARGE_CSV

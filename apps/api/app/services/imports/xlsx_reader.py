@@ -198,6 +198,7 @@ _FOREIGN_BOMS: Final = (
     codecs.BOM_UTF16_BE,
 )
 _HEAD: Final = 1_024
+_PIECE_COST: Final = 64  # a kept text piece: a str object and its list slot, charged as bytes
 _CELL_REF: Final = re.compile(r"([A-Z]{1,3})([0-9]{1,7})")
 
 
@@ -394,7 +395,9 @@ class _Part:
     def _chars(self, data: str) -> None:
         if self.capture:
             self.pieces.append(data)
-            self.text_added(len(data))
+            # in UTF-8 bytes, as the CSV cap and the shared strings count, plus what keeping the
+            # piece costs: an inline string can hold millions of tiny `<t>` pieces until `</is>`
+            self.text_added(_utf8_length(data) + _PIECE_COST)
 
     def start(self, name: str, attrs: list[str]) -> None:
         """A start tag at `self.depth` (1 is the root)."""
@@ -403,13 +406,17 @@ class _Part:
         """An end tag at `self.depth`."""
 
     def text_added(self, length: int) -> None:
-        """Captured character data grew by `length` characters."""
+        """Captured character data grew by `length` bytes (UTF-8 plus a per-piece cost)."""
 
     def take(self) -> str:
         text = "".join(self.pieces)
         self.pieces.clear()
         self.capture = 0
         return text
+
+
+def _utf8_length(text: str) -> int:
+    return len(text) if text.isascii() else len(text.encode("utf-8", "surrogatepass"))
 
 
 def _no_dtd(*_: object) -> NoReturn:
@@ -627,10 +634,6 @@ class _Sink:
             _refuse(TOO_LARGE_CSV)
         self.parts.append(encoded)
         return len(text)
-
-
-def _utf8_length(text: str) -> int:
-    return len(text) if text.isascii() else len(text.encode("utf-8", "surrogatepass"))
 
 
 def _column(letters: str) -> int:
