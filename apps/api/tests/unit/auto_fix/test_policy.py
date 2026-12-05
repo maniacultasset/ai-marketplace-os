@@ -56,6 +56,24 @@ def test_every_code_has_a_row(code: ErrorCode) -> None:
         assert row.route is Route.ASK
 
 
+# 3.0.0 (v2-0 T4a): the V2 codes are never fixed by code or by the AI here; the health fix path
+# owns them (v2-5). LISTING_NOT_IN_KUINN is an API refusal (v2-5 T3).
+@pytest.mark.parametrize(
+    ("code", "expected"),
+    [
+        (ErrorCode.LISTING_SUPPRESSED, Routing(Route.ASK)),
+        (ErrorCode.CONTENT_DRIFT, Routing(Route.ASK)),
+        (ErrorCode.HEALTH_SCORE_DROP, Routing(Route.ASK)),
+        (ErrorCode.HEALTH_CONTENT_WEAK, Routing(Route.ASK)),
+        (ErrorCode.LISTING_NOT_BUYABLE, Routing(Route.ASK)),
+        (ErrorCode.FIX_VERIFY_FAILED, Routing(Route.ASK)),
+        (ErrorCode.LISTING_NOT_IN_KUINN, Routing(Route.OPS)),
+    ],
+)
+def test_v2_codes_route_to_a_person(code: ErrorCode, expected: Routing) -> None:
+    assert POLICY[code] == expected
+
+
 def test_trim_share_is_a_decimal() -> None:
     assert str(TRIM_MAX_SHARE) == "0.15"
 
