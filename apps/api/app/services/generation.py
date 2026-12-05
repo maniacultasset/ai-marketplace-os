@@ -129,9 +129,11 @@ async def enqueue_generate(
     payload: dict[str, Any] | None = None,
     *,
     wait: bool = False,
+    batch_id: uuid.UUID | None = None,
 ) -> uuid.UUID:
     """`payload` replaces the plain `{"user_instructions"}` one (a section regenerate's). `wait`
-    writes the job waiting, for the caller to `promote` under the generate lock (B19)."""
+    writes the job waiting, for the caller to `promote` under the generate lock (B19). v2-2:
+    `batch_id` names the bulk draft batch the job belongs to (None for every single request)."""
     enqueued = await uow.job_runs.enqueue(
         EnqueueSpec(
             kind=JobKind.LISTING_GENERATE,
@@ -142,6 +144,7 @@ async def enqueue_generate(
             http_key=http_key,
             payload={PAYLOAD_KEY: instructions} if payload is None else payload,
             defer=not wait,
+            batch_id=batch_id,
         )
     )
     if not enqueued.created:  # the derived key already names a job: a live one is busy
@@ -178,13 +181,14 @@ async def _regenerate_locked(
     *,
     for_answers: bool = False,
     wait: bool = False,
+    batch_id: uuid.UUID | None = None,
 ) -> ItemAccepted:
     _status_gate(listing)
     if listing.status == CREATED:
         raise ConflictError(ErrorCode.INVALID_STATUS_TRANSITION, "listings")
     payload = section_payload(listing, sections, for_answers=for_answers) if sections else None
     job_id = await enqueue_generate(
-        uow, principal, http_key, listing.id, instructions, payload, wait=wait
+        uow, principal, http_key, listing.id, instructions, payload, wait=wait, batch_id=batch_id
     )
     await queue_product_photo_matches(uow, listing.product_id)  # V1.1: the due photo checks
     await uow.review_decisions.insert_regenerate_requested(
@@ -220,7 +224,12 @@ async def _regenerate_locked(
 
 
 async def _generate_one(
-    uow: TenantUnitOfWork, principal: Principal, http_key: str, item: GenerateItem, wait: bool
+    uow: TenantUnitOfWork,
+    principal: Principal,
+    http_key: str,
+    item: GenerateItem,
+    wait: bool,
+    batch_id: uuid.UUID | None = None,
 ) -> ItemAccepted:
     marketplace = Marketplace(item.marketplace).value
     product = await uow.products.get_by_id(item.product_id)
@@ -249,10 +258,10 @@ async def _generate_one(
         if not item.force_regenerate:
             raise ConflictError(ErrorCode.INVALID_STATUS_TRANSITION, "listings")
         return await _regenerate_locked(
-            uow, principal, http_key, listing, item.user_instructions, wait=wait
+            uow, principal, http_key, listing, item.user_instructions, wait=wait, batch_id=batch_id
         )
     job_id = await enqueue_generate(
-        uow, principal, http_key, listing.id, item.user_instructions, wait=wait
+        uow, principal, http_key, listing.id, item.user_instructions, wait=wait, batch_id=batch_id
     )
     await queue_product_photo_matches(uow, product.id)  # V1.1: the due photo checks
     await uow.listings.move(
@@ -274,9 +283,11 @@ async def request_generation(
     items: Sequence[GenerateItem],
     *,
     wait: bool = False,
+    batch_id: uuid.UUID | None = None,
 ) -> list[ItemResult]:
     """Each item in its own SAVEPOINT (module docstring). A refused item is an `ItemRefused`;
-    the caller of a single item raises its error. `wait` writes each job waiting (B19)."""
+    the caller of a single item raises its error. `wait` writes each job waiting (B19). v2-2:
+    `batch_id` is written on every job (a bulk draft chunk); None keeps a V1 call unchanged."""
     if not 1 <= len(items) <= MAX_ITEMS:
         raise InputError(ErrorCode.VALIDATION_FAILED, "items")
     for item in items:
@@ -285,7 +296,7 @@ async def request_generation(
     for item in items:
         try:
             async with uow.session.begin_nested():
-                results.append(await _generate_one(uow, principal, http_key, item, wait))
+                results.append(await _generate_one(uow, principal, http_key, item, wait, batch_id))
         except DomainError as exc:
             results.append(ItemRefused(exc))
     return results
