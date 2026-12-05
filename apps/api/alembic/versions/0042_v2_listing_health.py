@@ -4,7 +4,16 @@ CANON.md ledger row 0042 (claimed with the user's OK, 2026-12-05; chained on
 `0041_category_suggestion_flags`). ONE revision for the Week 1 plan's tables (TL:449-463, TL:552).
 Expand only, as migrator, with `lock_timeout = '5s'`.
 
-Steps, in `sql/0042/` (each an up/down pair):
+Step 00 runs **first**, in an autocommit block (0025's pattern): the two job_runs budget indexes
+are dropped and rebuilt CONCURRENTLY with `health_scan` added to the reserving kinds
+(`app/repositories/budget.py` RESERVING_KINDS). If the build fails nothing else has run, and a rerun
+starts clean (DROP ... IF EXISTS replaces an INVALID index). If a later step fails, its one
+transaction rolls back steps 01-13 and only the wider index stays: the old code's three-kind
+budget queries still imply its predicate, so the planner still uses it, and a rerun rebuilds it
+and replays the transaction. Alembic stamps the revision at the end of that transaction
+(`transaction_per_migration`), after the last step.
+
+Then one transaction, in `sql/0042/` (each an up/down pair):
 
 1. `01_evaluation_dimensions`, `02_evaluation_checks`: the platform definition tables, versioned
    by `checks_version` like `category_templates` (no tenant, no RLS).
@@ -30,7 +39,8 @@ Steps, in `sql/0042/` (each an up/down pair):
     V2 entity types), each NOT VALID then validated.
 11. `13_queue_trigger`: `job_runs_set_queue()` puts both scan kinds on `scan`.
 
-Downgrade (local and CI only, RULES.md "No prod downgrade") runs the down files in reverse; it
+Downgrade (local and CI only, RULES.md "No prod downgrade") runs the down files in reverse, then
+rebuilds the two indexes with 0025's predicate in an autocommit block; it
 refuses (GRD01) while any listing-health row exists (10's down file) or any row holds a V2
 vocabulary value (12's), so nothing is lost.
 
@@ -54,6 +64,20 @@ branch_labels: str | Sequence[str] | None = None
 depends_on: str | Sequence[str] | None = None
 
 SQL_DIR: Final = Path(__file__).resolve().parents[1] / "sql" / "0042"
+# = app.repositories.budget.RESERVING_KINDS (test_0025_jobruns_budget_idx compares them at head)
+RESERVING: Final = "kind IN ('listing_generate', 'brand_embed', 'image_compliance', 'health_scan')"
+RESERVING_0025: Final = "kind IN ('listing_generate', 'brand_embed', 'image_compliance')"
+# (name, definition after `ON` without the predicate), as 0025
+INDEXES: Final[tuple[tuple[str, str], ...]] = (
+    (
+        "ix_job_runs_budget_started_at",
+        "public.job_runs (started_at) INCLUDE (tenant_id, cost_reserved_usd)",
+    ),
+    (
+        "ix_job_runs_budget_tenant_started_at",
+        "public.job_runs (tenant_id, started_at) INCLUDE (cost_reserved_usd)",
+    ),
+)
 STEPS: Final = (
     "01_evaluation_dimensions",
     "02_evaluation_checks",
@@ -76,7 +100,19 @@ def _run_sql(name: str) -> None:
     op.execute(sa.text((SQL_DIR / name).read_text(encoding="utf-8").replace(":", "\\:")))
 
 
+def _rebuild_indexes(predicate: str) -> None:
+    """Step 00: outside any transaction, each index dropped (an INVALID one from an interrupted
+    build included) and built again CONCURRENTLY with `predicate`."""
+    with op.get_context().autocommit_block():
+        for name, definition in INDEXES:
+            op.execute(f"DROP INDEX CONCURRENTLY IF EXISTS public.{name}")
+            op.execute(f"CREATE INDEX CONCURRENTLY {name} ON {definition} WHERE {predicate}")
+
+
 def upgrade() -> None:
+    op.execute("SET lock_timeout = '5s'")
+    _rebuild_indexes(RESERVING)
+    # the session setting survives the block's commit; restated for the transaction that follows
     op.execute("SET lock_timeout = '5s'")
     for step in STEPS:
         _run_sql(f"{step}.up.sql")
@@ -86,3 +122,4 @@ def downgrade() -> None:
     op.execute("SET lock_timeout = '5s'")
     for step in reversed(STEPS):
         _run_sql(f"{step}.down.sql")
+    _rebuild_indexes(RESERVING_0025)

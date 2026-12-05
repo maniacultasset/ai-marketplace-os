@@ -932,6 +932,10 @@ def test_upgrade_downgrade_upgrade(alembic_env: MakeConfig, scratch_db: ScratchD
     command.downgrade(cfg, PREVIOUS)
     with psycopg.connect(scratch_db.libpq, autocommit=True) as conn:
         assert _tables(conn) == before
+        assert all(
+            "health_scan" not in kinds and valid
+            for kinds, valid in _budget_index_kinds(conn).values()
+        )
         assert (
             scalar(
                 conn, "SELECT md5(pg_get_functiondef('public.audit_allowlist(text)'::regprocedure))"
@@ -982,3 +986,82 @@ def test_downgrade_refuses_while_a_scan_job_exists(
         assert "scan" not in _check_values(conn, "ck_job_runs_queue")
         assert "health_scan" not in _check_values(conn, "ck_job_runs_kind")
     command.upgrade(cfg, "head")
+
+
+# ---- T14: step 00 (budget indexes, autocommit, first) and the reruns ----
+
+BUDGET_INDEXES = ("ix_job_runs_budget_started_at", "ix_job_runs_budget_tenant_started_at")
+
+
+def _budget_index_kinds(conn: Conn) -> dict[str, tuple[set[str], bool]]:
+    rows = conn.execute(
+        "SELECT c.relname, pg_get_indexdef(c.oid), i.indisvalid FROM pg_index i "
+        "JOIN pg_class c ON c.oid = i.indexrelid WHERE c.relname = ANY(%s)",
+        (list(BUDGET_INDEXES),),
+    ).fetchall()
+    return {str(r[0]): (set(re.findall(r"'([a-z_]+)'::text", str(r[1]))), bool(r[2])) for r in rows}
+
+
+def _state(conn: Conn) -> tuple[str, Any]:
+    version = scalar(conn, "SELECT version_num FROM alembic_version")
+    return str(version), scalar(conn, "SELECT to_regclass('public.evaluation_dimensions')")
+
+
+def test_budget_indexes_follow_reserving_kinds(db: Conn) -> None:
+    from app.repositories.budget import RESERVING_KINDS
+
+    found = _budget_index_kinds(db)
+    assert set(found) == set(BUDGET_INDEXES)
+    for kinds, valid in found.values():
+        assert kinds == set(RESERVING_KINDS) and valid
+
+
+def test_rerun_after_failed_index_build(alembic_env: MakeConfig, scratch_db: ScratchDb) -> None:
+    """Step 00 cannot take its lock (another session holds job_runs in SHARE mode): it fails
+    after `lock_timeout`, nothing else has run, the 0025 indexes stand, and a rerun succeeds."""
+    cfg = alembic_env(None)
+    command.upgrade(cfg, PREVIOUS)
+    with psycopg.connect(scratch_db.libpq) as blocker:
+        blocker.execute("LOCK TABLE job_runs IN SHARE MODE")
+        with pytest.raises(Exception, match="lock timeout"):
+            command.upgrade(cfg, REVISION)
+        blocker.rollback()
+    with psycopg.connect(scratch_db.libpq, autocommit=True) as conn:
+        assert _state(conn) == (PREVIOUS, None)
+        found = _budget_index_kinds(conn)
+        assert set(found) == set(BUDGET_INDEXES)
+        assert all("health_scan" not in kinds and valid for kinds, valid in found.values())
+    command.upgrade(cfg, REVISION)
+    with psycopg.connect(scratch_db.libpq, autocommit=True) as conn:
+        assert _state(conn)[0] == REVISION
+        assert all(
+            "health_scan" in kinds and valid for kinds, valid in _budget_index_kinds(conn).values()
+        )
+    command.check(cfg)
+
+
+def test_rerun_after_failed_transaction(alembic_env: MakeConfig, scratch_db: ScratchDb) -> None:
+    """A stored kind outside the widened list fails step 12's VALIDATE: the one transaction rolls
+    back steps 01-13 (no V2 table, still at 0041), only the wider indexes stay, valid, and a rerun
+    after the row is gone succeeds."""
+    from . import factories as f
+    from .ops_support import job_run
+
+    cfg = alembic_env(None)
+    command.upgrade(cfg, PREVIOUS)
+    with psycopg.connect(scratch_db.libpq, autocommit=True) as conn:
+        conn.execute("ALTER TABLE job_runs DROP CONSTRAINT ck_job_runs_kind")
+        job = job_run(conn, f.tenant(conn), kind="legacy_kind")
+    with pytest.raises(Exception, match="ck_job_runs_kind"):
+        command.upgrade(cfg, REVISION)
+    with psycopg.connect(scratch_db.libpq, autocommit=True) as conn:
+        assert _state(conn) == (PREVIOUS, None)
+        assert all(
+            "health_scan" in kinds and valid for kinds, valid in _budget_index_kinds(conn).values()
+        )
+        conn.execute("DELETE FROM job_runs WHERE id = %s", (job,))
+    command.upgrade(cfg, REVISION)
+    with psycopg.connect(scratch_db.libpq, autocommit=True) as conn:
+        assert _state(conn)[0] == REVISION
+        assert scalar(conn, "SELECT to_regclass('public.evaluation_dimensions')") is not None
+    command.check(cfg)
