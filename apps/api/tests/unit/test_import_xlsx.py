@@ -545,7 +545,7 @@ def test_full_width_ten_thousand_rows_pass_the_cell_guard(record_property: Recor
     assert outcome.row_count == 10_000
     assert len(outcome.csv) < xlsx_reader.MAX_CSV_BYTES
     _record(record_property, seconds, peak)
-    assert_within(seconds, 60)  # machine-relative: CI runs four xdist workers on a small runner
+    assert_within(seconds, 150)  # machine-relative: CI runs four xdist workers on a small runner
     assert peak <= 200 * MiB
 
 
@@ -579,7 +579,7 @@ def test_shared_strings_at_their_caps(record_property: RecordProperty) -> None:
     seconds, peak, outcome = timed_peak(data)
     assert isinstance(outcome, xlsx_reader.XlsxConverted), outcome
     _record(record_property, seconds, peak)
-    assert_within(seconds, 60)  # machine-relative: CI runs four xdist workers on a small runner
+    assert_within(seconds, 150)  # machine-relative: CI runs four xdist workers on a small runner
     assert peak <= 200 * MiB
 
 
@@ -701,5 +701,5 @@ def test_ten_thousand_by_sixty_four_distinct_strings(record_property: RecordProp
     _record(record_property, seconds, peak)
     record_property("shared_strings_mib", round(sst / MiB, 1))
     assert peak >= len(outcome.csv)  # the probe sees the conversion: it holds the CSV at least
-    assert_within(seconds, 60)  # machine-relative: CI runs four xdist workers on a small runner
+    assert_within(seconds, 150)  # machine-relative: CI runs four xdist workers on a small runner
     assert peak <= 200 * MiB

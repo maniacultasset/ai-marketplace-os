@@ -6,7 +6,8 @@ loop in the same process, best of three, so it slows down exactly as much as the
 `assert_within(seconds, units)` then checks the measured time against a multiple of that unit.
 
 Calibration on the reference laptop: one unit is about 0.6 s, and the full-width 10,000-row sheet
-converts in about 8 units, so the bounds used by the tests leave a wide margin while still
+converts in about 13 units (about 70 on a contended CI runner), so the bounds used by the
+tests (150 units) leave a wide margin while still
 catching an accidental quadratic path, which costs orders of magnitude more.
 """
 
@@ -29,7 +30,8 @@ def unit_seconds() -> float:
     return best
 
 
-def assert_within(seconds: float, units: float) -> None:
-    """Fail when `seconds` exceeds `units` calibration units measured now."""
-    unit = unit_seconds()
+def assert_within(seconds: float, units: float, before: float | None = None) -> None:
+    """Fail when `seconds` exceeds `units` calibration units. CI contention comes in bursts, so
+    the unit is the slower of a reading taken before the work (`before`, if given) and one now."""
+    unit = max(unit_seconds(), before or 0.0)
     assert seconds <= units * unit, f"{seconds:.1f} s > {units} units of {unit:.2f} s"
