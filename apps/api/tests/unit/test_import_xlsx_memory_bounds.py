@@ -11,12 +11,16 @@ from __future__ import annotations
 import bz2
 import io
 import struct
+import time
 import zipfile
 import zlib
 
 import pytest
+from app.services.imports import xlsx_reader
+from app.services.imports.csv_file import ImportFileError
+from app.services.imports.xlsx_reader import xlsx_to_csv
 from tests.support.rss import peak_rss
-from tests.support.xlsx_books import MAIN_NS, XML_DECL, Book
+from tests.support.xlsx_books import MAIN_NS, XML_DECL, Book, Sheet, zip_parts
 
 MiB = 1024 * 1024
 BOUND = 200 * MiB
@@ -112,3 +116,74 @@ def test_compression_bomb_stays_under_the_memory_bound(method: int) -> None:
     rss = peak_rss(_compression_bomb(method, 1_024), timeout=300)
     assert rss.growth <= BOUND, f"growth {rss.growth / MiB:.0f} MiB, outcome {rss.outcome}"
     assert rss.outcome == "the file is not a readable XLSX workbook"
+
+
+# ---- F27/F30 (CPU) and F28/F29 (memory): long number-format codes ----
+
+
+def _styles(*codes: str) -> bytes:
+    formats = "".join(
+        f'<numFmt numFmtId="{164 + i}" formatCode="{code}"/>' for i, code in enumerate(codes)
+    )
+    xfs = '<xf numFmtId="0"/>' + "".join(f'<xf numFmtId="{164 + i}"/>' for i in range(len(codes)))
+    return (
+        XML_DECL + f'<styleSheet xmlns="{MAIN_NS}"><numFmts>{formats}</numFmts>'
+        f"<cellXfs>{xfs}</cellXfs></styleSheet>"
+    ).encode()
+
+
+def _styled_book(styles: bytes, sheet_data: str) -> bytes:
+    """A stored (uncompressed) book: no ratio cap can stop it before the styles are read."""
+    parts = Book(sheets=[Sheet("S", sheet_data)]).parts()
+    parts["xl/styles.xml"] = styles
+    return zip_parts(parts, zipfile.ZIP_STORED)
+
+
+def _refusal(data: bytes) -> str:
+    with pytest.raises(ImportFileError) as error:
+        xlsx_to_csv(data)
+    return error.value.report.errors[0].message
+
+
+def test_format_code_at_excels_limit_reads() -> None:
+    code = "0" * xlsx_reader.MAX_FORMAT_CODE
+    data = _styled_book(
+        _styles(code), '<sheetData><row r="1"><c r="A1" s="1"><v>7</v></c></row></sheetData>'
+    )
+    assert xlsx_to_csv(data).csv == ("0" * (len(code) - 1) + "7\r\n").encode()
+
+
+def test_format_code_past_excels_limit_is_refused() -> None:
+    code = "0" * (xlsx_reader.MAX_FORMAT_CODE + 1)
+    data = _styled_book(_styles(code), "<sheetData/>")
+    assert _refusal(data) == xlsx_reader.FORMAT_CODE
+    assert xlsx_reader.FORMAT_CODE in xlsx_reader.MESSAGES
+
+
+def test_unclosed_bracket_format_codes_are_refused_fast() -> None:
+    # the date-format regex is quadratic on unclosed `[`: 23 s per such code before the cap
+    data = _styled_book(_styles(*["d" + "[" * 250_000] * 2), "<sheetData/>")
+    start = time.perf_counter()
+    assert _refusal(data) == xlsx_reader.FORMAT_CODE
+    assert time.perf_counter() - start < 2
+
+
+def test_zero_padding_format_bomb_stays_under_the_memory_bound() -> None:
+    cells = "".join(f'<c s="1"><v>{1 + i % 9}</v></c>' for i in range(1_024))
+    data = _styled_book(_styles("0" * 260_000), f"<sheetData><row>{cells}</row></sheetData>")
+    rss = peak_rss(data)
+    assert rss.growth <= BOUND, f"growth {rss.growth / MiB:.0f} MiB, outcome {rss.outcome}"
+    assert rss.outcome == xlsx_reader.FORMAT_CODE
+
+
+def test_cell_output_is_charged_before_the_row_is_built(monkeypatch: pytest.MonkeyPatch) -> None:
+    # a one-digit `<v>` padded to 200 characters: the row budget must count the output text
+    monkeypatch.setattr(xlsx_reader, "MAX_CSV_BYTES", 1_000)
+
+    def built(self: object) -> None:
+        raise AssertionError("the over-budget row was built and written")
+
+    monkeypatch.setattr(xlsx_reader._Sheet, "_end_row", built)
+    cells = "".join('<c s="1"><v>1</v></c>' for _ in range(10))
+    data = _styled_book(_styles("0" * 200), f"<sheetData><row>{cells}</row></sheetData>")
+    assert _refusal(data) == xlsx_reader.TOO_LARGE_CSV

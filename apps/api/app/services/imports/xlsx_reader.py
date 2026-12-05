@@ -35,6 +35,7 @@ at `file.row` (an unknown `sheet` name at `request`):
   `MAX_CSV_BYTES` of text, or more than `MAX_CSV_BYTES` of CSV in all;
 - a cell holding a NUL or a lone surrogate (B13; both come only from `_xHHHH_` escapes), a
   duration, a malformed number, index or reference (not readable);
+- a number format code over `MAX_FORMAT_CODE` characters (Excel's limit);
 - a sheet name over 31 characters, or no visible worksheet when `sheet` is not given.
 
 The sheet: with no `sheet`, the first visible worksheet in workbook order; with `sheet`, the
@@ -95,6 +96,7 @@ MAX_SHEET_COLUMNS: Final = 1_024
 MAX_SHEET_CELLS: Final = 2_621_440  # 10,240 x 256: a header and 10,000 full rows, 239 spare
 MAX_CSV_BYTES: Final = 10 * MiB
 MAX_SHEET_NAME: Final = 31  # Excel's own limit
+MAX_FORMAT_CODE: Final = 255  # Excel's own limit on a number format code
 REQUEST_FIELD: Final = "request"
 
 NOT_XLSX: Final = "the file is not a readable XLSX workbook"
@@ -124,6 +126,7 @@ TOO_MANY_CELLS: Final = f"the sheet has more than {MAX_SHEET_CELLS:,} cells"
 TOO_LARGE_CSV: Final = "the sheet converts to more than 10 MiB of CSV"
 NUL_CELL: Final = "a cell contains a NUL character"
 BAD_TEXT: Final = "a cell contains text that is not valid Unicode"
+FORMAT_CODE: Final = f"an XLSX number format is longer than {MAX_FORMAT_CODE} characters"
 MESSAGES: Final = frozenset(
     {
         NOT_XLSX,
@@ -153,6 +156,7 @@ MESSAGES: Final = frozenset(
         TOO_LARGE_CSV,
         NUL_CELL,
         BAD_TEXT,
+        FORMAT_CODE,
     }
 )
 
@@ -509,6 +513,10 @@ class _Styles(_Part):
             fmt_id = _attr(attrs, "numFmtId")
             if code is None or fmt_id is None:
                 _refuse(NOT_XLSX)
+            # bounds the per-format date check (a regex quadratic in the code's length) and the
+            # text a zero-padding format makes of each cell
+            if len(code) > MAX_FORMAT_CODE:
+                _refuse(FORMAT_CODE)
             self.custom[_int(fmt_id)] = code
 
     def end(self, name: str) -> None:
@@ -612,6 +620,10 @@ class _Sink:
             _refuse(TOO_LARGE_CSV)
         self.parts.append(encoded)
         return len(text)
+
+
+def _utf8_length(text: str) -> int:
+    return len(text) if text.isascii() else len(text.encode("utf-8", "surrogatepass"))
 
 
 def _column(letters: str) -> int:
@@ -760,6 +772,10 @@ class _Sheet(_Part):
             except (ValueError, OverflowError):
                 _refuse(NOT_XLSX)
         text = cell_text(value, fmt, is_date=is_date)
+        if kind not in _STRING_KINDS:
+            # a number's text can be longer than its `<v>` (a zero-padding format); a string's
+            # text was charged as it was read, and decoding escapes only shortens it
+            self.text_added(_utf8_length(text))
         if "\x00" in text:
             _refuse(NUL_CELL)
         self.row.append(text)
