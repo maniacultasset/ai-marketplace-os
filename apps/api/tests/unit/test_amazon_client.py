@@ -251,3 +251,17 @@ async def test_amazon_used_secrets() -> None:
     await client.get("SKU-1")
     assert tokens.refreshes == 1
     assert client.used_secrets() == [first, tokens.token]
+
+
+# ---- v2-1 Week 1 (T3, T9; AC4; D3): the snapshot read asks for offers too ----
+
+
+def test_snapshot_included_data_is_the_v1_set_plus_offers() -> None:
+    """T3: the snapshot read adds `offers` to the V1 set and nothing else (D3: no
+    fulfillmentAvailability); the V1 constant stays as it is."""
+    from app.adapters.amazon import constants as c
+    from app.adapters.amazon.client import GET_INCLUDED
+
+    assert GET_INCLUDED == "summaries,attributes,issues"
+    assert c.LISTINGS_INCLUDED_SNAPSHOT == "summaries,attributes,issues,offers"
+    assert c.LISTINGS_INCLUDED_SNAPSHOT == GET_INCLUDED + ",offers"

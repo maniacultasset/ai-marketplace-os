@@ -183,6 +183,9 @@ RATES: Final[Mapping[str, int]] = MappingProxyType(
         "restrictions_get": 1,
     }
 )
+# v2-1 (D3): the listing snapshot read is the V1 item GET plus `offers` (getListingsItem
+# `includedData`); only a sync the worker asks for a snapshot sends it, on the same `get` op.
+LISTINGS_INCLUDED_SNAPSHOT: Final = "summaries,attributes,issues,offers"
 CATALOG_API_VERSION: Final = "2022-04-01"
 CATALOG_PATH: Final = f"/catalog/{CATALOG_API_VERSION}/items"
 RESTRICTIONS_PATH: Final = f"/listings/{API_VERSION}/restrictions"
