@@ -21,7 +21,9 @@ with a fixed message (never a part name or a cell):
 - in a worksheet (any internal target of the workbook rels), counted while streaming with expat
   because openpyxl builds a whole `<row>` before the reader sees it: more than
   `MAX_SHEET_COLUMNS` `<c>` or `MAX_ROW_ELEMENTS` elements in one row, or more than
-  `MAX_SHEET_CELLS` `<c>` in the part.
+  `MAX_SHEET_CELLS` `<c>` in the part; in a worksheet or the shared strings, more than
+  `MAX_RUNS` `<r>` runs in one `<si>` or `<is>`, or more than `MAX_STRING_ELEMENTS` elements in
+  one `<si>`.
 The caps are bomb guards sized for a 10,000 x 64 sheet of distinct text (PLAN D12, B15), not CSV
 limits. The guard keeps no file on disk and logs nothing.
 """
@@ -63,6 +65,9 @@ MAX_WORKSHEET_BYTES: Final = MAX_INFLATED_BYTES
 MAX_SHEET_COLUMNS: Final = 1_024
 MAX_SHEET_CELLS: Final = 2_621_440  # 10,240 x 256: a header and 10,000 full rows, 239 spare
 MAX_ROW_ELEMENTS: Final = 65_536  # every element inside one row: 64 per cell at the column cap
+# openpyxl builds every rich-text run of a string as objects (round 1, F7)
+MAX_RUNS: Final = 1_000  # `<r>` runs in one `<si>` or inline `<is>`
+MAX_STRING_ELEMENTS: Final = 16_384  # every element inside one `<si>`
 
 NOT_XLSX: Final = "the file is not a readable XLSX workbook"
 TOO_MANY_ENTRIES: Final = f"the XLSX file has more than {MAX_ENTRIES} parts"
@@ -82,6 +87,8 @@ SHEET_BYTES: Final = "an XLSX worksheet expands to more than 64 MiB"
 ROW_CELLS: Final = f"an XLSX row has more than {MAX_SHEET_COLUMNS:,} cells"
 SHEET_CELLS: Final = f"the sheet has more than {MAX_SHEET_CELLS:,} cells"
 ROW_ELEMENTS: Final = f"an XLSX row has more than {MAX_ROW_ELEMENTS:,} elements"
+RUNS: Final = f"an XLSX string has more than {MAX_RUNS:,} formatted runs"
+STRING_ELEMENTS: Final = f"an XLSX shared string has more than {MAX_STRING_ELEMENTS:,} elements"
 MESSAGES: Final = frozenset(
     {
         NOT_XLSX,
@@ -102,6 +109,8 @@ MESSAGES: Final = frozenset(
         ROW_CELLS,
         SHEET_CELLS,
         ROW_ELEMENTS,
+        RUNS,
+        STRING_ELEMENTS,
     }
 )
 
@@ -116,6 +125,8 @@ _REL: Final = "http://schemas.openxmlformats.org/officeDocument/2006/relationshi
 _MAIN_NS: Final = "http://schemas.openxmlformats.org/spreadsheetml/2006/main"
 _NS_END: Final = "}"  # expat joins a namespace and a local name with this
 _ROW: Final = f"{_MAIN_NS}{_NS_END}row"  # the only row tag openpyxl reads
+_SI: Final = f"{_MAIN_NS}{_NS_END}si"  # a shared string, built whole
+_IS: Final = f"{_MAIN_NS}{_NS_END}is"  # an inline string
 
 # Zip errors from reading a damaged or unsupported archive (bad CRC, truncated deflate stream,
 # an unknown compression method).
@@ -236,7 +247,9 @@ class _Structure:
 
     Cells (`c`), strings (`si`) and elements count by local name in any namespace (a superset of
     what openpyxl reads). A row is only the outermost main-namespace `<row>`, the one openpyxl
-    builds whole; a row nested in a row, or in another namespace, never resets the count."""
+    builds whole; a row nested in a row, or in another namespace, never resets the count. A
+    string is likewise the outermost main-namespace `<si>` (shared strings) or `<is>` (a
+    worksheet); its `<r>` runs count in any namespace."""
 
     def __init__(self, *, shared: bool = False) -> None:
         parser = expat.ParserCreate(namespace_separator=_NS_END)
@@ -251,8 +264,14 @@ class _Structure:
         self.max_cells = MAX_SHEET_CELLS
         self.max_row_elements = MAX_ROW_ELEMENTS
         self.max_strings = MAX_SHARED_STRINGS
+        self.max_runs = MAX_RUNS
+        self.max_string_elements = MAX_STRING_ELEMENTS
         self.shared = shared
+        self.string_tag = _SI if shared else _IS
         self.strings = 0
+        self.string_depth = 0  # depth of the open outermost string, 0 outside one
+        self.runs = 0
+        self.string_elements = 0
         self.depth = 0
         self.row_depth = 0  # depth of the open outermost row, 0 outside one
         self.row_cells = 0
@@ -280,6 +299,19 @@ class _Structure:
             self.row_depth = self.depth
             self.row_cells = 0
             self.row_elements = 0
+        if self.string_depth:
+            if local == "r":
+                self.runs += 1
+                if self.runs > self.max_runs:
+                    _refuse(RUNS)
+            if self.shared:
+                self.string_elements += 1
+                if self.string_elements > self.max_string_elements:
+                    _refuse(STRING_ELEMENTS)
+        elif name == self.string_tag:
+            self.string_depth = self.depth
+            self.runs = 0
+            self.string_elements = 0
         if self.shared:
             if local == "si":
                 self.strings += 1
@@ -293,6 +325,8 @@ class _Structure:
     def _end(self, _name: str) -> None:
         if self.depth == self.row_depth:
             self.row_depth = 0
+        if self.depth == self.string_depth:
+            self.string_depth = 0
         self.depth -= 1
 
 

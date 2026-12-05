@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import os
 import tracemalloc
+from collections.abc import Callable
 
 import pytest
 from app.services.imports import xlsx_guard
@@ -181,3 +182,58 @@ def test_shared_string_count_cap_sees_any_prefix(
     monkeypatch.setattr(xlsx_guard, "MAX_SHARED_STRINGS", 3)
     assert guard_message(_sst(prefix, 3)) is None
     assert guard_message(_sst(prefix, 4)) == xlsx_guard.SST_COUNT
+
+
+# ---- F7: rich-text runs per string, elements per shared string ----
+
+RUNS = xlsx_guard.MAX_RUNS
+RUN = "<r><t>a</t></r>"
+
+
+def _shared(body: str) -> bytes:
+    return Book(
+        sheets=[Sheet("S", '<sheetData><row r="1"><c r="A1" t="s"><v>0</v></c></row></sheetData>')],
+        shared=[f"<si>{body}</si>"],
+    ).build()
+
+
+def _inline(body: str) -> bytes:
+    return row(f'<c r="A1" t="inlineStr"><is>{body}</is></c>')
+
+
+@pytest.mark.parametrize("build", [_shared, _inline], ids=["shared", "inline"])
+def test_runs_per_string_at_cap_pass_and_one_over_refused(build: Callable[[str], bytes]) -> None:
+    assert guard_message(build(noisy(RUN, RUNS))) is None
+    assert guard_message(build(noisy(RUN, RUNS + 1))) == xlsx_guard.RUNS
+
+
+@pytest.mark.parametrize("splitter", ["<!--</si><si>-->", "<si/>", '<f:si xmlns:f="urn:x"/>'])
+def test_run_count_is_not_reset_by_a_fake_string(splitter: str) -> None:
+    half = RUN * (RUNS // 2 + 1)
+    assert guard_message(_shared(half + splitter + half)) == xlsx_guard.RUNS
+
+
+def test_runs_in_separate_strings_count_separately() -> None:
+    data = Book(
+        sheets=[Sheet("S", '<sheetData><row r="1"><c r="A1" t="s"><v>0</v></c></row></sheetData>')],
+        shared=[f"<si>{noisy(RUN, RUNS)}</si>"] * 3,
+    ).build()
+    assert guard_message(data) is None
+
+
+def test_elements_per_shared_string_at_cap_pass_and_one_over_refused() -> None:
+    cap = xlsx_guard.MAX_STRING_ELEMENTS
+    assert guard_message(_shared(noisy("<x/>", cap))) is None
+    assert guard_message(_shared(noisy("<x/>", cap + 1))) == xlsx_guard.STRING_ELEMENTS
+
+
+def test_run_cap_guard_must_fail(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(xlsx_guard, "MAX_RUNS", 10**9)
+    assert guard_message(_shared(noisy(RUN, RUNS + 1))) is None
+
+
+def test_one_shared_string_of_many_runs_stays_under_the_memory_bound() -> None:
+    # security-review probe: 1.5M runs in one <si> were accepted at a 681 MiB peak RSS
+    peak, outcome = peak_of(_shared(noisy(RUN, 300_000)))
+    assert outcome == xlsx_guard.RUNS
+    assert peak <= PEAK, f"peak {peak / MiB:.0f} MiB"
