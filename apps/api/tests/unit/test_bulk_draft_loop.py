@@ -464,3 +464,22 @@ async def test_a_stop_counts_only_items_it_would_send(world: World) -> None:
     assert (tally.not_sent, tally.stopped_reason) == (1, "ai_paused")
     assert tally.skipped == Counter({"not_draftable": 99})
     assert world.sent_requests == []
+
+
+async def test_a_no_room_chunk_with_nothing_to_send_does_not_stop_the_run(
+    world: World,
+) -> None:
+    """Round 3: a resumed attempt finds no room for chunk 1, which holds only sent and skipped
+    items, then room for chunk 2. Chunk 1 is not a stop: chunk 2 is sent and the run reports no
+    stop reason."""
+    run = items(200)
+    world.listings[(run[0].product_id, "amazon")] = ListingFacts(
+        uuid.uuid4(), "published", False, False
+    )
+    _already_sent(world, run[1:100])
+    world.allowances = [0, 100]
+    tally = await drive(CTX, OPERATOR, BATCH, run)
+    assert (tally.sent_now, tally.not_sent, tally.stopped_reason) == (100, 0, None)
+    assert tally.skipped == Counter({"not_draftable": 1})
+    assert [len(r) for r in world.sent_requests] == [100]
+    assert [r["progress_pct"] for r in world.results] == [50, 100]
