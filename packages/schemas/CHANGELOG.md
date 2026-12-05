@@ -18,6 +18,10 @@ as `"@mkos/schemas": "npm:@maniacultasset/schemas@<version>"`) share one version
   whose heading is still `(unreleased)`, and `make contracts` refuses contract changes at an
   already tagged version (`scripts/ci/schemas_version_check.sh`).
 
+## 3.0.0 (unreleased)
+
+- V2 foundation (v2-0, Week 1 M1). **MAJOR**, a recorded out-of-window exception (user via chat, 2026-12-05; CODE-PLAN v2-0 A2, A6). Opened after `schemas-v2.1.0`; merge only once Ashish has tagged it. Every version pin (`pyproject.toml`, `ts/package.json`, `SCHEMA_VERSION`, every fixture's `schema_version`) moves to 3.0.0 together.
+
 ## 2.1.0 (unreleased)
 
 - Answer once for all products (G1, prod bulk test 15 Nov 2026: 34 products drafted at once took the Inbox from 21 to 312 items, the same question once per product; additive MINOR under the open 2.1.0 heading: two new operations and their response models, no new error code, no enum member on an existing type, no migration).

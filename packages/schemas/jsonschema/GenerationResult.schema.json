@@ -202,7 +202,7 @@
           "type": "string"
         },
         "schema_version": {
-          "default": "2.1.0",
+          "default": "3.0.0",
           "title": "Schema Version",
           "type": "string"
         },
@@ -398,7 +398,7 @@
           "type": "string"
         },
         "schema_version": {
-          "default": "2.1.0",
+          "default": "3.0.0",
           "title": "Schema Version",
           "type": "string"
         },
@@ -782,7 +782,7 @@
           "type": "boolean"
         },
         "schema_version": {
-          "default": "2.1.0",
+          "default": "3.0.0",
           "title": "Schema Version",
           "type": "string"
         },
@@ -1119,7 +1119,7 @@
           "type": "string"
         },
         "schema_version": {
-          "default": "2.1.0",
+          "default": "3.0.0",
           "title": "Schema Version",
           "type": "string"
         },
@@ -1514,7 +1514,7 @@
           "title": "Rules Version"
         },
         "schema_version": {
-          "default": "2.1.0",
+          "default": "3.0.0",
           "title": "Schema Version",
           "type": "string"
         },
@@ -1595,7 +1595,7 @@
           "title": "Request Id"
         },
         "schema_version": {
-          "default": "2.1.0",
+          "default": "3.0.0",
           "title": "Schema Version",
           "type": "string"
         },
@@ -1710,7 +1710,7 @@
       "type": "string"
     },
     "schema_version": {
-      "default": "2.1.0",
+      "default": "3.0.0",
       "title": "Schema Version",
       "type": "string"
     },
