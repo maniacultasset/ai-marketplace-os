@@ -3228,6 +3228,42 @@ def test_v2_values_validated(
     assert message in result.stderr
 
 
+# ---- V2 (v2-3 T31): the listing-health scan budget ----
+
+SCAN_CAPS = {"HEALTH_SCAN_DAILY_BUDGET_USD": "2.00", "HEALTH_SCAN_TENANT_DAILY_BUDGET_USD": "0.50"}
+
+
+@pytest.mark.parametrize("env_name", ["staging", "prod"])
+def test_scan_budget_committed_and_forwarded(
+    repo_root: Path, toolkit: Path, tmp_path: Path, env_name: str
+) -> None:
+    values = _env_values(repo_root, env_name)
+    for name, value in SCAN_CAPS.items():
+        assert values[name] == value, name
+    if env_name == "prod":
+        _set_env(toolkit, "prod", WORKER_ENABLED="true", PIPELINE_REF=PIPELINE_SHA)
+    out = _run(toolkit, tmp_path, env_name, "deploy", "--dry-run", "--sha", SHA).stdout
+    for env in (_api_env(out), _worker_container(out)[0]):
+        for name, value in SCAN_CAPS.items():
+            assert env[name] == value, name
+
+
+def test_scan_budget_blank_keeps_the_defaults(toolkit: Path, tmp_path: Path) -> None:
+    _set_env(toolkit, "staging", **dict.fromkeys(SCAN_CAPS, ""))
+    out = _run(toolkit, tmp_path, "staging", "deploy", "--dry-run", "--sha", SHA).stdout
+    for env in (_api_env(out), _worker_container(out)[0]):
+        assert not set(SCAN_CAPS) & set(env)
+
+
+@pytest.mark.parametrize("value", ["0", "0.00", "-1", "nan", "inf", "2,00", "abc"])
+@pytest.mark.parametrize("name", sorted(SCAN_CAPS))
+def test_scan_budget_validated(toolkit: Path, tmp_path: Path, name: str, value: str) -> None:
+    _set_env(toolkit, "staging", **{name: value})
+    result = _run(toolkit, tmp_path, "staging", "deploy", "--dry-run", "--sha", SHA)
+    assert result.returncode != 0
+    assert f"{name} must be a positive USD amount" in result.stderr
+
+
 def test_switch_maps_share_no_name() -> None:
     assert not set(PROD_BC_ON) & set(V2_OFF)
     assert not set(PROD_BC_ON) & set(V2_PROD_PILOT)
