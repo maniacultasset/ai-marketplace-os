@@ -48,8 +48,12 @@ class ImportRepository(TenantScopedRepository[Import]):
         await self.db.execute(_LOCK, {"t": str(self.tenant_id)})
 
     async def count_live_bulk_imports(self) -> int:
-        """The tenant's `bulk_import` jobs that are `queued` or `running` (PD13)."""
-        return await _TenantJobs(self.db, self.tenant_id).count_live("bulk_import")
+        """The tenant's spreadsheet imports that are `queued` or `running` (PD13): `bulk_import`
+        jobs on an `import` entity. v2-2 (B8, B9): a bulk draft driver (`import_draft`), and
+        v2-1's catalog import, share the kind but are not imports, so they never count."""
+        return await _TenantJobs(self.db, self.tenant_id).count_live(
+            "bulk_import", entity_type="import"
+        )
 
     async def create(
         self,
@@ -137,10 +141,14 @@ class ImportRepository(TenantScopedRepository[Import]):
 class _TenantJobs(TenantScopedRepository[JobRun]):
     model = JobRun
 
-    async def count_live(self, kind: str) -> int:
+    async def count_live(self, kind: str, *, entity_type: str) -> int:
         stmt = (
             self._select()
-            .where(JobRun.kind == kind, JobRun.status.in_(LIVE_JOB_STATES))
+            .where(
+                JobRun.kind == kind,
+                JobRun.entity_type == entity_type,
+                JobRun.status.in_(LIVE_JOB_STATES),
+            )
             .with_only_columns(func.count(JobRun.id))
         )
         return int((await self.db.execute(stmt)).scalar_one())

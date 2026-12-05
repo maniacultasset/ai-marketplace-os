@@ -584,6 +584,9 @@ class HomeJobReads(TenantScopedRepository[JobRun]):
                 Product.deleted_at.is_(None),
                 # a photo job without its photo row (a candidate, a size-chart read) is not one
                 or_(JobRun.kind != "image_compliance", Image.id.is_not(None)),
+                # v2-2 (B8): a `bulk_import` job is a spreadsheet import only for `import`; a
+                # bulk draft driver (`import_draft`) is not one
+                or_(JobRun.kind != "bulk_import", JobRun.entity_type == "import"),
             )
             .with_only_columns(
                 JobRun.kind,
