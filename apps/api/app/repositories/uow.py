@@ -27,6 +27,7 @@ from app.repositories.budget import BudgetRepository
 from app.repositories.column_maps import ImportColumnMapRepository
 from app.repositories.dictionary import DictionaryRevisionRepository
 from app.repositories.error_map import ErrorMapRepository
+from app.repositories.evaluation_defs import EvaluationDefsRepository
 from app.repositories.facts import FactWriter
 from app.repositories.human_tasks import HumanTaskRepository
 from app.repositories.identity import AuditRepository
@@ -34,6 +35,13 @@ from app.repositories.image_candidates import ImageCandidateRepository
 from app.repositories.images import ImageRepository
 from app.repositories.inbox_groups import InboxGroupReads, inbox_group_reads
 from app.repositories.jobs import JobRunRepository
+from app.repositories.listing_health import (
+    HealthCheckResultRepository,
+    HealthIssueRepository,
+    HealthScanRepository,
+    ListingSnapshotRepository,
+    OptimizationVersionRepository,
+)
 from app.repositories.listing_issues import ListingIssueRepository
 from app.repositories.listings import ListingRepository, ListingVersionRepository
 from app.repositories.marketplace_accounts import MarketplaceAccountRepository
@@ -119,6 +127,13 @@ class TenantUnitOfWork:
     inbox_groups: InboxGroupReads
     # G2: the photo links from spreadsheet imports
     photo_links: PhotoLinkRepository
+    # V2 (0042): listing health; the definitions are platform-global (SELECT only)
+    listing_snapshots: ListingSnapshotRepository
+    health_scans: HealthScanRepository
+    health_check_results: HealthCheckResultRepository
+    health_issues: HealthIssueRepository
+    optimization_versions: OptimizationVersionRepository
+    evaluation_defs: EvaluationDefsRepository
 
 
 def repositories_on(session: AsyncSession, tenant_id: UUID) -> TenantUnitOfWork:
@@ -167,6 +182,12 @@ def repositories_on(session: AsyncSession, tenant_id: UUID) -> TenantUnitOfWork:
         column_maps=ImportColumnMapRepository(session, tenant_id),
         inbox_groups=inbox_group_reads(session, tenant_id),
         photo_links=PhotoLinkRepository(session, tenant_id),
+        listing_snapshots=ListingSnapshotRepository(session, tenant_id),
+        health_scans=HealthScanRepository(session, tenant_id),
+        health_check_results=HealthCheckResultRepository(session, tenant_id),
+        health_issues=HealthIssueRepository(session, tenant_id),
+        optimization_versions=OptimizationVersionRepository(session, tenant_id),
+        evaluation_defs=EvaluationDefsRepository(session),
     )
 
 
