@@ -10,7 +10,6 @@ from collections.abc import Awaitable, Callable
 import procrastinate
 from mkos_schemas.enums import JobKind
 
-from app.services.imports.runner import run_import
 from app.workers import registry
 from app.workers.policy import POLICIES
 from app.workers.retry import JobRetryStrategy
@@ -32,11 +31,13 @@ def register_bodies() -> None:
     from app.workers.generation import run_listing_generate
     from app.workers.health_jobs import run_health_scan, run_monitor_pass
     from app.workers.image_jobs import run_image_job
+    from app.workers.import_jobs import run_bulk_import_job
     from app.workers.publish import run_listing_publish
     from app.workers.sync_jobs import run_sync_job
 
     if registry.body_for(JobKind.BULK_IMPORT) is None:
-        registry.register(JobKind.BULK_IMPORT, run_import)
+        # v2-2 (B1): one router for the kind; the spreadsheet import, or the bulk draft driver
+        registry.register(JobKind.BULK_IMPORT, run_bulk_import_job)
     if registry.body_for(JobKind.BRAND_EMBED) is None:
         # SI13: the error diagnosis rides the same kind (`op: diagnose`, CP-D1)
         registry.register(JobKind.BRAND_EMBED, run_embed_job)
