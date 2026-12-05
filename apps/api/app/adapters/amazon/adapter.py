@@ -72,6 +72,7 @@ from app.adapters.amazon.mapping import (
     seller_paths,
 )
 from app.adapters.amazon.precheck import PrecheckResult
+from app.adapters.amazon.snapshot import normalise_item
 from app.adapters.base import (
     AdapterError,
     AdapterItem,
@@ -690,9 +691,16 @@ class AmazonAdapter(MarketplaceAdapter):
         )
 
     async def get_listing(
-        self, seller_sku: str, *, listing_id: UUID | None = None
+        self, seller_sku: str, *, listing_id: UUID | None = None, with_snapshot: bool = False
     ) -> ListingResult:
-        response = await self._client.get(seller_sku)
+        """The V1 read. `with_snapshot` (v2-1 T16; D3) is the worker's decision (this adapter reads
+        no setting): the GET then asks for offers too, and the reply's snapshot rides on the
+        result (None when the normaliser cannot read it). The status mapping is the same either
+        way; without it the request and the result are exactly today's."""
+        if with_snapshot:
+            response = await self._client.get(seller_sku, offers=True)
+        else:
+            response = await self._client.get(seller_sku)
         if response.status == 404:
             raise ListingNotFound(seller_sku)
         if response.status != 200:
@@ -742,6 +750,15 @@ class AmazonAdapter(MarketplaceAdapter):
             raw_response_digest=hashlib.sha256(response.raw).hexdigest(),
             not_buyable=not_buyable,
             product_type=_read_product_type(summary),
+            snapshot=(
+                normalise_item(
+                    response.json,
+                    marketplace_id=self._marketplace_id,
+                    secrets=self._client.used_secrets(),
+                )
+                if with_snapshot
+                else None
+            ),
         )
 
     def _read_fields(

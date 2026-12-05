@@ -778,10 +778,12 @@ class RemotePreviewer(Protocol):
 
 
 class MarketplaceReader(Protocol):
-    """The one call the status sync may make (DATABASE.md:890; S21 T19): a read, never a write."""
+    """The one call the status sync may make (DATABASE.md:890; S21 T19): a read, never a write.
+    `with_snapshot` (v2-1 T16): the caller (the worker, which knows the tenant) asks for the
+    listing snapshot too; an adapter without a snapshot read ignores it."""
 
     async def get_listing(
-        self, seller_sku: str, *, listing_id: UUID | None = None
+        self, seller_sku: str, *, listing_id: UUID | None = None, with_snapshot: bool = False
     ) -> ListingResult: ...
 
 
@@ -790,7 +792,7 @@ class MarketplaceAdapter(ABC):
 
     @abstractmethod
     async def get_listing(
-        self, seller_sku: str, *, listing_id: UUID | None = None
+        self, seller_sku: str, *, listing_id: UUID | None = None, with_snapshot: bool = False
     ) -> ListingResult: ...
 
     @abstractmethod

@@ -502,3 +502,122 @@ async def test_amazon_bottomwear_without_definition_no_http_create_or_update() -
     assert ErrorCode.CATEGORY_NOT_MAPPED in [e.error_code for e in created.error.errors]
     updated = await adapter.update_listing(jeans, fields=["content.title"])
     assert updated.status == "failed" and app.state.fake.calls == []
+
+
+# ---- v2-1 T16 (AC4, AC7; D3; proof 1): the snapshot rides the read only when asked ----
+
+V1_QUERY = "marketplaceIds=A21TJRUUN4KGV&includedData=summaries%2Cattributes%2Cissues"
+SNAPSHOT_QUERY = V1_QUERY + "%2Coffers"
+
+
+async def _stored(app: Any) -> Any:
+    sent = _five()
+    await amazon_adapter(app).create_listing(sent)
+    app.state.fake.calls.clear()
+    return sent
+
+
+def _gets(app: Any) -> list[str]:
+    return [c["query"] for c in app.state.fake.calls if c["method"] == "GET"]
+
+
+async def test_snapshot_off_is_todays_read_byte_for_byte() -> None:
+    """Off (the default and `with_snapshot=False`): the same request as V1 and the same result,
+    with no snapshot."""
+    app = build_fake()
+    sent = await _stored(app)
+    adapter = amazon_adapter(app)
+    default = await adapter.get_listing(sent.seller_sku, listing_id=sent.listing_id)
+    off = await adapter.get_listing(sent.seller_sku, listing_id=sent.listing_id, with_snapshot=False)  # fmt: skip
+    assert _gets(app) == [V1_QUERY, V1_QUERY]
+    assert default.snapshot is None and off.snapshot is None
+    assert default.model_dump() == off.model_dump()
+    assert "snapshot" not in default.model_dump() and "snapshot" not in default.model_dump_json()
+
+
+def test_the_adapter_reads_no_setting() -> None:
+    """The adapter knows no tenant, so it never decides the pilot: the worker passes
+    `with_snapshot` (test_v2_switch_reads.py scans the same way)."""
+    import ast
+    from pathlib import Path
+
+    import app.adapters.amazon.adapter as module
+
+    tree = ast.parse(Path(module.__file__).read_text(encoding="utf-8"))
+    names = {n.id for n in ast.walk(tree) if isinstance(n, ast.Name)}
+    attrs = {n.attr for n in ast.walk(tree) if isinstance(n, ast.Attribute)}
+    assert not {"get_settings", "settings", "Settings"} & (names | attrs)
+    assert not any("listing_health" in a or a.endswith("_enabled") for a in attrs)
+
+
+async def test_snapshot_on_reads_offers_and_keeps_the_status_mapping() -> None:
+    app = build_fake()
+    sent = await _stored(app)
+    app.state.fake.spapi_get[sent.seller_sku] = "buyable_only"
+    app.state.fake.spapi_offer[sent.seller_sku] = "499.00"
+    adapter = amazon_adapter(app)
+    off = await adapter.get_listing(sent.seller_sku, listing_id=sent.listing_id)
+    on = await adapter.get_listing(sent.seller_sku, listing_id=sent.listing_id, with_snapshot=True)  # fmt: skip
+    assert _gets(app) == [V1_QUERY, SNAPSHOT_QUERY]
+    assert on.marketplace_state == off.marketplace_state == "live"
+    # the V1 result is unchanged; only the digest of the (longer) raw reply differs
+    same = {"raw_response_digest"}
+    assert on.model_dump(exclude=same) == off.model_dump(exclude=same)
+    snap = on.snapshot
+    assert snap is not None
+    assert snap.seller_sku == sent.seller_sku
+    assert snap.offers[0]["price"]["amount"] == "499.00"
+    assert snap.suppressed is True and snap.suppressed_signal == "buyable_not_discoverable"
+    assert snap.statuses == ("BUYABLE",)
+
+
+async def test_snapshot_on_search_suppressed() -> None:
+    app = build_fake()
+    sent = await _stored(app)
+    app.state.fake.spapi_summary[sent.seller_sku] = "BUYABLE"
+    app.state.fake.spapi_enforcement[sent.seller_sku] = {"action": "SEARCH_SUPPRESSED", "exemption": "NOT_EXEMPT"}  # fmt: skip
+    got = await amazon_adapter(app).get_listing(sent.seller_sku, with_snapshot=True)
+    assert got.snapshot is not None
+    assert got.snapshot.suppressed_signal == "search_suppressed"
+
+
+class _DropSku(httpx.AsyncBaseTransport):
+    """Answers a GET without its `sku`: V1 still reads it, the normaliser cannot."""
+
+    def __init__(self, inner: httpx.AsyncBaseTransport) -> None:
+        self.inner = inner
+
+    async def handle_async_request(self, request: httpx.Request) -> httpx.Response:
+        import json as _json
+
+        response = await self.inner.handle_async_request(request)
+        if request.method != "GET":
+            return response
+        await response.aread()
+        body = _json.loads(response.content)
+        body.pop("sku", None)
+        return httpx.Response(response.status_code, json=body, request=request)
+
+
+async def test_unreadable_snapshot_still_gives_the_v1_read() -> None:
+    app = build_fake()
+    sent = await _stored(app)
+    adapter = amazon_adapter(app, transport=_DropSku(httpx.ASGITransport(app)))
+    got = await adapter.get_listing(sent.seller_sku, listing_id=sent.listing_id, with_snapshot=True)  # fmt: skip
+    assert got.snapshot is None
+    assert got.marketplace_state == "inactive" and got.status == "published"
+
+
+async def test_flipkart_and_fake_ignore_with_snapshot() -> None:
+    import inspect
+
+    from app.adapters.fake import FakeAdapter
+    from app.adapters.flipkart.adapter import FlipkartAdapter
+
+    fake = FakeAdapter("amazon")
+    sent = _five()
+    await fake.create_listing(sent)
+    got = await fake.get_listing(sent.seller_sku, with_snapshot=True)
+    assert getattr(got, "snapshot", None) is None
+    param = inspect.signature(FlipkartAdapter.get_listing).parameters["with_snapshot"]
+    assert param.default is False and param.kind is inspect.Parameter.KEYWORD_ONLY
