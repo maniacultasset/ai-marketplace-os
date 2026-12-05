@@ -127,6 +127,17 @@ def test_no_schema_is_no_data() -> None:
     assert got["C05"].result == "no_data" and got["C05"].score is None
 
 
+def test_no_rules_report_is_no_data_never_pass() -> None:
+    found = draft_findings(None, report(item(ErrorCode.MISSING_ATTRIBUTE)), defs=DEFS)
+    got = by_id(found)
+    for check_id in ("A03", "A08", "C03"):
+        assert got[check_id].result == "no_data" and got[check_id].status is None, check_id
+    # the schema check still runs: its A01 item is not scored without the rules
+    assert got["A01"].result == "no_data" and got["C05"].status == "fail"
+    assert sorted(got) == sorted(f.check_id for f in found.findings)
+    in_request(found)
+
+
 def test_draft_status_checks_not_applicable() -> None:
     got = by_id(draft_findings(report(), report(), defs=DEFS))
     for check_id in ("C01", "C02", "C04"):

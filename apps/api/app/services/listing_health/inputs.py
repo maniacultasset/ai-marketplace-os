@@ -19,8 +19,14 @@ stored content (the category's rules run on a placeholder listing that is never 
 the content is not complete enough or the rules cannot run, so those checks are `no_data`, D13)
 and the product type schema check of its raw attributes (None when no PTD is stored).
 
-The draft half (`draft_scan_inputs`) waits for the 3.1.0 contract mapper
-`health_listing_from_canonical`, which is not in the contracts package yet.
+`draft_scan_inputs(uow, listing_id, version_id)` (v2-3 T17a draft half; AC2, AC3) does the same
+for one stored Kuinn version: the content through `adapter_input.canonical_listing` (so a stored
+legacy shape reads as a preview reads it) and `builder.build_draft_health_listing`, the listing's
+category and its current definitions, the rules report as a seller check runs it
+(`listings.rules_check`: the seller's facts over the content, the product's photo rejections; None
+when the rules cannot load) and the PTD schema check as the marketplace check runs it
+(`adapter_check.check_source`; None when no PTD is stored or the check cannot run). A version
+whose content is not a listing raises `UnreadableDraftError`.
 """
 
 from __future__ import annotations
@@ -30,16 +36,27 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, Final
 
+from mkos_schemas.codes import ErrorCode
 from mkos_schemas.errors import ErrorReport
 from mkos_schemas.health import HealthListing, HealthListingRef
 from mkos_schemas.listing import CanonicalListing, ListingContent, ListingKeywords
 
 from app.adapters.registry import snapshot_index, snapshot_price, snapshot_schema_items
 from app.adapters.snapshots import SnapshotRow
+from app.core.errors import NotFoundError
 from app.core.logging import get_logger
 from app.repositories.evaluation_defs import CurrentDefinitions
-from app.services.listing_health.builder import build_health_listing
-from app.services.listing_health.findings import FindingSet, SnapshotSignals, snapshot_findings
+from app.repositories.listings import PreviewSource, SourceVersion
+from app.services.adapter_check import check_source
+from app.services.adapter_input import canonical_listing
+from app.services.listing_health.builder import build_draft_health_listing, build_health_listing
+from app.services.listing_health.findings import (
+    FindingSet,
+    SnapshotSignals,
+    draft_findings,
+    snapshot_findings,
+)
+from app.services.listings import rules_check
 from app.services.product_type_schema import current_schemas
 from app.services.rules_engine.evaluators import evaluate
 from app.services.rules_loader import LoadedRules, RuleLoadError, load_rules
@@ -47,12 +64,23 @@ from app.services.rules_loader import LoadedRules, RuleLoadError, load_rules
 if TYPE_CHECKING:
     from app.repositories.uow import TenantUnitOfWork
 
-__all__ = ["ScanInputs", "health_inputs", "rules_view", "snapshot_scan_inputs"]
+__all__ = [
+    "ScanInputs",
+    "UnreadableDraftError",
+    "draft_scan_inputs",
+    "health_inputs",
+    "rules_view",
+    "snapshot_scan_inputs",
+]
 
 log = get_logger(__name__)
 
 # the placeholder product of the rules view: never stored, never sent
 VIEW_PRODUCT_ID: Final = uuid.UUID(int=0)
+
+
+class UnreadableDraftError(Exception):
+    """The stored version's content is not a canonical listing: nothing can be sent."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -189,3 +217,74 @@ async def snapshot_scan_inputs(uow: TenantUnitOfWork, snapshot_id: uuid.UUID) ->
         defs={c.check_id for c in defs.checks},
     )
     return ScanInputs(listing, ref, category, defs, found)
+
+
+async def draft_scan_inputs(
+    uow: TenantUnitOfWork, listing_id: uuid.UUID, version_id: uuid.UUID
+) -> ScanInputs | None:
+    """Everything a scan of one stored Kuinn version sends (module docstring), or None when this
+    tenant has no such listing, version (of that listing) or product. With no loaded definitions,
+    `defs` is None and no finding is computed (the scan fails `CATEGORY_NOT_MAPPED`)."""
+    listing = await uow.listings.get(listing_id)
+    row = None if listing is None else await uow.listing_versions.get(listing_id, version_id)
+    if listing is None or row is None:
+        return None
+    version = SourceVersion(
+        row.id, row.version, dict(row.content_json or {}), row.category_template_id
+    )
+    source = await uow.listings.preview_source(listing_id, version=version)
+    if source is None:
+        return None
+    try:
+        canonical = canonical_listing(source)
+    except ValueError as exc:  # a pydantic ValidationError is a ValueError
+        log.info(
+            "health_scan.draft_unreadable",
+            listing_id=str(listing_id),
+            listing_version_id=str(version_id),
+            error=type(exc).__name__,
+        )
+        raise UnreadableDraftError(str(version_id)) from None
+    health, ref = build_draft_health_listing(
+        canonical, listing_id=listing.id, listing_version_id=row.id, category=listing.category
+    )
+    defs = await uow.evaluation_defs.current(listing.marketplace, listing.category)
+    if defs is None:
+        return ScanInputs(health, ref, listing.category, None, FindingSet(findings=()))
+    report: ErrorReport | None
+    try:
+        report = (await rules_check(uow, listing, canonical)).report
+    except (RuleLoadError, NotFoundError) as exc:
+        log.info("health_scan.rules_unloaded", listing_id=str(listing_id), error=type(exc).__name__)
+        report = None
+    schema_report = await _draft_schema_report(uow, source)
+    found = draft_findings(report, schema_report, defs={c.check_id for c in defs.checks})
+    return ScanInputs(health, ref, listing.category, defs, found)
+
+
+async def _draft_schema_report(uow: TenantUnitOfWork, source: PreviewSource) -> ErrorReport | None:
+    """The marketplace check of the version against its stored PTD (`adapter_check`'s reads),
+    or None: no pinned template, no PTD stored, no product, or the check itself failed (its
+    `INTERNAL_ERROR` report is never a C05 fail)."""
+    if source.template is None:
+        return None
+    schema, parent_schema = await current_schemas(
+        uow,
+        marketplace=source.marketplace,
+        product_type=source.template.product_type,
+        with_parent=source.product.variation_theme is not None,
+    )
+    if schema is None:
+        return None
+    family = await uow.product_facts.resolve_family(source.product.id)
+    if family is None:
+        return None
+    report = check_source(source, family, schema, parent_schema)
+    if report is None or report.error_code is ErrorCode.INTERNAL_ERROR:
+        log.info(
+            "health_scan.schema_check_failed",
+            listing_id=str(source.listing_id),
+            ran=report is not None,
+        )
+        return None
+    return report

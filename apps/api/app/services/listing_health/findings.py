@@ -15,7 +15,7 @@ the rules engine's pure helpers and the neutral `app.adapters.snapshots` (`.impo
   `error_code` is its first ERROR item's code (else its first WARNING's); evidence is at most 20
   item messages of 500 characters, sorted, so the same input gives the same output.
 - **Draft** (`draft_findings`): C01, C02 and C04 are `not_applicable` (V2:280); C05 is `no_data`
-  with no stored PTD.
+  with no stored PTD; A01/A03/A08/C03 are `no_data` when the rules could not run.
 - **Snapshot** (`snapshot_findings`): C01 from the statuses (suppressed, or not `BUYABLE`, fails),
   C02 from the marketplace issues, C05 from the PTD schema items, A01/A03/A08/C03 from the rules
   view of the stored content (`no_data` when the content cannot be checked, never a pass), C04
@@ -237,18 +237,27 @@ def _content_findings(
 
 
 def draft_findings(
-    report: ErrorReport, schema_report: ErrorReport | None, *, defs: Collection[str]
+    report: ErrorReport | None, schema_report: ErrorReport | None, *, defs: Collection[str]
 ) -> FindingSet:
-    """The findings of a Kuinn draft: `report` is the rules engine's, `schema_report` the PTD
-    schema check's (None when no PTD is stored). Only checks in `defs` are sent."""
+    """The findings of a Kuinn draft: `report` is the rules engine's (None when the rules could
+    not run: A01/A03/A08/C03 `no_data`, never a pass), `schema_report` the PTD schema check's
+    (None when no PTD is stored or the check could not run). Only checks in `defs` are sent."""
     wanted = BE_FINDING_CHECKS & frozenset(defs)
-    grouped = _by_check(report.errors, () if schema_report is None else schema_report.errors)
+    grouped = _by_check(
+        () if report is None else report.errors,
+        () if schema_report is None else schema_report.errors,
+    )
     scored = {c for c in wanted if c not in DRAFT_NOT_APPLICABLE}
+    if report is None:
+        scored -= CONTENT_CHECKS
     if schema_report is None:
         scored.discard(SCHEMA_CHECK)
     findings, items = _content_findings(scored, grouped, source_type="kuinn_draft", fetched_at=None)
     for check_id in sorted(wanted & DRAFT_NOT_APPLICABLE):
         findings.append(_unmeasured(check_id, "not_applicable", "Not measured on a draft"))
+    if report is None:
+        for check_id in sorted(wanted & CONTENT_CHECKS):
+            findings.append(_unmeasured(check_id, "no_data", "The rules could not run"))
     if schema_report is None and SCHEMA_CHECK in wanted:
         findings.append(_unmeasured(SCHEMA_CHECK, "no_data", "No product type schema is stored"))
     findings.sort(key=lambda f: f.check_id)
