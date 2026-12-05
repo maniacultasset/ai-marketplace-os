@@ -14481,6 +14481,12 @@
             "title": "Image Edit Enabled",
             "type": "boolean"
           },
+          "listing_health_enabled": {
+            "default": false,
+            "description": "`LISTING_HEALTH_ENABLED` (V2): Listing Health is on for this tenant (`on`, or `pilot` with this tenant in the pilot list). False: the `/listing-health/*` routes answer 501 and nothing is scanned.",
+            "title": "Listing Health Enabled",
+            "type": "boolean"
+          },
           "photo_qa_enabled": {
             "default": false,
             "description": "`PHOTO_QA_ENABLED`: the photo QA warnings.",

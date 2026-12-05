@@ -8389,6 +8389,12 @@ export interface components {
              */
             image_edit_enabled: boolean;
             /**
+             * Listing Health Enabled
+             * @description `LISTING_HEALTH_ENABLED` (V2): Listing Health is on for this tenant (`on`, or `pilot` with this tenant in the pilot list). False: the `/listing-health/*` routes answer 501 and nothing is scanned.
+             * @default false
+             */
+            listing_health_enabled: boolean;
+            /**
              * Photo Qa Enabled
              * @description `PHOTO_QA_ENABLED`: the photo QA warnings.
              * @default false

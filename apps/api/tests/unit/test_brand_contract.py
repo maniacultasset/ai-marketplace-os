@@ -4,6 +4,7 @@ three new operations."""
 from __future__ import annotations
 
 import json
+import uuid
 from typing import Any
 
 import pytest
@@ -132,7 +133,7 @@ def test_tenant_capabilities_read_the_settings(monkeypatch: pytest.MonkeyPatch) 
     monkeypatch.setenv("PHOTO_QA_ENABLED", "true")
     get_settings.cache_clear()
     try:
-        caps = capabilities_out()
+        caps = capabilities_out(uuid.UUID(int=1))
         assert caps.amazon_publishing_enabled is False and caps.photo_qa_enabled is True
     finally:
         monkeypatch.undo()
