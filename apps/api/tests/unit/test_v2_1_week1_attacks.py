@@ -31,7 +31,7 @@ from app.services import listing_snapshots
 from app.workers import status_sync as worker
 from app.workers.readers import ReaderView
 from app.workers.registry import JobContext
-from hypothesis import HealthCheck, given, settings
+from hypothesis import HealthCheck, example, given, settings
 from hypothesis import strategies as st
 from mkos_schemas.enums import JobKind
 from sqlalchemy.exc import DataError, IntegrityError, OperationalError
@@ -388,10 +388,12 @@ def _fits(value: Any) -> bool:
 
 @settings(max_examples=300, deadline=None, suppress_health_check=[HealthCheck.too_slow])
 @given(item=st.one_of(_json, _item))
+@example(item=float("nan"))
+@example(item={"sku": "A", "attributes": {"x": [float("nan"), float("inf")]}})
 def test_normalise_item_is_total_and_every_column_fits(item: Any) -> None:
     original = copy.deepcopy(item)
     snap = normalise_item(item, marketplace_id=MARKET, secrets=("tok-secret",))
-    assert item == original  # input never mutated (floats are shared by deepcopy, so NaN is too)
+    assert repr(item) == repr(original)  # input never mutated (repr, since NaN != NaN)
     if snap is None:
         return
     for column in (snap.attributes, snap.issues, snap.offers, snap.content):
