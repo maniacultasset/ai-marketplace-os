@@ -12,9 +12,11 @@ AC4; B1-B4, B7, B14).
 3. The items, expanded once (the import's imported products, or the selection) to styles and
    marketplaces, in a stable order (B3).
 4. Each chunk of `CHUNK_ITEMS`:
-   1. `chunk_allowance` (B5): a refusal, or no room, stops the run; every item no attempt has
-      sent (re-read from the batch's sent set) is `not_sent`, and `stopped_reason` says why. A
-      chunk an earlier attempt sent whole asks no allowance (a retried attempt, B3).
+   1. `chunk_allowance` (B5). A chunk an earlier attempt sent whole asks no allowance (a
+      retried attempt, B3). A refusal, or no room, stops the run only once the chunk's items
+      are sorted (step 2) and one of them would be sent: those, and every later item no
+      attempt has sent (re-read from the batch's sent set), are `not_sent`, and
+      `stopped_reason` says why. Items an earlier attempt skipped keep their bucket.
    2. One transaction in the requester's unit of work (`user_id=created_by`, B7), so each send
       moves its listing as that user: the generate lock; the sent set (`listing_id`s of this
       batch's generations, B3); the chunk's listings locked `FOR UPDATE` in id order and each
@@ -214,8 +216,11 @@ async def _chunk(
     allowance: int,
     tally: Tally,
     progress: int,
+    stop: str | None = None,
 ) -> bool:
-    """One chunk in one transaction; True when the allowance cut it short."""
+    """One chunk in one transaction; True when the allowance cut it short. The items are sorted
+    under their locks first, so a stop (`stop`, or no room) counts as `not_sent` only the items
+    this chunk would send; a skipped item keeps its bucket."""
     cut = False
     async with tenant_uow(ctx.tenant_id, user_id=actor.user_id) as uow:
         await uow.job_runs.lock_generate_enqueue()
@@ -224,7 +229,7 @@ async def _chunk(
         send = _pick(chunk, rows, sent, actor, tally)
         if len(send) > allowance:
             tally.not_sent += len(send) - allowance
-            tally.stopped_reason = "budget"
+            tally.stopped_reason = stop or "budget"
             send, cut = send[:allowance], True
         before = tally.sent_now
         if send:  # `request_generation` refuses an empty list (T20 2.2.6)
@@ -295,22 +300,25 @@ async def drive(
 ) -> Tally:
     """T20: the chunk loop (module docstring, step 4). A retried attempt reads the batch's sent
     set first: a chunk an earlier attempt sent whole needs no allowance (it only writes progress),
-    and a stop counts as `not_sent` only the items no attempt has sent."""
+    and a stop counts as `not_sent` only the items this attempt would send and the later items
+    no attempt has sent."""
     tally = Tally()
     parts = list(chunks(items))
     done = await _sent_pairs(ctx, batch_id, items)
     for index, chunk in enumerate(parts):
         whole = all((i.product_id, i.marketplace) in done for i in chunk)
-        allowance = 0
+        allowance, stop = 0, None
         if not whole:
             allowance, stop = await draft_budget.chunk_allowance(ctx.tenant_id, datetime.now(UTC))
-            if stop is not None or allowance <= 0:
-                tally.stopped_reason = stop or "budget"
-                tally.not_sent += await _unsent(ctx, batch_id, parts[index:])
-                break
+            if stop is not None:
+                allowance = 0
         progress = (index + 1) * 100 // len(parts)
         try:
-            cut = await _chunk(ctx, actor, batch_id, chunk, allowance, tally, progress)
+            # a stop is applied inside the chunk, after its items are sorted: a chunk with
+            # nothing left to send (all sent or skipped by an earlier attempt) is not a stop
+            cut = await _chunk(
+                ctx, actor, batch_id, chunk, max(0, allowance), tally, progress, stop
+            )
         except StaleAttempt:
             raise
         except Exception as exc:

@@ -404,3 +404,63 @@ async def test_not_sent_is_capped_at_the_items_the_batch_has_not_sent(
     result = outcome.result or {}
     assert (result["sent"], result["not_sent"]) == (250, 0)
     assert outcome.status == "succeeded"
+
+
+# Round 2 (F34-F36): a resumed attempt at the wall must sort a not-whole chunk before it stops.
+# An item an earlier attempt skipped is never in the sent set, so its chunk is not sent whole;
+# the stop may count as `not_sent` only an item `_pick` would send. Moved from repro r2 tester.
+
+
+async def test_attempt_one_settles_succeeded_with_one_skip(
+    world: World, wired: list[DraftItem]
+) -> None:
+    """Control: the batch on its first attempt (room for every send)."""
+    world.listings[(wired[0].product_id, "amazon")] = ListingFacts(
+        uuid.uuid4(), "validated", False, False
+    )
+    outcome = await run_draft(_ctx())
+    result = outcome.result or {}
+    assert outcome.status == "succeeded", result
+    assert (result["sent"], result["not_sent"], result["skipped"]) == (
+        249,
+        0,
+        {"not_draftable": 1},
+    )
+
+
+@pytest.mark.parametrize("stop", ["budget", "ai_paused"])
+async def test_resume_at_the_wall_sorts_a_skipped_item_before_stopping(
+    world: World, wired: list[DraftItem], stop: str
+) -> None:
+    """Attempt 1 sent 249 items and skipped one (`validated`), then died before settling. At
+    the wall attempt 2 gives the answer attempt 1 would have given."""
+    world.listings[(wired[0].product_id, "amazon")] = ListingFacts(
+        uuid.uuid4(), "validated", False, False
+    )
+    _already_sent(world, wired[1:])
+    world.stop = stop
+    outcome = await run_draft(_ctx())
+    result = outcome.result or {}
+    assert outcome.status == "succeeded", (outcome.status, result)
+    assert (result["sent"], result["not_sent"], result["skipped"]) == (
+        249,
+        0,
+        {"not_draftable": 1},
+    ), result
+    assert (result["progress_pct"], result["stopped_reason"]) == (100, None)
+    assert world.sent_requests == []
+
+
+async def test_a_stop_counts_only_items_it_would_send(world: World) -> None:
+    """At the wall, a chunk of published items and one fresh item: the published ones are
+    `skipped`, only the fresh one is `not_sent`, and the stop keeps its reason."""
+    run = items(100)
+    for item in run[:99]:
+        world.listings[(item.product_id, "amazon")] = ListingFacts(
+            uuid.uuid4(), "published", False, False
+        )
+    world.stop = "ai_paused"
+    tally = await drive(CTX, OPERATOR, BATCH, run)
+    assert (tally.not_sent, tally.stopped_reason) == (1, "ai_paused")
+    assert tally.skipped == Counter({"not_draftable": 99})
+    assert world.sent_requests == []
