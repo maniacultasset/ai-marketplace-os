@@ -148,19 +148,37 @@ def test_products_bulk_never_sniffs_while_closed(
     monkeypatch: pytest.MonkeyPatch,
     env: dict[str, str],
 ) -> None:
-    """The closed path is today's CSV path: the peek and the parse run, the sniff never does."""
+    """The closed path is today's CSV path: the peek passes, the file is parsed as CSV (and
+    refused: an XLSX is not UTF-8 CSV), and the sniff and the converter never run."""
+    parsed: list[bytes] = []
+    stored: list[int] = []
 
-    async def peek(*args: Any) -> Any:
-        return upload.UploadResult(422, {"report": {}})
+    async def peek(*args: Any) -> None:
+        return None
+
+    async def idempotent(p: Any, key: str, method: str, path: str, h: bytes, handler: Any) -> Any:
+        status, body = await handler(object())
+        stored.append(status)
+        return status, body
+
+    real_problem = upload._file_problem
+
+    def file_problem(data: bytes, column_map: Any = None) -> Any:
+        parsed.append(data)
+        return real_problem(data, column_map)
 
     monkeypatch.setattr(upload, "_peek_and_precheck", peek)
+    monkeypatch.setattr(upload, "idempotent", idempotent)
+    monkeypatch.setattr(upload, "_file_problem", file_problem)
     response = client(**env).post(
         f"{PREFIX}/products/bulk",
         headers={**BEARER, **KEY},
         files={"file": ("x.xlsx", XLSX, "application/octet-stream")},
         data={"sheet": "Sheet1"},
     )
-    assert response.status_code in (202, 422, 500)
+    assert response.status_code == 422, response.text
+    assert response.json()["error"]["type"] == "IMPORT_FAILED"
+    assert parsed == [XLSX] and stored == [422]
     assert "sniff" not in reached and "convert" not in reached
 
 
