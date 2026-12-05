@@ -261,6 +261,9 @@ def test_list_ops_are_the_page_models() -> None:
         # SI5: the tenant's invites and the platform admin's tenant list
         "invites_list",
         "admin_tenants_list",
+        # v2-0: the Listing Health scan history and snapshot list
+        "listing_health_scans_list",
+        "listing_health_snapshots_list",
     }
 
 

@@ -22,6 +22,7 @@ MODEL_MODULES = (
     "agent",
     "auth",
     "errors",
+    "health",
     "images",
     "imports",
     "jobs",
@@ -69,7 +70,8 @@ def test_unknown_key_is_dropped_or_rejected_per_base(model: type[BaseModel]) -> 
     # AC 12 over every exported model, not only the base classes.
     raw = _fixture(model.__name__)
     raw["zz_unknown_key"] = {"nested": 1}
-    if issubclass(model, StrictModel):
+    # StrictModel bodies, and the 3.0.0 health seam models (a WireModel set to forbid), refuse it.
+    if issubclass(model, StrictModel) or model.model_config.get("extra") == "forbid":
         with pytest.raises(ValidationError):
             model.model_validate(raw)
         return

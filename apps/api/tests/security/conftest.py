@@ -20,7 +20,7 @@ from __future__ import annotations
 import hashlib
 import secrets
 import uuid
-from collections.abc import Iterable
+from collections.abc import Iterable, Iterator
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
@@ -284,6 +284,18 @@ def build_world2(conn: Any) -> World2:
 @pytest.fixture
 def world2(auth_db: Any) -> World2:  # noqa: F811 - the re-exported fixture
     return build_world2(auth_db)
+
+
+@pytest.fixture(autouse=True)
+def _listing_health_on(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
+    """v2-0: Listing Health on, so the fixture scan read (`listing_health_scans_get`) answers
+    for real instead of the switched-off 501, which the 5xx checks would flag."""
+    from app.core.config import get_settings
+
+    monkeypatch.setenv("LISTING_HEALTH_ENABLED", "on")
+    get_settings.cache_clear()
+    yield
+    get_settings.cache_clear()
 
 
 def ops(

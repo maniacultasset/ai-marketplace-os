@@ -1,5 +1,5 @@
 """AI seam protocol: PipelineDeps, run_listing_pipeline, edit_image (SI7), read_size_chart (SI12),
-classify_product and map_columns (SI14)."""
+classify_product and map_columns (SI14), evaluate_listing (3.0.0, V2 listing health)."""
 
 from __future__ import annotations
 
@@ -12,6 +12,7 @@ from .classify import ClassifyRequest, ClassifyResult
 from .columns import ColumnMapRequest, ColumnMapResult
 from .enums import PipelineStage
 from .errors import ErrorReport
+from .health import EvaluateRequest, HealthReport
 from .image_edit import ImageEditRequest, ImageEditResult
 from .images import ImageReport
 from .jobs import (
@@ -38,8 +39,11 @@ __all__ = [
     "ColumnMapRequest",
     "ColumnMapResult",
     "EditImage",
+    "EvaluateListingFn",
+    "EvaluateRequest",
     "GenerationContext",
     "GenerationResult",
+    "HealthReport",
     "ImageEditRequest",
     "ImageEditResult",
     "MapColumnsFn",
@@ -143,3 +147,14 @@ class MapColumnsFn(Protocol):
     async def __call__(
         self, request: ColumnMapRequest, credentials: ModelCredentials
     ) -> ColumnMapResult: ...
+
+
+class EvaluateListingFn(Protocol):
+    """The V2 AI-seam entry point (3.0.0, provisional until the AI pair signs off):
+    `mkos_pipeline.health.evaluate_listing` scores one listing against the check registry and
+    returns one `HealthReport`, echoing the backend's deterministic findings. Optional in a pipeline
+    pin: the backend looks it up lazily, and a pin without it makes a scan unavailable."""
+
+    async def __call__(
+        self, request: EvaluateRequest, credentials: ModelCredentials
+    ) -> HealthReport: ...

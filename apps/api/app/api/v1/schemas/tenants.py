@@ -85,6 +85,14 @@ class TenantCapabilitiesOut(WireModel):
         default=False,
         description="`TENANT_CREATE_ENABLED`: an owner can add another brand (ADR-0032).",
     )
+    listing_health_enabled: bool = Field(
+        default=False,
+        description=(
+            "`LISTING_HEALTH_ENABLED` (V2): Listing Health is on for this tenant (`on`, or `pilot` "
+            "with this tenant in the pilot list). False: the `/listing-health/*` routes answer "
+            "501 and nothing is scanned."
+        ),
+    )
 
 
 class TenantOut(WireModel):

@@ -15,12 +15,18 @@ from datetime import UTC, datetime
 import httpx
 import pytest
 from app.api.v1.surface import OPS, Operation
+from tests.api_requests import V2_STUB_OPS
 
 from .conftest import World2, call_for, ids_of, send
 
 CAP = 10 * 1024 * 1024
 BODY_OPS = [op for op in OPS.values() if op.has_body]
-LIST_OPS = [op for op in OPS.values() if op.method == "GET" and "limit" in op.query]
+# v2-0: a Listing Health stub answers 501 until its owner step (tests/api_requests.py)
+LIST_OPS = [
+    op
+    for op in OPS.values()
+    if op.method == "GET" and "limit" in op.query and op.op_id not in V2_STUB_OPS
+]
 
 
 def _headers(world: World2, op: Operation) -> dict[str, str]:

@@ -32,6 +32,7 @@
         "BYTE_BUDGET_EXCEEDED",
         "CATEGORY_MISMATCH",
         "CATEGORY_NOT_MAPPED",
+        "CONTENT_DRIFT",
         "COMPLIANCE_DECLARATION_MISSING",
         "CRITICAL_FACT_MISSING",
         "CROSS_FIELD_MISMATCH",
@@ -44,10 +45,13 @@
         "FACT_SOURCE_FORBIDDEN",
         "FIELD_TOO_LONG",
         "FIELD_TOO_SHORT",
+        "FIX_VERIFY_FAILED",
         "GENERATION_FAILED",
         "HEADER_DUPLICATE_COLUMN",
         "HEADER_MISSING_COLUMN",
         "HEADER_UNKNOWN_COLUMN",
+        "HEALTH_CONTENT_WEAK",
+        "HEALTH_SCORE_DROP",
         "IDENTIFIER_DUPLICATE",
         "IDENTIFIER_INVALID",
         "IDENTIFIER_MISSING",
@@ -63,6 +67,9 @@
         "LISTING_ARCHIVED",
         "LISTING_BUSY",
         "LISTING_PAUSED",
+        "LISTING_NOT_BUYABLE",
+        "LISTING_NOT_IN_KUINN",
+        "LISTING_SUPPRESSED",
         "MAKER_CHECKER_VIOLATION",
         "MARKETPLACE_UNAVAILABLE",
         "MARKETPLACE_UNCONFIRMED",
@@ -322,7 +329,7 @@
           "type": "boolean"
         },
         "schema_version": {
-          "default": "2.1.0",
+          "default": "3.0.0",
           "title": "Schema Version",
           "type": "string"
         },
@@ -467,7 +474,7 @@
           "title": "Rules Version"
         },
         "schema_version": {
-          "default": "2.1.0",
+          "default": "3.0.0",
           "title": "Schema Version",
           "type": "string"
         },
@@ -549,7 +556,7 @@
       "title": "Request Id"
     },
     "schema_version": {
-      "default": "2.1.0",
+      "default": "3.0.0",
       "title": "Schema Version",
       "type": "string"
     },

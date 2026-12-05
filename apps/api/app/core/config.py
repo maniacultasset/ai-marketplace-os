@@ -31,11 +31,19 @@ from decimal import Decimal
 from functools import lru_cache
 from importlib import metadata
 from types import MappingProxyType
-from typing import Final, Literal
+from typing import Annotated, Final, Literal
 from urllib.parse import urlsplit
+from uuid import UUID
 
-from pydantic import AwareDatetime, Field, SecretStr, ValidationError, field_validator
-from pydantic_settings import BaseSettings, SettingsConfigDict
+from pydantic import (
+    AwareDatetime,
+    BeforeValidator,
+    Field,
+    SecretStr,
+    ValidationError,
+    field_validator,
+)
+from pydantic_settings import BaseSettings, NoDecode, SettingsConfigDict
 
 from app.core.model_prices import EMBEDDING_PRICE_USD_PER_MTOK, is_usable_openai_key
 
@@ -57,6 +65,28 @@ OPENROUTER_BASE_URL: Final = "https://openrouter.ai/api/v1"
 # SI14 (the India-route seam, D13): each model purpose may take its own gateway; unset means
 # `LLM_GATEWAY`. `classify` rides the vision route and `columns` the generation route.
 LlmPurpose = Literal["generation", "vision", "embedding", "classify", "columns"]
+_V2_SWITCH_SPELLINGS: Final[Mapping[str, str]] = MappingProxyType(
+    {"off": "off", "pilot": "pilot", "on": "on", "false": "off", "true": "on"}
+)
+
+
+def _v2_spelling(value: object) -> object:
+    """A V2 switch's spelling: trimmed and case-folded, `true`/`false` map to `on`/`off`, anything
+    else is refused. deploy.sh and prod.env commit the switches as `true`/`false`."""
+    if isinstance(value, bool):
+        return "on" if value else "off"
+    if isinstance(value, str):
+        spelled = _V2_SWITCH_SPELLINGS.get(value.strip().lower())
+        if spelled is None:
+            raise ValueError("must be off, pilot or on (true and false also parse)")
+        return spelled
+    return value
+
+
+# V2 (v2-0 M1-02): a V2 switch's value. `pilot` is on only for the tenants in
+# `V2_PILOT_TENANT_IDS`; every gate asks `app.core.flags.v2_feature_on`, never the setting itself.
+# The spelling rule rides on the type, so every switch field typed `V2SwitchValue` gets it.
+V2SwitchValue = Annotated[Literal["off", "pilot", "on"], BeforeValidator(_v2_spelling)]
 LLM_PURPOSES: Final[tuple[LlmPurpose, ...]] = (
     "generation",
     "vision",
@@ -299,6 +329,14 @@ class Settings(BaseSettings):
     # Read by mkos-pipeline itself (>= 0.8.0, its `content_v5` setting) from the worker's process
     # env; the backend never reads it, the field only registers the name. Off: v4 copy as before.
     mkos_content_v5: bool = False
+    # V2 (v2-0 M1-02, TL:480): Listing Health. `off` (the default) answers the
+    # `/listing-health/*` routes 501 and queues nothing; `pilot` opens them only for the tenants in
+    # `V2_PILOT_TENANT_IDS`; `on` for every tenant. `true`/`false` still parse as `on`/`off`. Read
+    # only through `app.core.flags.v2_feature_on` (tests/meta/test_v2_switch_reads.py).
+    listing_health_enabled: V2SwitchValue = "off"
+    # V2: the pilot tenants of every `pilot` switch, comma-separated tenant UUIDs (default none);
+    # a malformed id refuses boot.
+    v2_pilot_tenant_ids: Annotated[frozenset[UUID], NoDecode] = frozenset()
     # SI14 (D13): per-purpose gateways; unset means `llm_gateway` (`effective_gateway`).
     llm_gateway_generation: LlmGateway | None = None
     llm_gateway_vision: LlmGateway | None = None
@@ -424,6 +462,21 @@ class Settings(BaseSettings):
         # `AMAZON_APP_ID=`: blank means unset.
         if isinstance(value, str) and not value.strip():
             return None
+        return value
+
+    @field_validator("v2_pilot_tenant_ids", mode="before")
+    @classmethod
+    def _pilot_tenant_ids(cls, value: object) -> object:
+        if isinstance(value, str):
+            ids: set[UUID] = set()
+            for part in value.split(","):
+                if not part.strip():
+                    continue
+                try:
+                    ids.add(UUID(part.strip()))
+                except ValueError:
+                    raise ValueError("must be comma-separated tenant UUIDs") from None
+            return frozenset(ids)
         return value
 
     @field_validator("dashboard_base_url")

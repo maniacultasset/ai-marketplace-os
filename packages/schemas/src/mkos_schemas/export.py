@@ -16,6 +16,7 @@ from .auth import JWTClaims
 from .classify import ClassifyRequest, ClassifyResult
 from .columns import ColumnMapRequest, ColumnMapResult
 from .errors import ErrorReport
+from .health import EvaluateRequest, FixRequest, HealthListing, HealthReport
 from .image_edit import ImageEditRequest, ImageEditResult
 from .images import ImageReport
 from .imports import ImportReport
@@ -69,6 +70,10 @@ MODELS: Final[tuple[type[BaseModel], ...]] = (
     ColumnMapResult,
     PhotoFactsReadRequest,
     PhotoFactsReadResult,
+    HealthListing,
+    EvaluateRequest,
+    HealthReport,
+    FixRequest,
 )
 
 

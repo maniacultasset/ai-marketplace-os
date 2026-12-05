@@ -1,0 +1,225 @@
+"""The `/listing-health/*` API models (v2-0 T24a, M1-02; frozen by contract 3.0.0).
+
+The seven ops are declared now with their final request and response shapes, so no stub shape
+ever ships and changes (rollup decision 4, O6). Field lists come from their owner plans: the scans
+from v2-3 (PLAN NAMES "API models"), the fixes and the adopt from v2-5 (PLAN NAMES "API models"),
+the snapshots from v2-1 (CODE-PLAN T28). Inputs refuse unknown keys; outputs never carry raw
+marketplace jsonb or the report's `agent_runs`.
+
+Scan fields after the append-only change: `id` is the pre-drawn scan id (`job_runs.entity_id`);
+`status` is the job's `queued|running` while no scan row exists, else the row's
+`succeeded|unavailable|failed`; `created_at` is when the scan was asked for (the job's
+`queued_at`); `finished_at` is the scan row's `created_at`, null while queued or running; the score
+fields are null until the row exists.
+"""
+
+from __future__ import annotations
+
+from decimal import Decimal
+from typing import Annotated, Final, Literal
+from uuid import UUID
+
+from mkos_schemas.agent import AgentRunRecord
+from mkos_schemas.base import StrictModel, WireModel
+from mkos_schemas.codes import ErrorCode
+from mkos_schemas.enums import Marketplace
+from mkos_schemas.health import (
+    CheckId,
+    HealthBand,
+    HealthConfidence,
+    HealthReport,
+    IssueKey,
+)
+from pydantic import AwareDatetime, Field, model_validator
+from pydantic.json_schema import SkipJsonSchema
+
+from app.api.pagination import Page
+
+MAX_FIX_ISSUES: Final = 50
+
+HealthScanStatus = Literal["queued", "running", "succeeded", "unavailable", "failed"]
+HealthScanReason = Literal["creation_gate", "manual", "bulk", "monitor", "fix_verify"]
+HealthFixState = Literal[
+    "proposed", "approved", "rejected", "published", "verified_live", "verify_failed"
+]
+HealthFixSkipReason = Literal["locked", "not_fixable", "below_threshold", "over_cap"]
+SnapshotOrigin = Literal["status_sync", "catalog_import", "monitor", "fix_verify"]
+SnapshotStatus = Literal["BUYABLE", "DISCOVERABLE"]
+SuppressedSignal = Literal["search_suppressed", "listing_suppressed", "buyable_not_discoverable"]
+Score = Annotated[Decimal, Field(ge=0, le=100)]
+Fraction = Annotated[Decimal, Field(ge=0, le=1)]
+
+
+# ---- scans (v2-3) ----
+
+
+class HealthScanTarget(StrictModel):
+    """One listing to scan: a Kuinn listing (its current version) or a marketplace snapshot."""
+
+    listing_id: UUID | None = None
+    snapshot_id: UUID | None = None
+
+    @model_validator(mode="after")
+    def _exactly_one(self) -> HealthScanTarget:
+        if (self.listing_id is None) == (self.snapshot_id is None):
+            raise ValueError("name exactly one of listing_id and snapshot_id")
+        return self
+
+
+class HealthScanCreateIn(StrictModel):
+    """One scan or a selection. No model maximum: the service refuses an oversized batch with
+    its own code (v2-3 B10)."""
+
+    targets: Annotated[list[HealthScanTarget], Field(min_length=1)]
+
+    @model_validator(mode="after")
+    def _unique(self) -> HealthScanCreateIn:
+        keys = [(t.listing_id, t.snapshot_id) for t in self.targets]
+        if len(keys) != len(set(keys)):
+            raise ValueError("targets must be unique")
+        return self
+
+
+class HealthScanSummaryOut(WireModel):
+    id: UUID
+    status: HealthScanStatus
+    reason: HealthScanReason
+    listing_id: UUID | None = None
+    listing_version_id: UUID | None = None
+    snapshot_id: UUID | None = None
+    score: Score | None = None
+    band: HealthBand | None = None
+    coverage: Fraction | None = None
+    confidence: HealthConfidence | None = None
+    hard_gates: list[CheckId] = Field(default_factory=list)
+    checks_version: Annotated[int, Field(ge=1)] | None = None
+    engine_version: Annotated[str, Field(max_length=120)] | None = None
+    created_at: AwareDatetime
+    finished_at: AwareDatetime | None = None
+
+
+class HealthReportOut(HealthReport):
+    """The stored report as the API shows it: without `agent_runs` (cost and model records stay
+    with the staff views)."""
+
+    agent_runs: SkipJsonSchema[list[AgentRunRecord]] = Field(default_factory=list, exclude=True)
+
+
+class HealthScanBatchOut(WireModel):
+    """The 202 body of a scan request: one summary per target, in request order."""
+
+    data: list[HealthScanSummaryOut]
+
+
+class HealthScanOut(HealthScanSummaryOut):
+    """One scan with its report: `report` only when `succeeded`, `error_code` only when `failed`."""
+
+    report: HealthReportOut | None = None
+    error_code: ErrorCode | None = None
+
+
+class HealthScanPage(Page[HealthScanSummaryOut]):
+    pass
+
+
+# ---- fixes and adopt (v2-5) ----
+
+
+class HealthFixIn(StrictModel):
+    """Which issues to fix; no body (or `issue_keys` null) fixes the default selection."""
+
+    issue_keys: Annotated[list[IssueKey], Field(min_length=1, max_length=MAX_FIX_ISSUES)] | None = (
+        None
+    )
+
+    @model_validator(mode="after")
+    def _unique(self) -> HealthFixIn:
+        if self.issue_keys is not None and len(self.issue_keys) != len(set(self.issue_keys)):
+            raise ValueError("issue_keys must be unique")
+        return self
+
+
+class HealthFixOut(WireModel):
+    """One `optimization_versions` row with its scores from the before, after and verify scans."""
+
+    id: UUID
+    listing_id: UUID
+    state: HealthFixState
+    before_version_id: UUID
+    after_version_id: UUID | None = None
+    before_scan_id: UUID
+    after_scan_id: UUID | None = None
+    verify_scan_id: UUID | None = None
+    before_score: Score | None = None
+    after_score: Score | None = None
+    verify_score: Score | None = None
+    changed_paths: list[str] = Field(default_factory=list)
+    job_id: UUID | None = None
+    proposed_at: AwareDatetime
+    approved_at: AwareDatetime | None = None
+    published_at: AwareDatetime | None = None
+    verified_at: AwareDatetime | None = None
+
+
+class HealthFixAsk(WireModel):
+    """An issue the fix cannot write itself: the seller is asked (an Inbox task)."""
+
+    issue_key: IssueKey
+    check_ids: list[CheckId]
+    task_id: UUID | None = None
+
+
+class HealthFixSkip(WireModel):
+    issue_key: IssueKey
+    reason: HealthFixSkipReason
+
+
+class HealthFixAcceptedOut(WireModel):
+    """The 202 body of a fix request: the fix (null when nothing is fixable), asks and skips."""
+
+    fix: HealthFixOut | None = None
+    asks: list[HealthFixAsk] = Field(default_factory=list)
+    skipped: list[HealthFixSkip] = Field(default_factory=list)
+
+
+class AdoptOut(WireModel):
+    """A marketplace listing brought into Kuinn; `created` false on a replay."""
+
+    product_id: UUID
+    listing_id: UUID
+    listing_version_id: UUID
+    created: bool
+
+
+# ---- snapshots (v2-1) ----
+
+
+class SnapshotPrice(WireModel):
+    amount: Annotated[Decimal, Field(ge=0, max_digits=12, decimal_places=2)]
+    currency: Annotated[str, Field(pattern=r"^[A-Z]{3}$")]
+
+
+class ListingSnapshotOut(WireModel):
+    """The latest read of one marketplace listing. No raw `attributes`, `issues`, `offers` or
+    `changes` jsonb (v2-1 PLAN §6 Security)."""
+
+    id: UUID
+    marketplace_account_id: UUID
+    marketplace: Marketplace
+    seller_sku: Annotated[str, Field(min_length=1, max_length=200)]
+    asin: Annotated[str, Field(max_length=20)] | None = None
+    listing_id: UUID | None = None
+    in_kuinn: bool
+    origin: SnapshotOrigin
+    product_type: Annotated[str, Field(max_length=64)] | None = None
+    statuses: list[SnapshotStatus] = Field(default_factory=list)
+    suppressed: bool
+    suppressed_signal: SuppressedSignal | None = None
+    title: Annotated[str, Field(max_length=500)] | None = None
+    price: SnapshotPrice | None = None
+    content_digest: Annotated[str, Field(pattern=r"^[0-9a-f]{64}$")]
+    fetched_at: AwareDatetime
+
+
+class ListingSnapshotPage(Page[ListingSnapshotOut]):
+    pass
