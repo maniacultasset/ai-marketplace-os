@@ -185,6 +185,11 @@ def _side(conn: Any, world: World, slug: str) -> Side:
     )  # fmt: skip
     document_id = f.brand_document(conn, t, created_by=owner, filename=f"{canary}.pdf")
     issue_id = f.listing_issue(conn, t, listing_id, message=f"{canary} issue")
+    # v2-3: the listing's stored marketplace snapshot and one finished scan of it
+    snapshot_id = f.listing_snapshot(
+        conn, t, account_id, listing_id=listing_id, content={"title": f"{canary} snapshot"}
+    )
+    scan_id = f.health_scan(conn, t, snapshot_id=snapshot_id)
     # SI3: an open photo colour question on the product, answerable by the registry's valid
     # `tasks_answer` body ({"value": "maroon"}, tests/api_requests.py)
     task_id = f.human_task(
@@ -258,6 +263,8 @@ def _side(conn: Any, world: World, slug: str) -> Side:
         "link_id": link_id,
         "document_id": document_id,
         "issue_id": issue_id,
+        "snapshot_id": snapshot_id,
+        "scan_id": scan_id,
         "task_id": task_id,
         "account_task_id": account_task_id,
         "invite_id": invite_id,
@@ -355,6 +362,8 @@ def call_for(op: Operation, world: World2, slug: str) -> Call:
         for name in ("product_id", "listing_id", "target_tenant_id", "source_image_id"):
             if name in body:
                 body[name] = str(side.ids[name])
+        if "targets" in body:  # v2-3: a scan of the side's listing
+            body["targets"] = [{"listing_id": str(side.ids["listing_id"])}]
         if "product_ids" in body:  # PD1
             body["product_ids"] = [str(side.ids["product_id"])]
         if "items" in body:

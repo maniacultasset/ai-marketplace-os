@@ -517,6 +517,9 @@ _SIZE_CHART_READ: Final = MappingProxyType(
 )
 # S22 D2: a marketplace that is not configured or is switched off (FLIPKART_ENABLED=false).
 _501: Final = MappingProxyType({501: (E.NOT_IMPLEMENTED,)})
+# v2-3: a scan request while Listing Health is off for the tenant (501), a daily cap or the AI
+# pause (the admission) and more than 200 targets (422); a foreign target is the body id's 404
+_SCAN_CREATE: Final = MappingProxyType({**_501, **_AI_ADMISSION, 422: (E.BATCH_TOO_LARGE,)})
 # DPP-1: the public challenge routes (a wrong code or burned challenge is 401; 501 under `off`)
 _MFA_PUBLIC: Final = MappingProxyType({401: (E.UNAUTHENTICATED,), 501: (E.NOT_IMPLEMENTED,)})
 # DPP-1: the bearer enrolment pair (403 when replacing without a fresh step-up; 501 under `off`)
@@ -1073,19 +1076,19 @@ _ROWS: Final[tuple[Operation, ...]] = (
               "Hide a failed or skipped spreadsheet photo link", "G2", path_id="link_id",
               conflict_code=E.INVALID_STATUS_TRANSITION, action=A.PRODUCT_IMPORT),
     # ---- V2 (v2-0 M1-02): Listing Health, final shapes; 501 until each owner step builds it ----
-    # No `path_id` yet: the scan, snapshot and fix tables arrive with migration 0042, so a path id
-    # names no stored row until the owner step adds `path_id` (and its 404) with the real read.
+    # No `path_id` yet on the ops still 501: a path id names no stored row until the owner step
+    # adds `path_id` (and its 404) with the real read (v2-3: the scan read and the targets).
     Operation("listing_health_scans_create", "POST", "/listing-health/scans", 202,
               HealthScanBatchOut, "listing_health", "Scan one listing or a selection", "v2-3",
-              has_body=True, idempotency=True, extra_codes=MappingProxyType({**_501, **_AI_ADMISSION}),
-              action=A.PRODUCT_IMPORT),
+              has_body=True, body_ids=("targets[].listing_id",), idempotency=True,
+              extra_codes=_SCAN_CREATE, action=A.PRODUCT_IMPORT),
     Operation("listing_health_scans_list", "GET", "/listing-health/scans", 200, HealthScanPage,
               "listing_health", "Scan history, newest first", "v2-3",
               query=("listing_id", "snapshot_id", "limit", "cursor"), extra_codes=_501,
               action=A.TENANT_READ),
     Operation("listing_health_scans_get", "GET", "/listing-health/scans/{scan_id}", 200,
               HealthScanOut, "listing_health", "One scan and its health report", "v2-3",
-              extra_codes=_501, action=A.TENANT_READ),
+              path_id="scan_id", extra_codes=_501, action=A.TENANT_READ),
     Operation("listing_health_scans_fix", "POST", "/listing-health/scans/{scan_id}/fix", 202,
               HealthFixAcceptedOut, "listing_health", "Fix a scan's issues (a human approves)",
               "v2-5", has_body=True, idempotency=True,
