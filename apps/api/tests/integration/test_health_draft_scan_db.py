@@ -8,7 +8,8 @@ version through the real job wrapper, the real rules and the stub pipeline, as a
   and its C03 issue is not mirrored again: the same field and code are already open under
   `rules_engine`.
 - `[weak-title]` on the current version (no snapshot yet) mirrors one `HEALTH_CONTENT_WEAK`
-  warning to the Inbox; the same scan of an older version mirrors nothing (CD8).
+  warning to the Inbox; the same scan of an older version mirrors nothing (CD8), nor does a
+  scan whose version stops being current while the engine runs (CD8 is decided at store time).
 - Through the API: `POST /listing-health/scans` with the listing id scans its current version
   (no snapshot yet) and history lists it.
 - A version whose content is not a listing fails `INTERNAL_ERROR` with a `failed` row; a draft
@@ -207,6 +208,37 @@ async def test_an_older_version_is_never_mirrored(
     _job_id, scan_id = await _scan_draft(gen_world, weak)  # no longer the current version
     assert (row := _scan(gen_world, scan_id)) is not None and row["status"] == "succeeded"
     assert _health_rows(gen_world, made.listing_id) == []
+
+
+async def test_an_edit_during_the_engine_call_is_never_mirrored(
+    api: httpx.AsyncClient, gen_world: GenWorld, monkeypatch: pytest.MonkeyPatch, demo_defs: str
+) -> None:
+    from app.workers import health_seam
+
+    switch(monkeypatch)
+    made = await generated(gen_world)
+    weak = await _edit_title(api, gen_world, made, "Cotton Kurta Set [weak-title]")
+    real = health_seam.call_evaluate_listing
+
+    async def edit_then_answer(request: Any, credentials: Any) -> Any:
+        # the seller edits while the engine runs: the scanned version is no longer current
+        await _edit_title(api, gen_world, weak, "Cotton Kurta Set")
+        return await real(request, credentials)
+
+    monkeypatch.setattr(health_seam, "call_evaluate_listing", edit_then_answer)
+    before = _every_health_row(gen_world, made.listing_id)
+    _job_id, scan_id = await _scan_draft(gen_world, weak)
+    assert (row := _scan(gen_world, scan_id)) is not None and row["status"] == "succeeded"
+    assert row["version_id"] == weak.version_id
+    assert _every_health_row(gen_world, made.listing_id) == before  # none written or closed
+
+
+def _every_health_row(world: GenWorld, listing: uuid.UUID) -> list[tuple[Any, ...]]:
+    return world.conn.execute(
+        "SELECT id, status, severity, error_code, field_path FROM listing_issues"
+        " WHERE listing_id = %s AND source = 'health' ORDER BY id",
+        [listing],
+    ).fetchall()
 
 
 async def test_scan_a_listing_through_the_api_scans_its_current_draft(

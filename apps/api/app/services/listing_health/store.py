@@ -51,6 +51,7 @@ __all__ = [
     "ScanTarget",
     "copy_reused",
     "input_digest",
+    "mirror_target",
     "store_report",
 ]
 
@@ -98,6 +99,31 @@ class MirrorTarget:
     check_names: Mapping[str, str] = field(default_factory=dict)
 
 
+async def mirror_target(
+    uow: TenantUnitOfWork,
+    listing_id: uuid.UUID,
+    *,
+    version_id: uuid.UUID | None,
+    snapshot_id: uuid.UUID | None,
+    check_names: Mapping[str, str],
+) -> MirrorTarget | None:
+    """CD8: a snapshot scan mirrors when its snapshot is still its Kuinn listing's latest; a
+    draft scan when its version is still the listing's current one and the listing has no
+    snapshot (once the marketplace has one, the live copy is the one the Inbox speaks for).
+    Read with `uow`, so the store's terminal transaction can ask again at store time."""
+    latest = await uow.listing_snapshots.latest_for_listing(listing_id)
+    listing = await uow.listings.get(listing_id)
+    if listing is None:
+        return None
+    if snapshot_id is not None:
+        if latest is None or latest.id != snapshot_id:
+            return None
+        return MirrorTarget(listing=listing, version_id=None, check_names=check_names)
+    if version_id is None or latest is not None or listing.current_version_id != version_id:
+        return None
+    return MirrorTarget(listing=listing, version_id=version_id, check_names=check_names)
+
+
 async def _mirror(
     uow: TenantUnitOfWork,
     target: ScanTarget,
@@ -105,6 +131,17 @@ async def _mirror(
     found: FindingSet,
     mirror: MirrorTarget | None,
 ) -> dict[str, uuid.UUID]:
+    if mirror is None:
+        return {}
+    # CD8 is decided at store time: the listing may have moved on (a new version, a snapshot)
+    # while the engine ran, so the read-time target is asked again in this transaction
+    mirror = await mirror_target(
+        uow,
+        mirror.listing.id,
+        version_id=mirror.version_id,
+        snapshot_id=target.snapshot_id,
+        check_names=mirror.check_names,
+    )
     if mirror is None:
         return {}
     listing = mirror.listing

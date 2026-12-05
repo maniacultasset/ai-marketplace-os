@@ -67,6 +67,7 @@ from app.services.listing_health.store import (
     ScanTarget,
     copy_reused,
     input_digest,
+    mirror_target,
     store_report,
 )
 from app.services.listing_health.trust import check_report, stamp_health_record
@@ -207,25 +208,18 @@ async def _insert_records(
 
 
 async def _mirror_target(uow: TenantUnitOfWork, inputs: ScanInputs) -> MirrorTarget | None:
-    """CD8: a snapshot scan mirrors when its snapshot is still its Kuinn listing's latest; a
-    draft scan when its version is still the listing's current one and the listing has no
-    snapshot (once the marketplace has one, the live copy is the one the Inbox speaks for)."""
+    """CD8 at read time (`store.mirror_target`): only an early skip; the store asks again in
+    its terminal transaction, as the listing may move on while the engine runs."""
     ref = inputs.ref
     if ref.listing_id is None or inputs.defs is None:
         return None
-    latest = await uow.listing_snapshots.latest_for_listing(ref.listing_id)
-    listing = await uow.listings.get(ref.listing_id)
-    if listing is None:
-        return None
-    names = {c.check_id: c.name for c in inputs.defs.checks}
-    if ref.snapshot_id is not None:
-        if latest is None or latest.id != ref.snapshot_id:
-            return None
-        return MirrorTarget(listing=listing, version_id=None, check_names=names)
-    version = ref.listing_version_id
-    if version is None or latest is not None or listing.current_version_id != version:
-        return None
-    return MirrorTarget(listing=listing, version_id=version, check_names=names)
+    return await mirror_target(
+        uow,
+        ref.listing_id,
+        version_id=ref.listing_version_id,
+        snapshot_id=ref.snapshot_id,
+        check_names={c.check_id: c.name for c in inputs.defs.checks},
+    )
 
 
 async def run_health_scan(ctx: JobContext) -> Outcome:
