@@ -1,0 +1,224 @@
+"""v2-3 T8, T17a (AC2, AC3): a snapshot scan's inputs. `registry.snapshot_schema_items` checks
+raw attributes against the stored PTD (Amazon only); `snapshot_scan_inputs` loads one snapshot
+(tenant-scoped), its definitions, rules view and schema items, and computes the findings once.
+A fake unit of work stands in for the database; the rules and the PTD loaders are patched."""
+
+from __future__ import annotations
+
+import json
+import uuid
+from dataclasses import dataclass, field
+from datetime import UTC, datetime
+from pathlib import Path
+from typing import Any
+
+import pytest
+from app.adapters import registry
+from app.repositories.evaluation_defs import CurrentDefinitions
+from app.services.listing_health import inputs as inputs_module
+from app.services.listing_health.inputs import rules_view, snapshot_scan_inputs
+from app.services.rules_loader import LoadedRules, RuleLoadError
+from mkos_schemas.codes import ErrorCode
+from mkos_schemas.enums import ErrorSource
+from mkos_schemas.errors import ErrorItem, ErrorReport
+from mkos_schemas.health import CheckDef, DimensionDef, HealthListing
+
+SNAPSHOT = uuid.UUID("00000000-0000-4000-8000-0000000000f1")
+LISTING = uuid.UUID("00000000-0000-4000-8000-0000000000f2")
+KURTA = "ethnic_wear_kurta_sets"
+FETCHED = datetime(2026, 12, 7, tzinfo=UTC)
+SEED = json.loads(
+    (
+        Path(__file__).resolve().parents[4] / "packages/schemas/fixtures/EvaluateRequest.json"
+    ).read_text(encoding="utf-8")
+)
+DEFS = CurrentDefinitions(
+    checks_version=SEED["checks_version"],
+    dimensions=tuple(DimensionDef.model_validate(d) for d in SEED["dimensions"]),
+    checks=tuple(CheckDef.model_validate(c) for c in SEED["checks"]),
+)
+
+
+@dataclass
+class _Row:
+    id: uuid.UUID = SNAPSHOT
+    listing_id: uuid.UUID | None = LISTING
+    marketplace: str = "amazon"
+    product_type: str | None = "KURTA"
+    content: Any = field(
+        default_factory=lambda: {
+            "title": "Navy Kurta",
+            "bullets": ["Soft cotton"],
+            "description": "A navy kurta.",
+            "backend_terms": "kurta",
+        }
+    )
+    attributes: Any = field(default_factory=dict)
+    offers: Any = None
+    statuses: list[str] = field(default_factory=lambda: ["BUYABLE", "DISCOVERABLE"])
+    suppressed: bool = False
+    issues: list[dict[str, Any]] = field(default_factory=list)
+    fetched_at: datetime = FETCHED
+
+
+class _Counter:
+    def __init__(self) -> None:
+        self.calls: dict[str, int] = {}
+
+    def hit(self, name: str) -> None:
+        self.calls[name] = self.calls.get(name, 0) + 1
+
+
+class _Uow:
+    def __init__(self, row: _Row | None, *, by_type: list[str] | None = None, defs: Any = DEFS):
+        counter = self.counter = _Counter()
+        rows = row
+
+        class Snapshots:
+            tenant_id = uuid.uuid4()
+
+            async def get(self, snapshot_id: uuid.UUID) -> _Row | None:
+                counter.hit("snapshot")
+                return rows if rows is not None and rows.id == snapshot_id else None
+
+        class Listings:
+            async def get(self, listing_id: uuid.UUID) -> Any:
+                counter.hit("listing")
+                return type("L", (), {"category": KURTA})()
+
+        class Templates:
+            async def categories_for_product_type(self, marketplace: str, pt: str) -> list[str]:
+                counter.hit("categories")
+                return [KURTA] if by_type is None else by_type
+
+            async def current(self, marketplace: str, category: str) -> Any:
+                counter.hit("template")
+                return None
+
+        class Defs:
+            async def current(self, marketplace: str, category: str) -> Any:
+                counter.hit("defs")
+                return defs
+
+        self.listing_snapshots = Snapshots()
+        self.listings = Listings()
+        self.templates = Templates()
+        self.evaluation_defs = Defs()
+
+
+def _item(code: ErrorCode, path: str = "attributes.color") -> ErrorItem:
+    return ErrorItem(
+        field=path, error_code=code, message="x", source=ErrorSource.SCHEMA, retryable=False
+    )
+
+
+@pytest.fixture
+def patched(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
+    state: dict[str, Any] = {"schema": object(), "items": [], "rules": "ok", "calls": 0}
+
+    async def fake_load_rules(uow: Any, **kw: Any) -> LoadedRules:
+        state["calls"] += 1
+        if state["rules"] == "fail":
+            raise RuleLoadError("no")
+        return LoadedRules(ruleset=_ANY, template=None)
+
+    async def fake_schemas(uow: Any, **kw: Any) -> tuple[Any, None]:
+        return state["schema"], None
+
+    def fake_view(listing: HealthListing, **kw: Any) -> ErrorReport | None:
+        return ErrorReport(status="passed")
+
+    monkeypatch.setattr(inputs_module, "load_rules", fake_load_rules)
+    monkeypatch.setattr(inputs_module, "current_schemas", fake_schemas)
+    monkeypatch.setattr(inputs_module, "rules_view", fake_view)
+    monkeypatch.setattr(
+        inputs_module, "snapshot_schema_items", lambda m, a, s, i: list(state["items"])
+    )
+    return state
+
+
+_ANY: Any = object()
+
+
+async def _scan(uow: Any, snapshot_id: uuid.UUID) -> Any:
+    return await snapshot_scan_inputs(uow, snapshot_id)
+
+
+def _found(inputs: Any) -> dict[str, Any]:
+    return {f.check_id: f for f in inputs.finding_set.findings}
+
+
+async def test_live_snapshot_inputs(patched: dict[str, Any]) -> None:
+    uow = _Uow(_Row(issues=[{"code": "1", "severity": "ERROR"}]))
+    got = await _scan(uow, SNAPSHOT)
+    assert got is not None
+    assert got.ref.source == "live_snapshot" and got.category == KURTA and got.defs is DEFS
+    found = _found(got)
+    assert found["C01"].status == "pass" and found["C02"].status == "fail"
+    assert found["C05"].status == "pass" and found["C04"].result == "no_data"
+    assert uow.counter.calls == {"snapshot": 1, "listing": 1, "template": 1, "defs": 1}
+    assert patched["calls"] == 1
+
+
+async def test_other_tenant_or_unknown_id_is_none(patched: dict[str, Any]) -> None:
+    assert await _scan(_Uow(None), SNAPSHOT) is None
+    assert await _scan(_Uow(_Row()), uuid.uuid4()) is None
+
+
+async def test_no_ptd_gives_c05_no_data(patched: dict[str, Any]) -> None:
+    patched["schema"] = None
+    got = await _scan(_Uow(_Row()), SNAPSHOT)
+    assert got is not None and _found(got)["C05"].result == "no_data"
+
+
+async def test_schema_items_fail_c05_and_a01(patched: dict[str, Any]) -> None:
+    patched["items"] = [_item(ErrorCode.MISSING_ATTRIBUTE)]
+    got = await _scan(_Uow(_Row()), SNAPSHOT)
+    assert got is not None
+    assert _found(got)["C05"].status == "fail" and _found(got)["A01"].status == "fail"
+    assert got.finding_set.items["C05"].error_code is ErrorCode.MISSING_ATTRIBUTE
+
+
+async def test_ambiguous_imported_category_has_no_defs(patched: dict[str, Any]) -> None:
+    uow = _Uow(_Row(listing_id=None), by_type=[KURTA, "other_cat"])
+    got = await _scan(uow, SNAPSHOT)
+    assert got is not None and got.category is None and got.defs is None
+    assert got.finding_set.findings == ()
+    assert "defs" not in uow.counter.calls
+
+
+async def test_rules_unloaded_is_no_data(patched: dict[str, Any]) -> None:
+    patched["rules"] = "fail"
+    got = await _scan(_Uow(_Row()), SNAPSHOT)
+    assert got is not None and _found(got)["C03"].result == "no_data"
+
+
+def test_rules_view_needs_whole_content() -> None:
+    listing = HealthListing(source="live_snapshot", title="Kurta")
+    rules = LoadedRules(ruleset=_ANY, template=None)
+    assert rules_view(listing, marketplace="amazon", category=KURTA, rules=rules) is None
+
+
+def test_rules_view_engine_error_is_none() -> None:
+    listing = HealthListing(
+        source="live_snapshot", title="Kurta", bullets=["Soft"], description="Navy"
+    )
+    rules = LoadedRules(ruleset=_ANY, template=None)
+    assert rules_view(listing, marketplace="amazon", category=KURTA, rules=rules) is None
+
+
+def test_snapshot_schema_items_by_marketplace(monkeypatch: pytest.MonkeyPatch) -> None:
+    from app.adapters.amazon import schema_check
+
+    seen: list[Any] = []
+
+    def fake_check(a: Any, s: Any, i: Any) -> list[ErrorItem]:
+        seen.append((a, s, i))
+        return [_item(ErrorCode.SCHEMA_INVALID)]
+
+    monkeypatch.setattr(schema_check, "check_item", fake_check)
+    schema: Any = object()
+    assert registry.snapshot_schema_items("flipkart", {"a": 1}, schema, {}) == []
+    got = registry.snapshot_schema_items("amazon", {"a": 1}, schema, {"a": ("attributes.a",)})
+    assert [i.error_code for i in got] == [ErrorCode.SCHEMA_INVALID]
+    assert seen == [({"a": 1}, schema, {"a": ("attributes.a",)})]
