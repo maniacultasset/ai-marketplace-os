@@ -36,7 +36,7 @@ from app.adapters.amazon import constants as c
 from app.adapters.error_map import scrub
 from app.adapters.snapshots import SNAPSHOT_COLUMN_MAX_TEXT, SnapshotRead, SuppressedSignal
 
-__all__ = ["MAX_ISSUES", "MAX_ISSUE_MESSAGE", "normalise_item"]
+__all__ = ["MAX_ISSUES", "MAX_ISSUE_MESSAGE", "normalise_item", "offer_price"]
 
 MAX_ISSUES: Final = 100
 MAX_ISSUE_MESSAGE: Final = 1_000
@@ -101,6 +101,12 @@ def normalise_item(
         },
         truncated=tuple(truncated),
     )
+
+
+def offer_price(offers: Any) -> Decimal | None:
+    """The B2C INR price of stored offers (a `listing_snapshots.offers` value), as
+    `normalise_item` picks it; None for anything else. Never raises."""
+    return _price([_offer(o) for o in _list(offers) if isinstance(o, Mapping)])
 
 
 # ---- reading ----
