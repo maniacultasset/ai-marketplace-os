@@ -1,8 +1,7 @@
 #!/usr/bin/env bash
 # The S20 marketplace preview e2e, HTTP only apart from one read-only count (S20 T21): the
 # migrator's `errors load` loads the fake error map twice without adding a row; an acme admin
-# previews KURTA-001 (standalone: 200, one item, product type KURTA since the category pick, no
-# errors) and the demo kurta family (pinned to the Amazon kurta
+# previews KURTA-001 (standalone: 200, one item, product type KURTA, no errors) and the demo kurta family (pinned to the Amazon kurta
 # mapping: the parent then 4 children, product type KURTA, no errors); no token is 401; a bharat
 # admin gets 404 for acme's listing. Two logins per run. Read-only: the preview sends nothing.
 #
@@ -118,7 +117,8 @@ admin="$(login admin@acme.test)"
 step preview_demo_200
 call GET "/listings/$demo_listing/preview" "$admin"
 expect 200
-# the demo kurta set maps to KURTA since the category pick (#214, #218); an unmapped category's
+# on today's main the demo kurta set previews as KURTA with no errors (the commit that changed it
+# was not traced); an unmapped category's
 # CATEGORY_NOT_MAPPED preview is covered by tests/integration/test_listings_preview.py
 json 'len(b["items"]) == 1 and b["items"][0]["item_role"] == "standalone" and b["product_type"] == "KURTA" and b["report"]["errors"] == []' >/dev/null
 
