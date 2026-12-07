@@ -2,7 +2,8 @@
 flag-gated read, from the tester.
 
 - The tenant capability and `GET /listing-health/scans/{scan_id}` agree for every switch value and
-  pilot list: a tenant that sees the capability reads the report, and one that does not gets 501.
+  pilot list: a tenant that sees the capability reaches the read, and one that does not gets 501.
+  (v2-3 retired "a second read is the same report": the fixture read is gone.)
 - The role check runs before the switch: a caller without `TENANT_READ` gets 403 even while the
   switch is off, so the 501 never answers for a role that may not read.
 - The pilot list matches a tenant whatever UUID spelling the operator typed, never decodes a JSON
@@ -14,6 +15,7 @@ from __future__ import annotations
 import uuid
 from collections.abc import Callable, Iterator
 from pathlib import Path
+from typing import Any
 
 import pytest
 from app.api.v1 import deps
@@ -50,8 +52,20 @@ def client(
 @pytest.mark.parametrize("value", ["off", "false", "pilot", "on", "true", " PILOT "])
 @pytest.mark.parametrize("pilots", ["", "self", "other", "both"])
 def test_capability_and_read_agree(
-    client: Callable[..., TestClient], value: str, pilots: str
+    client: Callable[..., TestClient],
+    monkeypatch: pytest.MonkeyPatch,
+    value: str,
+    pilots: str,
 ) -> None:
+    """v2-3: the read is real now (`health_scan_requests.get`, faked here: this file reads no
+    table); the switch decides only whether it is reached."""
+    from app.services import health_scan_requests
+
+    async def read(principal: Any, scan_id: uuid.UUID) -> dict[str, Any]:
+        return {"id": str(scan_id), "status": "queued", "reason": "manual",
+                "created_at": "2026-12-06T00:00:00Z"}  # fmt: skip
+
+    monkeypatch.setattr(health_scan_requests, "get", read)
     ids = {
         "": "",
         "self": str(FAKE_TENANT),
@@ -78,14 +92,6 @@ def test_role_check_runs_before_the_switch(client: Callable[..., TestClient], va
     response = app_client.get(URL, headers=BEARER)
     assert response.status_code == 403
     assert response.json()["error"]["type"] == ErrorCode.PERMISSION_DENIED.value
-
-
-def test_a_second_read_is_the_same_report(client: Callable[..., TestClient]) -> None:
-    app_client = client(LISTING_HEALTH_ENABLED="on")
-    first = app_client.get(URL, headers=BEARER)
-    second = app_client.get(URL, headers=BEARER)
-    assert first.status_code == second.status_code == 200
-    assert first.json() == second.json()
 
 
 @pytest.mark.parametrize(

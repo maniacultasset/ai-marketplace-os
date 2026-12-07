@@ -1,0 +1,344 @@
+"""Deterministic findings: the backend's own check results sent with every scan (v2-3 T7, T8;
+AC2; D9, D13, D14; V2:105-106).
+
+The engine echoes these checks (`BACKEND_OWNED_CHECKS`: A01, A03, A08, C01-C05), so this module
+is the one place their results are computed. Pure: it imports only `mkos_schemas`, the stdlib,
+the rules engine's pure helpers and the neutral `app.adapters.snapshots` (`.importlinter`
+`listing-health-pure`).
+
+- **Map** (`check_for`): a rules item lands on one check: A01 for `MISSING_ATTRIBUTE` and
+  `REQUIRED_FIELD_MISSING`, A03 for `VALUE_NOT_ALLOWED` (and `PATTERN_MISMATCH` on an
+  `attributes.` or `facts.` field), A08 for the three identifier codes, C03 for anything else. A
+  schema (PTD) item lands on C05 and also on its A01/A03/A08 check by the same table.
+- **Score**: a check with any ERROR item fails (0), with WARNING items only warns (50), with none
+  passes (100) (V2:162, :172). Recommendations (`is_recommendation`) never count. The finding's
+  `error_code` is its first ERROR item's code (else its first WARNING's); evidence is at most 20
+  item messages of 500 characters, sorted, so the same input gives the same output.
+- **Draft** (`draft_findings`): C01, C02 and C04 are `not_applicable` (V2:280); C05 is `no_data`
+  with no stored PTD; A01/A03/A08/C03 are `no_data` when the rules could not run.
+- **Snapshot** (`snapshot_findings`): C01 from the statuses (suppressed, or not `BUYABLE`, fails),
+  C02 from the marketplace issues, C05 from the PTD schema items, A01/A03/A08/C03 from the rules
+  view of the stored content (`no_data` when the content cannot be checked, never a pass), C04
+  `no_data`. An imported listing has no product facts, so its `UNSUPPORTED_CLAIM` items are
+  dropped. Every snapshot finding is evidence observed on the marketplace at the row's
+  `fetched_at`.
+
+`FindingSet.items` keeps the source item of each check (its first ERROR, else its first WARNING),
+so the Inbox mirror has a field and a code for a warn-only check too.
+"""
+
+from __future__ import annotations
+
+from collections.abc import Collection, Iterable, Mapping, Sequence
+from dataclasses import dataclass, field
+from datetime import datetime
+from types import MappingProxyType
+from typing import Final, Literal
+
+from mkos_schemas.codes import ErrorCode
+from mkos_schemas.enums import Severity
+from mkos_schemas.errors import ErrorItem, ErrorReport
+from mkos_schemas.health import (
+    BACKEND_OWNED_CHECKS,
+    MAX_EVIDENCE_ITEMS,
+    MAX_EVIDENCE_TEXT,
+    DeterministicFinding,
+    EvidenceItem,
+    SourceType,
+)
+
+from app.services.rules_engine.template import is_recommendation
+
+__all__ = [
+    "BE_FINDING_CHECKS",
+    "DRAFT_NOT_APPLICABLE",
+    "FINDING_MAP",
+    "FindingSet",
+    "SnapshotSignals",
+    "check_for",
+    "draft_findings",
+    "snapshot_findings",
+]
+
+Origin = Literal["rules", "schema"]
+
+BE_FINDING_CHECKS: Final = BACKEND_OWNED_CHECKS
+DRAFT_NOT_APPLICABLE: Final = frozenset({"C01", "C02", "C04"})
+RULES_CHECK: Final = "C03"
+SCHEMA_CHECK: Final = "C05"
+STATUS_CHECK: Final = "C01"
+ISSUES_CHECK: Final = "C02"
+MARKET_DATA_CHECK: Final = "C04"
+CONTENT_CHECKS: Final = frozenset({"A01", "A03", "A08", RULES_CHECK})
+FACT_ROOTS: Final = ("attributes.", "facts.")
+BUYABLE: Final = "BUYABLE"
+FAIL_SCORE: Final = 0
+WARN_SCORE: Final = 50
+PASS_SCORE: Final = 100
+
+# D14 exactly: the A-checks the backend owns, by error code
+FINDING_MAP: Final[Mapping[ErrorCode, str]] = MappingProxyType(
+    {
+        ErrorCode.MISSING_ATTRIBUTE: "A01",
+        ErrorCode.REQUIRED_FIELD_MISSING: "A01",
+        ErrorCode.VALUE_NOT_ALLOWED: "A03",
+        ErrorCode.IDENTIFIER_INVALID: "A08",
+        ErrorCode.IDENTIFIER_MISSING: "A08",
+        ErrorCode.IDENTIFIER_DUPLICATE: "A08",
+    }
+)
+
+
+@dataclass(frozen=True, slots=True)
+class FindingSet:
+    """The findings to send, and the source item of each failing or warning check."""
+
+    findings: tuple[DeterministicFinding, ...]
+    items: Mapping[str, ErrorItem] = field(default_factory=dict)
+
+
+@dataclass(frozen=True, slots=True)
+class SnapshotSignals:
+    """What the marketplace said about a stored snapshot (the row's own columns)."""
+
+    statuses: tuple[str, ...]
+    suppressed: bool
+    issue_severities: tuple[str, ...]
+    fetched_at: datetime
+
+
+def _a_check(item: ErrorItem) -> str | None:
+    code = item.error_code
+    if code is ErrorCode.PATTERN_MISMATCH and item.field.startswith(FACT_ROOTS):
+        return "A03"
+    return FINDING_MAP.get(code)
+
+
+def check_for(item: ErrorItem, origin: Origin) -> tuple[str, ...]:
+    """The checks one item counts toward (module docstring, "Map")."""
+    a_check = _a_check(item)
+    if origin == "schema":
+        return (SCHEMA_CHECK,) if a_check is None else (SCHEMA_CHECK, a_check)
+    return (a_check,) if a_check is not None else (RULES_CHECK,)
+
+
+def _sort_key(item: ErrorItem) -> tuple[int, str, str, str]:
+    return (
+        0 if item.severity is Severity.ERROR else 1,
+        item.field,
+        item.error_code.value,
+        item.message,
+    )
+
+
+def _evidence(
+    items: Sequence[ErrorItem], source_type: SourceType, fetched_at: datetime | None
+) -> list[EvidenceItem]:
+    return [
+        EvidenceItem(
+            text=item.message[:MAX_EVIDENCE_TEXT],
+            source_type=source_type,
+            fetched_at=fetched_at,
+            field_path=item.field,
+        )
+        for item in items[:MAX_EVIDENCE_ITEMS]
+    ]
+
+
+def _note(text: str, source_type: SourceType, fetched_at: datetime | None) -> list[EvidenceItem]:
+    return [EvidenceItem(text=text, source_type=source_type, fetched_at=fetched_at)]
+
+
+def _unmeasured(
+    check_id: str, kind: Literal["not_applicable", "no_data"], text: str
+) -> DeterministicFinding:
+    return DeterministicFinding(
+        check_id=check_id,
+        result=kind,
+        evidence=[EvidenceItem(text=text, source_type="unavailable")],
+    )
+
+
+def _scored(
+    check_id: str,
+    items: Sequence[ErrorItem],
+    *,
+    source_type: SourceType,
+    fetched_at: datetime | None,
+    clean_text: str,
+) -> tuple[DeterministicFinding, ErrorItem | None]:
+    ordered = sorted(items, key=_sort_key)
+    errors = [i for i in ordered if i.severity is Severity.ERROR]
+    if errors:
+        score, status, first = FAIL_SCORE, "fail", errors[0]
+    elif ordered:
+        score, status, first = WARN_SCORE, "warn", ordered[0]
+    else:
+        finding = DeterministicFinding(
+            check_id=check_id,
+            result="score",
+            score=PASS_SCORE,
+            status="pass",
+            evidence=_note(clean_text, source_type, fetched_at),
+            fetched_at=fetched_at,
+        )
+        return finding, None
+    finding = DeterministicFinding(
+        check_id=check_id,
+        result="score",
+        score=score,
+        status=status,
+        evidence=_evidence(ordered, source_type, fetched_at),
+        error_code=first.error_code,
+        fetched_at=fetched_at,
+    )
+    return finding, first
+
+
+def _by_check(
+    rules: Iterable[ErrorItem], schema: Iterable[ErrorItem]
+) -> dict[str, list[ErrorItem]]:
+    out: dict[str, list[ErrorItem]] = {}
+    for origin, items in (("rules", rules), ("schema", schema)):
+        for item in items:
+            if is_recommendation(item):
+                continue
+            for check_id in check_for(item, origin):  # type: ignore[arg-type]
+                out.setdefault(check_id, []).append(item)
+    return out
+
+
+def _content_findings(
+    wanted: Collection[str],
+    grouped: Mapping[str, list[ErrorItem]],
+    *,
+    source_type: SourceType,
+    fetched_at: datetime | None,
+) -> tuple[list[DeterministicFinding], dict[str, ErrorItem]]:
+    findings: list[DeterministicFinding] = []
+    items: dict[str, ErrorItem] = {}
+    for check_id in sorted(wanted):
+        text = (
+            "The product type schema found no problem"
+            if check_id == SCHEMA_CHECK
+            else "The rules engine found no problem"
+        )
+        finding, first = _scored(
+            check_id,
+            grouped.get(check_id, ()),
+            source_type=source_type,
+            fetched_at=fetched_at,
+            clean_text=text,
+        )
+        findings.append(finding)
+        if first is not None:
+            items[check_id] = first
+    return findings, items
+
+
+def draft_findings(
+    report: ErrorReport | None, schema_report: ErrorReport | None, *, defs: Collection[str]
+) -> FindingSet:
+    """The findings of a Kuinn draft: `report` is the rules engine's (None when the rules could
+    not run: A01/A03/A08/C03 `no_data`, never a pass), `schema_report` the PTD schema check's
+    (None when no PTD is stored or the check could not run). Only checks in `defs` are sent."""
+    wanted = BE_FINDING_CHECKS & frozenset(defs)
+    grouped = _by_check(
+        () if report is None else report.errors,
+        () if schema_report is None else schema_report.errors,
+    )
+    scored = {c for c in wanted if c not in DRAFT_NOT_APPLICABLE}
+    if report is None:
+        scored -= CONTENT_CHECKS
+    if schema_report is None:
+        scored.discard(SCHEMA_CHECK)
+    findings, items = _content_findings(scored, grouped, source_type="kuinn_draft", fetched_at=None)
+    for check_id in sorted(wanted & DRAFT_NOT_APPLICABLE):
+        findings.append(_unmeasured(check_id, "not_applicable", "Not measured on a draft"))
+    if report is None:
+        for check_id in sorted(wanted & CONTENT_CHECKS):
+            findings.append(_unmeasured(check_id, "no_data", "The rules could not run"))
+    if schema_report is None and SCHEMA_CHECK in wanted:
+        findings.append(_unmeasured(SCHEMA_CHECK, "no_data", "No product type schema is stored"))
+    findings.sort(key=lambda f: f.check_id)
+    return FindingSet(findings=tuple(findings), items=MappingProxyType(items))
+
+
+def _status_finding(signals: SnapshotSignals) -> DeterministicFinding:
+    observed = signals.fetched_at
+    if signals.suppressed or BUYABLE not in signals.statuses:
+        text = (
+            "The marketplace suppresses this listing"
+            if signals.suppressed
+            else "The marketplace does not show this listing as buyable"
+        )
+        score, status = FAIL_SCORE, "fail"
+    else:
+        text, score, status = "The listing is buyable on the marketplace", PASS_SCORE, "pass"
+    return DeterministicFinding(
+        check_id=STATUS_CHECK,
+        result="score",
+        score=score,
+        status=status,
+        evidence=_note(text, "marketplace_observed", observed),
+        fetched_at=observed,
+    )
+
+
+def _issues_finding(signals: SnapshotSignals) -> DeterministicFinding:
+    observed = signals.fetched_at
+    levels = {s.upper() for s in signals.issue_severities}
+    if "ERROR" in levels:
+        text, score, status = "The marketplace reports an error on this listing", FAIL_SCORE, "fail"
+    elif "WARNING" in levels:
+        text, score, status = (
+            "The marketplace reports a warning on this listing",
+            WARN_SCORE,
+            "warn",
+        )
+    else:
+        text, score, status = "The marketplace reports no issue", PASS_SCORE, "pass"
+    return DeterministicFinding(
+        check_id=ISSUES_CHECK,
+        result="score",
+        score=score,
+        status=status,
+        evidence=_note(text, "marketplace_observed", observed),
+        fetched_at=observed,
+    )
+
+
+def snapshot_findings(
+    signals: SnapshotSignals,
+    *,
+    rules_view: ErrorReport | None,
+    schema_items: Sequence[ErrorItem] | None,
+    imported: bool,
+    defs: Collection[str],
+) -> FindingSet:
+    """The findings of a stored snapshot (module docstring, "Snapshot")."""
+    wanted = BE_FINDING_CHECKS & frozenset(defs)
+    rules_items: list[ErrorItem] = [] if rules_view is None else list(rules_view.errors)
+    if imported:  # no product facts behind an imported listing: a claim cannot be checked
+        rules_items = [i for i in rules_items if i.error_code is not ErrorCode.UNSUPPORTED_CLAIM]
+    grouped = _by_check(rules_items, schema_items or ())
+    scored: set[str] = set()
+    if rules_view is not None:
+        scored |= wanted & CONTENT_CHECKS
+    if schema_items is not None and SCHEMA_CHECK in wanted:
+        scored.add(SCHEMA_CHECK)
+    findings, items = _content_findings(
+        scored, grouped, source_type="marketplace_observed", fetched_at=signals.fetched_at
+    )
+    if STATUS_CHECK in wanted:
+        findings.append(_status_finding(signals))
+    if ISSUES_CHECK in wanted:
+        findings.append(_issues_finding(signals))
+    for check_id in sorted((wanted & CONTENT_CHECKS) - scored):
+        findings.append(_unmeasured(check_id, "no_data", "The stored content could not be checked"))
+    if SCHEMA_CHECK in wanted and SCHEMA_CHECK not in scored:
+        findings.append(_unmeasured(SCHEMA_CHECK, "no_data", "No product type schema is stored"))
+    if MARKET_DATA_CHECK in wanted:
+        findings.append(_unmeasured(MARKET_DATA_CHECK, "no_data", "No market data is stored"))
+    findings.sort(key=lambda f: f.check_id)
+    return FindingSet(findings=tuple(findings), items=MappingProxyType(items))

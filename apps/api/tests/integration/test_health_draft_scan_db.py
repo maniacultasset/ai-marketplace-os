@@ -1,0 +1,306 @@
+"""v2-3 T17a draft half, T18 draft branch, T30 draft leg (AC1-AC3, AC9): a scan of a Kuinn draft
+version through the real job wrapper, the real rules and the stub pipeline, as app_rw.
+
+- A generated draft scans `succeeded`: one row naming the listing and the version, the report's
+  ref `kuinn_draft`, C01/C02/C04 `not_applicable` and the backend's C03 echoed.
+- The manual-scan draft (a seller title over the template's length; a human edit skips the fix
+  pass) fails our own C03, the stub echoes it, so the band is `critical` with C03 a hard gate,
+  and its C03 issue is not mirrored again: the same field and code are already open under
+  `rules_engine`.
+- `[weak-title]` on the current version (no snapshot yet) mirrors one `HEALTH_CONTENT_WEAK`
+  warning to the Inbox; the same scan of an older version mirrors nothing (CD8), nor does a
+  scan whose version stops being current while the engine runs (CD8 is decided at store time).
+- Through the API: `POST /listing-health/scans` with the listing id scans its current version
+  (no snapshot yet) and history lists it.
+- A version whose content is not a listing fails `INTERNAL_ERROR` with a `failed` row; a draft
+  in a category with no definitions fails `CATEGORY_NOT_MAPPED`.
+"""
+
+from __future__ import annotations
+
+import uuid
+from collections.abc import Iterator
+from typing import Any
+
+import httpx
+import pytest
+
+from . import factories as f
+from .conftest import LOCAL_HOSTS
+from .generation_support import CATEGORY, GenWorld, gen_world
+from .health_support import enqueue_scan, seed_defs, switch
+from .review_support import Made, generated, run_job
+
+__all__ = ["gen_world"]
+pytestmark = pytest.mark.allow_hosts(LOCAL_HOSTS)
+
+URL = "/api/v1/listing-health/scans"
+
+
+@pytest.fixture
+def demo_defs(gen_world: GenWorld) -> Iterator[str]:
+    """The seed definitions for the demo kurta category, removed afterwards (the definitions
+    guard refuses a delete, so the teardown is a test arrangement with triggers off), so no other
+    test of the shared database sees the demo category mapped."""
+    seed_defs(gen_world.conn, CATEGORY)
+    yield CATEGORY
+    with gen_world.conn.transaction():
+        gen_world.conn.execute("SET LOCAL session_replication_role = replica")
+        for table in ("evaluation_checks", "evaluation_dimensions"):
+            gen_world.conn.execute(
+                f"DELETE FROM {table} WHERE marketplace = 'amazon' AND category = %s",  # noqa: S608
+                [CATEGORY],
+            )
+
+
+def _job(world: GenWorld, job: uuid.UUID) -> tuple[Any, ...]:
+    row = world.conn.execute(
+        "SELECT status, error_code, cost_reserved_usd, result_json FROM job_runs WHERE id = %s",
+        [job],
+    ).fetchone()
+    assert row is not None
+    return tuple(row)
+
+
+def _scan(world: GenWorld, scan_id: uuid.UUID) -> dict[str, Any] | None:
+    row = world.conn.execute(
+        "SELECT status, listing_id, listing_version_id, snapshot_id, band, hard_gates, report"
+        " FROM health_scans WHERE id = %s",
+        [scan_id],
+    ).fetchone()
+    if row is None:
+        return None
+    keys = ("status", "listing_id", "version_id", "snapshot_id", "band", "hard_gates", "report")
+    return dict(zip(keys, row, strict=True))
+
+
+def _results(world: GenWorld, scan_id: uuid.UUID) -> dict[str, tuple[Any, Any]]:
+    rows = world.conn.execute(
+        "SELECT check_id, result, status FROM health_check_results WHERE scan_id = %s", [scan_id]
+    ).fetchall()
+    return {r[0]: (r[1], r[2]) for r in rows}
+
+
+async def _scan_draft(world: GenWorld, made: Made) -> tuple[uuid.UUID, uuid.UUID]:
+    job, scan_id = await enqueue_scan(
+        world.tenant("acme"), version=made.version_id, listing=made.listing_id
+    )
+    await run_job(job)
+    return job, scan_id
+
+
+async def test_generated_draft_scan_stores_the_report(
+    gen_world: GenWorld, monkeypatch: pytest.MonkeyPatch, demo_defs: str
+) -> None:
+    switch(monkeypatch)
+    made = await generated(gen_world)
+    job, scan_id = await _scan_draft(gen_world, made)
+    status, code, reserved, result = _job(gen_world, job)
+    assert (status, code, reserved) == ("succeeded", None, 0), result
+    assert result == {"status": "succeeded", "scan_id": str(scan_id)}
+    row = _scan(gen_world, scan_id)
+    assert row is not None and row["status"] == "succeeded"
+    assert (row["listing_id"], row["version_id"], row["snapshot_id"]) == (
+        made.listing_id,
+        made.version_id,
+        None,
+    )
+    ref = row["report"]["listing_ref"]
+    assert ref["source"] == "kuinn_draft" and ref["listing_version_id"] == str(made.version_id)
+    results = _results(gen_world, scan_id)
+    for check_id in ("C01", "C02", "C04"):
+        assert results[check_id][0] == "not_applicable", check_id
+    assert results["C03"][0] == "score"
+
+
+async def test_manual_scan_draft_echoes_c03_and_mirrors_no_duplicate(
+    api: httpx.AsyncClient, gen_world: GenWorld, monkeypatch: pytest.MonkeyPatch, demo_defs: str
+) -> None:
+    from .products_support import bearer_for
+
+    switch(monkeypatch)
+    made = await generated(gen_world)
+    # a seller title over the template's length: a human edit skips the fix pass
+    response = await api.patch(
+        f"/api/v1/listings/{made.listing_id}/content",
+        headers={**bearer_for(gen_world, "owner@acme.test"), "If-Match": f'"{made.version_id}"'},
+        json={
+            "content": {
+                "title": "Cotton Kurta Set " + "with hand block print " * 20,
+                "bullets": ["Soft cotton fabric"],
+                "description": "A cotton kurta set with a straight fit.",
+            }
+        },
+    )
+    assert response.status_code == 200, response.text
+    version = uuid.UUID(response.json()["current_version_id"])
+    open_rules = gen_world.conn.execute(
+        "SELECT field_path, error_code FROM listing_issues WHERE listing_id = %s"
+        " AND source = 'rules_engine' AND status = 'open' AND severity = 'error'",
+        [made.listing_id],
+    ).fetchall()
+    assert ("content.title",) in {(r[0],) for r in open_rules}, open_rules
+    _job_id, scan_id = await _scan_draft(gen_world, Made(made.listing_id, version, made.job_id))
+    row = _scan(gen_world, scan_id)
+    assert row is not None and row["status"] == "succeeded"
+    assert row["band"] == "critical" and "C03" in row["hard_gates"]
+    assert _results(gen_world, scan_id)["C03"] == ("score", "fail")
+    health_rows = gen_world.conn.execute(
+        "SELECT field_path, error_code FROM listing_issues WHERE listing_id = %s"
+        " AND source = 'health' AND status = 'open'",
+        [made.listing_id],
+    ).fetchall()
+    assert not set(map(tuple, health_rows)) & set(map(tuple, open_rules)), health_rows
+    # the stub did raise its C03 issue: the scan keeps it, unlinked, as the Inbox already has it
+    c03 = gen_world.conn.execute(
+        "SELECT listing_issue_id FROM health_issues WHERE scan_id = %s AND issue_key = 'c03:hard_gate'",
+        [scan_id],
+    ).fetchall()
+    assert c03 == [(None,)], c03
+
+
+async def _edit_title(api: httpx.AsyncClient, world: GenWorld, made: Made, title: str) -> Made:
+    from .products_support import bearer_for
+
+    response = await api.patch(
+        f"/api/v1/listings/{made.listing_id}/content",
+        headers={**bearer_for(world, "owner@acme.test"), "If-Match": f'"{made.version_id}"'},
+        json={
+            "content": {
+                "title": title,
+                "bullets": ["Soft cotton fabric"],
+                "description": "A cotton kurta set with a straight fit.",
+            }
+        },
+    )
+    assert response.status_code == 200, response.text
+    return Made(made.listing_id, uuid.UUID(response.json()["current_version_id"]), made.job_id)
+
+
+def _health_rows(world: GenWorld, listing: uuid.UUID) -> list[tuple[Any, ...]]:
+    return world.conn.execute(
+        "SELECT severity, error_code, field_path FROM listing_issues WHERE listing_id = %s"
+        " AND source = 'health' AND status = 'open'",
+        [listing],
+    ).fetchall()
+
+
+async def test_weak_title_on_the_current_draft_mirrors_one_warning(
+    api: httpx.AsyncClient, gen_world: GenWorld, monkeypatch: pytest.MonkeyPatch, demo_defs: str
+) -> None:
+    switch(monkeypatch)
+    made = await generated(gen_world)
+    weak = await _edit_title(api, gen_world, made, "Cotton Kurta Set [weak-title]")
+    _job_id, scan_id = await _scan_draft(gen_world, weak)
+    assert (row := _scan(gen_world, scan_id)) is not None and row["status"] == "succeeded"
+    assert [r[:2] for r in _health_rows(gen_world, made.listing_id)] == [
+        ("warning", "HEALTH_CONTENT_WEAK")
+    ]
+
+
+async def test_an_older_version_is_never_mirrored(
+    api: httpx.AsyncClient, gen_world: GenWorld, monkeypatch: pytest.MonkeyPatch, demo_defs: str
+) -> None:
+    switch(monkeypatch)
+    made = await generated(gen_world)
+    weak = await _edit_title(api, gen_world, made, "Cotton Kurta Set [weak-title]")
+    await _edit_title(api, gen_world, weak, "Cotton Kurta Set")
+    _job_id, scan_id = await _scan_draft(gen_world, weak)  # no longer the current version
+    assert (row := _scan(gen_world, scan_id)) is not None and row["status"] == "succeeded"
+    assert _health_rows(gen_world, made.listing_id) == []
+
+
+async def test_an_edit_during_the_engine_call_is_never_mirrored(
+    api: httpx.AsyncClient, gen_world: GenWorld, monkeypatch: pytest.MonkeyPatch, demo_defs: str
+) -> None:
+    from app.workers import health_seam
+
+    switch(monkeypatch)
+    made = await generated(gen_world)
+    weak = await _edit_title(api, gen_world, made, "Cotton Kurta Set [weak-title]")
+    real = health_seam.call_evaluate_listing
+
+    async def edit_then_answer(request: Any, credentials: Any) -> Any:
+        # the seller edits while the engine runs: the scanned version is no longer current
+        await _edit_title(api, gen_world, weak, "Cotton Kurta Set")
+        return await real(request, credentials)
+
+    monkeypatch.setattr(health_seam, "call_evaluate_listing", edit_then_answer)
+    before = _every_health_row(gen_world, made.listing_id)
+    _job_id, scan_id = await _scan_draft(gen_world, weak)
+    assert (row := _scan(gen_world, scan_id)) is not None and row["status"] == "succeeded"
+    assert row["version_id"] == weak.version_id
+    assert _every_health_row(gen_world, made.listing_id) == before  # none written or closed
+
+
+def _every_health_row(world: GenWorld, listing: uuid.UUID) -> list[tuple[Any, ...]]:
+    return world.conn.execute(
+        "SELECT id, status, severity, error_code, field_path FROM listing_issues"
+        " WHERE listing_id = %s AND source = 'health' ORDER BY id",
+        [listing],
+    ).fetchall()
+
+
+async def test_scan_a_listing_through_the_api_scans_its_current_draft(
+    api: httpx.AsyncClient, gen_world: GenWorld, monkeypatch: pytest.MonkeyPatch, demo_defs: str
+) -> None:
+    switch(monkeypatch)
+    made = await generated(gen_world)
+    created = await api.post(
+        URL,
+        json={"targets": [{"listing_id": str(made.listing_id)}]},
+        headers=gen_world.headers("owner@acme.test"),
+    )
+    assert created.status_code == 202, created.text
+    summary = created.json()["data"][0]
+    assert summary["listing_version_id"] == str(made.version_id)
+    job = gen_world.scalar(
+        "SELECT id FROM job_runs WHERE entity_id = %s AND kind = 'health_scan'", [summary["id"]]
+    )
+    await run_job(job)
+    read = gen_world.headers("owner@acme.test")
+    read.pop("Idempotency-Key", None)
+    got = await api.get(f"{URL}/{summary['id']}", headers=read)
+    assert got.status_code == 200, got.text
+    body = got.json()
+    assert body["status"] == "succeeded" and body["report"] is not None
+    assert body["report"]["listing_ref"]["source"] == "kuinn_draft"
+    assert "agent_runs" not in body["report"]
+    history = await api.get(URL, params={"listing_id": str(made.listing_id)}, headers=read)
+    assert history.status_code == 200, history.text
+    assert [d["id"] for d in history.json()["data"]] == [summary["id"]]
+
+
+async def test_unreadable_version_fails_with_a_failed_row(
+    gen_world: GenWorld, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    switch(monkeypatch)
+    tenant = gen_world.tenant("acme")
+    category = seed_defs(gen_world.conn)
+    listing = f.listing(gen_world.conn, tenant, category=category)
+    version = f.version(gen_world.conn, tenant, listing)  # content {"title": "A title"}
+    job, scan_id = await enqueue_scan(tenant, version=version, listing=listing)
+    await run_job(job)
+    status, code, reserved, _ = _job(gen_world, job)
+    assert (status, code, reserved) == ("failed", "INTERNAL_ERROR", 0)
+    row = _scan(gen_world, scan_id)
+    assert row is not None and row["status"] == "failed" and row["version_id"] == version
+
+
+async def test_draft_without_definitions_is_category_not_mapped(
+    gen_world: GenWorld, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    switch(monkeypatch)
+    tenant = gen_world.tenant("acme")
+    listing = f.listing(gen_world.conn, tenant, category=f"nodefs_{uuid.uuid4().hex[:10]}")
+    content = {
+        "content": {"title": "Kurta", "bullets": ["Soft"], "description": "A kurta."},
+        "attributes": {"color": "Navy"},
+    }
+    version = f.version(gen_world.conn, tenant, listing, content_json=content)
+    job, scan_id = await enqueue_scan(tenant, version=version, listing=listing)
+    await run_job(job)
+    status, code, _reserved, _ = _job(gen_world, job)
+    assert (status, code) == ("failed", "CATEGORY_NOT_MAPPED")
+    row = _scan(gen_world, scan_id)
+    assert row is not None and row["status"] == "failed"

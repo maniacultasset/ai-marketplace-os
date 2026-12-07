@@ -52,6 +52,7 @@ from app.repositories.ai_credit import AiCreditRepository
 from app.repositories.budget import (
     BudgetRepository,
     BudgetState,
+    global_health_scan_spend,
     global_state,
     global_unstarted,
     image_edit_spend,
@@ -97,8 +98,14 @@ PHOTO_READ_RESERVATION_USD: Final = Decimal("0.02")
 # V1.1 (client feedback item 9): one photo match (the photo and the product's main photo at low
 # detail, about USD 0.001). It counts toward the brand and platform daily caps.
 PHOTO_MATCH_RESERVATION_USD: Final = Decimal("0.01")
+# V2 (v2-3 T12, D17): one listing-health judge call (well under a cent on the stub's budget); it
+# counts toward the scan caps (HEALTH_SCAN_*) and the brand and platform daily caps.
+HEALTH_SCAN_RESERVATION_USD: Final = Decimal("0.005")
 ImageScope = Literal["image_tenant", "image_global"]
-Scope = Literal["tenant", "global", "credit", "image_tenant", "image_global"]
+ScanScope = Literal["scan_tenant", "scan_global"]
+Scope = Literal[
+    "tenant", "global", "credit", "image_tenant", "image_global", "scan_tenant", "scan_global"
+]
 
 
 class BudgetRefused(Exception):  # noqa: N818 - the name the plan uses
@@ -236,6 +243,48 @@ async def image_edit_refusal(
     return None
 
 
+@dataclass(frozen=True, slots=True)
+class HealthScanLimits:
+    """v2-3 T12 (D17): the scan budget, USD per UTC day: one tenant's and the platform's."""
+
+    tenant_daily_usd: Decimal
+    platform_daily_usd: Decimal
+
+    @classmethod
+    def from_settings(cls, settings: Settings) -> HealthScanLimits:
+        return cls(
+            tenant_daily_usd=settings.health_scan_tenant_daily_budget_usd,
+            platform_daily_usd=settings.health_scan_daily_budget_usd,
+        )
+
+
+async def platform_scan_spend(day: date) -> Decimal:
+    """Today's scan spend of the whole platform, in its own short read-only session."""
+    async with platform_scope() as platform:
+        return await global_health_scan_spend(platform, day)
+
+
+async def health_scan_refusal(
+    session: Any,
+    tenant_id: UUID,
+    day: date,
+    limits: HealthScanLimits,
+    amount: Decimal,
+    *,
+    platform_spent: Decimal | None = None,
+) -> ScanScope | None:
+    """The scan caps, in the caller's tenant transaction under the budget locks: the tenant's
+    scan spend (records of its `health_scan` jobs plus their open reservations) plus `amount`
+    against its scan cap, then the platform's against the platform scan cap."""
+    own = await BudgetRepository(session, tenant_id).health_scan_spend(day)
+    if own + amount > limits.tenant_daily_usd:
+        return "scan_tenant"
+    spent = platform_spent if platform_spent is not None else await platform_scan_spend(day)
+    if spent + amount > limits.platform_daily_usd:
+        return "scan_global"
+    return None
+
+
 async def lock_budget(session: Any, tenant_id: UUID) -> None:
     """The two budget locks in their one order (tenant, then global), held to the commit."""
     budget = BudgetRepository(session, tenant_id)
@@ -251,9 +300,12 @@ async def reserve(
     now: datetime | None = None,
     amount: Decimal = GENERATION_RESERVATION_USD,
     image_edit: ImageEditLimits | None = None,
+    health_scan: HealthScanLimits | None = None,
 ) -> bool:
     """Reserve `amount` for the claimed attempt; False when the fence no longer holds. With
-    `image_edit` (SI7), the D21 limits are checked first, under the same locks."""
+    `image_edit` (SI7), the D21 limits are checked first, under the same locks; with
+    `health_scan` (v2-3 T12), the scan caps likewise (a scan also counts toward the tenant and
+    platform caps)."""
     at = now or datetime.now(UTC)
     day = _day(at)
     async with unit_of_work(tenant_id) as session:
@@ -278,6 +330,16 @@ async def reserve(
                     "budget.refused", scope=refused, job_id=str(job_id), tenant_id=str(tenant_id)
                 )
                 raise BudgetRefused(refused)
+        if health_scan is not None:
+            scan_refused = await health_scan_refusal(session, tenant_id, day, health_scan, amount)
+            if scan_refused is not None:
+                log.info(
+                    "budget.refused",
+                    scope=scan_refused,
+                    job_id=str(job_id),
+                    tenant_id=str(tenant_id),
+                )
+                raise BudgetRefused(scan_refused)
         own = await budget.tenant_state(day, default_cap=tenant_default_cap())
         if admission_refusal(credit, own, None, amount=amount, now=at) == "tenant":
             log.info("budget.refused", scope="tenant", job_id=str(job_id), tenant_id=str(tenant_id))

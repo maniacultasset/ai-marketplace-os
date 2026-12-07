@@ -373,6 +373,14 @@ class Settings(BaseSettings):
     image_edit_platform_daily_share: Decimal = Field(
         default=Decimal("0.5"), ge=0, le=1, allow_inf_nan=False
     )
+    # V2 (v2-3 T12; V20:42): the listing-health scan budget, USD per UTC day: the whole platform's
+    # scans and one tenant's. Both also count toward the LLM caps above. Positive, finite.
+    health_scan_daily_budget_usd: Decimal = Field(
+        default=Decimal("2.00"), gt=0, le=1000, allow_inf_nan=False
+    )
+    health_scan_tenant_daily_budget_usd: Decimal = Field(
+        default=Decimal("0.50"), gt=0, le=1000, allow_inf_nan=False
+    )
 
     # ---- amazon: the redirect URI is the exact string filed in the application ----
     amazon_app_id: str | None = None

@@ -100,6 +100,10 @@ IDENTIFIER_EDIT_CODES: Final = frozenset(
 )
 ANSWERABLE_FACTS: Final = ("facts.gender", "facts.brand_name")
 ADAPTER_SOURCES: Final = frozenset({"amazon_adapter", "flipkart_adapter"})
+# v2-3 (AC11): advisory rows the planner never takes (the listing-health Inbox mirror). The same
+# set as `app.repositories.listing_issues.INERT_ISSUE_SOURCES`, which this pure module may not
+# import; a unit test keeps the two equal.
+INERT_SOURCES: Final = frozenset({ErrorSource.HEALTH.value})
 _CONTENT_ROOTS: Final = ("content.", "keywords.")
 _FACT_ROOTS: Final = ("facts.", "attributes.")
 _IMAGE_PATH: Final = re.compile(r"images\[\d+\]")
@@ -252,7 +256,7 @@ def _seller_or_staff(path: str) -> tuple[Lane, str]:
 
 
 def _lane(issue: IssueView, ctx: PlanContext) -> tuple[Lane, str] | None:
-    if issue.severity != "error":
+    if issue.severity != "error" or issue.source in INERT_SOURCES:
         return None
     if issue.recurrence_resolution in FIXED_RESOLUTIONS:
         return "staff", "recurrence"

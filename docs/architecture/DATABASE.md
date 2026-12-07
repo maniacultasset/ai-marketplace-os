@@ -2509,6 +2509,33 @@ Inbox mirror, v2-3; `SET NULL (listing_issue_id)` when that row goes), `created_
 `app_rw` may change `status` and `listing_issue_id` only. The read roles never see
 `recommendation` or `fix`.
 
+**How v2-3 writes them (the scan service, M4-02).**
+- *Asking.* `POST /listing-health/scans` writes only `job_runs` rows (kind `health_scan`, queue
+  `scan`, entity `health_scan` = the pre-drawn scan id, `listing_id` set only for a draft target).
+  A target's live scan, and the tenant's live-scan backlog (at most 200), are read from `job_runs`
+  (`queued|running`), never from `health_scans`; the tenant's scan spend (records of its
+  `health_scan` jobs plus their open reservations) gates the request.
+- *Finishing.* The job's outcome inserts the one row in the wrapper's fenced terminal transaction:
+  `succeeded` with its results and issues, `unavailable`, or `failed`. A job that ended another
+  way (cancelled, reaped, timed out) gets its `failed` row from the `health_scan` terminal hook,
+  in a savepoint; when the target is gone (the FK refuses), no row is written and the job's own
+  `failed` status and `error_code` are the record. A `succeeded` scan of the same input digest
+  and `checks_version` within 24 h is copied at `cost_usd` 0 with `previous_scan_id` set.
+- *History.* `GET /listing-health/scans` lists finished rows only, newest first; a listing's
+  history includes the scans of its snapshots.
+- *Inbox mirror.* Only Critical (as `error`) and High (as `warning`) issues of a `manual` or
+  `bulk` scan of a Kuinn listing reach `listing_issues` (source `health`), and only from the
+  listing's latest snapshot (a draft scan: its current version). Never C01, never an imported
+  listing, never the creation gate, monitor or fix-verify. Key
+  `health|<field>|<code>|check:<id>`; a `(field, code)` already open under another source is
+  skipped; a dismissed High stays dismissed until it turns Critical. The row is advisory:
+  `retry_class` `ai_correct`, no `fix_action`, never auto-fixable, no `rule_id` or
+  `marketplace_code`, and its message is the check's name (the model's recommendation stays on
+  the health page). `health_issues.listing_issue_id` links each mirrored issue.
+- *Inert source.* `listing_issues` rows with source `health` (`INERT_ISSUE_SOURCES`) are left out
+  of the display state's open-error count, Home's open-error predicate and its newest-error read;
+  the Inbox list and its count show them.
+
 #### `optimization_versions` (tenant) — 0042/09
 One proposed fix of a listing (v2-5): `listing_id`, `before_version_id`, `after_version_id?`
 (both → `listing_versions (listing_id, id)` of that listing), `before_digest bytea(32)`,

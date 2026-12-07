@@ -1,54 +1,103 @@
-"""The v2-0 bodies of the two V2 job kinds (migration 0042; v2-0 CODE-PLAN T19, B2).
+"""The bodies of the two V2 job kinds (migration 0042; v2-0 CODE-PLAN T19; v2-3 T18).
 
-- `run_health_scan(ctx)`: a `health_scan` job about a `health_scan` entity, whose `entity_id` is
-  the scan id drawn before the job was queued. Payload `{scan_id, listing_version_id | snapshot_id,
-  reason}`. In v2-0 no engine runs: the body checks the payload against the job row (a read in
-  its own tenant unit of work) and succeeds with a `persist` that inserts the scan row once,
-  finished and `unavailable`. The insert runs in the wrapper's fenced terminal transaction
-  (`app/workers/wrapper.py`, step 5), so a reaped attempt or a failed terminal write leaves no
-  scan row beside a failed job. It never calls the pipeline seam, never reserves budget and never
-  updates a scan row (the scans are append-only); v2-3 wires reserve, seam call and store. A draft
-  scan takes its listing from the job row (`job_runs.listing_id`, set for a draft scan), so the
-  scan's version always belongs to it. A replayed job writes nothing new (the insert is ON
-  CONFLICT (id) DO NOTHING) and returns the same outcome.
+- `run_health_scan(ctx)` (v2-3 T18; AC3, AC5, AC6; D9-D12): a `health_scan` job about a
+  `health_scan` entity, whose `entity_id` is the scan id drawn when the scan was asked for.
+  Payload `{scan_id, listing_version_id | snapshot_id, reason}`. The scan has no row until this
+  body ends: every outcome is exactly one `add_finished` insert, made by the outcome's `persist`
+  in the wrapper's fenced terminal transaction (so a reaped attempt writes nothing). In order:
+  1. replay: the scan's row already exists -> the same outcome, nothing written;
+  2. switch: Listing Health off for the job's tenant (`v2_feature_on`) -> `unavailable`, no
+     reservation, no seam call;
+  3. target: a snapshot loads through `inputs.snapshot_scan_inputs` (its rules view, schema
+     items and findings), a draft version through `inputs.draft_scan_inputs` (its rules report
+     and PTD check); gone -> `failed` `NOT_FOUND` (no row when the FK refuses it); a version
+     whose content is not a listing -> `failed` `INTERNAL_ERROR`; no category or no loaded
+     definitions -> `failed` `CATEGORY_NOT_MAPPED`;
+  4. reuse: a `succeeded` scan of the same input digest and definitions in the last 24 h is
+     copied at no cost (`health_scan.reused`), no reservation, no seam call;
+  5. reserve `HEALTH_SCAN_RESERVATION_USD` under the scan caps (`HealthScanLimits`) and the
+     tenant and platform caps; refused -> `failed` `BUDGET_EXCEEDED` (or the credit code);
+  6. the seam (`health_seam.call_evaluate_listing`) under a timeout: timeout -> `failed`
+     `JOB_TIMEOUT`; raise -> `failed` `INTERNAL_ERROR` (`health_scan.seam_failed`); no
+     `evaluate_listing` in the installed pipeline -> `unavailable`;
+  7. trust (`trust.check_report`): untrusted -> `failed` (`health_scan.untrusted`); its records
+     are still kept when they validate. A trusted report's records are stamped from the job and
+     committed first in their own transaction (invariant 7), then the store
+     (`store.store_report`) writes the row, results, issues and the Inbox mirror.
+  Every terminal path zeroes the reservation. The mirror target (CD8): a snapshot scan of a
+  Kuinn listing whose snapshot is still the listing's latest, or a draft scan of the listing's
+  current version while the listing has no snapshot.
 - `run_monitor_pass(ctx)`: succeeds `unavailable` and writes nothing (v2-4 owns the pass).
 
 A missing or malformed scan id, an id other than the job's entity, both or neither target, an
-unknown reason, or a draft scan whose job names no listing fails the job (`INTERNAL_ERROR`, never
-retried): it is a caller bug, and a retry would only repeat it.
+unknown reason, or a draft scan whose job names no listing fails the job (`INTERNAL_ERROR`,
+never retried): it is a caller bug, and a retry would only repeat it.
 """
 
 from __future__ import annotations
 
+import asyncio
+from datetime import UTC, datetime, timedelta
+from decimal import Decimal
 from typing import Any, Final
 from uuid import UUID
 
+from mkos_schemas.agent import AgentRunRecord
 from mkos_schemas.codes import ErrorCode
 from mkos_schemas.enums import JobKind
+from mkos_schemas.health import MAX_AGENT_RUNS, EvaluateRequest, HealthReport
+from pydantic import BaseModel, ValidationError
+from sqlalchemy.exc import IntegrityError
 
+from app.core.config import get_settings
+from app.core.flags import v2_feature_on
 from app.core.logging import get_logger
 from app.repositories.listing_health import SCAN_REASONS
 from app.repositories.uow import TenantUnitOfWork, tenant_uow
+from app.services.ai_credit import REASON_CODE
+from app.services.listing_health.inputs import (
+    ScanInputs,
+    UnreadableDraftError,
+    draft_scan_inputs,
+    snapshot_scan_inputs,
+)
+from app.services.listing_health.store import (
+    DIGEST_REUSE_S,
+    MirrorTarget,
+    ScanTarget,
+    copy_reused,
+    input_digest,
+    mirror_target,
+    store_report,
+)
+from app.services.listing_health.trust import check_report, stamp_health_record
+from app.workers import health_seam
 from app.workers.errors import JobFailed, system_report
 from app.workers.policy import POLICIES
-from app.workers.registry import JobContext, Outcome
+from app.workers.registry import JobContext, Outcome, Persist
 
 log = get_logger(__name__)
 
 SCAN_ENTITY: Final = "health_scan"
 UNAVAILABLE: Final = "unavailable"
+SUCCEEDED: Final = "succeeded"
+FAILED: Final = "failed"
+SEAM_GRACE_S: Final = 15
+FLAG: Final = "LISTING_HEALTH_ENABLED"
+
+
+def _report(ctx: JobContext, code: ErrorCode, message: str) -> Any:
+    return system_report(
+        code,
+        message,
+        attempt=ctx.attempt,
+        max_attempts=POLICIES[JobKind.HEALTH_SCAN].max_attempts,
+        request_id=ctx.request_id,
+    )
 
 
 def _failed(ctx: JobContext, message: str) -> JobFailed:
-    return JobFailed(
-        system_report(
-            ErrorCode.INTERNAL_ERROR,
-            message,
-            attempt=ctx.attempt,
-            max_attempts=POLICIES[JobKind.HEALTH_SCAN].max_attempts,
-            request_id=ctx.request_id,
-        )
-    )
+    return JobFailed(_report(ctx, ErrorCode.INTERNAL_ERROR, message))
 
 
 def _uuid(ctx: JobContext, value: Any, what: str) -> UUID:
@@ -77,6 +126,102 @@ def _payload(ctx: JobContext) -> tuple[UUID, UUID | None, UUID | None, str]:
     )
 
 
+def _row(target: ScanTarget, status: str) -> Persist:
+    """The terminal row of a scan that stored no report, in a savepoint: a target deleted since
+    the scan was asked for (the version or snapshot FK) leaves no row and `health_scan.no_row`;
+    the job's own status and code are then the record."""
+
+    async def persist(uow: TenantUnitOfWork) -> None:
+        if await uow.health_scans.get(target.scan_id) is not None:
+            return
+        try:
+            async with uow.session.begin_nested():
+                await uow.health_scans.add_finished(
+                    target.scan_id, status=status, **target.columns()
+                )
+        except IntegrityError:
+            log.info(
+                "health_scan.no_row",
+                scan_id=str(target.scan_id),
+                job_run_id=str(target.job_id),
+                cause="target_gone",
+            )
+
+    return persist
+
+
+def _settled(target: ScanTarget, status: str, **extra: Any) -> Outcome:
+    return Outcome(
+        "succeeded",
+        {"status": status, "scan_id": str(target.scan_id), **extra},
+        zero_reservation=True,
+        persist=_row(target, status) if status != SUCCEEDED else None,
+    )
+
+
+def _fail(ctx: JobContext, target: ScanTarget, code: ErrorCode, message: str) -> JobFailed:
+    return JobFailed(
+        _report(ctx, code, message),
+        persist=_row(target, FAILED),
+        zero_reservation=True,
+        result={"status": FAILED, "scan_id": str(target.scan_id)},
+    )
+
+
+async def _salvage(ctx: JobContext, target: ScanTarget, report: object, started: datetime) -> None:
+    """Keep an untrusted report's records when each validates (invariant 7), stamped."""
+    raw = getattr(report, "agent_runs", None)
+    if not isinstance(raw, list | tuple) or not raw or len(raw) > MAX_AGENT_RUNS:
+        return
+    records: list[AgentRunRecord] = []
+    for item in raw:
+        try:
+            body = item.model_dump(mode="json") if isinstance(item, BaseModel) else item
+            records.append(AgentRunRecord.model_validate(body))
+        except (ValidationError, ValueError, TypeError):
+            return
+    await _insert_records(ctx, target, records, started)
+
+
+async def _insert_records(
+    ctx: JobContext, target: ScanTarget, records: list[AgentRunRecord], started: datetime
+) -> Decimal:
+    if not records:
+        return Decimal("0")
+    now = datetime.now(UTC)
+    stamped = [
+        stamp_health_record(
+            r,
+            tenant_id=ctx.tenant_id,
+            job_id=ctx.job_run_id,
+            request_id=ctx.request_id,
+            listing_id=target.listing_id,
+            claim_started_at=started,
+            now=now,
+        )
+        for r in records
+    ]
+    async with tenant_uow(ctx.tenant_id) as uow:  # invariant 7: the records first
+        for record in stamped:
+            await uow.agent_runs.insert(record)
+    return sum((r.cost_usd for r in stamped), Decimal("0"))
+
+
+async def _mirror_target(uow: TenantUnitOfWork, inputs: ScanInputs) -> MirrorTarget | None:
+    """CD8 at read time (`store.mirror_target`): only an early skip; the store asks again in
+    its terminal transaction, as the listing may move on while the engine runs."""
+    ref = inputs.ref
+    if ref.listing_id is None or inputs.defs is None:
+        return None
+    return await mirror_target(
+        uow,
+        ref.listing_id,
+        version_id=ref.listing_version_id,
+        snapshot_id=ref.snapshot_id,
+        check_names={c.check_id: c.name for c in inputs.defs.checks},
+    )
+
+
 async def run_health_scan(ctx: JobContext) -> Outcome:
     scan_id, version, snapshot, reason = _payload(ctx)
     async with tenant_uow(ctx.tenant_id) as uow:
@@ -88,27 +233,164 @@ async def run_health_scan(ctx: JobContext) -> Outcome:
             if job.listing_id is None:
                 raise _failed(ctx, "a draft health scan job names no listing")
             listing_id = job.listing_id
-
-    async def persist(terminal: TenantUnitOfWork) -> None:
-        await terminal.health_scans.add_finished(
-            scan_id,
+        started = job.started_at or datetime.now(UTC)
+        target = ScanTarget(
+            scan_id=scan_id,
+            job_id=ctx.job_run_id,
             reason=reason,
-            status=UNAVAILABLE,
             listing_id=listing_id,
             listing_version_id=version,
             snapshot_id=snapshot,
-            job_run_id=ctx.job_run_id,
+        )
+        # 1. replay: the row is the outcome
+        existing = await uow.health_scans.get(scan_id)
+        if existing is not None:
+            return Outcome(
+                "succeeded",
+                {"status": existing.status, "scan_id": str(scan_id)},
+                zero_reservation=True,
+            )
+        # 2. the switch, for this job's tenant
+        settings = get_settings()
+        if not v2_feature_on(FLAG, ctx.tenant_id, settings):
+            log.info("health_scan.unavailable", scan_id=str(scan_id), cause="switch")
+            return _settled(target, UNAVAILABLE)
+        # 3. the target
+        inputs: ScanInputs | None
+        if snapshot is not None:
+            inputs = await snapshot_scan_inputs(uow, snapshot)
+        elif listing_id is not None and version is not None:
+            try:
+                inputs = await draft_scan_inputs(uow, listing_id, version)
+            except UnreadableDraftError:
+                raise _fail(
+                    ctx, target, ErrorCode.INTERNAL_ERROR, "The draft could not be read."
+                ) from None
+        else:  # `_payload` and the draft check above leave no other case
+            raise _failed(ctx, "a health scan names no target")
+        if inputs is None:
+            raise _fail(ctx, target, ErrorCode.NOT_FOUND, "The listing to scan is gone.")
+        if inputs.category is None or inputs.defs is None:
+            raise _fail(
+                ctx, target, ErrorCode.CATEGORY_NOT_MAPPED, "The listing's category is not known."
+            )
+        mirror = await _mirror_target(uow, inputs)
+        defs = inputs.defs
+        now = datetime.now(UTC)
+        request = EvaluateRequest(
+            request_id=ctx.request_id,
+            tenant_id=ctx.tenant_id,
+            as_of=now,
+            listing=inputs.listing,
+            ref=inputs.ref,
+            checks_version=defs.checks_version,
+            dimensions=list(defs.dimensions),
+            checks=list(defs.checks),
+            deterministic_findings=list(inputs.finding_set.findings),
+        )
+        digest = input_digest(request)
+        # 4. reuse
+        reused = await uow.health_scans.reusable(
+            digest, defs.checks_version, now - timedelta(seconds=DIGEST_REUSE_S)
+        )
+    found = inputs.finding_set
+    if reused is not None:
+        log.info("health_scan.reused", scan_id=str(scan_id), reused_scan_id=str(reused.id))
+        source = reused
+
+        async def persist_copy(terminal: TenantUnitOfWork) -> None:
+            await copy_reused(terminal, target, source, found=found, mirror=mirror)
+
+        return Outcome(
+            "succeeded",
+            {"status": SUCCEEDED, "scan_id": str(scan_id), "reused_scan_id": str(source.id)},
+            zero_reservation=True,
+            persist=persist_copy,
+        )
+    return await _evaluate(ctx, target, request, digest, found, mirror, started, settings)
+
+
+async def _evaluate(
+    ctx: JobContext,
+    target: ScanTarget,
+    request: EvaluateRequest,
+    digest: bytes,
+    found: Any,
+    mirror: MirrorTarget | None,
+    started: datetime,
+    settings: Any,
+) -> Outcome:
+    from app.services.pipeline_deps import SeamPortError, health_credentials
+    from app.workers.budget import (
+        HEALTH_SCAN_RESERVATION_USD,
+        BudgetRefused,
+        HealthScanLimits,
+        reserve,
+    )
+
+    try:
+        credentials = health_credentials(settings)
+    except SeamPortError:
+        log.info("health_scan.unavailable", scan_id=str(target.scan_id), cause="credentials")
+        return _settled(target, UNAVAILABLE)
+    # 5. reserve under the scan caps
+    try:
+        reserved = await reserve(
+            ctx.tenant_id,
+            ctx.job_run_id,
+            ctx.attempt,
+            amount=HEALTH_SCAN_RESERVATION_USD,
+            health_scan=HealthScanLimits.from_settings(settings),
+        )
+    except BudgetRefused as refused:
+        code = (
+            REASON_CODE[refused.reason]
+            if refused.scope == "credit" and refused.reason is not None
+            else ErrorCode.BUDGET_EXCEEDED
+        )
+        raise _fail(ctx, target, code, "The daily scan budget is used up.") from None
+    if not reserved:  # the fence moved: a newer attempt owns the row; the wrapper drops the write
+        raise _failed(ctx, "the health scan job lost its claim")
+    # 6. the seam
+    try:
+        report = await asyncio.wait_for(
+            health_seam.call_evaluate_listing(request, credentials),
+            timeout=credentials.timeout_seconds + SEAM_GRACE_S,
+        )
+    except TimeoutError:
+        log.info("health_scan.seam_failed", scan_id=str(target.scan_id), error="TimeoutError")
+        raise _fail(ctx, target, ErrorCode.JOB_TIMEOUT, "The health check took too long.") from None
+    except Exception as error:  # a pipeline bug: recorded as the scan's failure, never retried
+        log.info("health_scan.seam_failed", scan_id=str(target.scan_id), error=type(error).__name__)
+        raise _fail(ctx, target, ErrorCode.INTERNAL_ERROR, "The health check failed.") from None
+    if report is None:
+        log.info("health_scan.unavailable", scan_id=str(target.scan_id), cause="no_entry")
+        return _settled(target, UNAVAILABLE)
+    # 7. trust, records first, then the store
+    hard_gates = frozenset(c.check_id for c in request.checks if c.hard_gate)
+    checked = check_report(report, request, defs_hard_gates=hard_gates)
+    if isinstance(checked, str):
+        log.info("health_scan.untrusted", scan_id=str(target.scan_id), check=checked)
+        await _salvage(ctx, target, report, started)
+        raise _fail(ctx, target, ErrorCode.INTERNAL_ERROR, "The health report was not trusted.")
+    cost = await _insert_records(ctx, target, list(checked.agent_runs), started)
+    trusted: HealthReport = checked
+
+    async def persist(terminal: TenantUnitOfWork) -> None:
+        stored = await store_report(
+            terminal, target, trusted, digest=digest, cost_usd=cost, found=found, mirror=mirror
+        )
+        log.info(
+            "health_scan.stored",
+            scan_id=str(target.scan_id),
+            job_run_id=str(ctx.job_run_id),
+            band=trusted.band,
+            written=stored,
         )
 
-    log.info(
-        "health_scan.unavailable",
-        scan_id=str(scan_id),
-        job_run_id=str(ctx.job_run_id),
-        target="draft" if version is not None else "snapshot",
-    )
     return Outcome(
         "succeeded",
-        {"status": UNAVAILABLE, "scan_id": str(scan_id)},
+        {"status": SUCCEEDED, "scan_id": str(target.scan_id)},
         zero_reservation=True,
         persist=persist,
     )

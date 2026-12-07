@@ -725,6 +725,7 @@ def test_error_codes_per_d2() -> None:
                 "size_chart_read_create": (E.FACT_LEVEL_INVALID,),  # SI12: a variant
                 "products_category_suggest": (E.FACT_LEVEL_INVALID,),  # SI14: a variant
                 "imports_column_map_confirm": (E.IMPORT_FAILED,),  # SI14: required columns
+                "listing_health_scans_create": (E.BATCH_TOO_LARGE,),  # v2-3: over 200 targets
                 # V1.1: a variant; a colour style or a standalone holding a barcode
                 "products_size_run_create": (E.FACT_LEVEL_INVALID, E.VARIATION_INVALID),
                 "imports_sheet_read": (E.IMPORT_FAILED,),  # v2-2: the reader's file report

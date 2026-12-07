@@ -50,15 +50,25 @@ def test_long_field_key_stays_within_400() -> None:
     assert len(key) <= 400
 
 
-def test_issue_sources_exclude_v2_until_v2_3() -> None:
-    """V2 (v2-0 CODE-PLAN T4): 3.0.0 adds `ErrorSource` `health` and `monitor`, and 0042 lets
-    `listing_issues.source` hold them, but no code path writes a health or monitoring issue before
-    v2-3 wires the Inbox mirror. The service's own allow-list stays the five V1 sources."""
-    from app.services.issues import ISSUE_SOURCES
+def test_issue_sources_v2_3() -> None:
+    """V2 (v2-3 T15; replaces v2-0's `test_issue_sources_exclude_v2_until_v2_3`): the Inbox
+    mirror writes source `health` (and re-scans may reclassify it); `monitor` waits for v2-4."""
+    from app.services.issues import ISSUE_SOURCES, RECLASSIFIED_SOURCES
     from mkos_schemas.enums import ErrorSource
 
     assert (
-        frozenset({"schema", "rules_engine", "vision_model", "amazon_adapter", "flipkart_adapter"})
+        frozenset(
+            {
+                "schema",
+                "rules_engine",
+                "vision_model",
+                "amazon_adapter",
+                "flipkart_adapter",
+                "health",
+            }
+        )
         == ISSUE_SOURCES
     )
-    assert {ErrorSource.HEALTH.value, ErrorSource.MONITOR.value}.isdisjoint(ISSUE_SOURCES)
+    assert ErrorSource.HEALTH.value in ISSUE_SOURCES
+    assert ErrorSource.MONITOR.value not in ISSUE_SOURCES
+    assert ErrorSource.HEALTH.value in RECLASSIFIED_SOURCES

@@ -1,8 +1,11 @@
-"""V2 (v2-0 CODE-PLAN T19, B2): the v2-0 bodies of `health_scan` and `monitor_pass`, with the
-unit of work faked. The scan body only reads in its own unit of work and succeeds with a `persist`
-that inserts its one `unavailable` row through `add_finished` (in the wrapper's fenced terminal
-transaction); it never calls the pipeline, never reserves budget, and never updates a row; a bad
-payload fails the job, never retried; a replay returns the same outcome."""
+"""V2 (v2-0 CODE-PLAN T19, B2; v2-3 T18): the bodies of `health_scan` and `monitor_pass`, with the
+unit of work faked. With Listing Health off for the job's tenant (the default) the scan body only
+reads in its own unit of work and succeeds with a `persist` that inserts its one `unavailable` row
+through `add_finished` (in the wrapper's fenced terminal transaction); it never calls the
+pipeline, never reserves budget, and never updates a row; a bad payload fails the job, never
+retried; a replay returns the same outcome. v2-3 replaced the v2-0 "no seam" pin: the body now
+reaches the pipeline only through `health_seam` (the switch-on paths are
+`tests/integration/test_health_scan_job.py`)."""
 
 from __future__ import annotations
 
@@ -36,13 +39,22 @@ class _Scans:
         self.added.setdefault(scan_id, kw)  # ON CONFLICT (id) DO NOTHING
         return scan_id
 
+    async def get(self, scan_id: UUID) -> Any:
+        return self.added.get(scan_id)
+
     def __getattr__(self, name: str) -> Any:  # any other call (an update) is a bug
         raise AssertionError(f"the v2-0 scan body called health_scans.{name}")
 
 
 class _NoWrite:
-    """The body's own unit of work: any scan call there writes outside the fenced terminal
-    transaction (v2-0c round 1, R1-2)."""
+    """The body's own unit of work: any scan call there but the replay read writes outside the
+    fenced terminal transaction (v2-0c round 1, R1-2)."""
+
+    def __init__(self, scans: _Scans) -> None:
+        self._scans = scans
+
+    async def get(self, scan_id: UUID) -> Any:
+        return SimpleNamespace(status="unavailable") if scan_id in self._scans.added else None
 
     def __getattr__(self, name: str) -> Any:
         raise AssertionError(f"the scan body called health_scans.{name} outside persist")
@@ -55,8 +67,15 @@ class _World:
 
     async def persist(self, outcome: Any) -> None:
         """Run the outcome's `persist` as the wrapper's terminal transaction does."""
-        assert outcome.persist is not None
-        await outcome.persist(SimpleNamespace(health_scans=self.scans))
+        if outcome.persist is None:  # a replay: the row is already the outcome
+            return
+
+        @asynccontextmanager
+        async def savepoint() -> AsyncIterator[None]:
+            yield
+
+        session = SimpleNamespace(begin_nested=savepoint)
+        await outcome.persist(SimpleNamespace(health_scans=self.scans, session=session))
 
     @asynccontextmanager
     async def uow(self, tenant_id: UUID) -> AsyncIterator[Any]:
@@ -68,13 +87,19 @@ class _World:
             return job
 
         yield SimpleNamespace(
-            job_runs=SimpleNamespace(get_by_id=get_by_id), health_scans=_NoWrite()
+            job_runs=SimpleNamespace(get_by_id=get_by_id), health_scans=_NoWrite(self.scans)
         )
 
 
 def _job(scan_id: UUID, **kw: Any) -> Any:
     return SimpleNamespace(
-        **{"entity_type": "health_scan", "entity_id": scan_id, "listing_id": LISTING, **kw}
+        **{
+            "entity_type": "health_scan",
+            "entity_id": scan_id,
+            "listing_id": LISTING,
+            "started_at": None,
+            **kw,
+        }
     )
 
 
@@ -199,9 +224,9 @@ async def test_monitor_pass_is_unavailable_and_writes_nothing(world: _World) -> 
     assert world.scans.added == {}
 
 
-def test_bodies_never_reach_the_pipeline_or_the_budget() -> None:
-    """B2: no seam call and no reservation in v2-0. (The seam module `health_seam` arrives with
-    the M1-02 PR; the scan body names neither it nor the pipeline nor the budget.)"""
+def test_body_reaches_the_pipeline_only_through_the_seam() -> None:
+    """v2-3 T18 (replaces v2-0's "never reach the pipeline or the budget" pin): the scan body
+    calls the engine only through `health_seam`, never `mkos_pipeline` itself."""
     tree = ast.parse(Path(inspect.getfile(health_jobs)).read_text(encoding="utf-8"))
     modules = {node.module or "" for node in ast.walk(tree) if isinstance(node, ast.ImportFrom)} | {
         alias.name
@@ -209,11 +234,8 @@ def test_bodies_never_reach_the_pipeline_or_the_budget() -> None:
         if isinstance(node, ast.Import)
         for alias in node.names
     }
-    assert not any(
-        m.startswith(("mkos_pipeline", "app.workers.health_seam", "app.workers.budget"))
-        or m.endswith("_seam")
-        for m in modules
-    ), modules
+    assert not any(m.startswith("mkos_pipeline") for m in modules), modules
+    assert "app.workers" in modules  # `from app.workers import health_seam`
 
 
 def test_both_kinds_are_registered() -> None:
