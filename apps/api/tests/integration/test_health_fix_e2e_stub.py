@@ -211,6 +211,8 @@ async def test_a_fix_the_marketplace_never_shows_is_verify_failed_after_the_wind
     source, _code, severity, status, key = rows[0]
     assert (source, severity, status) == ("health", "warning", "open")
     assert key.endswith(f"|fix:{fix_id}")
+    got = await api.get(f"/api/v1/listing-health/fixes/{fix_id}", headers=_read(pub))
+    assert got.status_code == 200 and got.json()["verify_failed_reason"] == "not_live"
     # B7: a later manual scan of the listing (its mirror closes only `check:` rows) keeps it open
     await _scan_listing(api, pub, made.listing_id)
     assert (

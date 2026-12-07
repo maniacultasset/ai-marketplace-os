@@ -4669,6 +4669,22 @@
             ],
             "title": "Verified At"
           },
+          "verify_failed_reason": {
+            "anyOf": [
+              {
+                "enum": [
+                  "not_live",
+                  "superseded"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Set only when `state` is `verify_failed`: `not_live` when the marketplace did not show the fix in its window (an Inbox warning is open for it); `superseded` when a later edit was approved and published over it (not a marketplace failure).",
+            "title": "Verify Failed Reason"
+          },
           "verify_scan_id": {
             "anyOf": [
               {

@@ -4773,6 +4773,11 @@ export interface components {
             state: "proposed" | "approved" | "rejected" | "published" | "verified_live" | "verify_failed";
             /** Verified At */
             verified_at?: string | null;
+            /**
+             * Verify Failed Reason
+             * @description Set only when `state` is `verify_failed`: `not_live` when the marketplace did not show the fix in its window (an Inbox warning is open for it); `superseded` when a later edit was approved and published over it (not a marketplace failure).
+             */
+            verify_failed_reason?: ("not_live" | "superseded") | null;
             /** Verify Scan Id */
             verify_scan_id?: string | null;
             /** Verify Score */

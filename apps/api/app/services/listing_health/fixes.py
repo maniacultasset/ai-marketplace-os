@@ -13,7 +13,15 @@ row along with the version (the guard trigger refuses any other move):
   version is `rejected`, which frees the listing for the next fix;
 - `reconcile` (lazily before a fix request, a fix read and a sync; eagerly after a new current
   version, CD9): an open drafted fix whose version is no longer current is `rejected`
-  (superseded, D14); a `published` fix past its window is `verify_failed` (B8).
+  (superseded, D14); a `published` fix whose version is no longer the listing's published version
+  (a later edit was approved and published over it) is closed at once with no Inbox row and no
+  live match (`health_fix.superseded_after_publish`; its read says `superseded`); a `published`
+  fix past its window is `verify_failed` (B8).
+
+The supersede-after-publish close ends in `verify_failed`: the 0042 guard trigger allows only
+`published -> verified_live|verify_failed`, and a `superseded` end state would need a migration
+(DEVIATIONS). The reads tell the two apart by the fix's Inbox warning: a fix the marketplace did
+not show has one (`not_live`); a fix moved off by a later publish has none (`superseded`).
 
 With no fix row each hook makes one indexed read and writes nothing. None of them reads the
 Listing Health switch: a fix that exists keeps moving with its version (AC17).
@@ -131,6 +139,18 @@ async def reconcile(uow: TenantUnitOfWork, listing: Any, *, now: datetime | None
         ):
             log.info("health_fix.superseded", fix_id=str(fix.id))
         return
+    published = listing.published_version_id
+    if fix.state == "published" and drafted is not None and published not in (None, drafted):
+        if await uow.optimization_versions.move(
+            fix.id, from_states=["published"], to="verify_failed", at=at
+        ):
+            log.info(
+                "health_fix.superseded_after_publish",
+                fix_id=str(fix.id),
+                listing_id=str(listing.id),
+                published_version_id=str(published),
+            )
+        return
     expired = (
         fix.state == "published"
         and fix.published_at is not None
@@ -200,6 +220,19 @@ async def _score(uow: TenantUnitOfWork, scan_id: uuid.UUID | None) -> Any:
     return None if scan is None else scan.score
 
 
+async def _failed_reason(uow: TenantUnitOfWork, fix: Any) -> str | None:
+    """`verify_failed` only: `not_live` when the fix wrote its Inbox warning (the marketplace did
+    not show it), else `superseded` (a later published version moved it off, module docstring)."""
+    if fix.state != "verify_failed":
+        return None
+    from mkos_schemas.codes import ErrorCode
+
+    warned = await uow.listing_issues.has_key_suffix(
+        fix.listing_id, ErrorCode.FIX_VERIFY_FAILED.value, f"|fix:{fix.id}"
+    )
+    return "not_live" if warned else "superseded"
+
+
 async def fix_view(uow: TenantUnitOfWork, fix: Any) -> dict[str, Any]:
     """T32: one fix as `HealthFixOut` reads it (scores from its three scans; the job from the
     drafted version, else the listing's live generate job)."""
@@ -230,6 +263,7 @@ async def fix_view(uow: TenantUnitOfWork, fix: Any) -> dict[str, Any]:
         "approved_at": fix.approved_at,
         "published_at": fix.published_at,
         "verified_at": fix.verified_at,
+        "verify_failed_reason": await _failed_reason(uow, fix),
     }
 
 

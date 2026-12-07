@@ -547,6 +547,21 @@ class ListingIssueRepository(TenantScopedRepository[ListingIssue]):
         )
         return {(str(f), str(c)) for f, c in (await self.db.execute(stmt)).all()}
 
+    async def has_key_suffix(self, listing_id: uuid.UUID, code: str, suffix: str) -> bool:
+        """Whether the listing ever had a row (open or closed) of `code` whose dedupe key ends with
+        `suffix` (v2-5: a fix's `FIX_VERIFY_FAILED` warning, `...|fix:<id>`)."""
+        stmt = (
+            self._select()
+            .where(
+                ListingIssue.listing_id == listing_id,
+                ListingIssue.error_code == code,
+                ListingIssue.dedupe_key.endswith(suffix, autoescape=True),
+            )
+            .with_only_columns(ListingIssue.id)
+            .limit(1)
+        )
+        return (await self.db.execute(stmt)).first() is not None
+
     async def open_row(self, listing_id: uuid.UUID, key: str) -> ListingIssue | None:
         """The listing's open row with this key (`li_one_open`: at most one)."""
         stmt = self._select().where(
