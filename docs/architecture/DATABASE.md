@@ -2431,6 +2431,35 @@ marketplace_account_id, seller_sku, fetched_at DESC)`, `(tenant_id, listing_id, 
 `(tenant_id, content_digest)`. `app_rw`: SELECT, INSERT only. The read roles see every column but
 the five jsonb ones (seller and marketplace text).
 
+Written by v2-1 (Week 1: the status sync, `origin = status_sync`, for a tenant
+`LISTING_HEALTH_ENABLED` is on for; `app.services.listing_snapshots`):
+- `content` is template-free: `{title, bullets[], description, backend_terms, brand,
+  product_type}`, read from fixed marketplace attribute names (Amazon `item_name`, `bullet_point`,
+  `product_description`, `generic_keyword`, `brand`; the value for the marketplace), NFC and
+  trimmed, a blank as null. `attributes` keeps the marketplace's raw attribute object. Every
+  string loses NUL; each jsonb column's compact text is cut to 896 KiB (a margin under the
+  1 MiB CHECK): `attributes` and `content` drop their largest keys, `issues` and `offers` their
+  trailing entries. `offers` keeps this marketplace's entries only; `issues` keeps at most 100,
+  each `{code, severity, categories, attributeNames, enforcement_actions, exemption, message}`
+  with the message scrubbed of session tokens and cut to 1,000 characters.
+- `content_digest` = sha256 of the canonical JSON (sorted keys, NFC, trimmed strings, compact) of
+  `{content, attributes}` with the offer and stock attributes left out. A title or attribute
+  change moves it; price, stock, statuses, issues and fetch time do not, and a template change
+  never does (attributes map to Kuinn paths only when a health listing is built).
+- `suppressed_signal`, in priority order: `search_suppressed` (an issue enforcing
+  `SEARCH_SUPPRESSED`), `listing_suppressed` (enforcing `LISTING_SUPPRESSED`),
+  `buyable_not_discoverable` (BUYABLE without DISCOVERABLE). An `EXEMPT` or
+  `EXEMPT_UNTIL_EXPIRY_DATE` exemption cancels an enforcement; out of stock is not suppression.
+  `listings.status` and `marketplace_state` are unchanged by it.
+- Write rule: a new row only when the SKU has none, or its digest, statuses, `suppressed`, set of
+  issue codes or B2C price changed, or its latest row is more than 24 h old. `changes` is null on
+  a SKU's first row, else `{content_paths[], statuses{from,to}, suppressed{from,to},
+  issues_added[], issues_cleared[], price{from,to}}` with unchanged parts left out.
+- A snapshot never fails the sync: the rows are inserted in a SAVEPOINT after the sync's own
+  writes, retried one by one, and a row that still fails is counted and logged
+  (`snapshot.write_failed`, counts only). A cross-tenant guard error still fails the job.
+- Append-only, no prune until v2-4 (retention table above).
+
 #### `health_scans` (tenant, append-only) — 0042/05
 One finished scan, of a Kuinn draft (`listing_version_id` with its `listing_id`; FK `(listing_id,
 listing_version_id)` → `listing_versions (listing_id, id)`) or of a snapshot (`snapshot_id`,

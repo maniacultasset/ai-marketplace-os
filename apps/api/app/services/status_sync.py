@@ -36,6 +36,8 @@ from typing import Final, Literal
 from mkos_schemas.enums import ErrorClass, Severity
 from mkos_schemas.errors import ErrorItem
 
+from app.adapters.snapshots import SnapshotRead
+
 MAX_POLLS: Final = 9
 DELTAS: Final[tuple[timedelta, ...]] = (
     timedelta(minutes=2),
@@ -109,6 +111,8 @@ class ItemRead:
     not_buyable: bool = False
     # SI13: the product type the marketplace files the item under (the reassignment signal)
     product_type: str | None = None
+    # v2-1 T19: the listing snapshot, only when the job asked for one; the decision ignores it
+    snapshot: SnapshotRead | None = None
 
 
 @dataclass(frozen=True, slots=True)

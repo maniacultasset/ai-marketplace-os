@@ -72,6 +72,7 @@ from app.adapters.amazon.mapping import (
     seller_paths,
 )
 from app.adapters.amazon.precheck import PrecheckResult
+from app.adapters.amazon.snapshot import normalise_item
 from app.adapters.base import (
     AdapterError,
     AdapterItem,
@@ -92,6 +93,7 @@ from app.adapters.base import (
     party_secrets,
 )
 from app.adapters.error_map import ErrorMapper, ListingRead, fold_read_issue, read_issue
+from app.adapters.snapshots import SnapshotRead
 from app.core.logging import get_logger
 
 log = get_logger(__name__)
@@ -690,9 +692,16 @@ class AmazonAdapter(MarketplaceAdapter):
         )
 
     async def get_listing(
-        self, seller_sku: str, *, listing_id: UUID | None = None
+        self, seller_sku: str, *, listing_id: UUID | None = None, with_snapshot: bool = False
     ) -> ListingResult:
-        response = await self._client.get(seller_sku)
+        """The V1 read. `with_snapshot` (v2-1 T16; D3) is the worker's decision (this adapter reads
+        no setting): the GET then asks for offers too, and the reply's snapshot rides on the
+        result (None when the normaliser cannot read it). The status mapping is the same either
+        way; without it the request and the result are exactly today's."""
+        if with_snapshot:
+            response = await self._client.get(seller_sku, offers=True)
+        else:
+            response = await self._client.get(seller_sku)
         if response.status == 404:
             raise ListingNotFound(seller_sku)
         if response.status != 200:
@@ -742,7 +751,25 @@ class AmazonAdapter(MarketplaceAdapter):
             raw_response_digest=hashlib.sha256(response.raw).hexdigest(),
             not_buyable=not_buyable,
             product_type=_read_product_type(summary),
+            snapshot=self._snapshot(response.json, listing_id) if with_snapshot else None,
         )
+
+    def _snapshot(self, body: Any, listing_id: UUID | None) -> SnapshotRead | None:
+        """The reply's snapshot (v2-1 T16). The normaliser is total; should it raise anyway, the
+        snapshot is None and one warning names the listing id and the error class (never the
+        SKU, and never the error text, which can carry the body), so no snapshot error changes the V1 read (R1-1).
+        """
+        try:
+            return normalise_item(
+                body, marketplace_id=self._marketplace_id, secrets=self._client.used_secrets()
+            )
+        except Exception as exc:  # logged; the V1 read must stand (R1-1)
+            log.warning(
+                "snapshot.normalise_failed",
+                listing_id=str(listing_id) if listing_id else None,
+                error=type(exc).__name__,
+            )
+            return None
 
     def _read_fields(
         self, paths: Sequence[str], issues: Sequence[Any], index: Mapping[str, tuple[str, ...]]

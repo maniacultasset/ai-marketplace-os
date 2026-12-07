@@ -251,3 +251,51 @@ async def test_amazon_used_secrets() -> None:
     await client.get("SKU-1")
     assert tokens.refreshes == 1
     assert client.used_secrets() == [first, tokens.token]
+
+
+# ---- v2-1 Week 1 (T3, T9; AC4; D3): the snapshot read asks for offers too ----
+
+
+def test_snapshot_included_data_is_the_v1_set_plus_offers() -> None:
+    """T3: the snapshot read adds `offers` to the V1 set and nothing else (D3: no
+    fulfillmentAvailability); the V1 constant stays as it is."""
+    from app.adapters.amazon import constants as c
+    from app.adapters.amazon.client import GET_INCLUDED
+
+    assert GET_INCLUDED == "summaries,attributes,issues"
+    assert c.LISTINGS_INCLUDED_SNAPSHOT == "summaries,attributes,issues,offers"
+    assert c.LISTINGS_INCLUDED_SNAPSHOT == GET_INCLUDED + ",offers"
+
+
+V1_GET_RAW = (
+    "/listings/2021-08-01/items/A1FAKESELLER/SKU-1"
+    "?marketplaceIds=A21TJRUUN4KGV&includedData=summaries%2Cattributes%2Cissues"
+)
+
+
+def _raw(call: dict[str, Any]) -> str:
+    return f"{call['raw_path']}?{call['query']}"
+
+
+async def test_get_default_raw_path_is_byte_identical_to_v1() -> None:
+    """T9 test 1 (proof 1): the plain GET's request is today's, byte for byte."""
+    app = build_fake()
+    client = spapi_client(app)
+    await client.get("SKU-1")
+    await client.get("SKU-1", offers=False)
+    assert [(c["method"], _raw(c)) for c in _calls(app)] == [("GET", V1_GET_RAW)] * 2
+
+
+async def test_get_with_offers_adds_offers_to_included_data() -> None:
+    app = build_fake()
+    await spapi_client(app).get("SKU-1", offers=True)
+    (call,) = _calls(app)
+    assert _raw(call) == V1_GET_RAW + "%2Coffers"
+
+
+async def test_get_with_and_without_offers_count_on_the_get_op() -> None:
+    app = build_fake()
+    client = spapi_client(app)
+    await client.get("SKU-1")
+    await client.get("SKU-1", offers=True)
+    assert client._limiter.calls == ["get", "get"]

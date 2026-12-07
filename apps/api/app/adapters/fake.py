@@ -286,7 +286,7 @@ class FakeAdapter(MarketplaceAdapter):
     # ---- the interface ----
 
     async def get_listing(
-        self, seller_sku: str, *, listing_id: UUID | None = None
+        self, seller_sku: str, *, listing_id: UUID | None = None, with_snapshot: bool = False
     ) -> ListingResult:
         forced = self.read_states.get(seller_sku)
         if seller_sku not in self._store or forced == "gone":

@@ -1,0 +1,341 @@
+"""The Amazon listing normaliser (v2-1 T14; AC6; B2, B7, D4; SPF 2.1-2.2).
+
+`normalise_item` turns one getListingsItem body, or one searchListingsItems `items[]` element
+(the same shape), into the neutral `SnapshotRead`. It is total: any input gives a
+`SnapshotRead`, or None when there is no SKU, and it never raises.
+
+- Summary: the first one for this marketplace; `statuses` keeps BUYABLE and DISCOVERABLE only.
+- Suppressed (D4, in this order): an issue enforcing `SEARCH_SUPPRESSED`, then one enforcing
+  `LISTING_SUPPRESSED`, then BUYABLE without DISCOVERABLE. An `EXEMPT` or
+  `EXEMPT_UNTIL_EXPIRY_DATE` exemption cancels an enforcement. Not buyable alone (out of stock)
+  is not suppression.
+- Issues: at most 100, each `{code, severity, categories, attributeNames, enforcement_actions,
+  exemption, message}`, the message scrubbed of this session's tokens and cut to 1,000 chars.
+- Offers: this marketplace's only, each `{marketplaceId, offerType, price{currencyCode,
+  amount}}`, the amount a decimal string (dropped when not a finite number); `price` is the B2C
+  INR amount.
+- `content` (B2) from `item_name`, `bullet_point`, `product_description`, `generic_keyword` and
+  `brand`: the value for this marketplace (or one naming none), NFC, trimmed, blank -> None.
+- Every string loses NUL (jsonb refuses it) and lone surrogates; non-finite numbers become null,
+  and so does a container nested deeper than `MAX_DEPTH` (no RecursionError on deep bodies).
+- Each jsonb column fits `SNAPSHOT_COLUMN_MAX_TEXT`: `attributes` and `content` drop their
+  largest keys, `issues` and `offers` their trailing entries, and the column is named in
+  `truncated`.
+"""
+
+from __future__ import annotations
+
+import json
+import math
+import re
+import unicodedata
+from collections.abc import Mapping, Sequence
+from decimal import Decimal, InvalidOperation
+from typing import Any, Final
+
+from app.adapters.amazon import constants as c
+from app.adapters.error_map import scrub
+from app.adapters.snapshots import SNAPSHOT_COLUMN_MAX_TEXT, SnapshotRead, SuppressedSignal
+
+__all__ = ["MAX_DEPTH", "MAX_ISSUES", "MAX_ISSUE_MESSAGE", "normalise_item", "offer_price"]
+
+MAX_ISSUES: Final = 100
+MAX_ISSUE_MESSAGE: Final = 1_000
+MAX_ASIN: Final = 64
+# nested containers `_clean` keeps; a deeper value becomes null (R1-1: never a RecursionError)
+MAX_DEPTH: Final = 64
+# the same rule as the adapter's `PRODUCT_TYPE_READ` (SI13)
+PRODUCT_TYPE_READ: Final = re.compile(r"[A-Z0-9_]{1,64}", re.ASCII)
+SEARCH_SUPPRESSED: Final = "SEARCH_SUPPRESSED"
+LISTING_SUPPRESSED: Final = "LISTING_SUPPRESSED"
+EXEMPTIONS: Final = frozenset({"EXEMPT", "EXEMPT_UNTIL_EXPIRY_DATE"})
+OFFER_TYPE_B2C: Final = "B2C"
+# B2: the offer and stock attributes stay in `attributes` but out of the digest
+NOT_CONTENT: Final = frozenset({c.OFFER_ATTRIBUTE, "fulfillment_availability"})
+STATUSES: Final = (c.BUYABLE, c.DISCOVERABLE)
+
+
+def normalise_item(
+    item: Any, *, marketplace_id: str, secrets: Sequence[str]
+) -> SnapshotRead | None:
+    """One Amazon item as a `SnapshotRead` (module docstring); None when it names no SKU.
+    `secrets` (the client's `used_secrets()`) has no default, so no caller can forget it."""
+    if not isinstance(item, Mapping):
+        return None
+    sku = item.get("sku")
+    if not isinstance(sku, str) or not _text(sku).strip():
+        return None
+    summary = _summary(item.get("summaries"), marketplace_id)
+    statuses = _statuses(summary.get("status"))
+    raw_issues = [i for i in _list(item.get("issues")) if isinstance(i, Mapping)]
+    issues = [_issue(i, secrets) for i in raw_issues[:MAX_ISSUES]]
+    signal = _signal(raw_issues, statuses)
+    offers = [
+        _offer(o)
+        for o in _list(item.get("offers"))
+        if isinstance(o, Mapping) and o.get("marketplaceId") == marketplace_id
+    ]
+    attributes = _clean(item.get("attributes"))
+    if not isinstance(attributes, dict):
+        attributes = {}
+    product_type = _product_type(summary.get("productType"))
+    content = _content(attributes, marketplace_id, product_type)
+    truncated: list[str] = []
+    attributes = _fit_mapping(attributes, "attributes", truncated)
+    issues = _fit_list(issues, "issues", truncated)
+    offers = _fit_list(offers, "offers", truncated)
+    content = _fit_content(content, truncated)
+    asin = summary.get("asin")
+    return SnapshotRead(
+        seller_sku=_text(sku),
+        asin=_text(asin)[:MAX_ASIN] or None if isinstance(asin, str) else None,
+        product_type=product_type,
+        statuses=statuses,
+        suppressed=signal is not None,
+        suppressed_signal=signal,
+        attributes=attributes,
+        issues=issues,
+        offers=offers,
+        price=_price(offers),
+        content=content,
+        digest_basis={
+            "content": content,
+            "attributes": {k: v for k, v in attributes.items() if k not in NOT_CONTENT},
+        },
+        truncated=tuple(truncated),
+    )
+
+
+def offer_price(offers: Any) -> Decimal | None:
+    """The B2C INR price of stored offers (a `listing_snapshots.offers` value), as
+    `normalise_item` picks it; None for anything else. Never raises."""
+    return _price([_offer(o) for o in _list(offers) if isinstance(o, Mapping)])
+
+
+# ---- reading ----
+
+
+def _list(value: Any) -> list[Any]:
+    return list(value) if isinstance(value, list) else []
+
+
+def _summary(value: Any, marketplace_id: str) -> Mapping[str, Any]:
+    for summary in _list(value):
+        if isinstance(summary, Mapping) and summary.get("marketplaceId") == marketplace_id:
+            return summary
+    return {}
+
+
+def _statuses(value: Any) -> tuple[str, ...]:
+    seen = {s for s in _list(value) if isinstance(s, str)}
+    return tuple(s for s in STATUSES if s in seen)
+
+
+def _product_type(value: Any) -> str | None:
+    return value if isinstance(value, str) and PRODUCT_TYPE_READ.fullmatch(value) else None
+
+
+def _enforcement(issue: Mapping[str, Any]) -> tuple[list[str], str | None]:
+    """The issue's enforcement actions and exemption status (none: `[]`, None)."""
+    enforcements = issue.get("enforcements")
+    if not isinstance(enforcements, Mapping):
+        return [], None
+    actions = [
+        _text(a["action"])
+        for a in _list(enforcements.get("actions"))
+        if isinstance(a, Mapping) and isinstance(a.get("action"), str)
+    ]
+    exemption = enforcements.get("exemption")
+    status = exemption.get("status") if isinstance(exemption, Mapping) else None
+    return actions, _text(status) if isinstance(status, str) else None
+
+
+def _signal(issues: Sequence[Mapping[str, Any]], statuses: tuple[str, ...]) -> SuppressedSignal | None:  # fmt: skip
+    """D4: the first suppression signal that applies, in priority order."""
+    enforced: set[str] = set()
+    for issue in issues:
+        actions, exemption = _enforcement(issue)
+        if exemption not in EXEMPTIONS:
+            enforced.update(actions)
+    if SEARCH_SUPPRESSED in enforced:
+        return "search_suppressed"
+    if LISTING_SUPPRESSED in enforced:
+        return "listing_suppressed"
+    if c.BUYABLE in statuses and c.DISCOVERABLE not in statuses:
+        return "buyable_not_discoverable"
+    return None
+
+
+def _names(value: Any) -> list[str]:
+    return [_text(n) for n in _list(value) if isinstance(n, str)]
+
+
+def _opt_text(value: Any) -> str | None:
+    return _text(value) if isinstance(value, str) else None
+
+
+def _issue(issue: Mapping[str, Any], secrets: Sequence[str]) -> dict[str, Any]:
+    actions, exemption = _enforcement(issue)
+    message = issue.get("message")
+    text = scrub(_text(message), secrets) if isinstance(message, str) else ""
+    return {
+        "code": _opt_text(issue.get("code")),
+        "severity": _opt_text(issue.get("severity")),
+        "categories": _names(issue.get("categories")),
+        "attributeNames": _names(issue.get("attributeNames")),
+        "enforcement_actions": actions,
+        "exemption": exemption,
+        "message": text[:MAX_ISSUE_MESSAGE],
+    }
+
+
+def _amount(value: Any) -> str | None:
+    """A price amount as a decimal string; None unless a finite, non-negative number."""
+    if isinstance(value, bool) or not isinstance(value, str | int | float):
+        return None
+    if isinstance(value, float) and not math.isfinite(value):
+        return None
+    try:
+        number = Decimal(str(value).strip())
+    except InvalidOperation:
+        return None
+    if not number.is_finite() or number < 0:
+        return None
+    return format(number, "f")
+
+
+def _offer(offer: Mapping[str, Any]) -> dict[str, Any]:
+    raw = offer.get("price")
+    price: dict[str, Any] = {}
+    if isinstance(raw, Mapping):
+        price["currencyCode"] = _opt_text(raw.get("currencyCode"))
+        amount = _amount(raw.get("amount"))
+        if amount is not None:
+            price["amount"] = amount
+    return {
+        "marketplaceId": _opt_text(offer.get("marketplaceId")),
+        "offerType": _opt_text(offer.get("offerType")),
+        "price": price,
+    }
+
+
+def _price(offers: Sequence[Mapping[str, Any]]) -> Decimal | None:
+    for offer in offers:
+        price = offer.get("price") or {}
+        if (
+            offer.get("offerType") == OFFER_TYPE_B2C
+            and price.get("currencyCode") == c.CURRENCY
+            and "amount" in price
+        ):
+            return Decimal(price["amount"])
+    return None
+
+
+def _values(attributes: Mapping[str, Any], name: str, marketplace_id: str) -> list[str]:
+    """The cleaned text values of one attribute for this marketplace (or naming none)."""
+    out: list[str] = []
+    for entry in _list(attributes.get(name)):
+        if not isinstance(entry, Mapping):
+            continue
+        market = entry.get("marketplace_id")
+        if market is not None and market != marketplace_id:
+            continue
+        value = entry.get("value")
+        if isinstance(value, str):
+            text = unicodedata.normalize("NFC", value).strip()
+            if text:
+                out.append(text)
+    return out
+
+
+def _content(
+    attributes: Mapping[str, Any], marketplace_id: str, product_type: str | None
+) -> dict[str, Any]:
+    def first(name: str) -> str | None:
+        found = _values(attributes, name, marketplace_id)
+        return found[0] if found else None
+
+    return {
+        "title": first(c.CONTENT_FIELDS["content.title"]),
+        "bullets": _values(attributes, c.CONTENT_FIELDS["content.bullets"], marketplace_id),
+        "description": first(c.CONTENT_FIELDS["content.description"]),
+        "backend_terms": first(c.KEYWORD_ATTRIBUTE),
+        "brand": first(c.BRAND_ATTRIBUTE),
+        "product_type": product_type,
+    }
+
+
+# ---- cleaning and size ----
+
+
+def _text(value: str) -> str:
+    """NUL removed (jsonb refuses it) and lone surrogates replaced (not valid UTF-8)."""
+    return value.replace("\x00", "").encode("utf-8", "replace").decode("utf-8")
+
+
+def _clean(value: Any, depth: int = 1) -> Any:
+    """Any JSON-like value as one jsonb accepts: clean text, finite numbers, string keys. A
+    container nested deeper than `MAX_DEPTH` becomes null, so no body can recurse past the
+    interpreter's limit (here, in `_size` or in the jsonb encoder)."""
+    if isinstance(value, str):
+        return _text(value)
+    if value is None or isinstance(value, bool | int):
+        return value
+    if isinstance(value, float):
+        return value if math.isfinite(value) else None
+    if not isinstance(value, Mapping | list | tuple) or depth > MAX_DEPTH:
+        return None
+    if isinstance(value, Mapping):
+        return {_text(str(k)): _clean(v, depth + 1) for k, v in value.items()}
+    return [_clean(v, depth + 1) for v in value]
+
+
+def _size(value: Any) -> int:
+    text = json.dumps(value, separators=(",", ":"), ensure_ascii=False)
+    return len(text.encode("utf-8"))
+
+
+def _fit_mapping(value: dict[str, Any], column: str, truncated: list[str]) -> dict[str, Any]:
+    """Drop the largest keys until the column fits. The compact text of an object is exactly
+    2 bytes of braces, each `"key":value` entry, and a comma between two entries, so the size is
+    kept as a running total instead of re-serialising the column per key."""
+    if _size(value) <= SNAPSHOT_COLUMN_MAX_TEXT:
+        return value
+    entries = {k: _size({k: v}) - 2 for k, v in value.items()}
+    total = 2 + sum(entries.values()) + max(len(entries) - 1, 0)
+    out = dict(value)
+    for key in sorted(entries, key=lambda k: (-entries[k], k)):
+        del out[key]
+        total -= entries[key] + (1 if out else 0)
+        if total <= SNAPSHOT_COLUMN_MAX_TEXT:
+            break
+    truncated.append(column)
+    return out
+
+
+def _fit_list(value: list[Any], column: str, truncated: list[str]) -> list[Any]:
+    """Drop trailing entries until the column fits (a running total, as `_fit_mapping`)."""
+    if _size(value) <= SNAPSHOT_COLUMN_MAX_TEXT:
+        return value
+    sizes = [_size(v) for v in value]
+    total = 2 + sum(sizes) + max(len(sizes) - 1, 0)
+    out = list(value)
+    while out and total > SNAPSHOT_COLUMN_MAX_TEXT:
+        out.pop()
+        total -= sizes[len(out)] + (1 if out else 0)
+    truncated.append(column)
+    return out
+
+
+def _fit_content(value: dict[str, Any], truncated: list[str]) -> dict[str, Any]:
+    """`content` keeps every key (its shape is fixed): the largest values become None (bullets
+    become `[]`) until it fits."""
+    if _size(value) <= SNAPSHOT_COLUMN_MAX_TEXT:
+        return value
+    out = dict(value)
+    for key in sorted(out, key=lambda k: (-_size(out[k]), k)):
+        out[key] = [] if key == "bullets" else None
+        if _size(out) <= SNAPSHOT_COLUMN_MAX_TEXT:
+            break
+    truncated.append("content")
+    return out

@@ -634,7 +634,7 @@ class FlipkartAdapter(MarketplaceAdapter):
         return None
 
     async def get_listing(
-        self, seller_sku: str, *, listing_id: UUID | None = None
+        self, seller_sku: str, *, listing_id: UUID | None = None, with_snapshot: bool = False
     ) -> ListingResult:
         response = await self._client.get([seller_sku])
         body = response.json if isinstance(response.json, dict) else {}

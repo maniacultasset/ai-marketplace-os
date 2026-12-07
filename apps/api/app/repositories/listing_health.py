@@ -2,7 +2,9 @@
 the calls v2-0 needs or its tests use. Later steps add their own (v2-1 snapshots, v2-3 scans and
 issues, v2-5 fixes).
 
-- `ListingSnapshotRepository`: `add`, `get`. Snapshots are append-only by grant.
+- `ListingSnapshotRepository`: `add`, `get`; v2-1 adds `latest_for_skus` (the newest row per SKU,
+  one `DISTINCT ON` query) and `add_many` (one multi-row INSERT). Snapshots are append-only by
+  grant.
 - `HealthScanRepository`: `add_finished`, the scan row's one write (an INSERT ... ON CONFLICT (id)
   DO NOTHING, so a replayed job writes nothing new), and `get`.
 - `HealthCheckResultRepository.add_many`, `HealthIssueRepository.add_many`.
@@ -16,11 +18,14 @@ and nothing here issues an UPDATE or DELETE on them.
 from __future__ import annotations
 
 import builtins
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
+from dataclasses import dataclass
+from datetime import datetime
 from decimal import Decimal
 from typing import Any, Final, NoReturn
 from uuid import UUID
 
+from sqlalchemy import insert, null
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 
 from app.db.guard import TENANT_INFO_KEY, CrossTenantQueryError
@@ -39,6 +44,7 @@ __all__ = [
     "HealthCheckResultRepository",
     "HealthIssueRepository",
     "HealthScanRepository",
+    "LatestSnapshot",
     "ListingSnapshotRepository",
     "OptimizationVersionRepository",
 ]
@@ -58,11 +64,92 @@ def _append_only(table: str) -> NoReturn:
     raise TypeError(f"{table} is append-only: a row is inserted once and never updated")
 
 
+@dataclass(frozen=True, slots=True)
+class LatestSnapshot:
+    """v2-1 T15/T18: the newest `listing_snapshots` row of one SKU, as the write rule (D5) and
+    `changes` read it. `price` is the row's B2C price, picked by the caller's `price_of`."""
+
+    id: UUID
+    seller_sku: str
+    content_digest: bytes
+    statuses: tuple[str, ...]
+    suppressed: bool
+    issue_codes: frozenset[str]
+    price: Decimal | None
+    fetched_at: datetime
+    content: dict[str, Any]
+    attributes: dict[str, Any]
+
+
 class ListingSnapshotRepository(TenantScopedRepository[ListingSnapshot]):
     model = ListingSnapshot
 
     async def get(self, snapshot_id: UUID) -> ListingSnapshot | None:
         return await self.get_by_id(_uuid("snapshot_id", snapshot_id))
+
+    async def latest_for_skus(
+        self,
+        account_id: UUID,
+        skus: Sequence[str],
+        *,
+        price_of: Callable[[Any], Decimal | None],
+    ) -> dict[str, LatestSnapshot]:
+        """v2-1 T18: the newest row of each SKU on the account, in one `DISTINCT ON
+        (seller_sku)` query over `ix_listing_snapshots_sku`. `price_of` reads a row's stored
+        offers (the service passes `registry.snapshot_price`), so this names no offer field."""
+        _uuid("account_id", account_id)
+        wanted = sorted({sku for sku in skus if isinstance(sku, str)})
+        if not wanted:
+            return {}
+        t = ListingSnapshot
+        stmt = (
+            self._select()
+            .where(t.marketplace_account_id == account_id, t.seller_sku.in_(wanted))
+            .order_by(t.seller_sku, t.fetched_at.desc(), t.id.desc())
+            .distinct(t.seller_sku)
+        )
+        rows = (await self.db.execute(stmt)).scalars().all()
+        return {
+            row.seller_sku: LatestSnapshot(
+                id=row.id,
+                seller_sku=row.seller_sku,
+                content_digest=bytes(row.content_digest),
+                statuses=tuple(row.statuses or ()),
+                suppressed=bool(row.suppressed),
+                issue_codes=frozenset(
+                    str(i["code"])
+                    for i in (row.issues or [])
+                    if isinstance(i, dict) and i.get("code") is not None
+                ),
+                price=price_of(row.offers),
+                fetched_at=row.fetched_at,
+                content=dict(row.content or {}),
+                attributes=dict(row.attributes or {}),
+            )
+            for row in rows
+        }
+
+    async def add_many(self, rows: Sequence[dict[str, Any]]) -> int:
+        """v2-1 T18: insert snapshot rows (column dicts without `id`, `tenant_id` or
+        `created_at`) in one INSERT, for this unit of work's tenant. A None `changes` is SQL
+        NULL, never the JSON `null` the `ck_listing_snapshots_changes` CHECK refuses."""
+        if not rows:
+            return 0
+        if self.db.info.get(TENANT_INFO_KEY) != self.tenant_id:
+            raise CrossTenantQueryError("snapshot write for another tenant's unit of work")
+        columns = {attr.key for attr in ListingSnapshot.__table__.columns}
+        refused = {"id", "tenant_id", "created_at"}
+        values: list[dict[str, Any]] = []
+        for row in rows:
+            bad = sorted(key for key in row if key not in columns or key in refused)
+            if bad:
+                raise ValueError(f"add_many refuses column(s) {bad}")
+            one = {**row, "tenant_id": self.tenant_id}
+            if one.get("changes") is None:
+                one["changes"] = null()
+            values.append(one)
+        await self.db.execute(insert(ListingSnapshot).values(values))
+        return len(values)
 
     async def update_one(self, id: UUID, /, **values: object) -> None:
         _append_only("listing_snapshots")
