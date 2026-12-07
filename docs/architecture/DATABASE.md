@@ -2551,6 +2551,23 @@ and the after-digest freeze once the fix leaves `proposed`. `app_rw` may UPDATE 
 timestamps, the after side, `after_scan_id` and `verify_scan_id`; it has no DELETE. No free-text
 column, so the read roles see the whole row.
 
+How v2-5 writes it (no schema change). A fix request inserts the `proposed` row with
+`before_digest` = sha256 of the base version's canonical `content_json`, and its
+`listing_generate` job (`mode health_fix`) drafts a `regeneration` version (parent = the base,
+`changed_paths` = the fields it changed, maker = the requester), then sets the after side once
+(`after_digest` likewise, `after_scan_id` = the re-score's `fix_verify` scan, NULL when none). The
+row moves with its version: approve (`→ approved`, after the version's approval), reject and
+reject-regenerate (`→ rejected`), an `accepted` publish outcome of that version (`→ published`),
+and a generate job that ended with no version (`→ rejected`). A drafted open fix whose version is
+no longer current (an edit, any regenerate) is `rejected` (superseded). After publish, each status
+sync records a forced `fix_verify` snapshot of the SKU; when every changed text value is live, a
+`health_scan` job (payload `fix_id`) scores it and its end sets `verify_scan_id` and moves the fix
+to `verified_live` (no targeted check fails at medium or worse, no new hard gate) or
+`verify_failed`; a suppressed listing, a new marketplace error, or 72 h with the values not live
+is `verify_failed` with one inert `listing_issues` warning (`source health`, code
+`FIX_VERIFY_FAILED`, key `health|<path>|FIX_VERIFY_FAILED|fix:<fix id>`), which a scan's Inbox
+mirror never closes (it closes only `health|…|check:<id>` keys).
+
 **Purges (0042/10, 0042/11).** `purge_tenant_order()` deletes `health_check_results`,
 `health_issues`, `optimization_versions`, `health_scans`, `listing_snapshots` ahead of
 `listing_issues`, `job_runs`, `listing_versions`, `listings` and `marketplace_accounts`.
