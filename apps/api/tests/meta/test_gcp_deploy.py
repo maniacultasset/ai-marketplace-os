@@ -3051,6 +3051,9 @@ def test_prod_bc_release_switches_reach_their_roles(toolkit: Path, tmp_path: Pat
 V2_OFF = {"LISTING_HEALTH_ENABLED": ("api", "worker")}
 # The V2 switches prod.env commits as `pilot` (empty in v2-0: no switch is on in prod).
 V2_PROD_PILOT: dict[str, tuple[str, ...]] = {}
+# The V2 switches prod.env commits as `true` (on for every tenant), each with the owner's OK:
+# Listing Health and bulk drafting, owner via chat 2026-12-07 (all brands, V2-DECISIONS 35).
+V2_PROD_ON: frozenset[str] = frozenset({"LISTING_HEALTH_ENABLED"})
 # The allow-list of prod pilot tenants: tenant id -> the V2 switches the owner OKed for that
 # tenant. Empty until the owner OKs the test brand (`# slug test`) in the first flip PR; one
 # V2_PILOT_TENANT_IDS list turns every `pilot` switch on for every listed id, so each id records
@@ -3071,12 +3074,12 @@ def _pilot_ids(value: str) -> list[str]:
 
 def _v2_switch_problems(staging: dict[str, str], prod: dict[str, str]) -> list[str]:
     """Staging keeps every V2 switch `false` and no pilot id; prod keeps each `false` unless it is
-    in V2_PROD_PILOT, and then exactly `pilot` (never `true` or `on`)."""
+    in V2_PROD_ON (then exactly `true`) or V2_PROD_PILOT (then exactly `pilot`), never `on`."""
     problems: list[str] = []
     for name in V2_OFF:
         if staging.get(name) != "false":
             problems.append(f"staging {name}={staging.get(name)}")
-        want = "pilot" if name in V2_PROD_PILOT else "false"
+        want = "true" if name in V2_PROD_ON else "pilot" if name in V2_PROD_PILOT else "false"
         if prod.get(name) != want:
             problems.append(f"prod {name}={prod.get(name)}, want {want}")
     if staging.get("V2_PILOT_TENANT_IDS") != "":
@@ -3123,9 +3126,10 @@ def test_v2_pilot_ids_pinned(repo_root: Path) -> None:
     assert set(_pilot_ids(prod["V2_PILOT_TENANT_IDS"])) <= set(PROD_PILOT_TENANT_IDS)
 
 
-@pytest.mark.parametrize("value", ["true", "on", "pilot", "", "TRUE"])
+@pytest.mark.parametrize("value", ["false", "on", "pilot", "", "TRUE"])
 def test_v2_switch_check_refuses_prod_on(repo_root: Path, value: str) -> None:
-    """Guard-must-fail: prod at `true`, `on` or an un-pinned `pilot` is refused."""
+    """Guard-must-fail: a V2_PROD_ON switch at anything but `true` (`false`, `on`, an un-pinned
+    `pilot`, blank, `TRUE`) is refused."""
     staging = _env_values(repo_root, "staging")
     prod = {**_env_values(repo_root, "prod"), "LISTING_HEALTH_ENABLED": value}
     assert _v2_switch_problems(staging, prod) != []
@@ -3188,9 +3192,10 @@ def test_v2_switches_forwarded(toolkit: Path, tmp_path: Path, env_name: str) -> 
     out = _run(toolkit, tmp_path, env_name, "deploy", "--dry-run", "--sha", SHA).stdout
     by_role = {"api": _api_env(out), "worker": _worker_container(out)[0]}
     for name, roles in V2_OFF.items():
+        want = "true" if env_name == "prod" and name in V2_PROD_ON else "false"
         for role, env in by_role.items():
             if role in roles:
-                assert env[name] == "false", (name, role)
+                assert env[name] == want, (name, role)
             else:
                 assert name not in env, (name, role)
     for env in by_role.values():
@@ -3268,6 +3273,8 @@ def test_switch_maps_share_no_name() -> None:
     assert not set(PROD_BC_ON) & set(V2_OFF)
     assert not set(PROD_BC_ON) & set(V2_PROD_PILOT)
     assert set(V2_PROD_PILOT) <= set(V2_OFF)
+    assert set(V2_OFF) >= V2_PROD_ON
+    assert not V2_PROD_ON & set(V2_PROD_PILOT)
 
 
 # ---- V1 hardening #9: the worker's size and its parallel image check children ----
