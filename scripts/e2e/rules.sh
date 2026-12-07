@@ -86,7 +86,7 @@ print(json.dumps({"listing": {
     "marketplace": marketplace,
     "category": category,
     "content": {"title": title, "bullets": ["Soft cotton fabric"], "description": "A kurta set."},
-    "attributes": {"color": "indigo", "fabric_type": "cotton"},
+    "attributes": {"color": "indigo", "fabric_type": "cotton", "style": "Straight"},  # style: required since 18 Nov
 }}))
 PY
 }

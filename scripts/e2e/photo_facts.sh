@@ -168,7 +168,7 @@ worker_running=1
 
 step create_product_201
 sku="E2E-SI3-$run"
-call POST /products "$operator" "" "{\"sku\": \"$sku\", \"title\": \"E2E Photo Kurta Set\", \"category\": \"ethnic_wear_kurta_sets\", \"mrp\": \"1499.00\", \"attributes\": {\"fabric_type\": \"cotton\"}}"
+call POST /products "$operator" "" "{\"sku\": \"$sku\", \"title\": \"E2E Photo Kurta Set\", \"category\": \"ethnic_wear_kurta_sets\", \"mrp\": \"1499.00\", \"attributes\": {\"fabric_type\": \"cotton\", \"style\": \"Straight\"}}"
 expect 201
 product="$(json 'b["id"]')"
 
