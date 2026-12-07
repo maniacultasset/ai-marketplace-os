@@ -43,7 +43,7 @@ from app.repositories.uow import TenantUnitOfWork, repositories_on, tenant_uow
 from app.services.generation import ItemAccepted, enqueue_generate, take_slot
 from app.services.listing_health import report_fields as rf
 from app.services.listing_health.fix_apply import content_digest
-from app.services.listing_health.fix_routes import plan_fix, unbacked_claims
+from app.services.listing_health.fix_routes import backed_keys, plan_fix, unbacked_claims
 from app.services.listing_health.fixes import deliver_asks, fix_view, list_fixes, reconcile
 from app.workers.payloads import HealthFixPayload, dump
 
@@ -126,7 +126,8 @@ async def _claims(
 ) -> Callable[[str], str | None]:
     """B10: `unbacked_critical` over the base version's text. The claim vocabulary is each
     critical key's allowed values in the listing's current category template; a key is backed
-    when the product resolves a value for it."""
+    when the product resolves a value for it, in a column or in `attributes` (`backed_keys`)."""
+    from app.core.resolved_facts import for_rules
     from app.services.generation_context import previous_listing
     from app.services.listing_health.fix_trust import value_at
 
@@ -139,13 +140,7 @@ async def _claims(
         key: tuple(specs[key].allowed_values or ()) for key in sorted(critical) if key in specs
     }
     facts = await uow.product_facts.resolve(listing.product_id)
-    backed = (
-        frozenset()
-        if facts is None
-        else frozenset(
-            key for key, fact in facts.attributes.items() if fact.resolved not in (None, "", [])
-        )
-    )
+    backed = frozenset() if facts is None else backed_keys(for_rules(facts))
     return unbacked_claims(lambda path: value_at(canonical, path), vocabulary, backed)
 
 

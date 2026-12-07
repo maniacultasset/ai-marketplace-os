@@ -248,3 +248,26 @@ def test_the_cotton_bullet_is_asked_first_through_the_vocabulary() -> None:
     )
     assert plan.asks == (PlannedAsk("s:1", ("S02",), "fabric_type"),)
     assert "content.bullets" not in plan.targets
+
+
+def test_backed_keys_read_columns_and_attributes_from_the_rules_projection() -> None:
+    """A critical fact kept in a column (country_of_origin under compliance) is backed as much as
+    one in `attributes`; a blank value or an empty list is not."""
+    from app.services.listing_health.fix_routes import backed_keys
+
+    product = {
+        "compliance": {"country_of_origin": "India", "generic_name": None},
+        "commercial": {"hsn_code": ""},
+        "attributes": {"fabric_type": "cotton", "lining": [], "gsm": 180},
+    }
+    assert backed_keys(product) == frozenset({"country_of_origin", "fabric_type", "gsm"})
+
+
+def test_a_column_fact_stated_in_the_title_is_not_asked() -> None:
+    from app.services.listing_health.fix_routes import backed_keys, unbacked_claims
+
+    texts = {"content.title": "Kurta Set, Made in India"}
+    vocab = {"country_of_origin": ("India", "China")}
+    backed = backed_keys({"compliance": {"country_of_origin": "India"}})
+    assert unbacked_claims(texts.get, vocab, backed)("content.title") is None
+    assert unbacked_claims(texts.get, vocab, frozenset())("content.title") == "country_of_origin"

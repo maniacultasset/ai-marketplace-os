@@ -37,6 +37,7 @@ __all__ = [
     "FixPlan",
     "PlannedAsk",
     "PlannedSkip",
+    "backed_keys",
     "plan_fix",
     "route_issue",
     "unbacked_claims",
@@ -167,6 +168,25 @@ def _words(value: object) -> list[str]:
 def _states(words: Sequence[str], phrase: Sequence[str]) -> bool:
     n = len(phrase)
     return n > 0 and any(list(words[i : i + n]) == list(phrase) for i in range(len(words) - n + 1))
+
+
+def backed_keys(product: Mapping[str, object]) -> frozenset[str]:
+    """B10: the fact keys the product holds a value for, read from the Rules Engine's product
+    projection (`for_rules`) at any depth: an `attributes` key and a column fact such as
+    `compliance.country_of_origin` alike. A blank value, an empty list or map is not backed."""
+    out: set[str] = set()
+
+    def walk(node: Mapping[str, object], top: bool) -> None:
+        for key, value in node.items():
+            if isinstance(value, Mapping):
+                walk(value, False)
+                if value and not top:  # a party (manufacturer, ...) is a fact; a section is not
+                    out.add(key)
+            elif value not in (None, "", [], ()):
+                out.add(key)
+
+    walk(product, True)
+    return frozenset(out)
 
 
 def unbacked_claims(
