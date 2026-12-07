@@ -190,6 +190,8 @@ def _side(conn: Any, world: World, slug: str) -> Side:
         conn, t, account_id, listing_id=listing_id, content={"title": f"{canary} snapshot"}
     )
     scan_id = f.health_scan(conn, t, snapshot_id=snapshot_id)
+    # v2-5: a proposed fix of the listing from that scan (`listing_health_fixes_get`)
+    fix_id = f.optimization_version(conn, t, listing_id, version_id, scan_id)
     # SI3: an open photo colour question on the product, answerable by the registry's valid
     # `tasks_answer` body ({"value": "maroon"}, tests/api_requests.py)
     task_id = f.human_task(
@@ -265,6 +267,7 @@ def _side(conn: Any, world: World, slug: str) -> Side:
         "issue_id": issue_id,
         "snapshot_id": snapshot_id,
         "scan_id": scan_id,
+        "fix_id": fix_id,
         "task_id": task_id,
         "account_task_id": account_task_id,
         "invite_id": invite_id,
