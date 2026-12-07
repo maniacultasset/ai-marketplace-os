@@ -10,6 +10,8 @@ hold, over HTTP as app_rw on the pipeline stub.
 - AC9: a reviewer's reject of the fix version rejects the fix.
 - AC6 (Week 1): a snapshot with `listing_id` NULL and no Kuinn SKU match is 409
   `LISTING_NOT_IN_KUINN` and writes nothing.
+- B14: a snapshot read on a new seller account that still names the Kuinn listing of a revoked
+  account is 409 `LISTING_NOT_IN_KUINN` and writes nothing.
 """
 
 from __future__ import annotations
@@ -256,3 +258,37 @@ async def test_a_snapshot_kuinn_does_not_hold_is_listing_not_in_kuinn(
     assert response.status_code == 409, response.text
     assert response.json()["error"]["type"] == "LISTING_NOT_IN_KUINN"
     assert gen_world.scalar(fixes, []) == count
+
+
+async def test_a_snapshot_on_another_seller_account_is_listing_not_in_kuinn(
+    api: httpx.AsyncClient, gen_world: GenWorld
+) -> None:
+    """B14 (fix round 1, F6): the seller revoked account S1 and connected S2; a read on S2 whose
+    `listing_id` still names the S1 listing is 409 `LISTING_NOT_IN_KUINN`: no fix row, no job,
+    the S1 listing untouched."""
+    category = seed_defs(gen_world.conn)
+    tenant = gen_world.tenant("acme")
+    s1 = f.marketplace_account(gen_world.conn, tenant)
+    held = f.listing(gen_world.conn, tenant, marketplace_account_id=s1, category=category)
+    gen_world.conn.execute(
+        "UPDATE marketplace_accounts SET status = 'revoked', token_enc = NULL,"
+        " kms_key_version = NULL, revoked_at = now() WHERE id = %s",
+        [s1],
+    )
+    s2 = f.marketplace_account(gen_world.conn, tenant)
+    _listing, snapshot = live_snapshot(
+        gen_world.conn, tenant, category=category, listing_id=held, account=s2
+    )
+    job, scan_id = await enqueue_scan(tenant, snapshot=snapshot)
+    await run_job(job)
+    status = gen_world.scalar("SELECT status FROM health_scans WHERE id = %s", [scan_id])
+    assert status == "succeeded", status
+    fixes = "SELECT count(*) FROM optimization_versions WHERE listing_id = %s"
+    jobs = "SELECT count(*) FROM job_runs WHERE listing_id = %s AND kind = 'listing_generate'"
+    before = gen_world.listing(held)
+    response = await _fix(api, gen_world, scan_id)
+    assert response.status_code == 409, response.text
+    assert response.json()["error"]["type"] == "LISTING_NOT_IN_KUINN"
+    assert gen_world.scalar(fixes, [held]) == 0
+    assert gen_world.scalar(jobs, [held]) == 0
+    assert gen_world.listing(held)["status"] == before["status"]
