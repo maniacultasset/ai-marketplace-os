@@ -13,7 +13,13 @@ from decimal import Decimal
 from typing import Any, Final
 
 from mkos_schemas.agent import AgentRunRecord
-from mkos_schemas.health import CheckResult, HealthIssue, HealthListingRef, HealthReport
+from mkos_schemas.health import (
+    CheckResult,
+    FixRequest,
+    HealthIssue,
+    HealthListingRef,
+    HealthReport,
+)
 
 __all__ = [
     "STORED_EXCLUDE",
@@ -23,6 +29,8 @@ __all__ = [
     "checks_version",
     "evidence_items",
     "fix_field",
+    "fix_request_issue_keys",
+    "fix_request_target",
     "hard_gates",
     "issue_columns",
     "issue_key",
@@ -35,6 +43,7 @@ __all__ = [
     "result_score",
     "result_status",
     "severity",
+    "stored_fix_field",
     "stored_report",
     "summary_columns",
 ]
@@ -108,6 +117,22 @@ def recommendation(issue: HealthIssue) -> str:
 def fix_field(issue: HealthIssue) -> str | None:
     """The field the issue's proposed fix targets, or None."""
     return None if issue.fix is None else issue.fix.target
+
+
+def stored_fix_field(fix: object) -> str | None:
+    """The fix target of a stored `health_issues.fix` (the `ProposedFix` JSON), or None."""
+    if not isinstance(fix, Mapping):
+        return None
+    target = fix.get("target")
+    return target if isinstance(target, str) else None
+
+
+def fix_request_target(fix: FixRequest) -> str:
+    return fix.target
+
+
+def fix_request_issue_keys(fix: FixRequest) -> list[str]:
+    return list(fix.issue_keys)
 
 
 def stored_report(report: HealthReport) -> dict[str, Any]:

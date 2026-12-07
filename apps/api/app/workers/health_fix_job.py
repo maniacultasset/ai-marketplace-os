@@ -3,6 +3,8 @@
 A `listing_generate` job with payload `HealthFixPayload` (`mode health_fix`), routed here by
 `run_listing_generate` before any reservation. In order:
 
+0. **Switch**: `v2_feature_on("LISTING_HEALTH_ENABLED", <the job's tenant>)` false ->
+   `GENERATION_FAILED` "Fixes are not available yet." (no reservation, no model call).
 1. **Load** (one read transaction): the job, the listing (`generating`, this job its newest
    generate job), the fix row (`proposed`, not drafted, of this listing, built on
    `base_version_id`), the base still valid (the current version, or under PLAN D23 the
@@ -57,6 +59,7 @@ from mkos_schemas.listing import CanonicalListing
 from pydantic import ValidationError
 
 from app.core.config import get_settings
+from app.core.flags import v2_feature_on
 from app.core.logging import get_logger
 from app.core.resolved_facts import for_prompt, for_rules, listing_facts_digest
 from app.repositories.uow import TenantUnitOfWork, tenant_uow
@@ -84,6 +87,7 @@ log = get_logger(__name__)
 GENERATING: Final = "generating"
 SEAM_GRACE_S: Final = 15
 RUN_REASON: Final = "health_fix"
+FLAG: Final = "LISTING_HEALTH_ENABLED"
 CHANGED: Final = "The listing changed. Try again."
 UNAVAILABLE: Final = "Fixes are not available yet."
 NO_CHANGE: Final = "Kuinn found nothing to change."
@@ -333,12 +337,18 @@ async def run_health_fix(ctx: JobContext) -> Outcome:
         payload = HealthFixPayload.model_validate(ctx.payload)
     except ValidationError:
         raise _fail(ctx, ErrorCode.INTERNAL_ERROR, "health fix failed") from None
+    # 0. the switch, for this job's tenant: off (or a tenant outside the pilot) drafts nothing,
+    # reserves nothing and calls no model; the terminal hook rejects the fix
+    settings = get_settings()
+    if not v2_feature_on(FLAG, ctx.tenant_id, settings):
+        log.info("health_fix.unavailable", job_run_id=str(ctx.job_run_id), cause="switch")
+        raise _fail(ctx, ErrorCode.GENERATION_FAILED, UNAVAILABLE)
     # 1. load, before any reservation
     loaded = await _load(ctx, payload)
     from app.services.pipeline_deps import SeamPortError, health_credentials
 
     try:
-        credentials = health_credentials(get_settings())
+        credentials = health_credentials(settings)
     except SeamPortError:
         raise _fail(ctx, ErrorCode.GENERATION_FAILED, UNAVAILABLE) from None
     targets = [t for t in payload.target_fields if not covered(t, loaded.locked)]

@@ -22,6 +22,7 @@ from typing import Final
 from mkos_schemas.health import ProposeFixRequest, ProposeFixResult, path_covers
 from mkos_schemas.listing import CanonicalListing
 
+from app.services.listing_health import report_fields as rf
 from app.services.sections import covered
 
 __all__ = ["FIX_AGENT", "FIX_TRIGGER", "TrustVerdict", "check_fix", "normalised", "value_at"]
@@ -88,9 +89,9 @@ def check_fix(result: ProposeFixResult, request: ProposeFixRequest) -> TrustVerd
         if normalised(change.before) != normalised(value_at(request.listing, path)):
             return TrustVerdict(False, "before_mismatch")
     for fix in result.fix_requests:
-        if not any(path_covers(t, fix.target) for t in targets):
+        if not any(path_covers(t, rf.fix_request_target(fix)) for t in targets):
             return TrustVerdict(False, "fix_request_target")
-        if not set(fix.issue_keys) <= asked:
+        if not set(rf.fix_request_issue_keys(fix)) <= asked:
             return TrustVerdict(False, "fix_request_issue")
     for record in result.agent_runs:
         if record.tenant_id != request.tenant_id:

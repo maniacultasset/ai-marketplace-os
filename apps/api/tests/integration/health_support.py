@@ -135,6 +135,7 @@ async def enqueue_scan(
 def switch(monkeypatch: pytest.MonkeyPatch, value: str = "on", pilot: str = "") -> Settings:
     """Listing Health at `value` (and the pilot ids) for the worker and the API."""
     import app.api.v1.routers.listing_health as routes
+    import app.workers.health_fix_job as fix_body
     import app.workers.health_jobs as body
 
     update: dict[str, Any] = {"listing_health_enabled": value}
@@ -142,5 +143,6 @@ def switch(monkeypatch: pytest.MonkeyPatch, value: str = "on", pilot: str = "") 
         update["v2_pilot_tenant_ids"] = frozenset(uuid.UUID(p) for p in pilot.split(","))
     settings = get_settings().model_copy(update=update)
     monkeypatch.setattr(body, "get_settings", lambda: settings)
+    monkeypatch.setattr(fix_body, "get_settings", lambda: settings)  # v2-5: the fix job
     monkeypatch.setattr(routes, "get_settings", lambda: settings)
     return settings

@@ -257,7 +257,7 @@ async def _target_checks(uow: TenantUnitOfWork, fix: Any, changed: Sequence[str]
     rows = await uow.health_issues.for_scan(fix.before_scan_id)
     out: set[str] = set()
     for row in rows:
-        target = (row.fix or {}).get("target") if isinstance(row.fix, Mapping) else None
+        target = rf.stored_fix_field(row.fix)
         paths = (
             (target,)
             if target

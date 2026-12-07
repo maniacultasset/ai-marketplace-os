@@ -17,8 +17,14 @@ from app.services.listing_health import fixes, verify
 from app.workers import health_fix_job
 
 
-@pytest.mark.parametrize("module", [fixes, verify, health_fix_job])
-def test_the_fix_path_reads_no_switch(module: types.ModuleType) -> None:
+def test_the_fix_job_reads_the_switch() -> None:
+    """The job itself asks `v2_feature_on` for its tenant (proved over the DB in
+    `test_health_fix_api.py::test_switch_off_before_the_job_drafts_nothing`)."""
+    assert "v2_feature_on(FLAG, ctx.tenant_id" in inspect.getsource(health_fix_job)
+
+
+@pytest.mark.parametrize("module", [fixes, verify])
+def test_the_fix_hooks_read_no_switch(module: types.ModuleType) -> None:
     tree = ast.parse(inspect.getsource(module))
     names = {
         alias.name
