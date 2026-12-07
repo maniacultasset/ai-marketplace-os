@@ -165,9 +165,29 @@ def _words(value: object) -> list[str]:
     return cleaned.split()
 
 
-def _states(words: Sequence[str], phrase: Sequence[str]) -> bool:
+def _at(words: Sequence[str], phrase: Sequence[str]) -> list[int]:
+    """Every index where `phrase` occurs in `words` as whole words."""
     n = len(phrase)
-    return n > 0 and any(list(words[i : i + n]) == list(phrase) for i in range(len(words) - n + 1))
+    if n == 0:
+        return []
+    return [i for i in range(len(words) - n + 1) if list(words[i : i + n]) == list(phrase)]
+
+
+# A claim cue every key shares: "Made in IN" states a country of origin.
+_SHARED_CUES: Final = (("made", "in"),)
+
+
+def _weak(option: Sequence[str]) -> bool:
+    """A one-word value of two characters or fewer, or a bare number (sizes S/M/L and 26-44,
+    country codes IN/IT/US): ordinary text holds it by chance ("Men's" gives "s", "in it")."""
+    return len(option) == 1 and (len(option[0]) <= 2 or option[0].isdigit())
+
+
+def _cues(key: str) -> tuple[tuple[str, ...], ...]:
+    """The words that make a weak value a claim when they come right before it: each word of the
+    key of three or more letters, or its plural ("size", "sizes", "origin"), and `_SHARED_CUES`."""
+    words = [w for w in key.casefold().split("_") if len(w) > 2]
+    return (*((w,) for w in words), *((f"{w}s",) for w in words), *_SHARED_CUES)
 
 
 # Projection keys (`for_rules`) that hold an attribute dictionary key under another name: the
@@ -202,23 +222,43 @@ def unbacked_claims(
     text_at: Callable[[str], object],
     vocabulary: Mapping[str, Sequence[str]],
     backed: Collection[str],
+    fields: Collection[str] = (),
 ) -> Callable[[str], str | None]:
     """B10's `unbacked_critical` for `plan_fix`: the claim vocabulary is, per critical fact key,
     the values the category template allows for it (`vocabulary`). A path whose current text
     (`text_at(path)`) states one of those values as whole words, for a key the product has no
-    backed value for, gives that key (first by key order); else None."""
+    backed value for, gives that key (first by key order); else None.
+
+    - A weak value (`_weak`: "S", "IN", "30") states its key only right after a cue (`_cues`:
+      "Size M", "Made in IN", "Country of origin: IT"), never alone ("Men's", "in it").
+    - A value that starts the name of a field in `fields` is that field's label, not a value
+      ("Net Quantity" names `net_quantity`; it does not state the fabric "Net")."""
     phrases = {
         key: [w for w in (_words(v) for v in values) if w]
         for key, values in sorted(vocabulary.items())
         if key not in backed
     }
+    labels = [tuple(f.casefold().split("_")) for f in sorted(fields)]
+
+    def states(words: list[str], key: str, option: list[str]) -> bool:
+        for i in _at(words, option):
+            if any(
+                len(label) > len(option) and list(words[i : i + len(label)]) == list(label)
+                for label in labels
+            ):
+                continue
+            if not _weak(option) or any(
+                i >= len(cue) and tuple(words[i - len(cue) : i]) == cue for cue in _cues(key)
+            ):
+                return True
+        return False
 
     def check(path: str) -> str | None:
         words = _words(text_at(path))
         if not words:
             return None
         for key, options in phrases.items():
-            if any(_states(words, option) for option in options):
+            if any(states(words, key, option) for option in options):
                 return key
         return None
 

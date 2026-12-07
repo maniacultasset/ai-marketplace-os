@@ -324,3 +324,77 @@ def test_a_variant_cell_backs_its_dictionary_keys_size_and_color() -> None:
     bare = backed_keys(_projection())
     assert "size" not in bare and "color" not in bare
     assert unbacked_claims(texts.get, _seed_vocabulary(), bare)("content.title") == "size"
+
+
+def test_short_sizes_and_country_codes_need_a_claim_cue() -> None:
+    """A vocabulary value of two characters or fewer, or a bare number, is a claim only right
+    after a cue (the key's own words, or "made in"): "Men's" is not size S, "in"/"it"/"us" are not
+    country codes, "Pack of 30" is not waist 30."""
+    from app.services.listing_health.fix_routes import unbacked_claims
+
+    texts = {
+        "content.title": "Kuinn Men's Slim Fit Shirt",
+        "content.title[caps]": "KUINN MEN'S SLIM FIT SHIRT",
+        "content.bullets": ["Fits us well, step in it", "Pack of 30 buttons"],
+        "content.size": "Size: M",
+        "content.origin": "Made in IN",
+        "content.origin2": "Country of origin: IT",
+        "content.long": "Kuinn shirt in XXL",
+    }
+    check = unbacked_claims(texts.get, _seed_vocabulary(), frozenset())
+    assert check("content.title") is None
+    assert check("content.title[caps]") is None
+    assert check("content.bullets") is None
+    assert check("content.size") == "size"
+    assert check("content.origin") == "country_of_origin"
+    assert check("content.origin2") == "country_of_origin"
+    assert check("content.long") == "size"  # a longer value still matches bare
+
+
+def test_a_field_label_is_not_a_value() -> None:
+    """'Net' is a fabric, but "Net Quantity" names the critical field net_quantity: no claim."""
+    from app.services.listing_health.fix_routes import unbacked_claims
+
+    texts = {"content.bullets": ["Net Quantity: 1 N"], "content.title": "Kuinn Net Saree"}
+    check = unbacked_claims(
+        texts.get, _seed_vocabulary(), frozenset(), fields=(*_CRITICAL, "net_quantity")
+    )
+    assert check("content.bullets") is None
+    assert check("content.title") == "fabric_type"
+
+
+def test_a_mens_title_on_a_full_variant_is_rewritten_not_asked() -> None:
+    """The verifier's case end to end: a "Men's" title on a variant with every fact backed is a
+    fix target, not a size question."""
+    from app.services.listing_health.fix_routes import backed_keys, unbacked_claims
+
+    texts = {"content.title": "Kuinn Men's Slim Fit Shirt"}
+    backed = backed_keys(
+        _projection(
+            size_key="M",
+            compliance={"country_of_origin": "IN"},
+            attributes={},
+        )
+    )
+    plan = plan_fix(
+        _report(_issue("t:1", "T01")),
+        None,
+        locked=(),
+        factual={},
+        unbacked_critical=unbacked_claims(texts.get, _seed_vocabulary(), backed),
+    )
+    assert "content.title" in plan.targets
+    assert plan.asks == ()
+    # a style with no size or origin yet: "Men's" and "in it" still state neither
+    texts = {"content.title": "Kuinn Men's Slim Fit Shirt, room to move in it"}
+    plan = plan_fix(
+        _report(_issue("t:1", "T01")),
+        None,
+        locked=(),
+        factual={},
+        unbacked_critical=unbacked_claims(
+            texts.get, _seed_vocabulary(), backed_keys(_projection(level="style"))
+        ),
+    )
+    assert "content.title" in plan.targets
+    assert plan.asks == ()

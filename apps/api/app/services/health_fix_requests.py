@@ -126,7 +126,9 @@ async def _claims(
 ) -> Callable[[str], str | None]:
     """B10: `unbacked_critical` over the base version's text. The claim vocabulary is each
     critical key's allowed values in the listing's current category template; a key is backed
-    when the product resolves a value for it, in a column or in `attributes` (`backed_keys`)."""
+    when the product resolves a value for it, in a column, in `attributes` or as the variant's
+    size or colour (`backed_keys`). The critical keys' names are field labels, never values
+    ("Net Quantity" is not the fabric "Net"); short values need a claim cue (`unbacked_claims`)."""
     from app.core.resolved_facts import for_rules
     from app.services.generation_context import previous_listing
     from app.services.listing_health.fix_trust import value_at
@@ -141,7 +143,9 @@ async def _claims(
     }
     facts = await uow.product_facts.resolve(listing.product_id)
     backed = frozenset() if facts is None else backed_keys(for_rules(facts))
-    return unbacked_claims(lambda path: value_at(canonical, path), vocabulary, backed)
+    return unbacked_claims(
+        lambda path: value_at(canonical, path), vocabulary, backed, fields=critical
+    )
 
 
 async def request_fix(

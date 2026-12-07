@@ -471,6 +471,56 @@ async def test_a_bullet_stating_an_unbacked_critical_fact_is_asked_first(
     assert gen_world.listing(made.listing_id)["status"] == before["status"]
 
 
+async def test_a_field_label_or_a_short_word_in_a_bullet_is_not_a_claim(
+    api: httpx.AsyncClient, gen_world: GenWorld, demo_defs: str
+) -> None:
+    """Fix round 2 (B10 false claims) on the request path: with fabric_type, size and country of
+    origin unbacked, a bullet "Net Quantity: 1 N, men's fit, made to last in it" and a
+    description "... room to move in it." state none of them ("Net Quantity" is the net_quantity label, not the fabric Net; "s", "in", "it" are not a
+    size or a country code), so the bullet is a fix target and a fix is accepted."""
+    import json
+
+    made, scan_id = await _scanned(gen_world)
+    product = gen_world.scalar("SELECT product_id FROM listings WHERE id = %s", [made.listing_id])
+    template = gen_world.scalar(
+        "SELECT t.attributes FROM listings l JOIN category_templates t"
+        " ON t.marketplace = l.marketplace AND t.category = l.category AND t.is_current"
+        " WHERE l.id = %s",
+        [made.listing_id],
+    )
+    assert "Net" in template["specs"]["fabric_type"]["allowed_values"]
+    with gen_world.conn.transaction():
+        gen_world.conn.execute("SET LOCAL session_replication_role = replica")
+        gen_world.conn.execute(
+            "UPDATE listing_versions SET content_json = jsonb_set(content_json,"
+            " '{content,bullets}', %s::jsonb) WHERE id = %s",
+            [json.dumps(["Net Quantity: 1 N, men's fit, made to last in it"]), made.version_id],
+        )
+        gen_world.conn.execute(  # the seeded description says "cotton", a real claim
+            "UPDATE listing_versions SET content_json = jsonb_set(content_json,"
+            " '{content,description}', to_jsonb(%s::text)) WHERE id = %s",
+            ["A kurta set for everyday wear, with room to move in it.", made.version_id],
+        )
+        gen_world.conn.execute(
+            "UPDATE products SET attributes = attributes - 'fabric_type' - 'size' WHERE id = %s",
+            [product],
+        )
+        report = gen_world.scalar("SELECT report FROM health_scans WHERE id = %s", [scan_id])
+        issue = dict(report["issues"][0])
+        issue.update(issue_key="s02:bullets_thin", check_ids=["S02"], fix=None)
+        report["issues"] = [issue, *report["issues"]]
+        gen_world.conn.execute(
+            "UPDATE health_scans SET report = %s::jsonb WHERE id = %s",
+            [json.dumps(report), scan_id],
+        )
+    response = await _fix(api, gen_world, scan_id, {"issue_keys": ["s02:bullets_thin"]})
+    assert response.status_code == 202, response.text
+    body = response.json()
+    assert body["asks"] == []
+    assert body["fix"] is not None
+    assert _fixes(gen_world, made.listing_id) == 1
+
+
 # ---- fix round 1, F5: `GET /listing-health/fixes` (AC15) ----
 
 
