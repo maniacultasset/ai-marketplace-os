@@ -189,3 +189,62 @@ def test_property_cap_locks_mergeable(
     assert len(set(plan.targets)) == len(plan.targets)
     for target in plan.targets:
         assert mergeable(target) and not covered(target, locked)
+
+
+# ---- fix round 1, F4: the claim vocabulary behind `unbacked_critical` (B10) ----
+
+VOCAB = {"fabric_type": ("Cotton", "Cotton Blend", "Silk")}
+TEXTS = {
+    "content.bullets": ["Soft cotton fabric, breathable", "Straight fit"],
+    "content.bullets[0]": "Soft cotton fabric, breathable",
+    "content.title": "Indigo Kurta Set",
+    "content.description": "A cottony feel",  # not the word "cotton"
+}
+
+
+def test_a_target_stating_an_unbacked_critical_value_names_its_key() -> None:
+    from app.services.listing_health.fix_routes import unbacked_claims
+
+    check = unbacked_claims(TEXTS.get, VOCAB, backed=frozenset())
+    assert check("content.bullets") == "fabric_type"
+    assert check("content.bullets[0]") == "fabric_type"
+    assert check("content.title") is None
+    assert check("content.description") is None  # whole words only
+    assert check("attributes.color") is None  # no text
+
+
+def test_a_backed_fact_is_not_a_claim_to_ask_about() -> None:
+    from app.services.listing_health.fix_routes import unbacked_claims
+
+    assert (
+        unbacked_claims(TEXTS.get, VOCAB, backed=frozenset({"fabric_type"}))("content.bullets")
+        is None
+    )
+
+
+def test_a_multi_word_value_matches_as_a_phrase() -> None:
+    from app.services.listing_health.fix_routes import unbacked_claims
+
+    texts = {"content.title": "Blend of COTTON-blend yarns"}
+    assert unbacked_claims(texts.get, {"k": ("Cotton Blend",)}, frozenset())("content.title") == "k"
+    texts = {"content.title": "blend then cotton"}
+    assert (
+        unbacked_claims(texts.get, {"k": ("Cotton Blend",)}, frozenset())("content.title") is None
+    )
+
+
+def test_the_cotton_bullet_is_asked_first_through_the_vocabulary() -> None:
+    """B10 `[fix-drop-claim]` with the real wiring: the bullet is asked as fabric_type, not
+    targeted."""
+    from app.services.listing_health.fix_routes import unbacked_claims
+
+    report = _report(_issue("s:1", "S02"))
+    plan = plan_fix(
+        report,
+        None,
+        locked=(),
+        factual={},
+        unbacked_critical=unbacked_claims(TEXTS.get, VOCAB, frozenset()),
+    )
+    assert plan.asks == (PlannedAsk("s:1", ("S02",), "fabric_type"),)
+    assert "content.bullets" not in plan.targets

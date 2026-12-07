@@ -17,7 +17,7 @@ Every issue field is read through `report_fields`.
 
 from __future__ import annotations
 
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Collection, Mapping, Sequence
 from dataclasses import dataclass
 from typing import Final
 
@@ -39,6 +39,7 @@ __all__ = [
     "PlannedSkip",
     "plan_fix",
     "route_issue",
+    "unbacked_claims",
 ]
 
 FIX_SKIP_REASONS: Final = ("locked", "not_fixable", "below_threshold", "over_cap")
@@ -150,6 +151,49 @@ def _candidates(issue: HealthIssue) -> tuple[str, ...] | None:
             if path not in out:
                 out.append(path)
     return tuple(out) or None
+
+
+def _words(value: object) -> list[str]:
+    """Case-folded words of a text (or of a list of texts), split on anything not a letter or a
+    digit."""
+    if isinstance(value, list | tuple):
+        value = " ".join(str(v) for v in value)
+    if not isinstance(value, str):
+        return []
+    cleaned = "".join(ch if ch.isalnum() else " " for ch in value.casefold())
+    return cleaned.split()
+
+
+def _states(words: Sequence[str], phrase: Sequence[str]) -> bool:
+    n = len(phrase)
+    return n > 0 and any(list(words[i : i + n]) == list(phrase) for i in range(len(words) - n + 1))
+
+
+def unbacked_claims(
+    text_at: Callable[[str], object],
+    vocabulary: Mapping[str, Sequence[str]],
+    backed: Collection[str],
+) -> Callable[[str], str | None]:
+    """B10's `unbacked_critical` for `plan_fix`: the claim vocabulary is, per critical fact key,
+    the values the category template allows for it (`vocabulary`). A path whose current text
+    (`text_at(path)`) states one of those values as whole words, for a key the product has no
+    backed value for, gives that key (first by key order); else None."""
+    phrases = {
+        key: [w for w in (_words(v) for v in values) if w]
+        for key, values in sorted(vocabulary.items())
+        if key not in backed
+    }
+
+    def check(path: str) -> str | None:
+        words = _words(text_at(path))
+        if not words:
+            return None
+        for key, options in phrases.items():
+            if any(_states(words, option) for option in options):
+                return key
+        return None
+
+    return check
 
 
 def plan_fix(

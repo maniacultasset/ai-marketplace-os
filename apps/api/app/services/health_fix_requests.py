@@ -28,7 +28,7 @@ from __future__ import annotations
 
 import json
 import uuid
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from datetime import UTC, datetime
 from typing import Any, Final
 
@@ -43,7 +43,7 @@ from app.repositories.uow import TenantUnitOfWork, repositories_on, tenant_uow
 from app.services.generation import ItemAccepted, enqueue_generate, take_slot
 from app.services.listing_health import report_fields as rf
 from app.services.listing_health.fix_apply import content_digest
-from app.services.listing_health.fix_routes import plan_fix
+from app.services.listing_health.fix_routes import plan_fix, unbacked_claims
 from app.services.listing_health.fixes import deliver_asks, fix_view, list_fixes, reconcile
 from app.workers.payloads import HealthFixPayload, dump
 
@@ -121,6 +121,34 @@ async def _base(uow: TenantUnitOfWork, listing: Any, scan: Any, snapshot: Any | 
     raise _stale()
 
 
+async def _claims(
+    uow: TenantUnitOfWork, listing: Any, base: Any, critical: frozenset[str]
+) -> Callable[[str], str | None]:
+    """B10: `unbacked_critical` over the base version's text. The claim vocabulary is each
+    critical key's allowed values in the listing's current category template; a key is backed
+    when the product resolves a value for it."""
+    from app.services.generation_context import previous_listing
+    from app.services.listing_health.fix_trust import value_at
+
+    canonical = previous_listing(listing, base)
+    current = await uow.templates.current(listing.marketplace, listing.category)
+    if canonical is None or current is None or not critical:
+        return lambda _path: None
+    specs = current.template.specs
+    vocabulary = {
+        key: tuple(specs[key].allowed_values or ()) for key in sorted(critical) if key in specs
+    }
+    facts = await uow.product_facts.resolve(listing.product_id)
+    backed = (
+        frozenset()
+        if facts is None
+        else frozenset(
+            key for key, fact in facts.attributes.items() if fact.resolved not in (None, "", [])
+        )
+    )
+    return unbacked_claims(lambda path: value_at(canonical, path), vocabulary, backed)
+
+
 async def request_fix(
     uow: TenantUnitOfWork,
     principal: Principal,
@@ -152,14 +180,16 @@ async def request_fix(
     known = {rf.issue_key(i) for i in rf.issues(report)}
     if issue_keys is not None and not set(issue_keys) <= known:
         raise InputError(ErrorCode.VALIDATION_FAILED, "issue_keys")
+    base = await uow.listing_versions.get(listing.id, base_id)
+    if base is None:
+        raise _stale()
     critical = await uow.product_facts.critical_keys()
     plan = plan_fix(
         report,
         issue_keys,
         locked=tuple(listing.locked_paths or ()),
         factual=dict.fromkeys(critical, True),
-        # DEVIATIONS D-7: the claim vocabulary is not wired yet; plan_fix supports it
-        unbacked_critical=lambda _path: None,
+        unbacked_critical=await _claims(uow, listing, base, critical),
     )
     if not plan.targets and not plan.asks:
         raise InputError(ErrorCode.VALIDATION_FAILED, "issue_keys")
@@ -167,9 +197,6 @@ async def request_fix(
     skipped = [{"issue_key": s.issue_key, "reason": s.reason} for s in plan.skipped]
     if not plan.targets:
         return {"fix": None, "asks": asks, "skipped": skipped}, None
-    base = await uow.listing_versions.get(listing.id, base_id)
-    if base is None:
-        raise _stale()
     fix_id = await uow.optimization_versions.add_proposed(
         listing.id, base_id, content_digest(dict(base.content_json or {})), scan.id
     )

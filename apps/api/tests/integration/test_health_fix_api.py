@@ -413,3 +413,49 @@ async def test_switch_off_before_the_job_drafts_nothing(
     )
     assert (status, code, reserved) == ("failed", "GENERATION_FAILED", 0)
     assert _fix_row(gen_world, fix["id"])["state"] == "rejected"
+
+
+async def test_a_bullet_stating_an_unbacked_critical_fact_is_asked_first(
+    api: httpx.AsyncClient, gen_world: GenWorld, demo_defs: str
+) -> None:
+    """B10 `[fix-drop-claim]` on the request path (fix round 1, F4): the draft's bullet says
+    "cotton", the product has no fabric_type and the template's fabric_type values include
+    Cotton, so a fix of a bullets issue asks for fabric_type and does not target the bullet: no
+    fix row, no job, the listing unchanged."""
+    import json
+
+    made, scan_id = await _scanned(gen_world)
+    content = gen_world.scalar(
+        "SELECT content_json FROM listing_versions WHERE id = %s", [made.version_id]
+    )
+    bullets = content["content"]["bullets"]
+    product = gen_world.scalar("SELECT product_id FROM listings WHERE id = %s", [made.listing_id])
+    with gen_world.conn.transaction():
+        gen_world.conn.execute("SET LOCAL session_replication_role = replica")
+        # the bullet states the fact; the seller never gave it
+        gen_world.conn.execute(
+            "UPDATE listing_versions SET content_json = jsonb_set(content_json,"
+            " '{content,bullets,0}', to_jsonb(%s::text)) WHERE id = %s",
+            [f"Soft cotton fabric. {bullets[0]}"[:200], made.version_id],
+        )
+        gen_world.conn.execute(
+            "UPDATE products SET attributes = attributes - 'fabric_type' WHERE id = %s", [product]
+        )
+        report = gen_world.scalar("SELECT report FROM health_scans WHERE id = %s", [scan_id])
+        issue = dict(report["issues"][0])
+        issue.update(issue_key="s02:bullets_thin", check_ids=["S02"], fix=None)
+        report["issues"] = [issue, *report["issues"]]
+        gen_world.conn.execute(
+            "UPDATE health_scans SET report = %s::jsonb WHERE id = %s",
+            [json.dumps(report), scan_id],
+        )
+    before = gen_world.listing(made.listing_id)
+    response = await _fix(api, gen_world, scan_id, {"issue_keys": ["s02:bullets_thin"]})
+    assert response.status_code == 202, response.text
+    body = response.json()
+    assert body["fix"] is None
+    assert [(a["issue_key"], a["task_id"] is not None) for a in body["asks"]] == [
+        ("s02:bullets_thin", True)
+    ]
+    assert _fixes(gen_world, made.listing_id) == 0
+    assert gen_world.listing(made.listing_id)["status"] == before["status"]
