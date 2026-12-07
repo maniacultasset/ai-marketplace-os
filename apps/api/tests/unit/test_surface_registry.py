@@ -188,6 +188,20 @@ FROZEN: tuple[tuple[str, str, str], ...] = (
     ("products_photo_links_retry", "POST", "/products/{product_id}/photo-links/retry"),
     ("imports_photo_links_retry", "POST", "/imports/{import_id}/photo-links/retry"),
     ("photo_links_dismiss", "DELETE", "/photo-links/{link_id}"),
+    # v2-0 (136 + 7): the Listing Health ops, final shapes, 501 until their owner steps
+    ("listing_health_scans_create", "POST", "/listing-health/scans"),
+    ("listing_health_scans_list", "GET", "/listing-health/scans"),
+    ("listing_health_scans_get", "GET", "/listing-health/scans/{scan_id}"),
+    ("listing_health_scans_fix", "POST", "/listing-health/scans/{scan_id}/fix"),
+    ("listing_health_snapshots_list", "GET", "/listing-health/snapshots"),
+    ("listing_health_snapshots_adopt", "POST", "/listing-health/snapshots/{snapshot_id}/adopt"),
+    ("listing_health_fixes_get", "GET", "/listing-health/fixes/{fix_id}"),
+    ("listing_health_fixes_list", "GET", "/listing-health/fixes"),
+    # v2-2 (143 + 4): bulk listing
+    ("imports_sheet_read", "POST", "/imports/sheet-read"),
+    ("imports_draft", "POST", "/imports/{import_id}/draft"),
+    ("listings_generate_batch", "POST", "/listings/generate/batch"),
+    ("batches_get", "GET", "/batches/{batch_id}"),
 )
 
 E = ErrorCode
@@ -339,6 +353,11 @@ D9_IDEMPOTENT = {
     "inbox_groups_answer",  # G1
     "products_photo_links_retry",  # G2
     "imports_photo_links_retry",  # G2
+    "listing_health_scans_create",  # v2-0 (v2-3 builds it)
+    "listing_health_scans_fix",  # v2-0 (v2-5 builds it)
+    "listing_health_snapshots_adopt",  # v2-0 (v2-5 builds it)
+    "imports_draft",  # v2-2
+    "listings_generate_batch",  # v2-2
 }
 
 
@@ -532,7 +551,9 @@ def test_operation_count() -> None:
     # Chrome pass 2 adds the product archive and unarchive
     # G1 adds the grouped Inbox read and the answer for many products; G2 the two sheet photo
     # retries and the link dismiss
-    assert len(OPS) == 136
+    # v2-0 adds the seven Listing Health ops (final shapes; 501 until their owner steps)
+    # v2-5 adds the fix list; v2-2 adds the XLSX sheet read, the two bulk drafts and the batch read
+    assert len(OPS) == 148
 
 
 def test_error_codes_per_d2() -> None:
@@ -544,6 +565,9 @@ def test_error_codes_per_d2() -> None:
         "tenants_me_update": (E.STALE_VERSION,),
         "jobs_cancel": (E.IDEMPOTENCY_KEY_REUSED, E.INVALID_STATUS_TRANSITION),
         "imports_rows_retry": (E.IDEMPOTENCY_KEY_REUSED, E.INVALID_STATUS_TRANSITION),
+        # v2-2: nothing left to draft, or the import's own job still live
+        "imports_draft": (E.IDEMPOTENCY_KEY_REUSED, E.INVALID_STATUS_TRANSITION),
+        "listings_generate_batch": (E.IDEMPOTENCY_KEY_REUSED, E.INVALID_STATUS_TRANSITION),
         "marketplaces_callback": (E.OAUTH_STATE_INVALID,),
         "marketplaces_connect_confirm": (E.MARKETPLACE_ACCOUNT_CONFLICT, E.OAUTH_STATE_INVALID),
         "members_patch": (E.LAST_OWNER_REQUIRED,),
@@ -614,6 +638,16 @@ def test_error_codes_per_d2() -> None:
         "invites_join": (E.INVALID_STATUS_TRANSITION,),
         "admin_tenants_activate": (E.INVALID_STATUS_TRANSITION,),
         "admin_tenants_extend_trial": (E.INVALID_STATUS_TRANSITION,),
+        # v2-5: a fix needs a current scan of a Kuinn listing with no other open fix
+        "listing_health_scans_fix": (
+            E.IDEMPOTENCY_KEY_REUSED,
+            E.STALE_VERSION,
+            E.LISTING_NOT_IN_KUINN,
+            E.LISTING_BUSY,
+            E.LISTING_PAUSED,
+            E.LISTING_ARCHIVED,
+            E.INVALID_STATUS_TRANSITION,
+        ),
     }
     # SI10: generate and regenerate also answer a daily cap (429) and the platform AI pause (503)
     ai_admission = {
@@ -622,6 +656,10 @@ def test_error_codes_per_d2() -> None:
         "size_chart_read_create",
         "products_category_suggest",  # SI14
         "catalog_category_suggest",  # client feedback 11 Nov
+        "listing_health_scans_create",  # v2-0: a paid judge call per scan (v2-3)
+        "listing_health_scans_fix",  # v2-0: a paid propose_fix call (v2-5)
+        "imports_draft",  # v2-2: a bulk draft sends paid generations
+        "listings_generate_batch",  # v2-2
     }
     for op in OPS.values():
         codes = op.error_codes
@@ -698,8 +736,10 @@ def test_error_codes_per_d2() -> None:
                 "size_chart_read_create": (E.FACT_LEVEL_INVALID,),  # SI12: a variant
                 "products_category_suggest": (E.FACT_LEVEL_INVALID,),  # SI14: a variant
                 "imports_column_map_confirm": (E.IMPORT_FAILED,),  # SI14: required columns
+                "listing_health_scans_create": (E.BATCH_TOO_LARGE,),  # v2-3: over 200 targets
                 # V1.1: a variant; a colour style or a standalone holding a barcode
                 "products_size_run_create": (E.FACT_LEVEL_INVALID, E.VARIATION_INVALID),
+                "imports_sheet_read": (E.IMPORT_FAILED,),  # v2-2: the reader's file report
             }
             expected_422 = (E.VALIDATION_FAILED, *extra_422.get(op.op_id, ()))
             assert codes[422] == expected_422, op.op_id
@@ -711,7 +751,7 @@ def test_owner_steps_known() -> None:
     allowed = {
         "S10", "S12", "S13", "S14b", "S15", "S16", "S17b", "S18", "S19", "S20", "S21", "S23",
         "ADR-0019", "DPP-1", "ADR-0020", "ADR-0023", "SI1", "SI3", "SI5", "SI7", "SI9", "SI10", "SI11",
-        "SI12", "SI14", "PD1", "FB6", "FB18", "ADR-0032", "G1", "G2",
+        "SI12", "SI14", "PD1", "FB6", "FB18", "ADR-0032", "G1", "G2", "v2-1", "v2-2", "v2-3", "v2-5",
     }  # fmt: skip
     for op in OPS.values():
         assert op.owner_step in allowed, op.op_id

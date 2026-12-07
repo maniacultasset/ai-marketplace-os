@@ -101,6 +101,14 @@ _TABLE: dict[ErrorCode, Routing] = {
     _E.SELLER_SKU_CONFLICT: _ask(None),
     _E.VARIANT_MATRIX_INCOMPLETE: _ask(None),
     _E.VARIATION_INVALID: _ask(None),
+    # 3.0.0 (V2): a health or monitoring finding is never fixed by code or by the AI here; a
+    # person decides, and the health fix path (v2-5) owns the change
+    _E.LISTING_SUPPRESSED: _ask(None),
+    _E.CONTENT_DRIFT: _ask(None),
+    _E.HEALTH_SCORE_DROP: _ask(None),
+    _E.HEALTH_CONTENT_WEAK: _ask(None),
+    _E.LISTING_NOT_BUYABLE: _ask(None),
+    _E.FIX_VERIFY_FAILED: _ask(None),
     # a known retryable condition (spec L1344-1358 "Anti-Loop Rule")
     _E.RATE_LIMITED: _RETRY,
     _E.MARKETPLACE_UNAVAILABLE: _RETRY,
@@ -134,6 +142,7 @@ _TABLE: dict[ErrorCode, Routing] = {
     _E.LAST_OWNER_REQUIRED: _OPS,
     _E.LISTING_ARCHIVED: _OPS,
     _E.LISTING_BUSY: _OPS,
+    _E.LISTING_NOT_IN_KUINN: _OPS,  # 3.0.0 (v2-5): fix before Bring into Kuinn, a 409
     _E.LISTING_PAUSED: _OPS,
     _E.MAKER_CHECKER_VIOLATION: _OPS,
     _E.MARKETPLACE_ACCOUNT_CONFLICT: _OPS,

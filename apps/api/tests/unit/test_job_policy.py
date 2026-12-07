@@ -17,6 +17,10 @@ PD5: dict[str, tuple[str, int, int, bool]] = {
     "bulk_import": ("default", 1800, 3, True),
     "image_compliance": ("default", 300, 3, True),
     "brand_embed": ("default", 300, 3, True),
+    # V2 (v2-0 CODE-PLAN B4): a scan is one paid judge call (generation's rule: one attempt, no
+    # transport retry); a monitor pass reads the marketplace only. Both run on `scan`.
+    "health_scan": ("scan", 300, 1, False),
+    "monitor_pass": ("scan", 900, 3, True),
 }
 
 
@@ -34,14 +38,41 @@ def test_generation_max_attempts_1() -> None:
 
 
 def test_policy_queue_matches_trigger() -> None:
-    # job_runs_set_queue() (revision 0003): the publish family runs on `publish`, the rest on `default`.
+    # job_runs_set_queue() (revision 0003, widened by 0042): the publish family runs on `publish`,
+    # the V2 scan kinds on `scan`, the rest on `default`.
     for kind, p in POLICIES.items():
-        expected = (
-            "publish"
-            if kind in {JobKind.LISTING_PUBLISH, JobKind.LISTING_STATUS_SYNC}
-            else "default"
-        )
+        if kind in {JobKind.LISTING_PUBLISH, JobKind.LISTING_STATUS_SYNC}:
+            expected = "publish"
+        elif kind in {JobKind.HEALTH_SCAN, JobKind.MONITOR_PASS}:
+            expected = "scan"
+        else:
+            expected = "default"
         assert p.queue == expected, kind
+
+
+def test_one_policy_row_per_job_kind() -> None:
+    assert set(POLICIES) == set(JobKind)
+
+
+def test_v2_scan_kinds_policy() -> None:
+    """V2 (CODE-PLAN B4): both on `scan`; a scan never retries its paid call; neither takes a
+    procrastinate lock or a priority in v2-0 (the per-tenant `scan:<tenant>` lock is v2-3)."""
+    from uuid import uuid4
+
+    from app.db.queue import QUEUES
+
+    scan, monitor = POLICIES[JobKind.HEALTH_SCAN], POLICIES[JobKind.MONITOR_PASS]
+    assert (scan.queue, monitor.queue) == ("scan", "scan")
+    assert "scan" in QUEUES
+    assert scan.max_attempts == 1 and scan.retry_transport is False
+    for kind in (JobKind.HEALTH_SCAN, JobKind.MONITOR_PASS):
+        assert policy.priority_for(kind) == 0
+    # v2-3 T13 (was None in v2-0): a tenant's scans run one at a time; a monitor pass is unlocked
+    tenant = uuid4()
+    assert policy.lock_for(JobKind.HEALTH_SCAN, "health_scan", tenant) == f"scan:{tenant}"
+    assert policy.lock_for(JobKind.MONITOR_PASS, "health_scan", tenant) is None
+    with pytest.raises(ValueError, match="tenant"):
+        policy.lock_for(JobKind.HEALTH_SCAN, "health_scan", None)
 
 
 def test_lease_is_timeout_plus_60() -> None:

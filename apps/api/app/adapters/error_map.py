@@ -33,8 +33,9 @@ from mkos_schemas.enums import (
 )
 from mkos_schemas.errors import MAX_ERROR_ITEMS, ErrorItem
 from mkos_schemas.publish import FieldResult, ListingResult
-from pydantic import Field
+from pydantic import Field, SkipValidation
 
+from app.adapters.snapshots import SnapshotRead
 from app.core.redaction import redact_text
 
 MESSAGE_MAX: Final = 1000
@@ -183,6 +184,11 @@ class ListingRead(ListingResult):
     # SI13: the product type the marketplace files the item under (Amazon
     # `summaries[0].productType`), only when it matches `^[A-Z0-9_]{1,64}$`; else None
     product_type: str | None = None
+    # v2-1 T16: the listing snapshot, set only when the caller asked for it (`with_snapshot`) and
+    # the reply could be read; never validated again, dumped or shown (app-internal)
+    snapshot: Annotated[SnapshotRead | None, SkipValidation] = Field(
+        default=None, exclude=True, repr=False
+    )
 
 
 def read_issue(item: ErrorItem, *, warning: bool) -> ErrorItem:

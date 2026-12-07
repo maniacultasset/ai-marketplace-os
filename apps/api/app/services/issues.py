@@ -51,7 +51,8 @@ from app.services.rules_engine import is_recommendation
 log = get_logger(__name__)
 
 ISSUE_SOURCES: Final = frozenset(
-    {"schema", "rules_engine", "vision_model", "amazon_adapter", "flipkart_adapter"}
+    # v2-3: `health`, the Inbox mirror of a scan's Critical and High issues (`monitor` is v2-4's)
+    {"schema", "rules_engine", "vision_model", "amazon_adapter", "flipkart_adapter", "health"}
 )
 RESOLUTIONS: Final = {
     "edit": "human_edit",
@@ -177,7 +178,8 @@ def _issue(
 
 # A stored photo check keys its row by the check's code, not a rule id, so a new rule version can
 # change the severity of the same key (a size failure that became a warning).
-RECLASSIFIED_SOURCES: Final = frozenset({"vision_model"})
+# v2-3: a health mirror row keys on its check, so a re-scan can change its severity too.
+RECLASSIFIED_SOURCES: Final = frozenset({"vision_model", "health"})
 
 
 def issue_items(
@@ -224,9 +226,8 @@ async def sync_issues(
     if source not in ISSUE_SOURCES:
         raise ValueError(f"{source} is not an issue source")
     items = issue_items(report, source, scope_fields=scope_fields, channel=channel)
-    opened = repeated = closed_now = 0
-    for key, item in items.items():
-        new = _issue(
+    rows = {
+        key: _issue(
             listing,
             source,
             item,
@@ -237,6 +238,41 @@ async def sync_issues(
             critical_keys=critical_keys,
             listing_item_id=None if listing_item_ids is None else listing_item_ids.get(key),
         )
+        for key, item in items.items()
+    }
+    result, _ids = await sync_rows(
+        uow,
+        listing,
+        source,
+        rows,
+        cause=cause,
+        close=close,
+        scope_fields=scope_fields,
+        channel=channel,
+    )
+    return result
+
+
+async def sync_rows(
+    uow: TenantUnitOfWork,
+    listing: Any,
+    source: str,
+    rows: Mapping[str, NewIssue],
+    *,
+    cause: str,
+    close: bool = True,
+    scope_fields: Sequence[str] | None = None,
+    channel: Channel = "live",
+    close_like: str | None = None,
+) -> tuple[SyncResult, dict[str, uuid.UUID]]:
+    """Open or repeat each row (by dedupe key), close the source's open rows not in `rows`
+    (unless `close` is False), and return the counts and each key's row id. `sync_issues` builds
+    its rows from a report; v2-3's Inbox mirror builds its own (B2) and calls this directly."""
+    if source not in ISSUE_SOURCES:
+        raise ValueError(f"{source} is not an issue source")
+    opened = repeated = closed_now = 0
+    ids: dict[str, uuid.UUID] = {}
+    for key, new in rows.items():
         reclassified = 0
         if source in RECLASSIFIED_SOURCES:
             held = await uow.listing_issues.open_row(listing.id, key)
@@ -246,7 +282,8 @@ async def sync_issues(
                 reclassified = int(
                     await uow.listing_issues.close_open(held.id, resolution_for(cause))
                 )
-        _row, created = await uow.listing_issues.upsert_open(new)
+        row, created = await uow.listing_issues.upsert_open(new)
+        ids[key] = row.id
         if created:
             opened += 1
         else:
@@ -257,10 +294,11 @@ async def sync_issues(
         closed = await uow.listing_issues.close_missing(
             listing.id,
             source,
-            list(items),
+            list(rows),
             resolution_for(cause),
             field_paths=scope_fields,
             channel=channel,
+            key_like=close_like,
         )
     closed += closed_now
     result = SyncResult(opened=opened, repeated=repeated, closed=closed)
@@ -273,7 +311,7 @@ async def sync_issues(
             repeated=repeated,
             closed=closed,
         )
-    return result
+    return result, ids
 
 
 # ---- SI4 A10: the trail of the fix pass ----

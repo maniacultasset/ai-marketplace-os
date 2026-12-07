@@ -358,7 +358,15 @@ async def products_list(
 
 @route(router, OPS["products_bulk"])
 async def products_bulk(
-    file: Annotated[UploadFile, File(description="The CSV file (multipart only, 10 MiB cap).")],
+    file: Annotated[
+        UploadFile,
+        File(
+            description=(
+                "The CSV or XLSX file (XLSX while the brand capability `listing_health_enabled` "
+                "is on; multipart only, 10 MiB cap)."
+            )
+        ),
+    ],
     idempotency_key: IdempotencyKey,
     principal: CurrentPrincipal,
     request: Request,
@@ -372,14 +380,26 @@ async def products_bulk(
             )
         ),
     ] = None,
+    sheet: Annotated[
+        str | None,
+        Form(
+            max_length=31,
+            description=(
+                "v2-2: the XLSX sheet to read (an exact name, hidden sheets included); the first "
+                "visible sheet when absent. 422 IMPORT_FAILED (at `request`) for a name not in "
+                "the workbook, or with a CSV file. Ignored while XLSX upload is off."
+            ),
+        ),
+    ] = None,
 ) -> ImportAccepted:
-    """Start a CSV import: 202 with the import and its job. Bad rows are isolated, never failing
-    the batch, and the import does not start generation. With `column_map_id` the seller's own
-    header names are mapped by the confirmed map; the file is stored as sent."""
+    """Start a CSV or XLSX import: 202 with the import and its job. Bad rows are isolated, never
+    failing the batch, and the import does not start generation. With `column_map_id` the
+    seller's own header names are mapped by the confirmed map. An XLSX is stored as its sheet's
+    CSV; one XLSX is read per brand at a time (429 RATE_LIMITED for a second)."""
     data = await file.read()
     try:
         result = await upload.accept_upload(
-            principal, idempotency_key, request.url.path, file.filename, data, column_map_id
+            principal, idempotency_key, request.url.path, file.filename, data, column_map_id, sheet
         )
     except ConflictError as exc:
         if exc.code is not ErrorCode.IDEMPOTENCY_KEY_REUSED:

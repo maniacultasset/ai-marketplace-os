@@ -4,6 +4,7 @@ adds another brand (`POST /tenants`)."""
 from __future__ import annotations
 
 from typing import Annotated
+from uuid import UUID
 
 from fastapi import APIRouter, Depends, Request, Response
 from mkos_schemas.auth import JWTClaims
@@ -24,7 +25,7 @@ from app.api.v1.schemas.tenants import TenantCapabilitiesOut, TenantOut, TenantP
 from app.api.v1.surface import OPS, route
 from app.core.config import get_settings
 from app.core.errors import ForbiddenError
-from app.core.flags import publish_enabled
+from app.core.flags import publish_enabled, v2_feature_on
 from app.core.rbac import Principal
 from app.services import tenant_create, tenants
 
@@ -33,8 +34,9 @@ CurrentPrincipal = Annotated[Principal, Depends(get_current_principal)]
 Claims = Annotated[JWTClaims, Depends(access_claims)]
 
 
-def capabilities_out() -> TenantCapabilitiesOut:
-    """The deployment's switches, read the way the services read them."""
+def capabilities_out(tenant_id: UUID) -> TenantCapabilitiesOut:
+    """The deployment's switches, read the way the services read them; a V2 switch for
+    `tenant_id` (its pilot scope)."""
     s = get_settings()
     return TenantCapabilitiesOut(
         amazon_publishing_enabled=publish_enabled(Marketplace.AMAZON, s),
@@ -46,6 +48,7 @@ def capabilities_out() -> TenantCapabilitiesOut:
         image_edit_enabled=s.image_edit_enabled,
         sheet_photos_enabled=s.sheet_photos_enabled,
         tenant_create_enabled=s.tenant_create_enabled,
+        listing_health_enabled=v2_feature_on("LISTING_HEALTH_ENABLED", tenant_id, s),
     )
 
 
@@ -60,7 +63,7 @@ def _out(view: tenants.TenantView) -> TenantOut:
             "glossary": view.glossary,
             "status": view.status,
             "trial_ends_at": view.trial_ends_at,
-            "capabilities": capabilities_out(),
+            "capabilities": capabilities_out(view.id),
             "owner_self_approval": view.owner_self_approval,
             "auto_fix_enabled": view.auto_fix_enabled,
         }

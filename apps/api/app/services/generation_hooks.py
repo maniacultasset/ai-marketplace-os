@@ -35,7 +35,19 @@ FIX_MODES: Final = frozenset({"auto_fix", "ai_field"})
 async def on_generate_terminal(session: Any, job: JobRun, outcome: Outcome | None) -> None:
     del outcome  # S13 `Hook`: branch on the final status only
     await _fail_listing(session, job)
+    await _reject_fix(session, job)
     await promote_on_terminal(session, job)
+
+
+async def _reject_fix(session: Any, job: JobRun) -> None:
+    """v2-5 T21: a listing-health fix job that ended without a version rejects its fix, whatever
+    `_fail_listing` decided (it may return early) and whatever the switch says."""
+    if (job.payload_json or {}).get("mode") != "health_fix":
+        return
+    from app.repositories.uow import repositories_on
+    from app.services.listing_health.fixes import on_fix_job_failed
+
+    await on_fix_job_failed(repositories_on(session, job.tenant_id), job)
 
 
 async def _fail_listing(session: Any, job: JobRun) -> None:

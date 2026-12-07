@@ -828,7 +828,7 @@ erDiagram
   batches {
     uuid id PK
     text kind "generate regenerate approve reject publish status_refresh"
-    int item_count "1 to 200"
+    int item_count "1 to 200, generate 1 to 20000"
   }
   job_runs {
     uuid id PK
@@ -955,7 +955,7 @@ Std tenant, append-only. One row per stage per attempt, in the single ErrorRepor
 - **Regenerating makes the requester the maker** (D13; open decision 10); only a full regeneration resets the contributor chain.
 
 #### `batches` — [Proposed] anchor for batch approve / publish / generate (G10, T42); 0002
-Std tenant, insert-only, kept for the life of the tenant. `kind generate|regenerate|approve|reject|publish|status_refresh`; `item_count` 1..200; `created_by_user_id` → m; `import_id uuid?` (soft ref, `generate` only: a batch picked from an import, T67); `request_id text?`. Index `(tenant_id, created_at DESC, id DESC)`. `GET /api/v1/batches/{id}` aggregates `job_runs` by status, or `review_decisions` for approve/reject batches. The site asks for a per-row approval UI after bulk import (L7427, L7922) and single-item APIs (L11405, L11419); a single action is a batch of one. **The site also says an import fans each valid row out to generation** (L7806, L7929, L11345, L12075); v1 does not: see §5.4 imports and T67.
+Std tenant, insert-only, kept for the life of the tenant. `kind generate|regenerate|approve|reject|publish|status_refresh`; `item_count` 1..200, or 1..20,000 for `generate` (0045, v2-2: a bulk draft of an import or a selection, one item per product and marketplace); `created_by_user_id` → m; `import_id uuid?` (soft ref, `generate` only: a batch picked from an import, T67); `request_id text?`. Index `(tenant_id, created_at DESC, id DESC)`. `GET /api/v1/batches/{batch_id}` (`batches_get`, v2-2, built) aggregates the batch's `job_runs` by state (a waiting generation as `waiting`) and reports the bulk draft driver's counts. The site asks for a per-row approval UI after bulk import (L7427, L7922) and single-item APIs (L11405, L11419); a single action is a batch of one. **The site also says an import fans each valid row out to generation** (L7806, L7929, L11345, L12075); v1 does not: see §5.4 imports and T67.
 
 #### `listing_items` — [Site] per-variant status (L905, L1085, L2219) + [Proposed] shape; 0002
 One row per sellable marketplace SKU. Std tenant + `updated_at`; anchors `UNIQUE (tenant_id, id)`, `UNIQUE (id, listing_id)`.
@@ -1056,8 +1056,8 @@ Std tenant. Timestamps are `queued_at`, `started_at?`, `lease_expires_at?` and `
 
 | Column | Type | Tag | Notes |
 |---|---|---|---|
-| kind | text | Canon / Proposed vocabulary | `listing_generate\|listing_publish\|listing_status_sync\|bulk_import\|image_compliance\|brand_embed`; `listing_status_sync` is required by BRD L1057 (not a reservation) |
-| queue | text | Proposed | `default\|publish`, set by a BEFORE INSERT trigger; `publish` for `listing_publish` **and** `listing_status_sync` (they share the per-account limiter, G17). A plain column, not GENERATED |
+| kind | text | Canon / Proposed vocabulary | `listing_generate\|listing_publish\|listing_status_sync\|bulk_import\|image_compliance\|brand_embed\|health_scan\|monitor_pass`; `listing_status_sync` is required by BRD L1057 (not a reservation); `health_scan` and `monitor_pass` are V2 (0042, contract 3.0.0) |
+| queue | text | Proposed | `default\|publish\|scan`, set by a BEFORE INSERT trigger; `publish` for `listing_publish` **and** `listing_status_sync` (they share the per-account limiter, G17); `scan` for the V2 `health_scan` and `monitor_pass` (0042). A plain column, not GENERATED |
 | status | text | Canon | DEFAULT `queued`; `queued\|running\|succeeded\|partial\|failed\|cancelled\|dead_letter` |
 | node | text? | Canon | the 12 PipelineStage values, generate only |
 | attempt / max_attempts | int | Canon | 0 / 3; CHECK `0 <= attempt <= max_attempts`, `max_attempts` 1..3; generation = 1; sync = 3 (transport only), timeout 120 s, lease 180 s |
@@ -1073,7 +1073,7 @@ Std tenant. Timestamps are `queued_at`, `started_at?`, `lease_expires_at?` and `
 - **Checks.** Attempt bounds; terminal ⇔ `finished_at`; `running` needs a lease; failure needs a report. **No auto-publish** [ADR-0008 (proposed) backstop]: `kind <> 'listing_publish' OR created_by IS NOT NULL`; an `auto_resubmit` job copies the original publisher (T41).
 - **Triggers [Proposed, 0004].** Terminal rows immutable (the pruner may DELETE); edges follow §6.2. **Publish gate** (BEFORE INSERT of a `listing_publish` row): the listing has `approved_version_id = current_version_id` and status `approved`, `failed` (retry) or `blocked` with reason `marketplace_action_required` (resume); not paused/archived; fewer than 3 submissions for the approved version; the marketplace account is `active`; no open `error` issue with `retry_class = 'user_action'` that was **first seen on the approved version** and is **not linked to an `answered` or `applied` task** (anti-loop, L1358; older-version issues and issues a human has already answered no longer block, T71); the `created_by` membership is an active `owner` or `operator`, read `FOR SHARE`.
 - **Statement order for a publish-family event [Proposed].** The gate needs the listing still in its pre-publish status and the status guard needs a queued `listing_publish` job, so every publish writes, in one transaction: **INSERT `job_runs`** (the gate sees `approved`/`failed`/`blocked`) → **UPDATE `listings`** (the guard sees the queued job) → `defer`. An `auto_resubmit` from a running publish job first writes that job's terminal status, then inserts the new job, because `UNIQUE (tenant_id, listing_id, kind) WHERE status IN ('queued','running')` allows one live publish job per listing. Tests cover both orders (the wrong one must fail).
-- **Indexes [Proposed].** `UNIQUE (tenant_id, listing_id, kind) WHERE status IN ('queued','running')` (dedupes sync and publish per listing); `UNIQUE (parent_job_id)`; `(lease_expires_at) WHERE status='running'`; `(tenant_id, finished_at DESC) WHERE status='dead_letter'` + `(finished_at DESC) WHERE status='dead_letter'`; `(tenant_id, batch_id) WHERE batch_id IS NOT NULL`; `(tenant_id, queued_at DESC, id DESC)`; `(tenant_id, entity_type, entity_id)`.
+- **Indexes [Proposed].** `UNIQUE (tenant_id, listing_id, kind) WHERE status IN ('queued','running')` (dedupes sync and publish per listing); `UNIQUE (parent_job_id)`; `(lease_expires_at) WHERE status='running'`; `(tenant_id, finished_at DESC) WHERE status='dead_letter'` + `(finished_at DESC) WHERE status='dead_letter'`; `(tenant_id, batch_id) WHERE batch_id IS NOT NULL`; `(tenant_id, queued_at DESC, id DESC)`; `(tenant_id, entity_type, entity_id)`; `ix_job_runs_waiting_generate (tenant_id, queued_at, id) WHERE kind='listing_generate' AND status='queued' AND queue_job_id IS NULL` (0045, v2-2: the waiting generations the per-brand backlog promotes).
 - **RLS.** Standard, plus `jr_by_id` (SELECT `id = app_job_id()`) [Proposed]: payloads carry only `job_run_id`, so the worker reads `tenant_id` before any tenant GUC exists (named invariant-5 exception, §11.2 row 19).
 
 **procrastinate tables** [Canon ADR-0004; placement Proposed]. Shipped by the pinned 3.10 release, created by `migrator` in `0003b`. They hold only `{job_run_id}`, so they have **no RLS** and are allowlisted in the isolation test. `app_rw` gets explicit `EXECUTE` on their functions. Periodic tasks: the reaper, `schedule_status_sync`, `expire_trials`, pruning.
@@ -1094,7 +1094,7 @@ Std tenant + `updated_at`, FORCE RLS. A seller header row mapped onto the import
 #### `imports` / `import_rows` — [Canon 0003] + [Decided, ADR-0007 proposed] + [Proposed]
 Both std tenant. `imports` backs `ImportReport` (rename `ImportReport.batch_id` → `import_id`, open decision 13; the site's bulk-import "batch ID", L11345, is this `import_id`: T67). Columns come from the BUILD-SEQUENCE S8 draft and are Proposed.
 
-**Import → generate policy [T67 default; departs from Site L7806, L7929, L11345, L12075].** The site fans every valid row out to generation. v1 does not: `bulk_import` creates or updates products, facts, parties, colourways and matrix cells, then ends with its `ImportReport` (created product ids included). The user then picks rows and marketplaces in the per-row review UI, which sends one `generate` batch (`batches.kind='generate'`, `import_id` set, ≤ 200 items, one `listing_generate` job per item). Reasons: the LLM budget (a 1k-row file would start ~2k generations at once) and choosing marketplaces per product. If the team picks the site's behaviour, `bulk_import` enqueues that same `generate` batch itself at the end of pass 2, for the marketplaces named in the upload request; the tables don't change.
+**Import → generate policy [T67 default; departs from Site L7806, L7929, L11345, L12075].** The site fans every valid row out to generation. v1 does not: `bulk_import` creates or updates products, facts, parties, colourways and matrix cells, then ends with its `ImportReport` (created product ids included). The user then picks rows and marketplaces in the per-row review UI, which sends one `generate` batch (`batches.kind='generate'`, `import_id` set, ≤ 200 items, one `listing_generate` job per item). Reasons: the LLM budget (a 1k-row file would start ~2k generations at once) and choosing marketplaces per product. If the team picks the site's behaviour, `bulk_import` enqueues that same `generate` batch itself at the end of pass 2, for the marketplaces named in the upload request; the tables don't change. **v2-2 (built, still started by the user; T67 kept):** the server-side path is one call, `POST /api/v1/imports/{import_id}/draft` (`imports_draft`) or `POST /api/v1/listings/generate/batch` (`listings_generate_batch`), which writes one `generate` batch (up to 20,000 items) and one driver job (`bulk_import` on entity `import_draft`); the driver sends the items in chunks of 100 through the per-brand generation backlog, within the brand's daily AI budget, and keeps going after the page closes.
 
 | Column | Type | Tag | Notes |
 |---|---|---|---|
@@ -1754,8 +1754,8 @@ sequenceDiagram
 
 - **Locks are taken once, in id order,** so two overlapping batches, or a batch and a worker's final write, can't deadlock.
 - **At publish time,** the approval is checked again by the API, the transition table and the publish-gate trigger.
-- **Contracts (`batches.py`, new):** `ApproveItem{listing_id, listing_version_id, decision approve|reject, reason_code?, feedback?, regenerate=False}`, `ApproveRequest{items 1..200}`, `PublishItem`, `PublishRequest`, `RegenerateItem{listing_id, instructions? ≤ 2000}` (rev 3, Site L8121-8123), `BatchItemResult{listing_id, http_status, listing_status?, job_id?, error?}`, `BatchResult`, `BatchAccepted{batch_id, items, poll_url}`, `BatchEnvelope{batch_id, kind, item_count, counts_by_state, items}`. No `reviewer_id` (StrictModel `extra=forbid`). The listing read model adds display_status, display_step, status_reason, marketplace_state, is_live, human_action_required, live_with_draft, external_id, marketplace_sku, live_url, live_confirmed_at, last_synced_at, last_event, last_event_at, paused_at, archived_at, published_version, live_version.
-- **Other endpoints [Proposed]:** `POST /api/v1/listings/{id}/pause|unpause|archive|unarchive`; `…/refresh-status` (rate-limited); `GET /api/v1/listings/{id}/submissions` (BRD "Submission attempts" panel, with the payload snapshot via a short-lived signed URL); `GET /api/v1/batches/{batch_id}`. All mutations take an Idempotency-Key.
+- **Contracts (`batches.py`, new):** `ApproveItem{listing_id, listing_version_id, decision approve|reject, reason_code?, feedback?, regenerate=False}`, `ApproveRequest{items 1..200}`, `PublishItem`, `PublishRequest`, `RegenerateItem{listing_id, instructions? ≤ 2000}` (rev 3, Site L8121-8123), `BatchItemResult{listing_id, http_status, listing_status?, job_id?, error?}`, `BatchResult`, `BatchAccepted{batch_id, items, poll_url}`, `BatchEnvelope{batch_id, kind, item_count, import_id, counts_by_state, driver, created_at}` (built, v2-2), with `ImportDraftRequest`, `BatchDraftRequest`, `BatchDraftAccepted` and `BatchDriverOut`. No `reviewer_id` (StrictModel `extra=forbid`). The listing read model adds display_status, display_step, status_reason, marketplace_state, is_live, human_action_required, live_with_draft, external_id, marketplace_sku, live_url, live_confirmed_at, last_synced_at, last_event, last_event_at, paused_at, archived_at, published_version, live_version.
+- **Other endpoints [Proposed]:** `POST /api/v1/listings/{id}/pause|unpause|archive|unarchive`; `…/refresh-status` (rate-limited); `GET /api/v1/listings/{id}/submissions` (BRD "Submission attempts" panel, with the payload snapshot via a short-lived signed URL). `GET /api/v1/batches/{batch_id}` is built (v2-2). All mutations take an Idempotency-Key.
 
 ### 7.2 Enqueue — transactional (Canon ADR-0004) vs enqueue-after-commit (fallback)
 
@@ -1943,6 +1943,8 @@ This needs a Canon PR (A§25) first. The Day 3–12 targets have slipped; the Te
 | `0031_signup_status_handle` | **[ADR-0019 amendment]** `signup_requests.status_handle_hash bytea` (sha256 of the applicant's opaque status handle) and `status_handle_expires_at timestamptz` (`ck_signup_requests_status_handle`: both or neither, 32 bytes; NOT VALID, then VALIDATE); `uq_signup_requests_status_handle_hash` (partial, CONCURRENTLY); `sr_handle_select` (app_rw reads the row whose live hash is `app.token_hash`); the SECURITY DEFINER `app_set_signup_status_handle(uuid, bytea)` (the caller's own pending request, 30 days); `signup_requests_status_handle_guard` (BEFORE INSERT: only migrator or a superuser may insert either handle column, GRD01). Not granted to the read-only roles; no app_rw UPDATE. Chained on `0029_admin_google_link` | [Claimed 2026-11-11 under the V1 delegation; CANON.md ledger row] |
 | `0033_brand_voice` | **[V1.1]** `brand_profiles.brand_voice jsonb` (the seller's "Tell Kuinn about your brand" answers; a JSON object of at most 64 KiB by `ck_brand_profiles_brand_voice`, NOT VALID, then VALIDATE; shape and caps in the API's `BrandVoice`) and `audit_allowlist('brand_profile')` gains `brand_voice` (changed field names only). Expand only, one transaction. The downgrade refuses while a voice is stored. Chained on `0029_admin_google_link` | [V1.1] |
 | `0034_sku_counters` | **[Feedback 11 Nov]** The tenant table `sku_counters` (`code` `<BRAND>-<CATEGORY>`, `last_value` only ever raised; UNIQUE `(tenant_id, code)`; FORCE RLS on the plain template; no DELETE for app_rw) behind `POST /api/v1/skus/suggestion`, and `purge_tenant_order()` plus `sku_counters`. Expand only, one transaction. The downgrade refuses while a counter exists. Chained on `0029_admin_google_link` | [Feedback] |
+| `0042_v2_listing_health` | **[V2 M1-03]** ONE revision (Appendix B). Step 00 first, in an autocommit block: both `job_runs` budget indexes rebuilt CONCURRENTLY with `health_scan` among the reserving kinds. Then one transaction: the platform tables `evaluation_dimensions`, `evaluation_checks` (versioned by `checks_version`, content immutable, never deleted; `audit_allowlist` gains `evaluation_checks`); the tenant tables `listing_snapshots`, `health_scans` and `health_check_results` (append-only, `listing_health_append_only()`), `health_issues`, `optimization_versions` (forward-only guard), each under the 0005 RLS template with composite tenant FKs; `purge_tenant_order()` and `purge_marketplace_account()` with the five tables; the vocabulary CHECKs widened for contract 3.0.0 and `job_runs_set_queue()` sending both scan kinds to `scan`. Downgrade refuses while V2 rows or values exist. | Claimed 2026-12-05 (user via chat; Canon ledger) |
+| `0045_v2_bulk_draft` | **[V2 M3-05, v2-2]** One transaction with `lock_timeout = '5s'`: `ck_batches_item_count` becomes per kind (`item_count >= 1 AND (item_count <= 200 OR (kind = 'generate' AND item_count <= 20000))`), dropped and added again under the same name NOT VALID, then validated. Then in an autocommit block: `ix_job_runs_waiting_generate` on `job_runs (tenant_id, queued_at, id) WHERE kind = 'listing_generate' AND status = 'queued' AND queue_job_id IS NULL`, built CONCURRENTLY after `DROP INDEX CONCURRENTLY IF EXISTS`. Chained on `0042_v2_listing_health`. Downgrade drops the index, refuses while a batch over 200 items exists, then restores the 1..200 CHECK. | Claimed 2026-12-05 (user via chat; Canon ledger) |
 | `0035_variant_photo_match` | **[V1.1]** `ck_job_runs_entity_type` gains `photo_match` (an `image_compliance` job about one image: does the photo show this product in its colour; NOT VALID, then VALIDATE, list from the head). The verdict, scores, reason, `checked_at` and the seller's keep (who, when) live in `images.metadata.photo_match`, fenced on the clean hash and the match key. Expand only, one transaction. The downgrade refuses while a `photo_match` job exists. Chained on `0032_owner_self_approval` | [V1.1] |
 | `0036_section_locks` | **[Client feedback 14]** `listings.locked_paths text[] NOT NULL DEFAULT '{}'` (the paths the seller edited; no regenerate changes them; `ck_listings_locked_paths` at most 256) and `agent_runs.run_reason` / `agent_runs.run_scope` (why a generation job's model call ran and the paths it could change; CHECKs NOT VALID, then VALIDATE). Expand only, one transaction, constant default (no rewrite). Chained on `0032_owner_self_approval` | [Client feedback] |
 | `0037_signup_info_request` | **[ADR-0019 amendment, client item 2]** `signup_requests.info_question text`, `info_asked_at timestamptz`, `info_reply text`, `info_replied_at timestamptz` (`ck_signup_requests_info`: each text with its time, a reply only after a question, each 1..1000 characters; NOT VALID, then VALIDATE); app_rw UPDATE on the two question columns only (a platform admin through `sr_admin`); `signup_requests_info_guard` (BEFORE INSERT OR UPDATE OF the question columns: no info column at insert, and one question, by a platform admin, on a pending request; GRD01; migrator and superusers exempt); the SECURITY DEFINER `app_reply_signup_info(bytea, text)` (the one reply on the request whose live status handle has this sha256: `replied`, `same`, `conflict` or `not_found`). The request stays `pending`: no status, index or CHECK on `status` changes. Not granted to the read-only roles. Chained on `0036_section_locks` | [Claimed 2026-11-11 under the V1 delegation; CANON.md ledger row] |
@@ -2012,6 +2014,7 @@ flowchart LR
 | `listing_items`, `listing_submissions` (+ payload and raw-response objects), `publish_field_results`, `listing_publish` jobs | life of the listing; a listing linked to a marketplace account is deleted with its tree (submissions and objects included) 20 days after the account is revoked or disconnected; a reconnect of the same seller moves the listing and its submissions to the new account first (`purge_marketplace_account`, 0011b; Amazon DPP 1.7) |
 | `listing_issues`, `human_tasks` | open: life of the listing; closed or terminal: 13 months (`prune_closed`); references between them are soft (§5.7), so pruning order doesn't matter |
 | `job_runs` (other kinds) | 90 days (180 if `failed`/`dead_letter`), pruned by whole requeue chain |
+| `listing_snapshots`, `health_scans`, `health_check_results`, `health_issues`, `optimization_versions` (V2, 0042) | Week 1: kept until the tenant or account purge (no prune; `app_rw` holds no DELETE on any of them). A migrator-run prune of old snapshots, scans, results and issues is an open owner step before monitoring (v2-4) turns on |
 | `imports`, `import_rows`, CSV objects | 90 days |
 | `idempotency_keys` / `refresh_tokens` / `invitations` / inactive `brand_chunks` | 24 h / 7 d after expiry / 30 d / 30 d |
 | `oauth_states` / `rate_limit_counters` | deleted hourly once expired, state and pending rows alike (S15 `oauth_states_prune`) / 5 min, deleted every minute |
@@ -2380,3 +2383,222 @@ Import headers are these names verbatim. Level: S = style, C = colourway, V = va
 - **BRD fields outside the 64, also mapped:** model/style number → `style_number`; internal product ID → `products.id`; product dimensions/weight → `product_dimensions`, `product_weight_g`; generic name, net quantity, importer, packer, marketer → §5.6 columns; size declaration → `size` + `size_measurements`; certifications and claims → attributes; stock reference → `stock_ref`.
 - **Deliberately not on the canonical product:** §6.2 "marketplace colour value" and "marketplace size" (adapter value maps, inv. 4); §5.2 account items (`marketplace_accounts.settings`); stock quantity (non-goal); non-image product documents (v1 evidence is images and import rows; T70); URL/website intake (deferred, SSRF).
 - **Import rule:** a child row whose style-level values differ from the style's is an import error, never a silent overwrite. No master column is dropped.
+
+## Appendix B. V2 listing health — revision `0042_v2_listing_health`
+
+Appended here, not inside §5, so the line numbers other files cite stay valid. Source: the Week 1
+tech-lead plan (TL:449-463), v2-0 CODE-PLAN T8-T14. Every tenant table below has the 0005 RLS
+template (ENABLE + FORCE, `t_tenant`, `t_platform`, `t_migrator`), the composite anchor
+`UNIQUE (tenant_id, id)`, `tenant_id → tenants ON DELETE CASCADE`, and composite
+`(tenant_id, <ref>) → <table> (tenant_id, id)` foreign keys to every tenant parent, so no row can
+name another tenant's parent. CHECK constraints live only in `apps/api/alembic/sql/0042/`.
+
+#### `evaluation_dimensions` (platform) — 0042/01
+One dimension weight per `(marketplace, category, checks_version, dimension)`. Columns:
+`marketplace` (`amazon|flipkart`), `category` (1..64), `checks_version` (≥ 1), `dimension`
+(`T|S|A|K|C`; images are V3), `name` (1..120), `weight numeric(6,3)` (> 0, ≤ 100),
+`effective_from`, `is_current`, `created_at`. Keys: `uq_evaluation_dimensions_key` on the four
+columns (the target of the checks' dimension FK); one current row per `(marketplace, category,
+dimension)` (`uq_evaluation_dimensions_current`). No rule on a version's weight sum: the seed
+validator owns it (the founder weights sum to 100.1 and the engine divides by the sum).
+
+#### `evaluation_checks` (platform) — 0042/02
+One check per `(marketplace, category, checks_version, check_id)` with the TL:453 fields:
+`check_id` (`^[TSAKC][0-9]{2}$`, its letter = `dimension`), `name` (1..200), `weight` (0..100),
+`check_type` (`code|judge|code_judge`), `required_inputs text[]` (≤ 20), `severity_rule jsonb?`,
+`hard_gate`, `owner_check_id?` (a check id, never itself: the check that takes the penalty for a
+finding this one also sees, TL:163), `evidence_required` (DEFAULT true), `remediation_route?`
+(1..40), `applicability jsonb?` (both jsonb are objects ≤ 16 KiB), `effective_from`,
+`is_current`. FK `(marketplace, category, checks_version, dimension)` → `evaluation_dimensions`;
+one current row per `(marketplace, category, check_id)`.
+
+**Guard and privileges (0042/03).** `evaluation_defs_guard()` on both: content is immutable, only
+`is_current` moves (a promotion is two ordered UPDATEs), and no row is ever deleted (a scan pins its
+`checks_version`; no purge GUC applies to rows without a tenant). The app roles have SELECT only;
+the `checks load` CLI writes as migrator and audits each promotion (`audit_allowlist
+('evaluation_checks') = {is_current}`).
+
+#### `listing_snapshots` (tenant) — 0042/04
+What a marketplace showed for one seller SKU at `fetched_at`: `marketplace_account_id`
+(→ marketplace_accounts, and `(marketplace_account_id, marketplace)` → its own marketplace),
+`seller_sku` (1..200), `asin?`, `listing_id?` (the Kuinn listing; NULL = not in Kuinn; deleting the
+listing clears only it, `SET NULL (listing_id)`), `origin` (`status_sync|catalog_import|monitor|
+fix_verify`), `product_type?`, `statuses text[]`, `suppressed` with `suppressed_signal?`
+(`search_suppressed|listing_suppressed|buyable_not_discoverable`, set exactly when suppressed),
+`attributes`, `issues`, `offers`, `content` (each jsonb ≤ 1 MiB), `content_digest bytea(32)`,
+`changes jsonb?` (the diff against the SKU's previous row). Indexes: `(tenant_id,
+marketplace_account_id, seller_sku, fetched_at DESC)`, `(tenant_id, listing_id, fetched_at DESC)`,
+`(tenant_id, content_digest)`. `app_rw`: SELECT, INSERT only. The read roles see every column but
+the five jsonb ones (seller and marketplace text).
+
+Written by v2-1 (Week 1: the status sync, `origin = status_sync`, for a tenant
+`LISTING_HEALTH_ENABLED` is on for; `app.services.listing_snapshots`):
+- `content` is template-free: `{title, bullets[], description, backend_terms, brand,
+  product_type}`, read from fixed marketplace attribute names (Amazon `item_name`, `bullet_point`,
+  `product_description`, `generic_keyword`, `brand`; the value for the marketplace), NFC and
+  trimmed, a blank as null. `attributes` keeps the marketplace's raw attribute object. Every
+  string loses NUL; each jsonb column's compact text is cut to 896 KiB (a margin under the
+  1 MiB CHECK): `attributes` and `content` drop their largest keys, `issues` and `offers` their
+  trailing entries. `offers` keeps this marketplace's entries only; `issues` keeps at most 100,
+  each `{code, severity, categories, attributeNames, enforcement_actions, exemption, message}`
+  with the message scrubbed of session tokens and cut to 1,000 characters.
+- `content_digest` = sha256 of the canonical JSON (sorted keys, NFC, trimmed strings, compact) of
+  `{content, attributes}` with the offer and stock attributes left out. A title or attribute
+  change moves it; price, stock, statuses, issues and fetch time do not, and a template change
+  never does (attributes map to Kuinn paths only when a health listing is built).
+- `suppressed_signal`, in priority order: `search_suppressed` (an issue enforcing
+  `SEARCH_SUPPRESSED`), `listing_suppressed` (enforcing `LISTING_SUPPRESSED`),
+  `buyable_not_discoverable` (BUYABLE without DISCOVERABLE). An `EXEMPT` or
+  `EXEMPT_UNTIL_EXPIRY_DATE` exemption cancels an enforcement; out of stock is not suppression.
+  `listings.status` and `marketplace_state` are unchanged by it.
+- Write rule: a new row only when the SKU has none, or its digest, statuses, `suppressed`, set of
+  issue codes or B2C price changed, or its latest row is more than 24 h old. `changes` is null on
+  a SKU's first row, else `{content_paths[], statuses{from,to}, suppressed{from,to},
+  issues_added[], issues_cleared[], price{from,to}}` with unchanged parts left out.
+- A snapshot never fails the sync: the rows are inserted in a SAVEPOINT after the sync's own
+  writes, retried one by one, and a row that still fails is counted and logged
+  (`snapshot.write_failed`, counts only). A cross-tenant guard error still fails the job.
+- Append-only, no prune until v2-4 (retention table above).
+
+#### `health_scans` (tenant, append-only) — 0042/05
+One finished scan, of a Kuinn draft (`listing_version_id` with its `listing_id`; FK `(listing_id,
+listing_version_id)` → `listing_versions (listing_id, id)`) or of a snapshot (`snapshot_id`,
+`listing_id` NULL), exactly one. `reason` (`creation_gate|manual|bulk|monitor|fix_verify`),
+`status` (`succeeded|unavailable|failed`: the outcome; `queued`/`running` live on `job_runs`),
+`job_run_id?` (`UNIQUE (tenant_id, job_run_id)`: a retried job never writes a second scan;
+`SET NULL (job_run_id)` when job retention deletes the job), `previous_scan_id?` (TL:457;
+DEFERRABLE, so a purge deletes a chain in one statement), `engine_version?`, `checks_version?`,
+`model_versions jsonb?` (≤ 16 KiB), `score numeric(5,2)?` (0..100), `band?`
+(`healthy|needs_work|at_risk|critical`; `critical` exactly when `hard_gates` is non-empty),
+`coverage numeric(5,4)?` (0..1), `confidence?`, `hard_gates text[]`, `not_measured text[]`,
+`data_as_of?`, `report jsonb?` (the HealthReport, ≤ 1 MiB), `input_digest bytea(32)?`,
+`cost_usd numeric(10,4)` (≥ 0), `created_at` (= when the scan finished). A `succeeded` row carries
+the report, engine and checks versions, band, coverage and confidence; an `unavailable` or
+`failed` one may carry none. The row is inserted once, never updated: there is no `updated_at`.
+The scan id is drawn first and held in `job_runs.entity_id` (entity `health_scan`) until the row
+exists. Indexes: `(tenant_id, listing_id, created_at DESC)`, `(tenant_id, snapshot_id,
+created_at DESC)`. `app_ro` reads every column but `report`; `app_platform_ro` reads only `id,
+tenant_id, reason, status, score, band, coverage, confidence, checks_version, engine_version,
+cost_usd, created_at, job_run_id`.
+
+#### `health_check_results` (tenant, append-only) — 0042/06
+One check's result in one scan, inserted with the scan row: `scan_id`, `check_id`, `dimension`
+(its letter), `result` (`score|not_applicable|no_data`), `score smallint?` (0..100), `status?`
+(`pass ≥ 80`, `warn 50-79`, `fail < 50`; both set exactly for `score`, the contract's
+`CheckResult` rule), `evidence jsonb` (an array of EvidenceItem, ≤ 64 KiB), `source`
+(`code|judge|code_judge`). `UNIQUE (tenant_id, scan_id, check_id)`. `app_ro` reads every column
+but `evidence`; `app_platform_ro` reads nothing.
+
+**Append-only rule (0042/07).** `listing_health_append_only()` (modelled on 0004's
+`append_only_guard()`, kept separate so the V1 tables keep their exact rule) on both tables refuses
+UPDATE, DELETE and TRUNCATE for every role, a superuser included (GRD01), except: a DELETE when
+the session user is `migrator` and `app.purge_tenant` names the row's tenant (both purges) or
+`app.prune_table` names the table (a future prune); and on `health_scans` the one UPDATE whose
+only change is `job_run_id` going to NULL (the FK's own SET NULL under job retention). `app_rw`
+holds SELECT and INSERT only.
+
+#### `health_issues` (tenant) — 0042/08
+The issues one scan reported: `scan_id`, `issue_key` (1..120, `[a-z0-9_.:-]`; `UNIQUE (tenant_id,
+scan_id, issue_key)`), `check_ids text[]` (1..20 check ids), `severity`
+(`critical|high|medium|low`), `impact`, `confidence`, `priority` (`numeric(4,3)`, 0..1),
+`effort` (1..3), `root_cause?` (the five TL:433-447 ids), `label`
+(`confirmed_violation|suspected_policy|content_quality|technical|unknown`), `recommendation`
+(1..1000), `approval_required` (always true: `CHECK (approval_required)`, TL:475), `status`
+(`open|resolved|dismissed`, DEFAULT `open`), `fix jsonb?` (≤ 64 KiB), `listing_issue_id?` (the
+Inbox mirror, v2-3; `SET NULL (listing_issue_id)` when that row goes), `created_at`, `updated_at`.
+`app_rw` may change `status` and `listing_issue_id` only. The read roles never see
+`recommendation` or `fix`.
+
+**How v2-3 writes them (the scan service, M4-02).**
+- *Asking.* `POST /listing-health/scans` writes only `job_runs` rows (kind `health_scan`, queue
+  `scan`, entity `health_scan` = the pre-drawn scan id, `listing_id` set only for a draft target).
+  A target's live scan, and the tenant's live-scan backlog (at most 200), are read from `job_runs`
+  (`queued|running`), never from `health_scans`; the tenant's scan spend (records of its
+  `health_scan` jobs plus their open reservations) gates the request.
+- *Finishing.* The job's outcome inserts the one row in the wrapper's fenced terminal transaction:
+  `succeeded` with its results and issues, `unavailable`, or `failed`. A job that ended another
+  way (cancelled, reaped, timed out) gets its `failed` row from the `health_scan` terminal hook,
+  in a savepoint; when the target is gone (the FK refuses), no row is written and the job's own
+  `failed` status and `error_code` are the record. A `succeeded` scan of the same input digest
+  and `checks_version` within 24 h is copied at `cost_usd` 0 with `previous_scan_id` set.
+- *History.* `GET /listing-health/scans` lists finished rows only, newest first; a listing's
+  history includes the scans of its snapshots.
+- *Inbox mirror.* Only Critical (as `error`) and High (as `warning`) issues of a `manual` or
+  `bulk` scan of a Kuinn listing reach `listing_issues` (source `health`), and only from the
+  listing's latest snapshot (a draft scan: its current version). Never C01, never an imported
+  listing, never the creation gate, monitor or fix-verify. Key
+  `health|<field>|<code>|check:<id>`; a `(field, code)` already open under another source is
+  skipped; a dismissed High stays dismissed until it turns Critical. The row is advisory:
+  `retry_class` `ai_correct`, no `fix_action`, never auto-fixable, no `rule_id` or
+  `marketplace_code`, and its message is the check's name (the model's recommendation stays on
+  the health page). `health_issues.listing_issue_id` links each mirrored issue.
+- *Inert source.* `listing_issues` rows with source `health` (`INERT_ISSUE_SOURCES`) are left out
+  of the display state's open-error count, Home's open-error predicate and its newest-error read;
+  the Inbox list and its count show them.
+
+#### `optimization_versions` (tenant) — 0042/09
+One proposed fix of a listing (v2-5): `listing_id`, `before_version_id`, `after_version_id?`
+(both → `listing_versions (listing_id, id)` of that listing), `before_digest bytea(32)`,
+`after_digest bytea(32)?` (NULL exactly with `after_version_id`, v2-5 CR3), `before_scan_id`,
+`after_scan_id?`, `verify_scan_id?`, `state` (`proposed|approved|rejected|published|
+verified_live|verify_failed`), `proposed_at`, `approved_at?`, `published_at?`, `verified_at?`
+(each set exactly from its state on; a rejected fix keeps the approval time it had),
+`created_at`, `updated_at`. One open fix per listing (`proposed`, `approved` or `published`).
+`optimization_versions_guard()`: a fix is inserted `proposed`; it moves only forward
+(proposed → approved | rejected; approved → published | rejected; published → verified_live |
+verify_failed); `approved` needs an after-version a person approved
+(`listing_versions.approved_by_user_id`, whose maker-checker CHECK already holds); the version ids
+and the after-digest freeze once the fix leaves `proposed`. `app_rw` may UPDATE only the state, its
+timestamps, the after side, `after_scan_id` and `verify_scan_id`; it has no DELETE. No free-text
+column, so the read roles see the whole row.
+
+How v2-5 writes it (no schema change). A fix request inserts the `proposed` row with
+`before_digest` = sha256 of the base version's canonical `content_json`, and its
+`listing_generate` job (`mode health_fix`) drafts a `regeneration` version (parent = the base,
+`changed_paths` = the fields it changed, maker = the requester), then sets the after side once
+(`after_digest` likewise, `after_scan_id` = the re-score's `fix_verify` scan, NULL when none). The
+row moves with its version: approve (`→ approved`, after the version's approval), reject and
+reject-regenerate (`→ rejected`), an `accepted` publish outcome of that version (`→ published`),
+and a generate job that ended with no version (`→ rejected`). A drafted open fix whose version is
+no longer current (an edit, any regenerate) is `rejected` (superseded). After publish, each status
+sync records a forced `fix_verify` snapshot of the SKU; when every changed text value is live, a
+`health_scan` job (payload `fix_id`) scores it and its end sets `verify_scan_id` and moves the fix
+to `verified_live` (no targeted check fails at medium or worse, no new hard gate) or
+`verify_failed`; a suppressed listing, a new marketplace error, or 72 h with the values not live
+is `verify_failed` with one inert `listing_issues` warning (`source health`, code
+`FIX_VERIFY_FAILED`, key `health|<path>|FIX_VERIFY_FAILED|fix:<fix id>`), which a scan's Inbox
+mirror never closes (it closes only `health|…|check:<id>` keys). A `published` fix whose version
+is no longer the listing's `published_version_id` (a later edit was approved and published over it)
+is closed at the next sync or fix request with no live match and no warning: the guard allows only
+`verified_live|verify_failed` after `published`, so it ends `verify_failed`, and the API reads it as
+`verify_failed_reason = superseded` (no `FIX_VERIFY_FAILED` row for the fix) versus `not_live` (the
+row exists). A dedicated `superseded` end state would need a migration. Reads: `GET
+/listing-health/fixes/{id}` and `GET /listing-health/fixes?listing_id=&state=` (keyset
+`(proposed_at, id)` newest first; a page's versions, scan scores and warning keys are one query each).
+
+**Purges (0042/10, 0042/11).** `purge_tenant_order()` deletes `health_check_results`,
+`health_issues`, `optimization_versions`, `health_scans`, `listing_snapshots` ahead of
+`listing_issues`, `job_runs`, `listing_versions`, `listings` and `marketplace_accounts`.
+`purge_marketplace_account(t, a)` (0011b's body otherwise unchanged) deletes and counts, before
+`listing_issues`: the fixes of the account's listings or naming one of its scans
+(`before_scan_id`, `after_scan_id` or `verify_scan_id`; those FKs are not deferrable); the results
+and issues of its scans, which are the scans of those listings' drafts **or** of the account's
+snapshots (a snapshot scan has no listing), plus every scan chained after one of them through
+`previous_scan_id`, whatever its listing (a snapshot may name another account's listing, and the
+append-only guard forbids nulling the link); those scans in one statement; then the account's
+snapshots.
+
+**Vocabulary widenings (0042/12-13; contract 3.0.0).** `agent_runs.agent_name` + `health`,
+`trigger` + `evaluate`, `run_reason` + `health_fix`; `listing_issues.source` and
+`validation_runs.source` + `health`, `monitor`; `job_runs.kind` + `health_scan`, `monitor_pass`;
+`job_runs.queue` + `scan`; `job_runs.entity_type` + `health_scan`, `optimization_version`,
+`monitor_pass`, `catalog_import`, `import_draft`, `competitor_refresh`, `fee_estimate`. Each is
+dropped, re-added NOT VALID and validated. `job_runs_set_queue()` sends `health_scan` and
+`monitor_pass` to `scan`. A draft-scan job carries `job_runs.listing_id` (one live scan per
+listing, `ux_job_runs_live`); a snapshot scan and a monitor pass carry NULL.
+
+**Budget indexes (0042 step 00).** `ix_job_runs_budget_started_at` and
+`ix_job_runs_budget_tenant_started_at` are rebuilt CONCURRENTLY, before the transaction, with
+`kind IN ('listing_generate', 'brand_embed', 'image_compliance', 'health_scan')`
+(= `RESERVING_KINDS`). A failed build leaves nothing else run; a later failure rolls back the
+whole transaction and keeps only the wider index, which the three-kind queries still use.

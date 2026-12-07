@@ -318,6 +318,29 @@ case "$MKOS_CONTENT_V5" in
   true | false) ;;
   *) die "MKOS_CONTENT_V5 must be true or false (in $ENV_NAME.env)" ;;
 esac
+# V2 (v2-0 M1-02): Listing Health, true | false | pilot here. Prod and staging never take `on` in
+# Week 1 (a GA set needs the owner's OK); `pilot` opens it only for V2_PILOT_TENANT_IDS, a comma list
+# of lower-case tenant UUIDs (blank: none). Both reach the api (routes) and the worker (jobs).
+LISTING_HEALTH_ENABLED="${LISTING_HEALTH_ENABLED:-false}"
+case "$LISTING_HEALTH_ENABLED" in
+  true | false | pilot) ;;
+  *) die "LISTING_HEALTH_ENABLED must be true, false or pilot (in $ENV_NAME.env)" ;;
+esac
+V2_PILOT_TENANT_IDS="${V2_PILOT_TENANT_IDS:-}"
+v2_uuid='[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}'
+if [ -n "$V2_PILOT_TENANT_IDS" ] && ! [[ "$V2_PILOT_TENANT_IDS" =~ ^${v2_uuid}(,${v2_uuid})*$ ]]; then
+  die "V2_PILOT_TENANT_IDS must be comma-separated lower-case tenant UUIDs (in $ENV_NAME.env)"
+fi
+# V2 (v2-3 T31): the listing-health scan budget in USD per UTC day, the platform's and one tenant's.
+# Blank keeps the Settings defaults (2.00 and 0.50). The worker reserves under them; the api refuses
+# a scan request once the tenant's is spent.
+HEALTH_SCAN_DAILY_BUDGET_USD="${HEALTH_SCAN_DAILY_BUDGET_USD-}"
+HEALTH_SCAN_TENANT_DAILY_BUDGET_USD="${HEALTH_SCAN_TENANT_DAILY_BUDGET_USD-}"
+for scan_cap in HEALTH_SCAN_DAILY_BUDGET_USD HEALTH_SCAN_TENANT_DAILY_BUDGET_USD; do
+  if [ -n "${!scan_cap}" ] && ! [[ "${!scan_cap}" =~ ^[0-9]+(\.[0-9]+)?$ && "${!scan_cap}" =~ [1-9] ]]; then
+    die "$scan_cap must be a positive USD amount such as 2.00 (in $ENV_NAME.env)"
+  fi
+done
 # The classifier's model route: vision (LLM_MODEL_VISION with photos) or text (LLM_MODEL_DEFAULT,
 # product text only). One value on the api (the reservation) and the worker (the call).
 CATEGORY_SUGGEST_MODEL="${CATEGORY_SUGGEST_MODEL:-vision}"
@@ -1175,6 +1198,14 @@ app_env() {
       # Bulk test 15 Nov: the Inbox groups and the sheet photo links, one value on api and worker
       printf 'INBOX_GROUPS_ENABLED\t%s\nSHEET_PHOTOS_ENABLED\t%s\n' \
         "$INBOX_GROUPS_ENABLED" "$SHEET_PHOTOS_ENABLED"
+      # V2 (v2-0 M1-02): Listing Health and its pilot tenants, one value on api and worker
+      printf 'LISTING_HEALTH_ENABLED\t%s\nV2_PILOT_TENANT_IDS\t%s\n' \
+        "$LISTING_HEALTH_ENABLED" "$V2_PILOT_TENANT_IDS"
+      # v2-3: the scan budget, one value on api (the request check) and worker (the reservation)
+      [ -z "$HEALTH_SCAN_DAILY_BUDGET_USD" ] ||
+        printf 'HEALTH_SCAN_DAILY_BUDGET_USD\t%s\n' "$HEALTH_SCAN_DAILY_BUDGET_USD"
+      [ -z "$HEALTH_SCAN_TENANT_DAILY_BUDGET_USD" ] ||
+        printf 'HEALTH_SCAN_TENANT_DAILY_BUDGET_USD\t%s\n' "$HEALTH_SCAN_TENANT_DAILY_BUDGET_USD"
       printf 'CATEGORY_SUGGEST_MODEL\t%s\n' "$CATEGORY_SUGGEST_MODEL"
       [ -z "$LLM_MODEL_IMAGE_EDIT" ] || printf 'LLM_MODEL_IMAGE_EDIT\t%s\n' "$LLM_MODEL_IMAGE_EDIT"
       [ -z "$IMAGE_EDIT_TENANT_DAILY_LIMIT" ] ||

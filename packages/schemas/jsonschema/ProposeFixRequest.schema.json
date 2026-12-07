@@ -1,0 +1,1682 @@
+{
+  "$defs": {
+    "AgentRunRecord": {
+      "properties": {
+        "agent_name": {
+          "enum": [
+            "content",
+            "keyword",
+            "attribute",
+            "image",
+            "correction",
+            "embedding",
+            "quality",
+            "health"
+          ],
+          "title": "Agent Name",
+          "type": "string"
+        },
+        "attempt": {
+          "default": 1,
+          "maximum": 3,
+          "minimum": 1,
+          "title": "Attempt",
+          "type": "integer"
+        },
+        "cost_usd": {
+          "description": "USD as a decimal string with at most 6 decimal places, e.g. '0.000413' (NUMERIC(12,6)). Producers must quantize with Decimal(...).quantize(Decimal('0.000001'), ROUND_HALF_UP) before sending; floats with more digits are rejected, never rounded.",
+          "title": "Cost Usd",
+          "type": "string"
+        },
+        "created_at": {
+          "format": "date-time",
+          "title": "Created At",
+          "type": "string"
+        },
+        "duration_ms": {
+          "default": 0,
+          "minimum": 0,
+          "title": "Duration Ms",
+          "type": "integer"
+        },
+        "error_report": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ErrorReport"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "id": {
+          "format": "uuid",
+          "title": "Id",
+          "type": "string"
+        },
+        "input_digest": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Input Digest"
+        },
+        "job_id": {
+          "anyOf": [
+            {
+              "format": "uuid",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Job Id"
+        },
+        "listing_id": {
+          "anyOf": [
+            {
+              "format": "uuid",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Listing Id"
+        },
+        "listing_version_id": {
+          "anyOf": [
+            {
+              "format": "uuid",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Listing Version Id"
+        },
+        "model_used": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Model Used"
+        },
+        "product_id": {
+          "anyOf": [
+            {
+              "format": "uuid",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Product Id"
+        },
+        "prompt_version": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Prompt Version"
+        },
+        "request_id": {
+          "maxLength": 128,
+          "minLength": 1,
+          "title": "Request Id",
+          "type": "string"
+        },
+        "schema_version": {
+          "default": "3.0.0",
+          "title": "Schema Version",
+          "type": "string"
+        },
+        "started_at": {
+          "format": "date-time",
+          "title": "Started At",
+          "type": "string"
+        },
+        "status": {
+          "enum": [
+            "running",
+            "completed",
+            "failed",
+            "timeout"
+          ],
+          "title": "Status",
+          "type": "string"
+        },
+        "tenant_id": {
+          "format": "uuid",
+          "title": "Tenant Id",
+          "type": "string"
+        },
+        "tokens": {
+          "$ref": "#/$defs/TokenUsage"
+        },
+        "trigger": {
+          "enum": [
+            "generate",
+            "correct",
+            "embed",
+            "vision",
+            "evaluate"
+          ],
+          "title": "Trigger",
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "tenant_id",
+        "request_id",
+        "agent_name",
+        "trigger",
+        "status",
+        "started_at",
+        "created_at"
+      ],
+      "title": "AgentRunRecord",
+      "type": "object"
+    },
+    "CanonicalListing": {
+      "properties": {
+        "attribute_sources": {
+          "maxProperties": 128,
+          "patternProperties": {
+            "^[a-z0-9_]{1,64}$": {
+              "maxLength": 192,
+              "minLength": 1,
+              "type": "string"
+            }
+          },
+          "title": "Attribute Sources",
+          "type": "object"
+        },
+        "attributes": {
+          "patternProperties": {
+            "^[a-z0-9_]{1,64}$": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "integer"
+                },
+                {
+                  "type": "number"
+                },
+                {
+                  "type": "boolean"
+                },
+                {
+                  "items": {
+                    "type": "string"
+                  },
+                  "type": "array"
+                }
+              ]
+            }
+          },
+          "title": "Attributes",
+          "type": "object"
+        },
+        "category": {
+          "pattern": "^[a-z0-9_]{2,64}$",
+          "title": "Category",
+          "type": "string"
+        },
+        "claims": {
+          "items": {
+            "$ref": "#/$defs/Claim"
+          },
+          "maxItems": 64,
+          "title": "Claims",
+          "type": "array"
+        },
+        "confidence_score": {
+          "anyOf": [
+            {
+              "maximum": 1.0,
+              "minimum": 0.0,
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Confidence Score"
+        },
+        "content": {
+          "$ref": "#/$defs/ListingContent"
+        },
+        "created_at": {
+          "anyOf": [
+            {
+              "format": "date-time",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Created At"
+        },
+        "generated_by_agent_run_id": {
+          "anyOf": [
+            {
+              "format": "uuid",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Generated By Agent Run Id"
+        },
+        "images": {
+          "description": "Set by the backend from the product's images; a pipeline value is replaced.",
+          "items": {
+            "$ref": "#/$defs/ImageRef"
+          },
+          "title": "Images",
+          "type": "array"
+        },
+        "keyword_reasons": {
+          "items": {
+            "$ref": "#/$defs/KeywordReason"
+          },
+          "maxItems": 50,
+          "title": "Keyword Reasons",
+          "type": "array"
+        },
+        "keywords": {
+          "$ref": "#/$defs/ListingKeywords"
+        },
+        "listing_id": {
+          "anyOf": [
+            {
+              "format": "uuid",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Listing Id"
+        },
+        "locale": {
+          "const": "en-IN",
+          "default": "en-IN",
+          "title": "Locale",
+          "type": "string"
+        },
+        "marketplace": {
+          "$ref": "#/$defs/Marketplace"
+        },
+        "product_id": {
+          "format": "uuid",
+          "title": "Product Id",
+          "type": "string"
+        },
+        "schema_version": {
+          "default": "3.0.0",
+          "title": "Schema Version",
+          "type": "string"
+        },
+        "status": {
+          "$ref": "#/$defs/ListingStatus",
+          "default": "created"
+        },
+        "version": {
+          "default": 1,
+          "minimum": 1,
+          "title": "Version",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "product_id",
+        "marketplace",
+        "category",
+        "content"
+      ],
+      "title": "CanonicalListing",
+      "type": "object"
+    },
+    "CheckResult": {
+      "additionalProperties": false,
+      "properties": {
+        "evidence": {
+          "items": {
+            "$ref": "#/$defs/EvidenceItem"
+          },
+          "maxItems": 20,
+          "title": "Evidence",
+          "type": "array"
+        },
+        "id": {
+          "pattern": "^[TSAKC][0-9]{2}$",
+          "title": "Id",
+          "type": "string"
+        },
+        "result": {
+          "enum": [
+            "score",
+            "not_applicable",
+            "no_data"
+          ],
+          "title": "Result",
+          "type": "string"
+        },
+        "score": {
+          "anyOf": [
+            {
+              "maximum": 100,
+              "minimum": 0,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Score"
+        },
+        "source": {
+          "enum": [
+            "code",
+            "judge",
+            "code_judge"
+          ],
+          "title": "Source",
+          "type": "string"
+        },
+        "status": {
+          "anyOf": [
+            {
+              "enum": [
+                "pass",
+                "warn",
+                "fail"
+              ],
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Status"
+        }
+      },
+      "required": [
+        "id",
+        "result",
+        "source"
+      ],
+      "title": "CheckResult",
+      "type": "object"
+    },
+    "Claim": {
+      "description": "A factual statement kept in the listing text, and the product facts behind it (1.2.0).",
+      "properties": {
+        "fact_keys": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Fact Keys",
+          "type": "array"
+        },
+        "id": {
+          "format": "uuid",
+          "title": "Id",
+          "type": "string"
+        },
+        "status": {
+          "enum": [
+            "supported",
+            "unsupported",
+            "removed"
+          ],
+          "title": "Status",
+          "type": "string"
+        },
+        "text_path": {
+          "title": "Text Path",
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "text_path",
+        "fact_keys",
+        "status"
+      ],
+      "title": "Claim",
+      "type": "object"
+    },
+    "DimensionResult": {
+      "additionalProperties": false,
+      "properties": {
+        "checks": {
+          "items": {
+            "$ref": "#/$defs/CheckResult"
+          },
+          "maxItems": 60,
+          "title": "Checks",
+          "type": "array"
+        },
+        "coverage": {
+          "pattern": "^(?!^[-+.]*$)[+-]?0*\\d*\\.?\\d*$",
+          "title": "Coverage",
+          "type": "string"
+        },
+        "dimension": {
+          "enum": [
+            "T",
+            "S",
+            "A",
+            "K",
+            "C"
+          ],
+          "title": "Dimension",
+          "type": "string"
+        },
+        "score": {
+          "anyOf": [
+            {
+              "pattern": "^(?!^[-+.]*$)[+-]?0*\\d*\\.?\\d*$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Score"
+        },
+        "weight": {
+          "pattern": "^(?!^[-+.]*$)[+-]?0*\\d*\\.?\\d*$",
+          "title": "Weight",
+          "type": "string"
+        }
+      },
+      "required": [
+        "dimension",
+        "weight",
+        "coverage"
+      ],
+      "title": "DimensionResult",
+      "type": "object"
+    },
+    "ErrorClass": {
+      "enum": [
+        "missing_data",
+        "invalid_value",
+        "category_mismatch",
+        "variation_error",
+        "media_error",
+        "content_error",
+        "identifier_error",
+        "compliance_error",
+        "account_permission",
+        "marketplace_technical",
+        "unknown"
+      ],
+      "title": "ErrorClass",
+      "type": "string"
+    },
+    "ErrorCode": {
+      "description": "Every machine-readable error code in v1.0.0.",
+      "enum": [
+        "ACCOUNT_PERMISSION_DENIED",
+        "API_REJECTED_PARTIAL",
+        "AI_CREDIT_EXHAUSTED",
+        "AI_PROVIDER_KEY_INVALID",
+        "AUTH_EXPIRED",
+        "BANNED_TERM",
+        "BATCH_TOO_LARGE",
+        "BUDGET_EXCEEDED",
+        "BULK_APPROVE_REQUIRES_VALIDATED",
+        "BYTE_BUDGET_EXCEEDED",
+        "CATEGORY_MISMATCH",
+        "CATEGORY_NOT_MAPPED",
+        "CONTENT_DRIFT",
+        "COMPLIANCE_DECLARATION_MISSING",
+        "CRITICAL_FACT_MISSING",
+        "CROSS_FIELD_MISMATCH",
+        "DUPLICATE_SKU_IN_FILE",
+        "DUPLICATE_SUBMISSION_BLOCKED",
+        "FACTS_CHANGED_SINCE_APPROVAL",
+        "FACT_LEVEL_INVALID",
+        "FACT_MISMATCH",
+        "FACT_NEEDS_CONFIRMATION",
+        "FACT_SOURCE_FORBIDDEN",
+        "FIELD_TOO_LONG",
+        "FIELD_TOO_SHORT",
+        "FIX_VERIFY_FAILED",
+        "GENERATION_FAILED",
+        "HEADER_DUPLICATE_COLUMN",
+        "HEADER_MISSING_COLUMN",
+        "HEADER_UNKNOWN_COLUMN",
+        "HEALTH_CONTENT_WEAK",
+        "HEALTH_SCORE_DROP",
+        "IDENTIFIER_DUPLICATE",
+        "IDENTIFIER_INVALID",
+        "IDENTIFIER_MISSING",
+        "IMAGE_NON_COMPLIANT",
+        "IMPORT_FAILED",
+        "IDEMPOTENCY_KEY_REUSED",
+        "INTERNAL_ERROR",
+        "INVALID_STATUS_TRANSITION",
+        "JOB_TIMEOUT",
+        "JSON_INVALID",
+        "KEYWORD_DUPLICATE",
+        "LAST_OWNER_REQUIRED",
+        "LISTING_ARCHIVED",
+        "LISTING_BUSY",
+        "LISTING_PAUSED",
+        "LISTING_NOT_BUYABLE",
+        "LISTING_NOT_IN_KUINN",
+        "LISTING_SUPPRESSED",
+        "MAKER_CHECKER_VIOLATION",
+        "MARKETPLACE_UNAVAILABLE",
+        "MARKETPLACE_UNCONFIRMED",
+        "MARKETPLACE_UNKNOWN_ERROR",
+        "MARKETPLACE_ACCOUNT_CONFLICT",
+        "METHOD_NOT_ALLOWED",
+        "MISSING_ATTRIBUTE",
+        "MFA_ENROLLMENT_REQUIRED",
+        "MFA_STEP_UP_REQUIRED",
+        "MODEL_UNAVAILABLE",
+        "NOT_FOUND",
+        "NOT_IMPLEMENTED",
+        "OAUTH_STATE_INVALID",
+        "PAYLOAD_TOO_LARGE",
+        "PERMISSION_DENIED",
+        "PATTERN_MISMATCH",
+        "PRICE_ABOVE_MRP",
+        "PUBLISH_FAILED",
+        "RATE_LIMITED",
+        "REQUIRED_FIELD_MISSING",
+        "RETRY_EXHAUSTED",
+        "SCHEMA_INVALID",
+        "SELLER_SKU_CONFLICT",
+        "SKU_CONFLICT",
+        "STALE_VERSION",
+        "SUBMISSION_ATTEMPTS_EXHAUSTED",
+        "SUBMISSION_IN_FLIGHT",
+        "SUBMISSION_NOT_APPLIED",
+        "TENANT_SUSPENDED",
+        "TIMEOUT",
+        "TOKEN_LIMIT",
+        "UNAUTHENTICATED",
+        "UNKNOWN_FACT_KEY",
+        "UNSUPPORTED_CLAIM",
+        "VALIDATION_FAILED",
+        "VALUE_NOT_ALLOWED",
+        "VARIANT_MATRIX_INCOMPLETE",
+        "VARIATION_INVALID"
+      ],
+      "title": "ErrorCode",
+      "type": "string"
+    },
+    "ErrorItem": {
+      "properties": {
+        "auto_fixable": {
+          "default": false,
+          "title": "Auto Fixable",
+          "type": "boolean"
+        },
+        "error_class": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ErrorClass"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "error_code": {
+          "$ref": "#/$defs/ErrorCode"
+        },
+        "field": {
+          "title": "Field",
+          "type": "string"
+        },
+        "fix_action": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/FixAction"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "gate": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Gate"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "marketplace": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Marketplace"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "message": {
+          "maxLength": 1000,
+          "minLength": 1,
+          "title": "Message",
+          "type": "string"
+        },
+        "raw_code": {
+          "anyOf": [
+            {
+              "maxLength": 128,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Raw Code"
+        },
+        "retry_class": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/RetryClass"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "retryable": {
+          "title": "Retryable",
+          "type": "boolean"
+        },
+        "rule_id": {
+          "anyOf": [
+            {
+              "format": "uuid",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Rule Id"
+        },
+        "severity": {
+          "$ref": "#/$defs/Severity",
+          "default": "error"
+        },
+        "source": {
+          "$ref": "#/$defs/ErrorSource"
+        },
+        "suggestion": {
+          "anyOf": [
+            {
+              "maxLength": 1000,
+              "minLength": 1,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Suggestion"
+        },
+        "value_submitted": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Value Submitted"
+        }
+      },
+      "required": [
+        "field",
+        "error_code",
+        "message",
+        "source",
+        "retryable"
+      ],
+      "title": "ErrorItem",
+      "type": "object"
+    },
+    "ErrorReport": {
+      "properties": {
+        "attempts_used": {
+          "default": 0,
+          "maximum": 3,
+          "minimum": 0,
+          "title": "Attempts Used",
+          "type": "integer"
+        },
+        "error_code": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ErrorCode"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "errors": {
+          "items": {
+            "$ref": "#/$defs/ErrorItem"
+          },
+          "maxItems": 500,
+          "title": "Errors",
+          "type": "array"
+        },
+        "listing_id": {
+          "anyOf": [
+            {
+              "format": "uuid",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Listing Id"
+        },
+        "max_attempts": {
+          "default": 3,
+          "maximum": 3,
+          "minimum": 1,
+          "title": "Max Attempts",
+          "type": "integer"
+        },
+        "request_id": {
+          "anyOf": [
+            {
+              "maxLength": 128,
+              "minLength": 1,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Request Id"
+        },
+        "retryable": {
+          "default": false,
+          "title": "Retryable",
+          "type": "boolean"
+        },
+        "schema_version": {
+          "default": "3.0.0",
+          "title": "Schema Version",
+          "type": "string"
+        },
+        "status": {
+          "enum": [
+            "passed",
+            "failed",
+            "partial"
+          ],
+          "title": "Status",
+          "type": "string"
+        }
+      },
+      "required": [
+        "status"
+      ],
+      "title": "ErrorReport",
+      "type": "object"
+    },
+    "ErrorSource": {
+      "enum": [
+        "schema",
+        "rules_engine",
+        "vision_model",
+        "ai_model",
+        "amazon_adapter",
+        "flipkart_adapter",
+        "system",
+        "health",
+        "monitor"
+      ],
+      "title": "ErrorSource",
+      "type": "string"
+    },
+    "EvidenceItem": {
+      "additionalProperties": false,
+      "properties": {
+        "fetched_at": {
+          "anyOf": [
+            {
+              "format": "date-time",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Fetched At"
+        },
+        "field_path": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Field Path"
+        },
+        "finding_key": {
+          "anyOf": [
+            {
+              "maxLength": 120,
+              "minLength": 1,
+              "pattern": "^[a-z0-9_.:-]+$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Finding Key"
+        },
+        "penalised": {
+          "default": true,
+          "title": "Penalised",
+          "type": "boolean"
+        },
+        "source_type": {
+          "enum": [
+            "marketplace_observed",
+            "kuinn_draft",
+            "seller_entered",
+            "kuinn_inferred",
+            "unavailable"
+          ],
+          "title": "Source Type",
+          "type": "string"
+        },
+        "text": {
+          "maxLength": 500,
+          "minLength": 1,
+          "title": "Text",
+          "type": "string"
+        }
+      },
+      "required": [
+        "text",
+        "source_type"
+      ],
+      "title": "EvidenceItem",
+      "type": "object"
+    },
+    "FixAction": {
+      "enum": [
+        "remap_value",
+        "reformat",
+        "derive_field",
+        "rebuild_variation"
+      ],
+      "title": "FixAction",
+      "type": "string"
+    },
+    "Gate": {
+      "description": "The nine quality gates before submission (spec L1388-1424); schemas 1.2.0.",
+      "enum": [
+        "identity",
+        "classification",
+        "attributes",
+        "variants",
+        "media",
+        "content",
+        "compliance",
+        "commercial",
+        "submission"
+      ],
+      "title": "Gate",
+      "type": "string"
+    },
+    "HealthIssue": {
+      "additionalProperties": false,
+      "properties": {
+        "approval_required": {
+          "const": true,
+          "default": true,
+          "title": "Approval Required",
+          "type": "boolean"
+        },
+        "check_ids": {
+          "items": {
+            "pattern": "^[TSAKC][0-9]{2}$",
+            "type": "string"
+          },
+          "maxItems": 20,
+          "minItems": 1,
+          "title": "Check Ids",
+          "type": "array"
+        },
+        "confidence": {
+          "pattern": "^(?!^[-+.]*$)[+-]?0*\\d*\\.?\\d*$",
+          "title": "Confidence",
+          "type": "string"
+        },
+        "effort": {
+          "maximum": 3,
+          "minimum": 1,
+          "title": "Effort",
+          "type": "integer"
+        },
+        "fix": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ProposedFix"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "impact": {
+          "pattern": "^(?!^[-+.]*$)[+-]?0*\\d*\\.?\\d*$",
+          "title": "Impact",
+          "type": "string"
+        },
+        "issue_key": {
+          "maxLength": 120,
+          "minLength": 1,
+          "pattern": "^[a-z0-9_.:-]+$",
+          "title": "Issue Key",
+          "type": "string"
+        },
+        "label": {
+          "enum": [
+            "confirmed_violation",
+            "suspected_policy",
+            "content_quality",
+            "technical",
+            "unknown"
+          ],
+          "title": "Label",
+          "type": "string"
+        },
+        "priority": {
+          "pattern": "^(?!^[-+.]*$)[+-]?0*\\d*\\.?\\d*$",
+          "title": "Priority",
+          "type": "string"
+        },
+        "recommendation": {
+          "maxLength": 1000,
+          "minLength": 1,
+          "title": "Recommendation",
+          "type": "string"
+        },
+        "root_cause": {
+          "anyOf": [
+            {
+              "enum": [
+                "keyword_mapping_incomplete",
+                "facts_incomplete",
+                "wrong_fact",
+                "required_attribute_missing",
+                "wrong_product_type"
+              ],
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Root Cause"
+        },
+        "severity": {
+          "enum": [
+            "critical",
+            "high",
+            "medium",
+            "low"
+          ],
+          "title": "Severity",
+          "type": "string"
+        }
+      },
+      "required": [
+        "issue_key",
+        "check_ids",
+        "severity",
+        "impact",
+        "confidence",
+        "effort",
+        "priority",
+        "label",
+        "recommendation"
+      ],
+      "title": "HealthIssue",
+      "type": "object"
+    },
+    "HealthListingRef": {
+      "additionalProperties": false,
+      "description": "Which listing a scan read (TL:122): a Kuinn draft version or a marketplace snapshot.",
+      "properties": {
+        "category": {
+          "anyOf": [
+            {
+              "pattern": "^[a-z0-9_]{2,64}$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Category"
+        },
+        "fetched_at": {
+          "anyOf": [
+            {
+              "format": "date-time",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Fetched At"
+        },
+        "listing_id": {
+          "anyOf": [
+            {
+              "format": "uuid",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Listing Id"
+        },
+        "listing_version_id": {
+          "anyOf": [
+            {
+              "format": "uuid",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Listing Version Id"
+        },
+        "marketplace": {
+          "$ref": "#/$defs/Marketplace"
+        },
+        "snapshot_id": {
+          "anyOf": [
+            {
+              "format": "uuid",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Snapshot Id"
+        },
+        "source": {
+          "enum": [
+            "kuinn_draft",
+            "live_snapshot",
+            "imported"
+          ],
+          "title": "Source",
+          "type": "string"
+        }
+      },
+      "required": [
+        "source",
+        "marketplace"
+      ],
+      "title": "HealthListingRef",
+      "type": "object"
+    },
+    "HealthReport": {
+      "additionalProperties": false,
+      "description": "One shape for the creation gate, the health API, monitoring and the frontend (TL:121-134).",
+      "properties": {
+        "agent_runs": {
+          "items": {
+            "$ref": "#/$defs/AgentRunRecord"
+          },
+          "maxItems": 12,
+          "title": "Agent Runs",
+          "type": "array"
+        },
+        "band": {
+          "enum": [
+            "healthy",
+            "needs_work",
+            "at_risk",
+            "critical"
+          ],
+          "title": "Band",
+          "type": "string"
+        },
+        "checks_version": {
+          "minimum": 1,
+          "title": "Checks Version",
+          "type": "integer"
+        },
+        "confidence": {
+          "enum": [
+            "high",
+            "medium",
+            "low"
+          ],
+          "title": "Confidence",
+          "type": "string"
+        },
+        "coverage": {
+          "pattern": "^(?!^[-+.]*$)[+-]?0*\\d*\\.?\\d*$",
+          "title": "Coverage",
+          "type": "string"
+        },
+        "data_as_of": {
+          "anyOf": [
+            {
+              "format": "date-time",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Data As Of"
+        },
+        "dimensions": {
+          "items": {
+            "$ref": "#/$defs/DimensionResult"
+          },
+          "maxItems": 6,
+          "title": "Dimensions",
+          "type": "array"
+        },
+        "engine_version": {
+          "maxLength": 120,
+          "minLength": 1,
+          "title": "Engine Version",
+          "type": "string"
+        },
+        "hard_gates": {
+          "items": {
+            "pattern": "^[TSAKC][0-9]{2}$",
+            "type": "string"
+          },
+          "maxItems": 60,
+          "title": "Hard Gates",
+          "type": "array"
+        },
+        "issues": {
+          "items": {
+            "$ref": "#/$defs/HealthIssue"
+          },
+          "maxItems": 100,
+          "title": "Issues",
+          "type": "array"
+        },
+        "listing_ref": {
+          "$ref": "#/$defs/HealthListingRef"
+        },
+        "model_versions": {
+          "additionalProperties": {
+            "maxLength": 120,
+            "type": "string"
+          },
+          "maxProperties": 40,
+          "propertyNames": {
+            "maxLength": 120,
+            "minLength": 1
+          },
+          "title": "Model Versions",
+          "type": "object"
+        },
+        "not_measured": {
+          "items": {
+            "maxLength": 200,
+            "minLength": 1,
+            "type": "string"
+          },
+          "maxItems": 60,
+          "title": "Not Measured",
+          "type": "array"
+        },
+        "schema_version": {
+          "default": "3.0.0",
+          "title": "Schema Version",
+          "type": "string"
+        },
+        "score": {
+          "anyOf": [
+            {
+              "pattern": "^(?!^[-+.]*$)[+-]?0*\\d*\\.?\\d*$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Score"
+        }
+      },
+      "required": [
+        "listing_ref",
+        "engine_version",
+        "checks_version",
+        "band",
+        "coverage",
+        "confidence"
+      ],
+      "title": "HealthReport",
+      "type": "object"
+    },
+    "ImageRef": {
+      "properties": {
+        "image_id": {
+          "format": "uuid",
+          "title": "Image Id",
+          "type": "string"
+        },
+        "position": {
+          "default": 0,
+          "maximum": 99,
+          "minimum": 0,
+          "title": "Position",
+          "type": "integer"
+        },
+        "slot": {
+          "$ref": "#/$defs/ImageSlot"
+        }
+      },
+      "required": [
+        "image_id",
+        "slot"
+      ],
+      "title": "ImageRef",
+      "type": "object"
+    },
+    "ImageSlot": {
+      "enum": [
+        "main",
+        "secondary",
+        "lifestyle",
+        "size_chart",
+        "packaging_label"
+      ],
+      "title": "ImageSlot",
+      "type": "string"
+    },
+    "JsonValue": {},
+    "KeywordReason": {
+      "description": "Why the keyword agent chose one search term, and where the copy uses it (2.1.0).\n\n`source` is where the term comes from: the product's own facts, the category's usual search\nwords, or how shoppers search. `fact_keys` are the product paths whose values the term repeats\n(set by the pipeline, never the model). `used_in` is where the current copy uses the term\n(`title`, `bullets`, `description`) plus `backend`: every listed term is sent to the\nmarketplace's search-term field. A seller edit refreshes `used_in` and drops removed terms.",
+      "properties": {
+        "fact_keys": {
+          "items": {
+            "maxLength": 192,
+            "minLength": 1,
+            "type": "string"
+          },
+          "maxItems": 8,
+          "title": "Fact Keys",
+          "type": "array"
+        },
+        "reason": {
+          "maxLength": 200,
+          "minLength": 1,
+          "title": "Reason",
+          "type": "string"
+        },
+        "source": {
+          "enum": [
+            "product_facts",
+            "category",
+            "search_intent"
+          ],
+          "title": "Source",
+          "type": "string"
+        },
+        "term": {
+          "maxLength": 256,
+          "minLength": 1,
+          "title": "Term",
+          "type": "string"
+        },
+        "used_in": {
+          "items": {
+            "enum": [
+              "title",
+              "bullets",
+              "description",
+              "backend"
+            ],
+            "type": "string"
+          },
+          "maxItems": 4,
+          "title": "Used In",
+          "type": "array"
+        }
+      },
+      "required": [
+        "term",
+        "reason",
+        "source"
+      ],
+      "title": "KeywordReason",
+      "type": "object"
+    },
+    "ListingContent": {
+      "properties": {
+        "bullets": {
+          "items": {
+            "maxLength": 1000,
+            "minLength": 1,
+            "type": "string"
+          },
+          "maxItems": 10,
+          "minItems": 1,
+          "title": "Bullets",
+          "type": "array"
+        },
+        "description": {
+          "maxLength": 5000,
+          "minLength": 1,
+          "title": "Description",
+          "type": "string"
+        },
+        "title": {
+          "maxLength": 500,
+          "minLength": 1,
+          "title": "Title",
+          "type": "string"
+        }
+      },
+      "required": [
+        "title",
+        "bullets",
+        "description"
+      ],
+      "title": "ListingContent",
+      "type": "object"
+    },
+    "ListingKeywords": {
+      "properties": {
+        "hidden_terms": {
+          "items": {
+            "minLength": 1,
+            "type": "string"
+          },
+          "maxItems": 50,
+          "title": "Hidden Terms",
+          "type": "array"
+        },
+        "search_terms": {
+          "items": {
+            "minLength": 1,
+            "type": "string"
+          },
+          "maxItems": 50,
+          "title": "Search Terms",
+          "type": "array"
+        }
+      },
+      "title": "ListingKeywords",
+      "type": "object"
+    },
+    "ListingStatus": {
+      "enum": [
+        "created",
+        "generating",
+        "validated",
+        "needs_review",
+        "approved",
+        "publishing",
+        "published",
+        "blocked",
+        "failed"
+      ],
+      "title": "ListingStatus",
+      "type": "string"
+    },
+    "Marketplace": {
+      "enum": [
+        "amazon",
+        "flipkart"
+      ],
+      "title": "Marketplace",
+      "type": "string"
+    },
+    "ProposedFix": {
+      "additionalProperties": false,
+      "description": "A suggested change to one field (TL:132); a human approves it and the rules re-validate it.",
+      "properties": {
+        "suggested_value": {
+          "anyOf": [
+            {
+              "maxLength": 2000,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Suggested Value"
+        },
+        "target": {
+          "title": "Target",
+          "type": "string"
+        },
+        "validation_required": {
+          "default": true,
+          "title": "Validation Required",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "target"
+      ],
+      "title": "ProposedFix",
+      "type": "object"
+    },
+    "RetryClass": {
+      "enum": [
+        "auto_retry",
+        "ai_correct",
+        "user_action",
+        "system_failure"
+      ],
+      "title": "RetryClass",
+      "type": "string"
+    },
+    "Severity": {
+      "enum": [
+        "error",
+        "warning"
+      ],
+      "title": "Severity",
+      "type": "string"
+    },
+    "TokenUsage": {
+      "properties": {
+        "cached_input": {
+          "default": 0,
+          "minimum": 0,
+          "title": "Cached Input",
+          "type": "integer"
+        },
+        "input": {
+          "default": 0,
+          "minimum": 0,
+          "title": "Input",
+          "type": "integer"
+        },
+        "output": {
+          "default": 0,
+          "minimum": 0,
+          "title": "Output",
+          "type": "integer"
+        }
+      },
+      "title": "TokenUsage",
+      "type": "object"
+    }
+  },
+  "$id": "https://schemas.mkos.internal/ProposeFixRequest.schema.json",
+  "additionalProperties": false,
+  "description": "The input of `propose_fix`: one listing, the report that found its issues, the issues to\nfix and the fields the engine may rewrite. `product` is the prompt-safe product projection\n(as `GenerationContext.product`); a secret-named key anywhere is refused (invariant 6).",
+  "properties": {
+    "checks_version": {
+      "minimum": 1,
+      "title": "Checks Version",
+      "type": "integer"
+    },
+    "issue_keys": {
+      "items": {
+        "maxLength": 120,
+        "minLength": 1,
+        "pattern": "^[a-z0-9_.:-]+$",
+        "type": "string"
+      },
+      "maxItems": 50,
+      "minItems": 1,
+      "title": "Issue Keys",
+      "type": "array"
+    },
+    "listing": {
+      "$ref": "#/$defs/CanonicalListing"
+    },
+    "locked_paths": {
+      "items": {
+        "type": "string"
+      },
+      "maxItems": 200,
+      "title": "Locked Paths",
+      "type": "array"
+    },
+    "product": {
+      "additionalProperties": {
+        "$ref": "#/$defs/JsonValue"
+      },
+      "title": "Product",
+      "type": "object"
+    },
+    "report": {
+      "$ref": "#/$defs/HealthReport"
+    },
+    "request_id": {
+      "maxLength": 128,
+      "minLength": 1,
+      "title": "Request Id",
+      "type": "string"
+    },
+    "schema_version": {
+      "default": "3.0.0",
+      "title": "Schema Version",
+      "type": "string"
+    },
+    "target_fields": {
+      "items": {
+        "type": "string"
+      },
+      "maxItems": 10,
+      "minItems": 1,
+      "title": "Target Fields",
+      "type": "array"
+    },
+    "tenant_id": {
+      "format": "uuid",
+      "title": "Tenant Id",
+      "type": "string"
+    }
+  },
+  "required": [
+    "request_id",
+    "tenant_id",
+    "listing",
+    "report",
+    "issue_keys",
+    "target_fields",
+    "checks_version"
+  ],
+  "title": "ProposeFixRequest",
+  "type": "object"
+}

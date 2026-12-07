@@ -26,6 +26,9 @@ class ErrorSource(StrEnum):
     AMAZON_ADAPTER = "amazon_adapter"
     FLIPKART_ADAPTER = "flipkart_adapter"
     SYSTEM = "system"
+    # V2 (3.0.0): a listing-health scan finding and a monitoring finding
+    HEALTH = "health"
+    MONITOR = "monitor"
 
 
 class JobState(StrEnum):
@@ -155,3 +158,6 @@ class JobKind(StrEnum):
     BULK_IMPORT = "bulk_import"
     IMAGE_COMPLIANCE = "image_compliance"
     BRAND_EMBED = "brand_embed"
+    # V2 (3.0.0): both run on the `scan` queue (migration 0042)
+    HEALTH_SCAN = "health_scan"
+    MONITOR_PASS = "monitor_pass"  # noqa: S105 - a job kind, not a password

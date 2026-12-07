@@ -1,0 +1,148 @@
+"""v2-3 helpers for the listing-health scan DB tests: the seed definitions of a fresh category
+(the golden `EvaluateRequest`'s dimensions and checks, as the `checks load` CLI would write them),
+a Kuinn listing with a stored live snapshot, a scan job, and the switch turned on for the worker
+and the API."""
+
+from __future__ import annotations
+
+import json
+import uuid
+from datetime import UTC, datetime, timedelta
+from pathlib import Path
+from typing import Any
+
+import pytest
+from app.core.config import Settings, get_settings
+from app.repositories.jobs import EnqueueSpec
+from app.repositories.uow import tenant_uow
+from mkos_schemas.enums import JobKind
+
+from . import factories as f
+
+FIXTURES = Path(__file__).resolve().parents[4] / "packages" / "schemas" / "fixtures"
+SEED: dict[str, Any] = json.loads((FIXTURES / "EvaluateRequest.json").read_text(encoding="utf-8"))
+LIVE_CONTENT = {
+    "title": "Navy cotton kurta set",
+    "bullets": ["Soft cotton", "Machine wash"],
+    "description": "A navy kurta set in soft cotton.",
+    "brand": "Acme",
+    "backend_terms": "kurta cotton",
+}
+
+
+def seed_defs(conn: Any, category: str | None = None, *, marketplace: str = "amazon") -> str:
+    """The seed definitions, current, for a fresh `category` (definitions are never deleted, so
+    each test takes its own), or for a named one (seeded once: a seed category such as the demo
+    kurta category, which a draft scan of a generated listing needs)."""
+    category = category or f"hs_{uuid.uuid4().hex[:12]}"
+    seeded = conn.execute(
+        "SELECT 1 FROM evaluation_checks WHERE marketplace = %s AND category = %s AND is_current",
+        [marketplace, category],
+    ).fetchone()
+    if seeded is not None:  # a named category another test already seeded
+        return category
+    for dim in SEED["dimensions"]:
+        f.insert(
+            conn,
+            "evaluation_dimensions",
+            marketplace=marketplace,
+            category=category,
+            checks_version=SEED["checks_version"],
+            dimension=dim["dimension"],
+            name=dim["name"],
+            weight=dim["weight"],
+            effective_from=dim["effective_from"],
+            is_current=True,
+        )
+    for check in SEED["checks"]:
+        f.insert(
+            conn,
+            "evaluation_checks",
+            marketplace=marketplace,
+            category=category,
+            checks_version=SEED["checks_version"],
+            check_id=check["check_id"],
+            dimension=check["dimension"],
+            name=check["name"],
+            weight=check["weight"],
+            check_type=check["check_type"],
+            hard_gate=check["hard_gate"],
+            owner_check_id=check.get("owner_check"),
+            required_inputs=check.get("required_inputs") or [],
+            effective_from=check["effective_from"],
+            is_current=True,
+        )
+    return category
+
+
+def live_snapshot(
+    conn: Any,
+    tenant: uuid.UUID,
+    *,
+    category: str,
+    title: str | None = None,
+    listing_id: uuid.UUID | None = None,
+    account: uuid.UUID | None = None,
+    **columns: Any,
+) -> tuple[uuid.UUID, uuid.UUID]:
+    """(listing, snapshot): a Kuinn listing in `category` and its stored, buyable snapshot."""
+    account = account or f.marketplace_account(conn, tenant)
+    listing = listing_id or f.listing(
+        conn, tenant, marketplace_account_id=account, category=category
+    )
+    content = {**LIVE_CONTENT, **({"title": title} if title else {})}
+    values: dict[str, Any] = {
+        "listing_id": listing,
+        "content": content,
+        "statuses": ["BUYABLE", "DISCOVERABLE"],
+        # read an hour ago: fresh (not stale) and never after the scan's clock
+        "fetched_at": datetime.now(UTC) - timedelta(hours=1),
+        **columns,
+    }
+    snapshot = f.listing_snapshot(conn, tenant, account, **values)
+    return listing, snapshot
+
+
+async def enqueue_scan(
+    tenant: uuid.UUID,
+    *,
+    snapshot: uuid.UUID | None = None,
+    version: uuid.UUID | None = None,
+    listing: uuid.UUID | None = None,
+    reason: str = "manual",
+) -> tuple[uuid.UUID, uuid.UUID]:
+    """(job, scan id): a queued scan job, as `request_scans` queues it."""
+    scan_id = uuid.uuid4()
+    payload: dict[str, Any] = {"scan_id": str(scan_id), "reason": reason}
+    if snapshot is not None:
+        payload["snapshot_id"] = str(snapshot)
+    if version is not None:
+        payload["listing_version_id"] = str(version)
+    async with tenant_uow(tenant) as uow:
+        made = await uow.job_runs.enqueue(
+            EnqueueSpec(
+                kind=JobKind.HEALTH_SCAN,
+                entity_type="health_scan",
+                entity_id=scan_id,
+                created_by=None,
+                listing_id=listing if version is not None else None,
+                payload=payload,
+            )
+        )
+    return made.job.id, scan_id
+
+
+def switch(monkeypatch: pytest.MonkeyPatch, value: str = "on", pilot: str = "") -> Settings:
+    """Listing Health at `value` (and the pilot ids) for the worker and the API."""
+    import app.api.v1.routers.listing_health as routes
+    import app.workers.health_fix_job as fix_body
+    import app.workers.health_jobs as body
+
+    update: dict[str, Any] = {"listing_health_enabled": value}
+    if pilot:
+        update["v2_pilot_tenant_ids"] = frozenset(uuid.UUID(p) for p in pilot.split(","))
+    settings = get_settings().model_copy(update=update)
+    monkeypatch.setattr(body, "get_settings", lambda: settings)
+    monkeypatch.setattr(fix_body, "get_settings", lambda: settings)  # v2-5: the fix job
+    monkeypatch.setattr(routes, "get_settings", lambda: settings)
+    return settings

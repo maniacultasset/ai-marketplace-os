@@ -22,8 +22,10 @@ def test_hook_type_aliases_literal() -> None:
 def test_hook_maps_hold_only_the_owned_kinds() -> None:
     """Only the kinds a merged step owns have hooks: S13b's `bulk_import`, S16's
     `brand_embed`, and S18's `listing_generate` (regenerate is that same kind). S21 adds publish;
-    SI7 adds `image_compliance` (a no-op for upload jobs, the candidate jobs' end and requeue)."""
+    SI7 adds `image_compliance` (a no-op for upload jobs, the candidate jobs' end and requeue);
+    v2-3 adds `health_scan` (the `failed` row of a scan job that ended without one)."""
     from app.services.generation_hooks import on_generate_requeue, on_generate_terminal
+    from app.services.health_scan_hooks import on_scan_requeue, on_scan_terminal
     from app.services.image_candidate_hooks import on_image_requeue, on_image_terminal
     from app.services.imports.hooks import import_requeue_hook, import_terminal_hook
     from app.services.job_hooks import on_embed_requeue, on_embed_terminal, on_sync_terminal
@@ -38,6 +40,7 @@ def test_hook_maps_hold_only_the_owned_kinds() -> None:
         JobKind.LISTING_PUBLISH: on_publish_terminal,
         JobKind.LISTING_STATUS_SYNC: on_sync_terminal,  # SI11: the read or the dry run
         JobKind.IMAGE_COMPLIANCE: on_image_terminal,
+        JobKind.HEALTH_SCAN: on_scan_terminal,
     } == job_hooks.TERMINAL_HOOKS
     assert {
         JobKind.BULK_IMPORT: import_requeue_hook,
@@ -46,4 +49,5 @@ def test_hook_maps_hold_only_the_owned_kinds() -> None:
         JobKind.LISTING_PUBLISH: on_publish_requeue,
         JobKind.LISTING_STATUS_SYNC: refuse_requeue,
         JobKind.IMAGE_COMPLIANCE: on_image_requeue,
+        JobKind.HEALTH_SCAN: on_scan_requeue,
     } == job_hooks.REQUEUE_HOOKS

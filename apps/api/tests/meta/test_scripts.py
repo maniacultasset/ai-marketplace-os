@@ -3353,6 +3353,14 @@ def test_fresh_stack_profile_e2e_env(repo_root: Path) -> None:
     assert '[ "$profile" = e2e ] && flipkart=true' in text
     assert "stack_make seed" in text
     assert 'echo "$key=${!key}"' in text and "FLAG_OFF_API_HOST_PORT" in text
+    # google_signin.sh needs the API pointed at the fake Google, as FAKE_MARKETPLACE_ENV does
+    block = text.rindex('if [ "$profile" = e2e ]; then', 0, text.index("GOOGLE_OAUTH_ENABLED=true"))
+    e2e = text[block : text.index("WORKER_START=", block)]
+    assert 'echo "GOOGLE_OAUTH_ENABLED=true"' in e2e
+    for key, path in (("GOOGLE_AUTHORIZE_URL", "google/authorize"), ("GOOGLE_TOKEN_URL", "google/token"),
+                      ("GOOGLE_JWKS_URL", "google/certs")):  # fmt: skip
+        assert f'echo "{key}=$fake/{path}"' in e2e, key
+    assert 'echo "GOOGLE_ISSUER=$fake/google"' in e2e
 
 
 def test_fresh_stack_profile_e2e_starts_no_worker(repo_root: Path) -> None:

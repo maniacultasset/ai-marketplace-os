@@ -50,6 +50,7 @@ from app.services.issue_questions import ask_after_check
 from app.services.issues import sync_issues
 from app.services.keyword_reasons import refresh_keyword_reasons
 from app.services.listing_display import needs_you_counts
+from app.services.listing_health.fixes import reconcile as reconcile_fix
 from app.services.listing_reads import affected, approve_fields
 from app.services.listings import human_move, insert_run, rules_check, to_detail
 from app.services.sections import MAX_LOCKS, edited_paths, next_locks
@@ -259,6 +260,7 @@ async def save_edit(
         current_version_id=version.id,
         clear_approval=True,
     )
+    await reconcile_fix(uow, listing)  # v2-5 T23 (CD9): an edit supersedes a drafted fix
     listing = await ask_after_check(
         uow, listing, UserActor(principal.user_id), stored.images, template=check.template
     )

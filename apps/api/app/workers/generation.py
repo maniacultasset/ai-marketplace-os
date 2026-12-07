@@ -249,6 +249,10 @@ async def run_listing_generate(ctx: JobContext) -> Outcome:
         from app.workers.auto_fix_job import run_auto_fix
 
         return await run_auto_fix(ctx)
+    if ctx.payload.get("mode") == "health_fix":  # v2-5 T18: a listing-health fix (own reserve)
+        from app.workers.health_fix_job import run_health_fix
+
+        return await run_health_fix(ctx)
     # SI11 T16: an AI rewrite of the refused fields only (the same body, gates and records)
     mode = ctx.payload.get("mode")
     fix = AutoFixPayload.model_validate(ctx.payload) if mode == "ai_field" else None

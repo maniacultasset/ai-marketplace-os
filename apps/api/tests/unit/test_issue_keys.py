@@ -48,3 +48,27 @@ def test_long_field_key_stays_within_400() -> None:
         "amazon_adapter", _item(field=field, raw_code="9" * 64), uuid.uuid4(), channel="preview"
     )
     assert len(key) <= 400
+
+
+def test_issue_sources_v2_3() -> None:
+    """V2 (v2-3 T15; replaces v2-0's `test_issue_sources_exclude_v2_until_v2_3`): the Inbox
+    mirror writes source `health` (and re-scans may reclassify it); `monitor` waits for v2-4."""
+    from app.services.issues import ISSUE_SOURCES, RECLASSIFIED_SOURCES
+    from mkos_schemas.enums import ErrorSource
+
+    assert (
+        frozenset(
+            {
+                "schema",
+                "rules_engine",
+                "vision_model",
+                "amazon_adapter",
+                "flipkart_adapter",
+                "health",
+            }
+        )
+        == ISSUE_SOURCES
+    )
+    assert ErrorSource.HEALTH.value in ISSUE_SOURCES
+    assert ErrorSource.MONITOR.value not in ISSUE_SOURCES
+    assert ErrorSource.HEALTH.value in RECLASSIFIED_SOURCES

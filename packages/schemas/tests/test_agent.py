@@ -31,9 +31,9 @@ def _run(**overrides: object) -> AgentRunRecord:
 
 
 def test_t89_trigger_vocabulary() -> None:
-    for t in ("generate", "correct", "embed", "vision"):
+    for t in ("generate", "correct", "embed", "vision", "evaluate"):
         _run(trigger=t)
-    for bad in ("regenerate", "bulk_import"):
+    for bad in ("regenerate", "bulk_import", "evaluatex", "health"):
         with pytest.raises(ValidationError):
             _run(trigger=bad)
 
@@ -47,10 +47,19 @@ def test_agent_name_vocabulary() -> None:
         "correction",
         "embedding",
         "quality",
+        "health",
     ):
         _run(agent_name=name)
-    with pytest.raises(ValidationError):
-        _run(agent_name="publish")
+    for bad in ("publish", "healthx", "listing_health", "evaluate"):
+        with pytest.raises(ValidationError):
+            _run(agent_name=bad)
+
+
+def test_v2_health_run_record_validates() -> None:
+    """V2 (3.0.0): the listing-health engine's run record is agent `health`, trigger `evaluate`."""
+    run = _run(agent_name="health", trigger="evaluate", prompt_version="health/stub")
+    assert (run.agent_name, run.trigger) == ("health", "evaluate")
+    assert AgentRunRecord.model_validate_json(run.model_dump_json()) == run
 
 
 def test_agent_run_record_cost_usd_numeric_12_6() -> None:

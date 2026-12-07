@@ -56,6 +56,24 @@ def test_every_code_has_a_row(code: ErrorCode) -> None:
         assert row.route is Route.ASK
 
 
+# 3.0.0 (v2-0 T4a): the V2 codes are never fixed by code or by the AI here; the health fix path
+# owns them (v2-5). LISTING_NOT_IN_KUINN is an API refusal (v2-5 T3).
+@pytest.mark.parametrize(
+    ("code", "expected"),
+    [
+        (ErrorCode.LISTING_SUPPRESSED, Routing(Route.ASK)),
+        (ErrorCode.CONTENT_DRIFT, Routing(Route.ASK)),
+        (ErrorCode.HEALTH_SCORE_DROP, Routing(Route.ASK)),
+        (ErrorCode.HEALTH_CONTENT_WEAK, Routing(Route.ASK)),
+        (ErrorCode.LISTING_NOT_BUYABLE, Routing(Route.ASK)),
+        (ErrorCode.FIX_VERIFY_FAILED, Routing(Route.ASK)),
+        (ErrorCode.LISTING_NOT_IN_KUINN, Routing(Route.OPS)),
+    ],
+)
+def test_v2_codes_route_to_a_person(code: ErrorCode, expected: Routing) -> None:
+    assert POLICY[code] == expected
+
+
 def test_trim_share_is_a_decimal() -> None:
     assert str(TRIM_MAX_SHARE) == "0.15"
 
@@ -307,3 +325,38 @@ def test_route_takes_no_default_critical_keys() -> None:
 def test_route_ignores_a_foreign_rule_id() -> None:
     item = _item(rule_id=uuid.uuid4())
     assert _route(item).route is Route.DETERMINISTIC
+
+
+# v2-5 T3: the V1 table is untouched by V2. The pin is the sha256 of every pre-V2 row, generated
+# once from `main` (b50de7a0, where the V2 rows did not exist); only the seven 3.0.0 rows differ.
+V2_CODES = frozenset(
+    {
+        ErrorCode.LISTING_SUPPRESSED,
+        ErrorCode.CONTENT_DRIFT,
+        ErrorCode.HEALTH_SCORE_DROP,
+        ErrorCode.HEALTH_CONTENT_WEAK,
+        ErrorCode.LISTING_NOT_BUYABLE,
+        ErrorCode.FIX_VERIFY_FAILED,
+        ErrorCode.LISTING_NOT_IN_KUINN,
+    }
+)
+V1_TABLE_SHA256 = "87a42def5b54d5874aa13b51153a35eeea4edef5d8cf42f293516255455c8ecf"
+
+
+def test_v1_policy_rows_are_unchanged() -> None:
+    import hashlib
+
+    rows = sorted(
+        (
+            code.value,
+            row.route.value,
+            str(row.fix_action),
+            str(row.task_kind),
+            str(row.fallback_task_kind),
+            row.reason,
+        )
+        for code, row in POLICY.items()
+        if code not in V2_CODES
+    )
+    assert len(rows) == 81
+    assert hashlib.sha256(repr(rows).encode()).hexdigest() == V1_TABLE_SHA256

@@ -8,6 +8,8 @@ from collections.abc import Mapping
 from types import MappingProxyType
 from typing import Any, Final
 
+from app.api.v1.health_stub import stub_scan
+
 T0: Final = "2026-10-05T09:30:00Z"
 T1: Final = "2026-10-05T09:31:00Z"
 TENANT: Final = "0b1c2d3e-0000-4000-8000-000000000001"
@@ -114,6 +116,34 @@ INVITE: Final = "0b1c2d3e-0000-4000-8000-000000001601"
 REPAIR: Final = "0b1c2d3e-0000-4000-8000-000000001701"
 ISSUE_2: Final = "0b1c2d3e-0000-4000-8000-000000001002"
 T_INVITE_END: Final = "2026-10-12T09:30:00Z"
+# V2 (v2-0 M1-02): Listing Health
+SCAN: Final = "0b1c2d3e-0000-4000-8000-000000001801"
+FIX: Final = "0b1c2d3e-0000-4000-8000-000000001802"
+SNAPSHOT: Final = "0b1c2d3e-0000-4000-8000-000000001803"
+_SCAN: Final[dict[str, Any]] = stub_scan(SCAN)
+_SCAN_SUMMARY: Final[dict[str, Any]] = {
+    k: v for k, v in _SCAN.items() if k not in ("report", "error_code")
+}
+_FIX: Final[dict[str, Any]] = {
+    "id": FIX,
+    "listing_id": LISTING,
+    "state": "proposed",
+    "before_version_id": VERSION,
+    "after_version_id": None,
+    "before_scan_id": SCAN,
+    "after_scan_id": None,
+    "verify_scan_id": None,
+    "before_score": "78.8",
+    "after_score": None,
+    "verify_score": None,
+    "changed_paths": ["content.title"],
+    "job_id": JOB,
+    "proposed_at": T0,
+    "approved_at": None,
+    "published_at": None,
+    "verified_at": None,
+}
+_PAGE_END: Final = {"next_cursor": None, "has_more": False, "limit": 50}
 
 _MEMBERSHIPS: Final = [{"tenant_id": TENANT, "tenant_name": "Fabrica", "role": "owner"}]
 _TOKENS: Final = {
@@ -797,6 +827,15 @@ _BRAND_PROFILE_UPDATED: Final[dict[str, Any]] = {
             "sections": ["attributes"],
         },
     ],
+}
+
+# v2-2: a bulk draft's 202 (the batch, its driver job and the two poll URLs)
+_DRAFT_ACCEPTED: Final = {
+    "batch_id": "0b1c2d3e-0000-4000-8000-0000000000b1",
+    "job_id": "0b1c2d3e-0000-4000-8000-0000000000b2",
+    "item_count": 200,
+    "poll_url": "/api/v1/jobs/0b1c2d3e-0000-4000-8000-0000000000b2",
+    "batch_url": "/api/v1/batches/0b1c2d3e-0000-4000-8000-0000000000b1",
 }
 
 SUCCESS_EXAMPLES: Final[Mapping[str, Any]] = MappingProxyType(
@@ -1838,6 +1877,96 @@ SUCCESS_EXAMPLES: Final[Mapping[str, Any]] = MappingProxyType(
                 },
             ],
             "products": 7,
+        },
+        # V2 (v2-0 M1-02): Listing Health; scans_get is the fixture report it answers today
+        "listing_health_scans_create": {
+            "data": [
+                {
+                    **_SCAN_SUMMARY,
+                    "status": "queued",
+                    "score": None,
+                    "band": None,
+                    "coverage": None,
+                    "confidence": None,
+                    "checks_version": None,
+                    "engine_version": None,
+                    "created_at": T0,
+                    "finished_at": None,
+                }
+            ]
+        },
+        "listing_health_scans_list": {"data": [_SCAN_SUMMARY], "page": _PAGE_END},
+        "listing_health_scans_get": _SCAN,
+        "listing_health_scans_fix": {
+            "fix": _FIX,
+            "asks": [
+                {"issue_key": "k01:main_keyword_bullets", "check_ids": ["K01"], "task_id": TASK}
+            ],
+            "skipped": [{"issue_key": "a03:material_value", "reason": "below_threshold"}],
+        },
+        "listing_health_snapshots_list": {
+            "data": [
+                {
+                    "id": SNAPSHOT,
+                    "marketplace_account_id": ACCOUNT,
+                    "marketplace": "amazon",
+                    "seller_sku": "FAB-KUR-001",
+                    "asin": "B0CXYZ1234",
+                    "listing_id": None,
+                    "in_kuinn": False,
+                    "origin": "catalog_import",
+                    "product_type": "KURTA",
+                    "statuses": ["BUYABLE", "DISCOVERABLE"],
+                    "suppressed": False,
+                    "suppressed_signal": None,
+                    "title": "Fabrica Organic Cotton Kurta Set for Women",
+                    "price": {"amount": "1499.00", "currency": "INR"},
+                    "content_digest": "5d41402abc4b2a76b9719d911017c592" * 2,
+                    "fetched_at": T0,
+                }
+            ],
+            "page": _PAGE_END,
+        },
+        "listing_health_snapshots_adopt": {
+            "product_id": PRODUCT_1,
+            "listing_id": LISTING,
+            "listing_version_id": VERSION,
+            "created": True,
+        },
+        "listing_health_fixes_get": _FIX,
+        "listing_health_fixes_list": {"data": [_FIX], "page": _PAGE_END},
+        # v2-2: bulk listing
+        "imports_draft": _DRAFT_ACCEPTED,
+        "listings_generate_batch": {**_DRAFT_ACCEPTED, "item_count": 2},
+        "batches_get": {
+            "batch_id": _DRAFT_ACCEPTED["batch_id"],
+            "kind": "generate",
+            "item_count": 200,
+            "import_id": "0b1c2d3e-0000-4000-8000-0000000000b3",
+            "counts_by_state": {
+                "waiting": 80,
+                "queued": 4,
+                "running": 4,
+                "succeeded": 110,
+                "partial": 0,
+                "failed": 2,
+                "cancelled": 0,
+                "dead_letter": 0,
+            },
+            "driver": {
+                "job_id": _DRAFT_ACCEPTED["job_id"],
+                "status": "succeeded",
+                "sent": 200,
+                "skipped": {"not_draftable": 3},
+                "not_sent": 0,
+                "stopped_reason": None,
+            },
+            "created_at": "2026-12-05T09:00:00Z",
+        },
+        "imports_sheet_read": {
+            "sheets": ["Products", "Sizes"],
+            "sheet": "Products",
+            "csv": "seller_sku,product_name,category\r\nKUR-001,Cotton Kurta,kurta\r\n",
         },
         "inbox_groups_list": _INBOX_GROUPS,
         "inbox_groups_answer": _INBOX_ANSWER,

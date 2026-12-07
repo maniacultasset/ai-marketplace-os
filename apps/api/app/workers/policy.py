@@ -1,6 +1,7 @@
 """The per-kind job policy (ADR-0004 §5-§6; DATABASE.md:937, :944; PLAN Decision 5).
 
-One literal row per `JobKind`: the queue (it matches the `job_runs_set_queue` trigger), the body
+One literal row per `JobKind`: the queue (it matches the `job_runs_set_queue` trigger; the V2
+scan kinds run on `scan`, migration 0042), the body
 timeout, `max_attempts` (generation 1, the rest 3) and whether transport, 5xx and 429 failures are
 retried. The lease a claim takes is the timeout plus `LEASE_GRACE_S`. Backoff between transport
 retries is 1 s doubling with jitter, capped at 60 s (BACKEND-ARCHITECTURE §8.3).
@@ -40,6 +41,11 @@ POLICIES: Final[Mapping[JobKind, JobPolicy]] = MappingProxyType(
         JobKind.BULK_IMPORT: _row(JobKind.BULK_IMPORT, "default", 1800, 3, True),
         JobKind.IMAGE_COMPLIANCE: _row(JobKind.IMAGE_COMPLIANCE, "default", 300, 3, True),
         JobKind.BRAND_EMBED: _row(JobKind.BRAND_EMBED, "default", 300, 3, True),
+        # V2 (v2-0 CODE-PLAN B4): both on their own `scan` queue so scans never starve drafting.
+        # A health scan is one paid judge call, so generation's rule: one attempt, no transport
+        # retry. A monitor pass reads the marketplace only and retries like a status sync.
+        JobKind.HEALTH_SCAN: _row(JobKind.HEALTH_SCAN, "scan", 300, 1, False),
+        JobKind.MONITOR_PASS: _row(JobKind.MONITOR_PASS, "scan", 900, 3, True),
     }
 )
 
@@ -102,6 +108,8 @@ PHOTO_MATCH_ENTITY: Final = "photo_match"
 # download holds no worker slot, and neither uploads nor the AI image jobs wait on it.
 PHOTO_LINKS_ENTITY: Final = "photo_links"
 PHOTO_LINK_LOCK: Final = "photo_link"
+# V2 (v2-3 T13): a tenant's health scans run one at a time (the `scan` queue has one slot too)
+SCAN_LOCK_PREFIX: Final = "scan:"
 TENANT_LOCKED_ENTITIES: Final = frozenset(
     {
         CANDIDATE_ENTITY,
@@ -121,8 +129,13 @@ def lock_for(
     upload image job takes `image_compliance:<tenant_id>`; a candidate job
     (`entity_type='image_candidate'`) and a size-chart read (`size_chart_read`, SI12) take
     `image_candidate:<tenant_id>`; a sheet photo download (`photo_links`, G2) takes the one
-    platform-wide `photo_link`."""
+    platform-wide `photo_link`. A listing-health scan (v2-3 T13, V20:41) takes `scan:<tenant_id>`,
+    so a tenant's scans run one at a time; a monitor pass takes none."""
     known = JobKind(kind)
+    if known is JobKind.HEALTH_SCAN:
+        if tenant_id is None:
+            raise ValueError("a health scan job's lock needs its tenant")
+        return f"{SCAN_LOCK_PREFIX}{tenant_id}"
     if known is not JobKind.IMAGE_COMPLIANCE:
         return None
     if entity_type == PHOTO_LINKS_ENTITY:

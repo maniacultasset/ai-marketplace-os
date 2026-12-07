@@ -24,6 +24,7 @@ EXPECTED_MODULES = {
     "errors.py",
     "image_edit.py",
     "export.py",
+    "health.py",
     "images.py",
     "imports.py",
     "jobs.py",

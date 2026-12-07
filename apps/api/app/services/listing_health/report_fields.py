@@ -1,0 +1,187 @@
+"""Every read of a `HealthReport` (and its issues and fixes) the scan service makes, in one module.
+
+The report shape is provisional until the AI pair signs off (3.0.0, v2-0 M1-01). Trust, the Inbox
+mirror and the store read its fields only through these helpers, so a rename by the tech lead is
+a change to this one file.
+"""
+
+from __future__ import annotations
+
+from collections.abc import Mapping
+from datetime import datetime
+from decimal import Decimal
+from typing import Any, Final
+
+from mkos_schemas.agent import AgentRunRecord
+from mkos_schemas.health import (
+    CheckResult,
+    FixRequest,
+    HealthIssue,
+    HealthListingRef,
+    HealthReport,
+)
+
+__all__ = [
+    "STORED_EXCLUDE",
+    "agent_runs",
+    "check_ids",
+    "check_results",
+    "checks_version",
+    "evidence_items",
+    "fix_field",
+    "fix_request_issue_keys",
+    "fix_request_target",
+    "hard_gates",
+    "issue_columns",
+    "issue_key",
+    "issue_priority",
+    "issues",
+    "listing_ref",
+    "recommendation",
+    "result_columns",
+    "result_kind",
+    "result_score",
+    "result_status",
+    "severity",
+    "stored_fix_field",
+    "stored_report",
+    "summary_columns",
+]
+
+# the report as stored and shown: the cost records stay with `agent_runs` (B4)
+STORED_EXCLUDE: Final = frozenset({"agent_runs"})
+
+
+def listing_ref(report: HealthReport) -> HealthListingRef:
+    return report.listing_ref
+
+
+def checks_version(report: HealthReport) -> int:
+    return report.checks_version
+
+
+def hard_gates(report: HealthReport) -> list[str]:
+    return list(report.hard_gates)
+
+
+def agent_runs(report: HealthReport) -> list[AgentRunRecord]:
+    return list(report.agent_runs)
+
+
+def check_results(report: HealthReport) -> dict[str, CheckResult]:
+    """Every check result of the report, by check id."""
+    return {check.id: check for dim in report.dimensions for check in dim.checks}
+
+
+def result_kind(result: CheckResult) -> str:
+    return result.result
+
+
+def result_status(result: CheckResult) -> str | None:
+    return result.status
+
+
+def result_score(result: CheckResult) -> int | None:
+    return result.score
+
+
+def evidence_items(result: CheckResult) -> list[tuple[str, datetime | None]]:
+    """(source type, fetched_at) of each evidence item."""
+    return [(item.source_type, item.fetched_at) for item in result.evidence]
+
+
+def issues(report: HealthReport) -> list[HealthIssue]:
+    return list(report.issues)
+
+
+def issue_key(issue: HealthIssue) -> str:
+    return issue.issue_key
+
+
+def check_ids(issue: HealthIssue) -> list[str]:
+    return list(issue.check_ids)
+
+
+def severity(issue: HealthIssue) -> str:
+    return issue.severity
+
+
+def issue_priority(issue: HealthIssue) -> Decimal:
+    return issue.priority
+
+
+def recommendation(issue: HealthIssue) -> str:
+    return issue.recommendation
+
+
+def fix_field(issue: HealthIssue) -> str | None:
+    """The field the issue's proposed fix targets, or None."""
+    return None if issue.fix is None else issue.fix.target
+
+
+def stored_fix_field(fix: object) -> str | None:
+    """The fix target of a stored `health_issues.fix` (the `ProposedFix` JSON), or None."""
+    if not isinstance(fix, Mapping):
+        return None
+    target = fix.get("target")
+    return target if isinstance(target, str) else None
+
+
+def fix_request_target(fix: FixRequest) -> str:
+    return fix.target
+
+
+def fix_request_issue_keys(fix: FixRequest) -> list[str]:
+    return list(fix.issue_keys)
+
+
+def stored_report(report: HealthReport) -> dict[str, Any]:
+    """The report as `health_scans.report` stores it: JSON, without `agent_runs`."""
+    return report.model_dump(mode="json", exclude=set(STORED_EXCLUDE))
+
+
+def summary_columns(report: HealthReport) -> Mapping[str, Any]:
+    """The `health_scans` summary columns a stored report fills (`add_finished` keywords)."""
+    return {
+        "engine_version": report.engine_version,
+        "checks_version": report.checks_version,
+        "model_versions": dict(report.model_versions),
+        "score": report.score,
+        "band": report.band,
+        "coverage": report.coverage,
+        "confidence": report.confidence,
+        "hard_gates": list(report.hard_gates),
+        "not_measured": list(report.not_measured),
+        "data_as_of": report.data_as_of,
+        "report": stored_report(report),
+    }
+
+
+def result_columns(check_id: str, result: CheckResult) -> dict[str, Any]:
+    """A `health_check_results` row's columns (without its scan) for one check result."""
+    return {
+        "check_id": check_id,
+        "dimension": check_id[0],
+        "result": result.result,
+        "score": result.score,
+        "status": result.status,
+        "evidence": [e.model_dump(mode="json") for e in result.evidence],
+        "source": result.source,
+    }
+
+
+def issue_columns(issue: HealthIssue) -> dict[str, Any]:
+    """A `health_issues` row's columns (without its scan and Inbox link) for one issue."""
+    return {
+        "issue_key": issue.issue_key,
+        "check_ids": list(issue.check_ids),
+        "severity": issue.severity,
+        "impact": issue.impact,
+        "confidence": issue.confidence,
+        "effort": issue.effort,
+        "priority": issue.priority,
+        "root_cause": issue.root_cause,
+        "label": issue.label,
+        "recommendation": issue.recommendation,
+        "fix": None if issue.fix is None else issue.fix.model_dump(mode="json"),
+    }

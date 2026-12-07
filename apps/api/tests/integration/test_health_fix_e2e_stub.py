@@ -1,0 +1,325 @@
+"""v2-5 T37/T38 (AC9-AC13, AC20; Kuinn draft path): end to end on the pipeline stub and the
+in-process fake marketplace, as app_rw.
+
+A published Kuinn listing is synced (a `status_sync` snapshot), scanned through the API, fixed
+(`POST .../fix`), the fix job drafts a version, a second member approves it (the fix `approved`),
+it is published to the fake (the fix `published`), and the next sync records a forced
+`fix_verify` snapshot:
+
+- the marketplace shows the fix -> a verify scan is queued; its end marks the fix
+  `verified_live` when the targeted check no longer fails. On the stub alone: the stub evaluator
+  leaves out its golden T03 "missing fit" issue for a title the stub fix rewrote (it ends with
+  " - stub fix"), so the verify scan clears the target with nothing patched;
+- the marketplace never shows it -> the fix waits; past the 72 h window the next sync marks it
+  `verify_failed` with one inert `FIX_VERIFY_FAILED` Inbox warning, which a later manual scan of
+  the listing does not close (B7).
+"""
+
+from __future__ import annotations
+
+import uuid
+from collections.abc import Iterator
+from typing import Any
+
+import httpx
+import pytest
+from app.repositories.uow import tenant_uow
+from app.services.review import ReviewItem, approve_batch
+
+from .conftest import LOCAL_HOSTS
+from .generation_support import CATEGORY
+from .health_support import seed_defs, switch
+from .publish_support import PubWorld, pub, publish_and_run
+from .review_support import REVIEWER, Made, run_job
+from .test_status_sync_issues import _published
+from .test_status_sync_job import _sku, _sync
+from .test_status_sync_snapshots import SnapshotReads
+
+pytestmark = pytest.mark.allow_hosts(LOCAL_HOSTS)
+__all__ = ["pub"]
+
+OWNER = "owner@acme.test"
+SCANS = "/api/v1/listing-health/scans"
+FIXED = " - stub fix"  # the stub propose_fix title suffix
+
+
+@pytest.fixture
+def demo_defs(pub: PubWorld) -> Iterator[str]:
+    seed_defs(pub.conn, CATEGORY)
+    yield CATEGORY
+    with pub.conn.transaction():
+        pub.conn.execute("SET LOCAL session_replication_role = replica")
+        for table in ("evaluation_checks", "evaluation_dimensions"):
+            pub.conn.execute(
+                f"DELETE FROM {table} WHERE marketplace = 'amazon' AND category = %s",  # noqa: S608
+                [CATEGORY],
+            )
+
+
+@pytest.fixture
+def world(pub: PubWorld, monkeypatch: pytest.MonkeyPatch, demo_defs: str) -> Iterator[Any]:
+    """Listing Health on for the API, the scan and fix workers and the sync; the stub's own fix
+    (the title with " - stub fix")."""
+    import app.workers.status_sync as sync_worker
+
+    settings = switch(monkeypatch)
+    reads = SnapshotReads(pub, monkeypatch)
+    monkeypatch.setattr(sync_worker, "get_settings", lambda: settings)
+
+    yield reads
+
+
+def _read(pub: PubWorld) -> dict[str, str]:
+    out = pub.world.headers(OWNER)
+    out.pop("Idempotency-Key", None)
+    return out
+
+
+def _fix(pub: PubWorld, fix_id: str) -> dict[str, Any]:
+    cur = pub.conn.execute("SELECT * FROM optimization_versions WHERE id = %s", [fix_id])
+    names = [d.name for d in cur.description or ()]
+    row = cur.fetchone()
+    assert row is not None
+    return dict(zip(names, row, strict=True))
+
+
+async def _scan_listing(api: httpx.AsyncClient, pub: PubWorld, listing: uuid.UUID) -> str:
+    created = await api.post(
+        SCANS, json={"targets": [{"listing_id": str(listing)}]}, headers=pub.world.headers(OWNER)
+    )
+    assert created.status_code == 202, created.text
+    scan = created.json()["data"][0]
+    job = pub.scalar(
+        "SELECT id FROM job_runs WHERE entity_id = %s AND kind = 'health_scan'", [scan["id"]]
+    )
+    await run_job(job)
+    assert pub.scalar("SELECT status FROM health_scans WHERE id = %s", [scan["id"]]) == "succeeded"
+    return str(scan["id"])
+
+
+async def _published_fix(
+    api: httpx.AsyncClient, pub: PubWorld, reads: SnapshotReads
+) -> tuple[Made, str, str, str]:
+    """A published listing with a fix published to the fake: (made, sku, fix id, new title)."""
+    made = await _published(api, pub)
+    sku = _sku(pub, made.listing_id)
+    title = pub.scalar(
+        "SELECT content_json #>> '{content,title}' FROM listing_versions WHERE id = %s",
+        [made.version_id],
+    )
+    reads.titles[sku] = title
+    await _sync(pub, made.listing_id)
+    scan_id = await _scan_listing(api, pub, made.listing_id)
+    requested = await api.post(
+        f"{SCANS}/{scan_id}/fix",
+        json={"issue_keys": ["t03:title_missing_fit"]},
+        headers=pub.world.headers(OWNER),
+    )
+    assert requested.status_code == 202, requested.text
+    fix_id = requested.json()["fix"]["id"]
+    await run_job(uuid.UUID(requested.json()["fix"]["job_id"]))
+    fix = _fix(pub, fix_id)
+    assert fix["state"] == "proposed" and fix["after_version_id"] is not None
+    assert pub.listing(made.listing_id)["status"] == "needs_review"
+    principal = pub.world.principal(REVIEWER)  # a second member (maker-checker)
+    async with tenant_uow(principal.tenant_id, user_id=principal.user_id) as uow:
+        outcome = await approve_batch(
+            uow,
+            principal,
+            [ReviewItem(made.listing_id, fix["after_version_id"], "approve")],
+            http_key=str(uuid.uuid4()),
+        )
+    assert outcome.items[0].http_status == 200, outcome.items[0]
+    assert _fix(pub, fix_id)["state"] == "approved"
+    fixed = Made(made.listing_id, fix["after_version_id"], made.job_id)
+    await publish_and_run(api, pub, fixed)
+    assert pub.listing(made.listing_id)["status"] == "published"
+    assert _fix(pub, fix_id)["state"] == "published"
+    return made, sku, fix_id, f"{title}{FIXED}"
+
+
+async def test_kuinn_fix_goes_proposed_approved_published_verified_live(
+    api: httpx.AsyncClient, pub: PubWorld, world: SnapshotReads
+) -> None:
+    """TL:753 Done-when on the stub and the fake, nothing patched: proposed -> approved ->
+    published -> verified_live."""
+    made, sku, fix_id, new_title = await _published_fix(api, pub, world)
+    world.titles[sku] = new_title  # the marketplace shows the fix
+    await _sync(pub, made.listing_id)
+    origins = [
+        r[0]
+        for r in pub.rows(
+            "SELECT origin FROM listing_snapshots WHERE listing_id = %s ORDER BY created_at",
+            [made.listing_id],
+        )
+    ]
+    assert origins[-1] == "fix_verify"
+    verify_job = pub.scalar(
+        "SELECT id FROM job_runs WHERE kind = 'health_scan' AND payload_json->>'fix_id' = %s",
+        [fix_id],
+    )
+    assert verify_job is not None
+    # a second sync while the verify scan is queued queues no second scan (CD12)
+    await _sync(pub, made.listing_id)
+    assert (
+        pub.scalar(
+            "SELECT count(*) FROM job_runs WHERE kind = 'health_scan'"
+            " AND payload_json->>'fix_id' = %s",
+            [fix_id],
+        )
+        == 1
+    )
+    await run_job(verify_job)
+    fix = _fix(pub, fix_id)
+    assert fix["state"] == "verified_live" and fix["verify_scan_id"] is not None
+    got = await api.get(f"/api/v1/listing-health/fixes/{fix_id}", headers=_read(pub))
+    assert got.status_code == 200 and got.json()["state"] == "verified_live"
+    assert got.json()["verify_score"] is not None
+    # the targeted issue was in the before scan and is gone from the verify scan
+    fix = _fix(pub, fix_id)
+    keys = "SELECT report->'issues' FROM health_scans WHERE id = %s"
+    before = [i["issue_key"] for i in pub.scalar(keys, [fix["before_scan_id"]])]
+    after = [i["issue_key"] for i in pub.scalar(keys, [fix["verify_scan_id"]])]
+    assert "t03:title_missing_fit" in before and "t03:title_missing_fit" not in after
+
+
+async def test_a_fix_the_marketplace_never_shows_is_verify_failed_after_the_window(
+    api: httpx.AsyncClient, pub: PubWorld, world: SnapshotReads
+) -> None:
+    made, _, fix_id, _ = await _published_fix(api, pub, world)
+    await _sync(pub, made.listing_id)  # the old title still live: wait
+    assert _fix(pub, fix_id)["state"] == "published"
+    with pub.conn.transaction():
+        pub.conn.execute("SET LOCAL session_replication_role = replica")
+        pub.conn.execute(
+            "UPDATE optimization_versions SET published_at = now() - interval '73 hours'"
+            " WHERE id = %s",
+            [fix_id],
+        )
+    await _sync(pub, made.listing_id)
+    assert _fix(pub, fix_id)["state"] == "verify_failed"
+    rows = pub.rows(
+        "SELECT source, error_code, severity, status, dedupe_key FROM listing_issues"
+        " WHERE listing_id = %s AND error_code = 'FIX_VERIFY_FAILED'",
+        [made.listing_id],
+    )
+    assert len(rows) == 1
+    source, _code, severity, status, key = rows[0]
+    assert (source, severity, status) == ("health", "warning", "open")
+    assert key.endswith(f"|fix:{fix_id}")
+    got = await api.get(f"/api/v1/listing-health/fixes/{fix_id}", headers=_read(pub))
+    assert got.status_code == 200 and got.json()["verify_failed_reason"] == "not_live"
+    # B7: a later manual scan of the listing (its mirror closes only `check:` rows) keeps it open
+    await _scan_listing(api, pub, made.listing_id)
+    assert (
+        pub.scalar(
+            "SELECT status FROM listing_issues WHERE listing_id = %s"
+            " AND error_code = 'FIX_VERIFY_FAILED'",
+            [made.listing_id],
+        )
+        == "open"
+    )
+
+
+async def test_after_a_rejected_fix_a_new_fix_builds_on_the_published_version(
+    api: httpx.AsyncClient, pub: PubWorld, world: SnapshotReads
+) -> None:
+    """PLAN D23 (AC9): a reviewer rejects the fix's version (the fix `rejected`, the listing
+    `blocked/rejected` with its published and live versions unchanged); a new fix of the same
+    snapshot scan is accepted, built on the published version, and its version's parent is it."""
+    made = await _published(api, pub)
+    sku = _sku(pub, made.listing_id)
+    reads = world
+    reads.titles[sku] = str(
+        pub.scalar(
+            "SELECT content_json #>> '{content,title}' FROM listing_versions WHERE id = %s",
+            [made.version_id],
+        )
+    )
+    await _sync(pub, made.listing_id)
+    scan_id = await _scan_listing(api, pub, made.listing_id)
+    url = f"{SCANS}/{scan_id}/fix"
+    first = await api.post(url, json=None, headers=pub.world.headers(OWNER))
+    assert first.status_code == 202, first.text
+    fix_id = first.json()["fix"]["id"]
+    await run_job(uuid.UUID(first.json()["fix"]["job_id"]))
+    drafted = _fix(pub, fix_id)["after_version_id"]
+    before = pub.listing(made.listing_id)
+    principal = pub.world.principal(REVIEWER)
+    async with tenant_uow(principal.tenant_id, user_id=principal.user_id) as uow:
+        outcome = await approve_batch(
+            uow,
+            principal,
+            [
+                ReviewItem(
+                    made.listing_id, drafted, "reject", reason_code="poor_quality", feedback="No."
+                )
+            ],
+            http_key=str(uuid.uuid4()),
+        )
+    assert outcome.items[0].http_status == 200, outcome.items[0]
+    assert _fix(pub, fix_id)["state"] == "rejected"
+    after = pub.listing(made.listing_id)
+    assert (after["status"], after["status_reason"]) == ("blocked", "rejected")
+    for column in ("published_version_id", "live_version_id", "marketplace_state"):
+        assert after[column] == before[column], column
+    second = await api.post(url, json=None, headers=pub.world.headers(OWNER, str(uuid.uuid4())))
+    assert second.status_code == 202, second.text
+    again = second.json()["fix"]
+    assert again["before_version_id"] == str(made.version_id)  # the published version
+    await run_job(uuid.UUID(again["job_id"]))
+    new_version = _fix(pub, again["id"])["after_version_id"]
+    parent = pub.scalar(
+        "SELECT parent_version_id FROM listing_versions WHERE id = %s", [new_version]
+    )
+    assert parent == made.version_id
+
+
+async def test_a_never_published_draft_fix_goes_to_verified_live(
+    api: httpx.AsyncClient, pub: PubWorld, world: SnapshotReads
+) -> None:
+    """The e2e script's path (fix round 1, F7): a draft that was never published is scanned as
+    a draft, fixed, approved by a second member, published for the first time with the fix's
+    version, and the first sync verifies it live, on the stub and the fake, nothing patched."""
+    from .review_support import generated
+
+    made = await generated(pub.world)
+    scan_id = await _scan_listing(api, pub, made.listing_id)
+    assert pub.scalar("SELECT snapshot_id FROM health_scans WHERE id = %s", [scan_id]) is None
+    requested = await api.post(
+        f"{SCANS}/{scan_id}/fix",
+        json={"issue_keys": ["t03:title_missing_fit"]},
+        headers=pub.world.headers(OWNER),
+    )
+    assert requested.status_code == 202, requested.text
+    fix_id = requested.json()["fix"]["id"]
+    await run_job(uuid.UUID(requested.json()["fix"]["job_id"]))
+    drafted = _fix(pub, fix_id)["after_version_id"]
+    principal = pub.world.principal(REVIEWER)
+    async with tenant_uow(principal.tenant_id, user_id=principal.user_id) as uow:
+        outcome = await approve_batch(
+            uow,
+            principal,
+            [ReviewItem(made.listing_id, drafted, "approve")],
+            http_key=str(uuid.uuid4()),
+        )
+    assert outcome.items[0].http_status == 200, outcome.items[0]
+    await publish_and_run(api, pub, Made(made.listing_id, drafted, made.job_id))
+    assert pub.listing(made.listing_id)["published_version_id"] == drafted
+    assert _fix(pub, fix_id)["state"] == "published"
+    sku = _sku(pub, made.listing_id)  # the marketplace SKU exists from the first publish on
+    world.titles[sku] = str(
+        pub.scalar(
+            "SELECT content_json #>> '{content,title}' FROM listing_versions WHERE id = %s",
+            [drafted],
+        )
+    )
+    await _sync(pub, made.listing_id)
+    verify_job = pub.scalar(
+        "SELECT id FROM job_runs WHERE kind = 'health_scan' AND payload_json->>'fix_id' = %s",
+        [fix_id],
+    )
+    assert verify_job is not None
+    await run_job(verify_job)
+    got = await api.get(f"/api/v1/listing-health/fixes/{fix_id}", headers=_read(pub))
+    assert got.status_code == 200 and got.json()["state"] == "verified_live", got.text

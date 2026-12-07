@@ -138,7 +138,9 @@ async def test_tenants_me_capabilities_follow_settings(
         _set_switches(monkeypatch, values)
         response = await api.get(URL, headers=as_member(jobs_db, "reviewer@acme.test"))
         assert response.status_code == 200, response.text
-        assert response.json()["capabilities"] == values
+        # The V2 flag is off|pilot|on and tenant-scoped, not one of these booleans; it stays off
+        # here (its pilot behaviour is covered in tests/unit/test_v2_flags.py).
+        assert response.json()["capabilities"] == {**values, "listing_health_enabled": False}
     finally:
         monkeypatch.undo()
         get_settings.cache_clear()

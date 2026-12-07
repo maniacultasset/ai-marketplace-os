@@ -46,9 +46,15 @@ class ReaderView:
         return "ReaderView()"
 
     async def get_listing(
-        self, seller_sku: str, *, listing_id: uuid.UUID | None = None
+        self, seller_sku: str, *, listing_id: uuid.UUID | None = None, with_snapshot: bool = False
     ) -> ListingResult | None:
+        """`with_snapshot` (v2-1 T16) is passed on only when True, so a sync outside the pilot
+        makes exactly today's call."""
         try:
+            if with_snapshot:
+                return await self.__adapter.get_listing(
+                    seller_sku, listing_id=listing_id, with_snapshot=True
+                )
             return await self.__adapter.get_listing(seller_sku, listing_id=listing_id)
         except ListingNotFound:
             return None

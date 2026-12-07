@@ -36,7 +36,8 @@ confirmed at DW1): `PUT|PATCH|GET /listings/2021-08-01/items/{sellerId}/{sku}?ma
   `spapi_after_write {sku: status}` (apply, then answer that status, once), `spapi_auth
   {mode: expired|denied, times}` (expired -> 401, denied -> 403), `spapi_summary {sku:
   BUYABLE|DISCOVERABLE}`, `spapi_body redirect|oversize|html` (the next SP-API answer, once).
-- `GET /__calls`: every SP-API call (method, path, time, body sha256).
+- `GET /__calls`: every SP-API call (method, path, time, body sha256; v2-1: the item route's raw
+  `query` too).
 - V1 hardening #11 (the seller check of a connect): a token from an LWA grant acts only for its
   own seller, so an SP-API call under another `sellerId` is 403 `Unauthorized` (a callback whose
   `selling_partner_id` was swapped, or `next_exchange_seller`, which grants another seller).
@@ -67,6 +68,14 @@ confirmed at DW1): `PUT|PATCH|GET /listings/2021-08-01/items/{sellerId}/{sku}?ma
   `enum_fold` issue until a resend fixes it), `recurring` (the `color` issue after any resend).
   A GET of a scenario SKU answers BUYABLE once no scenario issue remains. The reset by prefix
   clears scenarios, preview replies and the first-image memory too.
+- v2-1 T12 (the listing snapshot read): a GET whose `includedData` names `offers` adds
+  `offers: [{marketplaceId, offerType: "B2C", price: {currencyCode: "INR", amount}}]`, the amount
+  from `/__control spapi_offer {sku: "499.00"}` (sticky), else from the stored
+  `purchasable_offer` `our_price` (none stored: `[]`); a GET without it has no `offers` key, as
+  today. `/__control spapi_enforcement {sku: {action, exemption}}` (sticky) adds an issue with
+  `enforcements: {actions: [{action}], exemption: {status}}` (no `exemption`: the key is left out).
+  `spapi_get {sku: buyable_only}` answers `[BUYABLE]` with no `DISCOVERABLE`. The reset by prefix
+  clears both knobs.
 - SI13 (T2): more `spapi_scenario` names. Read side: `wrong_product_type` (a GET's
   `summaries[0].productType` is `PANTS`, whatever was sent), `reassign_burst` (a GET carries three
   90220 MISSING_ATTRIBUTE issues once the SKU is stored). Write side: `category_code` (writes
@@ -230,6 +239,9 @@ class FakeState:
     spapi_summary: dict[str, str] = field(default_factory=dict)
     spapi_body: str | None = None
     spapi_get: dict[str, str] = field(default_factory=dict)
+    # ---- v2-1 T12: the snapshot read (offers and enforcements, both sticky) ----
+    spapi_offer: dict[str, str] = field(default_factory=dict)
+    spapi_enforcement: dict[str, dict[str, str]] = field(default_factory=dict)
     # ---- SI11: the dry run and the scripted rejection scenarios ----
     spapi_preview_calls: int = 0
     spapi_preview_reply: dict[str, str] = field(default_factory=dict)
@@ -548,8 +560,21 @@ def _spapi_control(state: FakeState, body: dict[str, Any]) -> None:
             "gone",
             "no_summary",
             "no_asin",
+            "buyable_only",
         )
         state.spapi_get.update({k: v for k, v in gets.items() if v in states})
+    offers = body.get("spapi_offer")
+    if isinstance(offers, dict):
+        state.spapi_offer.update({str(k): str(v) for k, v in offers.items()})
+    enforcements = body.get("spapi_enforcement")
+    if isinstance(enforcements, dict):
+        state.spapi_enforcement.update(
+            {
+                str(k): {key: str(v[key]) for key in ("action", "exemption") if key in v}
+                for k, v in enforcements.items()
+                if isinstance(v, dict) and isinstance(v.get("action"), str)
+            }
+        )
     if isinstance(body.get("spapi_bad_seller"), list):
         state.spapi_bad_seller.update(str(x) for x in body["spapi_bad_seller"])
     scenarios = body.get("spapi_scenario")
@@ -584,6 +609,8 @@ def reset_prefix(state: FakeState, prefix: str) -> int:
         state.spapi_preview_reply,
         state.spapi_first_main,
         state.spapi_first_type,
+        state.spapi_offer,
+        state.spapi_enforcement,
     ):
         for sku in [s for s in table if s.startswith(prefix)]:
             del table[sku]
@@ -839,6 +866,8 @@ async def _spapi(state: FakeState, request: Request) -> Response:
             "method": request.method,
             "path": request.url.path,
             "raw_path": request.scope.get("raw_path", b"").decode("latin-1"),
+            # v2-1 T12: the raw query as sent, so a test pins `includedData` byte for byte
+            "query": request.scope.get("query_string", b"").decode("latin-1"),
             "time": time.monotonic(),
             "body_sha256": hashlib.sha256(raw).hexdigest(),
         }
@@ -879,7 +908,8 @@ async def _spapi(state: FakeState, request: Request) -> Response:
         return Response(f'{{"sku": "{sku}", "status": "ACC', media_type="application/json")
     key = (seller, sku)
     if request.method == "GET":
-        return _spapi_get(state, key)
+        included = request.query_params.get("includedData", "").split(",")
+        return _spapi_get(state, key, offers="offers" in included)
     query_mode = request.query_params.get("mode")
     if query_mode is not None and (query_mode != PREVIEW_MODE or request.method != "PUT"):
         return _errors("InvalidInput", f"mode {query_mode[:40]} is not supported here", 400)
@@ -973,7 +1003,7 @@ def _spapi_patch(state: FakeState, key: tuple[str, str], body: dict[str, Any]) -
     return _accepted(state, key[1], issues, "ACCEPTED")
 
 
-def _spapi_get(state: FakeState, key: tuple[str, str]) -> Response:
+def _spapi_get(state: FakeState, key: tuple[str, str], *, offers: bool = False) -> Response:
     stored = state.spapi_items.get(key)
     mode = state.spapi_get.get(key[1])
     if stored is None or mode == "gone":
@@ -996,6 +1026,11 @@ def _spapi_get(state: FakeState, key: tuple[str, str]) -> Response:
         if mode in ("inactive", "no_asin")
         else [status] if status == "DISCOVERABLE" else [status, "DISCOVERABLE"]
     )
+    if mode == "buyable_only":
+        statuses = ["BUYABLE"]
+    enforcement = state.spapi_enforcement.get(key[1])
+    if enforcement is not None:
+        issues = [*issues, _enforcement_issue(enforcement)]
     summary: dict[str, Any] = {
         "marketplaceId": "A21TJRUUN4KGV",
         "asin": "B0" + hashlib.sha256("/".join(key).encode()).hexdigest()[:8].upper(),
@@ -1006,14 +1041,43 @@ def _spapi_get(state: FakeState, key: tuple[str, str]) -> Response:
     }
     if mode == "no_asin":
         del summary["asin"]
-    return JSONResponse(
-        {
-            "sku": key[1],
-            "summaries": [] if mode == "no_summary" else [summary],
-            "attributes": stored["attributes"],
-            "issues": issues,
-        }
-    )
+    reply: dict[str, Any] = {
+        "sku": key[1],
+        "summaries": [] if mode == "no_summary" else [summary],
+        "attributes": stored["attributes"],
+        "issues": issues,
+    }
+    if offers:
+        reply["offers"] = _offers(state, key[1], stored["attributes"])
+    return JSONResponse(reply)
+
+
+def _enforcement_issue(spec: Mapping[str, str]) -> dict[str, Any]:
+    """v2-1 T12: an issue carrying an Amazon enforcement (search or listing suppression)."""
+    enforcements: dict[str, Any] = {"actions": [{"action": spec["action"]}]}
+    if "exemption" in spec:
+        enforcements["exemption"] = {"status": spec["exemption"]}
+    return {
+        "code": "18027",
+        "message": "This listing is suppressed.",
+        "severity": "ERROR",
+        "categories": ["INVALID_ATTRIBUTE"],
+        "enforcements": enforcements,
+    }
+
+
+def _offers(state: FakeState, sku: str, attributes: Mapping[str, Any]) -> list[dict[str, Any]]:
+    """v2-1 T12: the B2C offer a snapshot GET reads: the `spapi_offer` amount, else the stored
+    `purchasable_offer` `our_price`, else none."""
+    amount = state.spapi_offer.get(sku)
+    if amount is None:
+        try:
+            value = attributes["purchasable_offer"][0]["our_price"][0]["schedule"][0]
+            amount = f"{float(value['value_with_tax']):.2f}"
+        except (KeyError, IndexError, TypeError, ValueError):
+            return []
+    price = {"currencyCode": "INR", "amount": amount}
+    return [{"marketplaceId": "A21TJRUUN4KGV", "offerType": "B2C", "price": price}]
 
 
 def _category_issues(state: FakeState, sku: str, product_type: str) -> list[dict[str, Any]]:

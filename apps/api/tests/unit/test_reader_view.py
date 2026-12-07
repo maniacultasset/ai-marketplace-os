@@ -32,3 +32,45 @@ async def test_reader_delegates_and_translates() -> None:
     fake.get_listing = throttled  # type: ignore[method-assign,assignment]
     with pytest.raises(ReadFailed):
         await view.get_listing("ANY")
+
+
+# ---- v2-1 T16 (proof 1): `with_snapshot` reaches the adapter only when True ----
+
+
+class _V1Double:
+    """A V1-shaped reader double: its `get_listing` knows no `with_snapshot` (the integration
+    doubles look like this), so an off read must not pass the keyword."""
+
+    def __init__(self) -> None:
+        self.calls: list[tuple[str, dict[str, object]]] = []
+
+    async def get_listing(self, seller_sku: str, *, listing_id: object = None) -> object:
+        self.calls.append((seller_sku, {"listing_id": listing_id}))
+        return "read"
+
+
+class _V2Double(_V1Double):
+    async def get_listing(
+        self, seller_sku: str, *, listing_id: object = None, with_snapshot: bool = False
+    ) -> object:
+        self.calls.append((seller_sku, {"listing_id": listing_id, "with_snapshot": with_snapshot}))
+        return "read"
+
+
+async def test_off_read_passes_no_snapshot_keyword() -> None:
+    from app.workers.readers import ReaderView
+
+    double = _V1Double()
+    view = ReaderView(double)  # type: ignore[arg-type]
+    got: object = await view.get_listing("SKU-1")
+    off: object = await view.get_listing("SKU-1", with_snapshot=False)
+    assert got == off == "read"
+    assert double.calls == [("SKU-1", {"listing_id": None})] * 2
+
+
+async def test_on_read_passes_with_snapshot_true() -> None:
+    from app.workers.readers import ReaderView
+
+    double = _V2Double()
+    await ReaderView(double).get_listing("SKU-1", with_snapshot=True)  # type: ignore[arg-type]
+    assert double.calls == [("SKU-1", {"listing_id": None, "with_snapshot": True})]

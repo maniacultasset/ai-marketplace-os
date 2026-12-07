@@ -33,6 +33,8 @@ FLOWS: dict[str, tuple[str, ...]] = {
     "photo_facts": ("photo_facts.sh",),  # SI3
     "team": ("team_access.sh",),  # SI5 (ADR-0029)
     "brief_gaps": ("brief_gaps.sh",),  # SI13: category, barcode, brand and unknown codes
+    # v2-3: scan -> report; v2-5: fix -> approve -> publish -> sync -> verified live
+    "listing_health": ("listing_health.sh",),
 }
 # the steps that may read the database (`psql` through the compose postgres), each with its reason;
 # every one is read-only (no write SQL), names as built
@@ -162,6 +164,31 @@ def test_every_flow_has_e2e_script(repo_root: Path) -> None:
         "owner_login_again_200",
     ):
         assert step in team, step
+    _, health = _split(scripts["listing_health.sh"])
+    for step in (
+        "scan_one_draft_202",
+        "replay_same_scan",
+        "poll_scan_succeeded",
+        "report_band_and_coverage",
+        "scan_selection_202",
+        "c03_echoed",
+        "history_lists_both_scans",
+        "fix_scan_202",
+        "fix_replay_same",
+        "poll_fix_job_succeeded",
+        "fix_version_in_review",
+        "requester_approves_refused",
+        "reviewer_approves_fix_200",
+        "connect_fake_amazon",
+        "first_product_photos",
+        "fix_publish_202",
+        "poll_fix_published",
+        "fix_sync_202",
+        "poll_fix_verified_live",
+        "revoke_fake_amazon",
+        "bharat_not_in_pilot_501",
+    ):
+        assert step in health, step
     _, jobs = _split(scripts["jobs.sh"])
     for step in ("poll_queued", "cancel_200", "cancel_again_409", "bharat_get_404"):
         assert step in jobs, step

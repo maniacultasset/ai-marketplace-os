@@ -1,5 +1,6 @@
 """AI seam protocol: PipelineDeps, run_listing_pipeline, edit_image (SI7), read_size_chart (SI12),
-classify_product and map_columns (SI14)."""
+classify_product and map_columns (SI14), evaluate_listing (3.0.0, V2 listing health) and
+propose_fix (3.0.0, V2 fixes; provisional)."""
 
 from __future__ import annotations
 
@@ -12,6 +13,7 @@ from .classify import ClassifyRequest, ClassifyResult
 from .columns import ColumnMapRequest, ColumnMapResult
 from .enums import PipelineStage
 from .errors import ErrorReport
+from .health import EvaluateRequest, HealthReport, ProposeFixRequest, ProposeFixResult
 from .image_edit import ImageEditRequest, ImageEditResult
 from .images import ImageReport
 from .jobs import (
@@ -38,8 +40,11 @@ __all__ = [
     "ColumnMapRequest",
     "ColumnMapResult",
     "EditImage",
+    "EvaluateListingFn",
+    "EvaluateRequest",
     "GenerationContext",
     "GenerationResult",
+    "HealthReport",
     "ImageEditRequest",
     "ImageEditResult",
     "MapColumnsFn",
@@ -47,6 +52,9 @@ __all__ = [
     "PhotoFactsReadRequest",
     "PhotoFactsReadResult",
     "PipelineDeps",
+    "ProposeFixFn",
+    "ProposeFixRequest",
+    "ProposeFixResult",
     "ReadPhotoFacts",
     "ReadSizeChart",
     "Rule",
@@ -143,3 +151,27 @@ class MapColumnsFn(Protocol):
     async def __call__(
         self, request: ColumnMapRequest, credentials: ModelCredentials
     ) -> ColumnMapResult: ...
+
+
+class EvaluateListingFn(Protocol):
+    """The V2 AI-seam entry point (3.0.0, provisional until the AI pair signs off):
+    `mkos_pipeline.health.evaluate_listing` scores one listing against the check registry and
+    returns one `HealthReport`, echoing the backend's deterministic findings. Optional in a pipeline
+    pin: the backend looks it up lazily, and a pin without it makes a scan unavailable."""
+
+    async def __call__(
+        self, request: EvaluateRequest, credentials: ModelCredentials
+    ) -> HealthReport: ...
+
+
+class ProposeFixFn(Protocol):
+    """The V2 fix seam entry point (3.0.0, provisional until the tech lead and the AI pair sign
+    off): `mkos_pipeline.fix.propose_fix` rewrites only the request's `target_fields` of one
+    listing for the named report issues. The backend is the only writer: it re-checks every
+    change (target allow-list, locks, `before` match, caps) and the new version goes through V1
+    maker-checker approval; the AI never approves or publishes. Optional in a pipeline pin: the
+    backend looks it up lazily, and a pin without it fails the fix job with a plain message."""
+
+    async def __call__(
+        self, request: ProposeFixRequest, credentials: ModelCredentials
+    ) -> ProposeFixResult: ...

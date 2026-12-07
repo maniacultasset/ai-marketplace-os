@@ -1,0 +1,290 @@
+"""`POST /listing-health/scans/{scan_id}/fix` and the fix reads (v2-5 T15, T16, T32; PLAN AC6,
+AC15, AC16; D11, D16, D22, D23, CD11, B11, B14).
+
+`request_fix` runs in one transaction under `lock_generate_enqueue` (the V1 regenerate lock):
+
+1. the scan, tenant-scoped (missing -> 404); not `succeeded` -> 409 `STALE_VERSION`;
+2. its listing: a draft scan's own; a snapshot scan's Kuinn listing (`listing_id`, else the
+   SKU's listing on the account), on the same seller account (B14); none -> 409
+   `LISTING_NOT_IN_KUINN`;
+3. the listing locked; paused, archived, `generating` or `created` -> the V1 codes;
+4. `reconcile`, then an open fix -> 409 `LISTING_BUSY` (D16, B11);
+5. the scan is still current (CD11): a draft scan of the current version; a snapshot scan of the
+   SKU's latest read while the current version is the published one, or a rejected fix's
+   version (D23: the base is then the published version) -> else 409 `STALE_VERSION`;
+6. named issue keys not in the report -> 422 `VALIDATION_FAILED` (`issue_keys`);
+7. `plan_fix`; nothing to write and nothing to ask -> 422 `VALIDATION_FAILED` (`issue_keys`);
+8. the asks open or reuse their questions; no target -> the 202 names the asks, no job;
+9. else the `proposed` fix row, a `listing_generate` job (`HealthFixPayload`, waiting for the
+   generate slot), the `regenerate_requested` decision, the listing `-> generating`
+   (`regenerate`, approval cleared) and one `listing.fix_requested` audit row: the V1
+   regenerate sequence with the fix payload.
+
+The Listing Health switch is read by the router through `v2_feature_on`. AI never approves or
+publishes: the version the job drafts waits for a second person (maker-checker).
+"""
+
+from __future__ import annotations
+
+import json
+import uuid
+from collections.abc import Callable, Sequence
+from datetime import UTC, datetime
+from typing import Any, Final
+
+from mkos_schemas.codes import ErrorCode
+from mkos_schemas.health import HealthReport
+from pydantic import ValidationError
+
+from app.core.errors import ConflictError, InputError, NotFoundError
+from app.core.rbac import Principal
+from app.repositories.listings import UserActor
+from app.repositories.uow import TenantUnitOfWork, repositories_on, tenant_uow
+from app.services.generation import ItemAccepted, enqueue_generate, take_slot
+from app.services.listing_health import report_fields as rf
+from app.services.listing_health.fix_apply import content_digest
+from app.services.listing_health.fix_routes import backed_keys, plan_fix, unbacked_claims
+from app.services.listing_health.fixes import deliver_asks, fix_view, list_fixes, reconcile
+from app.workers.payloads import HealthFixPayload, dump
+
+__all__ = ["accept_fix", "get_fix", "page_fixes", "request_fix"]
+
+GENERATING: Final = "generating"
+CREATED: Final = "created"
+METHOD: Final = "POST"
+
+
+def _json(value: object) -> str:
+    """The stored 202 body is JSON: ids as text, times as ISO 8601, decimals as text."""
+    if isinstance(value, datetime):
+        return value.isoformat()
+    return str(value)
+
+
+def _stale() -> ConflictError:
+    return ConflictError(ErrorCode.STALE_VERSION, "scan_id")
+
+
+def _not_in_kuinn() -> ConflictError:
+    return ConflictError(ErrorCode.LISTING_NOT_IN_KUINN, "scan_id")
+
+
+async def _listing_of(uow: TenantUnitOfWork, scan: Any) -> tuple[uuid.UUID, Any | None]:
+    """The scan's Kuinn listing id and, for a snapshot scan, its snapshot (step 2)."""
+    if scan.listing_version_id is not None:
+        if scan.listing_id is None:
+            raise _not_in_kuinn()
+        return scan.listing_id, None
+    snapshot = await uow.listing_snapshots.get(scan.snapshot_id)
+    if snapshot is None:
+        raise _stale()
+    listing_id = snapshot.listing_id
+    if listing_id is None:
+        found = await uow.listing_items.listing_ids_by_sku(
+            snapshot.marketplace_account_id, [snapshot.seller_sku]
+        )
+        listing_id = found.get(snapshot.seller_sku)
+    if listing_id is None:
+        raise _not_in_kuinn()
+    return listing_id, snapshot
+
+
+def _gate(listing: Any) -> None:
+    """V1 `_status_gate` and the `created` refusal (`services/generation.py`)."""
+    if listing.paused_at is not None:
+        raise ConflictError(ErrorCode.LISTING_PAUSED, "paused")
+    if listing.archived_at is not None:
+        raise ConflictError(ErrorCode.LISTING_ARCHIVED, "archived")
+    if listing.status == GENERATING:
+        raise ConflictError(ErrorCode.LISTING_BUSY, "listings")
+    if listing.status == CREATED or listing.current_version_id is None:
+        raise ConflictError(ErrorCode.INVALID_STATUS_TRANSITION, "listings")
+
+
+async def _base(uow: TenantUnitOfWork, listing: Any, scan: Any, snapshot: Any | None) -> uuid.UUID:
+    """CD11 (step 5): the version the fix is built on."""
+    if snapshot is None:
+        if scan.listing_version_id != listing.current_version_id:
+            raise _stale()
+        return listing.current_version_id  # type: ignore[no-any-return]
+    latest = await uow.listing_snapshots.latest_for_listing(listing.id)
+    if latest is None or latest.content_digest != snapshot.content_digest:
+        raise _stale()
+    published = listing.published_version_id
+    if published is None:
+        raise _stale()
+    if listing.current_version_id == published:
+        return published  # type: ignore[no-any-return]
+    rejected = await uow.optimization_versions.by_after_version(listing.current_version_id)
+    if rejected is not None and rejected.state == "rejected":  # D23
+        return published  # type: ignore[no-any-return]
+    raise _stale()
+
+
+async def _claims(
+    uow: TenantUnitOfWork, listing: Any, base: Any, critical: frozenset[str]
+) -> Callable[[str], str | None]:
+    """B10: `unbacked_critical` over the base version's text. The claim vocabulary is each
+    critical key's allowed values in the listing's current category template; a key is backed
+    when the product resolves a value for it, in a column, in `attributes` or as the variant's
+    size or colour (`backed_keys`). The critical keys' names are field labels, never values
+    ("Net Quantity" is not the fabric "Net"); short values need a claim cue (`unbacked_claims`)."""
+    from app.core.resolved_facts import for_rules
+    from app.services.generation_context import previous_listing
+    from app.services.listing_health.fix_trust import value_at
+
+    canonical = previous_listing(listing, base)
+    current = await uow.templates.current(listing.marketplace, listing.category)
+    if canonical is None or current is None or not critical:
+        return lambda _path: None
+    specs = current.template.specs
+    vocabulary = {
+        key: tuple(specs[key].allowed_values or ()) for key in sorted(critical) if key in specs
+    }
+    facts = await uow.product_facts.resolve(listing.product_id)
+    backed = frozenset() if facts is None else backed_keys(for_rules(facts))
+    return unbacked_claims(
+        lambda path: value_at(canonical, path), vocabulary, backed, fields=critical
+    )
+
+
+async def request_fix(
+    uow: TenantUnitOfWork,
+    principal: Principal,
+    http_key: str,
+    scan_id: uuid.UUID,
+    issue_keys: Sequence[str] | None,
+) -> tuple[dict[str, Any], ItemAccepted | None]:
+    """The 202 body and the accepted job (None when only questions were asked)."""
+    scan = await uow.health_scans.get(scan_id)
+    if scan is None:
+        raise NotFoundError("scan_id")
+    if scan.status != "succeeded" or scan.report is None:
+        raise _stale()
+    listing_id, snapshot = await _listing_of(uow, scan)
+    listing = await uow.listings.get_for_update(listing_id)
+    if listing is None:
+        raise _not_in_kuinn()
+    if snapshot is not None and listing.marketplace_account_id != snapshot.marketplace_account_id:
+        raise _not_in_kuinn()  # B14: the same SKU on another seller account
+    _gate(listing)
+    await reconcile(uow, listing)
+    if await uow.optimization_versions.open_for_listing(listing.id, for_update=True) is not None:
+        raise ConflictError(ErrorCode.LISTING_BUSY, "listings")
+    base_id = await _base(uow, listing, scan, snapshot)
+    try:
+        report = HealthReport.model_validate(scan.report)
+    except ValidationError:
+        raise _stale() from None
+    known = {rf.issue_key(i) for i in rf.issues(report)}
+    if issue_keys is not None and not set(issue_keys) <= known:
+        raise InputError(ErrorCode.VALIDATION_FAILED, "issue_keys")
+    base = await uow.listing_versions.get(listing.id, base_id)
+    if base is None:
+        raise _stale()
+    critical = await uow.product_facts.critical_keys()
+    plan = plan_fix(
+        report,
+        issue_keys,
+        locked=tuple(listing.locked_paths or ()),
+        factual=dict.fromkeys(critical, True),
+        unbacked_critical=await _claims(uow, listing, base, critical),
+    )
+    if not plan.targets and not plan.asks:
+        raise InputError(ErrorCode.VALIDATION_FAILED, "issue_keys")
+    asks = await deliver_asks(uow, listing, plan.asks)
+    skipped = [{"issue_key": s.issue_key, "reason": s.reason} for s in plan.skipped]
+    if not plan.targets:
+        return {"fix": None, "asks": asks, "skipped": skipped}, None
+    fix_id = await uow.optimization_versions.add_proposed(
+        listing.id, base_id, content_digest(dict(base.content_json or {})), scan.id
+    )
+    payload = HealthFixPayload(
+        listing_id=listing.id,
+        base_version_id=base_id,
+        fix_id=fix_id,
+        scan_id=scan.id,
+        issue_keys=plan.issue_keys,
+        target_fields=plan.targets,
+    )
+    job_id = await enqueue_generate(
+        uow, principal, http_key, listing.id, None, dump(payload), wait=True
+    )
+    await uow.review_decisions.insert_regenerate_requested(
+        listing.id, listing.current_version_id, None, job_id
+    )
+    from_status = listing.status
+    await uow.listings.move(
+        listing,
+        to=GENERATING,
+        event="regenerate",
+        actor=UserActor(principal.user_id),
+        clear_approval=True,
+    )
+    await uow.audit.write(
+        tenant_id=principal.tenant_id,
+        actor_type="user",
+        actor_user_id=principal.user_id,
+        action="listing.fix_requested",
+        entity_type="listing",
+        entity_id=listing.id,
+        before=json.dumps({"status": from_status}),
+        after=json.dumps({"status": GENERATING}),
+    )
+    fix = await uow.optimization_versions.get(fix_id)
+    view = await fix_view(uow, fix)
+    view["job_id"] = job_id
+    return {"fix": view, "asks": asks, "skipped": skipped}, ItemAccepted(
+        job_id=job_id, listing_id=listing.id
+    )
+
+
+async def accept_fix(
+    principal: Principal,
+    key: str,
+    path: str,
+    scan_id: uuid.UUID,
+    issue_keys: Sequence[str] | None,
+) -> dict[str, Any]:
+    """Idempotent 202 (the `accept_regenerate` pattern): admission before any connection, then
+    the request under the generate lock, then the generate slot when a job was written."""
+    from app.services.budget import admit, refuse
+    from app.services.idempotency import idempotent
+
+    payload = json.dumps(
+        {"issue_keys": None if issue_keys is None else list(issue_keys)}, sort_keys=True
+    ).encode()
+    now = datetime.now(UTC)
+    refusal = await admit(principal.tenant_id, now)
+
+    async def handler(session: Any) -> tuple[int, dict[str, Any]]:
+        uow = repositories_on(session, principal.tenant_id)
+        refuse(refusal, now)
+        await uow.job_runs.lock_generate_enqueue()
+        body, accepted = await request_fix(uow, principal, key, scan_id, issue_keys)
+        if accepted is not None:
+            await take_slot(uow, accepted)
+        return 202, json.loads(json.dumps(body, default=_json))
+
+    _status, stored = await idempotent(principal, key, METHOD, path, payload, handler)
+    return stored
+
+
+async def get_fix(principal: Principal, fix_id: uuid.UUID) -> dict[str, Any]:
+    async with tenant_uow(principal.tenant_id, user_id=principal.user_id) as uow:
+        fix = await uow.optimization_versions.get(fix_id)
+        if fix is None:
+            raise NotFoundError("fix_id")
+        return await fix_view(uow, fix)
+
+
+async def page_fixes(
+    principal: Principal,
+    *,
+    listing_id: uuid.UUID | None,
+    state: str | None,
+    after: tuple[datetime, uuid.UUID] | None,
+    limit: int,
+) -> tuple[list[dict[str, Any]], bool]:
+    async with tenant_uow(principal.tenant_id, user_id=principal.user_id) as uow:
+        return await list_fixes(uow, listing_id=listing_id, state=state, after=after, limit=limit)

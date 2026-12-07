@@ -37,6 +37,10 @@ dependencies = [
   "google-cloud-kms==3.18.0",
   # DW2 (decision 5): PTD schema check, imported only by app.adapters.amazon.schema_check.
   "jsonschema-rs==0.57.1",
+  # v2-2 (D8, approval A1 as amended by the reader switch, VD answer 19): a direct pin; already
+  # locked through py-serializable. The XLSX reader (app/services/imports/xlsx_reader.py) applies
+  # the same DTD, entity and external-reference refusals with stdlib expat handlers.
+  "defusedxml==0.7.1",
 ]
 
 [tool.uv.sources]

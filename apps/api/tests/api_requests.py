@@ -14,6 +14,16 @@ from app.api.v1.examples import SUCCESS_EXAMPLES
 from app.api.v1.surface import Operation
 
 PREFIX = "/api/v1"
+# v2-0 (M1-02): the Listing Health ops that still answer 501 NOT_IMPLEMENTED, whatever the flag,
+# until their owner step builds them. Suites that treat a 5xx as a failure skip exactly these;
+# each owner step removes its op here when it lands.
+V2_STUB_OPS: frozenset[str] = frozenset(
+    {
+        "listing_health_snapshots_list",  # v2-1
+        "listing_health_snapshots_adopt",  # v2-5
+    }
+)
+_V2_PATH_IDS = ("scan_id", "snapshot_id", "fix_id")
 BEARER = {"Authorization": "Bearer test"}
 ID = str(uuid.UUID("0b1c2d3e-0000-4000-8000-00000000abcd"))
 VERSION_ID = str(uuid.UUID("0b1c2d3e-0000-4000-8000-00000000abce"))
@@ -112,6 +122,11 @@ _JSON_BODIES: dict[str, dict[str, Any]] = {
     # ADR-0032
     "tenants_create": {"name": "Kalakar Home", "website": "https://kalakar.example"},
     # G1
+    # v2-0: Listing Health (the fix body is optional, so it is not listed)
+    "listing_health_scans_create": {"targets": [{"listing_id": ID}]},
+    # v2-2: bulk draft
+    "imports_draft": {"marketplaces": ["amazon"]},
+    "listings_generate_batch": {"product_ids": [ID], "marketplaces": ["amazon"]},
     "inbox_groups_answer": {
         "group": "t|missing_fact|facts.gender|503f4d45ede0",
         "task_ids": [ID],
@@ -125,7 +140,7 @@ _INVALID_JSON: dict[str, dict[str, Any]] = {
     "skus_suggest": {"category": "Bad-Slug"},  # client feedback 11 Nov
     "skus_availability_check": {"skus": ["has space"]},  # client feedback item 3
 }
-_FORM_OPS = {"brand_documents_upload", "products_bulk", "images_upload"}
+_FORM_OPS = {"brand_documents_upload", "products_bulk", "images_upload", "imports_sheet_read"}
 _QUERY: dict[str, dict[str, str]] = {
     "marketplaces_callback": {"code": "auth-code", "state": "st_0123456789"},
     "analytics_get": {"from": "2026-09-01", "to": "2026-09-30"},
@@ -169,7 +184,8 @@ def _path(op: Operation, value: str = ID) -> str:
         path = path.replace("{" + op.path_id + "}", value)
     # ADR-0019: a platform row's id, not a tenant-owned one (so no `path_id`); ADR-0023: a
     # trusted browser is the user's own, not the tenant's; SI5: a platform admin's target tenant
-    for name in ("request_id", "device_id", "target_tenant_id"):
+    # v2-0: the Listing Health ids name no stored row until their owner steps (no `path_id` yet)
+    for name in ("request_id", "device_id", "target_tenant_id", *_V2_PATH_IDS):
         path = path.replace("{" + name + "}", value)
     return PREFIX + path.replace("{marketplace}", "amazon")
 
@@ -194,7 +210,8 @@ def invalid_request(op: Operation) -> Call:
     """Break one input. Raises when an op has no input (it then declares no 422)."""
     call = valid_request(op)
     if op.path_id or any(
-        "{" + name + "}" in op.path for name in ("request_id", "device_id", "target_tenant_id")
+        "{" + name + "}" in op.path
+        for name in ("request_id", "device_id", "target_tenant_id", *_V2_PATH_IDS)
     ):
         call.url = _path(op, "not-a-uuid")
     elif op.op_id == "marketplaces_callback":

@@ -257,3 +257,13 @@ async def test_regenerate_wrong_tenant(api: httpx.AsyncClient, gen_world: GenWor
         json={},
     )
     assert response.status_code == 404
+
+
+async def test_single_generate_writes_no_batch(api: httpx.AsyncClient, gen_world: GenWorld) -> None:
+    """v2-2 T14: `batch_id` is additive; a single generate's job carries none."""
+    response = await _generate(api, gen_world)
+    assert response.status_code == 202, response.text
+    batch = gen_world.scalar(
+        "SELECT batch_id FROM job_runs WHERE id = %s", [uuid.UUID(response.json()["job_id"])]
+    )
+    assert batch is None

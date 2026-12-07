@@ -68,9 +68,21 @@ async def test_put_preview_always_carries_the_mode_put_never(sku: str) -> None:
 
 
 def test_no_public_argument_changes_the_mode() -> None:
+    # v2-1 T9: `get` alone may take `offers` (it only widens `includedData`; see below)
+    allowed = {"get": {"self", "sku", "offers"}}
     for name in ("put", "patch", "get", "put_preview"):
         params = set(inspect.signature(getattr(SpApiClient, name)).parameters)
-        assert params <= {"self", "sku", "body"}, name
+        assert params <= allowed.get(name, {"self", "sku", "body"}), name
+
+
+async def test_get_with_offers_is_still_a_plain_get() -> None:
+    """v2-1 T9: `offers` never makes the GET a preview or a write: same method, no `mode`."""
+    app = build_fake()
+    client = spapi_client(app)
+    await client.get("SKU-1", offers=True)
+    (call,) = app.state.fake.calls
+    assert call["method"] == "GET" and "mode=" not in call["query"]
+    await client.aclose()
 
 
 async def test_preview_uses_its_own_limiter_bucket() -> None:

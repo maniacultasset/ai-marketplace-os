@@ -35,7 +35,7 @@ from typing import Any, Final
 
 from mkos_schemas.codes import ErrorCode
 from mkos_schemas.enums import JobKind
-from sqlalchemy import and_, exists, func, null, or_, select, text, update
+from sqlalchemy import and_, case, exists, func, literal, null, or_, select, text, update
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.exc import DBAPIError, IntegrityError
 from sqlalchemy.orm.attributes import set_committed_value
@@ -51,6 +51,7 @@ from app.db.models.tenancy import Tenant
 from app.db.queue import cancel_on_session, defer_on_session, retire_on_session
 from app.db.session import get_engine
 from app.repositories.base import TenantScopedRepository
+from app.repositories.budget import RESERVING_KINDS
 from app.workers.policy import PHOTO_FACTS_READ_ENTITY, POLICIES, lock_for, priority_for
 from app.workers.policy import lease_s as kind_lease_s
 
@@ -62,6 +63,8 @@ _KEY_BEGAN: Final = text(
 RUNNING_TENANT: Final = ("trial", "active")
 TERMINAL: Final = frozenset({"succeeded", "partial", "failed", "cancelled", "dead_letter"})
 LIVE: Final = ("queued", "running")
+_ENTITY_LOCK: Final = text("SELECT pg_advisory_xact_lock(hashtextextended(:k, 0))")
+DRAFT_ENTITY: Final = "import_draft"  # v2-2: the bulk draft driver's entity type
 _ENQUEUE_REFUSED: ContextVar[str | None] = ContextVar("enqueue_refused", default=None)
 
 
@@ -95,6 +98,16 @@ ENTITY_TYPES: Final = frozenset(
         "photo_facts_read",
         "photo_match",
         "photo_links",  # G2 (0040)
+        # V2 (0042, O4): a scan (entity = the pre-drawn scan id) and a proposed fix are
+        # `health_scan` jobs; a monitor pass is a `monitor_pass` job about its account; a catalog
+        # import, a bulk draft, a competitor refresh and a fee estimate are `bulk_import` jobs
+        "health_scan",
+        "optimization_version",
+        "monitor_pass",
+        "catalog_import",
+        "import_draft",
+        "competitor_refresh",
+        "fee_estimate",
     }
 )
 
@@ -620,6 +633,36 @@ class JobRunRepository(TenantScopedRepository[JobRun]):
         value = began.scalar_one_or_none()
         return value if isinstance(value, datetime) else None
 
+    async def live_for_entity(
+        self, kind: JobKind, entity_type: str, entity_id: uuid.UUID
+    ) -> JobRun | None:
+        """v2-1 T18 (B4): the newest live (`queued`/`running`) job of `kind` on one entity, for a
+        job whose `listing_id` is NULL (the `ux_job_runs_live` index cannot hold it). Callers
+        take `lock_entity` first, in the same transaction."""
+        if not isinstance(entity_id, uuid.UUID):
+            raise ValueError("entity_id must be a UUID")
+        stmt = (
+            self._select()
+            .where(
+                JobRun.kind == JobKind(kind).value,
+                JobRun.entity_type == entity_type,
+                JobRun.entity_id == entity_id,
+                JobRun.status.in_(LIVE),
+            )
+            .order_by(JobRun.queued_at.desc(), JobRun.id.desc())
+            .limit(1)
+        )
+        return (await self.db.execute(stmt)).scalar_one_or_none()
+
+    async def lock_entity(self, name: str) -> None:
+        """v2-1 T18 (B4): a transaction advisory lock on `name` (for example
+        `catalog_import:<account id>`), held until the transaction ends: the
+        `imports.lock_tenant_imports` statement, parameterised."""
+        if not isinstance(name, str) or not name.strip() or len(name) > 200:
+            raise ValueError("lock name must be 1-200 characters")
+        self._own_session()
+        await self.db.execute(_ENTITY_LOCK, {"k": name})
+
     async def live_for_listing(self, listing_id: uuid.UUID, kind: JobKind) -> JobRun | None:
         """The listing's live (`queued`/`running`) job of `kind`, if any."""
         stmt = self._select().where(
@@ -696,6 +739,64 @@ class JobRunRepository(TenantScopedRepository[JobRun]):
             .with_for_update()
         )
         return (await self.db.execute(stmt)).scalar_one_or_none() is not None
+
+    # ---- v2-2 bulk draft reads (T13) ----
+
+    async def sent_in_batch(self, batch_id: uuid.UUID) -> set[uuid.UUID]:
+        """B3: the listings a bulk draft run already sent: `listing_id` of this tenant's
+        `listing_generate` jobs carrying `batch_id` (`ix_job_runs_batch`)."""
+        stmt = (
+            self._select()
+            .where(
+                JobRun.batch_id == batch_id,
+                JobRun.kind == JobKind.LISTING_GENERATE.value,
+                JobRun.listing_id.is_not(None),
+            )
+            .with_only_columns(JobRun.listing_id)
+            .distinct()
+        )
+        return {row[0] for row in (await self.db.execute(stmt)).all()}
+
+    async def batch_state_counts(self, batch_id: uuid.UUID) -> dict[str, int]:
+        """The batch's jobs by state, a waiting generation (`queued` with no queue entry) counted
+        as `waiting`, apart from `queued`. Only the states found are keys."""
+        state = case((_waiting(), literal("waiting")), else_=JobRun.status)
+        stmt = (
+            self._select()
+            .where(JobRun.batch_id == batch_id)
+            .with_only_columns(state, func.count())
+            .group_by(state)
+        )
+        return {str(row[0]): int(row[1]) for row in (await self.db.execute(stmt)).all()}
+
+    async def count_unstarted_reserving(self) -> dict[tuple[str, str], int]:
+        """B5: this tenant's jobs of a reserving kind that are `queued` and not yet started
+        (waiting ones included), per `(kind, entity_type)`."""
+        stmt = (
+            self._select()
+            .where(
+                JobRun.kind.in_(RESERVING_KINDS),
+                JobRun.status == "queued",
+                JobRun.started_at.is_(None),
+            )
+            .with_only_columns(JobRun.kind, JobRun.entity_type, func.count())
+            .group_by(JobRun.kind, JobRun.entity_type)
+        )
+        return {(row[0], row[1]): int(row[2]) for row in (await self.db.execute(stmt)).all()}
+
+    async def live_draft_run(self) -> JobRun | None:
+        """D2: this tenant's live bulk draft driver (`bulk_import` on `import_draft`), if any."""
+        stmt = (
+            self._select()
+            .where(
+                JobRun.kind == JobKind.BULK_IMPORT.value,
+                JobRun.entity_type == DRAFT_ENTITY,
+                JobRun.status.in_(LIVE),
+            )
+            .order_by(JobRun.queued_at, JobRun.id)
+            .limit(1)
+        )
+        return (await self.db.execute(stmt)).scalar_one_or_none()
 
     async def lock_generate_enqueue(self) -> None:
         """The tenant's generate-enqueue advisory lock (transaction scope), so two concurrent

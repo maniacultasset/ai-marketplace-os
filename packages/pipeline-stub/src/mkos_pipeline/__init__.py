@@ -3,11 +3,15 @@
 SI13 the one-call JSON helper `complete_json` (the backend's error-diagnosis prompt), and since
 SI14 `classify_product` and `map_columns` (the fourth and fifth entry points), since V1.1
 `read_photo_facts` (the photo read on upload), and since client feedback item 9 `photo_match`
-(does a photo show this product in its colour)."""
+(does a photo show this product in its colour), and since V2 (v2-0 M1-02) `evaluate_listing`
+in `mkos_pipeline.health` (the listing health score), and since v2-5 `propose_fix` in
+`mkos_pipeline.fix` (rewrite a listing's fields for its health issues)."""
 
 from .classify import classify_product
 from .columns import map_columns
+from .fix import propose_fix
 from .graph import run_listing_pipeline
+from .health import evaluate_listing
 from .image_edit import edit_image
 from .llm import complete_json
 from .photo_facts import read_photo_facts
@@ -18,8 +22,10 @@ __all__ = [
     "classify_product",
     "complete_json",
     "edit_image",
+    "evaluate_listing",
     "map_columns",
     "photo_match",
+    "propose_fix",
     "read_photo_facts",
     "read_size_chart",
     "run_listing_pipeline",

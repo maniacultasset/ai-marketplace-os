@@ -184,6 +184,18 @@ IMPLEMENTED: frozenset[str] = frozenset(
         "admin_tenants_list",
         "admin_tenants_activate",
         "admin_tenants_extend_trial",
+        # v2-3 (M4-02): the scan request, history and read (v2-0 served a fixture read)
+        "listing_health_scans_create",
+        "listing_health_scans_list",
+        "listing_health_scans_get",
+        # v2-5 (M5-02): the fix request, the fix read and the fix list
+        "listing_health_scans_fix",
+        "listing_health_fixes_get",
+        "listing_health_fixes_list",
+        "imports_sheet_read",  # v2-2
+        "imports_draft",  # v2-2
+        "listings_generate_batch",  # v2-2
+        "batches_get",  # v2-2
     }
 )
 
