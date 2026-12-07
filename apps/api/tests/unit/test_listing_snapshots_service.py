@@ -400,3 +400,35 @@ async def test_record_duplicate_sku_keeps_the_first() -> None:
     counts = await _record(FakeUow(repo), [(snap(), LISTING), (snap(content={"title": "B"}), None)])
     assert counts == svc.RecordCounts(inserted=1, skipped=1, failed=0)
     assert repo.rows[0]["listing_id"] == LISTING
+
+
+# ---- v2-5 T29 (CR6): a fix's verify read is forced ----
+
+
+async def test_force_inserts_an_unchanged_young_read() -> None:
+    same = snap()
+    repo = FakeSnapshots(prior={"SKU-1": latest(same)})
+    counts = await svc.record(
+        FakeUow(repo),  # type: ignore[arg-type]
+        account_id=ACCOUNT,
+        marketplace="amazon",
+        origin="fix_verify",
+        items=[(same, LISTING)],
+        now=NOW,
+        force=True,
+    )
+    assert counts == svc.RecordCounts(inserted=1, skipped=0, failed=0)
+    assert repo.rows[0]["origin"] == "fix_verify"
+
+
+async def test_force_is_only_for_a_fix_verify_read() -> None:
+    with pytest.raises(ValueError, match="fix_verify"):
+        await svc.record(
+            FakeUow(FakeSnapshots()),  # type: ignore[arg-type]
+            account_id=ACCOUNT,
+            marketplace="amazon",
+            origin="status_sync",
+            items=[(snap(), LISTING)],
+            now=NOW,
+            force=True,
+        )
