@@ -1,0 +1,191 @@
+"""v2-5 T8 (AC1, AC16; D11, D22, B10): `plan_fix` picks issues, targets, asks and skips."""
+
+from __future__ import annotations
+
+from typing import Any
+
+from app.services.listing_health.fix_routes import FixPlan, PlannedAsk, PlannedSkip, plan_fix
+from app.services.resolution.merge import mergeable
+from app.services.sections import covered
+from hypothesis import given, settings
+from hypothesis import strategies as st
+from mkos_schemas.health import HealthReport
+
+
+def _issue(
+    key: str, *checks: str, severity: str = "medium", priority: str = "0.5", fix: str | None = None
+) -> dict[str, Any]:
+    body: dict[str, Any] = {
+        "issue_key": key,
+        "check_ids": list(checks),
+        "severity": severity,
+        "impact": "0.5",
+        "confidence": "0.8",
+        "effort": 1,
+        "priority": priority,
+        "label": "content_quality",
+        "recommendation": f"Fix {key}",
+    }
+    if fix is not None:
+        body["fix"] = {"target": fix}
+    return body
+
+
+def _report(*issues: dict[str, Any]) -> HealthReport:
+    return HealthReport.model_validate(
+        {
+            "listing_ref": {
+                "source": "kuinn_draft",
+                "listing_id": "7a1b2c3d-4e5f-4a6b-8c7d-9e0f1a2b3c4d",
+                "listing_version_id": "9c8b7a6d-5e4f-4321-8fed-cba987654321",
+                "marketplace": "amazon",
+                "category": "kurta_sets",
+            },
+            "engine_version": "e",
+            "checks_version": 1,
+            "band": "needs_work",
+            "coverage": "0.5",
+            "confidence": "medium",
+            "issues": list(issues),
+        }
+    )
+
+
+def _plan(
+    report: HealthReport,
+    keys: list[str] | None = None,
+    *,
+    locked: tuple[str, ...] = (),
+    factual: dict[str, bool] | None = None,
+    unbacked: dict[str, str] | None = None,
+) -> FixPlan:
+    claims = unbacked or {}
+    return plan_fix(
+        report, keys, locked=locked, factual=factual or {}, unbacked_critical=claims.get
+    )
+
+
+def test_default_selection_is_critical_high_medium() -> None:
+    plan = _plan(
+        _report(_issue("t:1", "T01", severity="high"), _issue("s:1", "S01", severity="low"))
+    )
+    assert plan.targets == ("content.title",)
+    assert plan.issue_keys == ("t:1",)
+    assert plan.skipped == (PlannedSkip("s:1", "below_threshold"),)
+
+
+def test_low_kept_when_named() -> None:
+    plan = _plan(_report(_issue("s:1", "S01", severity="low")), ["s:1"])
+    assert plan.targets == ("content.description", "content.bullets")
+
+
+def test_locked_target_is_skipped() -> None:
+    plan = _plan(_report(_issue("t:1", "T01")), locked=("content.title",))
+    assert plan.targets == () and plan.skipped == (PlannedSkip("t:1", "locked"),)
+
+
+def test_factual_attribute_is_asked() -> None:
+    plan = _plan(_report(_issue("t:1", "T01", fix="attributes.color")), factual={"color": True})
+    assert plan.targets == () and plan.asks == (PlannedAsk("t:1", ("T01",), "color"),)
+
+
+def test_a_non_factual_attribute_is_a_target() -> None:
+    plan = _plan(_report(_issue("t:1", "T01", fix="attributes.color")))
+    assert plan.targets == ("attributes.color",)
+
+
+def test_cap_keeps_ten_by_priority() -> None:
+    issues = [
+        _issue(f"t:{n:02d}", "T01", fix=f"attributes.k{n:02d}", priority=f"0.{n:02d}")
+        for n in range(1, 13)
+    ]
+    plan = _plan(_report(*issues))
+    assert len(plan.targets) == 10
+    # priority desc: 12, 11, ... 03 kept; 02 and 01 over the cap
+    assert plan.targets[0] == "attributes.k12"
+    assert {s.issue_key for s in plan.skipped if s.reason == "over_cap"} == {"t:01", "t:02"}
+
+
+def test_severity_beats_priority() -> None:
+    issues = [
+        _issue(f"m:{n:02d}", "T01", fix=f"attributes.m{n:02d}", priority="0.99") for n in range(10)
+    ]
+    issues.append(_issue("c:1", "T01", fix="attributes.crit", severity="critical", priority="0.01"))
+    plan = _plan(_report(*issues))
+    assert plan.targets[0] == "attributes.crit"
+    assert [s.reason for s in plan.skipped] == ["over_cap"]
+
+
+def test_ask_with_and_without_a_fact() -> None:
+    plan = _plan(_report(_issue("a:1", "A01", fix="attributes.fabric_type"), _issue("a:5", "A05")))
+    assert plan.asks == (
+        PlannedAsk("a:1", ("A01",), "fabric_type"),
+        PlannedAsk("a:5", ("A05",), None),
+    )
+    assert plan.targets == ()
+
+
+def test_a03_only_is_not_fixable() -> None:
+    plan = _plan(_report(_issue("a:3", "A03")))
+    assert plan.skipped == (PlannedSkip("a:3", "not_fixable"),)
+
+
+def test_a_fix_field_that_is_not_mergeable_is_not_fixable() -> None:
+    plan = _plan(_report(_issue("t:1", "T01", fix="images[0]")))
+    assert plan.skipped == (PlannedSkip("t:1", "not_fixable"),)
+
+
+def test_empty_report_is_an_empty_plan() -> None:
+    assert _plan(_report()) == FixPlan((), (), (), ())
+
+
+def test_unbacked_critical_claim_asks_first_and_keeps_the_bullet() -> None:
+    # B10 `[fix-drop-claim]`: a bullet says "cotton", the seller never gave fabric_type
+    plan = _plan(
+        _report(_issue("s:1", "S02", fix="content.bullets[0]")),
+        unbacked={"content.bullets[0]": "fabric_type"},
+    )
+    assert plan.targets == ()
+    assert plan.asks == (PlannedAsk("s:1", ("S02",), "fabric_type"),)
+
+
+def test_duplicate_targets_counted_once() -> None:
+    plan = _plan(_report(_issue("t:1", "T01"), _issue("t:2", "T02")))
+    assert plan.targets == ("content.title",)
+    assert plan.issue_keys == ("t:1", "t:2")
+
+
+def test_unicode_issue_keys_are_sorted_stably() -> None:
+    plan = _plan(_report(_issue("t:b", "T01"), _issue("t:a", "T02")))
+    assert plan.issue_keys == ("t:a", "t:b")
+
+
+_CHECKS = st.sampled_from(["T01", "S03", "K02", "K06", "A01", "A05", "A03", "C01"])
+_FIX = st.one_of(
+    st.none(),
+    st.sampled_from(
+        ["content.title", "content.bullets[1]", "attributes.color", "keywords.search_terms"]
+    )
+    | st.builds(lambda n: f"attributes.k{n}", st.integers(0, 30)),
+)
+
+
+@settings(max_examples=150, deadline=None)
+@given(
+    st.lists(
+        st.tuples(_CHECKS, st.sampled_from(["critical", "high", "medium", "low"]), _FIX),
+        max_size=25,
+    ),
+    st.lists(st.sampled_from(["content.title", "content.bullets", "attributes.color"]), max_size=3),
+)
+def test_property_cap_locks_mergeable(
+    rows: list[tuple[str, str, str | None]], locked: list[str]
+) -> None:
+    issues = [
+        _issue(f"i:{n}", check, severity=sev, fix=fix) for n, (check, sev, fix) in enumerate(rows)
+    ]
+    plan = _plan(_report(*issues), locked=tuple(locked))
+    assert len(plan.targets) <= 10
+    assert len(set(plan.targets)) == len(plan.targets)
+    for target in plan.targets:
+        assert mergeable(target) and not covered(target, locked)
