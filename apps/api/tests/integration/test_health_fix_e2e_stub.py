@@ -7,7 +7,10 @@ it is published to the fake (the fix `published`), and the next sync records a f
 `fix_verify` snapshot:
 
 - the marketplace shows the fix -> a verify scan is queued; its end marks the fix
-  `verified_live` (the targeted check no longer fails);
+  `verified_live` when the targeted check no longer fails. The stub evaluator answers its golden
+  report (the T03 "missing fit" issue) for any title, so the verify scan is answered here by the
+  stub's report less that issue; with the stub as is the fix ends `verify_failed`
+  (`test_the_stub_evaluator_never_clears_the_target`, a known stub limit);
 - the marketplace never shows it -> the fix waits; past the 72 h window the next sync marks it
   `verify_failed` with one inert `FIX_VERIFY_FAILED` Inbox warning, which a later manual scan of
   the listing does not close (B7).
@@ -23,7 +26,7 @@ import httpx
 import pytest
 from app.repositories.uow import tenant_uow
 from app.services.review import ReviewItem, approve_batch
-from app.workers import fix_seam, health_seam
+from app.workers import health_seam
 
 from .conftest import LOCAL_HOSTS
 from .generation_support import CATEGORY
@@ -39,7 +42,7 @@ __all__ = ["pub"]
 
 OWNER = "owner@acme.test"
 SCANS = "/api/v1/listing-health/scans"
-FIXED = " Straight Fit"
+FIXED = " - stub fix"  # the stub propose_fix title suffix
 
 
 @pytest.fixture
@@ -57,26 +60,14 @@ def demo_defs(pub: PubWorld) -> Iterator[str]:
 
 @pytest.fixture
 def world(pub: PubWorld, monkeypatch: pytest.MonkeyPatch, demo_defs: str) -> Iterator[Any]:
-    """Listing Health on for the API, the scan worker and the sync; the fix seam answers the
-    stub's fix with a claim-free title (the golden suggestion's "Organic" is refused by the
-    rules without evidence, which would block the version)."""
+    """Listing Health on for the API, the scan and fix workers and the sync; the stub's own fix
+    (the title with " - stub fix")."""
     import app.workers.status_sync as sync_worker
-    from mkos_pipeline.fix import propose_fix
 
     settings = switch(monkeypatch)
     reads = SnapshotReads(pub, monkeypatch)
     monkeypatch.setattr(sync_worker, "get_settings", lambda: settings)
 
-    async def clean(request: Any, credentials: Any) -> Any:
-        result = await propose_fix(request, credentials)
-        changes = [
-            c.model_copy(update={"after": f"{c.before}{FIXED}"})
-            for c in result.changes
-            if c.field_path == "content.title"
-        ]
-        return result.model_copy(update={"changes": changes})
-
-    monkeypatch.setattr(fix_seam, "call_propose_fix", clean)
     yield reads
 
 
@@ -230,3 +221,73 @@ async def test_a_fix_the_marketplace_never_shows_is_verify_failed_after_the_wind
         )
         == "open"
     )
+
+
+async def test_the_stub_evaluator_never_clears_the_target(
+    api: httpx.AsyncClient, pub: PubWorld, world: SnapshotReads
+) -> None:
+    """Known limit: the stub's golden report keeps the targeted T03 issue whatever the title, so
+    on the stub alone a fix the marketplace shows still ends `verify_failed`."""
+    made, sku, fix_id, new_title = await _published_fix(api, pub, world)
+    world.titles[sku] = new_title
+    await _sync(pub, made.listing_id)
+    verify_job = pub.scalar(
+        "SELECT id FROM job_runs WHERE kind = 'health_scan' AND payload_json->>'fix_id' = %s",
+        [fix_id],
+    )
+    await run_job(verify_job)
+    assert _fix(pub, fix_id)["state"] == "verify_failed"
+
+
+async def test_after_a_rejected_fix_a_new_fix_builds_on_the_published_version(
+    api: httpx.AsyncClient, pub: PubWorld, world: SnapshotReads
+) -> None:
+    """PLAN D23 (AC9): a reviewer rejects the fix's version (the fix `rejected`, the listing
+    `blocked/rejected` with its published and live versions unchanged); a new fix of the same
+    snapshot scan is accepted, built on the published version, and its version's parent is it."""
+    made = await _published(api, pub)
+    sku = _sku(pub, made.listing_id)
+    reads = world
+    reads.titles[sku] = str(
+        pub.scalar(
+            "SELECT content_json #>> '{content,title}' FROM listing_versions WHERE id = %s",
+            [made.version_id],
+        )
+    )
+    await _sync(pub, made.listing_id)
+    scan_id = await _scan_listing(api, pub, made.listing_id)
+    url = f"{SCANS}/{scan_id}/fix"
+    first = await api.post(url, json=None, headers=pub.world.headers(OWNER))
+    assert first.status_code == 202, first.text
+    fix_id = first.json()["fix"]["id"]
+    await run_job(uuid.UUID(first.json()["fix"]["job_id"]))
+    drafted = _fix(pub, fix_id)["after_version_id"]
+    before = pub.listing(made.listing_id)
+    principal = pub.world.principal(REVIEWER)
+    async with tenant_uow(principal.tenant_id, user_id=principal.user_id) as uow:
+        outcome = await approve_batch(
+            uow,
+            principal,
+            [
+                ReviewItem(
+                    made.listing_id, drafted, "reject", reason_code="poor_quality", feedback="No."
+                )
+            ],
+            http_key=str(uuid.uuid4()),
+        )
+    assert outcome.items[0].http_status == 200, outcome.items[0]
+    assert _fix(pub, fix_id)["state"] == "rejected"
+    after = pub.listing(made.listing_id)
+    assert (after["status"], after["status_reason"]) == ("blocked", "rejected")
+    for column in ("published_version_id", "live_version_id", "marketplace_state"):
+        assert after[column] == before[column], column
+    second = await api.post(url, json=None, headers=pub.world.headers(OWNER, str(uuid.uuid4())))
+    assert second.status_code == 202, second.text
+    again = second.json()["fix"]
+    assert again["before_version_id"] == str(made.version_id)  # the published version
+    await run_job(uuid.UUID(again["job_id"]))
+    new_version = _fix(pub, again["id"])["after_version_id"]
+    parent = pub.scalar(
+        "SELECT parent_version_id FROM listing_versions WHERE id = %s", [new_version]
+    )
+    assert parent == made.version_id

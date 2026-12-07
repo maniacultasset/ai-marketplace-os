@@ -158,7 +158,6 @@ async def test_a_blocking_item_on_the_fix_blocks_it(
 async def test_fix_drafts_a_version_a_second_member_approves(
     api: httpx.AsyncClient, gen_world: GenWorld, demo_defs: str, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    clean_title(monkeypatch)
     made, scan_id = await _scanned(gen_world)
     response = await _fix(api, gen_world, scan_id)
     assert response.status_code == 202, response.text
@@ -370,3 +369,47 @@ async def test_switch_off_is_501_with_no_fix(
     response = await _fix(api, gen_world, scan_id)
     assert response.status_code == 501
     assert _fixes(gen_world, made.listing_id) == 0
+
+
+async def test_an_edit_supersedes_a_drafted_fix(
+    api: httpx.AsyncClient, gen_world: GenWorld, demo_defs: str
+) -> None:
+    """T23 (D14, CD9): a seller edit after the fix drafted its version rejects the fix, and the
+    listing can take a new fix."""
+    from .review_support import edited
+
+    made, scan_id = await _scanned(gen_world)
+    fix = (await _fix(api, gen_world, scan_id)).json()["fix"]
+    await run_job(_job_of(gen_world, made.listing_id))
+    drafted = _fix_row(gen_world, fix["id"])["after"]
+    assert drafted is not None
+    await edited(api, gen_world, Made(made.listing_id, drafted, made.job_id))
+    assert _fix_row(gen_world, fix["id"])["state"] == "rejected"
+    assert _fixes(gen_world, made.listing_id) == 1
+
+
+async def test_switch_off_before_the_job_drafts_nothing(
+    api: httpx.AsyncClient, gen_world: GenWorld, demo_defs: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The fix job reads `LISTING_HEALTH_ENABLED` for its tenant: switched off between the
+    request and the job, it reserves nothing, calls no model, drafts no version, and the fix is
+    rejected (guard-must-fail: drop the job's check and a version is drafted)."""
+    from app.workers import fix_seam
+
+    calls: list[Any] = []
+
+    async def spy(*args: Any) -> None:
+        calls.append(args)
+
+    made, scan_id = await _scanned(gen_world)
+    fix = (await _fix(api, gen_world, scan_id)).json()["fix"]
+    switch(monkeypatch, "pilot", str(uuid.uuid4()))
+    monkeypatch.setattr(fix_seam, "call_propose_fix", spy)
+    job = _job_of(gen_world, made.listing_id)
+    await run_job(job)
+    assert calls == []
+    status, code, reserved = _one(
+        gen_world, "SELECT status, error_code, cost_reserved_usd FROM job_runs WHERE id = %s", [job]
+    )
+    assert (status, code, reserved) == ("failed", "GENERATION_FAILED", 0)
+    assert _fix_row(gen_world, fix["id"])["state"] == "rejected"
