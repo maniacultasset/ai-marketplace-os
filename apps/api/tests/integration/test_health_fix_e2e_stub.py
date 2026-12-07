@@ -7,10 +7,9 @@ it is published to the fake (the fix `published`), and the next sync records a f
 `fix_verify` snapshot:
 
 - the marketplace shows the fix -> a verify scan is queued; its end marks the fix
-  `verified_live` when the targeted check no longer fails. The stub evaluator answers its golden
-  report (the T03 "missing fit" issue) for any title, so the verify scan is answered here by the
-  stub's report less that issue; with the stub as is the fix ends `verify_failed`
-  (`test_the_stub_evaluator_never_clears_the_target`, a known stub limit);
+  `verified_live` when the targeted check no longer fails. On the stub alone: the stub evaluator
+  leaves out its golden T03 "missing fit" issue for a title the stub fix rewrote (it ends with
+  " - stub fix"), so the verify scan clears the target with nothing patched;
 - the marketplace never shows it -> the fix waits; past the 72 h window the next sync marks it
   `verify_failed` with one inert `FIX_VERIFY_FAILED` Inbox warning, which a later manual scan of
   the listing does not close (B7).
@@ -26,7 +25,6 @@ import httpx
 import pytest
 from app.repositories.uow import tenant_uow
 from app.services.review import ReviewItem, approve_batch
-from app.workers import health_seam
 
 from .conftest import LOCAL_HOSTS
 from .generation_support import CATEGORY
@@ -141,8 +139,10 @@ async def _published_fix(
 
 
 async def test_kuinn_fix_goes_proposed_approved_published_verified_live(
-    api: httpx.AsyncClient, pub: PubWorld, world: SnapshotReads, monkeypatch: pytest.MonkeyPatch
+    api: httpx.AsyncClient, pub: PubWorld, world: SnapshotReads
 ) -> None:
+    """TL:753 Done-when on the stub and the fake, nothing patched: proposed -> approved ->
+    published -> verified_live."""
     made, sku, fix_id, new_title = await _published_fix(api, pub, world)
     world.titles[sku] = new_title  # the marketplace shows the fix
     await _sync(pub, made.listing_id)
@@ -169,22 +169,18 @@ async def test_kuinn_fix_goes_proposed_approved_published_verified_live(
         )
         == 1
     )
-    real = health_seam.call_evaluate_listing
-
-    async def fixed_report(request: Any, credentials: Any) -> Any:
-        """The stub's report of the fixed title: its missing-fit issue is gone."""
-        report = await real(request, credentials)
-        assert report is not None
-        issues = [i for i in report.issues if "T03" not in i.check_ids]
-        return report.model_copy(update={"issues": issues})
-
-    monkeypatch.setattr(health_seam, "call_evaluate_listing", fixed_report)
     await run_job(verify_job)
     fix = _fix(pub, fix_id)
     assert fix["state"] == "verified_live" and fix["verify_scan_id"] is not None
     got = await api.get(f"/api/v1/listing-health/fixes/{fix_id}", headers=_read(pub))
     assert got.status_code == 200 and got.json()["state"] == "verified_live"
     assert got.json()["verify_score"] is not None
+    # the targeted issue was in the before scan and is gone from the verify scan
+    fix = _fix(pub, fix_id)
+    keys = "SELECT report->'issues' FROM health_scans WHERE id = %s"
+    before = [i["issue_key"] for i in pub.scalar(keys, [fix["before_scan_id"]])]
+    after = [i["issue_key"] for i in pub.scalar(keys, [fix["verify_scan_id"]])]
+    assert "t03:title_missing_fit" in before and "t03:title_missing_fit" not in after
 
 
 async def test_a_fix_the_marketplace_never_shows_is_verify_failed_after_the_window(
@@ -223,22 +219,6 @@ async def test_a_fix_the_marketplace_never_shows_is_verify_failed_after_the_wind
         )
         == "open"
     )
-
-
-async def test_the_stub_evaluator_never_clears_the_target(
-    api: httpx.AsyncClient, pub: PubWorld, world: SnapshotReads
-) -> None:
-    """Known limit: the stub's golden report keeps the targeted T03 issue whatever the title, so
-    on the stub alone a fix the marketplace shows still ends `verify_failed`."""
-    made, sku, fix_id, new_title = await _published_fix(api, pub, world)
-    world.titles[sku] = new_title
-    await _sync(pub, made.listing_id)
-    verify_job = pub.scalar(
-        "SELECT id FROM job_runs WHERE kind = 'health_scan' AND payload_json->>'fix_id' = %s",
-        [fix_id],
-    )
-    await run_job(verify_job)
-    assert _fix(pub, fix_id)["state"] == "verify_failed"
 
 
 async def test_after_a_rejected_fix_a_new_fix_builds_on_the_published_version(

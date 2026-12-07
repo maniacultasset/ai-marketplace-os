@@ -11,8 +11,14 @@
 # - v2-5 (fix): asks for a fix of the first listing's latest scan (`POST .../fix`, Idempotency-Key;
 #   a replay returns the same fix), polls the fix job, finds the drafted version in review, the
 #   owner (who asked) may not approve it, a second seeded member (the reviewer) approves it, and
-#   `GET /listing-health/fixes/{id}` reads `approved`; publish -> sync -> verified live runs on the
-#   fake in `tests/integration/test_health_fix_e2e_stub.py`;
+#   `GET /listing-health/fixes/{id}` reads `approved`;
+# - v2-5 (verify, with FAKE_URL): the owner publishes the fix version to the fake (the fix
+#   `published`), the fake reports the SKU buyable, a refresh-status sync records the fix_verify
+#   read and queues the verify scan, and the fix is polled until `verified_live` (the stub
+#   evaluator clears the "missing fit" issue on a title the stub fix rewrote). For these legs the
+#   owner connects Amazon on the fake (its own seller) before the drafts are made and the first
+#   product carries a size chart and its photos; the account is revoked and the run's SKUs removed
+#   from the fake at the end. Without FAKE_URL they print a SKIP;
 # - a tenant outside the pilot (bharat) gets 501.
 #
 # Needs a stack with LISTING_HEALTH_ENABLED=pilot and acme (only) in V2_PILOT_TENANT_IDS, the
@@ -20,7 +26,8 @@
 # `failed` CATEGORY_NOT_MAPPED) and the stub pipeline. With Listing Health off for acme it prints a
 # SKIP and exits 0 (the default stack); with it on for bharat too, the 501 leg is skipped.
 #
-# Usage: WORKER_START=<cmd> WORKER_STOP=<cmd> scripts/e2e/listing_health.sh [base_url]
+# Usage: [FAKE_URL=<fake>] WORKER_START=<cmd> WORKER_STOP=<cmd> scripts/e2e/listing_health.sh [base_url]
+# (`make e2e` sets FAKE_URL and points the API and the worker at the fake.)
 # No other worker may run against the stack (`make dev` starts none). Local only: the base URL must
 # be on 127.0.0.1 or localhost, else exit 2 before any request. Every poll gives up after 60 s. On
 # failure it prints the step name and the HTTP status, never a body.
@@ -28,6 +35,8 @@ set -euo pipefail
 cd "$(dirname "$0")/../.."
 # shellcheck source=scripts/e2e/lib/product_facts.sh
 . scripts/e2e/lib/product_facts.sh
+# shellcheck source=scripts/e2e/lib/photo_views.sh
+. scripts/e2e/lib/photo_views.sh
 
 usage() {
   echo "usage: WORKER_START=<cmd> WORKER_STOP=<cmd> $0 [base_url]" >&2
@@ -41,14 +50,22 @@ base="${1:-http://127.0.0.1:${API_HOST_PORT:-8000}}"
 python3 scripts/ci/local_url.py "$base" || exit 2
 base="${base%/}"
 api="$base/api/v1"
+fake="${FAKE_URL:-}"
+fake="${fake%/}"
+if [ -n "$fake" ]; then python3 scripts/ci/local_url.py "$fake" || exit 2; fi
 password="devpassword123" # the demo seed's local-only password (A§5)
 run="$(date +%s)-$RANDOM"
+seller="E2EHEALTH$(date +%s)$RANDOM"
 category="ethnic_wear_kurta_sets" # the seeded category with a current Amazon template
 POLL_LIMIT_S=60
 
 work="$(mktemp -d)"
 worker_running=0
 cleanup() {
+  if [ -n "$fake" ]; then
+    curl -s -o /dev/null --max-time 10 -X POST -H 'Content-Type: application/json' \
+      --data-binary "{\"prefix\": \"E2E-HEALTH-A-$run\"}" "$fake/__control/reset" || true
+  fi
   if [ "$worker_running" -eq 1 ]; then bash -c "$WORKER_STOP" || true; fi
   rm -rf "$work"
 }
@@ -57,6 +74,7 @@ body="$work/body.json"
 head="$work/head.txt"
 current="setup"
 status=""
+location=""
 
 step() {
   current="$1"
@@ -81,6 +99,69 @@ call() {
   if [ -n "$match" ]; then args+=(-H "If-Match: \"$match\""); fi
   if [ -n "$data" ]; then args+=(-H 'Content-Type: application/json' --data-binary "$data"); fi
   status="$(curl "${args[@]}" "$api$path")" || status="000"
+}
+
+# raw METHOD URL [TOKEN] [JSON]: a call on a full URL (the fake, the OAuth callback); the status
+# goes in $status, the body in $body and the redirect target in $location.
+raw() {
+  local method="$1" url="$2" token="${3:-}" data="${4:-}" out
+  local args=(-s -o "$body" -w '%{http_code} %{redirect_url}' --max-time "$POLL_LIMIT_S" -X "$method"
+    -H 'Accept: application/json')
+  if [ -n "$token" ]; then args+=(-H "Authorization: Bearer $token"); fi
+  if [ -n "$data" ]; then args+=(-H 'Content-Type: application/json' --data-binary "$data"); fi
+  out="$(curl "${args[@]}" "$url")" || out="000 "
+  status="${out%% *}"
+  location="${out#* }"
+}
+
+url_part() {
+  python3 - "$1" "$2" <<'PY'
+import sys
+from urllib.parse import parse_qs, urlsplit
+parts = urlsplit(sys.argv[1])
+if sys.argv[2] == "path":
+    print(parts.path + ("?" + parts.query if parts.query else ""))
+else:
+    print(parse_qs(parts.query).get(sys.argv[2], [""])[0])
+PY
+}
+
+# connect_confirm TOKEN: connect Amazon on the fake (consent as $seller -> callback -> confirm);
+# prints the account id.
+connect_confirm() {
+  local token="$1" url handle
+  call POST /marketplaces/connect "$token" "" '{"marketplace": "amazon"}'
+  expect 200
+  url="$(json 'b["authorize_url"]')"
+  case "$url" in "$fake"/*) ;; *) fail "the consent URL is not the fake's" ;; esac
+  raw GET "$url&seller=$seller"
+  expect 302
+  raw GET "$base$(url_part "$location" path)"
+  expect 303
+  handle="$(url_part "$location" pending)"
+  [ -n "$handle" ] || fail "no pending handle"
+  call POST /marketplaces/connect/confirm "$token" "" "{\"pending\": \"$handle\"}"
+  expect 200
+  json 'b["id"]'
+}
+
+fake_control() {
+  raw POST "$fake/__control" "" "$1"
+  expect 200
+}
+
+# wait_fix TOKEN FIX STATE: poll the fix until STATE, at most POLL_LIMIT_S seconds.
+wait_fix() {
+  local deadline=$(( $(date +%s) + POLL_LIMIT_S )) seen
+  while :; do
+    call GET "/listing-health/fixes/$2" "$1"
+    expect 200
+    seen="$(json 'b["state"]')"
+    if [ "$seen" = "$3" ]; then return 0; fi
+    case "$seen" in rejected|verified_live|verify_failed) fail "the fix ended $seen, want $3" ;; esac
+    if [ "$(date +%s)" -ge "$deadline" ]; then fail "the fix did not reach $3 within ${POLL_LIMIT_S} s"; fi
+    sleep 1
+  done
 }
 
 login() {
@@ -141,7 +222,7 @@ wait_scan() {
 }
 
 new_product() {
-  call POST /products "$1" "" "{\"sku\": \"$2\", \"title\": \"E2E Health Kurta Set\", \"category\": \"$category\", $PRODUCT_FACTS}"
+  call POST /products "$1" "" "{\"sku\": \"$2\", \"title\": \"E2E Health Kurta Set\", \"category\": \"$category\", $PRODUCT_FACTS, \"size_chart\": $PHOTO_VIEWS_CHART}"
   expect 201
   json 'b["id"]'
 }
@@ -169,6 +250,28 @@ if [ "$(json 'str(b["capabilities"]["listing_health_enabled"])')" != "True" ]; t
   exit 0
 fi
 
+# skip_unless_fake: true (and a SKIP line) when there is no fake for this step.
+account=""
+skip_unless_fake() {
+  if [ -n "$fake" ]; then return 1; fi
+  echo "e2e: SKIP $current (no FAKE_URL)"
+}
+
+step cleanup_live_amazon
+if ! skip_unless_fake; then
+  call GET "/marketplaces/accounts?limit=200" "$owner"
+  expect 200
+  for stale in $(json '" ".join(a["id"] for a in b["data"] if a["marketplace"] == "amazon" and a["status"] != "revoked")'); do
+    call POST "/marketplaces/accounts/$stale/revoke" "$owner"
+    expect 200
+  done
+fi
+
+step connect_fake_amazon
+if ! skip_unless_fake; then
+  account="$(connect_confirm "$owner")"
+fi
+
 step create_products_201
 first_product="$(new_product "$owner" "E2E-HEALTH-A-$run")"
 second_product="$(new_product "$owner" "E2E-HEALTH-B-$run")"
@@ -176,6 +279,12 @@ second_product="$(new_product "$owner" "E2E-HEALTH-B-$run")"
 step worker_start
 bash -c "$WORKER_START" || fail "the WORKER_START hook failed"
 worker_running=1
+
+step first_product_photos
+if ! skip_unless_fake; then
+  photo_views_upload "$api" "$owner" "$first_product" "e2e-health-img-$run" "$work" \
+    || fail "the photo checklist is not met"
+fi
 
 step generate_two_drafts
 generate "$first_product" "e2e-health-gen-a-$run"
@@ -236,7 +345,8 @@ expect 200
 json 'set([d["id"] for d in b["data"]]) == set(["'"$one"'", "'"$again"'"])' >/dev/null
 
 step fix_scan_202
-fix_body='{"issue_keys": null}'
+# the issue the stub fix rewrites and the stub evaluator then clears (`[weak-title]` is not used)
+fix_body='{"issue_keys": ["t03:title_missing_fit"]}'
 call POST "/listing-health/scans/$again/fix" "$owner" "e2e-health-fix-$run" "$fix_body"
 expect 202
 json 'b["fix"] is not None and b["fix"]["state"] == "proposed" and b["fix"]["job_id"] is not None' >/dev/null
@@ -275,9 +385,44 @@ call GET "/listing-health/fixes/$fix_id" "$owner"
 expect 200
 json 'b["state"] == "approved" and b["approved_at"] is not None' >/dev/null
 
+step fix_publish_202
+if ! skip_unless_fake; then
+  fake_control "{\"spapi_get\": {\"E2E-HEALTH-A-$run\": \"buyable\"}}"
+  call POST /listings/publish "$owner" "e2e-health-pub-$run" "{\"items\": [{\"listing_id\": \"$first\", \"listing_version_id\": \"$fixed_version\"}]}"
+  expect 202
+  json 'b["items"][0]["http_status"] == 202' >/dev/null
+  publish_job="$(json 'b["items"][0]["job_id"]')"
+fi
+
+step poll_fix_published
+if ! skip_unless_fake; then
+  wait_job "$owner" "$publish_job" succeeded
+  wait_fix "$owner" "$fix_id" published
+fi
+
+step fix_sync_202
+if ! skip_unless_fake; then
+  call POST "/listings/$first/refresh-status" "$owner" "e2e-health-sync-$run"
+  expect 202
+  sync_job="$(json 'b["job_id"]')"
+  wait_job "$owner" "$sync_job" succeeded
+fi
+
+step poll_fix_verified_live
+if ! skip_unless_fake; then
+  wait_fix "$owner" "$fix_id" verified_live
+  json 'b["verify_scan_id"] is not None and b["verify_score"] is not None and b["verify_failed_reason"] is None' >/dev/null
+fi
+
 step worker_stop
 bash -c "$WORKER_STOP" || fail "the WORKER_STOP hook failed"
 worker_running=0
+
+step revoke_fake_amazon
+if [ -n "$account" ]; then
+  call POST "/marketplaces/accounts/$account/revoke" "$owner"
+  expect 200
+fi
 
 step bharat_not_in_pilot_501
 bharat="$(login owner@bharat.test)"
