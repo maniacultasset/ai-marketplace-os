@@ -19,6 +19,7 @@ v2-5 (M5-02) builds the fix request and the fix read, behind the same switch:
   `LISTING_BUSY` and the V1 listing refusals; 422 an unknown issue key or nothing to fix; 429/503
   the AI admission.
 - `GET /listing-health/fixes/{fix_id}`: one fix; 404 an unknown or foreign fix.
+- `GET /listing-health/fixes`: fixes, newest first, by `listing_id` and `state`.
 Routes import no `sqlalchemy` or `app.db`; domain errors render through the shared handlers."""
 
 from __future__ import annotations
@@ -36,6 +37,8 @@ from app.api.v1.schemas.listing_health import (
     HealthFixAcceptedOut,
     HealthFixIn,
     HealthFixOut,
+    HealthFixPage,
+    HealthFixState,
     HealthScanBatchOut,
     HealthScanCreateIn,
     HealthScanOut,
@@ -178,3 +181,23 @@ async def listing_health_fixes_get(fix_id: UUID, principal: CurrentPrincipal) ->
     `verify_failed`), its versions, and its before, after and verify scores (v2-5)."""
     _gate(principal, "listing_health_fixes_get")
     return HealthFixOut.model_validate(await fixes.get_fix(principal, fix_id))
+
+
+@route(router, OPS["listing_health_fixes_list"])
+async def listing_health_fixes_list(
+    principal: CurrentPrincipal,
+    page: Annotated[PageParams, Depends()],
+    listing_id: Annotated[UUID | None, Query()] = None,
+    state: Annotated[HealthFixState | None, Query()] = None,
+) -> HealthFixPage:
+    """Fixes, newest first, of one listing (`listing_id`) and in one state (`state`) when
+    given (v2-5)."""
+    _gate(principal, "listing_health_fixes_list")
+    rows, more = await fixes.page_fixes(
+        principal, listing_id=listing_id, state=state, after=page.after, limit=page.limit
+    )
+    data = [HealthFixOut.model_validate(r) for r in rows]
+    cursor = encode_cursor(data[-1].proposed_at, data[-1].id) if more and data else None
+    return HealthFixPage(
+        data=data, page=PageInfo(next_cursor=cursor, has_more=more, limit=page.limit)
+    )

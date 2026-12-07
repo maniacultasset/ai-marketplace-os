@@ -196,6 +196,7 @@ FROZEN: tuple[tuple[str, str, str], ...] = (
     ("listing_health_snapshots_list", "GET", "/listing-health/snapshots"),
     ("listing_health_snapshots_adopt", "POST", "/listing-health/snapshots/{snapshot_id}/adopt"),
     ("listing_health_fixes_get", "GET", "/listing-health/fixes/{fix_id}"),
+    ("listing_health_fixes_list", "GET", "/listing-health/fixes"),
 )
 
 E = ErrorCode
@@ -544,7 +545,8 @@ def test_operation_count() -> None:
     # G1 adds the grouped Inbox read and the answer for many products; G2 the two sheet photo
     # retries and the link dismiss
     # v2-0 adds the seven Listing Health ops (final shapes; 501 until their owner steps)
-    assert len(OPS) == 143
+    # v2-5 adds the fix list
+    assert len(OPS) == 144
 
 
 def test_error_codes_per_d2() -> None:

@@ -110,6 +110,7 @@ from app.api.v1.schemas.listing_health import (
     AdoptOut,
     HealthFixAcceptedOut,
     HealthFixOut,
+    HealthFixPage,
     HealthScanBatchOut,
     HealthScanOut,
     HealthScanPage,
@@ -1117,6 +1118,10 @@ _ROWS: Final[tuple[Operation, ...]] = (
     Operation("listing_health_fixes_get", "GET", "/listing-health/fixes/{fix_id}", 200,
               HealthFixOut, "listing_health", "One fix and its before, after and verify scores",
               "v2-5", path_id="fix_id", extra_codes=_501, action=A.TENANT_READ),
+    Operation("listing_health_fixes_list", "GET", "/listing-health/fixes", 200, HealthFixPage,
+              "listing_health", "Fixes, newest first", "v2-5",
+              query=("listing_id", "state", "limit", "cursor"), extra_codes=_501,
+              action=A.TENANT_READ),
 )  # fmt: skip
 
 OPS: Final[Mapping[str, Operation]] = MappingProxyType({op.op_id: op for op in _ROWS})

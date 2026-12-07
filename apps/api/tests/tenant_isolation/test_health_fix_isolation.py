@@ -52,6 +52,10 @@ async def test_iso_fix_reads_and_writes_never_cross_tenants(
         assert not await repo.set_after(fix, b.version_id, bytes(32), None)
         assert not await repo.set_verify_scan(fix, rows["scan"])
         assert await uow.health_scans.live_for_fix(fix) is None
+        # the batched fix-list reads (fix round 1, F5) see none of A's rows
+        assert await uow.health_scans.scores([rows["scan"]]) == {}
+        assert await uow.listing_issues.keys_with_code([a.listing_id], "FIX_VERIFY_FAILED") == []
+        assert await uow.listing_versions.get_many([a.version_id]) == {}
     state = admin_conn.execute(
         "SELECT state, after_version_id FROM optimization_versions WHERE id = %s", [fix]
     ).fetchone()

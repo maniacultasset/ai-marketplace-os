@@ -170,6 +170,10 @@ class HealthFixOut(WireModel):
     )
 
 
+class HealthFixPage(Page[HealthFixOut]):
+    pass
+
+
 class HealthFixAsk(WireModel):
     """An issue the fix cannot write itself: the seller is asked (an Inbox task)."""
 

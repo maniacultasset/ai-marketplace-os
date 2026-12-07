@@ -43,6 +43,7 @@ log = get_logger(__name__)
 __all__ = [
     "deliver_asks",
     "fix_view",
+    "fix_views",
     "list_fixes",
     "on_approved",
     "on_fix_job_failed",
@@ -213,58 +214,69 @@ async def deliver_asks(
     return out
 
 
-async def _score(uow: TenantUnitOfWork, scan_id: uuid.UUID | None) -> Any:
-    if scan_id is None:
-        return None
-    scan = await uow.health_scans.get(scan_id)
-    return None if scan is None else scan.score
-
-
-async def _failed_reason(uow: TenantUnitOfWork, fix: Any) -> str | None:
-    """`verify_failed` only: `not_live` when the fix wrote its Inbox warning (the marketplace did
-    not show it), else `superseded` (a later published version moved it off, module docstring)."""
-    if fix.state != "verify_failed":
-        return None
+async def fix_views(uow: TenantUnitOfWork, fixes: Sequence[Any]) -> list[dict[str, Any]]:
+    """T32: fixes as `HealthFixOut` reads them, with a fixed number of reads for the page (the
+    drafted versions, the scores of every before, after and verify scan, and the Inbox warning
+    keys of their listings); only a `proposed` fix with no version yet reads its listing's live
+    generate job (at most one open fix per listing). `verify_failed_reason`: `not_live` when the
+    fix wrote its warning, else `superseded` (module docstring)."""
     from mkos_schemas.codes import ErrorCode
 
-    warned = await uow.listing_issues.has_key_suffix(
-        fix.listing_id, ErrorCode.FIX_VERIFY_FAILED.value, f"|fix:{fix.id}"
+    if not fixes:
+        return []
+    versions = await uow.listing_versions.get_many(
+        [f.after_version_id for f in fixes if f.after_version_id is not None]
     )
-    return "not_live" if warned else "superseded"
+    scores = await uow.health_scans.scores(
+        [s for f in fixes for s in (f.before_scan_id, f.after_scan_id, f.verify_scan_id)]
+    )
+    failed = [f for f in fixes if f.state == "verify_failed"]
+    warned: set[str] = set()
+    if failed:
+        keys = await uow.listing_issues.keys_with_code(
+            [f.listing_id for f in failed], ErrorCode.FIX_VERIFY_FAILED.value
+        )
+        warned = {k.rsplit("|fix:", 1)[1] for k in keys if "|fix:" in k}
+    out: list[dict[str, Any]] = []
+    for fix in fixes:
+        version = versions.get(fix.after_version_id) if fix.after_version_id else None
+        if version is not None and version.listing_id != fix.listing_id:
+            version = None
+        changed = list(version.changed_paths or ()) if version is not None else []
+        job_id = version.job_id if version is not None else None
+        if job_id is None and fix.state == "proposed":
+            job_id = await uow.listings.latest_generate_job_id(fix.listing_id)
+        reason = None
+        if fix.state == "verify_failed":
+            reason = "not_live" if str(fix.id) in warned else "superseded"
+        out.append(
+            {
+                "id": fix.id,
+                "listing_id": fix.listing_id,
+                "state": fix.state,
+                "before_version_id": fix.before_version_id,
+                "after_version_id": fix.after_version_id,
+                "before_scan_id": fix.before_scan_id,
+                "after_scan_id": fix.after_scan_id,
+                "verify_scan_id": fix.verify_scan_id,
+                "before_score": scores.get(fix.before_scan_id),
+                "after_score": scores.get(fix.after_scan_id) if fix.after_scan_id else None,
+                "verify_score": scores.get(fix.verify_scan_id) if fix.verify_scan_id else None,
+                "changed_paths": changed,
+                "job_id": job_id,
+                "proposed_at": fix.proposed_at,
+                "approved_at": fix.approved_at,
+                "published_at": fix.published_at,
+                "verified_at": fix.verified_at,
+                "verify_failed_reason": reason,
+            }
+        )
+    return out
 
 
 async def fix_view(uow: TenantUnitOfWork, fix: Any) -> dict[str, Any]:
-    """T32: one fix as `HealthFixOut` reads it (scores from its three scans; the job from the
-    drafted version, else the listing's live generate job)."""
-    changed: list[str] = []
-    job_id = None
-    if fix.after_version_id is not None:
-        version = await uow.listing_versions.get(fix.listing_id, fix.after_version_id)
-        if version is not None:
-            changed = list(version.changed_paths or ())
-            job_id = version.job_id
-    if job_id is None and fix.state == "proposed":
-        job_id = await uow.listings.latest_generate_job_id(fix.listing_id)
-    return {
-        "id": fix.id,
-        "listing_id": fix.listing_id,
-        "state": fix.state,
-        "before_version_id": fix.before_version_id,
-        "after_version_id": fix.after_version_id,
-        "before_scan_id": fix.before_scan_id,
-        "after_scan_id": fix.after_scan_id,
-        "verify_scan_id": fix.verify_scan_id,
-        "before_score": await _score(uow, fix.before_scan_id),
-        "after_score": await _score(uow, fix.after_scan_id),
-        "verify_score": await _score(uow, fix.verify_scan_id),
-        "changed_paths": changed,
-        "job_id": job_id,
-        "proposed_at": fix.proposed_at,
-        "approved_at": fix.approved_at,
-        "published_at": fix.published_at,
-        "verified_at": fix.verified_at,
-        "verify_failed_reason": await _failed_reason(uow, fix),
-    }
+    """One fix (`fix_views`)."""
+    return (await fix_views(uow, [fix]))[0]
 
 
 async def list_fixes(
@@ -275,7 +287,8 @@ async def list_fixes(
     after: tuple[datetime, uuid.UUID] | None,
     limit: int,
 ) -> tuple[list[dict[str, Any]], bool]:
+    """Fixes, newest first (`OptimizationVersionRepository.page`), read in one batch."""
     rows, more = await uow.optimization_versions.page(
         listing_id=listing_id, state=state, after=after, limit=limit
     )
-    return [await fix_view(uow, row) for row in rows], more
+    return await fix_views(uow, rows), more

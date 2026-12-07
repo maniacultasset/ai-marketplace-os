@@ -1925,6 +1925,7 @@ SUCCESS_EXAMPLES: Final[Mapping[str, Any]] = MappingProxyType(
             "created": True,
         },
         "listing_health_fixes_get": _FIX,
+        "listing_health_fixes_list": {"data": [_FIX], "page": _PAGE_END},
         "inbox_groups_list": _INBOX_GROUPS,
         "inbox_groups_answer": _INBOX_ANSWER,
         "admin_ai_credit_resume": {

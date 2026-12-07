@@ -317,6 +317,18 @@ class HealthScanRepository(TenantScopedRepository[HealthScan]):
     async def get(self, scan_id: UUID) -> HealthScan | None:
         return await self.get_by_id(_uuid("scan_id", scan_id))
 
+    async def scores(self, scan_ids: Sequence[UUID | None]) -> dict[UUID, Any]:
+        """Each stored scan's score, one query (v2-5: the fix reads); a missing scan is absent."""
+        wanted = sorted({s for s in scan_ids if isinstance(s, UUID)})
+        if not wanted:
+            return {}
+        stmt = (
+            self._select()
+            .where(HealthScan.id.in_(wanted))
+            .with_only_columns(HealthScan.id, HealthScan.score)
+        )
+        return {row[0]: row[1] for row in (await self.db.execute(stmt)).all()}
+
     def _jobs(self) -> Any:
         return _Jobs(self.db, self.tenant_id)._select()
 
