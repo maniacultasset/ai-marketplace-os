@@ -449,6 +449,98 @@ class FixRequest(_HealthModel):
     issue_keys: Annotated[list[IssueKey], Field(max_length=50)] = Field(default_factory=list)
 
 
+# ---- v2-5 T1: the fix seam (`propose_fix`; provisional until the tech lead and the AI pair
+# sign off) ----
+
+MAX_FIX_ISSUES: Final = 50
+MAX_FIX_TARGETS: Final = 10  # `jobs.MAX_TARGET_FIELDS`: one rewrite touches at most ten fields
+MAX_FIX_LOCKED: Final = 200
+MAX_FIX_PRODUCT_BYTES: Final = 256 * 1024
+MAX_FIX_RUNS: Final = 20
+MAX_FIX_VALUE: Final = 5_000  # the longest listing field (`content.description`)
+MAX_FIX_LIST: Final = 50  # the longest listing list (`keywords.*`)
+_JSON: Final = TypeAdapter(dict[str, JsonValue])
+
+FixText = Annotated[str, Field(max_length=MAX_FIX_VALUE)]
+FixValue = FixText | Annotated[list[FixText], Field(max_length=MAX_FIX_LIST)] | int | float | bool
+
+
+def path_covers(outer: str, inner: str) -> bool:
+    """`outer` is `inner` or a whole list `inner` indexes (`content.bullets` covers
+    `content.bullets[2]`)."""
+    return inner == outer or inner.startswith(outer + "[")
+
+
+def _unique(name: str, values: list[str]) -> None:
+    if len(values) != len(set(values)):
+        raise ValueError(f"{name} must be unique")
+
+
+class FixChange(_HealthModel):
+    """One rewritten field: its value as the engine read it (`before`, null when absent) and the
+    new value. The backend merges only target paths and re-checks every change."""
+
+    field_path: FieldPath
+    before: FixValue | None = None
+    after: FixValue
+
+
+class ProposeFixRequest(_HealthModel):
+    """The input of `propose_fix`: one listing, the report that found its issues, the issues to
+    fix and the fields the engine may rewrite. `product` is the prompt-safe product projection
+    (as `GenerationContext.product`); a secret-named key anywhere is refused (invariant 6)."""
+
+    schema_version: str = SCHEMA_VERSION
+    request_id: RequestId
+    tenant_id: UUID
+    listing: CanonicalListing
+    product: dict[str, JsonValue] = Field(default_factory=dict)
+    report: HealthReport
+    issue_keys: Annotated[list[IssueKey], Field(min_length=1, max_length=MAX_FIX_ISSUES)]
+    target_fields: Annotated[list[FieldPath], Field(min_length=1, max_length=MAX_FIX_TARGETS)]
+    locked_paths: Annotated[list[FieldPath], Field(max_length=MAX_FIX_LOCKED)] = Field(
+        default_factory=list
+    )
+    checks_version: Annotated[int, Field(ge=1)]
+
+    @model_validator(mode="after")
+    def _rules(self) -> ProposeFixRequest:
+        _unique("issue_keys", self.issue_keys)
+        _unique("target_fields", self.target_fields)
+        known = {issue.issue_key for issue in self.report.issues}
+        for key in self.issue_keys:
+            if key not in known:
+                raise ValueError(f"issue {key!r} is not in the report")
+        for target in self.target_fields:
+            for locked in self.locked_paths:
+                if path_covers(locked, target) or path_covers(target, locked):
+                    raise ValueError(f"target {target!r} is locked")
+        if len(_JSON.dump_json(self.product)) > MAX_FIX_PRODUCT_BYTES:
+            raise ValueError("product is over 256 KiB")
+        walk_seam_dicts_and_text(self)
+        return self
+
+
+class ProposeFixResult(_HealthModel):
+    """The answer of `propose_fix`: one `FixRequest` per target it worked on, the rewritten fields
+    and the run records (every AI call persists an `AgentRun`, invariant 7)."""
+
+    fix_requests: Annotated[list[FixRequest], Field(max_length=MAX_FIX_TARGETS)] = Field(
+        default_factory=list
+    )
+    changes: Annotated[list[FixChange], Field(max_length=MAX_FIX_TARGETS)] = Field(
+        default_factory=list
+    )
+    agent_runs: Annotated[list[AgentRunRecord], Field(max_length=MAX_FIX_RUNS)] = Field(
+        default_factory=list
+    )
+
+    @model_validator(mode="after")
+    def _rules(self) -> ProposeFixResult:
+        _unique("change field_path", [c.field_path for c in self.changes])
+        return self
+
+
 # ---- v2-3 T2: a Kuinn draft as the engine's input ----
 
 _DRAFT_TITLE: Final = 500

@@ -1912,6 +1912,18 @@ export interface FieldResult {
   [k: string]: unknown;
 }
 /**
+ * One rewritten field: its value as the engine read it (`before`, null when absent) and the
+ * new value. The backend merges only target paths and re-checks every change.
+ *
+ * This interface was referenced by `MkosContracts`'s JSON-Schema
+ * via the `definition` "FixChange".
+ */
+export interface FixChange {
+  after: string | string[] | number | boolean;
+  before?: string | string[] | number | boolean | null;
+  field_path: string;
+}
+/**
  * This interface was referenced by `MkosContracts`'s JSON-Schema
  * via the `definition` "FixConstraints".
  */
@@ -4134,6 +4146,319 @@ export interface PhotoFactsReadResult {
       ];
   schema_version?: string;
   [k: string]: unknown;
+}
+/**
+ * The input of `propose_fix`: one listing, the report that found its issues, the issues to
+ * fix and the fields the engine may rewrite. `product` is the prompt-safe product projection
+ * (as `GenerationContext.product`); a secret-named key anywhere is refused (invariant 6).
+ *
+ * This interface was referenced by `MkosContracts`'s JSON-Schema
+ * via the `definition` "ProposeFixRequest".
+ */
+export interface ProposeFixRequest {
+  checks_version: number;
+  /**
+   * @minItems 1
+   * @maxItems 50
+   */
+  issue_keys: [string, ...string[]];
+  listing: CanonicalListing;
+  /**
+   * @maxItems 200
+   */
+  locked_paths?: string[];
+  product?: {
+    [k: string]: JsonValue;
+  };
+  report: HealthReport;
+  request_id: string;
+  schema_version?: string;
+  /**
+   * @minItems 1
+   * @maxItems 10
+   */
+  target_fields:
+    | [string]
+    | [string, string]
+    | [string, string, string]
+    | [string, string, string, string]
+    | [string, string, string, string, string]
+    | [string, string, string, string, string, string]
+    | [string, string, string, string, string, string, string]
+    | [string, string, string, string, string, string, string, string]
+    | [string, string, string, string, string, string, string, string, string]
+    | [string, string, string, string, string, string, string, string, string, string];
+  tenant_id: string;
+}
+/**
+ * The answer of `propose_fix`: one `FixRequest` per target it worked on, the rewritten fields
+ * and the run records (every AI call persists an `AgentRun`, invariant 7).
+ *
+ * This interface was referenced by `MkosContracts`'s JSON-Schema
+ * via the `definition` "ProposeFixResult".
+ */
+export interface ProposeFixResult {
+  /**
+   * @maxItems 20
+   */
+  agent_runs?:
+    | []
+    | [AgentRunRecord]
+    | [AgentRunRecord, AgentRunRecord]
+    | [AgentRunRecord, AgentRunRecord, AgentRunRecord]
+    | [AgentRunRecord, AgentRunRecord, AgentRunRecord, AgentRunRecord]
+    | [AgentRunRecord, AgentRunRecord, AgentRunRecord, AgentRunRecord, AgentRunRecord]
+    | [AgentRunRecord, AgentRunRecord, AgentRunRecord, AgentRunRecord, AgentRunRecord, AgentRunRecord]
+    | [AgentRunRecord, AgentRunRecord, AgentRunRecord, AgentRunRecord, AgentRunRecord, AgentRunRecord, AgentRunRecord]
+    | [
+        AgentRunRecord,
+        AgentRunRecord,
+        AgentRunRecord,
+        AgentRunRecord,
+        AgentRunRecord,
+        AgentRunRecord,
+        AgentRunRecord,
+        AgentRunRecord
+      ]
+    | [
+        AgentRunRecord,
+        AgentRunRecord,
+        AgentRunRecord,
+        AgentRunRecord,
+        AgentRunRecord,
+        AgentRunRecord,
+        AgentRunRecord,
+        AgentRunRecord,
+        AgentRunRecord
+      ]
+    | [
+        AgentRunRecord,
+        AgentRunRecord,
+        AgentRunRecord,
+        AgentRunRecord,
+        AgentRunRecord,
+        AgentRunRecord,
+        AgentRunRecord,
+        AgentRunRecord,
+        AgentRunRecord,
+        AgentRunRecord
+      ]
+    | [
+        AgentRunRecord,
+        AgentRunRecord,
+        AgentRunRecord,
+        AgentRunRecord,
+        AgentRunRecord,
+        AgentRunRecord,
+        AgentRunRecord,
+        AgentRunRecord,
+        AgentRunRecord,
+        AgentRunRecord,
+        AgentRunRecord
+      ]
+    | [
+        AgentRunRecord,
+        AgentRunRecord,
+        AgentRunRecord,
+        AgentRunRecord,
+        AgentRunRecord,
+        AgentRunRecord,
+        AgentRunRecord,
+        AgentRunRecord,
+        AgentRunRecord,
+        AgentRunRecord,
+        AgentRunRecord,
+        AgentRunRecord
+      ]
+    | [
+        AgentRunRecord,
+        AgentRunRecord,
+        AgentRunRecord,
+        AgentRunRecord,
+        AgentRunRecord,
+        AgentRunRecord,
+        AgentRunRecord,
+        AgentRunRecord,
+        AgentRunRecord,
+        AgentRunRecord,
+        AgentRunRecord,
+        AgentRunRecord,
+        AgentRunRecord
+      ]
+    | [
+        AgentRunRecord,
+        AgentRunRecord,
+        AgentRunRecord,
+        AgentRunRecord,
+        AgentRunRecord,
+        AgentRunRecord,
+        AgentRunRecord,
+        AgentRunRecord,
+        AgentRunRecord,
+        AgentRunRecord,
+        AgentRunRecord,
+        AgentRunRecord,
+        AgentRunRecord,
+        AgentRunRecord
+      ]
+    | [
+        AgentRunRecord,
+        AgentRunRecord,
+        AgentRunRecord,
+        AgentRunRecord,
+        AgentRunRecord,
+        AgentRunRecord,
+        AgentRunRecord,
+        AgentRunRecord,
+        AgentRunRecord,
+        AgentRunRecord,
+        AgentRunRecord,
+        AgentRunRecord,
+        AgentRunRecord,
+        AgentRunRecord,
+        AgentRunRecord
+      ]
+    | [
+        AgentRunRecord,
+        AgentRunRecord,
+        AgentRunRecord,
+        AgentRunRecord,
+        AgentRunRecord,
+        AgentRunRecord,
+        AgentRunRecord,
+        AgentRunRecord,
+        AgentRunRecord,
+        AgentRunRecord,
+        AgentRunRecord,
+        AgentRunRecord,
+        AgentRunRecord,
+        AgentRunRecord,
+        AgentRunRecord,
+        AgentRunRecord
+      ]
+    | [
+        AgentRunRecord,
+        AgentRunRecord,
+        AgentRunRecord,
+        AgentRunRecord,
+        AgentRunRecord,
+        AgentRunRecord,
+        AgentRunRecord,
+        AgentRunRecord,
+        AgentRunRecord,
+        AgentRunRecord,
+        AgentRunRecord,
+        AgentRunRecord,
+        AgentRunRecord,
+        AgentRunRecord,
+        AgentRunRecord,
+        AgentRunRecord,
+        AgentRunRecord
+      ]
+    | [
+        AgentRunRecord,
+        AgentRunRecord,
+        AgentRunRecord,
+        AgentRunRecord,
+        AgentRunRecord,
+        AgentRunRecord,
+        AgentRunRecord,
+        AgentRunRecord,
+        AgentRunRecord,
+        AgentRunRecord,
+        AgentRunRecord,
+        AgentRunRecord,
+        AgentRunRecord,
+        AgentRunRecord,
+        AgentRunRecord,
+        AgentRunRecord,
+        AgentRunRecord,
+        AgentRunRecord
+      ]
+    | [
+        AgentRunRecord,
+        AgentRunRecord,
+        AgentRunRecord,
+        AgentRunRecord,
+        AgentRunRecord,
+        AgentRunRecord,
+        AgentRunRecord,
+        AgentRunRecord,
+        AgentRunRecord,
+        AgentRunRecord,
+        AgentRunRecord,
+        AgentRunRecord,
+        AgentRunRecord,
+        AgentRunRecord,
+        AgentRunRecord,
+        AgentRunRecord,
+        AgentRunRecord,
+        AgentRunRecord,
+        AgentRunRecord
+      ]
+    | [
+        AgentRunRecord,
+        AgentRunRecord,
+        AgentRunRecord,
+        AgentRunRecord,
+        AgentRunRecord,
+        AgentRunRecord,
+        AgentRunRecord,
+        AgentRunRecord,
+        AgentRunRecord,
+        AgentRunRecord,
+        AgentRunRecord,
+        AgentRunRecord,
+        AgentRunRecord,
+        AgentRunRecord,
+        AgentRunRecord,
+        AgentRunRecord,
+        AgentRunRecord,
+        AgentRunRecord,
+        AgentRunRecord,
+        AgentRunRecord
+      ];
+  /**
+   * @maxItems 10
+   */
+  changes?:
+    | []
+    | [FixChange]
+    | [FixChange, FixChange]
+    | [FixChange, FixChange, FixChange]
+    | [FixChange, FixChange, FixChange, FixChange]
+    | [FixChange, FixChange, FixChange, FixChange, FixChange]
+    | [FixChange, FixChange, FixChange, FixChange, FixChange, FixChange]
+    | [FixChange, FixChange, FixChange, FixChange, FixChange, FixChange, FixChange]
+    | [FixChange, FixChange, FixChange, FixChange, FixChange, FixChange, FixChange, FixChange]
+    | [FixChange, FixChange, FixChange, FixChange, FixChange, FixChange, FixChange, FixChange, FixChange]
+    | [FixChange, FixChange, FixChange, FixChange, FixChange, FixChange, FixChange, FixChange, FixChange, FixChange];
+  /**
+   * @maxItems 10
+   */
+  fix_requests?:
+    | []
+    | [FixRequest]
+    | [FixRequest, FixRequest]
+    | [FixRequest, FixRequest, FixRequest]
+    | [FixRequest, FixRequest, FixRequest, FixRequest]
+    | [FixRequest, FixRequest, FixRequest, FixRequest, FixRequest]
+    | [FixRequest, FixRequest, FixRequest, FixRequest, FixRequest, FixRequest]
+    | [FixRequest, FixRequest, FixRequest, FixRequest, FixRequest, FixRequest, FixRequest]
+    | [FixRequest, FixRequest, FixRequest, FixRequest, FixRequest, FixRequest, FixRequest, FixRequest]
+    | [FixRequest, FixRequest, FixRequest, FixRequest, FixRequest, FixRequest, FixRequest, FixRequest, FixRequest]
+    | [
+        FixRequest,
+        FixRequest,
+        FixRequest,
+        FixRequest,
+        FixRequest,
+        FixRequest,
+        FixRequest,
+        FixRequest,
+        FixRequest,
+        FixRequest
+      ];
 }
 /**
  * The chart as read: one row per size, keyed by measure name (for example `chest`).

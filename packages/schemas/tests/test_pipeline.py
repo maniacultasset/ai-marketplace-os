@@ -89,6 +89,9 @@ def test_pipeline_reexports() -> None:
         "EvaluateListingFn",  # 3.0.0: V2 listing health
         "EvaluateRequest",
         "HealthReport",
+        "ProposeFixFn",  # 3.0.0: V2 fixes (v2-5, provisional)
+        "ProposeFixRequest",
+        "ProposeFixResult",
     }
     assert len(pipeline_mod.__all__) == len(expected_all)
     assert set(pipeline_mod.__all__) == expected_all
@@ -112,6 +115,7 @@ def test_pipeline_defines_only_protocol_and_signature() -> None:
         "MapColumnsFn",
         "ReadPhotoFacts",
         "EvaluateListingFn",
+        "ProposeFixFn",
     }
 
 
