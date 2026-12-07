@@ -8,6 +8,11 @@
 # - scans both drafts as one selection and finds the backend's C03 failure echoed on the second
 #   (band `critical`, C03 a hard gate);
 # - reads the first listing's history (both of its scans);
+# - v2-5 (fix): asks for a fix of the first listing's latest scan (`POST .../fix`, Idempotency-Key;
+#   a replay returns the same fix), polls the fix job, finds the drafted version in review, the
+#   owner (who asked) may not approve it, a second seeded member (the reviewer) approves it, and
+#   `GET /listing-health/fixes/{id}` reads `approved`; publish -> sync -> verified live runs on the
+#   fake in `tests/integration/test_health_fix_e2e_stub.py`;
 # - a tenant outside the pilot (bharat) gets 501.
 #
 # Needs a stack with LISTING_HEALTH_ENABLED=pilot and acme (only) in V2_PILOT_TENANT_IDS, the
@@ -229,6 +234,46 @@ step history_lists_both_scans
 call GET "/listing-health/scans?listing_id=$first" "$owner"
 expect 200
 json 'set([d["id"] for d in b["data"]]) == set(["'"$one"'", "'"$again"'"])' >/dev/null
+
+step fix_scan_202
+fix_body='{"issue_keys": null}'
+call POST "/listing-health/scans/$again/fix" "$owner" "e2e-health-fix-$run" "$fix_body"
+expect 202
+json 'b["fix"] is not None and b["fix"]["state"] == "proposed" and b["fix"]["job_id"] is not None' >/dev/null
+fix_id="$(json 'b["fix"]["id"]')"
+fix_job="$(json 'b["fix"]["job_id"]')"
+
+step fix_replay_same
+call POST "/listing-health/scans/$again/fix" "$owner" "e2e-health-fix-$run" "$fix_body"
+expect 202
+json 'b["fix"]["id"] == "'"$fix_id"'"' >/dev/null
+
+step poll_fix_job_succeeded
+wait_job "$owner" "$fix_job" succeeded
+
+step fix_version_in_review
+call GET "/listing-health/fixes/$fix_id" "$owner"
+expect 200
+json 'b["state"] == "proposed" and b["after_version_id"] is not None and len(b["changed_paths"]) > 0' >/dev/null
+fixed_version="$(json 'b["after_version_id"]')"
+call GET "/listings/$first" "$owner"
+expect 200
+json 'b["status"] == "needs_review" and b["current_version_id"] == "'"$fixed_version"'"' >/dev/null
+approve_body="{\"items\": [{\"listing_id\": \"$first\", \"listing_version_id\": \"$fixed_version\", \"decision\": \"approve\"}]}"
+
+step requester_approves_refused
+call POST /listings/approve "$owner" "e2e-health-own-$run" "$approve_body"
+expect 200
+json 'b["items"][0]["error"]["error_code"] == "MAKER_CHECKER_VIOLATION"' >/dev/null
+
+step reviewer_approves_fix_200
+reviewer="$(login reviewer@acme.test)"
+call POST /listings/approve "$reviewer" "e2e-health-rev-$run" "$approve_body"
+expect 200
+json 'b["items"][0]["http_status"] == 200' >/dev/null
+call GET "/listing-health/fixes/$fix_id" "$owner"
+expect 200
+json 'b["state"] == "approved" and b["approved_at"] is not None' >/dev/null
 
 step worker_stop
 bash -c "$WORKER_STOP" || fail "the WORKER_STOP hook failed"
