@@ -273,3 +273,53 @@ async def test_after_a_rejected_fix_a_new_fix_builds_on_the_published_version(
         "SELECT parent_version_id FROM listing_versions WHERE id = %s", [new_version]
     )
     assert parent == made.version_id
+
+
+async def test_a_never_published_draft_fix_goes_to_verified_live(
+    api: httpx.AsyncClient, pub: PubWorld, world: SnapshotReads
+) -> None:
+    """The e2e script's path (fix round 1, F7): a draft that was never published is scanned as
+    a draft, fixed, approved by a second member, published for the first time with the fix's
+    version, and the first sync verifies it live, on the stub and the fake, nothing patched."""
+    from .review_support import generated
+
+    made = await generated(pub.world)
+    scan_id = await _scan_listing(api, pub, made.listing_id)
+    assert pub.scalar("SELECT snapshot_id FROM health_scans WHERE id = %s", [scan_id]) is None
+    requested = await api.post(
+        f"{SCANS}/{scan_id}/fix",
+        json={"issue_keys": ["t03:title_missing_fit"]},
+        headers=pub.world.headers(OWNER),
+    )
+    assert requested.status_code == 202, requested.text
+    fix_id = requested.json()["fix"]["id"]
+    await run_job(uuid.UUID(requested.json()["fix"]["job_id"]))
+    drafted = _fix(pub, fix_id)["after_version_id"]
+    principal = pub.world.principal(REVIEWER)
+    async with tenant_uow(principal.tenant_id, user_id=principal.user_id) as uow:
+        outcome = await approve_batch(
+            uow,
+            principal,
+            [ReviewItem(made.listing_id, drafted, "approve")],
+            http_key=str(uuid.uuid4()),
+        )
+    assert outcome.items[0].http_status == 200, outcome.items[0]
+    await publish_and_run(api, pub, Made(made.listing_id, drafted, made.job_id))
+    assert pub.listing(made.listing_id)["published_version_id"] == drafted
+    assert _fix(pub, fix_id)["state"] == "published"
+    sku = _sku(pub, made.listing_id)  # the marketplace SKU exists from the first publish on
+    world.titles[sku] = str(
+        pub.scalar(
+            "SELECT content_json #>> '{content,title}' FROM listing_versions WHERE id = %s",
+            [drafted],
+        )
+    )
+    await _sync(pub, made.listing_id)
+    verify_job = pub.scalar(
+        "SELECT id FROM job_runs WHERE kind = 'health_scan' AND payload_json->>'fix_id' = %s",
+        [fix_id],
+    )
+    assert verify_job is not None
+    await run_job(verify_job)
+    got = await api.get(f"/api/v1/listing-health/fixes/{fix_id}", headers=_read(pub))
+    assert got.status_code == 200 and got.json()["state"] == "verified_live", got.text
