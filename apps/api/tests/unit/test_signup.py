@@ -863,8 +863,8 @@ def test_0021_is_the_single_head() -> None:
     # question and reply (0037, client item 2), then the auto-fix setting (0038, client item 20),
     # then the product archive (0039, Chrome pass 2), then the sheet photo links (0040, G2),
     # then the category suggestion flags (0041, client feedback 17 Nov), then the V2
-    # listing-health foundation (0042, Week 1 M1-03)
-    assert revisions - parents == {"0042_v2_listing_health"}
+    # listing-health foundation (0042, Week 1 M1-03), then the bulk draft (0045, v2-2)
+    assert revisions - parents == {"0045_v2_bulk_draft"}
 
 
 @pytest.mark.parametrize(

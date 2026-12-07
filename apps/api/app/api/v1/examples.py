@@ -829,6 +829,15 @@ _BRAND_PROFILE_UPDATED: Final[dict[str, Any]] = {
     ],
 }
 
+# v2-2: a bulk draft's 202 (the batch, its driver job and the two poll URLs)
+_DRAFT_ACCEPTED: Final = {
+    "batch_id": "0b1c2d3e-0000-4000-8000-0000000000b1",
+    "job_id": "0b1c2d3e-0000-4000-8000-0000000000b2",
+    "item_count": 200,
+    "poll_url": "/api/v1/jobs/0b1c2d3e-0000-4000-8000-0000000000b2",
+    "batch_url": "/api/v1/batches/0b1c2d3e-0000-4000-8000-0000000000b1",
+}
+
 SUCCESS_EXAMPLES: Final[Mapping[str, Any]] = MappingProxyType(
     {
         "auth_login": {
@@ -1925,6 +1934,39 @@ SUCCESS_EXAMPLES: Final[Mapping[str, Any]] = MappingProxyType(
             "created": True,
         },
         "listing_health_fixes_get": _FIX,
+        # v2-2: bulk listing
+        "imports_draft": _DRAFT_ACCEPTED,
+        "listings_generate_batch": {**_DRAFT_ACCEPTED, "item_count": 2},
+        "batches_get": {
+            "batch_id": _DRAFT_ACCEPTED["batch_id"],
+            "kind": "generate",
+            "item_count": 200,
+            "import_id": "0b1c2d3e-0000-4000-8000-0000000000b3",
+            "counts_by_state": {
+                "waiting": 80,
+                "queued": 4,
+                "running": 4,
+                "succeeded": 110,
+                "partial": 0,
+                "failed": 2,
+                "cancelled": 0,
+                "dead_letter": 0,
+            },
+            "driver": {
+                "job_id": _DRAFT_ACCEPTED["job_id"],
+                "status": "succeeded",
+                "sent": 200,
+                "skipped": {"not_draftable": 3},
+                "not_sent": 0,
+                "stopped_reason": None,
+            },
+            "created_at": "2026-12-05T09:00:00Z",
+        },
+        "imports_sheet_read": {
+            "sheets": ["Products", "Sizes"],
+            "sheet": "Products",
+            "csv": "seller_sku,product_name,category\r\nKUR-001,Cotton Kurta,kurta\r\n",
+        },
         "inbox_groups_list": _INBOX_GROUPS,
         "inbox_groups_answer": _INBOX_ANSWER,
         "admin_ai_credit_resume": {

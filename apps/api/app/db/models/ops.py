@@ -120,6 +120,16 @@ class JobRun(TenantScoped, Base):
             postgresql_include=["cost_reserved_usd"],
             postgresql_where=text(f"kind IN ({_RESERVING_SQL})"),
         ),
+        # 0045 (v2-2): the waiting generations the per-tenant backlog promotes in order
+        Index(
+            conv("ix_job_runs_waiting_generate"),
+            "tenant_id",
+            "queued_at",
+            "id",
+            postgresql_where=text(
+                "kind = 'listing_generate' AND status = 'queued' AND queue_job_id IS NULL"
+            ),
+        ),
         # `WITH (fillfactor = 80)` lives in the revision only: SQLAlchemy 2.0 has no Table
         # storage-parameter option, and Alembic does not compare reloptions.
     )

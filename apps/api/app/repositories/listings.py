@@ -217,8 +217,60 @@ class _Images(TenantScopedRepository[Image]):
     model = Image
 
 
+@dataclass(frozen=True)
+class ListingFacts:
+    """A listing as a bulk draft classifies it (v2-2 T13)."""
+
+    listing_id: uuid.UUID
+    status: str
+    paused: bool
+    archived: bool
+
+
 class ListingRepository(TenantScopedRepository[Listing]):
     model = Listing
+
+    def _pairs_select(self, pairs: Sequence[tuple[uuid.UUID, str]]) -> Any:
+        wanted = sorted(set(pairs))
+        return (
+            self._select()
+            .where(tuple_(Listing.product_id, Listing.marketplace).in_(wanted))
+            .with_only_columns(
+                Listing.id,
+                Listing.product_id,
+                Listing.marketplace,
+                Listing.status,
+                Listing.paused_at.is_not(None),
+                Listing.archived_at.is_not(None),
+            )
+            .order_by(Listing.id)
+        )
+
+    @staticmethod
+    def _facts(rows: Any) -> dict[tuple[uuid.UUID, str], ListingFacts]:
+        return {
+            (row[1], row[2]): ListingFacts(row[0], row[3], bool(row[4]), bool(row[5]))
+            for row in rows
+        }
+
+    async def statuses_for_pairs(
+        self, pairs: Sequence[tuple[uuid.UUID, str]]
+    ) -> dict[tuple[uuid.UUID, str], ListingFacts]:
+        """v2-2 T13: `(product_id, marketplace)` -> the listing's facts, in one read; a pair with
+        no listing of this tenant is absent."""
+        if not pairs:
+            return {}
+        return self._facts((await self.db.execute(self._pairs_select(pairs))).all())
+
+    async def lock_pairs(
+        self, pairs: Sequence[tuple[uuid.UUID, str]]
+    ) -> dict[tuple[uuid.UUID, str], ListingFacts]:
+        """v2-2 T13 (B4): the same read `FOR UPDATE`, in listing id order, held to commit, so a
+        bulk draft classifies each listing under its lock."""
+        if not pairs:
+            return {}
+        stmt = self._pairs_select(pairs).with_for_update(of=Listing)
+        return self._facts((await self.db.execute(stmt)).all())
 
     def _own_session(self) -> None:
         if self.db.info.get(TENANT_INFO_KEY) != self.tenant_id:

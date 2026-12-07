@@ -243,7 +243,10 @@ def _side(conn: Any, world: World, slug: str) -> Side:
         samples={},
         created_by_user_id=owner,
     )  # fmt: skip
+    # v2-2: a `generate` batch of the tenant (the batch read's path id)
+    batch_id = f.batch(conn, t, kind="generate", item_count=1, created_by_user_id=operator)
     ids: dict[str, Any] = {
+        "batch_id": batch_id,
         "product_id": product_id,
         "map_id": map_id,
         "suggestion_id": suggestion_id,
