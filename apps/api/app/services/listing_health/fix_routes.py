@@ -170,10 +170,18 @@ def _states(words: Sequence[str], phrase: Sequence[str]) -> bool:
     return n > 0 and any(list(words[i : i + n]) == list(phrase) for i in range(len(words) - n + 1))
 
 
+# Projection keys (`for_rules`) that hold an attribute dictionary key under another name: the
+# variant cell's size and colour (`size_key`/`colour_key`). The dictionary stores `size`/`color`
+# in `attributes` with no column, so its storage mapping cannot name these.
+_PROJECTION_ALIASES: Final[Mapping[str, str]] = {"size_key": "size", "colour_key": "color"}
+
+
 def backed_keys(product: Mapping[str, object]) -> frozenset[str]:
     """B10: the fact keys the product holds a value for, read from the Rules Engine's product
     projection (`for_rules`) at any depth: an `attributes` key and a column fact such as
-    `compliance.country_of_origin` alike. A blank value, an empty list or map is not backed."""
+    `compliance.country_of_origin` alike. A blank value, an empty list or map is not backed. A
+    projection key named apart from its dictionary key backs the dictionary key too
+    (`_PROJECTION_ALIASES`: a variant's `size_key` backs `size`)."""
     out: set[str] = set()
 
     def walk(node: Mapping[str, object], top: bool) -> None:
@@ -186,6 +194,7 @@ def backed_keys(product: Mapping[str, object]) -> frozenset[str]:
                 out.add(key)
 
     walk(product, True)
+    out |= {_PROJECTION_ALIASES[k] for k in out if k in _PROJECTION_ALIASES}
     return frozenset(out)
 
 

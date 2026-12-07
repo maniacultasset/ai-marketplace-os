@@ -271,3 +271,56 @@ def test_a_column_fact_stated_in_the_title_is_not_asked() -> None:
     backed = backed_keys({"compliance": {"country_of_origin": "India"}})
     assert unbacked_claims(texts.get, vocab, backed)("content.title") is None
     assert unbacked_claims(texts.get, vocab, frozenset())("content.title") == "country_of_origin"
+
+
+# ---- fix round 2: B10 claims on a real apparel product (sizes, country codes) ----
+
+_SEED = (
+    __import__("pathlib").Path(__file__).resolve().parents[2]
+    / "app"
+    / "db"
+    / "seed_data"
+    / "platform_templates.json"
+)
+_CRITICAL = ("country_of_origin", "fabric_type", "size")
+
+
+def _seed_vocabulary() -> dict[str, tuple[str, ...]]:
+    """Every allowed value the seed templates give a critical key (the vocabulary `_claims`
+    builds per category, merged over all seed categories)."""
+    import json
+
+    out: dict[str, set[str]] = {key: set() for key in _CRITICAL}
+    for row in json.loads(_SEED.read_text(encoding="utf-8")):
+        for key, spec in row["template"]["specs"].items():
+            if key in out:
+                out[key] |= {str(v) for v in spec.get("allowed_values") or ()}
+    assert all(out.values()), out  # the seed still carries the short values this guards
+    return {key: tuple(sorted(values)) for key, values in out.items()}
+
+
+def _projection(**cells: Any) -> dict[str, Any]:
+    """The real Rules Engine projection of a product (`for_rules`), not a hand-built dict."""
+    import uuid
+
+    from app.core.resolved_facts import ProductFacts, for_rules
+
+    return for_rules(
+        ProductFacts.model_validate(
+            {"product_id": uuid.uuid4(), "sku": "KU-1", "level": "variant", **cells}
+        )
+    )
+
+
+def test_a_variant_cell_backs_its_dictionary_keys_size_and_color() -> None:
+    """The variant's size and colour are projected as `size_key`/`colour_key`; they back the
+    dictionary keys `size`/`color`, so a stated size on a fully specified variant is not asked."""
+    from app.services.listing_health.fix_routes import backed_keys, unbacked_claims
+
+    backed = backed_keys(_projection(size_key="M", colour_key="navy"))
+    assert {"size", "color"} <= backed
+    texts = {"content.title": "Kuinn Slim Fit Shirt, Size M"}
+    assert unbacked_claims(texts.get, _seed_vocabulary(), backed)("content.title") is None
+    bare = backed_keys(_projection())
+    assert "size" not in bare and "color" not in bare
+    assert unbacked_claims(texts.get, _seed_vocabulary(), bare)("content.title") == "size"
