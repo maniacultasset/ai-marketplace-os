@@ -1642,7 +1642,8 @@ export interface paths {
         };
         /**
          * One fix and its before, after and verify scores
-         * @description One fix and its before, after and verify scores (v2-5).
+         * @description One fix: its state (`proposed`, `approved`, `rejected`, `published`, `verified_live` or
+         *     `verify_failed`), its versions, and its before, after and verify scores (v2-5).
          */
         get: operations["listing_health_fixes_get"];
         put?: never;
@@ -1712,7 +1713,11 @@ export interface paths {
         put?: never;
         /**
          * Fix a scan's issues (a human approves)
-         * @description Fix a scan's issues; a human approves every change (v2-5).
+         * @description Fix a scan's issues (v2-5). Kuinn rewrites only the fields the chosen issues name (no
+         *     body: every critical, high and medium issue) into a new version, which a second person
+         *     approves before anything is published; an issue only the seller can answer becomes a
+         *     question. 202 names the fix (`proposed`; null when only questions were asked), the questions
+         *     and the skipped issues. Poll `GET /listing-health/fixes/{fix_id}`.
          */
         post: operations["listing_health_scans_fix"];
         delete?: never;
@@ -35128,6 +35133,45 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorEnvelope"];
                 };
             };
+            /** @description Not found. Codes: `NOT_FOUND`. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    /**
+                     * @example {
+                     *       "error": {
+                     *         "correlation_id": "req-example-0001",
+                     *         "error_report": {
+                     *           "attempts_used": 0,
+                     *           "error_code": "NOT_FOUND",
+                     *           "errors": [
+                     *             {
+                     *               "auto_fixable": false,
+                     *               "error_code": "NOT_FOUND",
+                     *               "field": "request",
+                     *               "message": "Not found.",
+                     *               "retryable": false,
+                     *               "severity": "error",
+                     *               "source": "system"
+                     *             }
+                     *           ],
+                     *           "max_attempts": 3,
+                     *           "request_id": "req-example-0001",
+                     *           "retryable": false,
+                     *           "schema_version": "3.0.0",
+                     *           "status": "failed"
+                     *         },
+                     *         "message": "Not found.",
+                     *         "status": 404,
+                     *         "type": "NOT_FOUND"
+                     *       }
+                     *     }
+                     */
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
             /** @description Request body too large. Codes: `PAYLOAD_TOO_LARGE`. */
             413: {
                 headers: {
@@ -37042,7 +37086,46 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorEnvelope"];
                 };
             };
-            /** @description The request conflicts with the current state. Codes: `IDEMPOTENCY_KEY_REUSED`. */
+            /** @description Not found. Codes: `NOT_FOUND`. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    /**
+                     * @example {
+                     *       "error": {
+                     *         "correlation_id": "req-example-0001",
+                     *         "error_report": {
+                     *           "attempts_used": 0,
+                     *           "error_code": "NOT_FOUND",
+                     *           "errors": [
+                     *             {
+                     *               "auto_fixable": false,
+                     *               "error_code": "NOT_FOUND",
+                     *               "field": "request",
+                     *               "message": "Not found.",
+                     *               "retryable": false,
+                     *               "severity": "error",
+                     *               "source": "system"
+                     *             }
+                     *           ],
+                     *           "max_attempts": 3,
+                     *           "request_id": "req-example-0001",
+                     *           "retryable": false,
+                     *           "schema_version": "3.0.0",
+                     *           "status": "failed"
+                     *         },
+                     *         "message": "Not found.",
+                     *         "status": 404,
+                     *         "type": "NOT_FOUND"
+                     *       }
+                     *     }
+                     */
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description The request conflicts with the current state. Codes: `IDEMPOTENCY_KEY_REUSED`, `STALE_VERSION`, `LISTING_NOT_IN_KUINN`, `LISTING_BUSY`, `LISTING_PAUSED`, `LISTING_ARCHIVED`, `INVALID_STATUS_TRANSITION`. */
             409: {
                 headers: {
                     [name: string]: unknown;

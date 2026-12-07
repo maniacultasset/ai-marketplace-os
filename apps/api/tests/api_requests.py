@@ -19,10 +19,8 @@ PREFIX = "/api/v1"
 # each owner step removes its op here when it lands.
 V2_STUB_OPS: frozenset[str] = frozenset(
     {
-        "listing_health_scans_fix",  # v2-5
         "listing_health_snapshots_list",  # v2-1
         "listing_health_snapshots_adopt",  # v2-5
-        "listing_health_fixes_get",  # v2-5
     }
 )
 _V2_PATH_IDS = ("scan_id", "snapshot_id", "fix_id")

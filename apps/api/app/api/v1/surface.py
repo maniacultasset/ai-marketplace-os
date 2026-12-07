@@ -520,6 +520,21 @@ _501: Final = MappingProxyType({501: (E.NOT_IMPLEMENTED,)})
 # v2-3: a scan request while Listing Health is off for the tenant (501), a daily cap or the AI
 # pause (the admission) and more than 200 targets (422); a foreign target is the body id's 404
 _SCAN_CREATE: Final = MappingProxyType({**_501, **_AI_ADMISSION, 422: (E.BATCH_TOO_LARGE,)})
+# v2-5: a fix request (the scan's listing must be in Kuinn, current and free of another fix)
+_FIX_CREATE: Final = MappingProxyType(
+    {
+        **_501,
+        **_AI_ADMISSION,
+        409: (
+            E.STALE_VERSION,
+            E.LISTING_NOT_IN_KUINN,
+            E.LISTING_BUSY,
+            E.LISTING_PAUSED,
+            E.LISTING_ARCHIVED,
+            E.INVALID_STATUS_TRANSITION,
+        ),
+    }
+)
 # DPP-1: the public challenge routes (a wrong code or burned challenge is 401; 501 under `off`)
 _MFA_PUBLIC: Final = MappingProxyType({401: (E.UNAUTHENTICATED,), 501: (E.NOT_IMPLEMENTED,)})
 # DPP-1: the bearer enrolment pair (403 when replacing without a fresh step-up; 501 under `off`)
@@ -1091,9 +1106,8 @@ _ROWS: Final[tuple[Operation, ...]] = (
               path_id="scan_id", extra_codes=_501, action=A.TENANT_READ),
     Operation("listing_health_scans_fix", "POST", "/listing-health/scans/{scan_id}/fix", 202,
               HealthFixAcceptedOut, "listing_health", "Fix a scan's issues (a human approves)",
-              "v2-5", has_body=True, idempotency=True,
-              extra_codes=MappingProxyType({**_501, **_AI_ADMISSION}),
-              action=A.LISTING_REGENERATE),
+              "v2-5", has_body=True, idempotency=True, path_id="scan_id",
+              extra_codes=_FIX_CREATE, action=A.LISTING_REGENERATE),
     Operation("listing_health_snapshots_list", "GET", "/listing-health/snapshots", 200,
               ListingSnapshotPage, "listing_health", "Live and imported marketplace listings",
               "v2-1", query=("limit", "cursor"), extra_codes=_501, action=A.TENANT_READ),
@@ -1102,7 +1116,7 @@ _ROWS: Final[tuple[Operation, ...]] = (
               "Bring a marketplace listing into Kuinn", "v2-5", idempotency=True, extra_codes=_501, action=A.PRODUCT_IMPORT),
     Operation("listing_health_fixes_get", "GET", "/listing-health/fixes/{fix_id}", 200,
               HealthFixOut, "listing_health", "One fix and its before, after and verify scores",
-              "v2-5", extra_codes=_501, action=A.TENANT_READ),
+              "v2-5", path_id="fix_id", extra_codes=_501, action=A.TENANT_READ),
 )  # fmt: skip
 
 OPS: Final[Mapping[str, Operation]] = MappingProxyType({op.op_id: op for op in _ROWS})

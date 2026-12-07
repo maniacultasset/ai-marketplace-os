@@ -37,6 +37,7 @@ never retried): it is a caller bug, and a retry would only repeat it.
 from __future__ import annotations
 
 import asyncio
+import dataclasses
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from typing import Any, Final
@@ -222,7 +223,37 @@ async def _mirror_target(uow: TenantUnitOfWork, inputs: ScanInputs) -> MirrorTar
     )
 
 
+def _with_verify(ctx: JobContext, persist: Persist | None) -> Persist:
+    """v2-5 CR5c: a fix's verify scan (payload `fix_id`) tells the fix how it ended, in the same
+    terminal transaction, right after its row is (or is not) written."""
+    fix_id = UUID(str(ctx.payload["fix_id"]))
+    scan_id = UUID(str(ctx.payload["scan_id"]))
+
+    async def verified(uow: TenantUnitOfWork) -> None:
+        from app.services.listing_health.verify import on_verify_scan_terminal
+
+        if persist is not None:
+            await persist(uow)
+        scan = await uow.health_scans.get(scan_id)
+        await on_verify_scan_terminal(uow, fix_id, scan, datetime.now(UTC))
+
+    return verified
+
+
 async def run_health_scan(ctx: JobContext) -> Outcome:
+    if ctx.payload.get("fix_id") is None:
+        return await _run_health_scan(ctx)
+    _payload(ctx)  # a malformed verify scan fails as any scan does
+    _uuid(ctx, ctx.payload["fix_id"], "fix id")
+    try:
+        outcome = await _run_health_scan(ctx)
+    except JobFailed as failed:
+        failed.persist = _with_verify(ctx, failed.persist)
+        raise
+    return dataclasses.replace(outcome, persist=_with_verify(ctx, outcome.persist))
+
+
+async def _run_health_scan(ctx: JobContext) -> Outcome:
     scan_id, version, snapshot, reason = _payload(ctx)
     async with tenant_uow(ctx.tenant_id) as uow:
         job = await uow.job_runs.get_by_id(ctx.job_run_id)

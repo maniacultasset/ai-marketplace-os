@@ -263,6 +263,7 @@ async def sync_rows(
     close: bool = True,
     scope_fields: Sequence[str] | None = None,
     channel: Channel = "live",
+    close_like: str | None = None,
 ) -> tuple[SyncResult, dict[str, uuid.UUID]]:
     """Open or repeat each row (by dedupe key), close the source's open rows not in `rows`
     (unless `close` is False), and return the counts and each key's row id. `sync_issues` builds
@@ -297,6 +298,7 @@ async def sync_rows(
             resolution_for(cause),
             field_paths=scope_fields,
             channel=channel,
+            key_like=close_like,
         )
     closed += closed_now
     result = SyncResult(opened=opened, repeated=repeated, closed=closed)

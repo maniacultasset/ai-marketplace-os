@@ -152,6 +152,22 @@ class ListingSnapshotRepository(TenantScopedRepository[ListingSnapshot]):
     async def get(self, snapshot_id: UUID) -> ListingSnapshot | None:
         return await self.get_by_id(_uuid("snapshot_id", snapshot_id))
 
+    async def latest_before(
+        self, account_id: UUID, seller_sku: str, at: datetime
+    ) -> ListingSnapshot | None:
+        """v2-5 T30: the SKU's newest row fetched before `at` (the read before a fix's publish)."""
+        stmt = (
+            self._select()
+            .where(
+                ListingSnapshot.marketplace_account_id == _uuid("account_id", account_id),
+                ListingSnapshot.seller_sku == seller_sku,
+                ListingSnapshot.fetched_at < at,
+            )
+            .order_by(ListingSnapshot.fetched_at.desc(), ListingSnapshot.id.desc())
+            .limit(1)
+        )
+        return (await self.db.execute(stmt)).scalar_one_or_none()
+
     async def latest_for_listing(self, listing_id: UUID) -> ListingSnapshot | None:
         """v2-3 B6: the newest snapshot of one Kuinn listing, or None."""
         found = await self.latest_for_listings([_uuid("listing_id", listing_id)])
@@ -321,6 +337,22 @@ class HealthScanRepository(TenantScopedRepository[HealthScan]):
                 JobRun.payload_json["snapshot_id"].astext == str(_uuid("snapshot_id", snapshot_id)),
             )
         stmt = stmt.order_by(JobRun.queued_at, JobRun.id).limit(1)
+        job = (await self.db.execute(stmt)).scalar_one_or_none()
+        return None if job is None else job.entity_id
+
+    async def live_for_fix(self, fix_id: UUID) -> UUID | None:
+        """v2-5 T30: the scan id of a fix's live verify scan job (payload `fix_id`), or None.
+        Callers take `lock_entity(f"fix_verify:{fix_id}")` first, in the same transaction."""
+        stmt = (
+            self._jobs()
+            .where(
+                JobRun.kind == SCAN_KIND,
+                JobRun.status.in_(LIVE_JOB),
+                JobRun.payload_json["fix_id"].astext == str(_uuid("fix_id", fix_id)),
+            )
+            .order_by(JobRun.queued_at, JobRun.id)
+            .limit(1)
+        )
         job = (await self.db.execute(stmt)).scalar_one_or_none()
         return None if job is None else job.entity_id
 

@@ -626,6 +626,16 @@ def test_error_codes_per_d2() -> None:
         "invites_join": (E.INVALID_STATUS_TRANSITION,),
         "admin_tenants_activate": (E.INVALID_STATUS_TRANSITION,),
         "admin_tenants_extend_trial": (E.INVALID_STATUS_TRANSITION,),
+        # v2-5: a fix needs a current scan of a Kuinn listing with no other open fix
+        "listing_health_scans_fix": (
+            E.IDEMPOTENCY_KEY_REUSED,
+            E.STALE_VERSION,
+            E.LISTING_NOT_IN_KUINN,
+            E.LISTING_BUSY,
+            E.LISTING_PAUSED,
+            E.LISTING_ARCHIVED,
+            E.INVALID_STATUS_TRANSITION,
+        ),
     }
     # SI10: generate and regenerate also answer a daily cap (429) and the platform AI pause (503)
     ai_admission = {

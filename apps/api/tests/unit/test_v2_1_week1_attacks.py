@@ -49,6 +49,16 @@ EMPTY_SHA = hashlib.sha256(b"").hexdigest()
 REAL_RECORD = listing_snapshots.record
 
 
+class _NoListings:
+    """v2-5: the fix-verify hook reads the listing first; none here, so it records nothing."""
+
+    async def get(self, listing_id: object) -> None:
+        return None
+
+
+_NO_LISTINGS = _NoListings()
+
+
 def _v1_raw_path(sku: str) -> str:
     from urllib.parse import quote
 
@@ -171,7 +181,11 @@ async def _run(h: _Harness, snapshots: Any = None, tenant: uuid.UUID = TENANT) -
         payload={"listing_id": str(LISTING)},
     )
     outcome = await worker.run_listing_status_sync(ctx)
-    uow = type("U", (), {"session": _Session(h.log), "listing_snapshots": snapshots})()
+    uow = type(
+        "U",
+        (),
+        {"session": _Session(h.log), "listing_snapshots": snapshots, "listings": _NO_LISTINGS},
+    )()
     assert outcome.persist is not None
     await outcome.persist(uow)
     return outcome

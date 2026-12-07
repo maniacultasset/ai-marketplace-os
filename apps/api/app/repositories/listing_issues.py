@@ -495,10 +495,13 @@ class ListingIssueRepository(TenantScopedRepository[ListingIssue]):
         *,
         field_paths: Sequence[str] | None = None,
         channel: Literal["live", "preview"] = "live",
+        key_like: str | None = None,
     ) -> int:
         """Close this listing's open rows of `source` whose key is absent (module docstring).
         SI11 (CP-D4): only rows of `channel`: a preview row (key ending `|preview`) closes only by
-        a later preview, a live row never by a preview."""
+        a later preview, a live row never by a preview. v2-5 (CR5e, B7): `key_like` limits the
+        close to keys matching that LIKE pattern (the health mirror closes only its `check:`
+        rows, never a fix's verify row)."""
         self._own_session()
         if field_paths is not None and not field_paths:
             return 0
@@ -514,6 +517,8 @@ class ListingIssueRepository(TenantScopedRepository[ListingIssue]):
             stmt = stmt.where(ListingIssue.dedupe_key.not_in(list(keep_keys)))
         if field_paths is not None:
             stmt = stmt.where(ListingIssue.field_path.in_(list(field_paths)))
+        if key_like is not None:
+            stmt = stmt.where(ListingIssue.dedupe_key.like(key_like))
         is_preview = ListingIssue.dedupe_key.like(PREVIEW_KEY_LIKE)
         stmt = stmt.where(is_preview if channel == "preview" else not_(is_preview))
         stmt = self._scoped_write(

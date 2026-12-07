@@ -60,6 +60,9 @@ REFRESH_AFTER: Final = timedelta(hours=24)
 """D5: an unchanged SKU still gets a row once its latest one is older than this."""
 
 
+FIX_VERIFY: Final = "fix_verify"
+
+
 @dataclass(frozen=True, slots=True)
 class RecordCounts:
     inserted: int = 0
@@ -196,9 +199,13 @@ async def record(
     origin: str,
     items: Sequence[tuple[SnapshotRead, uuid.UUID | None]],
     now: datetime,
+    force: bool = False,
 ) -> RecordCounts:
     """Insert the rows of `items` that pass `should_insert` (module docstring). A SKU named twice
-    keeps its first read."""
+    keeps its first read. v2-5 CR6: `force` (origin `fix_verify` only) inserts even an unchanged,
+    young read, so a fix's verify always has its own row."""
+    if force and origin != FIX_VERIFY:
+        raise ValueError("only a fix_verify read is forced")
     firsts: dict[str, tuple[SnapshotRead, uuid.UUID | None]] = {}
     for snapshot, listing_id in items:
         firsts.setdefault(snapshot.seller_sku, (snapshot, listing_id))
@@ -209,7 +216,7 @@ async def record(
     rows: list[dict[str, Any]] = []
     for sku, (snapshot, listing_id) in firsts.items():
         latest = prior.get(sku)
-        if not should_insert(snapshot, latest, now):
+        if not force and not should_insert(snapshot, latest, now):
             skipped += 1
             continue
         rows.append(

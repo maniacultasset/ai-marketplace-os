@@ -1,0 +1,360 @@
+"""v2-5 T15, T16, T19-T22, T32 (AC6-AC9, AC15-AC17): a fix of a Kuinn draft over HTTP, as app_rw,
+on the pipeline stub.
+
+`POST /listing-health/scans/{scan_id}/fix`: 202 with a `proposed` fix and a waiting generate job;
+the worker drafts a `regeneration` version (parent the base, only the changed paths, the
+requester its maker) with an after-scan, the listing waits in review; a second member approves
+(the fix `approved`), the requester cannot (`MAKER_CHECKER_VIOLATION`); a second request while a
+fix is open is 409 `LISTING_BUSY`; a stale scan 409 `STALE_VERSION`; an unknown issue key 422;
+a replay answers the stored body; 401/403/404/501 as the matrix says.
+`GET /listing-health/fixes/{fix_id}`: the fix with its scores; another tenant's fix is 404."""
+
+from __future__ import annotations
+
+import types
+import uuid
+from collections.abc import Iterator
+from typing import Any
+
+import httpx
+import pytest
+
+from .conftest import LOCAL_HOSTS
+from .generation_support import CATEGORY, GenWorld, gen_world
+from .health_support import enqueue_scan, seed_defs, switch
+from .jobs_support import bad_token
+from .review_support import Made, generated, item, only_item, post_approve, run_job
+
+__all__ = ["gen_world"]
+pytestmark = pytest.mark.allow_hosts(LOCAL_HOSTS)
+
+OWNER, REVIEWER, ADMIN = "owner@acme.test", "reviewer@acme.test", "admin@acme.test"
+FIX_KEY = "t03:title_missing_fit"
+
+
+@pytest.fixture
+def demo_defs(gen_world: GenWorld) -> Iterator[str]:
+    seed_defs(gen_world.conn, CATEGORY)
+    yield CATEGORY
+    with gen_world.conn.transaction():
+        gen_world.conn.execute("SET LOCAL session_replication_role = replica")
+        for table in ("evaluation_checks", "evaluation_dimensions"):
+            gen_world.conn.execute(
+                f"DELETE FROM {table} WHERE marketplace = 'amazon' AND category = %s",  # noqa: S608
+                [CATEGORY],
+            )
+
+
+@pytest.fixture(autouse=True)
+def _on(monkeypatch: pytest.MonkeyPatch) -> None:
+    switch(monkeypatch)
+
+
+async def _scanned(world: GenWorld) -> tuple[Made, uuid.UUID]:
+    made = await generated(world)
+    job, scan_id = await enqueue_scan(
+        world.tenant("acme"), version=made.version_id, listing=made.listing_id
+    )
+    await run_job(job)
+    assert world.scalar("SELECT status FROM health_scans WHERE id = %s", [scan_id]) == "succeeded"
+    return made, scan_id
+
+
+def _read(world: GenWorld, email: str = OWNER) -> dict[str, str]:
+    out = world.headers(email)
+    out.pop("Idempotency-Key", None)
+    return out
+
+
+async def _fix(
+    api: httpx.AsyncClient,
+    world: GenWorld,
+    scan_id: uuid.UUID,
+    body: Any = None,
+    email: str = OWNER,
+    key: str | None = None,
+) -> httpx.Response:
+    url = f"/api/v1/listing-health/scans/{scan_id}/fix"
+    return await api.post(url, json=body, headers=world.headers(email, key))
+
+
+def _one(world: GenWorld, query: str, params: list[Any]) -> tuple[Any, ...]:
+    row = world.conn.execute(query, params).fetchone()
+    assert row is not None
+    return tuple(row)
+
+
+def _fix_row(world: GenWorld, fix_id: str) -> dict[str, Any]:
+    row = world.conn.execute(
+        "SELECT state, after_version_id, after_scan_id, before_version_id"
+        " FROM optimization_versions WHERE id = %s",
+        [fix_id],
+    ).fetchone()
+    assert row is not None
+    return dict(zip(("state", "after", "after_scan", "before"), row, strict=True))
+
+
+def _fixes(world: GenWorld, listing: uuid.UUID) -> int:
+    return int(
+        world.scalar("SELECT count(*) FROM optimization_versions WHERE listing_id = %s", [listing])
+    )
+
+
+def _job_of(world: GenWorld, listing: uuid.UUID) -> uuid.UUID:
+    job: uuid.UUID = world.scalar(
+        "SELECT id FROM job_runs WHERE listing_id = %s AND kind = 'listing_generate'"
+        " ORDER BY queued_at DESC LIMIT 1",
+        [listing],
+    )
+    return job
+
+
+def clean_title(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The stub's fix with a claim-free title (the golden suggestion says "Organic", which the
+    rules refuse without evidence; that path is `test_a_blocking_item_on_the_fix_blocks_it`)."""
+    from app.workers import fix_seam
+    from mkos_pipeline.fix import propose_fix
+
+    async def clean(request: Any, credentials: Any) -> Any:
+        result = await propose_fix(request, credentials)
+        changes = [
+            (
+                c.model_copy(update={"after": f"{c.before} Straight Fit"})
+                if c.field_path == "content.title"
+                else c
+            )
+            for c in result.changes
+        ]
+        return result.model_copy(update={"changes": changes})
+
+    monkeypatch.setattr(fix_seam, "call_propose_fix", clean)
+
+
+async def test_a_blocking_item_on_the_fix_blocks_it(
+    api: httpx.AsyncClient, gen_world: GenWorld, demo_defs: str
+) -> None:
+    """D15: the golden suggestion carries an unsupported claim on the changed title."""
+    made, scan_id = await _scanned(gen_world)
+    assert (await _fix(api, gen_world, scan_id)).status_code == 202
+    await run_job(_job_of(gen_world, made.listing_id))
+    listing = gen_world.listing(made.listing_id)
+    assert (listing["status"], listing["status_reason"]) == ("blocked", "corrections_exhausted")
+
+
+@pytest.mark.endpoint("listing_health_scans_fix", case="success")
+@pytest.mark.endpoint("listing_health_fixes_get", case="success")
+async def test_fix_drafts_a_version_a_second_member_approves(
+    api: httpx.AsyncClient, gen_world: GenWorld, demo_defs: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    clean_title(monkeypatch)
+    made, scan_id = await _scanned(gen_world)
+    response = await _fix(api, gen_world, scan_id)
+    assert response.status_code == 202, response.text
+    body = response.json()
+    fix = body["fix"]
+    assert fix["state"] == "proposed" and fix["before_version_id"] == str(made.version_id)
+    skipped = {s["issue_key"]: s["reason"] for s in body["skipped"]}
+    assert skipped.get("k01:main_keyword_bullets") == "below_threshold"  # a low issue, unnamed
+    assert gen_world.listing(made.listing_id)["status"] == "generating"
+    job = _job_of(gen_world, made.listing_id)
+    assert fix["job_id"] == str(job)
+    await run_job(job)
+    status, code = _one(gen_world, "SELECT status, error_code FROM job_runs WHERE id = %s", [job])
+    assert (status, code) == ("succeeded", None)
+    row = _fix_row(gen_world, fix["id"])
+    assert row["state"] == "proposed" and row["after"] is not None
+    listing = gen_world.listing(made.listing_id)
+    assert listing["current_version_id"] == row["after"]
+    assert listing["status"] in ("needs_review", "blocked")
+    origin, parent, paths, maker = _one(
+        gen_world,
+        "SELECT origin, parent_version_id, changed_paths, generated_by_user_id"
+        " FROM listing_versions WHERE id = %s",
+        [row["after"]],
+    )
+    assert (origin, parent, paths) == ("regeneration", made.version_id, ["content.title"])
+    assert maker == gen_world.user(OWNER)
+    runs = gen_world.scalar(
+        "SELECT count(*) FROM agent_runs WHERE job_id = %s AND run_reason = 'health_fix'", [job]
+    )
+    assert runs >= 1
+    got = await api.get(f"/api/v1/listing-health/fixes/{fix['id']}", headers=_read(gen_world))
+    assert got.status_code == 200, got.text
+    view = got.json()
+    assert view["changed_paths"] == ["content.title"] and view["after_version_id"] == str(
+        row["after"]
+    )
+    assert view["before_score"] is not None
+    issues = gen_world.conn.execute(
+        "SELECT source, field_path, error_code, severity FROM listing_issues"
+        " WHERE listing_id = %s AND status = 'open'",
+        [made.listing_id],
+    ).fetchall()
+    assert listing["status"] == "needs_review", (listing["status_reason"], issues)
+    # the requester made the version: maker-checker refuses them, a second member approves
+    mine = Made(made.listing_id, row["after"], job)
+    own = only_item(await post_approve(api, gen_world, OWNER, [item(mine)]))
+    assert own["error"]["error_code"] == "MAKER_CHECKER_VIOLATION"
+    assert _fix_row(gen_world, fix["id"])["state"] == "proposed"
+    approved = only_item(await post_approve(api, gen_world, REVIEWER, [item(mine)]))
+    assert approved["http_status"] == 200, approved
+    assert _fix_row(gen_world, fix["id"])["state"] == "approved"
+
+
+async def test_a_second_fix_while_one_is_open_is_busy(
+    api: httpx.AsyncClient, gen_world: GenWorld, demo_defs: str
+) -> None:
+    _made, scan_id = await _scanned(gen_world)
+    assert (await _fix(api, gen_world, scan_id)).status_code == 202
+    again = await _fix(api, gen_world, scan_id)
+    assert again.status_code == 409
+    assert again.json()["error"]["type"] in ("LISTING_BUSY", "STALE_VERSION")
+
+
+async def test_a_failed_fix_job_rejects_the_fix_and_frees_the_listing(
+    api: httpx.AsyncClient, gen_world: GenWorld, demo_defs: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from app.workers import fix_seam
+
+    async def gone(*_a: Any) -> None:
+        return None
+
+    monkeypatch.setattr(fix_seam, "call_propose_fix", gone)
+    made, scan_id = await _scanned(gen_world)
+    fix = (await _fix(api, gen_world, scan_id)).json()["fix"]
+    job = _job_of(gen_world, made.listing_id)
+    await run_job(job)
+    status, code, reserved = _one(
+        gen_world, "SELECT status, error_code, cost_reserved_usd FROM job_runs WHERE id = %s", [job]
+    )
+    assert (status, code, reserved) == ("failed", "GENERATION_FAILED", 0)
+    assert _fix_row(gen_world, fix["id"]) == {
+        "state": "rejected",
+        "after": None,
+        "after_scan": None,
+        "before": made.version_id,
+    }
+    assert gen_world.listing(made.listing_id)["status"] == "failed"
+
+
+async def test_a_stale_scan_is_409(
+    api: httpx.AsyncClient, gen_world: GenWorld, demo_defs: str
+) -> None:
+    from .review_support import edited
+
+    made, scan_id = await _scanned(gen_world)
+    await edited(api, gen_world, made)  # a newer version is current
+    response = await _fix(api, gen_world, scan_id)
+    assert response.status_code == 409
+    assert response.json()["error"]["type"] == "STALE_VERSION"
+    assert _fixes(gen_world, made.listing_id) == 0
+
+
+@pytest.mark.endpoint("listing_health_scans_fix", case="validation")
+@pytest.mark.parametrize(
+    "body", [{"issue_keys": []}, {"issue_keys": ["t99:nope"]}, {"issue_keys": [FIX_KEY], "x": 1}]
+)
+async def test_bad_issue_keys_are_422(
+    api: httpx.AsyncClient, gen_world: GenWorld, demo_defs: str, body: Any
+) -> None:
+    made, scan_id = await _scanned(gen_world)
+    response = await _fix(api, gen_world, scan_id, body)
+    assert response.status_code == 422, response.text
+    assert response.json()["error"]["type"] == "VALIDATION_FAILED"
+    assert gen_world.listing(made.listing_id)["status"] != "generating"
+
+
+@pytest.mark.endpoint("listing_health_scans_fix", case="conflict")
+async def test_replay_and_key_reuse(
+    api: httpx.AsyncClient, gen_world: GenWorld, demo_defs: str
+) -> None:
+    _made, scan_id = await _scanned(gen_world)
+    key = f"fix-{uuid.uuid4()}"
+    first = await _fix(api, gen_world, scan_id, {"issue_keys": [FIX_KEY]}, key=key)
+    again = await _fix(api, gen_world, scan_id, {"issue_keys": [FIX_KEY]}, key=key)
+    assert first.status_code == again.status_code == 202, first.text
+    assert again.json() == first.json()
+    assert _fixes(gen_world, _made.listing_id) == 1
+    reused = await _fix(api, gen_world, scan_id, None, key=key)
+    assert reused.status_code == 409
+    assert reused.json()["error"]["type"] == "IDEMPOTENCY_KEY_REUSED"
+
+
+@pytest.mark.endpoint("listing_health_scans_fix", case="wrong_role")
+async def test_admin_cannot_request_a_fix(api: httpx.AsyncClient, gen_world: GenWorld) -> None:
+    response = await _fix(api, gen_world, uuid.uuid4(), email=ADMIN)
+    assert response.status_code == 403
+
+
+@pytest.mark.endpoint("listing_health_scans_fix", case="not_found")
+@pytest.mark.endpoint("listing_health_fixes_get", case="not_found")
+async def test_unknown_ids_are_404(api: httpx.AsyncClient, gen_world: GenWorld) -> None:
+    assert (await _fix(api, gen_world, uuid.uuid4())).status_code == 404
+    got = await api.get(f"/api/v1/listing-health/fixes/{uuid.uuid4()}", headers=_read(gen_world))
+    assert got.status_code == 404
+
+
+@pytest.mark.endpoint("listing_health_scans_fix", case="wrong_tenant")
+@pytest.mark.endpoint("listing_health_fixes_get", case="wrong_tenant")
+async def test_another_tenants_scan_and_fix_are_404(
+    api: httpx.AsyncClient, gen_world: GenWorld, demo_defs: str
+) -> None:
+    _made, scan_id = await _scanned(gen_world)
+    fix = (await _fix(api, gen_world, scan_id)).json()["fix"]
+    bharat = "owner@bharat.test"
+    assert (await _fix(api, gen_world, scan_id, email=bharat)).status_code == 404
+    got = await api.get(
+        f"/api/v1/listing-health/fixes/{fix['id']}", headers=_read(gen_world, bharat)
+    )
+    assert got.status_code == 404
+
+
+@pytest.mark.endpoint("listing_health_scans_fix", case="missing_auth")
+@pytest.mark.endpoint("listing_health_fixes_get", case="missing_auth")
+async def test_missing_auth(api: httpx.AsyncClient) -> None:
+    response = await api.post(
+        f"/api/v1/listing-health/scans/{uuid.uuid4()}/fix", headers={"Idempotency-Key": "k-1"}
+    )
+    assert response.status_code == 401
+    assert (await api.get(f"/api/v1/listing-health/fixes/{uuid.uuid4()}")).status_code == 401
+
+
+@pytest.mark.endpoint("listing_health_scans_fix", case="invalid_token", variant="expired")
+@pytest.mark.endpoint("listing_health_scans_fix", case="invalid_token", variant="bad_signature")
+@pytest.mark.endpoint("listing_health_scans_fix", case="invalid_token", variant="wrong_typ")
+@pytest.mark.endpoint("listing_health_fixes_get", case="invalid_token", variant="expired")
+@pytest.mark.endpoint("listing_health_fixes_get", case="invalid_token", variant="bad_signature")
+@pytest.mark.endpoint("listing_health_fixes_get", case="invalid_token", variant="wrong_typ")
+@pytest.mark.parametrize("variant", ["expired", "bad_signature", "wrong_typ"])
+async def test_invalid_token(api: httpx.AsyncClient, gen_world: GenWorld, variant: str) -> None:
+    shim = types.SimpleNamespace(world=gen_world, tenant=gen_world.tenant)
+    headers = bad_token(shim, variant)  # type: ignore[arg-type]
+    response = await api.post(
+        f"/api/v1/listing-health/scans/{uuid.uuid4()}/fix",
+        headers={**headers, "Idempotency-Key": "k-2"},
+    )
+    assert response.status_code == 401
+    got = await api.get(f"/api/v1/listing-health/fixes/{uuid.uuid4()}", headers=headers)
+    assert got.status_code == 401
+
+
+@pytest.mark.endpoint("listing_health_fixes_get", case="validation")
+async def test_bad_fix_id_is_422(api: httpx.AsyncClient, gen_world: GenWorld) -> None:
+    got = await api.get("/api/v1/listing-health/fixes/not-a-uuid", headers=_read(gen_world))
+    assert got.status_code == 422
+
+
+@pytest.mark.parametrize(("value", "pilot"), [("off", ""), ("pilot", "")])
+async def test_switch_off_is_501_with_no_fix(
+    api: httpx.AsyncClient,
+    gen_world: GenWorld,
+    demo_defs: str,
+    monkeypatch: pytest.MonkeyPatch,
+    value: str,
+    pilot: str,
+) -> None:
+    made, scan_id = await _scanned(gen_world)
+    switch(monkeypatch, value, pilot or str(uuid.uuid4()))
+    response = await _fix(api, gen_world, scan_id)
+    assert response.status_code == 501
+    assert _fixes(gen_world, made.listing_id) == 0

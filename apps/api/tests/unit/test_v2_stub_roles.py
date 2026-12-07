@@ -36,7 +36,7 @@ def client(v1_app: FastAPI) -> Iterator[TestClient]:
 def test_the_listing_health_stubs() -> None:
     # the shared list the 5xx-sensitive DB suites skip is exactly the stubs on the surface
     assert {o.op_id for o in STUBS} == V2_STUB_OPS
-    assert len(V2_STUB_OPS) == 4  # v2-3 built the scan request and history
+    assert len(V2_STUB_OPS) == 2  # v2-3 built the scans, v2-5 the fix request and read
 
 
 @pytest.mark.parametrize(("op", "role"), CASES, ids=[f"{o.op_id}-{r}" for o, r in CASES])
