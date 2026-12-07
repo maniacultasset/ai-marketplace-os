@@ -1,0 +1,117 @@
+"""v2-5 T36 (AC18; fix, read and verify clauses): fixes across tenants, as `app_rw` through
+`tenant_uow` on `mos_iso`. Tenant B never reads, moves, drafts or verifies A's fix; a fix request
+naming A's scan under B is 404 with no row and no job; A's fix cannot be drafted onto B's version
+(the composite foreign keys). The adopt and bulk clauses are Week 2's."""
+
+from __future__ import annotations
+
+import uuid
+from datetime import UTC, datetime
+from typing import Any
+
+import pytest
+from tests.integration import factories as f
+from tests.integration.ops_support import TenantSeed, seed_tenant
+
+from .conftest import Conn
+
+pytestmark = pytest.mark.tenant_isolation
+AT = datetime(2026, 12, 7, 9, 0, tzinfo=UTC)
+
+
+@pytest.fixture
+def two(clean_tenants: None, admin_conn: Conn) -> tuple[TenantSeed, TenantSeed, dict[str, Any]]:
+    a, b = seed_tenant(admin_conn), seed_tenant(admin_conn)
+    t = a.tenant_id
+    scan = f.health_scan(
+        admin_conn, t, listing_id=a.listing_id, listing_version_id=a.version_id,
+        status="succeeded", engine_version="e", checks_version=1, band="needs_work",
+        coverage="0.5", confidence="medium", input_digest=bytes(32),
+        report={"issues": []},
+    )  # fmt: skip
+    fix = f.optimization_version(admin_conn, t, a.listing_id, a.version_id, scan)
+    return a, b, {"scan": scan, "fix": fix}
+
+
+async def test_iso_fix_reads_and_writes_never_cross_tenants(
+    iso_settings: None, two: tuple[TenantSeed, TenantSeed, dict[str, Any]], admin_conn: Conn
+) -> None:
+    from app.repositories.uow import tenant_uow
+
+    a, b, rows = two
+    fix = rows["fix"]
+    async with tenant_uow(a.tenant_id) as uow:
+        assert await uow.optimization_versions.get(fix) is not None
+        assert await uow.optimization_versions.open_for_listing(a.listing_id) is not None
+    async with tenant_uow(b.tenant_id) as uow:
+        repo = uow.optimization_versions
+        assert await repo.get(fix) is None
+        assert await repo.open_for_listing(a.listing_id) is None
+        assert await repo.page(listing_id=a.listing_id) == ([], False)
+        assert not await repo.move(fix, from_states=["proposed"], to="rejected", at=AT)
+        assert not await repo.set_after(fix, b.version_id, bytes(32), None)
+        assert not await repo.set_verify_scan(fix, rows["scan"])
+        assert await uow.health_scans.live_for_fix(fix) is None
+        # the batched fix-list reads (fix round 1, F5) see none of A's rows
+        assert await uow.health_scans.scores([rows["scan"]]) == {}
+        assert await uow.listing_issues.keys_with_code([a.listing_id], "FIX_VERIFY_FAILED") == []
+        assert await uow.listing_versions.get_many([a.version_id]) == {}
+    state = admin_conn.execute(
+        "SELECT state, after_version_id FROM optimization_versions WHERE id = %s", [fix]
+    ).fetchone()
+    assert state == ("proposed", None)
+
+
+async def test_iso_hooks_under_b_never_move_as_fix(
+    iso_settings: None, two: tuple[TenantSeed, TenantSeed, dict[str, Any]], admin_conn: Conn
+) -> None:
+    from app.repositories.uow import tenant_uow
+    from app.services.listing_health import fixes, verify
+
+    a, b, rows = two
+    async with tenant_uow(b.tenant_id) as uow:
+        for hook in (fixes.on_approved, fixes.on_rejected, fixes.on_published):
+            assert await hook(uow, a.listing_id, a.version_id) is False
+        await verify.on_verify_scan_terminal(uow, rows["fix"], None, AT)
+        assert await verify.on_sync(
+            uow, listing_id=a.listing_id, account_id=a.account_id, marketplace="amazon",
+            items=[], now=AT,
+        ) == set()  # fmt: skip
+    state = admin_conn.execute(
+        "SELECT state FROM optimization_versions WHERE id = %s", [rows["fix"]]
+    ).fetchone()
+    assert state == ("proposed",)
+
+
+async def test_iso_fix_request_naming_as_scan_under_b_is_404(
+    iso_settings: None, two: tuple[TenantSeed, TenantSeed, dict[str, Any]], admin_conn: Conn
+) -> None:
+    from app.core.errors import NotFoundError
+    from app.core.rbac import Principal
+    from app.repositories.uow import tenant_uow
+    from app.services.health_fix_requests import request_fix
+
+    _a, b, rows = two
+    principal = Principal(b.user_id, b.tenant_id, "owner", "owner@b.example", "jti")
+    with pytest.raises(NotFoundError):
+        async with tenant_uow(b.tenant_id, user_id=b.user_id) as uow:
+            await request_fix(uow, principal, f"k-{uuid.uuid4()}", rows["scan"], None)
+    for table in ("optimization_versions", "job_runs"):
+        found = admin_conn.execute(
+            f"SELECT count(*) FROM {table} WHERE tenant_id = %s",  # noqa: S608
+            [b.tenant_id],
+        ).fetchone()
+        assert found == (0,), table
+
+
+async def test_iso_as_fix_cannot_be_drafted_onto_bs_version(
+    iso_settings: None, two: tuple[TenantSeed, TenantSeed, dict[str, Any]]
+) -> None:
+    from app.core.errors import DomainError
+    from app.repositories.uow import tenant_uow
+    from sqlalchemy.exc import DBAPIError
+
+    a, b, rows = two
+    with pytest.raises((DomainError, DBAPIError)):
+        async with tenant_uow(a.tenant_id) as uow:
+            await uow.optimization_versions.set_after(rows["fix"], b.version_id, bytes(32), None)

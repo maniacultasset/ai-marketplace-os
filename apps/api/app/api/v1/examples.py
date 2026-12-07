@@ -1934,6 +1934,7 @@ SUCCESS_EXAMPLES: Final[Mapping[str, Any]] = MappingProxyType(
             "created": True,
         },
         "listing_health_fixes_get": _FIX,
+        "listing_health_fixes_list": {"data": [_FIX], "page": _PAGE_END},
         # v2-2: bulk listing
         "imports_draft": _DRAFT_ACCEPTED,
         "listings_generate_batch": {**_DRAFT_ACCEPTED, "item_count": 2},

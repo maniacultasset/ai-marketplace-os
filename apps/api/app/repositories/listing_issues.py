@@ -495,10 +495,13 @@ class ListingIssueRepository(TenantScopedRepository[ListingIssue]):
         *,
         field_paths: Sequence[str] | None = None,
         channel: Literal["live", "preview"] = "live",
+        key_like: str | None = None,
     ) -> int:
         """Close this listing's open rows of `source` whose key is absent (module docstring).
         SI11 (CP-D4): only rows of `channel`: a preview row (key ending `|preview`) closes only by
-        a later preview, a live row never by a preview."""
+        a later preview, a live row never by a preview. v2-5 (CR5e, B7): `key_like` limits the
+        close to keys matching that LIKE pattern (the health mirror closes only its `check:`
+        rows, never a fix's verify row)."""
         self._own_session()
         if field_paths is not None and not field_paths:
             return 0
@@ -514,6 +517,8 @@ class ListingIssueRepository(TenantScopedRepository[ListingIssue]):
             stmt = stmt.where(ListingIssue.dedupe_key.not_in(list(keep_keys)))
         if field_paths is not None:
             stmt = stmt.where(ListingIssue.field_path.in_(list(field_paths)))
+        if key_like is not None:
+            stmt = stmt.where(ListingIssue.dedupe_key.like(key_like))
         is_preview = ListingIssue.dedupe_key.like(PREVIEW_KEY_LIKE)
         stmt = stmt.where(is_preview if channel == "preview" else not_(is_preview))
         stmt = self._scoped_write(
@@ -541,6 +546,21 @@ class ListingIssueRepository(TenantScopedRepository[ListingIssue]):
             .with_only_columns(ListingIssue.field_path, ListingIssue.error_code)
         )
         return {(str(f), str(c)) for f, c in (await self.db.execute(stmt)).all()}
+
+    async def keys_with_code(
+        self, listing_ids: Sequence[uuid.UUID], code: str
+    ) -> builtins.list[str]:
+        """The dedupe keys of every row (open or closed) of `code` on these listings, one query
+        (v2-5: which fixes wrote their `FIX_VERIFY_FAILED` warning)."""
+        wanted = sorted(set(listing_ids))
+        if not wanted:
+            return []
+        stmt = (
+            self._select()
+            .where(ListingIssue.listing_id.in_(wanted), ListingIssue.error_code == code)
+            .with_only_columns(ListingIssue.dedupe_key)
+        )
+        return [str(k) for k in (await self.db.execute(stmt)).scalars()]
 
     async def open_row(self, listing_id: uuid.UUID, key: str) -> ListingIssue | None:
         """The listing's open row with this key (`li_one_open`: at most one)."""

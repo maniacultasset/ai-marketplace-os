@@ -317,3 +317,44 @@ def test_scores_follow_the_tl_formulas() -> None:
     t = next(d for d in report.dimensions if d.dimension == "T")
     # (85*15 + 40*15 + 100*10 + 100*10) / 50
     assert t.score == Decimal("77.5")
+
+
+def test_a_title_the_stub_fix_rewrote_clears_its_targeted_issue() -> None:
+    """v2-5 fix round 1 (F2/F7): a title ending with the stub `propose_fix` suffix no longer
+    carries the golden T03 "missing fit" issue (the one the stub fix targets), so the stub alone
+    can verify a fix live. Every other issue, the checks, the score and the band are unchanged."""
+    from mkos_pipeline.fix import SUFFIX
+
+    assert stub.FIXED_TITLE_SUFFIX == SUFFIX
+    plain = _run(_raw_request())
+    raw = _raw_request()
+    raw["listing"]["title"] = f"{raw['listing']['title']}{SUFFIX}"
+    fixed = _run(raw)
+    assert [i.issue_key for i in plain.issues if "T03" in i.check_ids] == ["t03:title_missing_fit"]
+    assert [i.issue_key for i in fixed.issues] == [
+        i.issue_key for i in plain.issues if "T03" not in i.check_ids
+    ]
+    assert (fixed.score, fixed.band, fixed.hard_gates) == (
+        plain.score,
+        plain.band,
+        plain.hard_gates,
+    )
+    assert _checks(fixed) == _checks(plain)
+
+
+def test_the_suffix_only_counts_at_the_end_of_the_title() -> None:
+    from mkos_pipeline.fix import SUFFIX
+
+    raw = _raw_request()
+    raw["listing"]["title"] = f"{SUFFIX.strip()} {raw['listing']['title']}"
+    assert any("T03" in i.check_ids for i in _run(raw).issues)
+
+
+def test_the_suffix_is_independent_of_the_weak_title_marker() -> None:
+    from mkos_pipeline.fix import SUFFIX
+
+    raw = _titled("[weak-title]")
+    raw["listing"]["title"] = f"{raw['listing']['title']}{SUFFIX}"
+    report = _run(raw)
+    assert [i.issue_key for i in report.issues if i.issue_key.endswith(":weak_title")]
+    assert not [i for i in report.issues if "T03" in i.check_ids]

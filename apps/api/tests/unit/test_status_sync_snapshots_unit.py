@@ -59,6 +59,16 @@ class _Item:
     item_role: str
 
 
+class _NoListings:
+    """v2-5: the fix-verify hook reads the listing first; none here, so it records nothing."""
+
+    async def get(self, listing_id: object) -> None:
+        return None
+
+
+_NO_LISTINGS = _NoListings()
+
+
 class _Listings:
     async def get(self, listing_id: uuid.UUID) -> _Listing:
         assert listing_id == LISTING
@@ -189,7 +199,7 @@ async def _run(w: World, tenant: uuid.UUID = TENANT) -> Any:
     )
     outcome = await worker.run_listing_status_sync(ctx)
     assert outcome.persist is not None
-    uow = type("PersistUow", (), {"session": _Session(w.log)})()
+    uow = type("PersistUow", (), {"session": _Session(w.log), "listings": _NO_LISTINGS})()
     await outcome.persist(uow)
     return outcome
 
@@ -374,5 +384,7 @@ async def test_the_v1_flush_error_is_not_swallowed(
     outcome = await worker.run_listing_status_sync(ctx)
     assert outcome.persist is not None
     with pytest.raises(DataError):
-        await outcome.persist(type("PersistUow", (), {"session": _Boom(world.log)})())
+        await outcome.persist(
+            type("PersistUow", (), {"session": _Boom(world.log), "listings": _NO_LISTINGS})()
+        )
     assert world.recorded == []

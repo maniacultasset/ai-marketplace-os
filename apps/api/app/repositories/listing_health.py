@@ -8,7 +8,10 @@ issues, v2-5 fixes).
 - `HealthScanRepository`: `add_finished`, the scan row's one write (an INSERT ... ON CONFLICT (id)
   DO NOTHING, so a replayed job writes nothing new), and `get`.
 - `HealthCheckResultRepository.add_many`, `HealthIssueRepository.add_many`.
-- `OptimizationVersionRepository.get`.
+- `OptimizationVersionRepository.get`; v2-5 (T10) adds the fix writes: `add_proposed`,
+  `set_after`, `move`, `set_verify_scan` (each one guarded `UPDATE ... RETURNING id` that answers
+  whether it wrote; the `optimization_versions_guard` trigger is the second line), and the reads
+  `open_for_listing`, `by_after_version`, `page`. Only this class issues an UPDATE here.
 
 v2-3 (T10) adds the scan service's reads. A scan has no row while it is queued or running (the
 row is inserted once, when its job ends), so its live state is read from `job_runs` (kind
@@ -36,10 +39,12 @@ from decimal import Decimal
 from typing import Any, Final, NoReturn
 from uuid import UUID
 
-from sqlalchemy import and_, func, insert, null, or_
+from sqlalchemy import and_, func, insert, null, or_, update
 from sqlalchemy.dialects.postgresql import insert as pg_insert
+from sqlalchemy.exc import IntegrityError
 
 from app.db.guard import TENANT_INFO_KEY, CrossTenantQueryError
+from app.db.integrity import to_conflict
 from app.db.models.listing_health import (
     HealthCheckResult,
     HealthIssue,
@@ -51,6 +56,8 @@ from app.db.models.ops import JobRun
 from app.repositories.base import TenantScopedRepository
 
 __all__ = [
+    "FIX_STATES",
+    "OPEN_FIX_STATES",
     "SCAN_ENTITY",
     "SCAN_REASONS",
     "SCAN_STATUSES",
@@ -69,6 +76,18 @@ SCAN_STATUSES: Final = frozenset({"succeeded", "unavailable", "failed"})
 # the `job_runs.entity_type` of a scan job (its `entity_id` is the pre-drawn scan id)
 SCAN_ENTITY: Final = "health_scan"
 SCAN_KIND: Final = "health_scan"
+# the `ck_optimization_versions_state` values (0042/09) and the time column each state stamps
+FIX_STATES: Final = frozenset(
+    {"proposed", "approved", "rejected", "published", "verified_live", "verify_failed"}
+)
+OPEN_FIX_STATES: Final = ("proposed", "approved", "published")
+FIX_STAMPS: Final = {
+    "approved": "approved_at",
+    "published": "published_at",
+    "verified_live": "verified_at",
+    "verify_failed": "verified_at",
+}
+DIGEST_BYTES: Final = 32
 LIVE_JOB: Final = ("queued", "running")
 
 
@@ -132,6 +151,22 @@ class ListingSnapshotRepository(TenantScopedRepository[ListingSnapshot]):
 
     async def get(self, snapshot_id: UUID) -> ListingSnapshot | None:
         return await self.get_by_id(_uuid("snapshot_id", snapshot_id))
+
+    async def latest_before(
+        self, account_id: UUID, seller_sku: str, at: datetime
+    ) -> ListingSnapshot | None:
+        """v2-5 T30: the SKU's newest row fetched before `at` (the read before a fix's publish)."""
+        stmt = (
+            self._select()
+            .where(
+                ListingSnapshot.marketplace_account_id == _uuid("account_id", account_id),
+                ListingSnapshot.seller_sku == seller_sku,
+                ListingSnapshot.fetched_at < at,
+            )
+            .order_by(ListingSnapshot.fetched_at.desc(), ListingSnapshot.id.desc())
+            .limit(1)
+        )
+        return (await self.db.execute(stmt)).scalar_one_or_none()
 
     async def latest_for_listing(self, listing_id: UUID) -> ListingSnapshot | None:
         """v2-3 B6: the newest snapshot of one Kuinn listing, or None."""
@@ -282,6 +317,18 @@ class HealthScanRepository(TenantScopedRepository[HealthScan]):
     async def get(self, scan_id: UUID) -> HealthScan | None:
         return await self.get_by_id(_uuid("scan_id", scan_id))
 
+    async def scores(self, scan_ids: Sequence[UUID | None]) -> dict[UUID, Any]:
+        """Each stored scan's score, one query (v2-5: the fix reads); a missing scan is absent."""
+        wanted = sorted({s for s in scan_ids if isinstance(s, UUID)})
+        if not wanted:
+            return {}
+        stmt = (
+            self._select()
+            .where(HealthScan.id.in_(wanted))
+            .with_only_columns(HealthScan.id, HealthScan.score)
+        )
+        return {row[0]: row[1] for row in (await self.db.execute(stmt)).all()}
+
     def _jobs(self) -> Any:
         return _Jobs(self.db, self.tenant_id)._select()
 
@@ -302,6 +349,22 @@ class HealthScanRepository(TenantScopedRepository[HealthScan]):
                 JobRun.payload_json["snapshot_id"].astext == str(_uuid("snapshot_id", snapshot_id)),
             )
         stmt = stmt.order_by(JobRun.queued_at, JobRun.id).limit(1)
+        job = (await self.db.execute(stmt)).scalar_one_or_none()
+        return None if job is None else job.entity_id
+
+    async def live_for_fix(self, fix_id: UUID) -> UUID | None:
+        """v2-5 T30: the scan id of a fix's live verify scan job (payload `fix_id`), or None.
+        Callers take `lock_entity(f"fix_verify:{fix_id}")` first, in the same transaction."""
+        stmt = (
+            self._jobs()
+            .where(
+                JobRun.kind == SCAN_KIND,
+                JobRun.status.in_(LIVE_JOB),
+                JobRun.payload_json["fix_id"].astext == str(_uuid("fix_id", fix_id)),
+            )
+            .order_by(JobRun.queued_at, JobRun.id)
+            .limit(1)
+        )
         job = (await self.db.execute(stmt)).scalar_one_or_none()
         return None if job is None else job.entity_id
 
@@ -470,3 +533,139 @@ class OptimizationVersionRepository(TenantScopedRepository[OptimizationVersion])
 
     async def get(self, fix_id: UUID) -> OptimizationVersion | None:
         return await self.get_by_id(_uuid("fix_id", fix_id))
+
+    async def add_proposed(
+        self,
+        listing_id: UUID,
+        before_version_id: UUID,
+        before_digest: bytes,
+        before_scan_id: UUID,
+    ) -> UUID:
+        """A new `proposed` fix; a second open fix of the listing is 409 `LISTING_BUSY`
+        (`uq_optimization_versions_open`)."""
+        if not isinstance(before_digest, bytes) or len(before_digest) != DIGEST_BYTES:
+            raise ValueError("before_digest must be 32 bytes")
+        row = OptimizationVersion(
+            listing_id=_uuid("listing_id", listing_id),
+            before_version_id=_uuid("before_version_id", before_version_id),
+            before_digest=before_digest,
+            before_scan_id=_uuid("before_scan_id", before_scan_id),
+        )
+        return (await self.add(row)).id
+
+    async def _write(self, fix_id: UUID, where: Sequence[Any], values: dict[str, Any]) -> bool:
+        stmt = self._scoped_write(
+            update(OptimizationVersion)
+            .where(
+                OptimizationVersion.id == _uuid("fix_id", fix_id),
+                self._tenant_criterion(include_platform=False),
+                *where,
+            )
+            .values(**values)
+            .returning(OptimizationVersion.id)
+        )
+        try:
+            result = await self.db.execute(stmt)
+        except IntegrityError as exc:
+            raise to_conflict(exc) from exc
+        return result.first() is not None
+
+    async def set_after(
+        self,
+        fix_id: UUID,
+        after_version_id: UUID,
+        after_digest: bytes,
+        after_scan_id: UUID | None,
+    ) -> bool:
+        """Link the drafted version, once: only a `proposed` fix with no after-version."""
+        if not isinstance(after_digest, bytes) or len(after_digest) != DIGEST_BYTES:
+            raise ValueError("after_digest must be 32 bytes")
+        return await self._write(
+            fix_id,
+            [
+                OptimizationVersion.state == "proposed",
+                OptimizationVersion.after_version_id.is_(None),
+            ],
+            {
+                "after_version_id": _uuid("after_version_id", after_version_id),
+                "after_digest": after_digest,
+                "after_scan_id": (
+                    None if after_scan_id is None else _uuid("after_scan_id", after_scan_id)
+                ),
+            },
+        )
+
+    async def move(
+        self, fix_id: UUID, *, from_states: Sequence[str], to: str, at: datetime
+    ) -> bool:
+        """`from_states -> to`, stamping `to`'s time column; False when the fix is in no state of
+        `from_states` (nothing written)."""
+        if to not in FIX_STATES or not from_states or set(from_states) - FIX_STATES:
+            raise ValueError("unknown fix state")
+        values: dict[str, Any] = {"state": to}
+        stamp = FIX_STAMPS.get(to)
+        if stamp is not None:
+            values[stamp] = at
+        return await self._write(
+            fix_id, [OptimizationVersion.state.in_(builtins.list(from_states))], values
+        )
+
+    async def set_verify_scan(self, fix_id: UUID, scan_id: UUID) -> bool:
+        """Name the verify scan of a `published` fix."""
+        return await self._write(
+            fix_id,
+            [OptimizationVersion.state == "published"],
+            {"verify_scan_id": _uuid("scan_id", scan_id)},
+        )
+
+    async def open_for_listing(
+        self, listing_id: UUID, *, for_update: bool = False
+    ) -> OptimizationVersion | None:
+        """The listing's open fix (`proposed`, `approved` or `published`), if any."""
+        stmt = self._select().where(
+            OptimizationVersion.listing_id == _uuid("listing_id", listing_id),
+            OptimizationVersion.state.in_(OPEN_FIX_STATES),
+        )
+        if for_update:
+            stmt = stmt.with_for_update()
+        return (await self.db.execute(stmt)).scalar_one_or_none()
+
+    async def by_after_version(self, version_id: UUID) -> OptimizationVersion | None:
+        """The fix whose drafted version this is (newest first; a version is one fix's)."""
+        stmt = (
+            self._select()
+            .where(OptimizationVersion.after_version_id == _uuid("version_id", version_id))
+            .order_by(OptimizationVersion.proposed_at.desc(), OptimizationVersion.id.desc())
+            .limit(1)
+        )
+        return (await self.db.execute(stmt)).scalar_one_or_none()
+
+    async def page(
+        self,
+        *,
+        listing_id: UUID | None = None,
+        state: str | None = None,
+        after: tuple[datetime, UUID] | None = None,
+        limit: int = 50,
+    ) -> tuple[builtins.list[OptimizationVersion], bool]:
+        """Fixes, newest first, keyset `(proposed_at, id)`; `(rows, has_more)`."""
+        stmt = self._select()
+        if listing_id is not None:
+            stmt = stmt.where(OptimizationVersion.listing_id == _uuid("listing_id", listing_id))
+        if state is not None:
+            if state not in FIX_STATES:
+                raise ValueError("unknown fix state")
+            stmt = stmt.where(OptimizationVersion.state == state)
+        if after is not None:
+            at, last = after
+            stmt = stmt.where(
+                or_(
+                    OptimizationVersion.proposed_at < at,
+                    and_(OptimizationVersion.proposed_at == at, OptimizationVersion.id < last),
+                )
+            )
+        stmt = stmt.order_by(
+            OptimizationVersion.proposed_at.desc(), OptimizationVersion.id.desc()
+        ).limit(limit + 1)
+        rows = builtins.list((await self.db.execute(stmt)).scalars())
+        return rows[:limit], len(rows) > limit

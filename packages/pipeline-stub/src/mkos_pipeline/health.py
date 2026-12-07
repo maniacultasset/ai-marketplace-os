@@ -22,6 +22,12 @@ Title markers drive the backend's edge cases:
   (T02, else T01), the judge's "the title reads weakly" with no V1 code behind it;
 - `[raise]`: raises.
 
+A title ending with the stub `propose_fix` suffix (`FIXED_TITLE_SUFFIX`, " - stub fix") is a title
+the stub fix rewrote: the golden issues on the checks that fix targets (`FIXED_TITLE_CHECKS`, the
+T03 "missing fit" issue) are left out, so a stub verify scan of a fix the marketplace shows can end
+`verified_live` (v2-5). The checks, scores and band are unchanged; every other title gets the
+golden issues as before.
+
 `agent_runs` stays empty until the `health` agent and `evaluate` trigger exist (v2-0 PR-C).
 `LAST_REQUEST` keeps the last request so tests can assert what the backend sent.
 """
@@ -56,6 +62,8 @@ STALE_AFTER: Final = timedelta(hours=24)
 STALE_CHECKS: Final = ("C01", "C02")
 HARD_GATE_MARKER_CHECK: Final = "T06"
 WEAK_TITLE_CHECKS: Final = ("T02", "T01")
+FIXED_TITLE_SUFFIX: Final = " - stub fix"  # `mkos_pipeline.fix.SUFFIX`
+FIXED_TITLE_CHECKS: Final = frozenset({"T03"})
 NOT_APPLICABLE_MARKER_CHECK: Final = "K06"
 UNTEMPLATED_JUDGE_SCORE: Final = 75
 UNTEMPLATED_CODE_SCORE: Final = 80
@@ -307,10 +315,12 @@ async def evaluate_listing(request: EvaluateRequest, credentials: ModelCredentia
 
     gates = [c for c in request.checks if c.hard_gate and results[c.check_id].status == "fail"]
     hard_gates = [c.check_id for c in gates]
+    fixed = title.rstrip().endswith(FIXED_TITLE_SUFFIX.strip())
     kept = [
         issue
         for issue in template.issues
-        if all(
+        if not (fixed and FIXED_TITLE_CHECKS & set(issue.check_ids))
+        and all(
             cid in results and results[cid].result == "score" and results[cid].status != "pass"
             for cid in issue.check_ids
         )

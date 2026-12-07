@@ -196,6 +196,7 @@ FROZEN: tuple[tuple[str, str, str], ...] = (
     ("listing_health_snapshots_list", "GET", "/listing-health/snapshots"),
     ("listing_health_snapshots_adopt", "POST", "/listing-health/snapshots/{snapshot_id}/adopt"),
     ("listing_health_fixes_get", "GET", "/listing-health/fixes/{fix_id}"),
+    ("listing_health_fixes_list", "GET", "/listing-health/fixes"),
     # v2-2 (143 + 4): bulk listing
     ("imports_sheet_read", "POST", "/imports/sheet-read"),
     ("imports_draft", "POST", "/imports/{import_id}/draft"),
@@ -551,8 +552,8 @@ def test_operation_count() -> None:
     # G1 adds the grouped Inbox read and the answer for many products; G2 the two sheet photo
     # retries and the link dismiss
     # v2-0 adds the seven Listing Health ops (final shapes; 501 until their owner steps)
-    # v2-2 adds the XLSX sheet read, the two bulk drafts and the batch read
-    assert len(OPS) == 147
+    # v2-5 adds the fix list; v2-2 adds the XLSX sheet read, the two bulk drafts and the batch read
+    assert len(OPS) == 148
 
 
 def test_error_codes_per_d2() -> None:
@@ -637,6 +638,16 @@ def test_error_codes_per_d2() -> None:
         "invites_join": (E.INVALID_STATUS_TRANSITION,),
         "admin_tenants_activate": (E.INVALID_STATUS_TRANSITION,),
         "admin_tenants_extend_trial": (E.INVALID_STATUS_TRANSITION,),
+        # v2-5: a fix needs a current scan of a Kuinn listing with no other open fix
+        "listing_health_scans_fix": (
+            E.IDEMPOTENCY_KEY_REUSED,
+            E.STALE_VERSION,
+            E.LISTING_NOT_IN_KUINN,
+            E.LISTING_BUSY,
+            E.LISTING_PAUSED,
+            E.LISTING_ARCHIVED,
+            E.INVALID_STATUS_TRANSITION,
+        ),
     }
     # SI10: generate and regenerate also answer a daily cap (429) and the platform AI pause (503)
     ai_admission = {

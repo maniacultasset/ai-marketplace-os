@@ -44,6 +44,7 @@ from app.db.guard import CrossTenantQueryError
 from app.repositories.listings import DbNow
 from app.repositories.uow import TenantUnitOfWork, tenant_uow
 from app.services import listing_snapshots
+from app.services.listing_health import verify as verify_fix
 from app.services.status_sync import ItemRead
 from app.services.status_sync_outcome import apply_sync
 from app.workers.errors import JobFailed, RetryableJobError
@@ -158,12 +159,23 @@ async def _record_snapshots(
     await uow.session.flush()
     try:
         async with uow.session.begin_nested():
+            # v2-5 T30: a published fix's SKU is recorded by the verify hook instead (forced,
+            # origin `fix_verify`), so each SKU has one row per sync
+            mine = await verify_fix.on_sync(
+                uow,
+                listing_id=listing_id,
+                account_id=account_id,
+                marketplace=marketplace,
+                items=items,
+                now=fetched_at,
+            )
+            rest = [item for item in items if item[0].seller_sku not in mine]
             counts = await listing_snapshots.record(
                 uow,
                 account_id=account_id,
                 marketplace=marketplace,
                 origin="status_sync",
-                items=items,
+                items=rest,
                 now=fetched_at,
             )
     except CrossTenantQueryError:

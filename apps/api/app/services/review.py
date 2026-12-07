@@ -73,6 +73,8 @@ from app.services.budget import (
 from app.services.generation import enqueue_generate
 from app.services.generation_context import previous_listing
 from app.services.image_gate import evaluate_image_gate
+from app.services.listing_health.fixes import on_approved as on_fix_approved
+from app.services.listing_health.fixes import on_rejected as on_fix_rejected
 from app.services.listings import current_pins
 from app.services.maker_checker import (
     ApproveBlock,
@@ -414,6 +416,9 @@ async def _approve_one(ctx: _Ctx, listing: Any, item: ReviewItem) -> ItemOutcome
         facts_digest=digest,
         request_id=current_request_id(),
     )
+    # v2-5 T22: a listing-health fix of this version is approved with it (the fix guard needs
+    # the version's approval first); one indexed read when there is none
+    await on_fix_approved(uow, listing.id, version.id)
     from_status = listing.status
     moved = await uow.listings.move(
         listing,
@@ -472,6 +477,7 @@ async def _reject_one(ctx: _Ctx, listing: Any, item: ReviewItem) -> ItemOutcome:
         regeneration_job_id=job_id,
         request_id=current_request_id(),
     )
+    await on_fix_rejected(uow, listing.id, item.version_id)  # v2-5 T22
     if job_id is None:
         moved = await uow.listings.move(
             listing, to="blocked", event="reject", reason=REJECTED, actor=actor

@@ -13,6 +13,13 @@ itself (the string `off` is truthy).
   snapshots' scans).
 - `GET /listing-health/scans/{scan_id}`: one scan; a queued or running scan comes from its job,
   a finished one from its row (`report` when `succeeded`, `error_code` when `failed`).
+v2-5 (M5-02) builds the fix request and the fix read, behind the same switch:
+- `POST /listing-health/scans/{scan_id}/fix` (202, Idempotency-Key): a fix of a Kuinn listing's
+  scan; 404 an unknown or foreign scan; 409 `LISTING_NOT_IN_KUINN`, `STALE_VERSION`,
+  `LISTING_BUSY` and the V1 listing refusals; 422 an unknown issue key or nothing to fix; 429/503
+  the AI admission.
+- `GET /listing-health/fixes/{fix_id}`: one fix; 404 an unknown or foreign fix.
+- `GET /listing-health/fixes`: fixes, newest first, by `listing_id` and `state`.
 Routes import no `sqlalchemy` or `app.db`; domain errors render through the shared handlers."""
 
 from __future__ import annotations
@@ -27,7 +34,11 @@ from app.api.errors import ApiError, NotImplementedYet
 from app.api.pagination import PageInfo, PageParams, encode_cursor
 from app.api.v1.deps import IdempotencyKey, get_current_principal
 from app.api.v1.schemas.listing_health import (
+    HealthFixAcceptedOut,
     HealthFixIn,
+    HealthFixOut,
+    HealthFixPage,
+    HealthFixState,
     HealthScanBatchOut,
     HealthScanCreateIn,
     HealthScanOut,
@@ -38,6 +49,7 @@ from app.api.v1.surface import OPS, route, stub
 from app.core.config import get_settings
 from app.core.flags import v2_feature_on
 from app.core.rbac import Principal
+from app.services import health_fix_requests as fixes
 from app.services import health_scan_requests as scans
 from app.services.budget import BudgetExceededError, CreditPausedError
 from app.services.listing_health.scans import ScanTargetIn
@@ -119,14 +131,32 @@ async def listing_health_scans_get(scan_id: UUID, principal: CurrentPrincipal) -
 
 
 @route(router, OPS["listing_health_scans_fix"])
-@stub
 async def listing_health_scans_fix(
     scan_id: UUID,
     idempotency_key: IdempotencyKey,
+    principal: CurrentPrincipal,
+    request: Request,
     body: Annotated[HealthFixIn | None, Body()] = None,
-) -> NoReturn:
-    """Fix a scan's issues; a human approves every change (v2-5)."""
-    raise NotImplementedYet("listing_health_scans_fix")
+) -> HealthFixAcceptedOut:
+    """Fix a scan's issues (v2-5). Kuinn rewrites only the fields the chosen issues name (no
+    body: every critical, high and medium issue) into a new version, which a second person
+    approves before anything is published; an issue only the seller can answer becomes a
+    question. 202 names the fix (`proposed`; null when only questions were asked), the questions
+    and the skipped issues. Poll `GET /listing-health/fixes/{fix_id}`."""
+    _gate(principal, "listing_health_scans_fix")
+    keys = None if body is None else body.issue_keys
+    try:
+        out = await fixes.accept_fix(principal, idempotency_key, request.url.path, scan_id, keys)
+    except BudgetExceededError as exc:
+        raise ApiError(
+            429,
+            ErrorCode.BUDGET_EXCEEDED,
+            exc.message,
+            headers={"Retry-After": str(exc.retry_after_s)},
+        ) from None
+    except CreditPausedError as exc:
+        raise ApiError(503, exc.code, exc.message) from None
+    return HealthFixAcceptedOut.model_validate(out)
 
 
 @route(router, OPS["listing_health_snapshots_list"])
@@ -146,7 +176,28 @@ async def listing_health_snapshots_adopt(
 
 
 @route(router, OPS["listing_health_fixes_get"])
-@stub
-async def listing_health_fixes_get(fix_id: UUID) -> NoReturn:
-    """One fix and its before, after and verify scores (v2-5)."""
-    raise NotImplementedYet("listing_health_fixes_get")
+async def listing_health_fixes_get(fix_id: UUID, principal: CurrentPrincipal) -> HealthFixOut:
+    """One fix: its state (`proposed`, `approved`, `rejected`, `published`, `verified_live` or
+    `verify_failed`), its versions, and its before, after and verify scores (v2-5)."""
+    _gate(principal, "listing_health_fixes_get")
+    return HealthFixOut.model_validate(await fixes.get_fix(principal, fix_id))
+
+
+@route(router, OPS["listing_health_fixes_list"])
+async def listing_health_fixes_list(
+    principal: CurrentPrincipal,
+    page: Annotated[PageParams, Depends()],
+    listing_id: Annotated[UUID | None, Query()] = None,
+    state: Annotated[HealthFixState | None, Query()] = None,
+) -> HealthFixPage:
+    """Fixes, newest first, of one listing (`listing_id`) and in one state (`state`) when
+    given (v2-5)."""
+    _gate(principal, "listing_health_fixes_list")
+    rows, more = await fixes.page_fixes(
+        principal, listing_id=listing_id, state=state, after=page.after, limit=page.limit
+    )
+    data = [HealthFixOut.model_validate(r) for r in rows]
+    cursor = encode_cursor(data[-1].proposed_at, data[-1].id) if more and data else None
+    return HealthFixPage(
+        data=data, page=PageInfo(next_cursor=cursor, has_more=more, limit=page.limit)
+    )

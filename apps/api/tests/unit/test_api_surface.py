@@ -264,6 +264,7 @@ def test_list_ops_are_the_page_models() -> None:
         # v2-0: the Listing Health scan history and snapshot list
         "listing_health_scans_list",
         "listing_health_snapshots_list",
+        "listing_health_fixes_list",
     }
 
 

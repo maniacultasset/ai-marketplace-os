@@ -59,6 +59,8 @@ MIRROR_REASONS: Final = frozenset({"manual", "bulk"})
 SEVERITY: Final = MappingProxyType({"critical": "error", "high": "warning"})
 NOT_MIRRORED_CHECKS: Final = frozenset({"C01"})
 MESSAGE_MAX: Final = 200
+# the keys a scan's mirror owns (`mirror_key`); a fix's verify row is `...|fix:<id>` (v2-5)
+CHECK_KEYS_LIKE: Final = f"{MIRROR_SOURCE}|%|check:%"
 MIRROR_CODE: Final[Mapping[str, ErrorCode]] = MappingProxyType(
     {
         "T06": ErrorCode.UNSUPPORTED_CLAIM,
@@ -183,5 +185,8 @@ async def apply_mirror(
 
     if not plan.applies:
         return {}
-    _result, ids = await sync_rows(uow, listing, MIRROR_SOURCE, plan.rows, cause="revalidated")
+    # B7 (v2-5 CR5e): a scan closes only its own `check:` rows, never a fix's verify row
+    _result, ids = await sync_rows(
+        uow, listing, MIRROR_SOURCE, plan.rows, cause="revalidated", close_like=CHECK_KEYS_LIKE
+    )
     return {issue_key: ids[key] for issue_key, key in plan.link.items() if key in ids}

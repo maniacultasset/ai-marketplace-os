@@ -42,6 +42,7 @@ HealthScanReason = Literal["creation_gate", "manual", "bulk", "monitor", "fix_ve
 HealthFixState = Literal[
     "proposed", "approved", "rejected", "published", "verified_live", "verify_failed"
 ]
+HealthFixVerifyFailedReason = Literal["not_live", "superseded"]
 HealthFixSkipReason = Literal["locked", "not_fixable", "below_threshold", "over_cap"]
 SnapshotOrigin = Literal["status_sync", "catalog_import", "monitor", "fix_verify"]
 SnapshotStatus = Literal["BUYABLE", "DISCOVERABLE"]
@@ -159,6 +160,18 @@ class HealthFixOut(WireModel):
     approved_at: AwareDatetime | None = None
     published_at: AwareDatetime | None = None
     verified_at: AwareDatetime | None = None
+    verify_failed_reason: HealthFixVerifyFailedReason | None = Field(
+        default=None,
+        description=(
+            "Set only when `state` is `verify_failed`: `not_live` when the marketplace did not"
+            " show the fix in its window (an Inbox warning is open for it); `superseded` when a"
+            " later edit was approved and published over it (not a marketplace failure)."
+        ),
+    )
+
+
+class HealthFixPage(Page[HealthFixOut]):
+    pass
 
 
 class HealthFixAsk(WireModel):

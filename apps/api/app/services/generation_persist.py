@@ -66,6 +66,7 @@ from app.services.image_gate import image_issue_report
 from app.services.issue_questions import QUESTION_MOVE, open_questions, reconcile_tasks
 from app.services.issues import record_auto_fixes, sync_issues
 from app.services.keyword_reasons import refresh_keyword_reasons
+from app.services.listing_health.fixes import reconcile as reconcile_fix
 from app.services.photo_facts import PhotoDecision, PhotoSet
 from app.services.photo_facts_store import apply_photo_decision
 from app.services.photo_views import listing_findings
@@ -127,6 +128,9 @@ class PersistPlan:
     # client feedback 14 (0033): why the job ran and the paths it could change (None: whole)
     run_reason: str | None = None
     run_scope: tuple[str, ...] | None = None
+    # v2-5 (PLAN D23): a health fix built on the published version while a rejected fix's
+    # version is current names its base as the parent (None: the old current version)
+    parent_version_id: uuid.UUID | None = None
 
 
 def _run(
@@ -325,7 +329,7 @@ def make_persist(plan: PersistPlan) -> Any:
                 ],
                 generated_by_user_id=plan.created_by,
                 origin=plan.origin or ("regeneration" if regeneration else "generation"),
-                parent_version_id=listing.current_version_id,
+                parent_version_id=plan.parent_version_id or listing.current_version_id,
                 changed_paths=plan.changed_paths,
                 locale=content.locale,
                 rules_version=plan.pins.rules_version,
@@ -403,6 +407,9 @@ def make_persist(plan: PersistPlan) -> Any:
             actor=JobActor(plan.job_id),
             current_version_id=version.id,
         )
+        # v2-5 T23 (CD9): a drafted fix whose version is no longer current is superseded (an
+        # in-flight fix, this job's own included, has no version yet and is left alone)
+        await reconcile_fix(uow, moved)
         for issue_id, action in plan.closes:  # SI11 T15: the refusals the fix version answers
             if plan.close_resolution == "ai_correction":  # `resolved` (ck_listing_issues_resolved)
                 await uow.listing_issues.close_open(issue_id, "ai_correction")

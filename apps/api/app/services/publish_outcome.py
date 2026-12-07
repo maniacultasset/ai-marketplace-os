@@ -49,6 +49,7 @@ from app.repositories.listings import DbNow, JobActor, ListingRepository
 from app.repositories.submissions import NewFieldResult
 from app.repositories.uow import TenantUnitOfWork, repositories_on
 from app.services.issues import adapter_source, sync_issues
+from app.services.listing_health.fixes import on_published as on_fix_published
 from app.services.publish_ledger import Decision
 from app.workers.registry import Outcome
 
@@ -229,6 +230,8 @@ async def apply_decision(uow: TenantUnitOfWork, ctx: AttemptCtx, decision: Decis
         critical_keys=await uow.product_facts.critical_keys(),
     )
     await _move(uow, ctx, listing, decision, states)
+    if decision.outcome == "accepted":  # v2-5 T27 (CD6): a fix is published only when accepted
+        await on_fix_published(uow, ctx.listing_id, ctx.version_id)
     await _open_task(uow, ctx, listing, decision)
     log.info(
         "publish.resolved",

@@ -65,6 +65,23 @@ class AutoFixPayload(_Payload):
     feedback: tuple[str, ...] = Field(default=(), max_length=5)
 
 
+class HealthFixPayload(_Payload):
+    """v2-5 T18: a person's listing-health fix, a `listing_generate` job with `mode health_fix`.
+    `run_listing_generate` routes it to `run_health_fix` before any reservation (the body
+    reserves its own), so it never reaches the whole regenerate. `fix_id` names the
+    `optimization_versions` row the job drafts; `base_version_id` is the version the fix is built
+    on. An older worker reads an unknown mode as a whole regenerate: the dispatch must ship
+    before the API enqueues one (the rollout guard refuses a payload whose fix row is gone)."""
+
+    listing_id: UUID
+    mode: Literal["health_fix"] = "health_fix"
+    base_version_id: UUID
+    fix_id: UUID
+    scan_id: UUID
+    issue_keys: tuple[str, ...] = Field(min_length=1, max_length=50)
+    target_fields: tuple[str, ...] = Field(min_length=1, max_length=MAX_TARGET_FIELDS)
+
+
 # V2 (0042, v2-5 CR2): `health_fix`, a proposed listing-health fix's model call
 RunReason = Literal[
     "generate", "regenerate", "section_regenerate", "answers_applied", "resolution", "health_fix"

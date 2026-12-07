@@ -188,6 +188,10 @@ IMPLEMENTED: frozenset[str] = frozenset(
         "listing_health_scans_create",
         "listing_health_scans_list",
         "listing_health_scans_get",
+        # v2-5 (M5-02): the fix request, the fix read and the fix list
+        "listing_health_scans_fix",
+        "listing_health_fixes_get",
+        "listing_health_fixes_list",
         "imports_sheet_read",  # v2-2
         "imports_draft",  # v2-2
         "listings_generate_batch",  # v2-2
