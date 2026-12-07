@@ -184,7 +184,7 @@ wait_listing() {
 # generation; sets $product, $listing_id and $version once the generation and its dry run settled.
 generated() {
   local ident="${2:-\"identifier_exemption\": true}" job
-  call POST "$api/products" "$operator" "" "{\"sku\": \"$1\", \"title\": \"E2E Gaps Kurta Set\", \"category\": \"$category\", \"mrp\": \"1499.00\", \"selling_price\": \"999.00\", \"gender\": \"women\", \"attributes\": {\"color\": \"blue\", \"fabric_type\": \"cotton\"}, \"size_chart\": $PHOTO_VIEWS_CHART, $ident}"
+  call POST "$api/products" "$operator" "" "{\"sku\": \"$1\", \"title\": \"E2E Gaps Kurta Set\", \"category\": \"$category\", \"mrp\": \"1499.00\", \"selling_price\": \"999.00\", \"gender\": \"women\", \"attributes\": {\"color\": \"blue\", \"fabric_type\": \"cotton\", \"style\": \"Straight\"}, \"size_chart\": $PHOTO_VIEWS_CHART, $ident}"
   expect 201
   product="$(json 'b["id"]')"
   photo_views_upload "$api" "$operator" "$product" "e2e-gap-img-$1" "$work" || fail "the photo checklist is not met"

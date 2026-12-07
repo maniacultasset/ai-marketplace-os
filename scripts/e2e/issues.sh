@@ -173,8 +173,10 @@ json 'b["status"] == "needs_review"' >/dev/null
 step issues_one_open_warning
 call GET "/issues?listing_id=$warn_listing" "$operator"
 expect 200
-json 'len(b["data"]) == 1 and b["data"][0]["severity"] == "warning" and b["data"][0]["status"] == "open"' >/dev/null
-warning="$(json 'b["data"][0]["id"]')"
+# the stub's one rules-engine warning; the Amazon schema check (#218) may add its own seller-fact
+# warnings (package size and weight), which this script does not act on
+json '[(i["severity"], i["status"]) for i in b["data"] if i["source"] == "rules_engine"] == [("warning", "open")]' >/dev/null
+warning="$(json '[i for i in b["data"] if i["source"] == "rules_engine"][0]["id"]')"
 
 step login_acme_reviewer
 reviewer="$(login reviewer@acme.test)"
@@ -203,8 +205,9 @@ json 'b["status"] == "blocked"' >/dev/null
 step error_issue_open
 call GET "/issues?listing_id=$blocked_listing" "$reviewer"
 expect 200
-json 'len(b["data"]) >= 1 and all(r["severity"] == "error" for r in b["data"])' >/dev/null
-error_issue="$(json 'b["data"][0]["id"]')"
+# the stub's rules-engine errors (the schema check's seller-fact warnings may sit beside them)
+json 'len([r for r in b["data"] if r["source"] == "rules_engine"]) >= 1 and all(r["severity"] == "error" for r in b["data"] if r["source"] == "rules_engine")' >/dev/null
+error_issue="$(json '[r for r in b["data"] if r["source"] == "rules_engine"][0]["id"]')"
 
 step operator_dismiss_403
 call POST "/issues/$error_issue/dismiss" "$operator" "e2e-issues-op-$run"
