@@ -41,6 +41,7 @@ from __future__ import annotations
 
 import asyncio
 import uuid
+from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from decimal import Decimal
@@ -72,7 +73,7 @@ from app.services.listing_health import report_fields as rf
 from app.services.listing_health.builder import build_draft_health_listing
 from app.services.listing_health.findings import FindingSet, draft_findings
 from app.services.listing_health.fix_apply import apply_changes, changed_paths, content_digest
-from app.services.listing_health.fix_trust import check_fix
+from app.services.listing_health.fix_trust import check_fix, touches
 from app.services.listing_health.store import ScanTarget, input_digest, store_report
 from app.services.listing_health.trust import check_report, stamp_health_record
 from app.services.rules_loader import RuleLoadError, load_rules
@@ -126,6 +127,12 @@ async def _base_ok(uow: TenantUnitOfWork, listing: Any, base_id: uuid.UUID) -> b
         return False
     fix = await uow.optimization_versions.by_after_version(listing.current_version_id)
     return fix is not None and fix.state == "rejected"
+
+
+def move_for(blocking_fields: Sequence[str], paths: Sequence[str]) -> Any:
+    """D15: `blocked` only when a blocking rules item lies on a changed path (an item of a
+    changed list, or a list one of whose items changed, counts), else `needs_review`."""
+    return BLOCKED if any(touches(f, paths) for f in blocking_fields) else NEEDS_REVIEW
 
 
 async def _load(ctx: JobContext, payload: HealthFixPayload) -> _Loaded:
@@ -382,8 +389,7 @@ async def run_health_fix(ctx: JobContext) -> Outcome:
     # 6. re-check; blocked only on a changed path (D15)
     family = loaded.family
     rules_report = recheck(merged, loaded.rules, for_rules(family[0]), rejections=loaded.rejections)
-    on_changed = any(covered(item.field, paths) for item in rules_report.blocking)
-    move = BLOCKED if on_changed else NEEDS_REVIEW
+    move = move_for([item.field for item in rules_report.blocking], paths)
     version_id = uuid.uuid4()
     # 7. re-score the unsaved version
     score = await _rescore(ctx, loaded, merged, version_id, rules_report, credentials)

@@ -16,6 +16,7 @@ merged listing are checked when the merged `CanonicalListing` validates (the job
 from __future__ import annotations
 
 import unicodedata
+from collections.abc import Iterable
 from dataclasses import dataclass
 from typing import Final
 
@@ -25,7 +26,16 @@ from mkos_schemas.listing import CanonicalListing
 from app.services.listing_health import report_fields as rf
 from app.services.sections import covered
 
-__all__ = ["FIX_AGENT", "FIX_TRIGGER", "TrustVerdict", "check_fix", "normalised", "value_at"]
+__all__ = [
+    "FIX_AGENT",
+    "FIX_TRIGGER",
+    "TrustVerdict",
+    "check_fix",
+    "normalised",
+    "overlaps",
+    "touches",
+    "value_at",
+]
 
 FIX_AGENT: Final = "health"  # B13: v2-0 shipped AgentName `health`
 FIX_TRIGGER: Final = "correct"
@@ -36,6 +46,18 @@ _BULLETS: Final = "content.bullets["
 class TrustVerdict:
     ok: bool
     reason: str | None = None
+
+
+def overlaps(a: str, b: str) -> bool:
+    """Whether two field paths name the same field or one holds the other (a list target and
+    one of its items, an `attributes` map and one key): the engine may rewrite an item under a
+    list target (`path_covers`), so a check on either side still applies."""
+    return covered(a, (b,)) or covered(b, (a,))
+
+
+def touches(field: str, paths: Iterable[str]) -> bool:
+    """Whether `field` overlaps any of `paths`."""
+    return any(overlaps(field, p) for p in paths)
 
 
 def _bullet_index(path: str) -> int | None:

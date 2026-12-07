@@ -155,3 +155,44 @@ def test_guard_must_fail(monkeypatch: pytest.MonkeyPatch, rule: str, over: dict[
     else:
         monkeypatch.setattr(fix_trust, "FIX_AGENT", "content")
     assert check_fix(bad, REQUEST).ok
+
+
+# ---- fix round 1, F3: the two-way path overlap ----
+
+
+@pytest.mark.parametrize(
+    ("a", "b", "want"),
+    [
+        ("content.bullets", "content.bullets[1]", True),
+        ("content.bullets[1]", "content.bullets", True),
+        ("content.bullets[1]", "content.bullets[1]", True),
+        ("content.bullets[1]", "content.bullets[2]", False),
+        ("content.title", "content.bullets", False),
+        ("attributes", "attributes.fabric_type", True),
+        ("content.bullet", "content.bullets", False),
+    ],
+)
+def test_overlaps(a: str, b: str, want: bool) -> None:
+    from app.services.listing_health.fix_trust import overlaps
+
+    assert overlaps(a, b) is want
+
+
+def test_a_blocking_item_on_a_list_blocks_an_item_change() -> None:
+    """D15: a blocking rules item on `content.bullets` lies on a changed `content.bullets[1]`."""
+    from app.services.listing_health.fix_trust import touches
+
+    assert touches("content.bullets", ("content.bullets[1]",))
+    assert touches("content.bullets[1]", ("content.bullets",))
+    assert not touches("content.title", ("content.bullets[1]",))
+
+
+def test_the_fix_job_blocks_on_a_list_item_under_a_blocking_list() -> None:
+    """D15 at the job: a blocking item on `content.bullets` with `content.bullets[1]` changed
+    blocks the version; a blocking item elsewhere leaves it in review."""
+    from app.services.generation_result import BLOCKED, NEEDS_REVIEW
+    from app.workers.health_fix_job import move_for
+
+    assert move_for(["content.bullets"], ["content.bullets[1]"]) is BLOCKED
+    assert move_for(["content.bullets[1]"], ["content.bullets"]) is BLOCKED
+    assert move_for(["content.title"], ["content.bullets[1]"]) is NEEDS_REVIEW

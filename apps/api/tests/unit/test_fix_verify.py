@@ -158,3 +158,30 @@ def test_property_identical_title_matches(title: str) -> None:
         update={"content": LISTING.content.model_copy(update={"title": title})}
     )
     assert verify_match(["content.title"], listing, _content(listing)).matched == ("content.title",)
+
+
+# ---- fix round 1, F3: a list target and one of its items are the same field ----
+
+
+def test_an_item_change_under_a_list_target_keeps_the_target_check() -> None:
+    """CD4: the fix rewrote `content.bullets[1]`; S02's target is the whole `content.bullets`
+    (CHECK_TARGETS), so S02 is still a target check and its open issue fails the verify."""
+    from app.services.listing_health.verify import target_checks
+
+    rows = [(None, ("S02",)), ("content.title", ("T03",))]
+    targets = target_checks(rows, ("content.bullets[1]",))
+    assert targets == {"S02"}
+    assert not verify_outcome(_report([_issue("S02", "medium")]), targets, [])
+
+
+def test_a_list_change_under_an_item_target_keeps_the_target_check() -> None:
+    from app.services.listing_health.verify import target_checks
+
+    assert target_checks([("content.bullets[0]", ("S03",))], ("content.bullets",)) == {"S03"}
+
+
+def test_an_unrelated_item_is_not_a_target() -> None:
+    from app.services.listing_health.verify import target_checks
+
+    assert target_checks([("content.title", ("T03",))], ("content.bullets[1]",)) == set()
+    assert target_checks([("content.bullets[2]", ("S03",))], ("content.bullets[1]",)) == set()

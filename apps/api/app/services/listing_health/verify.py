@@ -44,6 +44,7 @@ from app.repositories.jobs import EnqueueSpec
 from app.repositories.listing_issues import NewIssue
 from app.repositories.uow import TenantUnitOfWork
 from app.services.listing_health import report_fields as rf
+from app.services.listing_health.fix_trust import touches
 from app.services.listing_health.mirror import MIRROR_SOURCE
 
 log = get_logger(__name__)
@@ -56,6 +57,7 @@ __all__ = [
     "on_sync",
     "on_verify_scan_terminal",
     "request_system_scan",
+    "target_checks",
     "verify_decision",
     "verify_failed_key",
     "verify_match",
@@ -250,22 +252,25 @@ async def request_system_scan(
     return scan_id
 
 
-async def _target_checks(uow: TenantUnitOfWork, fix: Any, changed: Sequence[str]) -> set[str]:
-    """CD4: the before-scan's issues whose fix field (else any check) is a changed path."""
+def target_checks(
+    issues: Iterable[tuple[str | None, Sequence[str]]], changed: Sequence[str]
+) -> set[str]:
+    """CD4: the check ids of the before-scan's issues (`(fix field, check ids)`) whose fix field
+    (else any target of its checks) overlaps a changed path: an item rewritten under a list
+    target, or a whole list under an item target, is the same field (`overlaps`)."""
     from app.services.listing_health.fix_routes import CHECK_TARGETS
 
-    rows = await uow.health_issues.for_scan(fix.before_scan_id)
     out: set[str] = set()
-    for row in rows:
-        target = rf.stored_fix_field(row.fix)
-        paths = (
-            (target,)
-            if target
-            else tuple(p for c in row.check_ids for p in CHECK_TARGETS.get(c, ()))
-        )
-        if any(p in changed for p in paths):
-            out.update(row.check_ids)
+    for target, checks in issues:
+        paths = (target,) if target else tuple(p for c in checks for p in CHECK_TARGETS.get(c, ()))
+        if any(touches(p, changed) for p in paths):
+            out.update(checks)
     return out
+
+
+async def _target_checks(uow: TenantUnitOfWork, fix: Any, changed: Sequence[str]) -> set[str]:
+    rows = await uow.health_issues.for_scan(fix.before_scan_id)
+    return target_checks(((rf.stored_fix_field(r.fix), tuple(r.check_ids)) for r in rows), changed)
 
 
 async def _changed(uow: TenantUnitOfWork, fix: Any) -> tuple[str, ...]:
