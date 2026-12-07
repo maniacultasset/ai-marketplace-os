@@ -43,6 +43,9 @@ class ErrorCode(StrEnum):
     # --- adapter ---
     CATEGORY_NOT_MAPPED = "CATEGORY_NOT_MAPPED"
 
+    # --- health (3.0.0, V2) ---
+    CONTENT_DRIFT = "CONTENT_DRIFT"
+
     COMPLIANCE_DECLARATION_MISSING = "COMPLIANCE_DECLARATION_MISSING"
 
     # --- facts ---
@@ -73,6 +76,9 @@ class ErrorCode(StrEnum):
 
     FIELD_TOO_SHORT = "FIELD_TOO_SHORT"
 
+    # --- health (3.0.0, V2) ---
+    FIX_VERIFY_FAILED = "FIX_VERIFY_FAILED"
+
     # --- summary ---
     GENERATION_FAILED = "GENERATION_FAILED"
 
@@ -82,6 +88,11 @@ class ErrorCode(StrEnum):
     HEADER_MISSING_COLUMN = "HEADER_MISSING_COLUMN"
 
     HEADER_UNKNOWN_COLUMN = "HEADER_UNKNOWN_COLUMN"
+
+    # --- health (3.0.0, V2) ---
+    HEALTH_CONTENT_WEAK = "HEALTH_CONTENT_WEAK"
+
+    HEALTH_SCORE_DROP = "HEALTH_SCORE_DROP"
 
     # --- adapter ---
     IDENTIFIER_DUPLICATE = "IDENTIFIER_DUPLICATE"
@@ -123,6 +134,15 @@ class ErrorCode(StrEnum):
     LISTING_BUSY = "LISTING_BUSY"
 
     LISTING_PAUSED = "LISTING_PAUSED"
+
+    # --- health (3.0.0, V2) ---
+    LISTING_NOT_BUYABLE = "LISTING_NOT_BUYABLE"
+
+    LISTING_NOT_IN_KUINN = "LISTING_NOT_IN_KUINN"
+
+    LISTING_SUPPRESSED = "LISTING_SUPPRESSED"
+
+    # --- api ---
 
     MAKER_CHECKER_VIOLATION = "MAKER_CHECKER_VIOLATION"
 
@@ -266,6 +286,7 @@ def _meta() -> dict[ErrorCode, CodeMeta]:
         ErrorCode.BYTE_BUDGET_EXCEEDED: CodeMeta(ErrorClass.CONTENT_ERROR, RetryClass.AI_CORRECT),
         ErrorCode.CATEGORY_MISMATCH: CodeMeta(ErrorClass.CATEGORY_MISMATCH, RetryClass.USER_ACTION),
         ErrorCode.CATEGORY_NOT_MAPPED: CodeMeta(None, RetryClass.SYSTEM_FAILURE),
+        ErrorCode.CONTENT_DRIFT: CodeMeta(ErrorClass.CONTENT_ERROR, RetryClass.AI_CORRECT),
         ErrorCode.COMPLIANCE_DECLARATION_MISSING: CodeMeta(
             ErrorClass.COMPLIANCE_ERROR, RetryClass.USER_ACTION
         ),
@@ -284,12 +305,17 @@ def _meta() -> dict[ErrorCode, CodeMeta]:
         ErrorCode.FACT_SOURCE_FORBIDDEN: CodeMeta(ErrorClass.INVALID_VALUE, RetryClass.USER_ACTION),
         ErrorCode.FIELD_TOO_LONG: CodeMeta(ErrorClass.CONTENT_ERROR, RetryClass.AI_CORRECT),
         ErrorCode.FIELD_TOO_SHORT: CodeMeta(ErrorClass.CONTENT_ERROR, RetryClass.AI_CORRECT),
+        ErrorCode.FIX_VERIFY_FAILED: CodeMeta(
+            ErrorClass.MARKETPLACE_TECHNICAL, RetryClass.AI_CORRECT
+        ),
         ErrorCode.GENERATION_FAILED: CodeMeta(None, RetryClass.USER_ACTION),
         ErrorCode.HEADER_DUPLICATE_COLUMN: CodeMeta(
             ErrorClass.INVALID_VALUE, RetryClass.USER_ACTION
         ),
         ErrorCode.HEADER_MISSING_COLUMN: CodeMeta(ErrorClass.MISSING_DATA, RetryClass.USER_ACTION),
         ErrorCode.HEADER_UNKNOWN_COLUMN: CodeMeta(ErrorClass.INVALID_VALUE, RetryClass.USER_ACTION),
+        ErrorCode.HEALTH_CONTENT_WEAK: CodeMeta(ErrorClass.CONTENT_ERROR, RetryClass.AI_CORRECT),
+        ErrorCode.HEALTH_SCORE_DROP: CodeMeta(ErrorClass.CONTENT_ERROR, RetryClass.AI_CORRECT),
         ErrorCode.IDENTIFIER_DUPLICATE: CodeMeta(
             ErrorClass.IDENTIFIER_ERROR, RetryClass.USER_ACTION
         ),
@@ -310,7 +336,10 @@ def _meta() -> dict[ErrorCode, CodeMeta]:
         ErrorCode.LAST_OWNER_REQUIRED: CodeMeta(None, RetryClass.USER_ACTION),
         ErrorCode.LISTING_ARCHIVED: CodeMeta(None, RetryClass.USER_ACTION),
         ErrorCode.LISTING_BUSY: CodeMeta(None, RetryClass.USER_ACTION),
+        ErrorCode.LISTING_NOT_BUYABLE: CodeMeta(ErrorClass.COMPLIANCE_ERROR, RetryClass.AI_CORRECT),
+        ErrorCode.LISTING_NOT_IN_KUINN: CodeMeta(None, RetryClass.USER_ACTION),
         ErrorCode.LISTING_PAUSED: CodeMeta(None, RetryClass.USER_ACTION),
+        ErrorCode.LISTING_SUPPRESSED: CodeMeta(ErrorClass.COMPLIANCE_ERROR, RetryClass.AI_CORRECT),
         ErrorCode.MAKER_CHECKER_VIOLATION: CodeMeta(None, RetryClass.USER_ACTION),
         ErrorCode.MARKETPLACE_ACCOUNT_CONFLICT: CodeMeta(None, RetryClass.USER_ACTION),
         ErrorCode.MARKETPLACE_UNAVAILABLE: CodeMeta(

@@ -52,13 +52,26 @@ def golden_stems(directory: Path) -> set[str]:
 
 
 def test_no_orphan_fixtures() -> None:
+    # `<Model>.<variant>.json` is a second golden fixture of an exported model (3.0.0:
+    # `HealthReport.critical`); its base name must still be a model.
     names = golden_stems(FIXTURES)
     expected = {m.__name__ for m in MODELS}
-    assert names == expected
+    assert {name for name in names if "." not in name} == expected
+    assert {name.split(".")[0] for name in names} == expected
+
+
+def test_variant_fixtures_round_trip() -> None:
+    by_name = {m.__name__: m for m in MODELS}
+    variants = sorted(name for name in golden_stems(FIXTURES) if "." in name)
+    assert variants == ["HealthReport.critical"]
+    for name in variants:
+        raw = json.loads((FIXTURES / f"{name}.json").read_text(encoding="utf-8"))
+        obj = by_name[name.split(".")[0]].model_validate(raw)
+        assert obj.model_dump(by_alias=True, mode="json") == raw
 
 
 def test_every_module_with_models_is_covered() -> None:
-    assert len(MODELS) == 30  # V1.1: the photo read on upload payloads
+    assert len(MODELS) == 34  # 3.0.0: the four listing health payloads
 
 
 def test_fixtures_hold_no_secrets() -> None:
