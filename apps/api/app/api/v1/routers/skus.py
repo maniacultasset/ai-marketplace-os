@@ -7,6 +7,7 @@ from __future__ import annotations
 from typing import Annotated
 
 from fastapi import APIRouter, Depends, Query, Request
+from pydantic import AfterValidator
 
 from app.api.v1.deps import IdempotencyKey, get_current_principal
 from app.api.v1.schemas.skus import (
@@ -23,8 +24,20 @@ from app.services import sku_help
 router = APIRouter()
 CurrentPrincipal = Annotated[Principal, Depends(get_current_principal)]
 # a NUL can never be stored (PostgreSQL text), so it is refused here rather than at the query
+
+
+def _no_bom(value: str) -> str:
+    """The `Sku` type refuses U+FEFF (ECMA-262 `\\s` covers it, pydantic's Rust regex does not), so
+    the query does too: a 422 here, never a 500 when the response is built."""
+    if "\ufeff" in value:
+        raise ValueError("SKU must not contain whitespace.")
+    return value
+
+
 SkuQuery = Annotated[
-    str, Query(pattern=r"^[^\]\s\x00]{1,64}$", max_length=64, examples=["ACME-KUR-0007"])
+    str,
+    Query(pattern=r"^[^\]\s\x00]{1,64}$", max_length=64, examples=["ACME-KUR-0007"]),
+    AfterValidator(_no_bom),
 ]
 
 
