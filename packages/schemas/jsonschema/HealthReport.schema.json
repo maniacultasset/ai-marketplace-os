@@ -10,7 +10,8 @@
             "image",
             "correction",
             "embedding",
-            "quality"
+            "quality",
+            "health"
           ],
           "title": "Agent Name",
           "type": "string"
@@ -181,7 +182,8 @@
             "generate",
             "correct",
             "embed",
-            "vision"
+            "vision",
+            "evaluate"
           ],
           "title": "Trigger",
           "type": "string"
@@ -685,7 +687,9 @@
         "ai_model",
         "amazon_adapter",
         "flipkart_adapter",
-        "system"
+        "system",
+        "health",
+        "monitor"
       ],
       "title": "ErrorSource",
       "type": "string"

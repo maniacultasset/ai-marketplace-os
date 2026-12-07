@@ -23,9 +23,31 @@ def test_worker_settings_literal() -> None:
         settings.APP_POOL_MAX,
         settings.QUEUE_POOL_MAX,
     ) == (4, 2, 8, 10, 2, 30, 10, 5)
-    assert settings.QUEUE_CONCURRENCY == (("default", 4), ("publish", 2), ("periodic", 2))
+    assert settings.QUEUE_CONCURRENCY == (
+        ("default", 4),
+        ("publish", 2),
+        ("scan", 1),
+        ("periodic", 2),
+    )
     assert settings.GRACE_S < 10  # inside Cloud Run's 10 s SIGTERM window
     assert settings.WORKER_SERVICE_NAME == "marketplace-os-worker"
+
+
+def test_worker_connection_ledger() -> None:
+    """V2 (CODE-PLAN B9; ADR-0001 ledger, 2026-12-05): one worker process holds the app pool, the
+    procrastinate pool and one LISTEN connection per queue, so 10 + 5 + 4 = 19, and two workers
+    38. The jobs that can run at once (4 + 2 + 1 + 2 = 9) stay below the app pool of 10, so a
+    body never waits for its own process's connection."""
+    from app.db.queue import QUEUES
+
+    per_process = settings.APP_POOL_MAX + settings.QUEUE_POOL_MAX + len(settings.QUEUE_CONCURRENCY)
+    assert per_process == 19
+    assert 2 * per_process == 38
+    jobs = sum(concurrency for _queue, concurrency in settings.QUEUE_CONCURRENCY)
+    assert jobs == 9 < settings.APP_POOL_MAX
+    assert settings.SCAN_CONCURRENCY == 1
+    # every business queue the worker runs is one `defer` accepts
+    assert {q for q, _ in settings.QUEUE_CONCURRENCY} - {settings.PERIODIC_QUEUE} == set(QUEUES)
 
 
 def _fake_python(tmp_path: Path) -> Path:

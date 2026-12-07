@@ -19,8 +19,11 @@ AgentName = Literal[
     "correction",
     "embedding",
     "quality",
+    # V2 (3.0.0): the listing-health engine (`mkos_pipeline.health.evaluate_listing`)
+    "health",
 ]
-Trigger = Literal["generate", "correct", "embed", "vision"]
+# V2 (3.0.0): `evaluate` is a listing-health evaluation run
+Trigger = Literal["generate", "correct", "embed", "vision", "evaluate"]
 
 
 class TokenUsage(WireModel):

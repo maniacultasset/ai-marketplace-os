@@ -157,7 +157,15 @@ export type Severity = "error" | "warning";
  * via the `definition` "ErrorSource".
  */
 export type ErrorSource =
-  "schema" | "rules_engine" | "vision_model" | "ai_model" | "amazon_adapter" | "flipkart_adapter" | "system";
+  | "schema"
+  | "rules_engine"
+  | "vision_model"
+  | "ai_model"
+  | "amazon_adapter"
+  | "flipkart_adapter"
+  | "system"
+  | "health"
+  | "monitor";
 /**
  * This interface was referenced by `MkosContracts`'s JSON-Schema
  * via the `definition` "ImageSlot".
@@ -208,7 +216,14 @@ export type JobState = "queued" | "running" | "succeeded" | "partial" | "failed"
  * via the `definition` "JobKind".
  */
 export type JobKind =
-  "listing_generate" | "listing_publish" | "listing_status_sync" | "bulk_import" | "image_compliance" | "brand_embed";
+  | "listing_generate"
+  | "listing_publish"
+  | "listing_status_sync"
+  | "bulk_import"
+  | "image_compliance"
+  | "brand_embed"
+  | "health_scan"
+  | "monitor_pass";
 /**
  * TRANSIENT progress only — never written to listings.status.
  *
@@ -296,7 +311,7 @@ export interface ErrorItem {
  * via the `definition` "AgentRunRecord".
  */
 export interface AgentRunRecord {
-  agent_name: "content" | "keyword" | "attribute" | "image" | "correction" | "embedding" | "quality";
+  agent_name: "content" | "keyword" | "attribute" | "image" | "correction" | "embedding" | "quality" | "health";
   attempt?: number;
   /**
    * USD as a decimal string with at most 6 decimal places, e.g. '0.000413' (NUMERIC(12,6)). Producers must quantize with Decimal(...).quantize(Decimal('0.000001'), ROUND_HALF_UP) before sending; floats with more digits are rejected, never rounded.
@@ -319,7 +334,7 @@ export interface AgentRunRecord {
   status: "running" | "completed" | "failed" | "timeout";
   tenant_id: string;
   tokens?: TokenUsage;
-  trigger: "generate" | "correct" | "embed" | "vision";
+  trigger: "generate" | "correct" | "embed" | "vision" | "evaluate";
   [k: string]: unknown;
 }
 /**

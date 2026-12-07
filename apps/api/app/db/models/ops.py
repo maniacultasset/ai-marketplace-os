@@ -48,8 +48,9 @@ from app.db.models.tenancy import (
     updated_at_column,
 )
 
-# the job kinds that hold a budget reservation (`app.repositories.budget.RESERVING_KINDS`)
-_RESERVING_SQL = "'listing_generate', 'brand_embed', 'image_compliance'"
+# the job kinds that hold a budget reservation (`app.repositories.budget.RESERVING_KINDS`;
+# 0042 rebuilt both indexes with `health_scan`)
+_RESERVING_SQL = "'listing_generate', 'brand_embed', 'image_compliance', 'health_scan'"
 
 
 class JobRun(TenantScoped, Base):
@@ -104,7 +105,8 @@ class JobRun(TenantScoped, Base):
         ),
         Index(conv("ix_job_runs_recent"), "tenant_id", text("queued_at DESC"), text("id DESC")),
         Index(conv("ix_job_runs_entity"), "tenant_id", "entity_type", "entity_id"),
-        # 0025 (V1 hardening #10): the budget admission's sums over the reserving kinds
+        # 0025 (V1 hardening #10), rebuilt by 0042: the budget admission's sums over the
+        # reserving kinds
         Index(
             conv("ix_job_runs_budget_started_at"),
             "started_at",
