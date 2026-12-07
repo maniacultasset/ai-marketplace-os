@@ -2566,7 +2566,14 @@ to `verified_live` (no targeted check fails at medium or worse, no new hard gate
 `verify_failed`; a suppressed listing, a new marketplace error, or 72 h with the values not live
 is `verify_failed` with one inert `listing_issues` warning (`source health`, code
 `FIX_VERIFY_FAILED`, key `health|<path>|FIX_VERIFY_FAILED|fix:<fix id>`), which a scan's Inbox
-mirror never closes (it closes only `health|…|check:<id>` keys).
+mirror never closes (it closes only `health|…|check:<id>` keys). A `published` fix whose version
+is no longer the listing's `published_version_id` (a later edit was approved and published over it)
+is closed at the next sync or fix request with no live match and no warning: the guard allows only
+`verified_live|verify_failed` after `published`, so it ends `verify_failed`, and the API reads it as
+`verify_failed_reason = superseded` (no `FIX_VERIFY_FAILED` row for the fix) versus `not_live` (the
+row exists). A dedicated `superseded` end state would need a migration. Reads: `GET
+/listing-health/fixes/{id}` and `GET /listing-health/fixes?listing_id=&state=` (keyset
+`(proposed_at, id)` newest first; a page's versions, scan scores and warning keys are one query each).
 
 **Purges (0042/10, 0042/11).** `purge_tenant_order()` deletes `health_check_results`,
 `health_issues`, `optimization_versions`, `health_scans`, `listing_snapshots` ahead of
