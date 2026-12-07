@@ -25,6 +25,9 @@ dev = [
   "import-linter==2.15",
   "mutmut==3.8.0",
   "mypy==2.3.1",
+  # v2-2 (approval A1 as amended, VD answer 19): writes and cross-checks XLSX test fixtures only;
+  # `.importlinter` forbids it under apps/api/app. et-xmlfile comes in as its dependency.
+  "openpyxl==3.1.5",
   "pip-audit==2.10.1",
   "pre-commit==4.6.2",
   "pytest==9.1.1",
@@ -94,6 +97,11 @@ explicit_package_bases = true
 mypy_path = ["apps/api", "packages/schemas/src", "packages/pipeline-stub/src"]
 # Generated revision files (CANON.md:135); mutmut's working copy (`make mutation`, git-ignored).
 exclude = ["^apps/api/alembic/versions/", "^apps/api/mutants/"]
+
+# v2-2 (D8): openpyxl (a test-only dependency) and defusedxml ship no type information.
+[[tool.mypy.overrides]]
+module = ["openpyxl", "openpyxl.*", "defusedxml", "defusedxml.*"]
+ignore_missing_imports = true
 
 [tool.pytest.ini_options]
 testpaths = ["apps/api/tests", "packages/schemas/tests", "packages/pipeline-stub/tests"]
