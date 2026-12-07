@@ -188,6 +188,14 @@ FROZEN: tuple[tuple[str, str, str], ...] = (
     ("products_photo_links_retry", "POST", "/products/{product_id}/photo-links/retry"),
     ("imports_photo_links_retry", "POST", "/imports/{import_id}/photo-links/retry"),
     ("photo_links_dismiss", "DELETE", "/photo-links/{link_id}"),
+    # v2-0 (136 + 7): the Listing Health ops, final shapes, 501 until their owner steps
+    ("listing_health_scans_create", "POST", "/listing-health/scans"),
+    ("listing_health_scans_list", "GET", "/listing-health/scans"),
+    ("listing_health_scans_get", "GET", "/listing-health/scans/{scan_id}"),
+    ("listing_health_scans_fix", "POST", "/listing-health/scans/{scan_id}/fix"),
+    ("listing_health_snapshots_list", "GET", "/listing-health/snapshots"),
+    ("listing_health_snapshots_adopt", "POST", "/listing-health/snapshots/{snapshot_id}/adopt"),
+    ("listing_health_fixes_get", "GET", "/listing-health/fixes/{fix_id}"),
 )
 
 E = ErrorCode
@@ -339,6 +347,9 @@ D9_IDEMPOTENT = {
     "inbox_groups_answer",  # G1
     "products_photo_links_retry",  # G2
     "imports_photo_links_retry",  # G2
+    "listing_health_scans_create",  # v2-0 (v2-3 builds it)
+    "listing_health_scans_fix",  # v2-0 (v2-5 builds it)
+    "listing_health_snapshots_adopt",  # v2-0 (v2-5 builds it)
 }
 
 
@@ -532,7 +543,8 @@ def test_operation_count() -> None:
     # Chrome pass 2 adds the product archive and unarchive
     # G1 adds the grouped Inbox read and the answer for many products; G2 the two sheet photo
     # retries and the link dismiss
-    assert len(OPS) == 136
+    # v2-0 adds the seven Listing Health ops (final shapes; 501 until their owner steps)
+    assert len(OPS) == 143
 
 
 def test_error_codes_per_d2() -> None:
@@ -622,6 +634,8 @@ def test_error_codes_per_d2() -> None:
         "size_chart_read_create",
         "products_category_suggest",  # SI14
         "catalog_category_suggest",  # client feedback 11 Nov
+        "listing_health_scans_create",  # v2-0: a paid judge call per scan (v2-3)
+        "listing_health_scans_fix",  # v2-0: a paid propose_fix call (v2-5)
     }
     for op in OPS.values():
         codes = op.error_codes
@@ -711,7 +725,7 @@ def test_owner_steps_known() -> None:
     allowed = {
         "S10", "S12", "S13", "S14b", "S15", "S16", "S17b", "S18", "S19", "S20", "S21", "S23",
         "ADR-0019", "DPP-1", "ADR-0020", "ADR-0023", "SI1", "SI3", "SI5", "SI7", "SI9", "SI10", "SI11",
-        "SI12", "SI14", "PD1", "FB6", "FB18", "ADR-0032", "G1", "G2",
+        "SI12", "SI14", "PD1", "FB6", "FB18", "ADR-0032", "G1", "G2", "v2-1", "v2-3", "v2-5",
     }  # fmt: skip
     for op in OPS.values():
         assert op.owner_step in allowed, op.op_id

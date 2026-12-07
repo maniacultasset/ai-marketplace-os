@@ -31,6 +31,7 @@ from schemathesis.specs.openapi.checks import (
     response_schema_conformance,
     status_code_conformance,
 )
+from tests.api_requests import V2_STUB_OPS
 from tests.support.dsn import as_app_rw
 from tests.support.rate_limits import reset_rate_limits
 
@@ -41,7 +42,11 @@ pytestmark = pytest.mark.allow_hosts(LOCAL_HOSTS)
 
 BASE_URL: Final = "http://testserver"
 # Ops left out of the run, each with its reason; the list shrinks as later steps land.
-EXCLUDED_OPS: Final[dict[str, str]] = {}
+# v2-0: the Listing Health stubs answer 501 NOT_IMPLEMENTED until their owner steps build them
+# (tests/api_requests.py `V2_STUB_OPS`); nothing else is excluded.
+EXCLUDED_OPS: Final[dict[str, str]] = dict.fromkeys(
+    sorted(V2_STUB_OPS), "a 501 Listing Health stub until its owner step"
+)
 CHECKS: Final = [
     not_a_server_error,
     status_code_conformance,
@@ -123,6 +128,8 @@ def surface(
     monkeypatch.setenv("INBOX_GROUPS_ENABLED", "true")
     # G2: the sheet photo retries answer for real instead of the switched-off 501
     monkeypatch.setenv("SHEET_PHOTOS_ENABLED", "true")
+    # v2-0: Listing Health is on, so the fixture scan read answers instead of the switched-off 501
+    monkeypatch.setenv("LISTING_HEALTH_ENABLED", "on")
     monkeypatch.chdir(tmp_path)
     get_settings.cache_clear()
     get_sessionmaker.cache_clear()
@@ -201,8 +208,9 @@ def test_excluded_ops_are_known() -> None:
 
 
 def test_property_excludes_no_op_and_checks_server_errors() -> None:
-    """S26 T15 (AC 4): every op runs, and a 5xx fails the property."""
-    assert EXCLUDED_OPS == {}
+    """S26 T15 (AC 4): every op runs (but the v2-0 Listing Health stubs), and a 5xx fails the
+    property."""
+    assert set(EXCLUDED_OPS) == V2_STUB_OPS
     assert not_a_server_error in CHECKS
 
 
