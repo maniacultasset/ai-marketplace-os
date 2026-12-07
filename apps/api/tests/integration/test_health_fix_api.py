@@ -110,8 +110,7 @@ def _job_of(world: GenWorld, listing: uuid.UUID) -> uuid.UUID:
 
 
 def clean_title(monkeypatch: pytest.MonkeyPatch) -> None:
-    """The stub's fix with a claim-free title (the golden suggestion says "Organic", which the
-    rules refuse without evidence; that path is `test_a_blocking_item_on_the_fix_blocks_it`)."""
+    """The stub's fix with a plain "Straight Fit" title (the change the scan's issue asks for)."""
     from app.workers import fix_seam
     from mkos_pipeline.fix import propose_fix
 
@@ -131,9 +130,22 @@ def clean_title(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 async def test_a_blocking_item_on_the_fix_blocks_it(
-    api: httpx.AsyncClient, gen_world: GenWorld, demo_defs: str
+    api: httpx.AsyncClient, gen_world: GenWorld, demo_defs: str, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """D15: the golden suggestion carries an unsupported claim on the changed title."""
+    """D15: a rewrite that states an unsupported claim on the changed title (the golden report's
+    suggested title says "Organic") blocks the version."""
+    from app.workers import fix_seam
+    from mkos_pipeline.fix import propose_fix
+
+    async def claim(request: Any, credentials: Any) -> Any:
+        result = await propose_fix(request, credentials)
+        (issue,) = [i for i in request.report.issues if i.issue_key == FIX_KEY]
+        changes = [
+            c.model_copy(update={"after": issue.fix.suggested_value}) for c in result.changes
+        ]
+        return result.model_copy(update={"changes": changes})
+
+    monkeypatch.setattr(fix_seam, "call_propose_fix", claim)
     made, scan_id = await _scanned(gen_world)
     assert (await _fix(api, gen_world, scan_id)).status_code == 202
     await run_job(_job_of(gen_world, made.listing_id))

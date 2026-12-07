@@ -3,9 +3,9 @@
 For each of the request's `target_fields` it rewrites the listing's value and returns one
 `FixChange` (`before` is the request listing's value) and one `FixRequest`:
 
-- `content.title`: the targeted issue's suggested title when one names the title, else the
-  current title; the health markers `[weak-title]` and `[hard-gate]` removed and the whitespace
-  collapsed;
+- `content.title`: the health markers `[weak-title]` and `[hard-gate]` removed and the
+  whitespace collapsed; a title with no marker gets the fixed suffix " - stub fix" (added once).
+  The report's suggested title is not used: it may state a claim the product's facts do not back;
 - `content.bullets`, `content.bullets[<i>]`, `content.description`: the text with the fixed
   suffix " - stub fix" (added once), cut to the field's cap;
 - `keywords.search_terms`, `keywords.hidden_terms`: repeats dropped (case-blind), order kept;
@@ -108,11 +108,14 @@ def _text(value: str, cap: int, *, drop_claim: bool) -> str:
     return text[:cap]
 
 
-def _title(value: str, suggested: str | None) -> str:
-    text = suggested or value
+def _title(value: str) -> str:
+    text = value
     for marker in TITLE_MARKERS:
         text = text.replace(marker, " ")
-    return _collapse(text)[: CAPS["content.title"]]
+    text = _collapse(text)
+    if text == _collapse(value):
+        return _text(value, CAPS["content.title"], drop_claim=False)
+    return text[: CAPS["content.title"]]
 
 
 def _dedupe(terms: list[str]) -> list[str]:
@@ -128,7 +131,7 @@ def _dedupe(terms: list[str]) -> list[str]:
 
 def _rewrite(path: str, before: object, issues: list[HealthIssue], drop_claim: bool) -> object:
     if path == "content.title" and isinstance(before, str):
-        return _title(before, _suggested(issues, path))
+        return _title(before)
     if path == "content.description" and isinstance(before, str):
         return _text(before, CAPS[path], drop_claim=False)
     if path == "content.bullets" and isinstance(before, list):

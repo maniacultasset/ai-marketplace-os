@@ -104,7 +104,7 @@ def test_unicode_title_survives() -> None:
     raw["report"]["issues"] = [{**i, "fix": None} for i in raw["report"]["issues"]]
     raw["listing"]["content"]["title"] = title
     result = _run(ProposeFixRequest.model_validate(raw))
-    assert result.changes[0].after == title
+    assert result.changes[0].after == title + stub.SUFFIX
 
 
 def test_bullets_and_keywords() -> None:
