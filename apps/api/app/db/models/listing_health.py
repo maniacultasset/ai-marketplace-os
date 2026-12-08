@@ -366,6 +366,13 @@ class OptimizationVersion(TenantScoped, Base):
         to_row("optimization_versions", "before_scan_id", "health_scans"),
         to_row("optimization_versions", "after_scan_id", "health_scans"),
         to_row("optimization_versions", "verify_scan_id", "health_scans"),
+        # 0046: the key fix_events references, so an event names its fix's own listing
+        UniqueConstraint(
+            "tenant_id",
+            "id",
+            "listing_id",
+            name=conv("uq_optimization_versions_tenant_id_id_listing_id"),
+        ),
         Index(
             conv("uq_optimization_versions_open"),
             "tenant_id",
@@ -409,7 +416,16 @@ class FixEvent(TenantScoped, Base):
         PrimaryKeyConstraint("id", name=conv("pk_fix_events")),
         anchor("fix_events"),
         tenant_fk("fix_events"),
-        to_row("fix_events", "fix_id", "optimization_versions"),
+        # the fix, on its own listing
+        ForeignKeyConstraint(
+            ["tenant_id", "fix_id", "listing_id"],
+            [
+                "optimization_versions.tenant_id",
+                "optimization_versions.id",
+                "optimization_versions.listing_id",
+            ],
+            name=conv("fk_fix_events_fix_id"),
+        ),
         to_row("fix_events", "listing_id", "listings"),
         ForeignKeyConstraint(
             ["listing_id", "prior_approved_version_id"],

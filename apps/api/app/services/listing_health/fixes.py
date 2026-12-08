@@ -5,8 +5,9 @@ The fix rides V1: its version is a `regeneration` the requester made, so maker-c
 approve gates and the publish path are V1's. These hooks only move the `optimization_versions`
 row along with the version (the guard trigger refuses any other move):
 
-- `on_approved` (in `review._approve_one`, after the version's approval): `proposed -> approved`;
-- `on_rejected` (reject and reject-regenerate): `proposed|approved -> rejected`;
+- `on_approved` (in `review._approve_one`, after the version's approval):
+  `proposed|validated -> approved` (0046: `validated` is a fix that passed its safety checks);
+- `on_rejected` (reject and reject-regenerate): `proposed|validated|approved -> rejected`;
 - `on_published` (in `publish_outcome.apply_decision`, an `accepted` outcome of the fix's
   version only, CD6): `approved -> published`;
 - `on_fix_job_failed` (the generate job's terminal hook): a fix whose job ended without a
@@ -67,7 +68,7 @@ async def on_approved(
     if fix is None or fix.listing_id != listing_id:
         return False
     moved = await uow.optimization_versions.move(
-        fix.id, from_states=["proposed"], to="approved", at=_now(now)
+        fix.id, from_states=["proposed", "validated"], to="approved", at=_now(now)
     )
     if moved:
         log.info("health_fix.approved", fix_id=str(fix.id))
@@ -81,7 +82,7 @@ async def on_rejected(
     if fix is None or fix.listing_id != listing_id:
         return False
     moved = await uow.optimization_versions.move(
-        fix.id, from_states=["proposed", "approved"], to="rejected", at=_now(now)
+        fix.id, from_states=["proposed", "validated", "approved"], to="rejected", at=_now(now)
     )
     if moved:
         log.info("health_fix.rejected", fix_id=str(fix.id))
@@ -133,10 +134,10 @@ async def reconcile(uow: TenantUnitOfWork, listing: Any, *, now: datetime | None
         return
     at = _now(now)
     drafted = fix.after_version_id
-    if fix.state in ("proposed", "approved"):
+    if fix.state in ("proposed", "validated", "approved"):
         superseded = drafted is not None and drafted != listing.current_version_id
         if superseded and await uow.optimization_versions.move(
-            fix.id, from_states=["proposed", "approved"], to="rejected", at=at
+            fix.id, from_states=["proposed", "validated", "approved"], to="rejected", at=at
         ):
             log.info("health_fix.superseded", fix_id=str(fix.id))
         return

@@ -36355,6 +36355,7 @@ PATCH /api/v1/tenants/me added the new `nykaa` enum value to the `error/error_re
 POST /api/v1/skus/suggestion added the new `myntra` enum value to the `error/error_report/errors/items/marketplace/anyOf[subschema #1: Marketplace]/` response property for the response status `default`
 # Week 1 v1.1 migration 0046 (3.0.0, unreleased; pending the user's, the FE and AI leads' OK):
 # HealthFixOut.state gains `validated` (a fix that passed its safety checks, waiting for review).
+# Remove these lines once main carries it.
 GET /api/v1/listing-health/fixes added the new `validated` enum value to the `data/items/state` response property for the response status `200`
 GET /api/v1/listing-health/fixes/{fix_id} added the new `validated` enum value to the `state` response property for the response status `200`
 POST /api/v1/listing-health/scans/{scan_id}/fix added the new `validated` enum value to the `fix/anyOf[subschema #1: HealthFixOut]/state` response property for the response status `202`

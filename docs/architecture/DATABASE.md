@@ -1945,7 +1945,7 @@ This needs a Canon PR (A§25) first. The Day 3–12 targets have slipped; the Te
 | `0034_sku_counters` | **[Feedback 11 Nov]** The tenant table `sku_counters` (`code` `<BRAND>-<CATEGORY>`, `last_value` only ever raised; UNIQUE `(tenant_id, code)`; FORCE RLS on the plain template; no DELETE for app_rw) behind `POST /api/v1/skus/suggestion`, and `purge_tenant_order()` plus `sku_counters`. Expand only, one transaction. The downgrade refuses while a counter exists. Chained on `0029_admin_google_link` | [Feedback] |
 | `0042_v2_listing_health` | **[V2 M1-03]** ONE revision (Appendix B). Step 00 first, in an autocommit block: both `job_runs` budget indexes rebuilt CONCURRENTLY with `health_scan` among the reserving kinds. Then one transaction: the platform tables `evaluation_dimensions`, `evaluation_checks` (versioned by `checks_version`, content immutable, never deleted; `audit_allowlist` gains `evaluation_checks`); the tenant tables `listing_snapshots`, `health_scans` and `health_check_results` (append-only, `listing_health_append_only()`), `health_issues`, `optimization_versions` (forward-only guard), each under the 0005 RLS template with composite tenant FKs; `purge_tenant_order()` and `purge_marketplace_account()` with the five tables; the vocabulary CHECKs widened for contract 3.0.0 and `job_runs_set_queue()` sending both scan kinds to `scan`. Downgrade refuses while V2 rows or values exist. | Claimed 2026-12-05 (user via chat; Canon ledger) |
 | `0045_v2_bulk_draft` | **[V2 M3-05, v2-2]** One transaction with `lock_timeout = '5s'`: `ck_batches_item_count` becomes per kind (`item_count >= 1 AND (item_count <= 200 OR (kind = 'generate' AND item_count <= 20000))`), dropped and added again under the same name NOT VALID, then validated. Then in an autocommit block: `ix_job_runs_waiting_generate` on `job_runs (tenant_id, queued_at, id) WHERE kind = 'listing_generate' AND status = 'queued' AND queue_job_id IS NULL`, built CONCURRENTLY after `DROP INDEX CONCURRENTLY IF EXISTS`. Chained on `0042_v2_listing_health`. Downgrade drops the index, refuses while a batch over 200 items exists, then restores the 1..200 CHECK. | Claimed 2026-12-05 (user via chat; Canon ledger) |
-| `0046_v2_week1_v11` | **[V2 Week 1 v1.1, items 3-7]** ONE expand-only revision (Appendix C), `lock_timeout = '5s'` in every phase. Phase A (autocommit, idempotent): nullable `agent_runs.marketplace|feature|sku`, five `health_scans` compliance summary columns, `listing_snapshots.field_digests|normalised_errors` and its marketplace CHECK widened to five, each CHECK NOT VALID then validated; `uq_optimization_versions_open` rebuilt CONCURRENTLY with `validated`, same name. Phase B (one transaction): the `evaluation_*` marketplace CHECKs widened to five; `marketplace_capabilities`; the `validated` fix state and guard; `fix_events` (append-only, log triggers); `batch_items`; both purges; the FKs to `listings`, `listing_versions` and `products` last. No `listings` change. Downgrade refuses while any v1.1 row or value exists. Chained on `0045_v2_bulk_draft`. | Claimed 2026-12-08 (pending the user's OK; Canon ledger) |
+| `0046_v2_week1_v11` | **[V2 Week 1 v1.1, items 3-7]** ONE expand-only revision (Appendix C), `lock_timeout = '5s'` in every phase. Phase A (autocommit, idempotent): nullable `agent_runs.marketplace|feature|sku`, five `health_scans` compliance summary columns, `listing_snapshots.field_digests|normalised_errors` and its marketplace CHECK widened to five, each CHECK NOT VALID then validated; the `evaluation_*` marketplace CHECKs widened to five; the `validated` fix state and `validated_at`; `uq_optimization_versions_open` rebuilt CONCURRENTLY with `validated`, same name; the fix key `(tenant_id, id, listing_id)` built CONCURRENTLY. Phase B (one transaction, no ACCESS EXCLUSIVE on an existing table): `marketplace_capabilities`; the fix guard; `fix_events` (append-only, log triggers); `batch_items`; both purges; the FKs to `listings`, `listing_versions`, `products` and `batches`, then the fix FK, backfill and log triggers, last. No `listings` change. Downgrade refuses while any v1.1 row or value exists. Chained on `0045_v2_bulk_draft`. | Claimed 2026-12-08 (pending the user's OK; Canon ledger) |
 | `0035_variant_photo_match` | **[V1.1]** `ck_job_runs_entity_type` gains `photo_match` (an `image_compliance` job about one image: does the photo show this product in its colour; NOT VALID, then VALIDATE, list from the head). The verdict, scores, reason, `checked_at` and the seller's keep (who, when) live in `images.metadata.photo_match`, fenced on the clean hash and the match key. Expand only, one transaction. The downgrade refuses while a `photo_match` job exists. Chained on `0032_owner_self_approval` | [V1.1] |
 | `0036_section_locks` | **[Client feedback 14]** `listings.locked_paths text[] NOT NULL DEFAULT '{}'` (the paths the seller edited; no regenerate changes them; `ck_listings_locked_paths` at most 256) and `agent_runs.run_reason` / `agent_runs.run_scope` (why a generation job's model call ran and the paths it could change; CHECKs NOT VALID, then VALIDATE). Expand only, one transaction, constant default (no rewrite). Chained on `0032_owner_self_approval` | [Client feedback] |
 | `0037_signup_info_request` | **[ADR-0019 amendment, client item 2]** `signup_requests.info_question text`, `info_asked_at timestamptz`, `info_reply text`, `info_replied_at timestamptz` (`ck_signup_requests_info`: each text with its time, a reply only after a question, each 1..1000 characters; NOT VALID, then VALIDATE); app_rw UPDATE on the two question columns only (a platform admin through `sr_admin`); `signup_requests_info_guard` (BEFORE INSERT OR UPDATE OF the question columns: no info column at insert, and one question, by a platform admin, on a pending request; GRD01; migrator and superusers exempt); the SECURITY DEFINER `app_reply_signup_info(bytea, text)` (the one reply on the request whose live status handle has this sha256: `replied`, `same`, `conflict` or `not_found`). The request stays `pending`: no status, index or CHECK on `status` changes. Not granted to the read-only roles. Chained on `0036_section_locks` | [Claimed 2026-11-11 under the V1 delegation; CANON.md ledger row] |
@@ -2614,14 +2614,21 @@ whole transaction and keeps only the wider index, which the three-kind queries s
 One expand-only revision, as migrator (design `docs/plans/V2-0046-DESIGN.md`, narrowed: no
 `fix_failed` listing event or worker restore, and loose bounds on points the tech lead has not
 confirmed). CHECK constraints live only in `apps/api/alembic/sql/0046/` and the phase
-A lists of the revision. No table is scanned while ACCESS EXCLUSIVE is held.
+A lists of the revision. No table is scanned while ACCESS EXCLUSIVE is held, and no existing
+table is held in ACCESS EXCLUSIVE beyond one catalog-only statement.
 
-**Phases.** A1 (autocommit, one idempotent `ALTER TABLE` per busy table: `ADD COLUMN IF NOT
+**Phases.** A1 (autocommit, one idempotent `ALTER TABLE` per existing table: `ADD COLUMN IF NOT
 EXISTS`, each CHECK `DROP CONSTRAINT IF EXISTS` + `ADD ... NOT VALID`); A2 (autocommit, `VALIDATE
-CONSTRAINT` for each A1 constraint, SHARE UPDATE EXCLUSIVE); A3 (autocommit, the open-fix index
-swapped CONCURRENTLY, a `DO` block first finishing an interrupted swap); B (one transaction,
-`sql/0046/01..10`). A failed B rolls back and leaves A (an expansion only); a rerun repeats A as
-no-ops. Alembic stamps at the end of B. `listings` is not touched.
+CONSTRAINT` for each A1 constraint, SHARE UPDATE EXCLUSIVE); A3 (autocommit, on
+`optimization_versions`: the open-fix index rebuilt CONCURRENTLY as `_next` and renamed, and the
+key `uq_optimization_versions_tenant_id_id_listing_id` built CONCURRENTLY and attached; a leftover
+INVALID index is dropped first, and the concurrent statements run with `lock_timeout 0` and
+`statement_timeout 120s`); B (one transaction, `sql/0046/02, 03, 05..11`; 01 and 04 of the first
+draft moved into A). B takes no ACCESS EXCLUSIVE on an existing table and locks the busy ones only
+at its tail (10: `listings`, `listing_versions`, `products`, `batches`; 11: `optimization_versions`,
+SHARE ROW EXCLUSIVE, writers wait until the commit). A failed B rolls back and leaves A (an
+expansion only); a rerun repeats A (the index swap rebuilds once more). Alembic stamps at the end
+of B. `listings` is not touched.
 
 #### `agent_runs` (0002) — 0046 A1
 `marketplace text?` (CHECK: the five contract `Marketplace` values; a cost tag never fails a
@@ -2644,8 +2651,8 @@ columns are granted to `app_ro` and `app_platform_ro`. No backfill.
 the read roles. `ck_listing_snapshots_marketplace` takes the five values; the account FK still
 refuses a marketplace with no account.
 
-#### `evaluation_dimensions`, `evaluation_checks` — 0046/01
-The marketplace CHECKs take the five values (small platform tables: validated in the transaction).
+#### `evaluation_dimensions`, `evaluation_checks` — 0046 A1
+The marketplace CHECKs take the five values (NOT VALID, then validated in A2).
 The V1 tables (`listings`, `marketplace_accounts`, `category_templates`, the error maps,
 `batch_items`) keep `amazon|flipkart`.
 
@@ -2661,7 +2668,7 @@ for the app roles; `audit_allowlist('marketplace_capabilities')` = `{is_current}
 promoted. The v1 seed is conservative: no `live_tested` cell. A missing row reads as
 `unsupported`.
 
-#### `optimization_versions` — 0046/04, 0046/06, A3
+#### `optimization_versions` — 0046 A1, A3, 0046/06, 0046/11
 State `validated` (passed the safety checks, waits for review) and `validated_at timestamptz?`
 (`ck_optimization_versions_validated`: a validated fix has its time and its after-version;
 `app_rw` may update it). The guard: proposed → validated | approved | rejected; validated →
@@ -2670,9 +2677,11 @@ Into `validated` only with a passing `validation` event for the after-version. T
 `proposed → approved` (the deployed image, which writes no validation events) only while the
 fix has no `validation` event; a later contract migration drops it. `validated_at` freezes with
 the versions once the fix leaves `proposed`. `uq_optimization_versions_open` (same name, so it
-still maps to `LISTING_BUSY`) covers `proposed|validated|approved|published`.
+still maps to `LISTING_BUSY`; the rebuild's `_next` name maps there too) covers
+`proposed|validated|approved|published`. `uq_optimization_versions_tenant_id_id_listing_id` is the
+key `fix_events` references.
 
-#### `fix_events` (tenant, append-only) — 0046/05, 0046/10
+#### `fix_events` (tenant, append-only) — 0046/05, 0046/10, 0046/11
 One row per thing that happened to a fix, ordered by `seq` (identity): `kind` `state` (written by
 the log triggers `optimization_versions_log_insert` / `_state` for every new fix and state move,
 as the writer, with `app.user_id` and `app.job_id`), `request` (`prior_status`,
@@ -2680,13 +2689,14 @@ as the writer, with `app.user_id` and `app.job_id`), `request` (`prior_status`,
 it, recorded only; `issue_keys`, `target_fields`, `job_run_id`), `validation` (`round` >= 1 with no
 upper bound, `validation` = one `FixValidation`, `passed` = its verdict, `changes`, `report`,
 `version_id`, `cost_usd`), `seller_edit` (`version_id`, `changed_paths`), `feedback`
-(`reason_code`, open vocabulary, `note`). FKs: tenant (CASCADE), the fix (NO ACTION), the listing,
-and each version through `(listing_id, version_id)`. `actor_user_id` and `job_run_id` are soft
+(`reason_code`, open vocabulary, `note`). FKs: tenant (CASCADE), the fix through
+`(tenant_id, fix_id, listing_id)` (NO ACTION; so an event names its fix's own listing), the
+listing, and each version through `(listing_id, version_id)`. `actor_user_id` and `job_run_id` are soft
 references. The 0042/07 append-only guard (DELETE only for the migrator's purge or prune), RLS on
 the 0005 template, read roles see everything but `validation`, `changes`, `report`, `note`. One
 backfilled `state` row (`reason_code backfilled_0046`) per fix that existed at upgrade.
 
-#### `batch_items` (tenant) — 0046/07, 0046/10
+#### `batch_items` (tenant) — 0046/07, 0046/10 (the FKs to batches, listings, products)
 One row per bulk-draft item of a `generate` batch: `position` (0..19,999, unique per batch),
 `product_id`, `marketplace` (`amazon|flipkart`; unique per batch with the product), `state`
 (`queued|drafting|drafted|failed|skipped`), `skip_reason?` (exactly when skipped), `error_code?`
@@ -2698,8 +2708,9 @@ INSERT and the progress columns; only the purges delete. Batches made before 004
 
 **Purges (0046/08, 0046/09).** `purge_tenant_order()` takes `fix_events` before
 `optimization_versions` and `batch_items` before `batches`, `listings` and `products`.
-`purge_marketplace_account()` deletes and counts (`fix_events`) the events of the doomed fixes and
-of every doomed listing, right before the fixes; `batch_items` only lose their `listing_id`.
+`purge_marketplace_account()` deletes and counts (`fix_events`) the events of the doomed fixes
+(and of every doomed listing, the same rows since the fix FK carries the listing), right before
+the fixes; `batch_items` only lose their `listing_id`.
 
 **Rollback (redeploy the older image).** As migrator, before or right after the redeploy: move
 `validated` fixes to `rejected` (the guard allows it and the trigger logs it); wait for in-flight

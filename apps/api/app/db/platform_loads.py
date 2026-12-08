@@ -887,7 +887,10 @@ def _capability_content(row: CapabilityRow) -> dict[str, Any]:
 async def load_capability_rows(
     connection: AsyncConnection, entries: Sequence[MarketplaceCapabilities]
 ) -> CapabilityCounts:
-    """The load on an open transaction (`load_capabilities` opens one, as migrator)."""
+    """The load on an open transaction (`load_capabilities` opens one, as migrator).
+
+    A cell is compared on its content only (`_CAPABILITY_CONTENT`); `effective_from` is the date a
+    new version takes, not content, so a file that changes only `effective_from` writes nothing."""
     await connection.run_sync(_assume_migrator)
     await _hold_migration_lock(connection)
     table = MarketplaceCapability.__table__

@@ -76,7 +76,7 @@ SCAN_STATUSES: Final = frozenset({"succeeded", "unavailable", "failed"})
 # the `job_runs.entity_type` of a scan job (its `entity_id` is the pre-drawn scan id)
 SCAN_ENTITY: Final = "health_scan"
 SCAN_KIND: Final = "health_scan"
-# the `ck_optimization_versions_state` values (0042/09, 0046/04) and the time column each state
+# the `ck_optimization_versions_state` values (0042/09, 0046 phase A1) and the time column each state
 # stamps; `validated` (0046) is open, as `uq_optimization_versions_open`. Nothing moves a fix to
 # `validated` yet (the fix-safety lane writes the passing validation event first).
 FIX_STATES: Final = frozenset(
