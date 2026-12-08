@@ -18,15 +18,17 @@ from app.workers import maintenance, periodic
 from sqlalchemy.dialects import postgresql
 
 ALEMBIC_SQL = Path(account_purge.__file__).resolve().parents[2] / "alembic/sql"
-# The head body of purge_marketplace_account: 0042 restates 0011b's with the V2 deletes.
+# purge_marketplace_account: 0042 restates 0011b's body with the V2 deletes, and 0046 (the head)
+# restates 0042's with the fix-event delete.
 SQL = ALEMBIC_SQL / "0042/11_account_purge.up.sql"
+HEAD_SQL = ALEMBIC_SQL / "0046/09_account_purge.up.sql"
 SQL_0011B = ALEMBIC_SQL / "0011b/01_account_purge.up.sql"
 
 
 def test_window_matches_the_sql_literal() -> None:
     """20 days in Python and in `purge_marketplace_account`, both statuses; with the 7-day
     backups the last copy is gone inside DPP 1.7's 30 days, and the tombstone says 7 days."""
-    text = SQL.read_text(encoding="utf-8")
+    text = HEAD_SQL.read_text(encoding="utf-8")
     assert re.findall(r"interval '(\d+) days'", text) == ["20", "20", "7"]
     assert account_purge.PURGE_AFTER_DAYS == 20 and account_purge.BACKUP_DAYS == 7
     assert account_purge.PURGE_AFTER_DAYS + account_purge.BACKUP_DAYS < 30
@@ -273,7 +275,7 @@ def test_run_order_ends_with_the_purge() -> None:
 def test_purge_scope_is_the_account_listings_only() -> None:
     """Submissions are chosen by listing alone: a listing a reconnect moved to the new account
     keeps its history, and a stale `running` job (lease expired) never blocks the purge."""
-    text = SQL.read_text(encoding="utf-8")
+    text = HEAD_SQL.read_text(encoding="utf-8")
     assert "s.marketplace_account_id = a OR" not in text
     assert "WHERE s.tenant_id = t AND s.listing_id = ANY (doomed);" in text
     assert "WHERE r.tenant_id = t AND r.listing_id = ANY (doomed);" in text
@@ -331,6 +333,30 @@ def test_purge_takes_scans_chained_after_and_fixes_naming_a_doomed_scan() -> Non
         assert column in fixes, column
     for column in ("before_scan_id", "after_scan_id", "verify_scan_id"):
         assert f"o.{column} = ANY (scans)" in fixes, column
+
+
+def test_head_purge_is_0042_plus_the_fix_event_delete() -> None:
+    """0046 (V2 v1.1): the head body is 0042's with one counted `fix_events` DELETE right before
+    the fix DELETE (the events' fix FK is NO ACTION), covering the doomed fixes and every event of
+    a doomed listing; the 0046 down file restores 0042's body."""
+    parent = SQL.read_text(encoding="utf-8")
+    body = parent[parent.index("CREATE OR REPLACE FUNCTION") :]
+    head = HEAD_SQL.read_text(encoding="utf-8")
+    added = head[
+        head.index("  -- 0046:") : head.index("  DELETE FROM public.optimization_versions")
+    ]
+    assert head[head.index("CREATE OR REPLACE FUNCTION") :].replace(added, "") == body
+    assert "e.listing_id = ANY (doomed)" in added
+    for column in (
+        "listing_id = ANY (doomed)",
+        "before_scan_id",
+        "after_scan_id",
+        "verify_scan_id",
+    ):
+        assert f"o.{column}" in added, column
+    assert "jsonb_build_object('fix_events', n)" in added
+    down = (HEAD_SQL.parent / "09_account_purge.down.sql").read_text(encoding="utf-8")
+    assert down[down.index("CREATE OR REPLACE FUNCTION") :] == body
 
 
 def test_reconnect_repoints_submission_history() -> None:

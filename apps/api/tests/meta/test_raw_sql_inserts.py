@@ -36,6 +36,9 @@ ALLOWED = {
     # tombstone; its down file restores 0011b's body.
     "apps/api/alembic/sql/0042/11_account_purge.up.sql: INSERT INTO public.audit_log",
     "apps/api/alembic/sql/0042/11_account_purge.down.sql: INSERT INTO public.audit_log",
+    # 0046 (V2 v1.1) restates it again with the fix-event delete; its down file restores 0042's.
+    "apps/api/alembic/sql/0046/09_account_purge.up.sql: INSERT INTO public.audit_log",
+    "apps/api/alembic/sql/0046/09_account_purge.down.sql: INSERT INTO public.audit_log",
 }
 DEFINES_AUDIT = re.compile(r"CREATE\s+(OR\s+REPLACE\s+)?FUNCTION\s+(public\.)?audit\s*\(", re.I)
 

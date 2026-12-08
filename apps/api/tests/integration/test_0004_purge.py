@@ -169,7 +169,11 @@ def _world(db: Conn) -> tuple[UUID, UUID]:
         second = f.health_scan(db, side.tenant_id, snapshot_id=snapshot, previous_scan_id=first)
         f.health_check_result(db, side.tenant_id, second)
         f.health_issue(db, side.tenant_id, first)
-        f.optimization_version(db, side.tenant_id, side.listing_id, side.version_id, first)
+        fix = f.optimization_version(db, side.tenant_id, side.listing_id, side.version_id, first)
+        # 0046 (V2 v1.1): a fix event and a bulk-draft item
+        f.fix_event(db, side.tenant_id, fix, side.listing_id)
+        batch = f.batch(db, side.tenant_id, kind="generate")
+        f.batch_item(db, side.tenant_id, batch, side.product_id, listing_id=side.listing_id)
         party = f.party(db, side.tenant_id)
         f.brand_profile(db, side.tenant_id, default_manufacturer_party_id=party)
         f.insert(

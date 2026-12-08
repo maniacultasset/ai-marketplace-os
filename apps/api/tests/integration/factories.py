@@ -690,3 +690,31 @@ def optimization_version(
         **columns,
     }
     return insert(conn, "optimization_versions", **values)  # type: ignore[no-any-return]
+
+
+def fix_event(conn: Conn, tenant_id: UUID, fix_id: UUID, listing_id: UUID, **columns: Any) -> UUID:
+    """0046: a `feedback` event of `fix_id` (the log trigger writes the `state` events)."""
+    values: dict[str, Any] = {
+        "tenant_id": tenant_id,
+        "fix_id": fix_id,
+        "listing_id": listing_id,
+        "kind": "feedback",
+        "reason_code": "review_rejected",
+        **columns,
+    }
+    return insert(conn, "fix_events", **values)  # type: ignore[no-any-return]
+
+
+def batch_item(
+    conn: Conn, tenant_id: UUID, batch_id: UUID, product_id: UUID, **columns: Any
+) -> UUID:
+    """0046: a `queued` Amazon item of `batch_id` at a fresh position."""
+    values: dict[str, Any] = {
+        "tenant_id": tenant_id,
+        "batch_id": batch_id,
+        "product_id": product_id,
+        "position": _next() % 20000,
+        "marketplace": "amazon",
+        **columns,
+    }
+    return insert(conn, "batch_items", **values)  # type: ignore[no-any-return]

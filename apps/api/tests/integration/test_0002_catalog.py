@@ -211,6 +211,17 @@ def test_no_enum_types(db: Conn) -> None:
 
 
 AMAZON_ONLY = frozenset({"product_type_definitions"})  # 0014
+# 0046 (V2 v1.1): every contract `Marketplace` on the V2 definition tables and snapshots, and on
+# the `agent_runs` cost tag (a tag CHECK never refuses a value the contract allows)
+ALL_MARKETPLACES = frozenset(
+    {
+        "agent_runs",
+        "evaluation_dimensions",
+        "evaluation_checks",
+        "listing_snapshots",
+        "marketplace_capabilities",
+    }
+)
 
 
 def test_marketplace_columns_checked(db: Conn) -> None:
@@ -229,6 +240,11 @@ def test_marketplace_columns_checked(db: Conn) -> None:
         wanted = "CHECK ((marketplace = ANY (ARRAY['amazon'::text, 'flipkart'::text])))"
         if table in AMAZON_ONLY:  # DW2: Amazon Product Type Definitions only, a narrower CHECK
             wanted = "CHECK ((marketplace = 'amazon'::text))"
+        if table in ALL_MARKETPLACES:
+            wanted = (
+                "CHECK ((marketplace = ANY (ARRAY['amazon'::text, 'flipkart'::text, "
+                "'myntra'::text, 'meesho'::text, 'nykaa'::text])))"
+            )
         assert [str(c[0]) for c in checks] == [wanted], (table, checks)
 
 
@@ -385,8 +401,12 @@ def test_vocab_parity_with_mkos_schemas(db: Conn) -> None:
         "AND connamespace = 'public'::regnamespace AND conrelid::regclass::text = ANY(%s)",
         (sorted(TABLES_0002),),
     ).fetchall()
-    assert len(names) == 7  # every 0002 table with a marketplace column
+    assert len(names) == 8  # every 0002 table with a marketplace column
     for (name,) in names:
+        if name == "ck_agent_runs_marketplace":
+            # 0046: a cost tag, not a listing: every contract marketplace (no write ever fails)
+            assert _check_values(db, str(name)) == members(Marketplace), name
+            continue
         assert _check_values(db, str(name)) == marketplaces, name
     # issue sources are the ErrorSource values a seller can act on (T56)
     issue_sources = _check_values(db, "ck_listing_issues_source")
