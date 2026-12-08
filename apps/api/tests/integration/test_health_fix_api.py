@@ -14,6 +14,7 @@ from __future__ import annotations
 import types
 import uuid
 from collections.abc import Iterator
+from decimal import ROUND_HALF_UP, Decimal
 from typing import Any
 
 import httpx
@@ -107,6 +108,49 @@ def _assert_rescored(world: GenWorld, listing: uuid.UUID, fix_id: str) -> None:
         [listing],
     ).fetchall()
     assert [tuple(s) for s in scans] == [(row["after_scan"], row["after"])]
+
+
+def _dec(value: Any, places: str) -> Decimal | None:
+    """A report number as its numeric column stores it (PostgreSQL rounds half away from zero)."""
+    if value is None:
+        return None
+    return Decimal(str(value)).quantize(Decimal(places), rounding=ROUND_HALF_UP)
+
+
+def _assert_fix_tags(world: GenWorld, listing: uuid.UUID, job: uuid.UUID) -> None:
+    """0046 (lane 1b): the fix's records (its proposal and its re-score) are `fix`, with the
+    listing's marketplace and its product's SKU, and no `product_id`."""
+    market, sku = _one(
+        world,
+        "SELECT l.marketplace, p.sku FROM listings l JOIN products p ON p.id = l.product_id"
+        " AND p.tenant_id = l.tenant_id WHERE l.id = %s",
+        [listing],
+    )
+    tags = world.conn.execute(
+        "SELECT DISTINCT marketplace, feature, sku, product_id FROM agent_runs"
+        " WHERE job_id = %s AND run_reason = 'health_fix'",
+        [job],
+    ).fetchall()
+    assert [tuple(t) for t in tags] == [(market, "fix", sku, None)]
+
+
+def _rescore_summary(world: GenWorld, scan_id: uuid.UUID) -> dict[str, Any]:
+    """0046 (lane 1b): the re-score's summary columns, checked against its own report."""
+    cur = world.conn.execute(
+        "SELECT content_band, compliance_score, compliance_state, compliance_coverage,"
+        " category_pack_version, report FROM health_scans WHERE id = %s",
+        [scan_id],
+    )
+    found = cur.fetchone()
+    assert found is not None
+    row = dict(zip([d.name for d in cur.description or ()], found, strict=True))
+    report = row["report"]
+    section = report["compliance_status"]
+    assert row["content_band"] == report["content_quality"]["band"]
+    assert row["compliance_state"] == section["state"]
+    assert row["compliance_coverage"] == _dec(section["coverage"], "0.0001")
+    assert row["compliance_score"] == _dec(section.get("score"), "0.01")
+    return row
 
 
 def _fixes(world: GenWorld, listing: uuid.UUID) -> int:
@@ -207,6 +251,9 @@ async def test_fix_drafts_a_version_a_second_member_approves(
         "SELECT count(*) FROM agent_runs WHERE job_id = %s AND run_reason = 'health_fix'", [job]
     )
     assert runs >= 1
+    _assert_fix_tags(gen_world, made.listing_id, job)
+    # no category pack is released yet: the re-score's request carries none
+    assert _rescore_summary(gen_world, row["after_scan"])["category_pack_version"] is None
     got = await api.get(f"/api/v1/listing-health/fixes/{fix['id']}", headers=_read(gen_world))
     assert got.status_code == 200, got.text
     view = got.json()
@@ -228,6 +275,30 @@ async def test_fix_drafts_a_version_a_second_member_approves(
     approved = only_item(await post_approve(api, gen_world, REVIEWER, [item(mine)]))
     assert approved["http_status"] == 200, approved
     assert _fix_row(gen_world, fix["id"])["state"] == "approved"
+
+
+async def test_a_fix_rescore_stores_its_request_pack_version(
+    api: httpx.AsyncClient, gen_world: GenWorld, demo_defs: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """0046 (lane 1b): the re-score's scan row stores the category pack version its request
+    carried (made to send 2 here; the builder sends none until a pack is released)."""
+    from app.services.listing_health.builder import build_draft_health_listing as real
+    from app.workers import health_fix_job
+
+    def packed(*args: Any, **kwargs: Any) -> Any:
+        health, ref = real(*args, **kwargs)
+        return health.model_copy(update={"category_pack_version": 2}), ref
+
+    monkeypatch.setattr(health_fix_job, "build_draft_health_listing", packed)
+    made, scan_id = await _scanned(gen_world)
+    response = await _fix(api, gen_world, scan_id)
+    assert response.status_code == 202, response.text
+    job = _job_of(gen_world, made.listing_id)
+    await run_job(job)
+    row = _fix_row(gen_world, response.json()["fix"]["id"])
+    assert row["after_scan"] is not None
+    assert _rescore_summary(gen_world, row["after_scan"])["category_pack_version"] == 2
+    _assert_fix_tags(gen_world, made.listing_id, job)
 
 
 async def test_a_second_fix_while_one_is_open_is_busy(

@@ -256,6 +256,8 @@ async def test_queued_then_suggested_with_its_run(
     (run,) = _runs(images_db, job)
     assert (run["agent_name"], run["trigger"]) == ("attribute", "generate")
     assert run["product_id"] is None and run["listing_id"] is None
+    # 0046 cost tags: a draft's category serves creation; no product, so no SKU
+    assert (run["marketplace"], run["feature"], run["sku"]) == (None, "creation", None)
     assert count(images_db.conn, "SELECT count(*) FROM human_tasks") == 0
     assert Decimal(job_row(images_db.conn, job)["cost_reserved_usd"]) == 0
 

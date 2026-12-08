@@ -2,9 +2,13 @@
 summary columns, and every `agent_runs` row a job stores carries its cost tags.
 
 - A stub scan stores Content Quality's band and the compliance section next to the report it
-  came from; a reused copy stores the same; an `unavailable` scan stores NULLs.
+  came from; a request's category pack version is stored, and a reused copy (no cost, chained
+  by `previous_scan_id`) stores the same; an `unavailable` scan stores NULLs.
 - A scan's records carry `health_scan`, the snapshot's marketplace and its listing's product SKU,
-  whatever the pipeline sent, and still no `product_id`.
+  whatever the pipeline sent, and still no `product_id`; so do an untrusted report's salvaged
+  records. A snapshot with no listing gives its `seller_sku`.
+- A SKU read that fails inside the records-first transaction rolls back only its SAVEPOINT: the
+  record is stored with `sku` NULL.
 - A single generation's records carry `creation`; a bulk-draft batch's carry `bulk`.
 - The repository stores the tags as given, and a value its CHECK would refuse as NULL.
 """
@@ -22,6 +26,7 @@ import httpx
 import pytest
 from app.workers import health_seam
 
+from . import factories as f
 from .brand_support import Conn, agent_rows, record
 from .bulk_draft_support import BATCH_URL, draft_on, imported, product_ids
 from .conftest import LOCAL_HOSTS
@@ -36,8 +41,10 @@ pytestmark = pytest.mark.allow_hosts(LOCAL_HOSTS)
 
 SUMMARY_SQL = (
     "SELECT content_band, compliance_score, compliance_state, compliance_coverage,"
-    " category_pack_version, report, status FROM health_scans WHERE id = %s"
+    " category_pack_version, report, status, previous_scan_id, cost_usd"
+    " FROM health_scans WHERE id = %s"
 )
+PACK = 3  # a category pack version the builder is made to send (none is released yet)
 
 
 def _summary(conn: Any, scan_id: uuid.UUID) -> dict[str, Any]:
@@ -64,6 +71,24 @@ def _product_sku(conn: Any, listing_id: uuid.UUID) -> str:
     ).fetchone()
     assert row is not None
     return str(row[0])
+
+
+def _with_pack(monkeypatch: pytest.MonkeyPatch, pack: int = PACK) -> None:
+    """The snapshot builder sends `pack` as the listing's category pack version."""
+    from app.services.listing_health import inputs
+    from app.services.listing_health.builder import build_health_listing as real
+
+    def packed(*args: Any, **kwargs: Any) -> Any:
+        health, ref = real(*args, **kwargs)
+        return health.model_copy(update={"category_pack_version": pack}), ref
+
+    monkeypatch.setattr(inputs, "build_health_listing", packed)
+
+
+def _listing_product(conn: Any, listing_id: uuid.UUID) -> uuid.UUID:
+    row = conn.execute("SELECT product_id FROM listings WHERE id = %s", [listing_id]).fetchone()
+    assert row is not None
+    return uuid.UUID(str(row[0]))
 
 
 def _tags(conn: Any, job_id: uuid.UUID) -> list[tuple[Any, ...]]:
@@ -101,7 +126,10 @@ async def test_a_scan_stores_the_v11_summary_columns(
 async def test_a_reused_scan_stores_the_same_summary(
     jobs_db: JobWorld, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    """The request's pack version is stored, and the reuse path (`copy_reused`, no seam call, no
+    cost, chained by `previous_scan_id`) stores the source's summary and pack version."""
     switch(monkeypatch)
+    _with_pack(monkeypatch)
     category = seed_defs(jobs_db.conn)
     _listing, snapshot = live_snapshot(jobs_db.conn, jobs_db.tenant("acme"), category=category)
     first_job, first = await enqueue_scan(jobs_db.tenant("acme"), snapshot=snapshot)
@@ -109,10 +137,13 @@ async def test_a_reused_scan_stores_the_same_summary(
     second_job, second = await enqueue_scan(jobs_db.tenant("acme"), snapshot=snapshot)
     await run_job(second_job)
     one, two = _summary(jobs_db.conn, first), _summary(jobs_db.conn, second)
+    assert one["status"] == "succeeded" and one["category_pack_version"] == PACK
+    assert two["status"] == "succeeded"
+    assert (two["previous_scan_id"], two["cost_usd"]) == (first, Decimal("0"))  # reused
     keys = ("content_band", "compliance_score", "compliance_state", "compliance_coverage",
             "category_pack_version")  # fmt: skip
-    assert two["status"] == "succeeded"
     assert {k: two[k] for k in keys} == {k: one[k] for k in keys}
+    assert two["category_pack_version"] == PACK
 
 
 async def test_an_unavailable_scan_stores_null_summary_columns(
@@ -159,7 +190,9 @@ async def test_a_scan_record_carries_the_scan_tags(
             status="completed",
             started_at=now,
             created_at=now,
-            # what the pipeline says is never stored: the backend overwrites all three
+            # what the pipeline says is never stored: the backend overwrites all three, and
+            # a scan stores no `product_id`
+            product_id=product_id,
             marketplace="flipkart",
             feature="bulk",
             sku="PIPELINE-SKU",
@@ -169,12 +202,89 @@ async def test_a_scan_record_carries_the_scan_tags(
     monkeypatch.setattr(health_seam, "call_evaluate_listing", with_a_record)
     category = seed_defs(jobs_db.conn)
     listing, snapshot = live_snapshot(jobs_db.conn, jobs_db.tenant("acme"), category=category)
+    product_id = _listing_product(jobs_db.conn, listing)
     job, scan_id = await enqueue_scan(jobs_db.tenant("acme"), snapshot=snapshot)
     await run_job(job)
     assert _summary(jobs_db.conn, scan_id)["status"] == "succeeded"
     assert _tags(jobs_db.conn, job) == [
         ("amazon", "health_scan", _product_sku(jobs_db.conn, listing), None)
     ]
+
+
+async def test_a_salvaged_record_carries_the_scan_tags(
+    jobs_db: JobWorld, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """An untrusted report (another snapshot's ref) fails the scan, but its valid record is kept
+    (invariant 7) with the tags read before the seam call."""
+    from mkos_schemas.agent import AgentRunRecord
+
+    switch(monkeypatch)
+    real = health_seam.call_evaluate_listing
+
+    async def untrusted(request: Any, credentials: Any) -> Any:
+        report = await real(request, credentials)
+        assert report is not None
+        now = datetime.now(UTC)
+        sent = AgentRunRecord(
+            id=uuid.uuid4(),
+            tenant_id=request.tenant_id,
+            request_id=request.request_id,
+            agent_name="health",
+            trigger="evaluate",
+            model_used="stub-judge",
+            status="completed",
+            started_at=now,
+            created_at=now,
+            feature="bulk",
+        )
+        ref = report.listing_ref.model_copy(update={"snapshot_id": uuid.uuid4()})
+        return report.model_copy(update={"listing_ref": ref, "agent_runs": [sent]})
+
+    monkeypatch.setattr(health_seam, "call_evaluate_listing", untrusted)
+    category = seed_defs(jobs_db.conn)
+    listing, snapshot = live_snapshot(jobs_db.conn, jobs_db.tenant("acme"), category=category)
+    job, scan_id = await enqueue_scan(jobs_db.tenant("acme"), snapshot=snapshot)
+    await run_job(job)
+    assert _summary(jobs_db.conn, scan_id)["status"] == "failed"
+    assert _tags(jobs_db.conn, job) == [
+        ("amazon", "health_scan", _product_sku(jobs_db.conn, listing), None)
+    ]
+
+
+async def test_a_snapshot_with_no_listing_gives_its_seller_sku(jobs_db: JobWorld) -> None:
+    from app.repositories.uow import tenant_uow
+    from app.services.run_tagging import scan_sku
+
+    tenant = jobs_db.tenant("acme")
+    account = f.marketplace_account(jobs_db.conn, tenant)
+    snapshot = f.listing_snapshot(jobs_db.conn, tenant, account, seller_sku="SELLER-9")
+    async with tenant_uow(tenant) as uow:
+        assert await scan_sku(uow, listing_id=None, snapshot_id=snapshot) == "SELLER-9"
+
+
+async def test_a_failed_sku_read_keeps_the_record(
+    products_world: Any, auth_db: Conn, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The SKU read fails in the database (the transaction would be aborted without the
+    SAVEPOINT); the record is inserted in the same transaction, with `sku` NULL."""
+    from app.repositories.products import ProductRepository
+    from app.repositories.uow import tenant_uow
+    from app.services.run_tagging import tag_records
+    from sqlalchemy import text
+
+    async def refused(self: Any, _product_id: uuid.UUID) -> Any:
+        await self.db.execute(text("SELECT 1 / 0"))
+
+    acme = products_world.tenant("acme")
+    product = f.product(auth_db, acme)
+    sent = record(acme, product_id=product)
+    monkeypatch.setattr(ProductRepository, "get_by_id", refused)
+    async with tenant_uow(acme) as uow:
+        for each in await tag_records(uow, [sent], feature="creation", marketplace="amazon"):
+            await uow.agent_runs.insert(each)
+    (row,) = agent_rows(auth_db, acme)
+    assert row["id"] == sent.id
+    assert (row["marketplace"], row["feature"], row["sku"]) == ("amazon", "creation", None)
 
 
 async def test_a_generation_record_carries_creation(gen_world: GenWorld) -> None:
