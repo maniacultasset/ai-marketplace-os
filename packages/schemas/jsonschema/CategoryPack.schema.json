@@ -1,0 +1,368 @@
+{
+  "$defs": {
+    "Marketplace": {
+      "enum": [
+        "amazon",
+        "flipkart"
+      ],
+      "title": "Marketplace",
+      "type": "string"
+    },
+    "PackAttribute": {
+      "additionalProperties": false,
+      "properties": {
+        "fact": {
+          "anyOf": [
+            {
+              "pattern": "^[a-z0-9_]{1,64}$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Fact"
+        },
+        "key": {
+          "pattern": "^[a-z0-9_]{1,64}$",
+          "title": "Key",
+          "type": "string"
+        }
+      },
+      "required": [
+        "key"
+      ],
+      "title": "PackAttribute",
+      "type": "object"
+    },
+    "PackBenefit": {
+      "additionalProperties": false,
+      "description": "fact -> permitted wording -> permitted benefit (DOC:360); a benefit not here is refused.",
+      "properties": {
+        "benefit": {
+          "anyOf": [
+            {
+              "maxLength": 200,
+              "minLength": 1,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Benefit"
+        },
+        "fact": {
+          "pattern": "^[a-z0-9_]{1,64}$",
+          "title": "Fact",
+          "type": "string"
+        },
+        "wording": {
+          "items": {
+            "maxLength": 200,
+            "minLength": 1,
+            "type": "string"
+          },
+          "maxItems": 200,
+          "minItems": 1,
+          "title": "Wording",
+          "type": "array"
+        }
+      },
+      "required": [
+        "fact",
+        "wording"
+      ],
+      "title": "PackBenefit",
+      "type": "object"
+    },
+    "PackKeywordCluster": {
+      "additionalProperties": false,
+      "properties": {
+        "kind": {
+          "enum": [
+            "primary",
+            "material",
+            "fit",
+            "style",
+            "wrong_intent"
+          ],
+          "title": "Kind",
+          "type": "string"
+        },
+        "terms": {
+          "items": {
+            "maxLength": 200,
+            "minLength": 1,
+            "type": "string"
+          },
+          "maxItems": 200,
+          "minItems": 1,
+          "title": "Terms",
+          "type": "array"
+        }
+      },
+      "required": [
+        "kind",
+        "terms"
+      ],
+      "title": "PackKeywordCluster",
+      "type": "object"
+    },
+    "PackMarketplaceMapping": {
+      "additionalProperties": false,
+      "properties": {
+        "attribute_names": {
+          "maxProperties": 200,
+          "patternProperties": {
+            "^[a-z0-9_]{1,64}$": {
+              "maxLength": 200,
+              "minLength": 1,
+              "type": "string"
+            }
+          },
+          "title": "Attribute Names",
+          "type": "object"
+        },
+        "extra_required": {
+          "items": {
+            "maxLength": 200,
+            "minLength": 1,
+            "type": "string"
+          },
+          "maxItems": 200,
+          "title": "Extra Required",
+          "type": "array"
+        },
+        "marketplace": {
+          "$ref": "#/$defs/Marketplace"
+        },
+        "product_type": {
+          "maxLength": 200,
+          "minLength": 1,
+          "title": "Product Type",
+          "type": "string"
+        },
+        "rule_set": {
+          "anyOf": [
+            {
+              "maxLength": 200,
+              "minLength": 1,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Rule Set"
+        },
+        "value_map": {
+          "maxProperties": 200,
+          "patternProperties": {
+            "^[a-z0-9_]{1,64}$": {
+              "additionalProperties": {
+                "maxLength": 200,
+                "minLength": 1,
+                "type": "string"
+              },
+              "propertyNames": {
+                "maxLength": 200,
+                "minLength": 1
+              },
+              "type": "object"
+            }
+          },
+          "title": "Value Map",
+          "type": "object"
+        }
+      },
+      "required": [
+        "marketplace",
+        "product_type"
+      ],
+      "title": "PackMarketplaceMapping",
+      "type": "object"
+    },
+    "PackValidValues": {
+      "additionalProperties": false,
+      "properties": {
+        "key": {
+          "pattern": "^[a-z0-9_]{1,64}$",
+          "title": "Key",
+          "type": "string"
+        },
+        "synonyms": {
+          "additionalProperties": {
+            "maxLength": 200,
+            "minLength": 1,
+            "type": "string"
+          },
+          "maxProperties": 200,
+          "propertyNames": {
+            "maxLength": 200,
+            "minLength": 1
+          },
+          "title": "Synonyms",
+          "type": "object"
+        },
+        "values": {
+          "items": {
+            "maxLength": 200,
+            "minLength": 1,
+            "type": "string"
+          },
+          "maxItems": 200,
+          "minItems": 1,
+          "title": "Values",
+          "type": "array"
+        }
+      },
+      "required": [
+        "key",
+        "values"
+      ],
+      "title": "PackValidValues",
+      "type": "object"
+    }
+  },
+  "$id": "https://schemas.mkos.internal/CategoryPack.schema.json",
+  "additionalProperties": false,
+  "description": "One category's knowledge at one version (DOC:350-362). A released version never changes;\nevery report records the version it used (`HealthListing.category_pack_version`).",
+  "properties": {
+    "benefits": {
+      "items": {
+        "$ref": "#/$defs/PackBenefit"
+      },
+      "maxItems": 200,
+      "title": "Benefits",
+      "type": "array"
+    },
+    "category": {
+      "pattern": "^[a-z0-9_]{2,64}$",
+      "title": "Category",
+      "type": "string"
+    },
+    "description_attributes": {
+      "items": {
+        "pattern": "^[a-z0-9_]{1,64}$",
+        "type": "string"
+      },
+      "maxItems": 200,
+      "title": "Description Attributes",
+      "type": "array"
+    },
+    "effective_from": {
+      "format": "date-time",
+      "title": "Effective From",
+      "type": "string"
+    },
+    "group": {
+      "maxLength": 200,
+      "minLength": 1,
+      "title": "Group",
+      "type": "string"
+    },
+    "keyword_clusters": {
+      "items": {
+        "$ref": "#/$defs/PackKeywordCluster"
+      },
+      "maxItems": 20,
+      "title": "Keyword Clusters",
+      "type": "array"
+    },
+    "mandatory": {
+      "items": {
+        "$ref": "#/$defs/PackAttribute"
+      },
+      "maxItems": 200,
+      "title": "Mandatory",
+      "type": "array"
+    },
+    "marketplace_mappings": {
+      "items": {
+        "$ref": "#/$defs/PackMarketplaceMapping"
+      },
+      "maxItems": 5,
+      "title": "Marketplace Mappings",
+      "type": "array"
+    },
+    "name": {
+      "maxLength": 200,
+      "minLength": 1,
+      "title": "Name",
+      "type": "string"
+    },
+    "recommended": {
+      "items": {
+        "$ref": "#/$defs/PackAttribute"
+      },
+      "maxItems": 200,
+      "title": "Recommended",
+      "type": "array"
+    },
+    "schema_version": {
+      "default": "3.0.0",
+      "title": "Schema Version",
+      "type": "string"
+    },
+    "sources": {
+      "items": {
+        "enum": [
+          "v1_template",
+          "ptd",
+          "founder_list",
+          "hand"
+        ],
+        "type": "string"
+      },
+      "maxItems": 4,
+      "minItems": 1,
+      "title": "Sources",
+      "type": "array"
+    },
+    "status": {
+      "enum": [
+        "draft",
+        "released"
+      ],
+      "title": "Status",
+      "type": "string"
+    },
+    "title_attributes": {
+      "items": {
+        "pattern": "^[a-z0-9_]{1,64}$",
+        "type": "string"
+      },
+      "maxItems": 200,
+      "title": "Title Attributes",
+      "type": "array"
+    },
+    "valid_values": {
+      "items": {
+        "$ref": "#/$defs/PackValidValues"
+      },
+      "maxItems": 200,
+      "title": "Valid Values",
+      "type": "array"
+    },
+    "version": {
+      "minimum": 1,
+      "title": "Version",
+      "type": "integer"
+    }
+  },
+  "required": [
+    "category",
+    "name",
+    "group",
+    "version",
+    "effective_from",
+    "sources",
+    "status"
+  ],
+  "title": "CategoryPack",
+  "type": "object"
+}

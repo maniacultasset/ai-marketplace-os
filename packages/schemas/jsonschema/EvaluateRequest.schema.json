@@ -495,6 +495,19 @@
           "default": null,
           "title": "Bullets"
         },
+        "category_pack_version": {
+          "anyOf": [
+            {
+              "minimum": 1,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Category Pack Version"
+        },
         "description": {
           "anyOf": [
             {
@@ -508,6 +521,9 @@
           ],
           "default": null,
           "title": "Description"
+        },
+        "marketplace": {
+          "$ref": "#/$defs/Marketplace"
         },
         "price": {
           "anyOf": [
@@ -561,7 +577,8 @@
         }
       },
       "required": [
-        "source"
+        "source",
+        "marketplace"
       ],
       "title": "HealthListing",
       "type": "object"

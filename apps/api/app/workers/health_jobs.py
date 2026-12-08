@@ -415,7 +415,7 @@ async def _evaluate(
             "health_scan.stored",
             scan_id=str(target.scan_id),
             job_run_id=str(ctx.job_run_id),
-            band=trusted.band,
+            overall=trusted.overall,
             written=stored,
         )
 

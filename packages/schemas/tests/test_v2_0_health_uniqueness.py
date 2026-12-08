@@ -28,6 +28,16 @@ def _dimension(report: dict[str, Any], letter: str) -> dict[str, Any]:
     return dim
 
 
+def _gate(report: dict[str, Any], gates: list[str]) -> None:
+    """Name `gates` as hard gates with the bands the Critical rule then needs (v1.1)."""
+    report["hard_gates"] = gates
+    if any(g[0] != "C" for g in gates):
+        report["content_quality"]["band"] = "critical"
+    if any(g[0] == "C" for g in gates):
+        report["compliance_status"]["state"] = "blocked"
+    report["overall"] = "critical"
+
+
 def _check(report: dict[str, Any], check_id: str) -> dict[str, Any]:
     check: dict[str, Any] = next(
         c for d in report["dimensions"] for c in d["checks"] if c["id"] == check_id
@@ -69,8 +79,7 @@ def test_report_check_under_the_wrong_dimension_is_refused() -> None:
 
 def test_hard_gate_that_names_no_failing_check_is_refused() -> None:
     raw = _load("HealthReport")
-    raw["hard_gates"] = ["K05"]  # not in the report at all
-    raw["band"] = "critical"
+    _gate(raw, ["K05"])  # not in the report at all
     with pytest.raises(ValidationError, match="hard gate K05 names no failing check"):
         HealthReport.model_validate(raw)
 
@@ -78,8 +87,7 @@ def test_hard_gate_that_names_no_failing_check_is_refused() -> None:
 @pytest.mark.parametrize("gate", ["T01", "C01"], ids=["passing", "not_applicable"])
 def test_hard_gate_on_a_check_that_did_not_fail_is_refused(gate: str) -> None:
     raw = _load("HealthReport")
-    raw["hard_gates"] = [gate]
-    raw["band"] = "critical"
+    _gate(raw, [gate])
     with pytest.raises(ValidationError, match=f"hard gate {gate} names no failing check"):
         HealthReport.model_validate(raw)
 
@@ -88,23 +96,20 @@ def test_hard_gate_on_stale_no_data_is_refused() -> None:
     # TL:164-167: stale C01/C02 return no_data and cap confidence; only a `fail` is a gate.
     raw = _load("HealthReport")
     _check(raw, "C01")["result"] = "no_data"
-    raw["hard_gates"] = ["C01"]
-    raw["band"] = "critical"
+    _gate(raw, ["C01"])
     with pytest.raises(ValidationError, match="hard gate C01 names no failing check"):
         HealthReport.model_validate(raw)
 
 
 def test_hard_gate_on_a_failing_check_is_accepted() -> None:
     raw = _load("HealthReport")
-    raw["hard_gates"] = ["T03"]  # T03 fails in the fixture
-    raw["band"] = "critical"
+    _gate(raw, ["T03"])  # T03 fails in the fixture
     assert HealthReport.model_validate(raw).hard_gates == ["T03"]
 
 
 def test_duplicate_hard_gate_is_refused() -> None:
     raw = _load("HealthReport")
-    raw["hard_gates"] = ["T03", "T03"]
-    raw["band"] = "critical"
+    _gate(raw, ["T03", "T03"])
     with pytest.raises(ValidationError, match="duplicate hard gate"):
         HealthReport.model_validate(raw)
 

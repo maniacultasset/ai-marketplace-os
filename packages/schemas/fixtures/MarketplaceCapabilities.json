@@ -1,0 +1,23 @@
+{
+  "schema_version": "3.0.0",
+  "marketplace": "flipkart",
+  "effective_from": "2026-12-08T00:00:00Z",
+  "capabilities": [
+    {
+      "capability": "read_listing",
+      "access": "no",
+      "fields": [],
+      "restrictions": "Seller credentials not issued yet",
+      "rate_limit": null,
+      "status": "unsupported"
+    },
+    {
+      "capability": "write",
+      "access": "role_pending",
+      "fields": [],
+      "restrictions": null,
+      "rate_limit": null,
+      "status": "limited"
+    }
+  ]
+}

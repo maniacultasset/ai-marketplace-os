@@ -46,9 +46,9 @@ def test_attributes_at_the_cap_edge_never_raise_nor_pass_it(
 ) -> None:
     bare = health_listing_from_canonical(_listing(text, title, bullets, description, {}))
     room = MAX_HEALTH_LISTING_BYTES - _size(bare)
-    one = _size(HealthListing(source="kuinn_draft", attributes={"x": fill})) - _size(
-        HealthListing(source="kuinn_draft", attributes={"x": ""})
-    )
+    one = _size(
+        HealthListing(source="kuinn_draft", marketplace="amazon", attributes={"x": fill})
+    ) - _size(HealthListing(source="kuinn_draft", marketplace="amazon", attributes={"x": ""}))
     attrs: dict[str, Any] = {
         f"k{i:03d}": fill * max(0, (room // count - 12) // one) for i in range(count)
     }

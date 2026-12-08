@@ -133,5 +133,7 @@ def test_report_survives_a_json_text_round_trip(name: str) -> None:
 
 def test_decimal_fields_accept_numbers_and_strings_alike() -> None:
     raw = _load("HealthReport")
-    as_number = dict(raw, score=float(raw["score"]))
-    assert HealthReport.model_validate(as_number).score == HealthReport.model_validate(raw).score
+    quality = raw["content_quality"]
+    as_number = dict(raw, content_quality=dict(quality, score=float(quality["score"])))
+    got = HealthReport.model_validate(as_number).content_quality.score
+    assert got == HealthReport.model_validate(raw).content_quality.score

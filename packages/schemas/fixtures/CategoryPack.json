@@ -1,0 +1,88 @@
+{
+  "schema_version": "3.0.0",
+  "category": "ethnic_wear_kurta_sets",
+  "name": "Kurta sets",
+  "group": "Ethnic wear",
+  "version": 1,
+  "effective_from": "2026-12-08T00:00:00Z",
+  "sources": [
+    "v1_template",
+    "ptd"
+  ],
+  "status": "draft",
+  "mandatory": [
+    {
+      "key": "material",
+      "fact": "material"
+    },
+    {
+      "key": "fit_type",
+      "fact": "fit_type"
+    }
+  ],
+  "recommended": [
+    {
+      "key": "occasion",
+      "fact": null
+    }
+  ],
+  "valid_values": [
+    {
+      "key": "fit_type",
+      "values": [
+        "Straight",
+        "A-Line"
+      ],
+      "synonyms": {
+        "Regular": "Straight"
+      }
+    }
+  ],
+  "keyword_clusters": [
+    {
+      "kind": "primary",
+      "terms": [
+        "kurta set for women"
+      ]
+    },
+    {
+      "kind": "wrong_intent",
+      "terms": [
+        "men kurta"
+      ]
+    }
+  ],
+  "title_attributes": [
+    "material",
+    "fit_type"
+  ],
+  "description_attributes": [
+    "material",
+    "occasion"
+  ],
+  "benefits": [
+    {
+      "fact": "material",
+      "wording": [
+        "cotton"
+      ],
+      "benefit": "Breathable for daily wear"
+    }
+  ],
+  "marketplace_mappings": [
+    {
+      "marketplace": "amazon",
+      "product_type": "KURTA",
+      "attribute_names": {
+        "fit_type": "fit_type"
+      },
+      "value_map": {
+        "fit_type": {
+          "A-Line": "a_line"
+        }
+      },
+      "extra_required": [],
+      "rule_set": null
+    }
+  ]
+}

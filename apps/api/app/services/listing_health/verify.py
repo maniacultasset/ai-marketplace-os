@@ -290,8 +290,8 @@ async def on_verify_scan_terminal(
     if fix is None or fix.state != "published":
         return
     await uow.optimization_versions.set_verify_scan(fix_id, scan.id)
-    if scan.status != "succeeded" or scan.report is None:
-        return
+    if scan.status != "succeeded" or not rf.readable_stored(scan.report):
+        return  # no report, or one stored before the v1.1 split: the next sync retries
     report = HealthReport.model_validate(scan.report)
     changed = await _changed(uow, fix)
     before = await uow.health_scans.get(fix.before_scan_id)

@@ -55,6 +55,16 @@ def mutated() -> dict[str, Any]:
     return data
 
 
+def gate(data: dict[str, Any], gates: list[str]) -> None:
+    """Name `gates` with the bands the v1.1 Critical rule needs (C: blocked; T S A K: critical)."""
+    data["hard_gates"] = gates
+    if any(g[0] != "C" for g in gates):
+        data["content_quality"]["band"] = "critical"
+    if any(g[0] == "C" for g in gates):
+        data["compliance_status"]["state"] = "blocked"
+    data["overall"] = "critical" if gates else data["content_quality"]["band"]
+
+
 def result_of(data: dict[str, Any], check_id: str) -> dict[str, Any]:
     for dim in data["dimensions"]:
         for one in dim["checks"]:
@@ -82,7 +92,9 @@ def test_report_fields_read_the_fixture() -> None:
     assert rf.checks_version(report) == REQUEST["checks_version"]
     assert set(rf.check_results(report)) <= {c["check_id"] for c in REQUEST["checks"]}
     assert "agent_runs" not in rf.stored_report(report)
-    assert rf.summary_columns(report)["band"] == report.band
+    columns = rf.summary_columns(report)
+    assert columns["band"] == report.overall
+    assert columns["score"] == report.content_quality.score
 
 
 def test_not_a_model_is_schema() -> None:
@@ -142,15 +154,13 @@ def test_duplicate_issue_key_refused() -> None:
 def test_hard_gate_not_in_defs() -> None:
     data = mutated()
     result_of(data, "T07").update(score=10, status="fail")
-    data["hard_gates"] = ["T07"]
-    data["band"] = "critical"
+    gate(data, ["T07"])
     assert check(rep(data)) == "hard_gate"
 
 
 def test_hard_gate_not_failing_is_schema() -> None:
     data = mutated()
-    data["hard_gates"] = ["C03"]
-    data["band"] = "critical"
+    gate(data, ["C03"])
     with pytest.raises(ValueError):
         rep(data)
 
@@ -191,11 +201,9 @@ def test_failing_hard_gate_finding_missing_from_gates() -> None:
     request = with_finding("C03", result="score", score=0, status="fail")
     data = mutated()
     result_of(data, "C03").update(score=0, status="fail")
-    data["band"] = "needs_work"
     data["hard_gates"] = []
     assert check(rep(data), req(request)) == "hard_gate_missing"
-    data["hard_gates"] = ["C03"]
-    data["band"] = "critical"
+    gate(data, ["C03"])
     assert isinstance(check(rep(data), req(request)), HealthReport)
 
 
@@ -266,7 +274,8 @@ def test_stale_c01_may_be_no_data(hours: int, trusted: bool) -> None:
 
 def test_nan_score_in_json_is_schema() -> None:
     report = rep(REPORT)
-    broken = report.model_copy(update={"score": float("nan")})
+    quality = report.content_quality.model_copy(update={"score": float("nan")})
+    broken = report.model_copy(update={"content_quality": quality})
     assert check(broken) == "schema"
 
 

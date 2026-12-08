@@ -615,6 +615,30 @@ export interface ListingKeywords {
 }
 /**
  * This interface was referenced by `MkosContracts`'s JSON-Schema
+ * via the `definition` "CapabilityRow".
+ */
+export interface CapabilityRow {
+  access: "yes" | "no" | "role_pending";
+  capability:
+    | "read_listing"
+    | "read_issues"
+    | "read_offer"
+    | "write"
+    | "validate_dry_run"
+    | "schema_source"
+    | "search_terms_field"
+    | "catalog_search"
+    | "reports";
+  /**
+   * @maxItems 200
+   */
+  fields?: string[];
+  rate_limit?: string | null;
+  restrictions?: string | null;
+  status: "unsupported" | "limited" | "api_validated" | "schema_validated" | "sandbox_tested" | "live_tested";
+}
+/**
+ * This interface was referenced by `MkosContracts`'s JSON-Schema
  * via the `definition` "CategoryCandidate".
  */
 export interface CategoryCandidate {
@@ -655,6 +679,394 @@ export interface CategoryOption {
   name?: string | null;
   template_version?: number | null;
   [k: string]: unknown;
+}
+/**
+ * One category's knowledge at one version (DOC:350-362). A released version never changes;
+ * every report records the version it used (`HealthListing.category_pack_version`).
+ *
+ * This interface was referenced by `MkosContracts`'s JSON-Schema
+ * via the `definition` "CategoryPack".
+ */
+export interface CategoryPack {
+  /**
+   * @maxItems 200
+   */
+  benefits?: PackBenefit[];
+  category: string;
+  /**
+   * @maxItems 200
+   */
+  description_attributes?: string[];
+  effective_from: string;
+  group: string;
+  /**
+   * @maxItems 20
+   */
+  keyword_clusters?:
+    | []
+    | [PackKeywordCluster]
+    | [PackKeywordCluster, PackKeywordCluster]
+    | [PackKeywordCluster, PackKeywordCluster, PackKeywordCluster]
+    | [PackKeywordCluster, PackKeywordCluster, PackKeywordCluster, PackKeywordCluster]
+    | [PackKeywordCluster, PackKeywordCluster, PackKeywordCluster, PackKeywordCluster, PackKeywordCluster]
+    | [
+        PackKeywordCluster,
+        PackKeywordCluster,
+        PackKeywordCluster,
+        PackKeywordCluster,
+        PackKeywordCluster,
+        PackKeywordCluster
+      ]
+    | [
+        PackKeywordCluster,
+        PackKeywordCluster,
+        PackKeywordCluster,
+        PackKeywordCluster,
+        PackKeywordCluster,
+        PackKeywordCluster,
+        PackKeywordCluster
+      ]
+    | [
+        PackKeywordCluster,
+        PackKeywordCluster,
+        PackKeywordCluster,
+        PackKeywordCluster,
+        PackKeywordCluster,
+        PackKeywordCluster,
+        PackKeywordCluster,
+        PackKeywordCluster
+      ]
+    | [
+        PackKeywordCluster,
+        PackKeywordCluster,
+        PackKeywordCluster,
+        PackKeywordCluster,
+        PackKeywordCluster,
+        PackKeywordCluster,
+        PackKeywordCluster,
+        PackKeywordCluster,
+        PackKeywordCluster
+      ]
+    | [
+        PackKeywordCluster,
+        PackKeywordCluster,
+        PackKeywordCluster,
+        PackKeywordCluster,
+        PackKeywordCluster,
+        PackKeywordCluster,
+        PackKeywordCluster,
+        PackKeywordCluster,
+        PackKeywordCluster,
+        PackKeywordCluster
+      ]
+    | [
+        PackKeywordCluster,
+        PackKeywordCluster,
+        PackKeywordCluster,
+        PackKeywordCluster,
+        PackKeywordCluster,
+        PackKeywordCluster,
+        PackKeywordCluster,
+        PackKeywordCluster,
+        PackKeywordCluster,
+        PackKeywordCluster,
+        PackKeywordCluster
+      ]
+    | [
+        PackKeywordCluster,
+        PackKeywordCluster,
+        PackKeywordCluster,
+        PackKeywordCluster,
+        PackKeywordCluster,
+        PackKeywordCluster,
+        PackKeywordCluster,
+        PackKeywordCluster,
+        PackKeywordCluster,
+        PackKeywordCluster,
+        PackKeywordCluster,
+        PackKeywordCluster
+      ]
+    | [
+        PackKeywordCluster,
+        PackKeywordCluster,
+        PackKeywordCluster,
+        PackKeywordCluster,
+        PackKeywordCluster,
+        PackKeywordCluster,
+        PackKeywordCluster,
+        PackKeywordCluster,
+        PackKeywordCluster,
+        PackKeywordCluster,
+        PackKeywordCluster,
+        PackKeywordCluster,
+        PackKeywordCluster
+      ]
+    | [
+        PackKeywordCluster,
+        PackKeywordCluster,
+        PackKeywordCluster,
+        PackKeywordCluster,
+        PackKeywordCluster,
+        PackKeywordCluster,
+        PackKeywordCluster,
+        PackKeywordCluster,
+        PackKeywordCluster,
+        PackKeywordCluster,
+        PackKeywordCluster,
+        PackKeywordCluster,
+        PackKeywordCluster,
+        PackKeywordCluster
+      ]
+    | [
+        PackKeywordCluster,
+        PackKeywordCluster,
+        PackKeywordCluster,
+        PackKeywordCluster,
+        PackKeywordCluster,
+        PackKeywordCluster,
+        PackKeywordCluster,
+        PackKeywordCluster,
+        PackKeywordCluster,
+        PackKeywordCluster,
+        PackKeywordCluster,
+        PackKeywordCluster,
+        PackKeywordCluster,
+        PackKeywordCluster,
+        PackKeywordCluster
+      ]
+    | [
+        PackKeywordCluster,
+        PackKeywordCluster,
+        PackKeywordCluster,
+        PackKeywordCluster,
+        PackKeywordCluster,
+        PackKeywordCluster,
+        PackKeywordCluster,
+        PackKeywordCluster,
+        PackKeywordCluster,
+        PackKeywordCluster,
+        PackKeywordCluster,
+        PackKeywordCluster,
+        PackKeywordCluster,
+        PackKeywordCluster,
+        PackKeywordCluster,
+        PackKeywordCluster
+      ]
+    | [
+        PackKeywordCluster,
+        PackKeywordCluster,
+        PackKeywordCluster,
+        PackKeywordCluster,
+        PackKeywordCluster,
+        PackKeywordCluster,
+        PackKeywordCluster,
+        PackKeywordCluster,
+        PackKeywordCluster,
+        PackKeywordCluster,
+        PackKeywordCluster,
+        PackKeywordCluster,
+        PackKeywordCluster,
+        PackKeywordCluster,
+        PackKeywordCluster,
+        PackKeywordCluster,
+        PackKeywordCluster
+      ]
+    | [
+        PackKeywordCluster,
+        PackKeywordCluster,
+        PackKeywordCluster,
+        PackKeywordCluster,
+        PackKeywordCluster,
+        PackKeywordCluster,
+        PackKeywordCluster,
+        PackKeywordCluster,
+        PackKeywordCluster,
+        PackKeywordCluster,
+        PackKeywordCluster,
+        PackKeywordCluster,
+        PackKeywordCluster,
+        PackKeywordCluster,
+        PackKeywordCluster,
+        PackKeywordCluster,
+        PackKeywordCluster,
+        PackKeywordCluster
+      ]
+    | [
+        PackKeywordCluster,
+        PackKeywordCluster,
+        PackKeywordCluster,
+        PackKeywordCluster,
+        PackKeywordCluster,
+        PackKeywordCluster,
+        PackKeywordCluster,
+        PackKeywordCluster,
+        PackKeywordCluster,
+        PackKeywordCluster,
+        PackKeywordCluster,
+        PackKeywordCluster,
+        PackKeywordCluster,
+        PackKeywordCluster,
+        PackKeywordCluster,
+        PackKeywordCluster,
+        PackKeywordCluster,
+        PackKeywordCluster,
+        PackKeywordCluster
+      ]
+    | [
+        PackKeywordCluster,
+        PackKeywordCluster,
+        PackKeywordCluster,
+        PackKeywordCluster,
+        PackKeywordCluster,
+        PackKeywordCluster,
+        PackKeywordCluster,
+        PackKeywordCluster,
+        PackKeywordCluster,
+        PackKeywordCluster,
+        PackKeywordCluster,
+        PackKeywordCluster,
+        PackKeywordCluster,
+        PackKeywordCluster,
+        PackKeywordCluster,
+        PackKeywordCluster,
+        PackKeywordCluster,
+        PackKeywordCluster,
+        PackKeywordCluster,
+        PackKeywordCluster
+      ];
+  /**
+   * @maxItems 200
+   */
+  mandatory?: PackAttribute[];
+  /**
+   * @maxItems 5
+   */
+  marketplace_mappings?:
+    | []
+    | [PackMarketplaceMapping]
+    | [PackMarketplaceMapping, PackMarketplaceMapping]
+    | [PackMarketplaceMapping, PackMarketplaceMapping, PackMarketplaceMapping]
+    | [PackMarketplaceMapping, PackMarketplaceMapping, PackMarketplaceMapping, PackMarketplaceMapping]
+    | [
+        PackMarketplaceMapping,
+        PackMarketplaceMapping,
+        PackMarketplaceMapping,
+        PackMarketplaceMapping,
+        PackMarketplaceMapping
+      ];
+  name: string;
+  /**
+   * @maxItems 200
+   */
+  recommended?: PackAttribute[];
+  schema_version?: string;
+  /**
+   * @minItems 1
+   * @maxItems 4
+   */
+  sources:
+    | ["v1_template" | "ptd" | "founder_list" | "hand"]
+    | ["v1_template" | "ptd" | "founder_list" | "hand", "v1_template" | "ptd" | "founder_list" | "hand"]
+    | [
+        "v1_template" | "ptd" | "founder_list" | "hand",
+        "v1_template" | "ptd" | "founder_list" | "hand",
+        "v1_template" | "ptd" | "founder_list" | "hand"
+      ]
+    | [
+        "v1_template" | "ptd" | "founder_list" | "hand",
+        "v1_template" | "ptd" | "founder_list" | "hand",
+        "v1_template" | "ptd" | "founder_list" | "hand",
+        "v1_template" | "ptd" | "founder_list" | "hand"
+      ];
+  status: "draft" | "released";
+  /**
+   * @maxItems 200
+   */
+  title_attributes?: string[];
+  /**
+   * @maxItems 200
+   */
+  valid_values?: PackValidValues[];
+  version: number;
+}
+/**
+ * fact -> permitted wording -> permitted benefit (DOC:360); a benefit not here is refused.
+ *
+ * This interface was referenced by `MkosContracts`'s JSON-Schema
+ * via the `definition` "PackBenefit".
+ */
+export interface PackBenefit {
+  benefit?: string | null;
+  fact: string;
+  /**
+   * @minItems 1
+   * @maxItems 200
+   */
+  wording: [string, ...string[]];
+}
+/**
+ * This interface was referenced by `MkosContracts`'s JSON-Schema
+ * via the `definition` "PackKeywordCluster".
+ */
+export interface PackKeywordCluster {
+  kind: "primary" | "material" | "fit" | "style" | "wrong_intent";
+  /**
+   * @minItems 1
+   * @maxItems 200
+   */
+  terms: [string, ...string[]];
+}
+/**
+ * This interface was referenced by `MkosContracts`'s JSON-Schema
+ * via the `definition` "PackAttribute".
+ */
+export interface PackAttribute {
+  fact?: string | null;
+  key: string;
+}
+/**
+ * This interface was referenced by `MkosContracts`'s JSON-Schema
+ * via the `definition` "PackMarketplaceMapping".
+ */
+export interface PackMarketplaceMapping {
+  attribute_names?: {
+    /**
+     * This interface was referenced by `undefined`'s JSON-Schema definition
+     * via the `patternProperty` "^[a-z0-9_]{1,64}$".
+     */
+    [k: string]: string;
+  };
+  /**
+   * @maxItems 200
+   */
+  extra_required?: string[];
+  marketplace: Marketplace;
+  product_type: string;
+  rule_set?: string | null;
+  value_map?: {
+    /**
+     * This interface was referenced by `undefined`'s JSON-Schema definition
+     * via the `patternProperty` "^[a-z0-9_]{1,64}$".
+     */
+    [k: string]: {
+      [k: string]: string;
+    };
+  };
+}
+/**
+ * This interface was referenced by `MkosContracts`'s JSON-Schema
+ * via the `definition` "PackValidValues".
+ */
+export interface PackValidValues {
+  key: string;
+  synonyms?: {
+    [k: string]: string;
+  };
+  /**
+   * @minItems 1
+   * @maxItems 200
+   */
+  values: [string, ...string[]];
 }
 /**
  * This interface was referenced by `MkosContracts`'s JSON-Schema
@@ -1446,6 +1858,23 @@ export interface ColumnMapping {
   [k: string]: unknown;
 }
 /**
+ * Compliance & Status, its own section (DOC:147): a score over C01-C05 and a state, `blocked`
+ * exactly when a C hard gate fails. Named apart from the V1 listing's `compliance_status`
+ * string only by where it sits (`HealthReport.compliance_status`).
+ *
+ * This interface was referenced by `MkosContracts`'s JSON-Schema
+ * via the `definition` "ComplianceStatus".
+ */
+export interface ComplianceStatus {
+  /**
+   * @maxItems 60
+   */
+  checks?: string[];
+  coverage: string;
+  score?: string | null;
+  state: "clear" | "issues" | "blocked";
+}
+/**
  * This interface was referenced by `MkosContracts`'s JSON-Schema
  * via the `definition` "ConditionalRequired".
  */
@@ -1470,6 +1899,49 @@ export interface ConditionalRequired {
     | [Condition, Condition, Condition]
     | [Condition, Condition, Condition, Condition];
   [k: string]: unknown;
+}
+/**
+ * The Content Quality score over T S A K (DOC:146); compliance never moves it (DOC:483).
+ * `band` is `critical` exactly when a T S A K hard gate fails, else it follows the score.
+ *
+ * This interface was referenced by `MkosContracts`'s JSON-Schema
+ * via the `definition` "ContentQuality".
+ */
+export interface ContentQuality {
+  band: "healthy" | "needs_work" | "at_risk" | "critical";
+  confidence: "high" | "medium" | "low";
+  /**
+   * @maxItems 10
+   */
+  confidence_reasons?:
+    | []
+    | [string]
+    | [string, string]
+    | [string, string, string]
+    | [string, string, string, string]
+    | [string, string, string, string, string]
+    | [string, string, string, string, string, string]
+    | [string, string, string, string, string, string, string]
+    | [string, string, string, string, string, string, string, string]
+    | [string, string, string, string, string, string, string, string, string]
+    | [string, string, string, string, string, string, string, string, string, string];
+  coverage: string;
+  /**
+   * @maxItems 60
+   */
+  coverage_notes?: CoverageNote[];
+  score?: string | null;
+}
+/**
+ * One check that did not count, and why, in plain words (DOC:126, 160).
+ *
+ * This interface was referenced by `MkosContracts`'s JSON-Schema
+ * via the `definition` "CoverageNote".
+ */
+export interface CoverageNote {
+  check: string;
+  reason: "no_data" | "stale" | "not_supported" | "not_applicable";
+  text: string;
 }
 /**
  * This interface was referenced by `MkosContracts`'s JSON-Schema
@@ -1803,7 +2275,9 @@ export interface HealthListing {
     | [string, string, string, string, string, string, string, string, string]
     | [string, string, string, string, string, string, string, string, string, string]
     | null;
+  category_pack_version?: number | null;
   description?: string | null;
+  marketplace: Marketplace;
   price?: string | null;
   product_type?: string | null;
   source: "kuinn_draft" | "live_snapshot" | "imported";
@@ -1922,6 +2396,150 @@ export interface FixChange {
   after: string | string[] | number | boolean;
   before?: string | string[] | number | boolean | null;
   field_path: string;
+}
+/**
+ * This interface was referenced by `MkosContracts`'s JSON-Schema
+ * via the `definition` "FixCheck".
+ */
+export interface FixCheck {
+  check: "deterministic" | "marketplace" | "rescore" | "regression";
+  outcome: "passed" | "failed" | "not_validated" | "unavailable" | "not_run";
+  /**
+   * @maxItems 20
+   */
+  reasons?:
+    | []
+    | [string]
+    | [string, string]
+    | [string, string, string]
+    | [string, string, string, string]
+    | [string, string, string, string, string]
+    | [string, string, string, string, string, string]
+    | [string, string, string, string, string, string, string]
+    | [string, string, string, string, string, string, string, string]
+    | [string, string, string, string, string, string, string, string, string]
+    | [string, string, string, string, string, string, string, string, string, string]
+    | [string, string, string, string, string, string, string, string, string, string, string]
+    | [string, string, string, string, string, string, string, string, string, string, string, string]
+    | [string, string, string, string, string, string, string, string, string, string, string, string, string]
+    | [string, string, string, string, string, string, string, string, string, string, string, string, string, string]
+    | [
+        string,
+        string,
+        string,
+        string,
+        string,
+        string,
+        string,
+        string,
+        string,
+        string,
+        string,
+        string,
+        string,
+        string,
+        string
+      ]
+    | [
+        string,
+        string,
+        string,
+        string,
+        string,
+        string,
+        string,
+        string,
+        string,
+        string,
+        string,
+        string,
+        string,
+        string,
+        string,
+        string
+      ]
+    | [
+        string,
+        string,
+        string,
+        string,
+        string,
+        string,
+        string,
+        string,
+        string,
+        string,
+        string,
+        string,
+        string,
+        string,
+        string,
+        string,
+        string
+      ]
+    | [
+        string,
+        string,
+        string,
+        string,
+        string,
+        string,
+        string,
+        string,
+        string,
+        string,
+        string,
+        string,
+        string,
+        string,
+        string,
+        string,
+        string,
+        string
+      ]
+    | [
+        string,
+        string,
+        string,
+        string,
+        string,
+        string,
+        string,
+        string,
+        string,
+        string,
+        string,
+        string,
+        string,
+        string,
+        string,
+        string,
+        string,
+        string,
+        string
+      ]
+    | [
+        string,
+        string,
+        string,
+        string,
+        string,
+        string,
+        string,
+        string,
+        string,
+        string,
+        string,
+        string,
+        string,
+        string,
+        string,
+        string,
+        string,
+        string,
+        string,
+        string
+      ];
 }
 /**
  * This interface was referenced by `MkosContracts`'s JSON-Schema
@@ -2097,6 +2715,21 @@ export interface FixRequest {
     | [string, string, string, string, string, string, string, string, string]
     | [string, string, string, string, string, string, string, string, string, string];
   target: string;
+}
+/**
+ * The four checks of one fix, in order (DOC:379-387). `passed` is true only when each check
+ * passed (the marketplace one may be `not_validated`); after a stop the rest are `not_run`.
+ *
+ * This interface was referenced by `MkosContracts`'s JSON-Schema
+ * via the `definition` "FixValidation".
+ */
+export interface FixValidation {
+  /**
+   * @minItems 4
+   * @maxItems 4
+   */
+  checks: [FixCheck, FixCheck, FixCheck, FixCheck];
+  passed: boolean;
 }
 /**
  * This interface was referenced by `MkosContracts`'s JSON-Schema
@@ -3439,10 +4072,9 @@ export interface HealthReport {
         AgentRunRecord,
         AgentRunRecord
       ];
-  band: "healthy" | "needs_work" | "at_risk" | "critical";
   checks_version: number;
-  confidence: "high" | "medium" | "low";
-  coverage: string;
+  compliance_status: ComplianceStatus;
+  content_quality: ContentQuality;
   data_as_of?: string | null;
   /**
    * @maxItems 6
@@ -3472,8 +4104,8 @@ export interface HealthReport {
    * @maxItems 60
    */
   not_measured?: string[];
+  overall: "healthy" | "needs_work" | "at_risk" | "critical";
   schema_version?: string;
-  score?: string | null;
 }
 /**
  * One edit of one product photo. The image is the backend's square JPEG (at most 1024 px).
@@ -3784,6 +4416,238 @@ export interface ListingResult {
   [k: string]: unknown;
 }
 /**
+ * What one marketplace's API lets us read and write (DOC:335). A missing capability turns
+ * the checks that need it into `no_data` with reason `not_supported`.
+ *
+ * This interface was referenced by `MkosContracts`'s JSON-Schema
+ * via the `definition` "MarketplaceCapabilities".
+ */
+export interface MarketplaceCapabilities {
+  /**
+   * @maxItems 20
+   */
+  capabilities:
+    | []
+    | [CapabilityRow]
+    | [CapabilityRow, CapabilityRow]
+    | [CapabilityRow, CapabilityRow, CapabilityRow]
+    | [CapabilityRow, CapabilityRow, CapabilityRow, CapabilityRow]
+    | [CapabilityRow, CapabilityRow, CapabilityRow, CapabilityRow, CapabilityRow]
+    | [CapabilityRow, CapabilityRow, CapabilityRow, CapabilityRow, CapabilityRow, CapabilityRow]
+    | [CapabilityRow, CapabilityRow, CapabilityRow, CapabilityRow, CapabilityRow, CapabilityRow, CapabilityRow]
+    | [
+        CapabilityRow,
+        CapabilityRow,
+        CapabilityRow,
+        CapabilityRow,
+        CapabilityRow,
+        CapabilityRow,
+        CapabilityRow,
+        CapabilityRow
+      ]
+    | [
+        CapabilityRow,
+        CapabilityRow,
+        CapabilityRow,
+        CapabilityRow,
+        CapabilityRow,
+        CapabilityRow,
+        CapabilityRow,
+        CapabilityRow,
+        CapabilityRow
+      ]
+    | [
+        CapabilityRow,
+        CapabilityRow,
+        CapabilityRow,
+        CapabilityRow,
+        CapabilityRow,
+        CapabilityRow,
+        CapabilityRow,
+        CapabilityRow,
+        CapabilityRow,
+        CapabilityRow
+      ]
+    | [
+        CapabilityRow,
+        CapabilityRow,
+        CapabilityRow,
+        CapabilityRow,
+        CapabilityRow,
+        CapabilityRow,
+        CapabilityRow,
+        CapabilityRow,
+        CapabilityRow,
+        CapabilityRow,
+        CapabilityRow
+      ]
+    | [
+        CapabilityRow,
+        CapabilityRow,
+        CapabilityRow,
+        CapabilityRow,
+        CapabilityRow,
+        CapabilityRow,
+        CapabilityRow,
+        CapabilityRow,
+        CapabilityRow,
+        CapabilityRow,
+        CapabilityRow,
+        CapabilityRow
+      ]
+    | [
+        CapabilityRow,
+        CapabilityRow,
+        CapabilityRow,
+        CapabilityRow,
+        CapabilityRow,
+        CapabilityRow,
+        CapabilityRow,
+        CapabilityRow,
+        CapabilityRow,
+        CapabilityRow,
+        CapabilityRow,
+        CapabilityRow,
+        CapabilityRow
+      ]
+    | [
+        CapabilityRow,
+        CapabilityRow,
+        CapabilityRow,
+        CapabilityRow,
+        CapabilityRow,
+        CapabilityRow,
+        CapabilityRow,
+        CapabilityRow,
+        CapabilityRow,
+        CapabilityRow,
+        CapabilityRow,
+        CapabilityRow,
+        CapabilityRow,
+        CapabilityRow
+      ]
+    | [
+        CapabilityRow,
+        CapabilityRow,
+        CapabilityRow,
+        CapabilityRow,
+        CapabilityRow,
+        CapabilityRow,
+        CapabilityRow,
+        CapabilityRow,
+        CapabilityRow,
+        CapabilityRow,
+        CapabilityRow,
+        CapabilityRow,
+        CapabilityRow,
+        CapabilityRow,
+        CapabilityRow
+      ]
+    | [
+        CapabilityRow,
+        CapabilityRow,
+        CapabilityRow,
+        CapabilityRow,
+        CapabilityRow,
+        CapabilityRow,
+        CapabilityRow,
+        CapabilityRow,
+        CapabilityRow,
+        CapabilityRow,
+        CapabilityRow,
+        CapabilityRow,
+        CapabilityRow,
+        CapabilityRow,
+        CapabilityRow,
+        CapabilityRow
+      ]
+    | [
+        CapabilityRow,
+        CapabilityRow,
+        CapabilityRow,
+        CapabilityRow,
+        CapabilityRow,
+        CapabilityRow,
+        CapabilityRow,
+        CapabilityRow,
+        CapabilityRow,
+        CapabilityRow,
+        CapabilityRow,
+        CapabilityRow,
+        CapabilityRow,
+        CapabilityRow,
+        CapabilityRow,
+        CapabilityRow,
+        CapabilityRow
+      ]
+    | [
+        CapabilityRow,
+        CapabilityRow,
+        CapabilityRow,
+        CapabilityRow,
+        CapabilityRow,
+        CapabilityRow,
+        CapabilityRow,
+        CapabilityRow,
+        CapabilityRow,
+        CapabilityRow,
+        CapabilityRow,
+        CapabilityRow,
+        CapabilityRow,
+        CapabilityRow,
+        CapabilityRow,
+        CapabilityRow,
+        CapabilityRow,
+        CapabilityRow
+      ]
+    | [
+        CapabilityRow,
+        CapabilityRow,
+        CapabilityRow,
+        CapabilityRow,
+        CapabilityRow,
+        CapabilityRow,
+        CapabilityRow,
+        CapabilityRow,
+        CapabilityRow,
+        CapabilityRow,
+        CapabilityRow,
+        CapabilityRow,
+        CapabilityRow,
+        CapabilityRow,
+        CapabilityRow,
+        CapabilityRow,
+        CapabilityRow,
+        CapabilityRow,
+        CapabilityRow
+      ]
+    | [
+        CapabilityRow,
+        CapabilityRow,
+        CapabilityRow,
+        CapabilityRow,
+        CapabilityRow,
+        CapabilityRow,
+        CapabilityRow,
+        CapabilityRow,
+        CapabilityRow,
+        CapabilityRow,
+        CapabilityRow,
+        CapabilityRow,
+        CapabilityRow,
+        CapabilityRow,
+        CapabilityRow,
+        CapabilityRow,
+        CapabilityRow,
+        CapabilityRow,
+        CapabilityRow,
+        CapabilityRow
+      ];
+  effective_from: string;
+  marketplace: Marketplace;
+  schema_version?: string;
+}
+/**
  * `GET /api/v1/listings/{listing_id}/preview`: the per-SKU payloads for the listing's current
  * version and the adapter's mapping errors. It carries no verdict: the Rules Engine decides,
  * the adapter only adds errors (`report`).
@@ -3830,6 +4694,27 @@ export interface ModelCredentials {
   provider: "openai" | "deepseek";
   timeout_seconds?: number;
   [k: string]: unknown;
+}
+/**
+ * One marketplace error in the common shape (DOC:402). The raw code and text are kept as
+ * read; an unknown raw code is `error_class` `unknown` and goes to `staff` for review.
+ *
+ * This interface was referenced by `MkosContracts`'s JSON-Schema
+ * via the `definition` "NormalisedError".
+ */
+export interface NormalisedError {
+  actor: "kuinn" | "seller" | "marketplace" | "staff";
+  blocking: boolean;
+  error_class: ErrorClass;
+  error_code: ErrorCode;
+  field_hint?: string | null;
+  marketplace: Marketplace;
+  next_step: string;
+  raw_code: string;
+  raw_text?: string;
+  retryable: boolean;
+  severity: Severity;
+  text: string;
 }
 /**
  * One read of a product's photos for the given keys.

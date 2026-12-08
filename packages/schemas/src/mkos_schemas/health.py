@@ -68,6 +68,22 @@ EvidenceSource = Literal["code", "judge", "code_judge"]
 # No `I`: image checks are V3 (TL:47-48).
 Dimension = Literal["T", "S", "A", "K", "C"]
 CheckId = Annotated[str, StringConstraints(pattern=r"^[TSAKC][0-9]{2}$")]
+# v1.1 (founder review 5 Dec, DOC:146-154): Content Quality is T S A K only; C is its own section.
+CONTENT_DIMENSIONS: Final[frozenset[str]] = frozenset({"T", "S", "A", "K"})
+COMPLIANCE_DIMENSION: Final = "C"
+ComplianceState = Literal["clear", "issues", "blocked"]
+# Why a check did not count (DOC:160): no data, data older than 24 h, the marketplace cannot give
+# it (a capability is missing, 2.11), or not applicable to this category.
+CoverageReason = Literal["no_data", "stale", "not_supported", "not_applicable"]
+HEALTHY_MIN: Final = 80
+NEEDS_WORK_MIN: Final = 60
+# Worst last. `overall` is the worse of the content band and the compliance state read as a band.
+BAND_ORDER: Final[tuple[HealthBand, ...]] = ("healthy", "needs_work", "at_risk", "critical")
+STATE_BAND: Final[dict[str, HealthBand]] = {
+    "clear": "healthy",
+    "issues": "needs_work",
+    "blocked": "critical",
+}
 
 MAX_EVIDENCE_TEXT: Final = 500
 MAX_EVIDENCE_ITEMS: Final = 20
@@ -103,6 +119,18 @@ def status_for_score(score: int) -> CheckStatus:
     if score >= WARN_MIN:
         return "warn"
     return "fail"
+
+
+def band_for_score(score: Decimal | None) -> HealthBand:
+    """The Content Quality band a score implies (DOC:154); no score at all reads as at risk."""
+    if score is None or score < NEEDS_WORK_MIN:
+        return "at_risk"
+    return "healthy" if score >= HEALTHY_MIN else "needs_work"
+
+
+def overall_band(content_band: HealthBand, state: ComplianceState) -> HealthBand:
+    """The worse of the content band and the compliance state (DOC:154)."""
+    return max(content_band, STATE_BAND[state], key=BAND_ORDER.index)
 
 
 def check_score_rule(result: str, score: int | None, status: str | None) -> None:
@@ -217,6 +245,10 @@ class HealthListing(_HealthModel):
     Size caps mirror `CanonicalListing`; a missing field is itself a finding, never an error."""
 
     source: HealthSource
+    # v1.1 (DOC:118): the marketplace and the category pack version it is scored against; no
+    # pack is released yet, so the version is optional until M3-03.
+    marketplace: Marketplace
+    category_pack_version: Annotated[int, Field(ge=1)] | None = None
     title: Annotated[NonBlankStr, Field(max_length=500)] | None = None
     bullets: (
         Annotated[list[Annotated[NonBlankStr, Field(max_length=1000)]], Field(max_length=10)] | None
@@ -265,6 +297,13 @@ class CheckDef(_HealthModel):
     applicability: dict[str, JsonValue] | None = None
     effective_from: AwareDatetime
 
+    @model_validator(mode="after")
+    def _judge_never_gates(self) -> CheckDef:
+        # DOC:153 (1): only code results or marketplace-observed data trigger a gate.
+        if self.hard_gate and self.check_type == "judge":
+            raise ValueError(f"check {self.check_id}: a judge-only check is never a hard gate")
+        return self
+
 
 class DeterministicFinding(_HealthModel):
     """A backend-owned check result (V2:105), sent with the request and echoed by the engine."""
@@ -308,6 +347,8 @@ class EvaluateRequest(_HealthModel):
             raise ValueError(
                 f"listing source {self.listing.source} does not match ref source {self.ref.source}"
             )
+        if self.listing.marketplace != self.ref.marketplace:
+            raise ValueError("listing marketplace does not match ref marketplace")
         _refuse_duplicates("dimension", [d.dimension for d in self.dimensions])
         _refuse_duplicates("check", [c.check_id for c in self.checks])
         _refuse_duplicates("finding for check", [f.check_id for f in self.deterministic_findings])
@@ -366,6 +407,57 @@ class HealthIssue(_HealthModel):
     approval_required: Literal[True] = True
     fix: ProposedFix | None = None
 
+    @model_validator(mode="after")
+    def _suspected_is_not_critical(self) -> HealthIssue:
+        # DOC:153 (4): an unconfirmed policy issue is High at most, never a gate.
+        if self.label == "suspected_policy" and self.severity == "critical":
+            raise ValueError("a suspected_policy issue is never critical")
+        return self
+
+
+class CoverageNote(_HealthModel):
+    """One check that did not count, and why, in plain words (DOC:126, 160)."""
+
+    check: CheckId
+    reason: CoverageReason
+    text: Annotated[NonBlankStr, Field(max_length=200)]
+
+
+Reasons = Annotated[list[Annotated[NonBlankStr, Field(max_length=200)]], Field(max_length=10)]
+
+
+class ContentQuality(_HealthModel):
+    """The Content Quality score over T S A K (DOC:146); compliance never moves it (DOC:483).
+    `band` is `critical` exactly when a T S A K hard gate fails, else it follows the score."""
+
+    score: DecimalScore | None = None
+    band: HealthBand
+    coverage: Fraction
+    confidence: HealthConfidence
+    coverage_notes: Annotated[list[CoverageNote], Field(max_length=MAX_CHECKS)] = Field(
+        default_factory=list
+    )
+    confidence_reasons: Reasons = Field(default_factory=list)
+
+
+class ComplianceStatus(_HealthModel):
+    """Compliance & Status, its own section (DOC:147): a score over C01-C05 and a state, `blocked`
+    exactly when a C hard gate fails. Named apart from the V1 listing's `compliance_status`
+    string only by where it sits (`HealthReport.compliance_status`)."""
+
+    score: DecimalScore | None = None
+    state: ComplianceState
+    coverage: Fraction
+    checks: Annotated[list[CheckId], Field(max_length=MAX_CHECKS)] = Field(default_factory=list)
+
+    @model_validator(mode="after")
+    def _c_only(self) -> ComplianceStatus:
+        _refuse_duplicates("compliance check", self.checks)
+        for check_id in self.checks:
+            if check_id[0] != COMPLIANCE_DIMENSION:
+                raise ValueError(f"compliance lists {check_id}, which is not a C check")
+        return self
+
 
 class HealthReport(_HealthModel):
     """One shape for the creation gate, the health API, monitoring and the frontend (TL:121-134)."""
@@ -378,10 +470,9 @@ class HealthReport(_HealthModel):
         dict[ShortText, Annotated[str, Field(max_length=120)]],
         Field(max_length=MAX_MODEL_VERSIONS),
     ] = Field(default_factory=dict)
-    score: DecimalScore | None = None
-    band: HealthBand
-    coverage: Fraction
-    confidence: HealthConfidence
+    content_quality: ContentQuality
+    compliance_status: ComplianceStatus
+    overall: HealthBand
     hard_gates: Annotated[list[CheckId], Field(max_length=MAX_CHECKS)] = Field(default_factory=list)
     dimensions: Annotated[list[DimensionResult], Field(max_length=MAX_DIMENSIONS)] = Field(
         default_factory=list
@@ -397,8 +488,7 @@ class HealthReport(_HealthModel):
 
     @model_validator(mode="after")
     def _rules(self) -> HealthReport:
-        if (self.band == "critical") != bool(self.hard_gates):
-            raise ValueError("band is critical exactly when a hard gate fails")
+        self._band_rules()
         _refuse_duplicates("dimension", [d.dimension for d in self.dimensions])
         for dim in self.dimensions:
             for check in dim.checks:
@@ -409,10 +499,12 @@ class HealthReport(_HealthModel):
         _refuse_duplicates("issue_key", [issue.issue_key for issue in self.issues])
         _refuse_duplicates("hard gate", self.hard_gates)
         # Every hard gate is a check `fail` (TL:166-167); a stale C01/C02 is `no_data`, never a gate.
-        status_by_id = {check.id: check.status for check in checks}
+        by_id = {check.id: check for check in checks}
         for gate in self.hard_gates:
-            if status_by_id.get(gate) != "fail":
+            if gate not in by_id or by_id[gate].status != "fail":
                 raise ValueError(f"hard gate {gate} names no failing check in the report")
+            if by_id[gate].source == "judge":
+                raise ValueError(f"hard gate {gate} is a judge-only check (DOC:153)")
         penalised: Counter[tuple[str, str | None]] = Counter(
             (item.finding_key, item.field_path)
             for check in checks
@@ -423,9 +515,31 @@ class HealthReport(_HealthModel):
         twice = next((key for key, n in penalised.items() if n > 1), None)
         if twice is not None:
             raise ValueError(f"finding {twice[0]!r} is penalised more than once")
-        if self.score is None and any(check.result == "score" for check in checks):
-            raise ValueError("score is missing but a check was scored")
+        scored = {check.id[0] for check in checks if check.result == "score"}
+        if self.content_quality.score is None and scored & CONTENT_DIMENSIONS:
+            raise ValueError("content_quality.score is missing but a content check was scored")
+        if self.compliance_status.score is None and COMPLIANCE_DIMENSION in scored:
+            raise ValueError("compliance_status.score is missing but a C check was scored")
+        if self.compliance_status.state == "clear" and any(
+            cid[0] == COMPLIANCE_DIMENSION for issue in self.issues for cid in issue.check_ids
+        ):
+            raise ValueError("compliance is clear but an issue names a C check")
         return self
+
+    def _band_rules(self) -> None:
+        """The Critical rule (DOC:153-154): a content gate makes the content band `critical`, a C
+        gate makes the compliance state `blocked`, and `overall` is the worse of the two."""
+        content_gate = any(gate[0] in CONTENT_DIMENSIONS for gate in self.hard_gates)
+        c_gate = any(gate[0] == COMPLIANCE_DIMENSION for gate in self.hard_gates)
+        quality = self.content_quality
+        if content_gate != (quality.band == "critical"):
+            raise ValueError("content_quality.band is critical exactly when a T S A K gate fails")
+        if not content_gate and quality.band != band_for_score(quality.score):
+            raise ValueError(f"content_quality.band {quality.band} does not match its score")
+        if c_gate != (self.compliance_status.state == "blocked"):
+            raise ValueError("compliance_status.state is blocked exactly when a C gate fails")
+        if self.overall != overall_band(quality.band, self.compliance_status.state):
+            raise ValueError("overall is the worse of the content band and the compliance state")
 
 
 class FixConstraints(_HealthModel):
@@ -447,6 +561,55 @@ class FixRequest(_HealthModel):
     ] = Field(default_factory=list)
     constraints: FixConstraints
     issue_keys: Annotated[list[IssueKey], Field(max_length=50)] = Field(default_factory=list)
+
+
+# ---- v1.1 (DOC:377-387): the four checks every proposed fix passes before a person sees it ----
+
+FixCheckName = Literal["deterministic", "marketplace", "rescore", "regression"]
+# `not_validated`: the marketplace has no dry run (the fix may go on, labelled so). `unavailable`:
+# the re-score could not run; the fix fails closed (V2-DECISIONS 39). `not_run`: an earlier check
+# stopped the fix.
+FixCheckOutcome = Literal["passed", "failed", "not_validated", "unavailable", "not_run"]
+FIX_CHECK_ORDER: Final[tuple[FixCheckName, ...]] = (
+    "deterministic",
+    "marketplace",
+    "rescore",
+    "regression",
+)
+_FIX_GOES_ON: Final = frozenset({"passed", "not_validated"})
+
+
+class FixCheck(_HealthModel):
+    check: FixCheckName
+    outcome: FixCheckOutcome
+    reasons: Annotated[
+        list[Annotated[NonBlankStr, Field(max_length=300)]], Field(max_length=20)
+    ] = Field(default_factory=list)
+
+
+class FixValidation(_HealthModel):
+    """The four checks of one fix, in order (DOC:379-387). `passed` is true only when each check
+    passed (the marketplace one may be `not_validated`); after a stop the rest are `not_run`."""
+
+    checks: Annotated[list[FixCheck], Field(min_length=4, max_length=4)]
+    passed: bool
+
+    @model_validator(mode="after")
+    def _rules(self) -> FixValidation:
+        if tuple(c.check for c in self.checks) != FIX_CHECK_ORDER:
+            raise ValueError(f"checks run in the order {', '.join(FIX_CHECK_ORDER)}")
+        stopped = False
+        for check in self.checks:
+            if check.outcome == "not_validated" and check.check != "marketplace":
+                raise ValueError("only the marketplace check can be not_validated")
+            if check.outcome == "unavailable" and check.check != "rescore":
+                raise ValueError("only the rescore check can be unavailable")
+            if stopped != (check.outcome == "not_run"):
+                raise ValueError("a check is not_run exactly when an earlier one stopped the fix")
+            stopped = stopped or check.outcome not in _FIX_GOES_ON
+        if self.passed == stopped:
+            raise ValueError("passed is true exactly when no check stopped the fix")
+        return self
 
 
 # ---- v2-5 T1: the fix seam (`propose_fix`; provisional until the tech lead and the AI pair
@@ -571,6 +734,7 @@ def health_listing_from_canonical(listing: CanonicalListing) -> HealthListing:
     content = listing.content
     bare = HealthListing(
         source="kuinn_draft",
+        marketplace=listing.marketplace,
         title=_draft_text(getattr(content, "title", None), _DRAFT_TITLE),
         bullets=_draft_bullets(getattr(content, "bullets", None)),
         description=_draft_text(getattr(content, "description", None), _DRAFT_DESCRIPTION),

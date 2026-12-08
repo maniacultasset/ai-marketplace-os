@@ -257,8 +257,15 @@ async def test_create_pilot_guard(
 # ---- list and get ----
 
 
-def _finished(world: GenWorld, snapshot: uuid.UUID, slug: str = "acme") -> uuid.UUID:
-    report = {k: v for k, v in GOLDEN.items() if k != "agent_runs"}
+def _finished(
+    world: GenWorld,
+    snapshot: uuid.UUID,
+    slug: str = "acme",
+    report: dict[str, Any] | None = None,
+) -> uuid.UUID:
+    if report is None:
+        report = {k: v for k, v in GOLDEN.items() if k != "agent_runs"}
+    quality = GOLDEN["content_quality"]
     return f.health_scan(
         world.conn,
         world.tenant(slug),
@@ -267,10 +274,10 @@ def _finished(world: GenWorld, snapshot: uuid.UUID, slug: str = "acme") -> uuid.
         report=Jsonb(report),
         engine_version=GOLDEN["engine_version"],
         checks_version=GOLDEN["checks_version"],
-        band=GOLDEN["band"],
-        coverage=GOLDEN["coverage"],
-        confidence=GOLDEN["confidence"],
-        score=GOLDEN["score"],
+        band=GOLDEN["overall"],
+        coverage=quality["coverage"],
+        confidence=quality["confidence"],
+        score=quality["score"],
     )
 
 
@@ -339,8 +346,27 @@ async def test_get_finished_scan_with_its_report(
     response = await api.get(f"{URL}/{scan}", headers=_read_headers(gen_world, email))
     assert response.status_code == 200, response.text
     body = response.json()
-    assert body["status"] == "succeeded" and body["band"] == GOLDEN["band"]
+    assert body["status"] == "succeeded" and body["band"] == GOLDEN["overall"]
     assert "agent_runs" not in body["report"] and body["error_code"] is None
+    assert body["report"]["content_quality"] == GOLDEN["content_quality"]
+
+
+async def test_get_scan_stored_before_v11_has_its_summary_and_no_report(
+    api: httpx.AsyncClient, gen_world: GenWorld
+) -> None:
+    """A report stored in the v1.0 flat shape is served as null, never a 500 (contract 3.0.0)."""
+    old = {
+        k: v
+        for k, v in GOLDEN.items()
+        if k not in ("agent_runs", "content_quality", "compliance_status", "overall")
+    }
+    old.update(score="78.8", band="needs_work", coverage="1.0", confidence="high")
+    scan = _finished(gen_world, _snapshot(gen_world), report=old)
+    response = await api.get(f"{URL}/{scan}", headers=_read_headers(gen_world, OWNER))
+    assert response.status_code == 200, response.text
+    body = response.json()
+    assert body["status"] == "succeeded" and body["report"] is None
+    assert body["band"] == GOLDEN["overall"]
 
 
 async def test_get_queued_scan_has_no_report(api: httpx.AsyncClient, gen_world: GenWorld) -> None:
