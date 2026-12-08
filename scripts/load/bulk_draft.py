@@ -21,7 +21,8 @@ outcome, AI cost and cost per drafted row), the drafted rows per minute, and the
 codes from one read of `failed-items` (`docs/v2/BULK-CAPACITY.md` takes these numbers). The API has no list of a batch's jobs, so the queue wait and
 run time per generation are read from `job_runs` after the run (the capacity doc's method), not
 over HTTP. Thresholds (AC14): 200/200 imported,
-200/200 drafted, 0 dead letters, 0 5xx, 0 429, bharat's start within 60 s, at most 100
+200/200 drafted (and, from the rows, outcome `succeeded` with 200 rows drafted and none failed),
+0 dead letters, 0 5xx, 0 429, bharat's start within 60 s, at most 100
 requests a minute per tenant. Writes the JSON report and exits 1 when a threshold fails, 2 on a
 non-local URL. Loopback only; the demo seed's public password.
 """
@@ -91,6 +92,9 @@ THRESHOLDS: Final[dict[str, int]] = {
     "rate_limited_max": 0,
     "bharat_generation_start_max_s": 60,
     "tenant_requests_per_min_max": RATE_BUDGET_PER_MIN,
+    # Week 1 v1.1 item 5 (M3-05): the run read from its rows ends `succeeded`, every row drafted
+    "rows_drafted_min": PRODUCTS,
+    "rows_failed_max": 0,
 }
 
 
@@ -144,6 +148,15 @@ def failures(report: dict[str, Any]) -> list[str]:
     for tenant, peak in c["tenant_requests_peak_per_min"].items():
         if peak > t["tenant_requests_per_min_max"]:
             out.append(f"rate: {tenant} sent {peak} requests in a minute")
+    rows = c.get("rows")
+    if not isinstance(rows, dict):
+        out.append("rows: the batch has no per-row state")
+    elif (
+        rows.get("outcome") != "succeeded"
+        or rows["counts"].get("drafted", 0) < t["rows_drafted_min"]
+        or rows["counts"].get("failed", 0) > t["rows_failed_max"]
+    ):
+        out.append(f"rows: the run ended {rows.get('outcome')!r}, not every row drafted")
     return out
 
 

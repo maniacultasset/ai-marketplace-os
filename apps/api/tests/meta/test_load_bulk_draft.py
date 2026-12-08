@@ -73,6 +73,7 @@ def _report(**counts: Any) -> dict[str, Any]:
         "rate_limited": 0,
         "bharat_generation_start_s": 12.0,
         "tenant_requests_peak_per_min": {"acme": 40, "bharat": 10},
+        "rows": {"outcome": "succeeded", "counts": {"drafted": 200, "failed": 0}},
     }
     base.update(counts)
     return {"counts": base}
@@ -90,6 +91,10 @@ def _report(**counts: Any) -> dict[str, Any]:
         ({"bharat_generation_start_s": 60.5}, "60 s"),
         ({"bharat_generation_start_s": None}, "60 s"),
         ({"tenant_requests_peak_per_min": {"acme": 101}}, "acme sent 101"),
+        ({"rows": None}, "per-row state"),
+        ({"rows": {"outcome": "partial", "counts": {"drafted": 199, "failed": 1}}}, "partial"),
+        ({"rows": {"outcome": "succeeded", "counts": {"drafted": 199, "failed": 0}}}, "rows"),
+        ({"rows": {"outcome": "running", "counts": {"drafted": 200, "failed": 0}}}, "running"),
     ],
 )
 def test_thresholds_match_ac14(
@@ -105,6 +110,8 @@ def test_thresholds_match_ac14(
         "rate_limited_max": 0,
         "bharat_generation_start_max_s": 60,
         "tenant_requests_per_min_max": 100,
+        "rows_drafted_min": 200,
+        "rows_failed_max": 0,
     }
     found = load.failures(_report(**counts))
     if missed is None:
