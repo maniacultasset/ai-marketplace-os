@@ -3233,6 +3233,63 @@ def test_v2_values_validated(
     assert message in result.stderr
 
 
+# ---- V2 engine-pin freeze (V2-DECISIONS 38a, 39; tech-lead doc v1.1 2.13) ----
+
+# The engine prod runs while V2 is on for every brand. It has no evaluate_listing or propose_fix,
+# so prod scans end unavailable and no fix is drafted.
+V2_FROZEN_PIPELINE_REF = "3ed2bf6a6226b62d6e544f6abfadfd8d1657643e"
+V2_ENGINE_GATE_PASSED = False
+"""The recorded marker that unfreezes prod's PIPELINE_REF while a V2 switch is on. Flip it to True
+only in the PR that bumps PIPELINE_REF, and only once (1) a fix fails closed without a trusted
+re-score (health_fix_job step 7) and (2) the four fix checks of the tech-lead doc v1.1 2.13
+(deterministic, marketplace, re-score, regression) are built and the engine has passed Ashish's
+gate. The PR records the gate evidence and the owner's OK in V2-DECISIONS."""
+
+
+def _engine_pin_problems(prod: dict[str, str], *, gate_passed: bool) -> list[str]:
+    """While any V2 switch is on in prod (`true` or `pilot`), PIPELINE_REF stays the frozen pin
+    unless the gate marker is flipped."""
+    on = [name for name in V2_OFF if prod.get(name, "false") != "false"]
+    ref = prod.get("PIPELINE_REF")
+    if on and not gate_passed and ref != V2_FROZEN_PIPELINE_REF:
+        return [f"PIPELINE_REF={ref} moved off the frozen pin while {', '.join(on)} is on"]
+    return []
+
+
+def test_v2_engine_pin_frozen_as_committed(repo_root: Path) -> None:
+    prod = _env_values(repo_root, "prod")
+    assert _engine_pin_problems(prod, gate_passed=V2_ENGINE_GATE_PASSED) == []
+
+
+@pytest.mark.parametrize("switch", ["true", "pilot"])
+def test_v2_engine_pin_check_refuses_a_bump(repo_root: Path, switch: str) -> None:
+    """Guard-must-fail: a bumped PIPELINE_REF while a V2 switch is on, the marker unflipped."""
+    prod = {
+        **_env_values(repo_root, "prod"),
+        "LISTING_HEALTH_ENABLED": switch,
+        "PIPELINE_REF": PIPELINE_SHA,
+    }
+    assert PIPELINE_SHA != V2_FROZEN_PIPELINE_REF
+    assert _engine_pin_problems(prod, gate_passed=False) != []
+    assert _engine_pin_problems(prod, gate_passed=True) == []
+
+
+def test_v2_engine_pin_check_allows_a_bump_with_v2_off(repo_root: Path) -> None:
+    prod = {
+        **_env_values(repo_root, "prod"),
+        "LISTING_HEALTH_ENABLED": "false",
+        "PIPELINE_REF": PIPELINE_SHA,
+    }
+    assert _engine_pin_problems(prod, gate_passed=False) == []
+
+
+def test_prod_pipeline_ref_comment_names_the_freeze(repo_root: Path) -> None:
+    text = (repo_root / DEPLOY / "prod.env").read_text(encoding="utf-8")
+    above = text.split("\nPIPELINE_REF=", 1)[0].splitlines()[-5:]
+    assert any("FROZEN" in line for line in above)
+    assert any("V2_ENGINE_GATE_PASSED" in line for line in above)
+
+
 # ---- V2 (v2-3 T31): the listing-health scan budget ----
 
 SCAN_CAPS = {"HEALTH_SCAN_DAILY_BUDGET_USD": "2.00", "HEALTH_SCAN_TENANT_DAILY_BUDGET_USD": "0.50"}
