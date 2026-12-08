@@ -181,3 +181,29 @@ async def test_an_unscored_fix_never_reaches_persist(
     with pytest.raises(JobFailed) as caught:
         await job.run_health_fix(_ctx())
     _assert_unscored(caught.value)
+
+
+async def test_no_checks_fails_before_the_reservation_and_the_proposal(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A category with no current checks (say, recategorized since the scan) can never be
+    re-scored, so the job fails right after the load: no reservation, no paid proposal."""
+    loaded = _loaded(defs=None)
+
+    async def load(*_a: Any) -> Any:
+        return loaded
+
+    async def never(*_a: Any) -> Any:
+        raise AssertionError("reached the reservation or the proposal")
+
+    def no_credentials(_s: Any) -> Any:
+        raise AssertionError("read the seam credentials")
+
+    monkeypatch.setattr(job, "v2_feature_on", lambda *_a: True)
+    monkeypatch.setattr(job, "_load", load)
+    monkeypatch.setattr(pipeline_deps, "health_credentials", no_credentials)
+    monkeypatch.setattr(job, "_reserve", never)
+    monkeypatch.setattr(job, "_propose", never)
+    with pytest.raises(JobFailed) as caught:
+        await job.run_health_fix(_ctx())
+    _assert_unscored(caught.value)

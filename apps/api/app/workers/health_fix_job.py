@@ -362,6 +362,9 @@ async def run_health_fix(ctx: JobContext) -> Outcome:
         raise _fail(ctx, ErrorCode.GENERATION_FAILED, UNAVAILABLE)
     # 1. load, before any reservation
     loaded = await _load(ctx, payload)
+    if loaded.defs is None:  # no checks for the category: the fix could never be re-scored
+        log.info("health_fix.rescore_unavailable", job_run_id=str(ctx.job_run_id), cause="defs")
+        raise _unscored(ctx)
     from app.services.pipeline_deps import SeamPortError, health_credentials
 
     try:
