@@ -54,8 +54,7 @@ from app.repositories.uow import TenantUnitOfWork, tenant_uow
 from app.services.bulk_draft import budget as draft_budget
 from app.services.bulk_draft.hooks import settle_row
 from app.services.bulk_draft.items import chunks, classify
-from app.services.generation import GenerateItem, ItemAccepted, ItemRefused, request_generation
-from app.services.generation_backlog import promote
+from app.services.generation import GenerateItem, ItemAccepted, ItemRefused
 from app.services.imports.runner import StaleAttempt
 from app.workers.registry import JobContext, Outcome
 
@@ -167,6 +166,8 @@ async def _chunk(
     stop: str | None,
 ) -> bool:
     """Step 3 for one chunk (module docstring); True when the allowance cut it short."""
+    from app.services.bulk_draft import driver
+
     cut = False
     async with tenant_uow(ctx.tenant_id, user_id=actor.user_id) as uow:
         items = BatchItemRepository(uow.session, ctx.tenant_id)
@@ -203,7 +204,8 @@ async def _chunk(
         for row, send in sends:
             groups.setdefault(key_for(batch_id, row.attempts), []).append((row, send))
         for key, group in groups.items():
-            results = await request_generation(
+            # through the driver module, so one patch point covers both paths (tests' faults)
+            results = await driver.request_generation(
                 uow, actor, key, [g for _, g in group], wait=True, batch_id=batch_id
             )
             for (row, _send), result in zip(group, results, strict=True):
@@ -211,13 +213,11 @@ async def _chunk(
                     if await items.claim(row.id, result.job_id, result.listing_id):
                         tally.sent_now += 1
                 elif isinstance(result, ItemRefused):
-                    from app.services.bulk_draft.driver import refusal_bucket
-
-                    bucket = refusal_bucket(result.error)
+                    bucket = driver.refusal_bucket(result.error)
                     if await items.skip(row.id, bucket, now):
                         tally.skipped[bucket] += 1
         if sends:
-            await promote(uow.job_runs)
+            await driver.promote(uow.job_runs)
         total = len(sent) + tally.sent_now - before
         if not await uow.job_runs.set_result(
             ctx.job_run_id, ctx.attempt, tally.result(batch_id, progress, total)

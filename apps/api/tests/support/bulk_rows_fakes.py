@@ -379,8 +379,8 @@ class RowWorld:
                 monkeypatch.setattr(module, "tenant_uow", tenant_uow)
             if hasattr(module, "BatchItemRepository"):
                 monkeypatch.setattr(module, "BatchItemRepository", fake_items)
-        monkeypatch.setattr(ledger, "request_generation", request_generation)
-        monkeypatch.setattr(ledger, "promote", promote)
+        monkeypatch.setattr(driver, "request_generation", request_generation)
+        monkeypatch.setattr(driver, "promote", promote)
         monkeypatch.setattr(driver, "_items", run_items)
 
         class Listings:

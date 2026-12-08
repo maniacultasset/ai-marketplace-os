@@ -202,6 +202,10 @@ FROZEN: tuple[tuple[str, str, str], ...] = (
     ("imports_draft", "POST", "/imports/{import_id}/draft"),
     ("listings_generate_batch", "POST", "/listings/generate/batch"),
     ("batches_get", "GET", "/batches/{batch_id}"),
+    # Week 1 v1.1 item 5 (148 + 3): the partial-failure report and "retry failed only"
+    ("batches_failed_items", "GET", "/batches/{batch_id}/failed-items"),
+    ("batches_failed_items_csv", "GET", "/batches/{batch_id}/failed-items.csv"),
+    ("batches_retry_failed", "POST", "/batches/{batch_id}/retry-failed"),
 )
 
 E = ErrorCode
@@ -358,6 +362,7 @@ D9_IDEMPOTENT = {
     "listing_health_snapshots_adopt",  # v2-0 (v2-5 builds it)
     "imports_draft",  # v2-2
     "listings_generate_batch",  # v2-2
+    "batches_retry_failed",  # Week 1 item 5
 }
 
 
@@ -553,7 +558,8 @@ def test_operation_count() -> None:
     # retries and the link dismiss
     # v2-0 adds the seven Listing Health ops (final shapes; 501 until their owner steps)
     # v2-5 adds the fix list; v2-2 adds the XLSX sheet read, the two bulk drafts and the batch read
-    assert len(OPS) == 148
+    # Week 1 v1.1 item 5 adds the failed-rows page, its CSV and "retry failed only"
+    assert len(OPS) == 151
 
 
 def test_error_codes_per_d2() -> None:
@@ -568,6 +574,8 @@ def test_error_codes_per_d2() -> None:
         # v2-2: nothing left to draft, or the import's own job still live
         "imports_draft": (E.IDEMPOTENCY_KEY_REUSED, E.INVALID_STATUS_TRANSITION),
         "listings_generate_batch": (E.IDEMPOTENCY_KEY_REUSED, E.INVALID_STATUS_TRANSITION),
+        # Week 1 item 5: nothing to retry, or a batch from before per-row state
+        "batches_retry_failed": (E.IDEMPOTENCY_KEY_REUSED, E.INVALID_STATUS_TRANSITION),
         "marketplaces_callback": (E.OAUTH_STATE_INVALID,),
         "marketplaces_connect_confirm": (E.MARKETPLACE_ACCOUNT_CONFLICT, E.OAUTH_STATE_INVALID),
         "members_patch": (E.LAST_OWNER_REQUIRED,),
@@ -660,6 +668,7 @@ def test_error_codes_per_d2() -> None:
         "listing_health_scans_fix",  # v2-0: a paid propose_fix call (v2-5)
         "imports_draft",  # v2-2: a bulk draft sends paid generations
         "listings_generate_batch",  # v2-2
+        "batches_retry_failed",  # Week 1 item 5: a retry sends paid generations
     }
     for op in OPS.values():
         codes = op.error_codes
@@ -752,6 +761,7 @@ def test_owner_steps_known() -> None:
         "S10", "S12", "S13", "S14b", "S15", "S16", "S17b", "S18", "S19", "S20", "S21", "S23",
         "ADR-0019", "DPP-1", "ADR-0020", "ADR-0023", "SI1", "SI3", "SI5", "SI7", "SI9", "SI10", "SI11",
         "SI12", "SI14", "PD1", "FB6", "FB18", "ADR-0032", "G1", "G2", "v2-1", "v2-2", "v2-3", "v2-5",
+        "w1-bulk",
     }  # fmt: skip
     for op in OPS.values():
         assert op.owner_step in allowed, op.op_id

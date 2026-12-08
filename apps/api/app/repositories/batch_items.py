@@ -1,7 +1,7 @@
 """`BatchItemRepository`: the bulk-draft items of migration 0046 (`batch_items`).
 
-`add_many` inserts a batch's items idempotently (`ON CONFLICT DO NOTHING` on
-`uq_batch_items_item`, so a resumed driver never writes a row twice), `INSERT_CHUNK` rows per
+`add_many` inserts a batch's items idempotently (`ON CONFLICT DO NOTHING` on any unique key:
+the item or its position, so a resumed driver never writes a row twice), `INSERT_CHUNK` rows per
 statement (20,000 rows of 5 binds would pass the driver's 65,535-parameter limit); `for_batch`
 reads them in `position` order, optionally in one state. app_rw may update only the progress
 columns and never deletes.
@@ -279,6 +279,16 @@ class BatchItemRepository(TenantScopedRepository[BatchItem]):
             cost += Decimal(summed)
             pending = pending or (state == "queued" and int(retries) > 0)
         return ItemCounts(by_state=by_state, cost_usd=cost, retry_pending=pending)
+
+    async def position_of(self, batch_id: UUID, item_id: UUID) -> int | None:
+        """The position of one row of the batch (a failed-rows page's cursor), or None."""
+        stmt = (
+            self._select()
+            .where(BatchItem.batch_id == batch_id, BatchItem.id == item_id)
+            .with_only_columns(BatchItem.position)
+        )
+        found: int | None = (await self.db.execute(stmt)).scalar_one_or_none()
+        return found
 
     async def job_cost(self, job_id: UUID) -> Decimal:
         """The summed `agent_runs.cost_usd` of one job (DOC:305; `agent_runs.job_id`)."""

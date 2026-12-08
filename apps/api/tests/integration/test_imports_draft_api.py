@@ -75,7 +75,8 @@ async def test_imports_draft_success(
         "bulk_import", "import_draft", batch_id, "queued",
     )  # fmt: skip
     assert job["payload_json"]["op"] == "import_draft"
-    assert set(job["payload_json"]) == {"op", "batch_id", "marketplaces", "import_id"}
+    # Week 1 item 5: the `rows` marker turns per-row state on
+    assert set(job["payload_json"]) == {"op", "batch_id", "marketplaces", "import_id", "rows"}
 
 
 @pytest.mark.endpoint("imports_draft", case="validation")

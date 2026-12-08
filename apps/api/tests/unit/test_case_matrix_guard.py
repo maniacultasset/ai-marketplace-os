@@ -196,6 +196,9 @@ IMPLEMENTED: frozenset[str] = frozenset(
         "imports_draft",  # v2-2
         "listings_generate_batch",  # v2-2
         "batches_get",  # v2-2
+        "batches_failed_items",  # Week 1 item 5
+        "batches_failed_items_csv",  # Week 1 item 5
+        "batches_retry_failed",  # Week 1 item 5
     }
 )
 

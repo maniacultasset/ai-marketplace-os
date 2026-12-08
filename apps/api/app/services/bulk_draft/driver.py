@@ -69,8 +69,9 @@ from app.repositories.uow import TenantUnitOfWork, tenant_uow
 from app.services.bulk_draft import budget as draft_budget
 from app.services.bulk_draft.items import DraftItem, chunks, classify, expand
 from app.services.bulk_draft.rows import ROWS_MARKER, ROWS_VERSION
-from app.services.generation import GenerateItem, ItemAccepted, ItemRefused, request_generation
-from app.services.generation_backlog import promote
+from app.services.generation import GenerateItem, ItemAccepted, ItemRefused
+from app.services.generation import request_generation as request_generation  # ledger's too
+from app.services.generation_backlog import promote as promote  # ledger's too
 from app.services.imports.runner import StaleAttempt
 from app.workers.errors import JobFailed, RetryableJobError, is_transient_db_error, system_report
 from app.workers.policy import POLICIES

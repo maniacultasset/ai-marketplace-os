@@ -7,7 +7,13 @@ from urllib.parse import parse_qs, urlsplit
 import pytest
 from app.api.errors import ErrorEnvelope
 from app.api.v1.examples import CALLBACK_LOCATION, SUCCESS_EXAMPLES
-from app.api.v1.surface import OPS, Operation, declared_responses, success_response
+from app.api.v1.surface import (
+    FILE_RESPONSES,
+    OPS,
+    Operation,
+    declared_responses,
+    success_response,
+)
 
 OP_LIST = list(OPS.values())
 
@@ -19,7 +25,11 @@ def test_every_op_has_example() -> None:
 @pytest.mark.parametrize("op", OP_LIST, ids=[o.op_id for o in OP_LIST])
 def test_examples_validate(op: Operation) -> None:
     example = SUCCESS_EXAMPLES[op.op_id]
-    if op.response_model is None:
+    if op.op_id in FILE_RESPONSES:  # Week 1 item 5: a file, not JSON
+        media_type, _description, body = FILE_RESPONSES[op.op_id]
+        assert op.response_model is None and op.status == 200 and example is None
+        assert success_response(op)[200]["content"][media_type]["example"] == body
+    elif op.response_model is None:
         assert op.status in {204, 302, 303}
     else:
         op.response_model.model_validate(example)

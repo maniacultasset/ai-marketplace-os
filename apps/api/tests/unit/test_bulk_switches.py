@@ -17,7 +17,7 @@ import pytest
 from app.api.v1 import deps
 from app.core.config import get_settings
 from app.core.rbac import Principal
-from app.services.bulk_draft import driver, read
+from app.services.bulk_draft import driver, read, resume
 from app.services.bulk_draft import request as draft_request
 from app.services.imports import sheet_read, upload
 from app.workers.errors import JobFailed
@@ -41,6 +41,10 @@ ROUTES: dict[str, tuple[str, str, dict[str, Any]]] = {
         {"json": {"product_ids": [ID], "marketplaces": ["amazon"]}},
     ),
     "batches_get": ("GET", f"/batches/{ID}", {}),
+    # Week 1 item 5: the failed-rows report, its CSV and "retry failed only"
+    "batches_failed_items": ("GET", f"/batches/{ID}/failed-items", {}),
+    "batches_failed_items_csv": ("GET", f"/batches/{ID}/failed-items.csv", {}),
+    "batches_retry_failed": ("POST", f"/batches/{ID}/retry-failed", {}),
     "imports_sheet_read": (
         "POST",
         "/imports/sheet-read",
@@ -69,6 +73,9 @@ def reached(monkeypatch: pytest.MonkeyPatch) -> list[str]:
     monkeypatch.setattr(draft_request, "accept_import_draft", spy("imports_draft", accepted))
     monkeypatch.setattr(draft_request, "accept_selection_draft", spy("batch", accepted))
     monkeypatch.setattr(read, "read_batch", spy("batches_get"))
+    monkeypatch.setattr(read, "failed_page", spy("batches_failed_items"))
+    monkeypatch.setattr(read, "failed_csv", spy("batches_failed_items_csv"))
+    monkeypatch.setattr(resume, "accept_retry_failed", spy("batches_retry_failed", accepted))
     monkeypatch.setattr(sheet_read, "read_sheet", spy("sheet_read"))
 
     def sniff(data: bytes) -> Any:
@@ -131,7 +138,7 @@ def test_closed_switch_is_501_before_any_service(
     assert reached == []
 
 
-@pytest.mark.parametrize("op", ["imports_draft", "listings_generate_batch"])
+@pytest.mark.parametrize("op", ["imports_draft", "listings_generate_batch", "batches_retry_failed"])
 def test_listed_pilot_tenant_is_served(
     client: Callable[..., TestClient], reached: list[str], op: str
 ) -> None:
@@ -182,7 +189,7 @@ def test_products_bulk_never_sniffs_while_closed(
     assert "sniff" not in reached and "convert" not in reached
 
 
-@pytest.mark.parametrize("op", ["imports_draft", "listings_generate_batch"])
+@pytest.mark.parametrize("op", ["imports_draft", "listings_generate_batch", "batches_retry_failed"])
 def test_rbac_runs_before_the_switch(
     client: Callable[..., TestClient], reached: list[str], op: str
 ) -> None:
