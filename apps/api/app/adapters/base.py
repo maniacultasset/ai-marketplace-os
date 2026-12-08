@@ -432,12 +432,18 @@ class MarketplaceAmbiguous(AdapterError):  # noqa: N818 - the plan's name (S20 C
 # ---- helpers ----
 
 RETRY_AFTER_HEADER: Final = "retry-after"
+RETRY_AFTER_MAX_S: Final = 10.0
+"""The longest 429 `Retry-After` a client waits; a longer ask ends the call `RateLimited` at
+once, so the job's own retry policy (not a sleep inside its timeout) handles it."""
+THROTTLE_BUDGET_S: Final = 20.0
+"""The most a client sleeps on 429s across one request (V1's longest no-header backoff is about
+8.5 s, so a reply without `Retry-After` is never cut short)."""
 
 
-def retry_after_s(value: str | None, *, cap: float) -> float | None:
-    """A 429's `Retry-After` in seconds (the delta-seconds form only), capped at `cap`; None when
-    absent or unreadable (an HTTP-date, a negative or non-finite number), so the caller keeps its
-    own backoff. A client waits the longer of the two."""
+def retry_after_s(value: str | None) -> float | None:
+    """A 429's `Retry-After` in seconds (the delta-seconds form only); None when absent or
+    unreadable (an HTTP-date, a negative or non-finite number), so the caller keeps its own
+    backoff."""
     if value is None:
         return None
     try:
@@ -446,7 +452,22 @@ def retry_after_s(value: str | None, *, cap: float) -> float | None:
         return None
     if not math.isfinite(seconds) or seconds < 0:
         return None
-    return min(cap, seconds)
+    return seconds
+
+
+def throttle_wait(backoff: float, retry_after: str | None, *, waited: float) -> float | None:
+    """The sleep before the next try after a 429: the longer of the client's backoff and the
+    reply's `Retry-After`. None means stop now and raise `RateLimited`: the reply asked for more
+    than `RETRY_AFTER_MAX_S`, or the sleep would take the request past `THROTTLE_BUDGET_S`
+    (`waited` is what it has slept on 429s so far). Without the header the wait is exactly
+    `backoff`, as in V1."""
+    asked = retry_after_s(retry_after)
+    if asked is not None and asked > RETRY_AFTER_MAX_S:
+        return None
+    delay = backoff if asked is None else max(backoff, asked)
+    if waited + delay > THROTTLE_BUDGET_S:
+        return None
+    return delay
 
 
 def marketplace_failure(
@@ -880,6 +901,7 @@ def snapshot_read(snapshot: SnapshotRead) -> SnapshotResult:
 SNAPSHOT_UNSUPPORTED: Final = "This marketplace has no live listing read yet."
 SNAPSHOT_UNREADABLE: Final = "The marketplace returned a listing that could not be read."
 SNAPSHOT_REFUSED: Final = "The seller SKU cannot be sent to the marketplace."
+SNAPSHOT_FAILED: Final = "The marketplace could not be read just now."
 UNMAPPABLE: Final = "The version could not be mapped for this marketplace."
 
 
@@ -890,12 +912,19 @@ class MarketplaceValidation:
     dry run), as it goes into `fix_events.validation`. `errors` are the blocking items behind a
     `failed`; `dry_run` says whether the marketplace itself judged the version; `applied` is the
     dry run's invariant-1 alarm (the marketplace answered as if it stored the item: the caller
-    opens the account breaker)."""
+    opens the account breaker). `could_not_run`: the `failed` is not the marketplace's verdict
+    but a dry run that could not run (an outage, a throttle, the paused kill switch), so the
+    caller may try again later; the contract allows `unavailable` on the `rescore` step only
+    (`FixValidation`), so the check itself stays `failed` (fail closed). `schema_checked` is False
+    when the marketplace has a schema source but the item carried no stored schema, so the local
+    step could not check it; the check then says so in a reason."""
 
     check: FixCheck
     errors: tuple[ErrorItem, ...] = ()
     dry_run: bool = False
     applied: bool = False
+    could_not_run: bool = False
+    schema_checked: bool = True
 
     @property
     def outcome(self) -> FixCheckOutcome:
@@ -924,10 +953,14 @@ def marketplace_check(
     errors: Sequence[ErrorItem] = (),
     dry_run: bool = False,
     applied: bool = False,
+    could_not_run: bool = False,
+    schema_checked: bool = True,
 ) -> MarketplaceValidation:
     """One `marketplace` FixCheck: the reasons, then each error's message (deduplicated, at
-    most 20 of 300 characters); a `failed` one always carries at least one reason."""
-    found = _reasons([*reasons, *(e.message for e in errors)])
+    most 20 of 300 characters), then `SCHEMA_NOT_CHECKED` when the stored schema was not
+    checked; a `failed` one always carries at least one reason."""
+    tail = [] if schema_checked else [SCHEMA_NOT_CHECKED]
+    found = _reasons([*reasons, *(e.message for e in errors)][: MAX_REASONS - len(tail)] + tail)
     if outcome == "failed" and not found:
         found = ["The marketplace check failed."]
     return MarketplaceValidation(
@@ -935,6 +968,8 @@ def marketplace_check(
         errors=tuple(errors),
         dry_run=dry_run,
         applied=applied,
+        could_not_run=could_not_run,
+        schema_checked=schema_checked,
     )
 
 
@@ -947,6 +982,13 @@ DRY_RUN_OFF: Final = (
 DRY_RUN_FAILED: Final = "The marketplace's validation dry run could not run."
 DRY_RUN_INVALID: Final = "The marketplace's validation dry run refused this version."
 DRY_RUN_UNREAD: Final = "The marketplace's validation dry run gave an answer Kuinn could not read."
+DRY_RUN_APPLIED: Final = (
+    "The marketplace answered the validation dry run as if it had stored the listing; the account"
+    " is paused for review."
+)
+SCHEMA_NOT_CHECKED: Final = (
+    "No stored product schema was loaded, so the version was not checked against it."
+)
 
 
 class RemotePreviewer(Protocol):
@@ -1020,7 +1062,7 @@ class MarketplaceAdapter(ABC):
             return SnapshotResult("not_found")
         except AdapterError as exc:
             code = exc.report.error_code or ErrorCode.MARKETPLACE_UNAVAILABLE
-            return SnapshotResult("unavailable", reason=type(exc).__name__, error_code=code)
+            return SnapshotResult("unavailable", reason=SNAPSHOT_FAILED, error_code=code)
         except ValueError:  # the client refused the SKU before any call (e.g. `.` or `..`)
             return SnapshotResult(
                 "unavailable", reason=SNAPSHOT_REFUSED, error_code=ErrorCode.VALIDATION_FAILED
@@ -1039,45 +1081,73 @@ class MarketplaceAdapter(ABC):
         return None
 
     async def validate(
-        self, item: AdapterListing, *, capabilities: CapabilityMatrix | None = None
+        self, item: AdapterListing, *, capabilities: CapabilityMatrix
     ) -> MarketplaceValidation:
         """DOC 2.13 step 2 on one version: the local mapping and stored schema check
-        (`preview()`), then the marketplace's dry run where it has one. Any blocking local or
-        marketplace error fails; no dry run (or the `validate_dry_run` cell not usable) is
-        `not_validated`; a dry run that could not run or could not be read fails (fail closed).
-        Never raises for a marketplace failure, and never writes (a dry run stores nothing)."""
+        (`preview()`), then the marketplace's dry run where it has one. `capabilities` is this
+        marketplace's matrix (`capabilities(source)`), required so the gate is never skipped.
+        Any blocking local or marketplace error fails; no dry run (or the `validate_dry_run` cell
+        not usable) is `not_validated`; a dry run that could not run or could not be read fails
+        (fail closed; `could_not_run` tells an outage from a refusal). A marketplace with a
+        schema source and no stored schema on the item says so (`schema_checked` False and a
+        reason). Never raises for a marketplace failure, and never writes (a dry run stores
+        nothing)."""
+        schema_checked = not (
+            capabilities.usable("schema_source") and item.product_type_schema is None
+        )
+
+        def check(
+            outcome: Literal["passed", "failed", "not_validated"],
+            reasons: Sequence[str] = (),
+            **kw: Any,
+        ) -> MarketplaceValidation:
+            return marketplace_check(outcome, reasons, schema_checked=schema_checked, **kw)
+
         try:
             report = self.preview(item).report
         except ValueError:
-            return marketplace_check("failed", [UNMAPPABLE])
+            return check("failed", [UNMAPPABLE])
         blocking = [e for e in report.errors if e.severity is Severity.ERROR]
         if blocking or report.status == "failed":
-            return marketplace_check("failed", errors=blocking)
-        if capabilities is not None and not capabilities.usable("validate_dry_run"):
-            return marketplace_check("not_validated", [DRY_RUN_OFF])
+            return check("failed", errors=blocking)
+        if not capabilities.usable("validate_dry_run"):
+            return check("not_validated", [DRY_RUN_OFF])
         try:
             remote = await self._dry_run(item)
-        except AdapterError as exc:
-            return marketplace_check(
-                "failed", [DRY_RUN_FAILED], errors=exc.report.errors, dry_run=True
+        except AdapterError as exc:  # nothing was judged: outage, throttle, pause, auth
+            return check(
+                "failed",
+                [DRY_RUN_FAILED],
+                errors=exc.report.errors,
+                dry_run=True,
+                could_not_run=True,
             )
-        except ValueError:  # refused before any call (an unsafe SKU)
-            return marketplace_check("failed", [DRY_RUN_FAILED])
+        except ValueError:  # the client refused the SKU before any call: it can never be sent
+            return check("failed", [SNAPSHOT_REFUSED])
         if remote is None:
-            return marketplace_check("not_validated", [NO_DRY_RUN])
+            return check("not_validated", [NO_DRY_RUN])
         if remote.applied:
-            return marketplace_check(
-                "failed", [DRY_RUN_UNREAD], errors=remote.errors, dry_run=True, applied=True
+            return check(
+                "failed", [DRY_RUN_APPLIED], errors=remote.errors, dry_run=True, applied=True
             )
         if remote.status == "issues":
             # a warning never blocks; an INVALID verdict blocks even with no error item read
             found = [e for e in remote.errors if e.severity is not Severity.WARNING]
             if found or "INVALID" in remote.per_sku.values():
-                return marketplace_check("failed", [DRY_RUN_INVALID], errors=found, dry_run=True)
-            return marketplace_check("passed", dry_run=True)
+                return check("failed", [DRY_RUN_INVALID], errors=found, dry_run=True)
+            return check("passed", dry_run=True)
         if remote.status == "clean":
-            return marketplace_check("passed", dry_run=True)
-        return marketplace_check("failed", [DRY_RUN_FAILED], errors=remote.errors, dry_run=True)
+            return check("passed", dry_run=True)
+        # `failed` with no verdict: a local refusal before any call is the version's own fault;
+        # a refused or unreadable call (only MARKETPLACE_UNAVAILABLE items, or none) could not run
+        judged = [e for e in remote.errors if e.error_code is not ErrorCode.MARKETPLACE_UNAVAILABLE]
+        return check(
+            "failed",
+            [DRY_RUN_FAILED],
+            errors=remote.errors,
+            dry_run=True,
+            could_not_run=not judged,
+        )
 
     def normalise_error(self, raw: RawIssue) -> NormalisedError:
         """One raw issue in the common shape (DOC 2.14). Default: this adapter maps no code, so

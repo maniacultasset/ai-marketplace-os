@@ -25,9 +25,16 @@ from typing import Any
 import httpx
 import pytest
 from app.adapters.base import (
+    DRY_RUN_APPLIED,
+    DRY_RUN_FAILED,
+    DRY_RUN_INVALID,
+    DRY_RUN_OFF,
+    NO_DRY_RUN,
+    SCHEMA_NOT_CHECKED,
+    SNAPSHOT_FAILED,
+    SNAPSHOT_REFUSED,
     UNKNOWN_NEXT_STEP,
     UNKNOWN_TEXT,
-    MarketplaceUnavailable,
     MarketplaceValidation,
     RawIssue,
     RemotePreview,
@@ -47,7 +54,6 @@ from app.adapters.snapshots import (
     canonical_json,
     field_digests,
 )
-from app.services.resolution.plan import AUTOMATIC, lane_for
 from hypothesis import given, settings
 from hypothesis import strategies as st
 from mkos_schemas.codes import ErrorCode
@@ -158,23 +164,40 @@ def test_severity_is_the_marketplace_word_else_the_row(
 
 
 @pytest.mark.parametrize(
-    ("error_code", "error_class"),
+    ("error_code", "error_class", "field", "actor"),
     [
-        (ErrorCode.VALUE_NOT_ALLOWED, ErrorClass.INVALID_VALUE),
-        (ErrorCode.RATE_LIMITED, ErrorClass.MARKETPLACE_TECHNICAL),
-        (ErrorCode.MISSING_ATTRIBUTE, ErrorClass.MISSING_DATA),
-        (ErrorCode.CATEGORY_MISMATCH, ErrorClass.CATEGORY_MISMATCH),
-        (ErrorCode.IMAGE_NON_COMPLIANT, ErrorClass.MEDIA_ERROR),
+        # one case per actor value, the expected actor written out (V1 lane in the comment)
+        (ErrorCode.VALUE_NOT_ALLOWED, ErrorClass.INVALID_VALUE, "attributes.color", "seller"),
+        (ErrorCode.MISSING_ATTRIBUTE, ErrorClass.MISSING_DATA, "attributes.color", "seller"),
+        # V1 lane `retry` (automatic): kuinn
+        (ErrorCode.RATE_LIMITED, ErrorClass.MARKETPLACE_TECHNICAL, "attributes.color", "kuinn"),
+        (ErrorCode.MARKETPLACE_UNAVAILABLE, ErrorClass.MARKETPLACE_TECHNICAL, "listing", "kuinn"),
+        (
+            ErrorCode.ACCOUNT_PERMISSION_DENIED,
+            ErrorClass.ACCOUNT_PERMISSION,
+            "listing",
+            "marketplace",
+        ),
+        (ErrorCode.CATEGORY_MISMATCH, ErrorClass.CATEGORY_MISMATCH, "attributes.color", "staff"),
+        (ErrorCode.VALUE_NOT_ALLOWED, ErrorClass.INVALID_VALUE, "content.title", "staff"),
     ],
 )
-def test_actor_follows_the_v1_resolution_lane(error_code: ErrorCode, error_class: ErrorClass) -> None:  # fmt: skip
+def test_actor_follows_the_v1_resolution_lane(
+    error_code: ErrorCode, error_class: ErrorClass, field: str, actor: str
+) -> None:
     row = _row(error_code=error_code, error_class=error_class)
-    got = normalise(_mapper(row), "amazon", RawIssue("90220", field="attributes.color"))
-    lane = lane_for(
-        error_code.value, error_class.value, "amazon_adapter", field_path="attributes.color"
-    )
-    want = {"seller": "seller", "marketplace": "marketplace", "staff": "staff"}.get(lane, "kuinn")
-    assert got.actor == want
+    got = normalise(_mapper(row), "amazon", RawIssue("90220", field=field))
+    assert got.actor == actor
+
+
+def test_a_read_leaves_info_issues_out_as_v1_does() -> None:
+    from app.adapters.normalise import normalise_many
+
+    raws = [RawIssue("90220", severity="INFO"), RawIssue("90220", severity="info "), RawIssue("90220", severity="WARNING")]  # fmt: skip
+    got = normalise_many(_mapper(_row()), "amazon", raws)
+    assert [(e.severity, e.blocking) for e in got] == [(Severity.WARNING, False)]
+    # alone, the contract method still maps an INFO issue (total): a non-blocking warning
+    assert normalise(_mapper(_row()), "amazon", raws[0]).blocking is False
 
 
 def test_unknown_code_goes_to_staff_with_the_catalogue_texts() -> None:
@@ -362,6 +385,31 @@ def test_snapshot_row_carries_both_new_columns() -> None:
     assert with_errors["normalised_errors"] == [{"raw_code": "x"}]
 
 
+def test_a_failing_field_digest_never_stops_the_v1_row(monkeypatch: pytest.MonkeyPatch) -> None:
+    from datetime import UTC, datetime
+
+    from app.services import listing_snapshots as service
+    from structlog.testing import capture_logs
+
+    def broken(_snapshot: Any) -> Any:
+        raise TypeError("not serialisable")
+
+    monkeypatch.setattr(service, "field_digests", broken)
+    with capture_logs() as logs:
+        row = service._row(
+            _snapshot(),
+            None,
+            None,
+            account_id=uuid.uuid4(),
+            marketplace="amazon",
+            origin="sync",
+            now=datetime(2026, 12, 8, tzinfo=UTC),
+        )
+    assert row["field_digests"] is None and row["content_digest"]  # the V1 row stands
+    (line,) = [e for e in logs if e["event"] == "snapshot.field_digests_failed"]
+    assert line["error"] == "TypeError"
+
+
 # ---- read_snapshot (M2-02) ----
 
 
@@ -396,9 +444,8 @@ async def test_amazon_read_snapshot_has_digests_and_normalised_errors() -> None:
         ("55555", Severity.WARNING, False, ErrorClass.UNKNOWN),
     ]
     assert errors[0].field_hint == "content.title"  # placed as V1's read places it
-    lane = lane_for("VALUE_NOT_ALLOWED", "invalid_value", "amazon_adapter", field_path="content.title")  # fmt: skip
-    assert errors[0].actor == ("kuinn" if lane in AUTOMATIC else lane)
-    assert errors[1].actor == "staff"
+    assert errors[0].actor == "staff"  # V1 lane for VALUE_NOT_ALLOWED on content.title: staff
+    assert errors[1].actor == "staff"  # unknown code
 
 
 async def test_amazon_read_snapshot_same_listing_same_digests() -> None:
@@ -437,7 +484,8 @@ async def test_amazon_read_snapshot_timeout_is_unavailable() -> None:
     app = build_fake()
     adapter = amazon_adapter(app, transport=httpx.MockTransport(slow))
     got = await adapter.read_snapshot("SKU-1")
-    assert got.outcome == "unavailable" and got.reason == MarketplaceUnavailable.__name__
+    assert got.outcome == "unavailable" and got.reason == SNAPSHOT_FAILED
+    assert got.error_code is ErrorCode.MARKETPLACE_UNAVAILABLE
 
 
 async def test_amazon_snapshot_keeps_reading_when_normalising_fails(monkeypatch: pytest.MonkeyPatch) -> None:  # fmt: skip
@@ -510,47 +558,75 @@ def _full(check: FixCheck) -> FixValidation:
     return FixValidation(checks=[done, check, *rest], passed=not stopped)
 
 
+def _cells(*usable: str, marketplace: Marketplace = Marketplace.AMAZON) -> CapabilityMatrix:
+    rows = {c: CapabilityRow(capability=c, access="yes", status="api_validated") for c in usable}  # fmt: skip
+    return CapabilityMatrix(marketplace, rows)
+
+
+def _seeded(marketplace: str) -> CapabilityMatrix:
+    cells = _seed()[marketplace]["capabilities"]
+    rows = {c["capability"]: CapabilityRow.model_validate(c) for c in cells}
+    return CapabilityMatrix(Marketplace(marketplace), rows)
+
+
+DRY_RUN = _cells("validate_dry_run")  # a dry run and no schema source
+
+
 async def test_fake_validate_clean_dry_run_passes() -> None:
-    got = await FakeAdapter("amazon").validate(contract_item())
+    got = await FakeAdapter("amazon").validate(contract_item(), capabilities=DRY_RUN)
     assert isinstance(got, MarketplaceValidation)
     assert got.check.check == "marketplace" and got.outcome == "passed" and got.dry_run
     assert got.passed and _full(got.check).passed
+    assert got.schema_checked and not got.could_not_run and got.check.reasons == []
 
 
 async def test_fake_validate_issues_fail_with_reasons() -> None:
     fake = FakeAdapter("amazon")
     fake.preview_errors = [_issue()]
-    got = await fake.validate(contract_item())
-    assert got.outcome == "failed" and not got.passed
-    assert "Amazon refused the colour" in got.check.reasons
+    got = await fake.validate(contract_item(), capabilities=DRY_RUN)
+    assert got.outcome == "failed" and not got.passed and not got.could_not_run
+    assert got.check.reasons == [DRY_RUN_INVALID, "Amazon refused the colour"]
     assert got.errors == (_issue(),)
     assert not _full(got.check).passed
 
 
 async def test_fake_validate_warning_only_passes() -> None:
     fake = FakeAdapter("amazon")
-    fake.preview_errors = [_issue(severity=Severity.WARNING)]
-    fake_item = contract_item()
-    preview = await fake.preview_remote(fake_item)
-    assert preview.status == "issues"
-    # a warning-only verdict is not INVALID in a real dry run: script that shape directly
-    fake.preview_errors = []
-    original = fake.preview_remote
 
     async def warn_only(item: Any) -> RemotePreview:
         return RemotePreview(status="issues", errors=(_issue(severity=Severity.WARNING),), per_sku={"x": "VALID"})  # fmt: skip
 
     fake.preview_remote = warn_only  # type: ignore[method-assign]
-    assert (await fake.validate(fake_item)).outcome == "passed"
-    fake.preview_remote = original  # type: ignore[method-assign]
+    assert (await fake.validate(contract_item(), capabilities=DRY_RUN)).outcome == "passed"
 
 
-@pytest.mark.parametrize("applied", [False, True])
-async def test_fake_validate_unread_dry_run_fails_closed(applied: bool) -> None:
+async def test_fake_validate_invalid_verdict_without_items_fails() -> None:
     fake = FakeAdapter("amazon")
-    fake.preview_status, fake.preview_applied = "failed", applied
-    got = await fake.validate(contract_item())
-    assert got.outcome == "failed" and got.applied is applied and got.check.reasons
+
+    async def invalid(item: Any) -> RemotePreview:
+        return RemotePreview(status="issues", per_sku={"x": "INVALID"})
+
+    fake.preview_remote = invalid  # type: ignore[method-assign]
+    got = await fake.validate(contract_item(), capabilities=DRY_RUN)
+    assert got.outcome == "failed" and got.check.reasons == [DRY_RUN_INVALID]
+    assert not got.could_not_run and got.dry_run
+
+
+async def test_fake_validate_failed_dry_run_could_not_run() -> None:
+    fake = FakeAdapter("amazon")
+    fake.preview_status = "failed"
+    got = await fake.validate(contract_item(), capabilities=DRY_RUN)
+    assert got.outcome == "failed" and not got.applied and got.could_not_run
+    assert got.check.reasons == [DRY_RUN_FAILED]
+    assert not _full(got.check).passed  # fail closed: the contract's marketplace step
+
+
+async def test_fake_validate_applied_dry_run_is_the_alarm() -> None:
+    fake = FakeAdapter("amazon")
+    fake.preview_status, fake.preview_applied = "failed", True
+    got = await fake.validate(contract_item(), capabilities=DRY_RUN)
+    assert got.outcome == "failed" and got.applied and not got.could_not_run
+    assert got.check.reasons == [DRY_RUN_APPLIED]
 
 
 async def test_validate_dry_run_error_is_a_failed_result_not_a_raise() -> None:
@@ -562,14 +638,16 @@ async def test_validate_dry_run_error_is_a_failed_result_not_a_raise() -> None:
         raise RateLimited(marketplace_failure("amazon", ErrorCode.RATE_LIMITED, "Throttled."))
 
     fake.preview_remote = throttled  # type: ignore[method-assign]
-    got = await fake.validate(contract_item())
+    got = await fake.validate(contract_item(), capabilities=DRY_RUN)
     assert got.outcome == "failed" and got.dry_run and got.errors[0].error_code == "RATE_LIMITED"
+    assert got.could_not_run and got.check.reasons[0] == DRY_RUN_FAILED
 
 
 async def test_validate_without_a_dry_run_is_not_validated() -> None:
     fake = FakeAdapter("flipkart", dry_run=False)
-    got = await fake.validate(contract_item())
+    got = await fake.validate(contract_item(), capabilities=_cells("validate_dry_run"))
     assert got.outcome == "not_validated" and not got.dry_run and got.passed
+    assert got.check.reasons == [NO_DRY_RUN]
     assert _full(got.check).passed and fake.preview_calls == 0
 
 
@@ -577,11 +655,23 @@ async def test_validate_with_the_dry_run_capability_missing_is_not_validated() -
     fake = FakeAdapter("amazon")
     got = await fake.validate(contract_item(), capabilities=CapabilityMatrix(Marketplace.AMAZON))
     assert got.outcome == "not_validated" and fake.preview_calls == 0
+    assert got.check.reasons == [DRY_RUN_OFF]
+
+
+def test_validate_requires_the_matrix() -> None:
+    """The gate is never skipped: `capabilities` is a required keyword."""
+    import inspect
+
+    from app.adapters.base import MarketplaceAdapter
+
+    param = inspect.signature(MarketplaceAdapter.validate).parameters["capabilities"]
+    assert param.kind is inspect.Parameter.KEYWORD_ONLY
+    assert param.default is inspect.Parameter.empty
 
 
 async def test_amazon_validate_unmapped_category_fails_locally_without_a_call() -> None:
     app = build_fake()
-    got = await amazon_adapter(app).validate(contract_item())  # no pinned template
+    got = await amazon_adapter(app).validate(contract_item(), capabilities=_seeded("amazon"))
     assert got.outcome == "failed" and not got.dry_run
     assert any(e.error_code is ErrorCode.CATEGORY_NOT_MAPPED for e in got.errors)
     assert list(app.state.fake.calls) == []
@@ -589,9 +679,103 @@ async def test_amazon_validate_unmapped_category_fails_locally_without_a_call() 
 
 async def test_amazon_validate_runs_the_validation_preview() -> None:
     app = build_fake()
-    got = await amazon_adapter(app).validate(_five())
+    got = await amazon_adapter(app).validate(_five(), capabilities=_seeded("amazon"))
     assert got.outcome == "passed" and got.dry_run
     assert app.state.fake.spapi_items == {}  # a dry run stores nothing
+    # Amazon has a schema source, and this item carries no stored schema: said, not hidden
+    assert not got.schema_checked and got.check.reasons == [SCHEMA_NOT_CHECKED]
+
+
+async def test_amazon_validate_with_a_refusing_stored_schema_fails_before_the_dry_run() -> None:
+    import dataclasses
+
+    from tests.adapters.amazon_support import amazon_item, listing
+
+    from .test_amazon_schema_check import kurta, ready
+
+    app = build_fake()
+    sent = dataclasses.replace(amazon_item(listing(fit=None)), product_type_schema=await ready(kurta()))  # fmt: skip
+    got = await amazon_adapter(app).validate(sent, capabilities=_seeded("amazon"))
+    assert got.outcome == "failed" and not got.dry_run and got.schema_checked
+    assert [e.error_code for e in got.errors] == [ErrorCode.MISSING_ATTRIBUTE]
+    assert app.state.fake.spapi_preview_calls == 0
+
+
+async def test_amazon_validate_with_a_passing_stored_schema_is_schema_checked() -> None:
+    import dataclasses
+
+    from tests.adapters.amazon_support import amazon_item
+
+    from .test_amazon_schema_check import kurta, ready
+
+    # the image refs stay on the item: the local schema check needs the main image, and the dry
+    # run leaves images out by itself (SI11)
+    app = build_fake()
+    sent = dataclasses.replace(amazon_item(), product_type_schema=await ready(kurta()))
+    got = await amazon_adapter(app).validate(sent, capabilities=_seeded("amazon"))
+    assert got.outcome == "passed" and got.dry_run and got.schema_checked
+    assert got.check.reasons == [] and app.state.fake.spapi_preview_calls == 1
+    assert app.state.fake.spapi_items == {}
+
+
+async def test_amazon_validate_invalid_verdict_fails() -> None:
+    import dataclasses
+
+    from tests.adapters.amazon_support import amazon_item, seed_error_rows
+
+    sent = dataclasses.replace(amazon_item(), image_refs={})
+    issue = {
+        "code": "99300",
+        "message": "Colour is not accepted",
+        "severity": "ERROR",
+        "attributeNames": ["color"],
+        "categories": ["INVALID_ATTRIBUTE"],
+    }
+    reply = {"sku": sent.seller_sku, "status": "INVALID", "issues": [issue]}
+    transport = httpx.MockTransport(lambda _r: httpx.Response(200, json=reply))
+    adapter = amazon_adapter(build_fake(), rows=seed_error_rows(), transport=transport)
+    got = await adapter.validate(sent, capabilities=_seeded("amazon"))
+    assert got.outcome == "failed" and got.dry_run and not got.could_not_run
+    assert got.check.reasons[0] == DRY_RUN_INVALID
+    assert [e.error_code for e in got.errors] == [ErrorCode.VALUE_NOT_ALLOWED]
+
+
+async def test_amazon_validate_unread_verdict_is_the_applied_alarm() -> None:
+    import dataclasses
+
+    from tests.adapters.amazon_support import amazon_item
+
+    app = build_fake()
+    sent = dataclasses.replace(amazon_item(), image_refs={})
+    app.state.fake.spapi_preview_reply[sent.seller_sku] = "ACCEPTED"
+    got = await amazon_adapter(app).validate(sent, capabilities=_seeded("amazon"))
+    assert got.outcome == "failed" and got.applied and got.check.reasons[0] == DRY_RUN_APPLIED
+
+
+async def test_amazon_validate_non_200_could_not_run() -> None:
+    import dataclasses
+
+    from tests.adapters.amazon_support import amazon_item
+
+    sent = dataclasses.replace(amazon_item(), image_refs={})
+    adapter = amazon_adapter(build_fake(), transport=httpx.MockTransport(lambda _r: httpx.Response(400, json={})))  # fmt: skip
+    got = await adapter.validate(sent, capabilities=_seeded("amazon"))
+    assert got.outcome == "failed" and not got.applied and got.could_not_run
+    assert got.check.reasons[0] == DRY_RUN_FAILED
+
+
+async def test_amazon_validate_with_publishing_paused_could_not_run(monkeypatch: pytest.MonkeyPatch) -> None:  # fmt: skip
+    import dataclasses
+
+    from app.adapters.amazon import client as amazon_client
+    from tests.adapters.amazon_support import amazon_item
+
+    monkeypatch.setattr(amazon_client, "publish_enabled", lambda *_a, **_k: False)
+    app = build_fake()
+    sent = dataclasses.replace(amazon_item(), image_refs={})
+    got = await amazon_adapter(app).validate(sent, capabilities=_seeded("amazon"))  # never raises
+    assert got.outcome == "failed" and got.could_not_run and not got.applied
+    assert app.state.fake.spapi_preview_calls == 0  # refused before anything was sent
 
 
 async def test_flipkart_validate_has_no_dry_run() -> None:
@@ -604,10 +788,14 @@ async def test_flipkart_validate_has_no_dry_run() -> None:
         return httpx.Response(200, json={})
 
     adapter = flipkart_adapter(build_fake(), transport=httpx.MockTransport(handler))
-    got = await adapter.validate(prepare(contract_item()))
-    assert got.outcome in ("not_validated", "failed") and calls == []
-    if got.outcome == "failed":  # only a local mapping error may fail it
-        assert got.errors and not got.dry_run
+    sent = prepare(contract_item())
+    # its seeded matrix has no dry run cell usable
+    seeded = await adapter.validate(sent, capabilities=_seeded("flipkart"))
+    assert seeded.outcome == "not_validated" and seeded.check.reasons == [DRY_RUN_OFF]
+    # even with the cell usable, the adapter has no dry run
+    got = await adapter.validate(sent, capabilities=_cells("validate_dry_run", marketplace=Marketplace.FLIPKART))  # fmt: skip
+    assert got.outcome == "not_validated" and got.check.reasons == [NO_DRY_RUN]
+    assert not got.dry_run and calls == []
 
 
 # ---- capabilities (DOC 2.11, :335; design 2.7) ----
@@ -660,39 +848,69 @@ async def test_seeded_matrix_gates_listing_health_checks() -> None:
     assert set(unsupported_checks(empty, ["C01", "C02", "A01"])) == {"C01", "C02"}
 
 
-V1_MODULES = (
-    "workers/publish.py",
-    "services/publish.py",
-    "services/publish_outcome.py",
-    "workers/status_sync.py",
-    "services/status_sync.py",
+V1_GLOBS = (
+    "workers/publish*.py",
+    "services/publish*.py",
+    "workers/status_sync*.py",
+    "services/status_sync*.py",
+    "workers/sync_jobs.py",
     "workers/readers.py",
     "workers/adapters.py",
+    "workers/remote_preview.py",
+    "workers/previewers.py",
+    "workers/amazon_preview.py",
     "services/adapter_input.py",
+    "services/tenant_create.py",
 )
 
 
+def _v1_modules() -> list[Path]:
+    found: list[Path] = []
+    for pattern in V1_GLOBS:
+        matched = sorted(APP.glob(pattern))
+        assert matched, f"{pattern} names no V1 module: update the guard"  # never a silent skip
+        found += matched
+    return found
+
+
 def test_capabilities_never_gate_v1() -> None:
-    """Capabilities gate V2 Listing Health only: no publish, create, update or status sync
-    module imports the matrix or calls `capabilities(...)`."""
+    """Capabilities gate V2 Listing Health only: no V1 publish, create, update, preview or status
+    sync module imports the matrix module (either import form) or touches `capabilities` or
+    `validate_dry_run`. It checks each listed module's own source, not what it imports."""
     offenders: dict[str, list[str]] = {}
-    for name in V1_MODULES:
-        path = APP / name
-        if not path.exists():
-            continue
+    for path in _v1_modules():
         tree = ast.parse(path.read_text("utf-8"))
         found = []
         for node in ast.walk(tree):
             if isinstance(node, ast.ImportFrom) and node.module and "capabilities" in node.module:
                 found.append(node.module)
+            if isinstance(node, ast.ImportFrom) and any(
+                "capabilities" in alias.name for alias in node.names
+            ):
+                found.append(f"{node.module}.{[a.name for a in node.names]}")
+            if isinstance(node, ast.Import):
+                found += [a.name for a in node.names if "capabilities" in a.name]
             if isinstance(node, ast.Attribute) and node.attr in (
                 "capabilities",
                 "validate_dry_run",
             ):
                 found.append(node.attr)
         if found:
-            offenders[name] = found
+            offenders[str(path.relative_to(APP))] = found
     assert offenders == {}
+    assert len(_v1_modules()) >= 14
+
+
+def test_check_capabilities_are_pinned() -> None:
+    """The check -> capability table (a decided constant): C04 is the restrictions precheck
+    (DOC:241), which rides on catalog search, never the offer read."""
+    assert dict(CHECK_CAPABILITIES) == {
+        "C01": ("read_listing",),
+        "C02": ("read_issues",),
+        "C04": ("catalog_search",),
+        "C05": ("schema_source",),
+        "K06": ("search_terms_field",),
+    }
 
 
 async def test_a_refused_sku_is_a_typed_result_never_a_raise() -> None:
@@ -706,5 +924,6 @@ async def test_a_refused_sku_is_a_typed_result_never_a_raise() -> None:
         raise ValueError("refused sku")
 
     fake.preview_remote = refused  # type: ignore[method-assign]
-    checked = await fake.validate(contract_item())
-    assert checked.outcome == "failed" and checked.check.reasons
+    checked = await fake.validate(contract_item(), capabilities=DRY_RUN)
+    assert checked.outcome == "failed" and checked.check.reasons == [SNAPSHOT_REFUSED]
+    assert not checked.could_not_run  # such a SKU can never be sent: not worth a retry

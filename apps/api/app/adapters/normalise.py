@@ -7,7 +7,8 @@ columns:
 
 - `retryable` from the row's `retry_class` (`auto_retry` or `ai_correct`, as V1's `to_item`);
 - `severity` is the marketplace's own (`ERROR` -> error; `WARNING` or `INFO` -> warning); with
-  none, the row's severity, else error (fail closed); `blocking` exactly when it is error;
+  none, the row's severity, else error (fail closed); `blocking` exactly when it is error. A
+  read's list (`normalise_many`) leaves INFO issues out, as V1's read drops them;
 - `actor` from the V1 resolution lanes (`resolution.plan.lane_for`, as the catalogue shows them):
   an automatic lane is `kuinn`, `seller`, `marketplace` and `staff` stay as they are;
 - `text` = the row's `plain_text` (its `{field}` and `{marketplace}` placeholders filled),
@@ -51,6 +52,7 @@ RAW_CODE_MAX: Final = 128
 TEXT_MAX: Final = 1000
 MAX_NORMALISED: Final = 100
 """At most this many normalised errors per read (the snapshot keeps at most 100 issues)."""
+INFO: Final = "INFO"
 _RETRYABLE: Final = frozenset({RetryClass.AUTO_RETRY, RetryClass.AI_CORRECT})
 _SEVERITIES: Final = {
     "ERROR": Severity.ERROR,
@@ -128,8 +130,16 @@ def normalise(mapper: ErrorMapper, marketplace: Marketplace | str, raw: RawIssue
     )
 
 
+def is_info(raw: RawIssue) -> bool:
+    """An INFO issue: V1's read drops it (C7), so a read's normalised errors leave it out."""
+    return isinstance(raw.severity, str) and raw.severity.strip().upper() == INFO
+
+
 def normalise_many(
     mapper: ErrorMapper, marketplace: Marketplace | str, raws: Sequence[RawIssue]
 ) -> list[NormalisedError]:
-    """Each raw issue normalised, in order, at most `MAX_NORMALISED`."""
-    return [normalise(mapper, marketplace, raw) for raw in raws[:MAX_NORMALISED]]
+    """Each raw issue but INFO normalised, in order, at most `MAX_NORMALISED`. INFO is left
+    out as V1's read drops it, so C02, the Inbox and monitoring never count it as an error (the
+    raw `issues` keep it); `normalise` alone still maps one to a non-blocking warning."""
+    kept = [raw for raw in raws if not is_info(raw)]
+    return [normalise(mapper, marketplace, raw) for raw in kept[:MAX_NORMALISED]]

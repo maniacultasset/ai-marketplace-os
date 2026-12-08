@@ -9,7 +9,9 @@ repository (`pure-mapping-no-io` forbids sqlalchemy below `app.adapters.registry
   `unsupported` with access `no` (fail closed, DOC:335). A cell is `usable` when its access is
   `yes` and its status is anything but `unsupported`.
 - `CHECK_CAPABILITIES`: what each marketplace-observed check needs (C01 the listing read, C02 the
-  issues read, C04 the offer read, C05 a schema source, K06 a backend search terms field).
+  issues read, C04 catalog search, the call that carries the restrictions precheck behind
+  "category and brand approval in place" (DOC:241), C05 a schema source, K06 a backend search
+  terms field).
 - `unsupported_checks(matrix, check_ids)`: check id -> the reason text of each named check whose
   capability is not usable, so the scan sends it as `no_data` with that reason.
 
@@ -44,7 +46,7 @@ CHECK_CAPABILITIES: Final[Mapping[str, tuple[Capability, ...]]] = MappingProxyTy
     {
         "C01": ("read_listing",),
         "C02": ("read_issues",),
-        "C04": ("read_offer",),
+        "C04": ("catalog_search",),  # DOC:241: the restrictions precheck, not the offer
         "C05": ("schema_source",),
         "K06": ("search_terms_field",),
     }

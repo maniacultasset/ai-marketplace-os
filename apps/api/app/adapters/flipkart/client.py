@@ -8,7 +8,9 @@ connect 5 s / read 10 s, and each reply read through a 1 MiB cap.
 - Before every try the outbound limiter admits the call (`mkt:flipkart:<account>:<op>`).
 - 429: at most 3 retries (4 tries), delay `k` = `min(60, 2**k + uniform(0, 0.5))` with the
   injected `sleep` and `rng` (S20 C4); a 429 with a `Retry-After` in seconds waits the longer of
-  the two (still at most 60 s; W1, DOC 2.11); past the budget -> `RateLimited`.
+  the two (W1, DOC 2.11). A `Retry-After` over 10 s, or a sleep that would take the
+  request past 20 s of 429 waits in all (`base.throttle_wait`), ends it `RateLimited` at
+  once, inside the job's timeout; past the retries -> `RateLimited`.
 - 401/403: one forced token refresh per session, then one retry; after the fresh token a 401
   is `AuthExpired`, a 403 `PermissionDenied` (S20 C3).
 - Outcomes (S20 C2): a failure before the request was sent (connect error, pool timeout) is
@@ -51,7 +53,7 @@ from app.adapters.base import (
     RateLimited,
     TokenSource,
     marketplace_failure,
-    retry_after_s,
+    throttle_wait,
 )
 from app.adapters.flipkart import constants as c
 from app.adapters.flipkart.mapping import unsafe_sku
@@ -85,11 +87,10 @@ def backoff_delay(k: int, rng: Rng) -> float:
     return min(BACKOFF_CAP_S, 2.0**k + rng.uniform(0.0, JITTER_S))
 
 
-def _throttle_delay(k: int, rng: Rng, retry_after: str | None) -> float:
-    """W1 (DOC 2.11): the longer of the backoff and the 429's `Retry-After`, capped."""
-    asked = retry_after_s(retry_after, cap=BACKOFF_CAP_S)
-    delay = backoff_delay(k, rng)
-    return delay if asked is None else max(delay, asked)
+def _throttle_delay(k: int, rng: Rng, retry_after: str | None, waited: float) -> float | None:
+    """W1 (DOC 2.11): the longer of the backoff and the 429's `Retry-After`; None when the reply
+    asks for too long or the request's throttle budget is spent (`base.throttle_wait`)."""
+    return throttle_wait(backoff_delay(k, rng), retry_after, waited=waited)
 
 
 def failure(code: ErrorCode, message: str) -> ErrorReport:
@@ -262,6 +263,7 @@ class FlipkartClient:
             content = json.dumps(body, sort_keys=True, separators=(",", ":")).encode("utf-8")
         write = method != "GET"
         retries = 0
+        throttled = 0.0  # seconds slept on 429s for this request (THROTTLE_BUDGET_S)
         attempt = 0
         while True:
             attempt += 1
@@ -319,13 +321,19 @@ class FlipkartClient:
                 error_code=_log_code(parsed) if parsed_ok else None,
             )
             if status == 429:
-                if retries >= MAX_RETRIES_429:
+                wait = (
+                    None
+                    if retries >= MAX_RETRIES_429
+                    else _throttle_delay(
+                        retries, self._rng, response.headers.get(RETRY_AFTER_HEADER), throttled
+                    )
+                )
+                if wait is None:
                     raise RateLimited(
                         failure(ErrorCode.RATE_LIMITED, "Flipkart throttled the request.")
                     )
-                await self._sleep(
-                    _throttle_delay(retries, self._rng, response.headers.get(RETRY_AFTER_HEADER))
-                )
+                await self._sleep(wait)
+                throttled += wait
                 retries += 1
                 continue
             if status in (401, 403):

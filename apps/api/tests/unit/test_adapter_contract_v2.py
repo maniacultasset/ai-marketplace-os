@@ -14,11 +14,14 @@ from typing import Any
 import httpx
 import pytest
 from app.adapters.base import (
+    RETRY_AFTER_MAX_S,
+    THROTTLE_BUDGET_S,
     AuthExpired,
     MarketplaceAmbiguous,
     MarketplaceUnavailable,
     RateLimited,
     retry_after_s,
+    throttle_wait,
 )
 from tests.adapters.amazon_support import FakeTokens, FixedRng, spapi_client
 from tests.adapters.flipkart_support import flipkart_client
@@ -78,15 +81,27 @@ CLIENTS: dict[str, tuple[Build, Call]] = {
 # ---- rate limits: backoff and Retry-After ----
 
 
-def test_retry_after_seconds_only_capped() -> None:
-    assert retry_after_s(None, cap=60.0) is None
-    assert retry_after_s("7", cap=60.0) == 7.0
-    assert retry_after_s(" 2.5 ", cap=60.0) == 2.5
-    assert retry_after_s("600", cap=60.0) == 60.0
-    assert retry_after_s("Wed, 21 Oct 2026 07:28:00 GMT", cap=60.0) is None
-    assert retry_after_s("-1", cap=60.0) is None
-    assert retry_after_s("nan", cap=60.0) is None
-    assert retry_after_s("inf", cap=60.0) is None
+def test_retry_after_seconds_only() -> None:
+    assert retry_after_s(None) is None
+    assert retry_after_s("7") == 7.0
+    assert retry_after_s(" 2.5 ") == 2.5
+    assert retry_after_s("600") == 600.0  # read as sent; `throttle_wait` decides
+    assert retry_after_s("Wed, 21 Oct 2026 07:28:00 GMT") is None
+    assert retry_after_s("-1") is None
+    assert retry_after_s("nan") is None
+    assert retry_after_s("inf") is None
+
+
+def test_throttle_wait_caps_the_ask_and_the_budget() -> None:
+    assert RETRY_AFTER_MAX_S == 10.0 and THROTTLE_BUDGET_S == 20.0
+    assert throttle_wait(1.25, None, waited=0.0) == 1.25  # V1 exactly
+    assert throttle_wait(1.25, "7", waited=0.0) == 7.0
+    assert throttle_wait(4.25, "1", waited=0.0) == 4.25
+    assert throttle_wait(1.25, "10", waited=0.0) == 10.0
+    assert throttle_wait(1.25, "10.5", waited=0.0) is None  # asks too long: stop now
+    assert throttle_wait(1.25, "3600", waited=0.0) is None
+    assert throttle_wait(1.25, "10", waited=10.5) is None  # would pass the budget
+    assert throttle_wait(4.5, None, waited=4.0) == 4.5  # V1's longest run fits the budget
 
 
 @pytest.mark.parametrize("market", sorted(CLIENTS))
@@ -110,14 +125,37 @@ async def test_retry_after_longer_than_backoff_wins(market: str) -> None:
 
 
 @pytest.mark.parametrize("market", sorted(CLIENTS))
-async def test_retry_after_is_capped_and_budget_still_ends_rate_limited(market: str) -> None:
+async def test_a_long_retry_after_is_rate_limited_without_sleeping(market: str) -> None:
     build, call = CLIENTS[market]
     transport, seen = _replies(_throttled("3600"))
     client = build(transport)
     with pytest.raises(RateLimited) as caught:
         await call(client)
     assert caught.value.report.error_code == "RATE_LIMITED"
-    assert client.sleeps == [60.0, 60.0, 60.0]
+    assert client.sleeps == []  # the job's retry policy handles it, never a sleep in its timeout
+    assert len(seen) == 1
+
+
+@pytest.mark.parametrize("market", sorted(CLIENTS))
+async def test_throttle_waits_never_pass_the_budget(market: str) -> None:
+    build, call = CLIENTS[market]
+    transport, seen = _replies(_throttled("9"))
+    client = build(transport)
+    with pytest.raises(RateLimited):
+        await call(client)
+    assert client.sleeps == [9.0, 9.0]  # a third 9 s would pass 20 s: stop
+    assert sum(client.sleeps) <= THROTTLE_BUDGET_S
+    assert len(seen) == 3
+
+
+@pytest.mark.parametrize("market", sorted(CLIENTS))
+async def test_without_retry_after_the_retries_end_rate_limited(market: str) -> None:
+    build, call = CLIENTS[market]
+    transport, seen = _replies(_throttled())
+    client = build(transport)
+    with pytest.raises(RateLimited):
+        await call(client)
+    assert client.sleeps == [1.25, 2.25, 4.25]  # V1 exactly: 3 retries, 4 tries
     assert len(seen) == 4
 
 
@@ -229,3 +267,71 @@ async def test_pagination_failed_later_page_keeps_the_token() -> None:
     reply = await _amazon(transport).search_catalog(["8901234567890"], "EAN")
     assert [i["asin"] for i in reply.json["items"]] == ["B01"]
     assert reply.json["pagination"] == {"nextToken": "t2"}
+
+
+# ---- the same legs through read_snapshot (M2-02 done-when, DOC:621) ----
+
+
+class _FrontOfFake(httpx.AsyncBaseTransport):
+    """The fake marketplace, with the first listing GETs answered from `front` instead."""
+
+    def __init__(self, app: Any, *front: httpx.Response) -> None:
+        self._inner = httpx.ASGITransport(app)
+        self.front = list(front)
+        self.gets = 0
+
+    async def handle_async_request(self, request: httpx.Request) -> httpx.Response:
+        if request.method == "GET" and "/listings/" in request.url.path:
+            self.gets += 1
+            if self.front:
+                return self.front.pop(0)
+        return await self._inner.handle_async_request(request)
+
+
+async def _live_sku(*front: httpx.Response) -> tuple[Any, Any, str]:
+    from tests.adapters.amazon_support import amazon_adapter
+
+    from .test_amazon_adapter import _five
+
+    app = build_fake()
+    transport = _FrontOfFake(app)
+    tokens = FakeTokens(app)
+    adapter = amazon_adapter(app, transport=transport, rng=FixedRng(0.25), tokens=tokens)
+    adapter.tokens = tokens
+    sent = _five()
+    await adapter.create_listing(sent)
+    transport.front = list(front)
+    transport.gets = 0
+    return adapter, transport, sent.seller_sku
+
+
+async def test_read_snapshot_waits_out_a_retry_after_then_reads() -> None:
+    adapter, transport, sku = await _live_sku(_throttled("5"))
+    got = await adapter.read_snapshot(sku)
+    assert got.outcome == "read" and got.snapshot is not None
+    assert adapter._client.sleeps == [5.0]
+    assert transport.gets == 2
+
+
+async def test_read_snapshot_refreshes_the_token_once_then_reads() -> None:
+    adapter, transport, sku = await _live_sku(httpx.Response(401, json={}))
+    got = await adapter.read_snapshot(sku)
+    assert got.outcome == "read" and adapter.tokens.refreshes == 1
+    assert transport.gets == 2
+
+
+async def test_read_snapshot_throttled_past_the_retries_is_a_typed_unavailable() -> None:
+    adapter, transport, sku = await _live_sku(*[_throttled() for _ in range(4)])
+    got = await adapter.read_snapshot(sku)  # never a raise
+    assert got.outcome == "unavailable" and got.snapshot is None
+    assert got.error_code == "RATE_LIMITED"
+    assert transport.gets == 4
+
+
+async def test_read_snapshot_and_the_status_sync_read_agree() -> None:
+    """The status sync's own read (`get_listing(with_snapshot=True)`) and `read_snapshot` give
+    the same snapshot for one reply: one read path, two entry points."""
+    adapter, _, sku = await _live_sku()
+    via_contract = await adapter.read_snapshot(sku)
+    via_sync = await adapter.get_listing(sku, with_snapshot=True)
+    assert via_contract.snapshot == via_sync.snapshot

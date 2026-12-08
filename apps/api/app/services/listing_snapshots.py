@@ -150,6 +150,16 @@ def changes(new: SnapshotRead, latest: LatestSnapshot | None) -> dict[str, Any] 
 # ---- the writer (B7) ----
 
 
+def _field_digests(snapshot: SnapshotRead) -> dict[str, str] | None:
+    """`field_digests`, or None ("not recorded") should it fail: a Week 1 column never stops the
+    V1 status sync's write (R1-1). One warning names only the error class."""
+    try:
+        return field_digests(snapshot)
+    except Exception as exc:  # logged; the row is written without per-field digests
+        log.warning("snapshot.field_digests_failed", error=type(exc).__name__)
+        return None
+
+
 def _row(
     snapshot: SnapshotRead,
     listing_id: uuid.UUID | None,
@@ -179,7 +189,7 @@ def _row(
         "changes": changes(snapshot, latest),
         "fetched_at": now,
         # Week 1 item 6 (design 2.3): None is SQL NULL ("not recorded"), never JSON null
-        "field_digests": field_digests(snapshot),
+        "field_digests": _field_digests(snapshot),
         "normalised_errors": (
             None if snapshot.normalised_errors is None else list(snapshot.normalised_errors)
         ),
