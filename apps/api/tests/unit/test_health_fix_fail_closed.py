@@ -137,6 +137,17 @@ async def test_a_trusted_score_is_returned(seams: dict[str, Any]) -> None:
     assert score.report is seams["report"] and score.target.reason == "fix_verify"
 
 
+async def test_a_trusted_score_keeps_the_request_pack_version(
+    seams: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """0046: the re-score carries the request's category pack version to its stored scan."""
+    health = types.SimpleNamespace(category_pack_version=4)
+    monkeypatch.setattr(job, "build_draft_health_listing", lambda *_a, **_k: (health, object()))
+    seams["answer"] = seams["report"]
+    score = await _rescore(_loaded())
+    assert score.pack_version == 4
+
+
 async def test_an_unscored_fix_never_reaches_persist(
     seams: dict[str, Any], monkeypatch: pytest.MonkeyPatch
 ) -> None:
