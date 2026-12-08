@@ -81,8 +81,8 @@ BEGIN
      WHERE h.tenant_id = t
   )
   SELECT coalesce(array_agg(d.id), ARRAY[]::uuid[]) INTO scans FROM doomed_scans d;
-  -- 0046: a fix's events go before the fix (NO ACTION), and every event of a doomed listing
-  -- with them (nothing ties an event's listing to its fix's listing).
+  -- 0046: a fix's events go before the fix (NO ACTION). An event's listing is its fix's listing
+  -- (fk_fix_events_fix_id), so the doomed-listing branch is belt and braces.
   DELETE FROM public.fix_events e
    WHERE e.tenant_id = t
      AND (e.listing_id = ANY (doomed)

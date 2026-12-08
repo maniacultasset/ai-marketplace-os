@@ -53,9 +53,19 @@ def test_marketplace_lists() -> None:
     hot = _hot(module)
     assert _values(hot["ck_agent_runs_marketplace"]) == everyone
     assert _values(hot["ck_listing_snapshots_marketplace"]) == everyone
-    text = (SQL / "01_v2_marketplaces.up.sql").read_text(encoding="utf-8")
     for name in ("ck_evaluation_dimensions_marketplace", "ck_evaluation_checks_marketplace"):
-        assert _values(text[text.index(f"ADD CONSTRAINT {name}") :].split(";")[0]) == everyone
+        assert _values(hot[name]) == everyone
+    restore = {name: definition for _t, name, definition in module.RESTORE}
+    assert set(restore) == {
+        "ck_evaluation_dimensions_marketplace",
+        "ck_evaluation_checks_marketplace",
+        "ck_listing_snapshots_marketplace",
+        "ck_optimization_versions_state",
+    }
+    v1 = {m.value for m in ADAPTER_MARKETPLACES}
+    for name, definition in restore.items():
+        if name.endswith("_marketplace"):
+            assert _values(definition) == v1, name
     text = (SQL / "02_marketplace_capabilities.up.sql").read_text(encoding="utf-8")
     assert _values(_constraint(text, "ck_marketplace_capabilities_marketplace")) == everyone
     items = (SQL / "07_batch_items.up.sql").read_text(encoding="utf-8")
@@ -83,14 +93,13 @@ def test_fix_states_equal_the_api_and_the_repository() -> None:
     from app.repositories.listing_health import FIX_STAMPS, FIX_STATES, OPEN_FIX_STATES
 
     states = set(get_args(HealthFixState))
-    up = (SQL / "04_fix_state.up.sql").read_text(encoding="utf-8")
-    check = up[up.index("CHECK (state IN") :]
-    assert _values(check[: check.index("NOT VALID")]) == states
+    module = _module()
+    assert _values(_hot(module)["ck_optimization_versions_state"]) == states
+    assert _values(module.FIX_STATES_0042) == states - {"validated"}
     assert set(FIX_STATES) == states
     events = (SQL / "05_fix_events.up.sql").read_text(encoding="utf-8")
     for name in ("ck_fix_events_from_state", "ck_fix_events_to_state"):
         assert _values(_constraint(events, name)) == states, name
-    module = _module()
     assert _values(module.OPEN_STATES) == set(OPEN_FIX_STATES)
     assert _values(OPEN_FIX_STATES_WHERE) == set(OPEN_FIX_STATES)
     assert FIX_STAMPS["validated"] == "validated_at"

@@ -14,8 +14,9 @@
 -- reason list live in code, and the founder has not fixed the retry count (DOC:379).
 -- `actor_user_id` and `job_run_id` are soft references: an append-only row outlives a membership,
 -- and `job_runs` is pruned (a SET NULL would be an UPDATE the guard refuses).
--- The FKs to listings and listing_versions are added last (10_late_fks), so the lock on those busy
--- tables is held only for the tail of the transaction.
+-- No FK to a busy table here: the FKs to listings and listing_versions come in 10_late_fks, and the
+-- FK to the fix, the backfill and the log triggers in 11_fix_log, so B locks those tables only at
+-- its tail, listings before optimization_versions (the order the fix request takes them).
 CREATE TABLE public.fix_events (
   id uuid NOT NULL DEFAULT gen_random_uuid(),
   tenant_id uuid NOT NULL,
@@ -47,9 +48,6 @@ CREATE TABLE public.fix_events (
   CONSTRAINT uq_fix_events_tenant_id_id UNIQUE (tenant_id, id),
   CONSTRAINT fk_fix_events_tenant_id_tenants FOREIGN KEY (tenant_id)
     REFERENCES public.tenants (id) ON DELETE CASCADE,
-  -- NO ACTION: both purges delete the events before the fix
-  CONSTRAINT fk_fix_events_fix_id FOREIGN KEY (tenant_id, fix_id)
-    REFERENCES public.optimization_versions (tenant_id, id),
   CONSTRAINT ck_fix_events_kind
     CHECK (kind IN ('state', 'request', 'validation', 'seller_edit', 'feedback')),
   CONSTRAINT ck_fix_events_from_state CHECK (from_state IN (
@@ -119,13 +117,6 @@ CREATE INDEX ix_fix_events_fix ON public.fix_events (tenant_id, fix_id, seq);
 -- a listing's fix history
 CREATE INDEX ix_fix_events_listing ON public.fix_events (tenant_id, listing_id, created_at DESC);
 
--- one `state` row per fix that exists now, before the log triggers (prod has none)
-INSERT INTO public.fix_events (tenant_id, fix_id, listing_id, kind, to_state, reason_code,
-                               created_at)
-SELECT o.tenant_id, o.id, o.listing_id, 'state', o.state, 'backfilled_0046', o.updated_at
-  FROM public.optimization_versions o
- ORDER BY o.created_at, o.id;
-
 -- append-only: 0042/07's guard, unchanged (DELETE only for the migrator's purge or prune)
 CREATE TRIGGER listing_health_append_only BEFORE UPDATE OR DELETE ON public.fix_events
   FOR EACH ROW EXECUTE FUNCTION public.listing_health_append_only();
@@ -164,10 +155,3 @@ BEGIN
   RETURN NULL;
 END
 $$;
-
-CREATE TRIGGER optimization_versions_log_insert AFTER INSERT ON public.optimization_versions
-  FOR EACH ROW EXECUTE FUNCTION public.optimization_versions_log();
-CREATE TRIGGER optimization_versions_log_state AFTER UPDATE OF state
-  ON public.optimization_versions
-  FOR EACH ROW WHEN (OLD.state IS DISTINCT FROM NEW.state)
-  EXECUTE FUNCTION public.optimization_versions_log();

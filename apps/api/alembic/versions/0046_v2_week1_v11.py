@@ -3,16 +3,17 @@ contract), one expand-only revision
 
 CANON.md ledger row 0046 (chained on `0045_v2_bulk_draft`, the single `alembic heads` output).
 Design: docs/plans/V2-0046-DESIGN.md, narrowed: no `fix_failed` listing event or worker restore
-(a failed fix leaves the listing as V1 does), and loose bounds on points not yet confirmed. Runs as migrator; every phase starts with
-`SET lock_timeout = '5s'`, so a busy table makes the step fail fast instead of queueing writers.
+(a failed fix leaves the listing as V1 does), and loose bounds on points not yet confirmed. Runs
+as migrator; every phase starts with `SET lock_timeout = '5s'`, so a busy table makes the step
+fail fast instead of queueing writers.
 
-No table is scanned while ACCESS EXCLUSIVE is held.
+No table is scanned while ACCESS EXCLUSIVE is held, and no existing table is held in ACCESS
+EXCLUSIVE beyond one catalog-only statement.
 
 **Phase A1** (autocommit, one idempotent `ALTER TABLE` per table, so a rerun repeats it as a
-no-op): on the busy or growing tables `agent_runs`, `health_scans` and `listing_snapshots`, the
-new nullable columns with no default (catalog only) and each CHECK as `DROP CONSTRAINT IF EXISTS`
-plus `ADD CONSTRAINT ... NOT VALID` in the same statement (the 0022 form: there is never a moment
-without the constraint). ACCESS EXCLUSIVE is held for milliseconds and nothing is scanned.
+no-op): the new nullable columns with no default (catalog only) and each CHECK as `DROP CONSTRAINT
+IF EXISTS` plus `ADD CONSTRAINT ... NOT VALID` in the same statement (the 0022 form: there is never
+a moment without the constraint). ACCESS EXCLUSIVE is held for milliseconds and nothing is scanned.
 * `agent_runs`: `marketplace`, `feature` and `sku`, the cost-report tags (DOC:412, 462). A tag
   CHECK must never fail a cost-record write, so `marketplace` allows the five contract
   `Marketplace` values (the record field is typed `Marketplace`, so the app cannot write another
@@ -26,45 +27,64 @@ without the constraint). ACCESS EXCLUSIVE is held for milliseconds and nothing i
 * `listing_snapshots`: `field_digests` (field path -> hex sha256) and `normalised_errors`
   (`NormalisedError` items); its marketplace CHECK takes the five values (the account FK still
   refuses a marketplace with no account).
-`listings` is not touched in phase A: its only planned change was the `fix_failed` event, which
-the overrides removed.
+* `evaluation_dimensions`, `evaluation_checks`: the marketplace CHECK takes the five values, so a
+  pack can be seeded before a marketplace has an adapter. The V1 tables keep amazon and flipkart.
+* `optimization_versions`: the `validated` state (it passed the safety checks and waits for
+  review), `validated_at`, and `ck_optimization_versions_validated` (a validated fix has its time
+  and its after-version); app_rw may update `validated_at`.
+`listings` is not touched: its only planned change was the `fix_failed` event, which the
+overrides removed.
 
 **Phase A2** (autocommit): `VALIDATE CONSTRAINT` for every A1 constraint, generated from the same
-list. SHARE UPDATE EXCLUSIVE, so reads and writes go on; every new value is NULL or in a superset.
+list. SHARE UPDATE EXCLUSIVE, so reads and writes go on; every existing value is NULL or in a
+superset.
 
-**Phase A3** (autocommit): `uq_optimization_versions_open` takes `validated` into its predicate,
-rebuilt CONCURRENTLY under a temporary name and renamed, so the name `app/db/integrity.py` maps to
-`LISTING_BUSY` is kept. A `DO` block first finishes an interrupted swap (old name gone, `_next`
-valid: rename only), so a rerun never drops the only index.
+**Phase A3** (autocommit, on `optimization_versions`):
+* `uq_optimization_versions_open` takes `validated` into its predicate, rebuilt CONCURRENTLY as
+  `_next` and renamed, so the name `app/db/integrity.py` maps to `LISTING_BUSY` is kept (`_next` is
+  mapped too, for the moment between the drop and the rename). See `_swap_open_index` for each
+  rerun case: one valid unique index is always there.
+* `uq_optimization_versions_tenant_id_id_listing_id`, built CONCURRENTLY and attached as a
+  constraint (no scan), the key B's `fk_fix_events_fix_id` references, so a fix event can only name
+  its fix's own listing.
+The concurrent statements run with `lock_timeout = 0` and `statement_timeout = 120s`: they wait for
+older transactions, which no other lock setting bounds, and their own lock blocks no app writer.
 
-**Phase B** (one transaction, `sql/0046/`, each an up/down pair):
-1. `01_v2_marketplaces`: `evaluation_dimensions` and `evaluation_checks` take the five values.
-2. `02_marketplace_capabilities`: the platform capability matrix (content immutable, only
-   `is_current` moves, never deleted; SELECT only for the app roles). Rows come from the
-   `capabilities load` CLI, not from this migration.
-3. `03_audit_allowlist`: `marketplace_capabilities` audited on `is_current`.
-4. `04_fix_state`: the `validated` fix state and `validated_at`.
-5. `05_fix_events`: the append-only fix history (RLS, the 0042/07 append-only guard, read roles
-   see no listing text), a backfilled `state` row per existing fix, and the log triggers that
-   write a `state` row for every new fix and every state move, whichever image wrote it.
-6. `06_fix_guard`: `optimization_versions_guard()` with `validated`; the legacy
-   `proposed -> approved` edge stays open only for a fix with no `validation` event.
-7. `07_batch_items`: one row per bulk-draft item (RLS, app_rw updates the progress columns only).
-8. `08_purge_order`, `09_account_purge`: both purges take the two new tables.
-9. `10_late_fks`: the FKs to `listings`, `listing_versions` and `products`, last, so the SHARE ROW
-   EXCLUSIVE lock on those busy tables is held only until the commit.
-If B fails it rolls back on its own and A stays (an expansion only); a rerun repeats A as no-ops,
-then B. Alembic stamps the revision at the end of B.
+**Phase B** (one transaction, `sql/0046/`, each an up/down pair; 01 and 04 of the first draft moved
+into phase A and their numbers are kept free). It takes no ACCESS EXCLUSIVE on an existing table,
+and locks the busy tables only at its tail, in the order the fix request takes them:
+* `02_marketplace_capabilities`: the platform capability matrix (content immutable, only
+  `is_current` moves, never deleted; SELECT only for the app roles). Rows come from the
+  `capabilities load` CLI, not from this migration.
+* `03_audit_allowlist`: `marketplace_capabilities` audited on `is_current`.
+* `05_fix_events`: the append-only fix history (RLS, the 0042/07 append-only guard, read roles see
+  no listing text) and its log function.
+* `06_fix_guard`: `optimization_versions_guard()` with `validated`; the legacy
+  `proposed -> approved` edge stays open only for a fix with no `validation` event.
+* `07_batch_items`: one row per bulk-draft item (RLS, app_rw updates the progress columns only).
+* `08_purge_order`, `09_account_purge`: both purges take the two new tables.
+* `10_late_fks`: the FKs to `listings`, `listing_versions`, `products` and `batches` (SHARE ROW
+  EXCLUSIVE: writers wait until the commit, readers do not).
+* `11_fix_log`: `optimization_versions` in SHARE ROW EXCLUSIVE, the FK to the fix, a backfilled
+  `state` row per existing fix, then the log triggers that write a `state` row for every new fix
+  and every state move, whichever image wrote it. The lock closes the gap between the backfill and
+  the triggers.
+If B fails it rolls back on its own and A stays (an expansion only); a rerun repeats A (the index
+swap rebuilds once more), then B. Alembic stamps the revision at the end of B. A writer path that
+locks the busy tables in another order can still deadlock with B's tail: Postgres aborts one side
+(a 500 for that request, or a failed migrate job that a rerun repeats).
 
-Downgrade (local and CI only, RULES.md "No prod downgrade") refuses first (GRD01), before
-anything changes, while any new row or value exists: a fix event other than a backfilled one, a
-batch item, a `validated` fix or `validated_at`, a definition row on a new marketplace, a tag on
-`agent_runs`, a v1.1 summary on `health_scans`, a digest, a normalised error or a new marketplace
-on `listing_snapshots`. Then it swaps the open index back (autocommit), and in one transaction runs
-the B down files in reverse and drops the A columns, restoring the snapshot marketplace CHECK.
+Downgrade (local and CI only, RULES.md "No prod downgrade") refuses first (GRD01) while any new
+row or value exists: a fix event other than a backfilled one, a batch item, a `validated` fix or
+`validated_at`, a definition row on a new marketplace, a tag on `agent_runs`, a v1.1 summary on
+`health_scans`, a digest, a normalised error or a new marketplace on `listing_snapshots`. The
+refusal runs inside the migration transaction and the index swap commits after it, so a row
+written in between is not refused (acceptable off prod). Then it swaps the open index back as
+`_prev` (autocommit), and in one transaction runs the B down files in reverse, drops the fix key
+and the A columns and restores the 0042 CHECKs.
 
-Squawk (report-only): VALIDATE inside the transaction on the small `evaluation_*` and
-`optimization_versions` tables, and the DROP COLUMNs of the downgrade, are expected.
+Squawk (report-only): the downgrade's VALIDATEs inside the transaction, its DROP COLUMNs, and the
+DO blocks' plain `DROP INDEX` of an INVALID leftover (rerun only) are expected.
 
 Revision ID: 0046_v2_week1_v11
 Revises: 0045_v2_bulk_draft
@@ -89,6 +109,14 @@ SQL_DIR: Final = Path(__file__).resolve().parents[1] / "sql" / "0046"
 LOCK_TIMEOUT: Final = "SET lock_timeout = '5s'"
 # = mkos_schemas.enums.Marketplace (tests/unit/test_0046_sql_parity.py)
 MARKETPLACES: Final = "('amazon', 'flipkart', 'myntra', 'meesho', 'nykaa')"
+V1_MARKETPLACES: Final = "('amazon', 'flipkart')"
+FIX_STATES: Final = (
+    "('proposed', 'validated', 'approved', 'rejected', 'published', 'verified_live', "
+    "'verify_failed')"
+)
+FIX_STATES_0042: Final = (
+    "('proposed', 'approved', 'rejected', 'published', 'verified_live', 'verify_failed')"
+)
 
 # Phase A1: (table, new columns, constraints). Every column is nullable with no default.
 HOT: Final[tuple[tuple[str, tuple[tuple[str, str], ...], tuple[tuple[str, str], ...]], ...]] = (
@@ -150,6 +178,44 @@ HOT: Final[tuple[tuple[str, tuple[tuple[str, str], ...], tuple[tuple[str, str], 
             ),
         ),
     ),
+    # the two listing-health definition tables take the five contract marketplaces, so a pack can
+    # be seeded for a marketplace before it has an adapter (the V1 tables keep amazon, flipkart)
+    (
+        "evaluation_dimensions",
+        (),
+        (("ck_evaluation_dimensions_marketplace", f"marketplace IN {MARKETPLACES}"),),
+    ),
+    (
+        "evaluation_checks",
+        (),
+        (("ck_evaluation_checks_marketplace", f"marketplace IN {MARKETPLACES}"),),
+    ),
+    # a fix gains the state `validated` (it passed the safety checks and waits for review) and its
+    # time; every fix-safety payload lives in `fix_events`
+    (
+        "optimization_versions",
+        (("validated_at", "timestamptz"),),
+        (
+            ("ck_optimization_versions_state", f"state IN {FIX_STATES}"),
+            # a validated fix has its time and its drafted after-version
+            (
+                "ck_optimization_versions_validated",
+                "state <> 'validated' OR (validated_at IS NOT NULL "
+                "AND after_version_id IS NOT NULL)",
+            ),
+        ),
+    ),
+)
+# What the downgrade puts back: (table, constraint, the 0042 definition).
+RESTORE: Final = (
+    (
+        "evaluation_dimensions",
+        "ck_evaluation_dimensions_marketplace",
+        f"marketplace IN {V1_MARKETPLACES}",
+    ),
+    ("evaluation_checks", "ck_evaluation_checks_marketplace", f"marketplace IN {V1_MARKETPLACES}"),
+    ("optimization_versions", "ck_optimization_versions_state", f"state IN {FIX_STATES_0042}"),
+    ("listing_snapshots", "ck_listing_snapshots_marketplace", f"marketplace IN {V1_MARKETPLACES}"),
 )
 HEALTH_SCAN_SUMMARY: Final = (
     "content_band, compliance_score, compliance_state, compliance_coverage, category_pack_version"
@@ -163,18 +229,25 @@ BAND_COMMENT: Final = (
 OPEN_INDEX: Final = "uq_optimization_versions_open"
 OPEN_STATES: Final = "('proposed', 'validated', 'approved', 'published')"
 OPEN_STATES_0042: Final = "('proposed', 'approved', 'published')"
+# the key `fix_events` references, so an event names its fix's own listing
+FIX_LISTING_KEY: Final = "uq_optimization_versions_tenant_id_id_listing_id"
+# The concurrent statements wait for older transactions, not for a table lock a writer holds, so
+# they wait without the 5s limit (no app lock conflicts with theirs) but never past 120s each.
+CONCURRENT_START: Final = ("SET lock_timeout = '0'", "SET statement_timeout = '120s'")
+CONCURRENT_END: Final = ("SET statement_timeout = DEFAULT", LOCK_TIMEOUT)
 
+# Steps 01 and 04 of the first draft moved into phase A (the numbers are kept, so the files keep
+# their names in the docs and the pins).
 STEPS: Final = (
-    "01_v2_marketplaces",
     "02_marketplace_capabilities",
     "03_audit_allowlist",
-    "04_fix_state",
     "05_fix_events",
     "06_fix_guard",
     "07_batch_items",
     "08_purge_order",
     "09_account_purge",
     "10_late_fks",
+    "11_fix_log",
 )
 
 # Every refusal runs before anything is dropped, so a refused downgrade changes nothing.
@@ -225,6 +298,7 @@ def _a1_statements() -> list[str]:
     statements.append(
         f"GRANT SELECT ({HEALTH_SCAN_SUMMARY}) ON public.health_scans TO app_ro, app_platform_ro"
     )
+    statements.append("GRANT UPDATE (validated_at) ON public.optimization_versions TO app_rw")
     statements.append(BAND_COMMENT)
     return statements
 
@@ -237,27 +311,65 @@ def _a2_statements() -> list[str]:
     ]
 
 
-def _swap_open_index(states: str) -> list[str]:
-    """Phase A3 (and its down): the open-fix index rebuilt CONCURRENTLY with `states`, same name."""
-    finish = f"""
+def _concurrently(statement: str) -> list[str]:
+    return [*CONCURRENT_START, statement, *CONCURRENT_END]
+
+
+def _drop_if_invalid(index: str) -> str:
+    """A leftover INVALID index from a stopped CONCURRENTLY build: a plain DROP (no scan, the
+    table's lock held for milliseconds under lock_timeout), as `DROP INDEX CONCURRENTLY` cannot
+    run in a DO block."""
+    return f"""
 DO $$
 BEGIN
-  IF to_regclass('public.{OPEN_INDEX}') IS NULL
-     AND EXISTS (SELECT 1 FROM pg_index i
-                  WHERE i.indexrelid = to_regclass('public.{OPEN_INDEX}_next')
-                    AND i.indisvalid) THEN
-    ALTER INDEX public.{OPEN_INDEX}_next RENAME TO {OPEN_INDEX};
+  IF EXISTS (SELECT 1 FROM pg_index i
+              WHERE i.indexrelid = to_regclass('public.{index}') AND NOT i.indisvalid) THEN
+    DROP INDEX public.{index};
   END IF;
 END
 $$;
 """  # noqa: S608 - module constants only, no input
+
+
+def _swap_open_index(states: str, temp: str) -> list[str]:
+    """Phase A3 (and its down): the open-fix index rebuilt CONCURRENTLY with `states` under the
+    temporary name `temp`, then renamed, so the name stays. Each rerun case:
+    * `temp` invalid (its build stopped): dropped, then built again;
+    * `temp` valid and the old index gone or dead (its DROP CONCURRENTLY stopped after marking
+      it invalid): the build is skipped (IF NOT EXISTS), the dead one dropped, `temp` renamed.
+    `temp` is valid whenever the old index is not, so one valid unique index is always there."""
     return [
-        finish,
-        f"DROP INDEX CONCURRENTLY IF EXISTS public.{OPEN_INDEX}_next",
-        f"CREATE UNIQUE INDEX CONCURRENTLY {OPEN_INDEX}_next ON public.optimization_versions "
-        f"(tenant_id, listing_id) WHERE state IN {states}",
-        f"DROP INDEX CONCURRENTLY IF EXISTS public.{OPEN_INDEX}",
-        f"ALTER INDEX public.{OPEN_INDEX}_next RENAME TO {OPEN_INDEX}",
+        _drop_if_invalid(temp),
+        *_concurrently(
+            f"CREATE UNIQUE INDEX CONCURRENTLY IF NOT EXISTS {temp} "
+            f"ON public.optimization_versions (tenant_id, listing_id) WHERE state IN {states}"
+        ),
+        *_concurrently(f"DROP INDEX CONCURRENTLY IF EXISTS public.{OPEN_INDEX}"),
+        f"ALTER INDEX public.{temp} RENAME TO {OPEN_INDEX}",
+    ]
+
+
+def _fix_listing_key() -> list[str]:
+    """Phase A3: the unique key (tenant_id, id, listing_id), built CONCURRENTLY and attached as
+    a constraint (ACCESS EXCLUSIVE for milliseconds, no scan), so B's `fk_fix_events_fix_id` ties
+    each event to its fix's own listing."""
+    return [
+        _drop_if_invalid(FIX_LISTING_KEY),
+        *_concurrently(
+            f"CREATE UNIQUE INDEX CONCURRENTLY IF NOT EXISTS {FIX_LISTING_KEY} "
+            "ON public.optimization_versions (tenant_id, id, listing_id)"
+        ),
+        f"""
+DO $$
+BEGIN
+  IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = '{FIX_LISTING_KEY}'
+                    AND conrelid = 'public.optimization_versions'::regclass) THEN
+    ALTER TABLE public.optimization_versions
+      ADD CONSTRAINT {FIX_LISTING_KEY} UNIQUE USING INDEX {FIX_LISTING_KEY};
+  END IF;
+END
+$$;
+""",  # noqa: S608 - module constants only, no input
     ]
 
 
@@ -272,7 +384,7 @@ def upgrade() -> None:
     op.execute("SET lock_timeout = '5s'")
     _autocommit(_a1_statements())  # A1
     _autocommit(_a2_statements())  # A2
-    _autocommit(_swap_open_index(OPEN_STATES))  # A3
+    _autocommit(_swap_open_index(OPEN_STATES, f"{OPEN_INDEX}_next") + _fix_listing_key())  # A3
     # B: the session setting survives each block's commit; restated for the transaction
     op.execute(LOCK_TIMEOUT)
     for step in STEPS:
@@ -282,21 +394,22 @@ def upgrade() -> None:
 def downgrade() -> None:
     op.execute("SET lock_timeout = '5s'")
     _execute(REFUSE)
-    _autocommit(_swap_open_index(OPEN_STATES_0042))
+    _autocommit(_swap_open_index(OPEN_STATES_0042, f"{OPEN_INDEX}_prev"))
     op.execute(LOCK_TIMEOUT)
     for step in reversed(STEPS):
         _run_sql(f"{step}.down.sql")
     # A down, in the same transaction (local and CI only)
+    _execute(
+        f"ALTER TABLE public.optimization_versions DROP CONSTRAINT IF EXISTS {FIX_LISTING_KEY}"
+    )
     _execute("COMMENT ON COLUMN public.health_scans.band IS NULL")
     for table, columns, _checks in reversed(HOT):
-        drops = ", ".join(f"DROP COLUMN IF EXISTS {name}" for name, _kind in columns)
-        _execute(f"ALTER TABLE public.{table} {drops}")
-    _execute(
-        "ALTER TABLE public.listing_snapshots "
-        "DROP CONSTRAINT IF EXISTS ck_listing_snapshots_marketplace, "
-        "ADD CONSTRAINT ck_listing_snapshots_marketplace "
-        "CHECK (marketplace IN ('amazon', 'flipkart')) NOT VALID"
-    )
-    _execute(
-        "ALTER TABLE public.listing_snapshots VALIDATE CONSTRAINT ck_listing_snapshots_marketplace"
-    )
+        if columns:  # a dropped column takes its CHECKs and its column grants with it
+            drops = ", ".join(f"DROP COLUMN IF EXISTS {name}" for name, _kind in columns)
+            _execute(f"ALTER TABLE public.{table} {drops}")
+    for table, name, definition in RESTORE:
+        _execute(
+            f"ALTER TABLE public.{table} DROP CONSTRAINT IF EXISTS {name}, "
+            f"ADD CONSTRAINT {name} CHECK ({definition}) NOT VALID"
+        )
+        _execute(f"ALTER TABLE public.{table} VALIDATE CONSTRAINT {name}")

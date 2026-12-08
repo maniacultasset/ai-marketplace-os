@@ -1,5 +1,6 @@
 -- 0046/10_late_fks.down.sql (local and CI only)
 ALTER TABLE public.batch_items
+  DROP CONSTRAINT fk_batch_items_batch_id,
   DROP CONSTRAINT fk_batch_items_product_id,
   DROP CONSTRAINT fk_batch_items_listing_id;
 ALTER TABLE public.fix_events

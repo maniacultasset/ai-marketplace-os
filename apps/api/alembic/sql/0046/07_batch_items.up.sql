@@ -6,8 +6,8 @@
 -- batch counts).
 -- `attempts` has no upper bound here: the retry limit lives in code (DOC:303, not yet confirmed),
 -- and "retry failed only" adds tries. `job_run_id` is a soft reference (job_runs is hot and pruned).
--- The FKs to listings and products are added last (10_late_fks); deleting a listing (the account
--- purge) clears only `listing_id`.
+-- The FKs to batches, listings and products are added last (10_late_fks); deleting a listing (the
+-- account purge) clears only `listing_id`.
 CREATE TABLE public.batch_items (
   id uuid NOT NULL DEFAULT gen_random_uuid(),
   tenant_id uuid NOT NULL,
@@ -35,9 +35,6 @@ CREATE TABLE public.batch_items (
   CONSTRAINT uq_batch_items_item UNIQUE (tenant_id, batch_id, product_id, marketplace),
   CONSTRAINT fk_batch_items_tenant_id_tenants FOREIGN KEY (tenant_id)
     REFERENCES public.tenants (id) ON DELETE CASCADE,
-  -- NO ACTION: batches are deleted only by the tenant purge, after their items
-  CONSTRAINT fk_batch_items_batch_id FOREIGN KEY (tenant_id, batch_id)
-    REFERENCES public.batches (tenant_id, id),
   -- the 0045 cap: a generate batch holds at most 20,000 items
   CONSTRAINT ck_batch_items_position CHECK (position BETWEEN 0 AND 19999),
   -- each item becomes a V1 listing, so the V1 marketplaces only
