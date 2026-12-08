@@ -281,6 +281,7 @@ class _Score:
     digest: bytes
     cost: Decimal
     found: FindingSet
+    pack_version: int | None = None
 
 
 def _unscored(ctx: JobContext) -> JobFailed:
@@ -346,7 +347,7 @@ async def _rescore(
         listing_id=listing.id,
         listing_version_id=version_id,
     )
-    return _Score(target, checked, input_digest(request), cost, found)
+    return _Score(target, checked, input_digest(request), cost, found, health.category_pack_version)
 
 
 async def run_health_fix(ctx: JobContext) -> Outcome:
@@ -459,6 +460,7 @@ async def run_health_fix(ctx: JobContext) -> Outcome:
             cost_usd=score.cost,
             found=score.found,
             mirror=None,
+            category_pack_version=score.pack_version,
         )
         scan_id = score.target.scan_id
         digest = content_digest(dict(version.content_json or {}))

@@ -409,7 +409,14 @@ async def _evaluate(
 
     async def persist(terminal: TenantUnitOfWork) -> None:
         stored = await store_report(
-            terminal, target, trusted, digest=digest, cost_usd=cost, found=found, mirror=mirror
+            terminal,
+            target,
+            trusted,
+            digest=digest,
+            cost_usd=cost,
+            found=found,
+            mirror=mirror,
+            category_pack_version=request.listing.category_pack_version,
         )
         log.info(
             "health_scan.stored",
