@@ -9,6 +9,7 @@ from typing import Any
 
 import pytest
 from app.api.v1.schemas.batches import BatchDraftRequest, ImportDraftRequest
+from app.api.v1.schemas.marketplaces import ConnectRequest
 from app.services.listing_health import report_fields as rf
 from mkos_schemas.enums import ADAPTER_MARKETPLACES, Marketplace
 from mkos_schemas.health import HealthReport
@@ -51,6 +52,18 @@ def test_bulk_draft_refuses_a_new_marketplace(market: Marketplace) -> None:
 def test_import_draft_refuses_a_new_marketplace(market: Marketplace) -> None:
     with pytest.raises(ValidationError, match="cannot draft for this marketplace yet"):
         ImportDraftRequest.model_validate({"marketplaces": [market]})
+
+
+@pytest.mark.parametrize("market", NEW)
+def test_connect_refuses_a_new_marketplace(market: Marketplace) -> None:
+    with pytest.raises(ValidationError, match="cannot connect this marketplace yet"):
+        ConnectRequest.model_validate({"marketplace": market})
+
+
+def test_connect_takes_an_adapter_marketplace() -> None:
+    assert (
+        ConnectRequest.model_validate({"marketplace": "amazon"}).marketplace == Marketplace.AMAZON
+    )
 
 
 def test_v10_stored_report_is_not_readable() -> None:

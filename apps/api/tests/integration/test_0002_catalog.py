@@ -339,6 +339,7 @@ def test_vocab_parity_with_mkos_schemas(db: Conn) -> None:
     only fails here."""
     from mkos_schemas.agent import AgentName, Trigger
     from mkos_schemas.enums import (
+        ADAPTER_MARKETPLACES,
         ErrorClass,
         ErrorSource,
         FixAction,
@@ -375,7 +376,10 @@ def test_vocab_parity_with_mkos_schemas(db: Conn) -> None:
     }
     for constraint, wanted in pairs.items():
         assert _check_values(db, constraint) == wanted, constraint
-    marketplaces = members(Marketplace)
+    # v1.1: the contract names five marketplaces, but a database CHECK holds only the ones with an
+    # adapter (`ADAPTER_MARKETPLACES`), so it stays the backstop behind the API's refusals.
+    marketplaces = {str(m.value) for m in ADAPTER_MARKETPLACES}
+    assert marketplaces < members(Marketplace)
     names = db.execute(
         "SELECT conname FROM pg_constraint WHERE contype = 'c' AND conname LIKE '%%_marketplace' "
         "AND connamespace = 'public'::regnamespace AND conrelid::regclass::text = ANY(%s)",
