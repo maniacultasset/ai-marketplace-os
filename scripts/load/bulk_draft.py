@@ -15,7 +15,10 @@ in) with the production rate limits:
 
 It records the time until the driver ends (all sent) and until every draft ends, the batch's
 counts by state, the driver's counts, bharat's start delay, the p50 and p95 latency per phase and
-the requests per minute per tenant. The API has no list of a batch's jobs, so the queue wait and
+the requests per minute per tenant. Week 1 v1.1 item 5: it also waits until the run's rows are
+no longer `running` (retries included) and records the per-row summary (`items`: rows by state,
+outcome, AI cost and cost per drafted row), the drafted rows per minute, and the failed rows'
+codes from one read of `failed-items` (`docs/v2/BULK-CAPACITY.md` takes these numbers). The API has no list of a batch's jobs, so the queue wait and
 run time per generation are read from `job_runs` after the run (the capacity doc's method), not
 over HTTP. Thresholds (AC14): 200/200 imported,
 200/200 drafted, 0 dead letters, 0 5xx, 0 429, bharat's start within 60 s, at most 100
@@ -113,8 +116,8 @@ def plan_polls(phase: str) -> PollPlan:
     """The planned request budget per phase (each stays at or under 100/min)."""
     if phase == "import":  # one upload, the job poll, the import read
         return PollPlan(phase, POLL_INTERVAL_S, burst=1, other=2)
-    if phase == "draft":  # the draft call and the batch poll
-        return PollPlan(phase, POLL_INTERVAL_S, burst=1, other=0)
+    if phase == "draft":  # the draft call, the batch poll and one failed-rows read
+        return PollPlan(phase, POLL_INTERVAL_S, burst=1, other=1)
     if phase == "bharat":  # a login, a product, a generate and its job poll
         return PollPlan(phase, POLL_INTERVAL_S, burst=0, other=4)
     raise ValueError(f"unknown phase {phase!r}")
@@ -192,20 +195,40 @@ async def draft_phase(api: Api, operator: str, run: str, import_id: str) -> dict
             sent_at = time.monotonic() - t0
         counts = batch["counts_by_state"]
         live = counts["waiting"] + counts["queued"] + counts["running"]
-        if sent_at is not None and live == 0:
+        items = batch.get("items")
+        rows_live = items is not None and items.get("outcome") == "running"
+        if sent_at is not None and live == 0 and not rows_live:
             break
         if time.monotonic() > end:
             raise SmokeError(f"draft: still {live} live after {DRAFT_DEADLINE_S} s")
         await asyncio.sleep(POLL_INTERVAL_S)
+    drafted_s = round(time.monotonic() - t0, 1)
+    failed_codes: dict[str, int] = {}
+    if items is not None and items.get("needs_attention"):
+        page = await api.expect(
+            200, "acme", "draft", "GET", f"/batches/{accepted['batch_id']}/failed-items?limit=200",
+            token=operator,
+        )  # fmt: skip
+        for row in page["data"]:
+            failed_codes[row["error_code"]] = failed_codes.get(row["error_code"], 0) + 1
     return {
         "batch_id": accepted["batch_id"],
         "driver_job_id": accepted["job_id"],
         "item_count": accepted["item_count"],
         "counts": counts,
         "driver": driver,
+        "items": items,
+        "failed_codes": dict(sorted(failed_codes.items())),
         "all_sent_s": round(sent_at, 1),
-        "all_drafted_s": round(time.monotonic() - t0, 1),
+        "all_drafted_s": drafted_s,
     }
+
+
+def rows_per_min(items: dict[str, Any] | None, seconds: float) -> float | None:
+    """Drafted rows per minute over the whole run (None without per-row state or time)."""
+    if items is None or seconds <= 0:
+        return None
+    return round(int(items["counts"]["drafted"]) * 60 / seconds, 1)
 
 
 async def bharat_probe(api: Api, run: str) -> float | None:
@@ -237,7 +260,7 @@ async def run_load(base: str, run: str) -> dict[str, Any]:
     }
     counts = drafted["counts"]
     return {
-        "schema": "load-bulk-draft/1",
+        "schema": "load-bulk-draft/2",
         "run": run,
         "category": CATEGORY,
         "thresholds": THRESHOLDS,
@@ -252,6 +275,10 @@ async def run_load(base: str, run: str) -> dict[str, Any]:
             "driver": drafted["driver"],
             "all_sent_s": drafted["all_sent_s"],
             "all_drafted_s": drafted["all_drafted_s"],
+            # Week 1 v1.1 item 5: the per-row summary and throughput (BULK-CAPACITY.md)
+            "rows": drafted["items"],
+            "rows_drafted_per_min": rows_per_min(drafted["items"], drafted["all_drafted_s"]),
+            "failed_rows_by_code": drafted["failed_codes"],
             "dead_letters": counts["dead_letter"],
             "server_errors": meter.server_errors,
             "rate_limited": meter.rate_limited,

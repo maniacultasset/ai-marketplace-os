@@ -158,3 +158,24 @@ def test_makefile_target_and_no_workflow(repo_root: Path) -> None:
         p.read_text(encoding="utf-8") for p in (repo_root / ".github/workflows").glob("*.yml")
     )
     assert "load-bulk-draft" not in workflows
+
+
+def test_rows_per_min_reads_the_per_row_summary(load: ModuleType) -> None:
+    """Week 1 v1.1 item 5: drafted rows per minute over the run, None for a batch without rows."""
+    items = {"counts": {"drafted": 180, "failed": 20}}
+    assert load.rows_per_min(items, 600.0) == 18.0
+    assert load.rows_per_min(None, 600.0) is None
+    assert load.rows_per_min(items, 0.0) is None
+
+
+def test_the_capacity_doc_has_the_load_sections(repo_root: Path) -> None:
+    doc = (repo_root / "docs/v2/BULK-CAPACITY.md").read_text(encoding="utf-8")
+    for heading in (
+        "## How to run",
+        "## Results (fill in)",
+        "## Resume after a worker kill",
+        "## Forced row failure",
+        "## Worker-capacity decision",
+    ):
+        assert heading in doc, heading
+    assert "make load-bulk-draft" in doc
