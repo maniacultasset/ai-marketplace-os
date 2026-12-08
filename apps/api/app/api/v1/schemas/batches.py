@@ -229,7 +229,8 @@ class BatchDriverOut(WireModel):
 ITEM_STATES: Final[tuple[str, ...]] = ("queued", "drafting", "drafted", "failed", "skipped")
 """The closed `items.counts` keys: one per `batch_items` state."""
 BatchOutcome = Literal["running", "stopped", "succeeded", "partial", "failed"]
-Usd = Annotated[Decimal, Field(max_digits=14, decimal_places=6, ge=0)]
+# no digit cap: a summed cost must never fail the read (the column is numeric(12,6) per row)
+Usd = Annotated[Decimal, Field(ge=0, allow_inf_nan=False)]
 ErrorCodeText = Annotated[str, Field(pattern=r"^[A-Z][A-Z0-9_]{1,63}$")]
 
 
