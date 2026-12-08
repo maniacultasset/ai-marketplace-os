@@ -37,7 +37,10 @@
       "error_report": null,
       "input_digest": null,
       "started_at": "2026-09-22T10:30:00Z",
-      "created_at": "2026-09-22T10:30:05Z"
+      "created_at": "2026-09-22T10:30:05Z",
+      "marketplace": null,
+      "feature": null,
+      "sku": null
     }
   ],
   "error": null

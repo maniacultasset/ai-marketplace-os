@@ -67,6 +67,9 @@ POLICIES: dict[str, frozenset[str]] = {
     "health_check_results": TEMPLATE,
     "health_issues": TEMPLATE,
     "optimization_versions": TEMPLATE,
+    # 0046 (V2 v1.1): the plain template on the fix history and the bulk-draft items
+    "fix_events": TEMPLATE,
+    "batch_items": TEMPLATE,
 }
 MFA_TABLES = frozenset(
     {"user_mfa_factors", "user_recovery_codes", "mfa_challenges", "user_password_history"}
@@ -86,6 +89,8 @@ NO_RLS = frozenset(
         # 0042 (V2): the listing-health definitions, versioned like category_templates
         "evaluation_dimensions",
         "evaluation_checks",
+        # 0046 (V2 v1.1): the capability matrix, versioned the same way
+        "marketplace_capabilities",
         "rate_limit_counters",
         "alembic_version",
     }

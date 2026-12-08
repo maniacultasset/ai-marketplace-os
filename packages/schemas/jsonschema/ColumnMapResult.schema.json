@@ -50,6 +50,24 @@
           ],
           "default": null
         },
+        "feature": {
+          "anyOf": [
+            {
+              "enum": [
+                "creation",
+                "health_scan",
+                "fix",
+                "bulk"
+              ],
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Feature"
+        },
         "id": {
           "format": "uuid",
           "title": "Id",
@@ -106,6 +124,17 @@
           "default": null,
           "title": "Listing Version Id"
         },
+        "marketplace": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Marketplace"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
         "model_used": {
           "anyOf": [
             {
@@ -153,6 +182,20 @@
           "default": "3.0.0",
           "title": "Schema Version",
           "type": "string"
+        },
+        "sku": {
+          "anyOf": [
+            {
+              "maxLength": 200,
+              "minLength": 1,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Sku"
         },
         "started_at": {
           "format": "date-time",

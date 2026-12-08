@@ -39,8 +39,10 @@ MAX_FIX_ISSUES: Final = 50
 
 HealthScanStatus = Literal["queued", "running", "succeeded", "unavailable", "failed"]
 HealthScanReason = Literal["creation_gate", "manual", "bulk", "monitor", "fix_verify"]
+# 3.0.0 (v1.1, migration 0046): `validated`, a fix that passed its safety checks and waits for
+# review (DOC:283, 379)
 HealthFixState = Literal[
-    "proposed", "approved", "rejected", "published", "verified_live", "verify_failed"
+    "proposed", "validated", "approved", "rejected", "published", "verified_live", "verify_failed"
 ]
 HealthFixVerifyFailedReason = Literal["not_live", "superseded"]
 HealthFixSkipReason = Literal["locked", "not_fixable", "below_threshold", "over_cap"]

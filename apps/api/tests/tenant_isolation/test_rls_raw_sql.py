@@ -65,6 +65,8 @@ TENANT_COLUMN: dict[str, str] = {
     "health_check_results": "tenant_id",  # 0042 (V2)
     "health_issues": "tenant_id",  # 0042 (V2)
     "optimization_versions": "tenant_id",  # 0042 (V2)
+    "fix_events": "tenant_id",  # 0046 (V2 v1.1)
+    "batch_items": "tenant_id",  # 0046 (V2 v1.1)
     "tenant_memberships": "tenant_id",
     "tenants": "id",
     "validation_runs": "tenant_id",

@@ -76,12 +76,23 @@ SCAN_STATUSES: Final = frozenset({"succeeded", "unavailable", "failed"})
 # the `job_runs.entity_type` of a scan job (its `entity_id` is the pre-drawn scan id)
 SCAN_ENTITY: Final = "health_scan"
 SCAN_KIND: Final = "health_scan"
-# the `ck_optimization_versions_state` values (0042/09) and the time column each state stamps
+# the `ck_optimization_versions_state` values (0042/09, 0046 phase A1) and the time column each state
+# stamps; `validated` (0046) is open, as `uq_optimization_versions_open`. Nothing moves a fix to
+# `validated` yet (the fix-safety lane writes the passing validation event first).
 FIX_STATES: Final = frozenset(
-    {"proposed", "approved", "rejected", "published", "verified_live", "verify_failed"}
+    {
+        "proposed",
+        "validated",
+        "approved",
+        "rejected",
+        "published",
+        "verified_live",
+        "verify_failed",
+    }
 )
-OPEN_FIX_STATES: Final = ("proposed", "approved", "published")
+OPEN_FIX_STATES: Final = ("proposed", "validated", "approved", "published")
 FIX_STAMPS: Final = {
+    "validated": "validated_at",
     "approved": "approved_at",
     "published": "published_at",
     "verified_live": "verified_at",
@@ -621,7 +632,7 @@ class OptimizationVersionRepository(TenantScopedRepository[OptimizationVersion])
     async def open_for_listing(
         self, listing_id: UUID, *, for_update: bool = False
     ) -> OptimizationVersion | None:
-        """The listing's open fix (`proposed`, `approved` or `published`), if any."""
+        """The listing's open fix (`proposed`, `validated`, `approved` or `published`), if any."""
         stmt = self._select().where(
             OptimizationVersion.listing_id == _uuid("listing_id", listing_id),
             OptimizationVersion.state.in_(OPEN_FIX_STATES),

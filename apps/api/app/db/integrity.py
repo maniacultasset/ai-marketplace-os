@@ -28,11 +28,16 @@ CONSTRAINT_CODES: Final[Mapping[str, ErrorCode]] = MappingProxyType(
         "ux_job_runs_live": ErrorCode.LISTING_BUSY,  # one live job per (listing, kind) (:949)
         # v2-5: one open fix (proposed, approved or published) per listing (0042/09)
         "uq_optimization_versions_open": ErrorCode.LISTING_BUSY,
+        # 0046: its rebuild's temporary name, for the moment between the old index's drop and the
+        # rename (or a rebuild left there until the migration's rerun)
+        "uq_optimization_versions_open_next": ErrorCode.LISTING_BUSY,
         # SI12: one live Back and one live Close-up per product and colourway. Unreachable under the
         # product image lock; a race is a retryable 409, never a 500 (CP-D5).
         "images_one_role": ErrorCode.INVALID_STATUS_TRANSITION,
     }
 )
+# Names in CONSTRAINT_CODES that no model declares: a migration's temporary index name (0046 A3).
+TRANSIENT_NAMES: Final = frozenset({"uq_optimization_versions_open_next"})
 GUARD_SQLSTATES: Final[Mapping[str, ErrorCode]] = MappingProxyType(
     {
         "MKC01": ErrorCode.MAKER_CHECKER_VIOLATION,  # lv_guard (DATABASE.md:788)

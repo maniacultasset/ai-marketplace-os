@@ -25,8 +25,8 @@ case "$ROLE" in
   migrate)
     # alembic upgrade head as migrator, under the migration lock, then the attribute dictionary
     # sync the facts guard reads (DATABASE.md §8.2), then the platform rules, templates and the
-    # Amazon and Flipkart error maps from the files in the image (the CLI's defaults); one fixed
-    # output line each. Rules go before templates: generation is gated on a current template only, so a
+    # Amazon and Flipkart error maps and the marketplace capability matrix (0046) from the files
+    # in the image (the CLI's defaults); one fixed output line each. Rules go before templates: generation is gated on a current template only, so a
     # failed rules load must leave no category generatable. Each load is idempotent, so a rerun
     # writes nothing; a refused error-map file fails the job loud (`set -eu`).
     python -m app.cli db migrate
@@ -34,7 +34,8 @@ case "$ROLE" in
     python -m app.cli rules load
     python -m app.cli templates load
     python -m app.cli errors load
-    exec python -m app.cli errors load --marketplace flipkart
+    python -m app.cli errors load --marketplace flipkart
+    exec python -m app.cli capabilities load
     ;;
   seed)
     exec python -m app.cli seed --profile "${SEED_PROFILE:-demo}"

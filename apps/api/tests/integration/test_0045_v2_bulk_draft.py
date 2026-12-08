@@ -44,7 +44,9 @@ def test_0045_chains_on_the_single_head() -> None:
     script = ScriptDirectory.from_config(alembic_config())
     revision = script.get_revision(REVISION)
     assert revision is not None and revision.down_revision == PARENT
-    assert script.get_heads() == [REVISION]
+    # 0046 chains on 0045: one head, and 0045 is on its line
+    assert len(script.get_heads()) == 1
+    assert REVISION in {r.revision for r in script.iterate_revisions("heads", PARENT)}
 
 
 def test_0045_round_trip(alembic_env: MakeConfig, scratch_db: ScratchDb) -> None:

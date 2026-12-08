@@ -1,5 +1,5 @@
 """The migrator's platform loaders (`python -m app.cli dictionary sync`, `templates load`; S13 B5,
-B7; `errors load`, S20 T4; `rules load`; DATABASE.md §5.6 :1152-1179, §5.2 :543, §8.2). The SQL
+B7; `errors load`, S20 T4; `rules load`; `capabilities load`, 0046; DATABASE.md §5.6 :1152-1179, §5.2 :543, §8.2). The SQL
 lives here, inside `app/db` (repo rule R4); the CLI only orchestrates. Every loader runs as `migrator` in one transaction: the platform
 tables are SELECT-only for the app roles.
 
@@ -34,6 +34,7 @@ from mkos_schemas.enums import (
     Severity,
 )
 from mkos_schemas.jobs import CategoryTemplate as CategoryTemplateModel
+from mkos_schemas.marketplace_config import CapabilityRow, MarketplaceCapabilities
 from mkos_schemas.paths import is_valid_field_path
 from mkos_schemas.rules import RuleDef, RuleSet
 from pydantic import (
@@ -49,6 +50,7 @@ from sqlalchemy import Connection, func, literal_column, select, text, tuple_, u
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncConnection, AsyncEngine
 
+from app.db.models.listing_health import MarketplaceCapability
 from app.db.models.platform import (
     AttributeColumn,
     AttributeDefinition,
@@ -835,3 +837,140 @@ async def load_rule_rows(connection: AsyncConnection, rule_sets: Sequence[RuleSe
 async def load_rules(engine: AsyncEngine, rule_sets: Sequence[RuleSet]) -> RuleCounts:
     async with engine.begin() as connection:
         return await load_rule_rows(connection, rule_sets)
+
+
+# ---- `capabilities load` (0046, V2 v1.1 M1-05; DOC:284, 335, 337, 465-466) ----
+# The file is a JSON list of the contract's `MarketplaceCapabilities` (one entry per marketplace;
+# `app/db/seed_data/marketplace_capabilities.json` by default, a conservative seed: no cell is
+# `live_tested` without a live-test record). `marketplace_capabilities` is versioned per
+# `(marketplace, capability)` and 0046's guard keeps content immutable, so there is no upsert: a
+# cell whose current row holds the same content is a no-op; a new or changed cell is inserted as
+# version n+1 (not current) and promoted (the old current off, then the new one on), audited with
+# a NULL tenant and only `{is_current}`. A stored cell missing from the file is left as stored. The
+# whole file is one transaction, as migrator, under the migration lock, so a change loads without
+# a deploy. A missing row reads as `unsupported` (fail closed).
+
+CAPABILITIES_PATH: Final = (
+    Path(__file__).resolve().parent / "seed_data" / "marketplace_capabilities.json"
+)
+_CAPABILITY_CONTENT: Final = ("access", "status", "fields", "restrictions", "rate_limit")
+
+
+@dataclass(frozen=True, slots=True)
+class CapabilityCounts:
+    inserted: int
+    unchanged: int
+
+
+def load_capability_file(path: Path | None = None) -> list[MarketplaceCapabilities]:
+    """The file as `list[MarketplaceCapabilities]`, one entry per marketplace; `ValueError` for a
+    repeated marketplace. `FileNotFoundError` and `ValidationError` propagate."""
+    entries = TypeAdapter(list[MarketplaceCapabilities]).validate_json(
+        (path or CAPABILITIES_PATH).read_bytes()
+    )
+    seen = [entry.marketplace for entry in entries]
+    if len(seen) != len(set(seen)):
+        raise ValueError("a marketplace is listed twice")
+    return entries
+
+
+def _capability_content(row: CapabilityRow) -> dict[str, Any]:
+    return {
+        "access": row.access,
+        "status": row.status,
+        "fields": list(row.fields),
+        "restrictions": row.restrictions,
+        "rate_limit": row.rate_limit,
+    }
+
+
+async def load_capability_rows(
+    connection: AsyncConnection, entries: Sequence[MarketplaceCapabilities]
+) -> CapabilityCounts:
+    """The load on an open transaction (`load_capabilities` opens one, as migrator).
+
+    A cell is compared on its content only (`_CAPABILITY_CONTENT`); `effective_from` is the date a
+    new version takes, not content, so a file that changes only `effective_from` writes nothing."""
+    await connection.run_sync(_assume_migrator)
+    await _hold_migration_lock(connection)
+    table = MarketplaceCapability.__table__
+    inserted = unchanged = 0
+    for entry in sorted(entries, key=lambda e: e.marketplace.value):
+        marketplace = entry.marketplace.value
+        for row in sorted(entry.capabilities, key=lambda r: r.capability):
+            content = _capability_content(row)
+            current = (
+                await connection.execute(
+                    select(table.c.id, *(table.c[name] for name in _CAPABILITY_CONTENT))
+                    .where(
+                        table.c.marketplace == marketplace,
+                        table.c.capability == row.capability,
+                        table.c.is_current.is_(True),
+                    )
+                    .with_for_update()
+                )
+            ).one_or_none()
+            if (
+                current is not None
+                and {
+                    name: (list(current.fields) if name == "fields" else getattr(current, name))
+                    for name in _CAPABILITY_CONTENT
+                }
+                == content
+            ):
+                unchanged += 1
+                continue
+            version = (
+                await connection.execute(
+                    select(func.coalesce(func.max(table.c.version), 0)).where(
+                        table.c.marketplace == marketplace,
+                        table.c.capability == row.capability,
+                    )
+                )
+            ).scalar_one() + 1
+            new_id = (
+                await connection.execute(
+                    insert(MarketplaceCapability)
+                    .values(
+                        marketplace=marketplace,
+                        capability=row.capability,
+                        version=version,
+                        effective_from=entry.effective_from,
+                        is_current=False,
+                        **content,
+                    )
+                    .returning(table.c.id)
+                )
+            ).scalar_one()
+            if current is not None:
+                await connection.execute(
+                    update(MarketplaceCapability)
+                    .where(MarketplaceCapability.id == current.id)
+                    .values(is_current=False)
+                )
+            await connection.execute(
+                update(MarketplaceCapability)
+                .where(MarketplaceCapability.id == new_id)
+                .values(is_current=True)
+            )
+            await connection.execute(
+                text(
+                    "SELECT audit(NULL, 'system', NULL, 'marketplace_capability.promoted', "
+                    "'marketplace_capabilities', :id, NULL, CAST(:after AS jsonb), :reason, NULL, "
+                    "NULL, NULL, NULL)"
+                ),
+                {
+                    "id": new_id,
+                    "after": json.dumps({"is_current": True}),
+                    "reason": f"capabilities load: {marketplace}/{row.capability} v{version}",
+                },
+            )
+            inserted += 1
+    return CapabilityCounts(inserted=inserted, unchanged=unchanged)
+
+
+async def load_capabilities(
+    engine: AsyncEngine, entries: Sequence[MarketplaceCapabilities]
+) -> CapabilityCounts:
+    async with engine.begin() as connection:
+        return await load_capability_rows(connection, entries)

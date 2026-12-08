@@ -150,10 +150,13 @@ def _tenant_rows(conn: Conn, world: World) -> None:
     put("health_scans", scan)
     put("health_check_results", f.health_check_result(conn, t, scan))
     put("health_issues", f.health_issue(conn, t, scan))
-    put(
-        "optimization_versions",
-        f.optimization_version(conn, t, side.listing_id, side.version_id, scan),
-    )
+    fix = f.optimization_version(conn, t, side.listing_id, side.version_id, scan)
+    put("optimization_versions", fix)
+    # 0046 (V2 v1.1): a fix event (the log trigger also wrote the fix's `state` event) and a
+    # bulk-draft item of a generate batch
+    put("fix_events", f.fix_event(conn, t, fix, side.listing_id))
+    batch = f.batch(conn, t, kind="generate", created_by_user_id=side.user_id)
+    put("batch_items", f.batch_item(conn, t, batch, side.product_id, listing_id=side.listing_id))
     ops.idempotency_key(conn, side)
     put("idempotency_keys", None)
     put("refresh_tokens", ops.refresh_token(conn, side))

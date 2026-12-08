@@ -43,6 +43,7 @@ PLATFORM_READERS = frozenset(
         "ErrorMapRepository",
         "ErrorProposalRepository",  # SI13: platform-global, no tenant data
         "EvaluationDefsRepository",  # V2 (0042): the listing-health definitions, no tenant
+        "CapabilityRepository",  # V2 (0046): the capability matrix, no tenant
         "ProductTypeDefinitionRepository",
     }
 )
