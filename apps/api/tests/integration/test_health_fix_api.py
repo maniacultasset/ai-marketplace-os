@@ -95,6 +95,20 @@ def _fix_row(world: GenWorld, fix_id: str) -> dict[str, Any]:
     return dict(zip(("state", "after", "after_scan", "before"), row, strict=True))
 
 
+def _assert_rescored(world: GenWorld, listing: uuid.UUID, fix_id: str) -> None:
+    """A drafted fix carries a trusted re-score: one `fix_verify` scan of its after version, the
+    one its `after_scan_id` names (the fix path re-scores with no schema report, the recheck
+    report and an unsaved version id)."""
+    row = _fix_row(world, fix_id)
+    assert row["after"] is not None and row["after_scan"] is not None
+    scans = world.conn.execute(
+        "SELECT id, listing_version_id FROM health_scans"
+        " WHERE listing_id = %s AND reason = 'fix_verify'",
+        [listing],
+    ).fetchall()
+    assert [tuple(s) for s in scans] == [(row["after_scan"], row["after"])]
+
+
 def _fixes(world: GenWorld, listing: uuid.UUID) -> int:
     return int(
         world.scalar("SELECT count(*) FROM optimization_versions WHERE listing_id = %s", [listing])
@@ -148,10 +162,12 @@ async def test_a_blocking_item_on_the_fix_blocks_it(
 
     monkeypatch.setattr(fix_seam, "call_propose_fix", claim)
     made, scan_id = await _scanned(gen_world)
-    assert (await _fix(api, gen_world, scan_id)).status_code == 202
+    response = await _fix(api, gen_world, scan_id)
+    assert response.status_code == 202, response.text
     await run_job(_job_of(gen_world, made.listing_id))
     listing = gen_world.listing(made.listing_id)
     assert (listing["status"], listing["status_reason"]) == ("blocked", "corrections_exhausted")
+    _assert_rescored(gen_world, made.listing_id, response.json()["fix"]["id"])
 
 
 @pytest.mark.endpoint("listing_health_scans_fix", case="success")
@@ -175,6 +191,7 @@ async def test_fix_drafts_a_version_a_second_member_approves(
     assert (status, code) == ("succeeded", None)
     row = _fix_row(gen_world, fix["id"])
     assert row["state"] == "proposed" and row["after"] is not None
+    _assert_rescored(gen_world, made.listing_id, fix["id"])
     listing = gen_world.listing(made.listing_id)
     assert listing["current_version_id"] == row["after"]
     assert listing["status"] in ("needs_review", "blocked")
