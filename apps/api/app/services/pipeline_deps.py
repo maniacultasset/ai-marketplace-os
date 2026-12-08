@@ -69,6 +69,7 @@ from app.core.logging import get_logger
 from app.core.redaction import redact
 from app.core.request_context import current_request_id, new_request_id
 from app.core.resolved_facts import ProductFacts
+from app.core.run_tags import RunTags
 from app.repositories.uow import tenant_uow
 from app.services.ai_credit import EmbedRefusal
 from app.services.auto_fix.apply import auto_fix
@@ -340,6 +341,7 @@ class BackendPipelineDeps:
         "_retrieval_lock",
         "_rules",
         "_rules_calls",
+        "_run_tags",
         "_spans",
         "_stages",
         "_tenant_id",
@@ -363,8 +365,11 @@ class BackendPipelineDeps:
         rejections: Mapping[str, str],
         attempt: int = 1,
         facts: ProductFacts | None = None,
+        run_tags: RunTags | None = None,
     ) -> None:
         self._tenant_id = tenant_id
+        # 0046: the job's cost tags, on the retrieval's embedding row
+        self._run_tags = run_tags
         self._facts = facts
         self._critical_keys = frozenset(critical_keys)
         self._job_id = job_id
@@ -481,6 +486,7 @@ class BackendPipelineDeps:
                     job_id=self._job_id,
                     attempt=self._attempt,
                     request_id=current_request_id() or new_request_id(),
+                    tags=self._run_tags,
                 )
             except EmbeddingFailed as exc:
                 if exc.code is ErrorCode.AI_CREDIT_EXHAUSTED:
@@ -642,6 +648,7 @@ async def build_pipeline_deps(
     rejections: Mapping[str, str],
     product: Mapping[str, object] | None = None,
     facts: ProductFacts | None = None,
+    run_tags: RunTags | None = None,
 ) -> BackendPipelineDeps:
     """One short unit of work preloads the product's stored image reports (D6)."""
     market = Marketplace(marketplace)
@@ -667,4 +674,5 @@ async def build_pipeline_deps(
         attempt=attempt,
         rejections=rejections,
         facts=facts,
+        run_tags=run_tags,
     )

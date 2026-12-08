@@ -448,6 +448,7 @@ async def run_listing_generate(ctx: JobContext) -> Outcome:
         rejections=rejections,  # SI9 B5 (CP-D13): the port's ERROR flags
         product=product,
         facts=facts,
+        run_tags=run_tags,
     )
     try:
         result = await run_listing_pipeline(gctx, deps)

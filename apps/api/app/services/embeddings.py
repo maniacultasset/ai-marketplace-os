@@ -61,7 +61,7 @@ from app.core.config import (
     gateway_openai_model,
 )
 from app.core.model_prices import embedding_cost_usd, is_usable_openai_key
-from app.core.run_tags import HELPER_FEATURE
+from app.core.run_tags import HELPER_FEATURE, RunTags
 from app.core.vectors import hash_vector
 from app.services.telemetry import record_agent_run
 
@@ -361,7 +361,11 @@ async def _metered_call(
     job_id: UUID | None,
     attempt: int,
     request_id: str,
+    tags: RunTags | None = None,
 ) -> EmbeddingBatch:
+    # 0046 cost tags: the calling job's (a generation's retrieval), else the brand-document
+    # embedding's own (`creation`, no marketplace or SKU)
+    tagged = tags or EMBED_TAGS
     started_at = datetime.now(UTC)
     start = time.monotonic()
     common: dict[str, Any] = {
@@ -371,8 +375,6 @@ async def _metered_call(
         "job_id": job_id,
         "agent_name": "embedding",
         "trigger": "embed",
-        # 0046 cost tag: brand-document embeddings serve creation (no marketplace or SKU)
-        "feature": HELPER_FEATURE["embedding"],
         "attempt": attempt,
         "model_used": embedder.model,
         "input_digest": input_digest(texts),
@@ -383,24 +385,32 @@ async def _metered_call(
         batch = await embedder.embed(texts)
     except EmbeddingFailed as exc:
         await record_agent_run(
-            AgentRunRecord(
-                **common,
-                duration_ms=_elapsed_ms(start),
-                status="timeout" if exc.timed_out else "failed",
-                error_report=_failure_report(exc, attempt, request_id),
+            tagged.apply(
+                AgentRunRecord(
+                    **common,
+                    duration_ms=_elapsed_ms(start),
+                    status="timeout" if exc.timed_out else "failed",
+                    error_report=_failure_report(exc, attempt, request_id),
+                )
             )
         )
         raise
     await record_agent_run(
-        AgentRunRecord(
-            **common,
-            tokens=TokenUsage(input=batch.input_tokens),
-            cost_usd=embedding_cost_usd(embedder.model, batch.input_tokens),
-            duration_ms=_elapsed_ms(start),
-            status="completed",
+        tagged.apply(
+            AgentRunRecord(
+                **common,
+                tokens=TokenUsage(input=batch.input_tokens),
+                cost_usd=embedding_cost_usd(embedder.model, batch.input_tokens),
+                duration_ms=_elapsed_ms(start),
+                status="completed",
+            )
         )
     )
     return batch
+
+
+# A brand-document embedding serves creation; it has no marketplace or SKU.
+EMBED_TAGS: Final = RunTags(HELPER_FEATURE["embedding"])
 
 
 def _elapsed_ms(start: float) -> int:
@@ -440,12 +450,20 @@ async def embed_query(
     job_id: UUID | None,
     attempt: int,
     request_id: str,
+    tags: RunTags | None = None,
 ) -> list[float]:
-    """The query vector of one retrieval (S14b's `retrieve_brand_chunks`), metered like any call.
-    A blank or over-long query raises `ValueError` before any call or row."""
+    """The query vector of one retrieval (S14b's `retrieve_brand_chunks`), metered like any call
+    (its row with the calling job's `tags`). A blank or over-long query raises `ValueError`
+    before any call or row."""
     if not isinstance(text, str) or not text.strip() or len(text) > QUERY_MAX_CHARS:
         raise ValueError(f"query must be 1..{QUERY_MAX_CHARS} non-blank characters")
     batch = await _metered_call(
-        embedder, [text], tenant_id=tenant_id, job_id=job_id, attempt=attempt, request_id=request_id
+        embedder,
+        [text],
+        tenant_id=tenant_id,
+        job_id=job_id,
+        attempt=attempt,
+        request_id=request_id,
+        tags=tags,
     )
     return batch.vectors[0]
