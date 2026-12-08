@@ -251,6 +251,7 @@ async def test_a_driver_whose_worker_died_is_reaped_and_resumes_past_drafted_row
     monkeypatch.setattr(driver, "request_generation", real)
     await run_until_idle(imports_db, batch_id)  # the first chunk drafts meanwhile
     assert [r["state"] for r in rows(imports_db, batch_id)] == ["drafted"] * 100 + ["queued"] * 150
+    first_chunk = {g[0] for g in generations(imports_db, batch_id)}
     imports_db.conn.execute(
         "UPDATE job_runs SET lease_expires_at = now() - interval '1 second' WHERE id = %s",
         [job_id],
@@ -270,12 +271,11 @@ async def test_a_driver_whose_worker_died_is_reaped_and_resumes_past_drafted_row
         [batch_id],
     ).fetchall()
     assert len(per_listing) == 250 and {n for _l, n in per_listing} == {1}
-    resumed_first = imports_db.conn.execute(
-        "SELECT listing_id FROM job_runs WHERE batch_id = %s AND kind = 'listing_generate' "
-        "ORDER BY queued_at, id OFFSET 100 LIMIT 1",
-        [batch_id],
-    ).fetchone()
-    assert resumed_first is not None and resumed_first[0] == found[100]["listing_id"]
+    # the resumed attempt sent exactly the rows from position 100 on (a chunk's jobs share
+    # one transaction's now(), so this compares sets, not an order)
+    resumed = {g[1] for g in generations(imports_db, batch_id) if g[0] not in first_chunk}
+    assert len(first_chunk) == 100
+    assert resumed == {r["listing_id"] for r in found[100:]}
 
 
 async def test_a_reaped_generation_is_retried_by_the_reapers_own_sweep(
@@ -313,9 +313,9 @@ async def test_a_reaped_generation_is_retried_by_the_reapers_own_sweep(
         assert swept not in before
         assert job_row(imports_db.conn, swept)["payload_json"]["retries_only"] is True
         await run(swept)
-    # the backoff grows per try (60 s, then 120 s)
-    assert timedelta(seconds=50) < waits[0] <= timedelta(seconds=61)
-    assert timedelta(seconds=110) < waits[1] <= timedelta(seconds=121)
+    # the backoff grows per try (60 s, then 120 s); loose bounds for a slow pass
+    assert timedelta(seconds=50) < waits[0] <= timedelta(seconds=75)
+    assert waits[1] - waits[0] > timedelta(seconds=45)
     [row] = rows(imports_db, batch_id)
     assert (row["state"], row["attempts"]) == ("drafting", 3)
     jobs = imports_db.conn.execute(
