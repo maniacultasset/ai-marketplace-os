@@ -21,6 +21,7 @@ from typing import Any
 
 import pytest
 from app.adapters.amazon import constants as amazon_constants
+from app.adapters.base import MarketplaceDisabled
 from app.adapters.flipkart import constants as flipkart_constants
 from app.core.config import Settings
 from app.db.guard import TENANT_INFO_KEY
@@ -37,6 +38,7 @@ from app.services.bulk_draft.budget import BULK_DRAFT_COST_ESTIMATE_USD, unstart
 from app.workers import budget as worker_budget
 from app.workers.budget import (
     HEALTH_SCAN_RESERVATION_USD,
+    SCAN_BATCH_FIT,
     BudgetRefused,
     HealthScanLimits,
     outside_drafting_cap,
@@ -44,6 +46,7 @@ from app.workers.budget import (
 from app.workers.outbound_limiter import (
     PUBLISHED_RATES,
     SCAN_LANE,
+    SCAN_LANE_WRITE_MESSAGE,
     SCAN_RATES,
     PgOutboundLimiter,
     bucket_key,
@@ -116,10 +119,19 @@ async def test_tenant_state_leaves_scans_out() -> None:
     assert state == BudgetState(Decimal("0"), Decimal("0"), Decimal("2.5"))
     spent_sql, spent_params = _sql(session.executed[0])
     _, reserved_params = _sql(session.executed[1])
-    # spent: a run with no job still counts; a run of a health_scan job does not
-    assert "agent_runs.job_id IS NULL OR (agent_runs.job_id NOT IN" in spent_sql
+    # spent: a run with no job still counts; a run of a health_scan job does not. The scan test
+    # is a NOT EXISTS correlated to each run's own job (the job_runs primary key, same tenant),
+    # never a scan of the tenant's whole job history.
+    assert spent_sql.startswith("SELECT coalesce(sum(agent_runs.cost_usd)")
+    assert "FROM agent_runs WHERE agent_runs.tenant_id = " in spent_sql
+    inner = spent_sql.split("agent_runs.job_id IS NULL OR NOT (EXISTS (", 1)[1]
+    assert inner.split(" WHERE ", 1)[0].endswith("FROM job_runs")  # correlated, not a join
+    assert (
+        "WHERE job_runs.tenant_id = agent_runs.tenant_id AND job_runs.id = agent_runs.job_id "
+        "AND job_runs.kind = "
+    ) in inner
+    assert "NOT IN" not in spent_sql
     assert SCAN_KIND in _bound(spent_params)
-    assert spent_sql.count("tenant_id") >= 2  # both the runs and the scan jobs are scoped
     # reserved: the drafting kinds only
     assert set(DRAFTING_KINDS) <= _bound(reserved_params)
     assert SCAN_KIND not in _bound(reserved_params)
@@ -133,6 +145,31 @@ async def test_scan_spend_still_counts_scans_only() -> None:
     assert "agent_runs.job_id IN" in spent_sql and SCAN_KIND in _bound(spent_params)
     assert _bound(reserved_params) >= {SCAN_KIND}
     assert not set(DRAFTING_KINDS) & _bound(reserved_params)
+
+
+class _CapSession(_Session):
+    def __init__(self, override: Decimal | None) -> None:
+        super().__init__()
+        self.override = override
+
+    async def execute(self, stmt: Any) -> _Result:
+        self.executed.append(stmt)
+        return _Result(self.override)
+
+
+@pytest.mark.parametrize(
+    ("override", "expected"),
+    [(None, "0.50"), ("0", "0"), ("0.10", "0.10"), ("0.50", "0.50"), ("5", "0.50")],
+)
+async def test_scan_cap_is_the_lower_of_the_scan_cap_and_the_override(
+    override: str | None, expected: str
+) -> None:
+    session = _CapSession(None if override is None else Decimal(override))
+    repo = BudgetRepository(session, TENANT)  # type: ignore[arg-type]
+    assert await repo.scan_cap(Decimal("0.50")) == Decimal(expected)
+    sql, params = _sql(session.executed[0])
+    assert sql.startswith("SELECT tenants.llm_daily_budget_usd FROM tenants WHERE tenants.id = ")
+    assert TENANT in _bound(params)
 
 
 def test_platform_unstarted_prices_a_queued_scan_at_its_reservation() -> None:
@@ -158,10 +195,13 @@ class _ClaimWorld:
     """The claim's reads, faked: `drafting` and `scans` are the brand's days, `everyone` the
     platform's; records which sums the claim read."""
 
-    def __init__(self, *, drafting: str, scans: str, everyone: str = "0") -> None:
+    def __init__(
+        self, *, drafting: str, scans: str, everyone: str = "0", override: str | None = None
+    ) -> None:
         self.drafting = Decimal(drafting)
         self.scans = Decimal(scans)
         self.everyone = Decimal(everyone)
+        self.override = None if override is None else Decimal(override)
         self.read: list[str] = []
         self.reserved: list[Decimal] = []
 
@@ -194,6 +234,11 @@ def _install(monkeypatch: pytest.MonkeyPatch, world: _ClaimWorld) -> None:
         async def health_scan_spend(self, day: date) -> Decimal:
             world.read.append("scan")
             return world.scans
+
+        async def scan_cap(self, scan_cap: Decimal) -> Decimal:
+            if world.override is None:
+                return scan_cap
+            return min(scan_cap, world.override)
 
     class Credit:
         def __init__(self, session: Any) -> None:
@@ -271,6 +316,38 @@ async def test_a_scan_over_its_own_cap_is_refused_as_scan_tenant(
     assert world.reserved == []
 
 
+@pytest.mark.parametrize(
+    ("scans", "override", "expected"),
+    [
+        ("0.495", None, None),  # the 100th scan of a fresh day: 99 x 0.005 + 0.005 = 0.50
+        ("0.4951", None, "scan_tenant"),  # no headroom past the 100th (M4-02)
+        ("0", "0", "scan_tenant"),  # the brand's AI is switched off: no scan either
+        ("0.095", "0.10", None),
+        ("0.0951", "0.10", "scan_tenant"),
+    ],
+)
+async def test_the_scan_claim_boundary(
+    monkeypatch: pytest.MonkeyPatch, scans: str, override: str | None, expected: str | None
+) -> None:
+    world = _ClaimWorld(drafting="0", scans=scans, override=override)
+    _install(monkeypatch, world)
+    call = worker_budget.reserve(
+        TENANT,
+        uuid.uuid4(),
+        1,
+        now=NOW,
+        amount=HEALTH_SCAN_RESERVATION_USD,
+        health_scan=SCAN_LIMITS,
+    )
+    if expected is None:
+        assert await call and world.reserved == [HEALTH_SCAN_RESERVATION_USD]
+    else:
+        with pytest.raises(BudgetRefused) as caught:
+            await call
+        assert caught.value.scope == expected and world.reserved == []
+    assert "drafting" not in world.read
+
+
 async def test_a_scan_still_respects_the_platform_cap(monkeypatch: pytest.MonkeyPatch) -> None:
     world = _ClaimWorld(drafting="0", scans="0", everyone="11.999")
     _install(monkeypatch, world)
@@ -318,8 +395,10 @@ def test_the_scan_budget_default_is_a_real_cap(monkeypatch: pytest.MonkeyPatch) 
     cap = settings.health_scan_tenant_daily_budget_usd
     assert cap == Decimal("0.50")
     assert 0 < cap < Decimal(str(settings.llm_tenant_daily_budget_usd))
-    # a 100-listing scan fits a fresh day (M4-02 Done-when), and a cap is a cap
-    assert cap >= HEALTH_SCAN_RESERVATION_USD * 100
+    # a 100-listing scan fits a fresh day (M4-02 Done-when), and a cap is a cap. No headroom:
+    # 100 x 0.005 is exactly 0.50 (re-derive both once the engine's real cost is known)
+    assert cap >= HEALTH_SCAN_RESERVATION_USD * SCAN_BATCH_FIT
+    assert SCAN_BATCH_FIT == 100
     assert cap <= settings.health_scan_daily_budget_usd
 
 
@@ -408,11 +487,20 @@ async def test_scan_lane_counts_in_its_own_bucket() -> None:
 
 
 async def test_scan_lane_refuses_a_write() -> None:
+    counter = _Counter()
     scan = PgOutboundLimiter(
-        "amazon", ACCOUNT, rates=scan_rates("amazon"), lane="scan", increment=_Counter().increment
+        "amazon", ACCOUNT, rates=scan_rates("amazon"), lane="scan", increment=counter.increment
     )
+    for write in ("put", "patch"):
+        with pytest.raises(MarketplaceDisabled) as caught:
+            await scan.acquire(write)
+        error = caught.value.report.errors[0]
+        assert error.error_code == "NOT_IMPLEMENTED" and error.message == SCAN_LANE_WRITE_MESSAGE
+    assert counter.counts == {}  # nothing counted
+    # the sync lane keeps its old refusal of an unknown operation
+    sync = PgOutboundLimiter("amazon", ACCOUNT, rates=amazon_constants.RATES)
     with pytest.raises(ValueError, match="unknown marketplace operation"):
-        await scan.acquire("put")
+        await sync.acquire("no_such_op")
 
 
 # ---- own worker slots ----
