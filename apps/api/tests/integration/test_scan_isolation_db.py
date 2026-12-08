@@ -188,8 +188,13 @@ def _health_on(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
 
 
 def _snapshot(world: GenWorld) -> uuid.UUID:
+    """A snapshot on the tenant's one Amazon account (made once, then reused)."""
     tenant = world.tenant("acme")
-    account = f.marketplace_account(
+    account = world.scalar(
+        "SELECT id FROM marketplace_accounts WHERE tenant_id = %s AND marketplace = 'amazon'"
+        " AND status <> 'revoked' LIMIT 1",
+        [tenant],
+    ) or f.marketplace_account(
         world.conn, tenant, connected_by_user_id=world.user("owner@acme.test")
     )
     return f.listing_snapshot(world.conn, tenant, account)
