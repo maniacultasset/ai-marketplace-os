@@ -56,6 +56,7 @@ def seed_capabilities(conn: Any, marketplace: str = "amazon") -> None:
                 " WHERE marketplace = %s AND capability = %s",
                 [marketplace, cell["capability"]],
             ).fetchone()
+            optional = {k: cell[k] for k in ("fields", "restrictions", "rate_limit") if cell.get(k)}
             f.insert(
                 conn,
                 "marketplace_capabilities",
@@ -64,11 +65,9 @@ def seed_capabilities(conn: Any, marketplace: str = "amazon") -> None:
                 version=next_version[0],
                 access=cell["access"],
                 status=cell["status"],
-                fields=cell.get("fields", []),
-                restrictions=cell.get("restrictions"),
-                rate_limit=cell.get("rate_limit"),
                 effective_from=entry["effective_from"],
                 is_current=True,
+                **optional,
             )
 
 
