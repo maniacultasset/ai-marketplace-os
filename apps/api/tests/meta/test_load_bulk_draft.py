@@ -73,6 +73,7 @@ def _report(**counts: Any) -> dict[str, Any]:
         "rate_limited": 0,
         "bharat_generation_start_s": 12.0,
         "tenant_requests_peak_per_min": {"acme": 40, "bharat": 10},
+        "rows": {"outcome": "succeeded", "counts": {"drafted": 200, "failed": 0}},
     }
     base.update(counts)
     return {"counts": base}
@@ -90,6 +91,10 @@ def _report(**counts: Any) -> dict[str, Any]:
         ({"bharat_generation_start_s": 60.5}, "60 s"),
         ({"bharat_generation_start_s": None}, "60 s"),
         ({"tenant_requests_peak_per_min": {"acme": 101}}, "acme sent 101"),
+        ({"rows": None}, "per-row state"),
+        ({"rows": {"outcome": "partial", "counts": {"drafted": 199, "failed": 1}}}, "partial"),
+        ({"rows": {"outcome": "succeeded", "counts": {"drafted": 199, "failed": 0}}}, "rows"),
+        ({"rows": {"outcome": "running", "counts": {"drafted": 200, "failed": 0}}}, "running"),
     ],
 )
 def test_thresholds_match_ac14(
@@ -105,6 +110,8 @@ def test_thresholds_match_ac14(
         "rate_limited_max": 0,
         "bharat_generation_start_max_s": 60,
         "tenant_requests_per_min_max": 100,
+        "rows_drafted_min": 200,
+        "rows_failed_max": 0,
     }
     found = load.failures(_report(**counts))
     if missed is None:
@@ -158,3 +165,24 @@ def test_makefile_target_and_no_workflow(repo_root: Path) -> None:
         p.read_text(encoding="utf-8") for p in (repo_root / ".github/workflows").glob("*.yml")
     )
     assert "load-bulk-draft" not in workflows
+
+
+def test_rows_per_min_reads_the_per_row_summary(load: ModuleType) -> None:
+    """Week 1 v1.1 item 5: drafted rows per minute over the run, None for a batch without rows."""
+    items = {"counts": {"drafted": 180, "failed": 20}}
+    assert load.rows_per_min(items, 600.0) == 18.0
+    assert load.rows_per_min(None, 600.0) is None
+    assert load.rows_per_min(items, 0.0) is None
+
+
+def test_the_capacity_doc_has_the_load_sections(repo_root: Path) -> None:
+    doc = (repo_root / "docs/v2/BULK-CAPACITY.md").read_text(encoding="utf-8")
+    for heading in (
+        "## How to run",
+        "## Results (fill in)",
+        "## Resume after a worker kill",
+        "## Forced row failure",
+        "## Worker-capacity decision",
+    ):
+        assert heading in doc, heading
+    assert "make load-bulk-draft" in doc

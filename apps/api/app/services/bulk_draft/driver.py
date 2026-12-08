@@ -33,6 +33,12 @@ AC4; B1-B4, B7, B14).
    so a retried attempt reports the true total, and `not_sent` is capped at the items the batch
    has not sent.
 
+Week 1 item 5: a job whose payload carries the `rows` marker (every run accepted since) runs the
+per-row body instead (`ledger.run_rows`: `batch_items` state, resume from the first unfinished
+row, retries, `partial` on a failed row); the steps above stay as they were for a job without it
+(an older run). A per-row run that cannot start (switch off, no requester) parks its batch's due
+retries first.
+
 `result_json` holds counts only (`batch_id`, `progress_pct`, `sent`, `skipped`, `not_sent`,
 `stopped_reason`), never an `import_id` (B8). Logs carry counts and ids only.
 """
@@ -62,8 +68,10 @@ from app.repositories.transactions import unit_of_work
 from app.repositories.uow import TenantUnitOfWork, tenant_uow
 from app.services.bulk_draft import budget as draft_budget
 from app.services.bulk_draft.items import DraftItem, chunks, classify, expand
-from app.services.generation import GenerateItem, ItemAccepted, ItemRefused, request_generation
-from app.services.generation_backlog import promote
+from app.services.bulk_draft.rows import ROWS_MARKER, ROWS_VERSION
+from app.services.generation import GenerateItem, ItemAccepted, ItemRefused
+from app.services.generation import request_generation as request_generation  # ledger's too
+from app.services.generation_backlog import promote as promote  # ledger's too
 from app.services.imports.runner import StaleAttempt
 from app.workers.errors import JobFailed, RetryableJobError, is_transient_db_error, system_report
 from app.workers.policy import POLICIES
@@ -160,6 +168,11 @@ async def _items(
     ctx: JobContext, payload: dict[str, Any], markets: Sequence[str]
 ) -> tuple[list[DraftItem], Counter[str]]:
     """The run's items, expanded once (a read in a plain tenant unit of work)."""
+    return expand(await _facts(ctx, payload), markets)
+
+
+async def _facts(ctx: JobContext, payload: dict[str, Any]) -> list[ProductFacts]:
+    """The run's products: the import's, or the selection (a plain tenant unit of work)."""
     import_id = _uuid(payload.get("import_id"))
     raw_ids = payload.get("product_ids")
     async with tenant_uow(ctx.tenant_id) as uow:
@@ -171,7 +184,7 @@ async def _items(
             facts = await uow.products.draft_facts_for_ids(ids)
         else:
             raise _failure(ErrorCode.IMPORT_FAILED, WRONG_JOB, ctx)
-    return expand(facts, markets)
+    return facts
 
 
 def _pick(
@@ -337,17 +350,31 @@ async def run_draft(ctx: JobContext) -> Outcome:
     batch_id = _uuid(ctx.payload.get("batch_id"))
     async with tenant_uow(ctx.tenant_id) as uow:
         job = await uow.job_runs.get_by_id(ctx.job_run_id)
-    if job is None or job.entity_type != DRAFT_ENTITY or batch_id != job.entity_id:
+    if (
+        batch_id is None
+        or job is None
+        or job.entity_type != DRAFT_ENTITY
+        or batch_id != job.entity_id
+    ):
         raise _failure(ErrorCode.IMPORT_FAILED, WRONG_JOB, ctx)
+    per_row = ctx.payload.get(ROWS_MARKER) == ROWS_VERSION
     if not v2_feature_on("LISTING_HEALTH_ENABLED", job.tenant_id, get_settings()):
-        raise _failure(ErrorCode.NOT_IMPLEMENTED, SWITCHED_OFF, ctx)
+        raise await _parked(
+            per_row, ctx, batch_id, _failure(ErrorCode.NOT_IMPLEMENTED, SWITCHED_OFF, ctx)
+        )
     actor = await actor_for(ctx.tenant_id, job.created_by, ctx.job_run_id)
     if actor is None:
-        raise _failure(ErrorCode.PERMISSION_DENIED, NO_ACTOR, ctx)
+        raise await _parked(
+            per_row, ctx, batch_id, _failure(ErrorCode.PERMISSION_DENIED, NO_ACTOR, ctx)
+        )
     raw_markets = ctx.payload.get("marketplaces")
     markets = [str(m) for m in raw_markets] if isinstance(raw_markets, list) else []
     if not markets:
         raise _failure(ErrorCode.IMPORT_FAILED, WRONG_JOB, ctx)
+    if per_row:  # Week 1 item 5: per-row state (`ledger`); a job without the marker runs v2-2's
+        from app.services.bulk_draft.ledger import run_rows
+
+        return await run_rows(ctx, actor, batch_id, markets)
     items, skipped = await _items(ctx, ctx.payload, markets)
     tally = await drive(ctx, actor, batch_id, items)
     tally.skipped.update(skipped)
@@ -366,6 +393,18 @@ async def run_draft(ctx: JobContext) -> Outcome:
         stopped_reason=tally.stopped_reason,
     )
     return Outcome("succeeded" if tally.not_sent == 0 else "partial", result)
+
+
+async def _parked(
+    per_row: bool, ctx: JobContext, batch_id: uuid.UUID, failure: JobFailed
+) -> JobFailed:
+    """A per-row run that cannot start parks its batch's due retries first, so the reaper's sweep
+    does not restart it every minute; the failure is returned for the caller to raise."""
+    if per_row:
+        from app.services.bulk_draft.ledger import park_batch
+
+        await park_batch(ctx.tenant_id, batch_id)
+    return failure
 
 
 def _progress(tally: Tally, items: Sequence[DraftItem]) -> int:

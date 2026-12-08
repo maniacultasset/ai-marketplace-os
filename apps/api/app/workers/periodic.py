@@ -21,6 +21,8 @@ queue entry carries only `{"timestamp"}`, never tenant data.
   Last (B19), every tenant holding a waiting generation (past its live cap, no queue entry yet)
   gets its free slots filled, oldest first, under its generate lock in its own unit of work
   (`generation_backlog.promote_tenant`), so a promotion lost to a crash waits at most one pass.
+  Then (Week 1 item 5) every batch with a bulk draft row whose retry time has come gets a new
+  driver run (`bulk_draft.resume.resume_due`), or its retries are parked when it cannot run.
   One tenant's failure is logged and the pass goes on.
 - `prune_rate_limits` (every 5 min): counters whose window started over 5 minutes ago.
 - `prune_idempotency_keys` (hourly): expired HTTP keys, tenant by tenant.
@@ -163,6 +165,7 @@ class ReapResult:
     redeferred: list[UUID] = field(default_factory=list)
     retired_entries: list[int] = field(default_factory=list)
     promoted: list[UUID] = field(default_factory=list)
+    bulk_retries: dict[str, int] = field(default_factory=dict)
 
 
 def _timeout_report(job: Any, request_id: str) -> dict[str, Any]:
@@ -216,6 +219,7 @@ async def reap_once(job_manager: Any | None = None) -> ReapResult:
         await _retire_finished_entries(result)
         await _reconcile_queued(result, ctx.request_id)
         await _promote_waiting(result)
+        await _resume_bulk_retries(result)
     return result
 
 
@@ -304,6 +308,24 @@ async def _promote_waiting(result: ReapResult) -> None:
         return
     for tenant_id in tenants:
         result.promoted.extend(await promote_tenant(tenant_id))
+
+
+async def _resume_bulk_retries(result: ReapResult, now: datetime | None = None) -> None:
+    """Week 1 item 5: each batch with a bulk draft row whose retry time has come gets a new
+    driver run (`bulk_draft.resume.resume_due`: one live run per tenant; a batch it cannot run is
+    parked). A read failure is logged; the next pass tries again."""
+    from app.repositories.batch_items import due_batches
+    from app.services.bulk_draft.resume import resume_due
+
+    try:
+        async with platform_scope() as session:
+            due = await due_batches(session, now or datetime.now(UTC))
+    except Exception as exc:
+        log.exception("bulk_draft.retry_sweep_read_failed", error_class=type(exc).__name__)
+        return
+    for tenant_id, batch_id in due:
+        outcome = await resume_due(tenant_id, batch_id)
+        result.bulk_retries[outcome] = result.bulk_retries.get(outcome, 0) + 1
 
 
 async def prune_rate_limits(now: datetime | None = None) -> int:

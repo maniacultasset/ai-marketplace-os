@@ -118,8 +118,9 @@ async def test_driver_payload_has_no_item_list(world: World) -> None:
     await draft_import()
     [spec] = world.specs
     assert spec.entity_type == "import_draft" and spec.kind.value == "bulk_import"
-    assert set(spec.payload) == {"op", "batch_id", "marketplaces", "import_id"}
-    assert spec.payload["op"] == "import_draft"
+    # Week 1 item 5: the `rows` marker turns per-row state on for every run accepted now
+    assert set(spec.payload) == {"op", "batch_id", "marketplaces", "import_id", "rows"}
+    assert spec.payload["op"] == "import_draft" and spec.payload["rows"] == 1
     assert str(spec.entity_id) == spec.payload["batch_id"]
     args, kw = world.batches[0]
     assert args[:2] == ("generate", 3) and kw["import_id"] == IMPORT

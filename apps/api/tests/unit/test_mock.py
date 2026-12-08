@@ -142,3 +142,23 @@ def test_mock_never_imports_app() -> None:
                 names = [node.module]
             for name in names:
                 assert not (name == "app" or name.startswith("app.")), (path, name)
+
+
+def test_mock_answers_a_file_success_with_its_text_example(tmp_path: Path) -> None:
+    """Week 1 item 5: the failed rows' CSV is the first success that is not JSON; the mock
+    answers its `text/csv` example (a minimal spec, so this holds before the contract regen)."""
+    body = "position,sku\r\n7,KURTA-07\r\n"
+    spec = {
+        "paths": {
+            "/api/v1/batches/{batch_id}/failed-items.csv": {
+                "get": {"responses": {"200": {"content": {"text/csv": {"example": body}}}}}
+            }
+        }
+    }
+    path = tmp_path / "openapi.json"
+    path.write_text(json.dumps(spec), encoding="utf-8")
+    with TestClient(create_mock_app(path)) as c:
+        response = c.get(f"{P}/batches/{PID}/failed-items.csv")
+    assert response.status_code == 200
+    assert response.headers["content-type"].startswith("text/csv")
+    assert response.text == body
