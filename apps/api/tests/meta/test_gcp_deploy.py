@@ -3250,8 +3250,10 @@ V2_ENGINE_GATE_PASSED = False
 propose_fix while a V2 switch is on. Flip it to True only in the PR that makes that bump, and only
 once (1) a fix fails closed without a trusted re-score (health_fix_job step 7) and (2) the four fix
 checks of the tech-lead doc v1.1 2.13 (deterministic, marketplace, re-score, regression) are
-built and the engine has passed Ashish's gate. The PR records the gate evidence and the owner's
-OK in V2-DECISIONS. Never flip it for a rollback or a V1-only release: list that sha above."""
+built and the engine has passed Ashish's gate, (3) a failed fix never changes the status of an
+approved or published listing, and (4) the spend of a fix that fails after its paid calls is
+still metered. The PR records the gate evidence and the owner's OK in V2-DECISIONS. Never flip it
+for a rollback or a V1-only release: list that sha above."""
 
 
 def _engine_pin_problems(prod: dict[str, str], *, gate_passed: bool) -> list[str]:
