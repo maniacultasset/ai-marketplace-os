@@ -16,7 +16,9 @@ made for a listing-health scan counts in its own bucket `mkt:<marketplace>:<acco
 calls. The two lanes together stay inside the marketplace's published quota for the operation
 (`PUBLISHED_RATES`; `lane_rates_fit` is the check a unit test pins). A marketplace or an
 operation with no scan rate has no scan lane: a scan-lane limiter refuses it as an unknown
-operation, so a scan session can only ever read.
+operation, so a scan session can only ever read: an operation outside the scan lane is refused
+as `MarketplaceDisabled` (NOT_IMPLEMENTED) before anything is counted, a token read or a byte sent
+(a typed adapter error, never a bare ValueError a caller would not map).
 
 The in-flight bound follows: calls within one adapter session are sequential (D11), so at most
 `rate x the longest call` (15 at 1/s with a 15 s worst case) are in flight per account and
@@ -36,7 +38,7 @@ from uuid import UUID
 
 from mkos_schemas.codes import ErrorCode
 
-from app.adapters.base import RateLimited, marketplace_failure
+from app.adapters.base import MarketplaceDisabled, RateLimited, marketplace_failure
 from app.repositories.rate_limits import increment as pg_increment
 
 MAX_WAITS: Final = 30
@@ -46,6 +48,7 @@ Increment = Callable[[str, datetime], Awaitable[int]]
 Lane = Literal["sync", "scan"]
 
 SCAN_LANE: Final = "scan"
+SCAN_LANE_WRITE_MESSAGE: Final = "A listing scan only reads from the marketplace."
 # The scan lane's calls per 1 s window per account, per marketplace and operation. Amazon: the
 # listing snapshot read (`get`, getListingsItem) only, at 1/s beside the sync lane's 1/s.
 # Flipkart has no scan lane until it publishes its quotas (its sync rates are the "safe start").
@@ -116,6 +119,12 @@ class PgOutboundLimiter:
 
     async def acquire(self, operation: str) -> float:
         limit = self._rates.get(operation)
+        if limit is None and self._lane == SCAN_LANE:
+            raise MarketplaceDisabled(
+                marketplace_failure(
+                    self._marketplace, ErrorCode.NOT_IMPLEMENTED, SCAN_LANE_WRITE_MESSAGE
+                )
+            )
         if limit is None:
             raise ValueError("unknown marketplace operation")
         key = bucket_key(self._marketplace, self._account, operation, self._lane)
