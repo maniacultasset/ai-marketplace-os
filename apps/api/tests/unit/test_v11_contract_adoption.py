@@ -8,7 +8,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
-from app.api.v1.schemas.batches import BatchDraftRequest
+from app.api.v1.schemas.batches import BatchDraftRequest, ImportDraftRequest
 from app.services.listing_health import report_fields as rf
 from mkos_schemas.enums import ADAPTER_MARKETPLACES, Marketplace
 from mkos_schemas.health import HealthReport
@@ -45,6 +45,12 @@ def test_bulk_draft_refuses_a_new_marketplace(market: Marketplace) -> None:
     body = {"product_ids": ["8d3f9a1e-2b4c-4d5e-8f60-718293a4b5c6"], "marketplaces": [market]}
     with pytest.raises(ValidationError, match="cannot draft for this marketplace yet"):
         BatchDraftRequest.model_validate(body)
+
+
+@pytest.mark.parametrize("market", NEW)
+def test_import_draft_refuses_a_new_marketplace(market: Marketplace) -> None:
+    with pytest.raises(ValidationError, match="cannot draft for this marketplace yet"):
+        ImportDraftRequest.model_validate({"marketplaces": [market]})
 
 
 def test_v10_stored_report_is_not_readable() -> None:
