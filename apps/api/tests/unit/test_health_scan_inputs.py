@@ -134,7 +134,29 @@ def patched(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
     monkeypatch.setattr(
         inputs_module, "snapshot_schema_items", lambda m, a, s, i: list(state["items"])
     )
+    # Week 1 item 6: the seeded capability matrix (every Amazon cell usable)
+    state["capabilities"] = _seeded()
+    monkeypatch.setattr(inputs_module, "_capability_source", lambda uow: _Capabilities(state))
     return state
+
+
+SEED_CAPABILITIES = Path(__file__).resolve().parents[2] / "app/db/seed_data/marketplace_capabilities.json"  # fmt: skip
+
+
+def _seeded() -> dict[str, list[dict[str, Any]]]:
+    rows = json.loads(SEED_CAPABILITIES.read_text(encoding="utf-8"))
+    return {m["marketplace"]: m["capabilities"] for m in rows}
+
+
+class _Capabilities:
+    def __init__(self, state: dict[str, Any]) -> None:
+        self.state = state
+
+    async def current(self, marketplace: str) -> dict[str, Any]:
+        from mkos_schemas.marketplace_config import CapabilityRow
+
+        cells = self.state["capabilities"].get(marketplace, [])
+        return {c["capability"]: CapabilityRow.model_validate(c) for c in cells}
 
 
 _ANY: Any = object()
@@ -263,3 +285,26 @@ def test_rules_view_runs_the_real_engine_on_stored_content() -> None:
     )
     ok = rules_view(clean, marketplace="amazon", category=CATEGORY, rules=rules)
     assert ok is not None and not ok.blocking
+
+
+async def test_a_missing_capability_makes_its_checks_no_data(patched: dict[str, Any]) -> None:
+    """Week 1 item 6 (DOC:335): with no `read_issues` cell, C02 is not measured (no_data with
+    the matrix's reason), never scored from the stored issues; C01 still scores."""
+    patched["capabilities"] = {
+        "amazon": [c for c in _seeded()["amazon"] if c["capability"] != "read_issues"]
+    }
+    got = await _scan(_Uow(_Row(issues=[{"code": "1", "severity": "ERROR"}])), SNAPSHOT)
+    assert got is not None
+    found = _found(got)
+    assert found["C02"].result == "no_data" and found["C02"].score is None
+    assert found["C02"].evidence[0].text.startswith("Not measured: Amazon reading marketplace")
+    assert found["C01"].status == "pass"
+    assert "C02" not in got.finding_set.items
+
+
+async def test_an_empty_matrix_fails_closed(patched: dict[str, Any]) -> None:
+    patched["capabilities"] = {}
+    got = await _scan(_Uow(_Row()), SNAPSHOT)
+    assert got is not None
+    found = _found(got)
+    assert {k for k, f in found.items() if f.result == "no_data"} >= {"C01", "C02", "C05"}

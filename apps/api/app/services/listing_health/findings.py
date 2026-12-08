@@ -20,7 +20,9 @@ the rules engine's pure helpers and the neutral `app.adapters.snapshots` (`.impo
   C02 from the marketplace issues, C05 from the PTD schema items, A01/A03/A08/C03 from the rules
   view of the stored content (`no_data` when the content cannot be checked, never a pass), C04
   `no_data`. An imported listing has no product facts, so its `UNSUPPORTED_CLAIM` items are
-  dropped. Every snapshot finding is evidence observed on the marketplace at the row's
+  dropped. A check the marketplace's capability matrix cannot measure (Week 1 item 6, DOC:335:
+  C01 without `read_listing`, C02 without `read_issues`, C04 without `read_offer`, C05 without
+  `schema_source`) is `no_data` with the matrix's reason. Every snapshot finding is evidence observed on the marketplace at the row's
   `fetched_at`.
 
 `FindingSet.items` keeps the source item of each check (its first ERROR, else its first WARNING),
@@ -315,9 +317,13 @@ def snapshot_findings(
     schema_items: Sequence[ErrorItem] | None,
     imported: bool,
     defs: Collection[str],
+    unsupported: Mapping[str, str] = MappingProxyType({}),
 ) -> FindingSet:
-    """The findings of a stored snapshot (module docstring, "Snapshot")."""
-    wanted = BE_FINDING_CHECKS & frozenset(defs)
+    """The findings of a stored snapshot (module docstring, "Snapshot"). `unsupported` (Week 1
+    item 6): check id -> reason for each check the marketplace's capability matrix cannot
+    measure; each is `no_data` with that reason instead of a score."""
+    gated = BE_FINDING_CHECKS & frozenset(defs) & frozenset(unsupported)
+    wanted = (BE_FINDING_CHECKS & frozenset(defs)) - gated
     rules_items: list[ErrorItem] = [] if rules_view is None else list(rules_view.errors)
     if imported:  # no product facts behind an imported listing: a claim cannot be checked
         rules_items = [i for i in rules_items if i.error_code is not ErrorCode.UNSUPPORTED_CLAIM]
@@ -340,5 +346,7 @@ def snapshot_findings(
         findings.append(_unmeasured(SCHEMA_CHECK, "no_data", "No product type schema is stored"))
     if MARKET_DATA_CHECK in wanted:
         findings.append(_unmeasured(MARKET_DATA_CHECK, "no_data", "No market data is stored"))
+    for check_id in sorted(gated):
+        findings.append(_unmeasured(check_id, "no_data", unsupported[check_id]))
     findings.sort(key=lambda f: f.check_id)
     return FindingSet(findings=tuple(findings), items=MappingProxyType(items))
