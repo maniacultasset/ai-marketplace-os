@@ -17,7 +17,9 @@ listing: the current check definitions of its marketplace and category, and the 
 findings (`findings.snapshot_findings`) from the row's statuses and issues, the rules view of its
 stored content (the category's rules run on a placeholder listing that is never stored; None when
 the content is not complete enough or the rules cannot run, so those checks are `no_data`, D13)
-and the product type schema check of its raw attributes (None when no PTD is stored).
+and the product type schema check of its raw attributes (None when no PTD is stored). Week 1
+item 6: the marketplace's capability matrix (`marketplace_capabilities`, a missing cell
+unsupported) turns each check it cannot measure into `no_data` with that reason.
 
 `draft_scan_inputs(uow, listing_id, version_id)` (v2-3 T17a draft half; AC2, AC3) does the same
 for one stored Kuinn version: the content through `adapter_input.canonical_listing` (so a stored
@@ -41,10 +43,12 @@ from mkos_schemas.errors import ErrorReport
 from mkos_schemas.health import HealthListing, HealthListingRef
 from mkos_schemas.listing import CanonicalListing, ListingContent, ListingKeywords
 
+from app.adapters.capabilities import CapabilitySource, read_capabilities, unsupported_checks
 from app.adapters.registry import snapshot_index, snapshot_price, snapshot_schema_items
 from app.adapters.snapshots import SnapshotRow
 from app.core.errors import NotFoundError
 from app.core.logging import get_logger
+from app.repositories.capabilities import CapabilityRepository
 from app.repositories.evaluation_defs import CurrentDefinitions
 from app.repositories.listings import PreviewSource, SourceVersion
 from app.services.adapter_check import check_source
@@ -54,6 +58,7 @@ from app.services.listing_health.findings import (
     FindingSet,
     SnapshotSignals,
     draft_findings,
+    normalised_issues,
     snapshot_findings,
 )
 from app.services.listings import rules_check
@@ -163,6 +168,11 @@ def _attribute_value(value: Any) -> bool:
     return isinstance(value, list) and all(isinstance(v, str) for v in value)
 
 
+def _capability_source(uow: TenantUnitOfWork) -> CapabilitySource:
+    """The platform capability matrix, read on the scan's own session (SELECT only)."""
+    return CapabilityRepository(uow.session)
+
+
 async def snapshot_scan_inputs(uow: TenantUnitOfWork, snapshot_id: uuid.UUID) -> ScanInputs | None:
     """Everything a scan of `snapshot_id` sends (module docstring), or None when this tenant has
     no such row. With no category or no loaded definitions, `defs` is None and no finding is
@@ -208,13 +218,21 @@ async def snapshot_scan_inputs(uow: TenantUnitOfWork, snapshot_id: uuid.UUID) ->
             if isinstance(i, Mapping) and i.get("severity") is not None
         ),
         fetched_at=row.fetched_at,
+        # Week 1 item 6 (DOC:120): C02 reads the normalised errors when the row has them
+        normalised=normalised_issues(getattr(row, "normalised_errors", None)),
     )
+    check_ids = {c.check_id for c in defs.checks}
+    # Week 1 item 6 (DOC:335): a capability the marketplace lacks makes its checks no_data
+    matrix = await read_capabilities(_capability_source(uow), row.marketplace)
+    if not matrix.rows:  # fail closed, but say why every gated check is no_data
+        log.warning("health_scan.capabilities_empty", marketplace=str(row.marketplace))
     found = snapshot_findings(
         signals,
         rules_view=view,
         schema_items=items,
         imported=row.listing_id is None,
-        defs={c.check_id for c in defs.checks},
+        defs=check_ids,
+        unsupported=unsupported_checks(matrix, check_ids),
     )
     return ScanInputs(listing, ref, category, defs, found)
 

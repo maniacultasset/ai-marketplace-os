@@ -5,7 +5,10 @@ connect 5 s / read 10 s, and each reply read through a 1 MiB cap.
 
 - Before every try the outbound limiter admits the call (`mkt:` buckets, T13).
 - 429: at most 3 retries (4 tries), delay `k` = `min(60, 2**k + uniform(0, 0.5))` with the
-  injected `sleep` and `rng` (C4); past the budget -> `RateLimited`.
+  injected `sleep` and `rng` (C4); a 429 with a `Retry-After` in seconds waits the longer of
+  the two (W1, DOC 2.11). A `Retry-After` over 10 s, or a sleep that would take the
+  request past 20 s of 429 waits in all (`base.throttle_wait`), ends it `RateLimited` at
+  once, inside the job's timeout; past the retries -> `RateLimited`.
 - 401/403: one forced token refresh per session, then one retry; after the fresh token a 401
   is `AuthExpired`, a 403 `PermissionDenied` (C3). A refused refresh raises from the token
   source.
@@ -54,6 +57,7 @@ from pydantic import SecretStr
 
 from app.adapters.amazon import constants as c
 from app.adapters.base import (
+    RETRY_AFTER_HEADER,
     AdapterError,
     AuthExpired,
     MarketplaceAmbiguous,
@@ -63,6 +67,7 @@ from app.adapters.base import (
     PublishingPaused,
     RateLimited,
     TokenSource,
+    throttle_wait,
 )
 from app.adapters.telemetry import adapter_call_span
 from app.core.config import get_settings
@@ -129,6 +134,12 @@ def _has_more(body: Mapping[str, Any]) -> bool:
 def backoff_delay(k: int, rng: Rng) -> float:
     """The delay before retry `k` (0-based)."""
     return min(BACKOFF_CAP_S, 2.0**k + rng.uniform(0.0, JITTER_S))
+
+
+def _throttle_delay(k: int, rng: Rng, retry_after: str | None, waited: float) -> float | None:
+    """W1 (DOC 2.11): the longer of the backoff and the 429's `Retry-After`; None when the reply
+    asks for too long or the request's throttle budget is spent (`base.throttle_wait`)."""
+    return throttle_wait(backoff_delay(k, rng), retry_after, waited=waited)
 
 
 def failure(code: ErrorCode, message: str) -> ErrorReport:
@@ -455,6 +466,7 @@ class SpApiClient:
             content = json.dumps(body, sort_keys=True, separators=(",", ":")).encode("utf-8")
         write = route.write
         retries = 0
+        throttled = 0.0  # seconds slept on 429s for this request (THROTTLE_BUDGET_S)
         attempt = 0
         while True:
             attempt += 1
@@ -512,11 +524,19 @@ class SpApiClient:
                     issue_code=_first_code(parsed) if parsed_ok else None,
                 )
                 if status == 429:
-                    if retries >= MAX_RETRIES_429:
+                    wait = (
+                        None
+                        if retries >= MAX_RETRIES_429
+                        else _throttle_delay(
+                            retries, self._rng, response.headers.get(RETRY_AFTER_HEADER), throttled
+                        )
+                    )
+                    if wait is None:
                         raise RateLimited(
                             failure(ErrorCode.RATE_LIMITED, "Amazon throttled the request.")
                         )
-                    await self._sleep(backoff_delay(retries, self._rng))
+                    await self._sleep(wait)
+                    throttled += wait
                     retries += 1
                     continue
                 if status in (401, 403):

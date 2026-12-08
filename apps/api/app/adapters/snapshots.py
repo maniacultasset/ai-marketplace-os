@@ -11,23 +11,48 @@ names a marketplace field (invariant 4). Stdlib only: the status sync may import
   service hashes it (`app.services.listing_snapshots.content_digest`).
 - `attributes`, `issues`, `offers` and `content` each fit `SNAPSHOT_COLUMN_MAX_TEXT` as compact
   JSON text; a column cut to fit is named in `truncated`.
+- Week 1 item 6 (DOC:398, :402; design 2.3): `normalised_errors` holds each issue in the common
+  `NormalisedError` shape as JSON (set by the adapter that read it; None = not recorded), and
+  `field_digests(snapshot)` is the per-field digest map: `title`, `bullets[i]`, `description`,
+  `backend_terms`, `brand`, `product_type`, `attributes.<name>` for each digest-basis attribute,
+  `price` and `status`, each the hex sha256 of the field's canonical JSON (`canonical_json`, the
+  same rule as the content digest). None when the map would not fit
+  `FIELD_DIGESTS_MAX_TEXT` (the column then stays NULL: not recorded).
 """
 
 from __future__ import annotations
 
+import hashlib
+import json
+import unicodedata
+from collections.abc import Mapping
 from dataclasses import dataclass, field
 from datetime import datetime
 from decimal import Decimal
 from typing import Any, Final, Literal
 from uuid import UUID
 
-__all__ = ["SNAPSHOT_COLUMN_MAX_TEXT", "SnapshotRead", "SnapshotRow", "SuppressedSignal"]
+__all__ = [
+    "FIELD_DIGESTS_MAX_TEXT",
+    "NORMALISED_ERRORS_MAX_TEXT",
+    "SNAPSHOT_COLUMN_MAX_TEXT",
+    "SnapshotRead",
+    "SnapshotRow",
+    "SuppressedSignal",
+    "canonical_json",
+    "field_digests",
+    "fit_normalised_errors",
+]
 
 SuppressedSignal = Literal["search_suppressed", "listing_suppressed", "buyable_not_discoverable"]
 
 SNAPSHOT_COLUMN_MAX_TEXT: Final = 896 * 1024
 """B7: the compact JSON text cap per jsonb column, a margin under the 0042 CHECK
 `pg_column_size(col) <= 1048576` (the binary jsonb form can be larger than its text)."""
+FIELD_DIGESTS_MAX_TEXT: Final = 224 * 1024
+"""The compact JSON text cap of `field_digests`, a margin under its 0046 CHECK (262144)."""
+NORMALISED_ERRORS_MAX_TEXT: Final = SNAPSHOT_COLUMN_MAX_TEXT
+"""The compact JSON text cap of `normalised_errors` (its 0046 CHECK is 1048576)."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -49,6 +74,8 @@ class SnapshotRead:
     content: dict[str, Any]
     digest_basis: dict[str, Any]
     truncated: tuple[str, ...] = field(default=())
+    # Week 1 item 6: each issue as a `NormalisedError` JSON object; None = not normalised
+    normalised_errors: tuple[dict[str, Any], ...] | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -65,3 +92,62 @@ class SnapshotRow:
     attributes: dict[str, Any]
     price: Decimal | None
     fetched_at: datetime
+
+
+# ---- Week 1 item 6: canonical JSON and the per-field digests (DOC:398) ----
+
+
+def _canonical(value: Any) -> Any:
+    if isinstance(value, str):
+        return unicodedata.normalize("NFC", value).strip()
+    if isinstance(value, Mapping):
+        return {_canonical(str(k)): _canonical(v) for k, v in value.items()}
+    if isinstance(value, list | tuple):
+        return [_canonical(v) for v in value]
+    return value
+
+
+def canonical_json(value: Any) -> str:
+    """Sorted keys, NFC and trimmed strings, compact: the one text both digests hash."""
+    return json.dumps(_canonical(value), sort_keys=True, separators=(",", ":"), ensure_ascii=False)
+
+
+def _hex(value: Any) -> str:
+    return hashlib.sha256(canonical_json(value).encode("utf-8")).hexdigest()
+
+
+def _size(value: Any) -> int:
+    return len(json.dumps(value, separators=(",", ":"), ensure_ascii=False).encode("utf-8"))
+
+
+def field_digests(snapshot: SnapshotRead) -> dict[str, str] | None:
+    """field path -> hex sha256 of that field (module docstring), or None when too large."""
+    content = snapshot.content
+    out: dict[str, str] = {}
+    for key, value in sorted(content.items()):
+        if key == "bullets":
+            continue
+        out[key] = _hex(value)
+    bullets = content.get("bullets")
+    for i, bullet in enumerate(bullets if isinstance(bullets, list) else []):
+        out[f"bullets[{i}]"] = _hex(bullet)
+    basis = snapshot.digest_basis.get("attributes")
+    for name, value in sorted((basis if isinstance(basis, Mapping) else {}).items()):
+        out[f"attributes.{name}"] = _hex(value)
+    out["price"] = _hex(None if snapshot.price is None else format(snapshot.price, "f"))
+    out["status"] = _hex(
+        {
+            "statuses": sorted(snapshot.statuses),
+            "suppressed": snapshot.suppressed,
+            "suppressed_signal": snapshot.suppressed_signal,
+        }
+    )
+    return out if _size(out) <= FIELD_DIGESTS_MAX_TEXT else None
+
+
+def fit_normalised_errors(items: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """The normalised errors with trailing ones dropped until the column fits."""
+    out = list(items)
+    while out and _size(out) > NORMALISED_ERRORS_MAX_TEXT:
+        out.pop()
+    return out

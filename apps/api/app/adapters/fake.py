@@ -27,6 +27,13 @@ mutating call was applied: an ambiguous answer); `calls` (every mutating call: o
 SI11: `preview_remote` is the dry run: `clean` unless a test sets `preview_errors` (then
 `issues` with those items) or `preview_status` (`failed`, with `preview_applied`). It stores
 nothing and counts `preview_calls`.
+
+Week 1 item 6 (DOC 2.11): `validate` runs the local preview, then `preview_remote` as the dry run
+(`dry_run=False` at construction: a marketplace with none, so `not_validated`); `read_snapshot`
+gives the stored listing as a neutral snapshot (`content` from the stored content and keyword
+paths, `attributes` from the stored `attributes.*` values, `snapshot_issues` per SKU as raw
+issues, normalised through `error_map_rows`); `snapshot_unsupported` makes it the typed
+`unsupported`, and a `read_states` entry `gone` is `not_found`.
 """
 
 from __future__ import annotations
@@ -36,7 +43,7 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from dataclasses import field as dc_field
 from datetime import date, timedelta
-from typing import Final
+from typing import Any, Final
 from uuid import UUID
 
 from mkos_schemas.codes import ERROR_CODE_META, ErrorCode
@@ -48,6 +55,7 @@ from mkos_schemas.enums import (
     RetryClass,
 )
 from mkos_schemas.errors import ErrorItem, ErrorReport
+from mkos_schemas.marketplace_config import NormalisedError
 from mkos_schemas.paths import resolve
 from mkos_schemas.publish import FieldResult, ItemResult, ListingResult
 
@@ -59,12 +67,17 @@ from app.adapters.base import (
     PerformanceDay,
     PrecheckResult,
     PreviewItem,
+    RawIssue,
     RemotePreview,
+    SnapshotResult,
     UpdateFields,
     fields_by_sku,
+    snapshot_read,
     submitted_fields,
 )
-from app.adapters.error_map import ListingRead
+from app.adapters.error_map import ErrorMapper, ErrorMapRow, ListingRead
+from app.adapters.normalise import normalise, normalise_many
+from app.adapters.snapshots import SnapshotRead
 
 NOT_BUYABLE: Final = "not_buyable"
 SOURCES: Final[Mapping[Marketplace, ErrorSource]] = {
@@ -99,8 +112,15 @@ class FakeAdapter(MarketplaceAdapter):
         marketplace: Marketplace | str,
         *,
         fail_fields: Mapping[str, tuple[str, str] | tuple[str, str, ErrorCode]] = {},
+        error_map_rows: Sequence[ErrorMapRow] = (),
+        dry_run: bool = True,
     ) -> None:
         self.marketplace = Marketplace(marketplace)
+        self._map = ErrorMapper(error_map_rows)
+        self._has_dry_run = dry_run
+        # Week 1 item 6: the snapshot read's scripted raw issues per SKU, and its off switch
+        self.snapshot_issues: dict[str, list[dict[str, object]]] = {}
+        self.snapshot_unsupported = False
         self._fail: dict[str, tuple[str, ...]] = {k: tuple(v) for k, v in fail_fields.items()}
         self.raise_next: list[Exception] = []
         self.raise_after_write: Exception | None = None
@@ -350,6 +370,73 @@ class FakeAdapter(MarketplaceAdapter):
                 status="issues", errors=tuple(self.preview_errors), per_sku=per_sku, scope=scope
             )
         return RemotePreview(status="clean", per_sku=per_sku, scope=scope)
+
+    # ---- Week 1 item 6 (DOC 2.11) ----
+
+    async def _dry_run(self, item: AdapterListing) -> RemotePreview | None:
+        return await self.preview_remote(item) if self._has_dry_run else None
+
+    def normalise_error(self, raw: RawIssue) -> NormalisedError:
+        return normalise(self._map, self.marketplace, raw)
+
+    async def read_snapshot(
+        self, seller_sku: str, *, listing_id: UUID | None = None
+    ) -> SnapshotResult:
+        if self.snapshot_unsupported:
+            return await super().read_snapshot(seller_sku, listing_id=listing_id)
+        if seller_sku not in self._store or self.read_states.get(seller_sku) == "gone":
+            return SnapshotResult("not_found")
+        stored = self._store[seller_sku]
+        values = stored.values
+
+        def text(path: str) -> str | None:
+            value = values.get(path)
+            return value if isinstance(value, str) else None
+
+        bullets = values.get("content.bullets")
+        terms = values.get("keywords.hidden_terms")
+        content: dict[str, Any] = {
+            "title": text("content.title"),
+            "bullets": list(bullets) if isinstance(bullets, list) else [],
+            "description": text("content.description"),
+            "backend_terms": " ".join(terms) if isinstance(terms, list) else None,
+            "brand": text("facts.brand_name"),
+            "product_type": None,
+        }
+        attributes = {
+            path.removeprefix("attributes."): value
+            for path, value in sorted(values.items())
+            if path.startswith("attributes.")
+        }
+        issues = [dict(i) for i in self.snapshot_issues.get(seller_sku, [])]
+        live = stored.state is MarketplaceState.LIVE
+        raws = [
+            RawIssue(
+                code=str(i.get("code")) if i.get("code") is not None else None,
+                message=str(i.get("message") or ""),
+                severity=str(i.get("severity")) if i.get("severity") is not None else None,
+                field=str(i.get("field")) if i.get("field") is not None else None,
+            )
+            for i in issues
+        ]
+        snapshot = SnapshotRead(
+            seller_sku=seller_sku,
+            asin=f"fake-{seller_sku}",
+            product_type=None,
+            statuses=("BUYABLE", "DISCOVERABLE") if live else (),
+            suppressed=False,
+            suppressed_signal=None,
+            attributes=attributes,
+            issues=issues,
+            offers=[],
+            price=None,
+            content=content,
+            digest_basis={"content": content, "attributes": attributes},
+            normalised_errors=tuple(
+                e.model_dump(mode="json") for e in normalise_many(self._map, self.marketplace, raws)
+            ),
+        )
+        return snapshot_read(snapshot)
 
     async def precheck_catalog(self, item: AdapterListing, *, restrictions: bool) -> PrecheckResult:
         """SI13: the scripted pre-check (`precheck_result`, or `precheck_error` raised), counted
