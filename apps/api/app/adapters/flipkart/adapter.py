@@ -56,6 +56,7 @@ from mkos_schemas.enums import (
     Severity,
 )
 from mkos_schemas.errors import MAX_ERROR_ITEMS, ErrorItem, ErrorReport
+from mkos_schemas.marketplace_config import NormalisedError
 from mkos_schemas.publish import FieldResult, ItemResult, ListingResult
 
 from app.adapters.base import (
@@ -69,6 +70,7 @@ from app.adapters.base import (
     MarketplaceUnavailable,
     NullSink,
     PerformanceDay,
+    RawIssue,
     RawResponseSink,
     UpdateFields,
     fields_by_sku,
@@ -87,6 +89,7 @@ from app.adapters.flipkart.mapping import (
     reverse_index,
     unsafe_sku,
 )
+from app.adapters.normalise import normalise
 
 NO_LISTING_ID: Final = UUID(int=0)
 MAX_PERFORMANCE_DAYS: Final = 366
@@ -195,6 +198,14 @@ class FlipkartAdapter(MarketplaceAdapter):
 
     def __repr__(self) -> str:
         return "FlipkartAdapter()"
+
+    # Week 1 item 6 (DOC 2.11): no live read-back yet (no credentials; scores use Kuinn's
+    # stored copy), so `read_snapshot` keeps the typed `unsupported` default and Flipkart has no
+    # validation dry run (`validate` is then `not_validated` after the local check). Its errors
+    # normalise through its own error map.
+
+    def normalise_error(self, raw: RawIssue) -> NormalisedError:
+        return normalise(self._map, Marketplace.FLIPKART, raw)
 
     async def aclose(self) -> None:
         await self._client.aclose()

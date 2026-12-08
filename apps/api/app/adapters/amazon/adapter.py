@@ -42,6 +42,7 @@ invariants 1, 4, 8, 9, 10; S20 T11, T12).
 
 from __future__ import annotations
 
+import dataclasses
 import hashlib
 import re
 from collections.abc import Iterable, Mapping, Sequence
@@ -52,6 +53,7 @@ from uuid import UUID
 from mkos_schemas.codes import ErrorCode
 from mkos_schemas.enums import ItemMarketplaceState, Marketplace, MarketplaceState, Severity
 from mkos_schemas.errors import MAX_ERROR_ITEMS, ErrorItem, ErrorReport
+from mkos_schemas.marketplace_config import NormalisedError
 from mkos_schemas.publish import FieldResult, ItemResult, ListingResult
 
 from app.adapters.amazon import constants as c
@@ -84,16 +86,19 @@ from app.adapters.base import (
     MarketplaceUnavailable,
     NullSink,
     PerformanceDay,
+    RawIssue,
     RawResponseSink,
     RemotePreview,
     RemoteStatus,
+    SnapshotResult,
     UpdateFields,
     fields_by_sku,
     issue_text,
     party_secrets,
 )
 from app.adapters.error_map import ErrorMapper, ListingRead, fold_read_issue, read_issue
-from app.adapters.snapshots import SnapshotRead
+from app.adapters.normalise import normalise, normalise_many
+from app.adapters.snapshots import SnapshotRead, fit_normalised_errors
 from app.core.logging import get_logger
 
 log = get_logger(__name__)
@@ -755,12 +760,14 @@ class AmazonAdapter(MarketplaceAdapter):
         )
 
     def _snapshot(self, body: Any, listing_id: UUID | None) -> SnapshotRead | None:
-        """The reply's snapshot (v2-1 T16). The normaliser is total; should it raise anyway, the
-        snapshot is None and one warning names the listing id and the error class (never the
-        SKU, and never the error text, which can carry the body), so no snapshot error changes the V1 read (R1-1).
+        """The reply's snapshot (v2-1 T16), with each issue normalised (Week 1 item 6). The
+        normaliser is total; should it raise anyway, the snapshot is None and one warning names
+        the listing id and the error class (never the SKU, and never the error text, which can
+        carry the body), so no snapshot error changes the V1 read (R1-1). A normalisation
+        failure alone leaves `normalised_errors` None (not recorded), the snapshot kept.
         """
         try:
-            return normalise_item(
+            snapshot = normalise_item(
                 body, marketplace_id=self._marketplace_id, secrets=self._client.used_secrets()
             )
         except Exception as exc:  # logged; the V1 read must stand (R1-1)
@@ -770,6 +777,54 @@ class AmazonAdapter(MarketplaceAdapter):
                 error=type(exc).__name__,
             )
             return None
+        if snapshot is None:
+            return None
+        try:
+            errors = self._normalised(snapshot)
+        except Exception as exc:  # logged; the snapshot stands without them
+            log.warning(
+                "snapshot.errors_unnormalised",
+                listing_id=str(listing_id) if listing_id else None,
+                error=type(exc).__name__,
+            )
+            return snapshot
+        return dataclasses.replace(snapshot, normalised_errors=errors)
+
+    def _normalised(self, snapshot: SnapshotRead) -> tuple[dict[str, Any], ...]:
+        """Each stored (scrubbed, capped) issue of `snapshot` as a `NormalisedError` JSON object,
+        placed on the first Kuinn path its attributes feed (else the listing)."""
+        index = _read_index(snapshot.attributes)
+        raws = []
+        for issue in snapshot.issues:
+            names = issue.get("attributeNames") or []
+            paths = sorted({p for n in names for p in index.get(n, ()) if p != "variants"})
+            raws.append(
+                RawIssue(
+                    code=issue.get("code"),
+                    message=issue.get("message") or "",
+                    severity=issue.get("severity"),
+                    categories=tuple(issue.get("categories") or ()),
+                    field=paths[0] if paths else None,
+                )
+            )
+        found = normalise_many(self._map, Marketplace.AMAZON, raws)
+        return tuple(fit_normalised_errors([e.model_dump(mode="json") for e in found]))
+
+    # ---- Week 1 item 6 (DOC 2.11): the V2 contract methods ----
+
+    async def read_snapshot(
+        self, seller_sku: str, *, listing_id: UUID | None = None
+    ) -> SnapshotResult:
+        """M2-02: Listings GET (summaries, attributes, issues, offers) as the neutral snapshot,
+        through the V1 read; a failed read is `unavailable`, never a raise."""
+        return await self._snapshot_via_get_listing(seller_sku, listing_id=listing_id)
+
+    async def _dry_run(self, item: AdapterListing) -> RemotePreview:
+        """VALIDATION_PREVIEW (SI11), which stores nothing."""
+        return await self.preview_remote(item)
+
+    def normalise_error(self, raw: RawIssue) -> NormalisedError:
+        return normalise(self._map, Marketplace.AMAZON, raw)
 
     def _read_fields(
         self, paths: Sequence[str], issues: Sequence[Any], index: Mapping[str, tuple[str, ...]]

@@ -32,6 +32,15 @@ raw marketplace code and text (`ErrorItem.raw_code`, `message`).
   colourway's images (main first), then the style-level images, never another colourway's.
 - `SellerFacts` also carry the packed box (`package_*`, cm and g). Each adapter decides whether
   it sends them: Amazon does on sellable items, Flipkart never in v1.
+- Week 1 item 6 (DOC 2.11; design section 6): the contract gains four concrete methods, each with
+  a typed, fail-closed default, so an adapter without a V2 read is never a crash:
+  `capabilities(source)` (the `marketplace_capabilities` matrix, a missing cell unsupported),
+  `read_snapshot(seller_sku)` (a `SnapshotResult`: the neutral snapshot with its per-field digests
+  and normalised errors, or `not_found`, `unsupported`, `unavailable`), `validate(item)` (a
+  `MarketplaceValidation` around the contract's `FixCheck` for the `marketplace` step: the local
+  mapping and schema check, then the marketplace's dry run where it has one) and
+  `normalise_error(raw)` (the contract's `NormalisedError`; the default maps nothing, so every
+  issue is `unknown` for staff; Amazon, Flipkart and the fake map through their error map).
 """
 
 from __future__ import annotations
@@ -51,14 +60,18 @@ from typing import Any, Final, Literal, Protocol, get_args
 from uuid import UUID
 
 from mkos_schemas.codes import ERROR_CODE_META, ErrorCode
-from mkos_schemas.enums import ErrorSource, ImageSlot, Marketplace, RetryClass
+from mkos_schemas.enums import ErrorClass, ErrorSource, ImageSlot, Marketplace, RetryClass, Severity
 from mkos_schemas.errors import ErrorItem, ErrorReport
+from mkos_schemas.health import FixCheck, FixCheckOutcome
 from mkos_schemas.jobs import CategoryTemplate
 from mkos_schemas.listing import CanonicalListing
+from mkos_schemas.marketplace_config import NormalisedError
 from mkos_schemas.paths import is_valid_field_path
 from mkos_schemas.publish import ItemResult, ListingResult
 from pydantic import SecretStr
 
+from app.adapters.capabilities import CapabilityMatrix, CapabilitySource, read_capabilities
+from app.adapters.snapshots import SnapshotRead, field_digests
 from app.core.redaction import REDACTED
 
 ItemRole = Literal["standalone", "parent", "child"]
@@ -788,6 +801,152 @@ class RemotePreview:
     scope: tuple[str, ...] = ()
 
 
+# ---- Week 1 item 6: typed results of the V2 contract methods ----
+
+NO_RAW_CODE: Final = "none"
+"""The raw code of an issue the marketplace sent without one (the contract needs a non-blank)."""
+RAW_TEXT_MAX: Final = 2000
+UNKNOWN_TEXT: Final = "The marketplace refused this listing for a reason Kuinn does not know yet."
+UNKNOWN_NEXT_STEP: Final = (
+    "Kuinn's team is looking at this refusal; no action is needed from you yet."
+)
+"""The two review texts of an unmapped code; equal to the error catalogue's
+(`app.services.resolution.catalog`, a unit test keeps them equal)."""
+MAX_REASONS: Final = 20
+REASON_MAX: Final = 300
+_RETRYABLE_CLASSES: Final = frozenset({RetryClass.AUTO_RETRY, RetryClass.AI_CORRECT})
+
+
+@dataclass(frozen=True)
+class RawIssue:
+    """One raw marketplace issue as an adapter read it. `field` is the Kuinn path the adapter
+    placed it on (None: the listing as a whole); `severity` the marketplace's own word."""
+
+    code: str | None
+    message: str = ""
+    severity: str | None = None
+    categories: tuple[str, ...] = ()
+    field: str | None = None
+
+
+def unknown_error(
+    marketplace: Marketplace | str, raw: RawIssue, *, severity: Severity = Severity.ERROR
+) -> NormalisedError:
+    """An issue no map row knows: `unknown`, for staff to review (DOC:402); total."""
+    code = raw.code.strip()[:128] if isinstance(raw.code, str) else ""
+    path = raw.field if isinstance(raw.field, str) and is_valid_field_path(raw.field) else None
+    unknown = ErrorCode.MARKETPLACE_UNKNOWN_ERROR
+    return NormalisedError(
+        marketplace=Marketplace(marketplace),
+        raw_code=code or NO_RAW_CODE,
+        raw_text=raw.message.strip()[:RAW_TEXT_MAX] if isinstance(raw.message, str) else "",
+        error_code=unknown,
+        error_class=ErrorClass.UNKNOWN,
+        severity=severity,
+        blocking=severity is Severity.ERROR,
+        retryable=ERROR_CODE_META[unknown].retry_class in _RETRYABLE_CLASSES,
+        field_hint=path,
+        actor="staff",
+        text=UNKNOWN_TEXT,
+        next_step=UNKNOWN_NEXT_STEP,
+    )
+
+
+SnapshotOutcome = Literal["read", "not_found", "unsupported", "unavailable"]
+
+
+@dataclass(frozen=True)
+class SnapshotResult:
+    """What `read_snapshot` found (DOC 2.11, M2-02). `read`: `snapshot` is set, with its per-field
+    digests (`field_digests`, None when too large to record) and normalised errors (on the
+    snapshot); `not_found`: the marketplace holds no such SKU; `unsupported`: this marketplace has
+    no live read; `unavailable`: the read failed (`error_code` says why). Never a bare bool."""
+
+    outcome: SnapshotOutcome
+    snapshot: SnapshotRead | None = None
+    field_digests: Mapping[str, str] | None = None
+    reason: str | None = None
+    error_code: ErrorCode | None = None
+
+    def __post_init__(self) -> None:
+        if (self.outcome == "read") != (self.snapshot is not None):
+            raise ValueError("a snapshot is set exactly when the outcome is read")
+
+
+def snapshot_read(snapshot: SnapshotRead) -> SnapshotResult:
+    return SnapshotResult("read", snapshot=snapshot, field_digests=field_digests(snapshot))
+
+
+SNAPSHOT_UNSUPPORTED: Final = "This marketplace has no live listing read yet."
+SNAPSHOT_UNREADABLE: Final = "The marketplace returned a listing that could not be read."
+
+
+@dataclass(frozen=True)
+class MarketplaceValidation:
+    """`validate()`'s typed result (DOC 2.13 step 2): `check` is the contract's `FixCheck` for
+    the `marketplace` step (`passed`, `failed`, or `not_validated` where the marketplace has no
+    dry run), as it goes into `fix_events.validation`. `errors` are the blocking items behind a
+    `failed`; `dry_run` says whether the marketplace itself judged the version; `applied` is the
+    dry run's invariant-1 alarm (the marketplace answered as if it stored the item: the caller
+    opens the account breaker)."""
+
+    check: FixCheck
+    errors: tuple[ErrorItem, ...] = ()
+    dry_run: bool = False
+    applied: bool = False
+
+    @property
+    def outcome(self) -> FixCheckOutcome:
+        return self.check.outcome
+
+    @property
+    def passed(self) -> bool:
+        return self.check.outcome in ("passed", "not_validated")
+
+
+def _reasons(texts: Sequence[str]) -> list[str]:
+    out: list[str] = []
+    for text in texts:
+        one = " ".join(str(text).split())[:REASON_MAX]
+        if one and one not in out:
+            out.append(one)
+        if len(out) == MAX_REASONS:
+            break
+    return out
+
+
+def marketplace_check(
+    outcome: Literal["passed", "failed", "not_validated"],
+    reasons: Sequence[str] = (),
+    *,
+    errors: Sequence[ErrorItem] = (),
+    dry_run: bool = False,
+    applied: bool = False,
+) -> MarketplaceValidation:
+    """One `marketplace` FixCheck: the reasons, then each error's message (deduplicated, at
+    most 20 of 300 characters); a `failed` one always carries at least one reason."""
+    found = _reasons([*reasons, *(e.message for e in errors)])
+    if outcome == "failed" and not found:
+        found = ["The marketplace check failed."]
+    return MarketplaceValidation(
+        check=FixCheck(check="marketplace", outcome=outcome, reasons=found),
+        errors=tuple(errors),
+        dry_run=dry_run,
+        applied=applied,
+    )
+
+
+NO_DRY_RUN: Final = (
+    "This marketplace has no validation dry run; the version is not marketplace-validated."
+)
+DRY_RUN_OFF: Final = (
+    "The marketplace's validation dry run is not available; the version is not marketplace-validated."
+)
+DRY_RUN_FAILED: Final = "The marketplace's validation dry run could not run."
+DRY_RUN_INVALID: Final = "The marketplace's validation dry run refused this version."
+DRY_RUN_UNREAD: Final = "The marketplace's validation dry run gave an answer Kuinn could not read."
+
+
 class RemotePreviewer(Protocol):
     """The one call the dry-run job may make (SI11): a preview, never a write."""
 
@@ -805,7 +964,10 @@ class MarketplaceReader(Protocol):
 
 
 class MarketplaceAdapter(ABC):
-    """One marketplace. Every listing method returns a `ListingResult`."""
+    """One marketplace. Every listing method returns a `ListingResult`; the Week 1 methods
+    return their own typed results (module docstring)."""
+
+    marketplace: Marketplace
 
     @abstractmethod
     async def get_listing(
@@ -831,3 +993,85 @@ class MarketplaceAdapter(ABC):
     @abstractmethod
     def preview(self, item: AdapterListing) -> AdapterPreview:
         """What a create would send, per item, and the mapping report. No I/O."""
+
+    # ---- Week 1 item 6 (DOC 2.11): concrete, typed and fail closed by default ----
+
+    async def capabilities(self, source: CapabilitySource) -> CapabilityMatrix:
+        """This marketplace's capability matrix (a missing cell reads as unsupported). It gates
+        V2 Listing Health only, never a V1 path."""
+        return await read_capabilities(source, self.marketplace)
+
+    async def read_snapshot(
+        self, seller_sku: str, *, listing_id: UUID | None = None
+    ) -> SnapshotResult:
+        """The live listing as a neutral snapshot. Default: this marketplace has no live read."""
+        return SnapshotResult("unsupported", reason=SNAPSHOT_UNSUPPORTED)
+
+    async def _snapshot_via_get_listing(
+        self, seller_sku: str, *, listing_id: UUID | None
+    ) -> SnapshotResult:
+        """`read_snapshot` over the V1 read (`get_listing(with_snapshot=True)`): the status
+        mapping is today's; a failed read is `unavailable`, never a raise."""
+        try:
+            got = await self.get_listing(seller_sku, listing_id=listing_id, with_snapshot=True)
+        except ListingNotFound:
+            return SnapshotResult("not_found")
+        except AdapterError as exc:
+            code = exc.report.error_code or ErrorCode.MARKETPLACE_UNAVAILABLE
+            return SnapshotResult("unavailable", reason=type(exc).__name__, error_code=code)
+        snapshot = getattr(got, "snapshot", None)
+        if not isinstance(snapshot, SnapshotRead):
+            return SnapshotResult(
+                "unavailable",
+                reason=SNAPSHOT_UNREADABLE,
+                error_code=ErrorCode.MARKETPLACE_UNAVAILABLE,
+            )
+        return snapshot_read(snapshot)
+
+    async def _dry_run(self, item: AdapterListing) -> RemotePreview | None:
+        """The marketplace's own validation dry run, or None when it has none (the default)."""
+        return None
+
+    async def validate(
+        self, item: AdapterListing, *, capabilities: CapabilityMatrix | None = None
+    ) -> MarketplaceValidation:
+        """DOC 2.13 step 2 on one version: the local mapping and stored schema check
+        (`preview()`), then the marketplace's dry run where it has one. Any blocking local or
+        marketplace error fails; no dry run (or the `validate_dry_run` cell not usable) is
+        `not_validated`; a dry run that could not run or could not be read fails (fail closed).
+        Never raises for a marketplace failure, and never writes (a dry run stores nothing)."""
+        try:
+            report = self.preview(item).report
+        except ValueError as exc:
+            return marketplace_check("failed", [f"The version could not be mapped ({type(exc).__name__})."])  # fmt: skip
+        blocking = [e for e in report.errors if e.severity is Severity.ERROR]
+        if blocking or report.status == "failed":
+            return marketplace_check("failed", errors=blocking)
+        if capabilities is not None and not capabilities.usable("validate_dry_run"):
+            return marketplace_check("not_validated", [DRY_RUN_OFF])
+        try:
+            remote = await self._dry_run(item)
+        except AdapterError as exc:
+            return marketplace_check(
+                "failed", [DRY_RUN_FAILED], errors=exc.report.errors, dry_run=True
+            )
+        if remote is None:
+            return marketplace_check("not_validated", [NO_DRY_RUN])
+        if remote.applied:
+            return marketplace_check(
+                "failed", [DRY_RUN_UNREAD], errors=remote.errors, dry_run=True, applied=True
+            )
+        if remote.status == "issues":
+            # a warning never blocks; an INVALID verdict blocks even with no error item read
+            found = [e for e in remote.errors if e.severity is not Severity.WARNING]
+            if found or "INVALID" in remote.per_sku.values():
+                return marketplace_check("failed", [DRY_RUN_INVALID], errors=found, dry_run=True)
+            return marketplace_check("passed", dry_run=True)
+        if remote.status == "clean":
+            return marketplace_check("passed", dry_run=True)
+        return marketplace_check("failed", [DRY_RUN_FAILED], errors=remote.errors, dry_run=True)
+
+    def normalise_error(self, raw: RawIssue) -> NormalisedError:
+        """One raw issue in the common shape (DOC 2.14). Default: this adapter maps no code, so
+        every issue is `unknown` for staff."""
+        return unknown_error(self.marketplace, raw)

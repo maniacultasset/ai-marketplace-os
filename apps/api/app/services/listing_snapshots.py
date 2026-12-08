@@ -11,6 +11,9 @@ Pure rules plus one async writer, shared by the status sync (and later the catal
 - `changes(new, latest)`: what moved since the latest row, `{content_paths, statuses,
   suppressed, issues_added, issues_cleared, price}` with unchanged parts left out; None on a
   SKU's first row.
+- Week 1 item 6 (design 2.3): each row also carries `field_digests` (`adapters.snapshots.
+  field_digests`, the same canonical JSON as `content_digest`) and the adapter's
+  `normalised_errors`; either is SQL NULL when not recorded.
 - `record(uow, ...)`: loads the latest rows in one query and inserts the rows that pass. Write
   protection (B7): the batch runs in a SAVEPOINT; if it fails, each row is retried in its own
   SAVEPOINT, and a row that still fails is counted `failed` and logged `snapshot.write_failed`
@@ -24,8 +27,6 @@ No marketplace field is named here (invariant 4): the price of a stored row come
 from __future__ import annotations
 
 import hashlib
-import json
-import unicodedata
 import uuid
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
@@ -37,7 +38,7 @@ from typing import TYPE_CHECKING, Any, Final
 from sqlalchemy.exc import SQLAlchemyError
 
 from app.adapters.registry import snapshot_price
-from app.adapters.snapshots import SnapshotRead
+from app.adapters.snapshots import SnapshotRead, canonical_json, field_digests
 from app.core.logging import get_logger
 from app.db.guard import CrossTenantQueryError
 from app.repositories.listing_health import LatestSnapshot
@@ -73,18 +74,7 @@ class RecordCounts:
 # ---- the digest (B2, D6) ----
 
 
-def _canonical(value: Any) -> Any:
-    if isinstance(value, str):
-        return unicodedata.normalize("NFC", value).strip()
-    if isinstance(value, Mapping):
-        return {_canonical(str(k)): _canonical(v) for k, v in value.items()}
-    if isinstance(value, list | tuple):
-        return [_canonical(v) for v in value]
-    return value
-
-
-def _canonical_json(value: Any) -> str:
-    return json.dumps(_canonical(value), sort_keys=True, separators=(",", ":"), ensure_ascii=False)
+_canonical_json = canonical_json  # the one rule, shared with the per-field digests
 
 
 def content_digest(snapshot: SnapshotRead) -> bytes:
@@ -188,6 +178,11 @@ def _row(
         "content_digest": content_digest(snapshot),
         "changes": changes(snapshot, latest),
         "fetched_at": now,
+        # Week 1 item 6 (design 2.3): None is SQL NULL ("not recorded"), never JSON null
+        "field_digests": field_digests(snapshot),
+        "normalised_errors": (
+            None if snapshot.normalised_errors is None else list(snapshot.normalised_errors)
+        ),
     }
 
 
