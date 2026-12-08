@@ -418,6 +418,23 @@ class MarketplaceAmbiguous(AdapterError):  # noqa: N818 - the plan's name (S20 C
 
 # ---- helpers ----
 
+RETRY_AFTER_HEADER: Final = "retry-after"
+
+
+def retry_after_s(value: str | None, *, cap: float) -> float | None:
+    """A 429's `Retry-After` in seconds (the delta-seconds form only), capped at `cap`; None when
+    absent or unreadable (an HTTP-date, a negative or non-finite number), so the caller keeps its
+    own backoff. A client waits the longer of the two."""
+    if value is None:
+        return None
+    try:
+        seconds = float(value.strip())
+    except ValueError:
+        return None
+    if not math.isfinite(seconds) or seconds < 0:
+        return None
+    return min(cap, seconds)
+
 
 def marketplace_failure(
     marketplace: Marketplace | str, code: ErrorCode, message: str

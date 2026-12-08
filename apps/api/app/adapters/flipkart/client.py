@@ -7,7 +7,8 @@ connect 5 s / read 10 s, and each reply read through a 1 MiB cap.
   `get(skus)`: one GET of the comma-joined seller SKUs. The adapter chunks (`CHUNK`).
 - Before every try the outbound limiter admits the call (`mkt:flipkart:<account>:<op>`).
 - 429: at most 3 retries (4 tries), delay `k` = `min(60, 2**k + uniform(0, 0.5))` with the
-  injected `sleep` and `rng` (S20 C4); past the budget -> `RateLimited`.
+  injected `sleep` and `rng` (S20 C4); a 429 with a `Retry-After` in seconds waits the longer of
+  the two (still at most 60 s; W1, DOC 2.11); past the budget -> `RateLimited`.
 - 401/403: one forced token refresh per session, then one retry; after the fresh token a 401
   is `AuthExpired`, a 403 `PermissionDenied` (S20 C3).
 - Outcomes (S20 C2): a failure before the request was sent (connect error, pool timeout) is
@@ -40,6 +41,7 @@ from mkos_schemas.errors import ErrorReport
 from pydantic import SecretStr
 
 from app.adapters.base import (
+    RETRY_AFTER_HEADER,
     AdapterError,
     AuthExpired,
     MarketplaceAmbiguous,
@@ -49,6 +51,7 @@ from app.adapters.base import (
     RateLimited,
     TokenSource,
     marketplace_failure,
+    retry_after_s,
 )
 from app.adapters.flipkart import constants as c
 from app.adapters.flipkart.mapping import unsafe_sku
@@ -80,6 +83,13 @@ class FlipkartResponse:
 def backoff_delay(k: int, rng: Rng) -> float:
     """The delay before retry `k` (0-based)."""
     return min(BACKOFF_CAP_S, 2.0**k + rng.uniform(0.0, JITTER_S))
+
+
+def _throttle_delay(k: int, rng: Rng, retry_after: str | None) -> float:
+    """W1 (DOC 2.11): the longer of the backoff and the 429's `Retry-After`, capped."""
+    asked = retry_after_s(retry_after, cap=BACKOFF_CAP_S)
+    delay = backoff_delay(k, rng)
+    return delay if asked is None else max(delay, asked)
 
 
 def failure(code: ErrorCode, message: str) -> ErrorReport:
@@ -313,7 +323,9 @@ class FlipkartClient:
                     raise RateLimited(
                         failure(ErrorCode.RATE_LIMITED, "Flipkart throttled the request.")
                     )
-                await self._sleep(backoff_delay(retries, self._rng))
+                await self._sleep(
+                    _throttle_delay(retries, self._rng, response.headers.get(RETRY_AFTER_HEADER))
+                )
                 retries += 1
                 continue
             if status in (401, 403):
