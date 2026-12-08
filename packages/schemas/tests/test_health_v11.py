@@ -193,3 +193,25 @@ def test_category_pack_rules() -> None:
     raw = _load("CategoryPack")
     raw["recommended"].append({"key": "material", "fact": None})
     _refused(CategoryPack, raw, "attributes must be unique")
+
+
+def test_pack_keywords_carry_a_source_and_empty_demand_fields() -> None:
+    """DOC:399: every keyword records its source; demand fields exist but stay empty."""
+    pack = CategoryPack.model_validate(_load("CategoryPack"))
+    terms = [t for c in pack.keyword_clusters for t in c.terms]
+    assert terms and all(t.source == "category_seed" for t in terms)
+    assert all(t.volume is None and t.trend is None and t.provider is None for t in terms)
+    raw = _load("CategoryPack")
+    raw["keyword_clusters"][0]["terms"][0]["source"] = "google_trends"
+    _refused(CategoryPack, raw, "source")
+    raw = _load("CategoryPack")
+    raw["keyword_clusters"][0]["terms"][0]["volume"] = 1200
+    _refused(CategoryPack, raw, "needs its provider and fetched_at")
+    raw["keyword_clusters"][0]["terms"][0].update(
+        provider="brand_analytics", fetched_at="2026-12-01T00:00:00Z"
+    )
+    CategoryPack.model_validate(raw)
+    raw = _load("CategoryPack")
+    cluster = raw["keyword_clusters"][0]
+    cluster["terms"].append(dict(cluster["terms"][0]))
+    _refused(CategoryPack, raw, "terms must be unique")

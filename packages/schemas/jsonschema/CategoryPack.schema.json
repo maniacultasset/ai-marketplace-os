@@ -1,5 +1,87 @@
 {
   "$defs": {
+    "KeywordTerm": {
+      "additionalProperties": false,
+      "description": "One keyword with its source and its search-demand fields (DOC:399).\n\nThe demand fields exist but stay empty until a demand provider plugs in. A `volume` or\n`trend` needs the `provider` and `fetched_at` it came from.",
+      "properties": {
+        "fetched_at": {
+          "anyOf": [
+            {
+              "format": "date-time",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Fetched At"
+        },
+        "provider": {
+          "anyOf": [
+            {
+              "maxLength": 200,
+              "minLength": 1,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Provider"
+        },
+        "source": {
+          "enum": [
+            "facts",
+            "category_seed",
+            "keyword_writer",
+            "seller_terms",
+            "external_demand"
+          ],
+          "title": "Source",
+          "type": "string"
+        },
+        "term": {
+          "maxLength": 200,
+          "minLength": 1,
+          "title": "Term",
+          "type": "string"
+        },
+        "trend": {
+          "anyOf": [
+            {
+              "pattern": "^(?!^[-+.]*$)[+-]?0*\\d*\\.?\\d*$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Trend"
+        },
+        "volume": {
+          "anyOf": [
+            {
+              "minimum": 0,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Volume"
+        }
+      },
+      "required": [
+        "term",
+        "source"
+      ],
+      "title": "KeywordTerm",
+      "type": "object"
+    },
     "Marketplace": {
       "enum": [
         "amazon",
@@ -97,9 +179,7 @@
         },
         "terms": {
           "items": {
-            "maxLength": 200,
-            "minLength": 1,
-            "type": "string"
+            "$ref": "#/$defs/KeywordTerm"
           },
           "maxItems": 200,
           "minItems": 1,

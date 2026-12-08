@@ -7,6 +7,7 @@ packs (M1-05, M3-03) fill them. Every model refuses unknown keys.
 
 from __future__ import annotations
 
+from decimal import Decimal
 from typing import Annotated, Final, Literal
 
 from pydantic import AfterValidator, AwareDatetime, ConfigDict, Field, model_validator
@@ -146,9 +147,43 @@ class PackValidValues(_PlatformModel):
         return self
 
 
+# DOC:399: where each keyword comes from. Demand data is filled later by a provider (Brand
+# Analytics or a vendor) without changing this shape.
+KeywordSource = Literal[
+    "facts", "category_seed", "keyword_writer", "seller_terms", "external_demand"
+]
+
+
+class KeywordTerm(_PlatformModel):
+    """One keyword with its source and its search-demand fields (DOC:399).
+
+    The demand fields exist but stay empty until a demand provider plugs in. A `volume` or
+    `trend` needs the `provider` and `fetched_at` it came from."""
+
+    term: Name
+    source: KeywordSource
+    volume: Annotated[int, Field(ge=0)] | None = None  # searches in the provider's window
+    # the change over the provider's window as a ratio: 0.2 is +20%
+    trend: Annotated[Decimal, Field(ge=-1000, le=1000)] | None = None
+    provider: Name | None = None
+    fetched_at: AwareDatetime | None = None
+
+    @model_validator(mode="after")
+    def _rules(self) -> KeywordTerm:
+        has_demand = self.volume is not None or self.trend is not None
+        if has_demand and (self.provider is None or self.fetched_at is None):
+            raise ValueError(f"{self.term!r}: demand data needs its provider and fetched_at")
+        return self
+
+
 class PackKeywordCluster(_PlatformModel):
     kind: ClusterKind
-    terms: Terms
+    terms: Annotated[list[KeywordTerm], Field(min_length=1, max_length=MAX_ITEMS)]
+
+    @model_validator(mode="after")
+    def _rules(self) -> PackKeywordCluster:
+        _unique(f"{self.kind} terms", [t.term for t in self.terms])
+        return self
 
 
 class PackBenefit(_PlatformModel):

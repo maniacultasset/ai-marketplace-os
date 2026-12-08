@@ -5192,7 +5192,10 @@ export interface components {
          * @description One scan with its report: `report` only when `succeeded`, `error_code` only when `failed`.
          */
         HealthScanOut: {
-            /** Band */
+            /**
+             * Band
+             * @description The report's `overall` band: the worse of Content Quality and compliance.
+             */
             band?: ("healthy" | "needs_work" | "at_risk" | "critical") | null;
             /** Checks Version */
             checks_version?: number | null;
@@ -5227,7 +5230,10 @@ export interface components {
              */
             reason: "creation_gate" | "manual" | "bulk" | "monitor" | "fix_verify";
             report?: components["schemas"]["HealthReportOut"] | null;
-            /** Score */
+            /**
+             * Score
+             * @description The report's Content Quality score (T S A K only).
+             */
             score?: number | string | null;
             /** Snapshot Id */
             snapshot_id?: string | null;
@@ -5245,7 +5251,10 @@ export interface components {
         };
         /** HealthScanSummaryOut */
         HealthScanSummaryOut: {
-            /** Band */
+            /**
+             * Band
+             * @description The report's `overall` band: the worse of Content Quality and compliance.
+             */
             band?: ("healthy" | "needs_work" | "at_risk" | "critical") | null;
             /** Checks Version */
             checks_version?: number | null;
@@ -5278,7 +5287,10 @@ export interface components {
              * @enum {string}
              */
             reason: "creation_gate" | "manual" | "bulk" | "monitor" | "fix_verify";
-            /** Score */
+            /**
+             * Score
+             * @description The report's Content Quality score (T S A K only).
+             */
             score?: number | string | null;
             /** Snapshot Id */
             snapshot_id?: string | null;

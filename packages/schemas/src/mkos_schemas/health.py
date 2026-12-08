@@ -415,12 +415,15 @@ class HealthIssue(_HealthModel):
         return self
 
 
+MAX_NOTE_TEXT: Final = 200  # a coverage note's text; evidence text may be longer (cut it)
+
+
 class CoverageNote(_HealthModel):
     """One check that did not count, and why, in plain words (DOC:126, 160)."""
 
     check: CheckId
     reason: CoverageReason
-    text: Annotated[NonBlankStr, Field(max_length=200)]
+    text: Annotated[NonBlankStr, Field(max_length=MAX_NOTE_TEXT)]
 
 
 Reasons = Annotated[list[Annotated[NonBlankStr, Field(max_length=200)]], Field(max_length=10)]

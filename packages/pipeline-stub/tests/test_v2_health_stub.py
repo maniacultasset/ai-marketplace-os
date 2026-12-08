@@ -362,3 +362,14 @@ def test_the_suffix_is_independent_of_the_weak_title_marker() -> None:
     report = _run(raw)
     assert [i.issue_key for i in report.issues if i.issue_key.endswith(":weak_title")]
     assert not [i for i in report.issues if "T03" in i.check_ids]
+
+
+def test_long_no_data_evidence_is_cut_to_a_coverage_note() -> None:
+    """Evidence text runs to 500 characters; a coverage note holds at most 200."""
+    raw = _raw_request()
+    finding = _finding("A01", 0, "fail", None)
+    finding.update(result="no_data", score=None, status=None)
+    finding["evidence"][0]["text"] = "x" * 201
+    _replace_finding(raw, finding)
+    notes = {n.check: n for n in _run(raw).content_quality.coverage_notes}
+    assert notes["A01"].text == "x" * 200

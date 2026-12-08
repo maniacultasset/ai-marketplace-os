@@ -1014,7 +1014,24 @@ export interface PackKeywordCluster {
    * @minItems 1
    * @maxItems 200
    */
-  terms: [string, ...string[]];
+  terms: [KeywordTerm, ...KeywordTerm[]];
+}
+/**
+ * One keyword with its source and its search-demand fields (DOC:399).
+ *
+ * The demand fields exist but stay empty until a demand provider plugs in. A `volume` or
+ * `trend` needs the `provider` and `fetched_at` it came from.
+ *
+ * This interface was referenced by `MkosContracts`'s JSON-Schema
+ * via the `definition` "KeywordTerm".
+ */
+export interface KeywordTerm {
+  fetched_at?: string | null;
+  provider?: string | null;
+  source: "facts" | "category_seed" | "keyword_writer" | "seller_terms" | "external_demand";
+  term: string;
+  trend?: string | null;
+  volume?: number | null;
 }
 /**
  * This interface was referenced by `MkosContracts`'s JSON-Schema

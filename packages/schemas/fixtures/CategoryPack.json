@@ -42,13 +42,27 @@
     {
       "kind": "primary",
       "terms": [
-        "kurta set for women"
+        {
+          "term": "kurta set for women",
+          "source": "category_seed",
+          "volume": null,
+          "trend": null,
+          "provider": null,
+          "fetched_at": null
+        }
       ]
     },
     {
       "kind": "wrong_intent",
       "terms": [
-        "men kurta"
+        {
+          "term": "men kurta",
+          "source": "category_seed",
+          "volume": null,
+          "trend": null,
+          "provider": null,
+          "fetched_at": null
+        }
       ]
     }
   ],

@@ -47,6 +47,7 @@ from mkos_schemas.health import (
     BACKEND_OWNED_CHECKS,
     COMPLIANCE_DIMENSION,
     CONTENT_DIMENSIONS,
+    MAX_NOTE_TEXT,
     CheckDef,
     CheckResult,
     ComplianceState,
@@ -255,7 +256,9 @@ def _coverage_notes(results: dict[str, CheckResult]) -> list[CoverageNote]:
         CoverageNote(
             check=cid,
             reason=r.result,  # the filter below keeps no_data and not_applicable
-            text=r.evidence[0].text if r.evidence else "Not measured",
+            # evidence text runs to MAX_EVIDENCE_TEXT; a note holds at most MAX_NOTE_TEXT
+            text=(r.evidence[0].text.strip()[:MAX_NOTE_TEXT] if r.evidence else "")
+            or "Not measured",
         )
         for cid, r in results.items()
         if cid[0] in CONTENT_DIMENSIONS and r.result in ("no_data", "not_applicable")

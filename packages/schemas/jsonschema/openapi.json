@@ -5579,6 +5579,7 @@
                 "type": "null"
               }
             ],
+            "description": "The report's `overall` band: the worse of Content Quality and compliance.",
             "title": "Band"
           },
           "checks_version": {
@@ -5738,6 +5739,7 @@
                 "type": "null"
               }
             ],
+            "description": "The report's Content Quality score (T S A K only).",
             "title": "Score"
           },
           "snapshot_id": {
@@ -5810,6 +5812,7 @@
                 "type": "null"
               }
             ],
+            "description": "The report's `overall` band: the worse of Content Quality and compliance.",
             "title": "Band"
           },
           "checks_version": {
@@ -5949,6 +5952,7 @@
                 "type": "null"
               }
             ],
+            "description": "The report's Content Quality score (T S A K only).",
             "title": "Score"
           },
           "snapshot_id": {
