@@ -2,10 +2,21 @@
 
 A budget day is the UTC day of `started_at`. A tenant has spent `SUM(agent_runs.cost_usd)` that
 day and holds `SUM(job_runs.cost_reserved_usd)` over its `listing_generate`, `brand_embed` and
-(SI7) candidate `image_compliance` jobs (`RESERVING_KINDS`) claimed that day;
+(SI7) candidate `image_compliance` jobs (`DRAFTING_KINDS`) claimed that day;
 its cap is `tenants.llm_daily_budget_usd`, else the `LLM_TENANT_DAILY_BUDGET_USD` default the
-caller passes. `global_state(platform_session, day)` is the same sum over every tenant, read in the
-read-only platform session (the caller owns it; CANON-ADDENDUM.md:181).
+caller passes.
+
+V2 Week 1 item 7 (DOC 2.9, M4-02; V2-0046-DESIGN section 6): scans have their own per-brand
+budget (`health_scan_spend`, against `HEALTH_SCAN_TENANT_DAILY_BUDGET_USD`), so the drafting
+sums (`tenant_state`) leave them out: no `health_scan` reservation, and no `agent_runs` row of a
+`health_scan` job (a run with no job still counts). A large scan cannot use up a brand's drafting
+allowance, and drafting cannot use up its scan budget. The platform sum (`global_state`) still
+counts every kind: the platform cap is the one money ceiling. A brand's own cap override
+(`tenants.llm_daily_budget_usd`) still bounds its scans too (`scan_cap`): an override of 0 stops
+all of the brand's AI, scans included.
+
+`global_state(platform_session, day)` is the same sum over every tenant, read in the read-only
+platform session (the caller owns it; CANON-ADDENDUM.md:181).
 
 `lock_tenant()` and `lock_global()` take `pg_advisory_xact_lock(hashtext('budget:' || ...))` in the
 caller's tenant transaction: always the tenant first, then the global one (one order, so two
@@ -20,7 +31,8 @@ from decimal import Decimal
 from typing import Any, Final
 
 from mkos_schemas.enums import JobKind
-from sqlalchemy import func, select
+from sqlalchemy import Select, func, literal, or_, select
+from sqlalchemy.sql.elements import ColumnElement
 
 from app.db.guard import TENANT_INFO_KEY, CrossTenantQueryError
 from app.db.models.ops import JobRun
@@ -42,6 +54,13 @@ RESERVING_KINDS: Final = (
     JobKind.IMAGE_COMPLIANCE.value,
     JobKind.HEALTH_SCAN.value,
 )
+# the one scan kind that spends. `monitor_pass` also runs on the `scan` queue, but it makes no AI
+# call (no reservation, no `agent_runs` row), so it needs no exclusion from the drafting sums.
+SCAN_KIND: Final = JobKind.HEALTH_SCAN.value
+# the reserving kinds that count toward a brand's drafting cap: every one but the scan, which has
+# its own budget. A subset of the 0042 index predicate, so `ix_job_runs_budget_tenant_started_at`
+# still serves the sum.
+DRAFTING_KINDS: Final = tuple(kind for kind in RESERVING_KINDS if kind != SCAN_KIND)
 ZERO: Final = Decimal("0")
 
 
@@ -54,6 +73,24 @@ class BudgetState:
     @property
     def used(self) -> Decimal:
         return self.spent + self.reserved
+
+
+def not_a_scan_run() -> ColumnElement[bool]:
+    """An `agent_runs` row that is not a `health_scan` job's: no job at all (a NULL `job_id`
+    must still count), or a job of another kind. A correlated NOT EXISTS on the `job_runs`
+    primary key of each run (same tenant), so its cost follows the day's runs, never the
+    tenant's whole scan history. The outer statement scopes `agent_runs` to the tenant (or is
+    the platform rollup); the inner one only names the run's own job."""
+    scan_job = (
+        select(literal(1))
+        .where(
+            JobRun.tenant_id == AgentRun.tenant_id,
+            JobRun.id == AgentRun.job_id,
+            JobRun.kind == SCAN_KIND,
+        )
+        .exists()
+    )
+    return or_(AgentRun.job_id.is_(None), ~scan_job)
 
 
 def day_bounds(day: date) -> tuple[datetime, datetime]:
@@ -76,18 +113,45 @@ class BudgetRepository(TenantScopedRepository[AgentRun]):
         if self.db.info.get(TENANT_INFO_KEY) != self.tenant_id:
             raise CrossTenantQueryError("budget lock for another tenant's unit of work")
 
+    def _scan_job_ids(self) -> Select[Any]:
+        return (
+            _Jobs(self.db, self.tenant_id)
+            ._select()
+            .where(JobRun.kind == SCAN_KIND)
+            .with_only_columns(JobRun.id)
+        )
+
+    async def scan_cap(self, scan_cap: Decimal) -> Decimal:
+        """The brand's scan cap for the day: `scan_cap` (HEALTH_SCAN_TENANT_DAILY_BUDGET_USD),
+        or the brand's own cap override when that is lower. The override
+        (`tenants.llm_daily_budget_usd`, set by an operator) is the per-brand stop for AI
+        spend: 0 must stop scans as well as drafting (fail closed)."""
+        own = (
+            await self.db.execute(
+                _Tenants(self.db, self.tenant_id)
+                ._select()
+                .with_only_columns(Tenant.llm_daily_budget_usd)
+            )
+        ).scalar_one_or_none()
+        return scan_cap if own is None else min(scan_cap, Decimal(own))
+
     async def tenant_state(self, day: date, *, default_cap: Decimal) -> BudgetState:
+        """The brand's drafting day (module docstring): scans are left out of both sums."""
         start, end = day_bounds(day)
         spent = (
             self._select()
-            .where(AgentRun.started_at >= start, AgentRun.started_at < end)
+            .where(
+                AgentRun.started_at >= start,
+                AgentRun.started_at < end,
+                not_a_scan_run(),
+            )
             .with_only_columns(func.coalesce(func.sum(AgentRun.cost_usd), ZERO))
         )
         reserved = (
             _Jobs(self.db, self.tenant_id)
             ._select()
             .where(
-                JobRun.kind.in_(RESERVING_KINDS),
+                JobRun.kind.in_(DRAFTING_KINDS),
                 JobRun.started_at >= start,
                 JobRun.started_at < end,
             )
@@ -112,18 +176,12 @@ class BudgetRepository(TenantScopedRepository[AgentRun]):
         jobs plus their open reservations. Keyed on the job kind, never on agent `health`, so the
         creation gate's records inside a `listing_generate` job never count."""
         start, end = day_bounds(day)
-        scan_jobs = (
-            _Jobs(self.db, self.tenant_id)
-            ._select()
-            .where(JobRun.kind == JobKind.HEALTH_SCAN.value)
-            .with_only_columns(JobRun.id)
-        )
         spent = (
             self._select()
             .where(
                 AgentRun.started_at >= start,
                 AgentRun.started_at < end,
-                AgentRun.job_id.in_(scan_jobs),
+                AgentRun.job_id.in_(self._scan_job_ids()),
             )
             .with_only_columns(func.coalesce(func.sum(AgentRun.cost_usd), ZERO))
         )

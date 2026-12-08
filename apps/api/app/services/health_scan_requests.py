@@ -1,16 +1,19 @@
 """The `/listing-health/scans` requests and reads (v2-3 T20, T21; AC7, AC8).
 
 - `request(principal, targets, key, path)`: a replay of the Idempotency-Key answers its stored
-  body before any admission; then the worker claim's own admission rule for the batch's
-  reservations (`admit`, n x `HEALTH_SCAN_RESERVATION_USD`; it holds no connection; a batch
-  over the target cap is not admitted here but refused by `request_scans`); then the
-  idempotent transaction runs `listing_health.scans.request_scans` (the D25 checks inside it).
+  body before any admission; then the credit row and the platform cap for the batch's
+  reservations (`admit_scan`, n x `HEALTH_SCAN_RESERVATION_USD`; it holds no connection; a batch
+  over the target cap is not admitted here but refused by `request_scans`). Never the brand's
+  drafting cap (Week 1 item 7): the brand's own scan budget is checked by `request_scans`
+  under its lock (D25) and again by the worker claim. Then the idempotent transaction runs
+  `listing_health.scans.request_scans` (the D25 checks inside it).
 - `get(principal, scan_id)`: one scan from `HealthScanRepository.get_view` (its row once
   written, else its job); `report` only when `succeeded`, `error_code` only when `failed`.
 - `page(principal, ...)`: finished scans, newest first.
 
 The Listing Health switch is checked by the router, through `v2_feature_on`, for the caller's
-tenant. A scan scope refusal is a 429 daily cap (`BudgetExceededError`).
+tenant. A scan scope refusal is a 429 daily cap (`BudgetExceededError`, scope `scan` for the
+brand's own scan budget).
 """
 
 from __future__ import annotations
@@ -26,7 +29,7 @@ from app.core.rbac import Principal
 from app.repositories.idempotency import IdempotencyKeyRepository, Mismatch, Replay
 from app.repositories.listing_health import ScanView
 from app.repositories.uow import repositories_on, tenant_uow
-from app.services.budget import admit, refuse
+from app.services.budget import admit_scan, refuse
 from app.services.idempotency import idempotent, key_reused, request_hash
 from app.services.listing_health import report_fields as rf
 from app.services.listing_health.scans import ScanTargetIn, request_scans
@@ -60,9 +63,10 @@ async def request(
     if replay is not None:
         return replay
     now = datetime.now(UTC)
-    # the worker claim's own rule for the whole batch: one reservation per target
+    # the credit and platform rules of the worker claim for the whole batch: one reservation
+    # per target; the brand's scan budget is checked inside the transaction
     amount = HEALTH_SCAN_RESERVATION_USD * len(targets)
-    refuse(await admit(principal.tenant_id, now, amount=amount), now)
+    refuse(await admit_scan(principal.tenant_id, now, amount=amount), now)
     cap = get_settings().health_scan_tenant_daily_budget_usd
 
     async def handler(session: Any) -> tuple[int, dict[str, Any]]:

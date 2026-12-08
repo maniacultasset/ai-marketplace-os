@@ -15,8 +15,10 @@
      definitions -> `failed` `CATEGORY_NOT_MAPPED`;
   4. reuse: a `succeeded` scan of the same input digest and definitions in the last 24 h is
      copied at no cost (`health_scan.reused`), no reservation, no seam call;
-  5. reserve `HEALTH_SCAN_RESERVATION_USD` under the scan caps (`HealthScanLimits`) and the
-     tenant and platform caps; refused -> `failed` `BUDGET_EXCEEDED` (or the credit code);
+  5. reserve `HEALTH_SCAN_RESERVATION_USD` under the brand's scan cap (`HealthScanLimits`, lowered
+     to the brand's own cap override when that is less), the platform scan cap and the platform
+     cap, never the brand's drafting cap (Week 1 item 7); refused -> `failed` `BUDGET_EXCEEDED`
+     (or the credit code);
   6. the seam (`health_seam.call_evaluate_listing`) under a timeout: timeout -> `failed`
      `JOB_TIMEOUT`; raise -> `failed` `INTERNAL_ERROR` (`health_scan.seam_failed`); no
      `evaluate_listing` in the installed pipeline -> `unavailable`;
