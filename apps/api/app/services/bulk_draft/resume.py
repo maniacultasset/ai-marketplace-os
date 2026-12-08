@@ -11,7 +11,8 @@ the attempt fence all apply as on the first run.
   parks the batch's due retries (no time left on them), so the sweep never spins on a batch it
   cannot run. Never raises.
 - `accept_retry_failed(...)` (`POST /batches/{batch_id}/retry-failed`): "retry failed only".
-  After the SI10 admission, in the `idempotent` transaction under the tenant import lock: the
+  First the batch's stale `drafting` rows are reconciled (`ledger.reconcile`, its own
+  transaction: tenant-scoped, a foreign batch has no rows). After the SI10 admission, in the `idempotent` transaction under the tenant import lock: the
   batch (404 when missing or foreign); 409 `INVALID_STATUS_TRANSITION` unless it is a `generate`
   batch with rows (a batch made before per-row state has none) and a per-row driver; 429 while a
   bulk draft run of the tenant is live; every `failed` row back to `queued`; 409 when nothing is
@@ -110,6 +111,11 @@ async def accept_retry_failed(
     principal: Principal, key: str, path: str, batch_id: uuid.UUID, payload: bytes
 ) -> dict[str, Any]:
     """`batches_retry_failed` (module docstring)."""
+    from app.services.bulk_draft.ledger import reconcile
+
+    # a `drafting` row whose generation already ended (a failed hook, an older image) is settled
+    # first, in its own transaction, so it can be retried now and survives a refusal below
+    await reconcile(principal.tenant_id, batch_id)
 
     async def build(uow: TenantUnitOfWork, session: Any) -> dict[str, Any]:
         items = BatchItemRepository(session, principal.tenant_id)

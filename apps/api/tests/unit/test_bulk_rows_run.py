@@ -64,9 +64,15 @@ async def run(world: RowWorld, actor: Principal = OPERATOR, attempt: int = 1) ->
     return await run_rows(ctx(attempt), actor, BATCH, ["amazon"])
 
 
-async def end(world: RowWorld, job_id: uuid.UUID, status: str, code: str | None = None) -> None:
+async def end(
+    world: RowWorld,
+    job_id: uuid.UUID,
+    status: str,
+    code: str | None = None,
+    retryable: bool | None = None,
+) -> None:
     """A generation ends: the listing moves, then the hook settles its row."""
-    job = world.end_job(job_id, status, code)
+    job = world.end_job(job_id, status, code, retryable)
     await hooks.on_row_terminal(Session(world), job)  # type: ignore[arg-type]
 
 
@@ -252,6 +258,15 @@ async def test_cost_adds_up_over_tries(world: RowWorld) -> None:
     world.s.costs[job] = Decimal("0.005")  # type: ignore[index]
     await end(world, job, "succeeded")  # type: ignore[arg-type]
     assert world.s.rows[row.id].cost_usd == Decimal("0.009")
+
+
+async def test_a_failure_its_report_calls_permanent_is_not_retried(world: RowWorld) -> None:
+    world.expanded = products(1)
+    await run(world)
+    [row] = world.rows()
+    await end(world, row.job_run_id, "failed", "MODEL_UNAVAILABLE", retryable=False)  # type: ignore[arg-type]
+    settled = world.s.rows[row.id]
+    assert (settled.state, settled.attempts, settled.retryable) == ("failed", 1, False)
 
 
 # ---- the hook ----
@@ -588,6 +603,19 @@ async def test_retry_failed_requeues_only_failed_rows(retry: RowWorld) -> None:
     assert retry.s.rows[b.id].state == "drafted"
     sent = [g.product_id for g in retry.sends[-1][1]]
     assert sent == [a.product_id, c.product_id]  # the drafted row was not sent again
+
+
+async def test_retry_failed_settles_a_stale_drafting_row_first(retry: RowWorld) -> None:
+    """A row whose generation failed while its hook did not run (an older image) is reconciled
+    before the retry, so it is retried now instead of reading `drafting` forever."""
+    retry.expanded = products(1)
+    await run(retry)
+    [row] = retry.rows()
+    retry.end_job(row.job_run_id, "failed", "GENERATION_FAILED")  # type: ignore[arg-type]
+    assert retry.s.rows[row.id].state == "drafting"  # no hook ran
+    await _with_driver(retry)
+    body = await resume.accept_retry_failed(OPERATOR, "k", "/p", BATCH, b"")
+    assert body["item_count"] == 1 and retry.s.rows[row.id].state == "queued"
 
 
 async def test_retry_failed_with_nothing_to_retry_is_409(retry: RowWorld) -> None:

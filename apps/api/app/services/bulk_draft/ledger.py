@@ -52,6 +52,7 @@ from app.repositories.batch_items import BatchItemRepository
 from app.repositories.listings import ListingFacts
 from app.repositories.uow import TenantUnitOfWork, tenant_uow
 from app.services.bulk_draft import budget as draft_budget
+from app.services.bulk_draft import rows
 from app.services.bulk_draft.hooks import settle_row
 from app.services.bulk_draft.items import chunks, classify
 from app.services.generation import GenerateItem, ItemAccepted, ItemRefused
@@ -98,6 +99,8 @@ async def reconcile(tenant_id: uuid.UUID, batch_id: uuid.UUID) -> int:
             if row.job_run_id is None:
                 continue
             job = await uow.job_runs.get_by_id(row.job_run_id)
+            if job is not None and job.status not in rows.TERMINAL_JOB_STATES:
+                continue  # still live: its own hook settles it, no lock taken here
             locked = await items.for_job(row.job_run_id)
             if locked is None:
                 continue

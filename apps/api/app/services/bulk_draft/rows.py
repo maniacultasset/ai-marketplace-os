@@ -11,8 +11,9 @@ Pure: no I/O. The driver, the generation terminal hook, the retry sweep and the 
   cancelled job, or one a newer generation of the same listing replaced, skips it (`cancelled`,
   `superseded`). A failed job whose code is in `TRANSIENT_CODES` (rate limit, timeout, model or
   marketplace unavailable) goes back to `queued` with a backoff while the row has tries left
-  (`MAX_TRIES` = 1 try + `MAX_AUTO_RETRIES` retries, DOC:303 "up to 3 times"); any other code
-  (bad data, a missing fact, the budget, the AI pause, a key problem) fails it at once.
+  (`MAX_TRIES` = 1 try + `MAX_AUTO_RETRIES` retries, DOC:303 "up to 3 times") and its report
+  does not say `retryable: false`; any other code (bad data, a missing fact, the budget, the AI
+  pause, a key problem) fails it at once.
 - `backoff(attempts)`: `BACKOFF_BASE_S` doubled per try already made, capped at `BACKOFF_CAP_S`.
 - `outcome(...)`: the batch's state read from its rows (no job column can hold it: the driver ends
   once every row is sent, and rows fail later). A batch with some rows failed is `partial`.
@@ -52,6 +53,7 @@ TRANSIENT_CODES: Final = frozenset(
     }
 )
 """Temporary failures (DOC:303). Budget, AI pause, credit and key codes are never retried here."""
+ALWAYS_TRANSIENT: Final = frozenset({ErrorCode.JOB_TIMEOUT.value})
 
 DRAFTED_JOB_STATES: Final = frozenset({"succeeded", "partial"})
 FAILED_JOB_STATES: Final = frozenset({"failed", "dead_letter"})
@@ -125,9 +127,19 @@ class Settled:
 
 
 def settle(
-    job_status: str, error_code: str | None, attempts: int, *, newest: bool, now: datetime
+    job_status: str,
+    error_code: str | None,
+    attempts: int,
+    *,
+    newest: bool,
+    now: datetime,
+    report_retryable: bool | None = None,
 ) -> Settled | None:
-    """The row's end (module docstring); None while the job is not terminal."""
+    """The row's end (module docstring); None while the job is not terminal. `report_retryable`
+    is the job report's own `retryable`: an explicit False keeps a transient code from retrying
+    (the generation's unconfirmed key refusal is `MODEL_UNAVAILABLE`, not retryable), except for
+    `ALWAYS_TRANSIENT` (the reaper's `JOB_TIMEOUT` says False because the job had no attempt
+    left, while the row's retry is a new job)."""
     if job_status not in TERMINAL_JOB_STATES:
         return None
     if job_status in DRAFTED_JOB_STATES:
@@ -141,7 +153,9 @@ def settle(
         if error_code is not None and _CODE.fullmatch(error_code)
         else ErrorCode.INTERNAL_ERROR.value
     )
-    transient = code in TRANSIENT_CODES
+    transient = code in TRANSIENT_CODES and (
+        code in ALWAYS_TRANSIENT or report_retryable is not False
+    )
     if transient and attempts < MAX_TRIES:
         return Settled(
             "queued",

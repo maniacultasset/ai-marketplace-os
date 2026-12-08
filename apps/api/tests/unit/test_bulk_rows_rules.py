@@ -131,3 +131,25 @@ def test_the_first_try_keeps_the_v2_2_key_and_each_retry_gets_its_own() -> None:
 
 def test_backoff_never_negative() -> None:
     assert rows.backoff(-3) == timedelta(seconds=60)
+
+
+def test_a_report_that_says_not_retryable_is_not_retried() -> None:
+    # the generation's unconfirmed key refusal: MODEL_UNAVAILABLE with `retryable: false`
+    settled = rows.settle(
+        "failed", "MODEL_UNAVAILABLE", 1, newest=True, now=NOW, report_retryable=False
+    )
+    assert settled is not None
+    assert (settled.state, settled.retryable) == ("failed", False)
+    retried = rows.settle(
+        "failed", "MODEL_UNAVAILABLE", 1, newest=True, now=NOW, report_retryable=True
+    )
+    assert retried is not None and retried.state == "queued"
+
+
+def test_the_reapers_timeout_retries_whatever_its_report_says() -> None:
+    # the reaper writes `retryable: false` (the job had no attempt left); the row's retry is new
+    settled = rows.settle(
+        "dead_letter", "JOB_TIMEOUT", 1, newest=True, now=NOW, report_retryable=False
+    )
+    assert settled is not None and settled.state == "queued"
+    assert frozenset({"JOB_TIMEOUT"}) == rows.ALWAYS_TRANSIENT

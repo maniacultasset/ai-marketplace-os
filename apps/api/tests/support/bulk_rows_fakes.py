@@ -82,6 +82,7 @@ class Job:
     payload_json: dict[str, Any] = field(default_factory=dict)
     created_by: uuid.UUID | None = USER
     entity_id: uuid.UUID | None = None
+    error_report_json: dict[str, Any] | None = None
 
 
 @dataclass
@@ -118,9 +119,17 @@ class RowWorld:
     def states(self) -> list[str]:
         return [r.state for r in self.rows()]
 
-    def end_job(self, job_id: uuid.UUID, status: str, code: str | None = None) -> Job:
+    def end_job(
+        self,
+        job_id: uuid.UUID,
+        status: str,
+        code: str | None = None,
+        retryable: bool | None = None,
+    ) -> Job:
         job = self.s.jobs[job_id]
         job.status, job.error_code = status, code
+        if code is not None:
+            job.error_report_json = {"error_code": code, "retryable": retryable is not False}
         pair = next(p for p, f in self.s.listings.items() if f.listing_id == job.listing_id)
         drafted = status in ("succeeded", "partial")
         assert job.listing_id is not None

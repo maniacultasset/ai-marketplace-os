@@ -1,6 +1,7 @@
 """A Starlette app answering every operation in openapi.json with its declared example.
 
-- The success example (2xx body, a 303 `Location`, or an empty 204) by default.
+- The success example (2xx body, a 303 `Location`, or an empty 204) by default; a file success
+  (a CSV) answers its text example with its media type.
 - `Prefer: code=<status>` answers that status's declared example, when the op declares it;
   otherwise a 422 envelope saying so (the FE cannot mock a status the contract never returns).
 - An unknown path is a 404 envelope; a known path with another method is a 405 envelope.
@@ -58,6 +59,15 @@ def _example(response: dict[str, Any]) -> Any:
     return response.get("content", {}).get("application/json", {}).get("example")
 
 
+def _file_example(response: dict[str, Any]) -> tuple[str, str] | None:
+    """The media type and text example of a success that is a file, not JSON (a CSV)."""
+    for media_type, media in sorted(response.get("content", {}).items()):
+        example = media.get("example") if isinstance(media, dict) else None
+        if media_type != "application/json" and isinstance(example, str):
+            return media_type, example
+    return None
+
+
 def _error_templates(spec: dict[str, Any]) -> dict[int, dict[str, Any]]:
     """One declared envelope example per status, taken from the spec itself."""
     found: dict[int, dict[str, Any]] = {}
@@ -94,6 +104,10 @@ def _success(op: MockOperation) -> Response:
             return Response(status_code=303, headers={"Location": location})
         example = _example(response)
         if example is None:
+            file = _file_example(response)
+            if file is not None:  # Week 1 item 5: a file op (the failed rows' CSV)
+                media_type, body = file
+                return Response(body, status_code=code, media_type=media_type)
             return Response(status_code=code)
         return JSONResponse(example, status_code=code)
     return Response(status_code=204)

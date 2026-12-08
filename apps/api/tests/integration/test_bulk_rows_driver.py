@@ -26,8 +26,8 @@ import pytest
 from app.services import generation
 from app.services.bulk_draft import driver, resume
 from app.workers import registry
-from app.workers.errors import JobFailed, RetryableJobError, RetryLater, system_report
-from app.workers.generation import run_listing_generate
+from app.workers.errors import JobFailed, RetryableJobError, RetryLater
+from app.workers.generation import job_report, run_listing_generate
 from app.workers.registry import JobContext, Outcome
 from mkos_schemas.codes import ErrorCode
 from mkos_schemas.enums import JobKind
@@ -126,11 +126,8 @@ def failing(
         ).fetchone()
         if found is not None and found[0] == product_id:
             seen.append(ctx.job_run_id)
-            raise JobFailed(
-                system_report(
-                    code, "forced", attempt=ctx.attempt, max_attempts=1, request_id=ctx.request_id
-                )
-            )
+            # the generation's own report: `retryable` from the code's retry class
+            raise JobFailed(job_report(code, "forced", ctx=ctx))
         return await run_listing_generate(ctx)
 
     monkeypatch.setitem(registry.REGISTRY, JobKind.LISTING_GENERATE, flaky)

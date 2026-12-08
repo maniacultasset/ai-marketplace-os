@@ -38,7 +38,16 @@ async def settle_row(session: Any, job: JobRun, item: Any, now: datetime) -> str
             job.listing_id
         )
         newest = found is None or found == job.id
-    settled = rows.settle(job.status, job.error_code, item.attempts, newest=newest, now=now)
+    report = job.error_report_json if isinstance(job.error_report_json, dict) else {}
+    flag = report.get("retryable")
+    settled = rows.settle(
+        job.status,
+        job.error_code,
+        item.attempts,
+        newest=newest,
+        now=now,
+        report_retryable=flag if isinstance(flag, bool) else None,
+    )
     if settled is None:
         return None
     items = BatchItemRepository(session, job.tenant_id)
