@@ -4,6 +4,8 @@
   (`coalesce(parent_product_id, id)`), deduplicated; an archived style is skipped (`archived`);
   one item per style and marketplace, sorted by `(product_id, marketplace)`, so a run always
   walks the same list in the same order (the resume reads which items were sent, never a cursor).
+  `split(products, marketplaces)` is the same walk with the archived styles' items kept apart
+  (Week 1 item 5: the per-row driver writes them as `skipped` rows, so every run reads them).
 - `classify(status, paused, archived)`: what to do with an item's listing. No listing, or one
   still `created` → `generate`; `failed` → `regenerate` (D5); `generating` → `skip:busy`; a
   paused or archived listing, and any other status → `skip:not_draftable`.
@@ -31,10 +33,10 @@ class DraftItem:
     marketplace: str
 
 
-def expand(
+def split(
     products: Iterable[ProductFacts], marketplaces: Sequence[str]
-) -> tuple[list[DraftItem], Counter[str]]:
-    """The run's items, one per style and marketplace, and the skipped counts by reason."""
+) -> tuple[list[DraftItem], list[DraftItem]]:
+    """The run's items and the archived styles' items, each sorted (module docstring)."""
     if not marketplaces:
         raise ValueError("a bulk draft needs at least one marketplace")
     rows = list(products)
@@ -46,14 +48,23 @@ def expand(
         # a variant whose style is not in the read counts as live: the style read is by id
         archived = (style.archived_at is not None) if style is not None else False
         styles[style_id] = styles.get(style_id, False) or archived
-    skipped: Counter[str] = Counter()
     items: list[DraftItem] = []
+    archived_items: list[DraftItem] = []
     for style_id, archived in styles.items():
-        if archived:
-            skipped["archived"] += len(set(marketplaces))
-            continue
-        items.extend(DraftItem(style_id, market) for market in dict.fromkeys(marketplaces))
-    return sorted(items), skipped
+        into = archived_items if archived else items
+        into.extend(DraftItem(style_id, market) for market in dict.fromkeys(marketplaces))
+    return sorted(items), sorted(archived_items)
+
+
+def expand(
+    products: Iterable[ProductFacts], marketplaces: Sequence[str]
+) -> tuple[list[DraftItem], Counter[str]]:
+    """The run's items, one per style and marketplace, and the skipped counts by reason."""
+    items, archived = split(products, marketplaces)
+    skipped: Counter[str] = Counter()
+    if archived:
+        skipped["archived"] += len(archived)
+    return items, skipped
 
 
 def classify(status: str | None, paused: bool, archived: bool) -> Action:

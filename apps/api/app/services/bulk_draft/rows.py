@@ -16,7 +16,8 @@ Pure: no I/O. The driver, the generation terminal hook, the retry sweep and the 
   pause, a key problem) fails it at once.
 - `backoff(attempts)`: `BACKOFF_BASE_S` doubled per try already made, capped at `BACKOFF_CAP_S`.
 - `outcome(...)`: the batch's state read from its rows (no job column can hold it: the driver ends
-  once every row is sent, and rows fail later). A batch with some rows failed is `partial`.
+  once every row is sent, and rows fail later), so it, not a driver job's status, is the run's
+  status. A batch with some rows failed is `partial`; `failed` only when every row failed.
 - `reason_for(code)` and `next_step_for(code)`: the seller-facing reason and next step of a failed
   row; fixed text per code, never a model or marketplace message.
 """
@@ -35,6 +36,27 @@ ROWS_MARKER: Final = "rows"
 """The driver payload key (value `ROWS_VERSION`) that turns per-row state on. A driver job written
 before this code has no marker and runs the v2-2 path unchanged (rollback and forward safe)."""
 ROWS_VERSION: Final = 1
+RETRIES_ONLY: Final = "retries_only"
+"""The driver payload key (True) of a run the reaper's sweep started: it sends only rows whose
+retry time has come, never the rows a stop (the budget, the AI pause) left for the seller."""
+CARRIED_STOP: Final = "carried_stopped_reason"
+"""The driver payload key of a sweep run: the stop of the run before it, reported again while the
+rows that stop left are still unsent."""
+STOP_REASONS: Final = frozenset({"budget", "ai_paused"})
+DRIVER_SKIP_REASONS: Final = frozenset(
+    {
+        "variant_style_taken",
+        "archived",
+        "not_draftable",
+        "busy",
+        "no_category",
+        "no_template",
+        "category_off",
+        "no_permission",
+    }
+)
+"""The driver result's closed `skipped` keys (`BatchDriverOut`). A row's `cancelled` and
+`superseded` ends are on the row only."""
 
 MAX_AUTO_RETRIES: Final = 3
 """DOC:303 "retry with backoff, up to 3 times": 1 try plus 3 automatic retries, each a new job."""
@@ -175,8 +197,8 @@ def outcome(counts: Mapping[str, int], *, driver_live: bool, retry_pending: bool
         return "running"
     if counts.get("queued", 0) > 0:
         return "stopped"  # rows the budget (or the AI pause) left unsent; "retry" sends them
-    failed, drafted = counts.get("failed", 0), counts.get("drafted", 0)
-    if failed and not drafted:
+    failed = counts.get("failed", 0)
+    if failed and failed == sum(counts.values()):
         return "failed"
     if failed:
         return "partial"

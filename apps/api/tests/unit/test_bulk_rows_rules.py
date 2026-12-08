@@ -112,7 +112,10 @@ def _counts(**kw: int) -> dict[str, int]:
         (_counts(queued=1, drafted=2), False, True, "running"),
         (_counts(queued=5, drafted=2), False, False, "stopped"),
         (_counts(drafted=180, failed=20), False, False, "partial"),
-        (_counts(failed=3, skipped=1), False, False, "failed"),
+        # DOC:304: some rows failed is partial, even when no other row was drafted
+        (_counts(failed=3, skipped=1), False, False, "partial"),
+        (_counts(failed=20, skipped=180), False, False, "partial"),
+        (_counts(failed=3), False, False, "failed"),
         (_counts(drafted=3, skipped=2), False, False, "succeeded"),
         (_counts(skipped=2), False, False, "succeeded"),
     ],

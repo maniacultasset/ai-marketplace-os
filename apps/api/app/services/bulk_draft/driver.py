@@ -168,6 +168,11 @@ async def _items(
     ctx: JobContext, payload: dict[str, Any], markets: Sequence[str]
 ) -> tuple[list[DraftItem], Counter[str]]:
     """The run's items, expanded once (a read in a plain tenant unit of work)."""
+    return expand(await _facts(ctx, payload), markets)
+
+
+async def _facts(ctx: JobContext, payload: dict[str, Any]) -> list[ProductFacts]:
+    """The run's products: the import's, or the selection (a plain tenant unit of work)."""
     import_id = _uuid(payload.get("import_id"))
     raw_ids = payload.get("product_ids")
     async with tenant_uow(ctx.tenant_id) as uow:
@@ -179,7 +184,7 @@ async def _items(
             facts = await uow.products.draft_facts_for_ids(ids)
         else:
             raise _failure(ErrorCode.IMPORT_FAILED, WRONG_JOB, ctx)
-    return expand(facts, markets)
+    return facts
 
 
 def _pick(

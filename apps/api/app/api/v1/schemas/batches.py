@@ -187,7 +187,8 @@ class BatchDraftRequest(StrictModel):
 
 class BatchDraftAccepted(WireModel):
     """202 for a bulk draft: the batch and its driver job. Poll `batch_url` at most once per 3 s;
-    the run keeps going after the page closes."""
+    the run keeps going after the page closes. The driver job (`poll_url`) tracks sending only:
+    for a run with per-row state, the run's status is the batch's `items.outcome`."""
 
     batch_id: UUID
     job_id: UUID
@@ -238,10 +239,12 @@ class BatchItemsOut(WireModel):
     """A bulk draft run's rows (runs accepted since Week 1 v1.1; null for an older batch).
 
     `counts` holds every row state: `queued` (not sent yet, or waiting for its retry), `drafting`,
-    `drafted`, `failed` (needs attention: see `failed_items_url`) and `skipped`. `outcome` is the
-    run read from its rows: `running`, `stopped` (rows the daily budget or the AI pause left
-    unsent; retry sends them), `succeeded`, `partial` (some rows failed) or `failed` (every row
-    that was tried failed). `cost_usd` is the AI cost of every try of every row (from
+    `drafted`, `failed` and `skipped` (an archived style, a listing that needs no draft, and so
+    on: the driver's `skipped` says why). `needs_attention` is the failed rows, the ones
+    `failed_items_url` lists. `outcome` is the run's status, read from its rows (the driver job
+    tracks sending only): `running`, `stopped` (rows the daily budget or the AI pause left
+    unsent, in `counts.queued`; retry sends them), `succeeded`, `partial` (some rows failed) or
+    `failed` (every row failed). `cost_usd` is the AI cost of every try of every row (from
     `agent_runs`), `cost_usd_per_drafted` that cost over the drafted rows (null with none)."""
 
     counts: dict[str, int]

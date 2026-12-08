@@ -31,8 +31,13 @@ class _Result:
     def scalar_one(self) -> Any:
         return 0
 
-    def scalars(self) -> list[Any]:
-        return []
+    def scalars(self) -> _Scalars:
+        return _Scalars()
+
+
+class _Scalars(list[Any]):
+    def first(self) -> Any:
+        return None
 
 
 class _Session:
@@ -69,7 +74,15 @@ CALLS: dict[str, tuple[Call, tuple[str, ...]]] = {
     "lock_queued": (lambda r: r.lock_queued([I]), ("batch_items",)),
     "claim": (lambda r: r.claim(I, uuid4(), uuid4()), ("batch_items",)),
     "skip": (lambda r: r.skip(I, "busy", NOW, uuid4()), ("batch_items",)),
-    "for_job": (lambda r: r.for_job(uuid4()), ("batch_items",)),
+    "for_job": (lambda r: r.for_job(uuid4(), uuid4()), ("batch_items",)),
+    "drafting_jobs": (lambda r: r.drafting_jobs(uuid4()), ("batch_items",)),
+    "batch_job_for": (lambda r: r.batch_job_for(uuid4(), uuid4()), ("job_runs",)),
+    "skip_counts": (lambda r: r.skip_counts(uuid4()), ("batch_items",)),
+    "due_retries_only": (lambda r: r.due(uuid4(), NOW, retries_only=True), ("batch_items",)),
+    "add_skipped": (
+        lambda r: r.add_many(uuid4(), [(0, uuid4(), "amazon")], skip_reason="archived", now=NOW),
+        (),
+    ),
     "finish": (
         lambda r: r.finish(
             I,
@@ -161,5 +174,46 @@ async def test_the_sweep_reads_columns_only() -> None:
     session = _Session()
     await due_batches(session, NOW)
     text, _ = _sql(session.executed[0])
-    assert text.startswith("SELECT DISTINCT batch_items.tenant_id, batch_items.batch_id")
+    assert text.startswith("SELECT batch_items.tenant_id, batch_items.batch_id")
     assert "message" not in text and "next_attempt_at <= " in text
+    # the longest-waiting batch first, so a batch past the limit is never starved
+    assert "GROUP BY batch_items.tenant_id, batch_items.batch_id" in text
+    assert "ORDER BY min(batch_items.next_attempt_at)" in text
+
+
+async def test_a_sweep_run_sends_only_rows_whose_retry_time_has_come() -> None:
+    session = _Session()
+    await repo(session).due(uuid4(), NOW, retries_only=True)
+    await repo(session).due(uuid4(), NOW)
+    only, full = (_sql(stmt)[0] for stmt in session.executed)
+    assert "next_attempt_at <= " in only and "next_attempt_at IS NULL" not in only
+    assert "next_attempt_at IS NULL OR" in full
+
+
+async def test_skipped_items_are_written_skipped_with_their_reason_and_time() -> None:
+    session = _Session()
+    await repo(session).add_many(uuid4(), [(5, uuid4(), "amazon")], skip_reason="archived", now=NOW)
+    _text, params = _sql(session.executed[0])
+    assert "skipped" in params.values() and "archived" in params.values()
+    assert NOW in params.values()
+    with pytest.raises(ValueError, match="reason and its time"):
+        await repo(_Session()).add_many(uuid4(), [(0, uuid4(), "amazon")], skip_reason="archived")
+
+
+async def test_the_hook_lookup_is_scoped_to_the_batch() -> None:
+    session = _Session()
+    batch = uuid4()
+    await repo(session).for_job(uuid4(), batch)
+    text, params = _sql(session.executed[0])
+    assert "batch_items.batch_id = " in text and batch in params.values()
+    assert "FOR UPDATE" in text
+
+
+async def test_the_adopt_reads_only_this_batchs_generations() -> None:
+    session = _Session()
+    batch, listing = uuid4(), uuid4()
+    await repo(session).batch_job_for(batch, listing)
+    text, params = _sql(session.executed[0])
+    assert "job_runs.batch_id = " in text and batch in params.values()
+    assert "job_runs.listing_id = " in text and listing in params.values()
+    assert "listing_generate" in params.values()

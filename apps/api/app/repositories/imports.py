@@ -33,6 +33,10 @@ ROW_STATES: Final = ("imported", "failed")
 ROWS_PAGE_MAX: Final = 200
 
 _LOCK: Final = text("SELECT pg_advisory_xact_lock(hashtextextended('bulk_import:' || :t, 0))")
+# the same key as `_LOCK`, without waiting (Week 1 item 5: the reaper's bulk retry sweep)
+_TRY_LOCK: Final = text(
+    "SELECT pg_try_advisory_xact_lock(hashtextextended('bulk_import:' || :t, 0))"
+)
 
 
 class ImportRepository(TenantScopedRepository[Import]):
@@ -46,6 +50,12 @@ class ImportRepository(TenantScopedRepository[Import]):
         """The tenant's import lock, held until the transaction ends (Q10)."""
         self._own_session()
         await self.db.execute(_LOCK, {"t": str(self.tenant_id)})
+
+    async def try_lock_tenant_imports(self) -> bool:
+        """The same lock without waiting: True when it is now held until the transaction ends,
+        False when another transaction holds it."""
+        self._own_session()
+        return bool((await self.db.execute(_TRY_LOCK, {"t": str(self.tenant_id)})).scalar_one())
 
     async def count_live_bulk_imports(self) -> int:
         """The tenant's spreadsheet imports that are `queued` or `running` (PD13): `bulk_import`

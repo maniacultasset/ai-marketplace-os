@@ -414,7 +414,7 @@ FILE_RESPONSES: Final[Mapping[str, tuple[str, str, str]]] = MappingProxyType(
             "The failed rows as CSV (UTF-8, CRLF; a cell starting like a formula gets a `'`).",
             "position,sku,product_id,marketplace,error_code,retryable,reason,next_step,attempts,"
             "cost_usd,listing_id\r\n"
-            "7,KURTA-07,0b1c2d3e-0000-4000-8000-0000000000a7,amazon,GENERATION_FAILED,False,"
+            "7,KURTA-07,0b1c2d3e-0000-4000-8000-0000000000a7,amazon,GENERATION_FAILED,false,"
             "Kuinn could not write a listing from this product's data.,"
             '"Check the product\'s facts and photos, then retry it.",1,0.004100,\r\n',
         ),

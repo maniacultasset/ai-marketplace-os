@@ -514,6 +514,9 @@ def sweep(world: RowWorld, monkeypatch: pytest.MonkeyPatch) -> RowWorld:
         async def lock_tenant_imports(self) -> None:
             return None
 
+        async def try_lock_tenant_imports(self) -> bool:
+            return world.lock_free
+
     monkeypatch.setattr(resume, "ImportRepository", Imports)
     monkeypatch.setattr(resume, "v2_feature_on", lambda *_a: True)
     return world
@@ -685,3 +688,181 @@ async def test_a_failed_sweep_read_is_logged_not_raised(monkeypatch: pytest.Monk
     result = periodic.ReapResult()
     await periodic._resume_bulk_retries(result)
     assert result.bulk_retries == {}
+
+
+# ---- review fixes: reconcile cost, adopt scope, sweep scope, result totals ----
+
+
+def ctx_with(**extra: Any) -> JobContext:
+    return JobContext(uuid.uuid4(), TENANT, JobKind.BULK_IMPORT, "req", {**PAYLOAD, **extra}, 1)
+
+
+async def test_reconcile_reads_job_states_in_one_set_read_and_loads_only_stale_jobs(
+    world: RowWorld,
+) -> None:
+    world.expanded = products(300)
+    await run(world)
+    [stale] = [r for r in world.rows() if r.position == 7]
+    world.end_job(stale.job_run_id, "failed", "GENERATION_FAILED")  # type: ignore[arg-type]
+    world.job_reads = world.live_reads = 0
+    assert await ledger.reconcile(TENANT, BATCH) == 1
+    assert world.live_reads == 1  # 300 job ids, one read
+    assert world.job_reads == 1  # only the stale row's job is loaded
+    assert world.s.rows[stale.id].state == "failed"
+    assert world.states().count("drafting") == 299  # live rows are left to their hooks
+
+
+async def test_reconcile_settles_at_most_its_cap_per_pass_and_the_driver_drains_all(
+    world: RowWorld, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    world.expanded = products(5)
+    await run(world)
+    for row in world.rows():
+        world.end_job(row.job_run_id, "succeeded")  # type: ignore[arg-type]
+    assert await ledger.reconcile(TENANT, BATCH, limit=2) == 2
+    assert world.states().count("drafting") == 3
+    monkeypatch.setattr(ledger, "RECONCILE_CAP", 2)
+    assert await ledger.reconcile_all(TENANT, BATCH) == 3
+    assert world.states() == ["drafted"] * 5
+
+
+async def test_the_adopt_takes_this_batchs_generation_not_a_later_v1_one(
+    world: RowWorld,
+) -> None:
+    from tests.support.bulk_rows_fakes import Job
+
+    world.expanded = products(1)
+    [item] = world.expanded
+    listing = uuid.uuid4()
+    mine = Job(uuid.uuid4(), TENANT, listing, BATCH, "old-image", status="succeeded")
+    v1 = Job(uuid.uuid4(), TENANT, listing, None, "v1-generate", status="running")
+    for job in (mine, v1):
+        world.s.jobs[job.id] = job
+        world.s.order.append(job.id)
+    world.s.listings[(item.product_id, "amazon")] = ListingFacts(
+        listing, "generating", False, False
+    )
+    await run(world)
+    assert not world.sends
+    [row] = world.rows()
+    assert row.job_run_id == mine.id and row.state == "drafted"
+
+
+async def test_the_hook_settles_only_a_row_of_the_jobs_own_batch(world: RowWorld) -> None:
+    world.expanded = products(1)
+    await run(world)
+    [row] = world.rows()
+    job = world.end_job(row.job_run_id, "succeeded")  # type: ignore[arg-type]
+    job.batch_id = uuid.uuid4()  # a job of another batch never settles this row
+    await hooks.on_row_terminal(Session(world), job)  # type: ignore[arg-type]
+    assert world.s.rows[row.id].state == "drafting"
+
+
+async def test_archived_styles_are_skipped_rows_and_every_run_reports_the_same_totals(
+    world: RowWorld,
+) -> None:
+    world.expanded = products(3)
+    world.archived = [products(5)[4]]
+    first = await run(world)
+    assert world.rows()[-1].position == 3 and world.rows()[-1].skip_reason == "archived"
+    assert first.result["skipped"] == {"archived": 1}
+    again = await run(world, attempt=2)  # the worker's retry of the same job
+    assert again.result["skipped"] == {"archived": 1} and again.result["sent"] == 3
+    a, b, c = (r for r in world.rows() if r.state == "drafting")
+    await end(world, a.job_run_id, "failed", "MODEL_UNAVAILABLE")  # type: ignore[arg-type]
+    await end(world, b.job_run_id, "cancelled")  # type: ignore[arg-type]
+    past(world)
+    swept: Any = await run_rows(ctx_with(retries_only=True), OPERATOR, BATCH, ["amazon"])
+    # the cancelled row's reason is on the row only, never in the driver's closed keys
+    assert swept.result["skipped"] == {"archived": 1}
+    assert world.s.rows[c.id].state == "drafting"
+
+
+async def test_a_sweep_run_sends_only_due_retries_and_reports_the_carried_stop(
+    world: RowWorld,
+) -> None:
+    world.expanded = products(3)
+    world.allowances = [(1, None)]
+    first = await run(world)  # the budget lets one row through
+    assert first.result["not_sent"] == 2
+    [sent] = [r for r in world.rows() if r.state == "drafting"]
+    await end(world, sent.job_run_id, "failed", "MODEL_UNAVAILABLE")  # type: ignore[arg-type]
+    past(world)
+    swept: Any = await run_rows(
+        ctx_with(retries_only=True, carried_stopped_reason="budget"), OPERATOR, BATCH, ["amazon"]
+    )
+    assert [g.product_id for g in world.sends[-1][1]] == [sent.product_id]
+    assert world.states().count("queued") == 2  # the stopped rows wait for the seller
+    assert swept.result["not_sent"] == 2 and swept.result["stopped_reason"] == "budget"
+    assert swept.status == "partial"
+    counts = await world.items_repo()(None, TENANT).counts(BATCH)
+    assert counts.unsent == 2
+
+
+async def test_without_unsent_rows_no_stop_is_reported(world: RowWorld) -> None:
+    world.expanded = products(1)
+    await run(world)
+    [row] = world.rows()
+    await end(world, row.job_run_id, "failed", "MODEL_UNAVAILABLE")  # type: ignore[arg-type]
+    past(world)
+    swept: Any = await run_rows(
+        ctx_with(retries_only=True, carried_stopped_reason="budget"), OPERATOR, BATCH, ["amazon"]
+    )
+    assert swept.result["not_sent"] == 0 and swept.result["stopped_reason"] is None
+
+
+async def test_the_sweep_driver_is_retries_only_and_carries_the_last_stop(
+    sweep: RowWorld,
+) -> None:
+    await _one_retry_due(sweep)
+    last = await _with_driver(sweep)
+    last.result_json = {"stopped_reason": "ai_paused", "not_sent": 2}
+    other = uuid.uuid4()
+    last.created_by = other  # retry-failed by another user started the last run
+    assert await resume.resume_due(TENANT, BATCH) == "started"
+    new = sweep.s.jobs[sweep.s.order[-1]]
+    assert new.payload_json["retries_only"] is True
+    assert new.payload_json["carried_stopped_reason"] == "ai_paused"
+    assert new.created_by == other
+
+
+async def test_the_sweep_falls_back_to_the_requester_and_never_waits_for_the_lock(
+    sweep: RowWorld,
+) -> None:
+    row = await _one_retry_due(sweep)
+    last = await _with_driver(sweep)
+    last.created_by = None
+    sweep.lock_free = False
+    assert await resume.resume_due(TENANT, BATCH) == "busy"
+    assert sweep.s.rows[row].next_attempt_at is not None  # tried again next pass
+    sweep.lock_free = True
+    assert await resume.resume_due(TENANT, BATCH) == "started"
+    assert sweep.s.jobs[sweep.s.order[-1]].created_by == USER
+
+
+async def test_retry_failed_does_no_reconcile_work_before_its_checks(retry: RowWorld) -> None:
+    from app.core.errors import LimitError
+
+    retry.expanded = products(1)
+    await run(retry)
+    await _with_driver(retry, status="running")
+    retry.drafting_reads = 0
+    with pytest.raises(LimitError):
+        await resume.accept_retry_failed(OPERATOR, "k", "/p", BATCH, b"")
+    await _with_driver(retry, marker=False)
+    with pytest.raises(ConflictError):
+        await resume.accept_retry_failed(OPERATOR, "k", "/p", BATCH, b"")
+    assert retry.drafting_reads == 0
+
+
+async def test_retry_failed_does_not_carry_a_stop(retry: RowWorld) -> None:
+    retry.expanded = products(1)
+    await run(retry)
+    [row] = retry.rows()
+    await end(retry, row.job_run_id, "failed", "GENERATION_FAILED")  # type: ignore[arg-type]
+    last = await _with_driver(retry)
+    last.result_json = {"stopped_reason": "budget"}
+    await resume.accept_retry_failed(OPERATOR, "k", "/p", BATCH, b"")
+    new = retry.s.jobs[retry.s.order[-1]]
+    assert "retries_only" not in new.payload_json
+    assert "carried_stopped_reason" not in new.payload_json

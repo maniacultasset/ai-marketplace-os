@@ -55,7 +55,8 @@ async def test_claim_finish_and_the_fences(jobs_db: JobWorld) -> None:
         first, second = await items.for_batch(batch)
         assert await items.claim(first.id, job, listing)
         assert not await items.claim(first.id, job, listing)  # no longer queued
-        assert (await items.for_job(job)) is not None
+        assert (await items.for_job(job, batch)) is not None
+        assert await items.for_job(job, uuid.uuid4()) is None  # another batch's lookup
         assert not await items.finish(first.id, other_job, state="drafted", now=NOW,
                                       cost_usd=Decimal(0))  # fmt: skip
         assert await items.finish(first.id, job, state="drafted", now=NOW,
@@ -138,3 +139,37 @@ async def test_a_large_insert_is_chunked_and_idempotent(jobs_db: JobWorld) -> No
         # a shifted expansion (another product at position 0) conflicts on the position: ignored
         assert await items.add_many(batch, [(0, extra, "amazon")]) == 0
         assert (await items.counts(batch)).total == n
+
+
+async def test_skipped_inserts_and_the_reconcile_and_adopt_reads(jobs_db: JobWorld) -> None:
+    """The review-fix reads against the real schema: an archived item is written `skipped` (the
+    0046 CHECKs pass), the skip counts, the drafting rows' jobs, and the adopt's batch-only
+    job read (a generation of another origin on the same listing is never taken)."""
+    tenant, batch, products = setup(jobs_db, 3)
+    listing = f.listing(jobs_db.conn, tenant, products[0])
+    other_origin = insert_job(
+        jobs_db.conn, tenant, kind="listing_generate", entity_type="listing",
+        entity_id=listing, listing_id=listing, status="cancelled", finished_at=NOW,
+    )  # fmt: skip
+    job = generate_job(jobs_db, tenant, batch, listing)
+    async with tenant_uow(tenant) as uow:
+        items = BatchItemRepository(uow.session, tenant)
+        assert await items.add_many(batch, [(0, products[0], "amazon"), (1, products[1], "amazon")])
+        assert (
+            await items.add_many(
+                batch, [(2, products[2], "amazon")], skip_reason="archived", now=NOW
+            )
+            == 1
+        )
+        assert await items.skip_counts(batch) == {"archived": 1}
+        first, _second, archived = await items.for_batch(batch)
+        assert (archived.state, archived.skip_reason) == ("skipped", "archived")
+        assert archived.finished_at is not None
+        assert await items.batch_job_for(batch, listing) == job
+        assert await items.batch_job_for(uuid.uuid4(), listing) is None
+        assert other_origin != job
+        assert await items.claim(first.id, job, listing)
+        assert await items.drafting_jobs(batch) == [(first.id, job)]
+        assert await uow.job_runs.live_among([job]) == {job}
+        counts = await items.counts(batch)
+        assert (counts.unsent, counts.retry_pending) == (1, False)

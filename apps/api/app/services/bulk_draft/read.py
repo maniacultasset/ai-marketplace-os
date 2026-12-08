@@ -4,11 +4,17 @@
 foreign one is `NotFoundError`, one answer for both), its jobs counted by state (a waiting
 generation as `waiting`, every key of `COUNT_STATES` present), and its bulk draft driver (the
 newest `import_draft` job on the batch) with the counts of its `result_json`. Any batch kind
-reads; `driver` is None for a batch without one. It writes nothing.
+reads; `driver` is None for a batch without one.
 
 Week 1 item 5 (DOC:302-305): `items` is the run's per-row state from `batch_items` (counts by
 state, the outcome `rows.outcome` reads from them, the summed cost and the cost per drafted
 row), None for a batch with no rows (made before per-row state: its job counts stand alone).
+`items.outcome` is the run's status; the driver job tracks sending only. The read writes one
+thing: when rows are `drafting` while nothing of the batch is live (no driver, no generation
+queued, waiting or running), those rows' hooks did not settle them (a failed hook, an older
+image), so it settles them from `job_runs` first (`ledger.reconcile`, one capped pass in its own
+transaction; design V2-0046 rollback step 3) and reads again. A failed repair is logged and the
+read answers as it stands.
 `failed_page` and `failed_csv` are the failed-rows report (`batches_failed_items`, and its CSV
 download): each failed row with its SKU, reason, next step, tries and cost, in position order.
 A missing or foreign batch is `NotFoundError` for both; a page cursor that names no row of the
@@ -27,12 +33,14 @@ from typing import Any, Final
 from mkos_schemas.codes import ErrorCode
 
 from app.core.errors import InputError, NotFoundError
+from app.core.logging import get_logger
 from app.core.rbac import Principal
 from app.repositories.batch_items import BatchItemRepository, ItemCounts
 from app.repositories.jobs import DRAFT_ENTITY
 from app.repositories.uow import tenant_uow
 from app.services.bulk_draft import rows
 
+log = get_logger(__name__)
 COUNT_STATES: Final[tuple[str, ...]] = (
     "waiting",
     "queued",
@@ -43,20 +51,10 @@ COUNT_STATES: Final[tuple[str, ...]] = (
     "cancelled",
     "dead_letter",
 )
-SKIP_REASONS: Final = frozenset(
-    {
-        "variant_style_taken",
-        "archived",
-        "not_draftable",
-        "busy",
-        "no_category",
-        "no_template",
-        "category_off",
-        "no_permission",
-    }
-)
-STOP_REASONS: Final = frozenset({"budget", "ai_paused"})
+SKIP_REASONS: Final = rows.DRIVER_SKIP_REASONS
+STOP_REASONS: Final = rows.STOP_REASONS
 LIVE_DRIVER: Final = frozenset({"queued", "running"})
+LIVE_JOB_COUNTS: Final = ("waiting", "queued", "running")
 API_V1: Final = "/api/v1"
 CSV_PAGE: Final = 1000
 CSV_MAX_ROWS: Final = 20_000  # a generate batch holds at most 20,000 rows (0045, 0046)
@@ -127,7 +125,35 @@ def items_view(
     }
 
 
+def stale_rows(item_counts: ItemCounts, job_counts: dict[str, int], driver_live: bool) -> bool:
+    """Rows read `drafting` while nothing of the batch is live: no hook will settle them."""
+    live_jobs = sum(job_counts.get(state, 0) for state in LIVE_JOB_COUNTS)
+    return item_counts.by_state.get("drafting", 0) > 0 and not driver_live and live_jobs == 0
+
+
 async def read_batch(principal: Principal, batch_id: uuid.UUID) -> dict[str, Any]:
+    """The batch read (module docstring), with the stale-row repair."""
+    body, stale = await _read_batch(principal, batch_id)
+    if not stale:
+        return body
+    from app.services.bulk_draft.ledger import reconcile
+
+    try:
+        moved = await reconcile(principal.tenant_id, batch_id)
+    except Exception as exc:  # the read still answers; the next read or run tries again
+        log.warning(
+            "bulk_draft.read_reconcile_failed",
+            batch_id=str(batch_id),
+            error_class=type(exc).__name__,
+        )
+        return body
+    if not moved:
+        return body
+    body, _stale = await _read_batch(principal, batch_id)
+    return body
+
+
+async def _read_batch(principal: Principal, batch_id: uuid.UUID) -> tuple[dict[str, Any], bool]:
     async with tenant_uow(principal.tenant_id) as uow:
         batch = await uow.batches.get_by_id(batch_id)
         if batch is None:
@@ -136,9 +162,9 @@ async def read_batch(principal: Principal, batch_id: uuid.UUID) -> dict[str, Any
         job = await uow.job_runs.latest_for_entity(DRAFT_ENTITY, batch_id)
         driver = None if job is None else driver_view(job)
         item_counts = await BatchItemRepository(uow.session, principal.tenant_id).counts(batch_id)
-        items = items_view(
-            batch_id, item_counts, driver_live=job is not None and job.status in LIVE_DRIVER
-        )
+        driver_live = job is not None and job.status in LIVE_DRIVER
+        items = items_view(batch_id, item_counts, driver_live=driver_live)
+    stale = stale_rows(item_counts, counts, driver_live)
     return {
         "batch_id": batch.id,
         "kind": batch.kind,
@@ -148,7 +174,7 @@ async def read_batch(principal: Principal, batch_id: uuid.UUID) -> dict[str, Any
         "driver": driver,
         "items": items,
         "created_at": batch.created_at,
-    }
+    }, stale
 
 
 @dataclass(frozen=True, slots=True)
@@ -205,7 +231,9 @@ async def failed_page(
 
 def _cell(value: object) -> str:
     """A CSV cell a spreadsheet never runs as a formula (a leading `=`, `+`, `-`, `@`, tab or
-    CR gets a `'`)."""
+    CR gets a `'`); a boolean is `true` or `false`, as in the JSON page."""
+    if isinstance(value, bool):
+        return "true" if value else "false"
     text = "" if value is None else str(value)
     return f"'{text}" if text.startswith(_FORMULA_START) else text
 

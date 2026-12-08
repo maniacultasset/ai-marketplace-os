@@ -132,6 +132,70 @@ async def test_batches_get_reads_the_rows_outcome_and_cost(
     assert items["failed_items_url"] == f"/api/v1/batches/{batch_id}/failed-items"
 
 
+def generate_job(jw: JobWorld, batch_id: uuid.UUID, listing: uuid.UUID, *, ended: bool) -> Any:
+    tenant = jw.tenant("acme")
+    job = insert_job(
+        jw.conn, tenant, kind="listing_generate", entity_type="listing", entity_id=listing,
+        listing_id=listing, batch_id=batch_id,
+    )  # fmt: skip
+    if ended:
+        jw.conn.execute(
+            "UPDATE job_runs SET status = 'running', attempt = 1, started_at = now(), "
+            "lease_expires_at = now() + interval '5 minutes' WHERE id = %s",
+            [job],
+        )
+        jw.conn.execute(
+            "UPDATE job_runs SET status = 'succeeded', lease_expires_at = NULL, "
+            "finished_at = now() WHERE id = %s",
+            [job],
+        )
+    return job
+
+
+async def test_batches_get_settles_rows_whose_jobs_ended_without_their_hook(
+    imports_db: JobWorld, api: httpx.AsyncClient, draft_on: None
+) -> None:
+    """Design V2-0046 rollback step 3: rows left `drafting` after their generations ended (a
+    failed hook, an older image) are settled from job_runs before the batch is reported."""
+    tenant = imports_db.tenant("acme")
+    batch_id = run_with_rows(imports_db, failed=1, drafted=0)
+    product = f.product(imports_db.conn, tenant)
+    listing = f.listing(imports_db.conn, tenant, product)
+    job = generate_job(imports_db, batch_id, listing, ended=True)
+    f.batch_item(
+        imports_db.conn, tenant, batch_id, product, position=1, state="drafting", attempts=1,
+        job_run_id=job, listing_id=listing,
+    )  # fmt: skip
+    # a row whose job was pruned: nothing tells how it ended, so it fails closed
+    f.batch_item(
+        imports_db.conn, tenant, batch_id, f.product(imports_db.conn, tenant), position=2,
+        state="drafting", attempts=1, job_run_id=uuid.uuid4(),
+    )  # fmt: skip
+    response = await api.get(base(batch_id), headers=read_headers(imports_db))
+    assert response.status_code == 200, response.text
+    items = response.json()["items"]
+    assert items["counts"] == {"queued": 0, "drafting": 0, "drafted": 1, "failed": 2, "skipped": 0}
+    assert items["outcome"] == "partial"
+
+
+async def test_batches_get_leaves_rows_alone_while_a_generation_is_live(
+    imports_db: JobWorld, api: httpx.AsyncClient, draft_on: None
+) -> None:
+    tenant = imports_db.tenant("acme")
+    batch_id = run_with_rows(imports_db, failed=0, drafted=1)
+    product = f.product(imports_db.conn, tenant)
+    listing = f.listing(imports_db.conn, tenant, product)
+    generate_job(imports_db, batch_id, listing, ended=False)  # still queued
+    f.batch_item(
+        imports_db.conn, tenant, batch_id, f.product(imports_db.conn, tenant), position=1,
+        state="drafting", attempts=1, job_run_id=uuid.uuid4(),
+    )  # fmt: skip
+    response = await api.get(base(batch_id), headers=read_headers(imports_db))
+    assert response.status_code == 200, response.text
+    items = response.json()["items"]
+    assert (items["counts"]["drafting"], items["outcome"]) == (1, "running")
+
+
 async def test_an_older_batch_reads_no_rows(
     imports_db: JobWorld, api: httpx.AsyncClient, draft_on: None
 ) -> None:
@@ -250,6 +314,7 @@ async def test_batches_failed_items_csv_success(
     assert rows[0][:5] == ["position", "sku", "product_id", "marketplace", "error_code"]
     assert [r[0] for r in rows[1:]] == ["1", "2"]
     assert rows[1][1] == "'=CMD-acme-0"  # a formula-looking SKU is never run by a spreadsheet
+    assert rows[1][rows[0].index("retryable")] == "false"
 
 
 @pytest.mark.endpoint("batches_failed_items_csv", case="validation")

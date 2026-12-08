@@ -3,7 +3,12 @@ and the stub pipeline, the worker run in-process through the real wrapper.
 
 - Every item gets a `batch_items` row; each generation's end settles its row (drafted, with its
   `agent_runs` cost); the batch reads `succeeded`.
-- A worker killed mid-run resumes from the first unfinished row: no row is sent twice.
+- A worker killed mid-run resumes from the first unfinished row: no row is sent twice. A driver
+  whose worker died (its lease expired) is requeued by the reaper and resumes after the rows
+  already drafted, never sending one of them again.
+- A generation whose worker died is dead-lettered by the reaper as `JOB_TIMEOUT`; its row goes
+  back to `queued` with a backoff that grows per try, and the reaper's own sweep starts a
+  retries-only driver that sends it as a new job.
 - A forced temporary failure retries with backoff as new jobs (1 try + 3 retries, each its own
   `listing_generate` job through the reaper's sweep), then dead-letters the row with its reason;
   a forced permanent failure fails at once; the batch ends `partial`; "retry failed only" sends
@@ -163,6 +168,11 @@ async def test_rows_follow_each_generation_to_drafted(
     found = rows(imports_db, batch_id)
     assert [r["position"] for r in found] == [0, 1, 2, 3, 4]
     assert {r["state"] for r in found} == {"drafting"} and {r["attempts"] for r in found} == {1}
+    from . import factories as f
+
+    for r in found:  # the stub's calls are free: one priced call per job, so the sum is real
+        f.agent_run(imports_db.conn, imports_db.tenant("acme"), job_id=r["job_run_id"],
+                    cost_usd="0.001000")  # fmt: skip
     await run_until_idle(imports_db, batch_id)
     found = rows(imports_db, batch_id)
     assert {r["state"] for r in found} == {"drafted"}
@@ -170,7 +180,7 @@ async def test_rows_follow_each_generation_to_drafted(
     spent = imports_db.conn.execute(
         "SELECT coalesce(sum(cost_usd), 0) FROM agent_runs WHERE job_id = ANY(%s)", [jobs]
     ).fetchone()
-    assert spent is not None
+    assert spent is not None and spent[0] >= Decimal("0.005")
     assert sum((r["cost_usd"] for r in found), Decimal(0)) == spent[0]
     items = (await batch_read(api, imports_db, batch_id))["items"]
     assert items["outcome"] == "succeeded" and items["counts"]["drafted"] == 5
@@ -208,6 +218,114 @@ async def test_a_killed_worker_resumes_from_the_first_unfinished_row(
         [batch_id],
     ).fetchone()
     assert counted == (250, 250)
+
+
+async def test_a_driver_whose_worker_died_is_reaped_and_resumes_past_drafted_rows(
+    imports_db: JobWorld, api: httpx.AsyncClient, draft_on: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from app.workers.periodic import reap_once
+
+    from .jobs_support import claim_job
+
+    tenant = imports_db.tenant("acme")
+    import_id = await imported(imports_db, api, n=250)
+    batch_id, job_id = await start(imports_db, api, import_id)
+    calls = 0
+    real = generation.request_generation
+
+    async def killed_on_the_second_chunk(*args: Any, **kwargs: Any) -> Any:
+        nonlocal calls
+        calls += 1
+        if calls == 2:
+            raise ConnectionError("the worker was killed")
+        return await real(*args, **kwargs)
+
+    # the body runs outside the wrapper, as a worker that dies mid-chunk leaves it: the row
+    # still `running` on attempt 1, the second chunk rolled back
+    monkeypatch.setattr(driver, "request_generation", killed_on_the_second_chunk)
+    claim_job(imports_db.conn, job_id)
+    payload = dict(job_row(imports_db.conn, job_id)["payload_json"])
+    ctx = JobContext(job_id, tenant, JobKind.BULK_IMPORT, "req-killed", payload, 1)
+    with pytest.raises(RetryableJobError):
+        await driver.run_draft(ctx)
+    monkeypatch.setattr(driver, "request_generation", real)
+    await run_until_idle(imports_db, batch_id)  # the first chunk drafts meanwhile
+    assert [r["state"] for r in rows(imports_db, batch_id)] == ["drafted"] * 100 + ["queued"] * 150
+    imports_db.conn.execute(
+        "UPDATE job_runs SET lease_expires_at = now() - interval '1 second' WHERE id = %s",
+        [job_id],
+    )
+    reaped = await reap_once()
+    assert job_id in reaped.requeued
+    assert job_row(imports_db.conn, job_id)["status"] == "queued"
+    await run(job_id)
+    assert job_row(imports_db.conn, job_id)["status"] == "succeeded"
+    found = rows(imports_db, batch_id)
+    assert [r["state"] for r in found[:100]] == ["drafted"] * 100
+    assert {r["state"] for r in found[100:]} == {"drafting"}
+    assert {r["attempts"] for r in found} == {1}
+    per_listing = imports_db.conn.execute(
+        "SELECT listing_id, count(*) FROM job_runs WHERE batch_id = %s "
+        "AND kind = 'listing_generate' GROUP BY listing_id",
+        [batch_id],
+    ).fetchall()
+    assert len(per_listing) == 250 and {n for _l, n in per_listing} == {1}
+    resumed_first = imports_db.conn.execute(
+        "SELECT listing_id FROM job_runs WHERE batch_id = %s AND kind = 'listing_generate' "
+        "ORDER BY queued_at, id OFFSET 100 LIMIT 1",
+        [batch_id],
+    ).fetchone()
+    assert resumed_first is not None and resumed_first[0] == found[100]["listing_id"]
+
+
+async def test_a_reaped_generation_is_retried_by_the_reapers_own_sweep(
+    imports_db: JobWorld, api: httpx.AsyncClient, draft_on: None
+) -> None:
+    from app.workers.periodic import reap_once
+
+    import_id = await imported(imports_db, api, n=1)
+    batch_id, job_id = await start(imports_db, api, import_id)
+    await run(job_id)
+    waits: list[timedelta] = []
+    for tries in (1, 2):
+        [row] = rows(imports_db, batch_id)
+        assert (row["state"], row["attempts"]) == ("drafting", tries)
+        # the generation's worker died: its lease expired with no attempt left (max 1)
+        imports_db.conn.execute(
+            "UPDATE job_runs SET status = 'running', attempt = 1, started_at = now(), "
+            "lease_expires_at = now() - interval '1 second' WHERE id = %s",
+            [row["job_run_id"]],
+        )
+        reaped_at = datetime.now(UTC)
+        result = await reap_once()
+        assert row["job_run_id"] in result.dead_lettered
+        [row] = rows(imports_db, batch_id)
+        assert (row["state"], row["error_code"], row["retryable"]) == (
+            "queued", "JOB_TIMEOUT", True,
+        )  # fmt: skip
+        waits.append(row["next_attempt_at"] - reaped_at)
+        before = drivers(imports_db, batch_id)
+        assert "started" not in (await reap_once()).bulk_retries  # not due yet
+        assert drivers(imports_db, batch_id) == before
+        due_now(imports_db, batch_id)
+        assert (await reap_once()).bulk_retries.get("started") == 1
+        swept = drivers(imports_db, batch_id)[-1]
+        assert swept not in before
+        assert job_row(imports_db.conn, swept)["payload_json"]["retries_only"] is True
+        await run(swept)
+    # the backoff grows per try (60 s, then 120 s)
+    assert timedelta(seconds=50) < waits[0] <= timedelta(seconds=61)
+    assert timedelta(seconds=110) < waits[1] <= timedelta(seconds=121)
+    [row] = rows(imports_db, batch_id)
+    assert (row["state"], row["attempts"]) == ("drafting", 3)
+    jobs = imports_db.conn.execute(
+        "SELECT count(*) FROM job_runs WHERE batch_id = %s AND kind = 'listing_generate'",
+        [batch_id],
+    ).fetchone()
+    assert jobs == (3,)  # each try its own job
+    await run_until_idle(imports_db, batch_id)
+    [row] = rows(imports_db, batch_id)
+    assert row["state"] == "drafted"
 
 
 # ---- retries, dead letter, partial, retry failed only ----
@@ -286,6 +404,9 @@ async def test_a_permanent_failure_fails_at_once_and_the_run_is_partial(
     assert row["next_step"] and row["reason"]
     items = (await batch_read(api, imports_db, batch_id))["items"]
     assert (items["outcome"], items["counts"]["failed"]) == ("partial", 1)
+    # the run's status is items.outcome; the driver job tracks sending only, and it ended
+    # (every row sent) before the generation failed
+    assert job_row(imports_db.conn, job_id)["status"] == "succeeded"
 
 
 # ---- rollback / forward compatibility ----

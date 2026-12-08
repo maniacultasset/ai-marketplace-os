@@ -29,7 +29,8 @@ T = datetime(2026, 12, 8, 10, tzinfo=UTC)
 def counts(cost: str = "0", pending: bool = False, **by: Any) -> ItemCounts:
     base = dict.fromkeys(("queued", "drafting", "drafted", "failed", "skipped"), 0)
     base.update(by)
-    return ItemCounts(by_state=base, cost_usd=Decimal(cost), retry_pending=pending)
+    waiting = base["queued"] if pending else 0
+    return ItemCounts(by_state=base, cost_usd=Decimal(cost), retry_waiting=waiting)
 
 
 def test_a_batch_with_no_rows_has_no_summary() -> None:
@@ -62,6 +63,9 @@ def test_no_drafted_row_has_no_cost_per_drafted() -> None:
         (False, True, {"queued": 1, "drafted": 1}, "running"),
         (False, False, {"queued": 1, "drafted": 1}, "stopped"),
         (False, False, {"drafted": 2, "skipped": 1}, "succeeded"),
+        # some rows failed while others were skipped (already drafted): partial, not failed
+        (False, False, {"failed": 20, "skipped": 180}, "partial"),
+        (False, False, {"failed": 3}, "failed"),
     ],
 )
 def test_the_summary_outcome(live: bool, pending: bool, by: dict[str, Any], expected: str) -> None:
@@ -114,6 +118,8 @@ def test_a_failed_row_reads_its_reason_and_next_step() -> None:
         ("KURTA-1", "KURTA-1"),
         (None, ""),
         (7, "7"),
+        (True, "true"),
+        (False, "false"),
     ],
 )
 def test_csv_cells_are_formula_safe(value: object, cell: str) -> None:
@@ -183,4 +189,85 @@ async def test_the_csv_holds_every_failed_row(
     assert tuple(parsed[0]) == read.CSV_HEADER
     assert [r[0] for r in parsed[1:]] == ["0", "1", "2", "3", "4"]
     assert parsed[1][1] == "'=X"
+    assert parsed[1][read.CSV_HEADER.index("retryable")] == "false"
     assert world["items"].calls == 3
+
+
+def test_unsent_rows_are_queued_rows_without_a_retry_time() -> None:
+    c = ItemCounts(
+        by_state={"queued": 5, "drafting": 0, "drafted": 1, "failed": 0, "skipped": 0},
+        cost_usd=Decimal(0),
+        retry_waiting=2,
+    )
+    assert c.unsent == 3 and c.retry_pending
+
+
+# ---- the stale-row repair on the batch read (design V2-0046 rollback step 3) ----
+
+
+@pytest.mark.parametrize(
+    ("drafting", "driver_live", "jobs", "expected"),
+    [
+        (2, False, {}, True),
+        (2, False, {"succeeded": 4, "failed": 1}, True),
+        (0, False, {}, False),
+        (2, True, {}, False),
+        (2, False, {"running": 1}, False),
+        (2, False, {"waiting": 1}, False),
+        (2, False, {"queued": 1}, False),
+    ],
+)
+def test_rows_are_stale_only_when_nothing_of_the_batch_is_live(
+    drafting: int, driver_live: bool, jobs: dict[str, int], expected: bool
+) -> None:
+    assert read.stale_rows(counts(drafting=drafting), jobs, driver_live) is expected
+
+
+class Reads:
+    """`_read_batch` on a script: each call answers the next (body, stale) pair."""
+
+    def __init__(self, answers: list[tuple[dict[str, Any], bool]]) -> None:
+        self.answers, self.calls = answers, 0
+
+    async def __call__(self, principal: Any, batch_id: Any) -> tuple[dict[str, Any], bool]:
+        self.calls += 1
+        return self.answers.pop(0)
+
+
+async def test_a_stale_read_reconciles_then_reads_again(monkeypatch: pytest.MonkeyPatch) -> None:
+    from app.services.bulk_draft import ledger
+
+    reads = Reads([({"v": 1}, True), ({"v": 2}, False)])
+    seen: list[Any] = []
+
+    async def reconcile(tenant: Any, batch: Any) -> int:
+        seen.append((tenant, batch))
+        return 2
+
+    monkeypatch.setattr(read, "_read_batch", reads)
+    monkeypatch.setattr(ledger, "reconcile", reconcile)
+    assert await read.read_batch(OPERATOR, BATCH) == {"v": 2}
+    assert seen == [(TENANT, BATCH)] and reads.calls == 2
+
+
+async def test_a_fresh_read_never_reconciles(monkeypatch: pytest.MonkeyPatch) -> None:
+    from app.services.bulk_draft import ledger
+
+    async def reconcile(tenant: Any, batch: Any) -> int:
+        raise AssertionError("no repair on a fresh read")
+
+    monkeypatch.setattr(read, "_read_batch", Reads([({"v": 1}, False)]))
+    monkeypatch.setattr(ledger, "reconcile", reconcile)
+    assert await read.read_batch(OPERATOR, BATCH) == {"v": 1}
+
+
+async def test_a_failed_repair_still_answers_the_read(monkeypatch: pytest.MonkeyPatch) -> None:
+    from app.services.bulk_draft import ledger
+
+    async def reconcile(tenant: Any, batch: Any) -> int:
+        raise OSError("lock timeout")
+
+    reads = Reads([({"v": 1}, True)])
+    monkeypatch.setattr(read, "_read_batch", reads)
+    monkeypatch.setattr(ledger, "reconcile", reconcile)
+    assert await read.read_batch(OPERATOR, BATCH) == {"v": 1} and reads.calls == 1

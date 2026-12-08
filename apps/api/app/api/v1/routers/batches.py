@@ -22,7 +22,7 @@ from app.api.pagination import PageInfo, PageParams, encode_cursor
 from app.api.v1.admission import admission_error
 from app.api.v1.deps import IdempotencyKey, get_current_principal
 from app.api.v1.schemas.batches import BatchDraftAccepted, BatchEnvelope, FailedItemPage
-from app.api.v1.surface import OPS, route
+from app.api.v1.surface import FILE_RESPONSES, OPS, route
 from app.core.config import get_settings
 from app.core.flags import v2_feature_on
 from app.core.rbac import Principal
@@ -31,7 +31,8 @@ from app.services.bulk_draft import read, resume
 
 router = APIRouter()
 CurrentPrincipal = Annotated[Principal, Depends(get_current_principal)]
-CSV_MEDIA_TYPE = "text/csv; charset=utf-8"
+# the spec's media type; Starlette adds `; charset=utf-8` to a `text/*` answer
+CSV_MEDIA_TYPE = FILE_RESPONSES["batches_failed_items_csv"][0]
 
 
 def _switch(principal: Principal, op_id: str) -> None:

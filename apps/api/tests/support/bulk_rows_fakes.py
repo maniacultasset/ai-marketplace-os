@@ -83,6 +83,7 @@ class Job:
     created_by: uuid.UUID | None = USER
     entity_id: uuid.UUID | None = None
     error_report_json: dict[str, Any] | None = None
+    result_json: dict[str, Any] | None = None
 
 
 @dataclass
@@ -106,7 +107,12 @@ class RowWorld:
         self.calls = 0
         self.fence = True
         self.rollbacks = 0
+        self.job_reads = 0
+        self.live_reads = 0
+        self.drafting_reads = 0
         self.expanded: list[DraftItem] = []
+        self.archived: list[DraftItem] = []
+        self.lock_free = True  # the tenant import lock (the sweep's try)
 
     # ---- helpers ----
 
@@ -155,25 +161,40 @@ class RowWorld:
                 return any(r.batch_id == batch_id for r in world.s.rows.values())
 
             async def add_many(
-                self, batch_id: uuid.UUID, items: Sequence[tuple[int, uuid.UUID, str]]
+                self,
+                batch_id: uuid.UUID,
+                items: Sequence[tuple[int, uuid.UUID, str]],
+                *,
+                skip_reason: str | None = None,
+                now: datetime | None = None,
             ) -> int:
+                assert (skip_reason is None) == (now is None)
                 taken = {(r.product_id, r.marketplace) for r in world.s.rows.values()}
+                positions = {r.position for r in world.s.rows.values()}
                 n = 0
                 for pos, product, market in items:
-                    if (product, market) in taken:
+                    if (product, market) in taken or pos in positions:
                         continue
                     row = Row(uuid.uuid4(), batch_id, pos, product, market)
+                    if skip_reason is not None:
+                        row.state, row.skip_reason, row.finished_at = "skipped", skip_reason, now
                     world.s.rows[row.id] = row
                     n += 1
                 return n
 
-            async def due(self, batch_id: uuid.UUID, now: datetime) -> list[Row]:
+            async def due(
+                self, batch_id: uuid.UUID, now: datetime, *, retries_only: bool = False
+            ) -> list[Row]:
                 return [
                     copy.copy(r)
                     for r in world.rows()
                     if r.batch_id == batch_id
                     and r.state == "queued"
-                    and (r.next_attempt_at is None or r.next_attempt_at <= now)
+                    and (
+                        (r.next_attempt_at is not None and r.next_attempt_at <= now)
+                        if retries_only
+                        else (r.next_attempt_at is None or r.next_attempt_at <= now)
+                    )
                 ]
 
             async def lock_queued(self, ids: Sequence[uuid.UUID]) -> dict[uuid.UUID, Row]:
@@ -215,11 +236,42 @@ class RowWorld:
                         n += 1
                 return n
 
-            async def for_job(self, job_id: uuid.UUID) -> Row | None:
-                for row in world.s.rows.values():
-                    if row.job_run_id == job_id and row.state == "drafting":
+            async def for_job(self, job_id: uuid.UUID, batch_id: uuid.UUID | None) -> Row | None:
+                for row in world.rows():
+                    if (
+                        row.job_run_id == job_id
+                        and row.batch_id == batch_id
+                        and row.state == "drafting"
+                    ):
                         return copy.copy(row)
                 return None
+
+            async def drafting_jobs(self, batch_id: uuid.UUID) -> list[tuple[uuid.UUID, Any]]:
+                world.drafting_reads += 1
+                return [
+                    (r.id, r.job_run_id)
+                    for r in world.rows()
+                    if r.batch_id == batch_id and r.state == "drafting" and r.job_run_id
+                ]
+
+            async def batch_job_for(
+                self, batch_id: uuid.UUID, listing_id: uuid.UUID
+            ) -> uuid.UUID | None:
+                found = [
+                    i
+                    for i in world.s.order
+                    if world.s.jobs[i].batch_id == batch_id
+                    and world.s.jobs[i].listing_id == listing_id
+                    and world.s.jobs[i].kind == "listing_generate"
+                ]
+                return found[-1] if found else None
+
+            async def skip_counts(self, batch_id: uuid.UUID) -> dict[str, int]:
+                out: dict[str, int] = {}
+                for r in world.rows():
+                    if r.batch_id == batch_id and r.state == "skipped" and r.skip_reason:
+                        out[r.skip_reason] = out.get(r.skip_reason, 0) + 1
+                return out
 
             async def finish(self, item_id: uuid.UUID, job_id: uuid.UUID, **kw: Any) -> bool:
                 row = world.s.rows[item_id]
@@ -257,8 +309,10 @@ class RowWorld:
                 return ItemCounts(
                     by_state=by,
                     cost_usd=sum((r.cost_usd for r in world.s.rows.values()), Decimal(0)),
-                    retry_pending=any(
-                        r.state == "queued" and r.next_attempt_at for r in world.s.rows.values()
+                    retry_waiting=sum(
+                        1
+                        for r in world.s.rows.values()
+                        if r.state == "queued" and r.next_attempt_at is not None
                     ),
                 )
 
@@ -283,7 +337,16 @@ class RowWorld:
                 return world.fence
 
             async def get_by_id(self, job_id: uuid.UUID) -> Job | None:
+                world.job_reads += 1
                 return world.s.jobs.get(job_id)
+
+            async def live_among(self, ids: Sequence[uuid.UUID]) -> set[uuid.UUID]:
+                world.live_reads += 1
+                return {
+                    i
+                    for i in ids
+                    if i in world.s.jobs and world.s.jobs[i].status in ("queued", "running")
+                }
 
             async def latest_for_entity(self, entity_type: str, entity_id: uuid.UUID) -> Any:
                 drivers = [
@@ -382,6 +445,9 @@ class RowWorld:
 
             return list(world.expanded), Counter()
 
+        async def run_expand(ctx: Any, payload: Any, markets: Any) -> Any:
+            return list(world.expanded), list(world.archived)
+
         monkeypatch.setattr(draft_budget, "chunk_allowance", chunk_allowance)
         for module in (ledger, hooks, driver, resume):
             if hasattr(module, "tenant_uow"):
@@ -391,6 +457,7 @@ class RowWorld:
         monkeypatch.setattr(driver, "request_generation", request_generation)
         monkeypatch.setattr(driver, "promote", promote)
         monkeypatch.setattr(driver, "_items", run_items)
+        monkeypatch.setattr(ledger, "_expand", run_expand)
 
         class Listings:
             def __init__(self, session: Any, tenant: Any) -> None:

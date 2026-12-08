@@ -82,8 +82,10 @@ async def test_another_tenant_reads_and_moves_nothing(
         assert not await items.has_items(batch)
         assert await items.due(batch, now) == []
         assert await items.lock_queued([waiting]) == {}
-        assert await items.for_job(job) is None
+        assert await items.for_job(job, batch) is None
         assert await items.drafting(batch) == []
+        assert await items.drafting_jobs(batch) == []
+        assert await items.skip_counts(batch) == {}
         assert await items.failed_rows(batch) == []
         assert await items.position_of(batch, failed) is None
         assert (await items.counts(batch)).total == 0
@@ -94,6 +96,19 @@ async def test_another_tenant_reads_and_moves_nothing(
         assert await items.requeue_failed(batch) == 0
         assert await items.park(batch) == 0
     assert snapshot(conn, batch) == before
+    # the positive control: the same calls under A's unit of work do see A's rows
+    a = world.tenants[0]
+    async with tenant_uow(a) as uow:
+        items = BatchItemRepository(uow.session, a)
+        assert await items.has_items(batch)
+        assert (await items.counts(batch)).total == 3
+        assert [r.id for r in await items.due(batch, now)] == [waiting]
+        assert list(await items.lock_queued([waiting])) == [waiting]
+        found = await items.for_job(job, batch)
+        assert found is not None and found.id == drafting
+        assert await items.drafting_jobs(batch) == [(drafting, job)]
+        assert [r.id for r, _sku in await items.failed_rows(batch)] == [failed]
+        assert await items.position_of(batch, failed) == 0
 
 
 async def test_a_repository_of_another_tenant_refuses_writes(
@@ -130,8 +145,13 @@ async def test_the_report_and_retry_answer_another_tenant_as_missing(
         await read.failed_page(other, batch, after_id=None, limit=50)
     with pytest.raises(NotFoundError):
         await read.failed_csv(other, batch)
-    summary = await read.read_batch(principal(conn, world.tenants[0]), batch)
-    assert summary["items"]["counts"]["failed"] == 1
+    with pytest.raises(NotFoundError):
+        await read.read_batch(other, batch)
     with pytest.raises(NotFoundError):
         await resume.accept_retry_failed(other, f"iso-{uuid.uuid4()}", "/p", batch, b"")
     assert snapshot(conn, batch) == before
+    # A's own read sees its rows. Nothing of the batch is live and the drafting row's job is
+    # gone, so the read settles that row (fails closed, INTERNAL_ERROR) before it answers.
+    summary = await read.read_batch(principal(conn, world.tenants[0]), batch)
+    assert summary["items"]["counts"]["failed"] == 2
+    assert summary["items"]["counts"]["drafting"] == 0

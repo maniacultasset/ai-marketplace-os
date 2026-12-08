@@ -5,14 +5,16 @@ terminal hook (`app.services.generation_hooks`).
 
 - a job with no `batch_id` (every V1 generation, a fix, a regenerate) returns at once, so V1 paths
   do exactly what they did;
-- otherwise the `drafting` row sent as this job (`ix_batch_items_job`, locked) ends as
-  `rows.settle` says, fenced on the row's job: drafted, skipped (cancelled, or superseded when a
-  newer generation owns the listing), back to `queued` with a backoff (a temporary failure with
-  tries left) or `failed` with its reason (dead-lettered). The job's `agent_runs` cost is added
-  to the row. A batch made before this code has no rows: nothing happens.
+- otherwise the `drafting` row of the job's batch sent as this job (`ix_batch_items_job`,
+  locked) ends as `rows.settle` says, fenced on the row's job: drafted, skipped (cancelled, or
+  superseded when a newer generation owns the listing), back to `queued` with a backoff (a
+  temporary failure with tries left) or `failed` with its reason (dead-lettered). The job's
+  `agent_runs` cost is added to the row. A batch made before this code has no rows: nothing
+  happens.
 
 It runs in a SAVEPOINT and never raises: a failure is logged and leaves the row `drafting`, for
-the next driver run (`reconcile`) to settle; the terminal write is never undone.
+`ledger.reconcile` to settle (the next driver run, "retry failed only", or the batch read once
+nothing of the batch is live); the terminal write is never undone.
 """
 
 from __future__ import annotations
@@ -73,7 +75,7 @@ async def on_row_terminal(session: Any, job: JobRun) -> None:
         return
     try:
         async with session.begin_nested():
-            item = await BatchItemRepository(session, job.tenant_id).for_job(job.id)
+            item = await BatchItemRepository(session, job.tenant_id).for_job(job.id, job.batch_id)
             if item is None:
                 return
             state = await settle_row(session, job, item, datetime.now(UTC))
