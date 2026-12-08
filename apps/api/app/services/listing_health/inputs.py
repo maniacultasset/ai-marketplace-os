@@ -58,6 +58,7 @@ from app.services.listing_health.findings import (
     FindingSet,
     SnapshotSignals,
     draft_findings,
+    normalised_issues,
     snapshot_findings,
 )
 from app.services.listings import rules_check
@@ -217,10 +218,14 @@ async def snapshot_scan_inputs(uow: TenantUnitOfWork, snapshot_id: uuid.UUID) ->
             if isinstance(i, Mapping) and i.get("severity") is not None
         ),
         fetched_at=row.fetched_at,
+        # Week 1 item 6 (DOC:120): C02 reads the normalised errors when the row has them
+        normalised=normalised_issues(getattr(row, "normalised_errors", None)),
     )
     check_ids = {c.check_id for c in defs.checks}
     # Week 1 item 6 (DOC:335): a capability the marketplace lacks makes its checks no_data
     matrix = await read_capabilities(_capability_source(uow), row.marketplace)
+    if not matrix.rows:  # fail closed, but say why every gated check is no_data
+        log.warning("health_scan.capabilities_empty", marketplace=str(row.marketplace))
     found = snapshot_findings(
         signals,
         rules_view=view,
