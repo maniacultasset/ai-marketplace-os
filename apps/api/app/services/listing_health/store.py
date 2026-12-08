@@ -49,6 +49,7 @@ if TYPE_CHECKING:
 
 __all__ = [
     "DIGEST_REUSE_S",
+    "PG_INT_MAX",
     "MirrorTarget",
     "ScanTarget",
     "copy_reused",
@@ -59,6 +60,8 @@ __all__ = [
 
 DIGEST_REUSE_S: Final = 86_400
 DISMISSED: Final = "dismissed"
+# the largest PG `integer` (`health_scans.category_pack_version`); a larger value stores NULL
+PG_INT_MAX: Final = 2_147_483_647
 
 
 def input_digest(request: EvaluateRequest) -> bytes:
@@ -204,7 +207,8 @@ async def store_report(
     """Write the `succeeded` scan, its results and issues, and its Inbox mirror (module
     docstring); False (nothing written) when the scan's row is already there.
     `category_pack_version` is the request's (`HealthListing.category_pack_version`): the
-    report does not carry it; None (no pack yet) stores NULL, as does a version below 1."""
+    report does not carry it; None (no pack yet) stores NULL, as does a version outside
+    1..`PG_INT_MAX`."""
     scans = uow.health_scans
     if await scans.get(target.scan_id) is not None:
         return False
@@ -227,8 +231,9 @@ async def store_report(
 
 
 def _pack_version(value: object) -> int | None:
-    """`ck_health_scans_category_pack_version`: an int of at least 1, else NULL."""
-    if isinstance(value, bool) or not isinstance(value, int) or value < 1:
+    """`ck_health_scans_category_pack_version`: an int of 1..`PG_INT_MAX` (the column is a PG
+    `integer`), else NULL, so a bad value never fails the store."""
+    if isinstance(value, bool) or not isinstance(value, int) or not 1 <= value <= PG_INT_MAX:
         return None
     return value
 

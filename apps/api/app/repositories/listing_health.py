@@ -287,8 +287,10 @@ class HealthScanRepository(TenantScopedRepository[HealthScan]):
         draft version (with its listing) or of a snapshot, exactly one. `summary` carries the
         report columns of a stored report (`engine_version`, `checks_version`, `model_versions`,
         `score`, `band`, `coverage`, `confidence`, `hard_gates`, `not_measured`, `data_as_of`,
-        `report`, `input_digest`, `cost_usd`, `previous_scan_id`). A second call with the same id
-        writes nothing and returns the id again (a replayed job)."""
+        `report`, `input_digest`, `cost_usd`, `previous_scan_id`, and the 0046 `content_band`,
+        `compliance_score`, `compliance_state`, `compliance_coverage`, `category_pack_version`).
+        A second call with the same id writes nothing and returns the id again (a replayed
+        job)."""
         _uuid("scan_id", scan_id)
         if self.db.info.get(TENANT_INFO_KEY) != self.tenant_id:
             raise CrossTenantQueryError("scan write for another tenant's unit of work")
