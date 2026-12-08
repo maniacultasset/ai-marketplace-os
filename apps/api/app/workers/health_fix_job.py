@@ -26,8 +26,11 @@ A `listing_generate` job with payload `HealthFixPayload` (`mode health_fix`), ro
 6. **Re-check** with the V1 rules; the move is `needs_review`, or `blocked` only when a blocking
    item is on a changed path (D15).
 7. **Re-score** the unsaved merged listing as a draft (v2-3's draft findings and the
-   `evaluate_listing` seam, trust `check_report`) under the same reservation (CD2); an
-   unavailable, failed or untrusted score keeps the version with no after-scan.
+   `evaluate_listing` seam, trust `check_report`) under the same reservation (CD2). A fix
+   fails closed (tech-lead doc v1.1 2.13): an unavailable, failed or untrusted score ->
+   `GENERATION_FAILED` "Kuinn could not check this fix, so it was not saved."
+   (`health_fix.unscored`): no version, so nothing reaches approval; the base stays current and
+   the terminal hook rejects the fix.
 8. **Persist** (the wrapper's fenced terminal transaction): the V1 generation persist
    (`regeneration` version, parent the base, `changed_paths`, maker the requester, the issue
    sync and the move), then the after-scan row (reason `fix_verify`, no Inbox mirror) and
@@ -93,6 +96,7 @@ CHANGED: Final = "The listing changed. Try again."
 UNAVAILABLE: Final = "Fixes are not available yet."
 NO_CHANGE: Final = "Kuinn found nothing to change."
 UNTRUSTED: Final = "Kuinn could not fix it."
+UNSCORED: Final = "Kuinn could not check this fix, so it was not saved."
 
 
 def _fail(ctx: JobContext, code: ErrorCode, message: str) -> JobFailed:
@@ -279,6 +283,11 @@ class _Score:
     found: FindingSet
 
 
+def _unscored(ctx: JobContext) -> JobFailed:
+    log.info("health_fix.unscored", job_run_id=str(ctx.job_run_id))
+    return _fail(ctx, ErrorCode.GENERATION_FAILED, UNSCORED)
+
+
 async def _rescore(
     ctx: JobContext,
     loaded: _Loaded,
@@ -286,12 +295,13 @@ async def _rescore(
     version_id: uuid.UUID,
     rules_report: Any,
     credentials: Any,
-) -> _Score | None:
-    """Step 7: the merged draft scored as the version it will be; None keeps no after-scan."""
+) -> _Score:
+    """Step 7: the merged draft scored as the version it will be. With no trusted score the
+    fix fails closed (`_unscored`): it never drafts a version a person could approve."""
     defs = loaded.defs
     if defs is None:
         log.info("health_fix.rescore_unavailable", job_run_id=str(ctx.job_run_id), cause="defs")
-        return None
+        raise _unscored(ctx)
     listing = loaded.listing
     health, ref = build_draft_health_listing(
         merged, listing_id=listing.id, listing_version_id=version_id, category=listing.category
@@ -313,21 +323,21 @@ async def _rescore(
             health_seam.call_evaluate_listing(request, credentials),
             timeout=credentials.timeout_seconds + SEAM_GRACE_S,
         )
-    except Exception as error:  # an unscored fix still saves its version
+    except Exception as error:  # a failed or timed-out score: the fix fails closed
         log.info(
             "health_fix.rescore_unavailable",
             job_run_id=str(ctx.job_run_id),
             cause=type(error).__name__,
         )
-        return None
+        raise _unscored(ctx) from None
     if report is None:
         log.info("health_fix.rescore_unavailable", job_run_id=str(ctx.job_run_id), cause="seam")
-        return None
+        raise _unscored(ctx)
     gates = frozenset(c.check_id for c in request.checks if c.hard_gate)
     checked = check_report(report, request, defs_hard_gates=gates)
     if isinstance(checked, str):
         log.info("health_fix.rescore_untrusted", job_run_id=str(ctx.job_run_id), check=checked)
-        return None
+        raise _unscored(ctx)
     cost = await _store_records(ctx, loaded, list(rf.agent_runs(checked)))
     target = ScanTarget(
         scan_id=uuid.uuid4(),
@@ -352,6 +362,9 @@ async def run_health_fix(ctx: JobContext) -> Outcome:
         raise _fail(ctx, ErrorCode.GENERATION_FAILED, UNAVAILABLE)
     # 1. load, before any reservation
     loaded = await _load(ctx, payload)
+    if loaded.defs is None:  # no checks for the category: the fix could never be re-scored
+        log.info("health_fix.rescore_unavailable", job_run_id=str(ctx.job_run_id), cause="defs")
+        raise _unscored(ctx)
     from app.services.pipeline_deps import SeamPortError, health_credentials
 
     try:
@@ -400,7 +413,7 @@ async def run_health_fix(ctx: JobContext) -> Outcome:
         "mode": "health_fix",
         "fix_id": str(payload.fix_id),
         "changed_paths": list(paths),
-        "after_scan_id": None if score is None else str(score.target.scan_id),
+        "after_scan_id": str(score.target.scan_id),
     }
     rules = loaded.rules
     plan = PersistPlan(
@@ -438,18 +451,16 @@ async def run_health_fix(ctx: JobContext) -> Outcome:
         version = await uow.listing_versions.get(listing.id, version_id)
         if version is None:
             raise RuntimeError("the fix version was not saved")
-        scan_id = None
-        if score is not None:
-            await store_report(
-                uow,
-                score.target,
-                score.report,
-                digest=score.digest,
-                cost_usd=score.cost,
-                found=score.found,
-                mirror=None,
-            )
-            scan_id = score.target.scan_id
+        await store_report(
+            uow,
+            score.target,
+            score.report,
+            digest=score.digest,
+            cost_usd=score.cost,
+            found=score.found,
+            mirror=None,
+        )
+        scan_id = score.target.scan_id
         digest = content_digest(dict(version.content_json or {}))
         if not await uow.optimization_versions.set_after(fix_id, version_id, digest, scan_id):
             raise RuntimeError("the fix was drafted already")  # roll the whole write back
@@ -458,7 +469,6 @@ async def run_health_fix(ctx: JobContext) -> Outcome:
             job_run_id=str(ctx.job_run_id),
             fix_id=str(fix_id),
             listing_version_id=str(version_id),
-            scored=scan_id is not None,
         )
 
     return Outcome("succeeded", out, persist=persist, zero_reservation=True)
