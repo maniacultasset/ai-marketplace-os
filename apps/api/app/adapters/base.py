@@ -879,6 +879,8 @@ def snapshot_read(snapshot: SnapshotRead) -> SnapshotResult:
 
 SNAPSHOT_UNSUPPORTED: Final = "This marketplace has no live listing read yet."
 SNAPSHOT_UNREADABLE: Final = "The marketplace returned a listing that could not be read."
+SNAPSHOT_REFUSED: Final = "The seller SKU cannot be sent to the marketplace."
+UNMAPPABLE: Final = "The version could not be mapped for this marketplace."
 
 
 @dataclass(frozen=True)
@@ -1019,6 +1021,10 @@ class MarketplaceAdapter(ABC):
         except AdapterError as exc:
             code = exc.report.error_code or ErrorCode.MARKETPLACE_UNAVAILABLE
             return SnapshotResult("unavailable", reason=type(exc).__name__, error_code=code)
+        except ValueError:  # the client refused the SKU before any call (e.g. `.` or `..`)
+            return SnapshotResult(
+                "unavailable", reason=SNAPSHOT_REFUSED, error_code=ErrorCode.VALIDATION_FAILED
+            )
         snapshot = getattr(got, "snapshot", None)
         if not isinstance(snapshot, SnapshotRead):
             return SnapshotResult(
@@ -1042,8 +1048,8 @@ class MarketplaceAdapter(ABC):
         Never raises for a marketplace failure, and never writes (a dry run stores nothing)."""
         try:
             report = self.preview(item).report
-        except ValueError as exc:
-            return marketplace_check("failed", [f"The version could not be mapped ({type(exc).__name__})."])  # fmt: skip
+        except ValueError:
+            return marketplace_check("failed", [UNMAPPABLE])
         blocking = [e for e in report.errors if e.severity is Severity.ERROR]
         if blocking or report.status == "failed":
             return marketplace_check("failed", errors=blocking)
@@ -1055,6 +1061,8 @@ class MarketplaceAdapter(ABC):
             return marketplace_check(
                 "failed", [DRY_RUN_FAILED], errors=exc.report.errors, dry_run=True
             )
+        except ValueError:  # refused before any call (an unsafe SKU)
+            return marketplace_check("failed", [DRY_RUN_FAILED])
         if remote is None:
             return marketplace_check("not_validated", [NO_DRY_RUN])
         if remote.applied:

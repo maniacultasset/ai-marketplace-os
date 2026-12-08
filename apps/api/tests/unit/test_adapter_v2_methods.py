@@ -693,3 +693,18 @@ def test_capabilities_never_gate_v1() -> None:
         if found:
             offenders[name] = found
     assert offenders == {}
+
+
+async def test_a_refused_sku_is_a_typed_result_never_a_raise() -> None:
+    adapter = amazon_adapter(build_fake())
+    got = await adapter.read_snapshot("..")
+    assert got.outcome == "unavailable" and got.error_code is ErrorCode.VALIDATION_FAILED
+
+    fake = FakeAdapter("amazon")
+
+    async def refused(item: Any) -> RemotePreview:
+        raise ValueError("refused sku")
+
+    fake.preview_remote = refused  # type: ignore[method-assign]
+    checked = await fake.validate(contract_item())
+    assert checked.outcome == "failed" and checked.check.reasons
