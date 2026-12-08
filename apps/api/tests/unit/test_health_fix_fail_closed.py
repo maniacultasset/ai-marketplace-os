@@ -1,0 +1,183 @@
+"""Tech-lead doc v1.1 2.13 (V2-DECISIONS 39): a fix fails closed without a trusted re-score.
+
+An unavailable (no checks, no seam), failed (the seam raises or times out) or untrusted
+(`check_report` refuses it) re-score ends the fix job `GENERATION_FAILED` with a sentence the
+seller can read, zeroes the reservation and never reaches the persist step, so no version a
+person could approve is drafted; the job's terminal hook then rejects the fix. Proved over the DB
+in `tests/integration/test_health_fix_api.py::test_an_unscored_fix_drafts_no_version`.
+"""
+
+from __future__ import annotations
+
+import types
+import uuid
+from decimal import Decimal
+from typing import Any
+
+import pytest
+from app.services import pipeline_deps
+from app.services.listing_health import report_fields as rf
+from app.workers import health_fix_job as job
+from app.workers import health_seam
+from app.workers.errors import JobFailed
+from app.workers.registry import JobContext
+from mkos_schemas.codes import ErrorCode
+from mkos_schemas.enums import JobKind
+
+TENANT = uuid.uuid4()
+
+
+def _ctx() -> JobContext:
+    payload = {
+        "mode": "health_fix",
+        "listing_id": str(uuid.uuid4()),
+        "fix_id": str(uuid.uuid4()),
+        "scan_id": str(uuid.uuid4()),
+        "base_version_id": str(uuid.uuid4()),
+        "issue_keys": ["t03:title_missing_fit"],
+        "target_fields": ["content.title"],
+    }
+    return JobContext(uuid.uuid4(), TENANT, JobKind.LISTING_GENERATE, "req-fix", payload)
+
+
+def _check(hard_gate: bool = False) -> Any:
+    return types.SimpleNamespace(check_id="T03", hard_gate=hard_gate)
+
+
+def _loaded(defs: Any = "default") -> Any:
+    if defs == "default":
+        defs = types.SimpleNamespace(checks=[_check()], checks_version="v1", dimensions=[])
+    listing = types.SimpleNamespace(
+        id=uuid.uuid4(), category="kurta", marketplace="amazon", locked_paths=[]
+    )
+    return types.SimpleNamespace(listing=listing, defs=defs)
+
+
+CREDS = types.SimpleNamespace(timeout_seconds=1)
+
+
+@pytest.fixture
+def seams(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
+    """The re-score's pure helpers stubbed; `state["answer"]` is what the evaluator does."""
+    state: dict[str, Any] = {"answer": None, "trusted": True, "stored": 0}
+    report = types.SimpleNamespace(name="report")
+    monkeypatch.setattr(job, "build_draft_health_listing", lambda *_a, **_k: (object(), object()))
+    monkeypatch.setattr(job, "draft_findings", lambda *_a, **_k: types.SimpleNamespace(findings=[]))
+    monkeypatch.setattr(job, "EvaluateRequest", lambda **kw: types.SimpleNamespace(**kw))
+    monkeypatch.setattr(job, "input_digest", lambda _r: b"d" * 32)
+    monkeypatch.setattr(
+        job, "check_report", lambda r, *_a, **_k: r if state["trusted"] else "hard_gates"
+    )
+    monkeypatch.setattr(rf, "agent_runs", lambda _r: [])
+
+    async def store(*_a: Any) -> Decimal:
+        state["stored"] += 1
+        return Decimal("0")
+
+    monkeypatch.setattr(job, "_store_records", store)
+
+    async def evaluate(*_a: Any) -> Any:
+        answer = state["answer"]
+        if isinstance(answer, BaseException):
+            raise answer
+        return answer
+
+    monkeypatch.setattr(health_seam, "call_evaluate_listing", evaluate)
+    state["report"] = report
+    return state
+
+
+def _assert_unscored(failed: JobFailed) -> None:
+    assert failed.zero_reservation is True and failed.persist is None
+    assert failed.report.error_code == ErrorCode.GENERATION_FAILED
+    assert [e.message for e in failed.report.errors] == [job.UNSCORED]
+
+
+async def _rescore(loaded: Any) -> Any:
+    return await job._rescore(_ctx(), loaded, object(), uuid.uuid4(), object(), CREDS)  # type: ignore[arg-type]
+
+
+async def test_no_checks_for_the_category_fails_closed(seams: dict[str, Any]) -> None:
+    with pytest.raises(JobFailed) as caught:
+        await _rescore(_loaded(defs=None))
+    _assert_unscored(caught.value)
+
+
+async def test_no_evaluator_fails_closed(seams: dict[str, Any]) -> None:
+    seams["answer"] = None  # prod today: PIPELINE_REF 3ed2bf6 has no evaluate_listing
+    with pytest.raises(JobFailed) as caught:
+        await _rescore(_loaded())
+    _assert_unscored(caught.value)
+    assert seams["stored"] == 0
+
+
+@pytest.mark.parametrize("error", [RuntimeError("evaluator down"), TimeoutError()])
+async def test_a_failed_or_timed_out_score_fails_closed(
+    seams: dict[str, Any], error: BaseException
+) -> None:
+    seams["answer"] = error
+    with pytest.raises(JobFailed) as caught:
+        await _rescore(_loaded())
+    _assert_unscored(caught.value)
+
+
+async def test_an_untrusted_score_fails_closed(seams: dict[str, Any]) -> None:
+    seams["answer"], seams["trusted"] = seams["report"], False
+    with pytest.raises(JobFailed) as caught:
+        await _rescore(_loaded())
+    _assert_unscored(caught.value)
+    assert seams["stored"] == 0  # an untrusted report's records are not stored as a score
+
+
+async def test_a_trusted_score_is_returned(seams: dict[str, Any]) -> None:
+    """Guard-must-fail for the four above: the same stubs with a trusted answer score the fix."""
+    seams["answer"] = seams["report"]
+    score = await _rescore(_loaded())
+    assert score.report is seams["report"] and score.target.reason == "fix_verify"
+
+
+async def test_an_unscored_fix_never_reaches_persist(
+    seams: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The whole job: past the proposal, merge and re-check, an unavailable re-score raises before
+    `make_persist`, so no version, after-scan or `set_after` is written."""
+    loaded = types.SimpleNamespace(
+        **vars(_loaded()),
+        base=object(),
+        base_version_id=uuid.uuid4(),
+        locked=(),
+        product={},
+        report=object(),
+        rules=object(),
+        family=(object(), object()),
+        rejections=(),
+    )
+
+    async def load(*_a: Any) -> Any:
+        return loaded
+
+    async def nothing(*_a: Any) -> None:
+        return None
+
+    async def propose(*_a: Any) -> Any:
+        return types.SimpleNamespace(changes=[types.SimpleNamespace(field_path="content.title")])
+
+    def no_persist(*_a: Any) -> Any:
+        raise AssertionError("an unscored fix reached persist")
+
+    monkeypatch.setattr(job, "v2_feature_on", lambda *_a: True)
+    monkeypatch.setattr(job, "_load", load)
+    monkeypatch.setattr(pipeline_deps, "health_credentials", lambda _s: CREDS)
+    monkeypatch.setattr(job, "ProposeFixRequest", lambda **kw: types.SimpleNamespace(**kw))
+    monkeypatch.setattr(rf, "checks_version", lambda _r: "v1")
+    monkeypatch.setattr(job, "_reserve", nothing)
+    monkeypatch.setattr(job, "_propose", propose)
+    monkeypatch.setattr(job, "apply_changes", lambda *_a: object())
+    monkeypatch.setattr(job, "changed_paths", lambda *_a: ("content.title",))
+    monkeypatch.setattr(job, "for_rules", lambda _p: {})
+    monkeypatch.setattr(job, "recheck", lambda *_a, **_k: types.SimpleNamespace(blocking=[]))
+    monkeypatch.setattr(job, "make_persist", no_persist)
+    seams["answer"] = None
+    with pytest.raises(JobFailed) as caught:
+        await job.run_health_fix(_ctx())
+    _assert_unscored(caught.value)

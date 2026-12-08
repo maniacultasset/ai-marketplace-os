@@ -249,6 +249,57 @@ async def test_a_failed_fix_job_rejects_the_fix_and_frees_the_listing(
     assert gen_world.listing(made.listing_id)["status"] == "failed"
 
 
+@pytest.mark.parametrize("cause", ["unavailable", "failed", "untrusted"])
+async def test_an_unscored_fix_drafts_no_version(
+    api: httpx.AsyncClient,
+    gen_world: GenWorld,
+    demo_defs: str,
+    monkeypatch: pytest.MonkeyPatch,
+    cause: str,
+) -> None:
+    """Tech-lead doc v1.1 2.13: a fix with no trusted re-score fails closed. The job fails with a
+    sentence the seller reads, the fix is `rejected` with its before version kept, the base stays
+    current and no version a person could approve is written."""
+    from app.workers import health_fix_job, health_seam
+
+    made, scan_id = await _scanned(gen_world)  # the before-scan uses the real stub evaluator
+    if cause == "untrusted":
+        monkeypatch.setattr(health_fix_job, "check_report", lambda *_a, **_k: "forced")
+    else:
+
+        async def down(*_a: Any) -> Any:
+            if cause == "failed":
+                raise RuntimeError("evaluator down")
+            return None
+
+        monkeypatch.setattr(health_seam, "call_evaluate_listing", down)
+    versions = gen_world.count("listing_versions", "listing_id = %s", [made.listing_id])
+    fix = (await _fix(api, gen_world, scan_id)).json()["fix"]
+    job = _job_of(gen_world, made.listing_id)
+    await run_job(job)
+    status, code, reserved, message = _one(
+        gen_world,
+        "SELECT status, error_code, cost_reserved_usd,"
+        " error_report_json->'errors'->0->>'message' FROM job_runs WHERE id = %s",
+        [job],
+    )
+    assert (status, code, reserved) == ("failed", "GENERATION_FAILED", 0)
+    assert message == health_fix_job.UNSCORED
+    assert _fix_row(gen_world, fix["id"]) == {
+        "state": "rejected",
+        "after": None,
+        "after_scan": None,
+        "before": made.version_id,
+    }
+    listing = gen_world.listing(made.listing_id)
+    assert listing["current_version_id"] == made.version_id
+    assert gen_world.count("listing_versions", "listing_id = %s", [made.listing_id]) == versions
+    scans = gen_world.count(
+        "health_scans", "listing_id = %s AND reason = 'fix_verify'", [made.listing_id]
+    )
+    assert scans == 0
+
+
 async def test_a_stale_scan_is_409(
     api: httpx.AsyncClient, gen_world: GenWorld, demo_defs: str
 ) -> None:
