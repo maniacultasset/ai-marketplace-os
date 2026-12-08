@@ -401,3 +401,37 @@ async def test_tag_records_reads_each_product_once_and_overwrites_the_tags() -> 
         (None, "creation", None),
     ]
     assert uow.products.reads == [product]
+
+
+# ---- the embedding row ----
+
+
+@pytest.mark.parametrize(
+    ("tags", "want"),
+    [
+        (None, (None, "creation", None)),
+        (rt.RunTags.of(rt.BULK, "amazon", "KU-3"), (Marketplace.AMAZON, "bulk", "KU-3")),
+    ],
+)
+async def test_an_embedding_row_carries_the_calling_job_tags(
+    monkeypatch: pytest.MonkeyPatch, tags: rt.RunTags | None, want: tuple[Any, ...]
+) -> None:
+    from app.services import embeddings
+
+    rows: list[AgentRunRecord] = []
+
+    async def capture(record: AgentRunRecord) -> None:
+        rows.append(record)
+
+    monkeypatch.setattr(embeddings, "record_agent_run", capture)
+    await embeddings.embed_query(
+        embeddings.HashEmbedder("text-embedding-3-small"),
+        "cotton kurta",
+        tenant_id=uuid.uuid4(),
+        job_id=uuid.uuid4(),
+        attempt=1,
+        request_id="req-embed",
+        tags=tags,
+    )
+    [row] = rows
+    assert (row.marketplace, row.feature, row.sku) == want

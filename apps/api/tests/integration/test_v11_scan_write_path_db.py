@@ -15,7 +15,7 @@ import contextlib
 import uuid
 from collections.abc import Iterator
 from datetime import UTC, datetime
-from decimal import Decimal
+from decimal import ROUND_HALF_UP, Decimal
 from typing import Any
 
 import httpx
@@ -48,8 +48,12 @@ def _summary(conn: Any, scan_id: uuid.UUID) -> dict[str, Any]:
     return dict(zip(names, row, strict=True))
 
 
-def _dec(value: Any) -> Decimal | None:
-    return None if value is None else Decimal(str(value))
+def _dec(value: Any, places: str) -> Decimal | None:
+    """The report's number as its numeric column stores it (PostgreSQL rounds half away from
+    zero; every value here is non-negative)."""
+    if value is None:
+        return None
+    return Decimal(str(value)).quantize(Decimal(places), rounding=ROUND_HALF_UP)
 
 
 def _product_sku(conn: Any, listing_id: uuid.UUID) -> str:
@@ -88,8 +92,8 @@ async def test_a_scan_stores_the_v11_summary_columns(
     section = report["compliance_status"]
     assert row["content_band"] == report["content_quality"]["band"]
     assert row["compliance_state"] == section["state"]
-    assert row["compliance_coverage"] == _dec(section["coverage"])
-    assert row["compliance_score"] == _dec(section.get("score"))
+    assert row["compliance_coverage"] == _dec(section["coverage"], "0.0001")  # numeric(5, 4)
+    assert row["compliance_score"] == _dec(section.get("score"), "0.01")  # numeric(5, 2)
     # no category pack is released yet: the builder sends none, so none is stored
     assert row["category_pack_version"] is None
 
