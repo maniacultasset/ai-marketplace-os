@@ -50,7 +50,7 @@ from uuid import UUID
 
 from mkos_schemas.base import Slug, StrictModel
 from mkos_schemas.codes import ErrorCode
-from mkos_schemas.enums import ErrorSource, ImageSlot, Marketplace, Severity
+from mkos_schemas.enums import ADAPTER_MARKETPLACES, ErrorSource, ImageSlot, Marketplace, Severity
 from mkos_schemas.errors import ErrorItem
 from pydantic import Field, model_validator
 
@@ -236,7 +236,7 @@ def merged(
     category: str | None, data: Mapping[Key, tuple[ViewRule, ...]] | None = None
 ) -> tuple[MergedView, ...]:
     per: dict[PhotoView, dict[Marketplace, ViewRule]] = {}
-    for marketplace in Marketplace:
+    for marketplace in ADAPTER_MARKETPLACES:
         for rule in checklist(marketplace, category, data):
             per.setdefault(rule.view, {})[marketplace] = rule
     out: list[MergedView] = []
@@ -483,7 +483,7 @@ def size_chart_check(
     """None on a variant. `required` when any marketplace's checklist requires the chart."""
     if inputs.is_variant:
         return None
-    required = any(size_chart_required(m, category, data) for m in Marketplace)
+    required = any(size_chart_required(m, category, data) for m in ADAPTER_MARKETPLACES)
     if inputs.chart_sizes is None:
         return SizeChartCheck(required=required, saved=False, missing_sizes=(), unused_sizes=())
     if not inputs.sized:

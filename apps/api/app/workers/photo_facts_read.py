@@ -42,7 +42,7 @@ from datetime import UTC, datetime
 from typing import Any, Final
 
 from mkos_schemas.codes import ErrorCode
-from mkos_schemas.enums import ImageSlot, JobKind, Marketplace
+from mkos_schemas.enums import ADAPTER_MARKETPLACES, ImageSlot, JobKind, Marketplace
 from mkos_schemas.jobs import CategoryTemplate, ContextImage, PhotoTarget
 from mkos_schemas.photo_facts_read import (
     MAX_PHOTO_READ_IMAGES,
@@ -143,7 +143,7 @@ async def _marketplace(uow: TenantUnitOfWork, product_id: uuid.UUID) -> Marketpl
     """The marketplace whose template spells the values: the product's first listing (Amazon
     first), else Amazon."""
     markets = {str(listing.marketplace) for listing in await uow.listings.for_product(product_id)}
-    for market in Marketplace:
+    for market in ADAPTER_MARKETPLACES:
         if market.value in markets:
             return market
     return Marketplace.AMAZON

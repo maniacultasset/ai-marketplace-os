@@ -7019,7 +7019,7 @@ export interface components {
          * Marketplace
          * @enum {string}
          */
-        Marketplace: "amazon" | "flipkart";
+        Marketplace: "amazon" | "flipkart" | "myntra" | "meesho" | "nykaa";
         /** MarketplaceAccountOut */
         MarketplaceAccountOut: {
             /**

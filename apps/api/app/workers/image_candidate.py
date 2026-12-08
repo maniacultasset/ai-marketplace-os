@@ -30,7 +30,7 @@ from typing import Any, Final
 from uuid import UUID, uuid5
 
 from mkos_schemas.codes import ErrorCode
-from mkos_schemas.enums import JobKind, Marketplace
+from mkos_schemas.enums import ADAPTER_MARKETPLACES, JobKind
 
 from app.adapters.storage import (
     StorageNotFound,
@@ -92,7 +92,7 @@ async def main_rules(uow: TenantUnitOfWork, ctx: JobContext, category: str) -> d
     """The resolved `images` rules per marketplace, as JSON for the child (as the compliance job
     loads them)."""
     out: dict[str, Any] = {}
-    for market in Marketplace:
+    for market in ADAPTER_MARKETPLACES:
         try:
             loaded = await load_rules(
                 uow, tenant_id=ctx.tenant_id, marketplace=market, category=category

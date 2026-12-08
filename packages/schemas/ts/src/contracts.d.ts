@@ -141,7 +141,7 @@ export type Gate =
  * This interface was referenced by `MkosContracts`'s JSON-Schema
  * via the `definition` "Marketplace".
  */
-export type Marketplace = "amazon" | "flipkart";
+export type Marketplace = "amazon" | "flipkart" | "myntra" | "meesho" | "nykaa";
 /**
  * This interface was referenced by `MkosContracts`'s JSON-Schema
  * via the `definition` "RetryClass".

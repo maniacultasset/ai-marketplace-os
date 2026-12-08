@@ -46,7 +46,7 @@ from typing import TYPE_CHECKING, Final, Literal, get_args
 from uuid import UUID
 
 from mkos_schemas.codes import ERROR_CODE_META, ErrorCode
-from mkos_schemas.enums import ErrorSource, Marketplace, RetryClass
+from mkos_schemas.enums import ADAPTER_MARKETPLACES, ErrorSource, Marketplace, RetryClass
 from mkos_schemas.errors import ErrorItem, ErrorReport
 
 if TYPE_CHECKING:
@@ -81,6 +81,8 @@ def v2_feature_on(switch: V2Switch, tenant_id: UUID, settings: Settings) -> bool
 
 def marketplace_enabled(marketplace: Marketplace | str, settings: Settings) -> bool:
     market = Marketplace(marketplace)
+    if market not in ADAPTER_MARKETPLACES:
+        return False  # 3.0.0: in the contract, no adapter yet (501 wherever it is asked for)
     if market is Marketplace.FLIPKART:
         return bool(settings.flipkart_enabled)
     return True
@@ -93,6 +95,8 @@ def enabled_marketplaces(settings: Settings) -> tuple[str, ...]:
 def publish_enabled(marketplace: Marketplace | str, settings: Settings) -> bool:
     """The publish kill switch (module docstring): False means no marketplace write."""
     market = Marketplace(marketplace)
+    if market not in ADAPTER_MARKETPLACES:
+        return False
     if market is Marketplace.AMAZON:
         return bool(settings.amazon_publish_enabled)
     return True

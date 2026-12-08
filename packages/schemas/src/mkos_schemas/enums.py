@@ -11,6 +11,15 @@ Locale = Literal["en-IN"]
 class Marketplace(StrEnum):
     AMAZON = "amazon"
     FLIPKART = "flipkart"
+    # 3.0.0 (v1.1, DOC:134): in the contract and the capability matrix now, so their adapters
+    # land later without another MAJOR. No adapter, account, listing or DB row takes them yet.
+    MYNTRA = "myntra"
+    MEESHO = "meesho"
+    NYKAA = "nykaa"
+
+
+ADAPTER_MARKETPLACES: Final[tuple[Marketplace, ...]] = (Marketplace.AMAZON, Marketplace.FLIPKART)
+"""The marketplaces with an adapter today: V1 code iterates and accepts only these."""
 
 
 class Severity(StrEnum):

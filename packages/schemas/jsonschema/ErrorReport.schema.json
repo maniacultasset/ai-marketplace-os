@@ -305,7 +305,10 @@
     "Marketplace": {
       "enum": [
         "amazon",
-        "flipkart"
+        "flipkart",
+        "myntra",
+        "meesho",
+        "nykaa"
       ],
       "title": "Marketplace",
       "type": "string"

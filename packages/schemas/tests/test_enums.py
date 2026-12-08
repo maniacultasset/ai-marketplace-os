@@ -7,6 +7,7 @@ from enum import StrEnum
 
 import mkos_schemas.enums as enums_mod
 from mkos_schemas.enums import (
+    ADAPTER_MARKETPLACES,
     PUBLISHABLE_SLOTS,
     ErrorClass,
     ErrorSource,
@@ -102,7 +103,9 @@ def test_enum_marketplace_matches_draft() -> None:
     body = body[: body.find("\nclass ", 1)]
     expected = set(re.findall(r'= "([^"]+)"', body))
     assert expected == {"amazon", "flipkart"}
-    assert _values(Marketplace) == expected
+    # 3.0.0 (v1.1, DOC:134): three contract-only members; the draft's two are the adapter ones
+    assert {m.value for m in ADAPTER_MARKETPLACES} == expected
+    assert _values(Marketplace) == expected | {"myntra", "meesho", "nykaa"}
 
 
 def test_enum_severity_matches_rules_check() -> None:

@@ -15,7 +15,7 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from typing import Final, Literal
 
-from mkos_schemas.enums import Marketplace
+from mkos_schemas.enums import ADAPTER_MARKETPLACES, Marketplace
 
 from app.adapters.amazon import constants as amazon
 from app.adapters.flipkart import constants as flipkart
@@ -65,7 +65,7 @@ TYPE_NAMES: Final[Mapping[Marketplace, Mapping[str, str]]] = {
     Marketplace.AMAZON: amazon.PRODUCT_TYPE_NAMES,
     Marketplace.FLIPKART: flipkart.PRODUCT_TYPE_NAMES,
 }
-_SHOWN: Final = frozenset(m.value for m in Marketplace)
+_SHOWN: Final = frozenset(m.value for m in ADAPTER_MARKETPLACES)
 
 
 @dataclass(frozen=True, slots=True)
