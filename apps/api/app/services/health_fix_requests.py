@@ -16,9 +16,13 @@ AC15, AC16; D11, D16, D22, D23, CD11, B11, B14).
 7. `plan_fix`; nothing to write and nothing to ask -> 422 `VALIDATION_FAILED` (`issue_keys`);
 8. the asks open or reuse their questions; no target -> the 202 names the asks, no job;
 9. else the `proposed` fix row, a `listing_generate` job (`HealthFixPayload`, waiting for the
-   generate slot), the `regenerate_requested` decision, the listing `-> generating`
-   (`regenerate`, approval cleared) and one `listing.fix_requested` audit row: the V1
-   regenerate sequence with the fix payload.
+   generate slot) and the fix's `request` event (`record_request`: the listing's status, reason
+   and approval pointer as they are now, the issue keys, the targets and the job). A listing in
+   `DEFERRED_STATUSES` stays exactly as it is: the job checks the fix first and moves the listing
+   only once every safety check passed (tech-lead doc v1.1 2.13), so a failed fix never changes
+   an approved or published listing. A `blocked` or `failed` listing takes the V1 regenerate
+   sequence now (the `regenerate_requested` decision, `-> generating`, approval cleared). Either
+   way one `listing.fix_requested` audit row.
 
 The Listing Health switch is read by the router through `v2_feature_on`. AI never approves or
 publishes: the version the job drafts waits for a second person (maker-checker).
@@ -27,6 +31,7 @@ publishes: the version the job drafts waits for a second person (maker-checker).
 from __future__ import annotations
 
 import json
+import re
 import uuid
 from collections.abc import Callable, Sequence
 from datetime import UTC, datetime
@@ -47,11 +52,25 @@ from app.services.listing_health.fix_routes import backed_keys, plan_fix, unback
 from app.services.listing_health.fixes import deliver_asks, fix_view, list_fixes, reconcile
 from app.workers.payloads import HealthFixPayload, dump
 
-__all__ = ["accept_fix", "get_fix", "page_fixes", "request_fix"]
+__all__ = [
+    "DEFERRED_STATUSES",
+    "accept_fix",
+    "get_fix",
+    "page_fixes",
+    "record_request",
+    "request_fix",
+]
 
 GENERATING: Final = "generating"
 CREATED: Final = "created"
 METHOD: Final = "POST"
+# DOC 2.13: a fix on a listing in one of these is checked while the listing stays as it is; the
+# listing moves (`auto_fix`) only once every check passed, so a failed fix never changes an
+# approved or published listing. `blocked` and `failed` keep the V1 regenerate move at request.
+DEFERRED_STATUSES: Final = frozenset({"validated", "needs_review", "approved", "published"})
+_ISSUE_KEY: Final = re.compile(r"[a-z0-9_.:-]{1,120}")
+_STATUS: Final = re.compile(r"[a-z][a-z_]{0,31}")
+_REASON: Final = re.compile(r"[a-z][a-z0-9_]{0,63}")
 
 
 def _json(value: object) -> str:
@@ -210,17 +229,19 @@ async def request_fix(
     job_id = await enqueue_generate(
         uow, principal, http_key, listing.id, None, dump(payload), wait=True
     )
-    await uow.review_decisions.insert_regenerate_requested(
-        listing.id, listing.current_version_id, None, job_id
-    )
+    await record_request(uow, listing, fix_id, payload, job_id, principal.user_id)
     from_status = listing.status
-    await uow.listings.move(
-        listing,
-        to=GENERATING,
-        event="regenerate",
-        actor=UserActor(principal.user_id),
-        clear_approval=True,
-    )
+    if from_status not in DEFERRED_STATUSES:  # blocked or failed: the V1 regenerate move now
+        await uow.review_decisions.insert_regenerate_requested(
+            listing.id, listing.current_version_id, None, job_id
+        )
+        await uow.listings.move(
+            listing,
+            to=GENERATING,
+            event="regenerate",
+            actor=UserActor(principal.user_id),
+            clear_approval=True,
+        )
     await uow.audit.write(
         tenant_id=principal.tenant_id,
         actor_type="user",
@@ -229,13 +250,55 @@ async def request_fix(
         entity_type="listing",
         entity_id=listing.id,
         before=json.dumps({"status": from_status}),
-        after=json.dumps({"status": GENERATING}),
+        after=json.dumps({"status": listing.status}),
     )
     fix = await uow.optimization_versions.get(fix_id)
     view = await fix_view(uow, fix)
     view["job_id"] = job_id
     return {"fix": view, "asks": asks, "skipped": skipped}, ItemAccepted(
         job_id=job_id, listing_id=listing.id
+    )
+
+
+def _keys(values: Sequence[str]) -> list[str] | None:
+    """The values the `fix_events` CHECKs accept (1..50, each `^[a-z0-9_.:-]{1,120}$`), or None:
+    a key outside the shape is left out of the record, never a failed request."""
+    kept = [v for v in values if _ISSUE_KEY.fullmatch(v)][:50]
+    return kept or None
+
+
+def _fields(values: Sequence[str]) -> list[str] | None:
+    kept = [v for v in values if v and len(v) <= 200][:50]
+    return kept or None
+
+
+def _shaped(value: str | None, pattern: re.Pattern[str]) -> str | None:
+    return value if value is not None and pattern.fullmatch(value) else None
+
+
+async def record_request(
+    uow: TenantUnitOfWork,
+    listing: Any,
+    fix_id: uuid.UUID,
+    payload: HealthFixPayload,
+    job_id: uuid.UUID,
+    user_id: uuid.UUID | None,
+) -> None:
+    """The fix's `request` row (DOC 2.13, 0046/05): the listing's status, reason and approval
+    pointer as they were when the fix was asked for, before anything moves. Recording only:
+    nothing reads them back into the listing; the deferred job compares them to the listing to
+    see that nothing moved under it (`health_fix_job`)."""
+    await uow.fix_events.add_event(
+        fix_id,
+        listing.id,
+        "request",
+        prior_status=_shaped(listing.status, _STATUS) or "unknown",
+        prior_status_reason=_shaped(listing.status_reason, _REASON),
+        prior_approved_version_id=listing.approved_version_id,
+        issue_keys=_keys(payload.issue_keys),
+        target_fields=_fields(payload.target_fields),
+        actor_user_id=user_id,
+        job_run_id=job_id,
     )
 
 
