@@ -11,6 +11,7 @@ from typing import Any
 
 from sqlalchemy import (
     BigInteger,
+    Boolean,
     DateTime,
     ForeignKeyConstraint,
     Index,
@@ -365,3 +366,69 @@ class Batch(TenantScoped, Base):
     import_id: Mapped[uuid.UUID | None] = mapped_column(Uuid)
     request_id: Mapped[str | None] = request_id_column()
     created_at: Mapped[datetime] = created_at_column()
+
+
+class BatchItem(TenantScoped, Base):
+    """One bulk-draft item of a `generate` batch (0046; DOC:302-305): a product on a marketplace,
+    its state, skip reason, error (temporary or permanent), tries, backoff time and cost. Kept
+    with its batch after `job_runs` is pruned (`job_run_id` is a soft reference); deleting the
+    listing clears only `listing_id`. app_rw updates the progress columns only; only the purges
+    delete."""
+
+    __tablename__ = "batch_items"
+    __table_args__ = (
+        PrimaryKeyConstraint("id", name=conv("pk_batch_items")),
+        anchor("batch_items"),
+        UniqueConstraint("tenant_id", "batch_id", "position", name=conv("uq_batch_items_position")),
+        UniqueConstraint(
+            "tenant_id",
+            "batch_id",
+            "product_id",
+            "marketplace",
+            name=conv("uq_batch_items_item"),
+        ),
+        tenant_fk("batch_items"),
+        to_row("batch_items", "batch_id", "batches"),
+        to_row("batch_items", "listing_id", "listings", ondelete="SET NULL (listing_id)"),
+        to_row("batch_items", "product_id", "products"),
+        Index(conv("ix_batch_items_state"), "tenant_id", "batch_id", "state", "position"),
+        Index(
+            conv("ix_batch_items_job"),
+            "tenant_id",
+            "job_run_id",
+            postgresql_where=text("job_run_id IS NOT NULL"),
+        ),
+        Index(
+            conv("ix_batch_items_listing"),
+            "tenant_id",
+            "listing_id",
+            postgresql_where=text("listing_id IS NOT NULL"),
+        ),
+        Index(
+            conv("ix_batch_items_retry"),
+            "tenant_id",
+            "next_attempt_at",
+            postgresql_where=text("state = 'queued' AND next_attempt_at IS NOT NULL"),
+        ),
+    )
+
+    id: Mapped[uuid.UUID] = id_column()
+    tenant_id: Mapped[uuid.UUID] = mapped_column(Uuid)
+    batch_id: Mapped[uuid.UUID] = mapped_column(Uuid)
+    position: Mapped[int] = mapped_column(Integer)
+    product_id: Mapped[uuid.UUID] = mapped_column(Uuid)
+    marketplace: Mapped[str] = mapped_column(Text)
+    state: Mapped[str] = mapped_column(Text, server_default=text("'queued'"))
+    skip_reason: Mapped[str | None] = mapped_column(Text)
+    error_code: Mapped[str | None] = mapped_column(Text)
+    retryable: Mapped[bool | None] = mapped_column(Boolean)
+    # the seller-facing reason: never granted to the read roles
+    message: Mapped[str | None] = mapped_column(Text)
+    listing_id: Mapped[uuid.UUID | None] = mapped_column(Uuid)
+    job_run_id: Mapped[uuid.UUID | None] = mapped_column(Uuid)
+    attempts: Mapped[int] = mapped_column(SmallInteger, server_default=text("0"))
+    next_attempt_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    cost_usd: Mapped[Decimal] = mapped_column(Numeric(12, 6), server_default=text("0"))
+    finished_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    created_at: Mapped[datetime] = created_at_column()
+    updated_at: Mapped[datetime] = updated_at_column()

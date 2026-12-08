@@ -50,7 +50,10 @@
       "error_report": null,
       "input_digest": "3f0c7a6e5b4d2c1a0f9e8d7c6b5a49382716f5e4d3c2b1a0918273645546372a",
       "started_at": "2026-09-22T10:30:00Z",
-      "created_at": "2026-09-22T10:30:05Z"
+      "created_at": "2026-09-22T10:30:05Z",
+      "marketplace": null,
+      "feature": null,
+      "sku": null
     }
   ],
   "error": null

@@ -59,6 +59,8 @@ ALLOWLIST: dict[str, set[str]] = {
     "marketplace_error_proposal": {"status"},
     # 0042 (V2): `checks load` promotions
     "evaluation_checks": {"is_current"},
+    # 0046 (V2 v1.1): the `capabilities load` CLI's promotions
+    "marketplace_capabilities": {"is_current"},
 }
 AUDIT_SQL = "SELECT audit(%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)"
 

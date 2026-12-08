@@ -48,8 +48,8 @@ turn it off with `"enabled": false`. Each write is audited with a NULL tenant. A
 exits 1, a missing one 2. Both loaders hold the migration advisory lock for their transaction.
 
 The deploy's migrate job (`APP_ROLE=migrate`) runs `db migrate`, `dictionary sync`, `rules load`,
-`templates load`, `errors load` and `errors load --marketplace flipkart`, in that order and with no
-path: rules before templates, because
+`templates load`, `errors load`, `errors load --marketplace flipkart` and `capabilities load`, in
+that order and with no path: rules before templates, because
 generation is gated on a current template only, so a failed rules load leaves no category
 generatable.
 
@@ -60,6 +60,13 @@ on the documented payload node an issue's path names) loads a JSON list of `mark
 in one transaction: a stored key with the same content is a no-op, one that differs only in
 `enabled` flips it, any other difference refuses the file ("bump version", exit 1, nothing
 written); each write is audited with a NULL tenant. An invalid file exits 1, a missing one 2.
+
+`capabilities load [--file PATH]` (0046, V2 v1.1; default `app/db/seed_data/
+marketplace_capabilities.json`, a conservative seed with no `live_tested` cell) loads the contract's
+`MarketplaceCapabilities` list into `marketplace_capabilities` as `migrator`, in one transaction: a
+cell whose current row holds the same content is a no-op; a new or changed cell is inserted as its
+next version and promoted, audited with a NULL tenant. A cell missing from the file is left as
+stored. An invalid file exits 1, a missing one 2.
 
 `errors proposals list|approve|reject` (SI13 T14): the staff review of AI-drafted error-map rows
 (`app.db.proposal_review`); approve prints the seed row for the PR.
@@ -292,6 +299,10 @@ ERROR_MAP_AMAZON_PATH: Final = (
 )
 ERROR_MAP_FLIPKART_PATH: Final = (
     Path(__file__).resolve().parent / "db/seed_data/error_map.flipkart.json"
+)
+# 0046 (V2 v1.1): the capability matrix the migrate job loads (`capabilities load`, no `--file`)
+CAPABILITIES_PATH: Final = (
+    Path(__file__).resolve().parent / "db/seed_data/marketplace_capabilities.json"
 )
 # The platform templates the migrate job loads (`templates load` with no `--file`); generated from
 # `seed_ops.platform_template_loads()`, and it ships in the image too.
@@ -1274,6 +1285,45 @@ async def _errors_load(admin_url: str, path: Path) -> tuple[int, int, int]:
     return counts.inserted, counts.unchanged, counts.toggled
 
 
+async def _capabilities_load(admin_url: str, path: Path) -> tuple[int, int]:
+    from sqlalchemy.ext.asyncio import create_async_engine
+
+    from app.db.platform_loads import load_capabilities, load_capability_file
+
+    entries = load_capability_file(path)
+    engine = create_async_engine(admin_url)
+    try:
+        counts = await load_capabilities(engine, entries)
+    finally:
+        await engine.dispose()
+    return counts.inserted, counts.unchanged
+
+
+async def run_capabilities_load(path: Path) -> int:
+    """`capabilities load`: the capability matrix as migrator, one transaction; a changed cell
+    loads as its next version and becomes current."""
+    from pydantic import ValidationError
+
+    from app.core.config import get_settings
+
+    settings = get_settings()
+    if settings.alembic_database_url is None:
+        sys.stderr.write("capabilities load: failed (ALEMBIC_DATABASE_URL is required)\n")
+        return EXIT_FAILED
+    try:
+        inserted, unchanged = await _capabilities_load(settings.alembic_database_url, path)
+    except (ValidationError, ValueError) as exc:
+        sys.stderr.write(
+            f"capabilities load: invalid file ({type(exc).__name__}); nothing was written\n"
+        )
+        return EXIT_FAILED
+    except Exception as exc:  # class and SQLSTATE only, never the message
+        sys.stderr.write(f"capabilities load: failed ({_describe(exc)})\n")
+        return EXIT_FAILED
+    sys.stdout.write(f"capabilities load: ok ({inserted} inserted, {unchanged} unchanged)\n")
+    return EXIT_OK
+
+
 async def run_errors_load(path: Path) -> int:
     from pydantic import ValidationError
 
@@ -2139,6 +2189,14 @@ def build_parser() -> argparse.ArgumentParser:
     rules_commands = rules.add_subparsers(dest="command", required=True)
     rules_load = rules_commands.add_parser("load", help="load versioned platform rules")
     rules_load.add_argument("--file", type=Path, default=RULES_SEED_PATH)
+    capabilities = groups.add_parser(
+        "capabilities", help="the marketplace capability matrix (migrator)"
+    )
+    capabilities_commands = capabilities.add_subparsers(dest="command", required=True)
+    capabilities_load = capabilities_commands.add_parser(
+        "load", help="load the versioned capability matrix"
+    )
+    capabilities_load.add_argument("--file", type=Path, default=CAPABILITIES_PATH)
     errors = groups.add_parser("errors", help="the marketplace error map (migrator)")
     errors_commands = errors.add_subparsers(dest="command", required=True)
     errors_load = errors_commands.add_parser("load", help="load versioned error-map rows")
@@ -2268,6 +2326,11 @@ def main(argv: Sequence[str] | None = None) -> int:
             sys.stderr.write("platform load: no such file\n")
             return EXIT_NO_FILE
         return asyncio.run(run_platform_load(args.error_map))
+    if args.group == "capabilities":
+        if not args.file.is_file():
+            sys.stderr.write("capabilities load: no such file\n")
+            return EXIT_NO_FILE
+        return asyncio.run(run_capabilities_load(args.file))
     if args.group == "errors" and args.command == "catalog":
         return asyncio.run(run_errors_catalog(unmapped=args.unmapped, limit=args.limit))
     if args.group == "errors" and args.command == "export":

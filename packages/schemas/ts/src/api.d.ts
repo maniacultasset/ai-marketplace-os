@@ -3330,6 +3330,8 @@ export interface components {
              */
             duration_ms: number;
             error_report?: components["schemas"]["ErrorReport"] | null;
+            /** Feature */
+            feature?: ("creation" | "health_scan" | "fix" | "bulk") | null;
             /**
              * Id
              * Format: uuid
@@ -3343,6 +3345,7 @@ export interface components {
             listing_id?: string | null;
             /** Listing Version Id */
             listing_version_id?: string | null;
+            marketplace?: components["schemas"]["Marketplace"] | null;
             /** Model Used */
             model_used?: string | null;
             /** Product Id */
@@ -3356,6 +3359,8 @@ export interface components {
              * @default 3.0.0
              */
             schema_version: string;
+            /** Sku */
+            sku?: string | null;
             /**
              * Started At
              * Format: date-time
@@ -5045,7 +5050,7 @@ export interface components {
              * State
              * @enum {string}
              */
-            state: "proposed" | "approved" | "rejected" | "published" | "verified_live" | "verify_failed";
+            state: "proposed" | "validated" | "approved" | "rejected" | "published" | "verified_live" | "verify_failed";
             /** Verified At */
             verified_at?: string | null;
             /**
@@ -36556,7 +36561,7 @@ export interface operations {
         parameters: {
             query?: {
                 listing_id?: string | null;
-                state?: ("proposed" | "approved" | "rejected" | "published" | "verified_live" | "verify_failed") | null;
+                state?: ("proposed" | "validated" | "approved" | "rejected" | "published" | "verified_live" | "verify_failed") | null;
                 /** @description Page size, 1..200 (default 50). */
                 limit?: number;
                 /** @description Opaque `page.next_cursor` from the previous page. */

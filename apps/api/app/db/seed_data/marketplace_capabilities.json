@@ -1,0 +1,267 @@
+[
+  {
+    "marketplace": "amazon",
+    "effective_from": "2026-12-08T00:00:00+05:30",
+    "capabilities": [
+      {
+        "capability": "read_listing",
+        "access": "yes",
+        "status": "api_validated"
+      },
+      {
+        "capability": "read_issues",
+        "access": "yes",
+        "status": "api_validated"
+      },
+      {
+        "capability": "read_offer",
+        "access": "yes",
+        "status": "api_validated"
+      },
+      {
+        "capability": "write",
+        "access": "yes",
+        "status": "api_validated",
+        "restrictions": "Listings Items API under the Product Listing role; no live-test record cited yet, so not live_tested."
+      },
+      {
+        "capability": "validate_dry_run",
+        "access": "yes",
+        "status": "api_validated",
+        "restrictions": "Listings Items API under the Product Listing role; no live-test record cited yet, so not live_tested."
+      },
+      {
+        "capability": "schema_source",
+        "access": "yes",
+        "status": "schema_validated",
+        "restrictions": "Product Type Definitions API; stored per product type."
+      },
+      {
+        "capability": "search_terms_field",
+        "access": "yes",
+        "status": "api_validated"
+      },
+      {
+        "capability": "catalog_search",
+        "access": "yes",
+        "status": "api_validated"
+      },
+      {
+        "capability": "reports",
+        "access": "yes",
+        "status": "api_validated"
+      }
+    ]
+  },
+  {
+    "marketplace": "flipkart",
+    "effective_from": "2026-12-08T00:00:00+05:30",
+    "capabilities": [
+      {
+        "capability": "read_listing",
+        "access": "role_pending",
+        "status": "unsupported",
+        "restrictions": "No Flipkart seller API credentials yet."
+      },
+      {
+        "capability": "read_issues",
+        "access": "role_pending",
+        "status": "unsupported",
+        "restrictions": "No Flipkart seller API credentials yet."
+      },
+      {
+        "capability": "read_offer",
+        "access": "role_pending",
+        "status": "unsupported",
+        "restrictions": "No Flipkart seller API credentials yet."
+      },
+      {
+        "capability": "write",
+        "access": "role_pending",
+        "status": "unsupported",
+        "restrictions": "No Flipkart seller API credentials yet."
+      },
+      {
+        "capability": "validate_dry_run",
+        "access": "no",
+        "status": "unsupported"
+      },
+      {
+        "capability": "schema_source",
+        "access": "role_pending",
+        "status": "unsupported",
+        "restrictions": "No Flipkart seller API credentials yet."
+      },
+      {
+        "capability": "search_terms_field",
+        "access": "no",
+        "status": "unsupported"
+      },
+      {
+        "capability": "catalog_search",
+        "access": "role_pending",
+        "status": "unsupported",
+        "restrictions": "No Flipkart seller API credentials yet."
+      },
+      {
+        "capability": "reports",
+        "access": "role_pending",
+        "status": "unsupported",
+        "restrictions": "No Flipkart seller API credentials yet."
+      }
+    ]
+  },
+  {
+    "marketplace": "myntra",
+    "effective_from": "2026-12-08T00:00:00+05:30",
+    "capabilities": [
+      {
+        "capability": "read_listing",
+        "access": "no",
+        "status": "unsupported"
+      },
+      {
+        "capability": "read_issues",
+        "access": "no",
+        "status": "unsupported"
+      },
+      {
+        "capability": "read_offer",
+        "access": "no",
+        "status": "unsupported"
+      },
+      {
+        "capability": "write",
+        "access": "no",
+        "status": "unsupported"
+      },
+      {
+        "capability": "validate_dry_run",
+        "access": "no",
+        "status": "unsupported"
+      },
+      {
+        "capability": "schema_source",
+        "access": "no",
+        "status": "unsupported"
+      },
+      {
+        "capability": "search_terms_field",
+        "access": "no",
+        "status": "unsupported"
+      },
+      {
+        "capability": "catalog_search",
+        "access": "no",
+        "status": "unsupported"
+      },
+      {
+        "capability": "reports",
+        "access": "no",
+        "status": "unsupported"
+      }
+    ]
+  },
+  {
+    "marketplace": "meesho",
+    "effective_from": "2026-12-08T00:00:00+05:30",
+    "capabilities": [
+      {
+        "capability": "read_listing",
+        "access": "no",
+        "status": "unsupported"
+      },
+      {
+        "capability": "read_issues",
+        "access": "no",
+        "status": "unsupported"
+      },
+      {
+        "capability": "read_offer",
+        "access": "no",
+        "status": "unsupported"
+      },
+      {
+        "capability": "write",
+        "access": "no",
+        "status": "unsupported"
+      },
+      {
+        "capability": "validate_dry_run",
+        "access": "no",
+        "status": "unsupported"
+      },
+      {
+        "capability": "schema_source",
+        "access": "no",
+        "status": "unsupported"
+      },
+      {
+        "capability": "search_terms_field",
+        "access": "no",
+        "status": "unsupported"
+      },
+      {
+        "capability": "catalog_search",
+        "access": "no",
+        "status": "unsupported"
+      },
+      {
+        "capability": "reports",
+        "access": "no",
+        "status": "unsupported"
+      }
+    ]
+  },
+  {
+    "marketplace": "nykaa",
+    "effective_from": "2026-12-08T00:00:00+05:30",
+    "capabilities": [
+      {
+        "capability": "read_listing",
+        "access": "no",
+        "status": "unsupported"
+      },
+      {
+        "capability": "read_issues",
+        "access": "no",
+        "status": "unsupported"
+      },
+      {
+        "capability": "read_offer",
+        "access": "no",
+        "status": "unsupported"
+      },
+      {
+        "capability": "write",
+        "access": "no",
+        "status": "unsupported"
+      },
+      {
+        "capability": "validate_dry_run",
+        "access": "no",
+        "status": "unsupported"
+      },
+      {
+        "capability": "schema_source",
+        "access": "no",
+        "status": "unsupported"
+      },
+      {
+        "capability": "search_terms_field",
+        "access": "no",
+        "status": "unsupported"
+      },
+      {
+        "capability": "catalog_search",
+        "access": "no",
+        "status": "unsupported"
+      },
+      {
+        "capability": "reports",
+        "access": "no",
+        "status": "unsupported"
+      }
+    ]
+  }
+]

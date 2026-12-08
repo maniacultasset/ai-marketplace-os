@@ -1,10 +1,13 @@
-"""The V2 listing-health tables of revision 0042_v2_listing_health (Week 1 plan TL:449-463).
+"""The V2 listing-health tables of revisions 0042_v2_listing_health (Week 1 plan TL:449-463) and
+0046_v2_week1_v11 (the v1.1 columns, the `validated` fix state, `fix_events` and
+`marketplace_capabilities`).
 
 Platform: `evaluation_dimensions`, `evaluation_checks` (no tenant, versioned by
 `checks_version`). Tenant: `listing_snapshots` (append-only by grant), `health_scans` and
 `health_check_results` (append-only: the `listing_health_append_only()` guard), `health_issues`
 and `optimization_versions` (the forward-only `optimization_versions_guard()`). Columns, defaults, keys and indexes mirror the revision under the same names;
-the CHECK constraints, guards, grants and RLS policies live only in `alembic/sql/0042/`."""
+the CHECK constraints, guards, grants and RLS policies live only in `alembic/sql/0042/` and
+`alembic/sql/0046/` (and the phase A lists of the 0046 revision)."""
 
 from __future__ import annotations
 
@@ -14,9 +17,11 @@ from decimal import Decimal
 from typing import Any
 
 from sqlalchemy import (
+    BigInteger,
     Boolean,
     DateTime,
     ForeignKeyConstraint,
+    Identity,
     Index,
     Integer,
     LargeBinary,
@@ -46,6 +51,11 @@ from app.db.models.tenancy import (
 EMPTY_TEXT_ARRAY = text("'{}'::text[]")
 EMPTY_OBJECT = text("'{}'::jsonb")
 EMPTY_LIST = text("'[]'::jsonb")
+# = the 0046 revision's BAND_COMMENT (alembic check compares column comments)
+BAND_COMMENT = (
+    "The overall band: the worse of Content Quality (content_band) and the compliance gate. "
+    "score, coverage and confidence are Content Quality."
+)
 
 
 class EvaluationDimension(Base):
@@ -187,6 +197,10 @@ class ListingSnapshot(TenantScoped, Base):
     changes: Mapped[dict[str, Any] | None] = mapped_column(JSONB)
     fetched_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
     created_at: Mapped[datetime] = created_at_column()
+    # 0046 (DOC:398, 402): field path -> hex sha256, and the `NormalisedError` items; NULL on
+    # rows written before 0046 (not recorded); never granted to the read roles
+    field_digests: Mapped[dict[str, str] | None] = mapped_column(JSONB)
+    normalised_errors: Mapped[list[Any] | None] = mapped_column(JSONB)
 
 
 class HealthScan(TenantScoped, Base):
@@ -233,7 +247,7 @@ class HealthScan(TenantScoped, Base):
     checks_version: Mapped[int | None] = mapped_column(Integer)
     model_versions: Mapped[dict[str, Any] | None] = mapped_column(JSONB)
     score: Mapped[Decimal | None] = mapped_column(Numeric(5, 2))
-    band: Mapped[str | None] = mapped_column(Text)
+    band: Mapped[str | None] = mapped_column(Text, comment=BAND_COMMENT)
     coverage: Mapped[Decimal | None] = mapped_column(Numeric(5, 4))
     confidence: Mapped[str | None] = mapped_column(Text)
     hard_gates: Mapped[list[str]] = mapped_column(ARRAY(Text), server_default=EMPTY_TEXT_ARRAY)
@@ -244,6 +258,13 @@ class HealthScan(TenantScoped, Base):
     input_digest: Mapped[bytes | None] = mapped_column(LargeBinary)
     cost_usd: Mapped[Decimal] = mapped_column(Numeric(10, 4), server_default=text("0"))
     created_at: Mapped[datetime] = created_at_column()
+    # 0046 (v1.1 report split): Content Quality's band and the compliance section; NULL on rows
+    # written before 0046 or by an engine without the split
+    content_band: Mapped[str | None] = mapped_column(Text)
+    compliance_score: Mapped[Decimal | None] = mapped_column(Numeric(5, 2))
+    compliance_state: Mapped[str | None] = mapped_column(Text)
+    compliance_coverage: Mapped[Decimal | None] = mapped_column(Numeric(5, 4))
+    category_pack_version: Mapped[int | None] = mapped_column(Integer)
 
 
 class HealthCheckResult(TenantScoped, Base):
@@ -317,7 +338,7 @@ class HealthIssue(TenantScoped, Base):
     updated_at: Mapped[datetime] = updated_at_column()
 
 
-OPEN_FIX_STATES_WHERE = "state IN ('proposed', 'approved', 'published')"
+OPEN_FIX_STATES_WHERE = "state IN ('proposed', 'validated', 'approved', 'published')"
 
 
 class OptimizationVersion(TenantScoped, Base):
@@ -373,3 +394,95 @@ class OptimizationVersion(TenantScoped, Base):
     verified_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     created_at: Mapped[datetime] = created_at_column()
     updated_at: Mapped[datetime] = updated_at_column()
+    # 0046: when the fix passed its safety checks (state `validated`); frozen after `proposed`
+    validated_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+
+
+class FixEvent(TenantScoped, Base):
+    """One thing that happened to a fix (0046; DOC:283, 379, 389, 411): a `state` move (written
+    by the log trigger), the `request` (the listing's prior status, reason and approval pointer,
+    recorded only), a `validation` round, a `seller_edit` or `feedback`. Append-only (the 0042/07
+    guard); `seq` is the replay order; `actor_user_id` and `job_run_id` are soft references."""
+
+    __tablename__ = "fix_events"
+    __table_args__ = (
+        PrimaryKeyConstraint("id", name=conv("pk_fix_events")),
+        anchor("fix_events"),
+        tenant_fk("fix_events"),
+        to_row("fix_events", "fix_id", "optimization_versions"),
+        to_row("fix_events", "listing_id", "listings"),
+        ForeignKeyConstraint(
+            ["listing_id", "prior_approved_version_id"],
+            ["listing_versions.listing_id", "listing_versions.id"],
+            name=conv("fk_fix_events_listing_id_prior_approved_version_id"),
+        ),
+        ForeignKeyConstraint(
+            ["listing_id", "version_id"],
+            ["listing_versions.listing_id", "listing_versions.id"],
+            name=conv("fk_fix_events_listing_id_version_id"),
+        ),
+        Index(conv("ix_fix_events_fix"), "tenant_id", "fix_id", "seq"),
+        Index(conv("ix_fix_events_listing"), "tenant_id", "listing_id", text("created_at DESC")),
+    )
+
+    id: Mapped[uuid.UUID] = id_column()
+    tenant_id: Mapped[uuid.UUID] = mapped_column(Uuid)
+    fix_id: Mapped[uuid.UUID] = mapped_column(Uuid)
+    listing_id: Mapped[uuid.UUID] = mapped_column(Uuid)
+    seq: Mapped[int] = mapped_column(BigInteger, Identity(always=True))
+    kind: Mapped[str] = mapped_column(Text)
+    from_state: Mapped[str | None] = mapped_column(Text)
+    to_state: Mapped[str | None] = mapped_column(Text)
+    round: Mapped[int | None] = mapped_column(SmallInteger)
+    prior_status: Mapped[str | None] = mapped_column(Text)
+    prior_status_reason: Mapped[str | None] = mapped_column(Text)
+    prior_approved_version_id: Mapped[uuid.UUID | None] = mapped_column(Uuid)
+    issue_keys: Mapped[list[str] | None] = mapped_column(ARRAY(Text))
+    target_fields: Mapped[list[str] | None] = mapped_column(ARRAY(Text))
+    version_id: Mapped[uuid.UUID | None] = mapped_column(Uuid)
+    # listing text and the seller's words: never granted to the read roles
+    validation: Mapped[dict[str, Any] | None] = mapped_column(JSONB)
+    passed: Mapped[bool | None] = mapped_column(Boolean)
+    changes: Mapped[list[Any] | None] = mapped_column(JSONB)
+    report: Mapped[dict[str, Any] | None] = mapped_column(JSONB)
+    changed_paths: Mapped[list[str] | None] = mapped_column(ARRAY(Text))
+    reason_code: Mapped[str | None] = mapped_column(Text)
+    note: Mapped[str | None] = mapped_column(Text)
+    cost_usd: Mapped[Decimal] = mapped_column(Numeric(12, 6), server_default=text("0"))
+    actor_user_id: Mapped[uuid.UUID | None] = mapped_column(Uuid)
+    job_run_id: Mapped[uuid.UUID | None] = mapped_column(Uuid)
+    created_at: Mapped[datetime] = created_at_column()
+
+
+class MarketplaceCapability(Base):
+    """One cell of the API capability matrix (0046; DOC:335): what `marketplace` lets Kuinn do
+    for `capability`, versioned per pair (content immutable, only `is_current` moves, never
+    deleted). Platform data: no tenant, no RLS, written only by the `capabilities load` CLI."""
+
+    __tablename__ = "marketplace_capabilities"
+    __table_args__ = (
+        PrimaryKeyConstraint("id", name=conv("pk_marketplace_capabilities")),
+        UniqueConstraint(
+            "marketplace", "capability", "version", name=conv("uq_marketplace_capabilities_key")
+        ),
+        Index(
+            conv("uq_marketplace_capabilities_current"),
+            "marketplace",
+            "capability",
+            unique=True,
+            postgresql_where=text("is_current"),
+        ),
+    )
+
+    id: Mapped[uuid.UUID] = id_column()
+    marketplace: Mapped[str] = mapped_column(Text)
+    capability: Mapped[str] = mapped_column(Text)
+    version: Mapped[int] = mapped_column(Integer)
+    access: Mapped[str] = mapped_column(Text)
+    status: Mapped[str] = mapped_column(Text)
+    fields: Mapped[list[str]] = mapped_column(ARRAY(Text), server_default=EMPTY_TEXT_ARRAY)
+    restrictions: Mapped[str | None] = mapped_column(Text)
+    rate_limit: Mapped[str | None] = mapped_column(Text)
+    effective_from: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    is_current: Mapped[bool] = mapped_column(Boolean)
+    created_at: Mapped[datetime] = created_at_column()

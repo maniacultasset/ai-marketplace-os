@@ -171,6 +171,11 @@ class AgentRun(TenantScoped, Base):
     run_reason: Mapped[str | None] = mapped_column(Text)
     run_scope: Mapped[list[str] | None] = mapped_column(ARRAY(Text))
     created_at: Mapped[datetime] = created_at_column()
+    # 0046 (V2 v1.1, DOC:412, 462): the cost-report tags; NULL on rows written before 0046 (the
+    # brand is `tenant_id`; `sku` is the product's SKU or the snapshot's seller SKU)
+    marketplace: Mapped[str | None] = mapped_column(Text)
+    feature: Mapped[str | None] = mapped_column(Text)
+    sku: Mapped[str | None] = mapped_column(Text)
 
 
 class Performance(TenantScoped, Base):

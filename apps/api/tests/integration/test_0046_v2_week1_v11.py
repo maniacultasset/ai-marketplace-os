@@ -151,6 +151,7 @@ def test_upgrade_downgrade_upgrade(alembic_env: MakeConfig, scratch_db: ScratchD
     command.upgrade(cfg, REVISION)
     with psycopg.connect(scratch_db.libpq, autocommit=True) as conn:
         assert _shape(conn) == after
+    command.check(cfg)  # the ORM mirrors every 0046 column, table, key and index
 
 
 def test_rerun_after_a_lock_timeout_inside_phase_a(
@@ -1167,3 +1168,57 @@ def test_account_purge_deletes_and_counts_fix_events(db: Conn) -> None:
     assert result["row_counts"]["optimization_versions"] == 1
     assert scalar(db, "SELECT count(*) FROM fix_events WHERE fix_id = %s", (kept,)) == 1
     assert scalar(db, "SELECT listing_id FROM batch_items WHERE id = %s", (item,)) is None
+
+
+# ---- the `capabilities load` loader (0046 seed) ----
+
+
+def test_capabilities_load_is_idempotent_and_versions_a_change(
+    alembic_env: MakeConfig, scratch_db: ScratchDb
+) -> None:
+    import asyncio
+
+    from app.db.platform_loads import load_capabilities, load_capability_file
+    from mkos_schemas.marketplace_config import CapabilityRow
+    from sqlalchemy.ext.asyncio import create_async_engine
+
+    command.upgrade(alembic_env(None), REVISION)
+    entries = load_capability_file()
+
+    def run(load: list[Any]) -> tuple[int, int]:
+        async def go() -> tuple[int, int]:
+            engine = create_async_engine(scratch_db.url)
+            try:
+                counts = await load_capabilities(engine, load)
+            finally:
+                await engine.dispose()
+            return counts.inserted, counts.unchanged
+
+        return asyncio.run(go())
+
+    assert run(entries) == (45, 0)
+    assert run(entries) == (0, 45)
+    amazon = next(e for e in entries if e.marketplace == "amazon")
+    changed = [
+        r if r.capability != "reports" else CapabilityRow(**{**r.model_dump(), "status": "limited"})
+        for r in amazon.capabilities
+    ]
+    edited = [
+        amazon.model_copy(update={"capabilities": changed}) if e is amazon else e for e in entries
+    ]
+    assert run(edited) == (1, 44)
+    with psycopg.connect(scratch_db.libpq, autocommit=True) as conn:
+        rows = conn.execute(
+            "SELECT version, status, is_current FROM marketplace_capabilities "
+            "WHERE marketplace = 'amazon' AND capability = 'reports' ORDER BY version"
+        ).fetchall()
+        assert rows == [(1, "api_validated", False), (2, "limited", True)]
+        assert (
+            scalar(
+                conn,
+                "SELECT count(*) FROM audit_log WHERE entity_type = 'marketplace_capabilities'",
+            )
+            == 46
+        )
+    # back to the first content: a third version, never a reuse of v1
+    assert run(entries) == (1, 44)
