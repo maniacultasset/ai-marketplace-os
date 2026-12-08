@@ -53,7 +53,7 @@ from sqlalchemy.exc import IntegrityError
 from app.core.config import get_settings
 from app.core.flags import v2_feature_on
 from app.core.logging import get_logger
-from app.core.run_tags import HEALTH_SCAN, RunTags
+from app.core.run_tags import RunTags, scan_feature
 from app.repositories.listing_health import SCAN_REASONS
 from app.repositories.uow import TenantUnitOfWork, tenant_uow
 from app.services.ai_credit import REASON_CODE
@@ -315,9 +315,10 @@ async def _run_health_scan(ctx: JobContext) -> Outcome:
                 ctx, target, ErrorCode.CATEGORY_NOT_MAPPED, "The listing's category is not known."
             )
         mirror = await _mirror_target(uow, inputs)
-        # 0046 cost tags, read before the seam so a salvaged record carries them too
+        # 0046 cost tags, read before the seam so a salvaged record carries them too; the
+        # feature follows the scan's reason (`SCAN_REASON_FEATURE`)
         tags = RunTags.of(
-            HEALTH_SCAN,
+            scan_feature(reason),
             inputs.ref.marketplace,
             await scan_sku(uow, listing_id=inputs.ref.listing_id, snapshot_id=snapshot),
         )

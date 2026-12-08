@@ -8,7 +8,9 @@ records-first insert and lose a paid call's row: a value outside them becomes No
 Feature choices (the contract's closed `RunFeature` list; the V1 helper rows are this lane's
 reading of DOC:412, not confirmed):
 - a listing generation is `creation`, or `bulk` when its job belongs to a bulk-draft batch;
-- a health scan is `health_scan`; a health fix (its proposal and its re-score) is `fix`;
+- a health scan counts under its reason (`SCAN_REASON_FEATURE`): a creation-gate scan is part
+  of creation (DOC 2.8, M5-01), a fix-verify scan part of the fix, any other `health_scan`; a
+  health fix (its proposal and its re-score) is `fix`;
 - the V1 helper calls (`HELPER_FEATURE`) serve creation, except the import column map, which
   serves the bulk sheet import.
 """
@@ -31,12 +33,14 @@ __all__ = [
     "HEALTH_SCAN",
     "HELPER_FEATURE",
     "NO_TAGS",
+    "SCAN_REASON_FEATURE",
     "SKU_MAX",
     "RunTags",
     "generation_feature",
     "normal_feature",
     "normal_marketplace",
     "normal_sku",
+    "scan_feature",
     "tag_record",
 ]
 
@@ -60,6 +64,19 @@ HELPER_FEATURE: Final[Mapping[str, RunFeature]] = MappingProxyType(
         "error_diagnosis": CREATION,
         "embedding": CREATION,
         "column_map": BULK,
+    }
+)
+
+
+# A health scan's reason (`health_scans.reason`, `SCAN_REASONS`) -> the feature its cost counts
+# under (unconfirmed): the creation gate's scan is the draft's cost, a fix-verify scan the fix's.
+SCAN_REASON_FEATURE: Final[Mapping[str, RunFeature]] = MappingProxyType(
+    {
+        "creation_gate": CREATION,
+        "manual": HEALTH_SCAN,
+        "bulk": HEALTH_SCAN,
+        "monitor": HEALTH_SCAN,
+        "fix_verify": FIX,
     }
 )
 
@@ -93,6 +110,13 @@ def normal_sku(value: object) -> str | None:
 def generation_feature(batch_id: object) -> RunFeature:
     """A listing generation's feature: `bulk` when its job carries a bulk-draft batch."""
     return CREATION if batch_id is None else BULK
+
+
+def scan_feature(reason: object) -> RunFeature:
+    """A health scan's feature from its reason (`SCAN_REASON_FEATURE`; else `health_scan`)."""
+    if isinstance(reason, str):
+        return SCAN_REASON_FEATURE.get(reason, HEALTH_SCAN)
+    return HEALTH_SCAN
 
 
 def tag_record(
