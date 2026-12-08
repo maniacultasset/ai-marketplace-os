@@ -3235,24 +3235,32 @@ def test_v2_values_validated(
 
 # ---- V2 engine-pin freeze (V2-DECISIONS 38a, 39; tech-lead doc v1.1 2.13) ----
 
-# The engine prod runs while V2 is on for every brand. It has no evaluate_listing or propose_fix,
-# so prod scans end unavailable and no fix is drafted.
-V2_FROZEN_PIPELINE_REF = "3ed2bf6a6226b62d6e544f6abfadfd8d1657643e"
+# Engine refs known to have no evaluate_listing or propose_fix: with one pinned, prod scans end
+# unavailable and no fix is drafted, so prod may run any of them while V2 is on. 3ed2bf6 is
+# v0.8.4 (the prod pin), 1b417e1 is v0.8.3 (its documented rollback in prod.env). A new V1-only
+# release or hotfix sha joins this set with its evidence in V2-DECISIONS; it never needs the gate.
+V2_PRE_ENGINE_PIPELINE_REFS = frozenset(
+    {
+        "3ed2bf6a6226b62d6e544f6abfadfd8d1657643e",
+        "1b417e131cce3b62bb26d7ba87b261abcdb556a6",
+    }
+)
 V2_ENGINE_GATE_PASSED = False
-"""The recorded marker that unfreezes prod's PIPELINE_REF while a V2 switch is on. Flip it to True
-only in the PR that bumps PIPELINE_REF, and only once (1) a fix fails closed without a trusted
-re-score (health_fix_job step 7) and (2) the four fix checks of the tech-lead doc v1.1 2.13
-(deterministic, marketplace, re-score, regression) are built and the engine has passed Ashish's
-gate. The PR records the gate evidence and the owner's OK in V2-DECISIONS."""
+"""The recorded marker that lets prod's PIPELINE_REF move to an engine with evaluate_listing or
+propose_fix while a V2 switch is on. Flip it to True only in the PR that makes that bump, and only
+once (1) a fix fails closed without a trusted re-score (health_fix_job step 7) and (2) the four fix
+checks of the tech-lead doc v1.1 2.13 (deterministic, marketplace, re-score, regression) are
+built and the engine has passed Ashish's gate. The PR records the gate evidence and the owner's
+OK in V2-DECISIONS. Never flip it for a rollback or a V1-only release: list that sha above."""
 
 
 def _engine_pin_problems(prod: dict[str, str], *, gate_passed: bool) -> list[str]:
-    """While any V2 switch is on in prod (`true` or `pilot`), PIPELINE_REF stays the frozen pin
-    unless the gate marker is flipped."""
+    """While any V2 switch is on in prod (`true` or `pilot`), PIPELINE_REF stays a known
+    pre-engine ref unless the gate marker is flipped."""
     on = [name for name in V2_OFF if prod.get(name, "false") != "false"]
     ref = prod.get("PIPELINE_REF")
-    if on and not gate_passed and ref != V2_FROZEN_PIPELINE_REF:
-        return [f"PIPELINE_REF={ref} moved off the frozen pin while {', '.join(on)} is on"]
+    if on and not gate_passed and ref not in V2_PRE_ENGINE_PIPELINE_REFS:
+        return [f"PIPELINE_REF={ref} is not a known pre-engine ref while {', '.join(on)} is on"]
     return []
 
 
@@ -3269,9 +3277,23 @@ def test_v2_engine_pin_check_refuses_a_bump(repo_root: Path, switch: str) -> Non
         "LISTING_HEALTH_ENABLED": switch,
         "PIPELINE_REF": PIPELINE_SHA,
     }
-    assert PIPELINE_SHA != V2_FROZEN_PIPELINE_REF
+    assert PIPELINE_SHA not in V2_PRE_ENGINE_PIPELINE_REFS
     assert _engine_pin_problems(prod, gate_passed=False) != []
     assert _engine_pin_problems(prod, gate_passed=True) == []
+
+
+@pytest.mark.parametrize("switch", ["true", "pilot"])
+def test_v2_engine_pin_check_allows_the_documented_rollback(repo_root: Path, switch: str) -> None:
+    """The v0.8.3 rollback named in prod.env passes with V2 on and the marker off."""
+    text = (repo_root / DEPLOY / "prod.env").read_text(encoding="utf-8")
+    rollback = "1b417e131cce3b62bb26d7ba87b261abcdb556a6"
+    assert f"Rollback: v0.8.3 = {rollback}" in text
+    prod = {
+        **_env_values(repo_root, "prod"),
+        "LISTING_HEALTH_ENABLED": switch,
+        "PIPELINE_REF": rollback,
+    }
+    assert _engine_pin_problems(prod, gate_passed=False) == []
 
 
 def test_v2_engine_pin_check_allows_a_bump_with_v2_off(repo_root: Path) -> None:
