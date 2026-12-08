@@ -51,13 +51,16 @@ def _settings(monkeypatch: pytest.MonkeyPatch, **env: str) -> Settings:
     return Settings(_env_file=None)
 
 
-def _spend(monkeypatch: pytest.MonkeyPatch, own: str) -> None:
+def _spend(monkeypatch: pytest.MonkeyPatch, own: str, override: str | None = None) -> None:
     class FakeBudget:
         def __init__(self, session: Any, tenant_id: uuid.UUID) -> None:
             pass
 
         async def health_scan_spend(self, day: date) -> Decimal:
             return Decimal(own)
+
+        async def scan_cap(self, scan_cap: Decimal) -> Decimal:
+            return scan_cap if override is None else min(scan_cap, Decimal(override))
 
     monkeypatch.setattr(worker_budget, "BudgetRepository", FakeBudget)
 
@@ -82,6 +85,26 @@ async def test_scan_caps(
         LIMITS,
         HEALTH_SCAN_RESERVATION_USD,
         platform_spent=Decimal(platform),
+    )
+    assert got == expected
+
+
+@pytest.mark.parametrize(
+    ("override", "own", "expected"),
+    [
+        ("0", "0", "scan_tenant"),  # the brand's AI is switched off: scans stop too
+        ("0.10", "0.095", None),
+        ("0.10", "0.096", "scan_tenant"),  # the lower override is the brand's scan cap
+        ("5", "0.495", None),  # a higher override never raises the scan cap
+        ("5", "0.496", "scan_tenant"),
+    ],
+)
+async def test_a_brand_cap_override_bounds_its_scans(
+    monkeypatch: pytest.MonkeyPatch, override: str, own: str, expected: str | None
+) -> None:
+    _spend(monkeypatch, own, override)
+    got = await health_scan_refusal(
+        None, TENANT, DAY, LIMITS, HEALTH_SCAN_RESERVATION_USD, platform_spent=Decimal("0")
     )
     assert got == expected
 

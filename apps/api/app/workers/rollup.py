@@ -11,9 +11,11 @@ covers (an IST offset never moves a row).
 Cost (spec L12705; BACKEND-ARCHITECTURE.md:2761):
 - `daily_spend(s, now, days=7)` and `cost_per_published_listing(s, now)`: the staff cost page's
   numbers (moved from `app/admin/ops.py`, same goldens).
-- `spend_today(s, now)`: today's spend and live `listing_generate` reservations, global and per
-  tenant, with each tenant's cap (`tenants.llm_daily_budget_usd`, else the default): the same
-  numbers the kill switch refuses on (`app/repositories/budget.py`), for the budget alerts.
+- `spend_today(s, now)`: today's spend and live reservations, global and per tenant, with each
+  tenant's cap (`tenants.llm_daily_budget_usd`, else the default): the same numbers the kill
+  switch refuses on (`app/repositories/budget.py`), for the budget alerts. A tenant's `budgets`
+  entry is its drafting day (`DRAFTING_KINDS`, scans left out, as `tenant_state`); the global
+  totals and `per_tenant` count every kind (as `global_state`).
 - `cost_per_listing(s, now, days=30, limit=50)`: the top listings by 30-day cost (cost desc, id asc).
 - `listing_cost(s, listing_id)`: one listing's all-time cost, or None for an unknown listing.
 - `cost_by_model(s, day)`, `cost_by_trigger(s, day)`: one UTC day's spend per model and trigger.
@@ -46,12 +48,7 @@ from app.db.models.ops import JobRun
 from app.db.models.runs import AgentRun
 from app.db.models.tenancy import Tenant
 from app.db.session import platform_scope
-from app.repositories.budget import (
-    DRAFTING_KINDS,
-    RESERVING_KINDS,
-    SCAN_KIND,
-    not_a_scan_run,
-)
+from app.repositories.budget import DRAFTING_KINDS, RESERVING_KINDS, not_a_scan_run
 
 COST_WINDOW: Final = timedelta(days=30)
 MONEY: Final = Decimal("0.000001")
@@ -216,13 +213,12 @@ async def spend_today(
         )
         .group_by(JobRun.tenant_id)
     )
-    scan_jobs = select(JobRun.id).where(JobRun.kind == SCAN_KIND)
     drafting_spent_stmt = (
         select(AgentRun.tenant_id, func.sum(AgentRun.cost_usd))
         .where(
             AgentRun.started_at >= start,
             AgentRun.started_at < end,
-            not_a_scan_run(scan_jobs),
+            not_a_scan_run(),
         )
         .group_by(AgentRun.tenant_id)
     )

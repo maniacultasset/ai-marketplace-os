@@ -6,7 +6,11 @@ and the AI credit admission and pause (SI10 D4, D5).
    the floor, refuses at once as `BudgetRefused("credit", reason)`, before any lock or write;
 1. `pg_advisory_xact_lock(hashtext('budget:' || tenant_id))`, then the `budget:global` lock;
    always in this order, so two claims never deadlock;
-2. the tenant's spend plus reservations of today (UTC) plus `amount` against its cap;
+2. the tenant's spend plus reservations of today (UTC) plus `amount` against its cap (its
+   drafting day, `tenant_state`); a scan (`health_scan=`) is checked against the brand's own
+   scan budget instead (`health_scan_refusal`: its scan spend against
+   `HEALTH_SCAN_TENANT_DAILY_BUDGET_USD`, or the brand's cap override when lower), never the
+   drafting cap (Week 1 item 7);
 3. every tenant's spend plus reservations plus `amount` against `LLM_DAILY_BUDGET_USD`, read in a
    separate read-only `platform_scope()` session B opened and closed while A holds both locks (B
    cannot share A, CANON-ADDENDUM.md:181); each earlier claim committed before it released the
@@ -103,6 +107,11 @@ PHOTO_MATCH_RESERVATION_USD: Final = Decimal("0.01")
 # counts toward the scan caps (HEALTH_SCAN_*) and the platform daily cap, never the brand's
 # drafting cap (Week 1 item 7: a scan has its own per-brand budget).
 HEALTH_SCAN_RESERVATION_USD: Final = Decimal("0.005")
+# Week 1 item 7 (M4-02 Done-when, M4 gate): the listings one brand's fresh scan day must fit,
+# HEALTH_SCAN_TENANT_DAILY_BUDGET_USD >= SCAN_BATCH_FIT x HEALTH_SCAN_RESERVATION_USD (a unit
+# test pins it). Today 100 x 0.005 = 0.50 exactly: no headroom if a scan costs more than its
+# reservation, so re-derive the cap from the engine's real per-scan cost before the gate run.
+SCAN_BATCH_FIT: Final = 100
 ImageScope = Literal["image_tenant", "image_global"]
 ScanScope = Literal["scan_tenant", "scan_global"]
 Scope = Literal[
@@ -295,9 +304,11 @@ async def health_scan_refusal(
 ) -> ScanScope | None:
     """The scan caps, in the caller's tenant transaction under the budget locks: the tenant's
     scan spend (records of its `health_scan` jobs plus their open reservations) plus `amount`
-    against its scan cap, then the platform's against the platform scan cap."""
-    own = await BudgetRepository(session, tenant_id).health_scan_spend(day)
-    if own + amount > limits.tenant_daily_usd:
+    against its scan cap (the brand's cap override when that is lower: an override of 0 stops
+    scans too), then the platform's against the platform scan cap."""
+    budget = BudgetRepository(session, tenant_id)
+    own = await budget.health_scan_spend(day)
+    if own + amount > await budget.scan_cap(limits.tenant_daily_usd):
         return "scan_tenant"
     spent = platform_spent if platform_spent is not None else await platform_scan_spend(day)
     if spent + amount > limits.platform_daily_usd:
