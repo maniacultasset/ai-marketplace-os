@@ -40,6 +40,7 @@ from app.adapters.storage import (
     images_bucket,
 )
 from app.core.logging import get_logger
+from app.core.run_tags import HELPER_FEATURE
 from app.db.models.catalog_assets import Image, ImageCandidate
 from app.repositories.uow import TenantUnitOfWork, tenant_uow
 from app.services import image_runner
@@ -49,6 +50,7 @@ from app.services.image_edit_result import EditTrusted, EditUntrusted, check_edi
 from app.services.image_keys import CLEAN_NAMES, candidate_key, derived_key
 from app.services.image_runner import CandidateChildFailed, CandidateReply
 from app.services.rules_loader import RuleLoadError, load_rules
+from app.services.run_tagging import tag_records
 from app.workers.errors import JobFailed, RetryableJobError, system_report
 from app.workers.policy import POLICIES
 from app.workers.registry import JobContext, Outcome
@@ -367,7 +369,7 @@ async def _store_runs(
     record = records[0] if records else None
     cost = prior_cost + (record.cost_usd if record is not None else Decimal(0))
     async with tenant_uow(ctx.tenant_id) as uow:
-        for each in records:
+        for each in await tag_records(uow, records, feature=HELPER_FEATURE["image_edit"]):
             await uow.agent_runs.insert(each)
         if record is not None:
             await uow.image_candidates.record_run(

@@ -57,6 +57,7 @@ from mkos_schemas.validation import ValidationResult
 
 from app.core.logging import get_logger
 from app.core.resolved_facts import ProductFacts, recheck_digest
+from app.core.run_tags import NO_TAGS, RunTags
 from app.repositories.listings import JobActor, NewVersion, SourceVersion
 from app.repositories.uow import TenantUnitOfWork
 from app.services.adapter_check import adapter_check
@@ -128,6 +129,9 @@ class PersistPlan:
     # client feedback 14 (0033): why the job ran and the paths it could change (None: whole)
     run_reason: str | None = None
     run_scope: tuple[str, ...] | None = None
+    # 0046 (DOC:412, 462): the cost tags each stored record gets (none known: all NULL, never
+    # what the pipeline sent)
+    run_tags: RunTags = NO_TAGS
     # v2-5 (PLAN D23): a health fix built on the published version while a rejected fix's
     # version is current names its base as the parent (None: the old current version)
     parent_version_id: uuid.UUID | None = None
@@ -191,7 +195,7 @@ async def _insert_records(
 ) -> None:
     for record in plan.records:
         await uow.agent_runs.insert(
-            record.model_copy(update={"listing_version_id": version_id}),
+            plan.run_tags.apply(record).model_copy(update={"listing_version_id": version_id}),
             reason=plan.run_reason,
             scope=plan.run_scope,
         )

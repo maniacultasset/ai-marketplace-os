@@ -54,6 +54,7 @@ from pydantic import ValidationError
 from app.adapters.storage import get_storage
 from app.core.logging import get_logger
 from app.core.resolved_facts import ProductFacts
+from app.core.run_tags import HELPER_FEATURE
 from app.repositories.images import ListingImageRow
 from app.repositories.uow import TenantUnitOfWork, tenant_uow
 from app.services.generation_images import load_context_images, pick_context
@@ -69,6 +70,7 @@ from app.services.photo_facts import (
 )
 from app.services.photo_facts_store import apply_photo_decision
 from app.services.rules_loader import RuleLoadError, load_rules
+from app.services.run_tagging import tag_records
 from app.workers.errors import JobFailed, RetryableJobError, system_report
 from app.workers.policy import POLICIES
 from app.workers.registry import JobContext, Outcome
@@ -297,7 +299,9 @@ async def run_photo_facts_read(ctx: JobContext) -> Outcome:
         )
         raise _failed("the photo read answer was not trusted", ctx)
     async with tenant_uow(ctx.tenant_id) as uow:  # invariant 7: the records first
-        for record in checked.agent_runs:
+        for record in await tag_records(
+            uow, checked.agent_runs, feature=HELPER_FEATURE["photo_read"]
+        ):
             await uow.agent_runs.insert(record)
     decision = screen(
         checked.observations,

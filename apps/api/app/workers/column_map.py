@@ -37,9 +37,11 @@ from mkos_schemas.enums import JobKind
 from pydantic import BaseModel, ValidationError
 
 from app.core.logging import get_logger
+from app.core.run_tags import HELPER_FEATURE
 from app.repositories.uow import tenant_uow
 from app.services.image_edit_result import trust_records
 from app.services.imports.column_map import FUZZY_MIN, TARGETS, identity_of
+from app.services.run_tagging import tag_records
 from app.workers.errors import JobFailed, RetryableJobError, system_report
 from app.workers.policy import POLICIES
 from app.workers.registry import JobContext, Outcome
@@ -257,7 +259,9 @@ async def run_column_map(ctx: JobContext) -> Outcome:
         )
         raise _failed("the column-map answer was not trusted", ctx)
     async with tenant_uow(ctx.tenant_id) as uow:  # invariant 7: the records first
-        for record in checked.agent_runs:
+        for record in await tag_records(
+            uow, checked.agent_runs, feature=HELPER_FEATURE["column_map"]
+        ):
             await uow.agent_runs.insert(record)
     if checked.status == "failed" or checked.error is not None:
         return await _settle(ctx, found, found.mappings, status="failed")

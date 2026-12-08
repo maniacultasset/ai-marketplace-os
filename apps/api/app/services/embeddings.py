@@ -61,6 +61,7 @@ from app.core.config import (
     gateway_openai_model,
 )
 from app.core.model_prices import embedding_cost_usd, is_usable_openai_key
+from app.core.run_tags import HELPER_FEATURE
 from app.core.vectors import hash_vector
 from app.services.telemetry import record_agent_run
 
@@ -370,6 +371,8 @@ async def _metered_call(
         "job_id": job_id,
         "agent_name": "embedding",
         "trigger": "embed",
+        # 0046 cost tag: brand-document embeddings serve creation (no marketplace or SKU)
+        "feature": HELPER_FEATURE["embedding"],
         "attempt": attempt,
         "model_used": embedder.model,
         "input_digest": input_digest(texts),

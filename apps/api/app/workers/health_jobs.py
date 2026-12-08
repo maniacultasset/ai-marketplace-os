@@ -53,6 +53,7 @@ from sqlalchemy.exc import IntegrityError
 from app.core.config import get_settings
 from app.core.flags import v2_feature_on
 from app.core.logging import get_logger
+from app.core.run_tags import HEALTH_SCAN, RunTags
 from app.repositories.listing_health import SCAN_REASONS
 from app.repositories.uow import TenantUnitOfWork, tenant_uow
 from app.services.ai_credit import REASON_CODE
@@ -72,6 +73,7 @@ from app.services.listing_health.store import (
     store_report,
 )
 from app.services.listing_health.trust import check_report, stamp_health_record
+from app.services.run_tagging import scan_sku
 from app.workers import health_seam
 from app.workers.errors import JobFailed, system_report
 from app.workers.policy import POLICIES
@@ -169,7 +171,9 @@ def _fail(ctx: JobContext, target: ScanTarget, code: ErrorCode, message: str) ->
     )
 
 
-async def _salvage(ctx: JobContext, target: ScanTarget, report: object, started: datetime) -> None:
+async def _salvage(
+    ctx: JobContext, target: ScanTarget, report: object, started: datetime, tags: RunTags
+) -> None:
     """Keep an untrusted report's records when each validates (invariant 7), stamped."""
     raw = getattr(report, "agent_runs", None)
     if not isinstance(raw, list | tuple) or not raw or len(raw) > MAX_AGENT_RUNS:
@@ -181,11 +185,15 @@ async def _salvage(ctx: JobContext, target: ScanTarget, report: object, started:
             records.append(AgentRunRecord.model_validate(body))
         except (ValidationError, ValueError, TypeError):
             return
-    await _insert_records(ctx, target, records, started)
+    await _insert_records(ctx, target, records, started, tags)
 
 
 async def _insert_records(
-    ctx: JobContext, target: ScanTarget, records: list[AgentRunRecord], started: datetime
+    ctx: JobContext,
+    target: ScanTarget,
+    records: list[AgentRunRecord],
+    started: datetime,
+    tags: RunTags,
 ) -> Decimal:
     if not records:
         return Decimal("0")
@@ -199,6 +207,7 @@ async def _insert_records(
             listing_id=target.listing_id,
             claim_started_at=started,
             now=now,
+            tags=tags,
         )
         for r in records
     ]
@@ -306,6 +315,12 @@ async def _run_health_scan(ctx: JobContext) -> Outcome:
                 ctx, target, ErrorCode.CATEGORY_NOT_MAPPED, "The listing's category is not known."
             )
         mirror = await _mirror_target(uow, inputs)
+        # 0046 cost tags, read before the seam so a salvaged record carries them too
+        tags = RunTags.of(
+            HEALTH_SCAN,
+            inputs.ref.marketplace,
+            await scan_sku(uow, listing_id=inputs.ref.listing_id, snapshot_id=snapshot),
+        )
         defs = inputs.defs
         now = datetime.now(UTC)
         request = EvaluateRequest(
@@ -338,7 +353,7 @@ async def _run_health_scan(ctx: JobContext) -> Outcome:
             zero_reservation=True,
             persist=persist_copy,
         )
-    return await _evaluate(ctx, target, request, digest, found, mirror, started, settings)
+    return await _evaluate(ctx, target, request, digest, found, mirror, started, settings, tags)
 
 
 async def _evaluate(
@@ -350,6 +365,7 @@ async def _evaluate(
     mirror: MirrorTarget | None,
     started: datetime,
     settings: Any,
+    tags: RunTags,
 ) -> Outcome:
     from app.services.pipeline_deps import SeamPortError, health_credentials
     from app.workers.budget import (
@@ -402,9 +418,9 @@ async def _evaluate(
     checked = check_report(report, request, defs_hard_gates=hard_gates)
     if isinstance(checked, str):
         log.info("health_scan.untrusted", scan_id=str(target.scan_id), check=checked)
-        await _salvage(ctx, target, report, started)
+        await _salvage(ctx, target, report, started, tags)
         raise _fail(ctx, target, ErrorCode.INTERNAL_ERROR, "The health report was not trusted.")
-    cost = await _insert_records(ctx, target, list(checked.agent_runs), started)
+    cost = await _insert_records(ctx, target, list(checked.agent_runs), started, tags)
     trusted: HealthReport = checked
 
     async def persist(terminal: TenantUnitOfWork) -> None:

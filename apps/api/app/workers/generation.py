@@ -73,6 +73,7 @@ from app.adapters.storage import get_storage
 from app.core.config import get_settings
 from app.core.logging import get_logger
 from app.core.resolved_facts import for_rules, listing_facts_digest
+from app.core.run_tags import RunTags, generation_feature
 from app.repositories.uow import tenant_uow
 from app.services.ai_credit import REASON_CODE, EmbedRefusal, classify_refusal
 from app.services.auto_fix.apply import auto_fix
@@ -101,6 +102,7 @@ from app.services.photo_facts import (
 from app.services.pipeline_deps import SeamPortError, build_pipeline_deps
 from app.services.resolution.merge import merge_targets
 from app.services.rules_loader import RuleLoadError, load_rules
+from app.services.run_tagging import product_sku
 from app.services.sections import covered as lock_holds
 from app.services.sections import edited_paths, keep_locked
 from app.services.seller_facts import seller_overlay
@@ -351,6 +353,12 @@ async def run_listing_generate(ctx: JobContext) -> Outcome:
             ) from None
         claim_started_at = job.started_at or datetime.now(UTC)
         created_by = job.created_by
+        # 0046 cost tags: a job of a bulk-draft batch is `bulk`, any other `creation`
+        run_tags = RunTags.of(
+            generation_feature(job.batch_id),
+            listing.marketplace,
+            await product_sku(uow, listing.product_id),
+        )
         image_rows = await uow.images.listing_set(listing.product_id)
         critical = await uow.product_facts.critical_keys()  # SI4 A8/A9 (CP-D9)
         seen_set = await uow.job_runs.latest_photo_set(listing.product_id)
@@ -411,6 +419,7 @@ async def run_listing_generate(ctx: JobContext) -> Outcome:
         "pins": pins,
         "run_reason": reason,
         "run_scope": scope or None,
+        "run_tags": run_tags,
     }
     if section is not None:  # client feedback 14: only the sections' paths change
         plan_base.update(origin="regeneration", changed_paths=scope)
