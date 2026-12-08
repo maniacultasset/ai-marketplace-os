@@ -7,7 +7,7 @@ from types import SimpleNamespace
 
 import pytest
 from app.core.errors import ConflictError, DomainError
-from app.db.integrity import CONSTRAINT_CODES, to_conflict
+from app.db.integrity import CONSTRAINT_CODES, TRANSIENT_NAMES, to_conflict
 from mkos_schemas.codes import ErrorCode
 from sqlalchemy.exc import IntegrityError
 
@@ -62,4 +62,5 @@ def test_every_mapped_constraint_exists_in_metadata() -> None:
     for table in metadata.tables.values():
         names |= {str(c.name) for c in table.constraints if c.name}
         names |= {str(i.name) for i in table.indexes if i.name}
-    assert set(CONSTRAINT_CODES) <= names
+    assert set(CONSTRAINT_CODES) - TRANSIENT_NAMES <= names
+    assert set(CONSTRAINT_CODES) >= TRANSIENT_NAMES and not TRANSIENT_NAMES & names

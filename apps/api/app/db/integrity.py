@@ -36,6 +36,8 @@ CONSTRAINT_CODES: Final[Mapping[str, ErrorCode]] = MappingProxyType(
         "images_one_role": ErrorCode.INVALID_STATUS_TRANSITION,
     }
 )
+# Names in CONSTRAINT_CODES that no model declares: a migration's temporary index name (0046 A3).
+TRANSIENT_NAMES: Final = frozenset({"uq_optimization_versions_open_next"})
 GUARD_SQLSTATES: Final[Mapping[str, ErrorCode]] = MappingProxyType(
     {
         "MKC01": ErrorCode.MAKER_CHECKER_VIOLATION,  # lv_guard (DATABASE.md:788)
