@@ -43,11 +43,13 @@ from pydantic import ValidationError
 
 from app.adapters.storage import get_storage
 from app.core.logging import get_logger
+from app.core.run_tags import HELPER_FEATURE
 from app.repositories.images import ListingImageRow
 from app.repositories.uow import TenantUnitOfWork, tenant_uow
 from app.services.generation_images import load_context_images
 from app.services.image_edit_result import trust_records
 from app.services.photo_match import ASKS, question_for
+from app.services.run_tagging import tag_records
 from app.workers.errors import JobFailed, RetryableJobError, system_report
 from app.workers.photo_match_seam import PhotoMatchAnswer, PhotoMatchRequest
 from app.workers.policy import POLICIES
@@ -290,7 +292,9 @@ async def run_photo_match(ctx: JobContext) -> Outcome:
         await _settle(ctx, ids, {})
         raise _failed("the photo match answer was not trusted", ctx)
     async with tenant_uow(ctx.tenant_id) as uow:  # invariant 7: the records first
-        for record in checked.agent_runs:
+        for record in await tag_records(
+            uow, checked.agent_runs, feature=HELPER_FEATURE["photo_match"]
+        ):
             await uow.agent_runs.insert(record)
     value = stored_value(checked, read, datetime.now(UTC))
     log.info(

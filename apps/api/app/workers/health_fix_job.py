@@ -66,6 +66,7 @@ from app.core.config import get_settings
 from app.core.flags import v2_feature_on
 from app.core.logging import get_logger
 from app.core.resolved_facts import for_prompt, for_rules, listing_facts_digest
+from app.core.run_tags import FIX, RunTags
 from app.repositories.uow import TenantUnitOfWork, tenant_uow
 from app.services.ai_credit import REASON_CODE
 from app.services.budget import CREDIT_MESSAGES
@@ -80,6 +81,7 @@ from app.services.listing_health.fix_trust import check_fix, touches
 from app.services.listing_health.store import ScanTarget, input_digest, store_report
 from app.services.listing_health.trust import check_report, stamp_health_record
 from app.services.rules_loader import RuleLoadError, load_rules
+from app.services.run_tagging import product_sku
 from app.services.sections import covered
 from app.workers import budget, fix_seam, health_seam
 from app.workers.errors import JobFailed
@@ -120,6 +122,8 @@ class _Loaded:
     defs: Any
     created_by: uuid.UUID
     started: datetime
+    # 0046: the cost tags of every record this fix stores (its proposal and its re-score)
+    tags: RunTags
 
 
 async def _base_ok(uow: TenantUnitOfWork, listing: Any, base_id: uuid.UUID) -> bool:
@@ -189,6 +193,7 @@ async def _load(ctx: JobContext, payload: HealthFixPayload) -> _Loaded:
             defs=await uow.evaluation_defs.current(listing.marketplace, listing.category),
             created_by=job.created_by,
             started=job.started_at or datetime.now(UTC),
+            tags=RunTags.of(FIX, listing.marketplace, await product_sku(uow, listing.product_id)),
         )
 
 
@@ -219,6 +224,7 @@ async def _store_records(
             listing_id=loaded.listing.id,
             claim_started_at=loaded.started,
             now=now,
+            tags=loaded.tags,
         )
         for r in records
     ]
@@ -281,6 +287,7 @@ class _Score:
     digest: bytes
     cost: Decimal
     found: FindingSet
+    pack_version: int | None = None
 
 
 def _unscored(ctx: JobContext) -> JobFailed:
@@ -346,7 +353,7 @@ async def _rescore(
         listing_id=listing.id,
         listing_version_id=version_id,
     )
-    return _Score(target, checked, input_digest(request), cost, found)
+    return _Score(target, checked, input_digest(request), cost, found, health.category_pack_version)
 
 
 async def run_health_fix(ctx: JobContext) -> Outcome:
@@ -459,6 +466,7 @@ async def run_health_fix(ctx: JobContext) -> Outcome:
             cost_usd=score.cost,
             found=score.found,
             mirror=None,
+            category_pack_version=score.pack_version,
         )
         scan_id = score.target.scan_id
         digest = content_digest(dict(version.content_json or {}))

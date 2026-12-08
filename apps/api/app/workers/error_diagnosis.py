@@ -41,10 +41,12 @@ from mkos_schemas.jobs import GenerationContext
 from app.core.config import get_settings
 from app.core.logging import get_logger
 from app.core.resolved_facts import ProductFacts
+from app.core.run_tags import HELPER_FEATURE
 from app.repositories.error_proposals import MAX_TRIES, ErrorProposalRepository
 from app.repositories.uow import TenantUnitOfWork, tenant_uow
 from app.services.pipeline_deps import diagnosis_credentials
 from app.services.resolution import diagnosis
+from app.services.run_tagging import tag_records
 from app.workers import budget
 from app.workers.payloads import DiagnosisPayload
 from app.workers.registry import JobContext, Outcome
@@ -201,6 +203,7 @@ async def _read(uow: TenantUnitOfWork, sample_id: uuid.UUID) -> dict[str, Any] |
     return {
         "issue": issue,
         "listing_id": None if listing is None else listing.id,
+        "marketplace": None if listing is None else listing.marketplace,
         "product_id": product_id,
         "product_type": product_type,
         "secrets": secrets,
@@ -221,9 +224,13 @@ async def _finish(
     tries: int | None = None,
     retry_in: timedelta | None = None,
     settle: bool = False,
+    marketplace: str | None = None,
 ) -> None:
     async with tenant_uow(ctx.tenant_id) as uow:
-        for record in records:
+        tagged = await tag_records(
+            uow, records, feature=HELPER_FEATURE["error_diagnosis"], marketplace=marketplace
+        )
+        for record in tagged:
             await uow.agent_runs.insert(record)
         if settle:
             await uow.job_runs.reserve_cost(ctx.job_run_id, ctx.attempt, Decimal(0))
@@ -328,6 +335,7 @@ async def run_error_diagnosis(ctx: JobContext) -> Outcome:
             tries=min(tries + 1, MAX_TRIES),
             retry_in=timedelta(hours=tries + 1),
             settle=True,
+            marketplace=found["marketplace"],
         )
         return Outcome("succeeded", result={"diagnosis": "model_failed"})
     model_used = records[-1].model_used if records else credentials.model
@@ -353,10 +361,19 @@ async def run_error_diagnosis(ctx: JobContext) -> Outcome:
             records=records,
             fields={**verdict.columns(), **meta},
             settle=True,
+            marketplace=found["marketplace"],
         )
         outcome = "proposed"
     else:
-        await _finish(ctx, pid, status="invalid", records=records, fields=meta, settle=True)
+        await _finish(
+            ctx,
+            pid,
+            status="invalid",
+            records=records,
+            fields=meta,
+            settle=True,
+            marketplace=found["marketplace"],
+        )
         outcome = "invalid"
     log.info("diagnosis.finished", job_run_id=str(ctx.job_run_id), outcome=outcome)
     return Outcome("succeeded", result={"diagnosis": outcome})

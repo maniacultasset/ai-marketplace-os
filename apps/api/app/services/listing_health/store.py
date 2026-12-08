@@ -13,7 +13,9 @@
      which roll the whole store back;
   2. the Inbox mirror (`mirror.plan_mirror` / `apply_mirror`) when this scan owns it, so each
      mirrored issue's `listing_issue_id` is known at insert;
-  3. the scan row, `succeeded`, once (`add_finished`), with the report less `agent_runs`;
+  3. the scan row, `succeeded`, once (`add_finished`), with the report less `agent_runs`, its
+     summary columns and (0046) the v1.1 ones: Content Quality's band, the compliance section
+     and the request's category pack version (`report_fields.summary_columns`);
   4. one result row per check; 5. the issues, linked to their Inbox rows.
   The agent records were committed before, in their own transaction (invariant 7), so a store
   that fails never loses a paid call's record or its spend.
@@ -47,6 +49,7 @@ if TYPE_CHECKING:
 
 __all__ = [
     "DIGEST_REUSE_S",
+    "PG_INT_MAX",
     "MirrorTarget",
     "ScanTarget",
     "copy_reused",
@@ -57,6 +60,8 @@ __all__ = [
 
 DIGEST_REUSE_S: Final = 86_400
 DISMISSED: Final = "dismissed"
+# the largest PG `integer` (`health_scans.category_pack_version`); a larger value stores NULL
+PG_INT_MAX: Final = 2_147_483_647
 
 
 def input_digest(request: EvaluateRequest) -> bytes:
@@ -197,9 +202,13 @@ async def store_report(
     found: FindingSet,
     mirror: MirrorTarget | None,
     previous_scan_id: uuid.UUID | None = None,
+    category_pack_version: int | None = None,
 ) -> bool:
     """Write the `succeeded` scan, its results and issues, and its Inbox mirror (module
-    docstring); False (nothing written) when the scan's row is already there."""
+    docstring); False (nothing written) when the scan's row is already there.
+    `category_pack_version` is the request's (`HealthListing.category_pack_version`): the
+    report does not carry it; None (no pack yet) stores NULL, as does a version outside
+    1..`PG_INT_MAX`."""
     scans = uow.health_scans
     if await scans.get(target.scan_id) is not None:
         return False
@@ -207,6 +216,7 @@ async def store_report(
     summary = dict(rf.summary_columns(report))
     if previous_scan_id is not None:
         summary["previous_scan_id"] = previous_scan_id
+    summary["category_pack_version"] = _pack_version(category_pack_version)
     await scans.add_finished(
         target.scan_id,
         status="succeeded",
@@ -218,6 +228,14 @@ async def store_report(
     await uow.health_check_results.add_many(_results(target.scan_id, report))
     await uow.health_issues.add_many(_issues(target.scan_id, report, links))
     return True
+
+
+def _pack_version(value: object) -> int | None:
+    """`ck_health_scans_category_pack_version`: an int of 1..`PG_INT_MAX` (the column is a PG
+    `integer`), else NULL, so a bad value never fails the store."""
+    if isinstance(value, bool) or not isinstance(value, int) or not 1 <= value <= PG_INT_MAX:
+        return None
+    return value
 
 
 async def copy_reused(
@@ -239,4 +257,6 @@ async def copy_reused(
         found=found,
         mirror=mirror,
         previous_scan_id=source.id,
+        # the same digest is the same request, so the same pack
+        category_pack_version=source.category_pack_version,
     )

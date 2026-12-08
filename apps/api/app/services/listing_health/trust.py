@@ -46,6 +46,7 @@ from mkos_schemas.health import (
 )
 from pydantic import BaseModel, ValidationError
 
+from app.core.run_tags import RunTags
 from app.services.listing_health import report_fields as rf
 
 __all__ = [
@@ -73,13 +74,16 @@ def stamp_health_record(
     listing_id: UUID | None,
     claim_started_at: datetime,
     now: datetime,
+    tags: RunTags,
 ) -> AgentRunRecord:
     """A scan record's identity from the job, never from the pipeline (`stamp_record`'s rule:
-    a `started_at` outside the claim is the claim's)."""
+    a `started_at` outside the claim is the claim's), with the job's cost tags (0046: the
+    feature, the marketplace and the SKU; a scan stores no `product_id`, a snapshot has no
+    product, so the SKU is its own tag)."""
     started = record.started_at
     if not claim_started_at <= started <= now:
         started = claim_started_at
-    return record.model_copy(
+    return tags.apply(record).model_copy(
         update={
             "tenant_id": tenant_id,
             "product_id": None,

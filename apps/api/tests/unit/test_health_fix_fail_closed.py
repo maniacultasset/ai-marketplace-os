@@ -61,7 +61,8 @@ def seams(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
     """The re-score's pure helpers stubbed; `state["answer"]` is what the evaluator does."""
     state: dict[str, Any] = {"answer": None, "trusted": True, "stored": 0}
     report = types.SimpleNamespace(name="report")
-    monkeypatch.setattr(job, "build_draft_health_listing", lambda *_a, **_k: (object(), object()))
+    health = types.SimpleNamespace(category_pack_version=None)  # the score keeps the pack
+    monkeypatch.setattr(job, "build_draft_health_listing", lambda *_a, **_k: (health, object()))
     monkeypatch.setattr(job, "draft_findings", lambda *_a, **_k: types.SimpleNamespace(findings=[]))
     monkeypatch.setattr(job, "EvaluateRequest", lambda **kw: types.SimpleNamespace(**kw))
     monkeypatch.setattr(job, "input_digest", lambda _r: b"d" * 32)
@@ -134,6 +135,17 @@ async def test_a_trusted_score_is_returned(seams: dict[str, Any]) -> None:
     seams["answer"] = seams["report"]
     score = await _rescore(_loaded())
     assert score.report is seams["report"] and score.target.reason == "fix_verify"
+
+
+async def test_a_trusted_score_keeps_the_request_pack_version(
+    seams: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """0046: the re-score carries the request's category pack version to its stored scan."""
+    health = types.SimpleNamespace(category_pack_version=4)
+    monkeypatch.setattr(job, "build_draft_health_listing", lambda *_a, **_k: (health, object()))
+    seams["answer"] = seams["report"]
+    score = await _rescore(_loaded())
+    assert score.pack_version == 4
 
 
 async def test_an_unscored_fix_never_reaches_persist(

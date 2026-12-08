@@ -74,6 +74,16 @@ async def test_photo_ok_writes_the_fill_keys(
     (record,) = pw.photo_records(accepted.job_id)
     assert record["id"] == run_id and record["product_id"] == pw.product_id
     assert record["agent_name"] == "image" and record["trigger"] == "vision"
+    # 0046 cost tags: a single generation's records are creation, its listing's marketplace
+    # and its product's SKU
+    listing = pw.conn.execute(
+        "SELECT l.marketplace, p.sku FROM listings l JOIN products p ON p.id = l.product_id"
+        " WHERE l.id = %s",
+        [accepted.listing_id],
+    ).fetchone()
+    assert listing is not None
+    tags = (record["marketplace"], record["feature"], record["sku"])
+    assert tags == (listing[0], "creation", listing[1])
     assert record["cost_usd"] == Decimal("0.004000")
     spend = pw.world.scalar(
         "SELECT sum(cost_usd) FROM agent_runs WHERE job_id = %s", [accepted.job_id]

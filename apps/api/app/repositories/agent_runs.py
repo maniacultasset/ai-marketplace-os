@@ -11,9 +11,11 @@ from datetime import timedelta
 from typing import Any
 
 from mkos_schemas.agent import AgentRunRecord
+from mkos_schemas.enums import Marketplace
 from sqlalchemy import null
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 
+from app.core.run_tags import normal_feature, normal_marketplace, normal_sku
 from app.db.guard import TENANT_INFO_KEY, CrossTenantQueryError
 from app.db.models.runs import AgentRun
 from app.repositories.base import TenantScopedRepository
@@ -53,7 +55,16 @@ def _row(
         # 0033 (client feedback 14): a generation job's reason and scope; NULL elsewhere
         "run_reason": reason,
         "run_scope": None if not scope else list(scope),
+        # 0046 (v1.1 DOC:412, 462): the cost tags each writer stamps (`app.core.run_tags`),
+        # normalised again here so a tag never fails its CHECK (unknown -> NULL)
+        "marketplace": _value(normal_marketplace(record.marketplace)),
+        "feature": normal_feature(record.feature),
+        "sku": normal_sku(record.sku),
     }
+
+
+def _value(marketplace: Marketplace | None) -> str | None:
+    return None if marketplace is None else marketplace.value
 
 
 class AgentRunRepository(TenantScopedRepository[AgentRun]):
