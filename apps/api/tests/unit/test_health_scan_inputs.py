@@ -385,3 +385,16 @@ def test_normalised_issues_is_total(value: Any, want: Any) -> None:
 
     got = normalised_issues(value)
     assert (None if got is None else tuple((i.blocking, i.text) for i in got)) == want
+
+
+async def test_a_flipkart_snapshot_is_gated_by_its_seeded_matrix(patched: dict[str, Any]) -> None:
+    """The seeded Flipkart matrix is all unsupported: the same non-Amazon path the DB test takes
+    (`test_adapter_capabilities_db`) gives no_data with the Flipkart reason and never raises."""
+    row = _Row(marketplace="flipkart", issues=[{"code": "1", "severity": "ERROR"}])
+    got = await _scan(_Uow(row), SNAPSHOT)
+    assert got is not None
+    found = _found(got)
+    for check_id in ("C01", "C02", "C05"):
+        assert found[check_id].result == "no_data", check_id
+        assert found[check_id].evidence[0].text.startswith("Not measured: Flipkart"), check_id
+    assert "C02" not in got.finding_set.items
