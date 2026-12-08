@@ -1,9 +1,9 @@
 """v2-3 helpers for the listing-health scan DB tests: the seed definitions of a fresh category
 (the golden `EvaluateRequest`'s dimensions and checks, as the `checks load` CLI would write them),
 a Kuinn listing with a stored live snapshot, a scan job, and the switch turned on for the worker
-and the API. Week 1 item 6: `seed_defs` also makes sure the marketplace's seeded capability matrix
-is current (the `capabilities load` seed), so a snapshot scan measures what the seed says it can;
-a test of the fail-closed gate clears it itself."""
+and the API. Week 1 item 6: `seed_defs` also makes sure every seeded capability cell of the
+marketplace is current (the `capabilities load` seed), so a snapshot scan measures what the seed
+says it can (Amazon: everything; Flipkart: nothing, so its gated checks are `no_data`)."""
 
 from __future__ import annotations
 
@@ -40,17 +40,21 @@ LIVE_CONTENT = {
 
 
 def seed_capabilities(conn: Any, marketplace: str = "amazon") -> None:
-    """The seed's capability rows of `marketplace`, as `capabilities load` writes them, unless the
-    marketplace already has current rows (a head database may hold the seed)."""
-    current = conn.execute(
-        "SELECT 1 FROM marketplace_capabilities WHERE marketplace = %s AND is_current LIMIT 1",
-        [marketplace],
-    ).fetchone()
-    if current is not None:
-        return
+    """The seed's capability rows of `marketplace`, as `capabilities load` writes them: each seeded
+    capability with no current row gets one (a head database may hold the seed already, and a
+    partial matrix left behind is completed, never taken as seeded)."""
+    current = {
+        row[0]
+        for row in conn.execute(
+            "SELECT capability FROM marketplace_capabilities WHERE marketplace = %s AND is_current",
+            [marketplace],
+        ).fetchall()
+    }
     entries = json.loads(CAPABILITY_SEED.read_text(encoding="utf-8"))
     for entry in (e for e in entries if e["marketplace"] == marketplace):
         for cell in entry["capabilities"]:
+            if cell["capability"] in current:
+                continue
             next_version = conn.execute(
                 "SELECT coalesce(max(version), 0) + 1 FROM marketplace_capabilities"
                 " WHERE marketplace = %s AND capability = %s",
