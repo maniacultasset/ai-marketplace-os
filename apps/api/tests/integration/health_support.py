@@ -1,7 +1,9 @@
 """v2-3 helpers for the listing-health scan DB tests: the seed definitions of a fresh category
 (the golden `EvaluateRequest`'s dimensions and checks, as the `checks load` CLI would write them),
 a Kuinn listing with a stored live snapshot, a scan job, and the switch turned on for the worker
-and the API."""
+and the API. Week 1 item 6: `seed_defs` also makes sure the marketplace's seeded capability matrix
+is current (the `capabilities load` seed), so a snapshot scan measures what the seed says it can;
+a test of the fail-closed gate clears it itself."""
 
 from __future__ import annotations
 
@@ -20,6 +22,13 @@ from mkos_schemas.enums import JobKind
 from . import factories as f
 
 FIXTURES = Path(__file__).resolve().parents[4] / "packages" / "schemas" / "fixtures"
+CAPABILITY_SEED = (
+    Path(__file__).resolve().parents[2]
+    / "app"
+    / "db"
+    / "seed_data"
+    / "marketplace_capabilities.json"
+)
 SEED: dict[str, Any] = json.loads((FIXTURES / "EvaluateRequest.json").read_text(encoding="utf-8"))
 LIVE_CONTENT = {
     "title": "Navy cotton kurta set",
@@ -30,11 +39,45 @@ LIVE_CONTENT = {
 }
 
 
+def seed_capabilities(conn: Any, marketplace: str = "amazon") -> None:
+    """The seed's capability rows of `marketplace`, as `capabilities load` writes them, unless the
+    marketplace already has current rows (a head database may hold the seed)."""
+    current = conn.execute(
+        "SELECT 1 FROM marketplace_capabilities WHERE marketplace = %s AND is_current LIMIT 1",
+        [marketplace],
+    ).fetchone()
+    if current is not None:
+        return
+    entries = json.loads(CAPABILITY_SEED.read_text(encoding="utf-8"))
+    for entry in (e for e in entries if e["marketplace"] == marketplace):
+        for cell in entry["capabilities"]:
+            next_version = conn.execute(
+                "SELECT coalesce(max(version), 0) + 1 FROM marketplace_capabilities"
+                " WHERE marketplace = %s AND capability = %s",
+                [marketplace, cell["capability"]],
+            ).fetchone()
+            f.insert(
+                conn,
+                "marketplace_capabilities",
+                marketplace=marketplace,
+                capability=cell["capability"],
+                version=next_version[0],
+                access=cell["access"],
+                status=cell["status"],
+                fields=cell.get("fields", []),
+                restrictions=cell.get("restrictions"),
+                rate_limit=cell.get("rate_limit"),
+                effective_from=entry["effective_from"],
+                is_current=True,
+            )
+
+
 def seed_defs(conn: Any, category: str | None = None, *, marketplace: str = "amazon") -> str:
     """The seed definitions, current, for a fresh `category` (definitions are never deleted, so
     each test takes its own), or for a named one (seeded once: a seed category such as the demo
     kurta category, which a draft scan of a generated listing needs)."""
     category = category or f"hs_{uuid.uuid4().hex[:12]}"
+    seed_capabilities(conn, marketplace)
     seeded = conn.execute(
         "SELECT 1 FROM evaluation_checks WHERE marketplace = %s AND category = %s AND is_current",
         [marketplace, category],
