@@ -51,7 +51,7 @@ from app.db.models.tenancy import Tenant
 from app.db.queue import cancel_on_session, defer_on_session, retire_on_session
 from app.db.session import get_engine
 from app.repositories.base import TenantScopedRepository
-from app.repositories.budget import RESERVING_KINDS
+from app.repositories.budget import DRAFTING_KINDS
 from app.workers.policy import PHOTO_FACTS_READ_ENTITY, POLICIES, lock_for, priority_for
 from app.workers.policy import lease_s as kind_lease_s
 
@@ -770,12 +770,13 @@ class JobRunRepository(TenantScopedRepository[JobRun]):
         return {str(row[0]): int(row[1]) for row in (await self.db.execute(stmt)).all()}
 
     async def count_unstarted_reserving(self) -> dict[tuple[str, str], int]:
-        """B5: this tenant's jobs of a reserving kind that are `queued` and not yet started
+        """B5: this tenant's jobs of a drafting reserving kind (`DRAFTING_KINDS`: a queued scan
+        draws on the scan budget, never the drafting one) that are `queued` and not yet started
         (waiting ones included), per `(kind, entity_type)`."""
         stmt = (
             self._select()
             .where(
-                JobRun.kind.in_(RESERVING_KINDS),
+                JobRun.kind.in_(DRAFTING_KINDS),
                 JobRun.status == "queued",
                 JobRun.started_at.is_(None),
             )

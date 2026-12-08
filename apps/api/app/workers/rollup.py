@@ -46,7 +46,12 @@ from app.db.models.ops import JobRun
 from app.db.models.runs import AgentRun
 from app.db.models.tenancy import Tenant
 from app.db.session import platform_scope
-from app.repositories.budget import RESERVING_KINDS
+from app.repositories.budget import (
+    DRAFTING_KINDS,
+    RESERVING_KINDS,
+    SCAN_KIND,
+    not_a_scan_run,
+)
 
 COST_WINDOW: Final = timedelta(days=30)
 MONEY: Final = Decimal("0.000001")
@@ -189,7 +194,10 @@ async def spend_today(
 ) -> SpendToday:
     """Today's (UTC day of `started_at`) spend and reservations (`RESERVING_KINDS`) per tenant, and
     each such tenant's cap: its `llm_daily_budget_usd`, else `default_cap` (default: the
-    `LLM_TENANT_DAILY_BUDGET_USD` setting). The kill switch's sums (`tenant_state`, `global_state`).
+    `LLM_TENANT_DAILY_BUDGET_USD` setting). The kill switch's sums (`tenant_state`, `global_state`):
+    `per_tenant` and the global totals count every kind, as `global_state` does; a tenant's
+    `budgets` entry is its drafting day, scans left out (`DRAFTING_KINDS`, `not_a_scan_run`), as
+    `tenant_state` is (V2 Week 1 item 7: scans have their own budget).
     """
     if default_cap is None:
         default_cap = Decimal(str(get_settings().llm_tenant_daily_budget_usd))
@@ -208,9 +216,36 @@ async def spend_today(
         )
         .group_by(JobRun.tenant_id)
     )
+    scan_jobs = select(JobRun.id).where(JobRun.kind == SCAN_KIND)
+    drafting_spent_stmt = (
+        select(AgentRun.tenant_id, func.sum(AgentRun.cost_usd))
+        .where(
+            AgentRun.started_at >= start,
+            AgentRun.started_at < end,
+            not_a_scan_run(scan_jobs),
+        )
+        .group_by(AgentRun.tenant_id)
+    )
+    drafting_reserved_stmt = (
+        select(JobRun.tenant_id, func.sum(JobRun.cost_reserved_usd))
+        .where(
+            JobRun.kind.in_(DRAFTING_KINDS),
+            JobRun.started_at >= start,
+            JobRun.started_at < end,
+        )
+        .group_by(JobRun.tenant_id)
+    )
     per = {tenant: _money(total) for tenant, total in (await session.execute(spent_stmt)).all()}
     reserved = {
         tenant: _money(total) for tenant, total in (await session.execute(reserved_stmt)).all()
+    }
+    drafting_spent = {
+        tenant: _money(total)
+        for tenant, total in (await session.execute(drafting_spent_stmt)).all()
+    }
+    drafting_reserved = {
+        tenant: _money(total)
+        for tenant, total in (await session.execute(drafting_reserved_stmt)).all()
     }
     active = set(per) | set(reserved)
     caps: dict[UUID, Decimal] = {}
@@ -222,7 +257,9 @@ async def spend_today(
         }
     budgets = {
         tenant: TenantBudget(
-            per.get(tenant, ZERO), reserved.get(tenant, ZERO), caps.get(tenant, default_cap)
+            drafting_spent.get(tenant, ZERO),
+            drafting_reserved.get(tenant, ZERO),
+            caps.get(tenant, default_cap),
         )
         for tenant in active
     }

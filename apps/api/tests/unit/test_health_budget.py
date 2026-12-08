@@ -13,7 +13,12 @@ from typing import Any
 
 import pytest
 from app.core.config import Settings
-from app.services.budget import BudgetExceededError, CreditPausedError, refuse
+from app.services.budget import (
+    SCAN_BUDGET_MESSAGE,
+    BudgetExceededError,
+    CreditPausedError,
+    refuse,
+)
 from app.workers import budget as worker_budget
 from app.workers.budget import (
     HEALTH_SCAN_RESERVATION_USD,
@@ -89,9 +94,14 @@ def test_reservation_and_defaults(monkeypatch: pytest.MonkeyPatch) -> None:
 
 @pytest.mark.parametrize("scope", ["scan_tenant", "scan_global"])
 def test_scan_scopes_are_429_not_503(scope: Any) -> None:
+    """Week 1 item 7: the brand's own scan budget is its own typed scope (`scan`) with its own
+    message, never the drafting budget's."""
     with pytest.raises(BudgetExceededError) as caught:
         refuse(scope, NOW)
-    assert caught.value.scope == ("global" if scope == "scan_global" else "tenant")
+    assert caught.value.scope == ("global" if scope == "scan_global" else "scan")
+    if scope == "scan_tenant":
+        assert caught.value.message == SCAN_BUDGET_MESSAGE
+        assert str(caught.value) == "BUDGET_EXCEEDED"
 
 
 def test_other_scopes_unchanged() -> None:

@@ -119,7 +119,7 @@ async def request_scans(
     await uow.job_runs.lock_entity(f"{QUOTA_LOCK}{tenant}")
     spent = await uow.budget.health_scan_spend(at.astimezone(UTC).date())
     if spent + reservation > tenant_cap:
-        raise BudgetExceededError(seconds_to_utc_midnight(at), "tenant")
+        raise BudgetExceededError(seconds_to_utc_midnight(at), "scan")
     live: dict[int, uuid.UUID] = {}
     for one in sorted(resolved, key=lambda r: str(r.lock_key)):
         await uow.job_runs.lock_entity(f"{TARGET_LOCK}{one.lock_key}")

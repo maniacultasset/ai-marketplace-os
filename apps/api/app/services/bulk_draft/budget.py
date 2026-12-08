@@ -10,7 +10,9 @@ the tenant and for the platform; the smaller wins.
 - `unstarted` prices the jobs `tenant_state` cannot see (it adds reservations only for jobs that
   started): every queued, not yet started job of a reserving kind, per `(kind, entity_type)`. A
   generation costs `EST`; a photo match (`image_compliance` on `photo_match`) the USD 0.01 its
-  claim reserves; any other pair the USD 0.02 reserve default.
+  claim reserves; a queued scan the USD 0.005 its claim reserves (only the platform's count
+  holds scans: a brand's count is its drafting kinds, as `tenant_state` is); any other pair the
+  USD 0.02 reserve default.
 
 Best effort (B5, a clause under the user's D6): the photo matches a chunk queues, a real cost
 above `EST` and other spend starting between chunks are not known when the allowance is read;
@@ -37,6 +39,7 @@ from app.repositories.budget import BudgetState
 from app.repositories.uow import tenant_uow
 from app.workers.budget import (
     GENERATION_RESERVATION_USD,
+    HEALTH_SCAN_RESERVATION_USD,
     PHOTO_MATCH_RESERVATION_USD,
     global_room,
 )
@@ -54,6 +57,8 @@ def unstarted_usd(counts: Mapping[tuple[str, str], int], est: Decimal) -> Decima
             each = est
         elif kind == JobKind.IMAGE_COMPLIANCE.value and entity_type == PHOTO_MATCH_ENTITY:
             each = PHOTO_MATCH_RESERVATION_USD
+        elif kind == JobKind.HEALTH_SCAN.value:
+            each = HEALTH_SCAN_RESERVATION_USD
         else:
             each = GENERATION_RESERVATION_USD
         total += each * n
