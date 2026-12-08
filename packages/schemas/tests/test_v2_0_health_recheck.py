@@ -122,7 +122,7 @@ def test_same_finding_unpenalised_on_the_non_owner_is_accepted() -> None:
 
 def test_critical_fixture_still_validates() -> None:
     report = HealthReport.model_validate(_load("HealthReport.critical"))
-    assert report.band == "critical"
+    assert report.content_quality.band == report.overall == "critical"
     assert report.hard_gates
 
 

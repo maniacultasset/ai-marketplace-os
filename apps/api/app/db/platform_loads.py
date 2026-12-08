@@ -25,7 +25,14 @@ from pathlib import Path
 from typing import Annotated, Any, Final, Literal
 
 from mkos_schemas.codes import ErrorCode
-from mkos_schemas.enums import ErrorClass, FixAction, Marketplace, RetryClass, Severity
+from mkos_schemas.enums import (
+    ADAPTER_MARKETPLACES,
+    ErrorClass,
+    FixAction,
+    Marketplace,
+    RetryClass,
+    Severity,
+)
 from mkos_schemas.jobs import CategoryTemplate as CategoryTemplateModel
 from mkos_schemas.paths import is_valid_field_path
 from mkos_schemas.rules import RuleDef, RuleSet
@@ -271,10 +278,21 @@ async def sync_dictionary(engine: AsyncEngine, path: Path | None = None) -> Sync
 TEMPLATE_SOURCE: Final = "manual"
 
 
+def _adapter_marketplace(marketplace: Marketplace) -> None:
+    """The DB CHECKs still allow only the V1 adapters: refuse the rest before any write."""
+    if marketplace not in ADAPTER_MARKETPLACES:
+        raise ValueError(f"marketplace {marketplace.value} has no adapter yet")
+
+
 class TemplateLoad(_Strict):
     version: Annotated[int, Field(ge=1)]
     product_type: Annotated[str, StringConstraints(min_length=1, max_length=200)]
     template: CategoryTemplateModel
+
+    @model_validator(mode="after")
+    def _checks(self) -> TemplateLoad:
+        _adapter_marketplace(self.template.marketplace)
+        return self
 
 
 class TemplateConflict(Exception):  # noqa: N818 - the CLI names it in its exit line
@@ -484,6 +502,7 @@ class ErrorMapIn(_Strict):
 
     @model_validator(mode="after")
     def _checks(self) -> ErrorMapIn:
+        _adapter_marketplace(self.marketplace)
         if self.auto_fixable != (self.fix_action is not None):
             raise ValueError("auto_fixable must match fix_action (mem_fix)")
         if self.field_hint is not None and not is_valid_field_path(self.field_hint):

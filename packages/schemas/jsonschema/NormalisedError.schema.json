@@ -1,0 +1,220 @@
+{
+  "$defs": {
+    "ErrorClass": {
+      "enum": [
+        "missing_data",
+        "invalid_value",
+        "category_mismatch",
+        "variation_error",
+        "media_error",
+        "content_error",
+        "identifier_error",
+        "compliance_error",
+        "account_permission",
+        "marketplace_technical",
+        "unknown"
+      ],
+      "title": "ErrorClass",
+      "type": "string"
+    },
+    "ErrorCode": {
+      "description": "Every machine-readable error code in v1.0.0.",
+      "enum": [
+        "ACCOUNT_PERMISSION_DENIED",
+        "API_REJECTED_PARTIAL",
+        "AI_CREDIT_EXHAUSTED",
+        "AI_PROVIDER_KEY_INVALID",
+        "AUTH_EXPIRED",
+        "BANNED_TERM",
+        "BATCH_TOO_LARGE",
+        "BUDGET_EXCEEDED",
+        "BULK_APPROVE_REQUIRES_VALIDATED",
+        "BYTE_BUDGET_EXCEEDED",
+        "CATEGORY_MISMATCH",
+        "CATEGORY_NOT_MAPPED",
+        "CONTENT_DRIFT",
+        "COMPLIANCE_DECLARATION_MISSING",
+        "CRITICAL_FACT_MISSING",
+        "CROSS_FIELD_MISMATCH",
+        "DUPLICATE_SKU_IN_FILE",
+        "DUPLICATE_SUBMISSION_BLOCKED",
+        "FACTS_CHANGED_SINCE_APPROVAL",
+        "FACT_LEVEL_INVALID",
+        "FACT_MISMATCH",
+        "FACT_NEEDS_CONFIRMATION",
+        "FACT_SOURCE_FORBIDDEN",
+        "FIELD_TOO_LONG",
+        "FIELD_TOO_SHORT",
+        "FIX_VERIFY_FAILED",
+        "GENERATION_FAILED",
+        "HEADER_DUPLICATE_COLUMN",
+        "HEADER_MISSING_COLUMN",
+        "HEADER_UNKNOWN_COLUMN",
+        "HEALTH_CONTENT_WEAK",
+        "HEALTH_SCORE_DROP",
+        "IDENTIFIER_DUPLICATE",
+        "IDENTIFIER_INVALID",
+        "IDENTIFIER_MISSING",
+        "IMAGE_NON_COMPLIANT",
+        "IMPORT_FAILED",
+        "IDEMPOTENCY_KEY_REUSED",
+        "INTERNAL_ERROR",
+        "INVALID_STATUS_TRANSITION",
+        "JOB_TIMEOUT",
+        "JSON_INVALID",
+        "KEYWORD_DUPLICATE",
+        "LAST_OWNER_REQUIRED",
+        "LISTING_ARCHIVED",
+        "LISTING_BUSY",
+        "LISTING_PAUSED",
+        "LISTING_NOT_BUYABLE",
+        "LISTING_NOT_IN_KUINN",
+        "LISTING_SUPPRESSED",
+        "MAKER_CHECKER_VIOLATION",
+        "MARKETPLACE_UNAVAILABLE",
+        "MARKETPLACE_UNCONFIRMED",
+        "MARKETPLACE_UNKNOWN_ERROR",
+        "MARKETPLACE_ACCOUNT_CONFLICT",
+        "METHOD_NOT_ALLOWED",
+        "MISSING_ATTRIBUTE",
+        "MFA_ENROLLMENT_REQUIRED",
+        "MFA_STEP_UP_REQUIRED",
+        "MODEL_UNAVAILABLE",
+        "NOT_FOUND",
+        "NOT_IMPLEMENTED",
+        "OAUTH_STATE_INVALID",
+        "PAYLOAD_TOO_LARGE",
+        "PERMISSION_DENIED",
+        "PATTERN_MISMATCH",
+        "PRICE_ABOVE_MRP",
+        "PUBLISH_FAILED",
+        "RATE_LIMITED",
+        "REQUIRED_FIELD_MISSING",
+        "RETRY_EXHAUSTED",
+        "SCHEMA_INVALID",
+        "SELLER_SKU_CONFLICT",
+        "SKU_CONFLICT",
+        "STALE_VERSION",
+        "SUBMISSION_ATTEMPTS_EXHAUSTED",
+        "SUBMISSION_IN_FLIGHT",
+        "SUBMISSION_NOT_APPLIED",
+        "TENANT_SUSPENDED",
+        "TIMEOUT",
+        "TOKEN_LIMIT",
+        "UNAUTHENTICATED",
+        "UNKNOWN_FACT_KEY",
+        "UNSUPPORTED_CLAIM",
+        "VALIDATION_FAILED",
+        "VALUE_NOT_ALLOWED",
+        "VARIANT_MATRIX_INCOMPLETE",
+        "VARIATION_INVALID"
+      ],
+      "title": "ErrorCode",
+      "type": "string"
+    },
+    "Marketplace": {
+      "enum": [
+        "amazon",
+        "flipkart",
+        "myntra",
+        "meesho",
+        "nykaa"
+      ],
+      "title": "Marketplace",
+      "type": "string"
+    },
+    "Severity": {
+      "enum": [
+        "error",
+        "warning"
+      ],
+      "title": "Severity",
+      "type": "string"
+    }
+  },
+  "$id": "https://schemas.mkos.internal/NormalisedError.schema.json",
+  "additionalProperties": false,
+  "description": "One marketplace error in the common shape (DOC:402). The raw code and text are kept as\nread; an unknown raw code is `error_class` `unknown` and goes to `staff` for review.",
+  "properties": {
+    "actor": {
+      "enum": [
+        "kuinn",
+        "seller",
+        "marketplace",
+        "staff"
+      ],
+      "title": "Actor",
+      "type": "string"
+    },
+    "blocking": {
+      "title": "Blocking",
+      "type": "boolean"
+    },
+    "error_class": {
+      "$ref": "#/$defs/ErrorClass"
+    },
+    "error_code": {
+      "$ref": "#/$defs/ErrorCode"
+    },
+    "field_hint": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Field Hint"
+    },
+    "marketplace": {
+      "$ref": "#/$defs/Marketplace"
+    },
+    "next_step": {
+      "maxLength": 1000,
+      "minLength": 1,
+      "title": "Next Step",
+      "type": "string"
+    },
+    "raw_code": {
+      "maxLength": 128,
+      "minLength": 1,
+      "title": "Raw Code",
+      "type": "string"
+    },
+    "raw_text": {
+      "default": "",
+      "maxLength": 2000,
+      "title": "Raw Text",
+      "type": "string"
+    },
+    "retryable": {
+      "title": "Retryable",
+      "type": "boolean"
+    },
+    "severity": {
+      "$ref": "#/$defs/Severity"
+    },
+    "text": {
+      "maxLength": 1000,
+      "minLength": 1,
+      "title": "Text",
+      "type": "string"
+    }
+  },
+  "required": [
+    "marketplace",
+    "raw_code",
+    "error_code",
+    "error_class",
+    "severity",
+    "blocking",
+    "retryable",
+    "actor",
+    "text",
+    "next_step"
+  ],
+  "title": "NormalisedError",
+  "type": "object"
+}

@@ -119,6 +119,18 @@ async def test_callback_unknown_marketplace_path_422(
     assert response.status_code == 422
 
 
+@pytest.mark.parametrize("marketplace", ["myntra", "meesho", "nykaa"])
+async def test_callback_marketplace_without_adapter_409(
+    mkt: MktWorld, mapi: httpx.AsyncClient, marketplace: str
+) -> None:
+    """v1.1: in the contract with no adapter, so no state is ever issued for it: 409, never 5xx."""
+    query = await _consented(mapi, mkt, "amazon")
+    _assert_bad_state(
+        await callback(mapi, marketplace, {"state": query["state"], "code": "c"}), mkt
+    )
+    assert len(_state_rows(mkt)) == 1  # the amazon state is not burnt
+
+
 def _assert_bad_state(response: httpx.Response, mw: MktWorld) -> None:
     assert response.status_code == 409, response.text
     assert response.json()["error"]["type"] == "OAUTH_STATE_INVALID"

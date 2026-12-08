@@ -4374,6 +4374,25 @@ export interface components {
             status: "mapping" | "ready" | "confirmed" | "failed";
         };
         /**
+         * ComplianceStatus
+         * @description Compliance & Status, its own section (DOC:147): a score over C01-C05 and a state, `blocked`
+         *     exactly when a C hard gate fails. Named apart from the V1 listing's `compliance_status`
+         *     string only by where it sits (`HealthReport.compliance_status`).
+         */
+        ComplianceStatus: {
+            /** Checks */
+            checks?: string[];
+            /** Coverage */
+            coverage: number | string;
+            /** Score */
+            score?: number | string | null;
+            /**
+             * State
+             * @enum {string}
+             */
+            state: "clear" | "issues" | "blocked";
+        };
+        /**
          * ConnectConfirmRequest
          * @description The handle the callback put in `?pending=`; only the user who started the flow, in the
          *     tenant that started it, can confirm it.
@@ -4390,6 +4409,46 @@ export interface components {
         /** ConnectRequest */
         ConnectRequest: {
             marketplace: components["schemas"]["Marketplace"];
+        };
+        /**
+         * ContentQuality
+         * @description The Content Quality score over T S A K (DOC:146); compliance never moves it (DOC:483).
+         *     `band` is `critical` exactly when a T S A K hard gate fails, else it follows the score.
+         */
+        ContentQuality: {
+            /**
+             * Band
+             * @enum {string}
+             */
+            band: "healthy" | "needs_work" | "at_risk" | "critical";
+            /**
+             * Confidence
+             * @enum {string}
+             */
+            confidence: "high" | "medium" | "low";
+            /** Confidence Reasons */
+            confidence_reasons?: string[];
+            /** Coverage */
+            coverage: number | string;
+            /** Coverage Notes */
+            coverage_notes?: components["schemas"]["CoverageNote"][];
+            /** Score */
+            score?: number | string | null;
+        };
+        /**
+         * CoverageNote
+         * @description One check that did not count, and why, in plain words (DOC:126, 160).
+         */
+        CoverageNote: {
+            /** Check */
+            check: string;
+            /**
+             * Reason
+             * @enum {string}
+             */
+            reason: "no_data" | "stale" | "not_supported" | "not_applicable";
+            /** Text */
+            text: string;
         };
         /** DimensionResult */
         DimensionResult: {
@@ -5079,20 +5138,10 @@ export interface components {
          *     with the staff views).
          */
         HealthReportOut: {
-            /**
-             * Band
-             * @enum {string}
-             */
-            band: "healthy" | "needs_work" | "at_risk" | "critical";
             /** Checks Version */
             checks_version: number;
-            /**
-             * Confidence
-             * @enum {string}
-             */
-            confidence: "high" | "medium" | "low";
-            /** Coverage */
-            coverage: number | string;
+            compliance_status: components["schemas"]["ComplianceStatus"];
+            content_quality: components["schemas"]["ContentQuality"];
             /** Data As Of */
             data_as_of?: string | null;
             /** Dimensions */
@@ -5111,12 +5160,15 @@ export interface components {
             /** Not Measured */
             not_measured?: string[];
             /**
+             * Overall
+             * @enum {string}
+             */
+            overall: "healthy" | "needs_work" | "at_risk" | "critical";
+            /**
              * Schema Version
              * @default 3.0.0
              */
             schema_version: string;
-            /** Score */
-            score?: number | string | null;
         };
         /**
          * HealthScanBatchOut
@@ -5140,7 +5192,10 @@ export interface components {
          * @description One scan with its report: `report` only when `succeeded`, `error_code` only when `failed`.
          */
         HealthScanOut: {
-            /** Band */
+            /**
+             * Band
+             * @description The report's `overall` band: the worse of Content Quality and compliance.
+             */
             band?: ("healthy" | "needs_work" | "at_risk" | "critical") | null;
             /** Checks Version */
             checks_version?: number | null;
@@ -5175,7 +5230,10 @@ export interface components {
              */
             reason: "creation_gate" | "manual" | "bulk" | "monitor" | "fix_verify";
             report?: components["schemas"]["HealthReportOut"] | null;
-            /** Score */
+            /**
+             * Score
+             * @description The report's Content Quality score (T S A K only).
+             */
             score?: number | string | null;
             /** Snapshot Id */
             snapshot_id?: string | null;
@@ -5193,7 +5251,10 @@ export interface components {
         };
         /** HealthScanSummaryOut */
         HealthScanSummaryOut: {
-            /** Band */
+            /**
+             * Band
+             * @description The report's `overall` band: the worse of Content Quality and compliance.
+             */
             band?: ("healthy" | "needs_work" | "at_risk" | "critical") | null;
             /** Checks Version */
             checks_version?: number | null;
@@ -5226,7 +5287,10 @@ export interface components {
              * @enum {string}
              */
             reason: "creation_gate" | "manual" | "bulk" | "monitor" | "fix_verify";
-            /** Score */
+            /**
+             * Score
+             * @description The report's Content Quality score (T S A K only).
+             */
             score?: number | string | null;
             /** Snapshot Id */
             snapshot_id?: string | null;
@@ -6967,7 +7031,7 @@ export interface components {
          * Marketplace
          * @enum {string}
          */
-        Marketplace: "amazon" | "flipkart";
+        Marketplace: "amazon" | "flipkart" | "myntra" | "meesho" | "nykaa";
         /** MarketplaceAccountOut */
         MarketplaceAccountOut: {
             /**
@@ -37226,7 +37290,7 @@ export interface operations {
                      *           "listing_id": "7a1b2c3d-4e5f-4a6b-8c7d-9e0f1a2b3c4d",
                      *           "listing_version_id": "9c8b7a6d-5e4f-4321-8fed-cba987654321",
                      *           "reason": "manual",
-                     *           "score": "78.8",
+                     *           "score": "72.5",
                      *           "status": "succeeded"
                      *         }
                      *       ],
@@ -38045,10 +38109,27 @@ export interface operations {
                      *       "listing_version_id": "9c8b7a6d-5e4f-4321-8fed-cba987654321",
                      *       "reason": "manual",
                      *       "report": {
-                     *         "band": "needs_work",
                      *         "checks_version": 1,
-                     *         "confidence": "high",
-                     *         "coverage": "1.0",
+                     *         "compliance_status": {
+                     *           "checks": [
+                     *             "C01",
+                     *             "C02",
+                     *             "C03",
+                     *             "C04",
+                     *             "C05"
+                     *           ],
+                     *           "coverage": "1.0",
+                     *           "score": "100.0",
+                     *           "state": "clear"
+                     *         },
+                     *         "content_quality": {
+                     *           "band": "needs_work",
+                     *           "confidence": "high",
+                     *           "confidence_reasons": [],
+                     *           "coverage": "1.0",
+                     *           "coverage_notes": [],
+                     *           "score": "72.5"
+                     *         },
                      *         "dimensions": [
                      *           {
                      *             "checks": [
@@ -38115,7 +38196,7 @@ export interface operations {
                      *             "coverage": "1.0",
                      *             "dimension": "T",
                      *             "score": "77.5",
-                     *             "weight": "15.4"
+                     *             "weight": "20"
                      *           },
                      *           {
                      *             "checks": [
@@ -38137,7 +38218,7 @@ export interface operations {
                      *             "coverage": "1.0",
                      *             "dimension": "S",
                      *             "score": "70.0",
-                     *             "weight": "15.4"
+                     *             "weight": "20"
                      *           },
                      *           {
                      *             "checks": [
@@ -38189,7 +38270,7 @@ export interface operations {
                      *             "coverage": "1.0",
                      *             "dimension": "A",
                      *             "score": "85.0",
-                     *             "weight": "15.4"
+                     *             "weight": "20"
                      *           },
                      *           {
                      *             "checks": [
@@ -38227,7 +38308,7 @@ export interface operations {
                      *             "coverage": "1.0",
                      *             "dimension": "K",
                      *             "score": "65.0",
-                     *             "weight": "30.8"
+                     *             "weight": "40"
                      *           },
                      *           {
                      *             "checks": [
@@ -38299,7 +38380,7 @@ export interface operations {
                      *             "coverage": "1.0",
                      *             "dimension": "C",
                      *             "score": "100.0",
-                     *             "weight": "23.1"
+                     *             "weight": "100"
                      *           }
                      *         ],
                      *         "engine_version": "health-1.0",
@@ -38377,10 +38458,10 @@ export interface operations {
                      *           "sales and traffic",
                      *           "commercial signals"
                      *         ],
-                     *         "schema_version": "3.0.0",
-                     *         "score": "78.8"
+                     *         "overall": "needs_work",
+                     *         "schema_version": "3.0.0"
                      *       },
-                     *       "score": "78.8",
+                     *       "score": "72.5",
                      *       "status": "succeeded"
                      *     }
                      */

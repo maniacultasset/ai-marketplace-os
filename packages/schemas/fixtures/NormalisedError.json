@@ -1,0 +1,14 @@
+{
+  "marketplace": "amazon",
+  "raw_code": "90220",
+  "raw_text": "'item_name' is required but not supplied.",
+  "error_code": "REQUIRED_FIELD_MISSING",
+  "error_class": "missing_data",
+  "severity": "error",
+  "blocking": true,
+  "retryable": true,
+  "field_hint": "content.title",
+  "actor": "kuinn",
+  "text": "The title is missing.",
+  "next_step": "Kuinn writes a title and sends the listing again."
+}

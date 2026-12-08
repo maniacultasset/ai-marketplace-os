@@ -88,8 +88,13 @@ class HealthScanSummaryOut(WireModel):
     listing_id: UUID | None = None
     listing_version_id: UUID | None = None
     snapshot_id: UUID | None = None
-    score: Score | None = None
-    band: HealthBand | None = None
+    score: Score | None = Field(
+        default=None, description="The report's Content Quality score (T S A K only)."
+    )
+    band: HealthBand | None = Field(
+        default=None,
+        description="The report's `overall` band: the worse of Content Quality and compliance.",
+    )
     coverage: Fraction | None = None
     confidence: HealthConfidence | None = None
     hard_gates: list[CheckId] = Field(default_factory=list)

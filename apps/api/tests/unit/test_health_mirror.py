@@ -56,6 +56,8 @@ def issue(
 def report(*issues: dict[str, Any]) -> HealthReport:
     data = copy.deepcopy(BASE)
     data["issues"] = list(issues)
+    if any(c[0] == "C" for one in issues for c in one["check_ids"]):
+        data["compliance_status"]["state"] = "issues"  # v1.1: a C issue is not "clear"
     return HealthReport.model_validate(data)
 
 

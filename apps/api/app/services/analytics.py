@@ -26,7 +26,7 @@ from decimal import ROUND_HALF_EVEN, Decimal
 from typing import Any, Final
 from uuid import UUID
 
-from mkos_schemas.enums import Marketplace
+from mkos_schemas.enums import ADAPTER_MARKETPLACES
 
 from app.repositories import rate_limits
 from app.repositories.analytics import AnalyticsBudgetError, AnalyticsRepository
@@ -106,7 +106,7 @@ def rate(num: int, den: int) -> Decimal | None:
 
 # ---- the summary (T5) ----
 
-MARKETPLACE_ORDER: Final[tuple[str, ...]] = tuple(m.value for m in Marketplace)
+MARKETPLACE_ORDER: Final[tuple[str, ...]] = tuple(m.value for m in ADAPTER_MARKETPLACES)
 
 
 @dataclass(frozen=True, slots=True)

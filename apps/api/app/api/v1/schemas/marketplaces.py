@@ -11,8 +11,9 @@ from typing import Annotated, Final, Literal
 from uuid import UUID
 
 from mkos_schemas.base import NonBlankStr, StrictModel, WireModel
-from mkos_schemas.enums import Marketplace
-from pydantic import AwareDatetime, Field
+from mkos_schemas.enums import ADAPTER_MARKETPLACES, Marketplace
+from pydantic import AwareDatetime, Field, field_validator
+from pydantic_core import PydanticCustomError
 
 from app.api.pagination import Page
 
@@ -28,6 +29,14 @@ CALLBACK_LOCATION_TEMPLATE: Final = "/marketplaces/connected?pending={pending}"
 
 class ConnectRequest(StrictModel):
     marketplace: Marketplace
+
+    @field_validator("marketplace")
+    @classmethod
+    def _has_adapter(cls, value: Marketplace) -> Marketplace:
+        """v1.1: a marketplace in the contract with no adapter yet is a 422, never a 5xx."""
+        if value not in ADAPTER_MARKETPLACES:
+            raise PydanticCustomError("mkos_invalid", "Kuinn cannot connect this marketplace yet.")
+        return value
 
 
 class ConnectConfirmRequest(StrictModel):

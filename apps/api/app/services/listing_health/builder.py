@@ -79,6 +79,7 @@ def build_health_listing(
     source = "live_snapshot" if row.listing_id is not None else "imported"
     listing = HealthListing(
         source=source,
+        marketplace=Marketplace(row.marketplace),
         title=_text(content.get("title"), MAX_TITLE),
         bullets=_bullets(content.get("bullets")),
         description=_text(content.get("description"), MAX_DESCRIPTION),

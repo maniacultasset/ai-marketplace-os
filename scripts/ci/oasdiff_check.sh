@@ -7,7 +7,8 @@
 # narrowed type). oasdiff rates a removed optional response field, a removed declared error status
 # and a removed optional response header INFO; scripts/ci/oasdiff-levels.txt raises them to WARN,
 # because FE and AI consumers read those too. scripts/ci/oasdiff-err-ignore.txt lists breaking
-# changes the user approved by name (one line each, METHOD PATH message), only until main carries
+# changes the user approved by name (one line each, METHOD PATH message; it covers the changes raised
+# to WARN too), only until main carries
 # them; then the file goes back to empty (T115 ProductCreate.category: added in #25, emptied after). A base without the file (the PR that first adds it)
 # is a logged skip; a base ref that does not resolve is an error, never a skip. The container gets
 # no network.
@@ -37,5 +38,5 @@ cp scripts/ci/oasdiff-err-ignore.txt "$work/err-ignore.txt"
 chmod -R a+rX "$work"
 docker run --rm --network none -v "$work:/specs:ro" "$image" \
   breaking /specs/base.json /specs/head.json --fail-on WARN --severity-levels /specs/levels.txt \
-  --err-ignore /specs/err-ignore.txt
+  --err-ignore /specs/err-ignore.txt --warn-ignore /specs/err-ignore.txt
 echo "oasdiff: no breaking change against ${base_ref}"

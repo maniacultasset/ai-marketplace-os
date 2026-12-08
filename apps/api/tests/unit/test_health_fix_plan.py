@@ -43,9 +43,9 @@ def _report(*issues: dict[str, Any]) -> HealthReport:
             },
             "engine_version": "e",
             "checks_version": 1,
-            "band": "needs_work",
-            "coverage": "0.5",
-            "confidence": "medium",
+            "content_quality": {"band": "at_risk", "coverage": "0.5", "confidence": "medium"},
+            "compliance_status": {"state": "issues", "coverage": "0.5"},
+            "overall": "at_risk",
             "issues": list(issues),
         }
     )

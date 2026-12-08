@@ -29,6 +29,7 @@ EXPECTED_MODULES = {
     "imports.py",
     "jobs.py",
     "listing.py",
+    "marketplace_config.py",
     "paths.py",
     "photo_facts_read.py",
     "pipeline.py",

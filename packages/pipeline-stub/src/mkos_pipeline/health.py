@@ -11,13 +11,16 @@ the contract's `HealthReport.json`), so the golden request gives the golden repo
   `request.as_of` makes C01 and C02 `no_data` and caps confidence at `medium` (TL:164-165).
 - **Honest labels.** Judge evidence is `kuinn_inferred` (or `unavailable`); code evidence is
   `kuinn_draft` on a draft and `marketplace_observed` at the ref's `fetched_at` on a snapshot.
-- **Scores** follow the TL 2.4 formulas over the request's weights, to one decimal.
+- **Scores** follow the TL 2.4 formulas over the request's weights, to one decimal: Content
+  Quality over T S A K only, Compliance & Status over C only (v1.1, DOC:146-147), and `overall`
+  the worse of the two.
 
 Title markers drive the backend's edge cases:
 
 - `[no-data]`: every judge check is `no_data` (as for a listing with no content at all);
 - `[n/a]`: K06 is `not_applicable`;
-- `[hard-gate]`: T06 (a title claim, not backend-owned) fails, so the band is `critical`;
+- `[hard-gate]`: T06 (a title claim, a code check, not backend-owned) fails, so the content band
+  and `overall` are `critical`;
 - `[weak-title]` (v2-3): one High `content_quality` issue on the title's first judge check sent
   (T02, else T01), the judge's "the title reads weakly" with no V1 code behind it;
 - `[raise]`: raises.
@@ -42,8 +45,15 @@ from typing import Final
 
 from mkos_schemas.health import (
     BACKEND_OWNED_CHECKS,
+    COMPLIANCE_DIMENSION,
+    CONTENT_DIMENSIONS,
+    MAX_NOTE_TEXT,
     CheckDef,
     CheckResult,
+    ComplianceState,
+    ComplianceStatus,
+    ContentQuality,
+    CoverageNote,
     DeterministicFinding,
     DimensionResult,
     EvaluateRequest,
@@ -52,6 +62,8 @@ from mkos_schemas.health import (
     HealthConfidence,
     HealthIssue,
     HealthReport,
+    band_for_score,
+    overall_band,
     status_for_score,
 )
 from mkos_schemas.jobs import ModelCredentials
@@ -67,8 +79,6 @@ FIXED_TITLE_CHECKS: Final = frozenset({"T03"})
 NOT_APPLICABLE_MARKER_CHECK: Final = "K06"
 UNTEMPLATED_JUDGE_SCORE: Final = 75
 UNTEMPLATED_CODE_SCORE: Final = 80
-HEALTHY_MIN: Final = Decimal(80)
-NEEDS_WORK_MIN: Final = Decimal(60)
 ONE_PLACE: Final = Decimal("0.1")
 
 LAST_REQUEST: EvaluateRequest | None = None
@@ -217,41 +227,71 @@ def _dimension(
 
 def _confidence(
     request: EvaluateRequest, results: dict[str, CheckResult], coverage: Decimal, *, stale: bool
-) -> HealthConfidence:
-    """TL 2.4: high at coverage >= 0.85 with judge checks <= 40% of the scored weight; low under
-    0.6 coverage or above 70% judge weight; stale status data caps it at medium (TL:164-165)."""
+) -> tuple[HealthConfidence, list[str]]:
+    """TL 2.4 over the content checks: high at coverage >= 0.85 with judge checks <= 40% of the
+    scored weight; low under 0.6 coverage or above 70% judge weight; stale status data caps it at
+    medium (TL:164-165). With the plain-words reasons (DOC:161)."""
     weights = {c.check_id: c.weight for c in request.checks}
-    scored = [cid for cid, r in results.items() if r.result == "score"]
+    scored = [
+        cid for cid, r in results.items() if r.result == "score" and cid[0] in CONTENT_DIMENSIONS
+    ]
     total = sum((weights[cid] for cid in scored), Decimal(0))
     judge = sum((weights[cid] for cid in scored if results[cid].source == "judge"), Decimal(0))
     share = judge / total if total > 0 else Decimal(1)
+    reasons = [f"Based on {int(coverage * 100)}% of the checks"] if coverage < 1 else []
+    if share > Decimal("0.4"):
+        reasons.append("More than 40% of this score comes from model-judged checks")
+    if stale:
+        reasons.append("Status data is older than 24 hours")
     if coverage < Decimal("0.6") or share > Decimal("0.7"):
-        return "low"
+        return "low", reasons
     if coverage >= Decimal("0.85") and share <= Decimal("0.4") and not stale:
-        return "high"
-    return "medium"
+        return "high", reasons
+    return "medium", reasons
 
 
-def _band(score: Decimal | None, hard_gates: list[str]) -> HealthBand:
-    if hard_gates:
-        return "critical"
-    if score is None or score < NEEDS_WORK_MIN:
-        return "at_risk"
-    return "healthy" if score >= HEALTHY_MIN else "needs_work"
+def _coverage_notes(results: dict[str, CheckResult]) -> list[CoverageNote]:
+    """Every content check that did not count, with its first evidence text (DOC:160)."""
+    return [
+        CoverageNote(
+            check=cid,
+            reason=r.result,  # the filter below keeps no_data and not_applicable
+            # evidence text runs to MAX_EVIDENCE_TEXT; a note holds at most MAX_NOTE_TEXT
+            text=(r.evidence[0].text.strip()[:MAX_NOTE_TEXT] if r.evidence else "")
+            or "Not measured",
+        )
+        for cid, r in results.items()
+        if cid[0] in CONTENT_DIMENSIONS and r.result in ("no_data", "not_applicable")
+    ]
+
+
+def _compliance_state(
+    results: dict[str, CheckResult], hard_gates: list[str], issues: list[HealthIssue]
+) -> ComplianceState:
+    """DOC:147: blocked on a C gate; issues on any C warning or error or an issue naming a C
+    check; else clear."""
+    if any(g[0] == COMPLIANCE_DIMENSION for g in hard_gates):
+        return "blocked"
+    c_results = [r for cid, r in results.items() if cid[0] == COMPLIANCE_DIMENSION]
+    named = any(cid[0] == COMPLIANCE_DIMENSION for i in issues for cid in i.check_ids)
+    if named or any(r.status in ("warn", "fail") for r in c_results):
+        return "issues"
+    return "clear"
 
 
 def _gate_issue(check: CheckDef, result: CheckResult) -> HealthIssue:
-    backend = check.check_id in BACKEND_OWNED_CHECKS
+    """A gate is a verified code or observed fail (a judge-only check never gates, DOC:153), so
+    its issue is a confirmed violation at full confidence."""
     reason = result.evidence[0].text if result.evidence else f"check {check.check_id} fails"
     return HealthIssue(
         issue_key=f"{check.check_id.lower()}:hard_gate",
         check_ids=[check.check_id],
         severity="critical",
         impact=Decimal("1.0"),
-        confidence=Decimal("1.0") if result.source != "judge" else Decimal("0.7"),
+        confidence=Decimal("1.0"),
         effort=1,
         priority=Decimal("1.0"),
-        label="confirmed_violation" if backend else "suspected_policy",
+        label="confirmed_violation",
         recommendation=f"Fix what fails {check.check_id}: {reason}"[:1000],
     )
 
@@ -301,9 +341,15 @@ async def evaluate_listing(request: EvaluateRequest, credentials: ModelCredentia
     score_weight = Decimal(0)
     covered = Decimal(0)
     cover_weight = Decimal(0)
+    c_score: Decimal | None = None
+    c_coverage = Decimal(0)
     for dim_def in request.dimensions:
         result, raw_score, applicable = _dimension(request, dim_def.dimension, results)
         dimensions.append(result)
+        if dim_def.dimension == COMPLIANCE_DIMENSION:
+            # its own section: never in the Content Quality score (DOC:146-147)
+            c_score, c_coverage = result.score, result.coverage
+            continue
         if raw_score is not None:
             weighted += dim_def.weight * raw_score
             score_weight += dim_def.weight
@@ -313,6 +359,7 @@ async def evaluate_listing(request: EvaluateRequest, credentials: ModelCredentia
     score = _round(weighted / score_weight) if score_weight > 0 else None
     coverage = _round(covered / cover_weight) if cover_weight > 0 else Decimal(0)
 
+    # CheckDef refuses a judge-only hard gate, so every gate here is a code result
     gates = [c for c in request.checks if c.hard_gate and results[c.check_id].status == "fail"]
     hard_gates = [c.check_id for c in gates]
     fixed = title.rstrip().endswith(FIXED_TITLE_SUFFIX.strip())
@@ -325,20 +372,36 @@ async def evaluate_listing(request: EvaluateRequest, credentials: ModelCredentia
             for cid in issue.check_ids
         )
     ]
+    issues = (
+        [_gate_issue(c, results[c.check_id]) for c in gates] + _weak_title_issue(request) + kept
+    )
+    content_gate = any(g[0] in CONTENT_DIMENSIONS for g in hard_gates)
+    band: HealthBand = "critical" if content_gate else band_for_score(score)
+    state = _compliance_state(results, hard_gates, issues)
+    confidence, reasons = _confidence(request, results, coverage, stale=stale)
     return HealthReport(
         listing_ref=request.ref,
         engine_version=template.engine_version,
         checks_version=request.checks_version,
         model_versions=MODEL_VERSIONS,
-        score=score,
-        band=_band(score, hard_gates),
-        coverage=coverage,
-        confidence=_confidence(request, results, coverage, stale=stale),
+        content_quality=ContentQuality(
+            score=score,
+            band=band,
+            coverage=coverage,
+            confidence=confidence,
+            coverage_notes=_coverage_notes(results),
+            confidence_reasons=reasons,
+        ),
+        compliance_status=ComplianceStatus(
+            score=c_score,
+            state=state,
+            coverage=c_coverage,
+            checks=[c.check_id for c in request.checks if c.dimension == COMPLIANCE_DIMENSION],
+        ),
+        overall=overall_band(band, state),
         hard_gates=hard_gates,
         dimensions=dimensions,
-        issues=[_gate_issue(c, results[c.check_id]) for c in gates]
-        + _weak_title_issue(request)
-        + kept,
+        issues=issues,
         not_measured=template.not_measured,
         data_as_of=template.data_as_of,
         agent_runs=[],

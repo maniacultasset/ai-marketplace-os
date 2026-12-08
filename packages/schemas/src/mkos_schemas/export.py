@@ -19,6 +19,7 @@ from .errors import ErrorReport
 from .health import (
     EvaluateRequest,
     FixRequest,
+    FixValidation,
     HealthListing,
     HealthReport,
     ProposeFixRequest,
@@ -38,6 +39,7 @@ from .jobs import (
     ModelCredentials,
 )
 from .listing import CanonicalListing
+from .marketplace_config import CategoryPack, MarketplaceCapabilities, NormalisedError
 from .photo_facts_read import PhotoFactsReadRequest, PhotoFactsReadResult
 from .publish import ListingResult, MarketplacePreview, SubmissionOut
 from .rules import RuleSet
@@ -83,6 +85,10 @@ MODELS: Final[tuple[type[BaseModel], ...]] = (
     FixRequest,
     ProposeFixRequest,
     ProposeFixResult,
+    FixValidation,
+    CategoryPack,
+    MarketplaceCapabilities,
+    NormalisedError,
 )
 
 

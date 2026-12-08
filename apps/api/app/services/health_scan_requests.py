@@ -28,6 +28,7 @@ from app.repositories.listing_health import ScanView
 from app.repositories.uow import repositories_on, tenant_uow
 from app.services.budget import admit, refuse
 from app.services.idempotency import idempotent, key_reused, request_hash
+from app.services.listing_health import report_fields as rf
 from app.services.listing_health.scans import ScanTargetIn, request_scans
 from app.workers.budget import HEALTH_SCAN_RESERVATION_USD
 
@@ -141,7 +142,12 @@ async def get(principal: Principal, scan_id: uuid.UUID) -> dict[str, Any]:
     if view is None:
         raise NotFoundError("scan_id")
     body = _summary(view)
-    if view.row is not None and view.row.status == "succeeded" and view.row.report is not None:
+    if (
+        view.row is not None
+        and view.row.status == "succeeded"
+        and view.row.report is not None
+        and rf.readable_stored(view.row.report)
+    ):
         body["report"] = view.row.report
     if view.status == "failed":
         body["error_code"] = view.error_code

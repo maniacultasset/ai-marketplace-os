@@ -2,7 +2,7 @@
   "fix_requests": [
     {
       "target": "content.title",
-      "current_score": 78,
+      "current_score": 72,
       "required_changes": [
         "Include the straight fit in the title"
       ],

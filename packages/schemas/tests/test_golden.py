@@ -71,7 +71,8 @@ def test_variant_fixtures_round_trip() -> None:
 
 
 def test_every_module_with_models_is_covered() -> None:
-    assert len(MODELS) == 36  # 3.0.0: the four listing health payloads, the two fix seam models
+    assert len(MODELS) == 40  # 3.0.0: the four listing health payloads, the two fix seam models,
+    # and v1.1 FixValidation, CategoryPack, MarketplaceCapabilities, NormalisedError
 
 
 def test_fixtures_hold_no_secrets() -> None:

@@ -126,16 +126,33 @@
       "judge": "stub",
       "prompt": "health/stub"
     },
-    "score": "78.8",
-    "band": "needs_work",
-    "coverage": "1.0",
-    "confidence": "high",
+    "content_quality": {
+      "score": "72.5",
+      "band": "needs_work",
+      "coverage": "1.0",
+      "confidence": "high",
+      "coverage_notes": [],
+      "confidence_reasons": []
+    },
+    "compliance_status": {
+      "score": "100.0",
+      "state": "clear",
+      "coverage": "1.0",
+      "checks": [
+        "C01",
+        "C02",
+        "C03",
+        "C04",
+        "C05"
+      ]
+    },
+    "overall": "needs_work",
     "hard_gates": [],
     "dimensions": [
       {
         "dimension": "T",
         "score": "77.5",
-        "weight": "15.4",
+        "weight": "20",
         "coverage": "1.0",
         "checks": [
           {
@@ -211,7 +228,7 @@
       {
         "dimension": "S",
         "score": "70.0",
-        "weight": "15.4",
+        "weight": "20",
         "coverage": "1.0",
         "checks": [
           {
@@ -236,7 +253,7 @@
       {
         "dimension": "A",
         "score": "85.0",
-        "weight": "15.4",
+        "weight": "20",
         "coverage": "1.0",
         "checks": [
           {
@@ -295,7 +312,7 @@
       {
         "dimension": "K",
         "score": "65.0",
-        "weight": "30.8",
+        "weight": "40",
         "coverage": "1.0",
         "checks": [
           {
@@ -337,7 +354,7 @@
       {
         "dimension": "C",
         "score": "100.0",
-        "weight": "23.1",
+        "weight": "100",
         "coverage": "1.0",
         "checks": [
           {

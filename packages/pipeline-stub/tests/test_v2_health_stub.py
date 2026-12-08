@@ -155,7 +155,7 @@ def test_marker_no_data_drops_every_judge_check() -> None:
     checks = _checks(report)
     assert judge and all(checks[c].result == "no_data" for c in judge)
     assert all(checks[c].result != "no_data" for c in set(checks) - judge)
-    assert report.coverage < _fixture("HealthReport.json").coverage
+    assert report.content_quality.coverage < _fixture("HealthReport.json").content_quality.coverage
 
 
 def test_marker_not_applicable_k06() -> None:
@@ -168,8 +168,9 @@ def test_marker_hard_gate_fails_t06_only() -> None:
     report = _run(_titled("[hard-gate]"))
     critical = _fixture("HealthReport.critical.json")
     assert report.hard_gates == ["T06"] == critical.hard_gates
-    assert report.band == "critical"
-    assert report.score == critical.score
+    assert report.content_quality.band == report.overall == "critical"
+    assert report.content_quality.score == critical.content_quality.score
+    assert report.compliance_status.state == "clear"
     assert _checks(report)["T06"].status == "fail"
     assert _checks(report)["C03"] == _checks(_fixture("HealthReport.json"))["C03"]
     gate_issues = [i for i in report.issues if i.severity == "critical"]
@@ -185,7 +186,7 @@ def test_marker_weak_title_adds_one_high_title_issue() -> None:
     assert [(i.check_ids, i.severity, i.label) for i in added] == [
         (["T01"], "high", "content_quality")
     ]
-    assert report.band == plain.band and report.hard_gates == plain.hard_gates
+    assert report.overall == plain.overall and report.hard_gates == plain.hard_gates
     assert len(report.issues) == len(plain.issues) + 1
     raw = _titled("[weak-title]")
     raw["checks"] = [c for c in raw["checks"] if c["check_id"] != "T01"]
@@ -207,7 +208,10 @@ def test_sent_c03_fail_is_echoed_as_a_hard_gate() -> None:
     c03 = _checks(report)["C03"]
     assert (c03.result, c03.score, c03.status) == ("score", 0, "fail")
     assert c03.evidence[0].text == "C03 as the backend computed it"
-    assert report.hard_gates == ["C03"] and report.band == "critical"
+    assert report.hard_gates == ["C03"] and report.overall == "critical"
+    # a C gate blocks compliance and leaves Content Quality alone (DOC:147, 483)
+    assert report.compliance_status.state == "blocked"
+    assert report.content_quality == _run(_raw_request()).content_quality
     assert [i.check_ids for i in report.issues if i.severity == "critical"] == [["C03"]]
 
 
@@ -243,11 +247,11 @@ def test_stale_status_data(hours: int, stale: bool) -> None:
     checks = _checks(report)
     if stale:
         assert checks["C01"].result == "no_data" and checks["C02"].result == "no_data"
-        assert report.confidence == "medium"
+        assert report.content_quality.confidence == "medium"
     else:
         assert (checks["C01"].score, checks["C02"].score) == (100, 100)
         assert checks["C01"].evidence[0].fetched_at is not None
-        assert report.confidence == "high"
+        assert report.content_quality.confidence == "high"
 
 
 def test_stale_c01_fail_is_no_data_never_a_gate() -> None:
@@ -280,18 +284,18 @@ def test_snapshot_code_evidence_is_observed_at_the_ref_time() -> None:
 
 def test_content_free_listing_gives_no_data_judge_checks() -> None:
     raw = _raw_request()
-    raw["listing"] = {"source": "kuinn_draft"}
+    raw["listing"] = {"source": "kuinn_draft", "marketplace": "amazon"}
     report = _run(raw)
     judge = {c["check_id"] for c in raw["checks"] if c["check_type"] == "judge"}
     assert all(_checks(report)[c].result == "no_data" for c in judge)
-    assert report.score is not None
+    assert report.content_quality.score is not None
 
 
 def test_unicode_title() -> None:
     raw = _raw_request()
     raw["listing"]["title"] = "कुर्ता सेट महिलाओं के लिए | इंडिगो"
     report = _run(raw)
-    assert report.band == "needs_work"
+    assert report.content_quality.band == report.overall == "needs_work"
 
 
 def test_checks_version_and_ref_are_echoed() -> None:
@@ -334,9 +338,9 @@ def test_a_title_the_stub_fix_rewrote_clears_its_targeted_issue() -> None:
     assert [i.issue_key for i in fixed.issues] == [
         i.issue_key for i in plain.issues if "T03" not in i.check_ids
     ]
-    assert (fixed.score, fixed.band, fixed.hard_gates) == (
-        plain.score,
-        plain.band,
+    assert (fixed.content_quality, fixed.overall, fixed.hard_gates) == (
+        plain.content_quality,
+        plain.overall,
         plain.hard_gates,
     )
     assert _checks(fixed) == _checks(plain)
@@ -358,3 +362,14 @@ def test_the_suffix_is_independent_of_the_weak_title_marker() -> None:
     report = _run(raw)
     assert [i.issue_key for i in report.issues if i.issue_key.endswith(":weak_title")]
     assert not [i for i in report.issues if "T03" in i.check_ids]
+
+
+def test_long_no_data_evidence_is_cut_to_a_coverage_note() -> None:
+    """Evidence text runs to 500 characters; a coverage note holds at most 200."""
+    raw = _raw_request()
+    finding = _finding("A01", 0, "fail", None)
+    finding.update(result="no_data", score=None, status=None)
+    finding["evidence"][0]["text"] = "x" * 201
+    _replace_finding(raw, finding)
+    notes = {n.check: n for n in _run(raw).content_quality.coverage_notes}
+    assert notes["A01"].text == "x" * 200

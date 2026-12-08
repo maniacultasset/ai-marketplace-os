@@ -20,6 +20,7 @@ from mkos_schemas.health import (
     HealthListingRef,
     HealthReport,
 )
+from pydantic import ValidationError
 
 __all__ = [
     "STORED_EXCLUDE",
@@ -37,6 +38,7 @@ __all__ = [
     "issue_priority",
     "issues",
     "listing_ref",
+    "readable_stored",
     "recommendation",
     "result_columns",
     "result_kind",
@@ -140,16 +142,33 @@ def stored_report(report: HealthReport) -> dict[str, Any]:
     return report.model_dump(mode="json", exclude=set(STORED_EXCLUDE))
 
 
+def readable_stored(raw: object) -> bool:
+    """Whether a stored `health_scans.report` reads as today's report. A report stored before the
+    v1.1 split (flat `score`/`band`, no `content_quality`) does not: the API shows its summary
+    without the report and a fix from it fails closed, so the seller scans again. Prod has none
+    (every prod scan before v1.1 ended `unavailable`)."""
+    try:
+        HealthReport.model_validate(raw)
+    except ValidationError:
+        return False
+    return True
+
+
 def summary_columns(report: HealthReport) -> Mapping[str, Any]:
-    """The `health_scans` summary columns a stored report fills (`add_finished` keywords)."""
+    """The `health_scans` summary columns a stored report fills (`add_finished` keywords).
+
+    Until the v1.1 migration adds the compliance and overall columns, `score`, `coverage` and
+    `confidence` hold Content Quality, and `band` holds `overall` (the worse of the content band
+    and the compliance state), so a compliance gate still reads `critical`."""
+    quality = report.content_quality
     return {
         "engine_version": report.engine_version,
         "checks_version": report.checks_version,
         "model_versions": dict(report.model_versions),
-        "score": report.score,
-        "band": report.band,
-        "coverage": report.coverage,
-        "confidence": report.confidence,
+        "score": quality.score,
+        "band": report.overall,
+        "coverage": quality.coverage,
+        "confidence": quality.confidence,
         "hard_gates": list(report.hard_gates),
         "not_measured": list(report.not_measured),
         "data_as_of": report.data_as_of,

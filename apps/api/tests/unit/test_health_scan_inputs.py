@@ -194,14 +194,18 @@ async def test_rules_unloaded_is_no_data(patched: dict[str, Any]) -> None:
 
 
 def test_rules_view_needs_whole_content() -> None:
-    listing = HealthListing(source="live_snapshot", title="Kurta")
+    listing = HealthListing(source="live_snapshot", marketplace="amazon", title="Kurta")
     rules = LoadedRules(ruleset=_ANY, template=None)
     assert rules_view(listing, marketplace="amazon", category=KURTA, rules=rules) is None
 
 
 def test_rules_view_engine_error_is_none() -> None:
     listing = HealthListing(
-        source="live_snapshot", title="Kurta", bullets=["Soft"], description="Navy"
+        source="live_snapshot",
+        marketplace="amazon",
+        title="Kurta",
+        bullets=["Soft"],
+        description="Navy",
     )
     rules = LoadedRules(ruleset=_ANY, template=None)
     assert rules_view(listing, marketplace="amazon", category=KURTA, rules=rules) is None
@@ -233,6 +237,7 @@ def test_rules_view_runs_the_real_engine_on_stored_content() -> None:
 
     listing = HealthListing(
         source="live_snapshot",
+        marketplace="amazon",
         title="Best seller cotton kurta",
         bullets=["Soft cotton"],
         description="A navy kurta.",
@@ -250,7 +255,11 @@ def test_rules_view_runs_the_real_engine_on_stored_content() -> None:
     by = {f.check_id: f for f in found.findings}
     assert by["C03"].status == "fail" and by["A01"].status == "pass"
     clean = HealthListing(
-        source="live_snapshot", title="Cotton kurta", bullets=["Soft"], description="Navy."
+        source="live_snapshot",
+        marketplace="amazon",
+        title="Cotton kurta",
+        bullets=["Soft"],
+        description="Navy.",
     )
     ok = rules_view(clean, marketplace="amazon", category=CATEGORY, rules=rules)
     assert ok is not None and not ok.blocking

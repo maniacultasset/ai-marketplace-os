@@ -12,7 +12,7 @@ from typing import Annotated, Final, Literal
 from uuid import UUID
 
 from mkos_schemas.base import NonBlankStr, Slug, StrictModel, WireModel
-from mkos_schemas.enums import JobState, ListingStatus, Marketplace
+from mkos_schemas.enums import ADAPTER_MARKETPLACES, JobState, ListingStatus, Marketplace
 from mkos_schemas.errors import ErrorReport
 from pydantic import AfterValidator, Field, field_validator, model_validator
 from pydantic_core import PydanticCustomError
@@ -148,6 +148,8 @@ Marketplaces = Annotated[list[Marketplace], Field(min_length=1, max_length=2)]
 def _unique_marketplaces(values: list[Marketplace]) -> list[Marketplace]:
     if len(set(values)) != len(values):
         raise PydanticCustomError("mkos_invalid", "Each marketplace may appear once.")
+    if any(m not in ADAPTER_MARKETPLACES for m in values):
+        raise PydanticCustomError("mkos_invalid", "Kuinn cannot draft for this marketplace yet.")
     return values
 
 

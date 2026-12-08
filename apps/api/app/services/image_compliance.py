@@ -33,7 +33,7 @@ from typing import Any, Final
 from uuid import UUID
 
 from mkos_schemas.codes import ErrorCode
-from mkos_schemas.enums import ImageSlot, JobKind, Marketplace
+from mkos_schemas.enums import ADAPTER_MARKETPLACES, ImageSlot, JobKind, Marketplace
 from mkos_schemas.rules import Rule
 
 from app.adapters.storage import (
@@ -89,7 +89,7 @@ async def run_image_compliance(ctx: JobContext) -> Outcome:
         if row is None or product is None:
             return Outcome("succeeded", {"skipped": "image_gone", "image_id": str(image_id)})
         key, slot = row.storage_key, ImageSlot(row.slot)
-        for market in Marketplace:
+        for market in ADAPTER_MARKETPLACES:
             try:
                 loaded = await load_rules(
                     uow,

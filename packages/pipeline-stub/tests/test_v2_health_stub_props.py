@@ -133,8 +133,10 @@ def test_stub_reports_meet_the_trust_rules(
             if item.source_type == "marketplace_observed":
                 assert item.fetched_at is not None and item.fetched_at <= request.as_of
     if stale:
-        assert report.confidence != "high"
-    assert (report.band == "critical") == bool(report.hard_gates)
+        assert report.content_quality.confidence != "high"
+    assert (report.overall == "critical") == bool(report.hard_gates)
+    # compliance never moves the Content Quality score (DOC:483): no C check in its notes
+    assert all(n.check[0] != "C" for n in report.content_quality.coverage_notes)
     assert report.listing_ref == request.ref
     assert report.checks_version == request.checks_version
     assert report.agent_runs == []

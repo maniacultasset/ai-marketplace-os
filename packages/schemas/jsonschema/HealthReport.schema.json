@@ -276,6 +276,156 @@
       "title": "CheckResult",
       "type": "object"
     },
+    "ComplianceStatus": {
+      "additionalProperties": false,
+      "description": "Compliance & Status, its own section (DOC:147): a score over C01-C05 and a state, `blocked`\nexactly when a C hard gate fails. Named apart from the V1 listing's `compliance_status`\nstring only by where it sits (`HealthReport.compliance_status`).",
+      "properties": {
+        "checks": {
+          "items": {
+            "pattern": "^[TSAKC][0-9]{2}$",
+            "type": "string"
+          },
+          "maxItems": 60,
+          "title": "Checks",
+          "type": "array"
+        },
+        "coverage": {
+          "pattern": "^(?!^[-+.]*$)[+-]?0*\\d*\\.?\\d*$",
+          "title": "Coverage",
+          "type": "string"
+        },
+        "score": {
+          "anyOf": [
+            {
+              "pattern": "^(?!^[-+.]*$)[+-]?0*\\d*\\.?\\d*$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Score"
+        },
+        "state": {
+          "enum": [
+            "clear",
+            "issues",
+            "blocked"
+          ],
+          "title": "State",
+          "type": "string"
+        }
+      },
+      "required": [
+        "state",
+        "coverage"
+      ],
+      "title": "ComplianceStatus",
+      "type": "object"
+    },
+    "ContentQuality": {
+      "additionalProperties": false,
+      "description": "The Content Quality score over T S A K (DOC:146); compliance never moves it (DOC:483).\n`band` is `critical` exactly when a T S A K hard gate fails, else it follows the score.",
+      "properties": {
+        "band": {
+          "enum": [
+            "healthy",
+            "needs_work",
+            "at_risk",
+            "critical"
+          ],
+          "title": "Band",
+          "type": "string"
+        },
+        "confidence": {
+          "enum": [
+            "high",
+            "medium",
+            "low"
+          ],
+          "title": "Confidence",
+          "type": "string"
+        },
+        "confidence_reasons": {
+          "items": {
+            "maxLength": 200,
+            "minLength": 1,
+            "type": "string"
+          },
+          "maxItems": 10,
+          "title": "Confidence Reasons",
+          "type": "array"
+        },
+        "coverage": {
+          "pattern": "^(?!^[-+.]*$)[+-]?0*\\d*\\.?\\d*$",
+          "title": "Coverage",
+          "type": "string"
+        },
+        "coverage_notes": {
+          "items": {
+            "$ref": "#/$defs/CoverageNote"
+          },
+          "maxItems": 60,
+          "title": "Coverage Notes",
+          "type": "array"
+        },
+        "score": {
+          "anyOf": [
+            {
+              "pattern": "^(?!^[-+.]*$)[+-]?0*\\d*\\.?\\d*$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Score"
+        }
+      },
+      "required": [
+        "band",
+        "coverage",
+        "confidence"
+      ],
+      "title": "ContentQuality",
+      "type": "object"
+    },
+    "CoverageNote": {
+      "additionalProperties": false,
+      "description": "One check that did not count, and why, in plain words (DOC:126, 160).",
+      "properties": {
+        "check": {
+          "pattern": "^[TSAKC][0-9]{2}$",
+          "title": "Check",
+          "type": "string"
+        },
+        "reason": {
+          "enum": [
+            "no_data",
+            "stale",
+            "not_supported",
+            "not_applicable"
+          ],
+          "title": "Reason",
+          "type": "string"
+        },
+        "text": {
+          "maxLength": 200,
+          "minLength": 1,
+          "title": "Text",
+          "type": "string"
+        }
+      },
+      "required": [
+        "check",
+        "reason",
+        "text"
+      ],
+      "title": "CoverageNote",
+      "type": "object"
+    },
     "DimensionResult": {
       "additionalProperties": false,
       "properties": {
@@ -1004,7 +1154,10 @@
     "Marketplace": {
       "enum": [
         "amazon",
-        "flipkart"
+        "flipkart",
+        "myntra",
+        "meesho",
+        "nykaa"
       ],
       "title": "Marketplace",
       "type": "string"
@@ -1097,34 +1250,16 @@
       "title": "Agent Runs",
       "type": "array"
     },
-    "band": {
-      "enum": [
-        "healthy",
-        "needs_work",
-        "at_risk",
-        "critical"
-      ],
-      "title": "Band",
-      "type": "string"
-    },
     "checks_version": {
       "minimum": 1,
       "title": "Checks Version",
       "type": "integer"
     },
-    "confidence": {
-      "enum": [
-        "high",
-        "medium",
-        "low"
-      ],
-      "title": "Confidence",
-      "type": "string"
+    "compliance_status": {
+      "$ref": "#/$defs/ComplianceStatus"
     },
-    "coverage": {
-      "pattern": "^(?!^[-+.]*$)[+-]?0*\\d*\\.?\\d*$",
-      "title": "Coverage",
-      "type": "string"
+    "content_quality": {
+      "$ref": "#/$defs/ContentQuality"
     },
     "data_as_of": {
       "anyOf": [
@@ -1196,32 +1331,29 @@
       "title": "Not Measured",
       "type": "array"
     },
+    "overall": {
+      "enum": [
+        "healthy",
+        "needs_work",
+        "at_risk",
+        "critical"
+      ],
+      "title": "Overall",
+      "type": "string"
+    },
     "schema_version": {
       "default": "3.0.0",
       "title": "Schema Version",
       "type": "string"
-    },
-    "score": {
-      "anyOf": [
-        {
-          "pattern": "^(?!^[-+.]*$)[+-]?0*\\d*\\.?\\d*$",
-          "type": "string"
-        },
-        {
-          "type": "null"
-        }
-      ],
-      "default": null,
-      "title": "Score"
     }
   },
   "required": [
     "listing_ref",
     "engine_version",
     "checks_version",
-    "band",
-    "coverage",
-    "confidence"
+    "content_quality",
+    "compliance_status",
+    "overall"
   ],
   "title": "HealthReport",
   "type": "object"

@@ -68,7 +68,7 @@ from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from typing import Any, Final, Literal
 
-from mkos_schemas.enums import Marketplace
+from mkos_schemas.enums import ADAPTER_MARKETPLACES
 from sqlalchemy.exc import DBAPIError
 
 from app.core.config import get_settings
@@ -162,7 +162,7 @@ class Tally:
 def tally(groups: Iterable[BucketGroup]) -> tuple[Tally, dict[str, Tally]]:
     """The whole tenant's tally and one per marketplace."""
     whole = Tally()
-    per: dict[str, Tally] = {m.value: Tally() for m in Marketplace}
+    per: dict[str, Tally] = {m.value: Tally() for m in ADAPTER_MARKETPLACES}
     for g in groups:
         bucket = listing_bucket(g.status, g.marketplace_state, g.has_error)
         flags = {"question_only": g.question_only, "has_error": g.has_error}
@@ -517,7 +517,7 @@ def marketplace_rows(
     accounts: Mapping[str, str], per: Mapping[str, Tally], settings: Any
 ) -> list[dict[str, Any]]:
     out = []
-    for m in Marketplace:
+    for m in ADAPTER_MARKETPLACES:
         status = accounts.get(m.value)
         out.append(
             {
@@ -588,7 +588,7 @@ async def _count(reads: Any, can: Permissions, user: Any, settings: Any) -> Coun
     accounts = await reads.accounts.current()
     sending = {
         m.value: send_state(publish_enabled(m, settings), accounts.get(m.value))
-        for m in Marketplace
+        for m in ADAPTER_MARKETPLACES
     }
     whole, per = tally(await reads.listings.bucket_groups())
     live_products = await reads.listings.live_products()
@@ -650,7 +650,7 @@ async def _read_summary(principal: Principal) -> dict[str, Any]:
         "listings": c.listings(),
         "by_marketplace": [
             {"marketplace": m.value, "listings": per[m.value].total, **_market(per[m.value])}
-            for m in Marketplace
+            for m in ADAPTER_MARKETPLACES
         ],
         "needs_you": c.needs_you(can),
         "inbox": c.inbox(),

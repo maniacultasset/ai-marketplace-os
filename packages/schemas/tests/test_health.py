@@ -252,7 +252,7 @@ def test_fixture_parses_and_round_trips_byte_stable(name: str) -> None:
 
 
 def test_listing_with_only_a_source_is_valid() -> None:
-    listing = HealthListing.model_validate({"source": "imported"})
+    listing = HealthListing.model_validate({"source": "imported", "marketplace": "amazon"})
     assert listing.title is None and listing.bullets is None and listing.attributes == {}
 
 
@@ -296,14 +296,16 @@ def test_marketplace_amazon_in_is_refused() -> None:
 
 def test_hard_gate_and_critical_band_go_together() -> None:
     critical = _fixture("HealthReport.critical")
-    assert critical["band"] == "critical" and critical["hard_gates"] == ["T06"]
-    critical["band"] = "at_risk"
-    with pytest.raises(ValidationError, match="critical exactly when a hard gate fails"):
+    quality = critical["content_quality"]
+    assert quality["band"] == critical["overall"] == "critical"
+    assert critical["hard_gates"] == ["T06"]
+    quality["band"] = "at_risk"
+    with pytest.raises(ValidationError, match="critical exactly when a T S A K gate fails"):
         HealthReport.model_validate(critical)
     report = _fixture("HealthReport")
     assert report["hard_gates"] == []
-    report["band"] = "critical"
-    with pytest.raises(ValidationError, match="critical exactly when a hard gate fails"):
+    report["content_quality"]["band"] = report["overall"] = "critical"
+    with pytest.raises(ValidationError, match="critical exactly when a T S A K gate fails"):
         HealthReport.model_validate(report)
 
 
@@ -350,25 +352,31 @@ def _double_penalty(t07_penalised: bool) -> dict[str, Any]:
 def test_one_finding_penalised_by_two_checks_is_refused() -> None:
     with pytest.raises(ValidationError, match="penalised more than once"):
         HealthReport.model_validate(_double_penalty(t07_penalised=True))
-    assert HealthReport.model_validate(_double_penalty(t07_penalised=False)).band == "needs_work"
+    report = HealthReport.model_validate(_double_penalty(t07_penalised=False))
+    assert report.content_quality.band == "needs_work"
 
 
 def test_no_score_with_a_scored_check_is_refused() -> None:
     report = _fixture("HealthReport")
-    report["score"] = None
-    with pytest.raises(ValidationError, match="score is missing but a check was scored"):
+    report["content_quality"].update(score=None, band="at_risk")
+    report["overall"] = "at_risk"
+    with pytest.raises(ValidationError, match="score is missing but a content check was scored"):
         HealthReport.model_validate(report)
 
 
 def test_listing_json_is_capped() -> None:
     assert MAX_HEALTH_LISTING_BYTES == 1024 * 1024
-    base = HealthListing(source="imported").model_dump_json()
+    base = HealthListing(source="imported", marketplace="amazon").model_dump_json()
     # `{"source":...,"attributes":{"big":"<pad>"}}`: grow the pad until the document is one byte over.
     overhead = len(base.encode()) - len('"attributes":{}') + len('"attributes":{"big":""}')
     pad = "x" * (MAX_HEALTH_LISTING_BYTES + 1 - overhead)
     with pytest.raises(ValidationError, match="listing JSON exceeds 1048576 bytes"):
-        HealthListing.model_validate({"source": "imported", "attributes": {"big": pad}})
-    fits = HealthListing.model_validate({"source": "imported", "attributes": {"big": pad[:-1]}})
+        HealthListing.model_validate(
+            {"source": "imported", "marketplace": "amazon", "attributes": {"big": pad}}
+        )
+    fits = HealthListing.model_validate(
+        {"source": "imported", "marketplace": "amazon", "attributes": {"big": pad[:-1]}}
+    )
     assert len(fits.model_dump_json().encode()) == MAX_HEALTH_LISTING_BYTES
 
 

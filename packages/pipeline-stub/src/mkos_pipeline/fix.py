@@ -148,7 +148,7 @@ def _rewrite(path: str, before: object, issues: list[HealthIssue], drop_claim: b
 
 
 def _score(request: ProposeFixRequest) -> int:
-    score = request.report.score
+    score = request.report.content_quality.score
     return 0 if score is None else max(0, min(100, int(score)))
 
 

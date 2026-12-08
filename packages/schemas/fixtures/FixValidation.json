@@ -1,0 +1,29 @@
+{
+  "checks": [
+    {
+      "check": "deterministic",
+      "outcome": "passed",
+      "reasons": []
+    },
+    {
+      "check": "marketplace",
+      "outcome": "not_validated",
+      "reasons": [
+        "Amazon validation preview is not available for this product type yet"
+      ]
+    },
+    {
+      "check": "rescore",
+      "outcome": "unavailable",
+      "reasons": [
+        "The re-score could not run, so the fix is not offered"
+      ]
+    },
+    {
+      "check": "regression",
+      "outcome": "not_run",
+      "reasons": []
+    }
+  ],
+  "passed": false
+}

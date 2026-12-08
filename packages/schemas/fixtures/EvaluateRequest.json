@@ -5,6 +5,8 @@
   "as_of": "2026-12-01T10:00:00Z",
   "listing": {
     "source": "kuinn_draft",
+    "marketplace": "amazon",
+    "category_pack_version": null,
     "title": "Fabrica Organic Cotton Kurta Set for Women | Indigo | Handloom Weave",
     "bullets": [
       "Handloom organic cotton kurta with matching pants",
@@ -40,31 +42,31 @@
     {
       "dimension": "T",
       "name": "Title",
-      "weight": "15.4",
+      "weight": "20",
       "effective_from": "2026-12-01T00:00:00Z"
     },
     {
       "dimension": "S",
       "name": "Description",
-      "weight": "15.4",
+      "weight": "20",
       "effective_from": "2026-12-01T00:00:00Z"
     },
     {
       "dimension": "A",
       "name": "Attributes and catalog",
-      "weight": "15.4",
+      "weight": "20",
       "effective_from": "2026-12-01T00:00:00Z"
     },
     {
       "dimension": "K",
       "name": "Search relevance",
-      "weight": "30.8",
+      "weight": "40",
       "effective_from": "2026-12-01T00:00:00Z"
     },
     {
       "dimension": "C",
       "name": "Compliance and status",
-      "weight": "23.1",
+      "weight": "100",
       "effective_from": "2026-12-01T00:00:00Z"
     }
   ],

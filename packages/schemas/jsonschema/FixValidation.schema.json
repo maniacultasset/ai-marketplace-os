@@ -1,0 +1,70 @@
+{
+  "$defs": {
+    "FixCheck": {
+      "additionalProperties": false,
+      "properties": {
+        "check": {
+          "enum": [
+            "deterministic",
+            "marketplace",
+            "rescore",
+            "regression"
+          ],
+          "title": "Check",
+          "type": "string"
+        },
+        "outcome": {
+          "enum": [
+            "passed",
+            "failed",
+            "not_validated",
+            "unavailable",
+            "not_run"
+          ],
+          "title": "Outcome",
+          "type": "string"
+        },
+        "reasons": {
+          "items": {
+            "maxLength": 300,
+            "minLength": 1,
+            "type": "string"
+          },
+          "maxItems": 20,
+          "title": "Reasons",
+          "type": "array"
+        }
+      },
+      "required": [
+        "check",
+        "outcome"
+      ],
+      "title": "FixCheck",
+      "type": "object"
+    }
+  },
+  "$id": "https://schemas.mkos.internal/FixValidation.schema.json",
+  "additionalProperties": false,
+  "description": "The four checks of one fix, in order (DOC:379-387). `passed` is true only when each check\npassed (the marketplace one may be `not_validated`); after a stop the rest are `not_run`.",
+  "properties": {
+    "checks": {
+      "items": {
+        "$ref": "#/$defs/FixCheck"
+      },
+      "maxItems": 4,
+      "minItems": 4,
+      "title": "Checks",
+      "type": "array"
+    },
+    "passed": {
+      "title": "Passed",
+      "type": "boolean"
+    }
+  },
+  "required": [
+    "checks",
+    "passed"
+  ],
+  "title": "FixValidation",
+  "type": "object"
+}

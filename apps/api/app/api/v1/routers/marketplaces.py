@@ -14,7 +14,7 @@ from uuid import UUID
 from fastapi import APIRouter, Depends, Query, Response
 from fastapi import Path as PathParam
 from mkos_schemas.codes import ErrorCode
-from mkos_schemas.enums import Marketplace
+from mkos_schemas.enums import ADAPTER_MARKETPLACES, Marketplace
 
 from app.api.errors import ApiError, NotImplementedYet
 from app.api.pagination import PageInfo, PageParams, encode_cursor
@@ -102,6 +102,8 @@ async def marketplaces_callback(
     `selling_partner_id`. A forged, expired or replayed `state`, or a path marketplace that is not
     the state's, is 409 OAUTH_STATE_INVALID. The answer is a 303 to the dashboard's fixed route
     carrying only an opaque single-use `pending` handle."""
+    if marketplace not in ADAPTER_MARKETPLACES:  # v1.1: no state is ever issued for one
+        raise ApiError(409, ErrorCode.OAUTH_STATE_INVALID)
     the_code = _one_code(code, spapi_oauth_code)
     try:
         handle = await service.complete_callback(

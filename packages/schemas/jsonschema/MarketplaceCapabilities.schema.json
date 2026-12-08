@@ -1,0 +1,134 @@
+{
+  "$defs": {
+    "CapabilityRow": {
+      "additionalProperties": false,
+      "properties": {
+        "access": {
+          "enum": [
+            "yes",
+            "no",
+            "role_pending"
+          ],
+          "title": "Access",
+          "type": "string"
+        },
+        "capability": {
+          "enum": [
+            "read_listing",
+            "read_issues",
+            "read_offer",
+            "write",
+            "validate_dry_run",
+            "schema_source",
+            "search_terms_field",
+            "catalog_search",
+            "reports"
+          ],
+          "title": "Capability",
+          "type": "string"
+        },
+        "fields": {
+          "items": {
+            "maxLength": 200,
+            "minLength": 1,
+            "type": "string"
+          },
+          "maxItems": 200,
+          "title": "Fields",
+          "type": "array"
+        },
+        "rate_limit": {
+          "anyOf": [
+            {
+              "maxLength": 200,
+              "minLength": 1,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Rate Limit"
+        },
+        "restrictions": {
+          "anyOf": [
+            {
+              "maxLength": 1000,
+              "minLength": 1,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Restrictions"
+        },
+        "status": {
+          "enum": [
+            "unsupported",
+            "limited",
+            "api_validated",
+            "schema_validated",
+            "sandbox_tested",
+            "live_tested"
+          ],
+          "title": "Status",
+          "type": "string"
+        }
+      },
+      "required": [
+        "capability",
+        "access",
+        "status"
+      ],
+      "title": "CapabilityRow",
+      "type": "object"
+    },
+    "Marketplace": {
+      "enum": [
+        "amazon",
+        "flipkart",
+        "myntra",
+        "meesho",
+        "nykaa"
+      ],
+      "title": "Marketplace",
+      "type": "string"
+    }
+  },
+  "$id": "https://schemas.mkos.internal/MarketplaceCapabilities.schema.json",
+  "additionalProperties": false,
+  "description": "What one marketplace's API lets us read and write (DOC:335). A missing capability turns\nthe checks that need it into `no_data` with reason `not_supported`.",
+  "properties": {
+    "capabilities": {
+      "items": {
+        "$ref": "#/$defs/CapabilityRow"
+      },
+      "maxItems": 20,
+      "title": "Capabilities",
+      "type": "array"
+    },
+    "effective_from": {
+      "format": "date-time",
+      "title": "Effective From",
+      "type": "string"
+    },
+    "marketplace": {
+      "$ref": "#/$defs/Marketplace"
+    },
+    "schema_version": {
+      "default": "3.0.0",
+      "title": "Schema Version",
+      "type": "string"
+    }
+  },
+  "required": [
+    "marketplace",
+    "effective_from",
+    "capabilities"
+  ],
+  "title": "MarketplaceCapabilities",
+  "type": "object"
+}
