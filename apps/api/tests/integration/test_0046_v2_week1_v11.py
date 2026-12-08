@@ -881,6 +881,9 @@ def test_fix_event_rows_are_checked(db: Conn) -> None:
         {**ok_validation, "passed": None},
         {**ok_validation, "passed": False},  # the verdict is the FixValidation's
         {**ok_validation, "validation": Jsonb([True])},
+        {**ok_validation, "validation": Jsonb({})},  # no verdict
+        {**ok_validation, "validation": Jsonb({"passed": None})},
+        {**ok_validation, "validation": Jsonb({"passed": "true"})},
         {"validation": Jsonb({"passed": True})},  # only a validation row carries one
         {"changes": Jsonb({})},
         {"report": Jsonb([])},

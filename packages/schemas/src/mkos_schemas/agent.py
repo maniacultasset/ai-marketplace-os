@@ -27,9 +27,9 @@ AgentName = Literal[
 Trigger = Literal["generate", "correct", "embed", "vision", "evaluate"]
 
 
-# V2 (3.0.0, v1.1 DOC:412): which product feature a model call served, for cost reports. The
-# backend stamps it (with `marketplace` and `sku`) on every record it stores; `agent_runs.feature`
-# checks only its shape, so this list is the closed vocabulary.
+# V2 (3.0.0, v1.1 DOC:412): which product feature a model call served, for cost reports. A later
+# step stamps it (with `marketplace` and `sku`) on every record the backend stores;
+# `agent_runs.feature` checks only its shape, so this list is the closed vocabulary.
 RunFeature = Literal["creation", "health_scan", "fix", "bulk"]
 
 
@@ -74,8 +74,8 @@ class AgentRunRecord(WireModel):
     input_digest: str | None = None
     started_at: AwareDatetime
     created_at: AwareDatetime
-    # V2 (3.0.0, v1.1 DOC:462): cost-report tags; the backend overwrites all three when it stores
-    # the record (the brand is `tenant_id`)
+    # V2 (3.0.0, v1.1 DOC:462): cost-report tags; a later step makes the backend overwrite all
+    # three when it stores the record (the brand is `tenant_id`)
     marketplace: Marketplace | None = None
     feature: RunFeature | None = None
     sku: Annotated[str, Field(min_length=1, max_length=200)] | None = None

@@ -86,10 +86,12 @@ CREATE TABLE public.fix_events (
   ),
   CONSTRAINT ck_fix_events_validation_kind
     CHECK ((kind = 'validation') = (validation IS NOT NULL)),
-  -- `passed` is the FixValidation's own verdict (IS NOT NULL: a NULL would pass a CHECK)
+  -- `passed` is the FixValidation's own verdict, which must be a JSON boolean (a missing or null
+  -- verdict would make the comparison NULL, and a CHECK passes on NULL)
   CONSTRAINT ck_fix_events_passed CHECK (
     kind <> 'validation'
-    OR (passed IS NOT NULL AND passed = (validation ->> 'passed')::boolean)
+    OR (passed IS NOT NULL AND coalesce(jsonb_typeof(validation -> 'passed'), '') = 'boolean'
+        AND passed = (validation ->> 'passed')::boolean)
   ),
   CONSTRAINT ck_fix_events_changes CHECK (
     jsonb_typeof(changes) = 'array' AND pg_column_size(changes) <= 1048576

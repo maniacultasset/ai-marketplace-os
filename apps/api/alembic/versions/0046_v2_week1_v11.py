@@ -2,8 +2,8 @@
 contract), one expand-only revision
 
 CANON.md ledger row 0046 (chained on `0045_v2_bulk_draft`, the single `alembic heads` output).
-Design: docs/plans/V2-0046-DESIGN.md, with the advisor's overrides (no `fix_failed` listing event
-or worker restore; loose bounds on unconfirmed points). Runs as migrator; every phase starts with
+Design: docs/plans/V2-0046-DESIGN.md, narrowed: no `fix_failed` listing event or worker restore
+(a failed fix leaves the listing as V1 does), and loose bounds on points not yet confirmed. Runs as migrator; every phase starts with
 `SET lock_timeout = '5s'`, so a busy table makes the step fail fast instead of queueing writers.
 
 No table is scanned while ACCESS EXCLUSIVE is held.
