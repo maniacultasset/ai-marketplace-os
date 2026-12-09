@@ -565,14 +565,14 @@ def _approved(world: GenWorld, listing_id: uuid.UUID, status: str) -> None:
 @pytest.mark.parametrize(
     "status", ["blocked", "failed", "published", "validated", "needs_review", "approved"]
 )
-async def test_no_propose_fix_is_501_and_nothing_moves(
+async def test_no_propose_fix_is_409_and_nothing_moves(
     api: httpx.AsyncClient,
     gen_world: GenWorld,
     demo_defs: str,
     monkeypatch: pytest.MonkeyPatch,
     status: str,
 ) -> None:
-    """A pipeline pin without `propose_fix`: 501 `NOT_IMPLEMENTED` "Fixes are not available yet."
+    """A pipeline pin without `propose_fix`: 409 `NOT_IMPLEMENTED` "Fixes are not available yet."
     before anything is written. The listing keeps its status, reason and approval; no fix, fix
     event, job, question, review decision, audit row or idempotency key is written (DOC 2.13: a
     refused fix moves nothing). Engine-independent: not `stub_only`."""
@@ -596,7 +596,7 @@ async def test_no_propose_fix_is_501_and_nothing_moves(
         response = await _fix(api, gen_world, scan_id, {"issue_keys": [FIX_KEY]})
     finally:
         fix_seam.propose_fix_available.cache_clear()  # recomputed once the patch is undone
-    assert response.status_code == 501, response.text
+    assert response.status_code == 409, response.text
     error = response.json()["error"]
     assert error["type"] == "NOT_IMPLEMENTED"
     assert error["message"] == "Fixes are not available yet."

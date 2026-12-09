@@ -26,7 +26,7 @@
 # HEALTH_FIX_MODE (default `stub`): `unavailable` is for a stack whose installed pipeline has no
 # `propose_fix` (the real health engine today, whose report never names the stub's issue key).
 # The fix leg then checks the clean refusal instead: the fix request (no `issue_keys`, every
-# issue) and a replay of its key both get 501 `NOT_IMPLEMENTED` "Fixes are not available yet."
+# issue) and a replay of its key both get 409 `NOT_IMPLEMENTED` "Fixes are not available yet."
 # (no key is kept), the listing keeps its status, version and approval, and it has no fix; the
 # later fix legs (replay, check job, review, approve, publish, verify) print a SKIP. Any other
 # value exits 2 before any request.
@@ -366,7 +366,7 @@ call GET "/listing-health/scans?listing_id=$first" "$owner"
 expect 200
 json 'set([d["id"] for d in b["data"]]) == set(["'"$one"'", "'"$again"'"])' >/dev/null
 
-step fix_unavailable_501
+step fix_unavailable_409
 if [ "$fix_mode" = unavailable ]; then
   listing_state='b["status"] + " " + str(b["status_reason"]) + " " + str(b["current_version_id"]) + " " + str(b["approved_version_id"])'
   call GET "/listings/$first" "$owner"
@@ -374,11 +374,11 @@ if [ "$fix_mode" = unavailable ]; then
   before="$(json "$listing_state")"
   refused='b["error"]["type"] == "NOT_IMPLEMENTED" and b["error"]["message"] == "Fixes are not available yet."'
   call POST "/listing-health/scans/$again/fix" "$owner" "e2e-health-fix-$run" '{}'
-  expect 501
+  expect 409
   json "$refused" >/dev/null || fail "want NOT_IMPLEMENTED: Fixes are not available yet."
   # no key is kept: the replay is refused the same way
   call POST "/listing-health/scans/$again/fix" "$owner" "e2e-health-fix-$run" '{}'
-  expect 501
+  expect 409
   json "$refused" >/dev/null || fail "the replay is not the same refusal"
   call GET "/listings/$first" "$owner"
   expect 200

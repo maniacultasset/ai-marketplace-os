@@ -18,9 +18,9 @@ v2-5 (M5-02) builds the fix request and the fix read, behind the same switch:
   scan; 404 an unknown or foreign scan; 409 `LISTING_NOT_IN_KUINN`, `STALE_VERSION`,
   `LISTING_BUSY` and the V1 listing refusals; 422 an unknown issue key, or "Nothing in this
   report can be fixed." (`VALIDATION_FAILED` at `issue_keys`, the same text as the message);
-  429/503 the AI admission; 501 `NOT_IMPLEMENTED` "Fixes are not available yet." when the
+  429/503 the AI admission; 409 `NOT_IMPLEMENTED` "Fixes are not available yet." when the
   installed pipeline has no `propose_fix` (after the scan's 404, before admission; nothing is
-  written), as for a switched-off capability.
+  written): a routine answer, so a 4xx, never a 5xx.
 - `GET /listing-health/fixes/{fix_id}`: one fix; 404 an unknown or foreign fix.
 - `GET /listing-health/fixes`: fixes, newest first, by `listing_id` and `state`.
 Week 1 v1.1 (M5-02, DOC 2.13) adds the fix history, behind the same switch:
@@ -167,7 +167,7 @@ async def listing_health_scans_fix(
     except CreditPausedError as exc:
         raise ApiError(503, exc.code, exc.message) from None
     except fixes.FixesUnavailableError as exc:
-        raise ApiError(501, exc.code, exc.message) from None
+        raise ApiError(409, exc.code, exc.message) from None
     except fixes.NothingToFixError as exc:
         details = [{"loc": ["body", exc.field], "msg": exc.message}]
         raise ApiError(422, exc.code, exc.message, details=details) from None

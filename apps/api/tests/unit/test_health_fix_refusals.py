@@ -5,8 +5,8 @@ listing's status or approval).
   own lookup, once per process and off the event loop): `accept_fix` skips admission and, in the
   idempotency transaction, reads only the tenant-scoped scan (404 first), then refuses
   (`FixesUnavailableError`) before the admission refusal, the tenant generate lock and any
-  listing read, lock or write; the route answers 501 `NOT_IMPLEMENTED` "Fixes are not available
-  yet." (the op's declared 501, as for a switched-off capability), never an unhandled error.
+  listing read, lock or write; the route answers 409 `NOT_IMPLEMENTED` "Fixes are not available
+  yet." (a routine answer, so a 4xx, never a 5xx or an unhandled error).
 - Nothing Kuinn can rewrite or ask about: `NothingToFixError`, 422 `VALIDATION_FAILED` at
   `issue_keys` with "Nothing in this report can be fixed." as the message.
 
@@ -219,10 +219,10 @@ def test_nothing_to_fix_is_a_typed_validation_error() -> None:
     assert error.detail == error.message == "Nothing in this report can be fixed."
 
 
-def test_the_fix_op_already_declares_501_not_implemented() -> None:
-    """No contract change: the refusal uses the op's declared 501 (the switch-off answer)."""
+def test_the_fix_op_declares_409_not_implemented() -> None:
+    """The refusal is a declared 409 `NOT_IMPLEMENTED`; 501 stays the switch-off answer."""
+    assert ErrorCode.NOT_IMPLEMENTED in FIX_OP.error_codes[409]
     assert FIX_OP.error_codes[501] == (ErrorCode.NOT_IMPLEMENTED,)
-    assert ErrorCode.NOT_IMPLEMENTED not in FIX_OP.error_codes[409]
     assert ErrorCode.VALIDATION_FAILED in FIX_OP.error_codes[422]
 
 
@@ -243,12 +243,12 @@ def _raising(error: Exception) -> Any:
     return accept
 
 
-def test_unavailable_is_501_not_implemented(
+def test_unavailable_is_409_not_implemented(
     client: TestClient, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.setattr(fixes, "accept_fix", _raising(fixes.FixesUnavailableError()))
     response = valid_request(FIX_OP).send(client)
-    assert response.status_code == 501, response.text
+    assert response.status_code == 409, response.text
     error = response.json()["error"]
     assert error["type"] == "NOT_IMPLEMENTED"
     assert error["message"] == "Fixes are not available yet."

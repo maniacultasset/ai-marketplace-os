@@ -5,7 +5,7 @@ AC15, AC16; D11, D16, D22, D23, CD11, B11, B14).
 (`fix_seam.propose_fix_available`, the job's own lookup, once per process and off the event
 loop). When it has none, the request skips admission, and inside the idempotency transaction it
 reads only the scan, tenant-scoped (missing -> 404, on any pipeline, so a foreign scan reads as
-missing whatever is installed), then refuses with 501 `NOT_IMPLEMENTED` "Fixes are not available
+missing whatever is installed), then refuses with 409 `NOT_IMPLEMENTED` "Fixes are not available
 yet." (`FixesUnavailableError`): before the AI admission refusal and before the tenant generate
 lock is taken, and before the listing is read, locked or written. The transaction rolls back, so
 no idempotency key, question, fix row, job or audit row is kept, and the listing keeps its
@@ -96,8 +96,9 @@ NOTHING_TO_FIX: Final = "Nothing in this report can be fixed."
 
 
 class FixesUnavailableError(DomainError):
-    """The installed pipeline has no `propose_fix`: 501 `NOT_IMPLEMENTED` with `message` (the
-    op's declared 501, as for a switched-off capability), refused before anything is written."""
+    """The installed pipeline has no `propose_fix`: 409 `NOT_IMPLEMENTED` with `message` (a
+    routine answer once the engine is live, so a 4xx, never a 5xx), refused before anything is
+    written."""
 
     code: Final = ErrorCode.NOT_IMPLEMENTED
     message: Final = FIXES_UNAVAILABLE
@@ -366,7 +367,7 @@ async def accept_fix(
     """Idempotent 202 (the `accept_regenerate` pattern): the `propose_fix` lookup (off the event
     loop, once per process) and admission before any connection, then the request under the
     generate lock, then the generate slot when a job was written. With no `propose_fix` there is
-    no admission and no lock: only the scan read (404 first), then the 501 refusal (module
+    no admission and no lock: only the scan read (404 first), then the 409 refusal (module
     docstring)."""
     from app.services.budget import admit, refuse
     from app.services.idempotency import idempotent

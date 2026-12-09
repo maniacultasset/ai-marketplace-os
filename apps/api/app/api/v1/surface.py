@@ -553,7 +553,8 @@ _501: Final = MappingProxyType({501: (E.NOT_IMPLEMENTED,)})
 # v2-3: a scan request while Listing Health is off for the tenant (501), a daily cap or the AI
 # pause (the admission) and more than 200 targets (422); a foreign target is the body id's 404
 _SCAN_CREATE: Final = MappingProxyType({**_501, **_AI_ADMISSION, 422: (E.BATCH_TOO_LARGE,)})
-# v2-5: a fix request (the scan's listing must be in Kuinn, current and free of another fix)
+# v2-5: a fix request (the scan's listing must be in Kuinn, current and free of another fix);
+# 409 NOT_IMPLEMENTED when the installed pipeline has no propose_fix (501 stays the switch-off)
 _FIX_CREATE: Final = MappingProxyType(
     {
         **_501,
@@ -565,6 +566,7 @@ _FIX_CREATE: Final = MappingProxyType(
             E.LISTING_PAUSED,
             E.LISTING_ARCHIVED,
             E.INVALID_STATUS_TRANSITION,
+            E.NOT_IMPLEMENTED,
         ),
     }
 )
