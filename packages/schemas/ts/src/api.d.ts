@@ -22521,7 +22521,7 @@ export interface operations {
                      * @example position,sku,product_id,marketplace,error_code,retryable,reason,next_step,attempts,cost_usd,listing_id
                      *     7,KURTA-07,0b1c2d3e-0000-4000-8000-0000000000a7,amazon,GENERATION_FAILED,false,Kuinn could not write a listing from this product's data.,"Check the product's facts and photos, then retry it.",1,0.004100,
                      */
-                    "text/csv": unknown;
+                    "text/csv": string;
                 };
             };
             /** @description The request could not be parsed. Codes: `VALIDATION_FAILED`. */

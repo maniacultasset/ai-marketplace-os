@@ -13,6 +13,7 @@ from app.repositories.capabilities import CapabilityRepository
 from app.repositories.uow import tenant_uow
 from app.services.listing_health.inputs import snapshot_scan_inputs
 from mkos_schemas.marketplace_config import CapabilityRow
+from psycopg.types.json import Jsonb
 
 from . import factories as f
 from .conftest import LOCAL_HOSTS
@@ -70,7 +71,7 @@ async def test_snapshot_scan_inputs_gate_what_the_matrix_cannot_measure(jobs_db:
         category=category,
         listing_id=listing,
         account=account,
-        issues=[{"code": "1", "severity": "ERROR"}],
+        issues=Jsonb([{"code": "1", "severity": "ERROR"}]),
     )
     async with tenant_uow(tenant) as uow:
         got = await snapshot_scan_inputs(uow, snapshot)

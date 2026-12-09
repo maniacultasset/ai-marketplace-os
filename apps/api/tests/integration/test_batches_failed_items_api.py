@@ -467,6 +467,13 @@ async def test_batches_retry_failed_conflict(
 ) -> None:
     """A replay returns the same body and starts no second driver; with nothing left to retry
     (a new key) the answer is 409 and nothing is written."""
+    # the 409 case first: once a retry starts a live driver, the tenant's next bulk request is
+    # a 429 (one live run per brand), whatever the batch
+    done = run_with_rows(imports_db, failed=0, drafted=2)
+    nothing = await retry(api, imports_db, done)
+    assert nothing.status_code == 409
+    assert nothing.json()["error"]["type"] == "INVALID_STATUS_TRANSITION"
+    assert len(drivers(imports_db, done)) == 1
     batch_id = run_with_rows(imports_db)
     key = str(uuid.uuid4())
     first = await retry(api, imports_db, batch_id, key=key)
@@ -474,11 +481,6 @@ async def test_batches_retry_failed_conflict(
     assert first.status_code == again.status_code == 202
     assert again.json() == first.json()
     assert len(drivers(imports_db, batch_id)) == 2
-    done = run_with_rows(imports_db, failed=0, drafted=2)
-    nothing = await retry(api, imports_db, done)
-    assert nothing.status_code == 409
-    assert nothing.json()["error"]["type"] == "INVALID_STATUS_TRANSITION"
-    assert len(drivers(imports_db, done)) == 1
 
 
 # ---- the rest ----

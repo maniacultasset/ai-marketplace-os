@@ -441,7 +441,10 @@ def success_response(op: Operation) -> dict[int | str, dict[str, Any]]:
     if op.op_id in FILE_RESPONSES:
         media_type, description, example = FILE_RESPONSES[op.op_id]
         return {
-            op.status: {"description": description, "content": {media_type: {"example": example}}}
+            op.status: {
+                "description": description,
+                "content": {media_type: {"schema": {"type": "string"}, "example": example}},
+            }
         }
     if op.response_model is None:
         return {op.status: {"description": "Done; no body."}}
