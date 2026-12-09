@@ -1,14 +1,21 @@
 """`POST /listing-health/scans/{scan_id}/fix` and the fix reads (v2-5 T15, T16, T32; PLAN AC6,
 AC15, AC16; D11, D16, D22, D23, CD11, B11, B14).
 
-`request_fix` runs in one transaction under `lock_generate_enqueue` (the V1 regenerate lock):
+`accept_fix` first asks whether the installed pipeline has `propose_fix`
+(`fix_seam.propose_fix_available`, the job's own lookup, once per process and off the event
+loop). When it has none, the request skips admission, and inside the idempotency transaction it
+reads only the scan, tenant-scoped (missing -> 404, on any pipeline, so a foreign scan reads as
+missing whatever is installed), then refuses with 501 `NOT_IMPLEMENTED` "Fixes are not available
+yet." (`FixesUnavailableError`): before the AI admission refusal and before the tenant generate
+lock is taken, and before the listing is read, locked or written. The transaction rolls back, so
+no idempotency key, question, fix row, job or audit row is kept, and the listing keeps its
+status, reason and approval.
 
-1. the scan, tenant-scoped (missing -> 404, on any pipeline, so a foreign scan reads as missing
-   whatever is installed); then the installed pipeline has no `propose_fix`
-   (`fix_seam.propose_fix_available`, the job's own lookup) -> 409 `NOT_IMPLEMENTED` "Fixes are
-   not available yet." (`FixesUnavailableError`), before the listing is read, locked or written:
-   no idempotency key, question, fix row, job or audit row, and the listing keeps its status,
-   reason and approval; the scan not `succeeded` -> 409 `STALE_VERSION`;
+Otherwise `request_fix` runs in that transaction, after the admission refusal (429/503) and
+under `lock_generate_enqueue` (the V1 regenerate lock):
+
+1. the scan, tenant-scoped (missing -> 404); `available` False -> the refusal above (a direct
+   caller states it); the scan not `succeeded` -> 409 `STALE_VERSION`;
 2. its listing: a draft scan's own; a snapshot scan's Kuinn listing (`listing_id`, else the
    SKU's listing on the account), on the same seller account (B14); none -> 409
    `LISTING_NOT_IN_KUINN`;
@@ -36,6 +43,7 @@ publishes: the version the job drafts waits for a second person (maker-checker).
 
 from __future__ import annotations
 
+import asyncio
 import json
 import re
 import uuid
@@ -88,8 +96,8 @@ NOTHING_TO_FIX: Final = "Nothing in this report can be fixed."
 
 
 class FixesUnavailableError(DomainError):
-    """The installed pipeline has no `propose_fix` (step 1): 409 `NOT_IMPLEMENTED` with
-    `message`, refused before anything is written."""
+    """The installed pipeline has no `propose_fix`: 501 `NOT_IMPLEMENTED` with `message` (the
+    op's declared 501, as for a switched-off capability), refused before anything is written."""
 
     code: Final = ErrorCode.NOT_IMPLEMENTED
     message: Final = FIXES_UNAVAILABLE
@@ -202,20 +210,27 @@ async def _claims(
     )
 
 
+async def _visible_scan(uow: TenantUnitOfWork, scan_id: uuid.UUID) -> Any:
+    """The scan, tenant-scoped: a missing or foreign one is 404."""
+    scan = await uow.health_scans.get(scan_id)
+    if scan is None:
+        raise NotFoundError("scan_id")
+    return scan
+
+
 async def request_fix(
     uow: TenantUnitOfWork,
     principal: Principal,
     http_key: str,
     scan_id: uuid.UUID,
     issue_keys: Sequence[str] | None,
+    *,
+    available: bool,
 ) -> tuple[dict[str, Any], ItemAccepted | None]:
-    """The 202 body and the accepted job (None when only questions were asked)."""
-    from app.workers.fix_seam import propose_fix_available
-
-    scan = await uow.health_scans.get(scan_id)
-    if scan is None:
-        raise NotFoundError("scan_id")
-    if not propose_fix_available():  # step 0: before the listing is read, locked or written
+    """The 202 body and the accepted job (None when only questions were asked). `available`:
+    the installed pipeline has `propose_fix` (`accept_fix` looks it up)."""
+    scan = await _visible_scan(uow, scan_id)
+    if not available:  # before the listing is read, locked or written
         raise FixesUnavailableError
     if scan.status != "succeeded" or scan.report is None:
         raise _stale()
@@ -348,22 +363,32 @@ async def accept_fix(
     scan_id: uuid.UUID,
     issue_keys: Sequence[str] | None,
 ) -> dict[str, Any]:
-    """Idempotent 202 (the `accept_regenerate` pattern): admission before any connection, then
-    the request under the generate lock, then the generate slot when a job was written."""
+    """Idempotent 202 (the `accept_regenerate` pattern): the `propose_fix` lookup (off the event
+    loop, once per process) and admission before any connection, then the request under the
+    generate lock, then the generate slot when a job was written. With no `propose_fix` there is
+    no admission and no lock: only the scan read (404 first), then the 501 refusal (module
+    docstring)."""
     from app.services.budget import admit, refuse
     from app.services.idempotency import idempotent
+    from app.workers.fix_seam import propose_fix_available
 
     payload = json.dumps(
         {"issue_keys": None if issue_keys is None else list(issue_keys)}, sort_keys=True
     ).encode()
     now = datetime.now(UTC)
-    refusal = await admit(principal.tenant_id, now)
+    available = await asyncio.to_thread(propose_fix_available)
+    refusal = await admit(principal.tenant_id, now) if available else None
 
     async def handler(session: Any) -> tuple[int, dict[str, Any]]:
         uow = repositories_on(session, principal.tenant_id)
+        if not available:
+            await _visible_scan(uow, scan_id)
+            raise FixesUnavailableError
         refuse(refusal, now)
         await uow.job_runs.lock_generate_enqueue()
-        body, accepted = await request_fix(uow, principal, key, scan_id, issue_keys)
+        body, accepted = await request_fix(
+            uow, principal, key, scan_id, issue_keys, available=available
+        )
         if accepted is not None:
             await take_slot(uow, accepted)
         return 202, json.loads(json.dumps(body, default=_json))

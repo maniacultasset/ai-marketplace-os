@@ -516,42 +516,85 @@ async def test_a_stale_scan_is_409(
     assert _fixes(gen_world, made.listing_id) == 0
 
 
-@pytest.mark.parametrize("status", ["blocked", "failed", "published", "validated"])
-async def test_no_propose_fix_is_409_and_nothing_moves(
+_NOTHING_WRITTEN = (
+    "SELECT (SELECT count(*) FROM job_runs WHERE tenant_id = %s),"
+    " (SELECT count(*) FROM idempotency_keys WHERE tenant_id = %s),"
+    " (SELECT count(*) FROM audit_log WHERE tenant_id = %s),"
+    " (SELECT count(*) FROM human_tasks WHERE tenant_id = %s),"
+    " (SELECT count(*) FROM fix_events WHERE tenant_id = %s),"
+    " (SELECT count(*) FROM review_decisions WHERE tenant_id = %s),"
+    " (SELECT count(*) FROM optimization_versions WHERE tenant_id = %s)"
+)
+
+
+async def _any_scan(world: GenWorld) -> tuple[Made, uuid.UUID]:
+    """A generated listing and a finished scan of it, on any engine: the refusal below reads
+    only that the scan is visible, never its result, so a scan that fails on the real engine
+    still serves."""
+    made = await generated(world)
+    job, scan_id = await enqueue_scan(
+        world.tenant("acme"), version=made.version_id, listing=made.listing_id
+    )
+    await run_job(job)
+    status = world.scalar("SELECT status FROM health_scans WHERE id = %s", [scan_id])
+    assert status in ("succeeded", "failed"), status
+    return made, scan_id
+
+
+def _approved(world: GenWorld, listing_id: uuid.UUID, status: str) -> None:
+    """`status` with the current version as the approved one (a test arrangement only, the
+    `set_status` way), so the approval pointer the refusal must keep is not null."""
+    with world.conn.transaction():
+        world.conn.execute("SET LOCAL session_replication_role = replica")
+        world.conn.execute(
+            "UPDATE listings SET status = %s, status_reason = NULL,"
+            " approved_version_id = current_version_id WHERE id = %s",
+            [status, listing_id],
+        )
+
+
+@pytest.mark.parametrize(
+    "status", ["blocked", "failed", "published", "validated", "needs_review", "approved"]
+)
+async def test_no_propose_fix_is_501_and_nothing_moves(
     api: httpx.AsyncClient,
     gen_world: GenWorld,
     demo_defs: str,
     monkeypatch: pytest.MonkeyPatch,
     status: str,
 ) -> None:
-    """A pipeline pin without `propose_fix`: 409 `NOT_IMPLEMENTED` "Fixes are not available yet."
-    before anything is written. The listing keeps its status, reason and approval; no fix, job,
-    question, audit row or idempotency key is written (DOC 2.13: a refused fix moves nothing)."""
+    """A pipeline pin without `propose_fix`: 501 `NOT_IMPLEMENTED` "Fixes are not available yet."
+    before anything is written. The listing keeps its status, reason and approval; no fix, fix
+    event, job, question, review decision, audit row or idempotency key is written (DOC 2.13: a
+    refused fix moves nothing). Engine-independent: not `stub_only`."""
     import mkos_pipeline
+    from app.workers import fix_seam
 
     from .generation_support import set_status
 
-    made, scan_id = await _scanned(gen_world)
-    set_status(gen_world, made.listing_id, status)
-    tenant = gen_world.tenant("acme")
+    made, scan_id = await _any_scan(gen_world)
+    if status == "approved":
+        _approved(gen_world, made.listing_id, status)
+        assert gen_world.listing(made.listing_id)["approved_version_id"] is not None
+    else:
+        set_status(gen_world, made.listing_id, status)
+    tenant = [gen_world.tenant("acme")] * 7
     before = gen_world.listing(made.listing_id)
-    counts = (
-        "SELECT (SELECT count(*) FROM job_runs WHERE tenant_id = %s),"
-        " (SELECT count(*) FROM idempotency_keys WHERE tenant_id = %s),"
-        " (SELECT count(*) FROM audit_log WHERE tenant_id = %s)"
-    )
-    was = _one(gen_world, counts, [tenant] * 3)
+    was = _one(gen_world, _NOTHING_WRITTEN, tenant)
     monkeypatch.delattr(mkos_pipeline, "propose_fix", raising=False)  # a real pin has none
-    response = await _fix(api, gen_world, scan_id, {"issue_keys": [FIX_KEY]})
-    assert response.status_code == 409, response.text
+    fix_seam.propose_fix_available.cache_clear()  # the lookup is cached per process
+    try:
+        response = await _fix(api, gen_world, scan_id, {"issue_keys": [FIX_KEY]})
+    finally:
+        fix_seam.propose_fix_available.cache_clear()  # recomputed once the patch is undone
+    assert response.status_code == 501, response.text
     error = response.json()["error"]
     assert error["type"] == "NOT_IMPLEMENTED"
     assert error["message"] == "Fixes are not available yet."
     after = gen_world.listing(made.listing_id)
     for column in ("status", "status_reason", "approved_version_id", "current_version_id"):
         assert after[column] == before[column], column
-    assert _fixes(gen_world, made.listing_id) == 0
-    assert _one(gen_world, counts, [tenant] * 3) == was
+    assert _one(gen_world, _NOTHING_WRITTEN, tenant) == was
 
 
 @pytest.mark.stub_only
