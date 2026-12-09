@@ -542,13 +542,63 @@ async def test_cli_invalid_file_exit_1_before_any_connection(
     assert await cli.run_checks_load(_write(tmp_path, data)) == 1
     assert capsys.readouterr().err == (
         "checks load: invalid file (ValidationError); nothing was written\n"
+        "  sets.0: Value error, dimension T: check weights add up to 184, not 100\n"
     )
+
+
+async def test_cli_invalid_file_lists_at_most_ten_places(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    migrator_url: None,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    _no_engine(monkeypatch)
+    data = _seed()
+    for check in _first_set(data)["checks"]:
+        check["remediation_route"] = "secret-value"
+    assert await cli.run_checks_load(_write(tmp_path, data)) == 1
+    err = capsys.readouterr().err.splitlines()
+    assert err[1] == "  sets.0.checks.0.remediation_route: Input should be " + (
+        "'fix_with_kuinn', 'ask_seller', 'reclassify', 'seller_edit' or 'marketplace_action'"
+    )
+    assert len(err) == 12 and err[-1] == "  ... 24 more"
+    assert "secret-value" not in "\n".join(err)  # the location and rule, never the value
+
+
+async def test_cli_pair_listed_twice_names_it(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    migrator_url: None,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    _no_engine(monkeypatch)
+    data = _seed()
+    data["sets"].append(dict(_first_set(data), categories=["tshirts"]))
+    assert await cli.run_checks_load(_write(tmp_path, data)) == 1
+    assert capsys.readouterr().err == (
+        "checks load: invalid file (ValueError); nothing was written\n"
+        "  amazon/tshirts v1 is listed twice\n"
+    )
+
+
+async def test_cli_an_error_during_the_load_is_not_an_invalid_file(
+    monkeypatch: pytest.MonkeyPatch, migrator_url: None, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """A ValueError raised by the database phase (a driver adapting a value) is a failed load,
+    named by its class only, not a file the operator must fix."""
+
+    async def broken(_url: str, _pairs: Any) -> Any:
+        raise ValueError("adapting a value failed: details")
+
+    monkeypatch.setattr(cli, "_checks_load", broken)
+    assert await cli.run_checks_load(CHECKS_PATH) == 1
+    assert capsys.readouterr().err == "checks load: failed (ValueError)\n"
 
 
 async def test_cli_conflict_exit_1_names_the_pair(
     monkeypatch: pytest.MonkeyPatch, migrator_url: None, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    async def refused(_url: str, _path: Path) -> Any:
+    async def refused(_url: str, _pairs: Any) -> Any:
         raise ChecksConflict("amazon", "tshirts", 1)
 
     monkeypatch.setattr(cli, "_checks_load", refused)
@@ -562,7 +612,7 @@ async def test_cli_conflict_exit_1_names_the_pair(
 async def test_cli_ok_line(
     monkeypatch: pytest.MonkeyPatch, migrator_url: None, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    async def loaded(_url: str, _path: Path) -> tuple[int, int, int]:
+    async def loaded(_url: str, _pairs: Any) -> tuple[int, int, int]:
         return 14, 0, 14
 
     monkeypatch.setattr(cli, "_checks_load", loaded)

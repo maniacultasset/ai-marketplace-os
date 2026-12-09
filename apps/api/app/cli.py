@@ -74,9 +74,16 @@ versioned `evaluation_dimensions` and `evaluation_checks` as `migrator`, in one 
 stored `(marketplace, category, checks_version)` with the same content is a no-op, one with other
 content refuses the file ("bump checks_version", exit 1, nothing written), and a new highest
 version is inserted and promoted for the whole pair (a weight change is a new version, no deploy).
-Each promoted check is audited with a NULL tenant. An invalid file exits 1, a missing one 2. NOT in
-the migrate job yet (owner decision: with definitions present a prod scan reserves scan budget and
-reaches the seam); run it as a one-off job with `APP_ROLE=shell` and `-m app.cli checks load`.
+Each promoted check is audited with a NULL tenant. An invalid file exits 1 and names where it is
+wrong (pydantic location and message, at most 10 lines, never a value); a missing one exits 2.
+NOT in the migrate job yet (owner decision: with definitions present a prod scan reserves scan
+budget and reaches the seam); run it as a one-off job with `APP_ROLE=shell` and `-m app.cli checks
+load`. `effective_from` is recorded, not scheduled: a new highest version is current from the load.
+A new version needs no code change and no image rebuild: `--file` reads any path, so the one-off
+job mounts the file (a Secret Manager secret volume, as `deploy.sh`'s `ops_job` mounts a password,
+or a Cloud Storage volume) and passes `--file=/mnt/checks/evaluation_checks.json`, the way
+`scripts/ci/bootstrap.sh` loads templates from a bind mount. `deploy.sh` has no `checks`
+subcommand yet, and this path has not been run on Cloud Run.
 
 `errors proposals list|approve|reject` (SI13 T14): the staff review of AI-drafted error-map rows
 (`app.db.proposal_review`); approve prints the seed row for the PR.
@@ -269,6 +276,7 @@ if TYPE_CHECKING:
 
     from app.adapters.amazon.definitions import DefinitionsClient, FetchedDefinition
     from app.core.config import Settings
+    from app.db.platform_loads import PairDefs
     from app.db.staff_ops import NewUser
 
 from app.db.migrations import (
@@ -1336,12 +1344,11 @@ async def run_capabilities_load(path: Path) -> int:
     return EXIT_OK
 
 
-async def _checks_load(admin_url: str, path: Path) -> tuple[int, int, int]:
+async def _checks_load(admin_url: str, pairs: Sequence[PairDefs]) -> tuple[int, int, int]:
     from sqlalchemy.ext.asyncio import create_async_engine
 
-    from app.db.platform_loads import load_check_file, load_checks
+    from app.db.platform_loads import load_checks
 
-    pairs = load_check_file(path)  # validated in full before any connection opens
     engine = create_async_engine(admin_url)
     try:
         counts = await load_checks(engine, pairs)
@@ -1350,28 +1357,50 @@ async def _checks_load(admin_url: str, path: Path) -> tuple[int, int, int]:
     return counts.inserted, counts.unchanged, counts.promoted
 
 
-async def run_checks_load(path: Path) -> int:
-    """`checks load`: the listing-health definitions as migrator, one transaction; a new
-    `checks_version` of a pair is inserted and promoted for the whole pair."""
+_CHECK_FILE_ERRORS: Final = 10
+
+
+def _check_file_errors(exc: Exception) -> list[str]:
+    """Where an invalid checks file is wrong, one line each (at most 10): the pydantic location
+    and message, never the input value; a plain `ValueError` (a pair listed twice) as itself."""
     from pydantic import ValidationError
 
+    if not isinstance(exc, ValidationError):
+        return [str(exc)]
+    lines = [
+        f"{'.'.join(str(part) for part in error['loc']) or '(file)'}: {error['msg']}"
+        for error in exc.errors(include_input=False, include_url=False)
+    ]
+    if len(lines) > _CHECK_FILE_ERRORS:
+        lines = [*lines[:_CHECK_FILE_ERRORS], f"... {len(lines) - _CHECK_FILE_ERRORS} more"]
+    return lines
+
+
+async def run_checks_load(path: Path) -> int:
+    """`checks load`: the listing-health definitions as migrator, one transaction; a new
+    `checks_version` of a pair is inserted and promoted for the whole pair. The file is
+    validated in full before any connection opens; only an error there is an "invalid file"."""
     from app.core.config import get_settings
-    from app.db.platform_loads import ChecksConflict
+    from app.db.platform_loads import ChecksConflict, load_check_file
 
     settings = get_settings()
     if settings.alembic_database_url is None:
         sys.stderr.write("checks load: failed (ALEMBIC_DATABASE_URL is required)\n")
         return EXIT_FAILED
     try:
-        inserted, unchanged, promoted = await _checks_load(settings.alembic_database_url, path)
+        pairs = load_check_file(path)
+    except ValueError as exc:  # a pydantic ValidationError is a ValueError
+        sys.stderr.write(f"checks load: invalid file ({type(exc).__name__}); nothing was written\n")
+        for line in _check_file_errors(exc):
+            sys.stderr.write(f"  {line}\n")
+        return EXIT_FAILED
+    try:
+        inserted, unchanged, promoted = await _checks_load(settings.alembic_database_url, pairs)
     except ChecksConflict as exc:
         sys.stderr.write(
             f"checks load: refused: {exc.key} already holds other content; bump checks_version "
             "(nothing was written)\n"
         )
-        return EXIT_FAILED
-    except (ValidationError, ValueError) as exc:
-        sys.stderr.write(f"checks load: invalid file ({type(exc).__name__}); nothing was written\n")
         return EXIT_FAILED
     except Exception as exc:  # class and SQLSTATE only, never the message
         sys.stderr.write(f"checks load: failed ({_describe(exc)})\n")
