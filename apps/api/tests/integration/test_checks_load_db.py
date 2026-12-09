@@ -66,6 +66,13 @@ def _version_2(data: dict[str, Any], *, drop: str | None = None) -> dict[str, An
     # a past date: `effective_from` is recorded, not scheduled (a loaded highest version is current
     # at once), so a test must not pin a future-dated version as current
     v2["effective_from"] = "2026-12-09T06:00:00+05:30"
+    # an Amazon-only set may name no other marketplace's applicability (K06's Flipkart rule)
+    for check in v2["checks"]:
+        by_marketplace = check.get("applicability_by_marketplace")
+        if by_marketplace:
+            check["applicability_by_marketplace"] = {
+                m: rule for m, rule in by_marketplace.items() if m in v2["marketplaces"]
+            }
     for dim in v2["dimensions"]:
         dim["weight"] = {"T": "10", "K": "50"}.get(dim["dimension"], dim["weight"])
     if drop is not None:
