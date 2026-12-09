@@ -37,6 +37,7 @@ def test_the_entry_point_name() -> None:
     assert fix_seam.ENTRY_POINT == "propose_fix"
 
 
+@pytest.mark.stub_only  # the stub's golden answer; the real pipeline has no propose_fix yet
 def test_the_stub_answers_a_result() -> None:
     request = ProposeFixRequest.model_validate(_load("ProposeFixRequest.json"))
     creds = ModelCredentials.model_validate(_load("ModelCredentials.json"))

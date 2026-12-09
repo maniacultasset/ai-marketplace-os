@@ -663,6 +663,7 @@ def test_error_codes_per_d2() -> None:
             E.LISTING_PAUSED,
             E.LISTING_ARCHIVED,
             E.INVALID_STATUS_TRANSITION,
+            E.NOT_IMPLEMENTED,  # Week 1: no propose_fix in the installed pipeline
         ),
     }
     # SI10: generate and regenerate also answer a daily cap (429) and the platform AI pause (503)

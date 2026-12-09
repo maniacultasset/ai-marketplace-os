@@ -1,9 +1,21 @@
 """`POST /listing-health/scans/{scan_id}/fix` and the fix reads (v2-5 T15, T16, T32; PLAN AC6,
 AC15, AC16; D11, D16, D22, D23, CD11, B11, B14).
 
-`request_fix` runs in one transaction under `lock_generate_enqueue` (the V1 regenerate lock):
+`accept_fix` first asks whether the installed pipeline has `propose_fix`
+(`fix_seam.propose_fix_available`, the job's own lookup, once per process and off the event
+loop). When it has none, the request skips admission, and inside the idempotency transaction it
+reads only the scan, tenant-scoped (missing -> 404, on any pipeline, so a foreign scan reads as
+missing whatever is installed), then refuses with 409 `NOT_IMPLEMENTED` "Fixes are not available
+yet." (`FixesUnavailableError`): before the AI admission refusal and before the tenant generate
+lock is taken, and before the listing is read, locked or written. The transaction rolls back, so
+no idempotency key, question, fix row, job or audit row is kept, and the listing keeps its
+status, reason and approval.
 
-1. the scan, tenant-scoped (missing -> 404); not `succeeded` -> 409 `STALE_VERSION`;
+Otherwise `request_fix` runs in that transaction, after the admission refusal (429/503) and
+under `lock_generate_enqueue` (the V1 regenerate lock):
+
+1. the scan, tenant-scoped (missing -> 404); `available` False -> the refusal above (a direct
+   caller states it); the scan not `succeeded` -> 409 `STALE_VERSION`;
 2. its listing: a draft scan's own; a snapshot scan's Kuinn listing (`listing_id`, else the
    SKU's listing on the account), on the same seller account (B14); none -> 409
    `LISTING_NOT_IN_KUINN`;
@@ -13,7 +25,8 @@ AC15, AC16; D11, D16, D22, D23, CD11, B11, B14).
    SKU's latest read while the current version is the published one, or a rejected fix's
    version (D23: the base is then the published version) -> else 409 `STALE_VERSION`;
 6. named issue keys not in the report -> 422 `VALIDATION_FAILED` (`issue_keys`);
-7. `plan_fix`; nothing to write and nothing to ask -> 422 `VALIDATION_FAILED` (`issue_keys`);
+7. `plan_fix`; nothing to write and nothing to ask -> 422 `VALIDATION_FAILED` (`issue_keys`)
+   with the message "Nothing in this report can be fixed." (`NothingToFixError`);
 8. the asks open or reuse their questions; no target -> the 202 names the asks, no job;
 9. else the `proposed` fix row, a `listing_generate` job (`HealthFixPayload`, waiting for the
    generate slot) and the fix's `request` event (`record_request`: the listing's status, reason
@@ -30,6 +43,7 @@ publishes: the version the job drafts waits for a second person (maker-checker).
 
 from __future__ import annotations
 
+import asyncio
 import json
 import re
 import uuid
@@ -41,7 +55,7 @@ from mkos_schemas.codes import ErrorCode
 from mkos_schemas.health import HealthReport
 from pydantic import ValidationError
 
-from app.core.errors import ConflictError, InputError, NotFoundError
+from app.core.errors import ConflictError, DomainError, InputError, NotFoundError
 from app.core.rbac import Principal
 from app.repositories.listings import UserActor
 from app.repositories.uow import TenantUnitOfWork, repositories_on, tenant_uow
@@ -54,6 +68,10 @@ from app.workers.payloads import HealthFixPayload, dump
 
 __all__ = [
     "DEFERRED_STATUSES",
+    "FIXES_UNAVAILABLE",
+    "NOTHING_TO_FIX",
+    "FixesUnavailableError",
+    "NothingToFixError",
     "accept_fix",
     "fix_history",
     "get_fix",
@@ -73,6 +91,30 @@ DEFERRED_STATUSES: Final = frozenset({"validated", "needs_review", "approved", "
 _ISSUE_KEY: Final = re.compile(r"[a-z0-9_.:-]{1,120}")
 _STATUS: Final = re.compile(r"[a-z][a-z_]{0,31}")
 _REASON: Final = re.compile(r"[a-z][a-z0-9_]{0,63}")
+FIXES_UNAVAILABLE: Final = "Fixes are not available yet."  # the fix job's own text
+NOTHING_TO_FIX: Final = "Nothing in this report can be fixed."
+
+
+class FixesUnavailableError(DomainError):
+    """The installed pipeline has no `propose_fix`: 409 `NOT_IMPLEMENTED` with `message` (a
+    routine answer once the engine is live, so a 4xx, never a 5xx), refused before anything is
+    written."""
+
+    code: Final = ErrorCode.NOT_IMPLEMENTED
+    message: Final = FIXES_UNAVAILABLE
+
+    def __init__(self) -> None:
+        super().__init__(self.code.value)
+
+
+class NothingToFixError(InputError):
+    """The report has no issue Kuinn can rewrite or ask about (step 7): 422 `VALIDATION_FAILED`
+    at `issue_keys`, with `message` as the top-level message too."""
+
+    message: Final = NOTHING_TO_FIX
+
+    def __init__(self) -> None:
+        super().__init__(ErrorCode.VALIDATION_FAILED, "issue_keys", NOTHING_TO_FIX)
 
 
 def _json(value: object) -> str:
@@ -169,17 +211,28 @@ async def _claims(
     )
 
 
+async def _visible_scan(uow: TenantUnitOfWork, scan_id: uuid.UUID) -> Any:
+    """The scan, tenant-scoped: a missing or foreign one is 404."""
+    scan = await uow.health_scans.get(scan_id)
+    if scan is None:
+        raise NotFoundError("scan_id")
+    return scan
+
+
 async def request_fix(
     uow: TenantUnitOfWork,
     principal: Principal,
     http_key: str,
     scan_id: uuid.UUID,
     issue_keys: Sequence[str] | None,
+    *,
+    available: bool,
 ) -> tuple[dict[str, Any], ItemAccepted | None]:
-    """The 202 body and the accepted job (None when only questions were asked)."""
-    scan = await uow.health_scans.get(scan_id)
-    if scan is None:
-        raise NotFoundError("scan_id")
+    """The 202 body and the accepted job (None when only questions were asked). `available`:
+    the installed pipeline has `propose_fix` (`accept_fix` looks it up)."""
+    scan = await _visible_scan(uow, scan_id)
+    if not available:  # before the listing is read, locked or written
+        raise FixesUnavailableError
     if scan.status != "succeeded" or scan.report is None:
         raise _stale()
     listing_id, snapshot = await _listing_of(uow, scan)
@@ -212,7 +265,7 @@ async def request_fix(
         unbacked_critical=await _claims(uow, listing, base, critical),
     )
     if not plan.targets and not plan.asks:
-        raise InputError(ErrorCode.VALIDATION_FAILED, "issue_keys")
+        raise NothingToFixError
     asks = await deliver_asks(uow, listing, plan.asks)
     skipped = [{"issue_key": s.issue_key, "reason": s.reason} for s in plan.skipped]
     if not plan.targets:
@@ -311,22 +364,32 @@ async def accept_fix(
     scan_id: uuid.UUID,
     issue_keys: Sequence[str] | None,
 ) -> dict[str, Any]:
-    """Idempotent 202 (the `accept_regenerate` pattern): admission before any connection, then
-    the request under the generate lock, then the generate slot when a job was written."""
+    """Idempotent 202 (the `accept_regenerate` pattern): the `propose_fix` lookup (off the event
+    loop, once per process) and admission before any connection, then the request under the
+    generate lock, then the generate slot when a job was written. With no `propose_fix` there is
+    no admission and no lock: only the scan read (404 first), then the 409 refusal (module
+    docstring)."""
     from app.services.budget import admit, refuse
     from app.services.idempotency import idempotent
+    from app.workers.fix_seam import propose_fix_available
 
     payload = json.dumps(
         {"issue_keys": None if issue_keys is None else list(issue_keys)}, sort_keys=True
     ).encode()
     now = datetime.now(UTC)
-    refusal = await admit(principal.tenant_id, now)
+    available = await asyncio.to_thread(propose_fix_available)
+    refusal = await admit(principal.tenant_id, now) if available else None
 
     async def handler(session: Any) -> tuple[int, dict[str, Any]]:
         uow = repositories_on(session, principal.tenant_id)
+        if not available:
+            await _visible_scan(uow, scan_id)
+            raise FixesUnavailableError
         refuse(refusal, now)
         await uow.job_runs.lock_generate_enqueue()
-        body, accepted = await request_fix(uow, principal, key, scan_id, issue_keys)
+        body, accepted = await request_fix(
+            uow, principal, key, scan_id, issue_keys, available=available
+        )
         if accepted is not None:
             await take_slot(uow, accepted)
         return 202, json.loads(json.dumps(body, default=_json))

@@ -95,7 +95,9 @@ async def test_iso_fix_request_naming_as_scan_under_b_is_404(
     principal = Principal(b.user_id, b.tenant_id, "owner", "owner@b.example", "jti")
     with pytest.raises(NotFoundError):
         async with tenant_uow(b.tenant_id, user_id=b.user_id) as uow:
-            await request_fix(uow, principal, f"k-{uuid.uuid4()}", rows["scan"], None)
+            await request_fix(
+                uow, principal, f"k-{uuid.uuid4()}", rows["scan"], None, available=True
+            )
     for table in ("optimization_versions", "job_runs"):
         found = admin_conn.execute(
             f"SELECT count(*) FROM {table} WHERE tenant_id = %s",  # noqa: S608

@@ -1,0 +1,84 @@
+# V2: API capability matrix (45 seeded cells)
+
+Task M1-05 (capabilities half) of the V2 Week 1 plan, tech-lead doc section 2.11. What each
+marketplace's API lets Kuinn read and write, and how far each capability is validated: 5
+marketplaces x 9 capabilities = **45 cells**, seeded into `marketplace_capabilities` by
+`python -m app.cli capabilities load` (the migrate job runs it on every deploy; prod loaded the 45
+cells with migration 0046 on 8 Dec 2026). Source of truth: `apps/api/app/db/seed_data/
+marketplace_capabilities.json` (contract type `MarketplaceCapabilities`,
+`mkos_schemas.marketplace_config`); this page describes it, and a meta test
+(`apps/api/tests/meta/test_launch_matrix.py`) keeps the table below equal to the seed.
+
+## How a cell is read
+
+- **access**: `yes` (Kuinn holds the role or credentials), `role_pending` (it exists but we do not
+  hold it yet), `no` (the marketplace offers no such API). `no` always means `unsupported`.
+- **status**: the contract's `SupportLevel`, worst first: `unsupported` · `limited` ·
+  `api_validated` · `schema_validated` · `sandbox_tested` · `live_tested`. The seed is
+  conservative: **no cell is `live_tested`** without a cited live-test record.
+- A capability is **usable** only with access `yes` and a status above `unsupported`
+  (`CapabilityMatrix.usable`, `apps/api/app/adapters/capabilities.py`). A missing row reads as
+  `unsupported` (fail closed).
+- **What it gates**: V2 Listing Health only. A check whose capability is not usable is sent as
+  `no_data` with the reason "Not measured: ..." (C01, C02, C04, C05, K06 below). It never gates a
+  V1 path (publish, create, update, status sync), and no cell decides whether Kuinn may publish.
+- **Changing a cell**: edit the JSON in a PR; the next `capabilities load` inserts the changed cell
+  as its next version and promotes it (audited, no deploy needed for the data itself). Unchanged
+  cells are a no-op.
+
+## The capabilities
+
+| Capability | What it is | Check it feeds |
+|---|---|---|
+| `read_listing` | Read one listing (content, status). Feeds C01 and every snapshot scan. | C01 |
+| `read_issues` | Read the marketplace's open issues on a listing. Feeds C02. | C02 |
+| `read_offer` | Read price and offer. | - |
+| `write` | Create or update a listing (publish). | - |
+| `validate_dry_run` | Validate a listing without publishing (Amazon validation preview). Fix check 2. | - |
+| `schema_source` | A product schema to check against (Amazon PTDs). Feeds C05. | C05 |
+| `search_terms_field` | A backend search terms field. Feeds K06. | K06 |
+| `catalog_search` | Search the catalog; carries the restrictions precheck. Feeds C04. | C04 |
+| `reports` | Bulk listing reports (catalog import, Week 2). | - |
+
+## The matrix (access / status)
+
+| Capability | Amazon | Flipkart | Myntra | Meesho | Nykaa |
+|---|---|---|---|---|---|
+| `read_listing` | yes / api_validated | role_pending / unsupported | no / unsupported | no / unsupported | no / unsupported |
+| `read_issues` | yes / api_validated | role_pending / unsupported | no / unsupported | no / unsupported | no / unsupported |
+| `read_offer` | yes / api_validated | role_pending / unsupported | no / unsupported | no / unsupported | no / unsupported |
+| `write` | yes / api_validated | role_pending / unsupported | no / unsupported | no / unsupported | no / unsupported |
+| `validate_dry_run` | yes / api_validated | no / unsupported | no / unsupported | no / unsupported | no / unsupported |
+| `schema_source` | yes / schema_validated | role_pending / unsupported | no / unsupported | no / unsupported | no / unsupported |
+| `search_terms_field` | yes / api_validated | no / unsupported | no / unsupported | no / unsupported | no / unsupported |
+| `catalog_search` | yes / api_validated | role_pending / unsupported | no / unsupported | no / unsupported | no / unsupported |
+| `reports` | yes / api_validated | role_pending / unsupported | no / unsupported | no / unsupported | no / unsupported |
+
+## Per marketplace
+
+- **Amazon** (amazon.in, SP-API; roles in `docs/v2/SP-API-ROLES.md`): all 9 capabilities have
+  access `yes`. `schema_source` is `schema_validated` (Product Type Definitions, stored per
+  product type); the other 8 are `api_validated`. `write` and `validate_dry_run` note "no live-test
+  record cited yet, so not live_tested". So an Amazon snapshot scan measures C01, C02, C04, C05 and
+  K06.
+- **Flipkart**: the V1 adapter exists behind a flag, but there are no seller API credentials yet,
+  so 7 capabilities are `role_pending / unsupported` and 2 are `no / unsupported`
+  (`validate_dry_run`: Flipkart has no dry run, so a Flipkart fix is "not marketplace-validated";
+  `search_terms_field`: no backend search terms field, which is also why K06 is
+  `not_applicable` on Flipkart in the check registry). A Flipkart scan sends C01, C02, C04 and C05
+  as `no_data` ("Not measured: Flipkart ...").
+- **Myntra, Meesho, Nykaa**: in the contract (`Marketplace` has 5 members) and in this matrix only:
+  all 27 cells are `no / unsupported`. No adapter, account or listing takes them yet.
+
+## Counts
+
+| | yes | role_pending | no | total |
+|---|---|---|---|---|
+| Amazon | 9 | 0 | 0 | 9 |
+| Flipkart | 0 | 7 | 2 | 9 |
+| Myntra | 0 | 0 | 9 | 9 |
+| Meesho | 0 | 0 | 9 | 9 |
+| Nykaa | 0 | 0 | 9 | 9 |
+| **All** | 9 | 7 | 29 | 45 |
+
+Related: the category x marketplace launch matrix is `docs/v2/LAUNCH-MATRIX.md`.

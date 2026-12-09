@@ -1,0 +1,729 @@
+{
+  "sets": [
+    {
+      "checks_version": 1,
+      "effective_from": "2026-12-09T00:00:00Z",
+      "marketplaces": [
+        "amazon",
+        "flipkart"
+      ],
+      "categories": [
+        "ethnic_wear_kurta_sets",
+        "jeans",
+        "shorts",
+        "skirts",
+        "track_pants",
+        "trousers",
+        "tshirts"
+      ],
+      "dimensions": [
+        {
+          "dimension": "T",
+          "name": "Title",
+          "weight": "20"
+        },
+        {
+          "dimension": "S",
+          "name": "Description",
+          "weight": "20"
+        },
+        {
+          "dimension": "A",
+          "name": "Attributes and catalog",
+          "weight": "20"
+        },
+        {
+          "dimension": "K",
+          "name": "Search relevance",
+          "weight": "40"
+        },
+        {
+          "dimension": "C",
+          "name": "Compliance and status",
+          "weight": "100"
+        }
+      ],
+      "checks": [
+        {
+          "check_id": "T01",
+          "name": "Product type is clear, with no ambiguity",
+          "weight": "15",
+          "check_type": "judge",
+          "built_by": "ai_judge",
+          "required_inputs": [
+            "title"
+          ],
+          "severity_rule": {
+            "fail": "high",
+            "warn": "medium"
+          },
+          "hard_gate": false,
+          "owner_check": null,
+          "evidence_required": true,
+          "remediation_route": "fix_with_kuinn"
+        },
+        {
+          "check_id": "T02",
+          "name": "Main keyword present, relevant and placed early",
+          "weight": "20",
+          "check_type": "code_judge",
+          "built_by": "ai_code_judge",
+          "required_inputs": [
+            "title",
+            "keyword_clusters"
+          ],
+          "severity_rule": {
+            "fail": "high",
+            "warn": "medium"
+          },
+          "hard_gate": false,
+          "owner_check": null,
+          "evidence_required": true,
+          "remediation_route": "fix_with_kuinn"
+        },
+        {
+          "check_id": "T03",
+          "name": "Key category attributes covered (material, fit, colour)",
+          "weight": "15",
+          "check_type": "code",
+          "built_by": "ai_code",
+          "required_inputs": [
+            "title",
+            "attributes",
+            "category_pack"
+          ],
+          "severity_rule": {
+            "fail": "medium",
+            "warn": "low"
+          },
+          "hard_gate": false,
+          "owner_check": null,
+          "evidence_required": true,
+          "remediation_route": "fix_with_kuinn"
+        },
+        {
+          "check_id": "T04",
+          "name": "Matches how shoppers search (intent cluster)",
+          "weight": "15",
+          "check_type": "judge",
+          "built_by": "ai_judge",
+          "required_inputs": [
+            "title",
+            "keyword_clusters"
+          ],
+          "severity_rule": {
+            "fail": "medium",
+            "warn": "low"
+          },
+          "hard_gate": false,
+          "owner_check": null,
+          "evidence_required": true,
+          "remediation_route": "fix_with_kuinn"
+        },
+        {
+          "check_id": "T05",
+          "name": "Reads naturally",
+          "weight": "10",
+          "check_type": "judge",
+          "built_by": "ai_judge",
+          "required_inputs": [
+            "title"
+          ],
+          "severity_rule": {
+            "fail": "low",
+            "warn": "low"
+          },
+          "hard_gate": false,
+          "owner_check": null,
+          "evidence_required": true,
+          "remediation_route": "fix_with_kuinn"
+        },
+        {
+          "check_id": "T06",
+          "name": "Accurate: no claim or attribute beyond the facts; brand voice kept",
+          "weight": "10",
+          "check_type": "code",
+          "built_by": "ai_code",
+          "required_inputs": [
+            "title",
+            "facts"
+          ],
+          "severity_rule": {
+            "fail": "critical",
+            "warn": "medium"
+          },
+          "hard_gate": true,
+          "owner_check": null,
+          "evidence_required": true,
+          "remediation_route": "fix_with_kuinn"
+        },
+        {
+          "check_id": "T07",
+          "name": "Length targets (soft); links to C03 for hard rule breaks",
+          "weight": "10",
+          "check_type": "code",
+          "built_by": "ai_code",
+          "required_inputs": [
+            "title"
+          ],
+          "severity_rule": {
+            "fail": "low",
+            "warn": "low"
+          },
+          "hard_gate": false,
+          "owner_check": "C03",
+          "evidence_required": true,
+          "remediation_route": "fix_with_kuinn"
+        },
+        {
+          "check_id": "T08",
+          "name": "No redundancy; names what sets the product apart",
+          "weight": "5",
+          "check_type": "code_judge",
+          "built_by": "ai_code_judge",
+          "required_inputs": [
+            "title"
+          ],
+          "severity_rule": {
+            "fail": "low",
+            "warn": "low"
+          },
+          "hard_gate": false,
+          "owner_check": null,
+          "evidence_required": true,
+          "remediation_route": "fix_with_kuinn"
+        },
+        {
+          "check_id": "S01",
+          "name": "Product clarity: what it is, who it is for",
+          "weight": "15",
+          "check_type": "judge",
+          "built_by": "ai_judge",
+          "required_inputs": [
+            "description",
+            "bullets"
+          ],
+          "severity_rule": {
+            "fail": "high",
+            "warn": "medium"
+          },
+          "hard_gate": false,
+          "owner_check": null,
+          "evidence_required": true,
+          "remediation_route": "fix_with_kuinn"
+        },
+        {
+          "check_id": "S02",
+          "name": "Covers the attributes that matter for this category",
+          "weight": "20",
+          "check_type": "code",
+          "built_by": "ai_code",
+          "required_inputs": [
+            "description",
+            "bullets",
+            "attributes",
+            "category_pack"
+          ],
+          "severity_rule": {
+            "fail": "medium",
+            "warn": "low"
+          },
+          "hard_gate": false,
+          "owner_check": null,
+          "evidence_required": true,
+          "remediation_route": "fix_with_kuinn"
+        },
+        {
+          "check_id": "S03",
+          "name": "Turns features into honest benefits",
+          "weight": "15",
+          "check_type": "judge",
+          "built_by": "ai_judge",
+          "required_inputs": [
+            "description",
+            "bullets",
+            "facts"
+          ],
+          "severity_rule": {
+            "fail": "medium",
+            "warn": "low"
+          },
+          "hard_gate": false,
+          "owner_check": null,
+          "evidence_required": true,
+          "remediation_route": "fix_with_kuinn"
+        },
+        {
+          "check_id": "S04",
+          "name": "Customer relevance: use cases, buying questions",
+          "weight": "15",
+          "check_type": "judge",
+          "built_by": "ai_judge",
+          "required_inputs": [
+            "description",
+            "bullets"
+          ],
+          "severity_rule": {
+            "fail": "medium",
+            "warn": "low"
+          },
+          "hard_gate": false,
+          "owner_check": null,
+          "evidence_required": true,
+          "remediation_route": "fix_with_kuinn"
+        },
+        {
+          "check_id": "S05",
+          "name": "Readable and well structured",
+          "weight": "15",
+          "check_type": "code_judge",
+          "built_by": "ai_code_judge",
+          "required_inputs": [
+            "description",
+            "bullets"
+          ],
+          "severity_rule": {
+            "fail": "low",
+            "warn": "low"
+          },
+          "hard_gate": false,
+          "owner_check": null,
+          "evidence_required": true,
+          "remediation_route": "fix_with_kuinn"
+        },
+        {
+          "check_id": "S06",
+          "name": "Keywords used naturally, no stuffing",
+          "weight": "10",
+          "check_type": "code",
+          "built_by": "ai_code",
+          "required_inputs": [
+            "description",
+            "bullets",
+            "keyword_clusters"
+          ],
+          "severity_rule": {
+            "fail": "medium",
+            "warn": "low"
+          },
+          "hard_gate": false,
+          "owner_check": null,
+          "evidence_required": true,
+          "remediation_route": "fix_with_kuinn"
+        },
+        {
+          "check_id": "S07",
+          "name": "Accurate and consistent with the title and attributes",
+          "weight": "10",
+          "check_type": "code",
+          "built_by": "ai_code",
+          "required_inputs": [
+            "title",
+            "description",
+            "bullets",
+            "attributes",
+            "facts"
+          ],
+          "severity_rule": {
+            "fail": "critical",
+            "warn": "medium"
+          },
+          "hard_gate": true,
+          "owner_check": null,
+          "evidence_required": true,
+          "remediation_route": "fix_with_kuinn"
+        },
+        {
+          "check_id": "A01",
+          "name": "Required attributes filled",
+          "weight": "25",
+          "check_type": "code",
+          "built_by": "backend",
+          "required_inputs": [
+            "attributes",
+            "schema"
+          ],
+          "severity_rule": {
+            "fail": "critical",
+            "warn": "medium"
+          },
+          "hard_gate": true,
+          "owner_check": null,
+          "evidence_required": true,
+          "remediation_route": "ask_seller"
+        },
+        {
+          "check_id": "A02",
+          "name": "Recommended attributes filled (improvement, never a blocker)",
+          "weight": "10",
+          "check_type": "code",
+          "built_by": "ai_code",
+          "required_inputs": [
+            "attributes",
+            "category_pack"
+          ],
+          "severity_rule": {
+            "fail": "medium",
+            "warn": "low"
+          },
+          "hard_gate": false,
+          "owner_check": null,
+          "evidence_required": true,
+          "remediation_route": "ask_seller"
+        },
+        {
+          "check_id": "A03",
+          "name": "Values allowed and well formatted",
+          "weight": "15",
+          "check_type": "code",
+          "built_by": "backend",
+          "required_inputs": [
+            "attributes",
+            "schema"
+          ],
+          "severity_rule": {
+            "fail": "medium",
+            "warn": "low"
+          },
+          "hard_gate": false,
+          "owner_check": null,
+          "evidence_required": true,
+          "remediation_route": "seller_edit"
+        },
+        {
+          "check_id": "A04",
+          "name": "Values match the verified facts",
+          "weight": "15",
+          "check_type": "code",
+          "built_by": "ai_code",
+          "required_inputs": [
+            "attributes",
+            "facts"
+          ],
+          "severity_rule": {
+            "fail": "high",
+            "warn": "medium"
+          },
+          "hard_gate": false,
+          "owner_check": null,
+          "evidence_required": true,
+          "remediation_route": "ask_seller"
+        },
+        {
+          "check_id": "A05",
+          "name": "Title, description and attributes agree",
+          "weight": "10",
+          "check_type": "code_judge",
+          "built_by": "ai_code_judge",
+          "required_inputs": [
+            "title",
+            "description",
+            "bullets",
+            "attributes"
+          ],
+          "severity_rule": {
+            "fail": "high",
+            "warn": "medium"
+          },
+          "hard_gate": false,
+          "owner_check": null,
+          "evidence_required": true,
+          "remediation_route": "ask_seller"
+        },
+        {
+          "check_id": "A06",
+          "name": "Right category and product type",
+          "weight": "15",
+          "check_type": "code",
+          "built_by": "ai_code",
+          "required_inputs": [
+            "product_type",
+            "category_pack"
+          ],
+          "severity_rule": {
+            "fail": "critical",
+            "warn": "medium"
+          },
+          "hard_gate": true,
+          "owner_check": null,
+          "evidence_required": true,
+          "remediation_route": "reclassify"
+        },
+        {
+          "check_id": "A07",
+          "name": "Variant family set up right (size, colour, no duplicates)",
+          "weight": "5",
+          "check_type": "code",
+          "built_by": "ai_code",
+          "required_inputs": [
+            "attributes",
+            "variants"
+          ],
+          "severity_rule": {
+            "fail": "medium",
+            "warn": "low"
+          },
+          "hard_gate": false,
+          "owner_check": null,
+          "evidence_required": true,
+          "remediation_route": "ask_seller"
+        },
+        {
+          "check_id": "A08",
+          "name": "Identifiers valid (GTIN or exemption, ASIN match)",
+          "weight": "5",
+          "check_type": "code",
+          "built_by": "backend",
+          "required_inputs": [
+            "identifiers"
+          ],
+          "severity_rule": {
+            "fail": "medium",
+            "warn": "low"
+          },
+          "hard_gate": false,
+          "owner_check": null,
+          "evidence_required": true,
+          "remediation_route": "ask_seller"
+        },
+        {
+          "check_id": "K01",
+          "name": "Main keyword cluster covered in title and bullets",
+          "weight": "30",
+          "check_type": "code",
+          "built_by": "ai_code",
+          "required_inputs": [
+            "title",
+            "bullets",
+            "keyword_clusters"
+          ],
+          "severity_rule": {
+            "fail": "high",
+            "warn": "medium"
+          },
+          "hard_gate": false,
+          "owner_check": null,
+          "evidence_required": true,
+          "remediation_route": "fix_with_kuinn"
+        },
+        {
+          "check_id": "K02",
+          "name": "Secondary clusters (material, fit, style) covered",
+          "weight": "20",
+          "check_type": "code",
+          "built_by": "ai_code",
+          "required_inputs": [
+            "title",
+            "bullets",
+            "keyword_clusters"
+          ],
+          "severity_rule": {
+            "fail": "medium",
+            "warn": "low"
+          },
+          "hard_gate": false,
+          "owner_check": null,
+          "evidence_required": true,
+          "remediation_route": "fix_with_kuinn"
+        },
+        {
+          "check_id": "K03",
+          "name": "Wording matches shopper intent and marketplace terms",
+          "weight": "15",
+          "check_type": "judge",
+          "built_by": "ai_judge",
+          "required_inputs": [
+            "title",
+            "bullets",
+            "description"
+          ],
+          "severity_rule": {
+            "fail": "medium",
+            "warn": "low"
+          },
+          "hard_gate": false,
+          "owner_check": null,
+          "evidence_required": true,
+          "remediation_route": "fix_with_kuinn"
+        },
+        {
+          "check_id": "K04",
+          "name": "No keywords for the wrong product (conflicts)",
+          "weight": "15",
+          "check_type": "code_judge",
+          "built_by": "ai_code_judge",
+          "required_inputs": [
+            "title",
+            "bullets",
+            "backend_terms",
+            "keyword_clusters"
+          ],
+          "severity_rule": {
+            "fail": "high",
+            "warn": "medium"
+          },
+          "hard_gate": false,
+          "owner_check": null,
+          "evidence_required": true,
+          "remediation_route": "fix_with_kuinn"
+        },
+        {
+          "check_id": "K05",
+          "name": "No stuffing",
+          "weight": "10",
+          "check_type": "code",
+          "built_by": "ai_code",
+          "required_inputs": [
+            "title",
+            "bullets",
+            "backend_terms"
+          ],
+          "severity_rule": {
+            "fail": "medium",
+            "warn": "low"
+          },
+          "hard_gate": false,
+          "owner_check": null,
+          "evidence_required": true,
+          "remediation_route": "fix_with_kuinn"
+        },
+        {
+          "check_id": "K06",
+          "name": "Backend search terms used well",
+          "weight": "10",
+          "check_type": "code",
+          "built_by": "ai_code",
+          "required_inputs": [
+            "backend_terms",
+            "keyword_clusters"
+          ],
+          "severity_rule": {
+            "fail": "low",
+            "warn": "low"
+          },
+          "hard_gate": false,
+          "owner_check": null,
+          "evidence_required": true,
+          "remediation_route": "fix_with_kuinn",
+          "applicability_by_marketplace": {
+            "flipkart": {
+              "applicable": false,
+              "note": "This marketplace has no backend search terms field."
+            }
+          }
+        },
+        {
+          "check_id": "C01",
+          "name": "Live and buyable (not suppressed or inactive)",
+          "weight": "30",
+          "check_type": "code",
+          "built_by": "backend",
+          "required_inputs": [
+            "snapshot_status"
+          ],
+          "severity_rule": {
+            "fail": "critical",
+            "warn": "medium"
+          },
+          "hard_gate": true,
+          "owner_check": null,
+          "evidence_required": true,
+          "remediation_route": "marketplace_action",
+          "applicability": {
+            "sources": [
+              "live_snapshot",
+              "imported"
+            ],
+            "note": "Measured on a marketplace listing only, not on a draft."
+          }
+        },
+        {
+          "check_id": "C02",
+          "name": "No open marketplace errors or rejection reasons",
+          "weight": "25",
+          "check_type": "code",
+          "built_by": "backend",
+          "required_inputs": [
+            "snapshot_issues"
+          ],
+          "severity_rule": {
+            "fail": "critical",
+            "warn": "medium"
+          },
+          "hard_gate": true,
+          "owner_check": null,
+          "evidence_required": true,
+          "remediation_route": "seller_edit",
+          "applicability": {
+            "sources": [
+              "live_snapshot",
+              "imported"
+            ],
+            "note": "Measured on a marketplace listing only, not on a draft."
+          }
+        },
+        {
+          "check_id": "C03",
+          "name": "No rule violations (length, format, restricted terms)",
+          "weight": "20",
+          "check_type": "code",
+          "built_by": "backend",
+          "required_inputs": [
+            "rules_report"
+          ],
+          "severity_rule": {
+            "fail": "critical",
+            "warn": "medium"
+          },
+          "hard_gate": true,
+          "owner_check": null,
+          "evidence_required": true,
+          "remediation_route": "seller_edit"
+        },
+        {
+          "check_id": "C04",
+          "name": "Category and brand approval in place",
+          "weight": "10",
+          "check_type": "code",
+          "built_by": "backend",
+          "required_inputs": [
+            "restrictions_precheck"
+          ],
+          "severity_rule": {
+            "fail": "medium",
+            "warn": "low"
+          },
+          "hard_gate": false,
+          "owner_check": null,
+          "evidence_required": true,
+          "remediation_route": "marketplace_action",
+          "applicability": {
+            "sources": [
+              "live_snapshot",
+              "imported"
+            ],
+            "note": "Measured on a marketplace listing only, not on a draft."
+          }
+        },
+        {
+          "check_id": "C05",
+          "name": "Marketplace schema passes",
+          "weight": "15",
+          "check_type": "code",
+          "built_by": "backend",
+          "required_inputs": [
+            "schema"
+          ],
+          "severity_rule": {
+            "fail": "medium",
+            "warn": "low"
+          },
+          "hard_gate": false,
+          "owner_check": null,
+          "evidence_required": true,
+          "remediation_route": "seller_edit"
+        }
+      ]
+    }
+  ]
+}

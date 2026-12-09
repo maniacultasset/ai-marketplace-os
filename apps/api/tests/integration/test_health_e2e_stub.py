@@ -84,6 +84,7 @@ async def test_scan_through_the_api_and_the_worker(
     assert cost == 0
 
 
+@pytest.mark.stub_only
 async def test_hard_gate_through_the_api_mirrors_to_the_inbox(
     api: httpx.AsyncClient, gen_world: GenWorld
 ) -> None:

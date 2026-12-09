@@ -41,7 +41,7 @@ from .health_support import (
 from .review_support import Made, item, only_item, post_approve, run_job
 
 __all__ = ["gen_world"]
-pytestmark = pytest.mark.allow_hosts(LOCAL_HOSTS)
+pytestmark = [pytest.mark.allow_hosts(LOCAL_HOSTS), pytest.mark.stub_only]
 
 OWNER, REVIEWER = "owner@acme.test", "reviewer@acme.test"
 FIX_KEY = "t03:title_missing_fit"

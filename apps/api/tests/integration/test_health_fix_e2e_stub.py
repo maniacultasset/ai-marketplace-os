@@ -37,12 +37,21 @@ from .test_status_sync_issues import _published
 from .test_status_sync_job import _sku, _sync
 from .test_status_sync_snapshots import SnapshotReads
 
-pytestmark = pytest.mark.allow_hosts(LOCAL_HOSTS)
+pytestmark = [pytest.mark.allow_hosts(LOCAL_HOSTS), pytest.mark.stub_only]
 __all__ = ["pub"]
 
 OWNER = "owner@acme.test"
 SCANS = "/api/v1/listing-health/scans"
 FIXED = " - stub fix"  # the stub propose_fix title suffix
+
+
+def _reworded(title: str, n: int) -> str:
+    """Round `n`'s wording of the same unsupported claim (the golden suggested title): no new
+    word and never longer, so no length cap or other rule can trip before the claim check, and
+    no round repeats an earlier one's changes."""
+    variants = (title, title.rsplit(" | ", 1)[0], title.replace(" Set ", " ", 1))
+    assert len(set(variants)) == len(variants), title
+    return variants[(n - 1) % len(variants)]
 
 
 @pytest.fixture
@@ -357,12 +366,15 @@ async def test_a_fix_that_fails_its_checks_leaves_the_published_listing_alone(
     from app.workers import fix_seam
     from mkos_pipeline.fix import propose_fix
 
+    proposed: list[str] = []
+
     async def claim(request: Any, credentials: Any) -> Any:
+        # each round words the claim differently: a repeated round would end the rounds early
         result = await propose_fix(request, credentials)
         (issue,) = [i for i in request.report.issues if i.issue_key == "t03:title_missing_fit"]
-        changes = [
-            c.model_copy(update={"after": issue.fix.suggested_value}) for c in result.changes
-        ]
+        proposed.append(request.request_id)
+        after = _reworded(issue.fix.suggested_value, len(proposed))
+        changes = [c.model_copy(update={"after": after}) for c in result.changes]
         return result.model_copy(update={"changes": changes})
 
     made = await _published(api, pub)

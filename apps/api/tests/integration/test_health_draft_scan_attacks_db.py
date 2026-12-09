@@ -148,6 +148,7 @@ async def test_unchanged_version_is_reused_and_an_edit_is_fresh(
     assert "reused_scan_id" not in _job(gen_world, third_job)[3]
 
 
+@pytest.mark.stub_only
 async def test_weak_title_rescanned_keeps_one_row_and_a_cleaner_edit_closes_it(
     api: httpx.AsyncClient, gen_world: GenWorld, monkeypatch: pytest.MonkeyPatch, demo_defs: str
 ) -> None:
@@ -164,6 +165,7 @@ async def test_weak_title_rescanned_keeps_one_row_and_a_cleaner_edit_closes_it(
     assert _health_rows(gen_world, made.listing_id) == []
 
 
+@pytest.mark.stub_only
 async def test_creation_gate_reason_never_mirrors(
     api: httpx.AsyncClient, gen_world: GenWorld, monkeypatch: pytest.MonkeyPatch, demo_defs: str
 ) -> None:
@@ -176,6 +178,7 @@ async def test_creation_gate_reason_never_mirrors(
     assert _health_rows(gen_world, made.listing_id) == []
 
 
+@pytest.mark.stub_only
 async def test_draft_of_a_listing_with_a_snapshot_never_mirrors(
     api: httpx.AsyncClient, gen_world: GenWorld, monkeypatch: pytest.MonkeyPatch, demo_defs: str
 ) -> None:

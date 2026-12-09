@@ -7,8 +7,10 @@ from __future__ import annotations
 
 import ast
 import inspect
+from datetime import UTC, datetime
 from decimal import Decimal
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 from uuid import UUID, uuid4
 
@@ -176,3 +178,70 @@ def test_unit_of_work_carries_the_listing_health_repositories() -> None:
         repo = getattr(uow, name)
         assert isinstance(repo, TenantScopedRepository) and repo.tenant_id == TENANT, name
     assert isinstance(uow.evaluation_defs, evaluation_defs.EvaluationDefsRepository)
+
+
+class _CommitBetween(HealthScanRepository):
+    """The scan's terminal transaction commits between the first row read and the job read:
+    the row reads see `rows` in turn, the job reads see the ended job."""
+
+    def __init__(self, rows: list[Any], job: Any) -> None:
+        super().__init__(_Session(), TENANT)  # type: ignore[arg-type]
+        self.rows, self.ended, self.row_reads = rows, job, 0
+
+    async def get(self, scan_id: UUID) -> Any:
+        self.row_reads += 1
+        return self.rows.pop(0)
+
+    async def _job(self, *, job_id: UUID | None = None, scan_id: UUID | None = None) -> Any:
+        return self.ended
+
+
+def _ended_job(scan_id: UUID, status: str, error_code: str | None = None) -> Any:
+    at = datetime(2026, 12, 9, 9, 12, 39, tzinfo=UTC)
+    return SimpleNamespace(
+        id=uuid4(),
+        status=status,
+        error_code=error_code,
+        payload_json={"scan_id": str(scan_id), "snapshot_id": str(uuid4()), "reason": "bulk"},
+        listing_id=None,
+        queued_at=at,
+        finished_at=at,
+    )
+
+
+async def test_get_view_rereads_the_row_when_the_job_ended_between_the_reads() -> None:
+    """Found in the real-engine integration run: a poll landing on the scan's commit read no row,
+    then the ended job, and answered a succeeded scan as `failed` with no error code."""
+    scan_id = uuid4()
+    job = _ended_job(scan_id, "succeeded")
+    row: Any = SimpleNamespace(
+        id=scan_id,
+        status="succeeded",
+        reason="bulk",
+        listing_id=None,
+        listing_version_id=None,
+        snapshot_id=uuid4(),
+        created_at=job.finished_at,
+        job_run_id=job.id,
+    )
+    repo = _CommitBetween([None, row], job)
+    view = await repo.get_view(scan_id)
+    assert view is not None and view.status == "succeeded" and view.row is row
+    assert view.error_code is None and repo.row_reads == 2
+
+
+async def test_get_view_ended_job_without_a_row_is_failed_with_its_code() -> None:
+    scan_id = uuid4()
+    repo = _CommitBetween([None, None], _ended_job(scan_id, "failed", "NOT_FOUND"))
+    view = await repo.get_view(scan_id)
+    assert view is not None and view.status == "failed" and view.row is None
+    assert view.error_code == "NOT_FOUND" and repo.row_reads == 2
+
+
+@pytest.mark.parametrize("live", ["queued", "running"])
+async def test_get_view_live_job_reads_the_row_once(live: str) -> None:
+    scan_id = uuid4()
+    repo = _CommitBetween([None], _ended_job(scan_id, live))
+    view = await repo.get_view(scan_id)
+    assert view is not None and view.status == live and view.finished_at is None
+    assert view.error_code is None and repo.row_reads == 1
