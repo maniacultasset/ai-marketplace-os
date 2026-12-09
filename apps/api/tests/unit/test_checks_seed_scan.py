@@ -3,8 +3,9 @@ pipeline in prod (no `evaluate_listing`; V2-DECISIONS 39-40), a scan still ends 
 never `failed`, never an exception (a 5xx on the read). Loading the definitions takes a scan past
 `CATEGORY_NOT_MAPPED`, builds a real `EvaluateRequest` from them, reserves the scan budget and
 reaches the real seam, which finds no entry point; the reservation is zeroed and one
-`unavailable` row is written. Every unit of work is faked; the definitions are the seed's own, as
-`EvaluationDefsRepository.current` hands them back, for every seeded pair."""
+`unavailable` row is written. Every unit of work is faked; the definitions are the seed's own for
+every seeded pair, in the order `EvaluationDefsRepository.current` reads them (ORDER BY dimension,
+check_id: A, C, K, S, T), not the file's order."""
 
 from __future__ import annotations
 
@@ -36,7 +37,9 @@ PAIRS = load_check_file()
 
 def _defs(pair: PairDefs) -> CurrentDefinitions:
     return CurrentDefinitions(
-        checks_version=pair.checks_version, dimensions=pair.dimensions, checks=pair.checks
+        checks_version=pair.checks_version,
+        dimensions=tuple(sorted(pair.dimensions, key=lambda d: d.dimension)),
+        checks=tuple(sorted(pair.checks, key=lambda c: c.check_id)),
     )
 
 
@@ -290,5 +293,146 @@ async def test_snapshot_scan_with_loaded_definitions_ends_unavailable(
         assert {sent[c] for c in ("C01", "C02", "C04", "C05")} == {"no_data"}
     else:
         assert sent["C01"] == "score"
+    await world.persist(outcome)
+    assert world.scans.added[scan_id]["status"] == "unavailable"
+
+
+# ---- the real input builders, over the input tests' fake units of work ----
+# The cases above fake `draft_scan_inputs` / `snapshot_scan_inputs`. These run the real builders
+# (canonical draft, health listing, findings, capability gate) with the seed's definitions, so the
+# code a prod scan first reaches once definitions exist is covered end to end with them. The
+# rules, PTD and schema-check loaders stay patched, as in the input tests.
+
+
+@pytest.fixture
+def draft_loaders(monkeypatch: pytest.MonkeyPatch) -> None:
+    from app.services.listing_health import inputs as inputs_module
+    from mkos_schemas.codes import ErrorCode
+    from mkos_schemas.enums import ErrorSource
+    from mkos_schemas.errors import ErrorItem, ErrorReport
+
+    missing = ErrorItem(
+        field="attributes.color",
+        error_code=ErrorCode.MISSING_ATTRIBUTE,
+        message="Colour is required.",
+        source=ErrorSource.SCHEMA,
+        retryable=False,
+    )
+
+    async def rules_check(*_a: Any) -> Any:
+        return SimpleNamespace(report=ErrorReport(status="failed", errors=[missing]))
+
+    async def schemas(*_a: Any, **_k: Any) -> tuple[Any, None]:
+        return object(), None
+
+    monkeypatch.setattr(inputs_module, "rules_check", rules_check)
+    monkeypatch.setattr(inputs_module, "current_schemas", schemas)
+    monkeypatch.setattr(
+        inputs_module, "check_source", lambda *_a: ErrorReport(status="passed", errors=[])
+    )
+
+
+async def test_the_real_draft_builder_with_loaded_definitions_ends_unavailable(
+    world: _World, monkeypatch: pytest.MonkeyPatch, draft_loaders: None
+) -> None:
+    from app.services.listing_health import inputs as inputs_module
+
+    from .test_health_draft_scan_inputs import LISTING as DRAFT_LISTING
+    from .test_health_draft_scan_inputs import VERSION as DRAFT_VERSION
+    from .test_health_draft_scan_inputs import _Uow as _DraftUow
+
+    pair = next(
+        p for p in PAIRS if (p.marketplace, p.category) == ("amazon", "ethnic_wear_kurta_sets")
+    )
+    scan_id = uuid4()
+    world.job = SimpleNamespace(
+        entity_type="health_scan", entity_id=scan_id, listing_id=DRAFT_LISTING, started_at=None
+    )
+    built: list[ScanInputs] = []
+
+    async def inputs(_uow: Any, listing_id: UUID, version_id: UUID) -> ScanInputs | None:
+        got = await inputs_module.draft_scan_inputs(
+            _DraftUow(defs=_defs(pair)),  # type: ignore[arg-type]
+            listing_id,
+            version_id,
+        )
+        assert got is not None
+        built.append(got)
+        return got
+
+    monkeypatch.setattr(health_jobs, "draft_scan_inputs", inputs)
+    payload = {
+        "scan_id": str(scan_id),
+        "listing_version_id": str(DRAFT_VERSION),
+        "reason": "manual",
+    }
+
+    outcome = await health_jobs.run_health_scan(_ctx(payload))
+
+    assert outcome.result == {"status": "unavailable", "scan_id": str(scan_id)}
+    assert outcome.status == "succeeded" and outcome.zero_reservation
+    assert len(world.reserved) == 1 and len(world.seam_calls) == 1
+    sent = {f.check_id: f for f in world.seam_calls[0].deterministic_findings}
+    assert sent["A01"].status == "fail"  # the real findings, from the real draft
+    assert {sent[c].result for c in ("C01", "C02", "C04")} == {"not_applicable"}
+    assert built[0].defs is not None and built[0].defs.checks_version == pair.checks_version
+    await world.persist(outcome)
+    assert world.scans.added[scan_id]["status"] == "unavailable"
+
+
+@pytest.mark.parametrize("marketplace", ["amazon", "flipkart"])
+async def test_the_real_snapshot_builder_with_loaded_definitions_ends_unavailable(
+    world: _World, monkeypatch: pytest.MonkeyPatch, marketplace: str
+) -> None:
+    from app.services.listing_health import inputs as inputs_module
+    from mkos_schemas.errors import ErrorReport
+
+    from .test_health_scan_inputs import _Capabilities, _Row, _seeded
+    from .test_health_scan_inputs import _Uow as _SnapshotUow
+
+    pair = next(
+        p for p in PAIRS if (p.marketplace, p.category) == (marketplace, "ethnic_wear_kurta_sets")
+    )
+    state: dict[str, Any] = {"capabilities": _seeded()}
+
+    async def load_rules(*_a: Any, **_k: Any) -> Any:
+        return SimpleNamespace(ruleset=None, template=None)
+
+    async def schemas(*_a: Any, **_k: Any) -> tuple[Any, None]:
+        return object(), None
+
+    monkeypatch.setattr(inputs_module, "load_rules", load_rules)
+    monkeypatch.setattr(inputs_module, "current_schemas", schemas)
+    monkeypatch.setattr(inputs_module, "rules_view", lambda *_a, **_k: ErrorReport(status="passed"))
+    monkeypatch.setattr(inputs_module, "snapshot_schema_items", lambda *_a: [])
+    monkeypatch.setattr(inputs_module, "_capability_source", lambda _uow: _Capabilities(state))
+
+    row = _Row(marketplace=marketplace, issues=[{"code": "1", "severity": "WARNING"}])
+    scan_id = uuid4()
+    world.job = SimpleNamespace(
+        entity_type="health_scan", entity_id=scan_id, listing_id=None, started_at=None
+    )
+
+    async def inputs(_uow: Any, snapshot_id: UUID) -> ScanInputs | None:
+        got = await inputs_module.snapshot_scan_inputs(
+            _SnapshotUow(row, defs=_defs(pair)),  # type: ignore[arg-type]
+            snapshot_id,
+        )
+        assert got is not None and got.defs is not None
+        return got
+
+    monkeypatch.setattr(health_jobs, "snapshot_scan_inputs", inputs)
+    payload = {"scan_id": str(scan_id), "snapshot_id": str(row.id), "reason": "manual"}
+
+    outcome = await health_jobs.run_health_scan(_ctx(payload))
+
+    assert outcome.result == {"status": "unavailable", "scan_id": str(scan_id)}
+    assert outcome.status == "succeeded" and outcome.zero_reservation
+    assert len(world.reserved) == 1 and len(world.seam_calls) == 1
+    sent = {f.check_id: f for f in world.seam_calls[0].deterministic_findings}
+    if marketplace == "flipkart":  # the seeded matrix measures nothing on Flipkart yet
+        assert {sent[c].result for c in ("C01", "C02", "C05")} == {"no_data"}
+    else:
+        assert sent["C02"].status == "warn"  # the real issues finding, from the row
     await world.persist(outcome)
     assert world.scans.added[scan_id]["status"] == "unavailable"
