@@ -254,7 +254,8 @@ def test_entrypoint_migrate_role_loads_platform_data_in_order(entrypoint: Path) 
         "python -m app.cli templates load",
         "python -m app.cli errors load",
         "python -m app.cli errors load --marketplace flipkart",
-        "exec python -m app.cli capabilities load",
+        "python -m app.cli capabilities load",
+        "exec python -m app.cli checks load",
     ]
 
 

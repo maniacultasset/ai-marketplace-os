@@ -899,12 +899,14 @@ def test_expand_is_deterministic() -> None:
     assert expand_check_file(data) == expand_check_file(data)
 
 
-def test_checks_load_is_not_in_the_migrate_job() -> None:
-    """Owner decision: definitions go live in prod by a one-off job, not on every deploy (with
-    them a prod scan reserves budget and reaches the seam)."""
+def test_checks_load_runs_last_in_the_migrate_job() -> None:
+    """The engine pin release (V2-DECISIONS 43) loads the check registry on every deploy, after
+    the capability matrix; the load is idempotent and versioned, so a rerun writes nothing."""
     entrypoint = (REPO / "apps/api/docker-entrypoint.sh").read_text(encoding="utf-8")
-    assert "checks load" not in entrypoint
-    assert 'exec python "$@"' in entrypoint  # the `shell` role the one-off job runs
+    assert "    python -m app.cli capabilities load\n" in entrypoint
+    assert "    exec python -m app.cli checks load\n" in entrypoint
+    assert entrypoint.index("capabilities load") < entrypoint.index("checks load")
+    assert 'exec python "$@"' in entrypoint  # the `shell` role for a one-off --file load
 
 
 def test_seed_routes_agree_with_the_fix_service() -> None:

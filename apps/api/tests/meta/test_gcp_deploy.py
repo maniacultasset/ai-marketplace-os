@@ -1426,7 +1426,7 @@ def test_env_files_carry_the_pipeline_and_the_gateway(repo_root: Path) -> None:
         "false",
     )
     assert (prod["LLM_MODEL_VISION"], staging["LLM_MODEL_VISION"]) == ("gpt-4o", "")
-    assert prod["PIPELINE_REF"] == "3ed2bf6a6226b62d6e544f6abfadfd8d1657643e"
+    assert prod["PIPELINE_REF"] == "79fc22e77a069c2d4647a2b1ed84e20e65ffe0e7"
     assert staging["WORKER_ENABLED"] == "true"
 
 
@@ -3025,7 +3025,7 @@ def test_prod_bc_release_switches_as_committed(repo_root: Path) -> None:
     values = dict(re.findall(r"^([A-Z0-9_]+)=(.*)$", text, re.MULTILINE))
     for name in PROD_BC_ON:
         assert values[name] == "true", name
-    assert values["PIPELINE_REF"] == "3ed2bf6a6226b62d6e544f6abfadfd8d1657643e"
+    assert values["PIPELINE_REF"] == "79fc22e77a069c2d4647a2b1ed84e20e65ffe0e7"
     assert values["CATEGORY_SUGGEST_ENABLED"] == "true"
     assert values["AMAZON_PUBLISH_ENABLED"] == "true"
 
@@ -3245,6 +3245,12 @@ V2_PRE_ENGINE_PIPELINE_REFS = frozenset(
         "1b417e131cce3b62bb26d7ba87b261abcdb556a6",
     }
 )
+V2_ENGINE_NO_FIX_PIPELINE_REFS = frozenset({"79fc22e77a069c2d4647a2b1ed84e20e65ffe0e7"})
+"""Engine refs with evaluate_listing but no propose_fix, allowed while the gate marker is off:
+a scan is scored, and a fix request answers 409 before anything moves (the request refuses when
+propose_fix is missing, PR #238). 79fc22e is v0.9.0, the health engine core (M2-01, M3-06,
+M4-01; V1 eval gates identical to v0.8.4), pinned with the owner's OK (V2-DECISIONS 43). An engine
+with propose_fix is never listed here; it needs V2_ENGINE_GATE_PASSED."""
 V2_ENGINE_GATE_PASSED = False
 """The recorded marker that lets prod's PIPELINE_REF move to an engine with evaluate_listing or
 propose_fix while a V2 switch is on. Flip it to True only in the PR that makes that bump, and only
@@ -3261,7 +3267,8 @@ def _engine_pin_problems(prod: dict[str, str], *, gate_passed: bool) -> list[str
     pre-engine ref unless the gate marker is flipped."""
     on = [name for name in V2_OFF if prod.get(name, "false") != "false"]
     ref = prod.get("PIPELINE_REF")
-    if on and not gate_passed and ref not in V2_PRE_ENGINE_PIPELINE_REFS:
+    allowed = V2_PRE_ENGINE_PIPELINE_REFS | V2_ENGINE_NO_FIX_PIPELINE_REFS
+    if on and not gate_passed and ref not in allowed:
         return [f"PIPELINE_REF={ref} is not a known pre-engine ref while {', '.join(on)} is on"]
     return []
 
@@ -3279,7 +3286,7 @@ def test_v2_engine_pin_check_refuses_a_bump(repo_root: Path, switch: str) -> Non
         "LISTING_HEALTH_ENABLED": switch,
         "PIPELINE_REF": PIPELINE_SHA,
     }
-    assert PIPELINE_SHA not in V2_PRE_ENGINE_PIPELINE_REFS
+    assert PIPELINE_SHA not in V2_PRE_ENGINE_PIPELINE_REFS | V2_ENGINE_NO_FIX_PIPELINE_REFS
     assert _engine_pin_problems(prod, gate_passed=False) != []
     assert _engine_pin_problems(prod, gate_passed=True) == []
 
@@ -3415,3 +3422,23 @@ def test_image_children_need_the_memory_and_cpu(
     result = _run(toolkit, tmp_path, "prod", "deploy", "--dry-run", "--sha", SHA)
     assert result.returncode != 0
     assert message in result.stderr
+
+
+def test_v2_no_fix_engine_refs_are_not_pre_engine_refs() -> None:
+    assert not V2_ENGINE_NO_FIX_PIPELINE_REFS & V2_PRE_ENGINE_PIPELINE_REFS
+
+
+@pytest.mark.parametrize("switch", ["true", "pilot"])
+def test_v2_engine_pin_check_allows_the_documented_engine_rollback(
+    repo_root: Path, switch: str
+) -> None:
+    """The v0.8.4 rollback named for the engine pin passes with V2 on and the marker off."""
+    text = (repo_root / DEPLOY / "prod.env").read_text(encoding="utf-8")
+    rollback = "3ed2bf6a6226b62d6e544f6abfadfd8d1657643e"
+    assert f"Rollback: v0.8.4 = {rollback}" in text
+    prod = {
+        **_env_values(repo_root, "prod"),
+        "LISTING_HEALTH_ENABLED": switch,
+        "PIPELINE_REF": rollback,
+    }
+    assert _engine_pin_problems(prod, gate_passed=False) == []
