@@ -40,8 +40,11 @@ The check job, in order:
      (`REPEATED`) and the fix is dropped at once with the earlier round's reasons;
    - before each retry the reservation is taken again (`_extend_reservation`: released, then
      reserved under the V1 refusals against today's spend, which by then holds the earlier
-     rounds' run records), so three rounds can never pass the daily cap; a refusal ends the
-     rounds with the V1 budget message.
+     rounds' run records), so a retry starts only while the day's real spend plus a fresh
+     reservation fits every cap; a refusal ends the rounds with the V1 budget message (or the
+     AI-pause code and message). The reservation is the flat V1 floor
+     (`GENERATION_RESERVATION_USD`), not the round's cost, so a round that costs more than the
+     floor can still pass the cap by up to its own overrun, as a V1 generation can.
 4. **Passed**:
    - listing `generating` (blocked/failed request): the persist drafts the version (the V1
      generation persist, the after-scan, `set_after`), then the passing `validation` event of
@@ -325,7 +328,8 @@ async def _extend_reservation(ctx: JobContext) -> None:
     """Before a retry round: the reservation taken again against today's spend, which now holds
     the earlier rounds' run records, so the retry needs fresh room under every cap (the V1
     refusals and messages of `_reserve`). Released first, so the job's own old reservation is
-    not counted twice."""
+    not counted twice. The room asked for is the flat V1 floor, not the round's real cost
+    (module docstring, step 3)."""
     if not await budget.release(ctx.tenant_id, ctx.job_run_id, ctx.attempt):
         raise _fail(ctx, ErrorCode.INTERNAL_ERROR, "health fix failed")
     await _reserve(ctx)

@@ -16,6 +16,7 @@ from typing import Any
 
 import pytest
 from app.services import pipeline_deps
+from app.services.ai_credit import REASON_CODE
 from app.services.listing_health import fix_checks as fc
 from app.services.listing_health import report_fields as rf
 from app.workers import fix_market, fix_seam
@@ -277,25 +278,38 @@ async def test_extend_reservation_releases_then_reserves(
 
 
 @pytest.mark.parametrize(
-    ("scope", "code"),
-    [("tenant", ErrorCode.BUDGET_EXCEEDED), ("global", ErrorCode.BUDGET_EXCEEDED)],
+    ("scope", "reason", "code"),
+    [
+        ("tenant", None, ErrorCode.BUDGET_EXCEEDED),
+        ("global", None, ErrorCode.BUDGET_EXCEEDED),
+        ("credit", "credit_exhausted", ErrorCode.AI_CREDIT_EXHAUSTED),
+        ("credit", "key_invalid", REASON_CODE["key_invalid"]),
+    ],
 )
 async def test_extend_reservation_refused_is_the_budget_failure(
-    monkeypatch: pytest.MonkeyPatch, scope: str, code: ErrorCode
+    monkeypatch: pytest.MonkeyPatch, scope: str, reason: str | None, code: ErrorCode
 ) -> None:
+    """A daily cap is the V1 budget failure; the platform AI pause (credit) is its own code and
+    message, as on the first reservation."""
+    from app.services.budget import CREDIT_MESSAGES
     from app.workers import budget
 
     async def release(*_a: Any) -> bool:
         return True
 
     async def reserve(*_a: Any, **_k: Any) -> bool:
-        raise budget.BudgetRefused(scope)  # type: ignore[arg-type]
+        raise budget.BudgetRefused(scope, reason)  # type: ignore[arg-type]
 
     monkeypatch.setattr(budget, "release", release)
     monkeypatch.setattr(budget, "reserve", reserve)
     with pytest.raises(JobFailed) as caught:
         await job._extend_reservation(_ctx())
     assert caught.value.report.error_code == code
+    message = caught.value.report.errors[0].message
+    if reason is None:
+        assert message == "The daily AI budget is used up."
+    else:
+        assert message == CREDIT_MESSAGES[reason]  # type: ignore[index]
 
 
 async def test_extend_reservation_with_a_moved_fence_fails(
