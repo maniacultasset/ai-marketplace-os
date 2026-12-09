@@ -831,6 +831,20 @@ async def test_cli_pair_listed_twice_names_it(
     )
 
 
+async def test_cli_unreadable_file_is_a_failure_not_a_traceback(
+    monkeypatch: pytest.MonkeyPatch, migrator_url: None, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """A mounted file the job cannot read passes `is_file()` and then fails to open."""
+    _no_engine(monkeypatch)
+
+    def unreadable(_path: Path) -> Any:
+        raise PermissionError(13, "Permission denied")
+
+    monkeypatch.setattr(pl, "load_check_file", unreadable)
+    assert await cli.run_checks_load(CHECKS_PATH) == 1
+    assert capsys.readouterr().err == "checks load: failed (PermissionError)\n"
+
+
 async def test_cli_an_error_during_the_load_is_not_an_invalid_file(
     monkeypatch: pytest.MonkeyPatch, migrator_url: None, capsys: pytest.CaptureFixture[str]
 ) -> None:

@@ -1394,6 +1394,9 @@ async def run_checks_load(path: Path) -> int:
         for line in _check_file_errors(exc):
             sys.stderr.write(f"  {line}\n")
         return EXIT_FAILED
+    except OSError as exc:  # an unreadable file (a mount without read access): class only
+        sys.stderr.write(f"checks load: failed ({_describe(exc)})\n")
+        return EXIT_FAILED
     try:
         inserted, unchanged, promoted = await _checks_load(settings.alembic_database_url, pairs)
     except ChecksConflict as exc:
