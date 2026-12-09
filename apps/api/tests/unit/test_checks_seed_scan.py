@@ -212,3 +212,83 @@ async def test_without_definitions_the_scan_fails_category_not_mapped(
     with pytest.raises(JobFailed):
         await health_jobs.run_health_scan(_ctx(payload))
     assert world.reserved == [] and world.seam_calls == []
+
+
+SNAPSHOT_PAIRS = [p for p in PAIRS if p.category == "tshirts"]
+
+
+def _snapshot_inputs(pair: PairDefs, snapshot_id: UUID) -> ScanInputs:
+    """A live snapshot of a Kuinn listing, its findings gated by the real capability seed (the
+    `capabilities load` file prod holds): Amazon measures C01/C02/C04/C05/K06, Flipkart none."""
+    import json
+    from datetime import UTC, datetime
+
+    from app.adapters.capabilities import CHECK_CAPABILITIES, CapabilityMatrix, unsupported_checks
+    from app.db.platform_loads import CAPABILITIES_PATH
+    from app.services.listing_health.findings import SnapshotSignals, snapshot_findings
+    from mkos_schemas.marketplace_config import MarketplaceCapabilities
+
+    seed = [
+        MarketplaceCapabilities.model_validate(e)
+        for e in json.loads(CAPABILITIES_PATH.read_text(encoding="utf-8"))
+    ]
+    entry = next(e for e in seed if e.marketplace.value == pair.marketplace)
+    matrix = CapabilityMatrix(entry.marketplace, {r.capability: r for r in entry.capabilities})
+    fetched = datetime(2026, 12, 9, 6, 0, tzinfo=UTC)
+    check_ids = {c.check_id for c in pair.checks}
+    marketplace = Marketplace(pair.marketplace)
+    found = snapshot_findings(
+        SnapshotSignals(("BUYABLE", "DISCOVERABLE"), False, (), fetched),
+        rules_view=None,
+        schema_items=None,
+        imported=False,
+        defs=check_ids,
+        unsupported=unsupported_checks(matrix, check_ids & set(CHECK_CAPABILITIES)),
+    )
+    return ScanInputs(
+        listing=HealthListing(
+            source="live_snapshot", marketplace=marketplace, title="Women's Black Cotton T-Shirt"
+        ),
+        ref=HealthListingRef(
+            source="live_snapshot",
+            snapshot_id=snapshot_id,
+            listing_id=LISTING,
+            marketplace=marketplace,
+            category=pair.category,
+            fetched_at=fetched,
+        ),
+        category=pair.category,
+        defs=_defs(pair),
+        finding_set=found,
+    )
+
+
+@pytest.mark.parametrize("pair", SNAPSHOT_PAIRS, ids=[p.marketplace for p in SNAPSHOT_PAIRS])
+async def test_snapshot_scan_with_loaded_definitions_ends_unavailable(
+    world: _World, monkeypatch: pytest.MonkeyPatch, pair: PairDefs
+) -> None:
+    """The main prod path (a Kuinn listing with a snapshot is scanned as the snapshot)."""
+    scan_id, snapshot = uuid4(), uuid4()
+    world.job = SimpleNamespace(
+        entity_type="health_scan", entity_id=scan_id, listing_id=None, started_at=None
+    )
+
+    async def inputs(_uow: Any, snapshot_id: UUID) -> ScanInputs:
+        assert snapshot_id == snapshot
+        return _snapshot_inputs(pair, snapshot)
+
+    monkeypatch.setattr(health_jobs, "snapshot_scan_inputs", inputs)
+    payload = {"scan_id": str(scan_id), "snapshot_id": str(snapshot), "reason": "manual"}
+
+    outcome = await health_jobs.run_health_scan(_ctx(payload))
+
+    assert outcome.result == {"status": "unavailable", "scan_id": str(scan_id)}
+    assert outcome.status == "succeeded" and outcome.zero_reservation
+    assert len(world.reserved) == 1 and len(world.seam_calls) == 1
+    sent = {f.check_id: f.result for f in world.seam_calls[0].deterministic_findings}
+    if pair.marketplace == "flipkart":  # nothing measurable on Flipkart yet
+        assert {sent[c] for c in ("C01", "C02", "C04", "C05")} == {"no_data"}
+    else:
+        assert sent["C01"] == "score"
+    await world.persist(outcome)
+    assert world.scans.added[scan_id]["status"] == "unavailable"
