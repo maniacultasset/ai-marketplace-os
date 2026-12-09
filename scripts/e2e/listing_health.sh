@@ -179,7 +179,7 @@ import json, sys
 try:
     with open(sys.argv[1], encoding="utf-8") as fh:
         b = json.load(fh)
-    scope = {"__builtins__": {}, "b": b, "len": len, "str": str, "all": all, "set": set}
+    scope = {"__builtins__": {}, "b": b, "len": len, "str": str, "all": all, "any": any, "set": set}
     out = eval(sys.argv[2], scope)  # noqa: S307 - the script's own fixed expressions
 except Exception:  # no traceback: it could quote the response
     raise SystemExit(1) from None
