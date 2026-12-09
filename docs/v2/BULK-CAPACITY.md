@@ -36,7 +36,9 @@ The report fields this page uses:
 - `phases.*.p50_ms` and `phases.*.p95_ms`: API latency per phase.
 
 Per-generation queue wait and run time come from `job_runs` after the run. Read them on the
-stack's database, as the migrate role:
+stack's database, as the migrate role. `queued_at` restarts when the per-tenant cap lets a
+waiting job in, so the first query leaves out the time a job spent `waiting`. For the full wait,
+measure from `batches.created_at` instead.
 
 ```sql
 -- queue wait and run time per generation of the batch (seconds)
@@ -78,7 +80,7 @@ Worker settings: one worker process. The `default` queue has 4 slots, `publish` 
 | Rows by state (queued / drafting / drafted / failed / skipped) | 0 / 0 / 200 / 0 / 0 |
 | Outcome | `succeeded`, needs attention 0 |
 | AI cost total / per drafted row (stub) | USD 0.000000 / USD 0.000000. There are 1,400 `agent_runs` rows, 7 per generation, all at zero cost. |
-| Generation queue wait p50 / p95 (s) | 0.61 / 0.88 |
+| Generation queue wait p50 / p95 (s) | 0.61 / 0.88 from `queued_at`. That counts only the time after a job leaves `waiting`: the per-tenant cap (B19, 10 live) restarts `queued_at` when it gives a waiting job its slot (`app/repositories/jobs.py:607`). From the batch's creation to the start, the wait was 9.5 / 16.5 s. |
 | Generation run time p50 / p95 (s) | 0.18 / 0.21 |
 | API p50 / p95 per phase (ms) | import 24.1 / 169.5; draft 11.1 / 116.9; bharat 10.9 / 32.5; login 55.4 / 162.6 |
 | Dead letters, 5xx, 429 | 0, 0, 0 |
