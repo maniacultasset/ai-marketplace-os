@@ -23,12 +23,21 @@
 #   from the fake at the end. Without FAKE_URL they print a SKIP;
 # - a tenant outside the pilot (bharat) gets 501.
 #
+# HEALTH_FIX_MODE (default `stub`): `unavailable` is for a stack whose installed pipeline has no
+# `propose_fix` (the real health engine today, whose report never names the stub's issue key).
+# The fix leg then checks the clean refusal instead: the fix request (no `issue_keys`, every
+# issue) and a replay of its key both get 501 `NOT_IMPLEMENTED` "Fixes are not available yet."
+# (no key is kept), the listing keeps its status, version and approval, and it has no fix; the
+# later fix legs (replay, check job, review, approve, publish, verify) print a SKIP. Any other
+# value exits 2 before any request.
+#
 # Needs a stack with LISTING_HEALTH_ENABLED=pilot and acme (only) in V2_PILOT_TENANT_IDS, the
 # evaluation definitions loaded for amazon/ethnic_wear_kurta_sets (without them every scan ends
 # `failed` CATEGORY_NOT_MAPPED) and the stub pipeline. With Listing Health off for acme it prints a
 # SKIP and exits 0 (the default stack); with it on for bharat too, the 501 leg is skipped.
 #
-# Usage: [FAKE_URL=<fake>] WORKER_START=<cmd> WORKER_STOP=<cmd> scripts/e2e/listing_health.sh [base_url]
+# Usage: [FAKE_URL=<fake>] [HEALTH_FIX_MODE=stub|unavailable] WORKER_START=<cmd> WORKER_STOP=<cmd>
+#   scripts/e2e/listing_health.sh [base_url]
 # (`make e2e` sets FAKE_URL and points the API and the worker at the fake.)
 # No other worker may run against the stack (`make dev` starts none). Local only: the base URL must
 # be on 127.0.0.1 or localhost, else exit 2 before any request. Every poll gives up after 60 s. On
@@ -45,6 +54,11 @@ usage() {
   exit 2
 }
 [ -n "${WORKER_START:-}" ] && [ -n "${WORKER_STOP:-}" ] || usage
+fix_mode="${HEALTH_FIX_MODE:-stub}"
+case "$fix_mode" in
+stub | unavailable) ;;
+*) echo "HEALTH_FIX_MODE must be stub or unavailable" >&2; exit 2 ;;
+esac
 
 worktree_exports="$(scripts/ci/worktree_env.sh exports .worktree.env)" || exit 1
 eval "$worktree_exports"
@@ -259,6 +273,12 @@ skip_unless_fake() {
   echo "e2e: SKIP $current (no FAKE_URL)"
 }
 
+# skip_unless_fixes: true (and a SKIP line) when the pipeline has no `propose_fix` (HEALTH_FIX_MODE).
+skip_unless_fixes() {
+  if [ "$fix_mode" = stub ]; then return 1; fi
+  echo "e2e: SKIP $current (HEALTH_FIX_MODE=$fix_mode)"
+}
+
 step cleanup_live_amazon
 if ! skip_unless_fake; then
   call GET "/marketplaces/accounts?limit=200" "$owner"
@@ -346,57 +366,97 @@ call GET "/listing-health/scans?listing_id=$first" "$owner"
 expect 200
 json 'set([d["id"] for d in b["data"]]) == set(["'"$one"'", "'"$again"'"])' >/dev/null
 
+step fix_unavailable_501
+if [ "$fix_mode" = unavailable ]; then
+  listing_state='b["status"] + " " + str(b["status_reason"]) + " " + str(b["current_version_id"]) + " " + str(b["approved_version_id"])'
+  call GET "/listings/$first" "$owner"
+  expect 200
+  before="$(json "$listing_state")"
+  refused='b["error"]["type"] == "NOT_IMPLEMENTED" and b["error"]["message"] == "Fixes are not available yet."'
+  call POST "/listing-health/scans/$again/fix" "$owner" "e2e-health-fix-$run" '{}'
+  expect 501
+  json "$refused" >/dev/null || fail "want NOT_IMPLEMENTED: Fixes are not available yet."
+  # no key is kept: the replay is refused the same way
+  call POST "/listing-health/scans/$again/fix" "$owner" "e2e-health-fix-$run" '{}'
+  expect 501
+  json "$refused" >/dev/null || fail "the replay is not the same refusal"
+  call GET "/listings/$first" "$owner"
+  expect 200
+  [ "$(json "$listing_state")" = "$before" ] || fail "the refused fix moved the listing"
+  call GET "/listing-health/fixes?listing_id=$first" "$owner"
+  expect 200
+  json 'len(b["data"]) == 0' >/dev/null || fail "the refused fix left a fix row"
+else
+  echo "e2e: SKIP $current (HEALTH_FIX_MODE=stub)"
+fi
+
 step fix_scan_202
-# the issue the stub fix rewrites and the stub evaluator then clears (`[weak-title]` is not used)
-fix_body='{"issue_keys": ["t03:title_missing_fit"]}'
-call POST "/listing-health/scans/$again/fix" "$owner" "e2e-health-fix-$run" "$fix_body"
-expect 202
-json 'b["fix"] is not None and b["fix"]["state"] == "proposed" and b["fix"]["job_id"] is not None' >/dev/null
-fix_id="$(json 'b["fix"]["id"]')"
-fix_job="$(json 'b["fix"]["job_id"]')"
+if ! skip_unless_fixes; then
+  # the issue the stub fix rewrites and the stub evaluator then clears (`[weak-title]` is not used)
+  fix_body='{"issue_keys": ["t03:title_missing_fit"]}'
+  call POST "/listing-health/scans/$again/fix" "$owner" "e2e-health-fix-$run" "$fix_body"
+  expect 202
+  json 'b["fix"] is not None and b["fix"]["state"] == "proposed" and b["fix"]["job_id"] is not None' >/dev/null
+  fix_id="$(json 'b["fix"]["id"]')"
+  fix_job="$(json 'b["fix"]["job_id"]')"
+fi
 
 step fix_replay_same
-call POST "/listing-health/scans/$again/fix" "$owner" "e2e-health-fix-$run" "$fix_body"
-expect 202
-json 'b["fix"]["id"] == "'"$fix_id"'"' >/dev/null
+if ! skip_unless_fixes; then
+  call POST "/listing-health/scans/$again/fix" "$owner" "e2e-health-fix-$run" "$fix_body"
+  expect 202
+  json 'b["fix"]["id"] == "'"$fix_id"'"' >/dev/null
+fi
 
 step poll_fix_job_succeeded
-wait_job "$owner" "$fix_job" succeeded
+if ! skip_unless_fixes; then
+  wait_job "$owner" "$fix_job" succeeded
+fi
 
 step poll_fix_validated
-wait_fix "$owner" "$fix_id" validated
+if ! skip_unless_fixes; then
+  wait_fix "$owner" "$fix_id" validated
+fi
 
 step fix_version_in_review
-call GET "/listing-health/fixes/$fix_id" "$owner"
-expect 200
-json 'b["state"] == "validated" and b["after_version_id"] is not None and len(b["changed_paths"]) > 0' >/dev/null
-fixed_version="$(json 'b["after_version_id"]')"
-call GET "/listings/$first" "$owner"
-expect 200
-json 'b["status"] == "needs_review" and b["current_version_id"] == "'"$fixed_version"'"' >/dev/null
-approve_body="{\"items\": [{\"listing_id\": \"$first\", \"listing_version_id\": \"$fixed_version\", \"decision\": \"approve\"}]}"
+if ! skip_unless_fixes; then
+  call GET "/listing-health/fixes/$fix_id" "$owner"
+  expect 200
+  json 'b["state"] == "validated" and b["after_version_id"] is not None and len(b["changed_paths"]) > 0' >/dev/null
+  fixed_version="$(json 'b["after_version_id"]')"
+  call GET "/listings/$first" "$owner"
+  expect 200
+  json 'b["status"] == "needs_review" and b["current_version_id"] == "'"$fixed_version"'"' >/dev/null
+  approve_body="{\"items\": [{\"listing_id\": \"$first\", \"listing_version_id\": \"$fixed_version\", \"decision\": \"approve\"}]}"
+fi
 
 step fix_history_200
-call GET "/listing-health/fixes/$fix_id/history" "$owner"
-expect 200
-json '{"request", "validation"} <= {e["kind"] for e in b["events"]} and any(e["kind"] == "validation" and e["passed"] for e in b["events"])' >/dev/null
+if ! skip_unless_fixes; then
+  call GET "/listing-health/fixes/$fix_id/history" "$owner"
+  expect 200
+  json '{"request", "validation"} <= {e["kind"] for e in b["events"]} and any(e["kind"] == "validation" and e["passed"] for e in b["events"])' >/dev/null
+fi
 
 step requester_approves_refused
-call POST /listings/approve "$owner" "e2e-health-own-$run" "$approve_body"
-expect 200
-json 'b["items"][0]["error"]["error_code"] == "MAKER_CHECKER_VIOLATION"' >/dev/null
+if ! skip_unless_fixes; then
+  call POST /listings/approve "$owner" "e2e-health-own-$run" "$approve_body"
+  expect 200
+  json 'b["items"][0]["error"]["error_code"] == "MAKER_CHECKER_VIOLATION"' >/dev/null
+fi
 
 step reviewer_approves_fix_200
-reviewer="$(login reviewer@acme.test)"
-call POST /listings/approve "$reviewer" "e2e-health-rev-$run" "$approve_body"
-expect 200
-json 'b["items"][0]["http_status"] == 200' >/dev/null
-call GET "/listing-health/fixes/$fix_id" "$owner"
-expect 200
-json 'b["state"] == "approved" and b["approved_at"] is not None' >/dev/null
+if ! skip_unless_fixes; then
+  reviewer="$(login reviewer@acme.test)"
+  call POST /listings/approve "$reviewer" "e2e-health-rev-$run" "$approve_body"
+  expect 200
+  json 'b["items"][0]["http_status"] == 200' >/dev/null
+  call GET "/listing-health/fixes/$fix_id" "$owner"
+  expect 200
+  json 'b["state"] == "approved" and b["approved_at"] is not None' >/dev/null
+fi
 
 step fix_publish_202
-if ! skip_unless_fake; then
+if ! skip_unless_fixes && ! skip_unless_fake; then
   fake_control "{\"spapi_get\": {\"E2E-HEALTH-A-$run\": \"buyable\"}}"
   call POST /listings/publish "$owner" "e2e-health-pub-$run" "{\"items\": [{\"listing_id\": \"$first\", \"listing_version_id\": \"$fixed_version\"}]}"
   expect 202
@@ -405,13 +465,13 @@ if ! skip_unless_fake; then
 fi
 
 step poll_fix_published
-if ! skip_unless_fake; then
+if ! skip_unless_fixes && ! skip_unless_fake; then
   wait_job "$owner" "$publish_job" succeeded
   wait_fix "$owner" "$fix_id" published
 fi
 
 step fix_sync_202
-if ! skip_unless_fake; then
+if ! skip_unless_fixes && ! skip_unless_fake; then
   call POST "/listings/$first/refresh-status" "$owner" "e2e-health-sync-$run"
   expect 202
   sync_job="$(json 'b["job_id"]')"
@@ -419,7 +479,7 @@ if ! skip_unless_fake; then
 fi
 
 step poll_fix_verified_live
-if ! skip_unless_fake; then
+if ! skip_unless_fixes && ! skip_unless_fake; then
   wait_fix "$owner" "$fix_id" verified_live
   json 'b["verify_scan_id"] is not None and b["verify_score"] is not None and b["verify_failed_reason"] is None' >/dev/null
 fi
