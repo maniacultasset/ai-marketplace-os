@@ -64,7 +64,7 @@ from pydantic import (
     ValidationError,
     model_validator,
 )
-from sqlalchemy import Connection, func, literal_column, select, text, tuple_, update
+from sqlalchemy import Connection, func, literal_column, null, select, text, tuple_, update
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncConnection, AsyncEngine
 
@@ -1449,6 +1449,12 @@ async def _stored_pairs(
     }
 
 
+def _sql_null(value: dict[str, Any] | None) -> Any:
+    """A missing JSON object as SQL NULL: the JSONB columns bind Python None as JSON `null`
+    (`none_as_null` is off), which their `jsonb_typeof(...) = 'object'` CHECK refuses."""
+    return null() if value is None else value
+
+
 async def _insert_pair(connection: AsyncConnection, pair: PairDefs) -> None:
     """The pair version's rows, not current: dimensions first (the checks' FK target)."""
     base = {
@@ -1481,12 +1487,12 @@ async def _insert_pair(connection: AsyncConnection, pair: PairDefs) -> None:
                 "weight": c.weight,
                 "check_type": c.check_type,
                 "required_inputs": list(c.required_inputs),
-                "severity_rule": c.severity_rule,
+                "severity_rule": _sql_null(c.severity_rule),
                 "hard_gate": c.hard_gate,
                 "owner_check_id": c.owner_check,
                 "evidence_required": c.evidence_required,
                 "remediation_route": c.remediation_route,
-                "applicability": c.applicability,
+                "applicability": _sql_null(c.applicability),
                 "effective_from": c.effective_from,
             }
             for c in pair.checks

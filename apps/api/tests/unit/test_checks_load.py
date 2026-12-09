@@ -416,9 +416,11 @@ def test_property_load_then_reload_is_a_no_op_and_current_is_the_highest(
 class _Recorder:
     def __init__(self) -> None:
         self.sql: list[str] = []
+        self.params: list[Any] = []
 
-    async def execute(self, statement: Any, *_args: Any) -> Any:
+    async def execute(self, statement: Any, *args: Any) -> Any:
         self.sql.append(str(statement))
+        self.params.append(args[0] if args else None)
         return SimpleNamespace(
             scalars=lambda: SimpleNamespace(all=lambda: []),
             mappings=lambda: iter(()),
@@ -426,6 +428,7 @@ class _Recorder:
 
     async def run_sync(self, _fn: Any) -> None:
         self.sql.append("ROLE migrator")
+        self.params.append(None)
 
 
 async def test_load_writes_dimensions_then_checks_then_moves_the_whole_pair() -> None:
@@ -446,6 +449,34 @@ async def test_load_writes_dimensions_then_checks_then_moves_the_whole_pair() ->
         "UPDATE evaluation_checks",  # the version's checks on
     ]
     assert "audit(" in conn.sql[-1]
+
+
+async def test_a_missing_json_object_is_bound_as_sql_null() -> None:
+    """`applicability` and `severity_rule` are JSONB with `none_as_null` off: a Python None would
+    bind as JSON `null`, which `ck_evaluation_checks_applicability` (jsonb_typeof = 'object')
+    refuses. The loader binds SQL NULL instead, and an object as an object."""
+    from app.db.models.listing_health import EvaluationCheck
+    from sqlalchemy.dialects import postgresql
+
+    conn = _Recorder()
+    await pl.load_check_rows(conn, load_check_file()[:1])  # type: ignore[arg-type]
+    rows = next(
+        p
+        for s, p in zip(conn.sql, conn.params, strict=True)
+        if s.startswith("INSERT INTO evaluation_checks")
+    )
+    dialect = postgresql.psycopg.dialect()  # type: ignore[no-untyped-call]
+    seen = set()
+    for row in rows:
+        for column in ("applicability", "severity_rule"):
+            bind = EvaluationCheck.__table__.c[column].type.bind_processor(dialect)
+            bound = bind(row[column]) if bind else row[column]
+            if bound is None:
+                seen.add(f"{column}:sql-null")
+            else:
+                assert isinstance(json.loads(bound), dict), (row["check_id"], column, bound)
+                seen.add(f"{column}:object")
+    assert seen == {"applicability:sql-null", "applicability:object", "severity_rule:object"}
 
 
 def _table(sql: str) -> str:
