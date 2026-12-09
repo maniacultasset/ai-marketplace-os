@@ -396,6 +396,13 @@ class _Score:
     found: FindingSet
 
 
+def round_request_id(request_id: str, number: int) -> str:
+    """The request id a round sends: the job's for round 1, a distinct one for each retry, so an
+    engine that keys its run records on the request id gives every round its own records and
+    every round's spend is metered (the backend stamps the job's own request id on them)."""
+    return request_id if number == 1 else f"{request_id[:120]}:r{number}"
+
+
 def _unscored(ctx: JobContext) -> JobFailed:
     log.info("health_fix.unscored", job_run_id=str(ctx.job_run_id))
     return _fail(ctx, ErrorCode.GENERATION_FAILED, UNSCORED)
@@ -408,6 +415,7 @@ async def _rescore(
     version_id: uuid.UUID,
     rules_report: Any,
     credentials: Any,
+    request_id: str | None = None,
 ) -> _Score:
     """The merged draft scored as the version it will be. With no trusted score the fix fails
     closed (`_unscored`): it never drafts a version a person could approve."""
@@ -421,7 +429,7 @@ async def _rescore(
     )
     found = draft_findings(rules_report, None, defs={c.check_id for c in defs.checks})
     request = EvaluateRequest(
-        request_id=ctx.request_id,
+        request_id=request_id or ctx.request_id,
         tenant_id=ctx.tenant_id,
         as_of=datetime.now(UTC),
         listing=health,
@@ -509,8 +517,12 @@ async def _round(
     loaded: _Loaded,
     request: ProposeFixRequest,
     credentials: Any,
+    number: int = 1,
 ) -> _Round:
     version_id = uuid.uuid4()
+    rid = round_request_id(request.request_id, number)
+    if rid != request.request_id:
+        request = request.model_copy(update={"request_id": rid})
     proposal = await _propose(ctx, loaded, request, credentials)
     cost = proposal.cost
 
@@ -550,7 +562,7 @@ async def _round(
         final = fix_market.could_not_run(market)  # no verdict on the version: no retry
         return _Round(fc.validation_of([det, market]), version_id, cost, final=final, **made)
     try:
-        score = await _rescore(ctx, loaded, merged, version_id, rules_report, credentials)
+        score = await _rescore(ctx, loaded, merged, version_id, rules_report, credentials, rid)
     except JobFailed:  # the re-score could not run or was not trusted: fail closed, no retry
         checks = [det, market, fc.unavailable_rescore()]
         return _Round(fc.validation_of(checks), version_id, cost, final=True, **made)
@@ -642,7 +654,7 @@ async def _checked(
     """Rounds until one passes (`fix_checks.MAX_FIX_ROUNDS`); the passing round and its number."""
     rnd: _Round | None = None
     for number in range(1, fc.MAX_FIX_ROUNDS + 1):
-        rnd = await _round(ctx, loaded, request, credentials)
+        rnd = await _round(ctx, loaded, request, credentials, number)
         if rnd.validation.passed:
             return rnd, number
         await _record_failed(ctx, loaded, payload.fix_id, rnd, number)

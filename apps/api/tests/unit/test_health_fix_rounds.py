@@ -76,6 +76,13 @@ def _loaded(deferred: bool, listing: Any = None) -> Any:
     )
 
 
+class _Req(types.SimpleNamespace):
+    """`ProposeFixRequest` stand-in: each round's request is recorded by `propose`."""
+
+    def model_copy(self, *, update: dict[str, Any]) -> _Req:
+        return _Req(**{**vars(self), **update})
+
+
 @pytest.fixture
 def harness(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
     """`state["det"]` / `state["rescore"]`: one outcome per round (the last repeats)."""
@@ -94,8 +101,9 @@ def harness(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
     async def nothing(*_a: Any) -> None:
         return None
 
-    async def propose(*_a: Any) -> Any:
+    async def propose(_ctx: Any, _loaded: Any, request: Any, _creds: Any) -> Any:
         state["proposals"] += 1
+        state.setdefault("request_ids", []).append(request.request_id)
         if state["untrusted"]:
             return job._Proposal(None, Decimal("0.01"), "off_target")
         change = types.SimpleNamespace(field_path="content.title", model_dump=lambda **_k: {})
@@ -137,7 +145,7 @@ def harness(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
     monkeypatch.setattr(job, "v2_feature_on", lambda *_a: True)
     monkeypatch.setattr(job, "_load", load)
     monkeypatch.setattr(pipeline_deps, "health_credentials", lambda _s: CREDS)
-    monkeypatch.setattr(job, "ProposeFixRequest", lambda **kw: types.SimpleNamespace(**kw))
+    monkeypatch.setattr(job, "ProposeFixRequest", _Req)
     monkeypatch.setattr(rf, "checks_version", lambda _r: 1)
     monkeypatch.setattr(job, "_reserve", nothing)
     monkeypatch.setattr(job, "_propose", propose)
@@ -167,6 +175,8 @@ async def test_three_failed_rounds_drop_the_fix_with_why(harness: dict[str, Any]
         await job.run_health_fix(_ctx())
     failed = caught.value
     assert harness["proposals"] == fc.MAX_FIX_ROUNDS == 3
+    # each round its own request id, so an engine's run records never collide across rounds
+    assert harness["request_ids"] == ["req-fix", "req-fix:r2", "req-fix:r3"]
     assert [n for n, _r in harness["recorded"]] == [1, 2, 3]
     assert all(not r.validation.passed for _n, r in harness["recorded"])
     assert failed.persist is None and failed.report.error_code == ErrorCode.GENERATION_FAILED
@@ -405,3 +415,8 @@ async def test_a_marketplace_check_that_could_not_run_ends_the_rounds(
         await job.run_health_fix(_ctx())
     assert harness["proposals"] == 1 and len(harness["recorded"]) == 1
     assert caught.value.report.errors[0].message == job.UNSCORED
+
+
+def test_a_round_request_id_stays_within_the_contracts_length() -> None:
+    assert job.round_request_id("r" * 128, 1) == "r" * 128
+    assert len(job.round_request_id("r" * 128, 3)) <= 128
