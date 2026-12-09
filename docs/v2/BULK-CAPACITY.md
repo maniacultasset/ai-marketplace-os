@@ -2,8 +2,8 @@
 
 This page records the 200-row load run and the worker-capacity decision. It also records the two
 reliability checks from M3-05: resume after a worker kill, and a forced row failure. The sections
-marked "fill in" are completed by the serial DB stage after the run. Until then they hold no
-numbers.
+marked "fill in" were completed from the run on 9 Dec 2026 (below). The forced row failure and
+the capacity decision are still open.
 
 ## What is measured
 
@@ -53,24 +53,45 @@ SELECT attempts, state, count(*), sum(cost_usd) FROM batch_items
 WHERE batch_id = :batch_id GROUP BY attempts, state ORDER BY attempts, state;
 ```
 
-## Results (fill in)
+## Results
+
+The run on 9 Dec 2026 used commit `af70d4ca` (`chore/v2-w1-train`). It did not use the fresh stack
+of `make load-bulk-draft`, because that stack is removed at the end and leaves nothing to query.
+Instead it ran on the worktree's own compose stack (Postgres and MinIO, database
+`marketplace_os`), with `make bootstrap-db`, `alembic upgrade head`, `dictionary sync`,
+`platform load` and `seed --profile demo`. On that stack it started the same host processes as
+profile `acceptance`: the fake marketplace, the API, and one worker with `LISTING_HEALTH_ENABLED=on`
+and the committed limits. Then it ran `scripts/load/bulk_draft.py --base-url` directly. The stub
+pipeline was in use, with the hash embedder (no model key).
+
+Worker settings: one worker process. The `default` queue has 4 slots, `publish` 2, `scan` 1 and
+`periodic` 2 (`app/workers/settings.py`). `GENERATION_LIVE_JOBS_PER_TENANT` is 10.
+`listing_generate` has a 300 s timeout and 1 attempt, so its lease is 360 s with the 60 s grace.
 
 | Measure | Value |
 |---|---|
-| Date, commit, stack | _fill in_ |
-| Rows imported / failed | _fill in_ |
-| Time to all sent (`all_sent_s`) | _fill in_ |
-| Time to all drafted (`all_drafted_s`) | _fill in_ |
-| Drafted rows per minute | _fill in_ |
-| Rows by state (queued / drafting / drafted / failed / skipped) | _fill in_ |
-| Outcome | _fill in_ |
-| AI cost total / per drafted row (stub) | _fill in_ |
-| Generation queue wait p50 / p95 (s) | _fill in_ |
-| Generation run time p50 / p95 (s) | _fill in_ |
-| API p50 / p95 per phase (ms) | _fill in_ |
-| Dead letters, 5xx, 429 | _fill in_ |
-| bharat generation start (s) | _fill in_ |
-| Peak requests per minute (acme / bharat) | _fill in_ |
+| Date, commit, stack | 9 Dec 2026, `af70d4ca`, local compose stack `mkos-w1-train` (see above), stub pipeline |
+| Rows imported / failed | 200 / 0 (import 6.4 s) |
+| Time to all sent (`all_sent_s`) | 3.2 s (driver `succeeded`, sent 200, not sent 0, skipped 0) |
+| Time to all drafted (`all_drafted_s`) | 18.3 s (first queued to last finished in `job_runs`: 17.4 s) |
+| Drafted rows per minute | 655.7 |
+| Rows by state (queued / drafting / drafted / failed / skipped) | 0 / 0 / 200 / 0 / 0 |
+| Outcome | `succeeded`, needs attention 0 |
+| AI cost total / per drafted row (stub) | USD 0.000000 / USD 0.000000. There are 1,400 `agent_runs` rows, 7 per generation, all at zero cost. |
+| Generation queue wait p50 / p95 (s) | 0.61 / 0.88 |
+| Generation run time p50 / p95 (s) | 0.18 / 0.21 |
+| API p50 / p95 per phase (ms) | import 24.1 / 169.5; draft 11.1 / 116.9; bharat 10.9 / 32.5; login 55.4 / 162.6 |
+| Dead letters, 5xx, 429 | 0, 0, 0 |
+| bharat generation start (s) | 3.1 |
+| Peak requests per minute (acme / bharat) | 14 / 5 |
+
+Exactly once: 200 `listing_generate` jobs succeeded for 200 distinct listings, with 200 jobs in
+all. Every `batch_items` row has `attempts` 1 and a listing, and every listing has one
+`listing_versions` row. No job is left `queued` or `running`. Every generation ended with
+`error_code` `VALIDATION_FAILED`, and every listing reads `blocked`. The reason is that the load
+CSV (`scripts/load/smoke.py`) gives no `style`, which the kurta-set rules require
+(`MISSING_ATTRIBUTE`). The draft is still made and the row counts as `drafted`, so this is about
+the test data and is not a failed row.
 
 ## Resume after a worker kill
 
@@ -92,10 +113,17 @@ When the worker dies, the reaper handles each expired lease:
 
 | Measure | Value |
 |---|---|
-| Rows drafting / queued at the kill | _fill in_ |
-| Time from restart to outcome | _fill in_ |
-| `succeeded` = `listings` | _fill in_ |
-| Rows retried after the kill (attempts > 1) | _fill in_ |
+| Rows drafting / queued at the kill | `batch_items`: 190 drafting, 0 queued, 10 drafted. `job_runs`: 4 running, 186 queued, 10 succeeded. The driver had already ended at 3.1 s, so its resume path was not exercised. |
+| Time from restart to outcome | 517 s: restart 05:51:23Z, outcome 06:00:00Z (the harness's `all_drafted_s` was 544.3 s). The 186 queued jobs drained by 05:51:39 (16 s). The 4 that were mid-run waited for their 360 s lease (expiry 05:57:02), were dead-lettered by the reaper at 05:58:00, went back to `queued` with a 60 s backoff, and were sent again and drafted by 06:00:00. |
+| `succeeded` = `listings` | yes: 200 = 200 (204 generation jobs: 200 succeeded, 4 `dead_letter` `JOB_TIMEOUT`). Every listing has one `listing_versions` row. |
+| Rows retried after the kill (attempts > 1) | 4 (attempts 2, all `drafted`). The other 196 have attempts 1. Outcome `succeeded`, failed rows 0. |
+
+The harness exits 1 on this run (`jobs: dead letters`, 4). That is expected: by design the kill
+dead-letters the generations that were mid-run, and their rows recover. The thresholds were not
+changed. In the same run, bharat started in 3.1 s, there were 0 5xx and 0 429, and the peak was
+25 requests a minute for acme and 5 for bharat. The kill was a `SIGKILL` of the worker's process
+group, because the worker is a host process and not a compose service. A watcher sent it once
+rows were drafting and bharat's probe had started, and restarted the worker 20 s later.
 
 ## Forced row failure
 
@@ -126,9 +154,12 @@ The decision is made after the numbers above are in. Inputs:
 - The USD 3 per brand per day cap stops a run at about 600 products.
 - Bulk scans run on their own `scan` queue (item 7) and do not count here.
 
+On the stub, 4 slots gave 655.7 rows/min with a 0.18 s run time. A model generation takes much
+longer, so this number does not set the decision. It needs a timed run with the real model.
+
 | Option | Throughput (rows/min) | Cost | Decision |
 |---|---|---|---|
-| Keep 4 `default` slots | _fill in_ | none | _fill in_ |
+| Keep 4 `default` slots | 655.7 on the stub (not the real model) | none | _fill in_ |
 | Raise to N slots (worker concurrency) | _fill in_ | _fill in_ | _fill in_ |
 
 ## Constants in code (Week 1 item 5)
