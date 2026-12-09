@@ -80,6 +80,17 @@ class HealthFixPayload(_Payload):
     scan_id: UUID
     issue_keys: tuple[str, ...] = Field(min_length=1, max_length=50)
     target_fields: tuple[str, ...] = Field(min_length=1, max_length=MAX_TARGET_FIELDS)
+    # DOC 2.13 (fix safety): set only on the apply job of a deferred fix, which drafts the
+    # changes of this passing `validation` event with no model call, as version `version_id`
+    # with the after-scan `after_scan_id` (its input digest `after_digest`, hex, and the
+    # category pack version its re-score request carried, `after_pack_version`). An older
+    # worker ignores them and runs the whole fix on the `generating` listing (no harm: a person
+    # still approves it).
+    checked_event_id: UUID | None = None
+    version_id: UUID | None = None
+    after_scan_id: UUID | None = None
+    after_digest: str | None = Field(default=None, pattern=r"^[0-9a-f]{64}$")
+    after_pack_version: int | None = None
 
 
 # V2 (0042, v2-5 CR2): `health_fix`, a proposed listing-health fix's model call
@@ -106,7 +117,18 @@ class SectionPayload(_Payload):
 
 # SI11 keys left out at their default, so every payload written before SI11 (and every user job
 # since) stays byte-equal: an older worker, the fixtures and the job keys see no change.
-_OMIT_AT_DEFAULT = frozenset({"trigger", "op", "version_id", "basis"})
+_OMIT_AT_DEFAULT = frozenset(
+    {
+        "trigger",
+        "op",
+        "version_id",
+        "basis",
+        "checked_event_id",
+        "after_scan_id",
+        "after_digest",
+        "after_pack_version",
+    }
+)
 
 
 def dump(payload: _Payload) -> dict[str, Any]:

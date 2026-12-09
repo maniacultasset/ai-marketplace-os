@@ -140,10 +140,15 @@ Q7: dict[str, str] = {
     "listing_health_snapshots_adopt": "product:import",
     "listing_health_fixes_get": "tenant:read",
     "listing_health_fixes_list": "tenant:read",
+    "listing_health_fix_history": "tenant:read",  # Week 1 v1.1 (M5-02)
+    "listing_health_listing_fix_history": "tenant:read",
     "imports_sheet_read": "product:import",  # v2-2
     "imports_draft": "listing:generate",  # v2-2
     "listings_generate_batch": "listing:generate",  # v2-2
     "batches_get": "tenant:read",  # v2-2
+    "batches_failed_items": "tenant:read",  # Week 1 item 5
+    "batches_failed_items_csv": "tenant:read",  # Week 1 item 5
+    "batches_retry_failed": "listing:generate",  # Week 1 item 5: it sends paid generations
     "members_list": "team:manage",
     "members_patch": "team:manage",
     # ADR-0019: the public sign-up and the platform admin's queue (no role in the matrix)

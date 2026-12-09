@@ -90,8 +90,8 @@ def test_mock_callback_303(client: TestClient) -> None:
 def test_mock_every_op_answers(client: TestClient, spec: dict[str, Any]) -> None:
     ops = _ops(spec)
     assert (
-        len(ops) == 148
-    )  # v2-2 bulk listing 4, v2-5 fix list 1, v2-0 Listing Health 7, S3 35, S10 3, S15 2, S16 3, S20 1, S19 4, S21 2, ADR-0019 6, DPP-1 10, ADR-0020 7, ADR-0023 3, SI1 4, SI3 1, SI5 11, SI7 4, SI9 2, SI10 2, SI11 1, SI12 2, SI14 6, PD1 2, V1.1 2, FB6 1, feedback 5, FB20 1, ADR-0032 1, item 17 1, needs-info 2, item 3 batch 1, photo view 1, FB18 1, item 16 1, item 20 1, product archive 2, G1 2
+        len(ops) == 153
+    )  # v2-w1 fix history 2, v2-w1 bulk failed rows 3, v2-2 bulk listing 4, v2-5 fix list 1, v2-0 Listing Health 7, S3 35, S10 3, S15 2, S16 3, S20 1, S19 4, S21 2, ADR-0019 6, DPP-1 10, ADR-0020 7, ADR-0023 3, SI1 4, SI3 1, SI5 11, SI7 4, SI9 2, SI10 2, SI11 1, SI12 2, SI14 6, PD1 2, V1.1 2, FB6 1, feedback 5, FB20 1, ADR-0032 1, item 17 1, needs-info 2, item 3 batch 1, photo view 1, FB18 1, item 16 1, item 20 1, product archive 2, G1 2
     for method, template in ops:
         path = template.replace("{marketplace}", "amazon")
         for name in (
@@ -142,3 +142,23 @@ def test_mock_never_imports_app() -> None:
                 names = [node.module]
             for name in names:
                 assert not (name == "app" or name.startswith("app.")), (path, name)
+
+
+def test_mock_answers_a_file_success_with_its_text_example(tmp_path: Path) -> None:
+    """Week 1 item 5: the failed rows' CSV is the first success that is not JSON; the mock
+    answers its `text/csv` example (a minimal spec, so this holds before the contract regen)."""
+    body = "position,sku\r\n7,KURTA-07\r\n"
+    spec = {
+        "paths": {
+            "/api/v1/batches/{batch_id}/failed-items.csv": {
+                "get": {"responses": {"200": {"content": {"text/csv": {"example": body}}}}}
+            }
+        }
+    }
+    path = tmp_path / "openapi.json"
+    path.write_text(json.dumps(spec), encoding="utf-8")
+    with TestClient(create_mock_app(path)) as c:
+        response = c.get(f"{P}/batches/{PID}/failed-items.csv")
+    assert response.status_code == 200
+    assert response.headers["content-type"].startswith("text/csv")
+    assert response.text == body

@@ -17,11 +17,17 @@ the rules engine's pure helpers and the neutral `app.adapters.snapshots` (`.impo
 - **Draft** (`draft_findings`): C01, C02 and C04 are `not_applicable` (V2:280); C05 is `no_data`
   with no stored PTD; A01/A03/A08/C03 are `no_data` when the rules could not run.
 - **Snapshot** (`snapshot_findings`): C01 from the statuses (suppressed, or not `BUYABLE`, fails),
-  C02 from the marketplace issues, C05 from the PTD schema items, A01/A03/A08/C03 from the rules
+  C02 from the marketplace issues (Week 1 item 6, DOC:120, :239: from the row's normalised errors
+  when it has them, a blocking one fails and any other warns, with their plain texts as evidence;
+  the raw severities stay a floor, so a list cut to fit its column never scores better than the
+  raw issues; a row without them, written before 0046, scores from the raw severities alone),
+  C05 from the PTD schema items, A01/A03/A08/C03 from the rules
   view of the stored content (`no_data` when the content cannot be checked, never a pass), C04
   `no_data`. An imported listing has no product facts, so its `UNSUPPORTED_CLAIM` items are
-  dropped. Every snapshot finding is evidence observed on the marketplace at the row's
-  `fetched_at`.
+  dropped. A check the marketplace's capability matrix cannot measure (Week 1 item 6, DOC:335:
+  C01 without `read_listing`, C02 without `read_issues`, C04 without `catalog_search`, C05
+  without `schema_source`) is `no_data` with the matrix's reason. Every snapshot finding is
+  evidence observed on the marketplace at the row's `fetched_at`.
 
 `FindingSet.items` keeps the source item of each check (its first ERROR, else its first WARNING),
 so the Inbox mirror has a field and a code for a warn-only check too.
@@ -54,9 +60,11 @@ __all__ = [
     "DRAFT_NOT_APPLICABLE",
     "FINDING_MAP",
     "FindingSet",
+    "NormalisedIssue",
     "SnapshotSignals",
     "check_for",
     "draft_findings",
+    "normalised_issues",
     "snapshot_findings",
 ]
 
@@ -98,13 +106,41 @@ class FindingSet:
 
 
 @dataclass(frozen=True, slots=True)
+class NormalisedIssue:
+    """One stored normalised error as C02 reads it: whether it blocks, and its plain text."""
+
+    blocking: bool
+    text: str | None = None
+
+
+@dataclass(frozen=True, slots=True)
 class SnapshotSignals:
-    """What the marketplace said about a stored snapshot (the row's own columns)."""
+    """What the marketplace said about a stored snapshot (the row's own columns). `normalised`
+    is the row's `normalised_errors` read by `normalised_issues` (None: not recorded)."""
 
     statuses: tuple[str, ...]
     suppressed: bool
     issue_severities: tuple[str, ...]
     fetched_at: datetime
+    normalised: tuple[NormalisedIssue, ...] | None = None
+
+
+def normalised_issues(value: object) -> tuple[NormalisedIssue, ...] | None:
+    """The stored `normalised_errors` jsonb as C02 reads it; total on any value. Not a list is
+    None (not recorded). Fail closed: an entry blocks unless it says `blocking: false`."""
+    if not isinstance(value, list):
+        return None
+    out: list[NormalisedIssue] = []
+    for entry in value:
+        one = entry if isinstance(entry, Mapping) else {}
+        text = one.get("text")
+        out.append(
+            NormalisedIssue(
+                blocking=one.get("blocking") is not False,
+                text=text.strip()[:MAX_EVIDENCE_TEXT] if isinstance(text, str) else None,
+            )
+        )
+    return tuple(out)
 
 
 def _a_check(item: ErrorItem) -> str | None:
@@ -285,9 +321,34 @@ def _status_finding(signals: SnapshotSignals) -> DeterministicFinding:
     )
 
 
+def _issue_evidence(text: str, signals: SnapshotSignals, observed: datetime) -> list[EvidenceItem]:
+    """The summary note, then the normalised errors' plain texts (blocking first, deduplicated,
+    at most `MAX_EVIDENCE_ITEMS` in all); a text the contract refuses is left out."""
+    evidence = _note(text, "marketplace_observed", observed)
+    ordered = sorted(signals.normalised or (), key=lambda i: not i.blocking)
+    seen: set[str] = set()
+    for issue in ordered:
+        if len(evidence) >= MAX_EVIDENCE_ITEMS:
+            break
+        if not issue.text or issue.text in seen:
+            continue
+        seen.add(issue.text)
+        try:
+            evidence.append(
+                EvidenceItem(
+                    text=issue.text, source_type="marketplace_observed", fetched_at=observed
+                )
+            )
+        except ValueError:  # a pydantic ValidationError is a ValueError: never fail a scan on it
+            continue
+    return evidence
+
+
 def _issues_finding(signals: SnapshotSignals) -> DeterministicFinding:
     observed = signals.fetched_at
     levels = {s.upper() for s in signals.issue_severities}
+    for issue in signals.normalised or ():  # the worse of the raw and the normalised verdict
+        levels.add("ERROR" if issue.blocking else "WARNING")
     if "ERROR" in levels:
         text, score, status = "The marketplace reports an error on this listing", FAIL_SCORE, "fail"
     elif "WARNING" in levels:
@@ -303,7 +364,7 @@ def _issues_finding(signals: SnapshotSignals) -> DeterministicFinding:
         result="score",
         score=score,
         status=status,
-        evidence=_note(text, "marketplace_observed", observed),
+        evidence=_issue_evidence(text, signals, observed),
         fetched_at=observed,
     )
 
@@ -315,9 +376,13 @@ def snapshot_findings(
     schema_items: Sequence[ErrorItem] | None,
     imported: bool,
     defs: Collection[str],
+    unsupported: Mapping[str, str] = MappingProxyType({}),
 ) -> FindingSet:
-    """The findings of a stored snapshot (module docstring, "Snapshot")."""
-    wanted = BE_FINDING_CHECKS & frozenset(defs)
+    """The findings of a stored snapshot (module docstring, "Snapshot"). `unsupported` (Week 1
+    item 6): check id -> reason for each check the marketplace's capability matrix cannot
+    measure; each is `no_data` with that reason instead of a score."""
+    gated = BE_FINDING_CHECKS & frozenset(defs) & frozenset(unsupported)
+    wanted = (BE_FINDING_CHECKS & frozenset(defs)) - gated
     rules_items: list[ErrorItem] = [] if rules_view is None else list(rules_view.errors)
     if imported:  # no product facts behind an imported listing: a claim cannot be checked
         rules_items = [i for i in rules_items if i.error_code is not ErrorCode.UNSUPPORTED_CLAIM]
@@ -340,5 +405,7 @@ def snapshot_findings(
         findings.append(_unmeasured(SCHEMA_CHECK, "no_data", "No product type schema is stored"))
     if MARKET_DATA_CHECK in wanted:
         findings.append(_unmeasured(MARKET_DATA_CHECK, "no_data", "No market data is stored"))
+    for check_id in sorted(gated):
+        findings.append(_unmeasured(check_id, "no_data", unsupported[check_id]))
     findings.sort(key=lambda f: f.check_id)
     return FindingSet(findings=tuple(findings), items=MappingProxyType(items))

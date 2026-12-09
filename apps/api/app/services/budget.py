@@ -36,6 +36,11 @@ from app.services.ai_credit import REASON_CODE, PauseReason, Refusal
 BUDGET_MESSAGE: Final = (
     "The daily AI budget for this brand is used up. It resets at 5:30 am IST; try again then."
 )
+# Week 1 item 7: a brand's own scan budget, apart from its drafting budget (drafting still works)
+SCAN_BUDGET_MESSAGE: Final = (
+    "Today's listing scan budget for this brand is used up. Drafting is not affected. "
+    "It resets at 5:30 am IST; try again then."
+)
 PLATFORM_BUDGET_MESSAGE: Final = (
     "Today's AI budget for the service is used up. It resets at 5:30 am IST; try again then."
 )
@@ -50,18 +55,26 @@ CREDIT_MESSAGES: Final[Mapping[PauseReason, str]] = MappingProxyType(
 )
 
 
+BudgetScope = Literal["tenant", "global", "scan"]
+
+
 class BudgetExceededError(DomainError):
-    """A daily AI cap (the tenant's or the platform's) would be passed. `retry_after_s` is the
+    """A daily AI cap would be passed: the brand's drafting cap (`tenant`), the platform's
+    (`global`) or the brand's own scan budget (`scan`, Week 1 item 7). `retry_after_s` is the
     `Retry-After` value."""
 
-    def __init__(self, retry_after_s: int, scope: Literal["tenant", "global"] = "tenant") -> None:
+    def __init__(self, retry_after_s: int, scope: BudgetScope = "tenant") -> None:
         super().__init__("BUDGET_EXCEEDED")
         self.retry_after_s = retry_after_s
         self.scope = scope
 
     @property
     def message(self) -> str:
-        return PLATFORM_BUDGET_MESSAGE if self.scope == "global" else BUDGET_MESSAGE
+        if self.scope == "global":
+            return PLATFORM_BUDGET_MESSAGE
+        if self.scope == "scan":
+            return SCAN_BUDGET_MESSAGE
+        return BUDGET_MESSAGE
 
 
 class CreditPausedError(DomainError):
@@ -124,18 +137,28 @@ async def admit(tenant_id: UUID, now: datetime, *, amount: Decimal | None = None
     return await admission(tenant_id, now, amount=amount)
 
 
+async def admit_scan(tenant_id: UUID, now: datetime, *, amount: Decimal) -> Refusal | None:
+    """`admit` for a scan request (Week 1 item 7): the credit row and the platform cap only,
+    never the brand's drafting cap (`app.workers.budget.scan_admission`). Same connection rule
+    as `admit`: never inside a unit of work."""
+    from app.workers.budget import scan_admission
+
+    return await scan_admission(tenant_id, now, amount=amount)
+
+
 ScanRefusal = Literal["scan_tenant", "scan_global"]
 
 
 def refuse(refusal: Refusal | ScanRefusal | None, now: datetime) -> None:
     """Raise the API error for an admission refusal; nothing for None. A scan-budget scope
-    (v2-3 T12) is a daily cap like the tenant's or the platform's: 429, never "credit paused"."""
+    (v2-3 T12) is a daily cap like the tenant's or the platform's: 429, never "credit paused";
+    the brand's own scan budget says so (`scan`)."""
     if refusal is None:
         return
     if refusal == "tenant" or refusal == "global":
         raise BudgetExceededError(seconds_to_utc_midnight(now), refusal)
     if refusal == "scan_tenant":
-        raise BudgetExceededError(seconds_to_utc_midnight(now), "tenant")
+        raise BudgetExceededError(seconds_to_utc_midnight(now), "scan")
     if refusal == "scan_global":
         raise BudgetExceededError(seconds_to_utc_midnight(now), "global")
     raise CreditPausedError(refusal)

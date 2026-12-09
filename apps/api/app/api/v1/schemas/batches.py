@@ -8,15 +8,17 @@ JWT subject, and a client-sent one is refused by `extra="forbid"`.
 from __future__ import annotations
 
 from datetime import datetime
+from decimal import Decimal
 from typing import Annotated, Final, Literal
 from uuid import UUID
 
 from mkos_schemas.base import NonBlankStr, Slug, StrictModel, WireModel
 from mkos_schemas.enums import ADAPTER_MARKETPLACES, JobState, ListingStatus, Marketplace
 from mkos_schemas.errors import ErrorReport
-from pydantic import AfterValidator, Field, field_validator, model_validator
+from pydantic import AfterValidator, Field, field_serializer, field_validator, model_validator
 from pydantic_core import PydanticCustomError
 
+from app.api.pagination import Page
 from app.core.text import reject_control_chars
 
 MAX_BATCH_ITEMS: Final = 200
@@ -185,7 +187,8 @@ class BatchDraftRequest(StrictModel):
 
 class BatchDraftAccepted(WireModel):
     """202 for a bulk draft: the batch and its driver job. Poll `batch_url` at most once per 3 s;
-    the run keeps going after the page closes."""
+    the run keeps going after the page closes. The driver job (`poll_url`) tracks sending only:
+    for a run with per-row state, the run's status is the batch's `items.outcome`."""
 
     batch_id: UUID
     job_id: UUID
@@ -222,9 +225,52 @@ class BatchDriverOut(WireModel):
         return values
 
 
+# ---- Week 1 v1.1 item 5: per-row state, the failed-rows report, cost (DOC:302-305) ----
+
+ITEM_STATES: Final[tuple[str, ...]] = ("queued", "drafting", "drafted", "failed", "skipped")
+"""The closed `items.counts` keys: one per `batch_items` state."""
+BatchOutcome = Literal["running", "stopped", "succeeded", "partial", "failed"]
+# no digit cap: a summed cost must never fail the read (the column is numeric(12,6) per row)
+Usd = Annotated[Decimal, Field(ge=0, allow_inf_nan=False)]
+ErrorCodeText = Annotated[str, Field(pattern=r"^[A-Z][A-Z0-9_]{1,63}$")]
+
+
+class BatchItemsOut(WireModel):
+    """A bulk draft run's rows (runs accepted since Week 1 v1.1; null for an older batch).
+
+    `counts` holds every row state: `queued` (not sent yet, or waiting for its retry), `drafting`,
+    `drafted`, `failed` and `skipped` (an archived style, a listing that needs no draft, and so
+    on: the driver's `skipped` says why). `needs_attention` is the failed rows, the ones
+    `failed_items_url` lists. `outcome` is the run's status, read from its rows (the driver job
+    tracks sending only): `running`, `stopped` (rows the daily budget or the AI pause left
+    unsent, in `counts.queued`; retry sends them), `succeeded`, `partial` (some rows failed) or
+    `failed` (every row failed). `cost_usd` is the AI cost of every try of every row (from
+    `agent_runs`), `cost_usd_per_drafted` that cost over the drafted rows (null with none)."""
+
+    counts: dict[str, int]
+    needs_attention: Annotated[int, Field(ge=0)]
+    outcome: BatchOutcome
+    cost_usd: Usd
+    cost_usd_per_drafted: Usd | None = None
+    failed_items_url: NonBlankStr
+    failed_items_csv_url: NonBlankStr
+    retry_url: NonBlankStr
+
+    @field_validator("counts")
+    @classmethod
+    def _counts(cls, values: dict[str, int]) -> dict[str, int]:
+        _closed_counts(values, ITEM_STATES, all_keys=True)
+        return values
+
+    @field_serializer("cost_usd", "cost_usd_per_drafted", when_used="json")
+    def _usd(self, value: Decimal | None) -> str | None:
+        return None if value is None else str(value)
+
+
 class BatchEnvelope(WireModel):
     """A batch and its jobs by state (`GET /batches/{batch_id}`). `driver` is the bulk draft
-    driver, null for a batch without one."""
+    driver, null for a batch without one. `items` is the run's per-row state, null for a batch
+    made before per-row state (its counts are the jobs' only)."""
 
     batch_id: UUID
     kind: Literal["generate", "regenerate", "approve", "reject", "publish", "status_refresh"]
@@ -232,6 +278,7 @@ class BatchEnvelope(WireModel):
     import_id: UUID | None = None
     counts_by_state: dict[str, int]
     driver: BatchDriverOut | None = None
+    items: BatchItemsOut | None = None
     created_at: datetime
 
     @field_validator("counts_by_state")
@@ -239,3 +286,31 @@ class BatchEnvelope(WireModel):
     def _counts(cls, values: dict[str, int]) -> dict[str, int]:
         _closed_counts(values, COUNT_STATES, all_keys=True)
         return values
+
+
+class FailedItemOut(WireModel):
+    """One failed row of a bulk draft run: why it failed (`reason`, fixed text per
+    `error_code`), what to do (`next_step`), whether the failure was temporary (`retryable`: it
+    was retried up to 3 times first), its tries and its AI cost."""
+
+    item_id: UUID
+    position: Annotated[int, Field(ge=0, le=MAX_DRAFT_ITEMS - 1)]
+    product_id: UUID
+    sku: str | None = None
+    marketplace: Marketplace
+    listing_id: UUID | None = None
+    error_code: ErrorCodeText
+    retryable: bool
+    reason: Annotated[str, Field(min_length=1, max_length=1000)]
+    next_step: Annotated[str, Field(min_length=1, max_length=1000)]
+    attempts: Annotated[int, Field(ge=0)]
+    cost_usd: Usd
+    finished_at: datetime | None = None
+
+    @field_serializer("cost_usd", when_used="json")
+    def _usd(self, value: Decimal) -> str:
+        return str(value)
+
+
+class FailedItemPage(Page[FailedItemOut]):
+    pass

@@ -18,7 +18,8 @@
       `INVALID_STATUS_TRANSITION` (B6), raised so the transaction, the key included, rolls back;
    6. the `generate` batch (`item_count` = the eligible items at request time) and its driver
       job (`bulk_import` on `import_draft`, `entity_id` = the batch). The payload names the
-      batch, the marketplaces and the import or the selection, never an item list.
+      batch, the marketplaces and the import or the selection, never an item list, and carries
+      the `rows` marker (Week 1 item 5: the driver keeps per-row state in `batch_items`).
 3. 202 with the batch, the job and the two poll URLs.
 
 The driver reclassifies every item under its listing lock when it sends it (B4), so the count
@@ -44,6 +45,7 @@ from app.repositories.jobs import DRAFT_ENTITY, EnqueueSpec
 from app.repositories.products import ProductFacts
 from app.repositories.uow import TenantUnitOfWork, repositories_on
 from app.services.bulk_draft.items import DraftItem, classify, expand
+from app.services.bulk_draft.rows import ROWS_MARKER, ROWS_VERSION
 from app.services.idempotency import idempotent
 
 log = get_logger(__name__)
@@ -106,7 +108,12 @@ async def _start_run(
             entity_type=DRAFT_ENTITY,
             entity_id=batch.id,
             created_by=principal.user_id,
-            payload={"op": DRAFT_OP, "batch_id": str(batch.id), **payload},
+            payload={
+                "op": DRAFT_OP,
+                "batch_id": str(batch.id),
+                ROWS_MARKER: ROWS_VERSION,
+                **payload,
+            },
         )
     )
     log.info(

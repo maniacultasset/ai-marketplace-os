@@ -16,7 +16,7 @@ import pytest
 from app.db.guard import TENANT_INFO_KEY
 from app.db.models.ops import JobRun
 from app.repositories.batches import BatchRepository
-from app.repositories.budget import RESERVING_KINDS, global_unstarted
+from app.repositories.budget import DRAFTING_KINDS, RESERVING_KINDS, global_unstarted
 from app.repositories.jobs import JobRunRepository
 from app.repositories.listings import ListingRepository
 from app.repositories.products import ProductRepository
@@ -121,15 +121,18 @@ async def test_batch_counts_split_waiting_from_queued() -> None:
     assert "waiting" in params.values()
 
 
-async def test_unstarted_counts_every_reserving_kind_unstarted() -> None:
+async def test_unstarted_counts_every_drafting_kind_unstarted() -> None:
+    """Week 1 item 7: a brand's unstarted count is its drafting kinds; a queued scan draws on
+    the scan budget, so it never shrinks the bulk draft allowance."""
     session = _Session()
     await JobRunRepository(session, TENANT).count_unstarted_reserving()  # type: ignore[arg-type]
     text, params = _sql(session.executed[0])
     assert "started_at IS NULL" in text
     assert "GROUP BY job_runs.kind, job_runs.entity_type" in text
-    assert set(RESERVING_KINDS) <= {
-        v for p in params.values() for v in (p if isinstance(p, list) else [p])
-    }
+    bound = {v for p in params.values() for v in (p if isinstance(p, list) else [p])}
+    assert set(DRAFTING_KINDS) <= bound
+    assert "health_scan" not in bound
+    assert set(RESERVING_KINDS) - set(DRAFTING_KINDS) == {"health_scan"}
 
 
 async def test_global_unstarted_is_counts_only() -> None:

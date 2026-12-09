@@ -2518,7 +2518,10 @@ Inbox mirror, v2-3; `SET NULL (listing_issue_id)` when that row goes), `created_
   `scan`, entity `health_scan` = the pre-drawn scan id, `listing_id` set only for a draft target).
   A target's live scan, and the tenant's live-scan backlog (at most 200), are read from `job_runs`
   (`queued|running`), never from `health_scans`; the tenant's scan spend (records of its
-  `health_scan` jobs plus their open reservations) gates the request.
+  `health_scan` jobs plus their open reservations) gates the request. Week 1 item 7: that scan
+  spend is the brand's own budget, apart from drafting; `BudgetRepository.tenant_state` (the
+  drafting cap) leaves out `health_scan` reservations and the runs of `health_scan` jobs (a run
+  with no job still counts), with `RESERVING_KINDS` and the 0042 index predicate unchanged.
 - *Finishing.* The job's outcome inserts the one row in the wrapper's fenced terminal transaction:
   `succeeded` with its results and issues, `unavailable`, or `failed`. A job that ended another
   way (cancelled, reaped, timed out) gets its `failed` row from the `health_scan` terminal hook,

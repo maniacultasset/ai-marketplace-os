@@ -73,6 +73,7 @@ from app.api.v1.schemas.batches import (
     BatchDraftAccepted,
     BatchEnvelope,
     BatchResult,
+    FailedItemPage,
 )
 from app.api.v1.schemas.brand import BrandDocumentPage
 from app.api.v1.schemas.brand_profile import BrandProfileOut
@@ -114,6 +115,7 @@ from app.api.v1.schemas.issues import IssueOut, IssuePage
 from app.api.v1.schemas.listing_health import (
     AdoptOut,
     HealthFixAcceptedOut,
+    HealthFixHistoryOut,
     HealthFixOut,
     HealthFixPage,
     HealthScanBatchOut,
@@ -404,6 +406,23 @@ REDIRECTS: Final[Mapping[str, tuple[str, str, str]]] = MappingProxyType(
 )
 
 
+# Week 1 item 5: an op answering a file, not JSON (`response_model` None, status 200): its media
+# type, description and example body.
+FILE_RESPONSES: Final[Mapping[str, tuple[str, str, str]]] = MappingProxyType(
+    {
+        "batches_failed_items_csv": (
+            "text/csv",
+            "The failed rows as CSV (UTF-8, CRLF; a cell starting like a formula gets a `'`).",
+            "position,sku,product_id,marketplace,error_code,retryable,reason,next_step,attempts,"
+            "cost_usd,listing_id\r\n"
+            "7,KURTA-07,0b1c2d3e-0000-4000-8000-0000000000a7,amazon,GENERATION_FAILED,false,"
+            "Kuinn could not write a listing from this product's data.,"
+            '"Check the product\'s facts and photos, then retry it.",1,0.004100,\r\n',
+        ),
+    }
+)
+
+
 def success_response(op: Operation) -> dict[int | str, dict[str, Any]]:
     """The 2xx/3xx entry: the op's success example, or the redirect `Location` / 204 text."""
     if op.op_id in REDIRECTS:
@@ -418,6 +437,14 @@ def success_response(op: Operation) -> dict[int | str, dict[str, Any]]:
                         "example": example,
                     }
                 },
+            }
+        }
+    if op.op_id in FILE_RESPONSES:
+        media_type, description, example = FILE_RESPONSES[op.op_id]
+        return {
+            op.status: {
+                "description": description,
+                "content": {media_type: {"schema": {"type": "string"}, "example": example}},
             }
         }
     if op.response_model is None:
@@ -1135,6 +1162,14 @@ _ROWS: Final[tuple[Operation, ...]] = (
               "listing_health", "Fixes, newest first", "v2-5",
               query=("listing_id", "state", "limit", "cursor"), extra_codes=_501,
               action=A.TENANT_READ),
+    # Week 1 v1.1 (M5-02): the full fix history (DOC 2.13), tenant-scoped
+    Operation("listing_health_fix_history", "GET", "/listing-health/fixes/{fix_id}/history", 200,
+              HealthFixHistoryOut, "listing_health", "One fix's history, oldest first", "v2-5",
+              path_id="fix_id", extra_codes=_501, action=A.TENANT_READ),
+    Operation("listing_health_listing_fix_history", "GET",
+              "/listing-health/listings/{listing_id}/fix-history", 200, HealthFixHistoryOut,
+              "listing_health", "A listing's fix history, oldest first", "v2-5",
+              path_id="listing_id", extra_codes=_501, action=A.TENANT_READ),
     # ---- V2 (v2-2): bulk listing; 501 while the V2 switch is off for the caller's tenant ----
     # B15: one XLSX parse per tenant at a time (429); nothing is stored, so not idempotent
     Operation("imports_sheet_read", "POST", "/imports/sheet-read", 200, SheetRead, "imports",
@@ -1158,6 +1193,22 @@ _ROWS: Final[tuple[Operation, ...]] = (
     Operation("batches_get", "GET", "/batches/{batch_id}", 200, BatchEnvelope, "batches",
               "A batch and its jobs by state", "v2-2", path_id="batch_id", action=A.TENANT_READ,
               extra_codes=_501),
+    # Week 1 v1.1 item 5 (DOC:302-305): the partial-failure report and "retry failed only"
+    Operation("batches_failed_items", "GET", "/batches/{batch_id}/failed-items", 200,
+              FailedItemPage, "batches",
+              "A bulk draft run's failed rows, each with its reason and next step", "w1-bulk",
+              path_id="batch_id", query=("limit", "cursor"), action=A.TENANT_READ,
+              extra_codes=_501),
+    Operation("batches_failed_items_csv", "GET", "/batches/{batch_id}/failed-items.csv", 200,
+              None, "batches", "A bulk draft run's failed rows as a CSV download", "w1-bulk",
+              path_id="batch_id", action=A.TENANT_READ, extra_codes=_501),
+    # one live run per tenant (429 RATE_LIMITED) beside the SI10 admission; nothing to retry,
+    # or a batch from before per-row state, is 409 INVALID_STATUS_TRANSITION
+    Operation("batches_retry_failed", "POST", "/batches/{batch_id}/retry-failed", 202,
+              BatchDraftAccepted, "batches",
+              "Send a bulk draft run's failed rows again, and only those", "w1-bulk",
+              path_id="batch_id", idempotency=True, conflict_code=E.INVALID_STATUS_TRANSITION,
+              action=A.LISTING_GENERATE, extra_codes=_BULK_DRAFT),
 )  # fmt: skip
 
 OPS: Final[Mapping[str, Operation]] = MappingProxyType({op.op_id: op for op in _ROWS})

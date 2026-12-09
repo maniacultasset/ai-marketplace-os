@@ -101,6 +101,17 @@ async def test_one_code_one_proposal_and_its_records(
         "SELECT tenant_id, agent_name, trigger FROM agent_runs WHERE job_id = %s", [job_id]
     ).fetchall()
     assert runs == [(gen_world.tenant("acme"), "correction", "correct")]
+    # 0046 cost tags: creation, the listing's marketplace and its product's SKU
+    listing = gen_world.conn.execute(
+        "SELECT l.marketplace, p.sku FROM listing_issues i JOIN listings l ON l.id = i.listing_id"
+        " JOIN products p ON p.id = l.product_id WHERE i.id = %s",
+        [issue],
+    ).fetchone()
+    assert listing is not None
+    tags = gen_world.conn.execute(
+        "SELECT marketplace, feature, sku FROM agent_runs WHERE job_id = %s", [job_id]
+    ).fetchall()
+    assert [tuple(t) for t in tags] == [(listing[0], "creation", listing[1])]
     reserved = gen_world.conn.execute(
         "SELECT cost_reserved_usd FROM job_runs WHERE id = %s", [job_id]
     ).fetchone()

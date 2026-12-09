@@ -8,7 +8,9 @@
    runs), anything else is a duplicate or stale delivery and is dropped.
 4. Run the body under `asyncio.timeout(policy.timeout_s)` with no transaction open.
 5. One short terminal transaction: the body's `persist` (S18: after a fenced `FOR UPDATE` of the
-   claimed attempt, so a reaped attempt never writes), the outcome, then the kind's terminal hook.
+   claimed attempt, so a reaped attempt never writes), the outcome, the body's `after` (a write
+   that needs this job no longer live, e.g. a follow-up job of the same kind on the listing,
+   which `ux_job_runs_live` refuses while this one is `running`), then the kind's terminal hook.
    Every write is fenced on `status = 'running' AND attempt = <claimed>`; 0 rows (the lease was
    reaped and a newer attempt owns the row) logs `job.stale_write_dropped` and writes nothing else.
    The outcome's `zero_reservation` zeroes the budget reservation in the same UPDATE (K2).
@@ -384,6 +386,8 @@ async def _finish(
             if job is None:
                 log.warning("job.stale_write_dropped", job_run_id=str(job_id), attempt=attempt)
                 return False
+            if outcome is not None and outcome.after is not None:
+                await outcome.after(repositories_on(session, tenant))
             await run_terminal_hook(session, job, outcome)
         log.info("job.finished", job_run_id=str(job_id), status=status, attempt=attempt)
         return True

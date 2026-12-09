@@ -99,7 +99,7 @@ async def test_a_later_published_edit_closes_the_fix_as_superseded_at_the_next_s
     # (the edited title leaves the stub report nothing a fix writes, so it ends at step 7)
     open_fixes = (
         "SELECT count(*) FROM optimization_versions WHERE listing_id = %s"
-        " AND state IN ('proposed', 'approved', 'published')"
+        " AND state IN ('proposed', 'validated', 'approved', 'published')"
     )
     assert pub.scalar(open_fixes, [made.listing_id]) == 0
     scan_id = await _scan_listing(api, pub, made.listing_id)

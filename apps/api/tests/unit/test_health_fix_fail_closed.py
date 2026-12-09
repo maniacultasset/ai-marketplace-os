@@ -16,9 +16,10 @@ from typing import Any
 
 import pytest
 from app.services import pipeline_deps
+from app.services.listing_health import fix_checks as fc
 from app.services.listing_health import report_fields as rf
+from app.workers import fix_market, health_seam
 from app.workers import health_fix_job as job
-from app.workers import health_seam
 from app.workers.errors import JobFailed
 from app.workers.registry import JobContext
 from mkos_schemas.codes import ErrorCode
@@ -61,7 +62,8 @@ def seams(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
     """The re-score's pure helpers stubbed; `state["answer"]` is what the evaluator does."""
     state: dict[str, Any] = {"answer": None, "trusted": True, "stored": 0}
     report = types.SimpleNamespace(name="report")
-    monkeypatch.setattr(job, "build_draft_health_listing", lambda *_a, **_k: (object(), object()))
+    health = types.SimpleNamespace(category_pack_version=None)  # the score keeps the pack
+    monkeypatch.setattr(job, "build_draft_health_listing", lambda *_a, **_k: (health, object()))
     monkeypatch.setattr(job, "draft_findings", lambda *_a, **_k: types.SimpleNamespace(findings=[]))
     monkeypatch.setattr(job, "EvaluateRequest", lambda **kw: types.SimpleNamespace(**kw))
     monkeypatch.setattr(job, "input_digest", lambda _r: b"d" * 32)
@@ -136,6 +138,17 @@ async def test_a_trusted_score_is_returned(seams: dict[str, Any]) -> None:
     assert score.report is seams["report"] and score.target.reason == "fix_verify"
 
 
+async def test_a_trusted_score_keeps_the_request_pack_version(
+    seams: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """0046: the re-score carries the request's category pack version to its stored scan."""
+    health = types.SimpleNamespace(category_pack_version=4)
+    monkeypatch.setattr(job, "build_draft_health_listing", lambda *_a, **_k: (health, object()))
+    seams["answer"] = seams["report"]
+    score = await _rescore(_loaded())
+    assert score.pack_version == 4
+
+
 async def test_an_unscored_fix_never_reaches_persist(
     seams: dict[str, Any], monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -143,12 +156,12 @@ async def test_an_unscored_fix_never_reaches_persist(
     `make_persist`, so no version, after-scan or `set_after` is written."""
     loaded = types.SimpleNamespace(
         **vars(_loaded()),
-        base=object(),
+        base=types.SimpleNamespace(version=1),  # the base version number (the dry run sends +1)
         base_version_id=uuid.uuid4(),
         locked=(),
         product={},
         report=object(),
-        rules=object(),
+        rules=types.SimpleNamespace(template_id=None),
         family=(object(), object()),
         rejections=(),
     )
@@ -160,7 +173,16 @@ async def test_an_unscored_fix_never_reaches_persist(
         return None
 
     async def propose(*_a: Any) -> Any:
-        return types.SimpleNamespace(changes=[types.SimpleNamespace(field_path="content.title")])
+        result = types.SimpleNamespace(changes=[types.SimpleNamespace(field_path="content.title")])
+        return job._Proposal(result, Decimal("0"))  # type: ignore[arg-type]
+
+    async def market(*_a: Any) -> Any:
+        return fc.passed("marketplace")
+
+    recorded: list[Any] = []
+
+    async def record(*args: Any) -> None:
+        recorded.append(args[3])
 
     def no_persist(*_a: Any) -> Any:
         raise AssertionError("an unscored fix reached persist")
@@ -172,15 +194,27 @@ async def test_an_unscored_fix_never_reaches_persist(
     monkeypatch.setattr(rf, "checks_version", lambda _r: "v1")
     monkeypatch.setattr(job, "_reserve", nothing)
     monkeypatch.setattr(job, "_propose", propose)
-    monkeypatch.setattr(job, "apply_changes", lambda *_a: object())
+    monkeypatch.setattr(job, "apply_changes", lambda *_a: types.SimpleNamespace(model_dump=dict))
     monkeypatch.setattr(job, "changed_paths", lambda *_a: ("content.title",))
     monkeypatch.setattr(job, "for_rules", lambda _p: {})
     monkeypatch.setattr(job, "recheck", lambda *_a, **_k: types.SimpleNamespace(blocking=[]))
     monkeypatch.setattr(job, "make_persist", no_persist)
+    monkeypatch.setattr(job, "deterministic", lambda *_a: fc.passed("deterministic"))
+    monkeypatch.setattr(fix_market, "marketplace_validate", market)
+    monkeypatch.setattr(job, "_record_failed", record)
     seams["answer"] = None
     with pytest.raises(JobFailed) as caught:
         await job.run_health_fix(_ctx())
     _assert_unscored(caught.value)
+    # one round only (no retry), recorded as a failed validation with the re-score unavailable
+    [round_] = recorded
+    assert not round_.validation.passed and round_.final
+    assert [c.outcome for c in round_.validation.checks] == [
+        "passed",
+        "passed",
+        "unavailable",
+        "not_run",
+    ]
 
 
 async def test_no_checks_fails_before_the_reservation_and_the_proposal(

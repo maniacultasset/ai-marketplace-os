@@ -143,6 +143,82 @@ _FIX: Final[dict[str, Any]] = {
     "published_at": None,
     "verified_at": None,
 }
+_FIX_EVENT: Final[dict[str, Any]] = {
+    "fix_id": FIX,
+    "listing_id": LISTING,
+    "from_state": None,
+    "to_state": None,
+    "round": None,
+    "prior_status": None,
+    "prior_status_reason": None,
+    "prior_approved_version_id": None,
+    "issue_keys": [],
+    "target_fields": [],
+    "version_id": None,
+    "passed": None,
+    "checks": [],
+    "changed_paths": [],
+    "reason_code": None,
+    "note": None,
+    "cost_usd": "0",
+    "actor_user_id": None,
+    "job_run_id": JOB,
+    "created_at": T0,
+}
+_FIX_HISTORY: Final[dict[str, Any]] = {
+    "listing_id": LISTING,
+    "fix_id": FIX,
+    "events": [
+        {
+            **_FIX_EVENT,
+            "id": "0b1c2d3e-0000-4000-8000-000000001911",
+            "seq": 1,
+            "kind": "state",
+            "to_state": "proposed",
+            "actor_user_id": USER,
+        },
+        {
+            **_FIX_EVENT,
+            "id": "0b1c2d3e-0000-4000-8000-000000001912",
+            "seq": 2,
+            "kind": "request",
+            "prior_status": "published",
+            "prior_approved_version_id": VERSION,
+            "issue_keys": ["t03:title_missing_fit"],
+            "target_fields": ["content.title"],
+            "actor_user_id": USER,
+        },
+        {
+            **_FIX_EVENT,
+            "id": "0b1c2d3e-0000-4000-8000-000000001913",
+            "seq": 3,
+            "kind": "validation",
+            "round": 1,
+            "passed": False,
+            "checks": [
+                {"check": "deterministic", "outcome": "passed", "reasons": []},
+                {
+                    "check": "marketplace",
+                    "outcome": "not_validated",
+                    "reasons": [
+                        "This marketplace has no validation dry run; the version is not"
+                        " marketplace-validated."
+                    ],
+                },
+                {
+                    "check": "rescore",
+                    "outcome": "failed",
+                    "reasons": [
+                        "t03:title_missing_fit: the fix did not resolve or improve the issue."
+                    ],
+                },
+                {"check": "regression", "outcome": "not_run", "reasons": []},
+            ],
+            "cost_usd": "0.0021",
+        },
+    ],
+    "truncated": False,
+}
 _PAGE_END: Final = {"next_cursor": None, "has_more": False, "limit": 50}
 
 _MEMBERSHIPS: Final = [{"tenant_id": TENANT, "tenant_name": "Fabrica", "role": "owner"}]
@@ -837,6 +913,9 @@ _DRAFT_ACCEPTED: Final = {
     "poll_url": "/api/v1/jobs/0b1c2d3e-0000-4000-8000-0000000000b2",
     "batch_url": "/api/v1/batches/0b1c2d3e-0000-4000-8000-0000000000b1",
 }
+
+_BATCH_URL: Final = _DRAFT_ACCEPTED["batch_url"]
+_RETRY_JOB: Final = "0b1c2d3e-0000-4000-8000-0000000000b4"
 
 SUCCESS_EXAMPLES: Final[Mapping[str, Any]] = MappingProxyType(
     {
@@ -1935,6 +2014,8 @@ SUCCESS_EXAMPLES: Final[Mapping[str, Any]] = MappingProxyType(
         },
         "listing_health_fixes_get": _FIX,
         "listing_health_fixes_list": {"data": [_FIX], "page": _PAGE_END},
+        "listing_health_fix_history": _FIX_HISTORY,
+        "listing_health_listing_fix_history": _FIX_HISTORY,
         # v2-2: bulk listing
         "imports_draft": _DRAFT_ACCEPTED,
         "listings_generate_batch": {**_DRAFT_ACCEPTED, "item_count": 2},
@@ -1961,7 +2042,66 @@ SUCCESS_EXAMPLES: Final[Mapping[str, Any]] = MappingProxyType(
                 "not_sent": 0,
                 "stopped_reason": None,
             },
+            "items": {
+                "counts": {
+                    "queued": 0,
+                    "drafting": 0,
+                    "drafted": 177,
+                    "failed": 20,
+                    "skipped": 3,
+                },
+                "needs_attention": 20,
+                "outcome": "partial",
+                "cost_usd": "0.912000",
+                "cost_usd_per_drafted": "0.005153",
+                "failed_items_url": f"{_BATCH_URL}/failed-items",
+                "failed_items_csv_url": f"{_BATCH_URL}/failed-items.csv",
+                "retry_url": f"{_BATCH_URL}/retry-failed",
+            },
             "created_at": "2026-12-05T09:00:00Z",
+        },
+        # Week 1 v1.1 item 5: the partial-failure report and "retry failed only"
+        "batches_failed_items": {
+            "data": [
+                {
+                    "item_id": "0b1c2d3e-0000-4000-8000-0000000000c7",
+                    "position": 7,
+                    "product_id": "0b1c2d3e-0000-4000-8000-0000000000a7",
+                    "sku": "KURTA-07",
+                    "marketplace": "amazon",
+                    "listing_id": "0b1c2d3e-0000-4000-8000-0000000000d7",
+                    "error_code": "GENERATION_FAILED",
+                    "retryable": False,
+                    "reason": "Kuinn could not write a listing from this product's data.",
+                    "next_step": "Check the product's facts and photos, then retry it.",
+                    "attempts": 1,
+                    "cost_usd": "0.004100",
+                    "finished_at": "2026-12-05T09:04:00Z",
+                },
+                {
+                    "item_id": "0b1c2d3e-0000-4000-8000-0000000000c9",
+                    "position": 9,
+                    "product_id": "0b1c2d3e-0000-4000-8000-0000000000a9",
+                    "sku": "KURTA-09",
+                    "marketplace": "amazon",
+                    "listing_id": "0b1c2d3e-0000-4000-8000-0000000000d9",
+                    "error_code": "MODEL_UNAVAILABLE",
+                    "retryable": True,
+                    "reason": "The AI service was busy or down on every try.",
+                    "next_step": "Retry it; the problem was temporary.",
+                    "attempts": 4,
+                    "cost_usd": "0.000000",
+                    "finished_at": "2026-12-05T09:31:00Z",
+                },
+            ],
+            "page": _PAGE_END,
+        },
+        "batches_failed_items_csv": None,
+        "batches_retry_failed": {
+            **_DRAFT_ACCEPTED,
+            "job_id": _RETRY_JOB,
+            "item_count": 20,
+            "poll_url": f"/api/v1/jobs/{_RETRY_JOB}",
         },
         "imports_sheet_read": {
             "sheets": ["Products", "Sizes"],

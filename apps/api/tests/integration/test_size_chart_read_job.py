@@ -113,6 +113,11 @@ async def test_stub_read_stores_the_normalised_chart(
     assert seen[0].image.image_id == image and seen[0].category == "tshirts"
     runs = _runs(images_db.conn, job)
     assert len(runs) == 1 and runs[0]["tenant_id"] == tenant and runs[0]["product_id"] == p
+    # 0046 cost tags: creation, no one marketplace, the product's SKU
+    sku = images_db.conn.execute("SELECT sku FROM products WHERE id = %s", [p]).fetchone()
+    assert sku is not None
+    tags = (runs[0]["marketplace"], runs[0]["feature"], runs[0]["sku"])
+    assert tags == (None, "creation", sku[0])
     assert _reserved(images_db.conn, job) == 0
     assert _snapshot(images_db.conn, p) == before  # never a fact, provenance or listing
 

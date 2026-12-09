@@ -9,6 +9,8 @@
   reservation as it is (a timeout or crash stays counted, DATABASE.md:998). SI11: when that job
   was a resolution fix (`mode` `auto_fix` or `ai_field`), its still-open refusals then go to the
   human lanes (`resolution.run.hand_over`), so the listing never stalls with nobody told.
+  Week 1 item 5: a bulk draft generation (`batch_id` set) then ends its `batch_items` row
+  (`bulk_draft.hooks.on_row_terminal`: a savepoint that never raises; a no-op without a batch).
   B19: then, after every end, the tenant's oldest waiting generation takes the freed slot
   (`generation_backlog.promote_on_terminal`: a try of the generate lock, in a savepoint).
 - `on_generate_requeue(session, old, new)`: refused (CP5). A dead-lettered generation's listing is
@@ -24,6 +26,7 @@ from app.core.logging import get_logger
 from app.db.models.ops import JobRun
 from app.repositories.jobs import NotEligibleError
 from app.repositories.listings import JobActor, ListingRepository
+from app.services.bulk_draft.hooks import on_row_terminal
 from app.services.generation_backlog import promote_on_terminal
 from app.workers.registry import Outcome
 
@@ -36,6 +39,7 @@ async def on_generate_terminal(session: Any, job: JobRun, outcome: Outcome | Non
     del outcome  # S13 `Hook`: branch on the final status only
     await _fail_listing(session, job)
     await _reject_fix(session, job)
+    await on_row_terminal(session, job)
     await promote_on_terminal(session, job)
 
 

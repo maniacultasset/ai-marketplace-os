@@ -6,7 +6,11 @@ and the AI credit admission and pause (SI10 D4, D5).
    the floor, refuses at once as `BudgetRefused("credit", reason)`, before any lock or write;
 1. `pg_advisory_xact_lock(hashtext('budget:' || tenant_id))`, then the `budget:global` lock;
    always in this order, so two claims never deadlock;
-2. the tenant's spend plus reservations of today (UTC) plus `amount` against its cap;
+2. the tenant's spend plus reservations of today (UTC) plus `amount` against its cap (its
+   drafting day, `tenant_state`); a scan (`health_scan=`) is checked against the brand's own
+   scan budget instead (`health_scan_refusal`: its scan spend against
+   `HEALTH_SCAN_TENANT_DAILY_BUDGET_USD`, or the brand's cap override when lower), never the
+   drafting cap (Week 1 item 7);
 3. every tenant's spend plus reservations plus `amount` against `LLM_DAILY_BUDGET_USD`, read in a
    separate read-only `platform_scope()` session B opened and closed while A holds both locks (B
    cannot share A, CANON-ADDENDUM.md:181); each earlier claim committed before it released the
@@ -50,6 +54,7 @@ from app.core.model_prices import is_usable_openai_key
 from app.db.session import platform_scope, unit_of_work
 from app.repositories.ai_credit import AiCreditRepository
 from app.repositories.budget import (
+    ZERO,
     BudgetRepository,
     BudgetState,
     global_health_scan_spend,
@@ -99,8 +104,14 @@ PHOTO_READ_RESERVATION_USD: Final = Decimal("0.02")
 # detail, about USD 0.001). It counts toward the brand and platform daily caps.
 PHOTO_MATCH_RESERVATION_USD: Final = Decimal("0.01")
 # V2 (v2-3 T12, D17): one listing-health judge call (well under a cent on the stub's budget); it
-# counts toward the scan caps (HEALTH_SCAN_*) and the brand and platform daily caps.
+# counts toward the scan caps (HEALTH_SCAN_*) and the platform daily cap, never the brand's
+# drafting cap (Week 1 item 7: a scan has its own per-brand budget).
 HEALTH_SCAN_RESERVATION_USD: Final = Decimal("0.005")
+# Week 1 item 7 (M4-02 Done-when, M4 gate): the listings one brand's fresh scan day must fit,
+# HEALTH_SCAN_TENANT_DAILY_BUDGET_USD >= SCAN_BATCH_FIT x HEALTH_SCAN_RESERVATION_USD (a unit
+# test pins it). Today 100 x 0.005 = 0.50 exactly: no headroom if a scan costs more than its
+# reservation, so re-derive the cap from the engine's real per-scan cost before the gate run.
+SCAN_BATCH_FIT: Final = 100
 ImageScope = Literal["image_tenant", "image_global"]
 ScanScope = Literal["scan_tenant", "scan_global"]
 Scope = Literal[
@@ -243,6 +254,24 @@ async def image_edit_refusal(
     return None
 
 
+async def scan_admission(tenant_id: UUID, now: datetime, *, amount: Decimal) -> Refusal | None:
+    """The API pre-check of a scan request (Week 1 item 7): the AI credit row, then the platform
+    cap for `amount` (every target's reservation). Never the brand's drafting cap: a scan has its
+    own per-brand budget, which `request_scans` checks under its lock and the claim re-checks
+    (`health_scan_refusal`). Nothing is written."""
+    at = now
+    async with unit_of_work(tenant_id) as session:
+        credit = await AiCreditRepository(session).read()
+    reason = credit_refusal(credit, at)
+    if reason is not None:
+        return reason
+    async with platform_scope() as platform:
+        everyone = await global_state(platform, _day(at), cap=platform_cap())
+    if everyone.used + amount > everyone.cap:
+        return "global"
+    return None
+
+
 @dataclass(frozen=True, slots=True)
 class HealthScanLimits:
     """v2-3 T12 (D17): the scan budget, USD per UTC day: one tenant's and the platform's."""
@@ -275,14 +304,22 @@ async def health_scan_refusal(
 ) -> ScanScope | None:
     """The scan caps, in the caller's tenant transaction under the budget locks: the tenant's
     scan spend (records of its `health_scan` jobs plus their open reservations) plus `amount`
-    against its scan cap, then the platform's against the platform scan cap."""
-    own = await BudgetRepository(session, tenant_id).health_scan_spend(day)
-    if own + amount > limits.tenant_daily_usd:
+    against its scan cap (the brand's cap override when that is lower: an override of 0 stops
+    scans too), then the platform's against the platform scan cap."""
+    budget = BudgetRepository(session, tenant_id)
+    own = await budget.health_scan_spend(day)
+    if own + amount > await budget.scan_cap(limits.tenant_daily_usd):
         return "scan_tenant"
     spent = platform_spent if platform_spent is not None else await platform_scan_spend(day)
     if spent + amount > limits.platform_daily_usd:
         return "scan_global"
     return None
+
+
+def outside_drafting_cap(amount: Decimal) -> BudgetState:
+    """The brand-side state of a spend the drafting cap does not govern (a scan): it always has
+    room for `amount`, so `admission_refusal` can only answer the credit or platform rule."""
+    return BudgetState(spent=ZERO, reserved=ZERO, cap=amount)
 
 
 async def lock_budget(session: Any, tenant_id: UUID) -> None:
@@ -304,8 +341,9 @@ async def reserve(
 ) -> bool:
     """Reserve `amount` for the claimed attempt; False when the fence no longer holds. With
     `image_edit` (SI7), the D21 limits are checked first, under the same locks; with
-    `health_scan` (v2-3 T12), the scan caps likewise (a scan also counts toward the tenant and
-    platform caps)."""
+    `health_scan` (v2-3 T12), the scan caps likewise. A scan is admitted against its own
+    per-brand scan budget instead of the brand's drafting cap (Week 1 item 7; `tenant_state`
+    leaves scans out), and still against the platform cap."""
     at = now or datetime.now(UTC)
     day = _day(at)
     async with unit_of_work(tenant_id) as session:
@@ -340,7 +378,12 @@ async def reserve(
                     tenant_id=str(tenant_id),
                 )
                 raise BudgetRefused(scan_refused)
-        own = await budget.tenant_state(day, default_cap=tenant_default_cap())
+        if health_scan is None:
+            own = await budget.tenant_state(day, default_cap=tenant_default_cap())
+        else:
+            # the scan budget above stands in for the brand's drafting cap: only the platform
+            # rule below applies to a scan
+            own = outside_drafting_cap(amount)
         if admission_refusal(credit, own, None, amount=amount, now=at) == "tenant":
             log.info("budget.refused", scope="tenant", job_id=str(job_id), tenant_id=str(tenant_id))
             raise BudgetRefused("tenant")

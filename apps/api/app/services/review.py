@@ -477,7 +477,14 @@ async def _reject_one(ctx: _Ctx, listing: Any, item: ReviewItem) -> ItemOutcome:
         regeneration_job_id=job_id,
         request_id=current_request_id(),
     )
-    await on_fix_rejected(uow, listing.id, item.version_id)  # v2-5 T22
+    await on_fix_rejected(  # v2-5 T22; DOC 2.15: the reason is kept as fix feedback
+        uow,
+        listing.id,
+        item.version_id,
+        reason_code=item.reason_code,
+        note=item.feedback,
+        user_id=ctx.principal.user_id,
+    )
     if job_id is None:
         moved = await uow.listings.move(
             listing, to="blocked", event="reject", reason=REJECTED, actor=actor

@@ -7,13 +7,19 @@ requester its maker) with an after-scan, the listing waits in review; a second m
 (the fix `approved`), the requester cannot (`MAKER_CHECKER_VIOLATION`); a second request while a
 fix is open is 409 `LISTING_BUSY`; a stale scan 409 `STALE_VERSION`; an unknown issue key 422;
 a replay answers the stored body; 401/403/404/501 as the matrix says.
-`GET /listing-health/fixes/{fix_id}`: the fix with its scores; another tenant's fix is 404."""
+`GET /listing-health/fixes/{fix_id}`: the fix with its scores; another tenant's fix is 404.
+Week 1 v1.1 (DOC 2.13): a fix on a listing that is `validated` (as `generated` leaves it) is
+deferred: the listing stays as it is while the check job runs the four safety checks; a pass
+hands the fix to its apply job (`run_fix` runs both), which drafts the version and moves the fix
+`validated`. `GET .../fixes/{fix_id}/history` and `GET .../listings/{listing_id}/fix-history`
+read the fix events."""
 
 from __future__ import annotations
 
 import types
 import uuid
 from collections.abc import Iterator
+from decimal import ROUND_HALF_UP, Decimal
 from typing import Any
 
 import httpx
@@ -21,7 +27,7 @@ import pytest
 
 from .conftest import LOCAL_HOSTS
 from .generation_support import CATEGORY, GenWorld, gen_world
-from .health_support import enqueue_scan, seed_defs, switch
+from .health_support import enqueue_scan, fix_events, run_fix, seed_defs, switch
 from .jobs_support import bad_token
 from .review_support import Made, generated, item, only_item, post_approve, run_job
 
@@ -109,10 +115,61 @@ def _assert_rescored(world: GenWorld, listing: uuid.UUID, fix_id: str) -> None:
     assert [tuple(s) for s in scans] == [(row["after_scan"], row["after"])]
 
 
+def _dec(value: Any, places: str) -> Decimal | None:
+    """A report number as its numeric column stores it (PostgreSQL rounds half away from zero)."""
+    if value is None:
+        return None
+    return Decimal(str(value)).quantize(Decimal(places), rounding=ROUND_HALF_UP)
+
+
+def _assert_fix_tags(world: GenWorld, listing: uuid.UUID, job: uuid.UUID) -> None:
+    """0046 (lane 1b): the fix's records (its proposal and its re-score) are `fix`, with the
+    listing's marketplace and its product's SKU, and no `product_id`."""
+    market, sku = _one(
+        world,
+        "SELECT l.marketplace, p.sku FROM listings l JOIN products p ON p.id = l.product_id"
+        " AND p.tenant_id = l.tenant_id WHERE l.id = %s",
+        [listing],
+    )
+    tags = world.conn.execute(
+        "SELECT DISTINCT marketplace, feature, sku, product_id FROM agent_runs"
+        " WHERE job_id = %s AND run_reason = 'health_fix'",
+        [job],
+    ).fetchall()
+    assert [tuple(t) for t in tags] == [(market, "fix", sku, None)]
+
+
+def _rescore_summary(world: GenWorld, scan_id: uuid.UUID) -> dict[str, Any]:
+    """0046 (lane 1b): the re-score's summary columns, checked against its own report."""
+    cur = world.conn.execute(
+        "SELECT content_band, compliance_score, compliance_state, compliance_coverage,"
+        " category_pack_version, report FROM health_scans WHERE id = %s",
+        [scan_id],
+    )
+    found = cur.fetchone()
+    assert found is not None
+    row = dict(zip([d.name for d in cur.description or ()], found, strict=True))
+    report = row["report"]
+    section = report["compliance_status"]
+    assert row["content_band"] == report["content_quality"]["band"]
+    assert row["compliance_state"] == section["state"]
+    assert row["compliance_coverage"] == _dec(section["coverage"], "0.0001")
+    assert row["compliance_score"] == _dec(section.get("score"), "0.01")
+    return row
+
+
 def _fixes(world: GenWorld, listing: uuid.UUID) -> int:
     return int(
         world.scalar("SELECT count(*) FROM optimization_versions WHERE listing_id = %s", [listing])
     )
+
+
+def _history(fix_id: Any) -> str:
+    return f"/api/v1/listing-health/fixes/{fix_id}/history"
+
+
+def _listing_history(listing_id: Any) -> str:
+    return f"/api/v1/listing-health/listings/{listing_id}/fix-history"
 
 
 def _job_of(world: GenWorld, listing: uuid.UUID) -> uuid.UUID:
@@ -144,11 +201,15 @@ def clean_title(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(fix_seam, "call_propose_fix", clean)
 
 
-async def test_a_blocking_item_on_the_fix_blocks_it(
+async def test_a_fix_that_fails_its_checks_three_times_is_dropped_and_moves_nothing(
     api: httpx.AsyncClient, gen_world: GenWorld, demo_defs: str, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """D15: a rewrite that states an unsupported claim on the changed title (the golden report's
-    suggested title says "Organic") blocks the version."""
+    """DOC 2.13 (D15 before it): a rewrite that states an unsupported claim on the changed title
+    (the golden report's suggested title says "Organic") fails the deterministic check in every
+    round. After `MAX_FIX_ROUNDS` the fix is dropped with "couldn't fix this safely" and why; the
+    deferred listing keeps its status, reason, approval and current version, no version is
+    drafted, and every round's model spend stays metered."""
+    from app.services.listing_health.fix_checks import MAX_FIX_ROUNDS, UNSAFE
     from app.workers import fix_seam
     from mkos_pipeline.fix import propose_fix
 
@@ -162,12 +223,34 @@ async def test_a_blocking_item_on_the_fix_blocks_it(
 
     monkeypatch.setattr(fix_seam, "call_propose_fix", claim)
     made, scan_id = await _scanned(gen_world)
+    before = gen_world.listing(made.listing_id)
+    versions = gen_world.count("listing_versions", "listing_id = %s", [made.listing_id])
     response = await _fix(api, gen_world, scan_id)
     assert response.status_code == 202, response.text
-    await run_job(_job_of(gen_world, made.listing_id))
-    listing = gen_world.listing(made.listing_id)
-    assert (listing["status"], listing["status_reason"]) == ("blocked", "corrections_exhausted")
-    _assert_rescored(gen_world, made.listing_id, response.json()["fix"]["id"])
+    fix_id = response.json()["fix"]["id"]
+    job = _job_of(gen_world, made.listing_id)
+    assert await run_fix(gen_world, job) is None  # no hand-over
+    status, code, message = _one(
+        gen_world,
+        "SELECT status, error_code, error_report_json->'errors'->0->>'message'"
+        " FROM job_runs WHERE id = %s",
+        [job],
+    )
+    assert (status, code) == ("failed", "GENERATION_FAILED")
+    assert message.startswith(f"{UNSAFE}: content.title")
+    assert _fix_row(gen_world, fix_id)["state"] == "rejected"
+    after = gen_world.listing(made.listing_id)
+    for column in ("status", "status_reason", "approved_version_id", "current_version_id"):
+        assert after[column] == before[column], column
+    assert gen_world.count("listing_versions", "listing_id = %s", [made.listing_id]) == versions
+    rounds = [e for e in fix_events(gen_world, fix_id) if e["kind"] == "validation"]
+    assert [e["round"] for e in rounds] == list(range(1, MAX_FIX_ROUNDS + 1))
+    assert all(e["passed"] is False and e["version_id"] is None for e in rounds)
+    assert all(e["validation"]["checks"][0]["outcome"] == "failed" for e in rounds)
+    runs = gen_world.scalar(
+        "SELECT count(*) FROM agent_runs WHERE job_id = %s AND run_reason = 'health_fix'", [job]
+    )
+    assert runs >= MAX_FIX_ROUNDS  # a dropped fix's spend stays metered
 
 
 @pytest.mark.endpoint("listing_health_scans_fix", case="success")
@@ -183,14 +266,31 @@ async def test_fix_drafts_a_version_a_second_member_approves(
     assert fix["state"] == "proposed" and fix["before_version_id"] == str(made.version_id)
     skipped = {s["issue_key"]: s["reason"] for s in body["skipped"]}
     assert skipped.get("k01:main_keyword_bullets") == "below_threshold"  # a low issue, unnamed
-    assert gen_world.listing(made.listing_id)["status"] == "generating"
+    before = gen_world.listing(made.listing_id)
+    # deferred (`generated` leaves it validated): nothing moves before the checks pass
+    assert before["status"] in ("validated", "needs_review")
     job = _job_of(gen_world, made.listing_id)
     assert fix["job_id"] == str(job)
-    await run_job(job)
-    status, code = _one(gen_world, "SELECT status, error_code FROM job_runs WHERE id = %s", [job])
-    assert (status, code) == ("succeeded", None)
+    apply = await run_fix(gen_world, job)
+    assert apply is not None
+    for ran in (job, apply):
+        status, code = _one(
+            gen_world, "SELECT status, error_code FROM job_runs WHERE id = %s", [ran]
+        )
+        assert (status, code) == ("succeeded", None)
     row = _fix_row(gen_world, fix["id"])
-    assert row["state"] == "proposed" and row["after"] is not None
+    assert row["state"] == "validated" and row["after"] is not None
+    assert gen_world.scalar(
+        "SELECT validated_at FROM optimization_versions WHERE id = %s", [fix["id"]]
+    )
+    events = fix_events(gen_world, fix["id"])
+    [request] = [e for e in events if e["kind"] == "request"]
+    assert request["prior_status"] == before["status"]
+    assert request["prior_approved_version_id"] == before["approved_version_id"]
+    passes = [e for e in events if e["kind"] == "validation" and e["passed"]]
+    assert [e["version_id"] for e in passes] == [None, row["after"]]  # check job, apply job
+    assert passes[1]["reason_code"] == "fix_applied"
+    assert [e["to_state"] for e in events if e["kind"] == "state"] == ["proposed", "validated"]
     _assert_rescored(gen_world, made.listing_id, fix["id"])
     listing = gen_world.listing(made.listing_id)
     assert listing["current_version_id"] == row["after"]
@@ -207,6 +307,9 @@ async def test_fix_drafts_a_version_a_second_member_approves(
         "SELECT count(*) FROM agent_runs WHERE job_id = %s AND run_reason = 'health_fix'", [job]
     )
     assert runs >= 1
+    _assert_fix_tags(gen_world, made.listing_id, job)
+    # no category pack is released yet: the re-score's request carries none
+    assert _rescore_summary(gen_world, row["after_scan"])["category_pack_version"] is None
     got = await api.get(f"/api/v1/listing-health/fixes/{fix['id']}", headers=_read(gen_world))
     assert got.status_code == 200, got.text
     view = got.json()
@@ -224,10 +327,34 @@ async def test_fix_drafts_a_version_a_second_member_approves(
     mine = Made(made.listing_id, row["after"], job)
     own = only_item(await post_approve(api, gen_world, OWNER, [item(mine)]))
     assert own["error"]["error_code"] == "MAKER_CHECKER_VIOLATION"
-    assert _fix_row(gen_world, fix["id"])["state"] == "proposed"
+    assert _fix_row(gen_world, fix["id"])["state"] == "validated"
     approved = only_item(await post_approve(api, gen_world, REVIEWER, [item(mine)]))
     assert approved["http_status"] == 200, approved
     assert _fix_row(gen_world, fix["id"])["state"] == "approved"
+
+
+async def test_a_fix_rescore_stores_its_request_pack_version(
+    api: httpx.AsyncClient, gen_world: GenWorld, demo_defs: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """0046 (lane 1b): the re-score's scan row stores the category pack version its request
+    carried (made to send 2 here; the builder sends none until a pack is released)."""
+    from app.services.listing_health.builder import build_draft_health_listing as real
+    from app.workers import health_fix_job
+
+    def packed(*args: Any, **kwargs: Any) -> Any:
+        health, ref = real(*args, **kwargs)
+        return health.model_copy(update={"category_pack_version": 2}), ref
+
+    monkeypatch.setattr(health_fix_job, "build_draft_health_listing", packed)
+    made, scan_id = await _scanned(gen_world)
+    response = await _fix(api, gen_world, scan_id)
+    assert response.status_code == 202, response.text
+    job = _job_of(gen_world, made.listing_id)
+    assert await run_fix(gen_world, job) is not None  # the check hands over, the apply drafts
+    row = _fix_row(gen_world, response.json()["fix"]["id"])
+    assert row["after_scan"] is not None
+    assert _rescore_summary(gen_world, row["after_scan"])["category_pack_version"] == 2
+    _assert_fix_tags(gen_world, made.listing_id, job)
 
 
 async def test_a_second_fix_while_one_is_open_is_busy(
@@ -250,6 +377,7 @@ async def test_a_failed_fix_job_rejects_the_fix_and_frees_the_listing(
 
     monkeypatch.setattr(fix_seam, "call_propose_fix", gone)
     made, scan_id = await _scanned(gen_world)
+    before = gen_world.listing(made.listing_id)
     fix = (await _fix(api, gen_world, scan_id)).json()["fix"]
     job = _job_of(gen_world, made.listing_id)
     await run_job(job)
@@ -263,7 +391,10 @@ async def test_a_failed_fix_job_rejects_the_fix_and_frees_the_listing(
         "after_scan": None,
         "before": made.version_id,
     }
-    assert gen_world.listing(made.listing_id)["status"] == "failed"
+    # DOC 2.13: a failed fix never moves a deferred listing (no `failed/generation_failed`)
+    after = gen_world.listing(made.listing_id)
+    for column in ("status", "status_reason", "approved_version_id", "current_version_id"):
+        assert after[column] == before[column], column
 
 
 @pytest.mark.parametrize("cause", ["unavailable", "failed", "untrusted"])
@@ -368,15 +499,22 @@ async def test_admin_cannot_request_a_fix(api: httpx.AsyncClient, gen_world: Gen
 
 @pytest.mark.endpoint("listing_health_scans_fix", case="not_found")
 @pytest.mark.endpoint("listing_health_fixes_get", case="not_found")
+@pytest.mark.endpoint("listing_health_fix_history", case="not_found")
+@pytest.mark.endpoint("listing_health_listing_fix_history", case="not_found")
 async def test_unknown_ids_are_404(api: httpx.AsyncClient, gen_world: GenWorld) -> None:
     assert (await _fix(api, gen_world, uuid.uuid4())).status_code == 404
     got = await api.get(f"/api/v1/listing-health/fixes/{uuid.uuid4()}", headers=_read(gen_world))
     assert got.status_code == 404
+    for url in (_history(uuid.uuid4()), _listing_history(uuid.uuid4())):
+        got = await api.get(url, headers=_read(gen_world))
+        assert got.status_code == 404, url
 
 
 @pytest.mark.endpoint("listing_health_scans_fix", case="wrong_tenant")
 @pytest.mark.endpoint("listing_health_fixes_get", case="wrong_tenant")
 @pytest.mark.endpoint("listing_health_fixes_list", case="wrong_tenant")
+@pytest.mark.endpoint("listing_health_fix_history", case="wrong_tenant")
+@pytest.mark.endpoint("listing_health_listing_fix_history", case="wrong_tenant")
 async def test_another_tenants_scan_and_fix_are_404(
     api: httpx.AsyncClient, gen_world: GenWorld, demo_defs: str
 ) -> None:
@@ -388,6 +526,9 @@ async def test_another_tenants_scan_and_fix_are_404(
         f"/api/v1/listing-health/fixes/{fix['id']}", headers=_read(gen_world, bharat)
     )
     assert got.status_code == 404
+    for url in (_history(fix["id"]), _listing_history(_made.listing_id)):
+        assert (await api.get(url, headers=_read(gen_world))).status_code == 200, url
+        assert (await api.get(url, headers=_read(gen_world, bharat))).status_code == 404, url
     listed = await api.get(LIST, headers=_read(gen_world, bharat))
     assert listed.status_code == 200 and fix["id"] not in {d["id"] for d in listed.json()["data"]}
 
@@ -395,6 +536,8 @@ async def test_another_tenants_scan_and_fix_are_404(
 @pytest.mark.endpoint("listing_health_scans_fix", case="missing_auth")
 @pytest.mark.endpoint("listing_health_fixes_get", case="missing_auth")
 @pytest.mark.endpoint("listing_health_fixes_list", case="missing_auth")
+@pytest.mark.endpoint("listing_health_fix_history", case="missing_auth")
+@pytest.mark.endpoint("listing_health_listing_fix_history", case="missing_auth")
 async def test_missing_auth(api: httpx.AsyncClient) -> None:
     response = await api.post(
         f"/api/v1/listing-health/scans/{uuid.uuid4()}/fix", headers={"Idempotency-Key": "k-1"}
@@ -402,6 +545,8 @@ async def test_missing_auth(api: httpx.AsyncClient) -> None:
     assert response.status_code == 401
     assert (await api.get(f"/api/v1/listing-health/fixes/{uuid.uuid4()}")).status_code == 401
     assert (await api.get(LIST)).status_code == 401
+    assert (await api.get(_history(uuid.uuid4()))).status_code == 401
+    assert (await api.get(_listing_history(uuid.uuid4()))).status_code == 401
 
 
 @pytest.mark.endpoint("listing_health_scans_fix", case="invalid_token", variant="expired")
@@ -413,6 +558,16 @@ async def test_missing_auth(api: httpx.AsyncClient) -> None:
 @pytest.mark.endpoint("listing_health_fixes_list", case="invalid_token", variant="expired")
 @pytest.mark.endpoint("listing_health_fixes_list", case="invalid_token", variant="bad_signature")
 @pytest.mark.endpoint("listing_health_fixes_list", case="invalid_token", variant="wrong_typ")
+@pytest.mark.endpoint("listing_health_fix_history", case="invalid_token", variant="expired")
+@pytest.mark.endpoint("listing_health_fix_history", case="invalid_token", variant="bad_signature")
+@pytest.mark.endpoint("listing_health_fix_history", case="invalid_token", variant="wrong_typ")
+@pytest.mark.endpoint("listing_health_listing_fix_history", case="invalid_token", variant="expired")
+@pytest.mark.endpoint(
+    "listing_health_listing_fix_history", case="invalid_token", variant="bad_signature"
+)
+@pytest.mark.endpoint(
+    "listing_health_listing_fix_history", case="invalid_token", variant="wrong_typ"
+)
 @pytest.mark.parametrize("variant", ["expired", "bad_signature", "wrong_typ"])
 async def test_invalid_token(api: httpx.AsyncClient, gen_world: GenWorld, variant: str) -> None:
     shim = types.SimpleNamespace(world=gen_world, tenant=gen_world.tenant)
@@ -425,12 +580,18 @@ async def test_invalid_token(api: httpx.AsyncClient, gen_world: GenWorld, varian
     got = await api.get(f"/api/v1/listing-health/fixes/{uuid.uuid4()}", headers=headers)
     assert got.status_code == 401
     assert (await api.get(LIST, headers=headers)).status_code == 401
+    assert (await api.get(_history(uuid.uuid4()), headers=headers)).status_code == 401
+    assert (await api.get(_listing_history(uuid.uuid4()), headers=headers)).status_code == 401
 
 
 @pytest.mark.endpoint("listing_health_fixes_get", case="validation")
+@pytest.mark.endpoint("listing_health_fix_history", case="validation")
+@pytest.mark.endpoint("listing_health_listing_fix_history", case="validation")
 async def test_bad_fix_id_is_422(api: httpx.AsyncClient, gen_world: GenWorld) -> None:
     got = await api.get("/api/v1/listing-health/fixes/not-a-uuid", headers=_read(gen_world))
     assert got.status_code == 422
+    for url in (_history("not-a-uuid"), _listing_history("not-a-uuid")):
+        assert (await api.get(url, headers=_read(gen_world))).status_code == 422, url
 
 
 @pytest.mark.parametrize(("value", "pilot"), [("off", ""), ("pilot", "")])
@@ -458,12 +619,16 @@ async def test_an_edit_supersedes_a_drafted_fix(
 
     made, scan_id = await _scanned(gen_world)
     fix = (await _fix(api, gen_world, scan_id)).json()["fix"]
-    await run_job(_job_of(gen_world, made.listing_id))
+    await run_fix(gen_world, _job_of(gen_world, made.listing_id))
     drafted = _fix_row(gen_world, fix["id"])["after"]
     assert drafted is not None
     await edited(api, gen_world, Made(made.listing_id, drafted, made.job_id))
     assert _fix_row(gen_world, fix["id"])["state"] == "rejected"
     assert _fixes(gen_world, made.listing_id) == 1
+    # DOC 2.15: the seller's edit of the fix in review is kept in the fix's history
+    [edit] = [e for e in fix_events(gen_world, fix["id"]) if e["kind"] == "seller_edit"]
+    current = gen_world.listing(made.listing_id)["current_version_id"]
+    assert edit["version_id"] == current and edit["changed_paths"]
 
 
 async def test_switch_off_before_the_job_drafts_nothing(
@@ -645,7 +810,7 @@ async def test_fix_list_reads_a_page_in_a_fixed_number_of_queries(
     for _ in range(2):
         _made, scan_id = await _scanned(gen_world)
         fix = (await _fix(api, gen_world, scan_id)).json()["fix"]
-        await run_job(uuid.UUID(fix["job_id"]))
+        await run_fix(gen_world, uuid.UUID(fix["job_id"]))
     counts = []
     for limit in (1, 2):
         async with tenant_uow(gen_world.tenant("acme")) as uow:
@@ -658,7 +823,7 @@ async def test_fix_list_reads_a_page_in_a_fixed_number_of_queries(
             event.listen(sync, "before_cursor_execute", count)
             try:
                 rows, _more = await list_fixes(
-                    uow, listing_id=None, state="proposed", after=None, limit=limit
+                    uow, listing_id=None, state="validated", after=None, limit=limit
                 )
             finally:
                 event.remove(sync, "before_cursor_execute", count)
@@ -672,3 +837,71 @@ async def test_fix_list_switch_off_is_501(
 ) -> None:
     switch(monkeypatch, "off")
     assert (await api.get(LIST, headers=_read(gen_world))).status_code == 501
+
+
+# ---- Week 1 v1.1 (DOC 2.13, 2.15, M5-02): the fix history ----
+
+
+@pytest.mark.endpoint("listing_health_fix_history", case="success")
+@pytest.mark.endpoint("listing_health_listing_fix_history", case="success")
+async def test_the_fix_history_reads_every_event_oldest_first(
+    api: httpx.AsyncClient, gen_world: GenWorld, demo_defs: str
+) -> None:
+    """A drafted fix's history: the state moves (written by the log triggers), the request with
+    the listing's status and approval at request time, the passing round (its four checks; the
+    stub marketplace has no dry run, so `not_validated`) and, after a reviewer's reject, the
+    feedback row with the reason code and words. The listing's history holds the same events."""
+    made, scan_id = await _scanned(gen_world)
+    fix = (await _fix(api, gen_world, scan_id)).json()["fix"]
+    await run_fix(gen_world, uuid.UUID(fix["job_id"]))
+    drafted = _fix_row(gen_world, fix["id"])["after"]
+    mine = Made(made.listing_id, drafted, made.job_id)
+    rejected = only_item(
+        await post_approve(
+            api,
+            gen_world,
+            REVIEWER,
+            [item(mine, "reject", reason_code="poor_quality", feedback="  Too salesy.  ")],
+        )
+    )
+    assert rejected["http_status"] == 200, rejected
+    got = await api.get(_history(fix["id"]), headers=_read(gen_world))
+    assert got.status_code == 200, got.text
+    body = got.json()
+    assert body["fix_id"] == fix["id"] and body["listing_id"] == str(made.listing_id)
+    events = body["events"]
+    assert [e["seq"] for e in events] == sorted(e["seq"] for e in events)
+    kinds = [e["kind"] for e in events]
+    assert {"state", "request", "validation", "feedback"} <= set(kinds)
+    assert [e["to_state"] for e in events if e["kind"] == "state"] == [
+        "proposed",
+        "validated",
+        "rejected",
+    ]
+    [request] = [e for e in events if e["kind"] == "request"]
+    assert request["prior_status"] in ("validated", "needs_review")
+    assert FIX_KEY in request["issue_keys"]
+    passed = [e for e in events if e["kind"] == "validation" and e["passed"]]
+    assert passed and [c["check"] for c in passed[0]["checks"]] == [
+        "deterministic",
+        "marketplace",
+        "rescore",
+        "regression",
+    ]
+    assert passed[0]["checks"][1]["outcome"] == "not_validated"
+    [feedback] = [e for e in events if e["kind"] == "feedback"]
+    assert feedback["reason_code"] == "poor_quality" and feedback["note"] == "Too salesy."
+    assert feedback["version_id"] == str(drafted)
+    assert "changes" not in passed[0] and "report" not in passed[0]  # content stays out
+    listing = await api.get(_listing_history(made.listing_id), headers=_read(gen_world))
+    assert listing.status_code == 200, listing.text
+    assert listing.json()["fix_id"] is None and listing.json()["truncated"] is False
+    assert [e["id"] for e in listing.json()["events"]] == [e["id"] for e in events]
+
+
+async def test_the_fix_history_switch_off_is_501(
+    api: httpx.AsyncClient, gen_world: GenWorld, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    switch(monkeypatch, "off")
+    for url in (_history(uuid.uuid4()), _listing_history(uuid.uuid4())):
+        assert (await api.get(url, headers=_read(gen_world))).status_code == 501, url

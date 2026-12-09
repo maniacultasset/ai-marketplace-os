@@ -45,6 +45,9 @@ class Outcome:
     persist: Persist | None = None
     zero_reservation: bool = False
     error: ErrorReport | None = None
+    # runs in the same terminal transaction after the terminal write (the job no longer live),
+    # before the kind's terminal hook; a raise rolls back `persist` and the write with it
+    after: Persist | None = None
 
     def __post_init__(self) -> None:
         if self.status not in ("succeeded", "partial"):

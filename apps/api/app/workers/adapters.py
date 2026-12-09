@@ -20,12 +20,18 @@ workers`): S21's publish job calls it, after approval (invariant 1).
   is `FlipkartAdapter` over `FlipkartClient` with `mkt:flipkart:<account>:<op>` buckets and the
   caller's raw-body sink (S22 T22: the publish job's ledger keeps Flipkart's bodies too). The
   seller is the one the account's token was issued for (Flipkart names it in the token reply).
+- `lane="scan"` (V2 Week 1 item 7): a listing-health scan's session counts its calls in the
+  scan lane's own buckets (`mkt:<marketplace>:<account>:scan:<op>`, `SCAN_RATES`), so scans and
+  the sync lane share the marketplace quota without taking each other's calls; the scan lane
+  only has read operations, so any write through it is refused before it is sent. A marketplace
+  with no scan lane (Flipkart) is refused with `MarketplaceDisabled` (`NOT_IMPLEMENTED`) right
+  after the account checks, nothing unsealed or sent.
 """
 
 from __future__ import annotations
 
 import uuid
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from typing import Final
 
 import httpx
@@ -58,10 +64,11 @@ from app.adapters.oauth.http import make_transport
 from app.core.config import Settings, get_settings
 from app.core.flags import marketplace_enabled, not_enabled_report
 from app.repositories.uow import tenant_uow
-from app.workers.outbound_limiter import PgOutboundLimiter
+from app.workers.outbound_limiter import SCAN_LANE, Lane, PgOutboundLimiter, scan_rates
 from app.workers.token_refresh import REFRESH_MARGIN, refresh_account
 
 ENTITY: Final = "marketplace_account"
+NO_SCAN_LANE_MESSAGE: Final = "Scanning live listings on this marketplace is not supported yet."
 
 
 class AccountNotFound(LookupError):  # noqa: N818 - the plan's name (S20 T15)
@@ -151,8 +158,10 @@ async def open_adapter(
     *,
     transport: httpx.AsyncBaseTransport | None = None,
     sink: RawResponseSink | None = None,
+    lane: Lane = "sync",
 ) -> MarketplaceAdapter:
-    """`sink` (S21 CP12) keeps every raw marketplace body for the submission ledger."""
+    """`sink` (S21 CP12) keeps every raw marketplace body for the submission ledger; `lane`
+    picks the limiter buckets (module docstring)."""
     settings = get_settings()
     async with tenant_uow(tenant_id) as uow:
         account = await uow.marketplace_accounts.active_by_id(account_id)
@@ -164,6 +173,10 @@ async def open_adapter(
     failure = _failure_for(account.marketplace)
     if account.status != "active":
         raise AuthExpired(failure(ErrorCode.AUTH_EXPIRED, "The account must reconnect."))
+    if lane == SCAN_LANE and not scan_rates(account.marketplace):
+        raise MarketplaceDisabled(
+            not_enabled_report(account.marketplace, message=NO_SCAN_LANE_MESSAGE)
+        )
     if account.marketplace == "flipkart":
         return _flipkart(settings, tenant_id, account_id, rows, transport, sink)
     problems = spapi_endpoint_errors(
@@ -180,12 +193,22 @@ async def open_adapter(
         marketplace_id=settings.amazon_marketplace_id,
         seller_id=account.seller_id,
         tokens=WorkerTokenSource(tenant_id, account_id),
-        limiter=PgOutboundLimiter("amazon", account_id, rates=amazon_constants.RATES),
+        limiter=_limiter("amazon", account_id, amazon_constants.RATES, lane),
         transport=transport or make_transport(),
     )
     return AmazonAdapter(
         client, ErrorMapper(rows), sink, marketplace_id=settings.amazon_marketplace_id
     )
+
+
+def _limiter(
+    marketplace: str, account_id: uuid.UUID, sync_rates: Mapping[str, int], lane: Lane
+) -> PgOutboundLimiter:
+    if lane == SCAN_LANE:
+        return PgOutboundLimiter(
+            marketplace, account_id, rates=scan_rates(marketplace), lane=SCAN_LANE
+        )
+    return PgOutboundLimiter(marketplace, account_id, rates=sync_rates)
 
 
 def _failure_for(marketplace: str) -> Callable[[ErrorCode, str], ErrorReport]:

@@ -181,7 +181,9 @@ async def test_iso_question_and_trail_writes_refuse_other_tenant_ids(
     _drop_fiber(monkeypatch, [True])
     a_listing = await _generate(world, "operator@acme.test", None)
     a_task = world.scalar(
-        "SELECT human_task_id FROM listing_issues WHERE listing_id = %s", [a_listing]
+        "SELECT human_task_id FROM listing_issues WHERE listing_id = %s"
+        " AND human_task_id IS NOT NULL LIMIT 1",
+        [a_listing],
     )
     assert a_task is not None
     a_product = world.product("acme", "KURTA-002")

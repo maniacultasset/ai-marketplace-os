@@ -59,6 +59,7 @@ class _Row:
     suppressed: bool = False
     issues: list[dict[str, Any]] = field(default_factory=list)
     fetched_at: datetime = FETCHED
+    normalised_errors: Any = None
 
 
 class _Counter:
@@ -134,7 +135,29 @@ def patched(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
     monkeypatch.setattr(
         inputs_module, "snapshot_schema_items", lambda m, a, s, i: list(state["items"])
     )
+    # Week 1 item 6: the seeded capability matrix (every Amazon cell usable)
+    state["capabilities"] = _seeded()
+    monkeypatch.setattr(inputs_module, "_capability_source", lambda uow: _Capabilities(state))
     return state
+
+
+SEED_CAPABILITIES = Path(__file__).resolve().parents[2] / "app/db/seed_data/marketplace_capabilities.json"  # fmt: skip
+
+
+def _seeded() -> dict[str, list[dict[str, Any]]]:
+    rows = json.loads(SEED_CAPABILITIES.read_text(encoding="utf-8"))
+    return {m["marketplace"]: m["capabilities"] for m in rows}
+
+
+class _Capabilities:
+    def __init__(self, state: dict[str, Any]) -> None:
+        self.state = state
+
+    async def current(self, marketplace: str) -> dict[str, Any]:
+        from mkos_schemas.marketplace_config import CapabilityRow
+
+        cells = self.state["capabilities"].get(marketplace, [])
+        return {c["capability"]: CapabilityRow.model_validate(c) for c in cells}
 
 
 _ANY: Any = object()
@@ -263,3 +286,115 @@ def test_rules_view_runs_the_real_engine_on_stored_content() -> None:
     )
     ok = rules_view(clean, marketplace="amazon", category=CATEGORY, rules=rules)
     assert ok is not None and not ok.blocking
+
+
+async def test_a_missing_capability_makes_its_checks_no_data(patched: dict[str, Any]) -> None:
+    """Week 1 item 6 (DOC:335): with no `read_issues` cell, C02 is not measured (no_data with
+    the matrix's reason), never scored from the stored issues; C01 still scores."""
+    patched["capabilities"] = {
+        "amazon": [c for c in _seeded()["amazon"] if c["capability"] != "read_issues"]
+    }
+    got = await _scan(_Uow(_Row(issues=[{"code": "1", "severity": "ERROR"}])), SNAPSHOT)
+    assert got is not None
+    found = _found(got)
+    assert found["C02"].result == "no_data" and found["C02"].score is None
+    assert found["C02"].evidence[0].text.startswith("Not measured: Amazon reading marketplace")
+    assert found["C01"].status == "pass"
+    assert "C02" not in got.finding_set.items
+
+
+async def test_an_empty_matrix_fails_closed(patched: dict[str, Any]) -> None:
+    from structlog.testing import capture_logs
+
+    patched["capabilities"] = {}
+    with capture_logs() as logs:
+        got = await _scan(_Uow(_Row(issues=[{"code": "1", "severity": "ERROR"}])), SNAPSHOT)
+    assert got is not None
+    found = _found(got)
+    gated = {"C01", "C02", "C04", "C05"} & set(found)
+    assert {k for k, f in found.items() if f.evidence and f.evidence[0].text.startswith("Not measured:")} == gated  # fmt: skip
+    assert gated >= {"C01", "C02", "C05"}
+    for check_id in gated:
+        assert found[check_id].result == "no_data" and found[check_id].score is None
+        assert found[check_id].evidence[0].text.startswith("Not measured: Amazon")
+    assert not gated & set(got.finding_set.items)
+    (line,) = [e for e in logs if e["event"] == "health_scan.capabilities_empty"]
+    assert line["marketplace"] == "amazon" and line["log_level"] == "warning"
+
+
+def _error(blocking: bool, text: str = "Colour is not accepted on Amazon.") -> dict[str, Any]:
+    return {"blocking": blocking, "text": text, "severity": "error" if blocking else "warning"}
+
+
+@pytest.mark.parametrize(
+    ("issues", "normalised", "status"),
+    [
+        # DOC:120, :239: C02 reads the normalised errors
+        ([], [_error(True)], "fail"),
+        ([], [_error(False)], "warn"),
+        ([{"code": "1", "severity": "WARNING"}], [_error(True)], "fail"),
+        # INFO is dropped as in V1: stored raw, never normalised, never counted
+        ([{"code": "1", "severity": "INFO"}], [], "pass"),
+        # the raw severities stay a floor (a list cut to fit its column)
+        ([{"code": "1", "severity": "ERROR"}], [], "fail"),
+        # a row from before 0046 (NULL): the raw severities alone, as before
+        ([{"code": "1", "severity": "ERROR"}], None, "fail"),
+        ([{"code": "1", "severity": "INFO"}], None, "pass"),
+        # an entry C02 cannot read blocks (fail closed)
+        ([], ["not an object"], "fail"),
+        ([], [{"blocking": "no"}], "fail"),
+    ],
+)
+async def test_c02_reads_the_normalised_errors(
+    patched: dict[str, Any], issues: list[dict[str, Any]], normalised: Any, status: str
+) -> None:
+    got = await _scan(_Uow(_Row(issues=issues, normalised_errors=normalised)), SNAPSHOT)
+    assert got is not None
+    c02 = _found(got)["C02"]
+    assert c02.result == "score" and c02.status == status
+    assert "C02" not in got.finding_set.items  # the Inbox mirror is unchanged
+
+
+async def test_c02_evidence_carries_the_normalised_texts(patched: dict[str, Any]) -> None:
+    normalised = [_error(False, "Add a size chart."), _error(True), _error(True)]
+    got = await _scan(_Uow(_Row(normalised_errors=normalised)), SNAPSHOT)
+    assert got is not None
+    texts = [e.text for e in _found(got)["C02"].evidence]
+    assert texts == [
+        "The marketplace reports an error on this listing",
+        "Colour is not accepted on Amazon.",  # blocking first, deduplicated
+        "Add a size chart.",
+    ]
+    assert all(e.source_type == "marketplace_observed" and e.fetched_at == FETCHED for e in _found(got)["C02"].evidence)  # fmt: skip
+
+
+@pytest.mark.parametrize(
+    ("value", "want"),
+    [
+        (None, None),
+        ({"blocking": False}, None),
+        ([], ()),
+        ([{"blocking": False, "text": "  x  "}], ((False, "x"),)),
+        ([{"blocking": True}], ((True, None),)),
+        ([{"text": 3}], ((True, None),)),
+        ([7], ((True, None),)),
+    ],
+)
+def test_normalised_issues_is_total(value: Any, want: Any) -> None:
+    from app.services.listing_health.findings import normalised_issues
+
+    got = normalised_issues(value)
+    assert (None if got is None else tuple((i.blocking, i.text) for i in got)) == want
+
+
+async def test_a_flipkart_snapshot_is_gated_by_its_seeded_matrix(patched: dict[str, Any]) -> None:
+    """The seeded Flipkart matrix is all unsupported: the same non-Amazon path the DB test takes
+    (`test_adapter_capabilities_db`) gives no_data with the Flipkart reason and never raises."""
+    row = _Row(marketplace="flipkart", issues=[{"code": "1", "severity": "ERROR"}])
+    got = await _scan(_Uow(row), SNAPSHOT)
+    assert got is not None
+    found = _found(got)
+    for check_id in ("C01", "C02", "C05"):
+        assert found[check_id].result == "no_data", check_id
+        assert found[check_id].evidence[0].text.startswith("Not measured: Flipkart"), check_id
+    assert "C02" not in got.finding_set.items

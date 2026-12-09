@@ -86,6 +86,8 @@ async def test_only_leftovers_are_sent_and_never_a_sample(
     (run,) = _runs(jobs_db, job)
     assert (run["agent_name"], run["trigger"]) == ("attribute", "generate")
     assert run["product_id"] is None and run["listing_id"] is None
+    # 0046 cost tags: the column map serves the bulk sheet import; no marketplace or SKU
+    assert (run["marketplace"], run["feature"], run["sku"]) == (None, "bulk", None)
 
 
 async def test_low_confidence_needs_review_and_outside_keys_are_dropped(

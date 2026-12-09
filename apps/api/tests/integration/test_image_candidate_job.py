@@ -320,6 +320,10 @@ async def test_stub_echo_on_off_white_is_ready_with_one_run(
         "image_edit/white_bg/v1",
     )
     assert run["cost_usd"] == Decimal("0.039000") and run["product_id"] == p
+    # 0046 cost tags: creation, no one marketplace, the product's SKU
+    sku = images_db.conn.execute("SELECT sku FROM products WHERE id = %s", [p]).fetchone()
+    assert sku is not None
+    assert (run["marketplace"], run["feature"], run["sku"]) == (None, "creation", sku[0])
     assert row["agent_run_id"] == run["id"] and row["cost_usd"] == Decimal("0.039000")
     assert row["fidelity_json"] is not None and row["served_provider"] == "stub"
     assert job_row(images_db.conn, job)["max_attempts"] == 1

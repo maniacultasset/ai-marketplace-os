@@ -10,12 +10,14 @@ from __future__ import annotations
 from collections.abc import Mapping
 from datetime import datetime
 from decimal import Decimal
-from typing import Any, Final
+from typing import Any, Final, get_args
 
 from mkos_schemas.agent import AgentRunRecord
 from mkos_schemas.health import (
     CheckResult,
+    ComplianceState,
     FixRequest,
+    HealthBand,
     HealthIssue,
     HealthListingRef,
     HealthReport,
@@ -28,6 +30,7 @@ __all__ = [
     "check_ids",
     "check_results",
     "checks_version",
+    "compliance_columns",
     "evidence_items",
     "fix_field",
     "fix_request_issue_keys",
@@ -52,6 +55,9 @@ __all__ = [
 
 # the report as stored and shown: the cost records stay with `agent_runs` (B4)
 STORED_EXCLUDE: Final = frozenset({"agent_runs"})
+# the 0046 CHECKs `ck_health_scans_content_band` and `ck_health_scans_compliance_state`
+CONTENT_BANDS: Final = frozenset(get_args(HealthBand))
+COMPLIANCE_STATES: Final = frozenset(get_args(ComplianceState))
 
 
 def listing_ref(report: HealthReport) -> HealthListingRef:
@@ -157,11 +163,14 @@ def readable_stored(raw: object) -> bool:
 def summary_columns(report: HealthReport) -> Mapping[str, Any]:
     """The `health_scans` summary columns a stored report fills (`add_finished` keywords).
 
-    Until the v1.1 migration adds the compliance and overall columns, `score`, `coverage` and
-    `confidence` hold Content Quality, and `band` holds `overall` (the worse of the content band
-    and the compliance state), so a compliance gate still reads `critical`."""
+    `score`, `coverage` and `confidence` hold Content Quality, and `band` holds `overall` (the
+    worse of the content band and the compliance state, so a compliance gate still reads
+    `critical`; 0046 adds no `overall` column). 0046 adds Content Quality's own band and the
+    compliance section (`compliance_columns`). `category_pack_version` is the request's, not
+    the report's: the store adds it."""
     quality = report.content_quality
     return {
+        **compliance_columns(report),
         "engine_version": report.engine_version,
         "checks_version": report.checks_version,
         "model_versions": dict(report.model_versions),
@@ -174,6 +183,43 @@ def summary_columns(report: HealthReport) -> Mapping[str, Any]:
         "data_as_of": report.data_as_of,
         "report": stored_report(report),
     }
+
+
+def compliance_columns(report: object) -> dict[str, Any]:
+    """The 0046 v1.1 summary columns: `content_band`, `compliance_score`, `compliance_state` and
+    `compliance_coverage`. A report without a part (an object of another shape) gives None for
+    it, and the compliance three are all None unless the section carries its state and
+    coverage, as `ck_health_scans_compliance` pairs them (its score may be None alone)."""
+    quality = getattr(report, "content_quality", None)
+    band = getattr(quality, "band", None)
+    section = getattr(report, "compliance_status", None)
+    state = getattr(section, "state", None)
+    coverage = getattr(section, "coverage", None)
+    paired = state in COMPLIANCE_STATES and _fraction(coverage) is not None
+    score = getattr(section, "score", None)
+    return {
+        "content_band": band if band in CONTENT_BANDS else None,
+        "compliance_score": _score(score) if paired else None,
+        "compliance_state": state if paired else None,
+        "compliance_coverage": _fraction(coverage) if paired else None,
+    }
+
+
+def _fraction(value: object) -> Decimal | None:
+    number = _decimal(value)
+    return number if number is not None and 0 <= number <= 1 else None
+
+
+def _score(value: object) -> Decimal | None:
+    number = _decimal(value)
+    return number if number is not None and 0 <= number <= 100 else None
+
+
+def _decimal(value: object) -> Decimal | None:
+    if isinstance(value, bool) or not isinstance(value, Decimal | int | float):
+        return None
+    number = Decimal(str(value)) if isinstance(value, float) else Decimal(value)
+    return number if number.is_finite() else None
 
 
 def result_columns(check_id: str, result: CheckResult) -> dict[str, Any]:

@@ -192,10 +192,15 @@ IMPLEMENTED: frozenset[str] = frozenset(
         "listing_health_scans_fix",
         "listing_health_fixes_get",
         "listing_health_fixes_list",
+        "listing_health_fix_history",  # Week 1 v1.1 (M5-02)
+        "listing_health_listing_fix_history",
         "imports_sheet_read",  # v2-2
         "imports_draft",  # v2-2
         "listings_generate_batch",  # v2-2
         "batches_get",  # v2-2
+        "batches_failed_items",  # Week 1 item 5
+        "batches_failed_items_csv",  # Week 1 item 5
+        "batches_retry_failed",  # Week 1 item 5
     }
 )
 

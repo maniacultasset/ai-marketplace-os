@@ -1,7 +1,9 @@
 """v2-3 helpers for the listing-health scan DB tests: the seed definitions of a fresh category
 (the golden `EvaluateRequest`'s dimensions and checks, as the `checks load` CLI would write them),
 a Kuinn listing with a stored live snapshot, a scan job, and the switch turned on for the worker
-and the API."""
+and the API. Week 1 item 6: `seed_defs` also makes sure every seeded capability cell of the
+marketplace is current (the `capabilities load` seed), so a snapshot scan measures what the seed
+says it can (Amazon: everything; Flipkart: nothing, so its gated checks are `no_data`)."""
 
 from __future__ import annotations
 
@@ -20,6 +22,13 @@ from mkos_schemas.enums import JobKind
 from . import factories as f
 
 FIXTURES = Path(__file__).resolve().parents[4] / "packages" / "schemas" / "fixtures"
+CAPABILITY_SEED = (
+    Path(__file__).resolve().parents[2]
+    / "app"
+    / "db"
+    / "seed_data"
+    / "marketplace_capabilities.json"
+)
 SEED: dict[str, Any] = json.loads((FIXTURES / "EvaluateRequest.json").read_text(encoding="utf-8"))
 LIVE_CONTENT = {
     "title": "Navy cotton kurta set",
@@ -30,11 +39,48 @@ LIVE_CONTENT = {
 }
 
 
+def seed_capabilities(conn: Any, marketplace: str = "amazon") -> None:
+    """The seed's capability rows of `marketplace`, as `capabilities load` writes them: each seeded
+    capability with no current row gets one (a head database may hold the seed already, and a
+    partial matrix left behind is completed, never taken as seeded)."""
+    current = {
+        row[0]
+        for row in conn.execute(
+            "SELECT capability FROM marketplace_capabilities WHERE marketplace = %s AND is_current",
+            [marketplace],
+        ).fetchall()
+    }
+    entries = json.loads(CAPABILITY_SEED.read_text(encoding="utf-8"))
+    for entry in (e for e in entries if e["marketplace"] == marketplace):
+        for cell in entry["capabilities"]:
+            if cell["capability"] in current:
+                continue
+            next_version = conn.execute(
+                "SELECT coalesce(max(version), 0) + 1 FROM marketplace_capabilities"
+                " WHERE marketplace = %s AND capability = %s",
+                [marketplace, cell["capability"]],
+            ).fetchone()
+            optional = {k: cell[k] for k in ("fields", "restrictions", "rate_limit") if cell.get(k)}
+            f.insert(
+                conn,
+                "marketplace_capabilities",
+                marketplace=marketplace,
+                capability=cell["capability"],
+                version=next_version[0],
+                access=cell["access"],
+                status=cell["status"],
+                effective_from=entry["effective_from"],
+                is_current=True,
+                **optional,
+            )
+
+
 def seed_defs(conn: Any, category: str | None = None, *, marketplace: str = "amazon") -> str:
     """The seed definitions, current, for a fresh `category` (definitions are never deleted, so
     each test takes its own), or for a named one (seeded once: a seed category such as the demo
     kurta category, which a draft scan of a generated listing needs)."""
     category = category or f"hs_{uuid.uuid4().hex[:12]}"
+    seed_capabilities(conn, marketplace)
     seeded = conn.execute(
         "SELECT 1 FROM evaluation_checks WHERE marketplace = %s AND category = %s AND is_current",
         [marketplace, category],
@@ -146,3 +192,38 @@ def switch(monkeypatch: pytest.MonkeyPatch, value: str = "on", pilot: str = "") 
     monkeypatch.setattr(fix_body, "get_settings", lambda: settings)  # v2-5: the fix job
     monkeypatch.setattr(routes, "get_settings", lambda: settings)
     return settings
+
+
+APPLY_JOB = (
+    "SELECT id FROM job_runs WHERE kind = 'listing_generate' AND status = 'queued'"
+    " AND payload_json->>'checked_event_id' IS NOT NULL"
+    " AND payload_json->>'fix_id' = (SELECT payload_json->>'fix_id' FROM job_runs WHERE id = %s)"
+)
+
+
+async def run_fix(world: Any, job_id: uuid.UUID) -> uuid.UUID | None:
+    """Run a fix's check job, then (tech-lead doc v1.1 2.13) its apply job when the check handed
+    a deferred fix over (a `validated`, `needs_review`, `approved` or `published` listing stays as
+    it is until every check passed). `world` is any test world with `scalar(query, params)`.
+    Returns the apply job's id, or None when there was none."""
+    from app.workers.tasks import register_bodies
+    from app.workers.wrapper import run_job
+
+    register_bodies()
+    await run_job(str(job_id))
+    apply: uuid.UUID | None = world.scalar(APPLY_JOB, [job_id])
+    if apply is not None:
+        await run_job(str(apply))
+    return apply
+
+
+def fix_events(world: Any, fix_id: Any) -> list[dict[str, Any]]:
+    """The fix's `fix_events` rows, oldest first (the columns the tests read)."""
+    cur = world.conn.execute(
+        "SELECT kind, from_state, to_state, round, prior_status, prior_status_reason,"
+        " prior_approved_version_id, version_id, passed, reason_code, note, changed_paths,"
+        " validation, cost_usd FROM fix_events WHERE fix_id = %s ORDER BY seq",
+        [fix_id],
+    )
+    names = [d.name for d in cur.description or ()]
+    return [dict(zip(names, row, strict=True)) for row in cur.fetchall()]

@@ -188,6 +188,10 @@ async def test_happy_path_stores_suggested_with_its_run(
     (run,) = _runs(images_db.conn, job)
     assert (run["agent_name"], run["trigger"]) == ("attribute", "vision")
     assert run["product_id"] == p and run["listing_id"] is None
+    # 0046 cost tags: creation, no one marketplace, the product's SKU
+    sku = images_db.conn.execute("SELECT sku FROM products WHERE id = %s", [p]).fetchone()
+    assert sku is not None
+    assert (run["marketplace"], run["feature"], run["sku"]) == (None, "creation", sku[0])
     assert review_tasks(images_db.conn, p) == 0
     assert _snapshot(images_db.conn, p) == before  # never the category, facts or provenance
     assert _reserved(images_db.conn, job) == 0

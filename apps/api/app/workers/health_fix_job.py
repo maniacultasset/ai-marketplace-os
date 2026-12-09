@@ -1,60 +1,104 @@
-"""The body of a listing-health fix (v2-5 T19, T20; CD1-CD3, B4, B5, D12, D15).
+"""The body of a listing-health fix (v2-5 T19, T20; CD1-CD3, B4, B5, D12; tech-lead doc v1.1
+2.13 fix safety).
 
 A `listing_generate` job with payload `HealthFixPayload` (`mode health_fix`), routed here by
-`run_listing_generate` before any reservation. In order:
+`run_listing_generate` before any reservation. Two shapes:
+
+- **the check job** (no `checked_event_id`): proposes the fix and runs the four safety checks
+  (`fix_checks`), in rounds;
+- **the apply job** (`checked_event_id` set): drafts the changes of a fix that passed, with no
+  model call (a deferred fix only, below).
+
+The check job, in order:
 
 0. **Switch**: `v2_feature_on("LISTING_HEALTH_ENABLED", <the job's tenant>)` false ->
    `GENERATION_FAILED` "Fixes are not available yet." (no reservation, no model call).
-1. **Load** (one read transaction): the job, the listing (`generating`, this job its newest
-   generate job), the fix row (`proposed`, not drafted, of this listing, built on
-   `base_version_id`), the base still valid (the current version, or under PLAN D23 the
-   published version while a rejected fix's version is current), the scan's stored report, the
-   locks, the rules, the product projection the generation context uses (`for_prompt`, so no
-   credential or contact key reaches the seam, invariant 6) and the health definitions. Any
-   mismatch -> `GENERATION_FAILED` "The listing changed. Try again." before any reservation (a
-   payload whose fix row is gone is refused the same way: the rollout guard).
+1. **Load** (one read transaction): the job, the listing, the fix row (`proposed`, not drafted,
+   of this listing, built on `base_version_id`), the base still valid, the scan's stored report,
+   the locks, the rules, the product projection (`for_prompt`, invariant 6), the health
+   definitions and the claim vocabulary of the critical facts. The listing is either
+   `generating` on this job (a `blocked` or `failed` listing: the V1 regenerate move at request)
+   or, for a **deferred** fix (`health_fix_requests.DEFERRED_STATUSES`), still exactly as the
+   fix's `request` row recorded it (status, reason, approval pointer; not paused or archived),
+   with this job its newest generate job. Any mismatch -> `GENERATION_FAILED` "The listing
+   changed. Try again." before any reservation.
 2. **Reserve** the generation amount (V1 refusals and messages).
-3. **Seam**: `fix_seam.call_propose_fix` under a timeout. Timeout -> `JOB_TIMEOUT`; raise ->
-   `INTERNAL_ERROR` (`health_fix.seam_failed`); none installed -> `GENERATION_FAILED` "Fixes
-   are not available yet.".
-4. **Trust** (`fix_trust.check_fix`): untrusted -> `GENERATION_FAILED`
-   (`health_fix.untrusted`, ids only). The run records are stamped from the job and committed
-   first in their own transaction either way (CD3, invariant 7), with run reason `health_fix`.
-5. **Merge** (`fix_apply.apply_changes`: target paths only, locks kept); a merged listing over a
-   cap is untrusted; no changed path -> `GENERATION_FAILED` "Kuinn found nothing to change."
-   (`health_fix.no_change`, B4: no version).
-6. **Re-check** with the V1 rules; the move is `needs_review`, or `blocked` only when a blocking
-   item is on a changed path (D15).
-7. **Re-score** the unsaved merged listing as a draft (v2-3's draft findings and the
-   `evaluate_listing` seam, trust `check_report`) under the same reservation (CD2). A fix
-   fails closed (tech-lead doc v1.1 2.13): an unavailable, failed or untrusted score ->
-   `GENERATION_FAILED` "Kuinn could not check this fix, so it was not saved."
-   (`health_fix.unscored`): no version, so nothing reaches approval; the base stays current and
-   the terminal hook rejects the fix.
-8. **Persist** (the wrapper's fenced terminal transaction): the V1 generation persist
-   (`regeneration` version, parent the base, `changed_paths`, maker the requester, the issue
-   sync and the move), then the after-scan row (reason `fix_verify`, no Inbox mirror) and
-   `set_after` on the fix. A replay finds the listing moved on and writes nothing.
+3. **Rounds** (at most `MAX_FIX_ROUNDS`): the seam `propose_fix` under a timeout (timeout ->
+   `JOB_TIMEOUT`, raise -> `INTERNAL_ERROR`, both keep the reservation as spend because no run
+   record came back; none installed -> `GENERATION_FAILED` "Fixes are not available yet."), its
+   run records committed first (CD3, invariant 7), then the four checks in order (DOC 2.13):
+   deterministic (trust, merge, the Rules Engine re-check on the changed paths, critical facts,
+   unbacked claims), marketplace (`fix_market.marketplace_validate`), re-score (the unsaved merged
+   draft through `evaluate_listing`, trusted by `check_report`) and regression. Every failed round
+   is one `validation` event in its own transaction (its changes, its re-score report, its
+   cost). A re-score (or a marketplace check) that cannot run ends the rounds at once: the fix
+   fails closed with "Kuinn could not check this fix, so it was not saved." Otherwise, after the
+   last round, the fix is dropped with "Kuinn couldn't fix this safely: <why>".
+4. **Passed**:
+   - listing `generating` (blocked/failed request): the persist drafts the version (the V1
+     generation persist, the after-scan, `set_after`), then the passing `validation` event of
+     that version and the fix `proposed -> validated`, all in the wrapper's fenced terminal
+     transaction;
+   - deferred: the persist re-reads the listing under its lock; unchanged since the request, it
+     writes the passing `validation` event (no version yet). Then the outcome's `after`, which
+     the wrapper runs after the terminal write in the same transaction (while this job is
+     `running`, `ux_job_runs_live` refuses a second `listing_generate` job on the listing, and
+     the `auto_fix` move needs that job queued), enqueues the apply job and moves the listing
+     `-> generating` (`auto_fix`, this job as actor; the approval is voided because a changed
+     version will need a new one). A raise there rolls the whole terminal write back, so the
+     job fails and the listing keeps its status. Changed, the fix is rejected and nothing else
+     moves.
 
-Every failure zeroes the reservation; the job's terminal hook rejects the fix (`on_fix_job_failed`).
-AI never approves or publishes: the version waits for a person under maker-checker.
+So a fix that fails never moves a deferred listing: an approved or published listing keeps its
+status, reason and approval. Its model calls stay metered: run records are kept on every path.
+
+The apply job loads the passing event, merges its changes on the base again and persists
+exactly as above (version, after-scan from the event's report, passing event bound to the
+version, `validated`). It reserves nothing and calls no model. By then the check job has already
+moved the listing to `generating`, and there is no edge back to its old status (design 0046 2.8,
+the restore, is not built), so the apply job refuses as little as it can:
+
+- it does not re-read the Listing Health switch (the check job passed it; a person still decides);
+- it re-runs the deterministic check on today's rules and facts. A check that no longer passes
+  (the rules, the critical facts or the claim vocabulary changed since the check) does not fail
+  the job: the version is drafted `blocked`, so a person sees it and nobody can approve it as it
+  is;
+- it still fails closed on what would put an unchecked version in front of a person: no passing
+  event of this fix, an event that does not merge on the base, a base that moved.
+
+What is left of the window (accepted, design 0046 2.8 removed): a worker crash, a cancel or a
+dead-letter of the apply job, a rules set that cannot be loaded, or the product gone between the
+two jobs end the apply job, and the terminal hook moves the listing `generating ->
+failed/generation_failed` like any V1 generation; the fix is rejected and its spend stays
+metered. The second passing `validation` event (bound to the version, cost 0, reason code
+`APPLIED`) repeats the check job's verdict of the same round: the guard needs a passing event of
+the after-version.
+
+Every failure ends the job; its terminal hook rejects the fix (`on_fix_job_failed`). AI never
+approves or publishes: the version waits for a person under maker-checker, and the database lets
+a checked fix reach `approved` only from `validated`.
 """
 
 from __future__ import annotations
 
 import asyncio
+import hashlib
+import json
 import uuid
-from collections.abc import Sequence
-from dataclasses import dataclass
+from collections.abc import Callable, Mapping, Sequence
+from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from decimal import Decimal
 from typing import Any, Final
 
 from mkos_schemas.agent import AgentRunRecord
 from mkos_schemas.codes import ErrorCode
-from mkos_schemas.enums import Marketplace
+from mkos_schemas.enums import JobKind, Marketplace
 from mkos_schemas.health import (
     EvaluateRequest,
+    FixChange,
+    FixCheck,
+    FixValidation,
     HealthReport,
     ProposeFixRequest,
     ProposeFixResult,
@@ -66,24 +110,31 @@ from app.core.config import get_settings
 from app.core.flags import v2_feature_on
 from app.core.logging import get_logger
 from app.core.resolved_facts import for_prompt, for_rules, listing_facts_digest
+from app.core.run_tags import FIX, RunTags
+from app.repositories.jobs import EnqueueSpec
+from app.repositories.listings import JobActor, SourceVersion
 from app.repositories.uow import TenantUnitOfWork, tenant_uow
 from app.services.ai_credit import REASON_CODE
 from app.services.budget import CREDIT_MESSAGES
 from app.services.generation_context import previous_listing
 from app.services.generation_persist import PersistPlan, Pins, make_persist
 from app.services.generation_result import BLOCKED, NEEDS_REVIEW, recheck
+from app.services.health_fix_requests import DEFERRED_STATUSES
+from app.services.listing_health import fix_checks as fc
 from app.services.listing_health import report_fields as rf
 from app.services.listing_health.builder import build_draft_health_listing
 from app.services.listing_health.findings import FindingSet, draft_findings
 from app.services.listing_health.fix_apply import apply_changes, changed_paths, content_digest
-from app.services.listing_health.fix_trust import check_fix, touches
+from app.services.listing_health.fix_routes import backed_keys, unbacked_claims
+from app.services.listing_health.fix_trust import check_fix, touches, value_at
 from app.services.listing_health.store import ScanTarget, input_digest, store_report
 from app.services.listing_health.trust import check_report, stamp_health_record
 from app.services.rules_loader import RuleLoadError, load_rules
+from app.services.run_tagging import product_sku
 from app.services.sections import covered
-from app.workers import budget, fix_seam, health_seam
+from app.workers import budget, fix_market, fix_seam, health_seam
 from app.workers.errors import JobFailed
-from app.workers.payloads import HealthFixPayload
+from app.workers.payloads import HealthFixPayload, dump
 from app.workers.registry import JobContext, Outcome
 
 log = get_logger(__name__)
@@ -97,13 +148,21 @@ UNAVAILABLE: Final = "Fixes are not available yet."
 NO_CHANGE: Final = "Kuinn found nothing to change."
 UNTRUSTED: Final = "Kuinn could not fix it."
 UNSCORED: Final = "Kuinn could not check this fix, so it was not saved."
+# the deterministic check's reasons for an answer the backend refused before any rule ran
+OFF_CONTRACT: Final = "Kuinn's rewrite did not keep to the fields and text it was asked to fix."
+OVER_CAP: Final = "Kuinn's rewrite is over a field's length or count limit."
+MAX_EVENT_JSON: Final = 900 * 1024  # a margin under the 0046 CHECKs (1 MiB)
+# the reason code of the apply job's passing event: it repeats the check job's verdict
+APPLIED: Final = "fix_applied"
 
 
-def _fail(ctx: JobContext, code: ErrorCode, message: str) -> JobFailed:
+def _fail(
+    ctx: JobContext, code: ErrorCode, message: str, *, zero_reservation: bool = True
+) -> JobFailed:
     from app.workers.generation import job_report
 
     log.info("health_fix.failed", job_run_id=str(ctx.job_run_id), code=code.value)
-    return JobFailed(job_report(code, message, ctx=ctx), zero_reservation=True)
+    return JobFailed(job_report(code, message, ctx=ctx), zero_reservation=zero_reservation)
 
 
 @dataclass(frozen=True)
@@ -120,6 +179,12 @@ class _Loaded:
     defs: Any
     created_by: uuid.UUID
     started: datetime
+    # 0046: the cost tags of every record this fix stores (its proposal and its re-score)
+    tags: RunTags
+    deferred: bool = False
+    critical: frozenset[str] = frozenset()
+    vocabulary: Mapping[str, tuple[str, ...]] = field(default_factory=dict)
+    backed: frozenset[str] = frozenset()
 
 
 async def _base_ok(uow: TenantUnitOfWork, listing: Any, base_id: uuid.UUID) -> bool:
@@ -139,6 +204,37 @@ def move_for(blocking_fields: Sequence[str], paths: Sequence[str]) -> Any:
     return BLOCKED if any(touches(f, paths) for f in blocking_fields) else NEEDS_REVIEW
 
 
+def drifted(listing: Any, request: Any) -> bool:
+    """A deferred fix's listing is no longer as its `request` row recorded it (or may not be
+    fixed now): any change of status, reason or approval pointer, a pause or an archive."""
+    return (
+        listing.status not in DEFERRED_STATUSES
+        or listing.status != request.prior_status
+        or listing.status_reason != request.prior_status_reason
+        or listing.approved_version_id != request.prior_approved_version_id
+        or listing.paused_at is not None
+        or listing.archived_at is not None
+    )
+
+
+async def _claim_parts(
+    uow: TenantUnitOfWork, listing: Any
+) -> tuple[frozenset[str], dict[str, tuple[str, ...]], frozenset[str]]:
+    """The critical fact keys, their claim vocabulary (the template's allowed values) and the keys
+    the product backs: `health_fix_requests._claims`'s inputs, for the deterministic check."""
+    critical = frozenset(await uow.product_facts.critical_keys())
+    current = await uow.templates.current(listing.marketplace, listing.category)
+    if current is None or not critical:
+        return critical, {}, frozenset()
+    specs = current.template.specs
+    vocabulary = {
+        key: tuple(specs[key].allowed_values or ()) for key in sorted(critical) if key in specs
+    }
+    facts = await uow.product_facts.resolve(listing.product_id)
+    backed = frozenset() if facts is None else frozenset(backed_keys(for_rules(facts)))
+    return critical, vocabulary, backed
+
+
 async def _load(ctx: JobContext, payload: HealthFixPayload) -> _Loaded:
     tenant, job_id = ctx.tenant_id, ctx.job_run_id
     async with tenant_uow(tenant) as uow:
@@ -147,13 +243,20 @@ async def _load(ctx: JobContext, payload: HealthFixPayload) -> _Loaded:
         if job is None or listing is None or job.listing_id != listing.id:
             raise _fail(ctx, ErrorCode.INTERNAL_ERROR, "health fix failed")
         fix = await uow.optimization_versions.get(payload.fix_id)
+        deferred = listing.status != GENERATING
+        if deferred:
+            request = await uow.fix_events.request_of(payload.fix_id)
+            moved = request is None or drifted(listing, request)
+        else:
+            moved = False
         if (
             fix is None
             or fix.listing_id != listing.id
             or fix.state != "proposed"
             or fix.after_version_id is not None
             or fix.before_version_id != payload.base_version_id
-            or listing.status != GENERATING
+            or moved
+            or (deferred and payload.checked_event_id is not None)
             or await uow.listings.latest_generate_job_id(listing.id) != job_id
             or not await _base_ok(uow, listing, payload.base_version_id)
             or job.created_by is None
@@ -176,6 +279,7 @@ async def _load(ctx: JobContext, payload: HealthFixPayload) -> _Loaded:
         family = await uow.product_facts.resolve_family(listing.product_id)
         if family is None:
             raise _fail(ctx, ErrorCode.NOT_FOUND, "The product is gone.")
+        critical, vocabulary, backed = await _claim_parts(uow, listing)
         return _Loaded(
             listing=listing,
             base_version_id=payload.base_version_id,
@@ -189,6 +293,11 @@ async def _load(ctx: JobContext, payload: HealthFixPayload) -> _Loaded:
             defs=await uow.evaluation_defs.current(listing.marketplace, listing.category),
             created_by=job.created_by,
             started=job.started_at or datetime.now(UTC),
+            tags=RunTags.of(FIX, listing.marketplace, await product_sku(uow, listing.product_id)),
+            deferred=deferred,
+            critical=critical,
+            vocabulary=vocabulary,
+            backed=backed,
         )
 
 
@@ -219,6 +328,7 @@ async def _store_records(
             listing_id=loaded.listing.id,
             claim_started_at=loaded.started,
             now=now,
+            tags=loaded.tags,
         )
         for r in records
     ]
@@ -242,36 +352,50 @@ def _salvage(answer: object) -> list[AgentRunRecord]:
     return out
 
 
+@dataclass(frozen=True)
+class _Proposal:
+    """The engine's answer: `result` None when the backend refused it (`reason`)."""
+
+    result: ProposeFixResult | None
+    cost: Decimal
+    reason: str | None = None
+
+
 async def _propose(
     ctx: JobContext, loaded: _Loaded, request: ProposeFixRequest, credentials: Any
-) -> ProposeFixResult:
+) -> _Proposal:
     try:
         answer = await asyncio.wait_for(
             fix_seam.call_propose_fix(request, credentials),
             timeout=credentials.timeout_seconds + SEAM_GRACE_S,
         )
     except TimeoutError:
+        # no run record came back: the reservation stays as the spend (design 0046 2.8, metering)
         log.info("health_fix.seam_failed", job_run_id=str(ctx.job_run_id), error="TimeoutError")
-        raise _fail(ctx, ErrorCode.JOB_TIMEOUT, "The fix took too long.") from None
+        raise _fail(
+            ctx, ErrorCode.JOB_TIMEOUT, "The fix took too long.", zero_reservation=False
+        ) from None
     except Exception as error:  # a pipeline bug: the fix's failure, never retried
         log.info(
             "health_fix.seam_failed", job_run_id=str(ctx.job_run_id), error=type(error).__name__
         )
-        raise _fail(ctx, ErrorCode.INTERNAL_ERROR, "The fix failed.") from None
+        raise _fail(
+            ctx, ErrorCode.INTERNAL_ERROR, "The fix failed.", zero_reservation=False
+        ) from None
     if answer is None:
         raise _fail(ctx, ErrorCode.GENERATION_FAILED, UNAVAILABLE)
     try:
         result = ProposeFixResult.model_validate(answer.model_dump(mode="json"))
     except (ValidationError, AttributeError):
         log.info("health_fix.untrusted", job_run_id=str(ctx.job_run_id), check="schema")
-        await _store_records(ctx, loaded, _salvage(answer))
-        raise _fail(ctx, ErrorCode.GENERATION_FAILED, UNTRUSTED) from None
+        cost = await _store_records(ctx, loaded, _salvage(answer))
+        return _Proposal(None, cost, "schema")
     verdict = check_fix(result, request)
-    await _store_records(ctx, loaded, list(result.agent_runs))
+    cost = await _store_records(ctx, loaded, list(result.agent_runs))
     if not verdict.ok:
         log.info("health_fix.untrusted", job_run_id=str(ctx.job_run_id), check=verdict.reason)
-        raise _fail(ctx, ErrorCode.GENERATION_FAILED, UNTRUSTED)
-    return result
+        return _Proposal(None, cost, verdict.reason)
+    return _Proposal(result, cost)
 
 
 @dataclass(frozen=True)
@@ -281,6 +405,14 @@ class _Score:
     digest: bytes
     cost: Decimal
     found: FindingSet
+    pack_version: int | None = None
+
+
+def round_request_id(request_id: str, number: int) -> str:
+    """The request id a round sends: the job's for round 1, a distinct one for each retry, so an
+    engine that keys its run records on the request id gives every round its own records and
+    every round's spend is metered (the backend stamps the job's own request id on them)."""
+    return request_id if number == 1 else f"{request_id[:120]}:r{number}"
 
 
 def _unscored(ctx: JobContext) -> JobFailed:
@@ -295,9 +427,10 @@ async def _rescore(
     version_id: uuid.UUID,
     rules_report: Any,
     credentials: Any,
+    request_id: str | None = None,
 ) -> _Score:
-    """Step 7: the merged draft scored as the version it will be. With no trusted score the
-    fix fails closed (`_unscored`): it never drafts a version a person could approve."""
+    """The merged draft scored as the version it will be. With no trusted score the fix fails
+    closed (`_unscored`): it never drafts a version a person could approve."""
     defs = loaded.defs
     if defs is None:
         log.info("health_fix.rescore_unavailable", job_run_id=str(ctx.job_run_id), cause="defs")
@@ -308,7 +441,7 @@ async def _rescore(
     )
     found = draft_findings(rules_report, None, defs={c.check_id for c in defs.checks})
     request = EvaluateRequest(
-        request_id=ctx.request_id,
+        request_id=request_id or ctx.request_id,
         tenant_id=ctx.tenant_id,
         as_of=datetime.now(UTC),
         listing=health,
@@ -346,7 +479,501 @@ async def _rescore(
         listing_id=listing.id,
         listing_version_id=version_id,
     )
-    return _Score(target, checked, input_digest(request), cost, found)
+    return _Score(target, checked, input_digest(request), cost, found, health.category_pack_version)
+
+
+# ---- the four checks, in rounds (DOC 2.13) ----
+
+
+@dataclass(frozen=True)
+class _Round:
+    """One round's outcome: its `FixValidation` and what the round made."""
+
+    validation: FixValidation
+    version_id: uuid.UUID
+    cost: Decimal = Decimal("0")
+    changes: tuple[FixChange, ...] = ()
+    merged: CanonicalListing | None = None
+    paths: tuple[str, ...] = ()
+    rules_report: Any = None
+    score: _Score | None = None
+    final: bool = False  # no retry: the re-score or the marketplace check cannot run
+
+
+def _claims(loaded: _Loaded, listing: CanonicalListing) -> Callable[[str], str | None]:
+    if not loaded.vocabulary:
+        return lambda _path: None
+    return unbacked_claims(
+        lambda path: value_at(listing, path),
+        loaded.vocabulary,
+        loaded.backed,
+        fields=loaded.critical,
+    )
+
+
+def deterministic(
+    loaded: _Loaded, merged: CanonicalListing, rules_report: Any, paths: Any
+) -> FixCheck:
+    """Step 1 on a merged listing (`fix_checks.deterministic_check`)."""
+    return fc.deterministic_check(
+        rules_report,
+        paths,
+        critical=loaded.critical,
+        claim_before=_claims(loaded, loaded.base),
+        claim_after=_claims(loaded, merged),
+    )
+
+
+async def _round(
+    ctx: JobContext,
+    loaded: _Loaded,
+    request: ProposeFixRequest,
+    credentials: Any,
+    number: int = 1,
+) -> _Round:
+    version_id = uuid.uuid4()
+    rid = round_request_id(request.request_id, number)
+    if rid != request.request_id:
+        request = request.model_copy(update={"request_id": rid})
+    proposal = await _propose(ctx, loaded, request, credentials)
+    cost = proposal.cost
+
+    def stop(check: FixCheck, **kw: Any) -> _Round:
+        return _Round(fc.validation_of([check]), version_id, cost, **kw)
+
+    result = proposal.result
+    if result is None:
+        return stop(fc.failed("deterministic", [OFF_CONTRACT]))
+    changes = tuple(result.changes)
+    try:
+        merged = apply_changes(loaded.base, list(changes), loaded.locked)
+    except (ValidationError, ValueError):
+        log.info("health_fix.untrusted", job_run_id=str(ctx.job_run_id), check="caps")
+        return stop(fc.failed("deterministic", [OVER_CAP]), changes=changes)
+    paths = tuple(changed_paths(loaded.base, merged, [c.field_path for c in changes]))
+    if not paths:
+        log.info("health_fix.no_change", job_run_id=str(ctx.job_run_id))
+        return stop(fc.failed("deterministic", [NO_CHANGE]), changes=changes)
+    family = loaded.family
+    rules_report = recheck(merged, loaded.rules, for_rules(family[0]), rejections=loaded.rejections)
+    made: dict[str, Any] = {
+        "changes": changes,
+        "merged": merged,
+        "paths": paths,
+        "rules_report": rules_report,
+    }
+    det = deterministic(loaded, merged, rules_report, paths)
+    if det.outcome != "passed":
+        return stop(det, **made)
+    market = await fix_market.marketplace_validate(
+        ctx.tenant_id,
+        loaded.listing,
+        SourceVersion(
+            version_id,
+            loaded.base.version + 1,  # the number it will take (CanonicalListing needs >= 1)
+            merged.model_dump(mode="json"),
+            loaded.rules.template_id,
+        ),
+    )
+    if market.outcome not in ("passed", "not_validated"):
+        final = fix_market.could_not_run(market)  # no verdict on the version: no retry
+        return _Round(fc.validation_of([det, market]), version_id, cost, final=final, **made)
+    try:
+        score = await _rescore(ctx, loaded, merged, version_id, rules_report, credentials, rid)
+    except JobFailed:  # the re-score could not run or was not trusted: fail closed, no retry
+        checks = [det, market, fc.unavailable_rescore()]
+        return _Round(fc.validation_of(checks), version_id, cost, final=True, **made)
+    cost += score.cost
+    issue_keys = list(request.issue_keys)
+    rescored = fc.rescore_check(loaded.report, score.report, issue_keys)
+    checks = [det, market, rescored]
+    if rescored.outcome == "passed":
+        checks.append(
+            fc.regression_check(
+                loaded.report, score.report, issue_keys, paths, list(request.target_fields)
+            )
+        )
+    return _Round(fc.validation_of(checks), version_id, cost, score=score, **made)
+
+
+def _json_or_none(value: Any) -> Any:
+    """A jsonb value that fits its CHECK, else None (the event keeps the verdict either way)."""
+    if value is None:
+        return None
+    return value if len(json.dumps(value, default=str)) <= MAX_EVENT_JSON else None
+
+
+def _event(
+    ctx: JobContext,
+    rnd: _Round,
+    number: int,
+    *,
+    version_id: uuid.UUID | None,
+    with_report: bool,
+    cost: Decimal | None = None,
+    reason_code: str | None = None,
+) -> dict[str, Any]:
+    """The columns of one `validation` event (0046/05: the verdict is the FixValidation's)."""
+    changes = [c.model_dump(mode="json") for c in rnd.changes]
+    report = rf.stored_report(rnd.score.report) if with_report and rnd.score else None
+    extra = {} if reason_code is None else {"reason_code": reason_code}
+    return {
+        **extra,
+        "round": number,
+        "validation": rnd.validation.model_dump(mode="json"),
+        "passed": rnd.validation.passed,
+        "changes": _json_or_none(changes) if changes else None,
+        "report": _json_or_none(report),
+        "version_id": version_id,
+        "cost_usd": rnd.cost if cost is None else cost,
+        "job_run_id": ctx.job_run_id,
+    }
+
+
+async def _record_failed(
+    ctx: JobContext, loaded: _Loaded, fix_id: uuid.UUID, rnd: _Round, number: int
+) -> None:
+    """A failed round's event, in its own transaction (like the CD3 records), so the job's
+    failure keeps it."""
+    async with tenant_uow(ctx.tenant_id) as uow:
+        await uow.fix_events.add_event(
+            fix_id,
+            loaded.listing.id,
+            "validation",
+            id=uuid.uuid4(),
+            **_event(ctx, rnd, number, version_id=None, with_report=True),
+        )
+    log.info(
+        "health_fix.round_failed",
+        job_run_id=str(ctx.job_run_id),
+        fix_id=str(fix_id),
+        round=number,
+        check=next(
+            (c.check for c in rnd.validation.checks if c.outcome in ("failed", "unavailable")),
+            None,
+        ),
+    )
+
+
+def unsafe_message(validation: FixValidation) -> str:
+    """What the seller reads when the fix is dropped (DOC 2.13)."""
+    reasons = fc.failure_reasons(validation)
+    return f"{fc.UNSAFE}: {reasons[0]}" if reasons else f"{fc.UNSAFE}."
+
+
+async def _checked(
+    ctx: JobContext,
+    loaded: _Loaded,
+    payload: HealthFixPayload,
+    request: ProposeFixRequest,
+    credentials: Any,
+) -> tuple[_Round, int]:
+    """Rounds until one passes (`fix_checks.MAX_FIX_ROUNDS`); the passing round and its number."""
+    rnd: _Round | None = None
+    for number in range(1, fc.MAX_FIX_ROUNDS + 1):
+        rnd = await _round(ctx, loaded, request, credentials, number)
+        if rnd.validation.passed:
+            return rnd, number
+        await _record_failed(ctx, loaded, payload.fix_id, rnd, number)
+        if rnd.final:
+            raise _unscored(ctx)
+    if rnd is None:  # MAX_FIX_ROUNDS >= 1: never
+        raise _unscored(ctx)
+    log.info("health_fix.dropped", job_run_id=str(ctx.job_run_id), fix_id=str(payload.fix_id))
+    raise _fail(ctx, ErrorCode.GENERATION_FAILED, unsafe_message(rnd.validation))
+
+
+# ---- passed: draft the version, or hand a deferred fix to its apply job ----
+
+
+@dataclass(frozen=True)
+class _Draft:
+    merged: CanonicalListing
+    paths: tuple[str, ...]
+    rules_report: Any
+    version_id: uuid.UUID
+    score: _Score
+    validation: FixValidation
+    number: int
+    changes: tuple[FixChange, ...]
+    event_cost: Decimal  # the passing event's cost: the round's, or 0 when the check job kept it
+    blocked: bool = False  # the apply job's deterministic re-check no longer passes
+    reason_code: str | None = None  # `APPLIED` on the apply job's event
+
+
+def _draft(ctx: JobContext, loaded: _Loaded, payload: HealthFixPayload, draft: _Draft) -> Outcome:
+    """The version, the after-scan, `set_after`, the passing event of that version and the fix
+    `proposed -> validated`, in the wrapper's fenced terminal transaction."""
+    listing = loaded.listing
+    paths, version_id, score = draft.paths, draft.version_id, draft.score
+    move = (
+        BLOCKED
+        if draft.blocked
+        else move_for([item.field for item in draft.rules_report.blocking], paths)
+    )
+    out: dict[str, Any] = {
+        "listing_version_id": str(version_id),
+        "status": move.to,
+        "mode": "health_fix",
+        "fix_id": str(payload.fix_id),
+        "changed_paths": list(paths),
+        "after_scan_id": str(score.target.scan_id),
+        "round": draft.number,
+    }
+    rules, family = loaded.rules, loaded.family
+    plan = PersistPlan(
+        tenant_id=ctx.tenant_id,
+        job_id=ctx.job_run_id,
+        listing_id=listing.id,
+        marketplace=Marketplace(listing.marketplace),
+        request_id=ctx.request_id,
+        created_by=loaded.created_by,
+        move=move,
+        pins=Pins(
+            rules_version=rules.ruleset.rules_version,
+            template_id=rules.template_id,
+            template_version=rules.template_version,
+            facts_digest=listing_facts_digest(*family),
+        ),
+        listing=draft.merged,
+        recheck=draft.rules_report,
+        version_id=version_id,
+        result=out,
+        template=rules.template,
+        origin="regeneration",
+        changed_paths=paths,
+        run_reason=RUN_REASON,
+        run_scope=paths,
+        parent_version_id=loaded.base_version_id,
+    )
+    base_persist = make_persist(plan)
+    fix_id = payload.fix_id
+    passing = _Round(draft.validation, version_id, changes=draft.changes, score=score)
+
+    async def persist(uow: TenantUnitOfWork) -> None:
+        await base_persist(uow)
+        if out.get("listing_version_id") is None:  # not the owner any more: no version
+            await uow.optimization_versions.move(
+                fix_id, from_states=["proposed"], to="rejected", at=datetime.now(UTC)
+            )
+            return
+        version = await uow.listing_versions.get(listing.id, version_id)
+        if version is None:
+            raise RuntimeError("the fix version was not saved")
+        await store_report(
+            uow,
+            score.target,
+            score.report,
+            digest=score.digest,
+            cost_usd=score.cost,
+            found=score.found,
+            mirror=None,
+            category_pack_version=score.pack_version,
+        )
+        digest = content_digest(dict(version.content_json or {}))
+        if not await uow.optimization_versions.set_after(
+            fix_id, version_id, digest, score.target.scan_id
+        ):
+            raise RuntimeError("the fix was drafted already")  # roll the whole write back
+        await uow.fix_events.add_event(
+            fix_id,
+            listing.id,
+            "validation",
+            id=uuid.uuid4(),
+            **_event(
+                ctx,
+                passing,
+                draft.number,
+                version_id=version_id,
+                with_report=False,
+                cost=draft.event_cost,
+                reason_code=draft.reason_code,
+            ),
+        )
+        if not await uow.optimization_versions.move(
+            fix_id, from_states=["proposed"], to="validated", at=datetime.now(UTC)
+        ):
+            raise RuntimeError("the fix moved on")
+        log.info(
+            "health_fix.drafted",
+            job_run_id=str(ctx.job_run_id),
+            fix_id=str(fix_id),
+            listing_version_id=str(version_id),
+        )
+
+    return Outcome("succeeded", out, persist=persist, zero_reservation=True)
+
+
+def apply_job_key(fix_id: uuid.UUID) -> str:
+    return hashlib.sha256(f"health_fix_apply:{fix_id}".encode()).hexdigest()
+
+
+def _hand_over(
+    ctx: JobContext, loaded: _Loaded, payload: HealthFixPayload, rnd: _Round, number: int
+) -> Outcome:
+    """A deferred fix that passed (module docstring, step 4)."""
+    score = rnd.score
+    if score is None:  # a passing round always has its score
+        raise _unscored(ctx)
+    listing_id, fix_id = loaded.listing.id, payload.fix_id
+    out: dict[str, Any] = {
+        "listing_version_id": None,
+        "status": GENERATING,
+        "mode": "health_fix",
+        "fix_id": str(fix_id),
+        "changed_paths": list(rnd.paths),
+        "round": number,
+    }
+    handed: list[tuple[Any, HealthFixPayload]] = []  # the locked listing and the apply payload
+
+    async def persist(uow: TenantUnitOfWork) -> None:
+        listing = await uow.listings.get_for_update(listing_id)
+        request = await uow.fix_events.request_of(fix_id)
+        fix = await uow.optimization_versions.get(fix_id)
+        event = _event(ctx, rnd, number, version_id=None, with_report=True)
+        if (
+            listing is None
+            or request is None
+            or fix is None
+            or fix.state != "proposed"
+            or fix.after_version_id is not None
+            or drifted(listing, request)
+            or listing.current_version_id != loaded.listing.current_version_id
+            or await uow.listings.latest_generate_job_id(listing_id) != ctx.job_run_id
+        ):
+            # the listing moved under the check: keep the verdict, drop the fix, move nothing
+            if fix is not None:
+                await uow.fix_events.add_event(
+                    fix_id, listing_id, "validation", id=uuid.uuid4(), **event
+                )
+                await uow.optimization_versions.move(
+                    fix_id, from_states=["proposed"], to="rejected", at=datetime.now(UTC)
+                )
+            out.update({"status": None, "discarded": True})
+            log.info("health_fix.listing_changed", job_run_id=str(ctx.job_run_id))
+            return
+        checked = await uow.fix_events.add_event(
+            fix_id, listing_id, "validation", id=uuid.uuid4(), **event
+        )
+        apply = HealthFixPayload(
+            listing_id=listing_id,
+            base_version_id=payload.base_version_id,
+            fix_id=fix_id,
+            scan_id=payload.scan_id,
+            issue_keys=payload.issue_keys,
+            target_fields=payload.target_fields,
+            checked_event_id=checked.id,
+            version_id=rnd.version_id,
+            after_scan_id=score.target.scan_id,
+            after_digest=score.digest.hex(),
+            after_pack_version=score.pack_version,
+        )
+        handed.append((listing, apply))
+
+    async def after(uow: TenantUnitOfWork) -> None:
+        # after the terminal write: while this job is `running`, `ux_job_runs_live` refuses a
+        # second `listing_generate` job on the listing, and the `auto_fix` move needs that job
+        # queued first (LST01). A raise rolls the persist and the terminal write back too.
+        if not handed:
+            return  # the listing moved under the check: no apply job, nothing moves
+        [(listing, apply)] = handed
+        enqueued = await uow.job_runs.enqueue(
+            EnqueueSpec(
+                kind=JobKind.LISTING_GENERATE,
+                entity_type="listing",
+                entity_id=listing_id,
+                listing_id=listing_id,
+                created_by=loaded.created_by,
+                job_key=apply_job_key(fix_id),
+                payload=dump(apply),
+            )
+        )
+        if not enqueued.created:
+            raise RuntimeError("the fix's apply job exists already")  # roll the write back
+        await uow.listings.move(  # the persist holds the listing's lock in this transaction
+            listing,
+            to=GENERATING,
+            event="auto_fix",
+            actor=JobActor(ctx.job_run_id),
+            clear_approval=True,
+        )
+        log.info(
+            "health_fix.validated",
+            job_run_id=str(ctx.job_run_id),
+            fix_id=str(fix_id),
+            apply_job_id=str(enqueued.job.id),
+        )
+
+    return Outcome("succeeded", out, persist=persist, zero_reservation=True, after=after)
+
+
+async def _run_apply(ctx: JobContext, payload: HealthFixPayload) -> Outcome:
+    """The apply job of a deferred fix (module docstring)."""
+    loaded = await _load(ctx, payload)
+    async with tenant_uow(ctx.tenant_id) as uow:
+        event = await uow.fix_events.get_by_id(payload.checked_event_id)  # type: ignore[arg-type]
+    if (
+        event is None
+        or event.kind != "validation"
+        or not event.passed
+        or event.fix_id != payload.fix_id
+        or event.version_id is not None
+        or event.round is None
+        or payload.version_id is None
+        or payload.after_scan_id is None
+        or payload.after_digest is None
+    ):
+        raise _fail(ctx, ErrorCode.GENERATION_FAILED, CHANGED)
+    try:
+        validation = FixValidation.model_validate(event.validation)
+        changes = tuple(FixChange.model_validate(c) for c in event.changes or ())
+        report = HealthReport.model_validate(event.report)
+        merged = apply_changes(loaded.base, list(changes), loaded.locked)
+    except (ValidationError, ValueError, TypeError):
+        raise _fail(ctx, ErrorCode.GENERATION_FAILED, CHANGED) from None
+    paths = tuple(changed_paths(loaded.base, merged, [c.field_path for c in changes]))
+    family = loaded.family
+    rules_report = recheck(merged, loaded.rules, for_rules(family[0]), rejections=loaded.rejections)
+    if not validation.passed or not paths:
+        raise _fail(ctx, ErrorCode.GENERATION_FAILED, CHANGED)
+    det = deterministic(loaded, merged, rules_report, paths)
+    blocked = det.outcome != "passed"
+    if blocked:  # the world moved since the check: a person sees it blocked (module docstring)
+        log.warning(
+            "health_fix.apply_recheck_failed",
+            job_run_id=str(ctx.job_run_id),
+            fix_id=str(payload.fix_id),
+        )
+    defs = {c.check_id for c in loaded.defs.checks} if loaded.defs is not None else set()
+    found = draft_findings(rules_report, None, defs=defs)
+    score = _Score(
+        ScanTarget(
+            scan_id=payload.after_scan_id,
+            job_id=ctx.job_run_id,
+            reason="fix_verify",
+            listing_id=loaded.listing.id,
+            listing_version_id=payload.version_id,
+        ),
+        report,
+        bytes.fromhex(payload.after_digest),
+        event.cost_usd,
+        found,
+        payload.after_pack_version,  # the re-score request's, as the check job had it
+    )
+    draft = _Draft(
+        merged,
+        paths,
+        rules_report,
+        payload.version_id,
+        score,
+        validation,
+        event.round,
+        changes,
+        Decimal("0"),
+        blocked=blocked,
+        reason_code=APPLIED,
+    )
+    return _draft(ctx, loaded, payload, draft)
 
 
 async def run_health_fix(ctx: JobContext) -> Outcome:
@@ -354,6 +981,8 @@ async def run_health_fix(ctx: JobContext) -> Outcome:
         payload = HealthFixPayload.model_validate(ctx.payload)
     except ValidationError:
         raise _fail(ctx, ErrorCode.INTERNAL_ERROR, "health fix failed") from None
+    if payload.checked_event_id is not None:  # the apply job: no switch, reservation or model
+        return await _run_apply(ctx, payload)
     # 0. the switch, for this job's tenant: off (or a tenant outside the pilot) drafts nothing,
     # reserves nothing and calls no model; the terminal hook rejects the fix
     settings = get_settings()
@@ -386,89 +1015,23 @@ async def run_health_fix(ctx: JobContext) -> Outcome:
         )
     except ValidationError:  # every target locked since the request, or an issue gone
         raise _fail(ctx, ErrorCode.GENERATION_FAILED, CHANGED) from None
-    # 2. reserve, 3. seam, 4. trust
+    # 2. reserve, 3. the rounds of proposal and checks
     await _reserve(ctx)
-    result = await _propose(ctx, loaded, request, credentials)
-    # 5. merge
-    try:
-        merged = apply_changes(loaded.base, result.changes, loaded.locked)
-    except (ValidationError, ValueError):
-        log.info("health_fix.untrusted", job_run_id=str(ctx.job_run_id), check="caps")
-        raise _fail(ctx, ErrorCode.GENERATION_FAILED, UNTRUSTED) from None
-    paths = changed_paths(loaded.base, merged, [c.field_path for c in result.changes])
-    if not paths:
-        log.info("health_fix.no_change", job_run_id=str(ctx.job_run_id), fix_id=str(payload.fix_id))
-        raise _fail(ctx, ErrorCode.GENERATION_FAILED, NO_CHANGE)
-    # 6. re-check; blocked only on a changed path (D15)
-    family = loaded.family
-    rules_report = recheck(merged, loaded.rules, for_rules(family[0]), rejections=loaded.rejections)
-    move = move_for([item.field for item in rules_report.blocking], paths)
-    version_id = uuid.uuid4()
-    # 7. re-score the unsaved version
-    score = await _rescore(ctx, loaded, merged, version_id, rules_report, credentials)
-    listing = loaded.listing
-    out: dict[str, Any] = {
-        "listing_version_id": str(version_id),
-        "status": move.to,
-        "mode": "health_fix",
-        "fix_id": str(payload.fix_id),
-        "changed_paths": list(paths),
-        "after_scan_id": str(score.target.scan_id),
-    }
-    rules = loaded.rules
-    plan = PersistPlan(
-        tenant_id=ctx.tenant_id,
-        job_id=ctx.job_run_id,
-        listing_id=listing.id,
-        marketplace=Marketplace(listing.marketplace),
-        request_id=ctx.request_id,
-        created_by=loaded.created_by,
-        move=move,
-        pins=Pins(
-            rules_version=rules.ruleset.rules_version,
-            template_id=rules.template_id,
-            template_version=rules.template_version,
-            facts_digest=listing_facts_digest(*family),
-        ),
-        listing=merged,
-        recheck=rules_report,
-        version_id=version_id,
-        result=out,
-        template=rules.template,
-        origin="regeneration",
-        changed_paths=paths,
-        run_reason=RUN_REASON,
-        run_scope=paths,
-        parent_version_id=loaded.base_version_id,
+    rnd, number = await _checked(ctx, loaded, payload, request, credentials)
+    # 4. passed
+    if loaded.deferred:
+        return _hand_over(ctx, loaded, payload, rnd, number)
+    if rnd.score is None or rnd.merged is None:
+        raise _unscored(ctx)
+    draft = _Draft(
+        rnd.merged,
+        rnd.paths,
+        rnd.rules_report,
+        rnd.version_id,
+        rnd.score,
+        rnd.validation,
+        number,
+        rnd.changes,
+        rnd.cost,
     )
-    base_persist = make_persist(plan)
-    fix_id = payload.fix_id
-
-    async def persist(uow: TenantUnitOfWork) -> None:
-        await base_persist(uow)
-        if out.get("listing_version_id") is None:  # not the owner any more: nothing written
-            return
-        version = await uow.listing_versions.get(listing.id, version_id)
-        if version is None:
-            raise RuntimeError("the fix version was not saved")
-        await store_report(
-            uow,
-            score.target,
-            score.report,
-            digest=score.digest,
-            cost_usd=score.cost,
-            found=score.found,
-            mirror=None,
-        )
-        scan_id = score.target.scan_id
-        digest = content_digest(dict(version.content_json or {}))
-        if not await uow.optimization_versions.set_after(fix_id, version_id, digest, scan_id):
-            raise RuntimeError("the fix was drafted already")  # roll the whole write back
-        log.info(
-            "health_fix.drafted",
-            job_run_id=str(ctx.job_run_id),
-            fix_id=str(fix_id),
-            listing_version_id=str(version_id),
-        )
-
-    return Outcome("succeeded", out, persist=persist, zero_reservation=True)
+    return _draft(ctx, loaded, payload, draft)

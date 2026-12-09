@@ -135,6 +135,13 @@ async def test_a_secondary_photo_is_checked_once_against_the_main_photo(pw: Phot
     assert sent.image.image_id == image and sent.reference.image_id == pw.images["main"]
     assert sent.colour == stored["colour"]  # the product's own colour fact
     assert _records(job, pw) == [("image", "vision", "photo_match/stub-1")]
+    # 0046 cost tags: creation, no one marketplace, the product's SKU
+    tags = pw.conn.execute(
+        "SELECT a.marketplace, a.feature, a.sku = p.sku FROM agent_runs a"
+        " JOIN products p ON p.id = %s WHERE a.job_id = %s",
+        [pw.product_id, job],
+    ).fetchall()
+    assert [tuple(t) for t in tags] == [(None, "creation", True)]
     assert Decimal(row["cost_reserved_usd"]) == 0
     state = await _read(pw, image)
     assert state.status == "match" and not state.kept

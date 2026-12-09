@@ -99,6 +99,8 @@ FIX_STAMPS: Final = {
     "verify_failed": "verified_at",
 }
 DIGEST_BYTES: Final = 32
+NULL_JSONB: Final = ("changes", "field_digests", "normalised_errors")
+"""The nullable `listing_snapshots` jsonb columns `add_many` writes as SQL NULL when None."""
 LIVE_JOB: Final = ("queued", "running")
 
 
@@ -244,8 +246,9 @@ class ListingSnapshotRepository(TenantScopedRepository[ListingSnapshot]):
 
     async def add_many(self, rows: Sequence[dict[str, Any]]) -> int:
         """v2-1 T18: insert snapshot rows (column dicts without `id`, `tenant_id` or
-        `created_at`) in one INSERT, for this unit of work's tenant. A None `changes` is SQL
-        NULL, never the JSON `null` the `ck_listing_snapshots_changes` CHECK refuses."""
+        `created_at`) in one INSERT, for this unit of work's tenant. A None (or absent)
+        `changes`, `field_digests` or `normalised_errors` is SQL NULL, never the JSON `null`
+        their CHECKs refuse; every row gets the same keys."""
         if not rows:
             return 0
         if self.db.info.get(TENANT_INFO_KEY) != self.tenant_id:
@@ -258,8 +261,9 @@ class ListingSnapshotRepository(TenantScopedRepository[ListingSnapshot]):
             if bad:
                 raise ValueError(f"add_many refuses column(s) {bad}")
             one = {**row, "tenant_id": self.tenant_id}
-            if one.get("changes") is None:
-                one["changes"] = null()
+            for nullable in NULL_JSONB:  # SQL NULL, never the JSON `null` their CHECKs refuse
+                if one.get(nullable) is None:
+                    one[nullable] = null()
             values.append(one)
         await self.db.execute(insert(ListingSnapshot).values(values))
         return len(values)
@@ -287,8 +291,10 @@ class HealthScanRepository(TenantScopedRepository[HealthScan]):
         draft version (with its listing) or of a snapshot, exactly one. `summary` carries the
         report columns of a stored report (`engine_version`, `checks_version`, `model_versions`,
         `score`, `band`, `coverage`, `confidence`, `hard_gates`, `not_measured`, `data_as_of`,
-        `report`, `input_digest`, `cost_usd`, `previous_scan_id`). A second call with the same id
-        writes nothing and returns the id again (a replayed job)."""
+        `report`, `input_digest`, `cost_usd`, `previous_scan_id`, and the 0046 `content_band`,
+        `compliance_score`, `compliance_state`, `compliance_coverage`, `category_pack_version`).
+        A second call with the same id writes nothing and returns the id again (a replayed
+        job)."""
         _uuid("scan_id", scan_id)
         if self.db.info.get(TENANT_INFO_KEY) != self.tenant_id:
             raise CrossTenantQueryError("scan write for another tenant's unit of work")
