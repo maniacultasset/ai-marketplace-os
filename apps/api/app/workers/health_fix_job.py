@@ -40,9 +40,14 @@ The check job, in order:
      that version and the fix `proposed -> validated`, all in the wrapper's fenced terminal
      transaction;
    - deferred: the persist re-reads the listing under its lock; unchanged since the request, it
-     writes the passing `validation` event (no version yet), enqueues the apply job and moves the
-     listing `-> generating` (`auto_fix`, this job as actor; the approval is voided because a
-     changed version will need a new one). Changed, the fix is rejected and nothing else moves.
+     writes the passing `validation` event (no version yet). Then the outcome's `after`, which
+     the wrapper runs after the terminal write in the same transaction (while this job is
+     `running`, `ux_job_runs_live` refuses a second `listing_generate` job on the listing, and
+     the `auto_fix` move needs that job queued), enqueues the apply job and moves the listing
+     `-> generating` (`auto_fix`, this job as actor; the approval is voided because a changed
+     version will need a new one). A raise there rolls the whole terminal write back, so the
+     job fails and the listing keeps its status. Changed, the fix is rejected and nothing else
+     moves.
 
 So a fix that fails never moves a deferred listing: an approved or published listing keeps its
 status, reason and approval. Its model calls stay metered: run records are kept on every path.
@@ -563,7 +568,12 @@ async def _round(
     market = await fix_market.marketplace_validate(
         ctx.tenant_id,
         loaded.listing,
-        SourceVersion(version_id, 0, merged.model_dump(mode="json"), loaded.rules.template_id),
+        SourceVersion(
+            version_id,
+            loaded.base.version + 1,  # the number it will take (CanonicalListing needs >= 1)
+            merged.model_dump(mode="json"),
+            loaded.rules.template_id,
+        ),
     )
     if market.outcome not in ("passed", "not_validated"):
         final = fix_market.could_not_run(market)  # no verdict on the version: no retry
@@ -814,6 +824,7 @@ def _hand_over(
         "changed_paths": list(rnd.paths),
         "round": number,
     }
+    handed: list[tuple[Any, HealthFixPayload]] = []  # the locked listing and the apply payload
 
     async def persist(uow: TenantUnitOfWork) -> None:
         listing = await uow.listings.get_for_update(listing_id)
@@ -855,7 +866,17 @@ def _hand_over(
             version_id=rnd.version_id,
             after_scan_id=score.target.scan_id,
             after_digest=score.digest.hex(),
+            after_pack_version=score.pack_version,
         )
+        handed.append((listing, apply))
+
+    async def after(uow: TenantUnitOfWork) -> None:
+        # after the terminal write: while this job is `running`, `ux_job_runs_live` refuses a
+        # second `listing_generate` job on the listing, and the `auto_fix` move needs that job
+        # queued first (LST01). A raise rolls the persist and the terminal write back too.
+        if not handed:
+            return  # the listing moved under the check: no apply job, nothing moves
+        [(listing, apply)] = handed
         enqueued = await uow.job_runs.enqueue(
             EnqueueSpec(
                 kind=JobKind.LISTING_GENERATE,
@@ -869,14 +890,13 @@ def _hand_over(
         )
         if not enqueued.created:
             raise RuntimeError("the fix's apply job exists already")  # roll the write back
-        await uow.listings.move(
+        await uow.listings.move(  # the persist holds the listing's lock in this transaction
             listing,
             to=GENERATING,
             event="auto_fix",
             actor=JobActor(ctx.job_run_id),
             clear_approval=True,
         )
-        out["apply_job_id"] = str(enqueued.job.id)
         log.info(
             "health_fix.validated",
             job_run_id=str(ctx.job_run_id),
@@ -884,7 +904,7 @@ def _hand_over(
             apply_job_id=str(enqueued.job.id),
         )
 
-    return Outcome("succeeded", out, persist=persist, zero_reservation=True)
+    return Outcome("succeeded", out, persist=persist, zero_reservation=True, after=after)
 
 
 async def _run_apply(ctx: JobContext, payload: HealthFixPayload) -> Outcome:
@@ -938,6 +958,7 @@ async def _run_apply(ctx: JobContext, payload: HealthFixPayload) -> Outcome:
         bytes.fromhex(payload.after_digest),
         event.cost_usd,
         found,
+        payload.after_pack_version,  # the re-score request's, as the check job had it
     )
     draft = _Draft(
         merged,

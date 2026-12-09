@@ -156,7 +156,7 @@ async def test_an_unscored_fix_never_reaches_persist(
     `make_persist`, so no version, after-scan or `set_after` is written."""
     loaded = types.SimpleNamespace(
         **vars(_loaded()),
-        base=object(),
+        base=types.SimpleNamespace(version=1),  # the base version number (the dry run sends +1)
         base_version_id=uuid.uuid4(),
         locked=(),
         product={},

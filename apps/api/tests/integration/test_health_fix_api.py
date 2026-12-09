@@ -350,7 +350,7 @@ async def test_a_fix_rescore_stores_its_request_pack_version(
     response = await _fix(api, gen_world, scan_id)
     assert response.status_code == 202, response.text
     job = _job_of(gen_world, made.listing_id)
-    await run_job(job)
+    assert await run_fix(gen_world, job) is not None  # the check hands over, the apply drafts
     row = _fix_row(gen_world, response.json()["fix"]["id"])
     assert row["after_scan"] is not None
     assert _rescore_summary(gen_world, row["after_scan"])["category_pack_version"] == 2

@@ -63,7 +63,7 @@ def _loaded(deferred: bool, listing: Any = None) -> Any:
     return types.SimpleNamespace(
         listing=listing or _listing("published" if deferred else "generating"),
         defs=types.SimpleNamespace(checks=[], checks_version=1, dimensions=[]),
-        base=object(),
+        base=types.SimpleNamespace(version=1),  # the base version number (the dry run sends +1)
         base_version_id=uuid.uuid4(),
         locked=(),
         product={},
@@ -284,6 +284,7 @@ def _passing_round() -> Any:
         report=types.SimpleNamespace(model_dump=lambda **_k: {"overall": "good"}),
         target=types.SimpleNamespace(scan_id=uuid.uuid4()),
         digest=b"\x01" * 32,
+        pack_version=2,
     )
     return job._Round(validation, uuid.uuid4(), Decimal("0.03"), score=score)
 
@@ -306,6 +307,11 @@ async def _hand_over(listing_now: Any, *, latest_is_job: bool = True) -> tuple[_
     fake = _Fake(listing_now(listing), _request(listing), fix, latest)
     outcome: Any = job._hand_over(ctx, loaded, payload, _passing_round(), 2)
     await outcome.persist(fake)
+    # while the check job is `running`, `ux_job_runs_live` refuses a second generate job on the
+    # listing and the `auto_fix` move needs that job queued: both wait for `after`, which the
+    # wrapper runs after the terminal write, in the same transaction
+    assert fake.enqueued == [] and fake.moves == []
+    await outcome.after(fake)
     return fake, outcome
 
 
@@ -317,10 +323,11 @@ async def test_an_unchanged_listing_moves_only_after_the_pass() -> None:
     [spec] = fake.enqueued
     assert spec.payload["checked_event_id"] == str(event["id"])
     assert spec.payload["mode"] == "health_fix" and spec.payload["after_digest"] == "01" * 32
+    assert spec.payload["after_pack_version"] == 2  # the after-scan stores the request's
     [move] = fake.moves
     assert move["to"] == "generating" and move["event"] == "auto_fix"
     assert move["clear_approval"] is True and fake.fix_moves == []
-    assert outcome.result["apply_job_id"]
+    assert "apply_job_id" not in outcome.result  # the row is final before the job exists
 
 
 @pytest.mark.parametrize(

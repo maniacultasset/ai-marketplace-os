@@ -14,6 +14,7 @@ The three-failed-rounds path is in `test_health_fix_api.py` and `test_health_fix
 
 from __future__ import annotations
 
+import re
 import uuid
 from datetime import UTC, datetime
 from typing import Any
@@ -40,6 +41,7 @@ def _on(monkeypatch: pytest.MonkeyPatch) -> None:
 async def test_the_guard_keeps_a_checked_fix_off_the_legacy_edge(
     api: httpx.AsyncClient, gen_world: GenWorld, demo_defs: str
 ) -> None:
+    from app.core.errors import ConflictError
     from sqlalchemy.exc import DBAPIError
 
     made, scan_id = await _scanned(gen_world)
@@ -55,11 +57,15 @@ async def test_the_guard_keeps_a_checked_fix_off_the_legacy_edge(
             passed=False,
         )
     for to in ("approved", "validated"):
-        with pytest.raises(DBAPIError, match=r"GRD01|validated|approved"):
+        # the unit of work maps the guard's refusal (GRD01) to a ConflictError, the raw
+        # database error as its cause
+        with pytest.raises(ConflictError, match="GRD01") as refused:
             async with tenant_uow(tenant) as uow:
                 await uow.optimization_versions.move(
                     fix_id, from_states=["proposed"], to=to, at=datetime.now(UTC)
                 )
+        assert isinstance(refused.value.__cause__, DBAPIError)
+        assert re.search(r"validated|approved", str(refused.value.__cause__))
     assert _fix_row(gen_world, str(fix_id))["state"] == "proposed"
 
 
@@ -118,3 +124,29 @@ async def test_an_apply_job_that_crashes_after_the_hand_over_is_the_reported_win
     assert runs >= 1
     passes = [e for e in fix_events(gen_world, fix["id"]) if e["kind"] == "validation"]
     assert passes and passes[0]["passed"] is True and passes[0]["version_id"] is None
+
+
+async def test_a_hand_over_that_cannot_queue_its_apply_job_moves_nothing(
+    api: httpx.AsyncClient, gen_world: GenWorld, demo_defs: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The apply job is queued after the check job's terminal write, in the same transaction: a
+    refusal there rolls the hand-over back whole. The check job fails, the fix is rejected, and
+    the deferred listing keeps its status and approval."""
+    from app.repositories.jobs import JobRunRepository
+
+    made, scan_id = await _scanned(gen_world)
+    before = gen_world.listing(made.listing_id)
+    fix = (await _fix(api, gen_world, scan_id)).json()["fix"]
+    check = _job_of(gen_world, made.listing_id)
+
+    async def refused(*_a: Any, **_k: Any) -> Any:
+        raise RuntimeError("enqueue refused")
+
+    monkeypatch.setattr(JobRunRepository, "enqueue", refused)
+    await run_job(check)
+    assert gen_world.scalar("SELECT status FROM job_runs WHERE id = %s", [check]) == "failed"
+    assert gen_world.scalar(APPLY_JOB, [check]) is None
+    assert _fix_row(gen_world, fix["id"])["state"] == "rejected"
+    after = gen_world.listing(made.listing_id)
+    assert after["status"] == before["status"] != "generating"
+    assert after["approved_version_id"] == before["approved_version_id"]
