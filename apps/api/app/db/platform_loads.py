@@ -1039,8 +1039,14 @@ RequiredInput = Literal[
     "snapshot_issues",
     "restrictions_precheck",
 ]
-# Where the fix for a failing check goes (DOC 2.6 effort: Kuinn now = 1, the seller = 2).
-RemediationRoute = Literal["fix_with_kuinn", "ask_seller", "reclassify", "marketplace_action"]
+# Where the fix for a failing check goes (DOC 2.6 effort: Kuinn now = 1, the seller = 2). Kept in
+# line with the fix service's own table (`listing_health.fix_routes.FIX_ROUTES`, a unit test pins
+# it): `fix_with_kuinn` is its AI rewrite, `ask_seller` and `reclassify` its seller question, and
+# `seller_edit` / `marketplace_action` are checks Fix with Kuinn never rewrites (the seller edits
+# the listing, or acts on the marketplace: a suppression, a category or brand approval).
+RemediationRoute = Literal[
+    "fix_with_kuinn", "ask_seller", "reclassify", "seller_edit", "marketplace_action"
+]
 # Which side builds the check (DOC 2.5 "Owner"): the backend's deterministic findings, or the AI
 # pair's code, judge or code + judge checks. File-only: no column holds it; it must agree with the
 # check type and with the contract's `BACKEND_OWNED_CHECKS`.

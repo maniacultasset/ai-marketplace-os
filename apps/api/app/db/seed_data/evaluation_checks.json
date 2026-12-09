@@ -155,7 +155,7 @@
           "hard_gate": true,
           "owner_check": null,
           "evidence_required": true,
-          "remediation_route": "ask_seller"
+          "remediation_route": "fix_with_kuinn"
         },
         {
           "check_id": "T07",
@@ -331,7 +331,7 @@
           "hard_gate": true,
           "owner_check": null,
           "evidence_required": true,
-          "remediation_route": "ask_seller"
+          "remediation_route": "fix_with_kuinn"
         },
         {
           "check_id": "A01",
@@ -388,7 +388,7 @@
           "hard_gate": false,
           "owner_check": null,
           "evidence_required": true,
-          "remediation_route": "fix_with_kuinn"
+          "remediation_route": "seller_edit"
         },
         {
           "check_id": "A04",
@@ -653,7 +653,7 @@
           "hard_gate": true,
           "owner_check": null,
           "evidence_required": true,
-          "remediation_route": "fix_with_kuinn",
+          "remediation_route": "seller_edit",
           "applicability": {
             "sources": [
               "live_snapshot",
@@ -678,7 +678,7 @@
           "hard_gate": true,
           "owner_check": null,
           "evidence_required": true,
-          "remediation_route": "fix_with_kuinn"
+          "remediation_route": "seller_edit"
         },
         {
           "check_id": "C04",
@@ -721,7 +721,7 @@
           "hard_gate": false,
           "owner_check": null,
           "evidence_required": true,
-          "remediation_route": "fix_with_kuinn"
+          "remediation_route": "seller_edit"
         }
       ]
     }

@@ -560,3 +560,22 @@ def test_checks_load_is_not_in_the_migrate_job() -> None:
     entrypoint = (REPO / "apps/api/docker-entrypoint.sh").read_text(encoding="utf-8")
     assert "checks load" not in entrypoint
     assert 'exec python "$@"' in entrypoint  # the `shell` role the one-off job runs
+
+
+def test_seed_routes_agree_with_the_fix_service() -> None:
+    """`remediation_route` says what Fix with Kuinn does with the check (`FIX_ROUTES`)."""
+    from app.services.auto_fix.policy import Route
+    from app.services.listing_health.fix_routes import FIX_ROUTES
+
+    expected = {
+        "fix_with_kuinn": Route.AI_FIELD,
+        "ask_seller": Route.ASK,
+        "reclassify": Route.ASK,
+        "seller_edit": None,
+        "marketplace_action": None,
+    }
+    for check in load_check_file()[0].checks:
+        routing = FIX_ROUTES[check.check_id]
+        assert check.remediation_route is not None
+        got = None if routing is None else routing.route
+        assert got == expected[check.remediation_route], check.check_id
