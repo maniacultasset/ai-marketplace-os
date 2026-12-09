@@ -357,12 +357,15 @@ async def test_a_fix_that_fails_its_checks_leaves_the_published_listing_alone(
     from app.workers import fix_seam
     from mkos_pipeline.fix import propose_fix
 
+    proposed: list[str] = []
+
     async def claim(request: Any, credentials: Any) -> Any:
+        # each round words the claim differently: a repeated round would end the rounds early
         result = await propose_fix(request, credentials)
         (issue,) = [i for i in request.report.issues if i.issue_key == "t03:title_missing_fit"]
-        changes = [
-            c.model_copy(update={"after": issue.fix.suggested_value}) for c in result.changes
-        ]
+        proposed.append(request.request_id)
+        after = f"{issue.fix.suggested_value} {len(proposed)}"
+        changes = [c.model_copy(update={"after": after}) for c in result.changes]
         return result.model_copy(update={"changes": changes})
 
     made = await _published(api, pub)

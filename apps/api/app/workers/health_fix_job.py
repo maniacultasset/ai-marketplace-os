@@ -33,7 +33,15 @@ The check job, in order:
    is one `validation` event in its own transaction (its changes, its re-score report, its
    cost). A re-score (or a marketplace check) that cannot run ends the rounds at once: the fix
    fails closed with "Kuinn could not check this fix, so it was not saved." Otherwise, after the
-   last round, the fix is dropped with "Kuinn couldn't fix this safely: <why>".
+   last round, the fix is dropped with "Kuinn couldn't fix this safely: <why>". Two rules keep
+   the retries' spend in check:
+   - a retry whose proposed changes are the same as an earlier failed round's (`changes_digest`,
+     the change list in any order) runs no check: its `validation` event records the repeat
+     (`REPEATED`) and the fix is dropped at once with the earlier round's reasons;
+   - before each retry the reservation is taken again (`_extend_reservation`: released, then
+     reserved under the V1 refusals against today's spend, which by then holds the earlier
+     rounds' run records), so three rounds can never pass the daily cap; a refusal ends the
+     rounds with the V1 budget message.
 4. **Passed**:
    - listing `generating` (blocked/failed request): the persist drafts the version (the V1
      generation persist, the after-scan, `set_after`), then the passing `validation` event of
@@ -85,7 +93,7 @@ import asyncio
 import hashlib
 import json
 import uuid
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Collection, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from decimal import Decimal
@@ -151,6 +159,7 @@ UNSCORED: Final = "Kuinn could not check this fix, so it was not saved."
 # the deterministic check's reasons for an answer the backend refused before any rule ran
 OFF_CONTRACT: Final = "Kuinn's rewrite did not keep to the fields and text it was asked to fix."
 OVER_CAP: Final = "Kuinn's rewrite is over a field's length or count limit."
+REPEATED: Final = "Kuinn proposed the same changes as a round that already failed."
 MAX_EVENT_JSON: Final = 900 * 1024  # a margin under the 0046 CHECKs (1 MiB)
 # the reason code of the apply job's passing event: it repeats the check job's verdict
 APPLIED: Final = "fix_applied"
@@ -310,6 +319,27 @@ async def _reserve(ctx: JobContext) -> None:
         raise _fail(ctx, ErrorCode.BUDGET_EXCEEDED, "The daily AI budget is used up.") from None
     if not reserved:  # the fence moved: a newer attempt owns the row
         raise _fail(ctx, ErrorCode.INTERNAL_ERROR, "health fix failed")
+
+
+async def _extend_reservation(ctx: JobContext) -> None:
+    """Before a retry round: the reservation taken again against today's spend, which now holds
+    the earlier rounds' run records, so the retry needs fresh room under every cap (the V1
+    refusals and messages of `_reserve`). Released first, so the job's own old reservation is
+    not counted twice."""
+    if not await budget.release(ctx.tenant_id, ctx.job_run_id, ctx.attempt):
+        raise _fail(ctx, ErrorCode.INTERNAL_ERROR, "health fix failed")
+    await _reserve(ctx)
+
+
+def changes_digest(changes: Sequence[FixChange]) -> bytes | None:
+    """One proposal's changes as a digest, the same for the same changes in any order; None for
+    no changes (an answer the backend refused has nothing to compare)."""
+    if not changes:
+        return None
+    items = sorted(
+        json.dumps(c.model_dump(mode="json"), sort_keys=True, default=str) for c in changes
+    )
+    return hashlib.sha256("\n".join(items).encode()).digest()
 
 
 async def _store_records(
@@ -498,6 +528,7 @@ class _Round:
     rules_report: Any = None
     score: _Score | None = None
     final: bool = False  # no retry: the re-score or the marketplace check cannot run
+    repeated: bool = False  # the same changes as an earlier failed round: no check ran
 
 
 def _claims(loaded: _Loaded, listing: CanonicalListing) -> Callable[[str], str | None]:
@@ -530,7 +561,10 @@ async def _round(
     request: ProposeFixRequest,
     credentials: Any,
     number: int = 1,
+    seen: Collection[bytes] = (),
 ) -> _Round:
+    """One round. `seen`: the change digests of the earlier failed rounds; a proposal with one
+    of them runs no check (`repeated`)."""
     version_id = uuid.uuid4()
     rid = round_request_id(request.request_id, number)
     if rid != request.request_id:
@@ -545,6 +579,9 @@ async def _round(
     if result is None:
         return stop(fc.failed("deterministic", [OFF_CONTRACT]))
     changes = tuple(result.changes)
+    if seen and changes_digest(changes) in seen:
+        log.info("health_fix.repeated", job_run_id=str(ctx.job_run_id), round=number)
+        return stop(fc.failed("deterministic", [REPEATED]), changes=changes, repeated=True)
     try:
         merged = apply_changes(loaded.base, list(changes), loaded.locked)
     except (ValidationError, ValueError):
@@ -668,15 +705,28 @@ async def _checked(
     request: ProposeFixRequest,
     credentials: Any,
 ) -> tuple[_Round, int]:
-    """Rounds until one passes (`fix_checks.MAX_FIX_ROUNDS`); the passing round and its number."""
+    """Rounds until one passes (`fix_checks.MAX_FIX_ROUNDS`); the passing round and its number.
+    A retry takes its reservation again first; a retry that repeats an earlier failed round's
+    changes ends the rounds with that round's reasons (module docstring, step 3)."""
     rnd: _Round | None = None
+    failed: dict[bytes, FixValidation] = {}
     for number in range(1, fc.MAX_FIX_ROUNDS + 1):
-        rnd = await _round(ctx, loaded, request, credentials, number)
+        if number > 1:
+            await _extend_reservation(ctx)
+        rnd = await _round(ctx, loaded, request, credentials, number, seen=frozenset(failed))
         if rnd.validation.passed:
             return rnd, number
         await _record_failed(ctx, loaded, payload.fix_id, rnd, number)
         if rnd.final:
             raise _unscored(ctx)
+        digest = changes_digest(rnd.changes)
+        if rnd.repeated and digest is not None:
+            log.info(
+                "health_fix.dropped", job_run_id=str(ctx.job_run_id), fix_id=str(payload.fix_id)
+            )
+            raise _fail(ctx, ErrorCode.GENERATION_FAILED, unsafe_message(failed[digest]))
+        if digest is not None:
+            failed.setdefault(digest, rnd.validation)
     if rnd is None:  # MAX_FIX_ROUNDS >= 1: never
         raise _unscored(ctx)
     log.info("health_fix.dropped", job_run_id=str(ctx.job_run_id), fix_id=str(payload.fix_id))

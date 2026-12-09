@@ -93,6 +93,8 @@ def harness(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
         "recorded": [],
         "proposals": 0,
         "untrusted": False,
+        "same": False,  # every round proposes the same changes
+        "extended": 0,  # retry reservations taken
     }
 
     async def load(*_a: Any) -> Any:
@@ -106,7 +108,10 @@ def harness(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
         state.setdefault("request_ids", []).append(request.request_id)
         if state["untrusted"]:
             return job._Proposal(None, Decimal("0.01"), "off_target")
-        change = types.SimpleNamespace(field_path="content.title", model_dump=lambda **_k: {})
+        # each round its own rewrite unless `same`: a repeat ends the rounds (`changes_digest`)
+        after = "same" if state["same"] else f"title {state['proposals']}"
+        body = {"field_path": "content.title", "after": after}
+        change = types.SimpleNamespace(field_path="content.title", model_dump=lambda **_k: body)
         result: Any = types.SimpleNamespace(changes=[change])
         return job._Proposal(result, Decimal("0.01"))
 
@@ -142,12 +147,19 @@ def harness(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
     async def record(ctx: Any, loaded: Any, fix_id: Any, rnd: Any, number: int) -> None:
         state["recorded"].append((number, rnd))
 
+    async def extend(_ctx: Any) -> None:
+        state["extended"] += 1
+        refused: JobFailed | None = state.get("refuse_extend")
+        if refused is not None:
+            raise refused
+
     monkeypatch.setattr(job, "v2_feature_on", lambda *_a: True)
     monkeypatch.setattr(job, "_load", load)
     monkeypatch.setattr(pipeline_deps, "health_credentials", lambda _s: CREDS)
     monkeypatch.setattr(job, "ProposeFixRequest", _Req)
     monkeypatch.setattr(rf, "checks_version", lambda _r: 1)
     monkeypatch.setattr(job, "_reserve", nothing)
+    monkeypatch.setattr(job, "_extend_reservation", extend)
     monkeypatch.setattr(job, "_propose", propose)
     monkeypatch.setattr(job, "apply_changes", lambda *_a: types.SimpleNamespace(model_dump=dict))
     monkeypatch.setattr(job, "changed_paths", lambda *_a: ("content.title",))
@@ -182,6 +194,122 @@ async def test_three_failed_rounds_drop_the_fix_with_why(harness: dict[str, Any]
     assert failed.persist is None and failed.report.error_code == ErrorCode.GENERATION_FAILED
     [message] = [e.message for e in failed.report.errors]
     assert message == "Kuinn couldn't fix this safely: content.title: Too long."
+
+
+async def test_each_retry_takes_its_reservation_again(harness: dict[str, Any]) -> None:
+    harness["det"] = ["failed"]
+    with pytest.raises(JobFailed):
+        await job.run_health_fix(_ctx())
+    assert harness["proposals"] == 3
+    assert harness["extended"] == 2  # before rounds 2 and 3, never before round 1
+
+
+async def test_a_retry_the_budget_refuses_ends_the_rounds(harness: dict[str, Any]) -> None:
+    """The daily cap has no room for a retry: no second proposal, the V1 budget failure."""
+    harness["det"] = ["failed"]
+    harness["refuse_extend"] = job._fail(
+        _ctx(), ErrorCode.BUDGET_EXCEEDED, "The daily AI budget is used up."
+    )
+    with pytest.raises(JobFailed) as caught:
+        await job.run_health_fix(_ctx())
+    assert harness["proposals"] == 1
+    assert [n for n, _r in harness["recorded"]] == [1]
+    assert caught.value.report.error_code == ErrorCode.BUDGET_EXCEEDED
+
+
+async def test_a_repeated_proposal_ends_the_rounds_without_its_checks(
+    harness: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Round 2 proposes round 1's changes: no check runs on it, its event records the repeat, and
+    the fix is dropped with round 1's reasons, with no third round."""
+    harness["det"] = ["failed"]
+    harness["same"] = True
+    checked: list[int] = []
+    deterministic = job.deterministic
+
+    def counting(*a: Any) -> Any:
+        checked.append(harness["proposals"])
+        return deterministic(*a)
+
+    monkeypatch.setattr(job, "deterministic", counting)
+    with pytest.raises(JobFailed) as caught:
+        await job.run_health_fix(_ctx())
+    assert harness["proposals"] == 2
+    assert checked == [1]  # round 2 ran no check
+    (first_n, _first), (second_n, second) = harness["recorded"]
+    assert (first_n, second_n) == (1, 2)
+    assert second.repeated and second.validation.checks[0].reasons == [job.REPEATED]
+    [message] = [e.message for e in caught.value.report.errors]
+    assert message == "Kuinn couldn't fix this safely: content.title: Too long."
+    assert caught.value.report.error_code == ErrorCode.GENERATION_FAILED
+
+
+def test_the_change_digest_ignores_order_and_sees_any_difference() -> None:
+    def change(path: str, after: str) -> Any:
+        body = {"field_path": path, "after": after}
+        return types.SimpleNamespace(model_dump=lambda **_k: body)
+
+    a, b = change("content.title", "x"), change("content.bullets[0]", "y")
+    assert job.changes_digest([a, b]) == job.changes_digest([b, a])
+    assert job.changes_digest([a, b]) != job.changes_digest([a, change("content.bullets[0]", "z")])
+    assert job.changes_digest([]) is None
+
+
+async def test_extend_reservation_releases_then_reserves(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from app.workers import budget
+
+    calls: list[str] = []
+
+    async def release(*_a: Any) -> bool:
+        calls.append("release")
+        return True
+
+    async def reserve(*_a: Any, **_k: Any) -> bool:
+        calls.append("reserve")
+        return True
+
+    monkeypatch.setattr(budget, "release", release)
+    monkeypatch.setattr(budget, "reserve", reserve)
+    await job._extend_reservation(_ctx())
+    assert calls == ["release", "reserve"]
+
+
+@pytest.mark.parametrize(
+    ("scope", "code"),
+    [("tenant", ErrorCode.BUDGET_EXCEEDED), ("global", ErrorCode.BUDGET_EXCEEDED)],
+)
+async def test_extend_reservation_refused_is_the_budget_failure(
+    monkeypatch: pytest.MonkeyPatch, scope: str, code: ErrorCode
+) -> None:
+    from app.workers import budget
+
+    async def release(*_a: Any) -> bool:
+        return True
+
+    async def reserve(*_a: Any, **_k: Any) -> bool:
+        raise budget.BudgetRefused(scope)  # type: ignore[arg-type]
+
+    monkeypatch.setattr(budget, "release", release)
+    monkeypatch.setattr(budget, "reserve", reserve)
+    with pytest.raises(JobFailed) as caught:
+        await job._extend_reservation(_ctx())
+    assert caught.value.report.error_code == code
+
+
+async def test_extend_reservation_with_a_moved_fence_fails(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from app.workers import budget
+
+    async def release(*_a: Any) -> bool:
+        return False  # a newer attempt owns the row
+
+    monkeypatch.setattr(budget, "release", release)
+    with pytest.raises(JobFailed) as caught:
+        await job._extend_reservation(_ctx())
+    assert caught.value.report.error_code == ErrorCode.INTERNAL_ERROR
 
 
 async def test_a_retry_that_passes_is_drafted_as_its_round(harness: dict[str, Any]) -> None:

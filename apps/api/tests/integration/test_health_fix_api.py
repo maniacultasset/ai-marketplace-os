@@ -208,17 +208,20 @@ async def test_a_fix_that_fails_its_checks_three_times_is_dropped_and_moves_noth
     (the golden report's suggested title says "Organic") fails the deterministic check in every
     round. After `MAX_FIX_ROUNDS` the fix is dropped with "couldn't fix this safely" and why; the
     deferred listing keeps its status, reason, approval and current version, no version is
-    drafted, and every round's model spend stays metered."""
+    drafted, and every round's model spend stays metered. Each round words the claim a little
+    differently: a round that repeats an earlier one ends the rounds (the next test)."""
     from app.services.listing_health.fix_checks import MAX_FIX_ROUNDS, UNSAFE
     from app.workers import fix_seam
     from mkos_pipeline.fix import propose_fix
 
+    proposed: list[str] = []
+
     async def claim(request: Any, credentials: Any) -> Any:
         result = await propose_fix(request, credentials)
         (issue,) = [i for i in request.report.issues if i.issue_key == FIX_KEY]
-        changes = [
-            c.model_copy(update={"after": issue.fix.suggested_value}) for c in result.changes
-        ]
+        proposed.append(request.request_id)
+        after = f"{issue.fix.suggested_value} {len(proposed)}"
+        changes = [c.model_copy(update={"after": after}) for c in result.changes]
         return result.model_copy(update={"changes": changes})
 
     monkeypatch.setattr(fix_seam, "call_propose_fix", claim)
@@ -251,6 +254,50 @@ async def test_a_fix_that_fails_its_checks_three_times_is_dropped_and_moves_noth
         "SELECT count(*) FROM agent_runs WHERE job_id = %s AND run_reason = 'health_fix'", [job]
     )
     assert runs >= MAX_FIX_ROUNDS  # a dropped fix's spend stays metered
+
+
+async def test_a_retry_that_repeats_a_failed_round_ends_the_rounds(
+    api: httpx.AsyncClient, gen_world: GenWorld, demo_defs: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The same unsupported claim every round: round 2 repeats round 1's changes, so it runs no
+    check and the fix is dropped at once with round 1's reasons; no third round is paid for and
+    the listing keeps its status, reason and approval."""
+    from app.services.listing_health.fix_checks import UNSAFE
+    from app.workers import fix_seam
+    from app.workers.health_fix_job import REPEATED
+    from mkos_pipeline.fix import propose_fix
+
+    async def claim(request: Any, credentials: Any) -> Any:
+        result = await propose_fix(request, credentials)
+        (issue,) = [i for i in request.report.issues if i.issue_key == FIX_KEY]
+        changes = [
+            c.model_copy(update={"after": issue.fix.suggested_value}) for c in result.changes
+        ]
+        return result.model_copy(update={"changes": changes})
+
+    monkeypatch.setattr(fix_seam, "call_propose_fix", claim)
+    made, scan_id = await _scanned(gen_world)
+    before = gen_world.listing(made.listing_id)
+    response = await _fix(api, gen_world, scan_id)
+    assert response.status_code == 202, response.text
+    fix_id = response.json()["fix"]["id"]
+    job = _job_of(gen_world, made.listing_id)
+    assert await run_fix(gen_world, job) is None
+    status, code, message = _one(
+        gen_world,
+        "SELECT status, error_code, error_report_json->'errors'->0->>'message'"
+        " FROM job_runs WHERE id = %s",
+        [job],
+    )
+    assert (status, code) == ("failed", "GENERATION_FAILED")
+    assert message.startswith(f"{UNSAFE}: content.title")
+    rounds = [e for e in fix_events(gen_world, fix_id) if e["kind"] == "validation"]
+    assert [e["round"] for e in rounds] == [1, 2]
+    assert rounds[1]["validation"]["checks"][0]["reasons"] == [REPEATED]
+    after = gen_world.listing(made.listing_id)
+    for column in ("status", "status_reason", "approved_version_id", "current_version_id"):
+        assert after[column] == before[column], column
+    assert _fix_row(gen_world, fix_id)["state"] == "rejected"
 
 
 @pytest.mark.endpoint("listing_health_scans_fix", case="success")
