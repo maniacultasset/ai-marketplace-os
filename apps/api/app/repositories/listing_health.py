@@ -407,26 +407,40 @@ class HealthScanRepository(TenantScopedRepository[HealthScan]):
     async def get_view(self, scan_id: UUID) -> ScanView | None:
         """The scan as the API shows it: the row once written (its job's `queued_at` as
         `created_at` while the job is kept), else the job whose entity is the scan (`queued`,
-        `running`, or `failed` when it ended without a row); None when neither exists."""
+        `running`, or `failed` when it ended without a row); None when neither exists.
+
+        The worker writes the row and ends the job in one transaction, but this read is two
+        statements, each on its own READ COMMITTED snapshot: a row read just before that commit
+        and a job read just after it would show a finished scan as `failed` with no error code.
+        So an ended job read after a missing row reads the row once more."""
         _uuid("scan_id", scan_id)
         row = await self.get(scan_id)
-        if row is not None:
-            job = None if row.job_run_id is None else await self._job(job_id=row.job_run_id)
-            return ScanView(
-                id=row.id,
-                status=row.status,
-                reason=row.reason,
-                listing_id=row.listing_id,
-                listing_version_id=row.listing_version_id,
-                snapshot_id=row.snapshot_id,
-                created_at=row.created_at if job is None else job.queued_at,
-                finished_at=row.created_at,
-                row=row,
-                error_code=None if job is None or row.status != "failed" else job.error_code,
-            )
-        job = await self._job(scan_id=scan_id)
-        if job is None:
-            return None
+        if row is None:
+            job = await self._job(scan_id=scan_id)
+            if job is None:
+                return None
+            if job.status in LIVE_JOB:
+                return self._job_view(scan_id, job)
+            row = await self.get(scan_id)
+            if row is None:
+                return self._job_view(scan_id, job)
+        job = None if row.job_run_id is None else await self._job(job_id=row.job_run_id)
+        return ScanView(
+            id=row.id,
+            status=row.status,
+            reason=row.reason,
+            listing_id=row.listing_id,
+            listing_version_id=row.listing_version_id,
+            snapshot_id=row.snapshot_id,
+            created_at=row.created_at if job is None else job.queued_at,
+            finished_at=row.created_at,
+            row=row,
+            error_code=None if job is None or row.status != "failed" else job.error_code,
+        )
+
+    @staticmethod
+    def _job_view(scan_id: UUID, job: Any) -> ScanView:
+        """A scan with no row: its live job, or `failed` once the job ended without one."""
         payload = job.payload_json
         reason = payload.get("reason") if isinstance(payload, dict) else None
         version = _payload_uuid(payload, "listing_version_id")
