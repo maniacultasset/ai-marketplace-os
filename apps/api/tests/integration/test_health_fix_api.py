@@ -461,6 +461,44 @@ async def test_a_stale_scan_is_409(
     assert _fixes(gen_world, made.listing_id) == 0
 
 
+@pytest.mark.parametrize("status", ["blocked", "failed", "published", "validated"])
+async def test_no_propose_fix_is_409_and_nothing_moves(
+    api: httpx.AsyncClient,
+    gen_world: GenWorld,
+    demo_defs: str,
+    monkeypatch: pytest.MonkeyPatch,
+    status: str,
+) -> None:
+    """A pipeline pin without `propose_fix`: 409 `NOT_IMPLEMENTED` "Fixes are not available yet."
+    before anything is written. The listing keeps its status, reason and approval; no fix, job,
+    question, audit row or idempotency key is written (DOC 2.13: a refused fix moves nothing)."""
+    import mkos_pipeline
+
+    from .generation_support import set_status
+
+    made, scan_id = await _scanned(gen_world)
+    set_status(gen_world, made.listing_id, status)
+    tenant = gen_world.tenant("acme")
+    before = gen_world.listing(made.listing_id)
+    counts = (
+        "SELECT (SELECT count(*) FROM job_runs WHERE tenant_id = %s),"
+        " (SELECT count(*) FROM idempotency_keys WHERE tenant_id = %s),"
+        " (SELECT count(*) FROM audit_log WHERE tenant_id = %s)"
+    )
+    was = _one(gen_world, counts, [tenant] * 3)
+    monkeypatch.delattr(mkos_pipeline, "propose_fix", raising=False)  # a real pin has none
+    response = await _fix(api, gen_world, scan_id, {"issue_keys": [FIX_KEY]})
+    assert response.status_code == 409, response.text
+    error = response.json()["error"]
+    assert error["type"] == "NOT_IMPLEMENTED"
+    assert error["message"] == "Fixes are not available yet."
+    after = gen_world.listing(made.listing_id)
+    for column in ("status", "status_reason", "approved_version_id", "current_version_id"):
+        assert after[column] == before[column], column
+    assert _fixes(gen_world, made.listing_id) == 0
+    assert _one(gen_world, counts, [tenant] * 3) == was
+
+
 @pytest.mark.endpoint("listing_health_scans_fix", case="validation")
 @pytest.mark.parametrize(
     "body", [{"issue_keys": []}, {"issue_keys": ["t99:nope"]}, {"issue_keys": [FIX_KEY], "x": 1}]
