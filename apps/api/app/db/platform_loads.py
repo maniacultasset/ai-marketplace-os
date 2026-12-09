@@ -1011,7 +1011,10 @@ async def load_capabilities(
 # one transaction, as migrator, under the migration lock, and every promoted check is audited with
 # a NULL tenant and only `{is_current}`. The file is validated before any connection opens: each
 # pair must build a real `EvaluateRequest`, check weights add up to 100 inside each dimension,
-# and the content dimensions (T S A K) add up to 100.
+# and the content dimensions (T S A K) add up to 100. `effective_from` is part of a version's
+# content and is recorded, not scheduled: nothing (the backend, the trust check, the engine)
+# compares it with a scan's `as_of`, and a new highest version is current from the load, so a
+# version is loaded when it should take effect.
 #
 # Owner decision (V2-DECISIONS 38-42): the migrate entrypoint does NOT run this yet. With
 # definitions present a prod scan gets past `CATEGORY_NOT_MAPPED` and reserves scan budget before

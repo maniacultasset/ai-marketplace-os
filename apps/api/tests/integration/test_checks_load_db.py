@@ -63,7 +63,9 @@ def _version_2(data: dict[str, Any], *, drop: str | None = None) -> dict[str, An
     v1 = data["sets"][0]
     v2 = json.loads(json.dumps(v1))
     v2.update(checks_version=2, marketplaces=["amazon"], categories=["tshirts"])
-    v2["effective_from"] = "2026-12-20T00:00:00Z"
+    # a past date: `effective_from` is recorded, not scheduled (a loaded highest version is current
+    # at once), so a test must not pin a future-dated version as current
+    v2["effective_from"] = "2026-12-09T06:00:00+05:30"
     for dim in v2["dimensions"]:
         dim["weight"] = {"T": "10", "K": "50"}.get(dim["dimension"], dim["weight"])
     if drop is not None:
