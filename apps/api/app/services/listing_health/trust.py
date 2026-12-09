@@ -19,7 +19,10 @@ The rules (`issue_rules`, shared with the creation gate's check, M5-01):
   score (a model never overrules the rules engine, invariant 2). The one exception is the stale
   rule (TL:164-165): C01 or C02 may come back `no_data` when the sent finding was fetched more
   than 24 h before `as_of`;
-- `hard_gate_missing`: a sent finding fails a hard-gate check and the report does not list it;
+- `hard_gate_missing`: a sent finding fails a hard-gate check and the report does not list it.
+  The same stale rule applies (DOC 2.4 rule 2, stale data never gates): a failing C01 or C02
+  fetched more than 24 h before `as_of` that the report gives as `no_data` need not be listed; a
+  stale failure the report still echoes as `fail` must be;
 - `observed`: `marketplace_observed` evidence carries a `fetched_at` the backend never sent, or
   one later than `as_of`;
 - `judge_label`: a judge check carries evidence other than `kuinn_inferred` or `unavailable`.
@@ -40,6 +43,7 @@ from mkos_schemas.health import (
     JUDGE_SOURCE_TYPES,
     MAX_AGENT_RUNS,
     CheckDef,
+    CheckResult,
     DeterministicFinding,
     EvaluateRequest,
     HealthReport,
@@ -108,6 +112,18 @@ def sent_fetched_at(request: EvaluateRequest) -> frozenset[datetime]:
     return frozenset(out)
 
 
+def _stale_no_data(finding: DeterministicFinding, got: CheckResult | None, as_of: datetime) -> bool:
+    """TL:164-165: C01 or C02 fetched more than `STALE_AFTER` before `as_of`, and the report
+    gives it `no_data` (stale data is unmeasured, never a pass or a fail)."""
+    return (
+        finding.check_id in STALE_CHECKS
+        and finding.fetched_at is not None
+        and as_of - finding.fetched_at > STALE_AFTER
+        and got is not None
+        and rf.result_kind(got) == "no_data"
+    )
+
+
 def _echo_breaks(
     report: HealthReport, findings: Sequence[DeterministicFinding], as_of: datetime
 ) -> bool:
@@ -118,12 +134,7 @@ def _echo_breaks(
         got = results.get(finding.check_id)
         if got is None:
             return True
-        stale = (
-            finding.check_id in STALE_CHECKS
-            and finding.fetched_at is not None
-            and as_of - finding.fetched_at > STALE_AFTER
-        )
-        if stale and rf.result_kind(got) == "no_data":
+        if _stale_no_data(finding, got, as_of):
             continue
         if (rf.result_kind(got), rf.result_status(got), rf.result_score(got)) != (
             finding.result,
@@ -171,7 +182,10 @@ def issue_rules(
     missing = (
         f
         for f in findings
-        if f.check_id in hard_gate_ids and f.status == "fail" and f.check_id not in gates
+        if f.check_id in hard_gate_ids
+        and f.status == "fail"
+        and f.check_id not in gates
+        and not _stale_no_data(f, results.get(f.check_id), as_of)  # DOC 2.4 rule 2
     )
     if next(missing, None) is not None:
         return "hard_gate_missing"

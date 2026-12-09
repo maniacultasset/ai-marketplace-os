@@ -272,6 +272,62 @@ def test_stale_c01_may_be_no_data(hours: int, trusted: bool) -> None:
         assert got == "echo"
 
 
+def _stale_failing_c01(hours: int) -> dict[str, Any]:
+    """A failing C01 (a hard gate) fetched `hours` before `as_of`."""
+    as_of = datetime.fromisoformat(REQUEST["as_of"].replace("Z", "+00:00"))
+    fetched = as_of - timedelta(hours=hours)
+    return with_finding(
+        "C01", result="score", score=0, status="fail", fetched_at=fetched.isoformat()
+    )
+
+
+def test_stale_failing_gate_never_gates() -> None:
+    """DOC 2.4 rule 2: a failing C01 older than 24 h that the engine gives `no_data` is trusted
+    with no hard gate (stale data never gates)."""
+    data = mutated()
+    result_of(data, "C01").update(
+        result="no_data",
+        score=None,
+        status=None,
+        evidence=[{"text": "stale", "source_type": "unavailable"}],
+    )
+    data["hard_gates"] = []
+    assert isinstance(check(rep(data), req(_stale_failing_c01(25))), HealthReport)
+
+
+def test_stale_failing_gate_echoed_as_fail_still_gates() -> None:
+    """Stale but echoed as `fail`: the exception covers only `no_data`, so the gate is due."""
+    request = req(_stale_failing_c01(25))
+    data = mutated()
+    result_of(data, "C01").update(result="score", score=0, status="fail")
+    data["hard_gates"] = []
+    assert check(rep(data), request) == "hard_gate_missing"
+    gate(data, ["C01"])
+    assert isinstance(check(rep(data), request), HealthReport)
+
+
+def test_fresh_failing_gate_must_be_listed() -> None:
+    """23 h old is not stale: the failing C01 echoed with no gate is `hard_gate_missing`."""
+    request = req(_stale_failing_c01(23))
+    data = mutated()
+    result_of(data, "C01").update(result="score", score=0, status="fail")
+    data["hard_gates"] = []
+    assert check(rep(data), request) == "hard_gate_missing"
+
+
+def test_fresh_failing_gate_given_no_data_is_echo() -> None:
+    """23 h old and given `no_data`: the model overruled a fresh fail (`echo` runs first)."""
+    data = mutated()
+    result_of(data, "C01").update(
+        result="no_data",
+        score=None,
+        status=None,
+        evidence=[{"text": "stale", "source_type": "unavailable"}],
+    )
+    data["hard_gates"] = []
+    assert check(rep(data), req(_stale_failing_c01(23))) == "echo"
+
+
 def test_nan_score_in_json_is_schema() -> None:
     report = rep(REPORT)
     quality = report.content_quality.model_copy(update={"score": float("nan")})
