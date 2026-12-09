@@ -3,11 +3,15 @@ redelivered fix job, a reviewer's reject, a refix after each, and a scan of a SK
 hold, over HTTP as app_rw on the pipeline stub.
 
 - AC7: the seam raising -> `INTERNAL_ERROR`; a `TimeoutError` -> `JOB_TIMEOUT`; an answer off its
-  targets -> `GENERATION_FAILED` with no version and its run records kept (invariant 7). Each
-  rejects the fix, zeroes the reservation, and the one-open-fix index never sticks (AC10).
-- AC8: a fix job delivered again after it drafted (the wrapper drops the claim) writes no second
-  version and leaves the fix, the listing and its status as the first delivery left them.
-- AC9: a reviewer's reject of the fix version rejects the fix.
+  targets -> `GENERATION_FAILED` (after `MAX_FIX_ROUNDS` failed rounds) with no version and its
+  run records kept (invariant 7). Each rejects the fix and the one-open-fix index never sticks
+  (AC10). A raise or a timeout brought back no run record, so its reservation stays as the spend
+  (design 0046, metering); the untrusted answer's records are the spend, so its reservation is
+  zeroed. The deferred listing never moves (DOC 2.13).
+- AC8: a fix's apply job delivered again after it drafted (the wrapper drops the claim) writes no
+  second version and leaves the fix, the listing and its status as the first delivery left them.
+- AC9: a reviewer's reject of the fix version rejects the fix and keeps the reason as a
+  `feedback` event (DOC 2.15).
 - AC6 (Week 1): a snapshot with `listing_id` NULL and no Kuinn SKU match is 409
   `LISTING_NOT_IN_KUINN` and writes nothing.
 - B14: a snapshot read on a new seller account that still names the Kuinn listing of a revoked
@@ -26,7 +30,14 @@ import pytest
 from . import factories as f
 from .conftest import LOCAL_HOSTS
 from .generation_support import CATEGORY, GenWorld, gen_world
-from .health_support import enqueue_scan, live_snapshot, seed_defs, switch
+from .health_support import (
+    enqueue_scan,
+    fix_events,
+    live_snapshot,
+    run_fix,
+    seed_defs,
+    switch,
+)
 from .review_support import Made, item, only_item, post_approve, run_job
 
 __all__ = ["gen_world"]
@@ -142,6 +153,7 @@ async def test_a_failed_fix_job_rejects_the_fix_and_the_listing_takes_a_new_fix(
 ) -> None:
     made, scan_id = await _scanned(gen_world)
     versions = _versions(gen_world, made.listing_id)
+    before = gen_world.listing(made.listing_id)
     _seam(monkeypatch, answer)
     first = await _fix(api, gen_world, scan_id)
     assert first.status_code == 202, first.text
@@ -151,7 +163,11 @@ async def test_a_failed_fix_job_rejects_the_fix_and_the_listing_takes_a_new_fix(
     status, error, reserved = _row(
         gen_world, "SELECT status, error_code, cost_reserved_usd FROM job_runs WHERE id = %s", [job]
     )
-    assert (status, error, reserved) == ("failed", code, 0)
+    assert (status, error) == ("failed", code)
+    assert (reserved == 0) is runs  # no run record came back: the reservation is the spend
+    after = gen_world.listing(made.listing_id)
+    for column in ("status", "status_reason", "approved_version_id", "current_version_id"):
+        assert after[column] == before[column], column
     assert _state(gen_world, fix["id"]) == ("rejected", None)
     assert _versions(gen_world, made.listing_id) == versions  # no version drafted
     recorded = gen_world.scalar(
@@ -168,16 +184,16 @@ async def test_a_failed_fix_job_rejects_the_fix_and_the_listing_takes_a_new_fix(
 async def test_a_fix_job_delivered_again_after_it_drafted_writes_nothing(
     api: httpx.AsyncClient, gen_world: GenWorld, demo_defs: str
 ) -> None:
-    """AC8 (duplicate delivery): the job row is put back to `queued` after it drafted the
+    """AC8 (duplicate delivery): the apply job row is put back to `queued` after it drafted the
     version (a redelivery) and run again: the wrapper drops the claim, so no second version, the
     fix still names the first version, and the listing is still waiting in review (not
     `failed`)."""
     made, scan_id = await _scanned(gen_world)
     fix = (await _fix(api, gen_world, scan_id)).json()["fix"]
-    job = uuid.UUID(fix["job_id"])
-    await run_job(job)
+    job = await run_fix(gen_world, uuid.UUID(fix["job_id"]))
+    assert job is not None  # the apply job that drafted
     state, drafted = _state(gen_world, fix["id"])
-    assert state == "proposed" and drafted is not None
+    assert state == "validated" and drafted is not None
     before = gen_world.listing(made.listing_id)
     versions = _versions(gen_world, made.listing_id)
     with gen_world.conn.transaction():
@@ -189,7 +205,7 @@ async def test_a_fix_job_delivered_again_after_it_drafted_writes_nothing(
         )
     await run_job(job)
     assert _versions(gen_world, made.listing_id) == versions
-    assert _state(gen_world, fix["id"]) == ("proposed", drafted)
+    assert _state(gen_world, fix["id"]) == ("validated", drafted)
     after = gen_world.listing(made.listing_id)
     for column in ("status", "status_reason", "current_version_id"):
         assert after[column] == before[column], column
@@ -200,7 +216,7 @@ async def test_a_reviewer_reject_of_the_fix_version_rejects_the_fix(
 ) -> None:
     made, scan_id = await _scanned(gen_world)
     fix = (await _fix(api, gen_world, scan_id)).json()["fix"]
-    await run_job(uuid.UUID(fix["job_id"]))
+    await run_fix(gen_world, uuid.UUID(fix["job_id"]))
     _, drafted = _state(gen_world, fix["id"])
     mine = Made(made.listing_id, drafted, made.job_id)
     rejected = only_item(
@@ -213,6 +229,9 @@ async def test_a_reviewer_reject_of_the_fix_version_rejects_the_fix(
     )
     assert rejected["http_status"] == 200, rejected
     assert _state(gen_world, fix["id"]) == ("rejected", drafted)
+    [feedback] = [e for e in fix_events(gen_world, fix["id"]) if e["kind"] == "feedback"]
+    assert (feedback["reason_code"], feedback["note"]) == ("poor_quality", "No.")
+    assert feedback["version_id"] == drafted
     got = await api.get(
         f"/api/v1/listing-health/fixes/{fix['id']}",
         headers={k: v for k, v in gen_world.headers(OWNER).items() if k != "Idempotency-Key"},

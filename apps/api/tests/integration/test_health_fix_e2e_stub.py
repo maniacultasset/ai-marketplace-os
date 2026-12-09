@@ -2,7 +2,9 @@
 in-process fake marketplace, as app_rw.
 
 A published Kuinn listing is synced (a `status_sync` snapshot), scanned through the API, fixed
-(`POST .../fix`), the fix job drafts a version, a second member approves it (the fix `approved`),
+(`POST .../fix`; the listing stays `published` with its approval while the check job runs the four
+safety checks, tech-lead doc v1.1 2.13), the check job passes and hands the fix to its apply job,
+which drafts a version (the fix `validated`), a second member approves it (the fix `approved`),
 it is published to the fake (the fix `published`), and the next sync records a forced
 `fix_verify` snapshot:
 
@@ -28,7 +30,7 @@ from app.services.review import ReviewItem, approve_batch
 
 from .conftest import LOCAL_HOSTS
 from .generation_support import CATEGORY
-from .health_support import seed_defs, switch
+from .health_support import fix_events, run_fix, seed_defs, switch
 from .publish_support import PubWorld, pub, publish_and_run
 from .review_support import REVIEWER, Made, run_job
 from .test_status_sync_issues import _published
@@ -117,9 +119,19 @@ async def _published_fix(
     )
     assert requested.status_code == 202, requested.text
     fix_id = requested.json()["fix"]["id"]
-    await run_job(uuid.UUID(requested.json()["fix"]["job_id"]))
+    before = pub.listing(made.listing_id)
+    assert before["status"] == "published" and before["approved_version_id"] is not None
+    [request] = [e for e in fix_events(pub, fix_id) if e["kind"] == "request"]
+    assert request["prior_status"] == "published"
+    assert request["prior_approved_version_id"] == before["approved_version_id"]
+    check_job = uuid.UUID(requested.json()["fix"]["job_id"])
+    apply_job = await run_fix(pub, check_job)
+    assert apply_job is not None  # every check passed: the fix was handed over
     fix = _fix(pub, fix_id)
-    assert fix["state"] == "proposed" and fix["after_version_id"] is not None
+    assert fix["state"] == "validated" and fix["after_version_id"] is not None
+    assert fix["validated_at"] is not None
+    passes = [e for e in fix_events(pub, fix_id) if e["kind"] == "validation" and e["passed"]]
+    assert passes and passes[-1]["version_id"] == fix["after_version_id"]
     assert pub.listing(made.listing_id)["status"] == "needs_review"
     principal = pub.world.principal(REVIEWER)  # a second member (maker-checker)
     async with tenant_uow(principal.tenant_id, user_id=principal.user_id) as uow:
@@ -242,7 +254,7 @@ async def test_after_a_rejected_fix_a_new_fix_builds_on_the_published_version(
     first = await api.post(url, json=None, headers=pub.world.headers(OWNER))
     assert first.status_code == 202, first.text
     fix_id = first.json()["fix"]["id"]
-    await run_job(uuid.UUID(first.json()["fix"]["job_id"]))
+    await run_fix(pub, uuid.UUID(first.json()["fix"]["job_id"]))
     drafted = _fix(pub, fix_id)["after_version_id"]
     before = pub.listing(made.listing_id)
     principal = pub.world.principal(REVIEWER)
@@ -267,7 +279,7 @@ async def test_after_a_rejected_fix_a_new_fix_builds_on_the_published_version(
     assert second.status_code == 202, second.text
     again = second.json()["fix"]
     assert again["before_version_id"] == str(made.version_id)  # the published version
-    await run_job(uuid.UUID(again["job_id"]))
+    await run_fix(pub, uuid.UUID(again["job_id"]))  # blocked: the V1 regenerate path, one job
     new_version = _fix(pub, again["id"])["after_version_id"]
     parent = pub.scalar(
         "SELECT parent_version_id FROM listing_versions WHERE id = %s", [new_version]
@@ -293,7 +305,7 @@ async def test_a_never_published_draft_fix_goes_to_verified_live(
     )
     assert requested.status_code == 202, requested.text
     fix_id = requested.json()["fix"]["id"]
-    await run_job(uuid.UUID(requested.json()["fix"]["job_id"]))
+    await run_fix(pub, uuid.UUID(requested.json()["fix"]["job_id"]))
     drafted = _fix(pub, fix_id)["after_version_id"]
     principal = pub.world.principal(REVIEWER)
     async with tenant_uow(principal.tenant_id, user_id=principal.user_id) as uow:
@@ -323,3 +335,68 @@ async def test_a_never_published_draft_fix_goes_to_verified_live(
     await run_job(verify_job)
     got = await api.get(f"/api/v1/listing-health/fixes/{fix_id}", headers=_read(pub))
     assert got.status_code == 200 and got.json()["state"] == "verified_live", got.text
+
+
+async def test_a_fix_that_fails_its_checks_leaves_the_published_listing_alone(
+    api: httpx.AsyncClient,
+    pub: PubWorld,
+    world: SnapshotReads,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """DOC 2.13 (design 0046 2.8 removed): a fix on a published listing whose rewrite fails the
+    deterministic check every round is dropped; the listing keeps `published`, its reason, its
+    approved, published and live versions, and the spend of every round stays metered."""
+    from app.services.listing_health.fix_checks import MAX_FIX_ROUNDS, UNSAFE
+    from app.workers import fix_seam
+    from mkos_pipeline.fix import propose_fix
+
+    async def claim(request: Any, credentials: Any) -> Any:
+        result = await propose_fix(request, credentials)
+        (issue,) = [i for i in request.report.issues if i.issue_key == "t03:title_missing_fit"]
+        changes = [
+            c.model_copy(update={"after": issue.fix.suggested_value}) for c in result.changes
+        ]
+        return result.model_copy(update={"changes": changes})
+
+    made = await _published(api, pub)
+    sku = _sku(pub, made.listing_id)
+    world.titles[sku] = str(
+        pub.scalar(
+            "SELECT content_json #>> '{content,title}' FROM listing_versions WHERE id = %s",
+            [made.version_id],
+        )
+    )
+    await _sync(pub, made.listing_id)
+    scan_id = await _scan_listing(api, pub, made.listing_id)
+    monkeypatch.setattr(fix_seam, "call_propose_fix", claim)
+    before = pub.listing(made.listing_id)
+    requested = await api.post(
+        f"{SCANS}/{scan_id}/fix",
+        json={"issue_keys": ["t03:title_missing_fit"]},
+        headers=pub.world.headers(OWNER),
+    )
+    assert requested.status_code == 202, requested.text
+    fix_id = requested.json()["fix"]["id"]
+    job = uuid.UUID(requested.json()["fix"]["job_id"])
+    assert await run_fix(pub, job) is None
+    message = pub.scalar(
+        "SELECT error_report_json->'errors'->0->>'message' FROM job_runs WHERE id = %s", [job]
+    )
+    assert message.startswith(UNSAFE)
+    assert _fix(pub, fix_id)["state"] == "rejected"
+    after = pub.listing(made.listing_id)
+    for column in (
+        "status",
+        "status_reason",
+        "approved_version_id",
+        "current_version_id",
+        "published_version_id",
+        "live_version_id",
+    ):
+        assert after[column] == before[column], column
+    rounds = [e for e in fix_events(pub, fix_id) if e["kind"] == "validation"]
+    assert len(rounds) == MAX_FIX_ROUNDS and not any(e["passed"] for e in rounds)
+    runs = pub.scalar(
+        "SELECT count(*) FROM agent_runs WHERE job_id = %s AND run_reason = 'health_fix'", [job]
+    )
+    assert runs >= MAX_FIX_ROUNDS
