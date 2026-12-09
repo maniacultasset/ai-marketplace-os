@@ -7,7 +7,10 @@ row along with the version (the guard trigger refuses any other move):
 
 - `on_approved` (in `review._approve_one`, after the version's approval):
   `proposed|validated -> approved` (0046: `validated` is a fix that passed its safety checks);
-- `on_rejected` (reject and reject-regenerate): `proposed|validated|approved -> rejected`;
+- `on_rejected` (reject and reject-regenerate): `proposed|validated|approved -> rejected`, with
+  a `feedback` event holding the reviewer's reason code and words (DOC 2.15);
+- `on_seller_edit` (the edit path, before `reconcile`): a `seller_edit` event when the edited
+  version is a fix's version in review (DOC 2.15);
 - `on_published` (in `publish_outcome.apply_decision`, an `accepted` outcome of the fix's
   version only, CD6): `approved -> published`;
 - `on_fix_job_failed` (the generate job's terminal hook): a fix whose job ended without a
@@ -30,6 +33,7 @@ Listing Health switch: a fix that exists keeps moving with its version (AC17).
 
 from __future__ import annotations
 
+import re
 import uuid
 from collections.abc import Sequence
 from datetime import UTC, datetime, timedelta
@@ -50,6 +54,7 @@ __all__ = [
     "on_fix_job_failed",
     "on_published",
     "on_rejected",
+    "on_seller_edit",
     "reconcile",
 ]
 
@@ -76,8 +81,17 @@ async def on_approved(
 
 
 async def on_rejected(
-    uow: TenantUnitOfWork, listing_id: uuid.UUID, version_id: uuid.UUID, now: datetime | None = None
+    uow: TenantUnitOfWork,
+    listing_id: uuid.UUID,
+    version_id: uuid.UUID,
+    now: datetime | None = None,
+    *,
+    reason_code: str | None = None,
+    note: str | None = None,
+    user_id: uuid.UUID | None = None,
 ) -> bool:
+    """A person turned the fix's version down: the fix is `rejected` and, with a reason, one
+    `feedback` event keeps the reason code and the reviewer's words (DOC 2.15, M5-02)."""
     fix = await uow.optimization_versions.by_after_version(version_id)
     if fix is None or fix.listing_id != listing_id:
         return False
@@ -86,7 +100,63 @@ async def on_rejected(
     )
     if moved:
         log.info("health_fix.rejected", fix_id=str(fix.id))
+        if reason_code is not None or note is not None:
+            await uow.fix_events.add_event(
+                fix.id,
+                listing_id,
+                "feedback",
+                reason_code=feedback_code(reason_code),
+                note=_note(note),
+                version_id=version_id,
+                actor_user_id=user_id,
+            )
     return moved
+
+
+_REASON_CODE: Final = re.compile(r"[a-z][a-z0-9_.]{0,63}")
+FEEDBACK_FALLBACK: Final = "review_rejected"
+MAX_NOTE: Final = 1000
+MAX_EDIT_PATHS: Final = 50
+
+
+def feedback_code(value: str | None) -> str:
+    """The reviewer's reason code as `fix_events.reason_code` accepts it (lower-cased; else the
+    fallback), so a code outside the shape never fails the reject."""
+    code = (value or "").strip().lower()
+    return code if _REASON_CODE.fullmatch(code) else FEEDBACK_FALLBACK
+
+
+def _note(value: str | None) -> str | None:
+    text = (value or "").strip()
+    return text[:MAX_NOTE] or None
+
+
+async def on_seller_edit(
+    uow: TenantUnitOfWork,
+    listing_id: uuid.UUID,
+    parent_version_id: uuid.UUID,
+    version_id: uuid.UUID,
+    changed: Sequence[str],
+    user_id: uuid.UUID | None,
+) -> bool:
+    """The seller edited a fix's version in review (DOC 2.15): one `seller_edit` event naming the
+    edit version and its changed paths, before `reconcile` supersedes the fix."""
+    fix = await uow.optimization_versions.by_after_version(parent_version_id)
+    if fix is None or fix.listing_id != listing_id or fix.state not in ("proposed", "validated"):
+        return False
+    paths = [p for p in changed if p][:MAX_EDIT_PATHS]
+    while paths and len("".join(paths)) > 10_000:
+        paths.pop()
+    await uow.fix_events.add_event(
+        fix.id,
+        listing_id,
+        "seller_edit",
+        version_id=version_id,
+        changed_paths=paths,
+        actor_user_id=user_id,
+    )
+    log.info("health_fix.seller_edit", fix_id=str(fix.id))
+    return True
 
 
 async def on_published(

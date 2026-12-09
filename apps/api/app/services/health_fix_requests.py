@@ -55,7 +55,9 @@ from app.workers.payloads import HealthFixPayload, dump
 __all__ = [
     "DEFERRED_STATUSES",
     "accept_fix",
+    "fix_history",
     "get_fix",
+    "listing_fix_history",
     "page_fixes",
     "record_request",
     "request_fix",
@@ -351,3 +353,70 @@ async def page_fixes(
 ) -> tuple[list[dict[str, Any]], bool]:
     async with tenant_uow(principal.tenant_id, user_id=principal.user_id) as uow:
         return await list_fixes(uow, listing_id=listing_id, state=state, after=after, limit=limit)
+
+
+def _event_view(event: Any) -> dict[str, Any]:
+    """One `fix_events` row as `HealthFixEventOut` reads it (the round's checks from its
+    `FixValidation`; its changes and report stay out of the read)."""
+    checks = (event.validation or {}).get("checks") if event.kind == "validation" else None
+    return {
+        "id": event.id,
+        "fix_id": event.fix_id,
+        "listing_id": event.listing_id,
+        "seq": event.seq,
+        "kind": event.kind,
+        "from_state": event.from_state,
+        "to_state": event.to_state,
+        "round": event.round,
+        "prior_status": event.prior_status,
+        "prior_status_reason": event.prior_status_reason,
+        "prior_approved_version_id": event.prior_approved_version_id,
+        "issue_keys": list(event.issue_keys or ()),
+        "target_fields": list(event.target_fields or ()),
+        "version_id": event.version_id,
+        "passed": event.passed,
+        "checks": list(checks or ()),
+        "changed_paths": list(event.changed_paths or ()),
+        "reason_code": event.reason_code,
+        "note": event.note,
+        "cost_usd": event.cost_usd,
+        "actor_user_id": event.actor_user_id,
+        "job_run_id": event.job_run_id,
+        "created_at": event.created_at,
+    }
+
+
+async def fix_history(principal: Principal, fix_id: uuid.UUID) -> dict[str, Any]:
+    """One fix's events, oldest first; 404 an unknown or foreign fix (RLS and the tenant
+    filter)."""
+    async with tenant_uow(principal.tenant_id, user_id=principal.user_id) as uow:
+        fix = await uow.optimization_versions.get(fix_id)
+        if fix is None:
+            raise NotFoundError("fix_id")
+        events = await uow.fix_events.for_fix(fix.id)
+        return {
+            "listing_id": fix.listing_id,
+            "fix_id": fix.id,
+            "events": [_event_view(e) for e in events],
+            "truncated": False,
+        }
+
+
+async def listing_fix_history(principal: Principal, listing_id: uuid.UUID) -> dict[str, Any]:
+    """A listing's fix events (every fix), oldest first, the newest `MAX_LISTING_EVENTS`; 404 an
+    unknown or foreign listing."""
+    from app.repositories.fix_events import MAX_LISTING_EVENTS
+
+    async with tenant_uow(principal.tenant_id, user_id=principal.user_id) as uow:
+        listing = await uow.listings.get(listing_id)
+        if listing is None:
+            raise NotFoundError("listing_id")
+        events = await uow.fix_events.for_listing(listing.id, limit=MAX_LISTING_EVENTS + 1)
+        truncated = len(events) > MAX_LISTING_EVENTS
+        kept = events[1:] if truncated else events
+        return {
+            "listing_id": listing.id,
+            "fix_id": None,
+            "events": [_event_view(e) for e in kept],
+            "truncated": truncated,
+        }

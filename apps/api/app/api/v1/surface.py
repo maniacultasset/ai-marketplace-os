@@ -114,6 +114,7 @@ from app.api.v1.schemas.issues import IssueOut, IssuePage
 from app.api.v1.schemas.listing_health import (
     AdoptOut,
     HealthFixAcceptedOut,
+    HealthFixHistoryOut,
     HealthFixOut,
     HealthFixPage,
     HealthScanBatchOut,
@@ -1135,6 +1136,14 @@ _ROWS: Final[tuple[Operation, ...]] = (
               "listing_health", "Fixes, newest first", "v2-5",
               query=("listing_id", "state", "limit", "cursor"), extra_codes=_501,
               action=A.TENANT_READ),
+    # Week 1 v1.1 (M5-02): the full fix history (DOC 2.13), tenant-scoped
+    Operation("listing_health_fix_history", "GET", "/listing-health/fixes/{fix_id}/history", 200,
+              HealthFixHistoryOut, "listing_health", "One fix's history, oldest first", "v2-5",
+              path_id="fix_id", extra_codes=_501, action=A.TENANT_READ),
+    Operation("listing_health_listing_fix_history", "GET",
+              "/listing-health/listings/{listing_id}/fix-history", 200, HealthFixHistoryOut,
+              "listing_health", "A listing's fix history, oldest first", "v2-5",
+              path_id="listing_id", extra_codes=_501, action=A.TENANT_READ),
     # ---- V2 (v2-2): bulk listing; 501 while the V2 switch is off for the caller's tenant ----
     # B15: one XLSX parse per tenant at a time (429); nothing is stored, so not idempotent
     Operation("imports_sheet_read", "POST", "/imports/sheet-read", 200, SheetRead, "imports",

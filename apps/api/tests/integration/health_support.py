@@ -146,3 +146,38 @@ def switch(monkeypatch: pytest.MonkeyPatch, value: str = "on", pilot: str = "") 
     monkeypatch.setattr(fix_body, "get_settings", lambda: settings)  # v2-5: the fix job
     monkeypatch.setattr(routes, "get_settings", lambda: settings)
     return settings
+
+
+APPLY_JOB = (
+    "SELECT id FROM job_runs WHERE kind = 'listing_generate' AND status = 'queued'"
+    " AND payload_json->>'checked_event_id' IS NOT NULL"
+    " AND payload_json->>'fix_id' = (SELECT payload_json->>'fix_id' FROM job_runs WHERE id = %s)"
+)
+
+
+async def run_fix(world: Any, job_id: uuid.UUID) -> uuid.UUID | None:
+    """Run a fix's check job, then (tech-lead doc v1.1 2.13) its apply job when the check handed
+    a deferred fix over (a `validated`, `needs_review`, `approved` or `published` listing stays as
+    it is until every check passed). `world` is any test world with `scalar(query, params)`.
+    Returns the apply job's id, or None when there was none."""
+    from app.workers.tasks import register_bodies
+    from app.workers.wrapper import run_job
+
+    register_bodies()
+    await run_job(str(job_id))
+    apply: uuid.UUID | None = world.scalar(APPLY_JOB, [job_id])
+    if apply is not None:
+        await run_job(str(apply))
+    return apply
+
+
+def fix_events(world: Any, fix_id: Any) -> list[dict[str, Any]]:
+    """The fix's `fix_events` rows, oldest first (the columns the tests read)."""
+    cur = world.conn.execute(
+        "SELECT kind, from_state, to_state, round, prior_status, prior_status_reason,"
+        " prior_approved_version_id, version_id, passed, reason_code, note, changed_paths,"
+        " validation, cost_usd FROM fix_events WHERE fix_id = %s ORDER BY seq",
+        [fix_id],
+    )
+    names = [d.name for d in cur.description or ()]
+    return [dict(zip(names, row, strict=True)) for row in cur.fetchall()]
