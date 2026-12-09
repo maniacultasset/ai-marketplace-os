@@ -116,7 +116,8 @@ def harness(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
         )
 
     async def market(*_a: Any) -> Any:
-        return fc.passed("marketplace")
+        found: Any = state.get("market")
+        return found if found is not None else fc.passed("marketplace")
 
     async def rescore(*_a: Any) -> Any:
         return types.SimpleNamespace(
@@ -383,3 +384,24 @@ async def test_the_apply_job_refuses_an_event_that_did_not_pass(
     with pytest.raises(JobFailed) as caught:
         await job.run_health_fix(ctx)
     assert caught.value.report.errors[0].message == job.CHANGED
+
+
+async def test_a_failed_marketplace_check_is_a_failed_round(harness: dict[str, Any]) -> None:
+    harness["market"] = fc.failed("marketplace", ["product_type: Unknown."])
+    with pytest.raises(JobFailed) as caught:
+        await job.run_health_fix(_ctx())
+    assert harness["proposals"] == 3 and len(harness["recorded"]) == 3
+    checks = harness["recorded"][0][1].validation.checks
+    assert [c.outcome for c in checks] == ["passed", "failed", "not_run", "not_run"]
+    assert caught.value.report.errors[0].message.endswith("product_type: Unknown.")
+
+
+async def test_a_marketplace_check_that_could_not_run_ends_the_rounds(
+    harness: dict[str, Any],
+) -> None:
+    """An outage is no verdict on the version: no second paid proposal, the fix fails closed."""
+    harness["market"] = fc.failed("marketplace", [fix_market.COULD_NOT_RUN])
+    with pytest.raises(JobFailed) as caught:
+        await job.run_health_fix(_ctx())
+    assert harness["proposals"] == 1 and len(harness["recorded"]) == 1
+    assert caught.value.report.errors[0].message == job.UNSCORED

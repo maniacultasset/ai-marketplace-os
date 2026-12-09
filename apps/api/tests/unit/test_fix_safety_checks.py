@@ -178,6 +178,27 @@ def test_a_new_medium_or_worse_issue_fails(severity: str, outcome: str) -> None:
     assert _regression(BEFORE, after).outcome == outcome
 
 
+@pytest.mark.parametrize(
+    ("was", "now", "outcome"),
+    [("low", "medium", "failed"), ("medium", "high", "failed"), ("high", "medium", "passed")],
+)
+def test_an_untargeted_issue_that_worsens_to_medium_or_worse_fails(
+    was: str, now: str, outcome: str
+) -> None:
+    before = _report({"T03": 40, "S01": 80}, (("t:1", ("T03",), "medium"), ("s:9", ("S01",), was)))
+    after = _report({"T03": 90, "S01": 80}, (("s:9", ("S01",), now),))
+    check = _regression(before, after)
+    assert check.outcome == outcome
+    if outcome == "failed":
+        assert check.reasons == [f"s:9: an issue the fix did not target got worse ({now})."]
+
+
+def test_a_targeted_issue_that_stays_is_the_rescore_checks_call() -> None:
+    before = _report({"T03": 40, "S01": 80}, (("t:1", ("T03",), "low"),))
+    after = _report({"T03": 90, "S01": 80}, (("t:1", ("T03",), "medium"),))
+    assert _regression(before, after).outcome == "passed"
+
+
 def test_a_new_hard_gate_fails() -> None:
     check = _regression(BEFORE, _report({"T03": 90, "S01": 80}, gates=("C01",)))
     assert check.outcome == "failed" and "C01" in check.reasons[0]

@@ -14,7 +14,8 @@ the round and the rest are `not_run` (`FixValidation`'s own rules):
    improved (its checks score higher, or the issue's severity dropped).
 4. `regression_check`: before against after, check by check. Fails when a check the fix did not
    target drops by more than `REGRESSION_DROP_POINTS`, a new Medium-or-worse issue or a new hard
-   gate appears, or a changed path is outside the fix's targets (a preserved field changed).
+   gate appears, an issue the fix did not target worsens to Medium or worse, or a changed path is
+   outside the fix's targets (a preserved field changed).
 
 A round that fails is retried until `MAX_FIX_ROUNDS` (the first try and at most 2 retry rounds,
 DOC 2.13 "at most 2 rounds"); then the fix is dropped and the seller reads `UNSAFE` and the
@@ -203,8 +204,14 @@ def regression_check(
         if drop > REGRESSION_DROP_POINTS:
             reasons.append(f"{check_id} dropped by {drop} points.")
     for key, issue in _issues(after).items():
-        if key not in old_issues and rf.severity(issue) in REGRESSION_SEVERITIES:
-            reasons.append(f"{key}: a new {rf.severity(issue)} issue.")
+        severity = rf.severity(issue)
+        if severity not in REGRESSION_SEVERITIES:
+            continue
+        was = old_issues.get(key)
+        if was is None:
+            reasons.append(f"{key}: a new {severity} issue.")
+        elif key not in issue_keys and _SEVERITY_RANK[severity] > _SEVERITY_RANK[rf.severity(was)]:
+            reasons.append(f"{key}: an issue the fix did not target got worse ({severity}).")
     for gate in sorted(set(rf.hard_gates(after)) - set(rf.hard_gates(before))):
         reasons.append(f"{gate}: a new hard gate.")
     for path in paths:

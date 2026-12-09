@@ -31,9 +31,9 @@ The check job, in order:
    unbacked claims), marketplace (`fix_market.marketplace_validate`), re-score (the unsaved merged
    draft through `evaluate_listing`, trusted by `check_report`) and regression. Every failed round
    is one `validation` event in its own transaction (its changes, its re-score report, its
-   cost). A re-score that cannot run ends the rounds at once: the fix fails closed with
-   "Kuinn could not check this fix, so it was not saved." Otherwise, after the last round, the
-   fix is dropped with "Kuinn couldn't fix this safely: <why>".
+   cost). A re-score (or a marketplace check) that cannot run ends the rounds at once: the fix
+   fails closed with "Kuinn could not check this fix, so it was not saved." Otherwise, after the
+   last round, the fix is dropped with "Kuinn couldn't fix this safely: <why>".
 4. **Passed**:
    - listing `generating` (blocked/failed request): the persist drafts the version (the V1
      generation persist, the after-scan, `set_after`), then the passing `validation` event of
@@ -47,10 +47,27 @@ The check job, in order:
 So a fix that fails never moves a deferred listing: an approved or published listing keeps its
 status, reason and approval. Its model calls stay metered: run records are kept on every path.
 
-The apply job loads the passing event, merges its changes on the base again, re-runs the
-deterministic check (rules that changed since the check fail it closed), then persists exactly
-as above (version, after-scan from the event's report, passing event bound to the version,
-`validated`). It reserves nothing and calls no model.
+The apply job loads the passing event, merges its changes on the base again and persists
+exactly as above (version, after-scan from the event's report, passing event bound to the
+version, `validated`). It reserves nothing and calls no model. By then the check job has already
+moved the listing to `generating`, and there is no edge back to its old status (design 0046 2.8,
+the restore, is not built), so the apply job refuses as little as it can:
+
+- it does not re-read the Listing Health switch (the check job passed it; a person still decides);
+- it re-runs the deterministic check on today's rules and facts. A check that no longer passes
+  (the rules, the critical facts or the claim vocabulary changed since the check) does not fail
+  the job: the version is drafted `blocked`, so a person sees it and nobody can approve it as it
+  is;
+- it still fails closed on what would put an unchecked version in front of a person: no passing
+  event of this fix, an event that does not merge on the base, a base that moved.
+
+What is left of the window (accepted, design 0046 2.8 removed): a worker crash, a cancel or a
+dead-letter of the apply job, a rules set that cannot be loaded, or the product gone between the
+two jobs end the apply job, and the terminal hook moves the listing `generating ->
+failed/generation_failed` like any V1 generation; the fix is rejected and its spend stays
+metered. The second passing `validation` event (bound to the version, cost 0, reason code
+`APPLIED`) repeats the check job's verdict of the same round: the guard needs a passing event of
+the after-version.
 
 Every failure ends the job; its terminal hook rejects the fix (`on_fix_job_failed`). AI never
 approves or publishes: the version waits for a person under maker-checker, and the database lets
@@ -128,6 +145,8 @@ UNSCORED: Final = "Kuinn could not check this fix, so it was not saved."
 OFF_CONTRACT: Final = "Kuinn's rewrite did not keep to the fields and text it was asked to fix."
 OVER_CAP: Final = "Kuinn's rewrite is over a field's length or count limit."
 MAX_EVENT_JSON: Final = 900 * 1024  # a margin under the 0046 CHECKs (1 MiB)
+# the reason code of the apply job's passing event: it repeats the check job's verdict
+APPLIED: Final = "fix_applied"
 
 
 def _fail(
@@ -458,7 +477,7 @@ class _Round:
     paths: tuple[str, ...] = ()
     rules_report: Any = None
     score: _Score | None = None
-    final: bool = False  # no retry: the re-score cannot run
+    final: bool = False  # no retry: the re-score or the marketplace check cannot run
 
 
 def _claims(loaded: _Loaded, listing: CanonicalListing) -> Callable[[str], str | None]:
@@ -528,7 +547,8 @@ async def _round(
         SourceVersion(version_id, 0, merged.model_dump(mode="json"), loaded.rules.template_id),
     )
     if market.outcome not in ("passed", "not_validated"):
-        return _Round(fc.validation_of([det, market]), version_id, cost, **made)
+        final = fix_market.could_not_run(market)  # no verdict on the version: no retry
+        return _Round(fc.validation_of([det, market]), version_id, cost, final=final, **made)
     try:
         score = await _rescore(ctx, loaded, merged, version_id, rules_report, credentials)
     except JobFailed:  # the re-score could not run or was not trusted: fail closed, no retry
@@ -562,11 +582,14 @@ def _event(
     version_id: uuid.UUID | None,
     with_report: bool,
     cost: Decimal | None = None,
+    reason_code: str | None = None,
 ) -> dict[str, Any]:
     """The columns of one `validation` event (0046/05: the verdict is the FixValidation's)."""
     changes = [c.model_dump(mode="json") for c in rnd.changes]
     report = rf.stored_report(rnd.score.report) if with_report and rnd.score else None
+    extra = {} if reason_code is None else {"reason_code": reason_code}
     return {
+        **extra,
         "round": number,
         "validation": rnd.validation.model_dump(mode="json"),
         "passed": rnd.validation.passed,
@@ -645,6 +668,8 @@ class _Draft:
     number: int
     changes: tuple[FixChange, ...]
     event_cost: Decimal  # the passing event's cost: the round's, or 0 when the check job kept it
+    blocked: bool = False  # the apply job's deterministic re-check no longer passes
+    reason_code: str | None = None  # `APPLIED` on the apply job's event
 
 
 def _draft(ctx: JobContext, loaded: _Loaded, payload: HealthFixPayload, draft: _Draft) -> Outcome:
@@ -652,7 +677,11 @@ def _draft(ctx: JobContext, loaded: _Loaded, payload: HealthFixPayload, draft: _
     `proposed -> validated`, in the wrapper's fenced terminal transaction."""
     listing = loaded.listing
     paths, version_id, score = draft.paths, draft.version_id, draft.score
-    move = move_for([item.field for item in draft.rules_report.blocking], paths)
+    move = (
+        BLOCKED
+        if draft.blocked
+        else move_for([item.field for item in draft.rules_report.blocking], paths)
+    )
     out: dict[str, Any] = {
         "listing_version_id": str(version_id),
         "status": move.to,
@@ -728,6 +757,7 @@ def _draft(ctx: JobContext, loaded: _Loaded, payload: HealthFixPayload, draft: _
                 version_id=version_id,
                 with_report=False,
                 cost=draft.event_cost,
+                reason_code=draft.reason_code,
             ),
         )
         if not await uow.optimization_versions.move(
@@ -852,7 +882,6 @@ async def _run_apply(ctx: JobContext, payload: HealthFixPayload) -> Outcome:
         or payload.version_id is None
         or payload.after_scan_id is None
         or payload.after_digest is None
-        or loaded.defs is None
     ):
         raise _fail(ctx, ErrorCode.GENERATION_FAILED, CHANGED)
     try:
@@ -865,10 +894,18 @@ async def _run_apply(ctx: JobContext, payload: HealthFixPayload) -> Outcome:
     paths = tuple(changed_paths(loaded.base, merged, [c.field_path for c in changes]))
     family = loaded.family
     rules_report = recheck(merged, loaded.rules, for_rules(family[0]), rejections=loaded.rejections)
+    if not validation.passed or not paths:
+        raise _fail(ctx, ErrorCode.GENERATION_FAILED, CHANGED)
     det = deterministic(loaded, merged, rules_report, paths)
-    if not validation.passed or not paths or det.outcome != "passed":
-        raise _fail(ctx, ErrorCode.GENERATION_FAILED, unsafe_message(fc.validation_of([det])))
-    found = draft_findings(rules_report, None, defs={c.check_id for c in loaded.defs.checks})
+    blocked = det.outcome != "passed"
+    if blocked:  # the world moved since the check: a person sees it blocked (module docstring)
+        log.warning(
+            "health_fix.apply_recheck_failed",
+            job_run_id=str(ctx.job_run_id),
+            fix_id=str(payload.fix_id),
+        )
+    defs = {c.check_id for c in loaded.defs.checks} if loaded.defs is not None else set()
+    found = draft_findings(rules_report, None, defs=defs)
     score = _Score(
         ScanTarget(
             scan_id=payload.after_scan_id,
@@ -892,6 +929,8 @@ async def _run_apply(ctx: JobContext, payload: HealthFixPayload) -> Outcome:
         event.round,
         changes,
         Decimal("0"),
+        blocked=blocked,
+        reason_code=APPLIED,
     )
     return _draft(ctx, loaded, payload, draft)
 
@@ -901,14 +940,14 @@ async def run_health_fix(ctx: JobContext) -> Outcome:
         payload = HealthFixPayload.model_validate(ctx.payload)
     except ValidationError:
         raise _fail(ctx, ErrorCode.INTERNAL_ERROR, "health fix failed") from None
+    if payload.checked_event_id is not None:  # the apply job: no switch, reservation or model
+        return await _run_apply(ctx, payload)
     # 0. the switch, for this job's tenant: off (or a tenant outside the pilot) drafts nothing,
     # reserves nothing and calls no model; the terminal hook rejects the fix
     settings = get_settings()
     if not v2_feature_on(FLAG, ctx.tenant_id, settings):
         log.info("health_fix.unavailable", job_run_id=str(ctx.job_run_id), cause="switch")
         raise _fail(ctx, ErrorCode.GENERATION_FAILED, UNAVAILABLE)
-    if payload.checked_event_id is not None:  # the apply job: no reservation, no model call
-        return await _run_apply(ctx, payload)
     # 1. load, before any reservation
     loaded = await _load(ctx, payload)
     if loaded.defs is None:  # no checks for the category: the fix could never be re-scored

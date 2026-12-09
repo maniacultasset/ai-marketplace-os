@@ -11,7 +11,10 @@ unsaved fix version:
    capabilities)` (lane `v2-w1-adapter`), when the adapter has one and the listing is on a
    seller account: its `check` is the result. Any error opening the adapter, reading the
    capability matrix or running the dry run fails the check (`validate()` itself never raises
-   for a marketplace failure);
+   for a marketplace failure). A result marked `applied` (the marketplace answered as if it
+   stored the item) opens the account breaker (CP-D24, as the preview does) and fails the check;
+   one marked `could_not_run` (an outage, a throttle) fails it with `COULD_NOT_RUN`, which ends
+   the fix's rounds (`could_not_run`) instead of paying for another proposal;
 3. otherwise the version is `not_validated` ("not marketplace-validated"): the fix may go on,
    labelled so.
 
@@ -35,7 +38,13 @@ from app.services.product_type_schema import current_schemas
 
 log = get_logger(__name__)
 
-__all__ = ["COULD_NOT_RUN", "NO_DRY_RUN", "has_dry_run", "marketplace_validate"]
+__all__ = [
+    "COULD_NOT_RUN",
+    "NO_DRY_RUN",
+    "could_not_run",
+    "has_dry_run",
+    "marketplace_validate",
+]
 
 NO_DRY_RUN: Final = (
     "This marketplace has no validation dry run; the version is not marketplace-validated."
@@ -93,7 +102,22 @@ async def _dry_run(tenant_id: uuid.UUID, listing: Any, item: Any) -> FixCheck:
         )
     validate = getattr(adapter, "validate")  # noqa: B009 - not on the contract before the merge
     result = await validate(item, capabilities=capabilities)
+    if getattr(result, "applied", False):  # invariant 1's alarm: the dry run looked stored
+        log.error("health_fix.market_applied", listing_id=str(listing.id))
+        from app.services.remote_preview import open_breaker
+
+        async with tenant_uow(tenant_id) as uow:
+            await open_breaker(uow, listing.marketplace_account_id)
+        return _check("failed", [COULD_NOT_RUN])
+    if getattr(result, "could_not_run", False):  # an outage or a throttle: no verdict
+        return _check("failed", [COULD_NOT_RUN, *result.check.reasons])
     return FixCheck.model_validate(result.check.model_dump(mode="json"))
+
+
+def could_not_run(check: FixCheck) -> bool:
+    """The marketplace check failed because it could not run (a read, the adapter, an outage),
+    not on the version: the job ends the rounds instead of paying for another proposal."""
+    return check.outcome == "failed" and COULD_NOT_RUN in check.reasons
 
 
 async def marketplace_validate(
