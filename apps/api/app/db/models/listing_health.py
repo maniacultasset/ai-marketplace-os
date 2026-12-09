@@ -199,8 +199,8 @@ class ListingSnapshot(TenantScoped, Base):
     created_at: Mapped[datetime] = created_at_column()
     # 0046 (DOC:398, 402): field path -> hex sha256, and the `NormalisedError` items; NULL on
     # rows written before 0046 (not recorded); never granted to the read roles
-    field_digests: Mapped[dict[str, str] | None] = mapped_column(JSONB)
-    normalised_errors: Mapped[list[Any] | None] = mapped_column(JSONB)
+    field_digests: Mapped[dict[str, str] | None] = mapped_column(JSONB(none_as_null=True))
+    normalised_errors: Mapped[list[Any] | None] = mapped_column(JSONB(none_as_null=True))
 
 
 class HealthScan(TenantScoped, Base):
@@ -457,10 +457,10 @@ class FixEvent(TenantScoped, Base):
     target_fields: Mapped[list[str] | None] = mapped_column(ARRAY(Text))
     version_id: Mapped[uuid.UUID | None] = mapped_column(Uuid)
     # listing text and the seller's words: never granted to the read roles
-    validation: Mapped[dict[str, Any] | None] = mapped_column(JSONB)
+    validation: Mapped[dict[str, Any] | None] = mapped_column(JSONB(none_as_null=True))
     passed: Mapped[bool | None] = mapped_column(Boolean)
-    changes: Mapped[list[Any] | None] = mapped_column(JSONB)
-    report: Mapped[dict[str, Any] | None] = mapped_column(JSONB)
+    changes: Mapped[list[Any] | None] = mapped_column(JSONB(none_as_null=True))
+    report: Mapped[dict[str, Any] | None] = mapped_column(JSONB(none_as_null=True))
     changed_paths: Mapped[list[str] | None] = mapped_column(ARRAY(Text))
     reason_code: Mapped[str | None] = mapped_column(Text)
     note: Mapped[str | None] = mapped_column(Text)
