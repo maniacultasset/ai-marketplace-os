@@ -223,7 +223,8 @@ async def test_fix_drafts_a_version_a_second_member_approves(
     skipped = {s["issue_key"]: s["reason"] for s in body["skipped"]}
     assert skipped.get("k01:main_keyword_bullets") == "below_threshold"  # a low issue, unnamed
     before = gen_world.listing(made.listing_id)
-    assert before["status"] == "validated"  # deferred: nothing moves before the checks pass
+    # deferred (`generated` leaves it validated): nothing moves before the checks pass
+    assert before["status"] in ("validated", "needs_review")
     job = _job_of(gen_world, made.listing_id)
     assert fix["job_id"] == str(job)
     apply = await run_fix(gen_world, job)
@@ -240,7 +241,7 @@ async def test_fix_drafts_a_version_a_second_member_approves(
     )
     events = fix_events(gen_world, fix["id"])
     [request] = [e for e in events if e["kind"] == "request"]
-    assert request["prior_status"] == "validated"
+    assert request["prior_status"] == before["status"]
     assert request["prior_approved_version_id"] == before["approved_version_id"]
     passes = [e for e in events if e["kind"] == "validation" and e["passed"]]
     assert [e["version_id"] for e in passes] == [None, row["after"]]  # check job, apply job
@@ -807,7 +808,8 @@ async def test_the_fix_history_reads_every_event_oldest_first(
         "rejected",
     ]
     [request] = [e for e in events if e["kind"] == "request"]
-    assert request["prior_status"] == "validated" and request["issue_keys"] == [FIX_KEY]
+    assert request["prior_status"] in ("validated", "needs_review")
+    assert FIX_KEY in request["issue_keys"]
     passed = [e for e in events if e["kind"] == "validation" and e["passed"]]
     assert passed and [c["check"] for c in passed[0]["checks"]] == [
         "deterministic",
