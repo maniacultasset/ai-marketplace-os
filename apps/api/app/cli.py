@@ -68,6 +68,16 @@ cell whose current row holds the same content is a no-op; a new or changed cell 
 next version and promoted, audited with a NULL tenant. A cell missing from the file is left as
 stored. An invalid file exits 1, a missing one 2.
 
+`checks load [--file PATH]` (V2 M1-04; default `app/db/seed_data/evaluation_checks.json`, the
+DOC 2.5 definitions for Amazon and Flipkart x the 7 V1 categories at `checks_version` 1) loads
+versioned `evaluation_dimensions` and `evaluation_checks` as `migrator`, in one transaction: a
+stored `(marketplace, category, checks_version)` with the same content is a no-op, one with other
+content refuses the file ("bump checks_version", exit 1, nothing written), and a new highest
+version is inserted and promoted for the whole pair (a weight change is a new version, no deploy).
+Each promoted check is audited with a NULL tenant. An invalid file exits 1, a missing one 2. NOT in
+the migrate job yet (owner decision: with definitions present a prod scan reserves scan budget and
+reaches the seam); run it as a one-off job with `APP_ROLE=shell` and `-m app.cli checks load`.
+
 `errors proposals list|approve|reject` (SI13 T14): the staff review of AI-drafted error-map rows
 (`app.db.proposal_review`); approve prints the seed row for the PR.
 `errors catalog [--unmapped] [--limit 1..500]` (SI11 T19) prints the marketplace errors seen, one
@@ -304,6 +314,8 @@ ERROR_MAP_FLIPKART_PATH: Final = (
 CAPABILITIES_PATH: Final = (
     Path(__file__).resolve().parent / "db/seed_data/marketplace_capabilities.json"
 )
+# V2 M1-04: the listing-health check definitions (`checks load`, no `--file`); not in the migrate job
+CHECKS_PATH: Final = Path(__file__).resolve().parent / "db/seed_data/evaluation_checks.json"
 # The platform templates the migrate job loads (`templates load` with no `--file`); generated from
 # `seed_ops.platform_template_loads()`, and it ships in the image too.
 PLATFORM_TEMPLATES_PATH: Final = (
@@ -1324,6 +1336,52 @@ async def run_capabilities_load(path: Path) -> int:
     return EXIT_OK
 
 
+async def _checks_load(admin_url: str, path: Path) -> tuple[int, int, int]:
+    from sqlalchemy.ext.asyncio import create_async_engine
+
+    from app.db.platform_loads import load_check_file, load_checks
+
+    pairs = load_check_file(path)  # validated in full before any connection opens
+    engine = create_async_engine(admin_url)
+    try:
+        counts = await load_checks(engine, pairs)
+    finally:
+        await engine.dispose()
+    return counts.inserted, counts.unchanged, counts.promoted
+
+
+async def run_checks_load(path: Path) -> int:
+    """`checks load`: the listing-health definitions as migrator, one transaction; a new
+    `checks_version` of a pair is inserted and promoted for the whole pair."""
+    from pydantic import ValidationError
+
+    from app.core.config import get_settings
+    from app.db.platform_loads import ChecksConflict
+
+    settings = get_settings()
+    if settings.alembic_database_url is None:
+        sys.stderr.write("checks load: failed (ALEMBIC_DATABASE_URL is required)\n")
+        return EXIT_FAILED
+    try:
+        inserted, unchanged, promoted = await _checks_load(settings.alembic_database_url, path)
+    except ChecksConflict as exc:
+        sys.stderr.write(
+            f"checks load: refused: {exc.key} already holds other content; bump checks_version "
+            "(nothing was written)\n"
+        )
+        return EXIT_FAILED
+    except (ValidationError, ValueError) as exc:
+        sys.stderr.write(f"checks load: invalid file ({type(exc).__name__}); nothing was written\n")
+        return EXIT_FAILED
+    except Exception as exc:  # class and SQLSTATE only, never the message
+        sys.stderr.write(f"checks load: failed ({_describe(exc)})\n")
+        return EXIT_FAILED
+    sys.stdout.write(
+        f"checks load: ok ({inserted} inserted, {unchanged} unchanged, {promoted} promoted)\n"
+    )
+    return EXIT_OK
+
+
 async def run_errors_load(path: Path) -> int:
     from pydantic import ValidationError
 
@@ -2197,6 +2255,12 @@ def build_parser() -> argparse.ArgumentParser:
         "load", help="load the versioned capability matrix"
     )
     capabilities_load.add_argument("--file", type=Path, default=CAPABILITIES_PATH)
+    checks = groups.add_parser("checks", help="the listing-health check definitions (migrator)")
+    checks_commands = checks.add_subparsers(dest="command", required=True)
+    checks_load = checks_commands.add_parser(
+        "load", help="load versioned evaluation dimensions and checks"
+    )
+    checks_load.add_argument("--file", type=Path, default=CHECKS_PATH)
     errors = groups.add_parser("errors", help="the marketplace error map (migrator)")
     errors_commands = errors.add_subparsers(dest="command", required=True)
     errors_load = errors_commands.add_parser("load", help="load versioned error-map rows")
@@ -2331,6 +2395,11 @@ def main(argv: Sequence[str] | None = None) -> int:
             sys.stderr.write("capabilities load: no such file\n")
             return EXIT_NO_FILE
         return asyncio.run(run_capabilities_load(args.file))
+    if args.group == "checks":
+        if not args.file.is_file():
+            sys.stderr.write("checks load: no such file\n")
+            return EXIT_NO_FILE
+        return asyncio.run(run_checks_load(args.file))
     if args.group == "errors" and args.command == "catalog":
         return asyncio.run(run_errors_catalog(unmapped=args.unmapped, limit=args.limit))
     if args.group == "errors" and args.command == "export":

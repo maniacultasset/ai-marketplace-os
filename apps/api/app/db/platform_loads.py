@@ -1,5 +1,5 @@
 """The migrator's platform loaders (`python -m app.cli dictionary sync`, `templates load`; S13 B5,
-B7; `errors load`, S20 T4; `rules load`; `capabilities load`, 0046; DATABASE.md §5.6 :1152-1179, §5.2 :543, §8.2). The SQL
+B7; `errors load`, S20 T4; `rules load`; `capabilities load`, 0046; `checks load`, V2 M1-04; DATABASE.md §5.6 :1152-1179, §5.2 :543, §8.2). The SQL
 lives here, inside `app/db` (repo rule R4); the CLI only orchestrates. Every loader runs as `migrator` in one transaction: the platform
 tables are SELECT-only for the app roles.
 
@@ -24,6 +24,7 @@ from importlib import resources
 from pathlib import Path
 from typing import Annotated, Any, Final, Literal
 
+from mkos_schemas.base import Slug
 from mkos_schemas.codes import ErrorCode
 from mkos_schemas.enums import (
     ADAPTER_MARKETPLACES,
@@ -33,11 +34,28 @@ from mkos_schemas.enums import (
     RetryClass,
     Severity,
 )
+from mkos_schemas.health import (
+    BACKEND_OWNED_CHECKS,
+    CONTENT_DIMENSIONS,
+    MAX_CHECKS,
+    MAX_DIMENSIONS,
+    CheckDef,
+    CheckId,
+    Dimension,
+    DimensionDef,
+    EvaluateRequest,
+    EvidenceSource,
+    HealthListing,
+    HealthListingRef,
+    HealthSeverity,
+    HealthSource,
+)
 from mkos_schemas.jobs import CategoryTemplate as CategoryTemplateModel
 from mkos_schemas.marketplace_config import CapabilityRow, MarketplaceCapabilities
 from mkos_schemas.paths import is_valid_field_path
 from mkos_schemas.rules import RuleDef, RuleSet
 from pydantic import (
+    AwareDatetime,
     BaseModel,
     ConfigDict,
     Field,
@@ -50,7 +68,11 @@ from sqlalchemy import Connection, func, literal_column, select, text, tuple_, u
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncConnection, AsyncEngine
 
-from app.db.models.listing_health import MarketplaceCapability
+from app.db.models.listing_health import (
+    EvaluationCheck,
+    EvaluationDimension,
+    MarketplaceCapability,
+)
 from app.db.models.platform import (
     AttributeColumn,
     AttributeDefinition,
@@ -974,3 +996,567 @@ async def load_capabilities(
 ) -> CapabilityCounts:
     async with engine.begin() as connection:
         return await load_capability_rows(connection, entries)
+
+
+# ---- `checks load` (V2 M1-04; DOC 2.5, 2.7; 0042/01-03) ----
+# The file (`app/db/seed_data/evaluation_checks.json` by default) is a `CheckFile`: sets of
+# definitions, each expanded over its marketplaces x categories into one `(marketplace, category,
+# checks_version)` version of `evaluation_dimensions` and `evaluation_checks`. Versioned like
+# `category_templates`: a scan pins its `checks_version`, so a number means the same content in
+# every environment. Per pair: a stored version with the same content is a no-op; a stored version
+# with other content refuses the whole file ("bump checks_version"); a new version is inserted
+# (not current) and, when it is the pair's highest, promoted for the WHOLE pair (every current
+# dimension and check off, then every row of the new version on), so a check left out of the new
+# version never stays current. A lower version never demotes the current one. The whole file is
+# one transaction, as migrator, under the migration lock, and every promoted check is audited with
+# a NULL tenant and only `{is_current}`. The file is validated before any connection opens: each
+# pair must build a real `EvaluateRequest`, check weights add up to 100 inside each dimension,
+# and the content dimensions (T S A K) add up to 100.
+#
+# Owner decision (V2-DECISIONS 38-42): the migrate entrypoint does NOT run this yet. With
+# definitions present a prod scan gets past `CATEGORY_NOT_MAPPED` and reserves scan budget before
+# the frozen pipeline answers `unavailable`; run it as a one-off job (`APP_ROLE=shell`, args
+# `-m app.cli checks load`) once the owner says so.
+
+CHECKS_PATH: Final = Path(__file__).resolve().parent / "seed_data" / "evaluation_checks.json"
+WEIGHT_TOTAL: Final = Decimal(100)
+# What a check reads (informational for the engine and the docs; a closed list so a typo fails).
+RequiredInput = Literal[
+    "title",
+    "bullets",
+    "description",
+    "backend_terms",
+    "attributes",
+    "product_type",
+    "facts",
+    "category_pack",
+    "keyword_clusters",
+    "variants",
+    "identifiers",
+    "schema",
+    "rules_report",
+    "snapshot_status",
+    "snapshot_issues",
+    "restrictions_precheck",
+]
+# Where the fix for a failing check goes (DOC 2.6 effort: Kuinn now = 1, the seller = 2).
+RemediationRoute = Literal["fix_with_kuinn", "ask_seller", "reclassify", "marketplace_action"]
+# Which side builds the check (DOC 2.5 "Owner"): the backend's deterministic findings, or the AI
+# pair's code, judge or code + judge checks. File-only: no column holds it; it must agree with the
+# check type and with the contract's `BACKEND_OWNED_CHECKS`.
+BuiltBy = Literal["backend", "ai_code", "ai_judge", "ai_code_judge"]
+_BUILT_BY_TYPE: Final[Mapping[str, str]] = {
+    "backend": "code",
+    "ai_code": "code",
+    "ai_judge": "judge",
+    "ai_code_judge": "code_judge",
+}
+_SEVERITY_RANK: Final[Mapping[str, int]] = {"low": 1, "medium": 2, "high": 3, "critical": 4}
+CheckWeight = Annotated[Decimal, Field(ge=0, le=100, max_digits=6, decimal_places=3)]
+DimensionWeight = Annotated[Decimal, Field(gt=0, le=100, max_digits=6, decimal_places=3)]
+NoteText = Annotated[str, StringConstraints(min_length=1, max_length=200, strip_whitespace=True)]
+
+
+class SeverityRule(_Strict):
+    """The issue severity a failing or warning check gets (DOC 2.6: "set by a rule per check,
+    never by model opinion"). `critical` is for hard gates only."""
+
+    fail: HealthSeverity
+    warn: HealthSeverity
+
+    @model_validator(mode="after")
+    def _warn_not_worse(self) -> SeverityRule:
+        if _SEVERITY_RANK[self.warn] > _SEVERITY_RANK[self.fail]:
+            raise ValueError("a warning is never more severe than a failure")
+        if self.warn == "critical":
+            raise ValueError("a warning is never critical")
+        return self
+
+
+class Applicability(_Strict):
+    """When a check applies (stored in `evaluation_checks.applicability`): `applicable` false
+    makes the engine answer `not_applicable` with `note`; `sources` limits it to those listing
+    sources (C01, C02, C04 are not measured on a draft). No marketplace names: the row is already
+    one marketplace's."""
+
+    applicable: bool = True
+    sources: Annotated[list[HealthSource], Field(min_length=1, max_length=3)] | None = None
+    note: NoteText | None = None
+
+    @model_validator(mode="after")
+    def _rules(self) -> Applicability:
+        if not self.applicable and self.note is None:
+            raise ValueError("a check that does not apply says why (note)")
+        if self.sources is not None and len(set(self.sources)) != len(self.sources):
+            raise ValueError("sources must be unique")
+        return self
+
+
+class CheckSeed(_Strict):
+    check_id: CheckId
+    name: Annotated[str, StringConstraints(min_length=1, max_length=200, strip_whitespace=True)]
+    weight: CheckWeight
+    check_type: EvidenceSource
+    built_by: BuiltBy
+    required_inputs: Annotated[list[RequiredInput], Field(max_length=20)] = Field(
+        default_factory=list
+    )
+    severity_rule: SeverityRule
+    hard_gate: bool
+    owner_check: CheckId | None = None
+    evidence_required: bool = True
+    remediation_route: RemediationRoute
+    applicability: Applicability | None = None
+    applicability_by_marketplace: dict[Marketplace, Applicability] = Field(default_factory=dict)
+
+    @model_validator(mode="after")
+    def _rules(self) -> CheckSeed:
+        cid = self.check_id
+        if _BUILT_BY_TYPE[self.built_by] != self.check_type:
+            raise ValueError(f"{cid}: built_by {self.built_by} is not a {self.check_type} check")
+        if (self.built_by == "backend") != (cid in BACKEND_OWNED_CHECKS):
+            raise ValueError(
+                f"{cid}: only the contract's backend-owned checks are built_by backend"
+            )
+        if self.hard_gate != (self.severity_rule.fail == "critical"):
+            raise ValueError(f"{cid}: a failure is critical exactly when the check is a hard gate")
+        if len(set(self.required_inputs)) != len(self.required_inputs):
+            raise ValueError(f"{cid}: required_inputs must be unique")
+        if self.owner_check == cid:
+            raise ValueError(f"{cid}: a check is not its own owner check")
+        return self
+
+
+class DimensionSeed(_Strict):
+    dimension: Dimension
+    name: Annotated[str, StringConstraints(min_length=1, max_length=120, strip_whitespace=True)]
+    weight: DimensionWeight
+
+
+class CheckSet(_Strict):
+    """One `checks_version` of the same definitions for every marketplace x category listed."""
+
+    checks_version: Annotated[int, Field(ge=1)]
+    effective_from: AwareDatetime
+    marketplaces: Annotated[list[Marketplace], Field(min_length=1, max_length=5)]
+    categories: Annotated[list[Slug], Field(min_length=1, max_length=64)]
+    dimensions: Annotated[list[DimensionSeed], Field(min_length=1, max_length=MAX_DIMENSIONS)]
+    checks: Annotated[list[CheckSeed], Field(min_length=1, max_length=MAX_CHECKS)]
+
+    @model_validator(mode="after")
+    def _rules(self) -> CheckSet:
+        for what, values in (
+            ("marketplaces", [m.value for m in self.marketplaces]),
+            ("categories", list(self.categories)),
+            ("dimensions", [d.dimension for d in self.dimensions]),
+            ("checks", [c.check_id for c in self.checks]),
+        ):
+            if len(set(values)) != len(values):
+                raise ValueError(f"{what} must be unique")
+        dims = {d.dimension: d.weight for d in self.dimensions}
+        sums: dict[str, Decimal] = dict.fromkeys(dims, Decimal(0))
+        ids = {c.check_id for c in self.checks}
+        for check in self.checks:
+            letter = check.check_id[0]
+            if letter not in dims:
+                raise ValueError(f"{check.check_id}: dimension {letter} is not in dimensions")
+            sums[letter] += check.weight
+            if check.owner_check is not None and check.owner_check not in ids:
+                raise ValueError(f"{check.check_id}: owner check {check.owner_check} is not here")
+            stray = set(check.applicability_by_marketplace) - set(self.marketplaces)
+            if stray:
+                raise ValueError(f"{check.check_id}: applicability names an unlisted marketplace")
+        for dimension, total in sums.items():
+            if total != WEIGHT_TOTAL:
+                raise ValueError(f"dimension {dimension}: check weights add up to {total}, not 100")
+        content = [w for d, w in dims.items() if d in CONTENT_DIMENSIONS]
+        if content and sum(content, Decimal(0)) != WEIGHT_TOTAL:
+            raise ValueError("the content dimensions (T S A K) must add up to 100")
+        return self
+
+
+class CheckFile(_Strict):
+    sets: Annotated[list[CheckSet], Field(min_length=1, max_length=50)]
+
+
+@dataclass(frozen=True, slots=True)
+class PairDefs:
+    """One `(marketplace, category, checks_version)` as rows: the contract's own row types."""
+
+    marketplace: str
+    category: str
+    checks_version: int
+    dimensions: tuple[DimensionDef, ...]
+    checks: tuple[CheckDef, ...]
+
+    @property
+    def key(self) -> tuple[str, str]:
+        return (self.marketplace, self.category)
+
+
+# A version's content: dimension -> (name, weight, effective_from) and check id -> its columns
+PairContent = tuple[dict[str, tuple[Any, ...]], dict[str, tuple[Any, ...]]]
+
+
+def _check_def(check: CheckSeed, marketplace: Marketplace, effective_from: Any) -> CheckDef:
+    applies = check.applicability_by_marketplace.get(marketplace, check.applicability)
+    return CheckDef(
+        check_id=check.check_id,
+        dimension=check.check_id[0],
+        name=check.name,
+        weight=check.weight,
+        check_type=check.check_type,
+        required_inputs=list(check.required_inputs),
+        severity_rule=check.severity_rule.model_dump(mode="json"),
+        hard_gate=check.hard_gate,
+        owner_check=check.owner_check,
+        evidence_required=check.evidence_required,
+        remediation_route=check.remediation_route,
+        applicability=(
+            None if applies is None else applies.model_dump(mode="json", exclude_none=True)
+        ),
+        effective_from=effective_from,
+    )
+
+
+def _as_request(pair: PairDefs) -> EvaluateRequest:
+    """The pair as a real engine request (an empty draft): the contract's own cross-row rules
+    (owner checks, judge gates, secret-named keys in the free dicts) refuse a bad pair here."""
+    marketplace = Marketplace(pair.marketplace)
+    return EvaluateRequest(
+        request_id="checks-load",
+        tenant_id=uuid.UUID(int=0),
+        as_of=pair.dimensions[0].effective_from,
+        listing=HealthListing(source="kuinn_draft", marketplace=marketplace),
+        ref=HealthListingRef(
+            source="kuinn_draft",
+            listing_version_id=uuid.UUID(int=0),
+            marketplace=marketplace,
+            category=pair.category,
+        ),
+        checks_version=pair.checks_version,
+        dimensions=list(pair.dimensions),
+        checks=list(pair.checks),
+    )
+
+
+def expand_check_file(data: CheckFile) -> list[PairDefs]:
+    """Every pair version of the file, sorted; `ValueError` for a pair version listed twice and
+    `ValidationError` for one the contract refuses."""
+    pairs: list[PairDefs] = []
+    seen: set[tuple[str, str, int]] = set()
+    for check_set in data.sets:
+        for marketplace in check_set.marketplaces:
+            for category in check_set.categories:
+                key = (marketplace.value, category, check_set.checks_version)
+                if key in seen:
+                    raise ValueError(f"{key[0]}/{key[1]} v{key[2]} is listed twice")
+                seen.add(key)
+                pair = PairDefs(
+                    marketplace=marketplace.value,
+                    category=category,
+                    checks_version=check_set.checks_version,
+                    dimensions=tuple(
+                        DimensionDef(
+                            dimension=d.dimension,
+                            name=d.name,
+                            weight=d.weight,
+                            effective_from=check_set.effective_from,
+                        )
+                        for d in check_set.dimensions
+                    ),
+                    checks=tuple(
+                        _check_def(c, marketplace, check_set.effective_from)
+                        for c in check_set.checks
+                    ),
+                )
+                _as_request(pair)
+                pairs.append(pair)
+    return sorted(pairs, key=lambda p: (p.marketplace, p.category, p.checks_version))
+
+
+def load_check_file(path: Path | None = None) -> list[PairDefs]:
+    """The file, validated and expanded; `FileNotFoundError`, `ValidationError` and `ValueError`
+    propagate."""
+    return expand_check_file(CheckFile.model_validate_json((path or CHECKS_PATH).read_bytes()))
+
+
+def _dimension_content(
+    dimension: str, name: str, weight: Any, effective_from: Any
+) -> tuple[Any, ...]:
+    return (dimension, name, Decimal(weight), effective_from)
+
+
+def _check_content(**row: Any) -> tuple[Any, ...]:
+    return (
+        row["dimension"],
+        row["name"],
+        Decimal(row["weight"]),
+        row["check_type"],
+        tuple(row["required_inputs"] or ()),
+        row["severity_rule"],
+        row["hard_gate"],
+        row["owner_check"],
+        row["evidence_required"],
+        row["remediation_route"],
+        row["applicability"],
+        row["effective_from"],
+    )
+
+
+def pair_content(pair: PairDefs) -> PairContent:
+    return (
+        {
+            d.dimension: _dimension_content(d.dimension, d.name, d.weight, d.effective_from)
+            for d in pair.dimensions
+        },
+        {
+            c.check_id: _check_content(
+                dimension=c.dimension,
+                name=c.name,
+                weight=c.weight,
+                check_type=c.check_type,
+                required_inputs=c.required_inputs,
+                severity_rule=c.severity_rule,
+                hard_gate=c.hard_gate,
+                owner_check=c.owner_check,
+                evidence_required=c.evidence_required,
+                remediation_route=c.remediation_route,
+                applicability=c.applicability,
+                effective_from=c.effective_from,
+            )
+            for c in pair.checks
+        },
+    )
+
+
+@dataclass(frozen=True, slots=True)
+class StoredPair:
+    """What one `(marketplace, category)` holds: each stored version's content, and the
+    versions whose rows are current."""
+
+    versions: Mapping[int, PairContent]
+    current: frozenset[int]
+
+
+class ChecksConflict(Exception):  # noqa: N818 - the CLI names it in its exit line
+    """A stored version holds other content: the file must bump `checks_version`."""
+
+    def __init__(self, marketplace: str, category: str, version: int) -> None:
+        super().__init__(f"{marketplace}/{category} v{version}")
+        self.key = f"{marketplace}/{category} v{version}"
+
+
+@dataclass(frozen=True, slots=True)
+class ChecksPlan:
+    inserts: tuple[PairDefs, ...]
+    unchanged: tuple[PairDefs, ...]
+    promotions: tuple[tuple[str, str, int], ...]  # (marketplace, category, version)
+
+
+def plan_checks_load(
+    pairs: Sequence[PairDefs], stored: Mapping[tuple[str, str], StoredPair]
+) -> ChecksPlan:
+    """The load as a pure decision: which pair versions to insert, which are already there, and
+    which version each pair promotes (its highest, when that is above every current one).
+    `ChecksConflict` when a stored version holds other content."""
+    inserts: list[PairDefs] = []
+    unchanged: list[PairDefs] = []
+    highest: dict[tuple[str, str], int] = {}
+    for pair in pairs:
+        have = stored.get(pair.key)
+        held = None if have is None else have.versions.get(pair.checks_version)
+        if held is None:
+            inserts.append(pair)
+        elif held != pair_content(pair):
+            raise ChecksConflict(pair.marketplace, pair.category, pair.checks_version)
+        else:
+            unchanged.append(pair)
+        highest[pair.key] = max(highest.get(pair.key, 0), pair.checks_version)
+    promotions: list[tuple[str, str, int]] = []
+    for key, version in sorted(highest.items()):
+        have = stored.get(key)
+        current = frozenset() if have is None else have.current
+        if current == {version}:
+            continue
+        if current and max(current) > version:
+            continue  # a lower version never demotes the current one
+        promotions.append((key[0], key[1], version))
+    return ChecksPlan(tuple(inserts), tuple(unchanged), tuple(promotions))
+
+
+@dataclass(frozen=True, slots=True)
+class ChecksCounts:
+    inserted: int
+    unchanged: int
+    promoted: int
+
+
+_CHECK_COLUMNS: Final = (
+    "dimension",
+    "name",
+    "weight",
+    "check_type",
+    "required_inputs",
+    "severity_rule",
+    "hard_gate",
+    "evidence_required",
+    "remediation_route",
+    "applicability",
+    "effective_from",
+)
+
+
+async def _stored_pairs(
+    connection: AsyncConnection, keys: Sequence[tuple[str, str]]
+) -> dict[tuple[str, str], StoredPair]:
+    if not keys:
+        return {}
+    dims_t, checks_t = EvaluationDimension.__table__, EvaluationCheck.__table__
+    contents: dict[tuple[str, str], dict[int, PairContent]] = {}
+    current: dict[tuple[str, str], set[int]] = {}
+    dim_rows = await connection.execute(
+        select(dims_t).where(tuple_(dims_t.c.marketplace, dims_t.c.category).in_(keys))
+    )
+    for row in dim_rows.mappings():
+        key = (row["marketplace"], row["category"])
+        version = contents.setdefault(key, {}).setdefault(row["checks_version"], ({}, {}))
+        version[0][row["dimension"]] = _dimension_content(
+            row["dimension"], row["name"], row["weight"], row["effective_from"]
+        )
+        if row["is_current"]:
+            current.setdefault(key, set()).add(row["checks_version"])
+    check_rows = await connection.execute(
+        select(checks_t).where(tuple_(checks_t.c.marketplace, checks_t.c.category).in_(keys))
+    )
+    for row in check_rows.mappings():
+        key = (row["marketplace"], row["category"])
+        version = contents.setdefault(key, {}).setdefault(row["checks_version"], ({}, {}))
+        version[1][row["check_id"]] = _check_content(
+            **{name: row[name] for name in _CHECK_COLUMNS}, owner_check=row["owner_check_id"]
+        )
+        if row["is_current"]:
+            current.setdefault(key, set()).add(row["checks_version"])
+    return {
+        key: StoredPair(versions=versions, current=frozenset(current.get(key, ())))
+        for key, versions in contents.items()
+    }
+
+
+async def _insert_pair(connection: AsyncConnection, pair: PairDefs) -> None:
+    """The pair version's rows, not current: dimensions first (the checks' FK target)."""
+    base = {
+        "marketplace": pair.marketplace,
+        "category": pair.category,
+        "checks_version": pair.checks_version,
+        "is_current": False,
+    }
+    await connection.execute(
+        insert(EvaluationDimension),
+        [
+            {
+                **base,
+                "dimension": d.dimension,
+                "name": d.name,
+                "weight": d.weight,
+                "effective_from": d.effective_from,
+            }
+            for d in pair.dimensions
+        ],
+    )
+    await connection.execute(
+        insert(EvaluationCheck),
+        [
+            {
+                **base,
+                "check_id": c.check_id,
+                "dimension": c.dimension,
+                "name": c.name,
+                "weight": c.weight,
+                "check_type": c.check_type,
+                "required_inputs": list(c.required_inputs),
+                "severity_rule": c.severity_rule,
+                "hard_gate": c.hard_gate,
+                "owner_check_id": c.owner_check,
+                "evidence_required": c.evidence_required,
+                "remediation_route": c.remediation_route,
+                "applicability": c.applicability,
+                "effective_from": c.effective_from,
+            }
+            for c in pair.checks
+        ],
+    )
+
+
+async def _promote_pair(
+    connection: AsyncConnection, marketplace: str, category: str, version: int
+) -> None:
+    """The whole pair moves to `version`: every current row off, then the version's rows on
+    (the partial unique indexes allow one current row per key), audited per check."""
+    for model in (EvaluationCheck, EvaluationDimension):
+        await connection.execute(
+            update(model)
+            .where(
+                model.marketplace == marketplace,
+                model.category == category,
+                model.is_current.is_(True),
+            )
+            .values(is_current=False)
+        )
+    await connection.execute(
+        update(EvaluationDimension)
+        .where(
+            EvaluationDimension.marketplace == marketplace,
+            EvaluationDimension.category == category,
+            EvaluationDimension.checks_version == version,
+        )
+        .values(is_current=True)
+    )
+    promoted = (
+        (
+            await connection.execute(
+                update(EvaluationCheck)
+                .where(
+                    EvaluationCheck.marketplace == marketplace,
+                    EvaluationCheck.category == category,
+                    EvaluationCheck.checks_version == version,
+                )
+                .values(is_current=True)
+                .returning(EvaluationCheck.id)
+            )
+        )
+        .scalars()
+        .all()
+    )
+    await connection.execute(
+        text(
+            "SELECT audit(NULL, 'system', NULL, 'evaluation_check.promoted', 'evaluation_checks', "
+            "id, NULL, CAST(:after AS jsonb), :reason, NULL, NULL, NULL, NULL) "
+            "FROM unnest(CAST(:ids AS uuid[])) AS id"
+        ),
+        {
+            "ids": list(promoted),
+            "after": json.dumps({"is_current": True}),
+            "reason": f"checks load: {marketplace}/{category} v{version}",
+        },
+    )
+
+
+async def load_check_rows(connection: AsyncConnection, pairs: Sequence[PairDefs]) -> ChecksCounts:
+    """The load on an open transaction (`load_checks` opens one, as migrator)."""
+    await connection.run_sync(_assume_migrator)
+    await _hold_migration_lock(connection)
+    stored = await _stored_pairs(connection, sorted({p.key for p in pairs}))
+    plan = plan_checks_load(pairs, stored)
+    for pair in plan.inserts:
+        await _insert_pair(connection, pair)
+    for marketplace, category, version in plan.promotions:
+        await _promote_pair(connection, marketplace, category, version)
+    return ChecksCounts(
+        inserted=len(plan.inserts), unchanged=len(plan.unchanged), promoted=len(plan.promotions)
+    )
+
+
+async def load_checks(engine: AsyncEngine, pairs: Sequence[PairDefs]) -> ChecksCounts:
+    async with engine.begin() as connection:
+        return await load_check_rows(connection, pairs)
