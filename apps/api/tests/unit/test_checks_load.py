@@ -208,67 +208,147 @@ def test_seed_has_no_judge_hard_gate_and_no_secret_keys() -> None:
 # ---- a bad file fails loudly, before any write ----
 
 
+# Each case names the rule that refuses it (`match`), so a case cannot pass on another refusal.
+# The file's objects are closed (`extra="forbid"`), so no free key from the file ever reaches the
+# contract's secret-key walk: an `api_key` is refused as any unknown key is.
 @pytest.mark.parametrize(
-    "mutate",
+    ("mutate", "match"),
     [
-        pytest.param(lambda d: _check(d, "T01").update(weight="16"), id="dimension-not-100"),
+        pytest.param(
+            lambda d: _check(d, "T01").update(weight="16"),
+            "dimension T: check weights add up to 101, not 100",
+            id="dimension-not-100",
+        ),
         pytest.param(
             lambda d: [
                 x.update(weight="30") for x in _first_set(d)["dimensions"] if x["dimension"] == "K"
             ],
+            r"content dimensions \(T S A K\) must add up to 100",
             id="content-not-100",
         ),
         pytest.param(
             lambda d: _check(d, "T01").update(
                 hard_gate=True, severity_rule={"fail": "critical", "warn": "medium"}
             ),
+            "T01: a judge-only check is never a hard gate",
             id="judge-hard-gate",
         ),
-        pytest.param(lambda d: _check(d, "T03").update(built_by="backend"), id="built-by"),
-        pytest.param(lambda d: _check(d, "C04").update(built_by="ai_code"), id="backend-owned"),
-        pytest.param(lambda d: _check(d, "T07").update(owner_check="X99"), id="owner-pattern"),
+        pytest.param(
+            lambda d: _check(d, "T03").update(built_by="backend"),
+            "T03: only the contract's backend-owned checks are built_by backend",
+            id="built-by",
+        ),
+        pytest.param(
+            lambda d: _check(d, "C04").update(built_by="ai_code"),
+            "C04: only the contract's backend-owned checks are built_by backend",
+            id="backend-owned",
+        ),
+        pytest.param(
+            lambda d: _check(d, "T03").update(built_by="ai_judge"),
+            "T03: built_by ai_judge is not a code check",
+            id="built-by-type",
+        ),
+        pytest.param(
+            lambda d: _check(d, "T07").update(owner_check="X99"),
+            "owner_check\n  String should match pattern",
+            id="owner-pattern",
+        ),
+        pytest.param(
+            lambda d: _check(d, "T07").update(owner_check="C09"),
+            "T07: owner check C09 is not here",
+            id="owner-absent",
+        ),
+        pytest.param(
+            lambda d: _check(d, "T07").update(owner_check="T07"),
+            "T07: a check is not its own owner check",
+            id="owner-self",
+        ),
         pytest.param(
             lambda d: _check(d, "T05").update(severity_rule={"fail": "critical", "warn": "low"}),
+            "T05: a failure is critical exactly when the check is a hard gate",
             id="critical-without-gate",
         ),
         pytest.param(
             lambda d: _check(d, "T05").update(severity_rule={"fail": "low", "warn": "high"}),
+            "a warning is never more severe than a failure",
             id="warn-worse-than-fail",
         ),
-        pytest.param(lambda d: _check(d, "T05").update(colour="red"), id="unknown-key"),
-        pytest.param(lambda d: _check(d, "T05").update(remediation_route="x"), id="route"),
-        pytest.param(lambda d: _check(d, "T05").update(required_inputs=["mood"]), id="input"),
-        pytest.param(lambda d: _check(d, "T05").update(weight="10.0001"), id="weight-digits"),
+        pytest.param(
+            lambda d: _check(d, "T05").update(colour="red"),
+            "colour\n  Extra inputs are not permitted",
+            id="unknown-key",
+        ),
+        pytest.param(
+            lambda d: _check(d, "T05").update(applicability={"applicable": True, "api_key": "x"}),
+            "applicability.api_key\n  Extra inputs are not permitted",
+            id="unknown-key-in-applicability",
+        ),
+        pytest.param(
+            lambda d: _check(d, "T05").update(remediation_route="x"),
+            "remediation_route\n  Input should be 'fix_with_kuinn'",
+            id="route",
+        ),
+        pytest.param(
+            lambda d: _check(d, "T05").update(required_inputs=["mood"]),
+            "required_inputs.0\n  Input should be 'title'",
+            id="input",
+        ),
+        pytest.param(
+            lambda d: _check(d, "T05").update(required_inputs=["title", "title"]),
+            "T05: required_inputs must be unique",
+            id="input-twice",
+        ),
+        pytest.param(
+            lambda d: _check(d, "T05").update(weight="10.0001"),
+            "no more than 3 decimal places",
+            id="weight-digits",
+        ),
         pytest.param(
             lambda d: _check(d, "K06").update(
                 applicability_by_marketplace={"nykaa": {"applicable": False, "note": "n"}}
             ),
+            "K06: applicability names an unlisted marketplace",
             id="unlisted-marketplace",
         ),
         pytest.param(
             lambda d: _check(d, "K06").update(applicability={"applicable": False}),
+            r"a check that does not apply says why \(note\)",
             id="not-applicable-without-note",
         ),
-        pytest.param(lambda d: _first_set(d).update(categories=["Bad Cat"]), id="category"),
-        pytest.param(lambda d: _first_set(d).update(marketplaces=["ebay"]), id="marketplace"),
-        pytest.param(lambda d: _first_set(d).update(checks_version=0), id="version"),
         pytest.param(
-            lambda d: _first_set(d).update(effective_from="2026-12-09T00:00:00"), id="naive-time"
-        ),
-        pytest.param(lambda d: d.update(sets=[]), id="no-sets"),
-        pytest.param(
-            lambda d: _first_set(d)["checks"].append(dict(_check(d, "T01"))), id="duplicate-check"
+            lambda d: _first_set(d).update(categories=["Bad Cat"]),
+            "categories.0\n  String should match pattern",
+            id="category",
         ),
         pytest.param(
-            lambda d: _check(d, "T05").update(applicability={"applicable": True, "api_key": "x"}),
-            id="secret-key",
+            lambda d: _first_set(d).update(marketplaces=["ebay"]),
+            "marketplaces.0\n  Input should be 'amazon'",
+            id="marketplace",
+        ),
+        pytest.param(
+            lambda d: _first_set(d).update(checks_version=0),
+            "checks_version\n  Input should be greater than or equal to 1",
+            id="version",
+        ),
+        pytest.param(
+            lambda d: _first_set(d).update(effective_from="2026-12-09T00:00:00"),
+            "effective_from\n  Input should have timezone info",
+            id="naive-time",
+        ),
+        pytest.param(
+            lambda d: d.update(sets=[]), "sets\n  List should have at least 1", id="no-sets"
+        ),
+        pytest.param(
+            lambda d: _first_set(d)["checks"].append(dict(_check(d, "T01"))),
+            "checks must be unique",
+            id="duplicate-check",
         ),
     ],
 )
-def test_bad_file_is_refused(tmp_path: Path, mutate: Any) -> None:
+def test_bad_file_is_refused(tmp_path: Path, mutate: Any, match: str) -> None:
     data = _seed()
     mutate(data)
-    with pytest.raises((ValidationError, ValueError)):
+    with pytest.raises((ValidationError, ValueError), match=match):
         load_check_file(_write(tmp_path, data))
 
 
@@ -345,6 +425,131 @@ def test_stored_numeric_scale_is_the_same_content() -> None:
     assert (plan.inserts, plan.promotions, len(plan.unchanged)) == ((), (), 1)
 
 
+class _StoredRows:
+    """A connection whose two SELECTs return rows shaped as Postgres hands them back: weights as
+    numeric(6, 3), `effective_from` in the session's zone (+05:30), the JSONB objects parsed from
+    their text (with `applicable` stored), `required_inputs` as a list."""
+
+    def __init__(self, pairs: list[PairDefs], current: int) -> None:
+        from datetime import timedelta, timezone
+
+        ist = timezone(timedelta(hours=5, minutes=30))
+        self.dims: list[dict[str, Any]] = []
+        self.checks: list[dict[str, Any]] = []
+        for pair in pairs:
+            base = {
+                "marketplace": pair.marketplace,
+                "category": pair.category,
+                "checks_version": pair.checks_version,
+                "is_current": pair.checks_version == current,
+            }
+            for d in pair.dimensions:
+                self.dims.append(
+                    {
+                        **base,
+                        "dimension": d.dimension,
+                        "name": d.name,
+                        "weight": Decimal(d.weight).quantize(Decimal("0.001")),
+                        "effective_from": d.effective_from.astimezone(ist),
+                    }
+                )
+            for c in pair.checks:
+                self.checks.append(
+                    {
+                        **base,
+                        "check_id": c.check_id,
+                        "dimension": c.dimension,
+                        "name": c.name,
+                        "weight": Decimal(c.weight).quantize(Decimal("0.001")),
+                        "check_type": c.check_type,
+                        "required_inputs": list(c.required_inputs),
+                        "severity_rule": json.loads(json.dumps(c.severity_rule)),
+                        "hard_gate": c.hard_gate,
+                        "owner_check_id": c.owner_check,
+                        "evidence_required": c.evidence_required,
+                        "remediation_route": c.remediation_route,
+                        "applicability": (
+                            None
+                            if c.applicability is None
+                            else json.loads(json.dumps(c.applicability))
+                        ),
+                        "effective_from": c.effective_from.astimezone(ist),
+                    }
+                )
+
+    async def execute(self, statement: Any, *_args: Any) -> Any:
+        rows = self.checks if "evaluation_checks" in str(statement) else self.dims
+        return SimpleNamespace(mappings=lambda: iter(rows))
+
+
+def _fractional(pair: PairDefs) -> PairDefs:
+    """`pair` with weights that do not fit a binary float: T 33.333, S 6.667 (still 100)."""
+    return _bump(pair, pair.checks_version, T="33.333", S="6.667")
+
+
+@pytest.mark.parametrize("shape", ["seed", "fractional"])
+async def test_stored_rows_as_postgres_returns_them_are_the_same_content(shape: str) -> None:
+    """The reload no-op through `_stored_pairs` itself, on DB-shaped rows: nothing to insert,
+    nothing to promote, every pair unchanged (a false conflict here would refuse every rerun)."""
+    pairs = load_check_file()
+    if shape == "fractional":
+        pairs = [_fractional(p) for p in pairs]
+    conn = _StoredRows(pairs, current=1)
+    stored = await pl._stored_pairs(conn, sorted({p.key for p in pairs}))  # type: ignore[arg-type]
+    assert all(s.current == {1} for s in stored.values()) and len(stored) == 14
+    assert any(
+        c.applicability is not None and c.applicability.get("applicable") is True
+        for p in pairs
+        for c in p.checks
+    )  # the stored default is part of the compared content
+    plan = plan_checks_load(pairs, stored)
+    assert (plan.inserts, plan.promotions, len(plan.unchanged)) == ((), (), 14)
+
+
+def _edit_check(pair: PairDefs, check_id: str, **update: Any) -> PairDefs:
+    return PairDefs(
+        marketplace=pair.marketplace,
+        category=pair.category,
+        checks_version=pair.checks_version,
+        dimensions=pair.dimensions,
+        checks=tuple(
+            c.model_copy(update=update) if c.check_id == check_id else c for c in pair.checks
+        ),
+    )
+
+
+@pytest.mark.parametrize(
+    "edit",
+    [
+        pytest.param(
+            lambda p: _edit_check(p, "T01", severity_rule={"fail": "medium", "warn": "low"}),
+            id="severity-rule-only",
+        ),
+        pytest.param(
+            lambda p: _edit_check(p, "C01", applicability={"applicable": True}),
+            id="applicability-only",
+        ),
+        pytest.param(
+            lambda p: _edit_check(p, "K01", required_inputs=["title"]), id="required-inputs-only"
+        ),
+        pytest.param(
+            lambda p: PairDefs(
+                marketplace=p.marketplace,
+                category=p.category,
+                checks_version=p.checks_version,
+                dimensions=p.dimensions,
+                checks=tuple(c for c in p.checks if c.check_id != "K06"),
+            ),
+            id="check-dropped",
+        ),
+    ],
+)
+def test_any_edit_under_a_stored_version_is_refused(edit: Any) -> None:
+    v1 = load_check_file()[0]
+    with pytest.raises(ChecksConflict, match=f"{v1.marketplace}/{v1.category} v1"):
+        plan_checks_load([edit(v1)], _stored(v1))
+
+
 def test_weight_change_loads_as_version_2_and_promotes_the_pair() -> None:
     v1 = load_check_file()[0]
     v2 = _bump(v1, 2, T="10", K="50")
@@ -366,6 +571,14 @@ def test_a_lower_version_never_demotes_the_current_one() -> None:
     v2 = _bump(v1, 2, K="50", T="10")
     plan = plan_checks_load([v1], _stored(v1, v2))
     assert (plan.inserts, plan.promotions) == ((), ())
+
+
+def test_a_new_lower_version_is_inserted_but_never_current() -> None:
+    """v2 arrives while v3 is current: it is stored, and v3 stays the current version."""
+    v1 = load_check_file()[0]
+    v2, v3 = _bump(v1, 2, K="50", T="10"), _bump(v1, 3, K="45", T="15")
+    plan = plan_checks_load([v2], _stored(v1, v3))
+    assert plan.inserts == (v2,) and plan.promotions == ()
 
 
 def test_a_stored_pair_with_nothing_current_is_promoted() -> None:
@@ -408,6 +621,43 @@ def test_property_load_then_reload_is_a_no_op_and_current_is_the_highest(
     if reload:
         again = plan_checks_load(pairs, state)
         assert (again.inserts, again.promotions) == ((), ())
+
+
+def _version(base: PairDefs, v: int) -> PairDefs:
+    """Version `v` of one pair: its own weights, so two versions never share content."""
+    return _bump(base, v, K=str(40 + v - 1), T=str(20 - v + 1))
+
+
+@settings(max_examples=60, deadline=None)
+@given(
+    loads=st.lists(
+        st.lists(st.integers(min_value=1, max_value=6), min_size=1, max_size=3, unique=True),
+        min_size=1,
+        max_size=5,
+    ),
+    edited=st.integers(min_value=1, max_value=6),
+)
+def test_property_any_sequence_of_loads(loads: list[list[int]], edited: int) -> None:
+    """Loads of one pair in any order (v1, then v3, then v2, then a reload ...): every version is
+    inserted once, the current version is always the highest loaded so far, a rerun plans
+    nothing, and an edited stored version is refused without changing the store."""
+    base = load_check_file()[0]
+    state: dict[tuple[str, str], StoredPair] = {}
+    inserted: list[int] = []
+    seen: set[int] = set()
+    for versions in loads:
+        pairs = [_version(base, v) for v in versions]
+        plan = plan_checks_load(pairs, state)
+        inserted += [p.checks_version for p in plan.inserts]
+        state = _apply(state, pairs)
+        seen |= set(versions)
+        assert state[base.key].current == {max(seen)}
+        again = plan_checks_load(pairs, state)
+        assert (again.inserts, again.promotions) == ((), ())
+    assert sorted(inserted) == sorted(seen)  # never inserted twice
+    if edited in seen:
+        with pytest.raises(ChecksConflict):
+            plan_checks_load([_bump(_version(base, edited), edited, A="15", K="45")], state)
 
 
 # ---- the SQL half's order, on a recording connection ----
