@@ -24,6 +24,7 @@ dry run.
 
 from __future__ import annotations
 
+import contextlib
 import uuid
 from typing import Any, Final
 
@@ -96,10 +97,16 @@ async def _dry_run(tenant_id: uuid.UUID, listing: Any, item: Any) -> FixCheck:
     from app.workers.adapters import open_adapter
 
     adapter = await open_adapter(tenant_id, listing.marketplace_account_id)
-    async with tenant_uow(tenant_id) as uow:
-        capabilities = await adapter.capabilities(CapabilityRepository(uow.session))
-    validate = getattr(adapter, "validate")  # noqa: B009 - not on the contract before the merge
-    result = await validate(item, capabilities=capabilities)
+    try:
+        async with tenant_uow(tenant_id) as uow:
+            capabilities = await adapter.capabilities(CapabilityRepository(uow.session))
+        validate = getattr(adapter, "validate")  # noqa: B009 - not on the contract before the merge
+        result = await validate(item, capabilities=capabilities)
+    finally:  # the adapter owns an HTTP client: close it, as the publish job does
+        close = getattr(adapter, "aclose", None)
+        if close is not None:
+            with contextlib.suppress(Exception):
+                await close()
     if getattr(result, "applied", False):  # invariant 1's alarm: the dry run looked stored
         log.error("health_fix.market_applied", listing_id=str(listing.id))
         from app.services.remote_preview import open_breaker

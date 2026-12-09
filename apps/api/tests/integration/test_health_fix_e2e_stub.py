@@ -61,12 +61,19 @@ def demo_defs(pub: PubWorld) -> Iterator[str]:
 @pytest.fixture
 def world(pub: PubWorld, monkeypatch: pytest.MonkeyPatch, demo_defs: str) -> Iterator[Any]:
     """Listing Health on for the API, the scan and fix workers and the sync; the stub's own fix
-    (the title with " - stub fix")."""
+    (the title with " - stub fix"); the fix check's dry run on the fake."""
+    import app.workers.adapters as adapters
     import app.workers.status_sync as sync_worker
+
+    async def fake_adapter(*_a: Any, **_k: Any) -> Any:
+        return pub.fake
 
     settings = switch(monkeypatch)
     reads = SnapshotReads(pub, monkeypatch)
     monkeypatch.setattr(sync_worker, "get_settings", lambda: settings)
+    # the fix check's marketplace dry run (`fix_market`) opens the account's adapter itself: the
+    # same in-process fake the publish and the sync use (no SP-API endpoint in tests)
+    monkeypatch.setattr(adapters, "open_adapter", fake_adapter)
 
     yield reads
 
