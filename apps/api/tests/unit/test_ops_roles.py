@@ -140,6 +140,8 @@ Q7: dict[str, str] = {
     "listing_health_snapshots_adopt": "product:import",
     "listing_health_fixes_get": "tenant:read",
     "listing_health_fixes_list": "tenant:read",
+    "listing_health_fix_history": "tenant:read",  # Week 1 v1.1 (M5-02)
+    "listing_health_listing_fix_history": "tenant:read",
     "imports_sheet_read": "product:import",  # v2-2
     "imports_draft": "listing:generate",  # v2-2
     "listings_generate_batch": "listing:generate",  # v2-2

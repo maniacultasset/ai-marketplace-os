@@ -1,0 +1,220 @@
+"""The four safety checks of a proposed fix (tech-lead doc v1.1 2.13; design 0046 2.6). Pure:
+no I/O, so every verdict is a function of its inputs.
+
+Every proposed fix passes these, in order, before a person sees it; the first that fails stops
+the round and the rest are `not_run` (`FixValidation`'s own rules):
+
+1. `deterministic_check`: the changed fields through V1's Rules Engine and the code checks. Fails
+   on an error-level rules item on a changed path, a changed critical fact
+   (`attributes.<critical key>`) or a claim the product's facts do not back that the change
+   introduced. The job adds the trust refusals of the engine's answer here too (off target,
+   stale `before`, over a cap, nothing changed).
+2. `marketplace`: `fix_market.marketplace_validate` (the adapter's `validate()`).
+3. `rescore_check`: every issue the fix targets is resolved (gone from the new report) or
+   improved (its checks score higher, or the issue's severity dropped).
+4. `regression_check`: before against after, check by check. Fails when a check the fix did not
+   target drops by more than `REGRESSION_DROP_POINTS`, a new Medium-or-worse issue or a new hard
+   gate appears, an issue the fix did not target worsens to Medium or worse, or a changed path is
+   outside the fix's targets (a preserved field changed).
+
+A round that fails is retried until `MAX_FIX_ROUNDS` (the first try and at most 2 retry rounds,
+DOC 2.13 "at most 2 rounds"); then the fix is dropped and the seller reads `UNSAFE` and the
+first reasons (`failure_reasons`).
+"""
+
+from __future__ import annotations
+
+from collections.abc import Callable, Collection, Iterable, Sequence
+from typing import Final
+
+from mkos_schemas.errors import ErrorReport
+from mkos_schemas.health import (
+    FIX_CHECK_ORDER,
+    FixCheck,
+    FixCheckName,
+    FixValidation,
+    HealthIssue,
+    HealthReport,
+    path_covers,
+)
+
+from app.services.listing_health import report_fields as rf
+from app.services.listing_health.fix_trust import touches
+
+__all__ = [
+    "MAX_FIX_ROUNDS",
+    "MAX_REASONS",
+    "REGRESSION_DROP_POINTS",
+    "REGRESSION_SEVERITIES",
+    "UNSAFE",
+    "deterministic_check",
+    "failed",
+    "failure_reasons",
+    "passed",
+    "regression_check",
+    "rescore_check",
+    "unavailable_rescore",
+    "validation_of",
+]
+
+# DOC 2.13 "retried (at most 2 rounds)": the first try plus at most 2 retry rounds, so `round`
+# runs 1..3 (design 0046 open question 3: the code constant decides the cap)
+MAX_FIX_ROUNDS: Final = 3
+# DOC 2.13 step 4: another check dropping by more than this many points is a regression
+REGRESSION_DROP_POINTS: Final = 5
+# DOC 2.13 step 4: a new issue of these severities is a regression
+REGRESSION_SEVERITIES: Final = frozenset({"medium", "high", "critical"})
+UNSAFE: Final = "Kuinn couldn't fix this safely"
+MAX_REASONS: Final = 20
+REASON_MAX: Final = 300
+_SEVERITY_RANK: Final = {"low": 0, "medium": 1, "high": 2, "critical": 3}
+
+
+def _reasons(texts: Iterable[str]) -> list[str]:
+    out: list[str] = []
+    for text in texts:
+        one = " ".join(str(text).split())[:REASON_MAX]
+        if one and one not in out:
+            out.append(one)
+        if len(out) == MAX_REASONS:
+            break
+    return out
+
+
+def passed(name: FixCheckName, reasons: Sequence[str] = ()) -> FixCheck:
+    return FixCheck(check=name, outcome="passed", reasons=_reasons(reasons))
+
+
+def failed(name: FixCheckName, reasons: Sequence[str]) -> FixCheck:
+    found = _reasons(reasons) or [f"The {name} check failed."]
+    return FixCheck(check=name, outcome="failed", reasons=found)
+
+
+def unavailable_rescore() -> FixCheck:
+    """The re-score could not run or could not be trusted: the fix fails closed."""
+    return FixCheck(
+        check="rescore",
+        outcome="unavailable",
+        reasons=["Kuinn could not score the fixed listing."],
+    )
+
+
+def validation_of(checks: Sequence[FixCheck]) -> FixValidation:
+    """The round's `FixValidation`: the checks that ran, in order, then `not_run` for the rest
+    after the first that stopped the fix."""
+    by_name = {c.check: c for c in checks}
+    out: list[FixCheck] = []
+    stopped = False
+    for name in FIX_CHECK_ORDER:
+        check = by_name.get(name)
+        if stopped or check is None:
+            out.append(FixCheck(check=name, outcome="not_run"))
+            stopped = True
+            continue
+        out.append(check)
+        stopped = check.outcome not in ("passed", "not_validated")
+    return FixValidation(checks=out, passed=not stopped)
+
+
+def failure_reasons(validation: FixValidation) -> list[str]:
+    """Why the round failed: the reasons of the check that stopped it."""
+    for check in validation.checks:
+        if check.outcome in ("failed", "unavailable"):
+            return list(check.reasons)
+    return []
+
+
+def deterministic_check(
+    rules: ErrorReport,
+    paths: Sequence[str],
+    *,
+    critical: Collection[str],
+    claim_before: Callable[[str], str | None],
+    claim_after: Callable[[str], str | None],
+) -> FixCheck:
+    """Step 1 on the changed paths (module docstring). `claim_before` / `claim_after` give the
+    unbacked critical key a path's text states, before and after the change (`unbacked_claims`)."""
+    reasons: list[str] = []
+    for item in rules.blocking:
+        if touches(item.field, paths):
+            reasons.append(f"{item.field}: {item.message}")
+    for path in paths:
+        if path.startswith("attributes.") and path.split(".", 1)[1] in critical:
+            reasons.append(f"{path}: the fix changed a critical product fact.")
+    for path in paths:
+        key = claim_after(path)
+        if key is not None and claim_before(path) != key:
+            reasons.append(f"{path}: the fix states a {key} the product's facts do not back.")
+    return failed("deterministic", reasons) if reasons else passed("deterministic")
+
+
+def _issues(report: HealthReport) -> dict[str, HealthIssue]:
+    return {rf.issue_key(i): i for i in rf.issues(report)}
+
+
+def _scores(report: HealthReport) -> dict[str, int]:
+    out: dict[str, int] = {}
+    for check_id, result in rf.check_results(report).items():
+        score = rf.result_score(result)
+        if score is not None:
+            out[check_id] = score
+    return out
+
+
+def rescore_check(before: HealthReport, after: HealthReport, issue_keys: Sequence[str]) -> FixCheck:
+    """Step 3: each targeted issue is resolved or improved (module docstring)."""
+    old, new = _issues(before), _issues(after)
+    old_scores, new_scores = _scores(before), _scores(after)
+    reasons: list[str] = []
+    for key in issue_keys:
+        was, now = old.get(key), new.get(key)
+        if now is None:
+            continue  # resolved
+        if was is None:
+            reasons.append(f"{key}: the issue is still there.")
+            continue
+        ids = [c for c in rf.check_ids(was) if c in old_scores and c in new_scores]
+        better = any(new_scores[c] > old_scores[c] for c in ids)
+        worse = any(new_scores[c] < old_scores[c] for c in ids)
+        milder = _SEVERITY_RANK[rf.severity(now)] < _SEVERITY_RANK[rf.severity(was)]
+        if (better and not worse) or milder:
+            continue
+        reasons.append(f"{key}: the fix did not resolve or improve the issue.")
+    return failed("rescore", reasons) if reasons else passed("rescore")
+
+
+def regression_check(
+    before: HealthReport,
+    after: HealthReport,
+    issue_keys: Sequence[str],
+    paths: Sequence[str],
+    targets: Sequence[str],
+) -> FixCheck:
+    """Step 4: before against after, check by check (module docstring)."""
+    old_issues = _issues(before)
+    targeted: set[str] = set()
+    for key in issue_keys:
+        issue = old_issues.get(key)
+        if issue is not None:
+            targeted.update(rf.check_ids(issue))
+    reasons: list[str] = []
+    old_scores, new_scores = _scores(before), _scores(after)
+    for check_id in sorted(set(old_scores) & set(new_scores) - targeted):
+        drop = old_scores[check_id] - new_scores[check_id]
+        if drop > REGRESSION_DROP_POINTS:
+            reasons.append(f"{check_id} dropped by {drop} points.")
+    for key, issue in _issues(after).items():
+        severity = rf.severity(issue)
+        if severity not in REGRESSION_SEVERITIES:
+            continue
+        was = old_issues.get(key)
+        if was is None:
+            reasons.append(f"{key}: a new {severity} issue.")
+        elif key not in issue_keys and _SEVERITY_RANK[severity] > _SEVERITY_RANK[rf.severity(was)]:
+            reasons.append(f"{key}: an issue the fix did not target got worse ({severity}).")
+    for gate in sorted(set(rf.hard_gates(after)) - set(rf.hard_gates(before))):
+        reasons.append(f"{gate}: a new hard gate.")
+    for path in paths:
+        if not any(path_covers(t, path) for t in targets):
+            reasons.append(f"{path}: a field the fix had to keep changed.")
+    return failed("regression", reasons) if reasons else passed("regression")

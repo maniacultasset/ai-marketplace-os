@@ -9,9 +9,11 @@
 #   (band `critical`, C03 a hard gate);
 # - reads the first listing's history (both of its scans);
 # - v2-5 (fix): asks for a fix of the first listing's latest scan (`POST .../fix`, Idempotency-Key;
-#   a replay returns the same fix), polls the fix job, finds the drafted version in review, the
-#   owner (who asked) may not approve it, a second seeded member (the reviewer) approves it, and
-#   `GET /listing-health/fixes/{id}` reads `approved`;
+#   a replay returns the same fix), polls the fix's check job (the four safety checks, tech-lead
+#   doc v1.1 2.13; the draft listing stays as it is meanwhile), then polls the fix until its apply
+#   job drafted it `validated`, finds the drafted version in review, reads the fix history (the
+#   request and a passing round), the owner (who asked) may not approve it, a second seeded member
+#   (the reviewer) approves it, and `GET /listing-health/fixes/{id}` reads `approved`;
 # - v2-5 (verify, with FAKE_URL): the owner publishes the fix version to the fake (the fix
 #   `published`), the fake reports the SKU buyable, a refresh-status sync records the fix_verify
 #   read and queues the verify scan, and the fix is polled until `verified_live` (the stub
@@ -361,15 +363,23 @@ json 'b["fix"]["id"] == "'"$fix_id"'"' >/dev/null
 step poll_fix_job_succeeded
 wait_job "$owner" "$fix_job" succeeded
 
+step poll_fix_validated
+wait_fix "$owner" "$fix_id" validated
+
 step fix_version_in_review
 call GET "/listing-health/fixes/$fix_id" "$owner"
 expect 200
-json 'b["state"] == "proposed" and b["after_version_id"] is not None and len(b["changed_paths"]) > 0' >/dev/null
+json 'b["state"] == "validated" and b["after_version_id"] is not None and len(b["changed_paths"]) > 0' >/dev/null
 fixed_version="$(json 'b["after_version_id"]')"
 call GET "/listings/$first" "$owner"
 expect 200
 json 'b["status"] == "needs_review" and b["current_version_id"] == "'"$fixed_version"'"' >/dev/null
 approve_body="{\"items\": [{\"listing_id\": \"$first\", \"listing_version_id\": \"$fixed_version\", \"decision\": \"approve\"}]}"
+
+step fix_history_200
+call GET "/listing-health/fixes/$fix_id/history" "$owner"
+expect 200
+json '{"request", "validation"} <= {e["kind"] for e in b["events"]} and any(e["kind"] == "validation" and e["passed"] for e in b["events"])' >/dev/null
 
 step requester_approves_refused
 call POST /listings/approve "$owner" "e2e-health-own-$run" "$approve_body"

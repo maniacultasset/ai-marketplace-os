@@ -1,0 +1,276 @@
+"""Tech-lead doc v1.1 2.13: the four safety checks of a proposed fix (`fix_checks`), pure.
+
+The reports are stand-ins with the fields `report_fields` reads (checks with scores, issues,
+hard gates), so each rule is pinned without the whole `HealthReport` validator chain.
+"""
+
+from __future__ import annotations
+
+import types
+from typing import Any
+
+import pytest
+from app.services.listing_health import fix_checks as fc
+from mkos_schemas.codes import ErrorCode
+from mkos_schemas.enums import ErrorSource, Severity
+from mkos_schemas.errors import ErrorItem, ErrorReport
+from mkos_schemas.health import FIX_CHECK_ORDER, FixValidation
+
+
+def _report(
+    scores: dict[str, int],
+    issues: tuple[tuple[str, tuple[str, ...], str], ...] = (),
+    gates: tuple[str, ...] = (),
+) -> Any:
+    checks = [types.SimpleNamespace(id=k, score=v) for k, v in scores.items()]
+    return types.SimpleNamespace(
+        dimensions=[types.SimpleNamespace(checks=checks)],
+        issues=[
+            types.SimpleNamespace(issue_key=k, check_ids=list(c), severity=s) for k, c, s in issues
+        ],
+        hard_gates=list(gates),
+    )
+
+
+def _rules(*items: tuple[str, Severity]) -> ErrorReport:
+    errors = [
+        ErrorItem(
+            field=f,
+            error_code=ErrorCode.VALIDATION_FAILED,
+            message="Too long.",
+            severity=s,
+            source=ErrorSource.SCHEMA,
+            retryable=False,
+        )
+        for f, s in items
+    ]
+    blocking = any(s is Severity.ERROR for _f, s in items)
+    return ErrorReport(
+        status="failed" if blocking else "passed",
+        error_code=ErrorCode.VALIDATION_FAILED if blocking else None,
+        errors=errors,
+    )
+
+
+def _none(_path: str) -> str | None:
+    return None
+
+
+# ---- 1. deterministic ----
+
+
+def test_deterministic_passes_a_clean_change() -> None:
+    check = fc.deterministic_check(
+        _rules(), ["content.title"], critical={"fabric"}, claim_before=_none, claim_after=_none
+    )
+    assert check.outcome == "passed"
+
+
+def test_an_error_on_a_changed_path_fails() -> None:
+    check = fc.deterministic_check(
+        _rules(("content.title", Severity.ERROR)),
+        ["content.title"],
+        critical=set(),
+        claim_before=_none,
+        claim_after=_none,
+    )
+    assert check.outcome == "failed" and check.reasons[0].startswith("content.title")
+
+
+def test_an_error_elsewhere_or_a_warning_does_not_fail() -> None:
+    check = fc.deterministic_check(
+        _rules(("content.description", Severity.ERROR), ("content.title", Severity.WARNING)),
+        ["content.title"],
+        critical=set(),
+        claim_before=_none,
+        claim_after=_none,
+    )
+    assert check.outcome == "passed"
+
+
+def test_a_changed_critical_fact_fails() -> None:
+    check = fc.deterministic_check(
+        _rules(),
+        ["attributes.fabric"],
+        critical={"fabric"},
+        claim_before=_none,
+        claim_after=_none,
+    )
+    assert check.outcome == "failed" and "critical" in check.reasons[0]
+
+
+def test_a_new_unbacked_claim_fails_but_an_old_one_does_not() -> None:
+    claims = {"content.title": "fabric"}
+    new = fc.deterministic_check(
+        _rules(), ["content.title"], critical=set(), claim_before=_none, claim_after=claims.get
+    )
+    old = fc.deterministic_check(
+        _rules(),
+        ["content.title"],
+        critical=set(),
+        claim_before=claims.get,
+        claim_after=claims.get,
+    )
+    assert new.outcome == "failed" and "fabric" in new.reasons[0]
+    assert old.outcome == "passed"  # the fix did not introduce it
+
+
+# ---- 3. re-score ----
+
+
+def test_a_resolved_issue_passes() -> None:
+    before = _report({"T03": 40}, (("t:1", ("T03",), "medium"),))
+    after = _report({"T03": 90})
+    assert fc.rescore_check(before, after, ["t:1"]).outcome == "passed"
+
+
+def test_an_improved_issue_passes() -> None:
+    before = _report({"T03": 40}, (("t:1", ("T03",), "medium"),))
+    after = _report({"T03": 60}, (("t:1", ("T03",), "medium"),))
+    assert fc.rescore_check(before, after, ["t:1"]).outcome == "passed"
+
+
+def test_a_milder_issue_passes() -> None:
+    before = _report({}, (("t:1", ("T03",), "high"),))
+    after = _report({}, (("t:1", ("T03",), "low"),))
+    assert fc.rescore_check(before, after, ["t:1"]).outcome == "passed"
+
+
+@pytest.mark.parametrize("after_score", [40, 30])
+def test_an_unchanged_or_worse_issue_fails(after_score: int) -> None:
+    before = _report({"T03": 40}, (("t:1", ("T03",), "medium"),))
+    after = _report({"T03": after_score}, (("t:1", ("T03",), "medium"),))
+    check = fc.rescore_check(before, after, ["t:1"])
+    assert check.outcome == "failed" and check.reasons[0].startswith("t:1")
+
+
+# ---- 4. regression ----
+
+
+def _regression(
+    before: Any,
+    after: Any,
+    paths: tuple[str, ...] = ("content.title",),
+    targets: tuple[str, ...] = ("content.title",),
+) -> Any:
+    return fc.regression_check(before, after, ["t:1"], list(paths), list(targets))
+
+
+BEFORE = _report({"T03": 40, "S01": 80}, (("t:1", ("T03",), "medium"),))
+
+
+def test_no_regression_passes() -> None:
+    assert _regression(BEFORE, _report({"T03": 90, "S01": 75})).outcome == "passed"  # -5 is ok
+
+
+def test_another_check_dropping_more_than_5_fails() -> None:
+    check = _regression(BEFORE, _report({"T03": 90, "S01": 74}))
+    assert check.outcome == "failed" and check.reasons == ["S01 dropped by 6 points."]
+
+
+def test_the_targeted_check_may_move_freely() -> None:
+    assert _regression(BEFORE, _report({"T03": 10, "S01": 80})).outcome == "passed"
+
+
+@pytest.mark.parametrize(("severity", "outcome"), [("medium", "failed"), ("low", "passed")])
+def test_a_new_medium_or_worse_issue_fails(severity: str, outcome: str) -> None:
+    after = _report({"T03": 90, "S01": 80}, (("s:9", ("S01",), severity),))
+    assert _regression(BEFORE, after).outcome == outcome
+
+
+@pytest.mark.parametrize(
+    ("was", "now", "outcome"),
+    [("low", "medium", "failed"), ("medium", "high", "failed"), ("high", "medium", "passed")],
+)
+def test_an_untargeted_issue_that_worsens_to_medium_or_worse_fails(
+    was: str, now: str, outcome: str
+) -> None:
+    before = _report({"T03": 40, "S01": 80}, (("t:1", ("T03",), "medium"), ("s:9", ("S01",), was)))
+    after = _report({"T03": 90, "S01": 80}, (("s:9", ("S01",), now),))
+    check = _regression(before, after)
+    assert check.outcome == outcome
+    if outcome == "failed":
+        assert check.reasons == [f"s:9: an issue the fix did not target got worse ({now})."]
+
+
+def test_a_targeted_issue_that_stays_is_the_rescore_checks_call() -> None:
+    before = _report({"T03": 40, "S01": 80}, (("t:1", ("T03",), "low"),))
+    after = _report({"T03": 90, "S01": 80}, (("t:1", ("T03",), "medium"),))
+    assert _regression(before, after).outcome == "passed"
+
+
+def test_a_new_hard_gate_fails() -> None:
+    check = _regression(BEFORE, _report({"T03": 90, "S01": 80}, gates=("C01",)))
+    assert check.outcome == "failed" and "C01" in check.reasons[0]
+
+
+def test_a_preserved_field_changed_fails() -> None:
+    check = _regression(
+        BEFORE, _report({"T03": 90, "S01": 80}), paths=("content.title", "content.description")
+    )
+    assert check.outcome == "failed" and check.reasons[0].startswith("content.description")
+
+
+def test_a_list_target_covers_its_items() -> None:
+    check = _regression(
+        BEFORE,
+        _report({"T03": 90, "S01": 80}),
+        paths=("content.bullets[1]",),
+        targets=("content.bullets",),
+    )
+    assert check.outcome == "passed"
+
+
+# ---- the FixValidation of a round ----
+
+
+def test_a_full_pass_is_a_valid_passing_fix_validation() -> None:
+    validation = fc.validation_of(
+        [
+            fc.passed("deterministic"),
+            fc.passed("marketplace"),
+            fc.passed("rescore"),
+            fc.passed("regression"),
+        ]
+    )
+    assert validation.passed
+    assert FixValidation.model_validate(validation.model_dump(mode="json")) == validation
+
+
+def test_not_marketplace_validated_still_passes() -> None:
+    from mkos_schemas.health import FixCheck
+
+    market = FixCheck(check="marketplace", outcome="not_validated", reasons=["no dry run"])
+    validation = fc.validation_of(
+        [fc.passed("deterministic"), market, fc.passed("rescore"), fc.passed("regression")]
+    )
+    assert validation.passed and validation.checks[1].outcome == "not_validated"
+
+
+def test_a_stop_marks_the_rest_not_run() -> None:
+    validation = fc.validation_of([fc.passed("deterministic"), fc.failed("marketplace", ["x"])])
+    assert not validation.passed
+    assert tuple(c.check for c in validation.checks) == FIX_CHECK_ORDER
+    assert [c.outcome for c in validation.checks] == ["passed", "failed", "not_run", "not_run"]
+    assert fc.failure_reasons(validation) == ["x"]
+
+
+def test_an_unavailable_rescore_stops_the_fix() -> None:
+    validation = fc.validation_of(
+        [fc.passed("deterministic"), fc.passed("marketplace"), fc.unavailable_rescore()]
+    )
+    assert not validation.passed and validation.checks[2].outcome == "unavailable"
+    assert validation.model_dump(mode="json")["passed"] is False  # the 0046 CHECK's boolean
+
+
+def test_a_failed_check_always_says_why() -> None:
+    assert fc.failed("regression", []).reasons == ["The regression check failed."]
+
+
+def test_reasons_are_capped_and_deduplicated() -> None:
+    check = fc.failed("deterministic", ["a" * 400, "a" * 400, *[str(i) for i in range(30)]])
+    assert len(check.reasons) == fc.MAX_REASONS and len(check.reasons[0]) == fc.REASON_MAX
+
+
+def test_the_round_cap_is_the_first_try_and_two_retries() -> None:
+    assert fc.MAX_FIX_ROUNDS == 3 and fc.REGRESSION_DROP_POINTS == 5

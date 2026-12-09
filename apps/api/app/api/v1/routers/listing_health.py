@@ -20,6 +20,12 @@ v2-5 (M5-02) builds the fix request and the fix read, behind the same switch:
   the AI admission.
 - `GET /listing-health/fixes/{fix_id}`: one fix; 404 an unknown or foreign fix.
 - `GET /listing-health/fixes`: fixes, newest first, by `listing_id` and `state`.
+Week 1 v1.1 (M5-02, DOC 2.13) adds the fix history, behind the same switch:
+- `GET /listing-health/fixes/{fix_id}/history`: one fix's events, oldest first (state moves,
+  the request, each safety-check round with its reasons, seller edits, feedback); 404 an unknown
+  or foreign fix.
+- `GET /listing-health/listings/{listing_id}/fix-history`: every fix event of one listing;
+  404 an unknown or foreign listing.
 Routes import no `sqlalchemy` or `app.db`; domain errors render through the shared handlers."""
 
 from __future__ import annotations
@@ -35,6 +41,7 @@ from app.api.pagination import PageInfo, PageParams, encode_cursor
 from app.api.v1.deps import IdempotencyKey, get_current_principal
 from app.api.v1.schemas.listing_health import (
     HealthFixAcceptedOut,
+    HealthFixHistoryOut,
     HealthFixIn,
     HealthFixOut,
     HealthFixPage,
@@ -200,4 +207,25 @@ async def listing_health_fixes_list(
     cursor = encode_cursor(data[-1].proposed_at, data[-1].id) if more and data else None
     return HealthFixPage(
         data=data, page=PageInfo(next_cursor=cursor, has_more=more, limit=page.limit)
+    )
+
+
+@route(router, OPS["listing_health_fix_history"])
+async def listing_health_fix_history(
+    fix_id: UUID, principal: CurrentPrincipal
+) -> HealthFixHistoryOut:
+    """One fix's history, oldest first: every state move, the request, each safety-check round
+    (its four checks and why one failed), seller edits and rejection feedback."""
+    _gate(principal, "listing_health_fix_history")
+    return HealthFixHistoryOut.model_validate(await fixes.fix_history(principal, fix_id))
+
+
+@route(router, OPS["listing_health_listing_fix_history"])
+async def listing_health_listing_fix_history(
+    listing_id: UUID, principal: CurrentPrincipal
+) -> HealthFixHistoryOut:
+    """Every fix event of one listing, oldest first (the newest 500)."""
+    _gate(principal, "listing_health_listing_fix_history")
+    return HealthFixHistoryOut.model_validate(
+        await fixes.listing_fix_history(principal, listing_id)
     )

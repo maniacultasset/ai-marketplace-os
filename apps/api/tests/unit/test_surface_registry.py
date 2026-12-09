@@ -197,6 +197,13 @@ FROZEN: tuple[tuple[str, str, str], ...] = (
     ("listing_health_snapshots_adopt", "POST", "/listing-health/snapshots/{snapshot_id}/adopt"),
     ("listing_health_fixes_get", "GET", "/listing-health/fixes/{fix_id}"),
     ("listing_health_fixes_list", "GET", "/listing-health/fixes"),
+    # Week 1 v1.1 (M5-02, 148 + 2): the fix history
+    ("listing_health_fix_history", "GET", "/listing-health/fixes/{fix_id}/history"),
+    (
+        "listing_health_listing_fix_history",
+        "GET",
+        "/listing-health/listings/{listing_id}/fix-history",
+    ),
     # v2-2 (143 + 4): bulk listing
     ("imports_sheet_read", "POST", "/imports/sheet-read"),
     ("imports_draft", "POST", "/imports/{import_id}/draft"),
@@ -559,7 +566,8 @@ def test_operation_count() -> None:
     # v2-0 adds the seven Listing Health ops (final shapes; 501 until their owner steps)
     # v2-5 adds the fix list; v2-2 adds the XLSX sheet read, the two bulk drafts and the batch read
     # Week 1 v1.1 item 5 adds the failed-rows page, its CSV and "retry failed only"
-    assert len(OPS) == 151
+    # Week 1 v1.1 item 4 adds the fix history (one fix, one listing)
+    assert len(OPS) == 153
 
 
 def test_error_codes_per_d2() -> None:

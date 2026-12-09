@@ -181,6 +181,62 @@ class HealthFixPage(Page[HealthFixOut]):
     pass
 
 
+# ---- the fix history (DOC 2.13, M5-02: every fix event, readable through the API) ----
+
+HealthFixEventKind = Literal["state", "request", "validation", "seller_edit", "feedback"]
+HealthFixCheckName = Literal["deterministic", "marketplace", "rescore", "regression"]
+HealthFixCheckOutcome = Literal["passed", "failed", "not_validated", "unavailable", "not_run"]
+
+
+class HealthFixCheckOut(WireModel):
+    """One of the four safety checks of a round (`FixValidation.checks`)."""
+
+    check: HealthFixCheckName
+    outcome: HealthFixCheckOutcome
+    reasons: list[str] = Field(default_factory=list)
+
+
+class HealthFixEventOut(WireModel):
+    """One `fix_events` row: a state move (`from_state`, `to_state`), the request (the listing's
+    status, reason and approval pointer when the fix was asked for), a safety-check round
+    (`round`, `passed`, `checks`), a seller edit (`version_id`, `changed_paths`) or a rejection's
+    feedback (`reason_code`, `note`). The full before and after content stays in the versions."""
+
+    id: UUID
+    fix_id: UUID
+    listing_id: UUID
+    seq: int
+    kind: HealthFixEventKind
+    from_state: HealthFixState | None = None
+    to_state: HealthFixState | None = None
+    round: int | None = None
+    prior_status: str | None = None
+    prior_status_reason: str | None = None
+    prior_approved_version_id: UUID | None = None
+    issue_keys: list[str] = Field(default_factory=list)
+    target_fields: list[str] = Field(default_factory=list)
+    version_id: UUID | None = None
+    passed: bool | None = None
+    checks: list[HealthFixCheckOut] = Field(default_factory=list)
+    changed_paths: list[str] = Field(default_factory=list)
+    reason_code: str | None = None
+    note: str | None = None
+    cost_usd: Annotated[Decimal, Field(max_digits=12, decimal_places=6, ge=0)] = Decimal("0")
+    actor_user_id: UUID | None = None
+    job_run_id: UUID | None = None
+    created_at: AwareDatetime
+
+
+class HealthFixHistoryOut(WireModel):
+    """A fix's (or a listing's) events, oldest first (`seq`). `truncated`: only the newest
+    events of a long listing history are here."""
+
+    listing_id: UUID
+    fix_id: UUID | None = None
+    events: list[HealthFixEventOut] = Field(default_factory=list)
+    truncated: bool = False
+
+
 class HealthFixAsk(WireModel):
     """An issue the fix cannot write itself: the seller is asked (an Inbox task)."""
 
