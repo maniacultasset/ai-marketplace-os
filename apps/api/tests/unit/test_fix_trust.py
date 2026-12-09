@@ -11,7 +11,6 @@ from uuid import uuid4
 import pytest
 from app.services.listing_health import fix_trust
 from app.services.listing_health.fix_trust import check_fix, value_at
-from mkos_pipeline.fix import propose_fix
 from mkos_schemas.health import ProposeFixRequest, ProposeFixResult
 
 FIXTURES = Path(__file__).resolve().parents[4] / "packages" / "schemas" / "fixtures"
@@ -101,7 +100,10 @@ def test_a_locked_change_is_refused() -> None:
     assert check_fix(result, request).reason == "locked"
 
 
+@pytest.mark.stub_only  # the stub's title marker; the real pipeline has no propose_fix yet
 def test_the_stub_off_target_marker_is_untrusted() -> None:
+    from mkos_pipeline.fix import propose_fix  # here, so a real-engine run still collects
+
     raw = _raw("ProposeFixRequest")
     raw["listing"]["content"]["title"] = "Kurta [fix-off-target]"
     request = ProposeFixRequest.model_validate(raw)
