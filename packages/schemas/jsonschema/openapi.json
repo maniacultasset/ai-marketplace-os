@@ -4942,6 +4942,330 @@
         "title": "HealthFixAsk",
         "type": "object"
       },
+      "HealthFixCheckOut": {
+        "description": "One of the four safety checks of a round (`FixValidation.checks`).",
+        "properties": {
+          "check": {
+            "enum": [
+              "deterministic",
+              "marketplace",
+              "rescore",
+              "regression"
+            ],
+            "title": "Check",
+            "type": "string"
+          },
+          "outcome": {
+            "enum": [
+              "passed",
+              "failed",
+              "not_validated",
+              "unavailable",
+              "not_run"
+            ],
+            "title": "Outcome",
+            "type": "string"
+          },
+          "reasons": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Reasons",
+            "type": "array"
+          }
+        },
+        "required": [
+          "check",
+          "outcome"
+        ],
+        "title": "HealthFixCheckOut",
+        "type": "object"
+      },
+      "HealthFixEventOut": {
+        "description": "One `fix_events` row: a state move (`from_state`, `to_state`), the request (the listing's\nstatus, reason and approval pointer when the fix was asked for), a safety-check round\n(`round`, `passed`, `checks`), a seller edit (`version_id`, `changed_paths`) or a rejection's\nfeedback (`reason_code`, `note`). The full before and after content stays in the versions.",
+        "properties": {
+          "actor_user_id": {
+            "anyOf": [
+              {
+                "format": "uuid",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Actor User Id"
+          },
+          "changed_paths": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Changed Paths",
+            "type": "array"
+          },
+          "checks": {
+            "items": {
+              "$ref": "#/components/schemas/HealthFixCheckOut"
+            },
+            "title": "Checks",
+            "type": "array"
+          },
+          "cost_usd": {
+            "anyOf": [
+              {
+                "minimum": 0.0,
+                "type": "number"
+              },
+              {
+                "pattern": "^(?!^[-+.]*$)[+-]?0*(?:\\d{0,6}|(?=[\\d.]{1,13}0*$)\\d{0,6}\\.\\d{0,6}0*$)",
+                "type": "string"
+              }
+            ],
+            "default": "0",
+            "title": "Cost Usd"
+          },
+          "created_at": {
+            "format": "date-time",
+            "title": "Created At",
+            "type": "string"
+          },
+          "fix_id": {
+            "format": "uuid",
+            "title": "Fix Id",
+            "type": "string"
+          },
+          "from_state": {
+            "anyOf": [
+              {
+                "enum": [
+                  "proposed",
+                  "validated",
+                  "approved",
+                  "rejected",
+                  "published",
+                  "verified_live",
+                  "verify_failed"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "From State"
+          },
+          "id": {
+            "format": "uuid",
+            "title": "Id",
+            "type": "string"
+          },
+          "issue_keys": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Issue Keys",
+            "type": "array"
+          },
+          "job_run_id": {
+            "anyOf": [
+              {
+                "format": "uuid",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Job Run Id"
+          },
+          "kind": {
+            "enum": [
+              "state",
+              "request",
+              "validation",
+              "seller_edit",
+              "feedback"
+            ],
+            "title": "Kind",
+            "type": "string"
+          },
+          "listing_id": {
+            "format": "uuid",
+            "title": "Listing Id",
+            "type": "string"
+          },
+          "note": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Note"
+          },
+          "passed": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Passed"
+          },
+          "prior_approved_version_id": {
+            "anyOf": [
+              {
+                "format": "uuid",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Prior Approved Version Id"
+          },
+          "prior_status": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Prior Status"
+          },
+          "prior_status_reason": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Prior Status Reason"
+          },
+          "reason_code": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reason Code"
+          },
+          "round": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Round"
+          },
+          "seq": {
+            "title": "Seq",
+            "type": "integer"
+          },
+          "target_fields": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Target Fields",
+            "type": "array"
+          },
+          "to_state": {
+            "anyOf": [
+              {
+                "enum": [
+                  "proposed",
+                  "validated",
+                  "approved",
+                  "rejected",
+                  "published",
+                  "verified_live",
+                  "verify_failed"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "To State"
+          },
+          "version_id": {
+            "anyOf": [
+              {
+                "format": "uuid",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Version Id"
+          }
+        },
+        "required": [
+          "id",
+          "fix_id",
+          "listing_id",
+          "seq",
+          "kind",
+          "created_at"
+        ],
+        "title": "HealthFixEventOut",
+        "type": "object"
+      },
+      "HealthFixHistoryOut": {
+        "description": "A fix's (or a listing's) events, oldest first (`seq`). `truncated`: only the newest\nevents of a long listing history are here.",
+        "properties": {
+          "events": {
+            "items": {
+              "$ref": "#/components/schemas/HealthFixEventOut"
+            },
+            "title": "Events",
+            "type": "array"
+          },
+          "fix_id": {
+            "anyOf": [
+              {
+                "format": "uuid",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Fix Id"
+          },
+          "listing_id": {
+            "format": "uuid",
+            "title": "Listing Id",
+            "type": "string"
+          },
+          "truncated": {
+            "default": false,
+            "title": "Truncated",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "listing_id"
+        ],
+        "title": "HealthFixHistoryOut",
+        "type": "object"
+      },
       "HealthFixIn": {
         "additionalProperties": false,
         "description": "Which issues to fix; no body (or `issue_keys` null) fixes the default selection.",
@@ -46644,6 +46968,902 @@
           }
         ],
         "summary": "One fix and its before, after and verify scores",
+        "tags": [
+          "listing_health"
+        ],
+        "x-mkos-action": "tenant:read"
+      }
+    },
+    "/api/v1/listing-health/fixes/{fix_id}/history": {
+      "get": {
+        "description": "One fix's history, oldest first: every state move, the request, each safety-check round\n(its four checks and why one failed), seller edits and rejection feedback.",
+        "operationId": "listing_health_fix_history",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "fix_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Fix Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "example": {
+                  "events": [
+                    {
+                      "actor_user_id": "0b1c2d3e-0000-4000-8000-000000000002",
+                      "changed_paths": [],
+                      "checks": [],
+                      "cost_usd": "0",
+                      "created_at": "2026-10-05T09:30:00Z",
+                      "fix_id": "0b1c2d3e-0000-4000-8000-000000001802",
+                      "id": "0b1c2d3e-0000-4000-8000-000000001911",
+                      "issue_keys": [],
+                      "job_run_id": "0b1c2d3e-0000-4000-8000-000000000301",
+                      "kind": "state",
+                      "listing_id": "0b1c2d3e-0000-4000-8000-000000000201",
+                      "seq": 1,
+                      "target_fields": [],
+                      "to_state": "proposed"
+                    },
+                    {
+                      "actor_user_id": "0b1c2d3e-0000-4000-8000-000000000002",
+                      "changed_paths": [],
+                      "checks": [],
+                      "cost_usd": "0",
+                      "created_at": "2026-10-05T09:30:00Z",
+                      "fix_id": "0b1c2d3e-0000-4000-8000-000000001802",
+                      "id": "0b1c2d3e-0000-4000-8000-000000001912",
+                      "issue_keys": [
+                        "t03:title_missing_fit"
+                      ],
+                      "job_run_id": "0b1c2d3e-0000-4000-8000-000000000301",
+                      "kind": "request",
+                      "listing_id": "0b1c2d3e-0000-4000-8000-000000000201",
+                      "prior_approved_version_id": "0b1c2d3e-0000-4000-8000-000000000202",
+                      "prior_status": "published",
+                      "seq": 2,
+                      "target_fields": [
+                        "content.title"
+                      ]
+                    },
+                    {
+                      "changed_paths": [],
+                      "checks": [
+                        {
+                          "check": "deterministic",
+                          "outcome": "passed",
+                          "reasons": []
+                        },
+                        {
+                          "check": "marketplace",
+                          "outcome": "not_validated",
+                          "reasons": [
+                            "This marketplace has no validation dry run; the version is not marketplace-validated."
+                          ]
+                        },
+                        {
+                          "check": "rescore",
+                          "outcome": "failed",
+                          "reasons": [
+                            "t03:title_missing_fit: the fix did not resolve or improve the issue."
+                          ]
+                        },
+                        {
+                          "check": "regression",
+                          "outcome": "not_run",
+                          "reasons": []
+                        }
+                      ],
+                      "cost_usd": "0.0021",
+                      "created_at": "2026-10-05T09:30:00Z",
+                      "fix_id": "0b1c2d3e-0000-4000-8000-000000001802",
+                      "id": "0b1c2d3e-0000-4000-8000-000000001913",
+                      "issue_keys": [],
+                      "job_run_id": "0b1c2d3e-0000-4000-8000-000000000301",
+                      "kind": "validation",
+                      "listing_id": "0b1c2d3e-0000-4000-8000-000000000201",
+                      "passed": false,
+                      "round": 1,
+                      "seq": 3,
+                      "target_fields": []
+                    }
+                  ],
+                  "fix_id": "0b1c2d3e-0000-4000-8000-000000001802",
+                  "listing_id": "0b1c2d3e-0000-4000-8000-000000000201",
+                  "truncated": false
+                },
+                "schema": {
+                  "$ref": "#/components/schemas/HealthFixHistoryOut"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "example": {
+                  "error": {
+                    "correlation_id": "req-example-0001",
+                    "error_report": {
+                      "attempts_used": 0,
+                      "error_code": "VALIDATION_FAILED",
+                      "errors": [
+                        {
+                          "auto_fixable": false,
+                          "error_code": "VALIDATION_FAILED",
+                          "field": "request",
+                          "message": "The request could not be parsed.",
+                          "retryable": false,
+                          "severity": "error",
+                          "source": "system"
+                        }
+                      ],
+                      "max_attempts": 3,
+                      "request_id": "req-example-0001",
+                      "retryable": false,
+                      "schema_version": "3.0.0",
+                      "status": "failed"
+                    },
+                    "message": "The request could not be parsed.",
+                    "status": 400,
+                    "type": "VALIDATION_FAILED"
+                  }
+                },
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "The request could not be parsed. Codes: `VALIDATION_FAILED`."
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "example": {
+                  "error": {
+                    "correlation_id": "req-example-0001",
+                    "error_report": {
+                      "attempts_used": 0,
+                      "error_code": "UNAUTHENTICATED",
+                      "errors": [
+                        {
+                          "auto_fixable": false,
+                          "error_code": "UNAUTHENTICATED",
+                          "field": "request",
+                          "message": "Authentication required.",
+                          "retryable": false,
+                          "severity": "error",
+                          "source": "system"
+                        }
+                      ],
+                      "max_attempts": 3,
+                      "request_id": "req-example-0001",
+                      "retryable": false,
+                      "schema_version": "3.0.0",
+                      "status": "failed"
+                    },
+                    "message": "Authentication required.",
+                    "status": 401,
+                    "type": "UNAUTHENTICATED"
+                  }
+                },
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Authentication required. Codes: `UNAUTHENTICATED`."
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "example": {
+                  "error": {
+                    "correlation_id": "req-example-0001",
+                    "error_report": {
+                      "attempts_used": 0,
+                      "error_code": "NOT_FOUND",
+                      "errors": [
+                        {
+                          "auto_fixable": false,
+                          "error_code": "NOT_FOUND",
+                          "field": "request",
+                          "message": "Not found.",
+                          "retryable": false,
+                          "severity": "error",
+                          "source": "system"
+                        }
+                      ],
+                      "max_attempts": 3,
+                      "request_id": "req-example-0001",
+                      "retryable": false,
+                      "schema_version": "3.0.0",
+                      "status": "failed"
+                    },
+                    "message": "Not found.",
+                    "status": 404,
+                    "type": "NOT_FOUND"
+                  }
+                },
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Not found. Codes: `NOT_FOUND`."
+          },
+          "413": {
+            "content": {
+              "application/json": {
+                "example": {
+                  "error": {
+                    "correlation_id": "req-example-0001",
+                    "error_report": {
+                      "attempts_used": 0,
+                      "error_code": "PAYLOAD_TOO_LARGE",
+                      "errors": [
+                        {
+                          "auto_fixable": false,
+                          "error_code": "PAYLOAD_TOO_LARGE",
+                          "field": "request",
+                          "message": "Request body too large.",
+                          "retryable": false,
+                          "severity": "error",
+                          "source": "system"
+                        }
+                      ],
+                      "max_attempts": 3,
+                      "request_id": "req-example-0001",
+                      "retryable": false,
+                      "schema_version": "3.0.0",
+                      "status": "failed"
+                    },
+                    "message": "Request body too large.",
+                    "status": 413,
+                    "type": "PAYLOAD_TOO_LARGE"
+                  }
+                },
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Request body too large. Codes: `PAYLOAD_TOO_LARGE`."
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "example": {
+                  "error": {
+                    "correlation_id": "req-example-0001",
+                    "details": [
+                      {
+                        "loc": [
+                          "body",
+                          "field"
+                        ],
+                        "msg": "Field required"
+                      }
+                    ],
+                    "error_report": {
+                      "attempts_used": 0,
+                      "error_code": "VALIDATION_FAILED",
+                      "errors": [
+                        {
+                          "auto_fixable": false,
+                          "error_code": "VALIDATION_FAILED",
+                          "field": "request",
+                          "message": "Request validation failed.",
+                          "retryable": false,
+                          "severity": "error",
+                          "source": "system"
+                        }
+                      ],
+                      "max_attempts": 3,
+                      "request_id": "req-example-0001",
+                      "retryable": false,
+                      "schema_version": "3.0.0",
+                      "status": "failed"
+                    },
+                    "message": "Request validation failed.",
+                    "status": 422,
+                    "type": "VALIDATION_FAILED"
+                  }
+                },
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Request validation failed. Codes: `VALIDATION_FAILED`."
+          },
+          "429": {
+            "content": {
+              "application/json": {
+                "example": {
+                  "error": {
+                    "correlation_id": "req-example-0001",
+                    "error_report": {
+                      "attempts_used": 0,
+                      "error_code": "RATE_LIMITED",
+                      "errors": [
+                        {
+                          "auto_fixable": false,
+                          "error_code": "RATE_LIMITED",
+                          "field": "request",
+                          "message": "Too many requests.",
+                          "retryable": true,
+                          "severity": "error",
+                          "source": "system"
+                        }
+                      ],
+                      "max_attempts": 3,
+                      "request_id": "req-example-0001",
+                      "retryable": true,
+                      "schema_version": "3.0.0",
+                      "status": "failed"
+                    },
+                    "message": "Too many requests.",
+                    "status": 429,
+                    "type": "RATE_LIMITED"
+                  }
+                },
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Too many requests. Codes: `RATE_LIMITED`.",
+            "headers": {
+              "Retry-After": {
+                "description": "Whole seconds to wait before retrying. Every 429 carries it: the limiter's window, the rest of a per-listing window, or a fixed hint for a per-tenant cap.",
+                "example": 30,
+                "schema": {
+                  "minimum": 1,
+                  "type": "integer"
+                }
+              }
+            }
+          },
+          "501": {
+            "content": {
+              "application/json": {
+                "example": {
+                  "error": {
+                    "correlation_id": "req-example-0001",
+                    "error_report": {
+                      "attempts_used": 0,
+                      "error_code": "NOT_IMPLEMENTED",
+                      "errors": [
+                        {
+                          "auto_fixable": false,
+                          "error_code": "NOT_IMPLEMENTED",
+                          "field": "request",
+                          "message": "Not implemented yet.",
+                          "retryable": false,
+                          "severity": "error",
+                          "source": "system"
+                        }
+                      ],
+                      "max_attempts": 3,
+                      "request_id": "req-example-0001",
+                      "retryable": false,
+                      "schema_version": "3.0.0",
+                      "status": "failed"
+                    },
+                    "message": "Not implemented yet.",
+                    "status": 501,
+                    "type": "NOT_IMPLEMENTED"
+                  }
+                },
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Not implemented yet. Codes: `NOT_IMPLEMENTED`."
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "example": {
+                  "error": {
+                    "correlation_id": "req-example-0001",
+                    "error_report": {
+                      "attempts_used": 0,
+                      "error_code": "INTERNAL_ERROR",
+                      "errors": [
+                        {
+                          "auto_fixable": false,
+                          "error_code": "INTERNAL_ERROR",
+                          "field": "request",
+                          "message": "Internal server error.",
+                          "retryable": false,
+                          "severity": "error",
+                          "source": "system"
+                        }
+                      ],
+                      "max_attempts": 3,
+                      "request_id": "req-example-0001",
+                      "retryable": false,
+                      "schema_version": "3.0.0",
+                      "status": "failed"
+                    },
+                    "message": "Internal server error.",
+                    "status": 500,
+                    "type": "INTERNAL_ERROR"
+                  }
+                },
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Any other failure, in the same envelope: 405 `METHOD_NOT_ALLOWED`, 500 `INTERNAL_ERROR`."
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "One fix's history, oldest first",
+        "tags": [
+          "listing_health"
+        ],
+        "x-mkos-action": "tenant:read"
+      }
+    },
+    "/api/v1/listing-health/listings/{listing_id}/fix-history": {
+      "get": {
+        "description": "Every fix event of one listing, oldest first (the newest 500).",
+        "operationId": "listing_health_listing_fix_history",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "listing_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Listing Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "example": {
+                  "events": [
+                    {
+                      "actor_user_id": "0b1c2d3e-0000-4000-8000-000000000002",
+                      "changed_paths": [],
+                      "checks": [],
+                      "cost_usd": "0",
+                      "created_at": "2026-10-05T09:30:00Z",
+                      "fix_id": "0b1c2d3e-0000-4000-8000-000000001802",
+                      "id": "0b1c2d3e-0000-4000-8000-000000001911",
+                      "issue_keys": [],
+                      "job_run_id": "0b1c2d3e-0000-4000-8000-000000000301",
+                      "kind": "state",
+                      "listing_id": "0b1c2d3e-0000-4000-8000-000000000201",
+                      "seq": 1,
+                      "target_fields": [],
+                      "to_state": "proposed"
+                    },
+                    {
+                      "actor_user_id": "0b1c2d3e-0000-4000-8000-000000000002",
+                      "changed_paths": [],
+                      "checks": [],
+                      "cost_usd": "0",
+                      "created_at": "2026-10-05T09:30:00Z",
+                      "fix_id": "0b1c2d3e-0000-4000-8000-000000001802",
+                      "id": "0b1c2d3e-0000-4000-8000-000000001912",
+                      "issue_keys": [
+                        "t03:title_missing_fit"
+                      ],
+                      "job_run_id": "0b1c2d3e-0000-4000-8000-000000000301",
+                      "kind": "request",
+                      "listing_id": "0b1c2d3e-0000-4000-8000-000000000201",
+                      "prior_approved_version_id": "0b1c2d3e-0000-4000-8000-000000000202",
+                      "prior_status": "published",
+                      "seq": 2,
+                      "target_fields": [
+                        "content.title"
+                      ]
+                    },
+                    {
+                      "changed_paths": [],
+                      "checks": [
+                        {
+                          "check": "deterministic",
+                          "outcome": "passed",
+                          "reasons": []
+                        },
+                        {
+                          "check": "marketplace",
+                          "outcome": "not_validated",
+                          "reasons": [
+                            "This marketplace has no validation dry run; the version is not marketplace-validated."
+                          ]
+                        },
+                        {
+                          "check": "rescore",
+                          "outcome": "failed",
+                          "reasons": [
+                            "t03:title_missing_fit: the fix did not resolve or improve the issue."
+                          ]
+                        },
+                        {
+                          "check": "regression",
+                          "outcome": "not_run",
+                          "reasons": []
+                        }
+                      ],
+                      "cost_usd": "0.0021",
+                      "created_at": "2026-10-05T09:30:00Z",
+                      "fix_id": "0b1c2d3e-0000-4000-8000-000000001802",
+                      "id": "0b1c2d3e-0000-4000-8000-000000001913",
+                      "issue_keys": [],
+                      "job_run_id": "0b1c2d3e-0000-4000-8000-000000000301",
+                      "kind": "validation",
+                      "listing_id": "0b1c2d3e-0000-4000-8000-000000000201",
+                      "passed": false,
+                      "round": 1,
+                      "seq": 3,
+                      "target_fields": []
+                    }
+                  ],
+                  "fix_id": "0b1c2d3e-0000-4000-8000-000000001802",
+                  "listing_id": "0b1c2d3e-0000-4000-8000-000000000201",
+                  "truncated": false
+                },
+                "schema": {
+                  "$ref": "#/components/schemas/HealthFixHistoryOut"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "example": {
+                  "error": {
+                    "correlation_id": "req-example-0001",
+                    "error_report": {
+                      "attempts_used": 0,
+                      "error_code": "VALIDATION_FAILED",
+                      "errors": [
+                        {
+                          "auto_fixable": false,
+                          "error_code": "VALIDATION_FAILED",
+                          "field": "request",
+                          "message": "The request could not be parsed.",
+                          "retryable": false,
+                          "severity": "error",
+                          "source": "system"
+                        }
+                      ],
+                      "max_attempts": 3,
+                      "request_id": "req-example-0001",
+                      "retryable": false,
+                      "schema_version": "3.0.0",
+                      "status": "failed"
+                    },
+                    "message": "The request could not be parsed.",
+                    "status": 400,
+                    "type": "VALIDATION_FAILED"
+                  }
+                },
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "The request could not be parsed. Codes: `VALIDATION_FAILED`."
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "example": {
+                  "error": {
+                    "correlation_id": "req-example-0001",
+                    "error_report": {
+                      "attempts_used": 0,
+                      "error_code": "UNAUTHENTICATED",
+                      "errors": [
+                        {
+                          "auto_fixable": false,
+                          "error_code": "UNAUTHENTICATED",
+                          "field": "request",
+                          "message": "Authentication required.",
+                          "retryable": false,
+                          "severity": "error",
+                          "source": "system"
+                        }
+                      ],
+                      "max_attempts": 3,
+                      "request_id": "req-example-0001",
+                      "retryable": false,
+                      "schema_version": "3.0.0",
+                      "status": "failed"
+                    },
+                    "message": "Authentication required.",
+                    "status": 401,
+                    "type": "UNAUTHENTICATED"
+                  }
+                },
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Authentication required. Codes: `UNAUTHENTICATED`."
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "example": {
+                  "error": {
+                    "correlation_id": "req-example-0001",
+                    "error_report": {
+                      "attempts_used": 0,
+                      "error_code": "NOT_FOUND",
+                      "errors": [
+                        {
+                          "auto_fixable": false,
+                          "error_code": "NOT_FOUND",
+                          "field": "request",
+                          "message": "Not found.",
+                          "retryable": false,
+                          "severity": "error",
+                          "source": "system"
+                        }
+                      ],
+                      "max_attempts": 3,
+                      "request_id": "req-example-0001",
+                      "retryable": false,
+                      "schema_version": "3.0.0",
+                      "status": "failed"
+                    },
+                    "message": "Not found.",
+                    "status": 404,
+                    "type": "NOT_FOUND"
+                  }
+                },
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Not found. Codes: `NOT_FOUND`."
+          },
+          "413": {
+            "content": {
+              "application/json": {
+                "example": {
+                  "error": {
+                    "correlation_id": "req-example-0001",
+                    "error_report": {
+                      "attempts_used": 0,
+                      "error_code": "PAYLOAD_TOO_LARGE",
+                      "errors": [
+                        {
+                          "auto_fixable": false,
+                          "error_code": "PAYLOAD_TOO_LARGE",
+                          "field": "request",
+                          "message": "Request body too large.",
+                          "retryable": false,
+                          "severity": "error",
+                          "source": "system"
+                        }
+                      ],
+                      "max_attempts": 3,
+                      "request_id": "req-example-0001",
+                      "retryable": false,
+                      "schema_version": "3.0.0",
+                      "status": "failed"
+                    },
+                    "message": "Request body too large.",
+                    "status": 413,
+                    "type": "PAYLOAD_TOO_LARGE"
+                  }
+                },
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Request body too large. Codes: `PAYLOAD_TOO_LARGE`."
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "example": {
+                  "error": {
+                    "correlation_id": "req-example-0001",
+                    "details": [
+                      {
+                        "loc": [
+                          "body",
+                          "field"
+                        ],
+                        "msg": "Field required"
+                      }
+                    ],
+                    "error_report": {
+                      "attempts_used": 0,
+                      "error_code": "VALIDATION_FAILED",
+                      "errors": [
+                        {
+                          "auto_fixable": false,
+                          "error_code": "VALIDATION_FAILED",
+                          "field": "request",
+                          "message": "Request validation failed.",
+                          "retryable": false,
+                          "severity": "error",
+                          "source": "system"
+                        }
+                      ],
+                      "max_attempts": 3,
+                      "request_id": "req-example-0001",
+                      "retryable": false,
+                      "schema_version": "3.0.0",
+                      "status": "failed"
+                    },
+                    "message": "Request validation failed.",
+                    "status": 422,
+                    "type": "VALIDATION_FAILED"
+                  }
+                },
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Request validation failed. Codes: `VALIDATION_FAILED`."
+          },
+          "429": {
+            "content": {
+              "application/json": {
+                "example": {
+                  "error": {
+                    "correlation_id": "req-example-0001",
+                    "error_report": {
+                      "attempts_used": 0,
+                      "error_code": "RATE_LIMITED",
+                      "errors": [
+                        {
+                          "auto_fixable": false,
+                          "error_code": "RATE_LIMITED",
+                          "field": "request",
+                          "message": "Too many requests.",
+                          "retryable": true,
+                          "severity": "error",
+                          "source": "system"
+                        }
+                      ],
+                      "max_attempts": 3,
+                      "request_id": "req-example-0001",
+                      "retryable": true,
+                      "schema_version": "3.0.0",
+                      "status": "failed"
+                    },
+                    "message": "Too many requests.",
+                    "status": 429,
+                    "type": "RATE_LIMITED"
+                  }
+                },
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Too many requests. Codes: `RATE_LIMITED`.",
+            "headers": {
+              "Retry-After": {
+                "description": "Whole seconds to wait before retrying. Every 429 carries it: the limiter's window, the rest of a per-listing window, or a fixed hint for a per-tenant cap.",
+                "example": 30,
+                "schema": {
+                  "minimum": 1,
+                  "type": "integer"
+                }
+              }
+            }
+          },
+          "501": {
+            "content": {
+              "application/json": {
+                "example": {
+                  "error": {
+                    "correlation_id": "req-example-0001",
+                    "error_report": {
+                      "attempts_used": 0,
+                      "error_code": "NOT_IMPLEMENTED",
+                      "errors": [
+                        {
+                          "auto_fixable": false,
+                          "error_code": "NOT_IMPLEMENTED",
+                          "field": "request",
+                          "message": "Not implemented yet.",
+                          "retryable": false,
+                          "severity": "error",
+                          "source": "system"
+                        }
+                      ],
+                      "max_attempts": 3,
+                      "request_id": "req-example-0001",
+                      "retryable": false,
+                      "schema_version": "3.0.0",
+                      "status": "failed"
+                    },
+                    "message": "Not implemented yet.",
+                    "status": 501,
+                    "type": "NOT_IMPLEMENTED"
+                  }
+                },
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Not implemented yet. Codes: `NOT_IMPLEMENTED`."
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "example": {
+                  "error": {
+                    "correlation_id": "req-example-0001",
+                    "error_report": {
+                      "attempts_used": 0,
+                      "error_code": "INTERNAL_ERROR",
+                      "errors": [
+                        {
+                          "auto_fixable": false,
+                          "error_code": "INTERNAL_ERROR",
+                          "field": "request",
+                          "message": "Internal server error.",
+                          "retryable": false,
+                          "severity": "error",
+                          "source": "system"
+                        }
+                      ],
+                      "max_attempts": 3,
+                      "request_id": "req-example-0001",
+                      "retryable": false,
+                      "schema_version": "3.0.0",
+                      "status": "failed"
+                    },
+                    "message": "Internal server error.",
+                    "status": 500,
+                    "type": "INTERNAL_ERROR"
+                  }
+                },
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Any other failure, in the same envelope: 405 `METHOD_NOT_ALLOWED`, 500 `INTERNAL_ERROR`."
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "A listing's fix history, oldest first",
         "tags": [
           "listing_health"
         ],
