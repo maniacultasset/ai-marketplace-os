@@ -201,6 +201,7 @@ def clean_title(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(fix_seam, "call_propose_fix", clean)
 
 
+@pytest.mark.stub_only
 async def test_a_fix_that_fails_its_checks_three_times_is_dropped_and_moves_nothing(
     api: httpx.AsyncClient, gen_world: GenWorld, demo_defs: str, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -256,6 +257,7 @@ async def test_a_fix_that_fails_its_checks_three_times_is_dropped_and_moves_noth
     assert runs >= MAX_FIX_ROUNDS  # a dropped fix's spend stays metered
 
 
+@pytest.mark.stub_only
 async def test_a_retry_that_repeats_a_failed_round_ends_the_rounds(
     api: httpx.AsyncClient, gen_world: GenWorld, demo_defs: str, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -300,6 +302,7 @@ async def test_a_retry_that_repeats_a_failed_round_ends_the_rounds(
     assert _fix_row(gen_world, fix_id)["state"] == "rejected"
 
 
+@pytest.mark.stub_only
 @pytest.mark.endpoint("listing_health_scans_fix", case="success")
 @pytest.mark.endpoint("listing_health_fixes_get", case="success")
 async def test_fix_drafts_a_version_a_second_member_approves(
@@ -380,6 +383,7 @@ async def test_fix_drafts_a_version_a_second_member_approves(
     assert _fix_row(gen_world, fix["id"])["state"] == "approved"
 
 
+@pytest.mark.stub_only
 async def test_a_fix_rescore_stores_its_request_pack_version(
     api: httpx.AsyncClient, gen_world: GenWorld, demo_defs: str, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -404,6 +408,7 @@ async def test_a_fix_rescore_stores_its_request_pack_version(
     _assert_fix_tags(gen_world, made.listing_id, job)
 
 
+@pytest.mark.stub_only
 async def test_a_second_fix_while_one_is_open_is_busy(
     api: httpx.AsyncClient, gen_world: GenWorld, demo_defs: str
 ) -> None:
@@ -414,6 +419,7 @@ async def test_a_second_fix_while_one_is_open_is_busy(
     assert again.json()["error"]["type"] in ("LISTING_BUSY", "STALE_VERSION")
 
 
+@pytest.mark.stub_only
 async def test_a_failed_fix_job_rejects_the_fix_and_frees_the_listing(
     api: httpx.AsyncClient, gen_world: GenWorld, demo_defs: str, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -444,6 +450,7 @@ async def test_a_failed_fix_job_rejects_the_fix_and_frees_the_listing(
         assert after[column] == before[column], column
 
 
+@pytest.mark.stub_only
 @pytest.mark.parametrize("cause", ["unavailable", "failed", "untrusted"])
 async def test_an_unscored_fix_drafts_no_version(
     api: httpx.AsyncClient,
@@ -495,6 +502,7 @@ async def test_an_unscored_fix_drafts_no_version(
     assert scans == 0
 
 
+@pytest.mark.stub_only
 async def test_a_stale_scan_is_409(
     api: httpx.AsyncClient, gen_world: GenWorld, demo_defs: str
 ) -> None:
@@ -546,6 +554,7 @@ async def test_no_propose_fix_is_409_and_nothing_moves(
     assert _one(gen_world, counts, [tenant] * 3) == was
 
 
+@pytest.mark.stub_only
 @pytest.mark.endpoint("listing_health_scans_fix", case="validation")
 @pytest.mark.parametrize(
     "body", [{"issue_keys": []}, {"issue_keys": ["t99:nope"]}, {"issue_keys": [FIX_KEY], "x": 1}]
@@ -560,6 +569,7 @@ async def test_bad_issue_keys_are_422(
     assert gen_world.listing(made.listing_id)["status"] != "generating"
 
 
+@pytest.mark.stub_only
 @pytest.mark.endpoint("listing_health_scans_fix", case="conflict")
 async def test_replay_and_key_reuse(
     api: httpx.AsyncClient, gen_world: GenWorld, demo_defs: str
@@ -595,6 +605,7 @@ async def test_unknown_ids_are_404(api: httpx.AsyncClient, gen_world: GenWorld) 
         assert got.status_code == 404, url
 
 
+@pytest.mark.stub_only
 @pytest.mark.endpoint("listing_health_scans_fix", case="wrong_tenant")
 @pytest.mark.endpoint("listing_health_fixes_get", case="wrong_tenant")
 @pytest.mark.endpoint("listing_health_fixes_list", case="wrong_tenant")
@@ -695,6 +706,7 @@ async def test_switch_off_is_501_with_no_fix(
     assert _fixes(gen_world, made.listing_id) == 0
 
 
+@pytest.mark.stub_only
 async def test_an_edit_supersedes_a_drafted_fix(
     api: httpx.AsyncClient, gen_world: GenWorld, demo_defs: str
 ) -> None:
@@ -716,6 +728,7 @@ async def test_an_edit_supersedes_a_drafted_fix(
     assert edit["version_id"] == current and edit["changed_paths"]
 
 
+@pytest.mark.stub_only
 async def test_switch_off_before_the_job_drafts_nothing(
     api: httpx.AsyncClient, gen_world: GenWorld, demo_defs: str, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -743,6 +756,7 @@ async def test_switch_off_before_the_job_drafts_nothing(
     assert _fix_row(gen_world, fix["id"])["state"] == "rejected"
 
 
+@pytest.mark.stub_only
 async def test_a_bullet_stating_an_unbacked_critical_fact_is_asked_first(
     api: httpx.AsyncClient, gen_world: GenWorld, demo_defs: str
 ) -> None:
@@ -789,6 +803,7 @@ async def test_a_bullet_stating_an_unbacked_critical_fact_is_asked_first(
     assert gen_world.listing(made.listing_id)["status"] == before["status"]
 
 
+@pytest.mark.stub_only
 async def test_a_field_label_or_a_short_word_in_a_bullet_is_not_a_claim(
     api: httpx.AsyncClient, gen_world: GenWorld, demo_defs: str
 ) -> None:
@@ -849,6 +864,7 @@ async def test_fix_list_bad_queries_are_422(api: httpx.AsyncClient, gen_world: G
         assert got.status_code == 422, query
 
 
+@pytest.mark.stub_only
 @pytest.mark.endpoint("listing_health_fixes_list", case="success")
 async def test_fix_list_newest_first_with_filters_and_cursor(
     api: httpx.AsyncClient, gen_world: GenWorld, demo_defs: str, monkeypatch: pytest.MonkeyPatch
@@ -883,6 +899,7 @@ async def test_fix_list_newest_first_with_filters_and_cursor(
     assert page2["data"][0]["id"] == first["id"]
 
 
+@pytest.mark.stub_only
 async def test_fix_list_reads_a_page_in_a_fixed_number_of_queries(
     gen_world: GenWorld, demo_defs: str, api: httpx.AsyncClient
 ) -> None:
@@ -927,6 +944,7 @@ async def test_fix_list_switch_off_is_501(
 # ---- Week 1 v1.1 (DOC 2.13, 2.15, M5-02): the fix history ----
 
 
+@pytest.mark.stub_only
 @pytest.mark.endpoint("listing_health_fix_history", case="success")
 @pytest.mark.endpoint("listing_health_listing_fix_history", case="success")
 async def test_the_fix_history_reads_every_event_oldest_first(

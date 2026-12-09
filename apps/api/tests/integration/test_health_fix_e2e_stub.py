@@ -37,7 +37,7 @@ from .test_status_sync_issues import _published
 from .test_status_sync_job import _sku, _sync
 from .test_status_sync_snapshots import SnapshotReads
 
-pytestmark = pytest.mark.allow_hosts(LOCAL_HOSTS)
+pytestmark = [pytest.mark.allow_hosts(LOCAL_HOSTS), pytest.mark.stub_only]
 __all__ = ["pub"]
 
 OWNER = "owner@acme.test"

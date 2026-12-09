@@ -115,6 +115,7 @@ markers = [
   "security: the S26 security suites (apps/api/tests/security); run in api-tests",
   "drill: the restore drill (make drill-restore); never in api-tests",
   "package_warnings: keeps item 15's Amazon package warnings in the marketplace check (integration tests leave them out by default)",
+  "stub_only: passes only on the in-repo pipeline stub (its propose_fix, title markers or golden issue keys); a real-engine run deselects it with -m 'not stub_only'",
 ]
 
 [tool.coverage.run]

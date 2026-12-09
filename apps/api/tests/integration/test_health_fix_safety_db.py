@@ -30,7 +30,7 @@ from .review_support import run_job
 from .test_health_fix_api import _fix, _fix_row, _job_of, _scanned, demo_defs
 
 __all__ = ["demo_defs", "gen_world"]
-pytestmark = pytest.mark.allow_hosts(LOCAL_HOSTS)
+pytestmark = [pytest.mark.allow_hosts(LOCAL_HOSTS), pytest.mark.stub_only]
 
 
 @pytest.fixture(autouse=True)

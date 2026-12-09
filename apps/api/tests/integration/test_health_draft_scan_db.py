@@ -185,6 +185,7 @@ def _health_rows(world: GenWorld, listing: uuid.UUID) -> list[tuple[Any, ...]]:
     ).fetchall()
 
 
+@pytest.mark.stub_only
 async def test_weak_title_on_the_current_draft_mirrors_one_warning(
     api: httpx.AsyncClient, gen_world: GenWorld, monkeypatch: pytest.MonkeyPatch, demo_defs: str
 ) -> None:
@@ -198,6 +199,7 @@ async def test_weak_title_on_the_current_draft_mirrors_one_warning(
     ]
 
 
+@pytest.mark.stub_only
 async def test_an_older_version_is_never_mirrored(
     api: httpx.AsyncClient, gen_world: GenWorld, monkeypatch: pytest.MonkeyPatch, demo_defs: str
 ) -> None:
@@ -210,6 +212,7 @@ async def test_an_older_version_is_never_mirrored(
     assert _health_rows(gen_world, made.listing_id) == []
 
 
+@pytest.mark.stub_only
 async def test_an_edit_during_the_engine_call_is_never_mirrored(
     api: httpx.AsyncClient, gen_world: GenWorld, monkeypatch: pytest.MonkeyPatch, demo_defs: str
 ) -> None:

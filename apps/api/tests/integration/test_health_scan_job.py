@@ -143,6 +143,7 @@ async def test_pilot_with_the_tenant_listed_runs(
     assert row is not None and row["status"] == "succeeded"
 
 
+@pytest.mark.stub_only
 async def test_seam_raise_ends_failed_with_a_row(
     jobs_db: JobWorld, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -195,6 +196,7 @@ async def test_no_engine_entry_is_unavailable(
     assert row is not None and row["status"] == "unavailable"
 
 
+@pytest.mark.stub_only
 async def test_hard_gate_mirrors_a_critical_t06_to_the_inbox(
     jobs_db: JobWorld, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -218,6 +220,7 @@ async def test_hard_gate_mirrors_a_critical_t06_to_the_inbox(
     assert linked == (1,)
 
 
+@pytest.mark.stub_only
 async def test_imported_snapshot_is_never_mirrored(
     jobs_db: JobWorld, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -252,6 +255,7 @@ async def test_spent_scan_budget_is_budget_exceeded(
     assert row is not None and row["status"] == "failed"
 
 
+@pytest.mark.stub_only
 async def test_weak_title_mirrors_one_warning_with_health_content_weak(
     jobs_db: JobWorld, monkeypatch: pytest.MonkeyPatch
 ) -> None:

@@ -26,7 +26,7 @@ from .jobs_support import JobWorld, jobs_db
 from .review_support import Made, generated, run_job
 
 __all__ = ["gen_world", "jobs_db"]
-pytestmark = pytest.mark.allow_hosts(LOCAL_HOSTS)
+pytestmark = [pytest.mark.allow_hosts(LOCAL_HOSTS), pytest.mark.stub_only]
 
 
 @pytest.fixture

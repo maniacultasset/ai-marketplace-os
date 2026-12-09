@@ -33,7 +33,7 @@ from .test_health_fix_e2e_stub import (
 from .test_status_sync_job import _sync
 from .test_status_sync_snapshots import SnapshotReads
 
-pytestmark = pytest.mark.allow_hosts(LOCAL_HOSTS)
+pytestmark = [pytest.mark.allow_hosts(LOCAL_HOSTS), pytest.mark.stub_only]
 __all__ = ["demo_defs", "pub", "world"]
 
 

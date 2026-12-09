@@ -36,12 +36,13 @@ FIX_OP = OPS["listing_health_scans_fix"]
 # ---- the lookup: the fix job's own ----
 
 
+@pytest.mark.stub_only  # the real pipeline has no propose_fix yet
 def test_the_stub_pipeline_has_propose_fix() -> None:
     assert fix_seam.propose_fix_available() is True
 
 
 def test_a_pipeline_without_propose_fix_is_unavailable(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.delattr(mkos_pipeline, "propose_fix")
+    monkeypatch.delattr(mkos_pipeline, "propose_fix", raising=False)
     assert fix_seam.propose_fix_available() is False
 
 
@@ -64,7 +65,7 @@ def test_a_pipeline_that_does_not_import_is_unavailable(
 
 
 async def test_the_job_reads_the_same_lookup(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.delattr(mkos_pipeline, "propose_fix")
+    monkeypatch.delattr(mkos_pipeline, "propose_fix", raising=False)
     assert await fix_seam.call_propose_fix(object(), object()) is None  # type: ignore[arg-type]
 
 
@@ -111,7 +112,7 @@ async def test_no_propose_fix_refuses_before_the_listing_is_read(
 ) -> None:
     """Whatever the listing's status, only the scan is read: the listing (and its approval) is
     never loaded, locked, written or moved."""
-    monkeypatch.delattr(mkos_pipeline, "propose_fix")
+    monkeypatch.delattr(mkos_pipeline, "propose_fix", raising=False)
     uow = _ScanOnly(_scan(status))
     with pytest.raises(fixes.FixesUnavailableError) as caught:
         await fixes.request_fix(uow, _principal(), f"k-{status}", uuid.uuid4(), None)  # type: ignore[arg-type]
@@ -124,7 +125,7 @@ async def test_an_unknown_or_foreign_scan_is_404_on_any_pipeline(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Tenant scoping first: a scan the caller cannot see reads as missing, propose_fix or not."""
-    monkeypatch.delattr(mkos_pipeline, "propose_fix")
+    monkeypatch.delattr(mkos_pipeline, "propose_fix", raising=False)
     uow = _ScanOnly(None)
     with pytest.raises(NotFoundError):
         await fixes.request_fix(uow, _principal(), "k", uuid.uuid4(), None)  # type: ignore[arg-type]
