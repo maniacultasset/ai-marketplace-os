@@ -12,13 +12,20 @@ until the founder approves the support levels (DOC 10.3, A3).**
   is released yet (the 7 current packs are M3-03), so no category is `available` today.
 - **Marketplace listing support** (one per marketplace x category), the contract's `SupportLevel`
   (`mkos_schemas.marketplace_config`), worst first: `unsupported` · `limited` · `api_validated` ·
-  `schema_validated` · `sandbox_tested` · `live_tested`. Only `live_tested` lets Kuinn publish to
-  that marketplace in that category; elsewhere the screen says "draft and score only".
+  `schema_validated` · `sandbox_tested` · `live_tested`. The V2 target rule is that only
+  `live_tested` lets Kuinn publish to that marketplace in that category, and elsewhere the screen
+  says "draft and score only". **This matrix does not gate V1 publishing.** Prod publishes Amazon
+  T-shirts and kurta sets today (publishing on since 17 Nov), and this table marks them
+  `api_validated`, so wiring it in as a publish gate before those cells are `live_tested` would
+  switch live Amazon publishing off.
 - `unknown` marks a cell we cannot fill yet. It is never read as a level.
 
 Rules for this table: no cell is `live_tested` without a cited live-test record (the same rule as
 the capability seed, `docs/v2/CAPABILITY-MATRIX.md`); a cell moves up only with evidence, through
-a PR that edits the JSON and this table together.
+a PR that edits the JSON and this table together. The meta test checks the evidence is written
+down: a level above `unsupported` has a support note, a `live_tested` note contains
+`Live-test record:` and what it is, an `available` category's note contains `Released pack:`, and
+listing support needs the marketplace's `write` capability in the capability seed.
 
 ## The matrix
 
@@ -54,7 +61,11 @@ categories and only 3 are agreed, so with the 4 candidates 2 slots are still unn
   Items API; no live-test record is cited yet, so not `live_tested`.
 - **Amazon bottomwear (jeans, trousers, track pants, shorts, skirts) is `unknown`**: the V2 plan
   said the Amazon PTDs were not stored in prod, so validation preview could not pass (BE-11);
-  nothing in this repo confirms whether that has changed since.
+  nothing in this repo confirms whether that has changed since. The code caps these cells at
+  draft only until it does: `PTD_REQUIRED_PRODUCT_TYPES` (PANTS, SHORTS, SKIRT, in
+  `apps/api/app/adapters/amazon/constants.py`, applied in `mapping.py`) makes check and publish
+  refuse those product types (`CATEGORY_NOT_MAPPED`) until a stored LISTING definition exists,
+  while draft, generate and edit stay open.
 - **Flipkart is `unsupported` everywhere**: the adapter exists in V1 behind a flag, but there are
   no Flipkart seller API credentials yet (every Flipkart capability row is `unsupported`).
 - **Shirts, tops, kurtis are `not_available`**: agreed for V2 (V2-DECISIONS 33(d)) and built
@@ -71,7 +82,9 @@ categories and only 3 are agreed, so with the 4 candidates 2 slots are still unn
 - A3: approve the two scales and these starting levels.
 - Name the 2 unnamed categories, and say whether the 4 candidates are in.
 - Amazon T-shirts and kurta sets: cite a live-test record (a published listing read back live)
-  to move them to `live_tested`; until then they stay `api_validated`.
+  to move them to `live_tested`; until then they stay `api_validated`. Say whether the 16-17 Nov
+  prod end-to-end run (published and read back) counts as that record. Until these cells are
+  `live_tested`, the matrix must not be wired in as a publish gate (see the scale above).
 - Amazon bottomwear (jeans, trousers, track pants, shorts, skirts): confirm whether the PTDs are
   stored in prod and Amazon validation preview passes (BE-11); then set `limited` or
   `schema_validated` with that evidence.

@@ -23,7 +23,7 @@
         "nykaa": "unsupported"
       },
       "support_notes": {
-        "amazon": "Published through the Listings Items API in V1; no live-test record cited, so not live_tested.",
+        "amazon": "Published through the Listings Items API in V1; no live-test record cited, so not live_tested. This matrix does not gate V1 publishing.",
         "flipkart": "Adapter exists in V1 behind a flag; no Flipkart seller API credentials yet."
       }
     },
@@ -41,7 +41,7 @@
         "nykaa": "unsupported"
       },
       "support_notes": {
-        "amazon": "Published through the Listings Items API in V1; no live-test record cited, so not live_tested.",
+        "amazon": "Published through the Listings Items API in V1; no live-test record cited, so not live_tested. This matrix does not gate V1 publishing.",
         "flipkart": "Adapter exists in V1 behind a flag; no Flipkart seller API credentials yet."
       }
     },
@@ -59,7 +59,7 @@
         "nykaa": "unsupported"
       },
       "support_notes": {
-        "amazon": "Not confirmed in this repo whether the Amazon PTDs are stored in prod and validation preview passes (BE-11).",
+        "amazon": "Not confirmed in this repo whether the Amazon PTDs are stored in prod and validation preview passes (BE-11). Until then the PTD_REQUIRED_PRODUCT_TYPES guard refuses check and publish for PANTS, SHORTS and SKIRT (draft only).",
         "flipkart": "Adapter exists in V1 behind a flag; no Flipkart seller API credentials yet."
       }
     },
@@ -77,7 +77,7 @@
         "nykaa": "unsupported"
       },
       "support_notes": {
-        "amazon": "Not confirmed in this repo whether the Amazon PTDs are stored in prod and validation preview passes (BE-11).",
+        "amazon": "Not confirmed in this repo whether the Amazon PTDs are stored in prod and validation preview passes (BE-11). Until then the PTD_REQUIRED_PRODUCT_TYPES guard refuses check and publish for PANTS, SHORTS and SKIRT (draft only).",
         "flipkart": "Adapter exists in V1 behind a flag; no Flipkart seller API credentials yet."
       }
     },
@@ -95,7 +95,7 @@
         "nykaa": "unsupported"
       },
       "support_notes": {
-        "amazon": "Not confirmed in this repo whether the Amazon PTDs are stored in prod and validation preview passes (BE-11).",
+        "amazon": "Not confirmed in this repo whether the Amazon PTDs are stored in prod and validation preview passes (BE-11). Until then the PTD_REQUIRED_PRODUCT_TYPES guard refuses check and publish for PANTS, SHORTS and SKIRT (draft only).",
         "flipkart": "Adapter exists in V1 behind a flag; no Flipkart seller API credentials yet."
       }
     },
@@ -113,7 +113,7 @@
         "nykaa": "unsupported"
       },
       "support_notes": {
-        "amazon": "Not confirmed in this repo whether the Amazon PTDs are stored in prod and validation preview passes (BE-11).",
+        "amazon": "Not confirmed in this repo whether the Amazon PTDs are stored in prod and validation preview passes (BE-11). Until then the PTD_REQUIRED_PRODUCT_TYPES guard refuses check and publish for PANTS, SHORTS and SKIRT (draft only).",
         "flipkart": "Adapter exists in V1 behind a flag; no Flipkart seller API credentials yet."
       }
     },
@@ -131,7 +131,7 @@
         "nykaa": "unsupported"
       },
       "support_notes": {
-        "amazon": "Not confirmed in this repo whether the Amazon PTDs are stored in prod and validation preview passes (BE-11).",
+        "amazon": "Not confirmed in this repo whether the Amazon PTDs are stored in prod and validation preview passes (BE-11). Until then the PTD_REQUIRED_PRODUCT_TYPES guard refuses check and publish for PANTS, SHORTS and SKIRT (draft only).",
         "flipkart": "Adapter exists in V1 behind a flag; no Flipkart seller API credentials yet."
       }
     },

@@ -3,8 +3,9 @@ the capability matrix page (`docs/v2/CAPABILITY-MATRIX.md`) stay equal to their 
 
 The launch matrix is 16 categories x 5 marketplaces: category availability (`not_available`,
 `draft`, `available`) kept apart from marketplace listing support (the contract's
-`SupportLevel`), `unknown` where nothing is known; no cell is `live_tested` without a record, and
-no category is `available` before a pack is released. The current categories are the check
+`SupportLevel`), `unknown` where nothing is known; a level above `unsupported` carries a note,
+`live_tested` cites its live-test record and `available` its released pack, and listing support
+needs the marketplace's `write` capability in the capability seed. The current categories are the check
 registry's seed categories. The capability page's table is the 45-cell seed."""
 
 from __future__ import annotations
@@ -67,19 +68,45 @@ def test_launch_matrix_is_16_categories_by_5_marketplaces() -> None:
         assert cat["availability_note"].strip()
 
 
+LIVE_RECORD = "Live-test record:"
+RELEASED_PACK = "Released pack:"
+
+
 def test_launch_matrix_claims_nothing_unproven() -> None:
-    """No `live_tested` cell (no live-test record is cited), no `available` category (no pack is
-    released), and a marketplace with no adapter supports nothing."""
+    """A level above `unsupported` says why (a support note); `live_tested` cites its live-test
+    record and `available` its released pack, in the note; a marketplace with no adapter supports
+    nothing. A promotion with evidence passes without editing this test."""
     from mkos_schemas.enums import ADAPTER_MARKETPLACES
 
     for cat in _matrix()["categories"]:
-        assert cat["availability"] != "available", cat["id"]
+        if cat["availability"] == "available":
+            assert RELEASED_PACK in cat["availability_note"], cat["id"]
         for marketplace, level in cat["support"].items():
-            assert level != "live_tested", (cat["id"], marketplace)
+            where = (cat["id"], marketplace)
+            note = cat["support_notes"].get(marketplace, "")
+            if level not in ("unsupported", UNKNOWN):
+                assert note.strip(), where
+            if level == "live_tested":
+                assert LIVE_RECORD in note, where
             if marketplace not in {m.value for m in ADAPTER_MARKETPLACES}:
-                assert level in ("unsupported", UNKNOWN), (cat["id"], marketplace)
+                assert level in ("unsupported", UNKNOWN), where
         if cat["availability"] == "not_available":  # nothing to list yet
             assert set(cat["support"].values()) <= {"unsupported", UNKNOWN}, cat["id"]
+
+
+def test_listing_support_needs_the_marketplace_write_capability() -> None:
+    """A cell above `unsupported` only where the capability seed can write to that marketplace."""
+    seed = json.loads((SEED / "marketplace_capabilities.json").read_text(encoding="utf-8"))
+    write = {
+        e["marketplace"]: next(r for r in e["capabilities"] if r["capability"] == "write")
+        for e in seed
+    }
+    for cat in _matrix()["categories"]:
+        for marketplace, level in cat["support"].items():
+            if level not in ("unsupported", UNKNOWN):
+                cell = write[marketplace]
+                assert cell["status"] != "unsupported", (cat["id"], marketplace)
+                assert cell["access"] == "yes", (cat["id"], marketplace)
 
 
 def test_current_categories_are_the_check_registry_seed() -> None:
