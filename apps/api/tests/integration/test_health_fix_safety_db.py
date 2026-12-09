@@ -139,14 +139,21 @@ async def test_a_hand_over_that_cannot_queue_its_apply_job_moves_nothing(
     fix = (await _fix(api, gen_world, scan_id)).json()["fix"]
     check = _job_of(gen_world, made.listing_id)
 
-    async def refused(*_a: Any, **_k: Any) -> Any:
+    asked: list[Any] = []
+
+    async def refused(_repo: Any, spec: Any) -> Any:
+        asked.append(spec.payload)
         raise RuntimeError("enqueue refused")
 
     monkeypatch.setattr(JobRunRepository, "enqueue", refused)
     await run_job(check)
+    [payload] = asked  # the hand-over reached the apply job's enqueue, after every check passed
+    assert payload["fix_id"] == fix["id"] and payload["checked_event_id"]
     assert gen_world.scalar("SELECT status FROM job_runs WHERE id = %s", [check]) == "failed"
     assert gen_world.scalar(APPLY_JOB, [check]) is None
     assert _fix_row(gen_world, fix["id"])["state"] == "rejected"
+    passes = [e for e in fix_events(gen_world, fix["id"]) if e["kind"] == "validation"]
+    assert passes == []  # the passing verdict rolled back with the rest
     after = gen_world.listing(made.listing_id)
     assert after["status"] == before["status"] != "generating"
     assert after["approved_version_id"] == before["approved_version_id"]
