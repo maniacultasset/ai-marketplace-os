@@ -179,7 +179,7 @@ def test_the_capacity_doc_has_the_load_sections(repo_root: Path) -> None:
     doc = (repo_root / "docs/v2/BULK-CAPACITY.md").read_text(encoding="utf-8")
     for heading in (
         "## How to run",
-        "## Results (fill in)",
+        "## Results",
         "## Resume after a worker kill",
         "## Forced row failure",
         "## Worker-capacity decision",
