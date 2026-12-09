@@ -52,14 +52,14 @@
       "availability": "draft",
       "availability_note": "V1 drafts it today from its V1 template; the V2 category pack is not released yet (M3-03).",
       "support": {
-        "amazon": "limited",
+        "amazon": "unknown",
         "flipkart": "unsupported",
         "myntra": "unsupported",
         "meesho": "unsupported",
         "nykaa": "unsupported"
       },
       "support_notes": {
-        "amazon": "PTDs not stored in prod, so Amazon validation preview has not passed yet (BE-11).",
+        "amazon": "Not confirmed in this repo whether the Amazon PTDs are stored in prod and validation preview passes (BE-11).",
         "flipkart": "Adapter exists in V1 behind a flag; no Flipkart seller API credentials yet."
       }
     },
@@ -70,14 +70,14 @@
       "availability": "draft",
       "availability_note": "V1 drafts it today from its V1 template; the V2 category pack is not released yet (M3-03).",
       "support": {
-        "amazon": "limited",
+        "amazon": "unknown",
         "flipkart": "unsupported",
         "myntra": "unsupported",
         "meesho": "unsupported",
         "nykaa": "unsupported"
       },
       "support_notes": {
-        "amazon": "PTDs not stored in prod, so Amazon validation preview has not passed yet (BE-11).",
+        "amazon": "Not confirmed in this repo whether the Amazon PTDs are stored in prod and validation preview passes (BE-11).",
         "flipkart": "Adapter exists in V1 behind a flag; no Flipkart seller API credentials yet."
       }
     },
@@ -88,14 +88,14 @@
       "availability": "draft",
       "availability_note": "V1 drafts it today from its V1 template; the V2 category pack is not released yet (M3-03).",
       "support": {
-        "amazon": "limited",
+        "amazon": "unknown",
         "flipkart": "unsupported",
         "myntra": "unsupported",
         "meesho": "unsupported",
         "nykaa": "unsupported"
       },
       "support_notes": {
-        "amazon": "PTDs not stored in prod, so Amazon validation preview has not passed yet (BE-11).",
+        "amazon": "Not confirmed in this repo whether the Amazon PTDs are stored in prod and validation preview passes (BE-11).",
         "flipkart": "Adapter exists in V1 behind a flag; no Flipkart seller API credentials yet."
       }
     },
@@ -106,14 +106,14 @@
       "availability": "draft",
       "availability_note": "V1 drafts it today from its V1 template; the V2 category pack is not released yet (M3-03).",
       "support": {
-        "amazon": "limited",
+        "amazon": "unknown",
         "flipkart": "unsupported",
         "myntra": "unsupported",
         "meesho": "unsupported",
         "nykaa": "unsupported"
       },
       "support_notes": {
-        "amazon": "PTDs not stored in prod, so Amazon validation preview has not passed yet (BE-11).",
+        "amazon": "Not confirmed in this repo whether the Amazon PTDs are stored in prod and validation preview passes (BE-11).",
         "flipkart": "Adapter exists in V1 behind a flag; no Flipkart seller API credentials yet."
       }
     },
@@ -124,14 +124,14 @@
       "availability": "draft",
       "availability_note": "V1 drafts it today from its V1 template; the V2 category pack is not released yet (M3-03).",
       "support": {
-        "amazon": "limited",
+        "amazon": "unknown",
         "flipkart": "unsupported",
         "myntra": "unsupported",
         "meesho": "unsupported",
         "nykaa": "unsupported"
       },
       "support_notes": {
-        "amazon": "PTDs not stored in prod, so Amazon validation preview has not passed yet (BE-11).",
+        "amazon": "Not confirmed in this repo whether the Amazon PTDs are stored in prod and validation preview passes (BE-11).",
         "flipkart": "Adapter exists in V1 behind a flag; no Flipkart seller API credentials yet."
       }
     },
@@ -140,7 +140,7 @@
       "name": "Shirts",
       "group": "agreed",
       "availability": "not_available",
-      "availability_note": "Agreed for V2 (decision 33(d)); built locally (v2-7), not released.",
+      "availability_note": "Agreed for V2 (V2-DECISIONS 33(d)); built locally, not released.",
       "support": {
         "amazon": "unsupported",
         "flipkart": "unsupported",
@@ -155,7 +155,7 @@
       "name": "Tops",
       "group": "agreed",
       "availability": "not_available",
-      "availability_note": "Agreed for V2 (decision 33(d)); built locally (v2-7), not released.",
+      "availability_note": "Agreed for V2 (V2-DECISIONS 33(d)); built locally, not released.",
       "support": {
         "amazon": "unsupported",
         "flipkart": "unsupported",
@@ -170,7 +170,7 @@
       "name": "Kurtis",
       "group": "agreed",
       "availability": "not_available",
-      "availability_note": "Agreed for V2 (decision 33(d)); built locally (v2-7), not released.",
+      "availability_note": "Agreed for V2 (V2-DECISIONS 33(d)); built locally, not released.",
       "support": {
         "amazon": "unsupported",
         "flipkart": "unsupported",

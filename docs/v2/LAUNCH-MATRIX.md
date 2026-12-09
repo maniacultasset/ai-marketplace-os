@@ -26,11 +26,11 @@ a PR that edits the JSON and this table together.
 |---|---|---|---|---|---|---|---|---|
 | T-shirts | `tshirts` | current | draft | api_validated | unsupported | unsupported | unsupported | unsupported |
 | Kurta sets | `ethnic_wear_kurta_sets` | current | draft | api_validated | unsupported | unsupported | unsupported | unsupported |
-| Jeans | `jeans` | current | draft | limited | unsupported | unsupported | unsupported | unsupported |
-| Trousers | `trousers` | current | draft | limited | unsupported | unsupported | unsupported | unsupported |
-| Track pants | `track_pants` | current | draft | limited | unsupported | unsupported | unsupported | unsupported |
-| Shorts | `shorts` | current | draft | limited | unsupported | unsupported | unsupported | unsupported |
-| Skirts | `skirts` | current | draft | limited | unsupported | unsupported | unsupported | unsupported |
+| Jeans | `jeans` | current | draft | unknown | unsupported | unsupported | unsupported | unsupported |
+| Trousers | `trousers` | current | draft | unknown | unsupported | unsupported | unsupported | unsupported |
+| Track pants | `track_pants` | current | draft | unknown | unsupported | unsupported | unsupported | unsupported |
+| Shorts | `shorts` | current | draft | unknown | unsupported | unsupported | unsupported | unsupported |
+| Skirts | `skirts` | current | draft | unknown | unsupported | unsupported | unsupported | unsupported |
 | Shirts | `shirts` | agreed | not_available | unsupported | unsupported | unsupported | unsupported | unsupported |
 | Tops | `tops` | agreed | not_available | unsupported | unsupported | unsupported | unsupported | unsupported |
 | Kurtis | `kurtis` | agreed | not_available | unsupported | unsupported | unsupported | unsupported | unsupported |
@@ -42,7 +42,7 @@ a PR that edits the JSON and this table together.
 | Unnamed category 2 | `unnamed_2` | unknown | unknown | unknown | unknown | unknown | unknown | unknown |
 
 Groups: **current** = today's 7 pickable V1 categories (lamps stays hidden and is not in V2's 16);
-**agreed** = the 3 new categories the user chose (V2-DECISIONS 33(d)); **candidate** = the rest of
+**agreed** = the 3 new categories agreed for V2 (V2-DECISIONS 33(d)); **candidate** = the rest of
 the V2 plan's Phase 2 list (Q1), not agreed; **unknown** = the doc's 16 needs 9 additional
 categories and only 3 are agreed, so with the 4 candidates 2 slots are still unnamed.
 
@@ -52,12 +52,13 @@ categories and only 3 are agreed, so with the 4 candidates 2 slots are still unn
   templates, but the V2 category pack is not released yet (M3-03).
 - **Amazon T-shirts and kurta sets are `api_validated`**: V1 publishes them through the Listings
   Items API; no live-test record is cited yet, so not `live_tested`.
-- **Amazon bottomwear (jeans, trousers, track pants, shorts, skirts) is `limited`**: the Amazon
-  PTDs are not stored in prod, so Amazon validation preview has not passed for them yet (BE-11).
+- **Amazon bottomwear (jeans, trousers, track pants, shorts, skirts) is `unknown`**: the V2 plan
+  said the Amazon PTDs were not stored in prod, so validation preview could not pass (BE-11);
+  nothing in this repo confirms whether that has changed since.
 - **Flipkart is `unsupported` everywhere**: the adapter exists in V1 behind a flag, but there are
   no Flipkart seller API credentials yet (every Flipkart capability row is `unsupported`).
-- **Shirts, tops, kurtis are `not_available`**: agreed for V2 (decision 33(d)) and built locally
-  in the v2-7 lane, not released; no marketplace mapping is live.
+- **Shirts, tops, kurtis are `not_available`**: agreed for V2 (V2-DECISIONS 33(d)) and built
+  locally, not released; no marketplace mapping is live.
 - **Dresses, sarees, sweatshirts, leggings are `not_available`**: Phase 2 candidates (V2 plan Q1),
   not agreed.
 - **The 2 unnamed rows are `unknown`**: the tech-lead doc says "[names to be added from the
@@ -71,6 +72,7 @@ categories and only 3 are agreed, so with the 4 candidates 2 slots are still unn
 - Name the 2 unnamed categories, and say whether the 4 candidates are in.
 - Amazon T-shirts and kurta sets: cite a live-test record (a published listing read back live)
   to move them to `live_tested`; until then they stay `api_validated`.
-- Amazon bottomwear (jeans, trousers, track pants, shorts, skirts): store the PTDs in prod and pass
-  Amazon validation preview (BE-11) to move them to `schema_validated`.
+- Amazon bottomwear (jeans, trousers, track pants, shorts, skirts): confirm whether the PTDs are
+  stored in prod and Amazon validation preview passes (BE-11); then set `limited` or
+  `schema_validated` with that evidence.
 - Flipkart: credentials first; the cells move with the Flipkart capability rows.
