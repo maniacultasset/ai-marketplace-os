@@ -65,6 +65,11 @@ def seams(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
     health = types.SimpleNamespace(category_pack_version=None)  # the score keeps the pack
     monkeypatch.setattr(job, "build_draft_health_listing", lambda *_a, **_k: (health, object()))
     monkeypatch.setattr(job, "draft_findings", lambda *_a, **_k: types.SimpleNamespace(findings=[]))
+
+    async def market(*_a: Any) -> Any:
+        return types.SimpleNamespace(findings=[])
+
+    monkeypatch.setattr(job, "market_findings", market)
     monkeypatch.setattr(job, "EvaluateRequest", lambda **kw: types.SimpleNamespace(**kw))
     monkeypatch.setattr(job, "input_digest", lambda _r: b"d" * 32)
     monkeypatch.setattr(

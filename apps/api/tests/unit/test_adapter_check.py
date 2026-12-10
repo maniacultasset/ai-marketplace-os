@@ -287,3 +287,97 @@ async def test_product_that_no_longer_resolves_fails_closed() -> None:
     report = await check.adapter_check(uow, uuid.uuid4())
     assert report is not None and report.status == "failed"
     assert report.errors[0].error_code is ErrorCode.INTERNAL_ERROR
+
+
+def test_no_ptd_missing_barcode_fails_a08_and_c05_in_the_draft_findings() -> None:
+    """P0-1 (W1 prod audit): with no stored PTD the real check still finds what V1 blocks a draft
+    on, and the draft scan's findings fail A08 and C05 on it; the same draft with its barcode
+    gets the findings it got before the scan ran the check with no PTD."""
+    from app.services.listing_health.findings import draft_findings
+
+    defs = {"A01", "A03", "A08", "C01", "C02", "C03", "C04", "C05"}
+    rules = ErrorReport(status="passed", errors=[])
+    source = _source()
+    main, children = _family(source)
+    bare = main.model_copy(update={"identifier": Identifier()})
+    blocked = check.check_source(source, (bare, children), None)
+    assert blocked is not None and blocked.status == "failed"
+    assert {(i.field, i.error_code) for i in blocked.errors if i.severity is Severity.ERROR} == {
+        ("facts.identifier", ErrorCode.IDENTIFIER_MISSING)
+    }
+    got = {
+        f.check_id: f
+        for f in draft_findings(rules, blocked, defs=defs, schema_stored=False).findings
+    }
+    assert (got["A08"].status, got["C05"].status, got["C03"].status) == ("fail", "fail", "pass")
+    clean = check.check_source(source, (main, children), None)
+    assert clean is not None and clean.status == "passed"
+    assert draft_findings(rules, clean, defs=defs, schema_stored=False) == draft_findings(
+        rules, ErrorReport(status="passed", errors=[]), defs=defs, schema_stored=False
+    )
+
+
+def _bottomwear(*, mapped: bool = True) -> PreviewSource:
+    """A trousers (PANTS) draft: with `mapped`, its seeded template pinned (a bottomwear type
+    whose definition guard refuses it with no stored PTD); without, no template at all."""
+    from app.db.seed_templates import seed_templates
+
+    (seed,) = [s for s in seed_templates() if s.template.category == "trousers"]
+    assert seed.product_type == "PANTS"
+    body = listing()
+    return PreviewSource(
+        listing_id=uuid.uuid4(),
+        marketplace="amazon",
+        category="trousers",
+        status="validated",
+        product=SourceProduct(id=uuid.uuid4(), sku="FAB-PANTS-001", variation_theme=None),
+        version=SourceVersion(
+            uuid.uuid4(),
+            1,
+            body.model_dump(mode="json"),
+            category_template_id=uuid.uuid4() if mapped else None,
+        ),
+        template=(
+            PinnedTemplate(uuid.uuid4(), 1, seed.product_type, None, seed.template)
+            if mapped
+            else None
+        ),
+    )
+
+
+@pytest.mark.parametrize("mapped", [True, False], ids=["pants_no_ptd", "no_template"])
+def test_no_ptd_category_gate_is_c05_no_data_and_a_barcode_still_fails(mapped: bool) -> None:
+    """Review findings 1 and 3 (P0-1): V1 refuses a bottomwear draft with no stored PTD, and a
+    draft with no pinned template, on `CATEGORY_NOT_MAPPED`. That is Kuinn's own category gate,
+    not a fault in the draft: the scan reads C05 `no_data` ("not checked yet"), never a C05 fail
+    the seller cannot fix, and A08 passes. The same draft with no barcode still fails A08 and
+    C05 on IDENTIFIER_MISSING, and the gate's text is never its evidence."""
+    from app.services.listing_health.findings import draft_findings
+
+    defs = {"A01", "A03", "A08", "C01", "C02", "C03", "C04", "C05"}
+    rules = ErrorReport(status="passed", errors=[])
+    source = _bottomwear(mapped=mapped)
+    main, children = _family(source)
+    clean = check.check_source(source, (main, children), None)
+    assert clean is not None and clean.status == "failed"  # V1 blocks it
+    assert {i.error_code for i in clean.errors} == {ErrorCode.CATEGORY_NOT_MAPPED}
+    got = {
+        f.check_id: f for f in draft_findings(rules, clean, defs=defs, schema_stored=False).findings
+    }
+    assert got["C05"].result == "no_data" and got["C05"].score is None
+    assert [e.text for e in got["C05"].evidence] == [
+        "Kuinn does not check this category against the marketplace yet"
+    ]
+    assert (got["A08"].status, got["C03"].status) == ("pass", "pass")
+
+    bare = main.model_copy(update={"identifier": Identifier()})
+    blocked = check.check_source(source, (bare, children), None)
+    assert blocked is not None
+    got = {
+        f.check_id: f
+        for f in draft_findings(rules, blocked, defs=defs, schema_stored=False).findings
+    }
+    assert (got["A08"].status, got["C05"].status) == ("fail", "fail")
+    assert got["C05"].error_code is ErrorCode.IDENTIFIER_MISSING
+    assert all("opens soon" not in e.text for e in got["C05"].evidence)
+    assert all("mapping yet" not in e.text for e in got["C05"].evidence)

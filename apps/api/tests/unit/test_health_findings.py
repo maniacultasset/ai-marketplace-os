@@ -138,6 +138,147 @@ def test_no_rules_report_is_no_data_never_pass() -> None:
     in_request(found)
 
 
+# ---- P0-1: the marketplace check runs with no PTD stored (V1 blocks on its mapping items) ----
+
+BARCODE = item(
+    ErrorCode.IDENTIFIER_MISSING,
+    field="facts.identifier",
+    source=ErrorSource.SCHEMA,
+    message="Amazon needs a barcode (EAN, UPC or GTIN) for K-1",
+)
+
+
+def test_no_ptd_missing_barcode_fails_a08_and_c05() -> None:
+    found = draft_findings(report(), report(BARCODE), defs=DEFS, schema_stored=False)
+    got = by_id(found)
+    for check_id in ("A08", "C05"):
+        assert (got[check_id].status, got[check_id].score) == ("fail", 0), check_id
+        assert got[check_id].error_code is ErrorCode.IDENTIFIER_MISSING
+        assert got[check_id].evidence[0].field_path == "facts.identifier"
+    assert got["C03"].status == "pass"  # not a rule break: C03 is a hard gate (A1 decides)
+    assert found.items["A08"] is BARCODE
+    in_request(found)
+
+
+def test_no_ptd_clean_check_is_c05_no_data_never_a_schema_pass() -> None:
+    got = by_id(draft_findings(report(), report(), defs=DEFS, schema_stored=False))
+    assert got["C05"].result == "no_data" and got["C05"].score is None
+    assert got["A08"].status == "pass"  # the mapping check did look for a barcode
+
+
+def test_no_ptd_warnings_change_nothing() -> None:
+    """With no PTD only blocking items count: a draft V1 does not block (a missing package is a
+    warning) gets the very findings it got before the check ran with no PTD."""
+    warn = item(
+        ErrorCode.MISSING_ATTRIBUTE,
+        field="facts.package_weight",
+        severity=Severity.WARNING,
+        source=ErrorSource.SCHEMA,
+    )
+    rules = report(item(ErrorCode.VALUE_NOT_ALLOWED))
+    got = draft_findings(rules, report(warn), defs=DEFS, schema_stored=False)
+    assert got == draft_findings(rules, report(), defs=DEFS, schema_stored=False)
+    assert by_id(got)["C05"].result == "no_data" and by_id(got)["A01"].status == "pass"
+    assert by_id(got)["C05"].evidence[0].text == "No product type schema is stored"
+    # with a PTD stored the same warning still warns, as before
+    stored = by_id(draft_findings(rules, report(warn), defs=DEFS))
+    assert stored["C05"].status == "warn" and stored["A01"].status == "warn"
+
+
+def test_no_ptd_blocker_and_warning_keeps_only_the_blocker() -> None:
+    warn = item(
+        ErrorCode.MISSING_ATTRIBUTE,
+        field="facts.package_weight",
+        severity=Severity.WARNING,
+        source=ErrorSource.SCHEMA,
+    )
+    found = draft_findings(report(), report(warn, BARCODE), defs=DEFS, schema_stored=False)
+    got = by_id(found)
+    assert got["A08"].status == "fail" and got["C05"].status == "fail"
+    assert got["A01"].status == "pass"
+    assert [e.field_path for e in got["C05"].evidence] == ["facts.identifier"]
+
+
+GATE = item(
+    ErrorCode.CATEGORY_NOT_MAPPED,
+    field="listing",
+    source=ErrorSource.SCHEMA,
+    message="Kuinn can draft this category now; sending it to Amazon opens soon.",
+)
+
+
+def test_no_ptd_category_gate_alone_is_c05_no_data() -> None:
+    """Review finding 1: with no PTD, `CATEGORY_NOT_MAPPED` (the bottomwear definition guard, or
+    no mapping at all) is Kuinn's own rollout gate, not a fault the seller can fix: it never
+    fails C05, and the C05 text says the category is not checked yet."""
+    got = by_id(draft_findings(report(), report(GATE), defs=DEFS, schema_stored=False))
+    assert got["C05"].result == "no_data" and got["C05"].score is None
+    assert got["C05"].evidence[0].text == (
+        "Kuinn does not check this category against the marketplace yet"
+    )
+    assert got["A08"].status == "pass"
+
+
+def test_no_ptd_category_gate_keeps_the_other_blockers() -> None:
+    found = draft_findings(report(), report(GATE, BARCODE), defs=DEFS, schema_stored=False)
+    got = by_id(found)
+    assert got["A08"].status == "fail" and got["C05"].status == "fail"
+    assert got["C05"].error_code is ErrorCode.IDENTIFIER_MISSING
+    assert all("opens soon" not in e.text for e in got["C05"].evidence)
+
+
+def test_with_a_ptd_stored_category_not_mapped_still_fails_c05() -> None:
+    """Unchanged: with a PTD stored the check is the schema check and its blocker counts."""
+    got = by_id(draft_findings(report(), report(GATE), defs=DEFS))
+    assert got["C05"].status == "fail"
+
+
+@pytest.mark.parametrize(
+    ("schema", "stored", "text"),
+    [
+        (None, True, "The marketplace check could not run"),
+        (None, False, "The marketplace check could not run"),
+        ((), False, "No product type schema is stored"),
+    ],
+)
+def test_c05_no_data_text_names_its_cause(schema: Any, stored: bool, text: str) -> None:
+    """Review finding 5: the C05 `no_data` text says why, not always "no schema"."""
+    schema_report = None if schema is None else report(*schema)
+    got = by_id(draft_findings(report(), schema_report, defs=DEFS, schema_stored=stored))
+    assert got["C05"].result == "no_data"
+    assert [e.text for e in got["C05"].evidence] == [text]
+
+
+@pytest.mark.parametrize(
+    "code",
+    [ErrorCode.IDENTIFIER_MISSING, ErrorCode.IDENTIFIER_INVALID, ErrorCode.IDENTIFIER_DUPLICATE],
+)
+def test_every_identifier_code_fails_a08(code: ErrorCode) -> None:
+    one = item(code, field="facts.identifier", source=ErrorSource.SCHEMA)
+    for stored in (True, False):
+        got = by_id(draft_findings(report(), report(one), defs=DEFS, schema_stored=stored))
+        assert got["A08"].status == "fail" and got["C05"].status == "fail", (code, stored)
+
+
+async def test_barcode_blocked_draft_is_not_healthy_on_the_stub_engine() -> None:
+    """The stub echoes backend findings and scores compliance as the pinned engine does
+    (79fc22e7 `scoring.compliance_state`): a C05 fail makes the state `issues`, so `overall` is
+    never `healthy` and the report is never Compliance clear."""
+    from mkos_pipeline.health import evaluate_listing
+    from mkos_schemas.jobs import ModelCredentials
+
+    found = draft_findings(report(), report(BARCODE), defs=DEFS, schema_stored=False)
+    got = await evaluate_listing(
+        in_request(found),
+        ModelCredentials(provider="openai", api_key="sk-test-not-real", model="m"),
+    )
+    results = {r.id: r for d in got.dimensions for r in d.checks}
+    assert (results["A08"].result, results["A08"].status) == ("score", "fail")
+    assert (results["C05"].result, results["C05"].status) == ("score", "fail")
+    assert got.compliance_status.state != "clear"
+    assert got.overall != "healthy"
+
+
 def test_draft_status_checks_not_applicable() -> None:
     got = by_id(draft_findings(report(), report(), defs=DEFS))
     for check_id in ("C01", "C02", "C04"):

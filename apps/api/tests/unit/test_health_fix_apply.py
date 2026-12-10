@@ -149,7 +149,14 @@ def apply(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
     monkeypatch.setattr(job, "for_rules", lambda _p: {})
     monkeypatch.setattr(job, "recheck", lambda *_a, **_k: types.SimpleNamespace(blocking=[]))
     monkeypatch.setattr(job, "deterministic", deterministic)
-    monkeypatch.setattr(job, "draft_findings", lambda *_a, **_k: object())
+    found = object()
+    state["found"] = found
+
+    async def market(_ctx: Any, _loaded: Any, _merged: Any, version_id: Any, _rules: Any) -> Any:
+        state.setdefault("market_versions", []).append(version_id)
+        return found
+
+    monkeypatch.setattr(job, "market_findings", market)
     monkeypatch.setattr(job, "make_persist", lambda _plan: nothing)
     monkeypatch.setattr(job, "PersistPlan", plan)
     monkeypatch.setattr(job, "Pins", lambda **kw: types.SimpleNamespace(**kw))
@@ -160,6 +167,17 @@ def apply(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
 async def test_the_apply_job_does_not_read_the_switch(apply: dict[str, Any]) -> None:
     outcome: Any = await job.run_health_fix(apply["ctx"])
     assert outcome.persist is not None and outcome.result["status"] == "needs_review"
+
+
+async def test_the_apply_job_scores_the_marketplace_check_as_the_scan_does(
+    apply: dict[str, Any],
+) -> None:
+    """Review finding 2: the apply job's findings come from `market_findings` on the version it
+    drafts (the scan's rules and marketplace check), not from the rules report alone."""
+    outcome: Any = await job.run_health_fix(apply["ctx"])
+    payload = HealthFixPayload.model_validate(apply["ctx"].payload)
+    assert apply["market_versions"] == [payload.version_id]
+    assert outcome.persist is not None
 
 
 async def test_a_recheck_that_no_longer_passes_drafts_blocked_not_failed(

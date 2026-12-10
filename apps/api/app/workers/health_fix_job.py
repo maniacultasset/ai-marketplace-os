@@ -29,7 +29,9 @@ The check job, in order:
    run records committed first (CD3, invariant 7), then the four checks in order (DOC 2.13):
    deterministic (trust, merge, the Rules Engine re-check on the changed paths, critical facts,
    unbacked claims), marketplace (`fix_market.marketplace_validate`), re-score (the unsaved merged
-   draft through `evaluate_listing`, trusted by `check_report`) and regression. Every failed round
+   draft through `evaluate_listing`, trusted by `check_report`, with the findings a draft scan
+   of it would send: the rules report and the marketplace check, `market_findings`) and
+   regression. Every failed round
    is one `validation` event in its own transaction (its changes, its re-score report, its
    cost). A re-score (or a marketplace check) that cannot run ends the rounds at once: the fix
    fails closed with "Kuinn could not check this fix, so it was not saved." Otherwise, after the
@@ -138,6 +140,7 @@ from app.services.listing_health.findings import FindingSet, draft_findings
 from app.services.listing_health.fix_apply import apply_changes, changed_paths, content_digest
 from app.services.listing_health.fix_routes import backed_keys, unbacked_claims
 from app.services.listing_health.fix_trust import check_fix, touches, value_at
+from app.services.listing_health.inputs import draft_market_report
 from app.services.listing_health.store import ScanTarget, input_digest, store_report
 from app.services.listing_health.trust import check_report, stamp_health_record
 from app.services.rules_loader import RuleLoadError, load_rules
@@ -449,6 +452,47 @@ def round_request_id(request_id: str, number: int) -> str:
     return request_id if number == 1 else f"{request_id[:120]}:r{number}"
 
 
+def fix_version(loaded: _Loaded, merged: CanonicalListing, version_id: uuid.UUID) -> SourceVersion:
+    """The unsaved fix version as the marketplace check and the re-score read it: the number it
+    will take (CanonicalListing needs >= 1) and the template the persist pins."""
+    return SourceVersion(
+        version_id,
+        loaded.base.version + 1,
+        merged.model_dump(mode="json"),
+        loaded.rules.template_id,
+    )
+
+
+async def market_findings(
+    ctx: JobContext,
+    loaded: _Loaded,
+    merged: CanonicalListing,
+    version_id: uuid.UUID,
+    rules_report: Any,
+) -> FindingSet:
+    """The findings of the merged draft exactly as a draft scan computes them: the rules report
+    and the marketplace check of the unsaved version (`draft_market_report`, with the stored PTD
+    flag), so a fix's after-score reads the same A08/C05 inputs as the scan it fixes. A read
+    that fails gives the check `no_data` ("could not run"), never a pass."""
+    defs = set() if loaded.defs is None else {c.check_id for c in loaded.defs.checks}
+    schema_report, stored = None, True
+    try:
+        async with tenant_uow(ctx.tenant_id) as uow:
+            source = await uow.listings.preview_source(
+                loaded.listing.id, version=fix_version(loaded, merged, version_id)
+            )
+            if source is not None:
+                schema_report, stored = await draft_market_report(uow, source)
+    except Exception as exc:  # no verdict: C05 no_data below, never a pass
+        log.info(
+            "health_fix.market_report_failed",
+            job_run_id=str(ctx.job_run_id),
+            error=type(exc).__name__,
+        )
+        schema_report, stored = None, True
+    return draft_findings(rules_report, schema_report, defs=defs, schema_stored=stored)
+
+
 def _unscored(ctx: JobContext) -> JobFailed:
     log.info("health_fix.unscored", job_run_id=str(ctx.job_run_id))
     return _fail(ctx, ErrorCode.GENERATION_FAILED, UNSCORED)
@@ -473,7 +517,7 @@ async def _rescore(
     health, ref = build_draft_health_listing(
         merged, listing_id=listing.id, listing_version_id=version_id, category=listing.category
     )
-    found = draft_findings(rules_report, None, defs={c.check_id for c in defs.checks})
+    found = await market_findings(ctx, loaded, merged, version_id, rules_report)
     request = EvaluateRequest(
         request_id=request_id or ctx.request_id,
         tenant_id=ctx.tenant_id,
@@ -609,12 +653,7 @@ async def _round(
     market = await fix_market.marketplace_validate(
         ctx.tenant_id,
         loaded.listing,
-        SourceVersion(
-            version_id,
-            loaded.base.version + 1,  # the number it will take (CanonicalListing needs >= 1)
-            merged.model_dump(mode="json"),
-            loaded.rules.template_id,
-        ),
+        fix_version(loaded, merged, version_id),
     )
     if market.outcome not in ("passed", "not_validated"):
         final = fix_market.could_not_run(market)  # no verdict on the version: no retry
@@ -998,8 +1037,7 @@ async def _run_apply(ctx: JobContext, payload: HealthFixPayload) -> Outcome:
             job_run_id=str(ctx.job_run_id),
             fix_id=str(payload.fix_id),
         )
-    defs = {c.check_id for c in loaded.defs.checks} if loaded.defs is not None else set()
-    found = draft_findings(rules_report, None, defs=defs)
+    found = await market_findings(ctx, loaded, merged, payload.version_id, rules_report)
     score = _Score(
         ScanTarget(
             scan_id=payload.after_scan_id,
