@@ -155,7 +155,7 @@ def generate_job(jw: JobWorld, batch_id: uuid.UUID, listing: uuid.UUID, *, ended
 async def test_batches_get_settles_rows_whose_jobs_ended_without_their_hook(
     imports_db: JobWorld, api: httpx.AsyncClient, draft_on: None
 ) -> None:
-    """Design V2-0046 rollback step 3: rows left `drafting` after their generations ended (a
+    """DATABASE.md Appendix C "Rollback": rows left `drafting` after their generations ended (a
     failed hook, an older image) are settled from job_runs before the batch is reported."""
     tenant = imports_db.tenant("acme")
     batch_id = run_with_rows(imports_db, failed=1, drafted=0)

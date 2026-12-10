@@ -32,7 +32,7 @@ on user accounts go through the audited staff commands only (`docs/runbooks/MFA-
 |---|---|---|---|
 | GCP `aimos-prod` | One human: the company admin Google account, role Owner. No other human bindings | 2-Step Verification on the account; add a second named admin so the owner is not a single point of failure; consider moving from a personal Gmail to a company Google Workspace identity | 2SV not verifiable by API: **Owner to confirm** |
 | GCP service accounts | `aimos-api`, `aimos-worker`, `aimos-migrate`, `aimos-ops`, `aimos-storage`, `aimos-build`, each with only its own roles (`deploy.sh setup_accounts`, `setup_kms`); no user-managed keys on any of them. Added by the next `setup`: `aimos-maint` (the daily maintenance job: Cloud SQL client and four secrets) and `aimos-sched` (may only run that job) | Documented owner: the engineering lead | Live (the two new ones after `setup`) |
-| GCP default compute service account | Holds `roles/editor` on the project | Not used by any workload (builds run as `aimos-build`); remove the binding | **Owner action** (below) |
+| GCP default compute service account | The `roles/editor` binding was removed on 2026-11-02 at 06:53 UTC (prod admin activity audit log, `SetIamPolicy` REMOVE `roles/editor`) | Not used by any workload (builds run as `aimos-build`); give it no project role | Done 2026-11-02 |
 | Secret Manager | Per-secret `secretAccessor` for the runtime accounts only | A leftover `INITIAL_PASSWORD_*` secret from first-owner setup still exists | **Owner action**: delete it once that user has changed their password |
 | GitHub org `maniacultasset` | 5 members, Free plan; branch protection is not available on Free private repos | "Require two-factor authentication" for the org; members' 2FA status is visible only to org owners | **Owner to turn on and confirm** |
 | Vercel (dashboard hosting) | Not checked (no access) | Named members only, 2FA on each, Pro plan for commercial use | **Owner to confirm** |
@@ -43,8 +43,6 @@ on user accounts go through the audited staff commands only (`docs/runbooks/MFA-
 Commands for the owner (run once; this repository never runs them):
 
 ```
-gcloud projects remove-iam-policy-binding aimos-prod \
-  --member=serviceAccount:1039991710726-compute@developer.gserviceaccount.com --role=roles/editor
 gcloud secrets list --project=aimos-prod --filter='name~INITIAL_PASSWORD_'   # then delete each one no longer needed
 ```
 

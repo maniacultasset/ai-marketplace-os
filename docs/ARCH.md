@@ -59,8 +59,8 @@ flowchart TB
   `publish`, run with separate concurrency. Task timeouts (`asyncio.timeout`): generation 300 s,
   publish 600 s, import 1800 s. `job_runs` is the status source the dashboard polls.
 - **Built today:** `/healthz`, `/readyz` and the `/api/v1` routers. The image runs the `api`,
-  `worker`, `migrate`, `seed` or `shell` role. The worker (S13a) runs both queues in one process
-  with no port, a lease reaper and the periodic prunes; `make worker` runs one beside `make dev`.
+  `worker`, `migrate`, `seed` or `shell` role. The worker (S13a) runs its four queues (`default`, `publish`, `scan`,
+  `periodic`) in one process with no port, a lease reaper and the periodic prunes; `make worker` runs one beside `make dev`.
 - **Open: T3.** The queue choice waits on the ADR-0004 spike.
 
 Source: BACKEND-ARCHITECTURE.md §4.1-4.4; ADR-0004 §Decision 2, 4, 5;

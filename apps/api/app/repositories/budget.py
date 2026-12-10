@@ -6,7 +6,7 @@ day and holds `SUM(job_runs.cost_reserved_usd)` over its `listing_generate`, `br
 its cap is `tenants.llm_daily_budget_usd`, else the `LLM_TENANT_DAILY_BUDGET_USD` default the
 caller passes.
 
-V2 Week 1 item 7 (DOC 2.9, M4-02; V2-0046-DESIGN section 6): scans have their own per-brand
+V2 Week 1 item 7 (DOC 2.9, M4-02): scans have their own per-brand
 budget (`health_scan_spend`, against `HEALTH_SCAN_TENANT_DAILY_BUDGET_USD`), so the drafting
 sums (`tenant_state`) leave them out: no `health_scan` reservation, and no `agent_runs` row of a
 `health_scan` job (a run with no job still counts). A large scan cannot use up a brand's drafting

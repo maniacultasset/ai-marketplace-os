@@ -202,7 +202,7 @@ def test_unsent_rows_are_queued_rows_without_a_retry_time() -> None:
     assert c.unsent == 3 and c.retry_pending
 
 
-# ---- the stale-row repair on the batch read (design V2-0046 rollback step 3) ----
+# ---- the stale-row repair on the batch read (DATABASE.md Appendix C, Rollback) ----
 
 
 @pytest.mark.parametrize(

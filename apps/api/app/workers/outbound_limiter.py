@@ -10,7 +10,7 @@ to the next window start and tries again, at most `max_waits` (30) times, then r
 `RateLimited` (invariant 9: no unbounded wait). It returns the admitted window start (epoch
 seconds), so a test can check the rate per window. Time and sleep are injected.
 
-Scan lane (V2 Week 1 item 7; DOC 2.9 capacity; V2-0046-DESIGN section 6): a marketplace read
+Scan lane (V2 Week 1 item 7; DOC 2.9 capacity): a marketplace read
 made for a listing-health scan counts in its own bucket `mkt:<marketplace>:<account_id>:scan:
 <operation>` at its own rate (`SCAN_RATES`), so a large scan can never take the sync lane's
 calls. The two lanes together stay inside the marketplace's published quota for the operation

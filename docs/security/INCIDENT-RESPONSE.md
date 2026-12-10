@@ -13,15 +13,15 @@ detection, not at confirmation.
 
 | Role | Who | Reach |
 |---|---|---|
-| Incident Management Point of Contact (IMPOC), DPP 1.6.5 | Amisha Jasoria | amishajasoria03@gmail.com |
-| Backup IMPOC | Naresh Jasoria | nareshjasoria0707@gmail.com |
+| Incident Management Point of Contact (IMPOC), DPP 1.6.5 | Named by the client director (see the access register) | IMPOC (see private contact sheet) |
+| Backup IMPOC | Named by the client director (see the access register) | Backup IMPOC (see private contact sheet) |
 | Incident lead (technical) | Engineering lead | Team chat, then phone |
 | GCP project owner | The `aimos-prod` owner account | Can disable accounts, rotate keys, lock ingress |
 | Amazon | Security team | security@amazon.com (Security Incidents); spapi-abuse@amazon.com (seller abuse, AUP 1.3) |
 | Flipkart | Seller API support | A ticket under the "API GA" node in the partner portal |
 | India CERT-In | Incident reporting | incident@cert-in.org.in; check the current reporting window in the CERT-In directions before relying on it |
 
-Keep the phone numbers in the company's private contact list, not in this repo.
+Keep personal email addresses and phone numbers in the company's private contact sheet, not in this repo.
 
 ## Roles
 
