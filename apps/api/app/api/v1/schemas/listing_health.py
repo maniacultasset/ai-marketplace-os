@@ -25,10 +25,10 @@ from mkos_schemas.codes import ErrorCode
 from mkos_schemas.enums import Marketplace
 from mkos_schemas.health import (
     CheckId,
-    HealthBand,
     HealthConfidence,
     HealthReport,
     IssueKey,
+    OverallBand,
 )
 from pydantic import AwareDatetime, Field, model_validator
 from pydantic.json_schema import SkipJsonSchema
@@ -46,7 +46,9 @@ HealthFixState = Literal[
 ]
 HealthFixVerifyFailedReason = Literal["not_live", "superseded"]
 HealthFixSkipReason = Literal["locked", "not_fixable", "below_threshold", "over_cap"]
-SnapshotOrigin = Literal["status_sync", "catalog_import", "monitor", "fix_verify"]
+# 3.0.0 (owner, 10 Dec; migration 0049): `scan_refresh`, the fresh read a scan of a published
+# listing makes before it scores (P0-3)
+SnapshotOrigin = Literal["status_sync", "catalog_import", "monitor", "fix_verify", "scan_refresh"]
 SnapshotStatus = Literal["BUYABLE", "DISCOVERABLE"]
 SuppressedSignal = Literal["search_suppressed", "listing_suppressed", "buyable_not_discoverable"]
 Score = Annotated[Decimal, Field(ge=0, le=100)]
@@ -93,9 +95,12 @@ class HealthScanSummaryOut(WireModel):
     score: Score | None = Field(
         default=None, description="The report's Content Quality score (T S A K only)."
     )
-    band: HealthBand | None = Field(
+    band: OverallBand | None = Field(
         default=None,
-        description="The report's `overall` band: the worse of Content Quality and compliance.",
+        description=(
+            "The report's `overall` band: the worse of Content Quality and compliance, or "
+            "`insufficient_data` when the scan had too little data to rate."
+        ),
     )
     coverage: Fraction | None = None
     confidence: HealthConfidence | None = None

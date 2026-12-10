@@ -4539,7 +4539,7 @@ export interface components {
              * State
              * @enum {string}
              */
-            state: "clear" | "issues" | "blocked";
+            state: "clear" | "issues" | "blocked" | "unknown";
         };
         /**
          * ConnectConfirmRequest
@@ -5469,7 +5469,7 @@ export interface components {
              * Overall
              * @enum {string}
              */
-            overall: "healthy" | "needs_work" | "at_risk" | "critical";
+            overall: "healthy" | "needs_work" | "at_risk" | "critical" | "insufficient_data";
             /**
              * Schema Version
              * @default 3.0.0
@@ -5500,9 +5500,9 @@ export interface components {
         HealthScanOut: {
             /**
              * Band
-             * @description The report's `overall` band: the worse of Content Quality and compliance.
+             * @description The report's `overall` band: the worse of Content Quality and compliance, or `insufficient_data` when the scan had too little data to rate.
              */
-            band?: ("healthy" | "needs_work" | "at_risk" | "critical") | null;
+            band?: ("healthy" | "needs_work" | "at_risk" | "critical" | "insufficient_data") | null;
             /** Checks Version */
             checks_version?: number | null;
             /** Confidence */
@@ -5559,9 +5559,9 @@ export interface components {
         HealthScanSummaryOut: {
             /**
              * Band
-             * @description The report's `overall` band: the worse of Content Quality and compliance.
+             * @description The report's `overall` band: the worse of Content Quality and compliance, or `insufficient_data` when the scan had too little data to rate.
              */
-            band?: ("healthy" | "needs_work" | "at_risk" | "critical") | null;
+            band?: ("healthy" | "needs_work" | "at_risk" | "critical" | "insufficient_data") | null;
             /** Checks Version */
             checks_version?: number | null;
             /** Confidence */
@@ -7100,7 +7100,7 @@ export interface components {
              * Origin
              * @enum {string}
              */
-            origin: "status_sync" | "catalog_import" | "monitor" | "fix_verify";
+            origin: "status_sync" | "catalog_import" | "monitor" | "fix_verify" | "scan_refresh";
             price?: components["schemas"]["SnapshotPrice"] | null;
             /** Product Type */
             product_type?: string | null;
@@ -39706,6 +39706,21 @@ export interface operations {
                      *           "reason": "manual",
                      *           "score": "72.5",
                      *           "status": "succeeded"
+                     *         },
+                     *         {
+                     *           "band": "insufficient_data",
+                     *           "checks_version": 1,
+                     *           "confidence": "low",
+                     *           "coverage": "0.1",
+                     *           "created_at": "2026-01-01T00:00:00Z",
+                     *           "engine_version": "health-1.0",
+                     *           "finished_at": "2026-01-01T00:00:00Z",
+                     *           "hard_gates": [],
+                     *           "id": "0b1c2d3e-0000-4000-8000-000000001804",
+                     *           "listing_id": "7a1b2c3d-4e5f-4a6b-8c7d-9e0f1a2b3c4d",
+                     *           "listing_version_id": "9c8b7a6d-5e4f-4321-8fed-cba987654321",
+                     *           "reason": "manual",
+                     *           "status": "succeeded"
                      *         }
                      *       ],
                      *       "page": {
@@ -41758,6 +41773,29 @@ export interface operations {
                      *           ],
                      *           "suppressed": false,
                      *           "title": "Fabrica Organic Cotton Kurta Set for Women"
+                     *         },
+                     *         {
+                     *           "asin": "B0CXYZ5678",
+                     *           "content_digest": "7d793037a0760186574b0282f2f435e77d793037a0760186574b0282f2f435e7",
+                     *           "fetched_at": "2026-10-05T09:30:00Z",
+                     *           "id": "0b1c2d3e-0000-4000-8000-000000001805",
+                     *           "in_kuinn": true,
+                     *           "listing_id": "0b1c2d3e-0000-4000-8000-000000000201",
+                     *           "marketplace": "amazon",
+                     *           "marketplace_account_id": "0b1c2d3e-0000-4000-8000-000000000601",
+                     *           "origin": "scan_refresh",
+                     *           "price": {
+                     *             "amount": "1299.00",
+                     *             "currency": "INR"
+                     *           },
+                     *           "product_type": "KURTA",
+                     *           "seller_sku": "FAB-KUR-002",
+                     *           "statuses": [
+                     *             "BUYABLE",
+                     *             "DISCOVERABLE"
+                     *           ],
+                     *           "suppressed": false,
+                     *           "title": "Fabrica Linen Kurta for Women"
                      *         }
                      *       ],
                      *       "page": {
