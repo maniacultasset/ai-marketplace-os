@@ -1,15 +1,18 @@
 # Bulk drafting capacity (Week 1 v1.1, DOC 2.9, M3-05)
 
 This page records the 200-row load run and the worker-capacity decision. It also records the two
-reliability checks from M3-05: resume after a worker kill, and a forced row failure. The sections
-marked "fill in" were completed from the run on 9 Dec 2026 (below). The forced row failure and
-the capacity decision are still open.
+reliability checks from M3-05: resume after a worker kill, and a forced row failure. The load run
+and the worker-kill run were done on 9 Dec 2026 (below). The forced-row-failure table and the
+capacity decision still read "fill in": they are open until the next local run.
 
 ## What is measured
 
-- **Run.** One 200-row XLSX import on the `acceptance` stack with the stub pipeline. Then one
-  `POST /imports/{import_id}/draft` for `amazon`, which runs with the tab closed: the harness only
-  polls.
+- **Run.** One 200-row XLSX import (the `scripts/load/smoke.py` rows) with the stub pipeline.
+  Then one `POST /imports/{import_id}/draft` for `amazon`, which runs with the tab closed: the
+  harness only polls.
+- **Stack.** `make load-bulk-draft` builds a fresh `acceptance` stack and removes it at the end.
+  The 9 Dec run used a local compose stack with host processes instead, so its database could be
+  queried after the run (see Results). Both run the same API, worker and limits.
 - **Per-row state.** Each item has a `batch_items` row with state `queued`, `drafting`,
   `drafted`, `failed` or `skipped`. `GET /batches/{batch_id}` returns `items` with the rows by
   state, the outcome, the AI cost of every try and the cost per drafted row.
@@ -101,7 +104,9 @@ Pass condition: the run resumes from the first unfinished row, and no row is dra
 
 1. Start the run as above with a 200-row import. Wait until the batch read shows some rows
    `drafting` and some `queued`.
-2. Kill the worker container mid-run (`docker kill <worker>`), then start it again.
+2. Kill the worker mid-run, then start it again: `docker kill <worker>` when the worker is a
+   compose service, or a `SIGKILL` of its process group when it is a host process (the 9 Dec
+   run).
 3. Wait for the batch outcome to leave `running`. Then run the "drafted twice" query:
    `succeeded` must equal `listings`. Every row must be `drafted`, or `failed` with a reason.
 
