@@ -14,6 +14,8 @@ version through the real job wrapper, the real rules and the stub pipeline, as a
   (no snapshot yet) and history lists it.
 - A version whose content is not a listing fails `INTERNAL_ERROR` with a `failed` row; a draft
   in a category with no definitions fails `CATEGORY_NOT_MAPPED`.
+- P0-1: a draft V1 blocks on a missing barcode, with no PTD stored, scans A08 and C05 failed,
+  Compliance not clear and `overall` not healthy (the marketplace check runs as V1 runs it).
 """
 
 from __future__ import annotations
@@ -307,3 +309,63 @@ async def test_draft_without_definitions_is_category_not_mapped(
     assert (status, code) == ("failed", "CATEGORY_NOT_MAPPED")
     row = _scan(gen_world, scan_id)
     assert row is not None and row["status"] == "failed"
+
+
+async def _no_barcode_product(world: GenWorld) -> str:
+    """A product exactly like `review_support.new_product`, but with no barcode and no GTIN
+    exemption: V1's marketplace check blocks its Amazon draft on IDENTIFIER_MISSING."""
+    from decimal import Decimal
+
+    from app.services.products import NewProduct, create_product
+
+    sku = f"P01-{uuid.uuid4().hex[:10].upper()}"
+    await create_product(
+        world.principal("operator@acme.test"),
+        NewProduct(
+            sku=sku,
+            title="Cotton Kurta Set",
+            category=CATEGORY,
+            images=(),
+            attributes={"color": "blue", "fabric_type": "cotton", "style": "Straight"},
+            mrp=Decimal("1499.00"),
+            selling_price=Decimal("999.00"),
+            gender="women",
+        ),
+    )
+    return sku
+
+
+async def test_barcode_blocked_draft_scans_a08_failed_and_not_healthy(
+    gen_world: GenWorld, monkeypatch: pytest.MonkeyPatch, demo_defs: str
+) -> None:
+    """P0-1 (W1 prod audit): with no Product Type Definition stored (as in prod), a draft V1
+    blocks on a missing barcode scans A08 and C05 failed, Compliance not clear and `overall` not
+    healthy. Before the fix the scan skipped the marketplace check with no PTD, so A08 passed
+    and the report read Compliance clear, overall healthy."""
+    switch(monkeypatch)
+    ptds = gen_world.conn.execute(
+        "SELECT count(*) FROM product_type_definitions WHERE is_current"
+    ).fetchone()
+    assert ptds == (0,)  # the prod shape: the check runs with no stored schema
+    made = await generated(gen_world, sku=await _no_barcode_product(gen_world))
+    assert gen_world.listing(made.listing_id)["status"] == "blocked"
+    v1 = gen_world.conn.execute(
+        "SELECT error_code FROM listing_issues WHERE listing_id = %s AND status = 'open'"
+        " AND severity = 'error'",
+        [made.listing_id],
+    ).fetchall()
+    assert ("IDENTIFIER_MISSING",) in set(map(tuple, v1)), v1
+    job, scan_id = await _scan_draft(gen_world, made)
+    status, code, _reserved, result = _job(gen_world, job)
+    assert (status, code) == ("succeeded", None), result
+    row = _scan(gen_world, scan_id)
+    assert row is not None and row["status"] == "succeeded"
+    results = _results(gen_world, scan_id)
+    assert results["A08"] == ("score", "fail")
+    assert results["C05"] == ("score", "fail")
+    report = row["report"]
+    assert report["compliance_status"]["state"] != "clear"
+    assert report["overall"] != "healthy"
+    a08 = next(c for d in report["dimensions"] for c in d["checks"] if c["id"] == "A08")
+    paths = [e.get("field_path") or "" for e in a08["evidence"]]
+    assert any(p.endswith("facts.identifier") for p in paths), a08
