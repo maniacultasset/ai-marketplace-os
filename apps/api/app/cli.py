@@ -82,10 +82,11 @@ its last step (`docker-entrypoint.sh`, M5-03 #239; first run in prod on 9 Dec 20
 inserted, 0 unchanged, 14 promoted`), so the image's seed file is loaded on every deploy.
 `effective_from` is recorded, not scheduled: a new highest version is current from the load.
 A new version needs no code change and no image rebuild: `--file` reads any path, so a one-off
-job (`APP_ROLE=shell`, `-m app.cli checks load --file=...`) mounts the file (a Secret Manager secret volume, as `deploy.sh`'s `ops_job` mounts a password,
-or a Cloud Storage volume) and passes `--file=/mnt/checks/evaluation_checks.json`, the way
-`scripts/ci/bootstrap.sh` loads templates from a bind mount. `deploy.sh` has no `checks`
-subcommand yet, and this path has not been run on Cloud Run.
+job (`APP_ROLE=shell`, `-m app.cli checks load --file=...`) mounts the file (a Secret Manager
+secret volume, as `deploy.sh`'s `ops_job` mounts a password, or a Cloud Storage volume) and
+passes `--file=/mnt/checks/evaluation_checks.json`, the way `scripts/ci/bootstrap.sh` loads
+templates from a bind mount. `deploy.sh` has no `checks` subcommand yet, and this path has not
+been run on Cloud Run.
 
 `errors proposals list|approve|reject` (SI13 T14): the staff review of AI-drafted error-map rows
 (`app.db.proposal_review`); approve prints the seed row for the PR.

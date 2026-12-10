@@ -24,7 +24,7 @@ recorded here.
 | `V2_PILOT_TENANT_IDS` (:170) | blank | On for every tenant, not a pilot list (owner call, 7 Dec; an open deviation in `security-audit.md`) |
 | `HEALTH_SCAN_DAILY_BUDGET_USD` / `HEALTH_SCAN_TENANT_DAILY_BUDGET_USD` (:172-173) | 2.00 / 0.50 | Scan budget, platform / per brand per UTC day |
 | `LLM_DAILY_BUDGET_USD` / `LLM_TENANT_DAILY_BUDGET_USD` | 20 / 3 | Drafting caps, unchanged |
-| `V2_ENGINE_GATE_PASSED` (`apps/api/tests/meta/test_gcp_deploy.py:3254`) | `False` | v0.9.0 is in `V2_ENGINE_NO_FIX_PIPELINE_REFS`: every fix request answers 409 "Fixes are not available yet." |
+| `V2_ENGINE_GATE_PASSED` (`apps/api/tests/meta/test_gcp_deploy.py:3254` @7719aed8) | `False` | v0.9.0 is in `V2_ENGINE_NO_FIX_PIPELINE_REFS`: every fix request answers 409 "Fixes are not available yet." |
 | `AMAZON_PUBLISH_ENABLED` | `true` | V1 approve-then-publish, unchanged |
 | `FLIPKART_ENABLED` | `false` | Unchanged |
 | `WORKER_ENABLED` | `true` | Worker queues `default`, `publish`, `scan`, `periodic` |
@@ -70,10 +70,11 @@ Deploys of 7-9 Dec: the migrate job ran 7 times (7 Dec 14:45 and 17:00; 8 Dec 09
 
 ## Known issues
 
-- **Engine version string.** The pipeline's `ENGINE_VERSION` is `health-0.10.0`, while its
-  `pyproject` and every doc say 0.9.0, so stored reports carry `health-0.10.0`. There is no
-  `v0.9.0` tag on `79fc22e7` yet. Both were found in the pipeline repo on 10 Dec; the fix is a
-  pipeline PR, then a pin bump.
+- **Engine version string.** At pipeline `79fc22e7`, `ENGINE_VERSION` is `health-0.10.0`
+  (`src/mkos_pipeline/health/config.py:24`), while `pyproject.toml:3` says `0.9.0`, so stored
+  reports carry `health-0.10.0`. No tag points at `79fc22e7` and the pipeline remote has no
+  `v0.9.0` tag (`git tag --points-at`, `git ls-remote --tags origin`, checked 10 Dec). The fix is
+  a pipeline PR, then a pin bump.
 - **Contract tags.** `schemas-v2.1.0` and `schemas-v3.0.0` are not tagged (Ashish).
 - **Report truth.** A blocked draft can read Compliance "Clear", and a 9% coverage report can read
   "Healthy". The backend fix (readiness blockers into the compliance checks) and a contract
