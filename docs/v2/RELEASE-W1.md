@@ -9,7 +9,7 @@ recorded here.
 
 | Part | Value |
 |---|---|
-| Backend | `7719aed8` (main, #239: engine pin v0.9.0, check registry loaded on migrate) |
+| Backend | `cfb5ba1b` (10 Dec: #240-#243 on top of `7719aed8`, #239: engine pin v0.9.0, check registry loaded on migrate) |
 | API revision | `aimos-api-00220-xeg`, image digest `sha256:f68c34fd...` |
 | Health engine pin | `PIPELINE_REF=79fc22e7` (`scripts/deploy/gcp/prod.env:111`), mkos-pipeline v0.9.0: `evaluate_listing` only, no `propose_fix`, no model calls |
 | Contract | mkos-schemas 3.0.0 (`packages/schemas/pyproject.toml`; untagged, see "Known issues") |
@@ -82,5 +82,4 @@ Deploys of 7-9 Dec: the migrate job ran 7 times (7 Dec 14:45 and 17:00; 8 Dec 09
   gated.
 - **No pilot tenant.** The flag is on for every brand, and no Kuinn test-brand tenant exists yet,
   so no "on the test brand" gate can be shown.
-- **No alerting.** `ALERT_EMAIL` and the Sentry org and project are blank in `prod.env`, so a
-  failing `health_scan` or bulk job would go unnoticed (`security-audit.md` F-5).
+- **Alerting.** Open owner item; tracked in the private SEC-01 record.
