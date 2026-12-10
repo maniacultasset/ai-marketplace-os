@@ -365,12 +365,14 @@ expect 200
 json 'b["default_manufacturer"]["legal_name"] == "Fashionista Apparel Pvt Ltd"' >/dev/null \
   || fail "the brand's default manufacturer is not set"
 {
-  echo "seller_sku,parent_style_id,product_name,brand_name,category,gender,color_name,normalized_color,size_name,fabric_type,mrp,selling_price,tax_rate,hsn_code,country_of_origin,package_weight,main_image,identifier_exemption"
-  # the style row: a family's own facts (fabric_type) live on the style, which the listing is
-  # generated for; SI2 (#97) lists only the seller's factual values
-  echo "$style,,Women's Relaxed Fit Cotton T-Shirt,$brand,tshirts,women,,,,Cotton,,,,,IN,,,yes"
+  echo "seller_sku,parent_style_id,product_name,brand_name,category,gender,color_name,normalized_color,size_name,fabric_type,neckline,mrp,selling_price,tax_rate,hsn_code,country_of_origin,package_weight,main_image,identifier_exemption"
+  # the style row: a family's own facts (fabric_type, neckline) live on the style, which the
+  # listing is generated for; SI2 (#97) lists only the seller's factual values. Amazon apparel
+  # requires `style` (#218): the T-shirt's is the seller's neckline, never the AI's, so without
+  # it the Rules Engine blocks the listing on attributes.style (nightly red since 19 Nov)
+  echo "$style,,Women's Relaxed Fit Cotton T-Shirt,$brand,tshirts,women,,,,Cotton,Round Neck,,,,,IN,,,yes"
   for size in $sizes; do
-    echo "$style-$size,$style,Women's Relaxed Fit Cotton T-Shirt,$brand,tshirts,women,Jet Black,black,$size,Cotton,999,799,5,61091000,IN,180 g,https://cdn.example.com/acc/$style-$size.jpg,yes"
+    echo "$style-$size,$style,Women's Relaxed Fit Cotton T-Shirt,$brand,tshirts,women,Jet Black,black,$size,Cotton,,999,799,5,61091000,IN,180 g,https://cdn.example.com/acc/$style-$size.jpg,yes"
   done
 } >"$work/products.csv"
 multipart "$operator" "acc-import-$run" "$api/products/bulk" "file=@$work/products.csv;type=text/csv"
