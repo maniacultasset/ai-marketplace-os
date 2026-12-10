@@ -385,6 +385,40 @@ async def test_a_raised_write_error_keeps_the_stored_row(monkeypatch: pytest.Mon
     assert _line(logs)["write"] == "failed"
 
 
+async def test_the_read_counts_only_scan_lane_operations(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Prod opens the adapter on the scan lane, whose limiter refuses any operation outside
+    `SCAN_RATES`: the read must use only those, or every scan read would be refused."""
+    from app.workers.outbound_limiter import scan_rates
+    from tests.adapters.amazon_support import CountingLimiter
+
+    app = build_fake()
+    limiter = CountingLimiter()
+    adapter = amazon_adapter(app, rng=FixedRng(0.25), tokens=FakeTokens(app), limiter=limiter)
+    sent = _five()
+    await adapter.create_listing(sent)
+    limiter.calls.clear()
+    got = await SnapshotReaderView(adapter).read_snapshot(sent.seller_sku)
+    assert got.outcome == "read"
+    assert limiter.calls and set(limiter.calls) <= set(scan_rates("amazon"))
+
+
+async def test_an_unexpected_read_error_keeps_the_stored_row(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    sku, adapter = await _live_amazon()
+
+    async def broken(*_a: object, **_k: object) -> SnapshotResult:
+        raise RuntimeError("unseal")
+
+    adapter.read_snapshot = broken
+    recorded = _install(monkeypatch, _Snapshots(None, None), RecordCounts())
+    with capture_logs() as logs:
+        got = await scan_refresh.refresh_snapshot(TENANT, SCAN, _plan(sku))
+    assert (got.snapshot_id, got.outcome, got.write) == (STORED, "unavailable", "none")
+    assert recorded == []
+    assert _line(logs)["error_code"] == "INTERNAL_ERROR"
+
+
 def test_the_refresh_never_imports_a_mutating_adapter() -> None:
     """The view module is the only door (the import-linter contract also pins it)."""
     import ast
