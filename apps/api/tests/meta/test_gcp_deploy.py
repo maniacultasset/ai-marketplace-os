@@ -1427,7 +1427,7 @@ def test_env_files_carry_the_pipeline_and_the_gateway(repo_root: Path) -> None:
         "false",
     )
     assert (prod["LLM_MODEL_VISION"], staging["LLM_MODEL_VISION"]) == ("gpt-4o", "")
-    assert prod["PIPELINE_REF"] == "79fc22e77a069c2d4647a2b1ed84e20e65ffe0e7"
+    assert prod["PIPELINE_REF"] == "66db10cb0402e9f1d6ce154a15510596e7af8d77"
     assert staging["WORKER_ENABLED"] == "true"
 
 
@@ -3212,7 +3212,7 @@ def test_prod_bc_release_switches_as_committed(repo_root: Path) -> None:
     values = dict(re.findall(r"^([A-Z0-9_]+)=(.*)$", text, re.MULTILINE))
     for name in PROD_BC_ON:
         assert values[name] == "true", name
-    assert values["PIPELINE_REF"] == "79fc22e77a069c2d4647a2b1ed84e20e65ffe0e7"
+    assert values["PIPELINE_REF"] == "66db10cb0402e9f1d6ce154a15510596e7af8d77"
     assert values["CATEGORY_SUGGEST_ENABLED"] == "true"
     assert values["AMAZON_PUBLISH_ENABLED"] == "true"
 
@@ -3432,12 +3432,19 @@ V2_PRE_ENGINE_PIPELINE_REFS = frozenset(
         "1b417e131cce3b62bb26d7ba87b261abcdb556a6",
     }
 )
-V2_ENGINE_NO_FIX_PIPELINE_REFS = frozenset({"79fc22e77a069c2d4647a2b1ed84e20e65ffe0e7"})
+V2_ENGINE_NO_FIX_PIPELINE_REFS = frozenset(
+    {
+        "79fc22e77a069c2d4647a2b1ed84e20e65ffe0e7",
+        "66db10cb0402e9f1d6ce154a15510596e7af8d77",
+    }
+)
 """Engine refs with evaluate_listing but no propose_fix, allowed while the gate marker is off:
 a scan is scored, and a fix request answers 409 before anything moves (the request refuses when
 propose_fix is missing, PR #238). 79fc22e is v0.9.0, the health engine core (M2-01, M3-06,
-M4-01; V1 eval gates identical to v0.8.4), pinned with the owner's OK (V2-DECISIONS 43). An engine
-with propose_fix is never listed here; it needs V2_ENGINE_GATE_PASSED."""
+M4-01; V1 eval gates identical to v0.8.4), pinned with the owner's OK (V2-DECISIONS 43), and the
+rollback of 66db10c. 66db10c is v0.10.0 (P0-1: compliance `unknown`, overall `insufficient_data`;
+still no propose_fix). An engine with propose_fix is never listed here; it needs
+V2_ENGINE_GATE_PASSED."""
 V2_ENGINE_GATE_PASSED = False
 """The recorded marker that lets prod's PIPELINE_REF move to an engine with evaluate_listing or
 propose_fix while a V2 switch is on. Flip it to True only in the PR that makes that bump, and only
@@ -3623,6 +3630,22 @@ def test_v2_engine_pin_check_allows_the_documented_engine_rollback(
     text = (repo_root / DEPLOY / "prod.env").read_text(encoding="utf-8")
     rollback = "3ed2bf6a6226b62d6e544f6abfadfd8d1657643e"
     assert f"Rollback: v0.8.4 = {rollback}" in text
+    prod = {
+        **_env_values(repo_root, "prod"),
+        "LISTING_HEALTH_ENABLED": switch,
+        "PIPELINE_REF": rollback,
+    }
+    assert _engine_pin_problems(prod, gate_passed=False) == []
+
+
+@pytest.mark.parametrize("switch", ["true", "pilot"])
+def test_v2_engine_pin_check_allows_the_documented_v0_9_rollback(
+    repo_root: Path, switch: str
+) -> None:
+    """The v0.9.0 rollback named for the v0.10.0 pin passes with V2 on and the marker off."""
+    text = (repo_root / DEPLOY / "prod.env").read_text(encoding="utf-8")
+    rollback = "79fc22e77a069c2d4647a2b1ed84e20e65ffe0e7"
+    assert f"Rollback: v0.9.0 = {rollback}" in text
     prod = {
         **_env_values(repo_root, "prod"),
         "LISTING_HEALTH_ENABLED": switch,
