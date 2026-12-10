@@ -138,7 +138,8 @@ def test_chained_on_0045() -> None:
     from app.db.migrations import alembic_config
 
     script = ScriptDirectory.from_config(alembic_config())
-    assert script.get_heads() == [REVISION]
+    # 0049_v2_unknown_scan_refresh sits on top (`test_0049_v2_unknown_scan_refresh.py`)
+    assert REVISION in {r.revision for r in script.walk_revisions()}
     rev = script.get_revision(REVISION)
     assert rev is not None and rev.down_revision == PREVIOUS
 
@@ -165,6 +166,8 @@ def test_upgrade_downgrade_upgrade(alembic_env: MakeConfig, scratch_db: ScratchD
     command.upgrade(cfg, REVISION)
     with psycopg.connect(scratch_db.libpq, autocommit=True) as conn:
         assert _shape(conn) == after
+    # `alembic check` compares at head; 0049 sits on top and changes no column, table or index
+    command.upgrade(cfg, "head")
     command.check(cfg)  # the ORM mirrors every 0046 column, table, key and index
 
 

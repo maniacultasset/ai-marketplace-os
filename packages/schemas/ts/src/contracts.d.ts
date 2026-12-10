@@ -1892,7 +1892,7 @@ export interface ComplianceStatus {
   checks?: string[];
   coverage: string;
   score?: string | null;
-  state: "clear" | "issues" | "blocked";
+  state: "clear" | "issues" | "blocked" | "unknown";
 }
 /**
  * This interface was referenced by `MkosContracts`'s JSON-Schema
@@ -4124,7 +4124,7 @@ export interface HealthReport {
    * @maxItems 60
    */
   not_measured?: string[];
-  overall: "healthy" | "needs_work" | "at_risk" | "critical";
+  overall: "healthy" | "needs_work" | "at_risk" | "critical" | "insufficient_data";
   schema_version?: string;
 }
 /**

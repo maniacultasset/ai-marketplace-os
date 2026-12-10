@@ -561,7 +561,8 @@
           "enum": [
             "clear",
             "issues",
-            "blocked"
+            "blocked",
+            "unknown"
           ],
           "title": "State",
           "type": "string"
@@ -1499,7 +1500,8 @@
             "healthy",
             "needs_work",
             "at_risk",
-            "critical"
+            "critical",
+            "insufficient_data"
           ],
           "title": "Overall",
           "type": "string"

@@ -55,7 +55,7 @@ __all__ = [
 
 # the report as stored and shown: the cost records stay with `agent_runs` (B4)
 STORED_EXCLUDE: Final = frozenset({"agent_runs"})
-# the 0046 CHECKs `ck_health_scans_content_band` and `ck_health_scans_compliance_state`
+# the CHECKs `ck_health_scans_content_band` (0046) and `ck_health_scans_compliance_state` (0049)
 CONTENT_BANDS: Final = frozenset(get_args(HealthBand))
 COMPLIANCE_STATES: Final = frozenset(get_args(ComplianceState))
 

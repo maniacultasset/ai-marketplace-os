@@ -138,7 +138,7 @@ def test_a_report_without_the_parts_writes_nulls() -> None:
 @pytest.mark.parametrize(
     ("state", "coverage", "score"),
     [
-        ("unknown", Decimal("0.5"), Decimal("80")),  # a state outside the CHECK
+        ("pending", Decimal("0.5"), Decimal("80")),  # outside the CHECK (0049 took unknown)
         ("clear", None, Decimal("80")),  # no coverage: the pair is broken
         ("clear", Decimal("1.5"), Decimal("80")),  # coverage out of 0..1
         (None, Decimal("0.5"), None),  # no state

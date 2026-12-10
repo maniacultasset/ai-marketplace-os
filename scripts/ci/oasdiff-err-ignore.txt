@@ -36359,3 +36359,12 @@ POST /api/v1/skus/suggestion added the new `myntra` enum value to the `error/err
 GET /api/v1/listing-health/fixes added the new `validated` enum value to the `data/items/state` response property for the response status `200`
 GET /api/v1/listing-health/fixes/{fix_id} added the new `validated` enum value to the `state` response property for the response status `200`
 POST /api/v1/listing-health/scans/{scan_id}/fix added the new `validated` enum value to the `fix/anyOf[subschema #1: HealthFixOut]/state` response property for the response status `202`
+# Owner-approved 10 Dec (3.0.0, unreleased; migration 0049): the compliance state `unknown`, the
+# overall band `insufficient_data` ("not enough data") and the snapshot origin `scan_refresh`.
+# Remove these lines once main carries them.
+GET /api/v1/listing-health/scans added the new `insufficient_data` enum value to the `data/items/band/anyOf[subschema #1]/` response property for the response status `200`
+POST /api/v1/listing-health/scans added the new `insufficient_data` enum value to the `data/items/band/anyOf[subschema #1]/` response property for the response status `202`
+GET /api/v1/listing-health/scans/{scan_id} added the new `insufficient_data` enum value to the `band/anyOf[subschema #1]/` response property for the response status `200`
+GET /api/v1/listing-health/scans/{scan_id} added the new `insufficient_data` enum value to the `report/anyOf[subschema #1: HealthReportOut]/overall` response property for the response status `200`
+GET /api/v1/listing-health/scans/{scan_id} added the new `unknown` enum value to the `report/anyOf[subschema #1: HealthReportOut]/compliance_status/state` response property for the response status `200`
+GET /api/v1/listing-health/snapshots added the new `scan_refresh` enum value to the `data/items/origin` response property for the response status `200`

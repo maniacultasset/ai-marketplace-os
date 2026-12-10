@@ -52,6 +52,10 @@ def test_band_for_score_follows_doc_154(score: Any, band: str) -> None:
         ("at_risk", "issues", "at_risk"),
         ("needs_work", "blocked", "critical"),
         ("critical", "clear", "critical"),
+        # owner, 10 Dec: unknown compliance leaves the content band as it is
+        ("healthy", "unknown", "healthy"),
+        ("at_risk", "unknown", "at_risk"),
+        ("critical", "unknown", "critical"),
     ],
 )
 def test_overall_is_the_worse_of_band_and_state(band: Any, state: Any, overall: str) -> None:
@@ -69,6 +73,112 @@ def test_overall_must_be_the_worse_of_the_two() -> None:
     raw = _load("HealthReport")
     raw["overall"] = "healthy"
     _refused(HealthReport, raw, "overall is the worse")
+
+
+def _no_compliance_data(raw: dict[str, Any]) -> dict[str, Any]:
+    """The golden report with no C check scored: every C check `no_data`, compliance unknown."""
+    for dim in raw["dimensions"]:
+        if dim["dimension"] == "C":
+            for check in dim["checks"]:
+                check.update(result="no_data", score=None, status=None)
+            dim["score"] = None
+    raw["compliance_status"].update(score=None, state="unknown")
+    return raw
+
+
+def test_unknown_compliance_has_no_score_and_keeps_the_content_band() -> None:
+    raw = _no_compliance_data(_load("HealthReport"))
+    report = HealthReport.model_validate(raw)
+    assert report.compliance_status.state == "unknown"
+    assert report.overall == report.content_quality.band == "needs_work"
+
+
+def test_unknown_compliance_with_a_score_is_refused() -> None:
+    raw = _load("HealthReport")
+    raw["compliance_status"]["state"] = "unknown"
+    _refused(HealthReport, raw, "unknown only when no C check is scored")
+
+
+def test_unknown_compliance_with_a_c_issue_is_refused() -> None:
+    raw = _no_compliance_data(_load("HealthReport"))
+    raw["issues"][0]["check_ids"].append("C04")
+    _refused(HealthReport, raw, "compliance is unknown but an issue names a C check")
+
+
+def _healthy_content(raw: dict[str, Any]) -> dict[str, Any]:
+    """The golden report with a Healthy Content Quality score (thin coverage is the engine's call)."""
+    raw["content_quality"].update(score="85.0", band="healthy")
+    raw["overall"] = "healthy"
+    return raw
+
+
+def _no_content_score(raw: dict[str, Any]) -> dict[str, Any]:
+    """The golden report with no T S A K check scored, so Content Quality has no score."""
+    for dim in raw["dimensions"]:
+        if dim["dimension"] != "C":
+            for check in dim["checks"]:
+                check.update(result="no_data", score=None, status=None)
+            dim["score"] = None
+    raw["content_quality"].update(score=None, band="at_risk", coverage="0.0", confidence="low")
+    raw["issues"] = []
+    return raw
+
+
+@pytest.mark.parametrize(
+    ("case", "state"),
+    [
+        ("would_be_healthy", "clear"),  # coverage under the engine's threshold
+        ("would_be_healthy", "unknown"),
+        ("no_content_score", "clear"),
+        ("no_content_score", "issues"),  # a measured C state still shows on compliance_status
+        ("no_content_score", "unknown"),
+    ],
+)
+def test_insufficient_data_overall_is_accepted_without_a_gate(case: str, state: str) -> None:
+    raw = _load("HealthReport")
+    raw = _healthy_content(raw) if case == "would_be_healthy" else _no_content_score(raw)
+    if state == "unknown":
+        raw = _no_compliance_data(raw)
+    else:
+        raw["compliance_status"]["state"] = state
+    raw["overall"] = "insufficient_data"
+    report = HealthReport.model_validate(raw)
+    assert report.overall == "insufficient_data"
+    assert report.content_quality.band == ("healthy" if case == "would_be_healthy" else "at_risk")
+
+
+@pytest.mark.parametrize(
+    ("case", "state", "worse"),
+    [
+        ("measured_needs_work", "clear", "needs_work"),
+        ("measured_needs_work", "unknown", "needs_work"),
+        ("would_be_healthy", "issues", "needs_work"),
+    ],
+)
+def test_insufficient_data_never_hides_a_measured_problem(
+    case: str, state: str, worse: str
+) -> None:
+    raw = _load("HealthReport")
+    if case == "would_be_healthy":
+        raw = _healthy_content(raw)
+    if state == "unknown":
+        raw = _no_compliance_data(raw)
+    else:
+        raw["compliance_status"]["state"] = state
+    raw["overall"] = "insufficient_data"
+    _refused(HealthReport, raw, f"insufficient_data but the measured result is {worse}")
+
+
+def test_insufficient_data_never_hides_a_hard_gate() -> None:
+    raw = _load("HealthReport.critical")
+    raw["overall"] = "insufficient_data"
+    _refused(HealthReport, raw, "insufficient_data only when no hard gate fails")
+
+
+def test_content_band_is_never_insufficient_data() -> None:
+    raw = _load("HealthReport")
+    raw["content_quality"]["band"] = raw["overall"] = "insufficient_data"
+    _refused(HealthReport, raw, "content_quality.band")
 
 
 def test_band_must_match_the_score() -> None:

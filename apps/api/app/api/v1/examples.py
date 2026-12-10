@@ -120,6 +120,9 @@ T_INVITE_END: Final = "2026-10-12T09:30:00Z"
 SCAN: Final = "0b1c2d3e-0000-4000-8000-000000001801"
 FIX: Final = "0b1c2d3e-0000-4000-8000-000000001802"
 SNAPSHOT: Final = "0b1c2d3e-0000-4000-8000-000000001803"
+# 3.0.0 (owner, 10 Dec): a thin scan reads `insufficient_data`; a scan's fresh read is `scan_refresh`
+THIN_SCAN: Final = "0b1c2d3e-0000-4000-8000-000000001804"
+REFRESHED_SNAPSHOT: Final = "0b1c2d3e-0000-4000-8000-000000001805"
 _SCAN: Final[dict[str, Any]] = stub_scan(SCAN)
 _SCAN_SUMMARY: Final[dict[str, Any]] = {
     k: v for k, v in _SCAN.items() if k not in ("report", "error_code")
@@ -1974,7 +1977,21 @@ SUCCESS_EXAMPLES: Final[Mapping[str, Any]] = MappingProxyType(
                 }
             ]
         },
-        "listing_health_scans_list": {"data": [_SCAN_SUMMARY], "page": _PAGE_END},
+        "listing_health_scans_list": {
+            "data": [
+                _SCAN_SUMMARY,
+                {
+                    **_SCAN_SUMMARY,
+                    "id": THIN_SCAN,
+                    "score": None,
+                    "band": "insufficient_data",
+                    "coverage": "0.1",
+                    "confidence": "low",
+                    "hard_gates": [],
+                },
+            ],
+            "page": _PAGE_END,
+        },
         "listing_health_scans_get": _SCAN,
         "listing_health_scans_fix": {
             "fix": _FIX,
@@ -2002,7 +2019,25 @@ SUCCESS_EXAMPLES: Final[Mapping[str, Any]] = MappingProxyType(
                     "price": {"amount": "1499.00", "currency": "INR"},
                     "content_digest": "5d41402abc4b2a76b9719d911017c592" * 2,
                     "fetched_at": T0,
-                }
+                },
+                {
+                    "id": REFRESHED_SNAPSHOT,
+                    "marketplace_account_id": ACCOUNT,
+                    "marketplace": "amazon",
+                    "seller_sku": "FAB-KUR-002",
+                    "asin": "B0CXYZ5678",
+                    "listing_id": LISTING,
+                    "in_kuinn": True,
+                    "origin": "scan_refresh",
+                    "product_type": "KURTA",
+                    "statuses": ["BUYABLE", "DISCOVERABLE"],
+                    "suppressed": False,
+                    "suppressed_signal": None,
+                    "title": "Fabrica Linen Kurta for Women",
+                    "price": {"amount": "1299.00", "currency": "INR"},
+                    "content_digest": "7d793037a0760186574b0282f2f435e7" * 2,
+                    "fetched_at": T0,
+                },
             ],
             "page": _PAGE_END,
         },

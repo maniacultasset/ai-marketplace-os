@@ -52,6 +52,10 @@ SourceType = Literal[
 CheckResultKind = Literal["score", "not_applicable", "no_data"]
 CheckStatus = Literal["pass", "warn", "fail"]
 HealthBand = Literal["healthy", "needs_work", "at_risk", "critical"]
+# `overall` only (owner, 10 Dec): a band or `insufficient_data` ("not enough data"), so an empty or
+# thin scan stops reading Healthy. Content Quality's own band stays a `HealthBand`.
+OverallBand = Literal["healthy", "needs_work", "at_risk", "critical", "insufficient_data"]
+INSUFFICIENT_DATA: Final = "insufficient_data"
 HealthConfidence = Literal["high", "medium", "low"]
 HealthSeverity = Literal["critical", "high", "medium", "low"]
 IssueLabel = Literal[
@@ -71,7 +75,9 @@ CheckId = Annotated[str, StringConstraints(pattern=r"^[TSAKC][0-9]{2}$")]
 # v1.1 (founder review 5 Dec, DOC:146-154): Content Quality is T S A K only; C is its own section.
 CONTENT_DIMENSIONS: Final[frozenset[str]] = frozenset({"T", "S", "A", "K"})
 COMPLIANCE_DIMENSION: Final = "C"
-ComplianceState = Literal["clear", "issues", "blocked"]
+# `unknown` (owner, 10 Dec): no C check could be scored (TL "missing data is unknown, never zero"),
+# so a scan with no compliance data stops reading Clear.
+ComplianceState = Literal["clear", "issues", "blocked", "unknown"]
 # Why a check did not count (DOC:160): no data, data older than 24 h, the marketplace cannot give
 # it (a capability is missing, 2.11), or not applicable to this category.
 CoverageReason = Literal["no_data", "stale", "not_supported", "not_applicable"]
@@ -129,7 +135,11 @@ def band_for_score(score: Decimal | None) -> HealthBand:
 
 
 def overall_band(content_band: HealthBand, state: ComplianceState) -> HealthBand:
-    """The worse of the content band and the compliance state (DOC:154)."""
+    """The worse of the content band and the compliance state (DOC:154). An `unknown` state
+    leaves the content band as it is: the engine decides when the report reads
+    `insufficient_data` instead (`HealthReport._band_rules`)."""
+    if state == "unknown":
+        return content_band
     return max(content_band, STATE_BAND[state], key=BAND_ORDER.index)
 
 
@@ -475,7 +485,7 @@ class HealthReport(_HealthModel):
     ] = Field(default_factory=dict)
     content_quality: ContentQuality
     compliance_status: ComplianceStatus
-    overall: HealthBand
+    overall: OverallBand
     hard_gates: Annotated[list[CheckId], Field(max_length=MAX_CHECKS)] = Field(default_factory=list)
     dimensions: Annotated[list[DimensionResult], Field(max_length=MAX_DIMENSIONS)] = Field(
         default_factory=list
@@ -523,15 +533,19 @@ class HealthReport(_HealthModel):
             raise ValueError("content_quality.score is missing but a content check was scored")
         if self.compliance_status.score is None and COMPLIANCE_DIMENSION in scored:
             raise ValueError("compliance_status.score is missing but a C check was scored")
-        if self.compliance_status.state == "clear" and any(
+        if self.compliance_status.state in {"clear", "unknown"} and any(
             cid[0] == COMPLIANCE_DIMENSION for issue in self.issues for cid in issue.check_ids
         ):
-            raise ValueError("compliance is clear but an issue names a C check")
+            raise ValueError(
+                f"compliance is {self.compliance_status.state} but an issue names a C check"
+            )
         return self
 
     def _band_rules(self) -> None:
         """The Critical rule (DOC:153-154): a content gate makes the content band `critical`, a C
-        gate makes the compliance state `blocked`, and `overall` is the worse of the two."""
+        gate makes the compliance state `blocked`, and `overall` is the worse of the two, or
+        `insufficient_data` when no gate fails and the engine finds too little data to rate
+        (owner, 10 Dec). `unknown` compliance has no score and leaves the content band as is."""
         content_gate = any(gate[0] in CONTENT_DIMENSIONS for gate in self.hard_gates)
         c_gate = any(gate[0] == COMPLIANCE_DIMENSION for gate in self.hard_gates)
         quality = self.content_quality
@@ -541,7 +555,19 @@ class HealthReport(_HealthModel):
             raise ValueError(f"content_quality.band {quality.band} does not match its score")
         if c_gate != (self.compliance_status.state == "blocked"):
             raise ValueError("compliance_status.state is blocked exactly when a C gate fails")
-        if self.overall != overall_band(quality.band, self.compliance_status.state):
+        if self.compliance_status.state == "unknown" and self.compliance_status.score is not None:
+            raise ValueError("compliance_status.state is unknown only when no C check is scored")
+        worse = overall_band(quality.band, self.compliance_status.state)
+        if self.overall == INSUFFICIENT_DATA:
+            # "Not enough data" never hides a verified blocker or a measured problem: it replaces
+            # only a result with no content score behind it, or one that would read Healthy. The
+            # coverage threshold is the engine's (TL 2.4), so the contract does not copy it, and
+            # it never requires the value (an engine that does not emit it stays valid).
+            if self.hard_gates:
+                raise ValueError("overall is insufficient_data only when no hard gate fails")
+            if quality.score is not None and worse != "healthy":
+                raise ValueError(f"overall is insufficient_data but the measured result is {worse}")
+        elif self.overall != worse:
             raise ValueError("overall is the worse of the content band and the compliance state")
 
 
