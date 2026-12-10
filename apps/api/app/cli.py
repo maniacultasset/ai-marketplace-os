@@ -76,11 +76,13 @@ content refuses the file ("bump checks_version", exit 1, nothing written), and a
 version is inserted and promoted for the whole pair (a weight change is a new version, no deploy).
 Each promoted check is audited with a NULL tenant. An invalid file exits 1 and names where it is
 wrong (pydantic location and message, at most 10 lines, never a value); a missing one exits 2.
-NOT in the migrate job yet (owner decision: with definitions present a prod scan reserves scan
-budget and reaches the seam); run it as a one-off job with `APP_ROLE=shell` and `-m app.cli checks
-load`. `effective_from` is recorded, not scheduled: a new highest version is current from the load.
-A new version needs no code change and no image rebuild: `--file` reads any path, so the one-off
-job mounts the file (a Secret Manager secret volume, as `deploy.sh`'s `ops_job` mounts a password,
+The counts in `checks load: ok (...)` are `(marketplace, category)` pairs, not check rows: the
+seed is 2 marketplaces x 7 categories = 14 pairs. The migrate job runs it, with no `--file`, as
+its last step (`docker-entrypoint.sh`, M5-03 #239; first run in prod on 9 Dec 2026: `14
+inserted, 0 unchanged, 14 promoted`), so the image's seed file is loaded on every deploy.
+`effective_from` is recorded, not scheduled: a new highest version is current from the load.
+A new version needs no code change and no image rebuild: `--file` reads any path, so a one-off
+job (`APP_ROLE=shell`, `-m app.cli checks load --file=...`) mounts the file (a Secret Manager secret volume, as `deploy.sh`'s `ops_job` mounts a password,
 or a Cloud Storage volume) and passes `--file=/mnt/checks/evaluation_checks.json`, the way
 `scripts/ci/bootstrap.sh` loads templates from a bind mount. `deploy.sh` has no `checks`
 subcommand yet, and this path has not been run on Cloud Run.
@@ -322,7 +324,7 @@ ERROR_MAP_FLIPKART_PATH: Final = (
 CAPABILITIES_PATH: Final = (
     Path(__file__).resolve().parent / "db/seed_data/marketplace_capabilities.json"
 )
-# V2 M1-04: the listing-health check definitions (`checks load`, no `--file`); not in the migrate job
+# V2 M1-04: the listing-health check definitions the migrate job loads (`checks load`, no `--file`)
 CHECKS_PATH: Final = Path(__file__).resolve().parent / "db/seed_data/evaluation_checks.json"
 # The platform templates the migrate job loads (`templates load` with no `--file`); generated from
 # `seed_ops.platform_template_loads()`, and it ships in the image too.

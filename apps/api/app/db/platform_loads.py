@@ -1016,10 +1016,11 @@ async def load_capabilities(
 # compares it with a scan's `as_of`, and a new highest version is current from the load, so a
 # version is loaded when it should take effect.
 #
-# Owner decision (V2-DECISIONS 38-42): the migrate entrypoint does NOT run this yet. With
-# definitions present a prod scan gets past `CATEGORY_NOT_MAPPED` and reserves scan budget before
-# the frozen pipeline answers `unavailable`; run it as a one-off job (`APP_ROLE=shell`, args
-# `-m app.cli checks load`) once the owner says so.
+# The migrate job runs this with the default file as its last step (`docker-entrypoint.sh`,
+# M5-03 #239, with the engine pin v0.9.0), so on every deploy the image's seed is loaded and a
+# rerun writes nothing. With definitions present a scan gets past `CATEGORY_NOT_MAPPED`,
+# reserves scan budget and reaches the engine. A new version outside a deploy is a one-off job
+# (`APP_ROLE=shell`, args `-m app.cli checks load --file=...`).
 
 CHECKS_PATH: Final = Path(__file__).resolve().parent / "seed_data" / "evaluation_checks.json"
 WEIGHT_TOTAL: Final = Decimal(100)
