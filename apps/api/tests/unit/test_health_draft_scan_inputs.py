@@ -1,8 +1,9 @@
 """v2-3 T17a draft half (AC2, AC3): a draft scan's inputs. `draft_scan_inputs` loads one stored
 Kuinn version (tenant-scoped; another listing's version is None), maps it through the draft
 builder, and computes the findings once from the rules report (as a seller check runs it) and
-the PTD schema check (as the marketplace check runs it). A rules load failure, no PTD, no
-product family and a crashed schema check are each `no_data`, never a pass or a C05 fail; a
+the marketplace check (as V1 runs it, with or without a stored PTD). A rules load failure, no
+product family and a crashed check are each `no_data`, never a pass or a C05 fail; no PTD with a
+clean check is C05 `no_data`, but its blocking items (a missing barcode) still fail; a
 version whose content is not a listing raises `UnreadableDraftError`. A fake unit of work stands
 in for the database; the rules, PTD and check loaders are patched. The gate-vs-scan spy case
 waits for the creation-gate preload (M5-01)."""
@@ -162,6 +163,7 @@ def patched(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
         return state["schema"], None
 
     def fake_check(source: Any, family: Any, schema: Any, parent: Any) -> Any:
+        state.setdefault("check_schemas", []).append(schema)
         return state["check"]
 
     monkeypatch.setattr(inputs_module, "rules_check", fake_rules_check)
@@ -250,6 +252,25 @@ async def test_schema_check_absent_or_crashed_is_c05_no_data(
     assert got is not None
     assert _found(got)["C05"].result == "no_data"
     assert _found(got)["C03"].status == "pass"
+
+
+@pytest.mark.parametrize(
+    ("over", "uow_kw"),
+    [({"schema": None}, {}), ({}, {"template": None})],  # no PTD stored / no pinned template
+)
+async def test_no_ptd_still_runs_the_marketplace_check_as_v1_does(
+    patched: dict[str, Any], over: dict[str, Any], uow_kw: dict[str, Any]
+) -> None:
+    """P0-1: V1 blocks a draft on the marketplace check's mapping items (a missing barcode) with
+    or without a stored PTD, so the scan runs the same check and fails A08 and C05 on it."""
+    patched.update(over)
+    patched["check"] = _report(_item(ErrorCode.IDENTIFIER_MISSING, "facts.identifier"))
+    got = await draft_scan_inputs(_Uow(**uow_kw), LISTING, VERSION)  # type: ignore[arg-type]
+    assert got is not None and patched["check_schemas"] == [None]
+    found = _found(got)
+    assert found["A08"].status == "fail" and found["C05"].status == "fail"
+    assert found["A08"].error_code is ErrorCode.IDENTIFIER_MISSING
+    assert found["C03"].status == "pass"
 
 
 async def test_schema_items_fail_c05(patched: dict[str, Any]) -> None:

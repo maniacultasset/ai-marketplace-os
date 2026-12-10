@@ -14,8 +14,12 @@ the rules engine's pure helpers and the neutral `app.adapters.snapshots` (`.impo
   passes (100) (V2:162, :172). Recommendations (`is_recommendation`) never count. The finding's
   `error_code` is its first ERROR item's code (else its first WARNING's); evidence is at most 20
   item messages of 500 characters, sorted, so the same input gives the same output.
-- **Draft** (`draft_findings`): C01, C02 and C04 are `not_applicable` (V2:280); C05 is `no_data`
-  with no stored PTD; A01/A03/A08/C03 are `no_data` when the rules could not run.
+- **Draft** (`draft_findings`): C01, C02 and C04 are `not_applicable` (V2:280); A01/A03/A08/C03
+  are `no_data` when the rules could not run. `schema_report` is the marketplace check as V1 runs
+  it before approval (`adapter_check.check_source`), which runs with or without a stored PTD: its
+  mapping items (a missing barcode is IDENTIFIER_MISSING, so A08 and C05 fail) count either way.
+  With no PTD stored (`schema_stored` False) a clean check is not a schema pass, so C05 is
+  `no_data` unless the check found an item; a draft V1 blocks never scans as Compliance clear.
 - **Snapshot** (`snapshot_findings`): C01 from the statuses (suppressed, or not `BUYABLE`, fails),
   C02 from the marketplace issues (Week 1 item 6, DOC:120, :239: from the row's normalised errors
   when it has them, a blocking one fails and any other warns, with their plain texts as evidence;
@@ -273,11 +277,16 @@ def _content_findings(
 
 
 def draft_findings(
-    report: ErrorReport | None, schema_report: ErrorReport | None, *, defs: Collection[str]
+    report: ErrorReport | None,
+    schema_report: ErrorReport | None,
+    *,
+    defs: Collection[str],
+    schema_stored: bool = True,
 ) -> FindingSet:
     """The findings of a Kuinn draft: `report` is the rules engine's (None when the rules could
-    not run: A01/A03/A08/C03 `no_data`, never a pass), `schema_report` the PTD schema check's
-    (None when no PTD is stored or the check could not run). Only checks in `defs` are sent."""
+    not run: A01/A03/A08/C03 `no_data`, never a pass), `schema_report` the marketplace check's
+    (None when it could not run: C05 `no_data`). `schema_stored` False: the check ran with no
+    PTD, so C05 scores only when it found an item. Only checks in `defs` are sent."""
     wanted = BE_FINDING_CHECKS & frozenset(defs)
     grouped = _by_check(
         () if report is None else report.errors,
@@ -286,7 +295,8 @@ def draft_findings(
     scored = {c for c in wanted if c not in DRAFT_NOT_APPLICABLE}
     if report is None:
         scored -= CONTENT_CHECKS
-    if schema_report is None:
+    unproven = schema_report is None or (not schema_stored and not grouped.get(SCHEMA_CHECK))
+    if unproven:
         scored.discard(SCHEMA_CHECK)
     findings, items = _content_findings(scored, grouped, source_type="kuinn_draft", fetched_at=None)
     for check_id in sorted(wanted & DRAFT_NOT_APPLICABLE):
@@ -294,7 +304,7 @@ def draft_findings(
     if report is None:
         for check_id in sorted(wanted & CONTENT_CHECKS):
             findings.append(_unmeasured(check_id, "no_data", "The rules could not run"))
-    if schema_report is None and SCHEMA_CHECK in wanted:
+    if unproven and SCHEMA_CHECK in wanted:
         findings.append(_unmeasured(SCHEMA_CHECK, "no_data", "No product type schema is stored"))
     findings.sort(key=lambda f: f.check_id)
     return FindingSet(findings=tuple(findings), items=MappingProxyType(items))

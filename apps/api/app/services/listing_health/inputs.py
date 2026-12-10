@@ -26,9 +26,11 @@ for one stored Kuinn version: the content through `adapter_input.canonical_listi
 legacy shape reads as a preview reads it) and `builder.build_draft_health_listing`, the listing's
 category and its current definitions, the rules report as a seller check runs it
 (`listings.rules_check`: the seller's facts over the content, the product's photo rejections; None
-when the rules cannot load) and the PTD schema check as the marketplace check runs it
-(`adapter_check.check_source`; None when no PTD is stored or the check cannot run). A version
-whose content is not a listing raises `UnreadableDraftError`.
+when the rules cannot load) and the marketplace check exactly as V1 runs it before approval
+(`adapter_check.check_source`, with the stored PTD when there is one and without it otherwise, so
+a draft V1 blocks on a missing barcode fails A08 and C05 here too; None when there is no product
+family or the check cannot run). A version whose content is not a listing raises
+`UnreadableDraftError`.
 """
 
 from __future__ import annotations
@@ -275,28 +277,36 @@ async def draft_scan_inputs(
     except (RuleLoadError, NotFoundError) as exc:
         log.info("health_scan.rules_unloaded", listing_id=str(listing_id), error=type(exc).__name__)
         report = None
-    schema_report = await _draft_schema_report(uow, source)
-    found = draft_findings(report, schema_report, defs={c.check_id for c in defs.checks})
+    schema_report, schema_stored = await _draft_market_report(uow, source)
+    found = draft_findings(
+        report,
+        schema_report,
+        defs={c.check_id for c in defs.checks},
+        schema_stored=schema_stored,
+    )
     return ScanInputs(health, ref, listing.category, defs, found)
 
 
-async def _draft_schema_report(uow: TenantUnitOfWork, source: PreviewSource) -> ErrorReport | None:
-    """The marketplace check of the version against its stored PTD (`adapter_check`'s reads),
-    or None: no pinned template, no PTD stored, no product, or the check itself failed (its
-    `INTERNAL_ERROR` report is never a C05 fail)."""
-    if source.template is None:
-        return None
-    schema, parent_schema = await current_schemas(
-        uow,
-        marketplace=source.marketplace,
-        product_type=source.template.product_type,
-        with_parent=source.product.variation_theme is not None,
-    )
-    if schema is None:
-        return None
+async def _draft_market_report(
+    uow: TenantUnitOfWork, source: PreviewSource
+) -> tuple[ErrorReport | None, bool]:
+    """The marketplace check of the version (`adapter_check`'s reads: the stored PTD of a pinned
+    template when there is one, else none) and whether a PTD was stored. The report is None when
+    the product has no family or the check itself failed (its `INTERNAL_ERROR` report is never a
+    C05 fail). No PTD does not skip the check: its mapping rules (barcode, price, required
+    attributes) are what V1 blocks a draft on."""
+    schema = parent_schema = None
+    if source.template is not None:
+        schema, parent_schema = await current_schemas(
+            uow,
+            marketplace=source.marketplace,
+            product_type=source.template.product_type,
+            with_parent=source.product.variation_theme is not None,
+        )
+    stored = schema is not None
     family = await uow.product_facts.resolve_family(source.product.id)
     if family is None:
-        return None
+        return None, stored
     report = check_source(source, family, schema, parent_schema)
     if report is None or report.error_code is ErrorCode.INTERNAL_ERROR:
         log.info(
@@ -304,5 +314,5 @@ async def _draft_schema_report(uow: TenantUnitOfWork, source: PreviewSource) -> 
             listing_id=str(source.listing_id),
             ran=report is not None,
         )
-        return None
-    return report
+        return None, stored
+    return report, stored
