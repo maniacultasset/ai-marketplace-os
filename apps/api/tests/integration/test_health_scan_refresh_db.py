@@ -5,12 +5,13 @@ The snapshot reader is an in-process double whose `read_snapshot` answers an Ama
 through the real normaliser (`normalise_item`), so the row written is the one a real read writes.
 
 1. a changed live listing: one new row, origin `scan_refresh`, on the listing; the scan row names
-   that row; one `health_scan.snapshot_read` line (`read`, `inserted`, digest not reused);
+   that row; one `health_scan.snapshot_read` line (`read`, `inserted`, content changed);
 2. the same live listing again within the window: no new row; the scan names the stored row and
-   copies the first scan at no cost (the job's digest reuse); the line says `skipped`, reused;
+   copies the first scan at no cost (the job's digest reuse); the line says `skipped`, content unchanged;
 3. a read that fails (`unavailable`): no new row, the scan evaluates the stored row;
 4. a listing that is not published keeps today's path: no read at all;
-5. a fix's verify reason never reads.
+5. a fix's verify reason never reads;
+6. another tenant's scan job naming this tenant's snapshot reads nothing and writes nothing.
 """
 
 from __future__ import annotations
@@ -156,7 +157,11 @@ async def test_changed_then_unchanged_live_listing(
     status, scanned, _cost, _prev = _scan(jobs_db, first)
     assert (status, scanned) == ("succeeded", fresh)
     (line,) = lines
-    assert (line["outcome"], line["write"], line["digest_reused"]) == ("read", "inserted", False)
+    assert (line["outcome"], line["write"], line["content_unchanged"]) == (
+        "read",
+        "inserted",
+        False,
+    )
     assert (line["requested_snapshot_id"], line["snapshot_id"]) == (str(stored), str(fresh))
     # 2. the same live listing again: nothing new; the stored row's scan is copied at no cost
     second, lines = await _scan_once(jobs_db, fresh)
@@ -164,7 +169,7 @@ async def test_changed_then_unchanged_live_listing(
     status, scanned, cost, previous = _scan(jobs_db, second)
     assert (status, scanned, cost, previous) == ("succeeded", fresh, Decimal("0"), first)
     (line,) = lines
-    assert (line["write"], line["digest_reused"]) == ("skipped", True)
+    assert (line["write"], line["content_unchanged"]) == ("skipped", True)
     assert len(live.reads) == 2
 
 
@@ -204,3 +209,16 @@ async def test_a_fix_verify_reason_is_not_read(
     _listing, stored = _published_snapshot(jobs_db)
     _scan_id, lines = await _scan_once(jobs_db, stored, reason="fix_verify")
     assert live.reads == [] and lines == []
+
+
+async def test_a_scan_never_reads_or_writes_another_tenants_snapshot(
+    jobs_db: JobWorld, monkeypatch: pytest.MonkeyPatch, live: LiveReads
+) -> None:
+    switch(monkeypatch)
+    listing, stored = _published_snapshot(jobs_db)  # tenant `acme`'s published listing
+    job, _scan_id = await enqueue_scan(jobs_db.tenant("bharat"), snapshot=stored)
+    with capture_logs() as logs:
+        await run_job(job)
+    assert live.reads == []
+    assert [e for e in logs if e["event"] == "health_scan.snapshot_read"] == []
+    assert [origin for _id, origin in _rows(jobs_db, listing)] == ["status_sync"]

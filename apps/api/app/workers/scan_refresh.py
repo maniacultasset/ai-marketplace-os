@@ -5,7 +5,9 @@ A `manual` or `bulk` scan of a stored snapshot whose row belongs to a Kuinn list
 contract's `read_snapshot` before it is evaluated, so the scan speaks for what the marketplace
 shows now and not for the last status sync. Everything else keeps today's path: a draft scan, an
 imported row (no `listing_id`), a listing that is not published, and a fix's verify scan (its own
-forced `fix_verify` row is already fresh).
+forced `fix_verify` row is already fresh). The setting `health_scan_fresh_read_enabled` (on by
+default; `app.workers.health_jobs` asks it) turns the read off without a deploy: every scan then
+keeps today's path.
 
 1. `plan_refresh(uow, snapshot_id, reason)`: read-only, inside the scan's first short
    transaction; the row's own SKU on the row's own account (a multi-SKU listing never switches
@@ -14,11 +16,18 @@ forced `fix_verify` row is already fresh).
    through the scan-lane snapshot reader (`app.workers.snapshot_reader`, the scan lane's own
    limiter buckets, so the status sync's quota is untouched; the adapter's client keeps the
    backoff and `Retry-After` rules). Then, in its own short transaction, the read goes through
-   `listing_snapshots.record` with origin `scan_refresh`: the D5 write rule decides, so an
-   unchanged listing read again within `REFRESH_AFTER` inserts nothing and the scan evaluates the
-   SKU's newest stored row. That keeps the scan's input digest unchanged, so the job's 24 h
-   digest reuse (`store.DIGEST_REUSE_S`) copies the earlier scan at no cost; a changed listing
-   gets its own row, and the scan evaluates that row.
+   `listing_snapshots.record` with origin `scan_refresh`, and the D5 write rule decides:
+   - a changed listing (content, statuses, suppression, issue codes or price) gets its own row,
+     and the scan evaluates that row;
+   - an unchanged listing read within `REFRESH_AFTER` (24 h) of the SKU's newest row inserts
+     nothing, and the scan evaluates that newest row;
+   - an unchanged listing whose newest row is older than `REFRESH_AFTER` still gets a row (the
+     D5 24 h heartbeat), but the scan keeps evaluating the earlier row, whose observation is
+     identical. The scan's input digest covers the row's id and `fetched_at`, so scanning the
+     heartbeat row would change the digest and pay for a scan of unchanged content.
+   In both unchanged cases the scan's input digest stays the same as the last scan's, so the
+   job's 24 h digest reuse (`store.DIGEST_REUSE_S`) copies that scan at no cost when it is
+   recent enough.
 3. It never fails the scan: a read that is `not_found`, `unsupported` or `unavailable`, an
    account that will not open, an unexpected error inside the read (an unseal, say), or a write
    that fails, leaves the scan on the stored row it was asked for (today's behaviour) and only
@@ -27,8 +36,10 @@ forced `fix_verify` row is already fresh).
 One structured log line per refresh, `health_scan.snapshot_read`, so prod can prove the path:
 `scan_id`, `listing_id`, `requested_snapshot_id`, `snapshot_id` (the row the scan evaluates),
 `outcome` (`read|not_found|unsupported|unavailable`), `write` (`inserted|skipped|failed|none`),
-`digest_reused` (the read's content digest equals the SKU's newest stored row's; None when there
-was no read or no stored row) and `error_code`. Ids only: no SKU, title or marketplace text.
+`content_unchanged` (the read's content digest equals the SKU's newest stored row's; None when
+there was no read or no stored row) and `error_code`. Ids only: no SKU, title or marketplace text.
+`content_unchanged` is about the read, not the scan: whether the scan itself was copied from an
+earlier one is the job's own `health_scan.reused` line, joined on `scan_id`.
 
 This module never imports a mutating adapter or `open_adapter` (`.importlinter`
 `scan-refresh-snapshot-only`).
@@ -95,7 +106,7 @@ class Refreshed:
     snapshot_id: uuid.UUID
     outcome: Outcome
     write: Write
-    digest_reused: bool | None = None
+    content_unchanged: bool | None = None
     error_code: ErrorCode | None = None
 
 
@@ -140,7 +151,7 @@ async def refresh_snapshot(
         snapshot_id=str(done.snapshot_id),
         outcome=done.outcome,
         write=done.write,
-        digest_reused=done.digest_reused,
+        content_unchanged=done.content_unchanged,
         error_code=None if done.error_code is None else done.error_code.value,
     )
     return done
@@ -176,10 +187,14 @@ async def _read_and_record(tenant_id: uuid.UUID, plan: RefreshPlan) -> Refreshed
                 plan.account_id, [snapshot.seller_sku], price_of=price_of
             )
             prior = before.get(snapshot.seller_sku)
-            reused = (
+            unchanged = (
                 None
                 if prior is None
                 else listing_snapshots.content_digest(snapshot) == prior.content_digest
+            )
+            # only the D5 age rule would insert: the observation equals the prior row's
+            heartbeat = prior is not None and not listing_snapshots.should_insert(
+                snapshot, prior, prior.fetched_at
             )
             counts = await listing_snapshots.record(
                 uow,
@@ -198,9 +213,13 @@ async def _read_and_record(tenant_id: uuid.UUID, plan: RefreshPlan) -> Refreshed
         log.warning("snapshot.write_failed", origin=SCAN_REFRESH, error=type(exc).__name__)
         return Refreshed(kept, "read", "failed")
     if counts.failed:
-        return Refreshed(kept, "read", "failed", digest_reused=reused)
+        return Refreshed(kept, "read", "failed", content_unchanged=unchanged)
     newest = after.get(snapshot.seller_sku)
     write: Write = "inserted" if counts.inserted else "skipped"
-    # the SKU's newest row: the one just written, or (skipped) the stored row the read matched
-    target = kept if newest is None or newest.id is None else newest.id
-    return Refreshed(target, "read", write, digest_reused=reused)
+    if heartbeat and prior is not None and prior.id is not None:
+        # a heartbeat row (or a skip): scan the earlier, identical row so digest reuse holds
+        target = prior.id
+    else:
+        # the SKU's newest row: the one just written, or (skipped) the stored row the read matched
+        target = kept if newest is None or newest.id is None else newest.id
+    return Refreshed(target, "read", write, content_unchanged=unchanged)

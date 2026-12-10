@@ -3,7 +3,8 @@
 - Listing Health off: no plan, no read (the switch comes first, as before).
 - On: the plan is asked inside the first short transaction; the read runs with no transaction
   open; the scan then loads the row the refresh named, and its terminal row carries that id.
-- A fix's verify scan (payload `fix_id`) and a draft scan never plan a read.
+- A fix's verify scan (payload `fix_id`), a draft scan, and any scan while
+  `health_scan_fresh_read_enabled` is off never plan a read.
 """
 
 from __future__ import annotations
@@ -15,6 +16,7 @@ from typing import Any
 from uuid import UUID, uuid4
 
 import pytest
+from app.core.config import get_settings
 from app.workers import health_jobs, scan_refresh
 from app.workers.errors import JobFailed
 from mkos_schemas.codes import ErrorCode
@@ -66,7 +68,7 @@ def _calls(monkeypatch: pytest.MonkeyPatch, world: _Tracked, *, on: bool) -> dic
     async def refresh(tenant: UUID, scan_id: UUID, p: Any) -> Any:
         assert world.open == 0  # the marketplace read holds no transaction
         seen["reads"].append(p.snapshot_id)
-        return scan_refresh.Refreshed(NEW_ROW, "read", "inserted", digest_reused=False)
+        return scan_refresh.Refreshed(NEW_ROW, "read", "inserted", content_unchanged=False)
 
     async def inputs(uow: Any, snapshot: UUID) -> None:
         seen["loaded"].append(snapshot)
@@ -102,6 +104,21 @@ async def test_on_reads_outside_a_transaction_then_scans_the_named_row(
     assert failed.value.persist is not None
     await tracked.persist(SimpleNamespace(persist=failed.value.persist))
     assert tracked.scans.added[scan_id]["snapshot_id"] == NEW_ROW
+
+
+async def test_the_fresh_read_setting_off_plans_no_read(
+    tracked: _Tracked, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    seen = _calls(monkeypatch, tracked, on=True)
+    off = get_settings().model_copy(update={"health_scan_fresh_read_enabled": False})
+    monkeypatch.setattr(health_jobs, "get_settings", lambda: off)
+    scan_id, snapshot = uuid4(), uuid4()
+    tracked.job = _job(scan_id, listing_id=None)
+    with pytest.raises(JobFailed):
+        await health_jobs.run_health_scan(
+            _ctx({"scan_id": str(scan_id), "snapshot_id": str(snapshot), "reason": "manual"})
+        )
+    assert seen["plans"] == [] and seen["reads"] == [] and seen["loaded"] == [snapshot]
 
 
 async def test_a_fix_verify_scan_plans_no_read(

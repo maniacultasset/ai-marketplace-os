@@ -130,6 +130,7 @@ def world(monkeypatch: pytest.MonkeyPatch, frozen_pipeline: None) -> _World:
 
     monkeypatch.setattr(health_jobs, "_mirror_target", no_mirror)
     monkeypatch.setattr(health_jobs, "scan_sku", sku)
+    monkeypatch.setattr(health_jobs, "plan_refresh", sku)  # P0-3's fresh read: its own tests
     monkeypatch.setattr(
         pipeline_deps,
         "health_credentials",
