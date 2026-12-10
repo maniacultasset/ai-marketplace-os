@@ -926,3 +926,178 @@ def test_seed_routes_agree_with_the_fix_service() -> None:
         assert check.remediation_route is not None
         got = None if routing is None else routing.route
         assert got == expected[check.remediation_route], check.check_id
+
+
+# ---- a weight change by file, end to end through the CLI, on an in-memory store ----
+# The Done-when of M1-04 ("a weight change loads as checks_version 2 without a deploy"), as
+# `deploy.sh checks load --file` runs it: the real `cli.main` -> `run_checks_load` ->
+# `load_check_rows` (its SELECTs, INSERTs and UPDATEs), with only the engine swapped for a store
+# that keeps the rows as Postgres would (weights as numeric(6, 3), SQL NULL for a missing JSON
+# object). The same load on Postgres is `tests/integration/test_checks_load_db.py`.
+
+
+class _MemoryConnection:
+    def __init__(self, tables: dict[str, list[dict[str, Any]]]) -> None:
+        self.tables = tables
+
+    async def run_sync(self, _fn: Any) -> None:
+        return None
+
+    async def execute(self, statement: Any, *args: Any) -> Any:
+        from sqlalchemy.sql import Insert, Select, Update
+        from sqlalchemy.sql.elements import Null
+
+        if isinstance(statement, Select):
+            rows = self.tables[_table(str(statement))]
+            return SimpleNamespace(mappings=lambda: iter([dict(r) for r in rows]))
+        if isinstance(statement, Insert):
+            for row in args[0]:
+                table = self.tables[_table(str(statement))]
+                stored = {k: (None if isinstance(v, Null) else v) for k, v in row.items()}
+                stored["weight"] = Decimal(str(row["weight"])).quantize(Decimal("0.001"))
+                stored["id"] = f"{_table(str(statement))}-{len(table)}"
+                table.append(stored)
+            return SimpleNamespace()
+        if isinstance(statement, Update):
+            params = statement.compile().params
+            hit = []
+            for row in self.tables[_table(str(statement))]:
+                if (row["marketplace"], row["category"]) != (
+                    params["marketplace_1"],
+                    params["category_1"],
+                ):
+                    continue
+                if "checks_version_1" in params:
+                    if row["checks_version"] != params["checks_version_1"]:
+                        continue
+                elif not row["is_current"]:
+                    continue
+                row["is_current"] = params["is_current"]
+                hit.append(row["id"])
+            return SimpleNamespace(scalars=lambda: SimpleNamespace(all=lambda: hit))
+        return SimpleNamespace()  # SET LOCAL, the advisory lock, the audit rows
+
+
+class _MemoryEngine:
+    """One transaction per `begin()`: the store is restored when the block raises."""
+
+    def __init__(self) -> None:
+        self.tables: dict[str, list[dict[str, Any]]] = {
+            "evaluation_dimensions": [],
+            "evaluation_checks": [],
+        }
+
+    def begin(self) -> Any:
+        import contextlib
+        import copy
+
+        @contextlib.asynccontextmanager
+        async def transaction() -> Any:
+            saved = copy.deepcopy(self.tables)
+            try:
+                yield _MemoryConnection(self.tables)
+            except BaseException:
+                self.tables.clear()
+                self.tables.update(saved)
+                raise
+
+        return transaction()
+
+    async def dispose(self) -> None:
+        return None
+
+    def current(self, table: str = "evaluation_dimensions") -> dict[tuple[str, str], set[int]]:
+        out: dict[tuple[str, str], set[int]] = {}
+        for row in self.tables[table]:
+            if row["is_current"]:
+                out.setdefault((row["marketplace"], row["category"]), set()).add(
+                    row["checks_version"]
+                )
+        return out
+
+
+@pytest.fixture
+def memory_db(monkeypatch: pytest.MonkeyPatch, migrator_url: None) -> _MemoryEngine:
+    import sqlalchemy.ext.asyncio as sa_async
+
+    engine = _MemoryEngine()
+    monkeypatch.setattr(sa_async, "create_async_engine", lambda *_a, **_k: engine)
+    return engine
+
+
+def _version_2_file(tmp_path: Path, **weights: str) -> Path:
+    """The seed as the operator edits it: `checks_version` 2 and new dimension weights."""
+    data = _seed()
+    first = _first_set(data)
+    first["checks_version"] = 2
+    for dimension in first["dimensions"]:
+        dimension["weight"] = weights.get(dimension["dimension"], dimension["weight"])
+    path = tmp_path / "evaluation_checks.v2.json"
+    path.write_text(json.dumps(data), encoding="utf-8")
+    return path
+
+
+def _cli_load(capsys: pytest.CaptureFixture[str], *flags: str) -> tuple[int, str]:
+    code = cli.main(["checks", "load", *flags])
+    captured = capsys.readouterr()
+    return code, (captured.out + captured.err).strip()
+
+
+def test_weight_change_file_loads_as_version_2_then_is_a_no_op(
+    tmp_path: Path, memory_db: _MemoryEngine, capsys: pytest.CaptureFixture[str]
+) -> None:
+    pairs = {p.key for p in load_check_file()}
+    # the migrate job's seed load on the last deploy
+    assert _cli_load(capsys) == (0, "checks load: ok (14 inserted, 0 unchanged, 14 promoted)")
+    assert memory_db.current() == {key: {1} for key in pairs}
+
+    # the one-off job: a weight change, as a file, with no new image
+    v2 = _version_2_file(tmp_path, T="15", K="45")
+    assert _cli_load(capsys, f"--file={v2}") == (
+        0,
+        "checks load: ok (14 inserted, 0 unchanged, 14 promoted)",
+    )
+    for table in ("evaluation_dimensions", "evaluation_checks"):
+        assert memory_db.current(table) == {key: {2} for key in pairs}, table
+    weights = {
+        (r["dimension"], r["checks_version"]): r["weight"]
+        for r in memory_db.tables["evaluation_dimensions"]
+        if (r["marketplace"], r["category"]) == ("amazon", "tshirts")
+    }
+    assert weights[("T", 1)] == Decimal("20") and weights[("T", 2)] == Decimal("15")
+    assert weights[("K", 1)] == Decimal("40") and weights[("K", 2)] == Decimal("45")
+    rows = {t: len(r) for t, r in memory_db.tables.items()}
+
+    # the same file again, and the next deploy's seed load (v1): nothing written, v2 stays
+    for flags in ((f"--file={v2}",), ()):
+        assert _cli_load(capsys, *flags) == (
+            0,
+            "checks load: ok (0 inserted, 14 unchanged, 0 promoted)",
+        )
+        assert {t: len(r) for t, r in memory_db.tables.items()} == rows
+        assert memory_db.current() == {key: {2} for key in pairs}
+
+    # other weights under the stored v2: refused, nothing written
+    clash = _version_2_file(tmp_path, T="10", K="50")
+    code, line = _cli_load(capsys, f"--file={clash}")
+    assert code == 1 and line.startswith("checks load: refused: amazon/ethnic_wear_kurta_sets v2")
+    assert {t: len(r) for t, r in memory_db.tables.items()} == rows
+    assert memory_db.current() == {key: {2} for key in pairs}
+
+
+def test_a_file_for_one_category_moves_only_its_pairs(
+    tmp_path: Path, memory_db: _MemoryEngine, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """A file may list only the pairs that change; every other pair keeps its current version."""
+    assert _cli_load(capsys)[0] == 0
+    data = json.loads(_version_2_file(tmp_path, A="25", K="35").read_text(encoding="utf-8"))
+    _first_set(data).update(categories=["tshirts"])
+    one = tmp_path / "tshirts.json"
+    one.write_text(json.dumps(data), encoding="utf-8")
+    assert _cli_load(capsys, "--file", str(one)) == (
+        0,
+        "checks load: ok (2 inserted, 0 unchanged, 2 promoted)",
+    )
+    current = memory_db.current()
+    assert current.pop(("amazon", "tshirts")) == current.pop(("flipkart", "tshirts")) == {2}
+    assert len(current) == 12 and all(v == {1} for v in current.values())
