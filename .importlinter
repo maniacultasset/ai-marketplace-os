@@ -417,6 +417,24 @@ forbidden_modules =
     app.adapters.fake
 allow_indirect_imports = True
 
+# P0-3 (M2-02): a scan's fresh read reaches the marketplace only through
+# `app.workers.snapshot_reader`, whose view exposes `read_snapshot` alone on the scan lane; the
+# refresh step never holds a mutating adapter, so a scan can never write (invariant 1).
+[importlinter:contract:scan-refresh-snapshot-only]
+name = the scan's fresh read reaches the marketplace only through the snapshot reader view
+type = forbidden
+source_modules =
+    app.workers.scan_refresh
+forbidden_modules =
+    app.workers.adapters
+    app.workers.publish
+    app.adapters.amazon.adapter
+    app.adapters.amazon.client
+    app.adapters.flipkart.adapter
+    app.adapters.flipkart.client
+    app.adapters.fake
+allow_indirect_imports = True
+
 # The owner's one-off dry run (2026-11-12; docs/runbooks/AMAZON-PREVIEW-ONEOFF.md): it opens its
 # adapter only behind its preview-only transport and wrapper, and never imports a publish, resend
 # or resolution path itself (it runs the preview job body, never the kind's terminal hook).
