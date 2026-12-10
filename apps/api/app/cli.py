@@ -81,12 +81,11 @@ seed is 2 marketplaces x 7 categories = 14 pairs. The migrate job runs it, with 
 its last step (`docker-entrypoint.sh`, M5-03 #239; first run in prod on 9 Dec 2026: `14
 inserted, 0 unchanged, 14 promoted`), so the image's seed file is loaded on every deploy.
 `effective_from` is recorded, not scheduled: a new highest version is current from the load.
-A new version needs no code change and no image rebuild: `--file` reads any path, so a one-off
-job (`APP_ROLE=shell`, `-m app.cli checks load --file=...`) mounts the file (a Secret Manager
-secret volume, as `deploy.sh`'s `ops_job` mounts a password, or a Cloud Storage volume) and
-passes `--file=/mnt/checks/evaluation_checks.json`, the way `scripts/ci/bootstrap.sh` loads
-templates from a bind mount. `deploy.sh` has no `checks` subcommand yet, and this path has not
-been run on Cloud Run.
+A new version needs no code change and no image rebuild: `--file` reads any path, so
+`deploy.sh <env> checks load --file PATH` copies the file to its own Cloud Storage bucket and runs
+a one-off job (`aimos-checks-load`, ops identity, `APP_ROLE=shell`, the migrator URL only) with
+the bucket mounted read-only, passing `--file=/mnt/checks/checks-<sha256 16>.json`. This path has
+not been run on Cloud Run yet.
 
 `errors proposals list|approve|reject` (SI13 T14): the staff review of AI-drafted error-map rows
 (`app.db.proposal_review`); approve prints the seed row for the PR.

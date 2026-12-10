@@ -24,6 +24,7 @@
 #               dry run (VALIDATION_PREVIEW, saves nothing) of one listing; a one-off job, deleted after
 #   images      recheck (--tenant ID | --slug S | --seller-id ID) --staff-email E: queue the photo checks
 #               again for photos the old photo rules judged (worker identity, one-off job; rerun to remaining=0)
+#   checks      load --file PATH: a new checks_version with no new image (V2 M1-04; ops identity, one-off job)
 #   sentry-alerts  the Sentry issue alert rules of sentry_rules.py (new issue, regression, spike, ops alert
 #               repeats): SENTRY_ORG, SENTRY_PROJECT, SENTRY_API_URL and the SENTRY_ALERTS_TOKEN secret
 #   status      service URL, revisions, job runs, secret names
@@ -32,11 +33,10 @@
 #
 # Every subcommand describes before it creates, so a rerun is safe. Each gcloud command is printed
 # before it runs; --dry-run prints them and runs none (its only gcloud call is a local `--help`
-# probe for the worker-pool command, which never contacts Google Cloud). No secret value is
-# printed or passed as an argument: generated values go from openssl straight into
-# `gcloud secrets versions add --data-file=-`, the postgres password reaches Cloud SQL through a
-# 0600 temp flags file removed at once, and jobs read the secrets Cloud Run mounts or injects.
-# Bash 3.2 compatible (macOS).
+# probe for the worker-pool command, which never contacts Google Cloud). No secret value is printed
+# or passed as an argument: generated values go from openssl straight into `gcloud secrets versions
+# add --data-file=-`, the postgres password reaches Cloud SQL through a 0600 temp flags file removed
+# at once, and jobs read the secrets Cloud Run mounts or injects. Bash 3.2 compatible (macOS).
 set -euo pipefail
 
 HERE="$(cd "$(dirname "$0")" && pwd)"
@@ -176,6 +176,12 @@ AMZPREVIEW_JOB="${AMZPREVIEW_JOB:-aimos-amazon-preview}"
 # Photo rules 2.1.0: `images recheck` (app.cli images recheck) re-queues the photo checks of one
 # tenant in a one-off job under the worker identity, with DATABASE_URL only (app_rw, tenant scope).
 IMGRECHECK_JOB="${IMGRECHECK_JOB:-aimos-images-recheck}"
+# V2 M1-04: `checks load --file PATH` loads a new checks_version without a new image. The file goes
+# to its own bucket (nothing else in it, so the ops identity reads no tenant data), mounted
+# read-only into CHECKS_JOB, the ops identity's one-off job with the migrator URL only.
+CHECKS_JOB="${CHECKS_JOB:-aimos-checks-load}"
+CHECKS_BUCKET="${CHECKS_BUCKET:-$PROJECT-checks}"
+CHECKS_MOUNT="/mnt/checks"
 SA_MAINT="${SA_MAINT:-aimos-maint}"
 SA_SCHED="${SA_SCHED:-aimos-sched}"
 MAINT_SCHEDULE="${MAINT_SCHEDULE:-0 3 * * *}"
@@ -2129,6 +2135,69 @@ cmd_images() {
   job_logs_hint "$IMGRECHECK_JOB"
 }
 
+# ---- checks load (V2 M1-04: a new checks_version without a deploy) ----
+# `checks load --file PATH` loads a checks file (the seed format, apps/api/app/db/seed_data/
+# evaluation_checks.json, with a new `checks_version` for the pairs that change) into the running
+# database with the image already deployed: no build, no migrate. The file is copied to
+# gs://CHECKS_BUCKET/checks-<sha256 16>.json (content-addressed, so a rerun of the same file is
+# the same object), and CHECKS_JOB runs `python -m app.cli checks load --file=<mount>/<object>`
+# under the shell role as the ops identity, with ALEMBIC_DATABASE_URL only and the bucket mounted
+# read-only (Cloud Storage FUSE). The bucket is described first and made on the first run; the ops
+# identity's objectViewer on it is re-applied on every run (idempotent). Prod needs --sha, so the
+# job runs the image prod runs, never HEAD's. The CLI validates the whole file before it
+# connects; a stored version with other content refuses the file and writes nothing; the same file
+# again is a no-op; the migrate job's seed load never demotes a higher version.
+cmd_checks() {
+  local usage_line="usage: checks load --file PATH"
+  local file="" flag value image digest object
+  set -- ${REST[@]+"${REST[@]}"}
+  [ $# -ge 1 ] || die "$usage_line"
+  [ "$1" = "load" ] || die "unknown checks action '$1' (load)"
+  shift
+  [ $# -ge 1 ] || die "$usage_line"
+  while [ $# -gt 0 ]; do
+    case "$1" in
+      --*=*) flag="${1%%=*}" value="${1#*=}"; shift ;;
+      --*) [ $# -ge 2 ] || die "$usage_line"; flag="$1" value="$2"; shift 2 ;;
+      *) die "$usage_line" ;;
+    esac
+    [ -n "$value" ] || die "checks load: $flag needs a value"
+    case "$flag" in
+      --file) [ -z "$file" ] || die "checks load: pass --file once"; file="$value" ;;
+      *) die "checks load: unknown flag $flag ($usage_line)" ;;
+    esac
+  done
+  [ -n "$file" ] || die "$usage_line"
+  # prod loads with the code prod runs: HEAD's image may not exist yet, or be newer than prod's schema
+  [ "$ENV_NAME" != "prod" ] || [ -n "$SHA" ] ||
+    die "checks load: prod needs --sha <the sha prod runs> (HEAD's image is not what prod runs)"
+  { [ -f "$file" ] && [ -r "$file" ]; } || die "checks load: no such file: $file"
+  python3 -c 'import json, sys; json.load(open(sys.argv[1], encoding="utf-8"))' "$file" 2>/dev/null ||
+    die "checks load: $file is not a JSON file"
+  digest="$(openssl dgst -sha256 -r <"$file" | cut -c1-16)"
+  object="checks-$digest.json"
+  image="$(image_ref)"
+  say "checks load: image $image (sha $(git_sha)), object $object"
+  ensure_bucket "$CHECKS_BUCKET"
+  retry gc storage buckets add-iam-policy-binding "gs://$CHECKS_BUCKET" \
+    --member="serviceAccount:$(sa_email "$SA_OPS")" --role=roles/storage.objectViewer --format=none
+  gc storage cp "$file" "gs://$CHECKS_BUCKET/$object"
+  # the volume flags replace, never stack: a redeploy of the job clears the last run's mount first
+  gc run jobs deploy "$CHECKS_JOB" --image="$image" --region="$REGION" \
+    --service-account="$(sa_email "$SA_OPS")" --set-cloudsql-instances="$CONN" \
+    --set-env-vars="APP_ENV=$APP_ENV,APP_ROLE=shell,LOG_FORMAT=json" \
+    --set-secrets="$(secret_refs "$OPS_SECRETS")" \
+    --clear-volumes --clear-volume-mounts \
+    --add-volume="name=checks,type=cloud-storage,bucket=$CHECKS_BUCKET,readonly=true" \
+    --add-volume-mount="volume=checks,mount-path=$CHECKS_MOUNT" \
+    --args="^|^-m|app.cli|checks|load|--file=$CHECKS_MOUNT/$object" \
+    --tasks=1 --max-retries=0 --task-timeout=300s --cpu=1 --memory=512Mi --labels="$LABELS"
+  say "checks load: if the first run fails at the checks volume mount, the new objectViewer grant is still propagating; rerun the same command (same object, the load is idempotent)"
+  run_job "$CHECKS_JOB"
+  say "checks load done ($object). Its log line reads checks load: ok (N inserted, M unchanged, P promoted):"
+  job_logs_hint "$CHECKS_JOB"
+}
+
 # ---- Sentry alert rules (ops readiness) ----
 # The issue alert rules of sentry_rules.py, applied with the Sentry API (DEPLOY-GCP.md "Sentry
 # alert rules"). The token (scopes alerts:read, alerts:write) lives in the SENTRY_ALERTS_TOKEN
@@ -3160,7 +3229,7 @@ cmd_status() {
   gq run revisions list --service="$API_SERVICE" --region="$REGION" --limit=5 \
     --format='table(metadata.name,status.conditions[0].status,metadata.creationTimestamp)' || true
   gq run worker-pools describe "$WORKER_POOL" --region="$REGION" --format='value(name)' || true
-  for job in "$DB_INIT_JOB" "$MIGRATE_JOB" "$OPS_JOB" "$MAINT_JOB" "$PTD_JOB"; do
+  for job in "$DB_INIT_JOB" "$MIGRATE_JOB" "$OPS_JOB" "$MAINT_JOB" "$PTD_JOB" "$CHECKS_JOB"; do
     gq run jobs executions list --job="$job" --region="$REGION" --limit=3 \
       --format='table(metadata.name,status.succeededCount,status.failedCount,status.completionTime)' || true
   done
@@ -3183,6 +3252,7 @@ case "$CMD" in
   amazon-check) cmd_amazon_check ;;
   amazon-preview) cmd_amazon_preview ;;
   images) cmd_images ;;
+  checks) cmd_checks ;;
   sentry-alerts) cmd_sentry_alerts ;;
   status) cmd_status ;;
   edge) cmd_edge ;;

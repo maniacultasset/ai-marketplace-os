@@ -35,6 +35,7 @@ SUBCOMMANDS = (
     "amazon-check",
     "amazon-preview",
     "images",
+    "checks",
     "status",
     "edge",
 )
@@ -2706,6 +2707,192 @@ def test_images_recheck_job_runs_a_real_cli_command(repo_root: Path) -> None:
             ["images", "recheck", flag, "--staff-email=s@b.test"]
         )
         assert parsed.tenant is None
+
+
+# ---- checks load (V2 M1-04: a new checks_version without a deploy) ----
+
+SEED_CHECKS = "apps/api/app/db/seed_data/evaluation_checks.json"
+
+
+def _checks_deploy(out: str) -> str:
+    return next(line for line in out.splitlines() if "run jobs deploy aimos-checks-load" in line)
+
+
+def _checks_file(tmp_path: Path, repo_root: Path, text: str | None = None) -> Path:
+    path = tmp_path / "checks v2.json"
+    source = (repo_root / SEED_CHECKS).read_text(encoding="utf-8")
+    path.write_text(source if text is None else text, encoding="utf-8")
+    return path
+
+
+@pytest.mark.parametrize("env_name", ["staging", "prod"])
+def test_checks_load_runs_the_cli_on_the_uploaded_file_without_a_build(
+    toolkit: Path,
+    tmp_path: Path,
+    repo_root: Path,
+    clean_env: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    env_name: str,
+) -> None:
+    import hashlib
+
+    file = _checks_file(tmp_path, repo_root)
+    out = _run(
+        toolkit, tmp_path, env_name, "checks", "load", "--file", str(file), "--dry-run",
+        "--sha", SHA,
+    ).stdout  # fmt: skip
+    project = {"staging": "aimos-staging", "prod": "aimos-prod"}[env_name]
+    bucket = f"{project}-checks"
+    obj = f"checks-{hashlib.sha256(file.read_bytes()).hexdigest()[:16]}.json"
+    lines = [line.replace("\\", "") for line in out.splitlines() if line.startswith("+ gcloud ")]
+    # the running image by its sha: no build, no migrate, no api or worker deploy
+    assert not any(
+        word in line
+        for line in lines
+        for word in (
+            "builds submit",
+            "jobs deploy aimos-migrate",
+            "services deploy",
+            "worker-pools",
+        )
+    )
+    # its own bucket (never an app bucket), read-only for the ops identity, the file copied in
+    assert f"storage buckets create gs://{bucket} " in "\n".join(lines)
+    grant = next(line for line in lines if "add-iam-policy-binding" in line)
+    assert f"gs://{bucket} " in grant and "--role=roles/storage.objectViewer" in grant
+    assert f"serviceAccount:aimos-ops@{project}.iam.gserviceaccount.com" in grant
+    assert any(f"storage cp {file} gs://{bucket}/{obj} " in line for line in lines)
+    job = _checks_deploy(out).replace("\\", "")
+    assert f"--image=asia-south1-docker.pkg.dev/{project}/aimos/backend:sha-{SHA}" in job
+    assert f"--service-account=aimos-ops@{project}." in job
+    assert _secret_names(job) == ["ALEMBIC_DATABASE_URL"]
+    assert "--tasks=1" in job and "--max-retries=0" in job
+    assert "--clear-volumes --clear-volume-mounts" in job
+    assert f"--add-volume=name=checks,type=cloud-storage,bucket={bucket},readonly=true" in job
+    assert "--add-volume-mount=volume=checks,mount-path=/mnt/checks" in job
+    assert f"--args=^|^-m|app.cli|checks|load|--file=/mnt/checks/{obj} " in job
+    env = _set_env_vars_plain(job)
+    assert env == {
+        "APP_ENV": "production" if env_name == "prod" else "staging",
+        "APP_ROLE": "shell",
+        "LOG_FORMAT": "json",
+    }
+    assert "gcloud run jobs execute aimos-checks-load" in out
+    assert "checks load: ok" in out
+    for value in SECRET_VALUES.values():
+        assert value not in out
+    # the job's settings boot as the shell role with the migrator URL alone
+    for key, value in env.items():
+        monkeypatch.setenv(key, value)
+    monkeypatch.setenv(
+        "ALEMBIC_DATABASE_URL",
+        SECRET_VALUES["DATABASE_URL"].replace("app_rw", "migrator"),
+    )
+    from app.core.config import get_settings
+
+    get_settings.cache_clear()
+    try:
+        assert get_settings().app_role == "shell"
+    finally:
+        get_settings.cache_clear()
+
+
+def _set_env_vars_plain(command_line: str) -> dict[str, str]:
+    match = re.search(r"--set-env-vars=(\S+)", command_line.replace("\\", ""))
+    assert match is not None, command_line
+    return dict(pair.split("=", 1) for pair in match.group(1).split(","))
+
+
+def test_checks_load_takes_the_equals_form_and_names_the_object_by_content(
+    toolkit: Path, tmp_path: Path, repo_root: Path
+) -> None:
+    file = _checks_file(tmp_path, repo_root)
+    first = _checks_deploy(
+        _run(toolkit, tmp_path, "prod", "checks", "load", f"--file={file}", "--dry-run",
+             "--sha", SHA).stdout
+    )  # fmt: skip
+    again = _checks_deploy(
+        _run(toolkit, tmp_path, "prod", "checks", "load", "--file", str(file), "--dry-run",
+             "--sha", SHA).stdout
+    )  # fmt: skip
+    assert first == again  # the same file is the same object, so a rerun loads the same bytes
+    changed = _checks_file(tmp_path, repo_root, file.read_text(encoding="utf-8") + "\n")
+    other = _checks_deploy(
+        _run(toolkit, tmp_path, "prod", "checks", "load", "--file", str(changed), "--dry-run",
+             "--sha", SHA).stdout
+    )  # fmt: skip
+    assert other != first
+
+
+@pytest.mark.parametrize(
+    "args",
+    [
+        (),
+        ("apply", "--file", "x.json"),
+        ("load",),
+        ("load", "--file"),
+        ("load", "--file", ""),
+        ("load", "x.json"),
+        ("load", "--file", "absent.json"),
+        ("load", "--file", "bad.json"),
+        ("load", "--file", "ok.json", "--file", "ok.json"),
+        ("load", "--file", "ok.json", "--staff-email", "s@b.test"),
+    ],
+)
+def test_checks_load_refuses_bad_flags_before_any_gcloud_write(
+    toolkit: Path, tmp_path: Path, args: tuple[str, ...]
+) -> None:
+    (tmp_path / "bad.json").write_text("{not json", encoding="utf-8")
+    (tmp_path / "ok.json").write_text("{}", encoding="utf-8")
+    result = _run_fail(toolkit, tmp_path, "prod", "checks", *args, "--dry-run", "--sha", SHA)
+    assert "checks" in result.stderr
+    assert "+ gcloud" not in result.stdout + result.stderr
+
+
+def test_checks_load_refuses_prod_without_sha_before_any_gcloud_call(
+    toolkit: Path, tmp_path: Path, repo_root: Path
+) -> None:
+    """Prod loads with the image prod runs: without --sha HEAD's image may not exist or be newer."""
+    file = _checks_file(tmp_path, repo_root)
+    result = _run_fail(
+        toolkit, tmp_path, "prod", "checks", "load", "--file", str(file), "--dry-run"
+    )
+    assert "prod needs --sha" in result.stderr
+    assert "+ gcloud" not in result.stdout + result.stderr
+
+
+def test_checks_load_prints_the_image_it_runs_and_the_rerun_hint(
+    toolkit: Path, tmp_path: Path, repo_root: Path
+) -> None:
+    file = _checks_file(tmp_path, repo_root)
+    out = _run(
+        toolkit, tmp_path, "prod", "checks", "load", "--file", str(file), "--dry-run", "--sha", SHA
+    ).stdout
+    image_line = next(line for line in out.splitlines() if "checks load: image " in line)
+    assert f"backend:sha-{SHA}" in image_line and f"(sha {SHA})" in image_line
+    # the image line comes before any write
+    assert out.index(image_line) < out.index("storage buckets create")
+    hint = out.index("rerun the same command")
+    assert hint < out.index("gcloud run jobs execute aimos-checks-load")
+
+
+def test_checks_load_job_runs_a_real_cli_command(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The args the job passes parse as `checks load --file`, and the CLI loads that path."""
+    from app import cli
+
+    mounted = tmp_path / "checks-0123456789abcdef.json"
+    mounted.write_text("{}", encoding="utf-8")
+    seen: list[Path] = []
+
+    async def fake(path: Path) -> int:
+        seen.append(path)
+        return 0
+
+    monkeypatch.setattr(cli, "run_checks_load", fake)
+    assert cli.main(["checks", "load", f"--file={mounted}"]) == 0
+    assert seen == [mounted]
 
 
 def test_usage_prints_every_subcommand_line(repo_root: Path) -> None:
