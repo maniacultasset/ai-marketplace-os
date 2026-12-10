@@ -1,7 +1,7 @@
 # V2 Week 1 release record (prod, 9 Dec 2026)
 
 What runs in prod for V2 Week 1, how to roll it back, and the prod evidence behind it. Tech-lead
-doc task: M5-03 (release checkpoint), with P0-5 of the 10 Dec prod audit. Times are UTC. The
+doc task: M5-03 (release checkpoint). Times are UTC. The
 evidence comes from read-only Cloud Logging reads on `aimos-prod`; no tenant, job or scan id is
 recorded here.
 
@@ -12,7 +12,7 @@ recorded here.
 | Backend | `7719aed8` (main, #239: engine pin v0.9.0, check registry loaded on migrate) |
 | API revision | `aimos-api-00220-xeg`, image digest `sha256:f68c34fd...` |
 | Health engine pin | `PIPELINE_REF=79fc22e7` (`scripts/deploy/gcp/prod.env:111`), mkos-pipeline v0.9.0: `evaluate_listing` only, no `propose_fix`, no model calls |
-| Contract | mkos-schemas 3.0.0 (untagged; see "Known issues") |
+| Contract | mkos-schemas 3.0.0 (`packages/schemas/pyproject.toml`; untagged, see "Known issues") |
 | Migration head | `0046_v2_week1_v11` (CANON ledger rows 0042, 0045, 0046) |
 | Web | `b40bb304` (web main; health page, bulk review) |
 
@@ -60,10 +60,10 @@ No migration downgrade runs in prod (RULES §7).
 "14" is pairs, not checks: the `checks load` counts are `(marketplace, category)` pairs, the
 seed's 2 marketplaces x 7 V1 categories (`ChecksCounts` in `apps/api/app/db/platform_loads.py`).
 
-The 16:42 scan proves the path runs: the job was claimed on the `scan` queue, the engine answered,
-and the report was stored. It does not prove the report is right. The same scan logged
-`ptd.missing` for its product type, so the attribute checks had no definitions to read (audit
-P0-1).
+The 16:42 scan proves the path runs: a `health_scan` job was claimed, a report was stored
+(`health_scan.stored`) and the job ended `succeeded`. It does not prove the report is right. The
+same scan logged `ptd.missing` for its product type, so the attribute checks had no definitions
+to read.
 
 Deploys of 7-9 Dec: the migrate job ran 7 times (7 Dec 14:45 and 17:00; 8 Dec 09:44 and 13:27;
 9 Dec 12:22, 13:25 and 16:05), all before the SEC-01 sign-off (`security-audit.md`).
@@ -72,12 +72,14 @@ Deploys of 7-9 Dec: the migrate job ran 7 times (7 Dec 14:45 and 17:00; 8 Dec 09
 
 - **Engine version string.** The pipeline's `ENGINE_VERSION` is `health-0.10.0`, while its
   `pyproject` and every doc say 0.9.0, so stored reports carry `health-0.10.0`. There is no
-  `v0.9.0` tag on `79fc22e7` yet. Both per the 10 Dec audit; the fix is a pipeline PR, then a pin
-  bump.
+  `v0.9.0` tag on `79fc22e7` yet. Both were found in the pipeline repo on 10 Dec; the fix is a
+  pipeline PR, then a pin bump.
 - **Contract tags.** `schemas-v2.1.0` and `schemas-v3.0.0` are not tagged (Ashish).
 - **Report truth.** A blocked draft can read Compliance "Clear", and a 9% coverage report can read
-  "Healthy" (audit P0-1). Fixes stay off (409) until the fix checks are built and gated.
-- **No pilot tenant.** The flag is on for every brand and no Kuinn test-brand tenant exists
-  (audit A.5, A.7).
+  "Healthy". The backend fix (readiness blockers into the compliance checks) and a contract
+  "unknown" compliance state are pending. Fixes stay off (409) until the fix checks are built and
+  gated.
+- **No pilot tenant.** The flag is on for every brand, and no Kuinn test-brand tenant exists yet,
+  so no "on the test brand" gate can be shown.
 - **No alerting.** `ALERT_EMAIL` and the Sentry org and project are blank in `prod.env`, so a
   failing `health_scan` or bulk job would go unnoticed (`security-audit.md` F-5).

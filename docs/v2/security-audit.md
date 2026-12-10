@@ -25,7 +25,8 @@ Labels: **[repo]** checked in committed files at `7719aed8`; **[log]** checked i
   allow-listed in `.gitleaks.toml`.
 - **Rotated secrets: none needed.** No secret value was ever committed or exposed, so nothing was
   rotated.
-- **No Critical finding.** The app-side controls hold (see "Verified OK").
+- **No Critical finding**, on the severities proposed here (High, Medium, Low, Info); the tech
+  lead confirms or changes them at sign-off. The app-side controls hold (see "Verified OK").
 - **Open:** the governance items (sign-off, visibility, branch protection, deviations D-1 to
   D-3), prod alerting, and two small config cleanups (F-6, F-7).
 
@@ -52,7 +53,7 @@ Labels: **[repo]** checked in committed files at `7719aed8`; **[log]** checked i
 | Flag | Value | Note |
 |---|---|---|
 | `LISTING_HEALTH_ENABLED` (:169) | `true` | The tech-lead doc says off in prod except the test tenant. See D-1. |
-| `V2_PILOT_TENANT_IDS` (:170) | blank | Every tenant, brand Yash included. |
+| `V2_PILOT_TENANT_IDS` (:170) | blank | Every tenant, the owner's own brand included. |
 | `PIPELINE_REF` (:111) | `79fc22e7` (engine v0.9.0) | `evaluate_listing` only, no `propose_fix`, no model calls. Scans run and store reports (see `RELEASE-W1.md`). Fixes answer 409 while `V2_ENGINE_GATE_PASSED` is `False`. |
 | `HEALTH_SCAN_DAILY_BUDGET_USD` / per tenant (:172-173) | 2.00 / 0.50 | Scan budget apart from drafting. |
 | `AMAZON_PUBLISH_ENABLED` (:204) | `true` | Owner decision, 16 Nov; approve-then-publish. |
@@ -64,7 +65,7 @@ Labels: **[repo]** checked in committed files at `7719aed8`; **[log]** checked i
 
 The earlier note that "the all-brands flag is low risk because scans end `unavailable`" no longer
 holds: since 9 Dec the engine is pinned and scans store reports for every brand. The risk is now
-seller-facing report truth (audit P0-1), with no model spend.
+seller-facing report truth (a report can read better than the listing is), with no model spend.
 
 ## Accepted deviations (owner decision needed)
 
@@ -72,7 +73,7 @@ seller-facing report truth (audit P0-1), with no model spend.
 |---|---|---|---|---|
 | D-1 | Listing Health and bulk drafting are ON for every brand, not a flag-gated test tenant (tech-lead doc 2.10 rule 6, A4). | `prod.env:169-170`; owner via chat, 7 Dec | | OPEN |
 | D-2 | Prod was deployed before the SEC-01 sign-off (tech-lead doc: no deploy until signed off, except security fixes). | **[log]** 7 migrate-job runs on 7-9 Dec: 7 Dec 14:45 and 17:00, 8 Dec 09:44 and 13:27, 9 Dec 12:22, 13:25 and 16:05 UTC | | OPEN |
-| D-3 | Module order: M2-M5 work merged while the M1 gate is red (tech-lead doc section 6: no module N+1 PR merges before module N's gate is green). | Backend #238 and #239 (M1-04/M1-05 and M5-03), pipeline #25 (M2-01) | | OPEN |
+| D-3 | Module order: M2-M5 work merged while the M1 gate is red (tech-lead doc section 6: no module N+1 PR merges before module N's gate is green). | Merged while the M1 gate is open: M2-01 (pipeline #25), M3-05, M4-02, M5-02 and M5-03 (backend #239) | | OPEN |
 
 ## Verified OK [repo]
 
