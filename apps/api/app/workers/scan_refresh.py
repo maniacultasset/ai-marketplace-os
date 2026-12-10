@@ -20,8 +20,9 @@ forced `fix_verify` row is already fresh).
    digest reuse (`store.DIGEST_REUSE_S`) copies the earlier scan at no cost; a changed listing
    gets its own row, and the scan evaluates that row.
 3. It never fails the scan: a read that is `not_found`, `unsupported` or `unavailable`, an
-   account that will not open, or a write that fails, leaves the scan on the stored row it was
-   asked for (today's behaviour) and only says so in the log line.
+   account that will not open, an unexpected error inside the read (an unseal, say), or a write
+   that fails, leaves the scan on the stored row it was asked for (today's behaviour) and only
+   says so in the log line.
 
 One structured log line per refresh, `health_scan.snapshot_read`, so prod can prove the path:
 `scan_id`, `listing_id`, `requested_snapshot_id`, `snapshot_id` (the row the scan evaluates),
@@ -157,6 +158,11 @@ async def _read_and_record(tenant_id: uuid.UUID, plan: RefreshPlan) -> Refreshed
         return Refreshed(kept, "unavailable", "none", error_code=ErrorCode.MARKETPLACE_UNAVAILABLE)
     try:
         got = await reader.read_snapshot(plan.seller_sku, listing_id=plan.listing_id)
+    except CrossTenantQueryError:
+        raise
+    except Exception as exc:  # e.g. a token unseal error: the scan still runs on the stored row
+        log.warning("health_scan.snapshot_read_failed", error=type(exc).__name__)
+        return Refreshed(kept, "unavailable", "none", error_code=ErrorCode.INTERNAL_ERROR)
     finally:
         await reader.aclose()
     if got.outcome != "read" or got.snapshot is None:
