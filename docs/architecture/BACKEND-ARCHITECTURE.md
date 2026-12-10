@@ -1171,7 +1171,7 @@ flowchart TB
   classDef external fill:#ffedd5,stroke:#c2410c,color:#431407;
   classDef human fill:#fce7f3,stroke:#be185d,color:#500724;
   PG[("PostgreSQL 17<br/>job_runs + procrastinate queue")]:::data
-  W["Worker pool<br/>one process, queues<br/>default and publish"]:::backend
+  W["Worker pool<br/>one process, queues<br/>default, publish, scan, periodic"]:::backend
   GEN["Generation task<br/>default queue"]:::backend
   PUB["Publish task<br/>publish queue"]:::backend
   PIPE["run_listing_pipeline<br/>packages/pipeline"]:::ai
