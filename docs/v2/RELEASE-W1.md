@@ -46,6 +46,27 @@ Pick the smallest step that removes the problem.
 
 No migration downgrade runs in prod (RULES §7).
 
+## Pending: migration 0049 and the honest empty-scan values (not applied)
+
+Owner-approved contract values (10 Dec): compliance `unknown`, overall band `insufficient_data`
+("not enough data") and snapshot origin `scan_refresh`. Migration `0049_v2_unknown_scan_refresh`
+widens the three matching CHECKs (expand only; CANON ledger row 0049). The migrate step needs the
+owner's OK, like every prod release. Deploy order, each step only after the one before it is live:
+
+1. Backend with 0049 (the migrate job moves the head to `0049_v2_unknown_scan_refresh`). Inert on
+   its own: pipeline v0.9.0 never emits the new values, and the contract only got wider.
+2. The scan-refresh backend change (writes `scan_refresh` snapshots; the current web never renders
+   snapshot `origin`, so it is safe any time after step 1).
+3. Web that shows "Not enough data" and "Unknown" (its `schema.d.ts` regenerated from step 1's
+   merge). The current web crashes on the new band and state values, so it must be live first.
+4. Only then the engine: the pipeline re-pins `mkos-schemas` to step 1's merge sha, and the backend
+   moves `PIPELINE_REF` to that pipeline release.
+
+**Rollback once the engine emits the new values.** Roll back only `PIPELINE_REF` (to `79fc22e7`,
+v0.9.0). Never redeploy backend code older than 0049's merge: its models refuse the stored
+`insufficient_data` and `unknown` scans on `GET /listing-health/scans*`. Before step 4, a code
+rollback is safe. The schema stays at 0049 either way (no prod downgrade).
+
 ## Prod evidence
 
 | What | Log line | When (UTC) |
