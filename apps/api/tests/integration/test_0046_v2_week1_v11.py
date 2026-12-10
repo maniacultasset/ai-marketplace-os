@@ -138,7 +138,8 @@ def test_chained_on_0045() -> None:
     from app.db.migrations import alembic_config
 
     script = ScriptDirectory.from_config(alembic_config())
-    assert script.get_heads() == [REVISION]
+    # 0049_v2_unknown_scan_refresh sits on top (`test_0049_v2_unknown_scan_refresh.py`)
+    assert REVISION in {r.revision for r in script.walk_revisions()}
     rev = script.get_revision(REVISION)
     assert rev is not None and rev.down_revision == PREVIOUS
 

@@ -108,7 +108,10 @@ def test_fix_states_equal_the_api_and_the_repository() -> None:
 def test_health_scan_lists_equal_the_contract() -> None:
     hot = _hot(_module())
     assert _values(hot["ck_health_scans_content_band"]) == set(get_args(HealthBand))
-    assert _values(hot["ck_health_scans_compliance_state"]) == set(get_args(ComplianceState))
+    # 0049 adds `unknown` (owner, 10 Dec; tests/unit/test_0049_sql_parity.py)
+    assert _values(hot["ck_health_scans_compliance_state"]) == set(get_args(ComplianceState)) - {
+        "unknown"
+    }
 
 
 def test_run_feature_is_snake_case_and_the_db_checks_only_the_shape() -> None:
