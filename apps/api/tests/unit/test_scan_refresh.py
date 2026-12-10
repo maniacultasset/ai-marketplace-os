@@ -10,6 +10,7 @@
 
 from __future__ import annotations
 
+import dataclasses
 import uuid
 from collections.abc import AsyncIterator, MutableMapping, Sequence
 from contextlib import asynccontextmanager
@@ -63,7 +64,7 @@ LOG_KEYS = {
     "snapshot_id",
     "outcome",
     "write",
-    "digest_reused",
+    "content_unchanged",
     "error_code",
 }
 
@@ -277,13 +278,17 @@ async def test_a_changed_listing_is_inserted_and_scanned(monkeypatch: pytest.Mon
     recorded = _install(monkeypatch, snapshots, RecordCounts(inserted=1))
     with capture_logs() as logs:
         got = await scan_refresh.refresh_snapshot(TENANT, SCAN, _plan(sku))
-    assert got == scan_refresh.Refreshed(NEW_ROW, "read", "inserted", digest_reused=False)
+    assert got == scan_refresh.Refreshed(NEW_ROW, "read", "inserted", content_unchanged=False)
     (call,) = recorded
     assert call["origin"] == "scan_refresh" and call["account_id"] == ACCOUNT
     ((snapshot, listing_id),) = call["items"]
     assert snapshot.seller_sku == sku and listing_id == LISTING
     line = _line(logs)
-    assert (line["outcome"], line["write"], line["digest_reused"]) == ("read", "inserted", False)
+    assert (line["outcome"], line["write"], line["content_unchanged"]) == (
+        "read",
+        "inserted",
+        False,
+    )
     assert (line["requested_snapshot_id"], line["snapshot_id"]) == (str(STORED), str(NEW_ROW))
     assert sku not in repr(line)
 
@@ -298,13 +303,41 @@ async def test_an_unchanged_listing_is_skipped_and_reuses_the_stored_row(
     _install(monkeypatch, _Snapshots(stored, stored), RecordCounts(skipped=1))
     with capture_logs() as logs:
         got = await scan_refresh.refresh_snapshot(TENANT, SCAN, _plan(sku))
-    assert got == scan_refresh.Refreshed(STORED, "read", "skipped", digest_reused=True)
+    assert got == scan_refresh.Refreshed(STORED, "read", "skipped", content_unchanged=True)
     line = _line(logs)
-    assert (line["write"], line["digest_reused"], line["snapshot_id"]) == (
+    assert (line["write"], line["content_unchanged"], line["snapshot_id"]) == (
         "skipped",
         True,
         str(STORED),
     )
+
+
+async def test_an_unchanged_listing_past_the_heartbeat_scans_the_earlier_row(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """D5 writes a heartbeat row once the newest row is older than 24 h; the scan keeps the
+    earlier, identical row, so its input digest (row id, fetched_at) and digest reuse hold."""
+    sku, adapter = await _live_amazon()
+    live = await adapter.read_snapshot(sku)
+    assert live.snapshot is not None
+    old = dataclasses.replace(
+        _latest(STORED, listing_snapshots.content_digest(live.snapshot), sku),
+        statuses=tuple(live.snapshot.statuses),
+        suppressed=live.snapshot.suppressed,
+        issue_codes=frozenset(
+            str(i["code"]) for i in live.snapshot.issues if i.get("code") is not None
+        ),
+        price=live.snapshot.price,
+        fetched_at=datetime.now(UTC) - listing_snapshots.REFRESH_AFTER - timedelta(hours=1),
+    )
+    assert listing_snapshots.should_insert(live.snapshot, old, datetime.now(UTC))  # age only
+    heartbeat = dataclasses.replace(old, id=NEW_ROW, fetched_at=datetime.now(UTC))
+    _install(monkeypatch, _Snapshots(old, heartbeat), RecordCounts(inserted=1))
+    with capture_logs() as logs:
+        got = await scan_refresh.refresh_snapshot(TENANT, SCAN, _plan(sku))
+    assert got == scan_refresh.Refreshed(STORED, "read", "inserted", content_unchanged=True)
+    line = _line(logs)
+    assert (line["write"], line["snapshot_id"]) == ("inserted", str(STORED))
 
 
 async def test_first_row_of_a_sku_has_no_digest_to_reuse(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -312,7 +345,7 @@ async def test_first_row_of_a_sku_has_no_digest_to_reuse(monkeypatch: pytest.Mon
     _install(monkeypatch, _Snapshots(None, _latest(NEW_ROW, b"\x01" * 32, sku)),
              RecordCounts(inserted=1))  # fmt: skip
     got = await scan_refresh.refresh_snapshot(TENANT, SCAN, _plan(sku))
-    assert got == scan_refresh.Refreshed(NEW_ROW, "read", "inserted", digest_reused=None)
+    assert got == scan_refresh.Refreshed(NEW_ROW, "read", "inserted", content_unchanged=None)
 
 
 async def test_a_sku_the_marketplace_lost_keeps_the_stored_row(
