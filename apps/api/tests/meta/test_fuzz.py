@@ -4,6 +4,11 @@ from __future__ import annotations
 
 import re
 from pathlib import Path
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from fastapi import FastAPI
+    from schemathesis.config import OperationConfig
 
 SCRIPT = "scripts/fuzz/run.sh"
 
@@ -106,43 +111,65 @@ MFA_ROUTES = (
 SNAPSHOT_STUB_OPS = ("listing_health_snapshots_list", "listing_health_snapshots_adopt")
 
 
-def test_fuzz_config_accepts_only_the_documented_501s(repo_root: Path) -> None:
+def test_fuzz_config_accepts_only_the_documented_501s(repo_root: Path, v1_app: FastAPI) -> None:
     """G4 (10 Nov nightly): with MFA_ENFORCEMENT=off the eight MFA routes answer their documented
     501 NOT_IMPLEMENTED. 9 Dec nightly: with Listing Health on, the snapshot list and adopt still
-    answer theirs (not built yet). The config accepts that 501 on exactly those routes, never on
-    `batches_get` or any other op, and never a 500."""
+    answer theirs (not built yet). The config accepts that 501 on exactly those operations, never
+    on `batches_get` or any other op, and never a 500. Matched per operation (method, path and
+    operation id) against the served OpenAPI, the same filters Schemathesis applies, so a new
+    method on a listed path fails here instead of being accepted silently."""
+    import schemathesis
     from app.api.v1.surface import OPS
     from schemathesis.config import SchemathesisConfig
 
-    path = repo_root / "scripts/fuzz/schemathesis.toml"
-    config = SchemathesisConfig.from_path(str(path))
+    config = SchemathesisConfig.from_path(str(repo_root / "scripts/fuzz/schemathesis.toml"))
     mfa, snapshots = config.projects.default.operations.operations
     for entry in (mfa, snapshots):
         assert entry.checks.not_a_server_error.expected_statuses == ["2xx", "3xx", "4xx", "501"]
-    regexes = re.findall(r"include-path-regex = '([^']+)'", path.read_text(encoding="utf-8"))
-    assert len(regexes) == 2
-    served = {f"/api/v1{op.path}" for op in OPS.values()}
+    schema = schemathesis.openapi.from_dict(v1_app.openapi())
+    operations = [result.ok() for result in schema.get_all_operations()]  # type: ignore[union-attr]
+    assert set(OPS) <= {schema.get_operation_id(op) for op in operations}
 
-    def matched(regex: str) -> set[str]:
-        return {p for p in served if re.fullmatch(regex, p)}
+    def matched(entry: OperationConfig) -> set[str | None]:
+        return {
+            schema.get_operation_id(op) for op in operations if entry._filter_set.applies_to(op)
+        }
 
-    assert matched(regexes[0]) == {f"/api/v1{route}" for route in MFA_ROUTES}
-    assert matched(regexes[1]) == {f"/api/v1{OPS[op].path}" for op in SNAPSHOT_STUB_OPS}
-    assert f"/api/v1{OPS['batches_get'].path}" not in matched(regexes[0]) | matched(regexes[1])
+    mfa_ops = {op_id for op_id, op in OPS.items() if op.path in MFA_ROUTES}
+    assert {OPS[op_id].path for op_id in mfa_ops} == set(MFA_ROUTES)
+    assert matched(mfa) == mfa_ops
+    assert matched(snapshots) == set(SNAPSHOT_STUB_OPS)
+    assert "batches_get" not in matched(mfa) | matched(snapshots)
+
+
+def _switch(text: str, name: str) -> str:
+    (value,) = re.findall(rf"^{name}=(.*)$", text, re.MULTILINE)
+    return str(value).strip()
 
 
 def test_fuzz_script_v2_switches_on_as_prod(repo_root: Path) -> None:
-    """9 Dec nightly: Listing Health and sheet photo links on in the API's process env only, as
-    prod runs them, so their routes are fuzzed instead of answering a flag-off 501; the
-    committed defaults stay off."""
+    """9 Dec nightly: Listing Health and sheet photo links on in the API's process env only, so
+    their routes are fuzzed instead of answering a flag-off 501; the committed defaults stay off.
+    The fuzz stack mirrors prod's switches: each value is read through the Settings validator
+    (so `on` and `true` are the same), and the two must agree."""
+    from app.core.config import V2SwitchValue
+    from pydantic import TypeAdapter
+
     text = _text(repo_root)
     limits = text.split("<<'LIMITS'")[1].split("LIMITS")[0]
-    for line in ("LISTING_HEALTH_ENABLED=on", "SHEET_PHOTOS_ENABLED=true"):
-        assert f"\n{line}\n" in limits, line
-        assert f"export {line.split('=')[0]}" not in text
     prod = (repo_root / "scripts/deploy/gcp/prod.env").read_text(encoding="utf-8")
-    assert "\nLISTING_HEALTH_ENABLED=true\n" in prod
-    assert "\nSHEET_PHOTOS_ENABLED=true\n" in prod
+    for name, adapter in (
+        ("LISTING_HEALTH_ENABLED", TypeAdapter(V2SwitchValue)),
+        ("SHEET_PHOTOS_ENABLED", TypeAdapter(bool)),
+    ):
+        assert f"export {name}" not in text
+        fuzz = adapter.validate_python(_switch(limits, name))
+        live = adapter.validate_python(_switch(prod, name))
+        assert fuzz in ("on", True), f"{name}: the fuzz stack must run it on (run.sh LIMITS)"
+        assert fuzz == live, (
+            f"{name}: the fuzz stack mirrors prod (scripts/deploy/gcp/prod.env); prod is now"
+            f" {live!r}, so update scripts/fuzz/run.sh and the 501 allow-list together"
+        )
     example = (repo_root / ".env.example").read_text(encoding="utf-8")
     assert "\nLISTING_HEALTH_ENABLED=off\n" in example
     assert "\nSHEET_PHOTOS_ENABLED=false\n" in example

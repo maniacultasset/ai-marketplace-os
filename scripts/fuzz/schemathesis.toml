@@ -10,8 +10,9 @@ checks.not_a_server_error.expected-statuses = ["2xx", "3xx", "4xx", "501"]
 # Listing Health runs on in the fuzz stack (run.sh env), as in prod. The snapshot list and the
 # snapshot adopt are not built yet: their routes raise `NotImplementedYet` after the role check
 # (routers/listing_health.py), the documented 501 NOT_IMPLEMENTED. Only that 501 is accepted, and
-# only on these two routes; every other 501 (a switch left off, `batches_get` included) and any
-# 500 still fails the run.
+# only on these two operations, named by operation id so a new method on either path is not
+# covered by accident; every other 501 (a switch left off, `batches_get` included) and any 500
+# still fails the run.
 [[operations]]
-include-path-regex = '^/api/v1/listing-health/snapshots(/\{snapshot_id\}/adopt)?$'
+include-operation-id = ["listing_health_snapshots_list", "listing_health_snapshots_adopt"]
 checks.not_a_server_error.expected-statuses = ["2xx", "3xx", "4xx", "501"]
