@@ -4,9 +4,11 @@ dropped and never reaches approval, over the database, as app_rw, on the pipelin
 One test per check after the deterministic one, each driven through the real round code:
 
 - **marketplace**: the adapter's validation dry run (`validate()`) answers a failed verdict. The
-  real `fix_market.marketplace_validate` runs (the local adapter check against the database,
-  then the dry run); only the adapter is faked, and the listing is given an account id so the
-  dry run is asked at all (the stub marketplace has none);
+  real `fix_market.marketplace_validate` runs: the local adapter check against the database,
+  then the real adapter input of the unsaved fix version (`_item`: preview source, family,
+  stored schemas, `adapter_listing_for`), then the dry run. Only the adapter is faked (it
+  records the `AdapterListing` it was sent, checked after the job), and the listing is given an
+  account id so the dry run is asked at all (the stub marketplace has none);
 - **rescore**: the proposal changes the title but not the way the target issue asks (the stub
   evaluator keeps the T03 "missing fit" issue on any title that does not end with the stub fix
   suffix), so the re-score finds the issue neither resolved nor improved;
@@ -112,15 +114,10 @@ def _failing_dry_run(monkeypatch: pytest.MonkeyPatch) -> list[Any]:
             "Adapter", (), {"capabilities": staticmethod(caps), "validate": staticmethod(validate)}
         )()
 
-    async def item(*_a: Any) -> Any:
-        return object()  # the adapter input; the fake adapter does not read it
-
     async def on_account(tenant_id: uuid.UUID, listing: Any, version: Any) -> Any:
         account = getattr(listing, "marketplace_account_id", None) or uuid.uuid4()
         return await real(tenant_id, _OnAccount(listing, account), version)
 
-    monkeypatch.setattr(fix_market, "has_dry_run", lambda: True)
-    monkeypatch.setattr(fix_market, "_item", item)
     monkeypatch.setattr(adapters, "open_adapter", open_adapter)
     monkeypatch.setattr(fix_market, "marketplace_validate", on_account)
     return calls
@@ -206,7 +203,14 @@ async def test_a_failed_marketplace_dry_run_drops_the_fix(
         failing="marketplace",
         reason=lambda r: r == DRY_RUN_REASON,
     )
+    from app.adapters.base import AdapterListing
+    from mkos_pipeline.fix import SUFFIX
+
     assert len(calls) == 1  # round 1 asked the marketplace; round 2 repeated and ran no check
+    sent = calls[0]  # the real adapter input, built from the unsaved fix version
+    assert isinstance(sent, AdapterListing), type(sent)
+    assert sent.idempotency_key == f"fix-check:{sent.listing_id}"
+    assert sent.listing.content.title.endswith(SUFFIX)  # the proposed title, not the stored one
 
 
 async def test_a_rescore_that_does_not_improve_the_issue_drops_the_fix(

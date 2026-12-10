@@ -17,6 +17,16 @@ Three pins keep the list honest:
 3. a route that reads the switch without a 501 (the capability flag in the `/tenants/me` body,
    through `_out` -> `capabilities_out`) is pinned in `READS_NO_501`, never silently skipped.
 
+What the guard does not cover:
+
+- pin 2 looks only at the `/listing-health` and `/batches` prefixes, which hold V2 ops alone.
+  `/imports` and `/listings` mix V1 and V2 ops, so a new V2 op there added with no gate passes
+  all three pins; the V2 ops there today (`imports_draft`, `imports_sheet_read`,
+  `listings_generate_batch`) are pinned by name in `GATED`;
+- the derivation reads the router modules only. A gate written as a `Depends()` dependency or
+  inside a service is not seen: on a `/listing-health` or `/batches` route pin 2 then fails
+  loudly; elsewhere it is missed.
+
 The 501 is then sent for real: every gated op and every V2 `@stub`, under each closed value
 (unset, `off`, `false`, `OFF`, `pilot` with no pilot tenants, `pilot` naming another tenant).
 
