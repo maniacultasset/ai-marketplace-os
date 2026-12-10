@@ -23,7 +23,13 @@ from .products_support import statements
 
 pytestmark = pytest.mark.allow_hosts(LOCAL_HOSTS)
 __all__ = ["images_db"]
-LATER = datetime.now(UTC) + timedelta(hours=25)  # every object put now is "older than 24 h"
+
+
+def later() -> datetime:
+    """A sweep time at which every object put so far is "older than 24 h". Read at call time: a
+    module-level value goes stale when the file runs over an hour after collection (random order
+    in a long suite), and then the sweep sees every fresh object as young and deletes none."""
+    return datetime.now(UTC) + timedelta(hours=25)
 
 
 async def puts(keys: list[str]) -> None:
@@ -65,7 +71,7 @@ def registered(jw: JobWorld, slug: str = "acme", **cols: Any) -> str:
 async def test_image_orphan_sweep_deletes_old_unregistered(images_db: JobWorld) -> None:
     key = orphan_key(images_db)
     await puts([key])
-    assert await sweep_image_orphans(LATER) == 1
+    assert await sweep_image_orphans(later()) == 1
     assert not await exists(key)
 
 
@@ -79,14 +85,14 @@ async def test_image_orphan_sweep_keeps_young(images_db: JobWorld) -> None:
 async def test_image_orphan_sweep_keeps_registered(images_db: JobWorld) -> None:
     key = registered(images_db)
     await puts([key])
-    await sweep_image_orphans(LATER)
+    await sweep_image_orphans(later())
     assert await exists(key)
 
 
 async def test_image_orphan_sweep_keeps_soft_deleted_rows_object(images_db: JobWorld) -> None:
     key = registered(images_db, deleted_at=datetime.now(UTC))
     await puts([key])
-    await sweep_image_orphans(LATER)
+    await sweep_image_orphans(later())
     assert await exists(key)
 
 
@@ -97,7 +103,7 @@ async def test_image_orphan_sweep_never_crosses_tenants(images_db: JobWorld) -> 
     acme, bharat = images_db.tenant("acme"), images_db.tenant("bharat")
     twin = k.replace(str(acme), str(bharat), 1)
     await puts([k, twin])
-    assert await sweep_image_orphans(LATER) == 1
+    assert await sweep_image_orphans(later()) == 1
     assert await exists(k) and not await exists(twin)
 
 
@@ -105,7 +111,7 @@ async def test_image_orphan_sweep_ignores_non_image_keys(images_db: JobWorld) ->
     tenant = images_db.tenant("acme")
     keys = [f"{tenant}/logo.png", f"{tenant}/imports/{uuid.uuid4()}.csv"]
     await puts(keys)
-    assert await sweep_image_orphans(LATER) == 0
+    assert await sweep_image_orphans(later()) == 0
     assert all([await exists(k) for k in keys])
 
 
@@ -126,7 +132,7 @@ async def test_image_orphan_sweep_reaches_orphans_after_1000_registered(
     kept = [str(r[0]) for r in rows]
     orphans = [orphan_key(images_db, product_id=high) for _ in range(5)]
     await puts(kept + orphans)
-    assert await sweep_image_orphans(LATER) == 5
+    assert await sweep_image_orphans(later()) == 5
     assert not any([await exists(k) for k in orphans])
     assert all([await exists(k) for k in kept[:20] + kept[-20:]])
 
@@ -144,7 +150,7 @@ async def test_image_orphan_sweep_drains_beyond_one_page(
         await real(self, bucket, batch)
 
     monkeypatch.setattr(ObjectStorage, "delete_many", spy)
-    assert await sweep_image_orphans(LATER) == 2500
+    assert await sweep_image_orphans(later()) == 2500
     assert sum(calls) == 2500 and len(calls) >= 3
     assert await listed(images_db.tenant("acme")) == set()
 
@@ -160,7 +166,7 @@ async def test_image_orphan_sweep_budget_stop_logs_more_pending(
     monkeypatch.setattr(periodic, "SWEEP_RUN_BUDGET_S", 0)
     caplog.set_level(logging.INFO)
     capfd.readouterr()
-    deleted = await sweep_image_orphans(LATER)
+    deleted = await sweep_image_orphans(later())
     assert 0 <= deleted <= 1000
     assert "image_orphans_more_pending" in caplog.text + "".join(capfd.readouterr())
     left = set(keys) & await listed(images_db.tenant("acme"))
@@ -201,7 +207,7 @@ async def test_image_orphan_sweep_one_registered_keys_query_per_page(images_db: 
     keys = [orphan_key(images_db) for _ in range(1500)]
     await puts(keys)
     with statements() as seen:
-        assert await sweep_image_orphans(LATER) == 1500
+        assert await sweep_image_orphans(later()) == 1500
     queries = [s for s in seen if "FROM images" in s]
     assert 2 <= len(queries) <= 4  # one per non-empty page (1,000-key pages, wrap included)
 
@@ -236,6 +242,6 @@ async def test_image_orphan_sweep_keeps_derived_objects(images_db: JobWorld) -> 
     derived = derived_key(tenant, uuid.uuid4(), uuid.uuid4(), "vision.jpg")
     orphan = orphan_key(images_db)
     await puts([derived, orphan])
-    assert await sweep_image_orphans(LATER) == 1
+    assert await sweep_image_orphans(later()) == 1
     assert await exists(derived)
     assert not await exists(orphan)
