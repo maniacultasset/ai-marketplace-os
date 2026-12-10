@@ -8,9 +8,13 @@
 # on, as `make dev` runs it (S22 C2; with the flag off every Flipkart route is a by-design 501,
 # which `not_a_server_error` would count; the flag-off 501 is the acceptance run's leg) and Google
 # sign-in on against the stack's fake Google, as `make dev` runs it (ADR-0020; DASHBOARD_BASE_URL
-# is the API itself, so the callback's 303 lands on a loopback 404 instead of a closed port). MFA
-# stays off, the committed default: scripts/fuzz/schemathesis.toml accepts only its documented 501
-# on the eight MFA routes (G4, 10 Nov nightly: those 501s were the run's 12 "server errors"), seeds the
+# is the API itself, so the callback's 303 lands on a loopback 404 instead of a closed port).
+# Listing Health (LISTING_HEALTH_ENABLED=on) and sheet photo links (SHEET_PHOTOS_ENABLED=true) run
+# on, as prod runs them (scripts/deploy/gcp/prod.env): with either off its routes answer a
+# by-design 501 (9 Dec nightly: the scan, fix, batch, sheet-read, import draft, bulk generate and
+# photo-link retry 501s were the run's 13 "server errors"). MFA stays off, the committed default.
+# scripts/fuzz/schemathesis.toml accepts a 501 only where it is documented: the eight MFA routes
+# (G4, 10 Nov nightly) and the two Listing Health snapshot ops not built yet (list, adopt). Seeds the
 # local demo tenants, logs in one user per role over HTTP and runs `schemathesis run` once per
 # token: every check but the two below, every phase (stateful included), the given seed.
 # Excluded (S26 DEVIATIONS): `positive_data_acceptance` (the API's validators are stricter than
@@ -42,6 +46,8 @@ RATE_LIMIT_PER_TENANT_PER_MIN=100000
 RATE_LIMIT_PER_IP_PER_MIN=100000
 AUTH_LOGIN_RATE_LIMIT_PER_MIN=100000
 FLIPKART_ENABLED=true
+LISTING_HEALTH_ENABLED=on
+SHEET_PHOTOS_ENABLED=true
 AUTH_GOOGLE_RATE_LIMIT_PER_MIN=100000
 DASHBOARD_BASE_URL=@BASE_URL@
 GOOGLE_OAUTH_ENABLED=true

@@ -103,21 +103,49 @@ MFA_ROUTES = (
 )
 
 
-def test_fuzz_config_accepts_only_the_mfa_off_501(repo_root: Path) -> None:
+SNAPSHOT_STUB_OPS = ("listing_health_snapshots_list", "listing_health_snapshots_adopt")
+
+
+def test_fuzz_config_accepts_only_the_documented_501s(repo_root: Path) -> None:
     """G4 (10 Nov nightly): with MFA_ENFORCEMENT=off the eight MFA routes answer their documented
-    501 NOT_IMPLEMENTED; the config accepts that 501 there and nowhere else, never a 500."""
+    501 NOT_IMPLEMENTED. 9 Dec nightly: with Listing Health on, the snapshot list and adopt still
+    answer theirs (not built yet). The config accepts that 501 on exactly those routes, never on
+    `batches_get` or any other op, and never a 500."""
     from app.api.v1.surface import OPS
     from schemathesis.config import SchemathesisConfig
 
     path = repo_root / "scripts/fuzz/schemathesis.toml"
     config = SchemathesisConfig.from_path(str(path))
-    (entry,) = config.projects.default.operations.operations
-    assert entry.checks.not_a_server_error.expected_statuses == ["2xx", "3xx", "4xx", "501"]
-    regex = re.search(r"include-path-regex = '([^']+)'", path.read_text(encoding="utf-8"))
-    assert regex is not None
+    mfa, snapshots = config.projects.default.operations.operations
+    for entry in (mfa, snapshots):
+        assert entry.checks.not_a_server_error.expected_statuses == ["2xx", "3xx", "4xx", "501"]
+    regexes = re.findall(r"include-path-regex = '([^']+)'", path.read_text(encoding="utf-8"))
+    assert len(regexes) == 2
     served = {f"/api/v1{op.path}" for op in OPS.values()}
-    matched = {p for p in served if re.fullmatch(regex.group(1), p)}
-    assert matched == {f"/api/v1{route}" for route in MFA_ROUTES}
+
+    def matched(regex: str) -> set[str]:
+        return {p for p in served if re.fullmatch(regex, p)}
+
+    assert matched(regexes[0]) == {f"/api/v1{route}" for route in MFA_ROUTES}
+    assert matched(regexes[1]) == {f"/api/v1{OPS[op].path}" for op in SNAPSHOT_STUB_OPS}
+    assert f"/api/v1{OPS['batches_get'].path}" not in matched(regexes[0]) | matched(regexes[1])
+
+
+def test_fuzz_script_v2_switches_on_as_prod(repo_root: Path) -> None:
+    """9 Dec nightly: Listing Health and sheet photo links on in the API's process env only, as
+    prod runs them, so their routes are fuzzed instead of answering a flag-off 501; the
+    committed defaults stay off."""
+    text = _text(repo_root)
+    limits = text.split("<<'LIMITS'")[1].split("LIMITS")[0]
+    for line in ("LISTING_HEALTH_ENABLED=on", "SHEET_PHOTOS_ENABLED=true"):
+        assert f"\n{line}\n" in limits, line
+        assert f"export {line.split('=')[0]}" not in text
+    prod = (repo_root / "scripts/deploy/gcp/prod.env").read_text(encoding="utf-8")
+    assert "\nLISTING_HEALTH_ENABLED=true\n" in prod
+    assert "\nSHEET_PHOTOS_ENABLED=true\n" in prod
+    example = (repo_root / ".env.example").read_text(encoding="utf-8")
+    assert "\nLISTING_HEALTH_ENABLED=off\n" in example
+    assert "\nSHEET_PHOTOS_ENABLED=false\n" in example
 
 
 def test_fuzz_script_google_on_against_the_stack_fake(repo_root: Path) -> None:
