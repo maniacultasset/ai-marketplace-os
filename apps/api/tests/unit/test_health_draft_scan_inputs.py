@@ -2,9 +2,9 @@
 Kuinn version (tenant-scoped; another listing's version is None), maps it through the draft
 builder, and computes the findings once from the rules report (as a seller check runs it) and
 the marketplace check (as V1 runs it, with or without a stored PTD). A rules load failure, no
-pinned template, no product family and a crashed check are each `no_data`, never a pass or a C05
-fail; no PTD with a clean check is C05 `no_data`, but its blocking items (a missing barcode) still
-fail; a
+product family and a crashed check are each `no_data` ("could not run"), never a pass or a C05
+fail; no PTD (or no pinned template) with a clean check is C05 `no_data` ("no schema"), but its
+blocking items (a missing barcode) still fail; a
 version whose content is not a listing raises `UnreadableDraftError`. A fake unit of work stands
 in for the database; the rules, PTD and check loaders are patched. The gate-vs-scan spy case
 waits for the creation-gate preload (M5-01)."""
@@ -226,13 +226,17 @@ async def test_rules_not_run_is_no_data_never_pass(
         assert _found(got)[check_id].result == "no_data", check_id
 
 
+NO_SCHEMA = "No product type schema is stored"
+NOT_RUN = "The marketplace check could not run"
+
+
 @pytest.mark.parametrize(
-    ("over", "uow_kw"),
+    ("over", "uow_kw", "text"),
     [
-        ({"schema": None}, {}),  # no PTD stored
-        ({}, {"template": None}),  # the version pinned no mapped template
-        ({}, {"family": None}),  # no product family
-        ({"check": None}, {}),  # no previewer for the marketplace
+        ({"schema": None}, {}, NO_SCHEMA),  # no PTD stored, a clean check
+        ({}, {"template": None}, NO_SCHEMA),  # no pinned template: the check runs with no PTD
+        ({}, {"family": None}, NOT_RUN),  # no product family
+        ({"check": None}, {}, NOT_RUN),  # no previewer for the marketplace
         (
             {
                 "check": ErrorReport(
@@ -242,17 +246,32 @@ async def test_rules_not_run_is_no_data_never_pass(
                 )
             },
             {},
+            NOT_RUN,
         ),  # the check itself crashed
     ],
 )
 async def test_schema_check_absent_or_crashed_is_c05_no_data(
-    patched: dict[str, Any], over: dict[str, Any], uow_kw: dict[str, Any]
+    patched: dict[str, Any], over: dict[str, Any], uow_kw: dict[str, Any], text: str
 ) -> None:
     patched.update(over)
     got = await draft_scan_inputs(_Uow(**uow_kw), LISTING, VERSION)  # type: ignore[arg-type]
     assert got is not None
     assert _found(got)["C05"].result == "no_data"
+    assert [e.text for e in _found(got)["C05"].evidence] == [text]  # the cause, review finding 5
     assert _found(got)["C03"].status == "pass"
+
+
+async def test_no_template_still_runs_the_check_and_a_barcode_fails(
+    patched: dict[str, Any],
+) -> None:
+    """Review finding 3: V1's `adapter_check` runs the check on a version that pinned no
+    template (no PTD), so the scan does too; a missing barcode then fails A08 and C05 here as it
+    blocks the draft in V1."""
+    patched["check"] = _report(_item(ErrorCode.IDENTIFIER_MISSING, "facts.identifier"))
+    got = await draft_scan_inputs(_Uow(template=None), LISTING, VERSION)  # type: ignore[arg-type]
+    assert got is not None and patched["check_schemas"] == [None]
+    found = _found(got)
+    assert found["A08"].status == "fail" and found["C05"].status == "fail"
 
 
 async def test_no_ptd_still_runs_the_marketplace_check_as_v1_does(

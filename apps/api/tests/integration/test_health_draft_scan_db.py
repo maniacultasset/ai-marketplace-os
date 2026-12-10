@@ -342,11 +342,20 @@ async def test_barcode_blocked_draft_scans_a08_failed_and_not_healthy(
     blocks on a missing barcode scans A08 and C05 failed, Compliance not clear and `overall` not
     healthy. Before the fix the scan skipped the marketplace check with no PTD, so A08 passed
     and the report read Compliance clear, overall healthy."""
+    from app.db.seed_templates import KURTA_PRODUCT_TYPE
+
     switch(monkeypatch)
-    ptds = gen_world.conn.execute(
-        "SELECT count(*) FROM product_type_definitions WHERE is_current"
+    # Prod has no KURTA PTD. The shared test database may hold one another test seeded
+    # (`ptd_support`), so the count is scoped to this product type and only shown in the assert messages: a missing
+    # barcode is a blocking IDENTIFIER_MISSING with or without a stored schema, so every assert
+    # below holds on both paths (the no-PTD path is pinned by the unit tests through the real
+    # `check_source`).
+    stored = gen_world.conn.execute(
+        "SELECT count(*) FROM product_type_definitions"
+        " WHERE is_current AND product_type = %s AND requirements = 'LISTING'",
+        [KURTA_PRODUCT_TYPE],
     ).fetchone()
-    assert ptds == (0,)  # the prod shape: the check runs with no stored schema
+    assert stored is not None
     made = await generated(gen_world, sku=await _no_barcode_product(gen_world))
     assert gen_world.listing(made.listing_id)["status"] == "blocked"
     v1 = gen_world.conn.execute(
@@ -361,8 +370,8 @@ async def test_barcode_blocked_draft_scans_a08_failed_and_not_healthy(
     row = _scan(gen_world, scan_id)
     assert row is not None and row["status"] == "succeeded"
     results = _results(gen_world, scan_id)
-    assert results["A08"] == ("score", "fail")
-    assert results["C05"] == ("score", "fail")
+    assert results["A08"] == ("score", "fail"), stored
+    assert results["C05"] == ("score", "fail"), stored
     report = row["report"]
     assert report["compliance_status"]["state"] != "clear"
     assert report["overall"] != "healthy"

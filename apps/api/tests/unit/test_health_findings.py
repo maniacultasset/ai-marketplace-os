@@ -177,8 +177,9 @@ def test_no_ptd_warnings_change_nothing() -> None:
     )
     rules = report(item(ErrorCode.VALUE_NOT_ALLOWED))
     got = draft_findings(rules, report(warn), defs=DEFS, schema_stored=False)
-    assert got == draft_findings(rules, None, defs=DEFS)
+    assert got == draft_findings(rules, report(), defs=DEFS, schema_stored=False)
     assert by_id(got)["C05"].result == "no_data" and by_id(got)["A01"].status == "pass"
+    assert by_id(got)["C05"].evidence[0].text == "No product type schema is stored"
     # with a PTD stored the same warning still warns, as before
     stored = by_id(draft_findings(rules, report(warn), defs=DEFS))
     assert stored["C05"].status == "warn" and stored["A01"].status == "warn"
@@ -196,6 +197,56 @@ def test_no_ptd_blocker_and_warning_keeps_only_the_blocker() -> None:
     assert got["A08"].status == "fail" and got["C05"].status == "fail"
     assert got["A01"].status == "pass"
     assert [e.field_path for e in got["C05"].evidence] == ["facts.identifier"]
+
+
+GATE = item(
+    ErrorCode.CATEGORY_NOT_MAPPED,
+    field="listing",
+    source=ErrorSource.SCHEMA,
+    message="Kuinn can draft this category now; sending it to Amazon opens soon.",
+)
+
+
+def test_no_ptd_category_gate_alone_is_c05_no_data() -> None:
+    """Review finding 1: with no PTD, `CATEGORY_NOT_MAPPED` (the bottomwear definition guard, or
+    no mapping at all) is Kuinn's own rollout gate, not a fault the seller can fix: it never
+    fails C05, and the C05 text says the category is not checked yet."""
+    got = by_id(draft_findings(report(), report(GATE), defs=DEFS, schema_stored=False))
+    assert got["C05"].result == "no_data" and got["C05"].score is None
+    assert got["C05"].evidence[0].text == (
+        "Kuinn does not check this category against the marketplace yet"
+    )
+    assert got["A08"].status == "pass"
+
+
+def test_no_ptd_category_gate_keeps_the_other_blockers() -> None:
+    found = draft_findings(report(), report(GATE, BARCODE), defs=DEFS, schema_stored=False)
+    got = by_id(found)
+    assert got["A08"].status == "fail" and got["C05"].status == "fail"
+    assert got["C05"].error_code is ErrorCode.IDENTIFIER_MISSING
+    assert all("opens soon" not in e.text for e in got["C05"].evidence)
+
+
+def test_with_a_ptd_stored_category_not_mapped_still_fails_c05() -> None:
+    """Unchanged: with a PTD stored the check is the schema check and its blocker counts."""
+    got = by_id(draft_findings(report(), report(GATE), defs=DEFS))
+    assert got["C05"].status == "fail"
+
+
+@pytest.mark.parametrize(
+    ("schema", "stored", "text"),
+    [
+        (None, True, "The marketplace check could not run"),
+        (None, False, "The marketplace check could not run"),
+        ((), False, "No product type schema is stored"),
+    ],
+)
+def test_c05_no_data_text_names_its_cause(schema: Any, stored: bool, text: str) -> None:
+    """Review finding 5: the C05 `no_data` text says why, not always "no schema"."""
+    schema_report = None if schema is None else report(*schema)
+    got = by_id(draft_findings(report(), schema_report, defs=DEFS, schema_stored=stored))
+    assert got["C05"].result == "no_data"
+    assert [e.text for e in got["C05"].evidence] == [text]
 
 
 @pytest.mark.parametrize(
