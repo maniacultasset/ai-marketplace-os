@@ -33,11 +33,10 @@
 #
 # Every subcommand describes before it creates, so a rerun is safe. Each gcloud command is printed
 # before it runs; --dry-run prints them and runs none (its only gcloud call is a local `--help`
-# probe for the worker-pool command, which never contacts Google Cloud). No secret value is
-# printed or passed as an argument: generated values go from openssl straight into
-# `gcloud secrets versions add --data-file=-`, the postgres password reaches Cloud SQL through a
-# 0600 temp flags file removed at once, and jobs read the secrets Cloud Run mounts or injects.
-# Bash 3.2 compatible (macOS).
+# probe for the worker-pool command, which never contacts Google Cloud). No secret value is printed
+# or passed as an argument: generated values go from openssl straight into `gcloud secrets versions
+# add --data-file=-`, the postgres password reaches Cloud SQL through a 0600 temp flags file removed
+# at once, and jobs read the secrets Cloud Run mounts or injects. Bash 3.2 compatible (macOS).
 set -euo pipefail
 
 HERE="$(cd "$(dirname "$0")" && pwd)"
@@ -2143,8 +2142,9 @@ cmd_images() {
 # gs://CHECKS_BUCKET/checks-<sha256 16>.json (content-addressed, so a rerun of the same file is
 # the same object), and CHECKS_JOB runs `python -m app.cli checks load --file=<mount>/<object>`
 # under the shell role as the ops identity, with ALEMBIC_DATABASE_URL only and the bucket mounted
-# read-only (Cloud Storage FUSE). The bucket and the ops identity's objectViewer on it are made on
-# the first run (described first, so a rerun is safe). The CLI validates the whole file before it
+# read-only (Cloud Storage FUSE). The bucket is described first and made on the first run; the ops
+# identity's objectViewer on it is re-applied on every run (idempotent). Prod needs --sha, so the
+# job runs the image prod runs, never HEAD's. The CLI validates the whole file before it
 # connects; a stored version with other content refuses the file and writes nothing; the same file
 # again is a no-op; the migrate job's seed load never demotes a higher version.
 cmd_checks() {
@@ -2168,12 +2168,16 @@ cmd_checks() {
     esac
   done
   [ -n "$file" ] || die "$usage_line"
+  # prod loads with the code prod runs: HEAD's image may not exist yet, or be newer than prod's schema
+  [ "$ENV_NAME" != "prod" ] || [ -n "$SHA" ] ||
+    die "checks load: prod needs --sha <the sha prod runs> (HEAD's image is not what prod runs)"
   { [ -f "$file" ] && [ -r "$file" ]; } || die "checks load: no such file: $file"
   python3 -c 'import json, sys; json.load(open(sys.argv[1], encoding="utf-8"))' "$file" 2>/dev/null ||
     die "checks load: $file is not a JSON file"
   digest="$(openssl dgst -sha256 -r <"$file" | cut -c1-16)"
   object="checks-$digest.json"
   image="$(image_ref)"
+  say "checks load: image $image (sha $(git_sha)), object $object"
   ensure_bucket "$CHECKS_BUCKET"
   retry gc storage buckets add-iam-policy-binding "gs://$CHECKS_BUCKET" \
     --member="serviceAccount:$(sa_email "$SA_OPS")" --role=roles/storage.objectViewer --format=none
@@ -2188,6 +2192,7 @@ cmd_checks() {
     --add-volume-mount="volume=checks,mount-path=$CHECKS_MOUNT" \
     --args="^|^-m|app.cli|checks|load|--file=$CHECKS_MOUNT/$object" \
     --tasks=1 --max-retries=0 --task-timeout=300s --cpu=1 --memory=512Mi --labels="$LABELS"
+  say "checks load: if the first run fails at the checks volume mount, the new objectViewer grant is still propagating; rerun the same command (same object, the load is idempotent)"
   run_job "$CHECKS_JOB"
   say "checks load done ($object). Its log line reads checks load: ok (N inserted, M unchanged, P promoted):"
   job_logs_hint "$CHECKS_JOB"

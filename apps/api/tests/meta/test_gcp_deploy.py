@@ -174,7 +174,7 @@ def test_deploy_script_parses_and_fails_fast(repo_root: Path) -> None:
     assert os.access(script, os.X_OK)
     lines = script.read_text(encoding="utf-8").splitlines()
     assert lines[0] == "#!/usr/bin/env bash"
-    assert "set -euo pipefail" in lines[:45]
+    assert "set -euo pipefail" in lines[:40]
     result = subprocess.run(
         ["bash", "-n", str(script)], capture_output=True, text=True, check=False
     )
@@ -2847,6 +2847,33 @@ def test_checks_load_refuses_bad_flags_before_any_gcloud_write(
     result = _run_fail(toolkit, tmp_path, "prod", "checks", *args, "--dry-run", "--sha", SHA)
     assert "checks" in result.stderr
     assert "+ gcloud" not in result.stdout + result.stderr
+
+
+def test_checks_load_refuses_prod_without_sha_before_any_gcloud_call(
+    toolkit: Path, tmp_path: Path, repo_root: Path
+) -> None:
+    """Prod loads with the image prod runs: without --sha HEAD's image may not exist or be newer."""
+    file = _checks_file(tmp_path, repo_root)
+    result = _run_fail(
+        toolkit, tmp_path, "prod", "checks", "load", "--file", str(file), "--dry-run"
+    )
+    assert "prod needs --sha" in result.stderr
+    assert "+ gcloud" not in result.stdout + result.stderr
+
+
+def test_checks_load_prints_the_image_it_runs_and_the_rerun_hint(
+    toolkit: Path, tmp_path: Path, repo_root: Path
+) -> None:
+    file = _checks_file(tmp_path, repo_root)
+    out = _run(
+        toolkit, tmp_path, "prod", "checks", "load", "--file", str(file), "--dry-run", "--sha", SHA
+    ).stdout
+    image_line = next(line for line in out.splitlines() if "checks load: image " in line)
+    assert f"backend:sha-{SHA}" in image_line and f"(sha {SHA})" in image_line
+    # the image line comes before any write
+    assert out.index(image_line) < out.index("storage buckets create")
+    hint = out.index("rerun the same command")
+    assert hint < out.index("gcloud run jobs execute aimos-checks-load")
 
 
 def test_checks_load_job_runs_a_real_cli_command(
