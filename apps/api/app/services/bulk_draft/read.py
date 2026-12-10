@@ -13,7 +13,7 @@ row), None for a batch with no rows (made before per-row state: its job counts s
 thing: when rows are `drafting` while nothing of the batch is live (no driver, no generation
 queued, waiting or running), those rows' hooks did not settle them (a failed hook, an older
 image), so it settles them from `job_runs` first (`ledger.reconcile`, one capped pass in its own
-transaction; design V2-0046 rollback step 3) and reads again. A failed repair is logged and the
+transaction; DATABASE.md Appendix C, "Rollback") and reads again. A failed repair is logged and the
 read answers as it stands.
 `failed_page` and `failed_csv` are the failed-rows report (`batches_failed_items`, and its CSV
 download): each failed row with its SKU, reason, next step, tries and cost, in position order.

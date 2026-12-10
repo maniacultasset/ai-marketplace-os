@@ -2614,7 +2614,7 @@ whole transaction and keeps only the wider index, which the three-kind queries s
 
 ## Appendix C. V2 Week 1 v1.1 — revision `0046_v2_week1_v11`
 
-One expand-only revision, as migrator (design `docs/plans/V2-0046-DESIGN.md`, narrowed: no
+One expand-only revision, as migrator (this appendix is the committed design record; narrowed: no
 `fix_failed` listing event or worker restore, and loose bounds on points the tech lead has not
 confirmed). CHECK constraints live only in `apps/api/alembic/sql/0046/` and the phase
 A lists of the revision. No table is scanned while ACCESS EXCLUSIVE is held, and no existing

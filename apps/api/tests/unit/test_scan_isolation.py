@@ -1,4 +1,4 @@
-"""V2 Week 1 item 7 (DOC 2.9 capacity, M4-02; V2-0046-DESIGN section 6): scans never touch a
+"""V2 Week 1 item 7 (DOC 2.9 capacity, M4-02): scans never touch a
 brand's drafting capacity.
 
 - Budget split: the drafting sums (`tenant_state`) leave every scan out (no `health_scan`

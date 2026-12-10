@@ -10,6 +10,8 @@ import pytest
 
 _CITATION = re.compile(
     r"DEVIATIONS\.md|CODE-PLAN\.md|REPORT\.md|LOOP\.md|docs/plans/[A-Za-z0-9_.-]+/"
+    # the local-only V2 design notes (docs/plans/V2-*.md); DATABASE.md appendices hold the record
+    r"|V2-\d{4}-DESIGN|docs/plans/V2-"
 )
 _ROOTS = ("apps", "packages", "scripts/ci", ".github")
 
@@ -40,6 +42,8 @@ def local_only_citations(root: Path, exclude: Path) -> list[str]:
         "see REPORT.md",
         "see LOOP.md",
         "see docs/plans/s1/",
+        "design V2-0046-DESIGN section 6",
+        "see docs/plans/V2-DECISIONS.md",
     ],
 )
 def test_detector_flags_seeded_mentions(tmp_path: Path, form: str) -> None:

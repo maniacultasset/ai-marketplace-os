@@ -1,4 +1,4 @@
-"""V2 Week 1 item 7 (DOC 2.9 capacity, M4-02; V2-0046-DESIGN section 6), as app_rw: scans and
+"""V2 Week 1 item 7 (DOC 2.9 capacity, M4-02), as app_rw: scans and
 drafting have separate budgets, separate rate buckets and separate worker slots.
 
 - A scan does not consume drafting budget: a `health_scan` reservation and the runs of a
