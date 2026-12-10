@@ -166,6 +166,8 @@ def test_upgrade_downgrade_upgrade(alembic_env: MakeConfig, scratch_db: ScratchD
     command.upgrade(cfg, REVISION)
     with psycopg.connect(scratch_db.libpq, autocommit=True) as conn:
         assert _shape(conn) == after
+    # `alembic check` compares at head; 0049 sits on top and changes no column, table or index
+    command.upgrade(cfg, "head")
     command.check(cfg)  # the ORM mirrors every 0046 column, table, key and index
 
 
