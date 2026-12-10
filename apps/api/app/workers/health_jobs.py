@@ -8,6 +8,10 @@
   1. replay: the scan's row already exists -> the same outcome, nothing written;
   2. switch: Listing Health off for the job's tenant (`v2_feature_on`) -> `unavailable`, no
      reservation, no seam call;
+  2b. fresh read (P0-3, `scan_refresh`): a `manual` or `bulk` scan of a snapshot of a published
+     Kuinn listing (no `fix_id`) reads the live listing through `read_snapshot` outside any
+     transaction, records it (origin `scan_refresh`, the D5 write rule) and scans the SKU's
+     newest row; a failed read keeps the stored row (one `health_scan.snapshot_read` line);
   3. target: a snapshot loads through `inputs.snapshot_scan_inputs` (its rules view, schema
      items and findings), a draft version through `inputs.draft_scan_inputs` (its rules report
      and PTD check); gone -> `failed` `NOT_FOUND` (no row when the FK refuses it); a version
@@ -80,6 +84,7 @@ from app.workers import health_seam
 from app.workers.errors import JobFailed, system_report
 from app.workers.policy import POLICIES
 from app.workers.registry import JobContext, Outcome, Persist
+from app.workers.scan_refresh import plan_refresh, refresh_snapshot
 
 log = get_logger(__name__)
 
@@ -297,6 +302,18 @@ async def _run_health_scan(ctx: JobContext) -> Outcome:
         if not v2_feature_on(FLAG, ctx.tenant_id, settings):
             log.info("health_scan.unavailable", scan_id=str(scan_id), cause="switch")
             return _settled(target, UNAVAILABLE)
+        # 2b. P0-3: a published Kuinn listing's snapshot scan reads the live listing first
+        plan = (
+            None
+            if snapshot is None or ctx.payload.get("fix_id") is not None
+            else await plan_refresh(uow, snapshot, reason=reason)
+        )
+    if plan is not None:  # the read runs outside any transaction, then writes in its own
+        refreshed = await refresh_snapshot(ctx.tenant_id, scan_id, plan)
+        if refreshed.snapshot_id != snapshot:
+            snapshot = refreshed.snapshot_id
+            target = dataclasses.replace(target, snapshot_id=snapshot)
+    async with tenant_uow(ctx.tenant_id) as uow:
         # 3. the target
         inputs: ScanInputs | None
         if snapshot is not None:
