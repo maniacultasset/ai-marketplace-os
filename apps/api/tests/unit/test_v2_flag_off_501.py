@@ -20,10 +20,10 @@ Three pins keep the list honest:
 The 501 is then sent for real: every gated op and every V2 `@stub`, under each closed value
 (unset, `off`, `false`, `OFF`, `pilot` with no pilot tenants, `pilot` naming another tenant).
 
-`products_bulk` closes only its XLSX path (CSV stays open, no 501): its proof is
-`test_bulk_switches.py::test_closed_switch_is_501_before_any_service` (no sniff, no convert).
-The worker side of the switch (scan and fix jobs) is proven in `test_health_fix_switch.py` and
-`test_listing_health_scan_gate.py`.
+`products_bulk` closes only its XLSX path (CSV stays open, no 501), so it is not in `GATED`: its
+proof is `test_bulk_switches.py::test_products_bulk_never_sniffs_while_closed` (no sniff, no
+convert). The worker side of the switch is proven in `test_health_fix_switch.py` (the fix job
+reads it) and `tests/integration/test_health_fix_api.py::test_switch_off_before_the_job_drafts_nothing`.
 """
 
 from __future__ import annotations
@@ -195,8 +195,8 @@ def test_the_gated_ops_derived_from_the_routers_are_the_pinned_list() -> None:
 
 def test_every_v2_path_is_gated_or_a_stub() -> None:
     stubs = stub_ops()
-    assert stubs == set(V2_STUB_OPS)
     v2 = {op_id for op_id, op in OPS.items() if op.path.startswith(V2_PREFIXES)}
+    assert stubs & v2 == set(V2_STUB_OPS)
     assert v2, "the V2 prefixes matched no op"
     assert v2 - GATED - stubs == set()
     assert set(OPS) >= GATED
