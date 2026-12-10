@@ -128,9 +128,12 @@ def world(monkeypatch: pytest.MonkeyPatch, frozen_pipeline: None) -> _World:
     async def sku(*_a: Any, **_k: Any) -> None:
         return None
 
+    async def no_refresh(*_a: Any, **_k: Any) -> None:
+        return None  # no fresh read planned: today's path
+
     monkeypatch.setattr(health_jobs, "_mirror_target", no_mirror)
     monkeypatch.setattr(health_jobs, "scan_sku", sku)
-    monkeypatch.setattr(health_jobs, "plan_refresh", sku)  # P0-3's fresh read: its own tests
+    monkeypatch.setattr(health_jobs, "plan_refresh", no_refresh)  # P0-3's fresh read: its own tests
     monkeypatch.setattr(
         pipeline_deps,
         "health_credentials",
