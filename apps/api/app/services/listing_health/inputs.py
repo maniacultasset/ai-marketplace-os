@@ -28,9 +28,9 @@ category and its current definitions, the rules report as a seller check runs it
 (`listings.rules_check`: the seller's facts over the content, the product's photo rejections; None
 when the rules cannot load) and the marketplace check exactly as V1 runs it before approval
 (`adapter_check.check_source`, with the stored PTD when there is one and without it otherwise, so
-a draft V1 blocks on a missing barcode fails A08 and C05 here too; None when there is no product
-family or the check cannot run). A version whose content is not a listing raises
-`UnreadableDraftError`.
+a draft V1 blocks on a missing barcode fails A08 and C05 here too; None when the version pinned no
+template, there is no product family or the check cannot run). A version whose content is not a
+listing raises `UnreadableDraftError`.
 """
 
 from __future__ import annotations
@@ -290,19 +290,20 @@ async def draft_scan_inputs(
 async def _draft_market_report(
     uow: TenantUnitOfWork, source: PreviewSource
 ) -> tuple[ErrorReport | None, bool]:
-    """The marketplace check of the version (`adapter_check`'s reads: the stored PTD of a pinned
-    template when there is one, else none) and whether a PTD was stored. The report is None when
-    the product has no family or the check itself failed (its `INTERNAL_ERROR` report is never a
-    C05 fail). No PTD does not skip the check: its mapping rules (barcode, price, required
-    attributes) are what V1 blocks a draft on."""
-    schema = parent_schema = None
-    if source.template is not None:
-        schema, parent_schema = await current_schemas(
-            uow,
-            marketplace=source.marketplace,
-            product_type=source.template.product_type,
-            with_parent=source.product.variation_theme is not None,
-        )
+    """The marketplace check of the version (`adapter_check`'s reads: the pinned template's
+    stored PTD when there is one) and whether a PTD was stored. The report is None when the
+    version pinned no template, the product has no family or the check itself failed (its
+    `INTERNAL_ERROR` report is never a C05 fail). No PTD does not skip the check: its mapping
+    rules (barcode, price, required attributes) are what V1 blocks a draft on, and
+    `draft_findings` counts only their blocking items then."""
+    if source.template is None:
+        return None, False
+    schema, parent_schema = await current_schemas(
+        uow,
+        marketplace=source.marketplace,
+        product_type=source.template.product_type,
+        with_parent=source.product.variation_theme is not None,
+    )
     stored = schema is not None
     family = await uow.product_facts.resolve_family(source.product.id)
     if family is None:

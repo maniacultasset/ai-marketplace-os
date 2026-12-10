@@ -287,3 +287,31 @@ async def test_product_that_no_longer_resolves_fails_closed() -> None:
     report = await check.adapter_check(uow, uuid.uuid4())
     assert report is not None and report.status == "failed"
     assert report.errors[0].error_code is ErrorCode.INTERNAL_ERROR
+
+
+def test_no_ptd_missing_barcode_fails_a08_and_c05_in_the_draft_findings() -> None:
+    """P0-1 (W1 prod audit): with no stored PTD the real check still finds what V1 blocks a draft
+    on, and the draft scan's findings fail A08 and C05 on it; the same draft with its barcode
+    gets the findings it got before the scan ran the check with no PTD."""
+    from app.services.listing_health.findings import draft_findings
+
+    defs = {"A01", "A03", "A08", "C01", "C02", "C03", "C04", "C05"}
+    rules = ErrorReport(status="passed", errors=[])
+    source = _source()
+    main, children = _family(source)
+    bare = main.model_copy(update={"identifier": Identifier()})
+    blocked = check.check_source(source, (bare, children), None)
+    assert blocked is not None and blocked.status == "failed"
+    assert {(i.field, i.error_code) for i in blocked.errors if i.severity is Severity.ERROR} == {
+        ("facts.identifier", ErrorCode.IDENTIFIER_MISSING)
+    }
+    got = {
+        f.check_id: f
+        for f in draft_findings(rules, blocked, defs=defs, schema_stored=False).findings
+    }
+    assert (got["A08"].status, got["C05"].status, got["C03"].status) == ("fail", "fail", "pass")
+    clean = check.check_source(source, (main, children), None)
+    assert clean is not None and clean.status == "passed"
+    assert draft_findings(rules, clean, defs=defs, schema_stored=False) == draft_findings(
+        rules, None, defs=defs
+    )

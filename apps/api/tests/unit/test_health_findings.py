@@ -166,15 +166,36 @@ def test_no_ptd_clean_check_is_c05_no_data_never_a_schema_pass() -> None:
     assert got["A08"].status == "pass"  # the mapping check did look for a barcode
 
 
-def test_no_ptd_warning_only_warns_c05() -> None:
+def test_no_ptd_warnings_change_nothing() -> None:
+    """With no PTD only blocking items count: a draft V1 does not block (a missing package is a
+    warning) gets the very findings it got before the check ran with no PTD."""
     warn = item(
         ErrorCode.MISSING_ATTRIBUTE,
         field="facts.package_weight",
         severity=Severity.WARNING,
         source=ErrorSource.SCHEMA,
     )
-    got = by_id(draft_findings(report(), report(warn), defs=DEFS, schema_stored=False))
-    assert got["C05"].status == "warn" and got["A01"].status == "warn"
+    rules = report(item(ErrorCode.VALUE_NOT_ALLOWED))
+    got = draft_findings(rules, report(warn), defs=DEFS, schema_stored=False)
+    assert got == draft_findings(rules, None, defs=DEFS)
+    assert by_id(got)["C05"].result == "no_data" and by_id(got)["A01"].status == "pass"
+    # with a PTD stored the same warning still warns, as before
+    stored = by_id(draft_findings(rules, report(warn), defs=DEFS))
+    assert stored["C05"].status == "warn" and stored["A01"].status == "warn"
+
+
+def test_no_ptd_blocker_and_warning_keeps_only_the_blocker() -> None:
+    warn = item(
+        ErrorCode.MISSING_ATTRIBUTE,
+        field="facts.package_weight",
+        severity=Severity.WARNING,
+        source=ErrorSource.SCHEMA,
+    )
+    found = draft_findings(report(), report(warn, BARCODE), defs=DEFS, schema_stored=False)
+    got = by_id(found)
+    assert got["A08"].status == "fail" and got["C05"].status == "fail"
+    assert got["A01"].status == "pass"
+    assert [e.field_path for e in got["C05"].evidence] == ["facts.identifier"]
 
 
 @pytest.mark.parametrize(
