@@ -91,12 +91,13 @@ def test_new_values_are_written_and_others_still_refused(db: Conn) -> None:
     f.health_scan(
         db, tenant, band="insufficient_data", compliance_state="unknown", compliance_coverage="0"
     )
-    f.listing_snapshot(db, tenant, f.marketplace_account(db, tenant), origin="scan_refresh")
+    account = f.marketplace_account(db, tenant)  # one live account per tenant and marketplace
+    f.listing_snapshot(db, tenant, account, origin="scan_refresh")
     with pytest.raises(psycopg.errors.CheckViolation) as refused, db.transaction():
         f.health_scan(db, tenant, band="not_enough_data")
     assert refused.value.diag.constraint_name == "ck_health_scans_band"
     with pytest.raises(psycopg.errors.CheckViolation) as refused, db.transaction():
-        f.listing_snapshot(db, tenant, f.marketplace_account(db, tenant), origin="refresh")
+        f.listing_snapshot(db, tenant, account, origin="refresh")
     assert refused.value.diag.constraint_name == "ck_listing_snapshots_origin"
 
 
