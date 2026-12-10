@@ -2,7 +2,7 @@
 # APP_ROLE is the only knob. Cloud Run sets $PORT; every role execs, so PID 1 receives SIGTERM
 # directly and in-flight work drains instead of being killed. `migrate` is the Cloud Run job's
 # role (max-retries 0, never at container start); `seed` loads the local demo data and refuses
-# any APP_ENV but local before connecting (S9). `worker` runs both queues in one process with no
+# any APP_ENV but local before connecting (S9). `worker` runs every queue in one process with no
 # port and no health server (a Cloud Run worker pool needs no $PORT; CANON.md row 25).
 set -eu
 
@@ -17,7 +17,7 @@ case "$ROLE" in
     exec uvicorn app.main:app --host 0.0.0.0 --port "${PORT:-8080}" --proxy-headers --forwarded-allow-ips='*' --no-access-log --no-server-header
     ;;
   worker)
-    # procrastinate on queues default and publish (S13); SIGTERM drains within 10 s.
+    # procrastinate on queues default, publish, scan and periodic (S13, V2); SIGTERM drains within 10 s.
     export APP_NAME="${APP_NAME:-marketplace-os-worker}"
     export OTEL_SERVICE_NAME="${OTEL_SERVICE_NAME:-marketplace-os-worker}"
     exec python -m app.workers.main

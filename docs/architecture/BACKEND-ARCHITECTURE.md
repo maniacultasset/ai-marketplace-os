@@ -237,7 +237,7 @@ flowchart TB
 Everything drawn grey, blue or yellow runs in Google Cloud, region asia-south1. Left out of the drawing to keep it readable: the API also exchanges OAuth codes with Amazon and
 Flipkart when a brand connects (journey §3.2), hands out signed Cloud Storage URLs, reads Secret
 Manager values the same way the workers do, and sends its own logs and traces. The worker pool runs
-both queues in one process; the AI pipeline is a library inside it, not a separate service.
+its four queues (`default`, `publish`, `scan`, `periodic`) in one process; the AI pipeline is a library inside it, not a separate service.
 Colours follow the legend in §1.2.
 
 ### 2.5 Key details
@@ -2321,7 +2321,7 @@ flowchart TB
   WEB["Next.js web app - FE team"]:::fe
   LB["Global external Application Load Balancer - api.APEX"]:::gcp
   API["Cloud Run service - API, one uvicorn, min 1 max 3"]:::backend
-  WP["Cloud Run worker pool - queues default and publish"]:::backend
+  WP["Cloud Run worker pool - queues default, publish, scan and periodic"]:::backend
   SQL[("Cloud SQL PostgreSQL 17 Enterprise - zonal, PITR 7 days")]:::data
   GCS[("Cloud Storage - images and CSVs")]:::data
   LLM["OpenAI"]:::external

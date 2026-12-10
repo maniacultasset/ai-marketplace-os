@@ -65,7 +65,7 @@ flowchart TB
   FE["apps/web - Next.js"]
   subgraph RT["GCP Cloud Run asia-south1 - API service + worker pool, ADR-0001"]
     API["API service - FastAPI /api/v1 - role app_rw"]
-    W["Worker pool - queues default and publish, separate concurrency - role app_rw"]
+    W["Worker pool - queues default, publish, scan and periodic, separate concurrency - role app_rw"]
     MJ["Cloud Run job - Alembic, purge, prune, dictionary and template loads as migrator"]
     subgraph AIP["packages/pipeline, inside the worker"]
       AI["run_listing_pipeline - NO DB session, NO credentials"]

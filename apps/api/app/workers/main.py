@@ -1,7 +1,8 @@
 """The worker process (`APP_ROLE=worker`; `python -m app.workers.main`).
 
-One process, three procrastinate workers (queues `default`, `publish` and `periodic`, each with
-its own concurrency, ADR-0001:32) on one queue pool, LISTEN/NOTIFY on. No health server and no port
+One process, four procrastinate workers (queues `default`, `publish`, `scan` and `periodic`, each
+with its own concurrency, ADR-0001:32; `QUEUE_CONCURRENCY` in `app/workers/settings.py`) on one
+queue pool, LISTEN/NOTIFY on. No health server and no port
 (a Cloud Run worker pool needs none, CANON.md row 25; liveness is the heartbeat plus the
 reaper). Logging and Sentry start exactly as the API's do (S11: locals off, no PII, the
 redacting `before_send`). SIGTERM or SIGINT stops every worker: running jobs get `GRACE_S`, are
