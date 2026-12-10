@@ -557,12 +557,17 @@ class HealthReport(_HealthModel):
             raise ValueError("compliance_status.state is blocked exactly when a C gate fails")
         if self.compliance_status.state == "unknown" and self.compliance_status.score is not None:
             raise ValueError("compliance_status.state is unknown only when no C check is scored")
+        worse = overall_band(quality.band, self.compliance_status.state)
         if self.overall == INSUFFICIENT_DATA:
-            # "Not enough data" never hides a verified blocker; the coverage threshold is the
-            # engine's (TL 2.4), so the contract does not copy it.
+            # "Not enough data" never hides a verified blocker or a measured problem: it replaces
+            # only a result with no content score behind it, or one that would read Healthy. The
+            # coverage threshold is the engine's (TL 2.4), so the contract does not copy it, and
+            # it never requires the value (an engine that does not emit it stays valid).
             if self.hard_gates:
                 raise ValueError("overall is insufficient_data only when no hard gate fails")
-        elif self.overall != overall_band(quality.band, self.compliance_status.state):
+            if quality.score is not None and worse != "healthy":
+                raise ValueError(f"overall is insufficient_data but the measured result is {worse}")
+        elif self.overall != worse:
             raise ValueError("overall is the worse of the content band and the compliance state")
 
 
