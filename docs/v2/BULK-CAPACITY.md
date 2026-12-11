@@ -150,14 +150,14 @@ The 10 Dec run used a local stack (stub pipeline, hash embedder, no model key) a
 rows. A local worker launcher, not repo code, added the same faults as the CI test: a
 `listing_generate` for one marked row (row 137) raised `GENERATION_FAILED`, and the driver slept
 before chunk 2 so the worker could be killed between chunks. The worker was killed inside chunk 2
-and restarted 20 s later. The driver's lease was then set to expire at once, which only skips the
-30-minute wait; the reaper requeued the driver, and attempt 2 sent just the 100 rows still
-`queued`.
+and restarted 21 s later (killed 10:24:29Z, restarted 10:24:50Z). The driver's lease was then
+set to expire at once, which only skips the 30-minute wait; the reaper requeued the driver, and
+attempt 2 sent just the 100 rows still `queued`.
 
 | Measure | Value |
 |---|---|
 | Date, stack | 10 Dec 2026, local stack, stub pipeline |
-| Outcome | `partial`: 199 drafted, 1 failed, 0 queued, 0 drafting, 0 skipped. Batch end 105.9 s after the draft call |
+| Outcome | `partial`: 199 drafted, 1 failed, 0 queued, 0 drafting, 0 skipped. Batch end 105.9 s after the draft call. Of the 199 drafts, 166 read `validated` and 33 `blocked`; the 33 come from the test data (colour "Jet Black" not allowed for the template, fake image URLs), not from the run |
 | Failed row reason / next step | "Kuinn could not write a listing from this product's data." / "Check the product's facts and photos, then retry it." (`GENERATION_FAILED`, `retryable` false, attempts 1, cost 0; the one row in `GET /batches/{batch_id}/failed-items`) |
 | Driver | `partial` on attempt 2 of 3, `sent 200, not_sent 0, progress_pct 100`. This exercised the driver's resume path, which the 9 Dec kill did not |
 | Exactly once | 199 generations succeeded for 199 distinct listings (200 jobs, 0 dead letters); every `batch_items` row at attempts 1; 199 `listing_versions` rows |
