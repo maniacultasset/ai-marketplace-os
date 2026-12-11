@@ -94,6 +94,31 @@ async def test_iso_request_scans_with_another_tenants_ids_is_404(
     assert found == (0,)
 
 
+async def test_iso_refresh_target_never_crosses_tenants(
+    iso_settings: None, two: tuple[TenantSeed, TenantSeed, dict[str, Any]], admin_conn: Conn
+) -> None:
+    """W1 audit P0-3 (the staff snapshot refresh): A's published listing resolves to its own
+    latest snapshot under A; under B the same listing id is 404, like a missing one."""
+    from app.core.errors import NotFoundError
+    from app.repositories.uow import tenant_uow
+    from app.services.listing_health.scans import ScanTargetIn, refresh_target
+
+    a, b, rows = two
+    with admin_conn.transaction():
+        admin_conn.execute("SET LOCAL session_replication_role = replica")
+        admin_conn.execute(
+            "UPDATE listings SET status = 'published', current_version_id = %s,"
+            " published_version_id = %s, first_published_at = now(), last_published_at = now(),"
+            " marketplace_state = 'processing' WHERE id = %s",
+            [a.version_id, a.version_id, a.listing_id],
+        )
+    async with tenant_uow(a.tenant_id) as uow:
+        assert await refresh_target(uow, a.listing_id) == ScanTargetIn(snapshot_id=rows["snapshot"])
+    with pytest.raises(NotFoundError):
+        async with tenant_uow(b.tenant_id) as uow:
+            await refresh_target(uow, a.listing_id)
+
+
 async def test_iso_mirror_for_another_tenants_listing_is_refused(
     iso_settings: None, two: tuple[TenantSeed, TenantSeed, dict[str, Any]], admin_conn: Conn
 ) -> None:

@@ -1977,6 +1977,19 @@ SUCCESS_EXAMPLES: Final[Mapping[str, Any]] = MappingProxyType(
                 }
             ]
         },
+        "listing_health_listings_refresh_snapshot": {
+            **_SCAN_SUMMARY,
+            "status": "queued",
+            "reason": "manual",
+            "score": None,
+            "band": None,
+            "coverage": None,
+            "confidence": None,
+            "checks_version": None,
+            "engine_version": None,
+            "created_at": T0,
+            "finished_at": None,
+        },
         "listing_health_scans_list": {
             "data": [
                 _SCAN_SUMMARY,

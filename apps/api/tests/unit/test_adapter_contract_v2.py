@@ -23,7 +23,9 @@ from app.adapters.base import (
     retry_after_s,
     throttle_wait,
 )
-from tests.adapters.amazon_support import FakeTokens, FixedRng, spapi_client
+from app.adapters.snapshots import field_digests
+from app.services.listing_snapshots import content_digest
+from tests.adapters.amazon_support import SELLER, FakeTokens, FixedRng, spapi_client
 from tests.adapters.flipkart_support import flipkart_client
 from tests.support.fake_marketplace import build_fake
 
@@ -335,3 +337,113 @@ async def test_read_snapshot_and_the_status_sync_read_agree() -> None:
     via_contract = await adapter.read_snapshot(sku)
     via_sync = await adapter.get_listing(sku, with_snapshot=True)
     assert via_contract.snapshot == via_sync.snapshot
+
+
+# ---- pagination through read_snapshot (M2-02 done-when, DOC:621) ----
+#
+# `read_snapshot` is getListingsItem: one SKU, one GET, no pages. The paged listings call
+# (searchListingsItems, 20 per page, `nextToken` sent back as `pageToken`) is the Week 2 catalog
+# import's (docs/v2/SP-API-ROLES.md). These tests pin the two halves of that seam: a listing
+# reply that carries a `nextToken` is never followed by the snapshot read, and every element of
+# a multi-page searchListingsItems reply reads as the same snapshot, with the same digests, as
+# `read_snapshot` of its SKU, so the import can store pages without a second read per SKU.
+
+
+class _PagedListings(httpx.AsyncBaseTransport):
+    """The fake marketplace, plus a searchListingsItems double over the fake's stored items:
+    `GET /listings/2021-08-01/items/{seller}` pages them `page_size` at a time, `nextToken`
+    answered as `pageToken`. `tag_gets` adds a `pagination.nextToken` to every getListingsItem
+    reply (a shape the snapshot read must not follow)."""
+
+    def __init__(self, app: Any, *, page_size: int = 2) -> None:
+        self._inner = httpx.ASGITransport(app)
+        self.page_size = page_size
+        self.items: list[dict[str, Any]] = []
+        self.tag_gets = False
+        self.tagged = 0
+        self.seen: list[httpx.Request] = []
+
+    async def handle_async_request(self, request: httpx.Request) -> httpx.Response:
+        self.seen.append(request)
+        parts = request.url.path.strip("/").split("/")
+        if request.method == "GET" and parts[:3] == ["listings", "2021-08-01", "items"]:
+            if len(parts) == 4:  # searchListingsItems: no SKU segment
+                return self._page(request)
+            reply = await self._inner.handle_async_request(request)
+            if not self.tag_gets or reply.status_code != 200:
+                return reply
+            await reply.aread()
+            body = reply.json()
+            body["pagination"] = {"nextToken": "never-followed"}
+            self.tagged += 1
+            return httpx.Response(200, json=body)
+        return await self._inner.handle_async_request(request)
+
+    def _page(self, request: httpx.Request) -> httpx.Response:
+        token = request.url.params.get("pageToken")
+        start = 0 if token is None else int(token.removeprefix("p"))
+        chunk = self.items[start : start + self.page_size]
+        body: dict[str, Any] = {"numberOfResults": len(self.items), "items": chunk}
+        if start + self.page_size < len(self.items):
+            body["pagination"] = {"nextToken": f"p{start + self.page_size}"}
+        return httpx.Response(200, json=body)
+
+
+async def _paged_world(skus: list[str]) -> tuple[Any, _PagedListings]:
+    from tests.adapters.amazon_support import amazon_adapter
+
+    from .test_amazon_adapter import _five
+
+    app = build_fake()
+    transport = _PagedListings(app)
+    adapter = amazon_adapter(app, transport=transport, rng=FixedRng(0.25))
+    for sku in skus:
+        await adapter.create_listing(_five(sku=sku))
+        app.state.fake.spapi_offer[sku] = "499.00"
+    for sku in skus:  # the search's items[] elements: the same shape as one listing's body
+        reply = await adapter._client.get(sku, offers=True)
+        assert reply.status == 200
+        transport.items.append(reply.json)
+    transport.seen.clear()
+    adapter._client._limiter.calls.clear()
+    return adapter, transport
+
+
+async def test_read_snapshot_never_follows_a_next_token() -> None:
+    adapter, transport = await _paged_world(["SKU-PAGE-1"])
+    transport.tag_gets = True
+    got = await adapter.read_snapshot("SKU-PAGE-1")
+    assert got.outcome == "read" and got.snapshot is not None
+    assert got.snapshot.seller_sku == "SKU-PAGE-1"
+    assert transport.tagged == 1  # the reply did carry a token
+    assert len(transport.seen) == 1  # one getListingsItem, no second page
+    assert "pageToken" not in str(transport.seen[0].url)
+    assert adapter._client._limiter.calls == ["get"]
+
+
+async def test_every_listings_page_item_reads_as_its_read_snapshot() -> None:
+    skus = [f"SKU-PAGE-{n}" for n in range(1, 6)]
+    adapter, transport = await _paged_world(skus)
+    elements: list[dict[str, Any]] = []
+    token: str | None = None
+    async with httpx.AsyncClient(transport=transport, base_url="http://fake.test") as http:
+        while True:
+            params = {"marketplaceIds": "A21TJRUUN4KGV", "pageSize": "2"}
+            if token is not None:
+                params["pageToken"] = token
+            page = (await http.get(f"/listings/2021-08-01/items/{SELLER}", params=params)).json()
+            elements += page["items"]
+            token = (page.get("pagination") or {}).get("nextToken")
+            if token is None:
+                break
+    pages = [r.url.params.get("pageToken") for r in transport.seen]
+    assert pages == [None, "p2", "p4"]  # 5 items, 2 per page: three pages, each token followed
+    assert [e["sku"] for e in elements] == skus  # nothing lost or repeated across pages
+    for element in elements:
+        from_page = adapter._snapshot(element, None)
+        assert from_page is not None
+        got = await adapter.read_snapshot(element["sku"])
+        assert got.outcome == "read"
+        assert from_page == got.snapshot
+        assert field_digests(from_page) == got.field_digests
+        assert content_digest(from_page) == content_digest(got.snapshot)

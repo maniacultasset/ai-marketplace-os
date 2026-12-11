@@ -121,6 +121,7 @@ from app.api.v1.schemas.listing_health import (
     HealthScanBatchOut,
     HealthScanOut,
     HealthScanPage,
+    HealthScanSummaryOut,
     ListingSnapshotPage,
 )
 from app.api.v1.schemas.listings import (
@@ -1211,6 +1212,15 @@ _ROWS: Final[tuple[Operation, ...]] = (
               "Send a bulk draft run's failed rows again, and only those", "w1-bulk",
               path_id="batch_id", idempotency=True, conflict_code=E.INVALID_STATUS_TRANSITION,
               action=A.LISTING_GENERATE, extra_codes=_BULK_DRAFT),
+    # W1 audit P0-3: the staff snapshot refresh (platform admins, in the caller's own tenant):
+    # one manual scan of the published listing's latest snapshot, which reads the live listing
+    # first; not published, paused, archived or no snapshot is 409 INVALID_STATUS_TRANSITION
+    Operation("listing_health_listings_refresh_snapshot", "POST",
+              "/listing-health/listings/{listing_id}/refresh-snapshot", 202,
+              HealthScanSummaryOut, "listing_health",
+              "Staff: read a published listing again from the marketplace now", "P0-3",
+              path_id="listing_id", idempotency=True, conflict_code=E.INVALID_STATUS_TRANSITION,
+              extra_codes=MappingProxyType({**_501, **_AI_ADMISSION}), platform_admin=True),
 )  # fmt: skip
 
 OPS: Final[Mapping[str, Operation]] = MappingProxyType({op.op_id: op for op in _ROWS})

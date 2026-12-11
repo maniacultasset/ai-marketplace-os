@@ -68,6 +68,7 @@ GATED: frozenset[str] = frozenset(
         "listing_health_fixes_list",
         "listing_health_fix_history",
         "listing_health_listing_fix_history",
+        "listing_health_listings_refresh_snapshot",  # W1 audit P0-3 (staff)
         # bulk draft and its batch reads (v2-2)
         "imports_draft",
         "imports_sheet_read",

@@ -16,6 +16,13 @@ transaction (the idempotent handler's) and returns one summary per target, in re
   id; `listing_id` only for a draft); no scan row is written here (the job writes it when it
   ends). Reason `manual` for one target, `bulk` for more.
 
+`refresh_target(uow, listing_id)` (W1 audit P0-3, the staff "refresh snapshot"): the one target
+that makes the scan job read the live listing first (`app.workers.scan_refresh`): the listing's
+latest snapshot, when the listing is `refreshable` (published, not paused, not archived). A
+missing or foreign listing is 404; a listing that is not refreshable, or has no stored snapshot
+to read again (no SKU on an account yet), is 409 `INVALID_STATUS_TRANSITION`. `refreshable` is
+the one rule both this check and the worker's `plan_refresh` apply.
+
 The caller passes the reservation and the tenant cap, so this module imports nothing from
 `app.workers` (`.importlinter` `listing-health-pure`); the procrastinate lock `scan:<tenant>`
 comes from the enqueue's default `lock_for`.
@@ -33,7 +40,7 @@ from typing import TYPE_CHECKING, Any, Final
 from mkos_schemas.codes import ErrorCode
 from mkos_schemas.enums import JobKind
 
-from app.core.errors import InputError, NotFoundError
+from app.core.errors import ConflictError, InputError, NotFoundError
 from app.repositories.jobs import EnqueueSpec
 from app.repositories.listing_health import SCAN_ENTITY
 from app.services.budget import BudgetExceededError, seconds_to_utc_midnight
@@ -41,9 +48,10 @@ from app.services.budget import BudgetExceededError, seconds_to_utc_midnight
 if TYPE_CHECKING:
     from app.repositories.uow import TenantUnitOfWork
 
-__all__ = ["MAX_SCAN_TARGETS", "ScanTargetIn", "request_scans"]
+__all__ = ["MAX_SCAN_TARGETS", "ScanTargetIn", "refresh_target", "refreshable", "request_scans"]
 
 MAX_SCAN_TARGETS: Final = 200
+PUBLISHED: Final = "published"
 QUOTA_LOCK: Final = "health_scan_quota:"
 TARGET_LOCK: Final = "health_scan:"
 
@@ -82,6 +90,24 @@ async def _resolve(uow: TenantUnitOfWork, index: int, target: ScanTargetIn) -> _
     if listing.current_version_id is None:
         raise NotFoundError("listing_id")
     return _Resolved(index, listing.id, listing.id, listing.current_version_id, None)
+
+
+def refreshable(listing: Any) -> bool:
+    """A listing whose live copy a scan reads again: published, not paused, not archived."""
+    return listing.status == PUBLISHED and listing.paused_at is None and listing.archived_at is None
+
+
+async def refresh_target(uow: TenantUnitOfWork, listing_id: uuid.UUID) -> ScanTargetIn:
+    """The scan target of a staff snapshot refresh (module docstring). Reads only."""
+    listing = await uow.listings.get(listing_id)
+    if listing is None:
+        raise NotFoundError("listing_id")
+    if not refreshable(listing):
+        raise ConflictError(ErrorCode.INVALID_STATUS_TRANSITION, "listing_not_published")
+    latest = await uow.listing_snapshots.latest_for_listing(listing.id)
+    if latest is None:
+        raise ConflictError(ErrorCode.INVALID_STATUS_TRANSITION, "listing_no_snapshot")
+    return ScanTargetIn(snapshot_id=latest.id)
 
 
 def _summary(

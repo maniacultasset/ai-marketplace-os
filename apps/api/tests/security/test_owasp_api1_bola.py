@@ -62,6 +62,11 @@ async def test_api1_foreign_id_404(api: httpx.AsyncClient, world2: World2, op: O
     acme = world2.side("acme").tenant_id
     before = tenant_fingerprint(conn, acme)
     call = call_for(op, world2, "acme")
+    if op.platform_admin:
+        # A platform-admin op (ADR-0019) refuses a non-admin with 403 before any lookup, so the
+        # caller is bharat's owner flagged a platform admin for this test only: the foreign id
+        # must still be a 404 for a staff caller.
+        conn.execute("UPDATE users SET is_platform_admin = true WHERE email = %s", [OWNER])
     response = await send(api, call, world2.headers(OWNER))
     _assert_not_found(response, op)
     _assert_no_acme(world2, response, op.op_id, call)

@@ -61,6 +61,7 @@ from app.core.logging import get_logger
 from app.db.guard import CrossTenantQueryError
 from app.repositories.uow import tenant_uow
 from app.services import listing_snapshots
+from app.services.listing_health.scans import refreshable
 from app.workers.readers import AccountInactive, ReadFailed
 from app.workers.snapshot_reader import SnapshotUnsupported, open_snapshot_reader
 
@@ -81,7 +82,6 @@ log = get_logger(__name__)
 SCAN_REFRESH: Final = "scan_refresh"
 """The `listing_snapshots.origin` of a row a scan's fresh read wrote."""
 REFRESH_REASONS: Final = frozenset({"manual", "bulk"})
-PUBLISHED: Final = "published"
 LOG_EVENT: Final = "health_scan.snapshot_read"
 
 Outcome = Literal["read", "not_found", "unsupported", "unavailable"]
@@ -121,12 +121,7 @@ async def plan_refresh(
     if row is None or row.listing_id is None:
         return None
     listing = await uow.listings.get(row.listing_id)
-    if (
-        listing is None
-        or listing.status != PUBLISHED
-        or listing.paused_at is not None
-        or listing.archived_at is not None
-    ):
+    if listing is None or not refreshable(listing):
         return None
     return RefreshPlan(
         snapshot_id=row.id,

@@ -7,6 +7,12 @@
   drafting cap (Week 1 item 7): the brand's own scan budget is checked by `request_scans`
   under its lock (D25) and again by the worker claim. Then the idempotent transaction runs
   `listing_health.scans.request_scans` (the D25 checks inside it).
+- `refresh(principal, listing_id, key, path)` (W1 audit P0-3, staff only; the router checks
+  the platform-admin flag): the same admission and the same idempotent transaction as one
+  manual scan, whose single target is `scans.refresh_target` (the published listing's latest
+  snapshot), so the scan job reads the live listing first (`app.workers.scan_refresh`) and
+  records what it read (origin `scan_refresh`). A scan already queued or running for that
+  snapshot is returned, not queued again. Nothing is read from the marketplace here.
 - `get(principal, scan_id)`: one scan from `HealthScanRepository.get_view` (its row once
   written, else its job); `report` only when `succeeded`, `error_code` only when `failed`.
 - `page(principal, ...)`: finished scans, newest first.
@@ -32,10 +38,10 @@ from app.repositories.uow import repositories_on, tenant_uow
 from app.services.budget import admit_scan, refuse
 from app.services.idempotency import idempotent, key_reused, request_hash
 from app.services.listing_health import report_fields as rf
-from app.services.listing_health.scans import ScanTargetIn, request_scans
+from app.services.listing_health.scans import ScanTargetIn, refresh_target, request_scans
 from app.workers.budget import HEALTH_SCAN_RESERVATION_USD
 
-__all__ = ["get", "page", "request"]
+__all__ = ["get", "page", "refresh", "request"]
 
 METHOD: Final = "POST"
 
@@ -80,6 +86,34 @@ async def request(
             now=now,
         )
         return 202, {"data": data}
+
+    return await idempotent(principal, key, METHOD, path, payload, handler)
+
+
+async def refresh(
+    principal: Principal, listing_id: uuid.UUID, key: str, path: str
+) -> tuple[int, dict[str, Any]]:
+    """The 202 body of a staff snapshot refresh: one scan summary (module docstring)."""
+    payload = json.dumps({"listing_id": str(listing_id)}, sort_keys=True).encode()
+    replay = await _peek(principal, key, path, payload)
+    if replay is not None:
+        return replay
+    now = datetime.now(UTC)
+    refuse(await admit_scan(principal.tenant_id, now, amount=HEALTH_SCAN_RESERVATION_USD), now)
+    cap = get_settings().health_scan_tenant_daily_budget_usd
+
+    async def handler(session: Any) -> tuple[int, dict[str, Any]]:
+        uow = repositories_on(session, principal.tenant_id)
+        target = await refresh_target(uow, listing_id)
+        [summary] = await request_scans(
+            uow,
+            [target],
+            user_id=principal.user_id,
+            reservation=HEALTH_SCAN_RESERVATION_USD,
+            tenant_cap=cap,
+            now=now,
+        )
+        return 202, summary
 
     return await idempotent(principal, key, METHOD, path, payload, handler)
 
