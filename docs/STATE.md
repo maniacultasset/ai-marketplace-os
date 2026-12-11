@@ -138,7 +138,7 @@ _Last updated: 2026-10-04 (Sun). Any contributor, with any editor, can pick up f
   - **Superseded 2026-09-29:** development and every test use a **local PostgreSQL 17 in Docker** on
     this Mac; Cloud SQL is for **staging and prod** only (user). `cloud-sql-proxy` is for admin access
     to staging.
-- **GCP account (2026-09-29):** `maniacultasset@gmail.com`, a personal account with no organisation.
+- **GCP account (2026-09-29):** the company admin Google account (owner's private contact sheet), a personal account with no organisation.
   - Projects **`aimos-staging`** (697366398083) and **`aimos-prod`** (1039991710726) were created by
     the agent with `gcloud`; there is also an unused auto-created "My First Project".
   - **No billing account yet (not active).** The user or client creates one in the console, then we
