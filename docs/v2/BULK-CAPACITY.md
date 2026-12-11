@@ -2,8 +2,8 @@
 
 This page records the 200-row load run and the worker-capacity decision. It also records the two
 reliability checks from M3-05: resume after a worker kill, and a forced row failure. The load run
-and the worker-kill run were done on 9 Dec 2026 (below). The forced-row-failure table and the
-capacity decision still read "fill in": they are open until the next local run.
+and the worker-kill run were done on 9 Dec 2026, and the forced row failure on 10 Dec (below).
+The worker-capacity decision is pending a timed real-model run: the stub gives no basis for it.
 
 ## What is measured
 
@@ -143,14 +143,30 @@ Pass condition: a forced row failure ends the job `partial`, with that row's rea
   - A **permanent** failure (`GENERATION_FAILED`) fails at once.
   - In both cases the batch reads `partial`, and `GET /batches/{batch_id}/failed-items` lists the
     row with its reason and next step.
-- **On the stack.** Optionally, repeat the check by hand with one product that has no category.
-  It is skipped (`no_category`), not failed, so use a forced pipeline failure if you want a
-  failed row.
+- **On the stack.** A product with no category is skipped (`no_category`), not failed, so a
+  failed row needs a forced pipeline failure.
+
+The 10 Dec run used a local stack (stub pipeline, hash embedder, no model key) and 200 T-shirt
+rows. A local worker launcher, not repo code, added the same faults as the CI test: a
+`listing_generate` for one marked row (row 137) raised `GENERATION_FAILED`, and the driver slept
+before chunk 2 so the worker could be killed between chunks. The worker was killed inside chunk 2
+and restarted 20 s later. The driver's lease was then set to expire at once, which only skips the
+30-minute wait; the reaper requeued the driver, and attempt 2 sent just the 100 rows still
+`queued`.
 
 | Measure | Value |
 |---|---|
-| Outcome | _fill in_ |
-| Failed row reason / next step | _fill in_ |
+| Date, stack | 10 Dec 2026, local stack, stub pipeline |
+| Outcome | `partial`: 199 drafted, 1 failed, 0 queued, 0 drafting, 0 skipped. Batch end 105.9 s after the draft call |
+| Failed row reason / next step | "Kuinn could not write a listing from this product's data." / "Check the product's facts and photos, then retry it." (`GENERATION_FAILED`, `retryable` false, attempts 1, cost 0; the one row in `GET /batches/{batch_id}/failed-items`) |
+| Driver | `partial` on attempt 2 of 3, `sent 200, not_sent 0, progress_pct 100`. This exercised the driver's resume path, which the 9 Dec kill did not |
+| Exactly once | 199 generations succeeded for 199 distinct listings (200 jobs, 0 dead letters); every `batch_items` row at attempts 1; 199 `listing_versions` rows |
+| Generation queue wait / run time p50, p95 (s) | 0.57, 1.33 / 0.17, 0.24 |
+
+At the kill no generation was running, so the "generation killed mid-run" path was not exercised
+on 10 Dec; the 9 Dec run covers it. Load rows note: kurta-set rows cannot carry `style` through
+the importer (the kurta `style` comes from a `kurta_type` fact, which is not an import column), so
+this run used T-shirt rows.
 
 ## Worker-capacity decision
 
@@ -166,8 +182,12 @@ longer, so this number does not set the decision. It needs a timed run with the 
 
 | Option | Throughput (rows/min) | Cost | Decision |
 |---|---|---|---|
-| Keep 4 `default` slots | 655.7 on the stub (not the real model) | none | _fill in_ |
-| Raise to N slots (worker concurrency) | _fill in_ | _fill in_ | _fill in_ |
+| Keep 4 `default` slots | 655.7 on the stub (not the real model) | none | Pending a timed real-model run. Prod runs 4 slots until then |
+| Raise to N slots (worker concurrency) | not measured | not measured | Pending a timed real-model run |
+
+A 100-scan selection during a 200-row draft (10 Dec, stub) did not slow drafting: scans ran on
+the `scan` queue, and generation wait and run time stayed the same as drafting alone. So bulk
+scans do not change this decision.
 
 ## Constants in code (Week 1 item 5)
 
