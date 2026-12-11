@@ -395,8 +395,10 @@ def test_api_env_boots(
         assert flag in deploy, flag
     secrets = _secret_names(deploy)
     assert "OPENAI_API_KEY" not in secrets
-    # The staff admin never mounts in production, so only staging gets its session secret; the
-    # production api boots without it.
+    # The staff admin never mounts in production, so only staging gets its session secret (kept
+    # there as a conservative choice; the admin is off in every environment). The secret-list
+    # assert is the proof; the boot below is only a regression check, since the config validates
+    # the secret only when the admin is enabled.
     assert ("ADMIN_SESSION_SECRET" in secrets) == (env_name == "staging")
     assert env["ADMIN_ENABLED"] == "false"
     _boot(monkeypatch, env, secrets)

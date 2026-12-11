@@ -138,7 +138,9 @@ origin_enforced() { cloudflare && [ "$ORIGIN_AUTH" = "enforce" ]; }
 EDGE_APIS="compute.googleapis.com monitoring.googleapis.com"
 [ -z "$EDGE_DOMAIN" ] || cloudflare || REQUIRED_APIS="$REQUIRED_APIS $EDGE_APIS"
 # The staff admin never mounts in production (app/main.py; the config refuses ADMIN_ENABLED=true
-# there), so the production api does not get its session secret.
+# there), so the production api does not get its session secret. Staging keeps the mount as a
+# conservative choice only: this script deploys ADMIN_ENABLED=false everywhere, so staging does
+# not read it either today.
 [ "$APP_ENV" = "production" ] || API_SECRETS="$API_SECRETS ADMIN_SESSION_SECRET"
 # The api alone reads the Worker's origin secret, bound in both ORIGIN_AUTH modes (off still uses
 # it to trust the Worker's client-IP header).
