@@ -176,6 +176,7 @@ Q7: dict[str, str] = {
     "admin_ai_credit_get": PLATFORM_ADMIN,  # SI10
     "admin_quality": PLATFORM_ADMIN,  # SI14
     "admin_ai_credit_resume": PLATFORM_ADMIN,
+    "listing_health_listings_refresh_snapshot": PLATFORM_ADMIN,  # W1 audit P0-3 (staff)
 }
 NARROWED_BY_S10 = (
     "images_upload_url",

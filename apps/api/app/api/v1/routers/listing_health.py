@@ -29,6 +29,13 @@ Week 1 v1.1 (M5-02, DOC 2.13) adds the fix history, behind the same switch:
   or foreign fix.
 - `GET /listing-health/listings/{listing_id}/fix-history`: every fix event of one listing;
   404 an unknown or foreign listing.
+W1 audit P0-3 adds the staff snapshot refresh, behind the same switch:
+- `POST /listing-health/listings/{listing_id}/refresh-snapshot` (202, Idempotency-Key; platform
+  admins only, in the caller's own tenant): one manual scan of the published listing's latest
+  snapshot, so the scan job reads the live listing first and records it (origin
+  `scan_refresh`); 404 an unknown or foreign listing; 409 `INVALID_STATUS_TRANSITION` a listing
+  that is not published (or is paused or archived) or has no snapshot yet; 429/503 the scan
+  admission; 501 also while `HEALTH_SCAN_FRESH_READ_ENABLED` is off (the read would not run).
 Routes import no `sqlalchemy` or `app.db`; domain errors render through the shared handlers."""
 
 from __future__ import annotations
@@ -237,3 +244,33 @@ async def listing_health_listing_fix_history(
     return HealthFixHistoryOut.model_validate(
         await fixes.listing_fix_history(principal, listing_id)
     )
+
+
+@route(router, OPS["listing_health_listings_refresh_snapshot"])
+async def listing_health_listings_refresh_snapshot(
+    listing_id: UUID,
+    idempotency_key: IdempotencyKey,
+    principal: CurrentPrincipal,
+    request: Request,
+    response: Response,
+) -> HealthScanSummaryOut:
+    """Staff: read a published listing again from the marketplace now. Queues one manual scan of
+    its latest snapshot; the scan reads the live listing first and stores what it read when it
+    changed. 202 names the scan (one already queued or running is returned, not queued again).
+    Poll `GET /listing-health/scans/{scan_id}`."""
+    _gate(principal, "listing_health_listings_refresh_snapshot")
+    if not get_settings().health_scan_fresh_read_enabled:
+        raise NotImplementedYet("listing_health_listings_refresh_snapshot")
+    try:
+        status, out = await scans.refresh(principal, listing_id, idempotency_key, request.url.path)
+    except BudgetExceededError as exc:
+        raise ApiError(
+            429,
+            ErrorCode.BUDGET_EXCEEDED,
+            exc.message,
+            headers={"Retry-After": str(exc.retry_after_s)},
+        ) from None
+    except CreditPausedError as exc:
+        raise ApiError(503, exc.code, exc.message) from None
+    response.status_code = status
+    return HealthScanSummaryOut.model_validate(out)

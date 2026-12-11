@@ -201,6 +201,7 @@ IMPLEMENTED: frozenset[str] = frozenset(
         "batches_failed_items",  # Week 1 item 5
         "batches_failed_items_csv",  # Week 1 item 5
         "batches_retry_failed",  # Week 1 item 5
+        "listing_health_listings_refresh_snapshot",  # W1 audit P0-3
     }
 )
 
