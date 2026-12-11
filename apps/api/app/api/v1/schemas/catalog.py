@@ -10,7 +10,8 @@ from uuid import UUID
 
 from mkos_schemas.base import NonBlankStr, Slug, StrictModel, WireModel
 from mkos_schemas.enums import ImageRole, ImageSlot, Marketplace
-from pydantic import Field, StringConstraints
+from pydantic import Field, StringConstraints, model_validator
+from pydantic_core import PydanticCustomError
 
 PhotoViewName = Literal["front", "back", "close_up", "size_chart", "lifestyle", "packaging_label"]
 PhotoViewRequirement = Literal["required", "recommended", "optional"]
@@ -138,6 +139,15 @@ class CategoryDraftIn(StrictModel):
     attributes: Annotated[dict[DraftAttributeKey, DraftText], Field(max_length=60)] = Field(
         default_factory=dict
     )
+
+    @model_validator(mode="after")
+    def _no_nul(self) -> CategoryDraftIn:
+        # The draft is stored in the job's jsonb payload, which refuses NUL (a 500 before this,
+        # found by the nightly fuzz). NUL only, as on product create: other controls still ask.
+        texts = [self.title, self.description, self.brand, *self.attributes.values()]
+        if any(text is not None and "\x00" in text for text in texts):
+            raise PydanticCustomError("mkos_invalid", "Text must not contain NUL.")
+        return self
 
 
 class CategoryDraftCandidateOut(WireModel):
