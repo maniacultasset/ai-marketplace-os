@@ -388,27 +388,25 @@ async def test_widest_draft_fits_the_job_payload(
 
 
 @pytest.mark.parametrize(
-    "body",
+    ("body", "loc"),
     [
         # the nightly fuzz body (run 48509335735, seed 2506929346): a NUL inside the name
-        {"title": "E¡{\u0099\u0094\U00024683«I+z\u0000å"},
-        {"title": "Tee", "description": "Soft\u0000cotton"},
-        {"title": "Tee", "brand": "Ac\u0000me"},
-        {"title": "Tee", "attributes": {"color": "Na\u0000vy"}},
+        ({"title": "E¡{\u0099\u0094\U00024683«I+z\u0000å"}, ["body", "title"]),
+        ({"title": "Tee", "description": "Soft\u0000cotton"}, ["body", "description"]),
+        ({"title": "Tee", "brand": "Ac\u0000me"}, ["body", "brand"]),
+        ({"title": "Tee", "attributes": {"color": "Na\u0000vy"}}, ["body", "attributes", "color"]),
     ],
     ids=["title", "description", "brand", "attribute"],
 )
 async def test_nul_anywhere_in_the_draft_422_writes_nothing(
-    images_db: JobWorld, api: httpx.AsyncClient, body: dict[str, Any]
+    images_db: JobWorld, api: httpx.AsyncClient, body: dict[str, Any], loc: list[str]
 ) -> None:
     """A NUL cannot be stored in the job's jsonb payload: it is a 422 naming the field, never a
     500."""
     response = await _ask(api, images_db, body)
     assert response.status_code == 422, response.text
     assert _code(response) == "VALIDATION_FAILED"
-    field = next(key for key, value in body.items() if "\x00" in str(value))
-    expected = ["body", field, *(["color"] if field == "attributes" else [])]
-    assert response.json()["error"]["details"][0]["loc"] == expected
+    assert response.json()["error"]["details"][0]["loc"] == loc
     assert _jobs(images_db) == 0
 
 
