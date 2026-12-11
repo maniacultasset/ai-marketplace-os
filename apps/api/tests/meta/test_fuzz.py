@@ -82,6 +82,9 @@ def test_fuzz_script_runs_every_role(repo_root: Path) -> None:
     assert sorted(order) == ["admin", "operator", "owner", "reviewer"]
     assert order.index("admin") > order.index("reviewer") and order[-1] == "owner"
     assert 'if [ "$code" = 401 ]; then token="$(login "$role")"; fi' in text
+    # --role narrows the run to one known role (the nightly's per-role jobs); nothing else
+    assert '--role) only="$2"; shift 2 ;;' in text
+    assert '*" $only "*) ROLES="$only" ;;' in text
 
 
 def test_makefile_fuzz_target(repo_root: Path) -> None:
@@ -90,6 +93,7 @@ def test_makefile_fuzz_target(repo_root: Path) -> None:
         ".PHONY: fuzz\nfuzz:\n\tscripts/fuzz/run.sh --max-examples $(FUZZ_MAX_EXAMPLES)" in makefile
     )
     assert "FUZZ_MAX_EXAMPLES ?= 50" in makefile
+    assert "$(if $(FUZZ_ROLE),--role $(FUZZ_ROLE))" in makefile
     workflows = "\n".join(
         p.read_text(encoding="utf-8") for p in (repo_root / ".github/workflows").glob("*.yml")
     )

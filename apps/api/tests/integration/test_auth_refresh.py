@@ -7,6 +7,7 @@ import asyncio
 import hashlib
 import time
 import uuid
+from datetime import UTC, datetime
 from typing import Any
 
 import httpx
@@ -243,7 +244,13 @@ async def test_auth_audit_refresh_reuse(
     ]
 
 
-async def test_rate_limit_refresh_61st_429(api: httpx.AsyncClient, world: World) -> None:
+async def test_rate_limit_refresh_61st_429(
+    api: httpx.AsyncClient, world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from app.services import rate_limit
+
+    # One fixed limiter minute: a burst that straddles a boundary splits across two windows.
+    monkeypatch.setattr(rate_limit, "now", lambda: datetime(2026, 10, 6, 12, 0, 30, tzinfo=UTC))
     for _ in range(60):
         assert (await _refresh(api, "not-a-jwt")).status_code == 401
     limited = await _refresh(api, "not-a-jwt")

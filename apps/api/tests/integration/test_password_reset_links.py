@@ -7,6 +7,7 @@ from __future__ import annotations
 import hashlib
 import time
 import uuid
+from datetime import UTC, datetime
 from typing import Any
 
 import httpx
@@ -376,8 +377,12 @@ async def test_redeem_unknown_token_404(api: httpx.AsyncClient, world: World) ->
 
 
 async def test_sixth_reset_call_from_one_ip_is_429(
-    api: httpx.AsyncClient, world: World, auth_db: Conn
+    api: httpx.AsyncClient, world: World, auth_db: Conn, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    from app.services import rate_limit
+
+    # One fixed limiter minute: a burst that straddles a boundary splits across two windows.
+    monkeypatch.setattr(rate_limit, "now", lambda: datetime(2026, 10, 6, 12, 0, 30, tzinfo=UTC))
     _reset_limits(auth_db)
     statuses = [(await _redeem(api, "Q" * 43)).status_code for _ in range(5)]
     assert statuses == [404] * 5

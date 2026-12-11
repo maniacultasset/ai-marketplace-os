@@ -378,11 +378,12 @@ e2e:
 	done
 
 # Live Schemathesis over the served OpenAPI on a fresh stack (S26 T15): every check and phase,
-# one pass per role, raised limits in that stack's API process only. Not a required check.
+# one pass per role (FUZZ_ROLE=<role> runs that one only), raised limits in that stack's API
+# process only. Not a required check.
 FUZZ_MAX_EXAMPLES ?= 50
 .PHONY: fuzz
 fuzz:
-	scripts/fuzz/run.sh --max-examples $(FUZZ_MAX_EXAMPLES) $(if $(FUZZ_SEED),--seed $(FUZZ_SEED))
+	scripts/fuzz/run.sh --max-examples $(FUZZ_MAX_EXAMPLES) $(if $(FUZZ_SEED),--seed $(FUZZ_SEED)) $(if $(FUZZ_ROLE),--role $(FUZZ_ROLE))
 
 # The v1 load smoke on a fresh stack with the production limits (S26 T18; AC 7): a 1,000-row
 # import, 20 concurrent generations, bharat probes; JSON report. Not a required check.

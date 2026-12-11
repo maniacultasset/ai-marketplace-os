@@ -387,6 +387,39 @@ async def test_widest_draft_fits_the_job_payload(
     assert len(payload["category_draft"]["digest"]) == 64
 
 
+@pytest.mark.parametrize(
+    ("body", "loc"),
+    [
+        # the nightly fuzz body (run 48509335735, seed 2506929346): a NUL inside the name
+        ({"title": "E¡{\u0099\u0094\U00024683«I+z\u0000å"}, ["body", "title"]),
+        ({"title": "Tee", "description": "Soft\u0000cotton"}, ["body", "description"]),
+        ({"title": "Tee", "brand": "Ac\u0000me"}, ["body", "brand"]),
+        ({"title": "Tee", "attributes": {"color": "Na\u0000vy"}}, ["body", "attributes", "color"]),
+    ],
+    ids=["title", "description", "brand", "attribute"],
+)
+async def test_nul_anywhere_in_the_draft_422_writes_nothing(
+    images_db: JobWorld, api: httpx.AsyncClient, body: dict[str, Any], loc: list[str]
+) -> None:
+    """A NUL cannot be stored in the job's jsonb payload: it is a 422 naming the field, never a
+    500."""
+    response = await _ask(api, images_db, body)
+    assert response.status_code == 422, response.text
+    assert _code(response) == "VALIDATION_FAILED"
+    assert response.json()["error"]["details"][0]["loc"] == loc
+    assert _jobs(images_db) == 0
+
+
+async def test_other_controls_still_ask_as_a_product_save_takes_them(
+    images_db: JobWorld, api: httpx.AsyncClient
+) -> None:
+    """Only NUL is refused (as on product create): a pasted CR or a C1 control still asks."""
+    body = {"title": "Cotton\r\ntee \u0099", "description": "Soft\tcotton\u0001"}
+    response = await _ask(api, images_db, body)
+    assert response.status_code == 202, response.text
+    assert _jobs(images_db) == 1
+
+
 @pytest.mark.endpoint("catalog_category_suggestion_get", case="validation")
 async def test_read_bad_id_422(images_db: JobWorld, api: httpx.AsyncClient) -> None:
     response = await api.get(f"{URL}/not-a-uuid", headers=as_member(images_db, "owner@acme.test"))

@@ -10,9 +10,11 @@ cd "$(dirname "$0")/../.."
 #   pip-audit          the locked packages against the advisory service (ADR-0013 §6)
 #   gitleaks-history   every commit reachable from HEAD
 #   mutation           `make mutation` (>= 80% per core module or a waiver row)
-#   fuzz               `make fuzz` with 500 examples per role
+#   fuzz               `make fuzz` with 500 examples per role; NIGHTLY_FUZZ_ROLE (the workflow's
+#                      matrix) runs one role on its own stack, unset runs all four in turn
 #   hypothesis-deep    the property tests with HYPOTHESIS_PROFILE=nightly (1000 examples)
-#   random-order       the full api suite (both shards) with pytest-randomly seeds 1, 2, 3
+#   random-order       the full api suite (both shards) with pytest-randomly seeds 1, 2, 3;
+#                      NIGHTLY_RANDOM_SEED (the workflow's matrix) runs that one seed only
 #   migration-replay   upgrade -> downgrade base -> upgrade on a fresh database, each timed
 #   acceptance         `make acceptance`
 #   drill              `make drill-restore` and `pytest -m drill`
@@ -66,7 +68,7 @@ case "$leg" in
     ;;
   fuzz)
     [ -f .env ] || cp .env.example .env
-    make fuzz FUZZ_MAX_EXAMPLES=500
+    make fuzz FUZZ_MAX_EXAMPLES=500 FUZZ_ROLE="${NIGHTLY_FUZZ_ROLE:-}"
     ;;
   hypothesis-deep)
     with_db
@@ -79,8 +81,12 @@ case "$leg" in
       -m "not tenant_isolation and not cloudsql_mimic and not drill" "${files[@]}"
     ;;
   random-order)
+    read -r -a seeds <<<"${NIGHTLY_RANDOM_SEED:-1 2 3}"
+    for seed in "${seeds[@]}"; do
+      [[ "$seed" =~ ^[0-9]+$ ]] || { echo "nightly: bad random-order seed '$seed'" >&2; exit 2; }
+    done
     with_db
-    for seed in 1 2 3; do
+    for seed in "${seeds[@]}"; do
       echo "nightly: random-order seed $seed"
       PYTEST_ADDOPTS="--randomly-seed=$seed" \
         make api-tests API_TESTS_SHARD= COV_FAIL_UNDER=0

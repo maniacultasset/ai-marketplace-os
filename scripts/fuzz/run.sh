@@ -1,7 +1,10 @@
 #!/usr/bin/env bash
 # Live Schemathesis over the whole served OpenAPI (S26 T15; AC 4): `make fuzz`.
 #
-#   scripts/fuzz/run.sh [--max-examples N] [--seed S]
+#   scripts/fuzz/run.sh [--max-examples N] [--seed S] [--role R]
+#
+# --role runs one of the four roles only (the nightly runs one job per role, each on its own
+# stack, so a run stays inside its time limit); without it every role runs in turn.
 #
 # Brings up a fresh stack (scripts/e2e/lib/fresh_stack.sh, profile acceptance) with raised rate
 # limits in the API's process env only (PLAN D6: the committed defaults never change) and Flipkart
@@ -30,14 +33,22 @@ cd "$(dirname "$0")/../.."
 
 max_examples=50
 seed="${FUZZ_SEED:-$RANDOM$RANDOM}"
+only=""
 while [ $# -gt 0 ]; do
   case "$1" in
     --max-examples) max_examples="$2"; shift 2 ;;
     --seed) seed="$2"; shift 2 ;;
-    *) echo "usage: run.sh [--max-examples N] [--seed S]" >&2; exit 2 ;;
+    --role) only="$2"; shift 2 ;;
+    *) echo "usage: run.sh [--max-examples N] [--seed S] [--role R]" >&2; exit 2 ;;
   esac
 done
 ROLES="operator reviewer admin owner"
+if [ -n "$only" ]; then
+  case " $ROLES " in
+    *" $only "*) ROLES="$only" ;;
+    *) echo "fuzz: unknown role '$only' (one of: $ROLES)" >&2; exit 2 ;;
+  esac
+fi
 PASSWORD="devpassword123"  # the local-only demo seed password (app/db/seed_ops.py)
 
 limits="$(mktemp)"
@@ -83,7 +94,7 @@ login() {
     python3 -c 'import json, sys; print(json.load(sys.stdin)["access_token"])'
 }
 
-echo "fuzz: seed=$seed max_examples=$max_examples base=$base_url"
+echo "fuzz: seed=$seed max_examples=$max_examples roles=$ROLES base=$base_url"
 status=0
 for role in $ROLES; do
   token="$(login "$role")"

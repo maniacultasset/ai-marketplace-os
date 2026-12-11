@@ -1,10 +1,10 @@
 # Nightly (S26 T24; AC 12; PLAN D8). NOT a required check and never run on a pull request: a
 # 02:00 IST schedule on main plus a manual dispatch. One job per leg, each `scripts/ci/nightly.sh
-# <leg>` on the runner's own Docker: the stub pipeline, the fake marketplace, no cloud, nothing
-# released, no secret but GITHUB_TOKEN (and that only in the reporting job). The heavy legs skip
-# with `SKIP main unchanged in 24 h` when main has not moved in 24 h, unless dispatched with
-# force. A red leg opens (or comments on) the one open `nightly-red` issue: the run URL and the
-# failed leg names only, never a log line.
+# <leg>` on the runner's own Docker (fuzz runs one job per role, random-order one per seed): the
+# stub pipeline, the fake marketplace, no cloud, nothing released, no secret but GITHUB_TOKEN
+# (and that only in the reporting job). The heavy legs skip with `SKIP main unchanged in 24 h`
+# when main has not moved in 24 h, unless dispatched with force. A red leg opens (or comments on)
+# the one open `nightly-red` issue: the run URL and the failed leg names only, never a log line.
 name: nightly
 on:
   schedule:
@@ -60,11 +60,16 @@ jobs:
       - run: scripts/ci/nightly.sh mutation
         env:
           NIGHTLY_FORCE: ${{ inputs.force }}
+  # One job per role, each on its own fresh stack: four roles in one job ran past 90 min (10 Dec).
   fuzz:
     runs-on: ubuntu-latest
     permissions:
       contents: read
-    timeout-minutes: 90
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        role: [operator, reviewer, admin, owner]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -73,6 +78,7 @@ jobs:
       - run: scripts/ci/nightly.sh fuzz
         env:
           NIGHTLY_FORCE: ${{ inputs.force }}
+          NIGHTLY_FUZZ_ROLE: ${{ matrix.role }}
   hypothesis-deep:
     runs-on: ubuntu-latest
     permissions:
@@ -86,11 +92,16 @@ jobs:
       - run: scripts/ci/nightly.sh hypothesis-deep
         env:
           NIGHTLY_FORCE: ${{ inputs.force }}
+  # One job per seed: three ~1 h 42 min passes in one job ran past 300 min (10 Dec).
   random-order:
     runs-on: ubuntu-latest
     permissions:
       contents: read
-    timeout-minutes: 300
+    timeout-minutes: 150
+    strategy:
+      fail-fast: false
+      matrix:
+        seed: [1, 2, 3]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -99,6 +110,7 @@ jobs:
       - run: scripts/ci/nightly.sh random-order
         env:
           NIGHTLY_FORCE: ${{ inputs.force }}
+          NIGHTLY_RANDOM_SEED: ${{ matrix.seed }}
   migration-replay:
     runs-on: ubuntu-latest
     permissions:
@@ -140,7 +152,8 @@ jobs:
           NIGHTLY_FORCE: ${{ inputs.force }}
   report:
     needs: [pip-audit, gitleaks-history, mutation, fuzz, hypothesis-deep, random-order, migration-replay, acceptance, drill]
-    if: failure()
+    # A leg past its time limit ends `cancelled`, not `failure` (10 Dec: the report was skipped).
+    if: always() && (contains(needs.*.result, 'failure') || contains(needs.*.result, 'cancelled'))
     runs-on: ubuntu-latest
     permissions:
       issues: write
@@ -153,7 +166,7 @@ jobs:
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
           NEEDS: ${{ toJSON(needs) }}
         run: |
-          failed="$(python3 -c 'import json, os; print(", ".join(sorted(k for k, v in json.loads(os.environ["NEEDS"]).items() if v.get("result") == "failure")))')"
+          failed="$(python3 -c 'import json, os; print(", ".join(sorted(k for k, v in json.loads(os.environ["NEEDS"]).items() if v.get("result") in ("failure", "cancelled"))))')"
           body="Nightly run $RUN_URL failed: $failed"
           gh label create nightly-red --color B60205 --description "a nightly leg is red" --force
           number="$(gh issue list --state open --label nightly-red --json number,title --jq '[.[] | select(.title == "nightly-red")][0].number // empty')"

@@ -10,7 +10,8 @@ from uuid import UUID
 
 from mkos_schemas.base import NonBlankStr, Slug, StrictModel, WireModel
 from mkos_schemas.enums import ImageRole, ImageSlot, Marketplace
-from pydantic import Field, StringConstraints
+from pydantic import AfterValidator, Field, StringConstraints
+from pydantic_core import PydanticCustomError
 
 PhotoViewName = Literal["front", "back", "close_up", "size_chart", "lifestyle", "packaging_label"]
 PhotoViewRequirement = Literal["required", "recommended", "optional"]
@@ -125,15 +126,25 @@ class CategoryCatalogOut(WireModel):
 
 # ---- client feedback 11 Nov (item 5): the suggestion before save ----
 
-DraftText = Annotated[str, StringConstraints(max_length=200)]
+
+def _no_nul(value: str) -> str:
+    # The draft is stored in the job's jsonb payload, which refuses NUL (a 500 before this,
+    # found by the nightly fuzz). NUL only, as on product create: other controls still ask.
+    if "\x00" in value:
+        raise PydanticCustomError("mkos_invalid", "Text must not contain NUL.")
+    return value
+
+
+NoNul = AfterValidator(_no_nul)
+DraftText = Annotated[str, StringConstraints(max_length=200), NoNul]
 DraftAttributeKey = Annotated[str, Field(pattern=r"^[a-z][a-z0-9_]{0,63}$")]
 
 
 class CategoryDraftIn(StrictModel):
     """What the seller typed so far. Only the name is needed."""
 
-    title: Annotated[NonBlankStr, Field(max_length=500)]
-    description: Annotated[str, StringConstraints(max_length=5000)] | None = None
+    title: Annotated[NonBlankStr, Field(max_length=500), NoNul]
+    description: Annotated[str, StringConstraints(max_length=5000), NoNul] | None = None
     brand: DraftText | None = None
     attributes: Annotated[dict[DraftAttributeKey, DraftText], Field(max_length=60)] = Field(
         default_factory=dict

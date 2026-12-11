@@ -64,6 +64,25 @@ NIGHTLY_LEGS = [
     "drill",
 ]
 NIGHTLY_LIGHT = {"pip-audit", "gitleaks-history"}
+# The legs split by a matrix (10 Dec: four fuzz roles ran past 90 min, three random-order seeds past
+# 300 min): the matrix key, its values (every role, every seed: nothing dropped) and the env var the
+# step passes it in. The limits leave room over the longest seen in CI (a fuzz role ~31 min,
+# a random-order seed ~1 h 42 min).
+NIGHTLY_MATRIX = {
+    "fuzz": ("role", ["operator", "reviewer", "admin", "owner"], "NIGHTLY_FUZZ_ROLE"),
+    "random-order": ("seed", [1, 2, 3], "NIGHTLY_RANDOM_SEED"),
+}
+NIGHTLY_TIMEOUTS = {
+    "pip-audit": 15,
+    "gitleaks-history": 15,
+    "mutation": 360,
+    "fuzz": 60,
+    "hypothesis-deep": 120,
+    "random-order": 150,
+    "migration-replay": 20,
+    "acceptance": 30,
+    "drill": 30,
+}
 
 
 @pytest.fixture
@@ -479,7 +498,11 @@ def test_nightly_only_report_job_has_issues_write(nightly: dict[str, Any]) -> No
 
 def test_nightly_report_needs_all_if_failure(nightly: dict[str, Any]) -> None:
     report = nightly["jobs"]["report"]
-    assert report["needs"] == NIGHTLY_LEGS and report["if"] == "failure()"
+    assert report["needs"] == NIGHTLY_LEGS
+    # a leg cut at its time limit ends `cancelled`: it is reported as red too
+    assert report["if"] == (
+        "always() && (contains(needs.*.result, 'failure') || contains(needs.*.result, 'cancelled'))"
+    )
     (step,) = report["steps"]
     assert "uses" not in step  # no checkout, no action: the gh CLI on the runner
     assert step["env"]["GH_TOKEN"] == "${{ secrets.GITHUB_TOKEN }}"
@@ -488,6 +511,7 @@ def test_nightly_report_needs_all_if_failure(nightly: dict[str, Any]) -> None:
     assert "gh issue create --title nightly-red --label nightly-red" in run
     assert "gh issue comment" in run and "--label nightly-red" in run
     assert 'body="Nightly run $RUN_URL failed: $failed"' in run  # URL and leg names only
+    assert 'v.get("result") in ("failure", "cancelled")' in run
     for leg in NIGHTLY_LEGS:
         assert "if" not in nightly["jobs"][leg] and "needs" not in nightly["jobs"][leg], leg
 
@@ -500,10 +524,31 @@ def test_nightly_actions_sha_pinned(nightly: dict[str, Any]) -> None:
         assert steps[0]["with"]["persist-credentials"] is False, leg
         assert steps[1] == {"uses": "./.github/actions/py-setup"}, leg
         assert steps[2]["run"] == f"scripts/ci/nightly.sh {leg}", leg
-        assert steps[2]["env"] == {"NIGHTLY_FORCE": "${{ inputs.force }}"}, leg
+        want_env = {"NIGHTLY_FORCE": "${{ inputs.force }}"}
+        if leg in NIGHTLY_MATRIX:
+            key, _, var = NIGHTLY_MATRIX[leg]
+            want_env[var] = f"${{{{ matrix.{key} }}}}"
+        assert steps[2]["env"] == want_env, leg
         assert nightly["jobs"][leg]["runs-on"] == "ubuntu-latest", leg
         assert 5 <= nightly["jobs"][leg]["timeout-minutes"] <= 360, leg
     assert nightly["jobs"]["gitleaks-history"]["steps"][0]["with"]["fetch-depth"] == 0
+
+
+def test_nightly_timeouts_and_matrix_pinned(nightly: dict[str, Any]) -> None:
+    """Every leg's limit is pinned; fuzz runs one job per role and random-order one per seed,
+    with every role and seed kept and no job cancelling its siblings on a failure."""
+    assert {leg: nightly["jobs"][leg]["timeout-minutes"] for leg in NIGHTLY_LEGS} == (
+        NIGHTLY_TIMEOUTS
+    )
+    for leg in NIGHTLY_LEGS:
+        if leg not in NIGHTLY_MATRIX:
+            assert "strategy" not in nightly["jobs"][leg], leg
+            continue
+        key, values, _ = NIGHTLY_MATRIX[leg]
+        assert nightly["jobs"][leg]["strategy"] == {
+            "fail-fast": False,
+            "matrix": {key: values},
+        }, leg
 
 
 def test_nightly_no_secrets_but_github_token(repo_root: Path) -> None:
@@ -536,7 +581,9 @@ def test_nightly_heavy_legs_use_skip_guard(repo_root: Path) -> None:
         assert f"\n  {leg})\n" in script, leg
     assert "make fuzz FUZZ_MAX_EXAMPLES=500" in script
     assert "HYPOTHESIS_PROFILE=nightly" in script
-    assert "for seed in 1 2 3; do" in script and "--randomly-seed=$seed" in script
+    assert 'read -r -a seeds <<<"${NIGHTLY_RANDOM_SEED:-1 2 3}"' in script
+    assert 'for seed in "${seeds[@]}"; do' in script and "--randomly-seed=$seed" in script
+    assert 'make fuzz FUZZ_MAX_EXAMPLES=500 FUZZ_ROLE="${NIGHTLY_FUZZ_ROLE:-}"' in script
     assert 'for step in "upgrade head" "downgrade base" "upgrade head"; do' in script
     for target in ("make mutation", "make acceptance", "make drill-restore"):
         assert target in script, target
