@@ -11,7 +11,7 @@ release. No tenant, job or scan id is recorded here.
 |---|---|
 | Backend | `51772704` (11 Dec: #251 `59993349`, a published listing is scanned from a fresh read, P0-3; #249, engine pin v0.10.0) |
 | API revision | `aimos-api-00229-hof`, image digest `sha256:132c9dae...`; worker revision `aimos-worker-00060-w52` (same image) |
-| Health engine pin | `PIPELINE_REF=66db10cb` (`scripts/deploy/gcp/prod.env:112`), mkos-pipeline v0.10.0: `evaluate_listing` only, no `propose_fix`, no model calls. Compliance reads `unknown` when no compliance check is scored; overall reads `insufficient_data` ("not enough data") when content coverage is under 0.6 or nothing is scored |
+| Health engine pin | `PIPELINE_REF=66db10cb` (`scripts/deploy/gcp/prod.env:112`), mkos-pipeline v0.10.0: `evaluate_listing` only, no `propose_fix`, no model calls. Compliance reads `unknown` when no compliance check is scored; overall reads `insufficient_data` ("not enough data") in place of a would-be Healthy when content coverage is under 0.6, or when nothing is scored. A thin scan whose scored checks are poor keeps its band |
 | Contract | mkos-schemas 3.0.0 at `ac436176` (#247: compliance `unknown`, band `insufficient_data`, snapshot origin `scan_refresh`); untagged, see "Known issues" |
 | Migration head | `0049_v2_unknown_scan_refresh` (CANON ledger rows 0042, 0045, 0046, 0049) |
 | Web | `fddc5433` (web #113: shows "Not enough data" and "Unknown") |
@@ -24,7 +24,7 @@ The 0.10.0 engine is live, but no prod scan has yet shown it (see "Prod evidence
 |---|---|---|---|---|
 | 9 Dec 16:05 | `7719aed8` (#239) | `79fc22e7` (v0.9.0) | `aimos-api-00220-xeg` | Engine core; the migrate job loads the check registry |
 | 10 Dec 08:07 | `cfb5ba1b` (#240-#243) | `79fc22e7` | `aimos-api-00223-vik` | Draft scans run the marketplace check as V1 does |
-| 10 Dec 17:22 | `ac436176` (#244-#248) | `79fc22e7` | `aimos-api-00226-bap` | Contract values and migration 0049; one-off `checks load --file` job (#245) |
+| 10 Dec 17:22 | `ac436176` (#244, #245, #247, #248) | `79fc22e7` | `aimos-api-00226-bap` | Contract values and migration 0049; one-off `checks load --file` job (#245) |
 | 11 Dec 05:06 | `51772704` (#249, #251) | `66db10cb` (v0.10.0) | `aimos-api-00229-hof` | Engine v0.10.0; fresh read for published scans |
 
 Web `fddc5433` has been live since 10 Dec 17:19 (Vercel), before the engine that emits the new
@@ -51,7 +51,8 @@ Pick the smallest step that removes the problem. Migration 0049 is never downgra
 1. **Engine only.** Set `PIPELINE_REF` back to v0.9.0 = `79fc22e77a069c2d4647a2b1ed84e20e65ffe0e7`
    and redeploy the current backend. New scans then stop writing `unknown` and
    `insufficient_data`; scans already stored with them still read fine, because the backend
-   accepts both.
+   accepts both. One step deeper is v0.8.4 = `3ed2bf6a6226b62d6e544f6abfadfd8d1657643e`: scans
+   then end `unavailable` again, and V1 generation is the same on every pin.
 2. **Code.** The oldest safe image is `ac436176` (#247, revision `aimos-api-00226-bap`, digest
    `sha256:8434cdbf...`, `PIPELINE_REF=79fc22e7`). It reads every 0049 value, and it only drops
    #251's fresh read for published scans.
@@ -84,8 +85,8 @@ Pick the smallest step that removes the problem. Migration 0049 is never downgra
 
 "14" is pairs, not checks: the `checks load` counts are `(marketplace, category)` pairs, the
 seed's 2 marketplaces x 7 V1 categories (`ChecksCounts` in `apps/api/app/db/platform_loads.py`).
-The seed loaded once and then reloaded three times with no change (10 Dec twice, 11 Dec once),
-so the load is idempotent in prod.
+The seed loaded once (9 Dec) and then loaded four more times with no change (two migrate runs and
+the one-off job on 10 Dec, one migrate run on 11 Dec), so the load is idempotent in prod.
 
 The one-off job ran the unchanged v1 seed file, so it proves the no-deploy path works but did not
 create a `checks_version` 2. A weight change file waits for the founder's weight approval.
@@ -95,6 +96,9 @@ The 9 Dec 16:42 scan proves the path runs: a `health_scan` job was claimed, a re
 same scan logged `ptd.missing` for its product type, so the attribute checks had no definitions
 to read.
 
+Deploys of 7-9 Dec: the migrate job ran 7 times (7 Dec 14:45 and 17:00; 8 Dec 09:44 and 13:27;
+9 Dec 12:22, 13:25 and 16:05), all before the SEC-01 sign-off (`security-audit.md`).
+
 Not shown yet: a prod `health_scan.stored` line from engine v0.10.0, such as a thin draft that
 reads `insufficient_data`. The next Staff scan on `51772704` gives it.
 
@@ -102,8 +106,11 @@ reads `insufficient_data`. The next Staff scan on `51772704` gives it.
 
 - **Tags.** The pipeline remote has no `v0.9.0` (`79fc22e7`) or `v0.10.0` (`66db10cb`) tag; its
   newest tag is `v0.8.4`. The contract tags `schemas-v2.1.0` and `schemas-v3.0.0` do not exist
-  either (Ashish). The engine version string is fixed: at `66db10cb`, `pyproject.toml` and
-  `ENGINE_VERSION` both read 0.10.0.
+  either (Ashish).
+- **Engine version string.** At `66db10cb`, `pyproject.toml` and `ENGINE_VERSION` both read
+  0.10.0. But package 0.9.0 (`79fc22e7`) also wrote `health-0.10.0`, so stored reports from both
+  pins carry the same string, and an engine-only rollback returns to that state. Tell the two
+  apart by scan date against the release history above.
 - **Report truth.** Since `cfb5ba1b` (#243) a draft scan runs the marketplace check as V1 does,
   so a draft V1 blocks no longer reads Compliance "Clear". Since engine v0.10.0, compliance reads
   `unknown` when no compliance check is scored, and a low-coverage report reads "not enough data"

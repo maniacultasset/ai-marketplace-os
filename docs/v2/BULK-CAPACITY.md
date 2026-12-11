@@ -185,9 +185,10 @@ longer, so this number does not set the decision. It needs a timed run with the 
 | Keep 4 `default` slots | 655.7 on the stub (not the real model) | none | Pending a timed real-model run. Prod runs 4 slots until then |
 | Raise to N slots (worker concurrency) | not measured | not measured | Pending a timed real-model run |
 
-A 100-scan selection during a 200-row draft (10 Dec, stub) did not slow drafting: scans ran on
-the `scan` queue, and generation wait and run time stayed the same as drafting alone. So bulk
-scans do not change this decision.
+A 100-scan selection during a 200-row draft (10 Dec, stub) did not slow drafting in that run:
+scans ran on the `scan` queue, and generation wait and run time matched the forced-failure run
+and the 9 Dec run. Neither is a clean baseline (no same-day 200-row run without scans), so this
+is a stub reading only.
 
 ## Constants in code (Week 1 item 5)
 
