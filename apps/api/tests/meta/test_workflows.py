@@ -66,7 +66,8 @@ NIGHTLY_LEGS = [
 NIGHTLY_LIGHT = {"pip-audit", "gitleaks-history"}
 # The legs split by a matrix (10 Dec: four fuzz roles ran past 90 min, three random-order seeds past
 # 300 min): the matrix key, its values (every role, every seed: nothing dropped) and the env var the
-# step passes it in. Each job's limit leaves about 2x the longest role or seed seen in CI.
+# step passes it in. The limits leave room over the longest seen in CI (a fuzz role ~31 min,
+# a random-order seed ~1 h 42 min).
 NIGHTLY_MATRIX = {
     "fuzz": ("role", ["operator", "reviewer", "admin", "owner"], "NIGHTLY_FUZZ_ROLE"),
     "random-order": ("seed", [1, 2, 3], "NIGHTLY_RANDOM_SEED"),
