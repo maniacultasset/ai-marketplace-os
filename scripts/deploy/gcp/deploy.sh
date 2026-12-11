@@ -49,7 +49,8 @@ USER_SECRETS="SENTRY_DSN GOOGLE_OAUTH_CLIENT_SECRET AMAZON_CLIENT_SECRET ALERT_S
 # Slack sink for the alert kinds in app/core/alerts.py SLACK_KINDS (V1 hardening #2).
 OPTIONAL_SECRETS="ALERT_SLACK_WEBHOOK"
 REQUIRED_APIS="run.googleapis.com sqladmin.googleapis.com artifactregistry.googleapis.com cloudbuild.googleapis.com secretmanager.googleapis.com cloudkms.googleapis.com storage.googleapis.com iam.googleapis.com logging.googleapis.com cloudresourcemanager.googleapis.com serviceusage.googleapis.com cloudscheduler.googleapis.com"
-API_SECRETS="DATABASE_URL JWT_SECRET ADMIN_SESSION_SECRET S3_ACCESS_KEY S3_SECRET_KEY SENTRY_DSN"
+# ADMIN_SESSION_SECRET joins API_SECRETS outside production only, once the env file is read (below).
+API_SECRETS="DATABASE_URL JWT_SECRET S3_ACCESS_KEY S3_SECRET_KEY SENTRY_DSN"
 WORKER_SECRETS="DATABASE_URL S3_ACCESS_KEY S3_SECRET_KEY SENTRY_DSN ALERT_SLACK_WEBHOOK"
 MIGRATE_SECRETS="ALEMBIC_DATABASE_URL"
 DB_INIT_SECRETS="POSTGRES_PASSWORD APP_RW_PASSWORD APP_RO_PASSWORD MIGRATOR_PASSWORD"
@@ -136,6 +137,11 @@ origin_enforced() { cloudflare && [ "$ORIGIN_AUTH" = "enforce" ]; }
 # monitoring APIs, so staging (and the Cloudflare edge) never gets an auto-created default VPC.
 EDGE_APIS="compute.googleapis.com monitoring.googleapis.com"
 [ -z "$EDGE_DOMAIN" ] || cloudflare || REQUIRED_APIS="$REQUIRED_APIS $EDGE_APIS"
+# The staff admin never mounts in production (app/main.py; the config refuses ADMIN_ENABLED=true
+# there), so the production api does not get its session secret. Staging keeps the mount as a
+# conservative choice only: this script deploys ADMIN_ENABLED=false everywhere, so staging does
+# not read it either today.
+[ "$APP_ENV" = "production" ] || API_SECRETS="$API_SECRETS ADMIN_SESSION_SECRET"
 # The api alone reads the Worker's origin secret, bound in both ORIGIN_AUTH modes (off still uses
 # it to trust the Worker's client-IP header).
 ! cloudflare || API_SECRETS="$API_SECRETS $ORIGIN_SECRET"
