@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import time
 import uuid
+from datetime import UTC, datetime
 from typing import Any
 
 import httpx
@@ -357,7 +358,10 @@ async def test_create_is_rate_limited_per_user(
     api: httpx.AsyncClient, world: World, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     from app.core.config import get_settings
+    from app.services import rate_limit
 
+    # One fixed limiter minute: a burst that straddles a boundary splits across two windows.
+    monkeypatch.setattr(rate_limit, "now", lambda: datetime(2026, 10, 6, 12, 0, 30, tzinfo=UTC))
     _switch(monkeypatch, on=True, cap=50)
     monkeypatch.setenv("AUTH_LOGIN_RATE_LIMIT_PER_MIN", "2")
     get_settings.cache_clear()

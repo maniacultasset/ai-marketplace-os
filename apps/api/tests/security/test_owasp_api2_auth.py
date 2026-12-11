@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import time
 import uuid
+from datetime import UTC, datetime
 from typing import Any
 
 import httpx
@@ -109,7 +110,15 @@ async def test_api2_logout_then_refresh_401(api: httpx.AsyncClient, world2: Worl
     assert again.status_code == 401
 
 
-async def test_api2_sixth_login_429(api: httpx.AsyncClient, world2: World2) -> None:
+async def test_api2_sixth_login_429(
+    api: httpx.AsyncClient, world2: World2, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from app.services import rate_limit
+
+    # The limiter counts fixed minutes: six logins that straddle a boundary (nightly 10 Dec,
+    # 14:37:59.6 to 14:38:00.4) split across two windows and none is refused. Pin mid-minute.
+    moment = datetime(2026, 10, 6, 12, 0, 30, tzinfo=UTC)
+    monkeypatch.setattr(rate_limit, "now", lambda: moment)
     statuses = []
     for n in range(6):
         password = PASSWORD if n % 2 == 0 else "wrong-password-s26"
@@ -119,7 +128,7 @@ async def test_api2_sixth_login_429(api: httpx.AsyncClient, world2: World2) -> N
     sixth = await _login(api, "admin@acme.test")
     assert sixth.status_code == 429
     assert sixth.json()["error"]["type"] == "RATE_LIMITED"
-    assert 1 <= int(sixth.headers["retry-after"]) <= 60
+    assert int(sixth.headers["retry-after"]) == 30
 
 
 async def test_api2_login_unknown_and_wrong_password_same_body_and_status(
