@@ -1,0 +1,464 @@
+"""P0-3 (M2-02 done-when): the fresh read before a scan of a published Kuinn listing.
+
+- The snapshot reader view exposes `read_snapshot` alone, never raises for a marketplace failure,
+  and maps the open's refusals (inactive account, no scan lane, anything else).
+- `plan_refresh` reads a published Kuinn listing's row only, and only for `manual` and `bulk`.
+- `refresh_snapshot` reads through the real Amazon adapter over the in-process fake SP-API,
+  records the read with origin `scan_refresh`, names the row the scan evaluates, and writes one
+  `health_scan.snapshot_read` line with ids only. A failed read or write keeps the stored row.
+"""
+
+from __future__ import annotations
+
+import dataclasses
+import uuid
+from collections.abc import AsyncIterator, MutableMapping, Sequence
+from contextlib import asynccontextmanager
+from dataclasses import dataclass, field
+from datetime import UTC, datetime, timedelta
+from types import SimpleNamespace
+from typing import Any
+
+import httpx
+import pytest
+from app.adapters.base import (
+    AuthExpired,
+    MarketplaceDisabled,
+    MarketplaceUnavailable,
+    RateLimited,
+    SnapshotResult,
+)
+from app.adapters.fake import FakeAdapter
+from app.repositories.listing_health import LatestSnapshot
+from app.services import listing_snapshots
+from app.services.listing_snapshots import RecordCounts
+from app.workers import scan_refresh, snapshot_reader
+from app.workers.readers import AccountInactive, ReadFailed
+from app.workers.snapshot_reader import (
+    SnapshotReaderView,
+    SnapshotUnsupported,
+    open_snapshot_reader,
+    set_snapshot_reader_factory,
+)
+from mkos_schemas.codes import ErrorCode
+from mkos_schemas.errors import ErrorReport
+from sqlalchemy.exc import IntegrityError
+from structlog.testing import capture_logs
+from tests.adapters.amazon_support import FakeTokens, FixedRng, amazon_adapter
+from tests.support.fake_marketplace import build_fake
+
+from .test_amazon_adapter import _five
+
+TENANT = uuid.UUID("11111111-1111-4111-8111-111111111111")
+ACCOUNT = uuid.UUID("22222222-2222-4222-8222-222222222222")
+LISTING = uuid.UUID("33333333-3333-4333-8333-333333333333")
+STORED = uuid.UUID("44444444-4444-4444-8444-444444444444")
+SCAN = uuid.UUID("55555555-5555-4555-8555-555555555555")
+NEW_ROW = uuid.UUID("66666666-6666-4666-8666-666666666666")
+LOG_KEYS = {
+    "event",
+    "log_level",
+    "scan_id",
+    "listing_id",
+    "requested_snapshot_id",
+    "snapshot_id",
+    "outcome",
+    "write",
+    "content_unchanged",
+    "error_code",
+}
+
+
+@pytest.fixture(autouse=True)
+def _restore_factory() -> Any:
+    yield
+    set_snapshot_reader_factory(None)
+
+
+# ---- the view ----
+
+
+def test_view_exposes_read_snapshot_alone() -> None:
+    view = SnapshotReaderView(FakeAdapter("amazon"))
+    public = {name for name in dir(view) if not name.startswith("_")}
+    assert public == {"read_snapshot", "aclose"}
+    for name in ("get_listing", "create_listing", "update_listing", "publish_listing", "validate"):
+        assert not hasattr(type(view), name), name
+        with pytest.raises(AttributeError):
+            getattr(view, name)
+    with pytest.raises(AttributeError):
+        view.extra = 1  # type: ignore[attr-defined]
+
+
+async def test_view_maps_an_escaped_adapter_error_to_unavailable() -> None:
+    fake = FakeAdapter("amazon")
+
+    async def throttled(*_a: object, **_k: object) -> SnapshotResult:
+        raise RateLimited(ErrorReport(status="failed", error_code="RATE_LIMITED"))
+
+    fake.read_snapshot = throttled  # type: ignore[method-assign]
+    got = await SnapshotReaderView(fake).read_snapshot("SKU-1")
+    assert got.outcome == "unavailable" and got.error_code == "RATE_LIMITED"
+
+
+@pytest.mark.parametrize(
+    ("raised", "expected"),
+    [
+        (AuthExpired(ErrorReport(status="failed")), AccountInactive),
+        (MarketplaceDisabled(ErrorReport(status="failed")), SnapshotUnsupported),
+        (MarketplaceUnavailable(ErrorReport(status="failed")), ReadFailed),
+        (LookupError("gone"), ReadFailed),
+    ],
+)
+async def test_open_maps_refusals(raised: Exception, expected: type[Exception]) -> None:
+    async def factory(_t: uuid.UUID, _a: uuid.UUID) -> Any:
+        raise raised
+
+    set_snapshot_reader_factory(factory)
+    with pytest.raises(expected):
+        await open_snapshot_reader(TENANT, ACCOUNT)
+
+
+async def test_default_factory_opens_the_scan_lane(monkeypatch: pytest.MonkeyPatch) -> None:
+    import app.workers.adapters as adapters
+
+    seen: dict[str, Any] = {}
+
+    async def fake_open(tenant: uuid.UUID, account: uuid.UUID, **kw: Any) -> Any:
+        seen.update(kw, tenant=tenant, account=account)
+        return FakeAdapter("amazon")
+
+    monkeypatch.setattr(adapters, "open_adapter", fake_open)
+    view = await open_snapshot_reader(TENANT, ACCOUNT)
+    assert isinstance(view, SnapshotReaderView)
+    assert seen["lane"] == "scan" and seen["account"] == ACCOUNT
+
+
+# ---- plan_refresh ----
+
+
+@dataclass
+class _Repo:
+    rows: dict[uuid.UUID, Any] = field(default_factory=dict)
+
+    async def get(self, key: uuid.UUID) -> Any:
+        return self.rows.get(key)
+
+
+def _plan_uow(*, status: str = "published", listing_id: Any = LISTING, **over: Any) -> Any:
+    row = SimpleNamespace(
+        id=STORED,
+        listing_id=listing_id,
+        marketplace_account_id=ACCOUNT,
+        marketplace="amazon",
+        seller_sku="SKU-1",
+    )
+    listing = SimpleNamespace(
+        id=LISTING,
+        status=status,
+        paused_at=over.get("paused_at"),
+        archived_at=over.get("archived_at"),
+    )
+    return SimpleNamespace(
+        listing_snapshots=_Repo({STORED: row}), listings=_Repo({LISTING: listing})
+    )
+
+
+async def test_plan_reads_the_rows_own_sku_on_its_account() -> None:
+    plan = await scan_refresh.plan_refresh(_plan_uow(), STORED, reason="manual")
+    assert plan == scan_refresh.RefreshPlan(STORED, LISTING, ACCOUNT, "amazon", "SKU-1")
+    assert await scan_refresh.plan_refresh(_plan_uow(), STORED, reason="bulk") == plan
+
+
+@pytest.mark.parametrize("reason", ["fix_verify", "monitor", "creation_gate"])
+async def test_plan_keeps_todays_path_for_other_reasons(reason: str) -> None:
+    assert await scan_refresh.plan_refresh(_plan_uow(), STORED, reason=reason) is None
+
+
+@pytest.mark.parametrize(
+    "uow",
+    [
+        _plan_uow(listing_id=None),  # an imported row
+        _plan_uow(status="draft"),
+        _plan_uow(status="failed"),
+        _plan_uow(status="publishing"),
+        _plan_uow(paused_at=datetime.now(UTC)),
+        _plan_uow(archived_at=datetime.now(UTC)),
+    ],
+)
+async def test_plan_keeps_todays_path_unless_published(uow: Any) -> None:
+    assert await scan_refresh.plan_refresh(uow, STORED, reason="manual") is None
+
+
+async def test_plan_of_a_missing_row_is_none() -> None:
+    assert await scan_refresh.plan_refresh(_plan_uow(), uuid.uuid4(), reason="manual") is None
+
+
+# ---- refresh_snapshot ----
+
+
+class _Snapshots:
+    """`latest_for_skus` answers `before` on the first call and `after` on the second."""
+
+    def __init__(self, before: LatestSnapshot | None, after: LatestSnapshot | None) -> None:
+        self.answers = [before, after]
+
+    async def latest_for_skus(
+        self, account_id: uuid.UUID, skus: Sequence[str], *, price_of: Any
+    ) -> dict[str, LatestSnapshot]:
+        assert account_id == ACCOUNT
+        one = self.answers.pop(0)
+        return {} if one is None else {skus[0]: one}
+
+
+def _latest(row_id: uuid.UUID, digest: bytes, sku: str) -> LatestSnapshot:
+    return LatestSnapshot(
+        id=row_id,
+        seller_sku=sku,
+        content_digest=digest,
+        statuses=("BUYABLE", "DISCOVERABLE"),
+        suppressed=False,
+        issue_codes=frozenset(),
+        price=None,
+        fetched_at=datetime.now(UTC) - timedelta(hours=1),
+        content={},
+        attributes={},
+    )
+
+
+async def _live_amazon(*front: httpx.Response) -> tuple[str, Any]:
+    """A listing stored on the fake SP-API; the reader factory serves its adapter."""
+    app = build_fake()
+    adapter = amazon_adapter(app, rng=FixedRng(0.25), tokens=FakeTokens(app))
+    sent = _five()
+    await adapter.create_listing(sent)
+
+    async def factory(_t: uuid.UUID, _a: uuid.UUID) -> Any:
+        return adapter
+
+    set_snapshot_reader_factory(factory)
+    return sent.seller_sku, adapter
+
+
+def _install(
+    monkeypatch: pytest.MonkeyPatch,
+    snapshots: _Snapshots,
+    counts: RecordCounts | Exception,
+) -> list[dict[str, Any]]:
+    recorded: list[dict[str, Any]] = []
+
+    @asynccontextmanager
+    async def uow(_tenant: uuid.UUID) -> AsyncIterator[Any]:
+        yield SimpleNamespace(listing_snapshots=snapshots)
+
+    async def record(_uow: Any, **kw: Any) -> RecordCounts:
+        recorded.append(kw)
+        if isinstance(counts, Exception):
+            raise counts
+        return counts
+
+    monkeypatch.setattr(scan_refresh, "tenant_uow", uow)
+    monkeypatch.setattr(listing_snapshots, "record", record)
+    return recorded
+
+
+def _plan(sku: str) -> scan_refresh.RefreshPlan:
+    return scan_refresh.RefreshPlan(STORED, LISTING, ACCOUNT, "amazon", sku)
+
+
+def _line(logs: Sequence[MutableMapping[str, Any]]) -> MutableMapping[str, Any]:
+    (line,) = [e for e in logs if e["event"] == "health_scan.snapshot_read"]
+    assert set(line) == LOG_KEYS  # ids and outcome only: no SKU, title or marketplace text
+    return line
+
+
+async def test_a_changed_listing_is_inserted_and_scanned(monkeypatch: pytest.MonkeyPatch) -> None:
+    sku, _ = await _live_amazon()
+    snapshots = _Snapshots(_latest(STORED, b"\x00" * 32, sku), _latest(NEW_ROW, b"\x01" * 32, sku))
+    recorded = _install(monkeypatch, snapshots, RecordCounts(inserted=1))
+    with capture_logs() as logs:
+        got = await scan_refresh.refresh_snapshot(TENANT, SCAN, _plan(sku))
+    assert got == scan_refresh.Refreshed(NEW_ROW, "read", "inserted", content_unchanged=False)
+    (call,) = recorded
+    assert call["origin"] == "scan_refresh" and call["account_id"] == ACCOUNT
+    ((snapshot, listing_id),) = call["items"]
+    assert snapshot.seller_sku == sku and listing_id == LISTING
+    line = _line(logs)
+    assert (line["outcome"], line["write"], line["content_unchanged"]) == (
+        "read",
+        "inserted",
+        False,
+    )
+    assert (line["requested_snapshot_id"], line["snapshot_id"]) == (str(STORED), str(NEW_ROW))
+    assert sku not in repr(line)
+
+
+async def test_an_unchanged_listing_is_skipped_and_reuses_the_stored_row(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    sku, adapter = await _live_amazon()
+    live = await adapter.read_snapshot(sku)
+    digest = listing_snapshots.content_digest(live.snapshot)
+    stored = _latest(STORED, digest, sku)
+    _install(monkeypatch, _Snapshots(stored, stored), RecordCounts(skipped=1))
+    with capture_logs() as logs:
+        got = await scan_refresh.refresh_snapshot(TENANT, SCAN, _plan(sku))
+    assert got == scan_refresh.Refreshed(STORED, "read", "skipped", content_unchanged=True)
+    line = _line(logs)
+    assert (line["write"], line["content_unchanged"], line["snapshot_id"]) == (
+        "skipped",
+        True,
+        str(STORED),
+    )
+
+
+async def test_an_unchanged_listing_past_the_heartbeat_scans_the_earlier_row(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """D5 writes a heartbeat row once the newest row is older than 24 h; the scan keeps the
+    earlier, identical row, so its input digest (row id, fetched_at) and digest reuse hold."""
+    sku, adapter = await _live_amazon()
+    live = await adapter.read_snapshot(sku)
+    assert live.snapshot is not None
+    old = dataclasses.replace(
+        _latest(STORED, listing_snapshots.content_digest(live.snapshot), sku),
+        statuses=tuple(live.snapshot.statuses),
+        suppressed=live.snapshot.suppressed,
+        issue_codes=frozenset(
+            str(i["code"]) for i in live.snapshot.issues if i.get("code") is not None
+        ),
+        price=live.snapshot.price,
+        fetched_at=datetime.now(UTC) - listing_snapshots.REFRESH_AFTER - timedelta(hours=1),
+    )
+    assert listing_snapshots.should_insert(live.snapshot, old, datetime.now(UTC))  # age only
+    heartbeat = dataclasses.replace(old, id=NEW_ROW, fetched_at=datetime.now(UTC))
+    _install(monkeypatch, _Snapshots(old, heartbeat), RecordCounts(inserted=1))
+    with capture_logs() as logs:
+        got = await scan_refresh.refresh_snapshot(TENANT, SCAN, _plan(sku))
+    assert got == scan_refresh.Refreshed(STORED, "read", "inserted", content_unchanged=True)
+    line = _line(logs)
+    assert (line["write"], line["snapshot_id"]) == ("inserted", str(STORED))
+
+
+async def test_first_row_of_a_sku_has_no_digest_to_reuse(monkeypatch: pytest.MonkeyPatch) -> None:
+    sku, _ = await _live_amazon()
+    _install(monkeypatch, _Snapshots(None, _latest(NEW_ROW, b"\x01" * 32, sku)),
+             RecordCounts(inserted=1))  # fmt: skip
+    got = await scan_refresh.refresh_snapshot(TENANT, SCAN, _plan(sku))
+    assert got == scan_refresh.Refreshed(NEW_ROW, "read", "inserted", content_unchanged=None)
+
+
+async def test_a_sku_the_marketplace_lost_keeps_the_stored_row(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    await _live_amazon()
+    recorded = _install(monkeypatch, _Snapshots(None, None), RecordCounts())
+    with capture_logs() as logs:
+        got = await scan_refresh.refresh_snapshot(TENANT, SCAN, _plan("NO-SUCH-SKU"))
+    assert got == scan_refresh.Refreshed(STORED, "not_found", "none")
+    assert recorded == []
+    assert _line(logs)["outcome"] == "not_found"
+
+
+async def test_a_throttled_read_keeps_the_stored_row(monkeypatch: pytest.MonkeyPatch) -> None:
+    sku, adapter = await _live_amazon()
+
+    async def throttled(*_a: object, **_k: object) -> SnapshotResult:
+        return SnapshotResult("unavailable", error_code=ErrorCode.RATE_LIMITED)
+
+    adapter.read_snapshot = throttled
+    recorded = _install(monkeypatch, _Snapshots(None, None), RecordCounts())
+    with capture_logs() as logs:
+        got = await scan_refresh.refresh_snapshot(TENANT, SCAN, _plan(sku))
+    assert got == scan_refresh.Refreshed(
+        STORED, "unavailable", "none", error_code=ErrorCode.RATE_LIMITED
+    )
+    assert recorded == []
+    line = _line(logs)
+    assert (line["outcome"], line["error_code"]) == ("unavailable", "RATE_LIMITED")
+
+
+@pytest.mark.parametrize(
+    ("raised", "outcome", "code"),
+    [
+        (AuthExpired(ErrorReport(status="failed")), "unavailable", "AUTH_EXPIRED"),
+        (MarketplaceDisabled(ErrorReport(status="failed")), "unsupported", None),
+        (MarketplaceUnavailable(ErrorReport(status="failed")), "unavailable",
+         "MARKETPLACE_UNAVAILABLE"),
+    ],
+)  # fmt: skip
+async def test_an_account_that_will_not_open_keeps_the_stored_row(
+    monkeypatch: pytest.MonkeyPatch, raised: Exception, outcome: str, code: str | None
+) -> None:
+    async def factory(_t: uuid.UUID, _a: uuid.UUID) -> Any:
+        raise raised
+
+    set_snapshot_reader_factory(factory)
+    recorded = _install(monkeypatch, _Snapshots(None, None), RecordCounts())
+    with capture_logs() as logs:
+        got = await scan_refresh.refresh_snapshot(TENANT, SCAN, _plan("SKU-1"))
+    assert got == scan_refresh.Refreshed(STORED, outcome, "none", error_code=code)  # type: ignore[arg-type]
+    assert recorded == []
+    assert _line(logs)["outcome"] == outcome
+
+
+async def test_a_failed_write_keeps_the_stored_row(monkeypatch: pytest.MonkeyPatch) -> None:
+    sku, _ = await _live_amazon()
+    _install(monkeypatch, _Snapshots(None, None), RecordCounts(failed=1))
+    got = await scan_refresh.refresh_snapshot(TENANT, SCAN, _plan(sku))
+    assert (got.snapshot_id, got.write) == (STORED, "failed")
+
+
+async def test_a_raised_write_error_keeps_the_stored_row(monkeypatch: pytest.MonkeyPatch) -> None:
+    sku, _ = await _live_amazon()
+    _install(monkeypatch, _Snapshots(None, None), IntegrityError("x", {}, Exception("check")))
+    with capture_logs() as logs:
+        got = await scan_refresh.refresh_snapshot(TENANT, SCAN, _plan(sku))
+    assert (got.snapshot_id, got.outcome, got.write) == (STORED, "read", "failed")
+    assert _line(logs)["write"] == "failed"
+
+
+async def test_the_read_counts_only_scan_lane_operations(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Prod opens the adapter on the scan lane, whose limiter refuses any operation outside
+    `SCAN_RATES`: the read must use only those, or every scan read would be refused."""
+    from app.workers.outbound_limiter import scan_rates
+    from tests.adapters.amazon_support import CountingLimiter
+
+    app = build_fake()
+    limiter = CountingLimiter()
+    adapter = amazon_adapter(app, rng=FixedRng(0.25), tokens=FakeTokens(app), limiter=limiter)
+    sent = _five()
+    await adapter.create_listing(sent)
+    limiter.calls.clear()
+    got = await SnapshotReaderView(adapter).read_snapshot(sent.seller_sku)
+    assert got.outcome == "read"
+    assert limiter.calls and set(limiter.calls) <= set(scan_rates("amazon"))
+
+
+async def test_an_unexpected_read_error_keeps_the_stored_row(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    sku, adapter = await _live_amazon()
+
+    async def broken(*_a: object, **_k: object) -> SnapshotResult:
+        raise RuntimeError("unseal")
+
+    adapter.read_snapshot = broken
+    recorded = _install(monkeypatch, _Snapshots(None, None), RecordCounts())
+    with capture_logs() as logs:
+        got = await scan_refresh.refresh_snapshot(TENANT, SCAN, _plan(sku))
+    assert (got.snapshot_id, got.outcome, got.write) == (STORED, "unavailable", "none")
+    assert recorded == []
+    assert _line(logs)["error_code"] == "INTERNAL_ERROR"
+
+
+def test_the_refresh_never_imports_a_mutating_adapter() -> None:
+    """The view module is the only door (the import-linter contract also pins it)."""
+    import ast
+    from pathlib import Path
+
+    tree = ast.parse(Path(scan_refresh.__file__).read_text())
+    names = {n.module for n in ast.walk(tree) if isinstance(n, ast.ImportFrom)}
+    assert "app.workers.adapters" not in names
+    assert not any(str(n).startswith("app.adapters.amazon") for n in names)
+    assert snapshot_reader.__name__ in names
