@@ -401,10 +401,14 @@ async def test_widest_draft_fits_the_job_payload(
 async def test_nul_anywhere_in_the_draft_422_writes_nothing(
     images_db: JobWorld, api: httpx.AsyncClient, body: dict[str, Any]
 ) -> None:
-    """A NUL cannot be stored in the job's jsonb payload: it is a 422, never a 500."""
+    """A NUL cannot be stored in the job's jsonb payload: it is a 422 naming the field, never a
+    500."""
     response = await _ask(api, images_db, body)
     assert response.status_code == 422, response.text
     assert _code(response) == "VALIDATION_FAILED"
+    field = next(key for key, value in body.items() if "\x00" in str(value))
+    expected = ["body", field, *(["color"] if field == "attributes" else [])]
+    assert response.json()["error"]["details"][0]["loc"] == expected
     assert _jobs(images_db) == 0
 
 
