@@ -118,6 +118,17 @@ DOMAINS: dict[str, tuple[str, str]] = {
         "The append-only audit log, and the brand documents whose text is cut into chunks and "
         "embedded as vectors for brand-voice search.",
     ),
+    "resolution": (
+        "Autonomous resolution: listing repairs",
+        "Adapter-side repairs of one marketplace attribute. A repair applies only while the "
+        "seller's source value still hashes to the stored digest; it never changes listing content.",
+    ),
+    "listing_health": (
+        "Listing Health (V2): checks, scans, issues and fixes",
+        "The check registry (dimensions and checks per marketplace and category), the marketplace "
+        "capabilities, the listing snapshots a scan reads, the scans with their per-check results "
+        "and issues, and the optimization versions and fix events of the fix flow.",
+    ),
     "platform": (
         "Platform-global reference data",
         "Data shared by every tenant and changed only by migrations or operator commands: "
@@ -127,6 +138,9 @@ DOMAINS: dict[str, tuple[str, str]] = {
 }
 
 PURPOSE: dict[str, str] = {
+    "listing_repairs": "One adapter-side repair of one attribute of one listing. It applies only "
+    "while the seller's source value still hashes to `source_digest`, and it is retired once; "
+    "it is adapter data, never listing content.",
     "tenants": "One row per brand (tenant). Holds the brand's lifecycle status (trial, active, "
     "suspended, offboarded), plan, brand voice basics and the purge dates. Every tenant row in "
     "every other table points here.",
@@ -1260,7 +1274,7 @@ def table_section(t: Table, sql: SqlFacts, col_notes, con_notes, docs) -> list[s
 
 DOMAIN_ORDER = (
     "tenancy", "catalog", "catalog_assets", "facts", "listings", "rules", "runs",
-    "issues", "ops", "audit_brand", "platform",
+    "issues", "resolution", "listing_health", "ops", "audit_brand", "platform",
 )  # fmt: skip
 
 HEAD = ""
