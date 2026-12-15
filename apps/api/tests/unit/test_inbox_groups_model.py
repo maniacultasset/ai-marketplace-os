@@ -51,6 +51,85 @@ def test_another_allowed_list_is_another_group() -> None:
     )
 
 
+COLOUR = "facts.attributes.color"
+
+
+def test_one_colour_spelled_by_two_templates_is_one_group() -> None:
+    # E2E 16 Nov R5 (one fact, two groups): the seeded Amazon apparel templates spell it `Navy`,
+    # the Flipkart ones `Navy Blue`; the answer check maps both to the vocabulary's `navy blue`
+    amazon = {"kind": "enum", "allowed_values": ["Black", "Navy", "Multicolor"]}
+    flipkart = {"kind": "enum", "allowed_values": ["multicolour", "Navy Blue", "BLACK"]}
+    assert m.task_key("missing_fact", COLOUR, amazon) == m.task_key(
+        "missing_fact", COLOUR, flipkart
+    )
+    multi = {**amazon, "kind": "multi_enum"}
+    assert m.task_key("missing_fact", COLOUR, multi) == m.task_key(
+        "missing_fact", COLOUR, {**flipkart, "kind": "multi_enum"}
+    )
+    assert m.task_key("missing_fact", COLOUR, multi) != m.task_key("missing_fact", COLOUR, amazon)
+
+
+def test_another_colour_set_stays_another_group() -> None:
+    apparel = {"kind": "enum", "allowed_values": ["Black", "Navy", "Teal"]}
+    lamps = {"kind": "enum", "allowed_values": ["Black", "Navy"]}
+    assert m.task_key("missing_fact", COLOUR, apparel) != m.task_key("missing_fact", COLOUR, lamps)
+
+
+def test_a_non_vocabulary_attribute_folds_its_values_but_keeps_a_doubled_spelling() -> None:
+    fabric = "facts.attributes.fabric_type"
+    a = {"kind": "enum", "allowed_values": ["Cotton", "Linen-Blend"]}
+    b = {"kind": "enum", "allowed_values": ["linen blend", "COTTON"]}
+    assert m.task_key("missing_fact", fabric, a) == m.task_key("missing_fact", fabric, b)
+    # two entries with one fold refuse that answer (`_member` needs one hit): not the same spec
+    doubled = {"kind": "enum", "allowed_values": ["Cotton", "cotton", "Linen-Blend"]}
+    assert m.task_key("missing_fact", fabric, a) != m.task_key("missing_fact", fabric, doubled)
+
+
+def test_a_column_target_compares_its_values_as_written() -> None:
+    upper = {"kind": "enum", "allowed_values": ["Women", "Men", "Unisex"]}
+    assert m.task_key("missing_fact", "facts.gender", GENDER) != m.task_key(
+        "missing_fact", "facts.gender", upper
+    )
+
+
+def _seed_templates() -> dict[str, Any]:
+    import json
+    from pathlib import Path
+
+    import app as app_pkg
+    from mkos_schemas.jobs import CategoryTemplate
+
+    path = Path(app_pkg.__file__).resolve().parent / "db/seed_data/platform_templates.json"
+    rows = json.loads(path.read_text(encoding="utf-8"))
+    return {
+        f"{r['template']['marketplace']}:{r['template']['category']}": CategoryTemplate.model_validate(
+            r["template"]
+        )
+        for r in rows
+    }
+
+
+def test_seeded_colour_questions_share_a_group_only_when_one_answer_fits_all() -> None:
+    from app.services.photo_facts import _expected
+    from app.services.tasks import _answer_value
+
+    specs = {name: _expected("color", t) for name, t in _seed_templates().items()}
+    by_key: dict[str, list[str]] = {}
+    for name, spec in specs.items():
+        by_key.setdefault(m.task_key("missing_fact", COLOUR, spec), []).append(name)
+    apparel = [n for n in specs if not n.endswith(":home_decor_lamps")]
+    lamps = {"amazon:home_decor_lamps", "flipkart:home_decor_lamps"}
+    (group,) = [names for names in by_key.values() if set(apparel) <= set(names)]
+    assert lamps.isdisjoint(group)  # a narrower colour list: its own group
+    for names in by_key.values():
+        for one in names:
+            for other in names:
+                for value in specs[one]["allowed_values"]:
+                    assert _answer_value("color", value, specs[other]) == _answer_value(
+                        "color", value, specs[one]
+                    )
+
+
 def test_issue_key_drops_the_index_and_keeps_marketplace_and_severity() -> None:
     a = m.issue_key("IMAGE_NON_COMPLIANT", "images[0]", "amazon", "error")
     assert a == m.issue_key("IMAGE_NON_COMPLIANT", "images[4]", "amazon", "error")

@@ -31,7 +31,9 @@ The link is user-supplied, so every request is treated as SSRF-critical:
 - Content: a `text/html` or `image/svg+xml` type is `not_image` unread; then the magic bytes
   decide (`app.services.image_header`): JPEG and PNG pass; GIF, WebP, TIFF, HEIC and BMP are
   `unsupported_type`; anything else is `not_image`. A Google Drive or Dropbox link that answers a
-  web page is `not_public` (the file is not shared publicly). The header's size must be non-zero
+  web page is `not_public` (the file is not shared publicly), and so is a redirect from such a
+  link to Google's sign-in (`accounts.google.com`), refused unopened: its chain of sign-in hops
+  would otherwise end as `too_many_redirects`. The header's size must be non-zero
   (else `corrupt`) and within `MAX_PIXELS` and `MAX_SIDE` (else `too_many_pixels`). The full decode
   stays in the isolated image check (CP6), exactly as for an upload.
 
@@ -101,6 +103,8 @@ _SHARE_HOSTS: Final = frozenset(
     {"drive.google.com", "docs.google.com", "drive.usercontent.google.com", "www.dropbox.com",
      "dropbox.com", "dl.dropboxusercontent.com"}
 )  # fmt: skip
+# where a share host sends a file that is not shared publicly
+_SIGN_IN_HOSTS: Final = frozenset({"accounts.google.com"})
 _PAGE_TYPES: Final = ("text/html", "image/svg+xml", "application/xhtml")
 _UNSUPPORTED: Final = frozenset({"gif", "webp", "tiff", "heic", "bmp"})
 
@@ -235,6 +239,8 @@ class PhotoFetcher:
             target = check_url(str(answer), self._local)
             if isinstance(target, FetchFailure):
                 return target
+            if share and target.host in _SIGN_IN_HOSTS:
+                return FetchFailure("not_public")
             share = share or target.host in _SHARE_HOSTS
         return FetchFailure("too_many_redirects")
 

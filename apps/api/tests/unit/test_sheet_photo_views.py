@@ -92,6 +92,17 @@ def _row(**columns: Any) -> Any:
             svc.DRIVE_NOT_PUBLIC,
         ),
         (
+            {"problem": "not_image", "url": "https://drive.google.com/drive/folders/abcdefghijk"},
+            svc.DRIVE_FOLDER,
+        ),
+        (
+            {
+                "problem": "not_public",
+                "url": "https://drive.google.com/drive/u/0/folders/abcdefghij",
+            },
+            svc.DRIVE_FOLDER,
+        ),
+        (
             {"problem": "not_public"},
             "The link is not public. Share it so anyone with the link can view, then retry.",
         ),

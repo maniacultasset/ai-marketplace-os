@@ -5,7 +5,11 @@ same question 34 times). No I/O, no clock: `app.services.inbox_groups` reads the
   key, built from the row alone, so the answer can re-derive it from each task it is sent:
   - a question: `t|<kind>|<field family of target_path>|<spec12>`, `spec12` the first 12 hex of
     sha256 over the canonical JSON of `expected_answer`. Questions whose categories allow other
-    values land in other groups, so one answer input always fits every member of a group. A
+    values land in other groups, so one answer input always fits every member of a group. For a
+    `facts.attributes.<key>` target the allowed values are compared as the answer check reads
+    them (`services.tasks._member`): a photo-vocabulary value by its vocabulary entry, any other
+    by its folded text. Amazon's `Navy` and Flipkart's `Navy Blue` are one colour, so the same
+    fact asked under two category templates that accept the same values is one group. A
     `missing_fact` opened by a refusal that asks the seller to confirm or correct a value
     (`FACT_NEEDS_CONFIRMATION`, `FACT_MISMATCH`, `VALUE_NOT_ALLOWED`, told by its templated
     reason) gets `|<code>` appended: it never joins the plain missing-value questions;
@@ -77,9 +81,36 @@ def field_family(path: str | None) -> str:
     return _INDEX.sub("[]", path or "")
 
 
-def _canonical_spec(spec: Any) -> Any:
+ANSWER_ENUM_KINDS: Final = frozenset({"enum", "multi_enum"})
+
+
+def _answer_values(key: str, values: list[Any]) -> list[Any]:
+    """`allowed_values` as the attribute answer check matches an answer against them
+    (`services.tasks._member`): a value the photo vocabulary knows as its vocabulary entry (once:
+    the check maps both sides there), any other string by its folded text (each kept, as two
+    entries with one fold refuse that answer). Two lists with the same result accept the same
+    answers and store the same value, up to the task's own spelling of a folded match."""
+    from app.services.photo_facts import VOCAB, canonical, fold
+
+    known: set[str] = set()
+    other: list[Any] = []
+    for value in values:
+        mapped = canonical(key, value) if key in VOCAB else None
+        if mapped is not None:
+            known.add(mapped)
+        elif isinstance(value, str):
+            other.append(["fold", fold(value)])
+        else:
+            other.append(["raw", value])
+    return [["vocab", v] for v in sorted(known)] + sorted(
+        other, key=lambda v: json.dumps(v, sort_keys=True)
+    )
+
+
+def _canonical_spec(spec: Any, key: str | None = None) -> Any:
     """The spec with its allowed values in a stable order (the same list in another order is
-    the same answer)."""
+    the same answer). With the attribute `key` of a `facts.attributes.<key>` target, an enum's
+    allowed values are compared as the answer check reads them (`_answer_values`)."""
     if not isinstance(spec, Mapping):
         return spec
     out = dict(spec)
@@ -87,12 +118,22 @@ def _canonical_spec(spec: Any) -> Any:
         values = out.get(name)
         if isinstance(values, list):
             out[name] = sorted(values, key=lambda v: json.dumps(v, sort_keys=True))
+    values = out.get("allowed_values")
+    if key is not None and out.get("kind") in ANSWER_ENUM_KINDS and isinstance(values, list):
+        out["allowed_values"] = _answer_values(key, values)
     return out
 
 
-def spec_digest(spec: Any) -> str:
-    text = json.dumps(_canonical_spec(spec), sort_keys=True, separators=(",", ":"))
+def spec_digest(spec: Any, key: str | None = None) -> str:
+    text = json.dumps(_canonical_spec(spec, key), sort_keys=True, separators=(",", ":"))
     return hashlib.sha256(text.encode()).hexdigest()[:12]
+
+
+def _attribute_key(target_path: str | None) -> str | None:
+    """The attribute key of a `facts.attributes.<key>` target, else None (a column target is
+    checked by its own rules, never against the spec's values alone)."""
+    found = PRODUCT_FACT_TARGET.match(target_path or "")
+    return None if found is None else found.group(1)
 
 
 def _bounded(key: str) -> str:
@@ -114,7 +155,8 @@ def _per_item_code(kind: str, code: str | None) -> bool:
 
 
 def task_key(kind: str, target_path: str | None, expected: Any, code: str | None = None) -> str:
-    key = f"t|{kind}|{field_family(target_path)}|{spec_digest(expected)}"
+    digest = spec_digest(expected, _attribute_key(target_path))
+    key = f"t|{kind}|{field_family(target_path)}|{digest}"
     if _per_item_code(kind, code):
         key += f"|{code}"
     return _bounded(key)
