@@ -511,6 +511,65 @@ async def test_a_drive_page_is_not_public() -> None:
     assert result == FetchFailure("not_public", 200)
 
 
+DRIVE_ID = "1AbCdEfGhIjKlMnOp_qr-st"
+DRIVE_DIRECT = f"https://drive.google.com/uc?export=download&id={DRIVE_ID}"
+USERCONTENT = f"https://drive.usercontent.google.com/download?id={DRIVE_ID}&export=download"
+GOOGLE = {
+    "drive.google.com": [PUBLIC_V4],
+    "drive.usercontent.google.com": ["8.8.4.4"],
+    "accounts.google.com": ["8.8.8.8"],
+}
+
+
+def drive(final: Callable[[httpx.Request], httpx.Response], sent: list[httpx.Request]) -> Any:
+    """Google's direct-download chain: `uc` 303s to drive.usercontent, which answers `final`."""
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        sent.append(request)
+        if request.headers["host"] == "drive.google.com":
+            return httpx.Response(303, headers={"location": USERCONTENT})
+        return final(request)
+
+    return handler
+
+
+async def test_a_public_drive_file_is_downloaded_through_usercontent() -> None:
+    sent: list[httpx.Request] = []
+    f = fetcher(drive(image_response(jpeg()), sent), GOOGLE)
+    assert isinstance(await f.fetch(DRIVE_DIRECT), FetchOk)
+    assert [r.headers["host"] for r in sent] == ["drive.google.com", "drive.usercontent.google.com"]
+    assert sent[1].extensions["sni_hostname"] == "drive.usercontent.google.com"
+
+
+async def test_a_private_drive_file_bounced_to_sign_in_is_not_public() -> None:
+    sent: list[httpx.Request] = []
+
+    def sign_in(request: httpx.Request) -> httpx.Response:
+        if request.headers["host"] == "drive.usercontent.google.com":
+            login = "https://accounts.google.com/ServiceLogin?continue=x"
+            return httpx.Response(302, headers={"location": login})
+        # Google's sign-in hops on and on: never followed
+        return httpx.Response(302, headers={"location": "/v3/signin/identifier?x=1"})
+
+    f = fetcher(drive(sign_in, sent), GOOGLE)
+    assert await f.fetch(DRIVE_DIRECT) == FetchFailure("not_public")
+    assert "accounts.google.com" not in [r.headers["host"] for r in sent]
+
+
+async def test_a_sign_in_redirect_off_a_share_host_is_followed_as_usual() -> None:
+    sent: list[httpx.Request] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        sent.append(request)
+        if request.headers["host"] == "cdn.example.com":
+            return httpx.Response(302, headers={"location": "https://accounts.google.com/x.png"})
+        return httpx.Response(200, content=png())
+
+    answers = {"cdn.example.com": [PUBLIC_V4], "accounts.google.com": ["8.8.8.8"]}
+    assert isinstance(await fetch(fetcher(handler, answers)), FetchOk)
+    assert len(sent) == 2
+
+
 # ---- timeouts and transport errors ----
 
 

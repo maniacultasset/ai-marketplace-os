@@ -11,8 +11,9 @@ every tenant and a waiting job holds no worker slot. It never sleeps in its slot
 4. Per link, while `DEADLINE_S` (240 s of the 300 s policy timeout) leaves room for one more:
    a. the tenant's live image jobs must leave the seller's uploads `UPLOAD_HEADROOM` slots, so
       an import never makes an upload answer 429; with no room the job ends at once;
-   b. download it (`app.adapters.photo_fetch`, the only code that opens a link; never in a
-      transaction);
+   b. download its direct form (`share_links.direct_url`; `app.adapters.photo_fetch`, the only
+      code that opens a link; never in a transaction); a Google Drive folder link is
+      `failed/not_image` unopened;
    c. a photo: the object is stored first (as an upload's), then `save_fetched` in one
       transaction stores the image through the upload path and marks the link `saved`; over the
       50-photo cap the object is deleted and the link `failed/photo_limit`;
@@ -47,7 +48,7 @@ from app.repositories.uow import tenant_uow
 from app.services import photo_links as svc
 from app.services.image_keys import image_object_key
 from app.services.images import MULTIPART_CONTENT_TYPE
-from app.services.share_links import direct_url
+from app.services.share_links import direct_url, is_drive_folder
 from app.workers.errors import JobFailed, system_report
 from app.workers.policy import POLICIES
 from app.workers.registry import JobContext, Outcome
@@ -174,7 +175,12 @@ async def run_photo_links(ctx: JobContext) -> Outcome:
             counts["deferred"] += len(rest)
             break
         started = loop.time()
-        result = await fetcher.fetch(direct_url(link.url))
+        # a Drive folder holds no single photo: refused unopened (its message names the fix)
+        result = (
+            FetchFailure("not_image")
+            if is_drive_folder(link.url)
+            else await fetcher.fetch(direct_url(link.url))
+        )
         actor = (
             svc.LinkActor(ctx.tenant_id, link.requested_by)
             if link.requested_by is not None

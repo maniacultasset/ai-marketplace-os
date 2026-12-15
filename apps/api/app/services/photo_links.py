@@ -58,7 +58,7 @@ from app.services.images import (
     ImageActor,
     insert_image_and_job,
 )
-from app.services.share_links import direct_url, is_drive
+from app.services.share_links import direct_url, is_drive, is_drive_folder
 
 log = get_logger(__name__)
 API_V1: Final = "/api/v1"
@@ -102,6 +102,10 @@ MESSAGES: Final[Mapping[str, str]] = {
 }
 DRIVE_NOT_PUBLIC: Final = (
     "Google Drive did not hand over the photo. Share it as 'Anyone with the link', then retry."
+)
+DRIVE_FOLDER: Final = (
+    "This is a Google Drive folder link. Open the photo in Drive, share it as "
+    "'Anyone with the link' and use that photo's own link."
 )
 SAVED_THEN_REMOVED: Final = "Saved, then removed from the product."
 # the fetch leaves the seller's own uploads this much room under LIVE_IMAGE_JOB_CAP
@@ -419,6 +423,8 @@ def message_for(row: PhotoLink, *, cap: int | None = None) -> str | None:
         if row.http_status is not None:
             return f"The site had a problem (error {row.http_status}). Retry later."
         return "The site had a problem. Retry later."
+    if problem in ("not_image", "not_public") and is_drive_folder(row.url):
+        return DRIVE_FOLDER
     if problem == "not_public" and is_drive(row.url):
         return DRIVE_NOT_PUBLIC
     if problem == "import_cap":

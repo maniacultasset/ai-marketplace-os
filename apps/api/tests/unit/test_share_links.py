@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import pytest
-from app.services.share_links import direct_url, is_drive
+from app.services.share_links import direct_url, is_drive, is_drive_folder
 
 FILE_ID = "1AbCdEfGhIjKlMnOp_qr-st"
 DIRECT = f"https://drive.google.com/uc?export=download&id={FILE_ID}"
@@ -19,6 +19,12 @@ DIRECT = f"https://drive.google.com/uc?export=download&id={FILE_ID}"
         f"https://drive.google.com/uc?id={FILE_ID}",
         f"https://docs.google.com/uc?id={FILE_ID}&export=download",
         f"https://DRIVE.google.com/file/d/{FILE_ID}/view",
+        f"https://drive.google.com/uc?id={FILE_ID}&export=view",
+        f"https://drive.google.com/file/u/0/d/{FILE_ID}/view?usp=drive_link",
+        f"https://drive.google.com/file/u/1/d/{FILE_ID}/edit",
+        f"https://docs.google.com/file/d/{FILE_ID}/edit",
+        f"https://drive.google.com/u/0/uc?id={FILE_ID}&export=download",
+        f"https://drive.google.com/u/2/open?id={FILE_ID}",
     ],
 )
 def test_drive_links_become_direct(url: str) -> None:
@@ -38,6 +44,9 @@ def test_drive_links_become_direct(url: str) -> None:
         f"http://drive.google.com/file/d/{FILE_ID}/view",
         f"https://user:pw@drive.google.com/file/d/{FILE_ID}/view",
         "https://cdn.example.com/p/1.jpg",
+        f"https://drive.google.com/file/u/x/d/{FILE_ID}/view",
+        f"https://drive.google.com/drive/folders/{FILE_ID}",
+        f"https://docs.google.com/u/0/open?id={FILE_ID}",
     ],
 )
 def test_other_links_are_unchanged(url: str) -> None:
@@ -77,3 +86,34 @@ def test_is_drive() -> None:
     assert is_drive(f"https://drive.google.com/file/d/{FILE_ID}/view")
     assert not is_drive("https://drive.google.com.evil.example/x")
     assert not is_drive("not a url")
+
+
+@pytest.mark.parametrize(
+    "url",
+    [
+        f"https://drive.google.com/drive/folders/{FILE_ID}?usp=sharing",
+        f"https://drive.google.com/drive/u/0/folders/{FILE_ID}",
+        f"https://drive.google.com/drive/mobile/folders/{FILE_ID}",
+        f"https://drive.google.com/folderview?id={FILE_ID}",
+        f"https://drive.google.com/embeddedfolderview?id={FILE_ID}",
+        f"https://DRIVE.google.com/drive/folders/{FILE_ID}",
+    ],
+)
+def test_drive_folder_links(url: str) -> None:
+    assert is_drive_folder(url)
+    assert direct_url(url) == url  # never rewritten to a file download
+
+
+@pytest.mark.parametrize(
+    "url",
+    [
+        f"https://drive.google.com/file/d/{FILE_ID}/view",
+        f"https://drive.google.com/open?id={FILE_ID}",
+        f"https://drive.google.com.evil.example/drive/folders/{FILE_ID}",
+        f"http://drive.google.com/drive/folders/{FILE_ID}",
+        f"https://cdn.example.com/drive/folders/{FILE_ID}",
+        "not a url",
+    ],
+)
+def test_not_drive_folder_links(url: str) -> None:
+    assert not is_drive_folder(url)
