@@ -101,7 +101,11 @@ def _canonical(value: Any) -> Any:
     if isinstance(value, str):
         return unicodedata.normalize("NFC", value).strip()
     if isinstance(value, Mapping):
-        return {_canonical(str(k)): _canonical(v) for k, v in value.items()}
+        # raw keys in sorted order: two keys that trim or NFC to the same text (" " and "\r",
+        # "é" and "é") then keep the same value whatever the input order; with no such
+        # pair the result is the same dict as before, so no stored digest moves
+        items = sorted(value.items(), key=lambda kv: str(kv[0]))
+        return {_canonical(str(k)): _canonical(v) for k, v in items}
     if isinstance(value, list | tuple):
         return [_canonical(v) for v in value]
     return value

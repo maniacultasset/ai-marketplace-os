@@ -152,6 +152,26 @@ def test_property_digest_stable_under_key_permutation(attrs: dict[str, Any], rnd
     assert svc.content_digest(one) == svc.content_digest(two)
 
 
+@pytest.mark.parametrize(
+    "attrs",
+    [
+        # hypothesis seed 9: " " and "\r" both trim to "", so the two keys collide
+        {"0": {"0": None, " ": None, "\r": False}},
+        {"é": [{"value": 1}], "é": [{"value": 2}]},  # NFC and NFD: the same key
+    ],
+    ids=["trimmed", "nfc"],
+)
+def test_keys_that_canonicalise_alike_keep_the_digest_in_any_order(attrs: dict[str, Any]) -> None:
+    def flipped(value: Any) -> Any:
+        if isinstance(value, dict):
+            return {k: flipped(value[k]) for k in reversed(list(value))}
+        return value
+
+    one = snap(attributes=attrs)
+    two = snap(attributes=flipped(attrs))
+    assert svc.content_digest(one) == svc.content_digest(two)
+
+
 # ---- 3: the D5 write rule ----
 
 
