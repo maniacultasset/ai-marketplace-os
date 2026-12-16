@@ -838,6 +838,7 @@ def _draft(ctx: JobContext, loaded: _Loaded, payload: HealthFixPayload, draft: _
         run_reason=RUN_REASON,
         run_scope=paths,
         parent_version_id=loaded.base_version_id,
+        firm_block=draft.blocked,
     )
     base_persist = make_persist(plan)
     fix_id = payload.fix_id

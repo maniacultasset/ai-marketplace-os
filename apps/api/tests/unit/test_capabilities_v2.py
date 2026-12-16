@@ -7,11 +7,11 @@ tenant (`v2_feature_on`), so a pilot tenant sees it and every other tenant does 
 from __future__ import annotations
 
 import uuid
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from pathlib import Path
 
 import pytest
-from app.api.v1.routers.tenants import capabilities_out
+from app.api.v1.routers.tenants import capabilities_for, capabilities_out
 from app.api.v1.schemas.tenants import TenantCapabilitiesOut
 from app.core.config import get_settings
 from app.core.flags import V2_SWITCHES
@@ -68,7 +68,166 @@ def test_every_v2_switch_has_a_capability_that_follows_it(env: pytest.MonkeyPatc
         assert other[switch.lower()] is False, switch
 
 
-def test_capability_is_optional_and_false_by_default() -> None:
+@pytest.mark.parametrize("switch", V2_SWITCHES)
+def test_capability_is_optional_and_false_by_default(switch: str) -> None:
     spec = TenantCapabilitiesOut.model_json_schema()
-    assert "listing_health_enabled" not in spec.get("required", [])
-    assert spec["properties"]["listing_health_enabled"]["default"] is False
+    assert switch.lower() not in spec.get("required", [])
+    assert spec["properties"][switch.lower()]["default"] is False
+
+
+def test_every_v2_capability_is_off_by_default(env: pytest.MonkeyPatch) -> None:
+    _set(env, V2_PILOT_TENANT_IDS=str(TENANT_A))
+    listed = capabilities_out(TENANT_A).model_dump()
+    assert {s.lower(): listed[s.lower()] for s in V2_SWITCHES} == dict.fromkeys(
+        (s.lower() for s in V2_SWITCHES), False
+    )
+
+
+# The capabilities that run on top of Listing Health: true only when it is on for the tenant too.
+NEEDS_LISTING_HEALTH = (
+    "CATALOG_IMPORT_ENABLED",
+    "MONITORING_ENABLED",
+    "LISTING_HEALTH_ADOPT_ENABLED",
+    "KEYWORDS_ENABLED",
+)
+
+
+@pytest.mark.parametrize("switch", V2_SWITCHES)
+def test_each_capability_follows_only_its_own_switch(env: pytest.MonkeyPatch, switch: str) -> None:
+    # Guard-must-fail: a capability wired to another switch (a copy-paste slip) goes red here.
+    base = {"LISTING_HEALTH_ENABLED": "on"} if switch in NEEDS_LISTING_HEALTH else {}
+    _set(env, **base, **{switch: "on"})
+    out = capabilities_out(TENANT_B).model_dump()
+    assert [s for s in V2_SWITCHES if out[s.lower()]] == sorted(
+        {switch, *base}, key=V2_SWITCHES.index
+    )
+
+
+@pytest.mark.parametrize("switch", NEEDS_LISTING_HEALTH)
+@pytest.mark.parametrize(
+    ("listing_health", "own", "pilot_on", "other_on"),
+    [
+        ("off", "off", False, False),
+        ("off", "on", False, False),
+        ("off", "pilot", False, False),
+        ("on", "off", False, False),
+        ("pilot", "off", False, False),
+        ("on", "on", True, True),
+        ("on", "pilot", True, False),
+        ("pilot", "on", True, False),
+        ("pilot", "pilot", True, False),
+    ],
+)
+def test_capability_needs_listing_health_too(
+    env: pytest.MonkeyPatch,
+    switch: str,
+    listing_health: str,
+    own: str,
+    pilot_on: bool,
+    other_on: bool,
+) -> None:
+    # The v2-1 / v2-4 / v2-5 / v2-6 gate rule: the feature is on only when it and Listing Health are both on
+    # for the tenant, so a pilot of monitoring alone never shows monitoring without Listing Health.
+    _set(
+        env,
+        LISTING_HEALTH_ENABLED=listing_health,
+        **{switch: own},
+        V2_PILOT_TENANT_IDS=str(TENANT_A),
+    )
+    assert capabilities_out(TENANT_A).model_dump()[switch.lower()] is pilot_on
+    assert capabilities_out(TENANT_B).model_dump()[switch.lower()] is other_on
+
+
+# ---- listing_health_fixes_enabled: the fix routes' own two checks ----
+
+
+@pytest.fixture
+def engine(monkeypatch: pytest.MonkeyPatch) -> Iterator[Callable[[bool], None]]:
+    """Installs (True) or removes (False) `propose_fix` on the real pipeline module, so the seam's
+    real lookup (`fix_seam.propose_fix_available`) decides, as it does for the fix routes."""
+    import mkos_pipeline
+    from app.workers import fix_seam
+
+    async def propose_fix(*_a: object, **_k: object) -> None:
+        return None
+
+    def set_engine(has_fix: bool) -> None:
+        if has_fix:
+            monkeypatch.setattr(mkos_pipeline, "propose_fix", propose_fix, raising=False)
+        else:
+            monkeypatch.delattr(mkos_pipeline, "propose_fix", raising=False)
+        fix_seam.propose_fix_available.cache_clear()
+
+    fix_seam.propose_fix_available.cache_clear()
+    yield set_engine
+    fix_seam.propose_fix_available.cache_clear()
+
+
+@pytest.mark.parametrize(
+    ("listing_health", "has_fix", "pilot_on", "other_on"),
+    [
+        ("off", False, False, False),
+        ("off", True, False, False),
+        ("on", False, False, False),
+        ("pilot", False, False, False),
+        ("on", True, True, True),
+        ("pilot", True, True, False),
+    ],
+)
+async def test_fixes_capability_needs_listing_health_and_the_fix_engine(
+    env: pytest.MonkeyPatch,
+    engine: Callable[[bool], None],
+    listing_health: str,
+    has_fix: bool,
+    pilot_on: bool,
+    other_on: bool,
+) -> None:
+    # Guard-must-fail: a capability that read only the switch goes red on ("on", False), one that
+    # read only the engine goes red on ("off", True).
+    _set(env, LISTING_HEALTH_ENABLED=listing_health, V2_PILOT_TENANT_IDS=str(TENANT_A))
+    engine(has_fix)
+    assert (await capabilities_for(TENANT_A)).listing_health_fixes_enabled is pilot_on
+    assert (await capabilities_for(TENANT_B)).listing_health_fixes_enabled is other_on
+
+
+async def test_fixes_capability_follows_the_fix_routes_refusal(
+    env: pytest.MonkeyPatch, engine: Callable[[bool], None]
+) -> None:
+    """The capability is false exactly when the fix request refuses with "Fixes are not available
+    yet." (the same lookup), and true when the request would get past that check."""
+    from app.services import health_fix_requests as fixes
+
+    _set(env, LISTING_HEALTH_ENABLED="on")
+    for has_fix in (False, True):
+        engine(has_fix)
+        assert await fixes.fix_engine_available() is has_fix
+        assert (await capabilities_for(TENANT_A)).listing_health_fixes_enabled is has_fix
+
+
+async def test_fixes_capability_skips_the_engine_lookup_while_listing_health_is_off(
+    env: pytest.MonkeyPatch,
+) -> None:
+    from app.services import health_fix_requests as fixes
+
+    calls: list[str] = []
+
+    async def spy() -> bool:
+        calls.append("lookup")
+        return True
+
+    env.setattr(fixes, "fix_engine_available", spy)
+    _set(env, LISTING_HEALTH_ENABLED="off")
+    assert (await capabilities_for(TENANT_A)).listing_health_fixes_enabled is False
+    assert calls == []
+    _set(env, LISTING_HEALTH_ENABLED="on")
+    assert (await capabilities_for(TENANT_A)).listing_health_fixes_enabled is True
+    assert calls == ["lookup"]
+
+
+def test_fixes_capability_is_optional_and_false_by_default(env: pytest.MonkeyPatch) -> None:
+    spec = TenantCapabilitiesOut.model_json_schema()
+    assert "listing_health_fixes_enabled" not in spec.get("required", [])
+    assert spec["properties"]["listing_health_fixes_enabled"]["default"] is False
+    _set(env, LISTING_HEALTH_ENABLED="on")
+    # the sync builder alone never claims the engine: only `capabilities_for` looks it up
+    assert capabilities_out(TENANT_A).listing_health_fixes_enabled is False

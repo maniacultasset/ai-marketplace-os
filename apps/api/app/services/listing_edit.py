@@ -19,6 +19,18 @@
    an open error row only the seller can fix opens or reuses one task; then the
    `human_task_opened` move to `blocked/human_task_open`. An edit is never auto-fixed (D6).
 
+V2 keyword apply (v2-6; V2-W2-0047-DESIGN 9 Q6 default): with `refuse_paths`, a blocking item
+of step 5's Rules Engine or marketplace check on one of those paths refuses the edit with 422
+`VALIDATION_FAILED` at that item's field before anything is inserted (`refuse_blocking`; fix
+checks 1 and 2 on the edited path, local half: no dry run, no claims check). A plain seller edit
+passes none and saves as before.
+
+Adopted listing (v2-5 W2-A, D8): steps 5-7 judge the edit by what its publish would send, the
+published -> new text diff (`adopted_scope`). An error it would not carry (a seller fact such as
+MRP, price or colour that an imported product lacks, an image, text outside the diff) opens no
+issue row or question and does not block (`edit_move`); the run keeps the whole report, and the
+approve reads it the same way. An error inside the diff still blocks.
+
 Client feedback 14 (field locks, `services/sections.py`): every path the edit changes is locked,
 and `unlock` releases the paths it names (an edited path stays locked), written before step 3,
 so a PATCH that only unlocks changes no content and makes no version. No regenerate changes a
@@ -34,6 +46,7 @@ from typing import Any
 
 from mkos_schemas.codes import ErrorCode
 from mkos_schemas.enums import ListingStatus
+from mkos_schemas.errors import ErrorReport
 from mkos_schemas.listing import CanonicalListing, ListingContent, ListingKeywords
 from pydantic import ValidationError
 
@@ -43,17 +56,24 @@ from app.core.rbac import Principal
 from app.repositories.listings import NewVersion, SourceVersion, UserActor
 from app.repositories.templates import takes_current
 from app.repositories.uow import TenantUnitOfWork, tenant_uow
-from app.repositories.validation_runs import summary_of
 from app.services.adapter_check import adapter_check
+from app.services.adopted_checks import (
+    adopted_scope,
+    adopted_summary,
+    adopted_view,
+    edit_move,
+    version_summary,
+)
 from app.services.generation_context import previous_listing
 from app.services.issue_questions import ask_after_check
 from app.services.issues import sync_issues
 from app.services.keyword_reasons import refresh_keyword_reasons
 from app.services.listing_display import needs_you_counts
+from app.services.listing_health.fix_trust import touches
 from app.services.listing_health.fixes import on_seller_edit as on_fix_seller_edit
 from app.services.listing_health.fixes import reconcile as reconcile_fix
 from app.services.listing_reads import affected, approve_fields
-from app.services.listings import human_move, insert_run, rules_check, to_detail
+from app.services.listings import insert_run, rules_check, to_detail
 from app.services.sections import MAX_LOCKS, edited_paths, next_locks
 from app.services.seller_facts import FACTUAL_KEYS
 
@@ -71,6 +91,25 @@ def _gate(listing: Any, if_match: uuid.UUID) -> None:
         raise ConflictError(ErrorCode.INVALID_STATUS_TRANSITION, "listings")
     if if_match != listing.current_version_id:
         raise ConflictError(ErrorCode.STALE_VERSION, "listing_versions")
+
+
+def edit_gate(listing: Any, if_match: uuid.UUID) -> None:
+    """Step 1's refusals, for a caller that must refuse before it builds the edit (v2-6 keyword
+    apply: a request that adds nothing still answers 409 on a busy or stale listing)."""
+    _gate(listing, if_match)
+
+
+def refuse_blocking(reports: Sequence[ErrorReport | None], paths: Sequence[str]) -> None:
+    """422 `VALIDATION_FAILED` at the first blocking item on one of `paths` (module docstring);
+    items elsewhere (an older block the edit did not cause) never refuse."""
+    for report in reports:
+        for item in [] if report is None else report.blocking:
+            if touches(item.field, paths):
+                raise InputError(
+                    ErrorCode.VALIDATION_FAILED,
+                    item.field,
+                    "The edit breaks a blocking check on this field; nothing was saved.",
+                )
 
 
 def _factual_edit(old: CanonicalListing, new: CanonicalListing) -> str | None:
@@ -98,6 +137,7 @@ async def edit_content(
     keywords: ListingKeywords | None,
     attributes: dict[str, Any] | None,
     unlock: Sequence[str] = (),
+    refuse_paths: Sequence[str] = (),
 ) -> dict[str, Any]:
     listing = await uow.listings.get_for_update(listing_id)
     if listing is None:
@@ -134,12 +174,12 @@ async def edit_content(
         await _locks_changed(uow, principal, listing.id, current, locks)
     changed = _changed(old, new)
     if not changed:
-        summary = await uow.validation_runs.summary_for(parent.id)
+        summary = await version_summary(uow, listing, parent.id, old)
         counts = await needs_you_counts(uow, [listing])
         body = to_detail(listing, old, summary, counts.get(listing.id, 0))
         body["affected_sections"] = await affected(uow, listing, parent)
         return body
-    return await save_edit(uow, principal, listing, parent, new, changed)
+    return await save_edit(uow, principal, listing, parent, new, changed, refuse_paths=refuse_paths)
 
 
 async def _locks_changed(
@@ -204,6 +244,7 @@ async def save_edit(
     changed: list[str],
     *,
     action: str = "listing.edited",
+    refuse_paths: Sequence[str] = (),
 ) -> dict[str, Any]:
     """Steps 4-7 of the module docstring: the `edit` version, its checks, the move and the
     questions. SI11 T17's fact-only version (`fact_edit`) goes through the same steps, audited
@@ -219,7 +260,9 @@ async def save_edit(
         listing.id,
         version=SourceVersion(new_id, number, new.model_dump(mode="json"), pin),
     )
-    to, reason = human_move(check.report, adapter)
+    refuse_blocking((check.report, adapter), refuse_paths)
+    scope = await adopted_scope(uow, listing, new)
+    to, reason = edit_move(check.report, adapter, scope)
     stored = new.model_copy(
         update={"version": number, "status": ListingStatus(to), "created_at": None}
     )
@@ -240,13 +283,22 @@ async def save_edit(
             category_template_id=pin,
         )
     )
-    run = await insert_run(uow, listing, version.id, check, cause="edit")
+    # v2-5 W2-A: an adopted listing's issues are only what its PATCH would carry, so a seller
+    # fact it never sends opens no row, no question and no publish-gate block
+    run = await insert_run(
+        uow,
+        listing,
+        version.id,
+        check,
+        cause="edit",
+        issues=None if scope is None else adopted_view(check.report, scope),
+    )
     if adapter is not None:
         await sync_issues(
             uow,
             listing,
             "schema",
-            adapter,
+            adapter if scope is None else adopted_view(adapter, scope),
             run_id=None,
             cause="edit",
             version_id=version.id,
@@ -288,7 +340,7 @@ async def save_edit(
         changed=len(changed),
     )
     counts = await needs_you_counts(uow, [listing])
-    body = to_detail(listing, stored, summary_of([run]), counts.get(listing.id, 0))
+    body = to_detail(listing, stored, adopted_summary([run], scope), counts.get(listing.id, 0))
     # client feedback 14: an edit is not an AI write, so the answers it did not use still show
     body["affected_sections"] = await affected(uow, listing, version)
     return body

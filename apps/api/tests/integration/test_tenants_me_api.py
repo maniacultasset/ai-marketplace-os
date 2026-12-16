@@ -132,15 +132,19 @@ async def test_tenants_me_capabilities_follow_settings(
     jobs_db: JobWorld, api: httpx.AsyncClient, monkeypatch: pytest.MonkeyPatch, on: bool
 ) -> None:
     from app.core.config import get_settings
+    from app.core.flags import V2_SWITCHES
 
     values = dict.fromkeys(CAPABILITY_ENV, on)
     try:
         _set_switches(monkeypatch, values)
         response = await api.get(URL, headers=as_member(jobs_db, "reviewer@acme.test"))
         assert response.status_code == 200, response.text
-        # The V2 flag is off|pilot|on and tenant-scoped, not one of these booleans; it stays off
-        # here (its pilot behaviour is covered in tests/unit/test_v2_flags.py).
-        assert response.json()["capabilities"] == {**values, "listing_health_enabled": False}
+        # The V2 switches are off|pilot|on and tenant-scoped, not these booleans; they stay off
+        # here (their pilot behaviour is covered in tests/unit/test_capabilities_v2.py).
+        v2_off = dict.fromkeys((name.lower() for name in V2_SWITCHES), False)
+        # a fix can run only on top of Listing Health, which is off here
+        v2_off["listing_health_fixes_enabled"] = False
+        assert response.json()["capabilities"] == {**values, **v2_off}
     finally:
         monkeypatch.undo()
         get_settings.cache_clear()
@@ -163,3 +167,39 @@ async def test_tenants_me_publishing_paused_with_assists_on(
     finally:
         monkeypatch.undo()
         get_settings.cache_clear()
+
+
+@pytest.mark.parametrize("has_fix", [True, False])
+async def test_tenants_me_fixes_capability_follows_the_fix_engine(
+    jobs_db: JobWorld, api: httpx.AsyncClient, monkeypatch: pytest.MonkeyPatch, has_fix: bool
+) -> None:
+    """With Listing Health on, GET and PATCH say a fix can run exactly when the installed engine
+    has `propose_fix` (the fix routes' own lookup)."""
+    import mkos_pipeline
+    from app.core.config import get_settings
+    from app.workers import fix_seam
+
+    async def propose_fix(*_a: object, **_k: object) -> None:
+        return None
+
+    try:
+        monkeypatch.setenv("LISTING_HEALTH_ENABLED", "on")
+        get_settings.cache_clear()
+        if has_fix:
+            monkeypatch.setattr(mkos_pipeline, "propose_fix", propose_fix, raising=False)
+        else:
+            monkeypatch.delattr(mkos_pipeline, "propose_fix", raising=False)
+        fix_seam.propose_fix_available.cache_clear()
+        got = await api.get(URL, headers=as_member(jobs_db, "owner@acme.test"))
+        assert got.status_code == 200, got.text
+        capabilities = got.json()["capabilities"]
+        assert capabilities["listing_health_enabled"] is True
+        assert capabilities["listing_health_fixes_enabled"] is has_fix
+        headers = {**as_member(jobs_db, "owner@acme.test"), "If-Match": got.headers["ETag"]}
+        patched = await api.patch(URL, json={"tone": "warm"}, headers=headers)
+        assert patched.status_code == 200, patched.text
+        assert patched.json()["capabilities"]["listing_health_fixes_enabled"] is has_fix
+    finally:
+        monkeypatch.undo()
+        get_settings.cache_clear()
+        fix_seam.propose_fix_available.cache_clear()

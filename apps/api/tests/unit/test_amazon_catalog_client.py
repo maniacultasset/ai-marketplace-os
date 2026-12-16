@@ -175,6 +175,14 @@ async def test_the_limiter_refuses_an_unknown_operation() -> None:
         await limiter.acquire("catalog_delete")
     assert {"catalog_search", "restrictions_get"} <= set(c.RATES)
     assert tuple(c.RATES) == c.OPERATIONS
+    # v2-1 T3: the five read ops of the catalog import, the listing and keyword searches
+    assert {
+        "listings_search",
+        "report_create",
+        "report_get",
+        "report_document_get",
+        "catalog_keyword_search",
+    } <= set(c.OPERATIONS)
 
 
 # ---- round 1 fix: pages (pageSize default 10, max 20; nextToken -> pageToken) ----
@@ -246,3 +254,75 @@ async def test_no_next_token_is_a_complete_search() -> None:
     client._call = fake_call
     merged = await client.search_catalog([EAN], "EAN")
     assert "pagination" not in merged.json
+
+
+# ---- v2-1 T11 (AC5): searchCatalogItems by keywords, its own op ----
+
+
+async def test_keyword_search_devanagari_exact_and_own_bucket() -> None:
+    app = build_fake()
+    client = spapi_client(app)
+    reply = await client.search_catalog_keywords(
+        ["सूती कुर्ता", "kurta"], classification_ids=["1968024031"]
+    )
+    assert reply.status == 200 and reply.json == {"numberOfResults": 0, "items": []}
+    (call,) = _calls(app)
+    assert f"{call['raw_path']}?{call['query']}" == (
+        "/catalog/2022-04-01/items?keywords=%E0%A4%B8%E0%A5%82%E0%A4%A4%E0%A5%80"
+        "+%E0%A4%95%E0%A5%81%E0%A4%B0%E0%A5%8D%E0%A4%A4%E0%A4%BE%2Ckurta"
+        "&marketplaceIds=A21TJRUUN4KGV"
+        "&includedData=summaries%2Cclassifications%2CsalesRanks%2Cattributes"
+        "&pageSize=20&classificationIds=1968024031"
+    )
+    assert client._limiter.calls == ["catalog_keyword_search"]
+    assert "identifiers" not in call["query"]
+
+
+@pytest.mark.parametrize(
+    ("keywords", "classes"),
+    [
+        ([], ()),
+        ([f"k{n}" for n in range(21)], ()),
+        ([" "], ()),
+        (["a,b"], ()),
+        (["x" * 101], ()),
+        (["bad\x00"], ()),
+        ("kurta", ()),
+        (["kurta"], ["\uff11\uff12\uff13"]),
+        (["kurta"], ["12a"]),
+        (["kurta"], ["1" * 21]),
+        (["kurta"], [str(n) for n in range(21)]),
+        (["kurta"], "123"),
+    ],
+)
+async def test_keyword_search_refused_before_anything(keywords: Any, classes: Any) -> None:
+    app = build_fake()
+    client = spapi_client(app)
+    with pytest.raises(ValueError):
+        await client.search_catalog_keywords(keywords, classification_ids=classes)
+    assert client._limiter.calls == [] and _calls(app) == []
+
+
+@pytest.mark.parametrize("size", [0, 21, True])
+async def test_keyword_search_page_size_bounds(size: Any) -> None:
+    app = build_fake()
+    with pytest.raises(ValueError):
+        await spapi_client(app).search_catalog_keywords(["kurta"], page_size=size)
+
+
+async def test_keyword_search_pages_to_the_bound_then_marks_partial() -> None:
+    app = build_fake()
+    items = [{"asin": f"B0KW{n:06d}"} for n in range(15)]
+    await _control(app, spapi_catalog_keywords={"kurta": items})
+    client = spapi_client(app)
+    reply = await client.search_catalog_keywords(["kurta"], page_size=2)
+    assert [i["asin"] for i in reply.json["items"]] == [i["asin"] for i in items[:10]]
+    assert reply.json["pagination"] == {"nextToken": "k10"}  # CATALOG_MAX_PAGES (5) reached
+    assert client._limiter.calls == ["catalog_keyword_search"] * 5
+
+
+async def test_barcode_search_unchanged_beside_keywords() -> None:
+    app = build_fake()
+    client = spapi_client(app)
+    await client.search_catalog([EAN], "EAN")
+    assert client._limiter.calls == ["catalog_search"]

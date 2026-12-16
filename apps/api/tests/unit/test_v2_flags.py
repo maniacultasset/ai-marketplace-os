@@ -30,23 +30,32 @@ def _boot(monkeypatch: pytest.MonkeyPatch, **env: str) -> Settings:
     return boot(monkeypatch, **BASE, **env)
 
 
-def test_defaults_are_off_with_no_pilot(clean_env: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+@pytest.mark.parametrize("switch", V2_SWITCHES)
+def test_defaults_are_off_with_no_pilot(
+    clean_env: Path, monkeypatch: pytest.MonkeyPatch, switch: str
+) -> None:
     loaded = _boot(monkeypatch)
-    assert loaded.listing_health_enabled == "off"
+    assert getattr(loaded, switch.lower()) == "off"
     assert loaded.v2_pilot_tenant_ids == frozenset()
-    assert v2_feature_on("LISTING_HEALTH_ENABLED", PILOT, loaded) is False
+    assert v2_feature_on(switch, PILOT, loaded) is False  # type: ignore[arg-type]
 
 
 @pytest.mark.parametrize(
     ("value", "listed", "other"),
     [("off", False, False), ("pilot", True, False), ("on", True, True)],
 )
+@pytest.mark.parametrize("switch", V2_SWITCHES)
 def test_value_by_tenant(
-    clean_env: Path, monkeypatch: pytest.MonkeyPatch, value: str, listed: bool, other: bool
+    clean_env: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    switch: str,
+    value: str,
+    listed: bool,
+    other: bool,
 ) -> None:
-    loaded = _boot(monkeypatch, LISTING_HEALTH_ENABLED=value, V2_PILOT_TENANT_IDS=str(PILOT))
-    assert v2_feature_on("LISTING_HEALTH_ENABLED", PILOT, loaded) is listed
-    assert v2_feature_on("LISTING_HEALTH_ENABLED", OTHER, loaded) is other
+    loaded = _boot(monkeypatch, **{switch: value}, V2_PILOT_TENANT_IDS=str(PILOT))
+    assert v2_feature_on(switch, PILOT, loaded) is listed  # type: ignore[arg-type]
+    assert v2_feature_on(switch, OTHER, loaded) is other  # type: ignore[arg-type]
 
 
 @pytest.mark.parametrize(
@@ -104,14 +113,14 @@ def test_every_switch_field_carries_the_spelling_rule() -> None:
 def test_a_new_switch_field_gets_the_spelling_rule_from_its_type() -> None:
     # A later step only appends `<name>: V2SwitchValue = "off"`; no validator edit is needed.
     class Later(Settings):
-        monitoring_enabled: V2SwitchValue = "off"
+        competitors_enabled: V2SwitchValue = "off"
 
     def later(raw: object) -> str:
-        values: dict[str, Any] = {"monitoring_enabled": raw}
-        return Later(_env_file=None, app_env="local", **values).monitoring_enabled
+        values: dict[str, Any] = {"competitors_enabled": raw}
+        return Later(_env_file=None, app_env="local", **values).competitors_enabled
 
     assert (later(" False "), later("TRUE"), later("pilot")) == ("off", "on", "pilot")
-    with pytest.raises(ValidationError, match="monitoring_enabled"):
+    with pytest.raises(ValidationError, match="competitors_enabled"):
         later("yes")
 
 
@@ -154,6 +163,16 @@ def test_switch_set_equals_the_switch_settings() -> None:
     assert set(V2_SWITCHES) == fields
     assert len(V2_SWITCHES) == len(set(V2_SWITCHES))
     assert "LISTING_HEALTH_ENABLED" in V2_SWITCHES
+    # the Weeks 2-4 switches (V2-W2-4-READINESS §1), registered ahead of their steps
+    assert {
+        "CATALOG_IMPORT_ENABLED",
+        "MONITORING_ENABLED",
+        "LISTING_HEALTH_ADOPT_ENABLED",
+        "KEYWORDS_ENABLED",
+        "NEW_CATEGORIES_ENABLED",
+        "CATEGORY_REQUESTS_ENABLED",
+        "AI_SPEND_VIEW_ENABLED",
+    } <= set(V2_SWITCHES)
 
 
 def test_unknown_switch_is_refused(clean_env: Path, monkeypatch: pytest.MonkeyPatch) -> None:

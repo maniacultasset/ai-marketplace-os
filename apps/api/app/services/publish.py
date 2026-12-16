@@ -68,6 +68,7 @@ from app.core.request_context import current_request_id
 from app.repositories.jobs import EnqueueSpec
 from app.repositories.listings import UserActor
 from app.repositories.uow import TenantUnitOfWork, repositories_on
+from app.services.listing_health.adopt import is_adopted
 from app.services.publish_rules import (
     Mode,
     PreviousAttempt,
@@ -293,6 +294,10 @@ async def missing_mrp(uow: TenantUnitOfWork, product_id: uuid.UUID) -> MissingMr
 
 
 async def _require_mrp(uow: TenantUnitOfWork, listing: Any) -> None:
+    """SI1 D8. v2-5 W2-A: not for an adopted listing, whose PATCH never carries a price (the
+    worker skips it the same way); one root read, no switch (CD14)."""
+    if await is_adopted(uow, listing.id):
+        return
     missing = await missing_mrp(uow, listing.product_id)
     if missing is not None:
         raise Refused(ErrorCode.CRITICAL_FACT_MISSING, field=missing.field, message=missing.message)

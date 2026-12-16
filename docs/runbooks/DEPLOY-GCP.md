@@ -173,6 +173,54 @@ promoter except new accepts. The new worker's reaper promotes them within a minu
 `deploy_worker` fails after `deploy_api`, fix the worker deploy first; roll back the API only after
 the steps above.
 
+**Rolling back past the inert monitor rule (V2 Week 2, design 0047 6.1).** A `listing_issues` row
+of `source='monitor'` is advisory only in images that carry the inert rule (the shas listed in
+`deploy.sh` `MONITORING_INERT_RELEASES`). An older image counts an open monitor ERROR as a
+blocking error, routes it into resolution and can hold a listing's status on it. `deploy.sh`
+refuses prod `MONITORING_ENABLED` other than `false` unless `MONITORING_ROLLBACK_SHA` is listed,
+but the rows outlive the switch: they stay after `MONITORING_ENABLED` goes back to `false`, and a
+rollback by revision name (above) bypasses `deploy.sh`. So, once monitoring has run in prod:
+
+1. Count the open monitor rows:
+   `SELECT tenant_id, count(*) FROM listing_issues WHERE source='monitor' AND status='open' GROUP BY 1;`
+2. While any exist, never roll back (by revision name or by `deploy --sha`) to an image older than
+   the first listed inert release. Roll back to a listed release instead.
+3. If an older image is the only way out, the open rows must be closed first, and step 1 must
+   return no rows. Today the product closes only part of them: a reviewer or owner can dismiss a
+   monitor warning (`CONTENT_DRIFT`), but a monitor error (`LISTING_SUPPRESSED`,
+   `LISTING_NOT_BUYABLE`, `HEALTH_SCORE_DROP`) closes only through the monitor pass, which needs
+   `MONITORING_ENABLED` on and a fresh marketplace read. There is no supported way to close an
+   error row with monitoring off; a by-hand close is the owner's decision, not a runbook step.
+
+Keep `MONITORING_ROLLBACK_SHA` set to a listed release after monitoring is switched off: `deploy.sh`
+does not refuse a blank value once the switch is `false` again (an open owner question).
+
+**Rolling back past the adopted-publish rule (V2 Week 2, Bring into Kuinn).** A listing brought
+in from the marketplace (an import-rooted listing: its root `listing_versions` row has
+`origin='import'`) may only be sent a PATCH of its approved text diff, never images, price or
+facts. Only images that carry this rule (the shas listed in `deploy.sh` `ADOPT_INERT_RELEASES`)
+know it. An older image finds no accepted submission and sends a full PUT built from Kuinn's
+content, which replaces the seller's own listing and drops the images and attributes Kuinn never
+held. `deploy.sh` refuses prod `LISTING_HEALTH_ADOPT_ENABLED` other than `false` unless
+`ADOPT_ROLLBACK_SHA` is listed, but adopted listings outlive the switch, and a rollback by
+revision name bypasses `deploy.sh`. So, once any listing has been adopted in prod:
+
+1. Count the adopted listings:
+   `SELECT tenant_id, count(DISTINCT listing_id) FROM listing_versions WHERE origin='import' AND parent_version_id IS NULL GROUP BY 1;`
+2. While any exist, never roll back (by revision name or by `deploy --sha`) to an image older than
+   the first listed release, even with `LISTING_HEALTH_ADOPT_ENABLED=false`. Roll back to a listed
+   release instead.
+3. If an older image is the only way out, first make sure no publish of an adopted listing can
+   run on it. Count the live ones:
+   `SELECT j.id, j.tenant_id FROM job_runs j WHERE j.kind='listing_publish' AND j.status IN ('queued','running') AND EXISTS (SELECT 1 FROM listing_versions v WHERE v.tenant_id=j.tenant_id AND v.listing_id=j.listing_id AND v.origin='import' AND v.parent_version_id IS NULL);`
+   Let each one finish on the current image, or cancel a queued one through the API
+   (`POST /api/v1/jobs/{job_id}/cancel`; a running job cannot be cancelled, so wait for it). Do
+   not update the rows by hand. Then hold approvals of
+   adopted listings until the rollback is undone, since every approve queues a new publish.
+
+Keep `ADOPT_ROLLBACK_SHA` set to a listed release after the switch goes back to `false`:
+`deploy.sh` does not refuse a blank value once the switch is `false` again.
+
 ## Alerts and Slack (V1 hardening #1, #2)
 
 Every app alert is sent by the worker, so a dead worker alerts nobody by itself. Cloud Monitoring

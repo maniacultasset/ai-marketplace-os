@@ -18,6 +18,12 @@ names a marketplace field (invariant 4). Stdlib only: the status sync may import
   `price` and `status`, each the hex sha256 of the field's canonical JSON (`canonical_json`, the
   same rule as the content digest). None when the map would not fit
   `FIELD_DIGESTS_MAX_TEXT` (the column then stays NULL: not recorded).
+
+v2-1 Week 2 (T8, T17; PLAN B9): the catalog import's neutral types live here too, so the import
+job and the listing-health service never import `app.adapters.base` or a marketplace module:
+`CatalogRow` (one row of the seller's listings export), `CatalogExport` (the parsed export),
+`ExportStatus`, `ReadBudget` (the job's mutable B9 call budget, persisted between batches) and
+`ListingsBatch` (one `read_listings` answer).
 """
 
 from __future__ import annotations
@@ -36,6 +42,13 @@ __all__ = [
     "FIELD_DIGESTS_MAX_TEXT",
     "NORMALISED_ERRORS_MAX_TEXT",
     "SNAPSHOT_COLUMN_MAX_TEXT",
+    "CatalogExport",
+    "CatalogRow",
+    "ExportState",
+    "ExportStatus",
+    "ListingsBatch",
+    "ReadBudget",
+    "SkipReason",
     "SnapshotRead",
     "SnapshotRow",
     "SuppressedSignal",
@@ -155,3 +168,56 @@ def fit_normalised_errors(items: list[dict[str, Any]]) -> list[dict[str, Any]]:
     while out and _size(out) > NORMALISED_ERRORS_MAX_TEXT:
         out.pop()
     return out
+
+
+# ---- v2-1 Week 2: the catalog import (T8, T17) ----
+
+ExportState = Literal["pending", "done", "failed"]
+SkipReason = Literal["single_get_cap", "oversize", "partial_page", "invalid_sku"]
+
+
+@dataclass(frozen=True, slots=True)
+class CatalogRow:
+    """One listing of the seller's catalog export (the merchant listings report, T8)."""
+
+    seller_sku: str
+    asin: str | None
+    status: str | None
+    item_name: str | None
+    price: Decimal | None
+
+
+@dataclass(frozen=True, slots=True)
+class CatalogExport:
+    """The parsed export: its rows (first of each SKU) and the count of malformed rows skipped."""
+
+    rows: list[CatalogRow]
+    malformed: int = 0
+
+
+@dataclass(frozen=True, slots=True)
+class ExportStatus:
+    """A started export's state; `document_id` is set once it is `done`."""
+
+    state: ExportState
+    document_id: str | None = None
+
+
+@dataclass(slots=True)
+class ReadBudget:
+    """B9: the calls a catalog import may still spend past one search per batch. Owned by the job
+    and persisted between batches; `read_listings` decrements it as it spends."""
+
+    single_gets_left: int
+    extra_search_calls_left: int
+
+
+@dataclass(frozen=True, slots=True)
+class ListingsBatch:
+    """One `read_listings` answer: the snapshots read, the SKUs the marketplace does not show,
+    and the SKUs not read, counted by reason (`SkipReason`: a budget ran out, a search page
+    was left unread, or the SKU is not one Amazon accepts)."""
+
+    snapshots: list[SnapshotRead]
+    missing: list[str]
+    skipped: dict[str, int]

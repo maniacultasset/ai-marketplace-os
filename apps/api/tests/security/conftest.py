@@ -185,6 +185,14 @@ def _side(conn: Any, world: World, slug: str) -> Side:
     )  # fmt: skip
     document_id = f.brand_document(conn, t, created_by=owner, filename=f"{canary}.pdf")
     issue_id = f.listing_issue(conn, t, listing_id, message=f"{canary} issue")
+    # v2-4 PR-3: an open monitor alert on the listing (the monitoring alert ops' path id); monitor
+    # rows are inert, so it changes no gate or status the other ops read
+    alert_id = f.listing_issue(
+        conn, t, listing_id, source="monitor", field_path="content.title",
+        error_code="CONTENT_DRIFT", error_class="content_error", severity="warning",
+        message=f"{canary} This listing changed on Amazon, not through Kuinn.",
+        dedupe_key=f"monitor|content.title|CONTENT_DRIFT|sku:{canary}",
+    )  # fmt: skip
     # v2-3: the listing's stored marketplace snapshot and one finished scan of it
     snapshot_id = f.listing_snapshot(
         conn, t, account_id, listing_id=listing_id, content={"title": f"{canary} snapshot"}
@@ -258,6 +266,7 @@ def _side(conn: Any, world: World, slug: str) -> Side:
         "map_id": map_id,
         "suggestion_id": suggestion_id,
         "account_id": account_id,
+        "marketplace_account_id": account_id,  # Week 2: the catalog import body
         "listing_id": listing_id,
         "listing_version_id": version_id,
         "job_id": job_id,
@@ -268,6 +277,7 @@ def _side(conn: Any, world: World, slug: str) -> Side:
         "link_id": link_id,
         "document_id": document_id,
         "issue_id": issue_id,
+        "alert_id": alert_id,
         "snapshot_id": snapshot_id,
         "scan_id": scan_id,
         "fix_id": fix_id,
@@ -302,10 +312,17 @@ def world2(auth_db: Any) -> World2:  # noqa: F811 - the re-exported fixture
 @pytest.fixture(autouse=True)
 def _listing_health_on(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
     """v2-0: Listing Health on, so the fixture scan read (`listing_health_scans_get`) answers
-    for real instead of the switched-off 501, which the 5xx checks would flag."""
+    for real instead of the switched-off 501, which the 5xx checks would flag. v2-4: the
+    monitoring routes (`monitoring_*`) need both switches. v2-6: keywords (`keywords_listing_*`)
+    ride the health scan and need both switches. Week 2: the catalog import
+    (`listing_health_catalog_imports_create`) needs its own switch and Listing Health."""
     from app.core.config import get_settings
 
     monkeypatch.setenv("LISTING_HEALTH_ENABLED", "on")
+    monkeypatch.setenv("MONITORING_ENABLED", "on")
+    monkeypatch.setenv("KEYWORDS_ENABLED", "on")
+    monkeypatch.setenv("LISTING_HEALTH_ADOPT_ENABLED", "on")  # v2-5 W2-B: the adopt answers
+    monkeypatch.setenv("CATALOG_IMPORT_ENABLED", "on")
     get_settings.cache_clear()
     yield
     get_settings.cache_clear()
@@ -365,7 +382,13 @@ def call_for(op: Operation, world: World2, slug: str) -> Call:
             # DPP-1 (ADR-0021): a wrong current password is a 422 by design, so the valid call
             # carries the seeded caller's real one
             body["current_password"] = PASSWORD
-        for name in ("product_id", "listing_id", "target_tenant_id", "source_image_id"):
+        for name in (
+            "product_id",
+            "listing_id",
+            "target_tenant_id",
+            "source_image_id",
+            "marketplace_account_id",
+        ):
             if name in body:
                 body[name] = str(side.ids[name])
         if "targets" in body:  # v2-3: a scan of the side's listing
@@ -376,7 +399,12 @@ def call_for(op: Operation, world: World2, slug: str) -> Call:
             body["items"] = [
                 {
                     **item,
-                    "listing_id": str(side.ids["listing_id"]),
+                    # an item names the side's listing, or (v2-5 W2-C bulk fix) its scan
+                    **(
+                        {"scan_id": str(side.ids["scan_id"])}
+                        if "scan_id" in item
+                        else {"listing_id": str(side.ids["listing_id"])}
+                    ),
                     **(
                         {"listing_version_id": str(side.ids["listing_version_id"])}
                         if "listing_version_id" in item

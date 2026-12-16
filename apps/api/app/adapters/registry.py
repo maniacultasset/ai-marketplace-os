@@ -25,7 +25,7 @@ from __future__ import annotations
 
 from collections.abc import Callable, Mapping
 from decimal import Decimal
-from typing import Any
+from typing import Any, Literal
 
 from mkos_schemas.enums import Marketplace
 from mkos_schemas.errors import ErrorItem
@@ -88,6 +88,26 @@ def snapshot_price(marketplace: Marketplace | str, offers: Any) -> Decimal | Non
 
         return offer_price(offers)
     return None
+
+
+def snapshot_currency(marketplace: Marketplace | str) -> str | None:
+    """v2-1 T28: the currency of `snapshot_price` (Amazon India: INR); None with no price."""
+    if Marketplace(marketplace) is Marketplace.AMAZON:
+        from app.adapters.amazon.constants import CURRENCY
+
+        return CURRENCY
+    return None
+
+
+def variation_role(
+    marketplace: Marketplace | str, attributes: Mapping[str, Any]
+) -> Literal["standalone", "parent", "child"]:
+    """v2-5 W2-B: a read listing's place in a variation family (`parent`, `child` or
+    `standalone`), so the adopt service names no marketplace attribute. A marketplace with no
+    family attributes in its reads answers `standalone`."""
+    if Marketplace(marketplace) is Marketplace.AMAZON:
+        return amazon_mapping.variation_role(attributes)
+    return "standalone"
 
 
 def snapshot_index(

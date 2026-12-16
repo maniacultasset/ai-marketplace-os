@@ -94,6 +94,8 @@ def _uow(**over: Any) -> Any:
             move=AsyncMock(),
             get_for_update=AsyncMock(return_value=None),
             set_columns=AsyncMock(),
+            # v2-5 W2-A: a Kuinn listing unless a test says otherwise
+            import_rooted=AsyncMock(return_value=False),
         ),
         listing_issues=SimpleNamespace(task_ids_for_job=AsyncMock(return_value=["t1"])),
         human_tasks=SimpleNamespace(any_applied_after=AsyncMock(return_value=False)),
@@ -897,6 +899,15 @@ async def test_plan_refuses_a_standalone_without_mrp() -> None:
     report = svc.item_report(refused.code, field=refused.field, message=refused.message)
     assert report.errors[0].field == "facts.mrp"
     assert "KUR-9" in report.errors[0].message
+
+
+async def test_plan_does_not_require_mrp_for_an_adopted_listing() -> None:
+    """v2-5 W2-A: an adopted listing's PATCH never carries a price, so no MRP is required."""
+    resolve = AsyncMock(return_value=_facts(mrp=None, sku="KUR-9"))
+    uow = _uow(product_facts__resolve=resolve, listings__import_rooted=AsyncMock(return_value=True))
+    plan = await svc.plan_publish(uow, _listing())
+    assert plan.event == "publish"
+    resolve.assert_not_awaited()
 
 
 async def test_plan_refuses_a_family_with_one_child_without_mrp() -> None:

@@ -159,9 +159,11 @@ async def insert_run(
     attempt: int = 1,
     request_id: str | None = None,
     cause: str | None = None,
+    issues: ErrorReport | None = None,
 ) -> Any:
     """One `rules_engine` run linked to `version_id`; with a `cause`, the listing's issues are
-    synced from it in the same transaction (S19 T18, CP-D2)."""
+    synced from it in the same transaction (S19 T18, CP-D2). `issues` (v2-5 W2-A, an adopted
+    listing's edit) syncs that view of the report instead; the run keeps the whole report."""
     run = await uow.validation_runs.insert(
         ValidationResult(
             tenant_id=listing.tenant_id,
@@ -189,7 +191,7 @@ async def insert_run(
             uow,
             listing,
             "rules_engine",
-            check.report,
+            check.report if issues is None else issues,
             run_id=run.id,
             cause=cause,
             version_id=version_id,

@@ -1,0 +1,193 @@
+"""v2-6 (Week 2; V2-W2-0047-DESIGN 6.5; CODE-PLAN CD7): how `run_health_scan` wires the keyword
+hook, on a faked job world (no database; the DB proof is
+`tests/integration/test_keyword_set_store.py`).
+
+- `KEYWORDS_ENABLED` is asked for the job's own tenant; while it is off the listing is never read,
+  the report's part is not checked and both writers get no target;
+- on, a fresh scan's target (the scanned draft version) reaches `store_report`, and
+  `check_report` is told to check the part;
+- on, a digest-reusable scan is reused whatever its source's keyword set (v2-6 B4 is not taken):
+  no seam call, no reservation, and `copy_reused` gets the same target (a source with no set
+  then copies nothing: `test_health_keyword_store.py`).
+"""
+
+from __future__ import annotations
+
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
+from dataclasses import dataclass, field
+from types import SimpleNamespace
+from typing import Any
+from uuid import UUID, uuid4
+
+import pytest
+from app.db.platform_loads import load_check_file
+from app.services.listing_health.keyword_store import KeywordTarget
+from app.workers import health_jobs, health_seam
+from app.workers.registry import JobContext
+from mkos_schemas.enums import JobKind
+from mkos_schemas.jobs import ModelCredentials
+from tests.unit.test_checks_seed_scan import LISTING, TENANT, _inputs
+
+JOB = UUID("55555555-5555-5555-5555-555555555555")
+CURRENT = UUID("66666666-6666-6666-6666-666666666666")
+PAIR = load_check_file()[0]
+
+
+@dataclass
+class _World:
+    keywords: bool
+    reuse: Any = None
+    asked: list[tuple[str, UUID]] = field(default_factory=list)
+    listing_reads: list[UUID] = field(default_factory=list)
+    seam_calls: int = 0
+    reserved: int = 0
+    checked: list[dict[str, Any]] = field(default_factory=list)
+    stored: list[dict[str, Any]] = field(default_factory=list)
+    copied: list[dict[str, Any]] = field(default_factory=list)
+    job: Any = None
+
+    def on(self, flag: str, tenant_id: UUID, _settings: Any) -> bool:
+        self.asked.append((flag, tenant_id))
+        return flag == "LISTING_HEALTH_ENABLED" or (flag == "KEYWORDS_ENABLED" and self.keywords)
+
+    @asynccontextmanager
+    async def uow(self, tenant_id: UUID) -> AsyncIterator[Any]:
+        assert tenant_id == TENANT
+
+        async def job(_id: UUID) -> Any:
+            return self.job
+
+        async def nothing(*_a: Any) -> None:
+            return None
+
+        async def reusable(*_a: Any) -> Any:
+            return self.reuse
+
+        async def listing(listing_id: UUID) -> Any:
+            self.listing_reads.append(listing_id)
+            return SimpleNamespace(id=listing_id, current_version_id=CURRENT)
+
+        yield SimpleNamespace(
+            job_runs=SimpleNamespace(get_by_id=job),
+            health_scans=SimpleNamespace(get=nothing, reusable=reusable),
+            listings=SimpleNamespace(get=listing),
+        )
+
+
+@pytest.fixture
+def make(monkeypatch: pytest.MonkeyPatch) -> Any:
+    from app.services import pipeline_deps
+    from app.workers import budget
+
+    def build(*, keywords: bool, reuse: Any = None) -> _World:
+        w = _World(keywords=keywords, reuse=reuse)
+        monkeypatch.setattr(health_jobs, "tenant_uow", w.uow)
+        monkeypatch.setattr(health_jobs, "v2_feature_on", w.on)
+
+        async def none(*_a: Any, **_k: Any) -> None:
+            return None
+
+        monkeypatch.setattr(health_jobs, "_mirror_target", none)
+        monkeypatch.setattr(health_jobs, "scan_sku", none)
+        monkeypatch.setattr(
+            pipeline_deps,
+            "health_credentials",
+            lambda _s: ModelCredentials(provider="openai", api_key="sk-test-not-real", model="m"),
+        )
+
+        async def reserve(*_a: Any, **_k: Any) -> bool:
+            w.reserved += 1
+            return True
+
+        monkeypatch.setattr(budget, "reserve", reserve)
+
+        async def seam(*_a: Any) -> Any:
+            w.seam_calls += 1
+            return SimpleNamespace()  # what check_report (faked) gets
+
+        monkeypatch.setattr(health_seam, "call_evaluate_listing", seam)
+
+        def check(_report: Any, _request: Any, **kw: Any) -> Any:
+            w.checked.append(kw)
+            return SimpleNamespace(agent_runs=[], overall="good")
+
+        monkeypatch.setattr(health_jobs, "check_report", check)
+
+        async def records(*_a: Any) -> int:
+            return 0
+
+        monkeypatch.setattr(health_jobs, "_insert_records", records)
+
+        async def store(*_a: Any, **kw: Any) -> bool:
+            w.stored.append(kw)
+            return True
+
+        async def copy(*_a: Any, **kw: Any) -> None:
+            w.copied.append(kw)
+
+        monkeypatch.setattr(health_jobs, "store_report", store)
+        monkeypatch.setattr(health_jobs, "copy_reused", copy)
+        return w
+
+    return build
+
+
+async def _run(w: _World, monkeypatch: pytest.MonkeyPatch) -> Any:
+    scan_id, version = uuid4(), uuid4()
+    w.job = SimpleNamespace(
+        entity_type="health_scan", entity_id=scan_id, listing_id=LISTING, started_at=None
+    )
+
+    async def inputs(_uow: Any, _listing: UUID, version_id: UUID) -> Any:
+        return _inputs(PAIR, version_id)
+
+    monkeypatch.setattr(health_jobs, "draft_scan_inputs", inputs)
+    payload = {"scan_id": str(scan_id), "listing_version_id": str(version), "reason": "manual"}
+    ctx = JobContext(
+        job_run_id=JOB,
+        tenant_id=TENANT,
+        kind=JobKind.HEALTH_SCAN,
+        request_id="req-v2-6",
+        payload=payload,
+        attempt=1,
+    )
+    outcome = await health_jobs.run_health_scan(ctx)
+    assert outcome.persist is not None
+    await outcome.persist(SimpleNamespace())  # type: ignore[arg-type]
+    return outcome, version
+
+
+async def test_switch_off_reads_no_listing_checks_no_part_and_passes_no_target(
+    make: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    w = make(keywords=False)
+    await _run(w, monkeypatch)
+    assert ("KEYWORDS_ENABLED", TENANT) in w.asked
+    assert w.listing_reads == []
+    assert [c["keywords"] for c in w.checked] == [False]
+    assert [s["keywords"] for s in w.stored] == [None]
+
+
+async def test_switch_on_the_scanned_version_reaches_the_store(
+    make: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    w = make(keywords=True)
+    _outcome, version = await _run(w, monkeypatch)
+    assert ("KEYWORDS_ENABLED", TENANT) in w.asked
+    assert w.listing_reads == [LISTING]
+    assert [c["keywords"] for c in w.checked] == [True]
+    # a draft scan's set names the version it scanned, not the listing's current one
+    assert [s["keywords"] for s in w.stored] == [KeywordTarget(LISTING, version, None)]
+    assert w.seam_calls == 1 and w.reserved == 1
+
+
+async def test_a_reusable_scan_is_reused_whatever_its_keyword_set(
+    make: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    source = SimpleNamespace(id=uuid4())
+    w = make(keywords=True, reuse=source)
+    outcome, version = await _run(w, monkeypatch)
+    assert outcome.result["reused_scan_id"] == str(source.id)
+    assert w.seam_calls == 0 and w.reserved == 0 and w.checked == [] and w.stored == []
+    assert [c["keywords"] for c in w.copied] == [KeywordTarget(LISTING, version, None)]

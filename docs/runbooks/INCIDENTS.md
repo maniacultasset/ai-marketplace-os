@@ -118,6 +118,17 @@ gcloud run services update-traffic aimos-api --to-revisions=<GOOD_REVISION>=100 
 the image is still there). Migrations are forward-only: roll code back only to a release that
 still works on the current schema (expand then contract).
 
+**Open monitor rows (V2).** While any `listing_issues` row with `source='monitor'` is open, never
+roll the api or the worker back to an image older than the first release in `deploy.sh`
+`MONITORING_INERT_RELEASES`, even with `MONITORING_ENABLED=false`: an older image treats those
+rows as blocking errors. Steps: `DEPLOY-GCP.md`, "Rolling back past the inert monitor rule".
+
+**Adopted listings (V2).** Once any listing has been brought into Kuinn (a `listing_versions` root
+with `origin='import'`), never roll the api or the worker back to an image older than the first
+release in `deploy.sh` `ADOPT_INERT_RELEASES`, even with `LISTING_HEALTH_ADOPT_ENABLED=false`: an
+older image publishes an adopted listing with a full PUT that replaces the seller's listing. Steps:
+`DEPLOY-GCP.md`, "Rolling back past the adopted-publish rule".
+
 **The AI pipeline or model.** `prod.env` keeps the rollback values beside the live ones:
 - `PIPELINE_REF`: the comment above it names the previous commits (today v0.4.2
   `a3d54fbc842f8ad81c954bb50837c23021476471`, only together with reverting the white padding, and

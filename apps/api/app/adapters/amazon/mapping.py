@@ -75,7 +75,7 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from decimal import Decimal
 from types import MappingProxyType
-from typing import Any, Final
+from typing import Any, Final, Literal
 from uuid import UUID
 
 from mkos_schemas.codes import ERROR_CODE_META, ErrorCode
@@ -1206,3 +1206,33 @@ def live_url(external_id: str | None) -> str | None:
         return None
     url = DETAIL_PAGE_BASE + quote(external_id.strip(), safe="")
     return url if len(url) <= MAX_LIVE_URL_CHARS else None
+
+
+# ---- v2-5 W2-B: the variation role of a read listing (Bring into Kuinn refuses a family) ----
+
+
+def variation_role(attributes: Mapping[str, Any]) -> Literal["standalone", "parent", "child"]:
+    """A read listing's place in a variation family, from its raw attributes: `child` when it
+    names a parent SKU or its `parentage_level` says `child` (the adapter's own child rule),
+    `parent` when its `parentage_level` says `parent` or it carries a `variation_theme` (only a
+    family carries one: a theme with no level reads as a parent, so it fails closed), else
+    `standalone`."""
+    if c.RELATIONSHIP_ATTRIBUTE in attributes:
+        return "child"
+    levels = attributes.get(c.PARENTAGE_ATTRIBUTE)
+    seen = {
+        str(one.get("value", "")).strip().casefold()
+        for one in (levels if isinstance(levels, list) else [])
+        if isinstance(one, dict)
+    }
+    if "child" in seen:
+        return "child"
+    if "parent" in seen or c.THEME_ATTRIBUTE in attributes:
+        return "parent"
+    return "standalone"
+    seen = {str(one.get("value", "")).strip().casefold() for one in levels if isinstance(one, dict)}
+    if "child" in seen:
+        return "child"
+    if "parent" in seen:
+        return "parent"
+    return "standalone"

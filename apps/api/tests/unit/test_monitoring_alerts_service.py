@@ -1,0 +1,70 @@
+"""v2-4 PR-3: the alert body (`alert_out`) and the alert rule of the read service."""
+
+from __future__ import annotations
+
+import uuid
+from datetime import UTC, datetime, timedelta
+from types import SimpleNamespace
+from typing import Any
+
+from app.api.v1.schemas.monitoring import MonitoringAlertOut
+from app.services.monitoring_alerts import _is_alert, alert_out
+
+T = datetime(2026, 12, 23, 21, 0, tzinfo=UTC)
+
+
+def _row(**kw: Any) -> Any:
+    base: dict[str, Any] = {
+        "id": uuid.uuid4(),
+        "listing_id": uuid.uuid4(),
+        "marketplace": "amazon",
+        "source": "monitor",
+        "error_code": "LISTING_SUPPRESSED",
+        "severity": "error",
+        "field_path": "listing",
+        "dedupe_key": "monitor|listing|LISTING_SUPPRESSED|sku:a|b",
+        "message": "Amazon is hiding this listing from search.",
+        "occurrences": 2,
+        "first_seen_at": T,
+        "last_seen_at": T,
+        "status": "open",
+        "acknowledged_at": None,
+        "acknowledged_by_user_id": None,
+        "resolution": None,
+        "resolved_at": None,
+        "created_at": T,
+    }
+    return SimpleNamespace(**{**base, **kw})
+
+
+def test_alert_out_validates_and_derives_the_lifecycle() -> None:
+    user = uuid.uuid4()
+    acked = _row(acknowledged_at=T, acknowledged_by_user_id=user)
+    out = MonitoringAlertOut.model_validate(alert_out(acked))
+    assert out.lifecycle == "acknowledged" and out.reraised is False
+    assert out.seller_sku == "a|b" and out.acknowledged_by == user
+    again = alert_out(_row(acknowledged_at=T, last_seen_at=T + timedelta(minutes=1)))
+    assert again["lifecycle"] == "open" and again["reraised"] is True
+    adapter = _row(source="amazon_adapter", acknowledged_at=T, last_seen_at=T + timedelta(days=1))
+    assert alert_out(adapter)["lifecycle"] == "acknowledged"  # a sync repeat, not a re-raise
+    assert alert_out(adapter)["reraised"] is False
+    closed = alert_out(_row(status="resolved", resolution="marketplace_cleared", resolved_at=T))
+    assert closed["lifecycle"] == "resolved"
+
+
+def test_only_ackable_sources_are_alerts() -> None:
+    assert _is_alert(_row(source="monitor"))
+    assert _is_alert(_row(source="amazon_adapter"))
+    assert not _is_alert(_row(source="health"))
+    assert not _is_alert(_row(source="rules_engine"))
+    assert not _is_alert(None)
+    # a dry run's adapter row is a pre-check finding, never a live alert
+    preview = _row(source="amazon_adapter", dedupe_key="amazon_adapter|x|CODE|1|preview")
+    assert not _is_alert(preview)
+
+
+def test_the_preview_suffix_matches_the_dry_run_key() -> None:
+    from app.services.issues import PREVIEW_SUFFIX
+    from app.services.monitoring_alerts import PREVIEW_SUFFIX as ALERTS_SUFFIX
+
+    assert ALERTS_SUFFIX == PREVIEW_SUFFIX

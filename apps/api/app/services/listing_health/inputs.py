@@ -78,6 +78,7 @@ __all__ = [
     "draft_scan_inputs",
     "health_inputs",
     "rules_view",
+    "snapshot_category",
     "snapshot_scan_inputs",
 ]
 
@@ -114,16 +115,23 @@ async def health_inputs(
     return listing, ref
 
 
+async def snapshot_category(uow: TenantUnitOfWork, row: Any) -> str | None:
+    """The category of a stored snapshot (module docstring): its Kuinn listing's own, else the
+    one category whose current template maps the read's product type (none or several: None).
+    Bring into Kuinn (v2-5 W2-B) takes the same rule."""
+    if row.listing_id is not None:
+        kuinn = await uow.listings.get(row.listing_id)
+        return kuinn.category if kuinn is not None else None
+    if row.product_type:
+        options = await uow.templates.categories_for_product_type(row.marketplace, row.product_type)
+        return options[0] if len(options) == 1 else None
+    return None
+
+
 async def _built(
     uow: TenantUnitOfWork, row: Any
 ) -> tuple[HealthListing, HealthListingRef, str | None, Mapping[str, tuple[str, ...]]]:
-    category: str | None = None
-    if row.listing_id is not None:
-        kuinn = await uow.listings.get(row.listing_id)
-        category = kuinn.category if kuinn is not None else None
-    elif row.product_type:
-        options = await uow.templates.categories_for_product_type(row.marketplace, row.product_type)
-        category = options[0] if len(options) == 1 else None
+    category = await snapshot_category(uow, row)
     current = await uow.templates.current(row.marketplace, category) if category else None
     index = snapshot_index(row.marketplace, current.template if current is not None else None)
     snapshot = SnapshotRow(

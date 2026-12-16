@@ -1,7 +1,9 @@
-"""Listing Health routes (V2): the seven `/listing-health/*` ops with their final shapes.
+"""Listing Health routes (V2): the `/listing-health/*` ops with their final shapes.
 
-v2-3 (M4-02) builds the three scan ops; the snapshot list (v2-1), the fixes and the adopt (v2-5)
-answer 501 `NOT_IMPLEMENTED` until their owner steps build them, after the role check.
+v2-3 (M4-02) builds the three scan ops. v2-1 Week 2 builds the snapshot list:
+- `GET /listing-health/snapshots`: the latest read of each (account, SKU), filtered by
+  `marketplace_account_id`, `in_kuinn` and `suppressed` after the latest is picked, keyset on
+  (account, SKU); no raw `attributes`, `issues`, `offers` or `changes`.
 
 The scan ops answer 501 while Listing Health is off for the caller's tenant: every one asks
 `v2_feature_on("LISTING_HEALTH_ENABLED", principal.tenant_id, settings)`, never the setting
@@ -23,6 +25,13 @@ v2-5 (M5-02) builds the fix request and the fix read, behind the same switch:
   written): a routine answer, so a 4xx, never a 5xx.
 - `GET /listing-health/fixes/{fix_id}`: one fix; 404 an unknown or foreign fix.
 - `GET /listing-health/fixes`: fixes, newest first, by `listing_id` and `state`.
+v2-5 Week 2 (W2-C) adds bulk "fix selected", behind the same switch:
+- `POST /listing-health/fixes` (202, Idempotency-Key): up to 200 scans, each answered in the 202
+  with its fix and job or its own refusal code (a foreign or missing scan is that item's
+  `NOT_FOUND`); more than 200 items 422 `BATCH_TOO_LARGE`; 409 `NOT_IMPLEMENTED` "Fixes are not
+  available yet." for the whole request while the installed pipeline has no `propose_fix` (the
+  single fix's refusal, before admission, nothing written); 429/503 the AI admission for every
+  item.
 Week 1 v1.1 (M5-02, DOC 2.13) adds the fix history, behind the same switch:
 - `GET /listing-health/fixes/{fix_id}/history`: one fix's events, oldest first (state moves,
   the request, each safety-check round with its reasons, seller edits, feedback); 404 an unknown
@@ -36,21 +45,49 @@ W1 audit P0-3 adds the staff snapshot refresh, behind the same switch:
   `scan_refresh`); 404 an unknown or foreign listing; 409 `INVALID_STATUS_TRANSITION` a listing
   that is not published (or is paused or archived) or has no snapshot yet; 429/503 the scan
   admission; 501 also while `HEALTH_SCAN_FRESH_READ_ENABLED` is off (the read would not run).
+v2-5 Week 2 (W2-B) adds Bring into Kuinn, behind `LISTING_HEALTH_ADOPT_ENABLED` **and**
+`LISTING_HEALTH_ENABLED` for the caller's tenant (no other path reads the adopt switch):
+- `POST /listing-health/snapshots/{snapshot_id}/adopt` (201, Idempotency-Key; `product:import`):
+  a standalone marketplace listing becomes a Kuinn product and listing (`AdoptOut`); 200
+  `created` false when the SKU is already a Kuinn listing on the account; 404 an unknown or
+  foreign snapshot; 409 `STALE_VERSION` (a newer, different read exists), `SKU_CONFLICT`,
+  `IDEMPOTENCY_KEY_REUSED`; 422 `VALIDATION_FAILED` (a variation parent or child, an inactive
+  seller account, text Kuinn cannot hold) or `CATEGORY_NOT_MAPPED`.
+v2-1 Week 2 (BE-05) adds the catalog import, behind `CATALOG_IMPORT_ENABLED` **and**
+`LISTING_HEALTH_ENABLED` for the caller's tenant:
+- `POST /listing-health/catalog-imports` (202, Idempotency-Key): read the account's existing
+  Amazon listings into Listing Health (`JobAccepted`; poll `GET /jobs/{job_id}`); 404 an unknown
+  or foreign account; 422 a Flipkart account; 409 `AUTH_EXPIRED` an account that must
+  reconnect; an import already queued or running for the account is returned, not queued
+  again; 429 `RATE_LIMITED` (with `Retry-After`) within 24 h of the account's last succeeded
+  import.
 Routes import no `sqlalchemy` or `app.db`; domain errors render through the shared handlers."""
 
 from __future__ import annotations
 
-from typing import Annotated, Final, NoReturn
+from typing import Annotated, Final
 from uuid import UUID
 
 from fastapi import APIRouter, Body, Depends, Query, Request, Response
 from mkos_schemas.codes import ErrorCode
+from mkos_schemas.jobs import JobAccepted
 
 from app.api.errors import ApiError, NotImplementedYet
-from app.api.pagination import PageInfo, PageParams, encode_cursor
+from app.api.pagination import (
+    PageInfo,
+    PageParams,
+    TaggedPageParams,
+    decode_sku_cursor,
+    encode_cursor,
+    encode_sku_cursor,
+)
 from app.api.v1.deps import IdempotencyKey, get_current_principal
 from app.api.v1.schemas.listing_health import (
+    AdoptOut,
+    CatalogImportIn,
     HealthFixAcceptedOut,
+    HealthFixBatchIn,
+    HealthFixBatchOut,
     HealthFixHistoryOut,
     HealthFixIn,
     HealthFixOut,
@@ -61,19 +98,26 @@ from app.api.v1.schemas.listing_health import (
     HealthScanOut,
     HealthScanPage,
     HealthScanSummaryOut,
+    ListingSnapshotOut,
+    ListingSnapshotPage,
 )
-from app.api.v1.surface import OPS, route, stub
+from app.api.v1.surface import OPS, route
 from app.core.config import get_settings
 from app.core.flags import v2_feature_on
 from app.core.rbac import Principal
+from app.services import catalog_imports
+from app.services import health_adopt as adopt
 from app.services import health_fix_requests as fixes
 from app.services import health_scan_requests as scans
 from app.services.budget import BudgetExceededError, CreditPausedError
+from app.services.listing_health import snapshot_list
 from app.services.listing_health.scans import ScanTargetIn
 
 router = APIRouter()
 CurrentPrincipal = Annotated[Principal, Depends(get_current_principal)]
 FLAG: Final = "LISTING_HEALTH_ENABLED"
+CATALOG_FLAG: Final = "CATALOG_IMPORT_ENABLED"
+ADOPT_FLAG: Final = "LISTING_HEALTH_ADOPT_ENABLED"
 
 
 def _gate(principal: Principal, op_id: str) -> None:
@@ -181,20 +225,126 @@ async def listing_health_scans_fix(
     return HealthFixAcceptedOut.model_validate(out)
 
 
+@route(router, OPS["listing_health_fixes_create"])
+async def listing_health_fixes_create(
+    body: HealthFixBatchIn,
+    idempotency_key: IdempotencyKey,
+    principal: CurrentPrincipal,
+    request: Request,
+) -> HealthFixBatchOut:
+    """Fix the issues of many scans at once (v2-5, "Fix selected"). Each item is one fix request
+    with the single fix's rules, answered in request order with its fix and job, or with the code
+    that refused it (`NOT_FOUND`, `LISTING_NOT_IN_KUINN`, `STALE_VERSION`, `LISTING_BUSY`, ...);
+    a later scan of a listing an earlier item already took (a fix or questions) is
+    `LISTING_BUSY`; a refused item takes nothing. Every drafted version waits for a
+    second person's approval before anything is published."""
+    _gate(principal, "listing_health_fixes_create")
+    items = [
+        fixes.FixItemIn(i.scan_id, None if i.issue_keys is None else tuple(i.issue_keys))
+        for i in body.items
+    ]
+    try:
+        out = await fixes.accept_fixes(principal, idempotency_key, request.url.path, items)
+    except BudgetExceededError as exc:
+        raise ApiError(
+            429,
+            ErrorCode.BUDGET_EXCEEDED,
+            exc.message,
+            headers={"Retry-After": str(exc.retry_after_s)},
+        ) from None
+    except CreditPausedError as exc:
+        raise ApiError(503, exc.code, exc.message) from None
+    except fixes.FixesUnavailableError as exc:
+        raise ApiError(409, exc.code, exc.message) from None
+    return HealthFixBatchOut.model_validate(out)
+
+
 @route(router, OPS["listing_health_snapshots_list"])
-@stub
-async def listing_health_snapshots_list(page: Annotated[PageParams, Depends()]) -> NoReturn:
-    """The latest read of each live or imported marketplace listing (v2-1)."""
-    raise NotImplementedYet("listing_health_snapshots_list")
+async def listing_health_snapshots_list(
+    principal: CurrentPrincipal,
+    page: Annotated[TaggedPageParams, Depends()],
+    marketplace_account_id: Annotated[UUID | None, Query()] = None,
+    in_kuinn: Annotated[bool | None, Query()] = None,
+    suppressed: Annotated[bool | None, Query()] = None,
+) -> ListingSnapshotPage:
+    """The latest read of each live or imported marketplace listing, one per account and SKU,
+    ordered by account then SKU. `in_kuinn` keeps the SKUs that are (or are not) items of a
+    Kuinn listing; `suppressed` filters on the newest read only, so a listing suppressed once
+    and live again is not listed as suppressed. No raw marketplace payload is returned."""
+    _gate(principal, "listing_health_snapshots_list")
+    after = decode_sku_cursor(page.cursor) if page.cursor is not None else None
+    rows, more = await snapshot_list.page(
+        principal,
+        account_id=marketplace_account_id,
+        in_kuinn=in_kuinn,
+        suppressed=suppressed,
+        after=after,
+        limit=page.limit,
+    )
+    data = [ListingSnapshotOut.model_validate(r) for r in rows]
+    last = data[-1] if data else None
+    cursor = (
+        encode_sku_cursor(last.marketplace_account_id, last.seller_sku) if more and last else None
+    )
+    return ListingSnapshotPage(
+        data=data, page=PageInfo(next_cursor=cursor, has_more=more, limit=page.limit)
+    )
+
+
+@route(router, OPS["listing_health_catalog_imports_create"])
+async def listing_health_catalog_imports_create(
+    body: CatalogImportIn,
+    idempotency_key: IdempotencyKey,
+    principal: CurrentPrincipal,
+    request: Request,
+    response: Response,
+) -> JobAccepted:
+    """Read the account's existing Amazon listings into Listing Health: one job lists the
+    seller's catalog and stores the latest read of each listing (a snapshot), including the
+    listings Kuinn did not create. Nothing is changed on Amazon. 202 names the job (an import
+    already queued or running for the account is returned). Poll `GET /jobs/{job_id}`."""
+    settings = get_settings()
+    if not (
+        v2_feature_on(FLAG, principal.tenant_id, settings)
+        and v2_feature_on(CATALOG_FLAG, principal.tenant_id, settings)
+    ):
+        raise NotImplementedYet("listing_health_catalog_imports_create")
+    status, out = await catalog_imports.start_catalog_import(
+        principal,
+        body.marketplace_account_id,
+        idempotency_key,
+        request.url.path,
+        body.model_dump_json().encode("utf-8"),
+    )
+    response.status_code = status
+    return JobAccepted.model_validate(out)
 
 
 @route(router, OPS["listing_health_snapshots_adopt"])
-@stub
 async def listing_health_snapshots_adopt(
-    snapshot_id: UUID, idempotency_key: IdempotencyKey
-) -> NoReturn:
-    """Bring a marketplace listing into Kuinn (v2-5)."""
-    raise NotImplementedYet("listing_health_snapshots_adopt")
+    snapshot_id: UUID,
+    idempotency_key: IdempotencyKey,
+    principal: CurrentPrincipal,
+    request: Request,
+    response: Response,
+) -> AdoptOut:
+    """Bring a marketplace listing into Kuinn (v2-5): a standalone listing Kuinn did not create
+    becomes a Kuinn product and listing with its live text as version 1, so Listing Health can
+    fix it. Nothing is sent to the marketplace. 201 names the new product, listing and version;
+    200 (`created` false) when the SKU is already a Kuinn listing on the same seller account.
+    Later fixes are approved by a second person and sent as a text-only update: never images,
+    price or seller facts."""
+    settings = get_settings()
+    if not (
+        v2_feature_on(FLAG, principal.tenant_id, settings)
+        and v2_feature_on(ADOPT_FLAG, principal.tenant_id, settings)
+    ):
+        raise NotImplementedYet("listing_health_snapshots_adopt")
+    status, out = await adopt.accept_adopt(
+        principal, idempotency_key, request.url.path, snapshot_id
+    )
+    response.status_code = status
+    return AdoptOut.model_validate(out)
 
 
 @route(router, OPS["listing_health_fixes_get"])

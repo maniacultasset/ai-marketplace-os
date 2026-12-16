@@ -18,7 +18,8 @@ refresh query and `open_adapter`) asks the same question the same way:
   PATCH and the VALIDATION_PREVIEW dry run are refused in the SP-API client itself), no publish,
   retry or automatic resend is enqueued, and a queued publish job fails before it writes or
   sends anything. Reads (GET listingsItem, the status sync, OAuth connect, the seller check, the
-  catalog search and the restrictions read) stay allowed.
+  catalog search and the restrictions read) stay allowed, and so does the one allow-listed POST
+  read (v2-1: createReport for the merchant listings report, `POST_READ_ROUTES`).
 - `PublishingPaused` / `publishing_paused_report(marketplace)`: that refusal, the same 501
   `NOT_IMPLEMENTED` shape as a switched-off marketplace with its own message.
 
@@ -32,7 +33,8 @@ The message names the marketplace only: never a URL, an id or a setting value.
 V2 switches (v2-0 M1-02; PLAN NAMES "Pilot scope"):
 
 - `V2Switch`: the env names of the V2 switches, each a `V2SwitchValue` setting (`off|pilot|on`).
-  Each later V2 step appends its own name; `V2_SWITCHES` is the same set as a tuple.
+  The Weeks 2-4 names (v2-1, v2-4, v2-5, v2-6, v2-7, v2-8) are registered ahead of their steps,
+  off everywhere; a later step appends its own name. `V2_SWITCHES` is the same set as a tuple.
 - `v2_feature_on(switch, tenant_id, settings)`: the one question every V2 gate asks. `off` is
   False, `on` True, `pilot` True only for a tenant in `V2_PILOT_TENANT_IDS`. Routes pass the
   principal's `tid`, workers the job row's tenant. Nothing else reads a V2 switch setting
@@ -58,7 +60,16 @@ PAUSED_MESSAGE: Final = (
 )
 PAUSED_REASON: Final = "publishing_paused"
 
-V2Switch = Literal["LISTING_HEALTH_ENABLED"]
+V2Switch = Literal[
+    "LISTING_HEALTH_ENABLED",
+    "CATALOG_IMPORT_ENABLED",
+    "MONITORING_ENABLED",
+    "LISTING_HEALTH_ADOPT_ENABLED",
+    "KEYWORDS_ENABLED",
+    "NEW_CATEGORIES_ENABLED",
+    "CATEGORY_REQUESTS_ENABLED",
+    "AI_SPEND_VIEW_ENABLED",
+]
 V2_SWITCHES: Final[tuple[str, ...]] = get_args(V2Switch)
 
 

@@ -299,3 +299,124 @@ async def test_get_with_and_without_offers_count_on_the_get_op() -> None:
     await client.get("SKU-1")
     await client.get("SKU-1", offers=True)
     assert client._limiter.calls == ["get", "get"]
+
+
+# ---- v2-1 T4 (AC2, AC5): the per-route body cap and `ReplyTooLarge` ----
+
+MIB = 1024 * 1024
+
+
+def _sized(size: int) -> httpx.MockTransport:
+    body = b'{"pad": "' + b"x" * (size - 11) + b'"}'
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(200, content=body, headers={"content-type": "application/json"})
+
+    return httpx.MockTransport(handler)
+
+
+async def test_route_cap_reads_a_reply_the_default_cap_refuses() -> None:
+    from app.adapters.amazon.client import ReplyTooLarge
+    from app.adapters.base import MarketplaceUnavailable
+
+    app = build_fake()
+    client = spapi_client(app, transport=_sized(2 * MIB))
+    wide = client._read_route("catalog_search", "/catalog/2022-04-01/items", {}, max_body=4 * MIB)
+    got = await client._call(wide, None)
+    assert got.status == 200 and len(got.raw) == 2 * MIB
+    plain = client._read_route("catalog_search", "/catalog/2022-04-01/items", {})
+    with pytest.raises(ReplyTooLarge) as caught:  # guard-must-fail: the default is 1 MiB
+        await client._call(plain, None)
+    assert isinstance(caught.value, MarketplaceUnavailable)
+    report = caught.value.report
+    assert report.error_code == "MARKETPLACE_UNAVAILABLE"
+    assert report.errors[0].message == "Amazon answered with an oversized reply."
+    await client.aclose()
+
+
+async def test_get_oversize_is_reply_too_large_and_write_stays_ambiguous() -> None:
+    from app.adapters.amazon.client import ReplyTooLarge
+    from app.adapters.base import MarketplaceAmbiguous
+
+    app = build_fake()
+    app.state.fake.spapi_items[(SELLER, "SKU-1")] = {
+        "productType": "KURTA",
+        "attributes": {},
+        "issues": [],
+    }
+    await _control(app, spapi_body="oversize")
+    with pytest.raises(ReplyTooLarge):
+        await spapi_client(app).get("SKU-1")
+    await _control(app, spapi_body="oversize")
+    with pytest.raises(MarketplaceAmbiguous) as caught:
+        await spapi_client(app).put("SKU-1", BODY)
+    assert not isinstance(caught.value, ReplyTooLarge)
+
+
+async def test_preview_oversize_is_unavailable_not_ambiguous() -> None:
+    from app.adapters.amazon.client import ReplyTooLarge
+
+    app = build_fake()
+    await _control(app, spapi_body="oversize")
+    with pytest.raises(ReplyTooLarge):
+        await spapi_client(app).put_preview("SKU-1", BODY)
+
+
+# ---- v2-1 T4 (POST half): the single POST-read route builder ----
+
+
+def test_post_read_route_builds_create_report() -> None:
+    from app.adapters.amazon.client import is_allowed_read
+
+    client = spapi_client(build_fake())
+    route = client._post_read_route("report_create", {}, {})
+    assert (route.operation, route.method, route.path_template) == (
+        "report_create",
+        "POST",
+        "/reports/2021-06-30/reports",
+    )
+    assert route.raw_path == b"/reports/2021-06-30/reports" and route.write is False
+    assert route.url == "http://fake.test/reports/2021-06-30/reports"
+    assert is_allowed_read(route)
+
+
+@pytest.mark.parametrize("operation", ["put", "patch", "put_preview", "report_get", "nope"])
+def test_post_read_route_refuses_other_ops(operation: str) -> None:
+    client = spapi_client(build_fake())
+    with pytest.raises(ValueError, match="not a POST read"):
+        client._post_read_route(operation, {}, {})
+
+
+def test_post_read_route_refuses_extra_parameters() -> None:
+    client = spapi_client(build_fake())
+    with pytest.raises(ValueError):
+        client._post_read_route("report_create", {"reportId": "1"}, {})
+
+
+@pytest.mark.parametrize("value", ["a/b", "..", ".", "%2F", "", " ", "é", "a\x00", "a b"])
+def test_post_read_route_refuses_bad_template_values(
+    monkeypatch: pytest.MonkeyPatch, value: str
+) -> None:
+    from app.adapters.amazon import constants as c
+
+    templated = ("report_create", "POST", "/reports/2021-06-30/reports/{reportId}/x")
+    monkeypatch.setattr(c, "POST_READ_ROUTES", frozenset({templated}))
+    client = spapi_client(build_fake())
+    with pytest.raises(ValueError):
+        client._post_read_route("report_create", {"reportId": value}, {})
+    with pytest.raises(ValueError):
+        client._post_read_route("report_create", {}, {})  # a missing name
+    good = client._post_read_route("report_create", {"reportId": "A1.b-2_c"}, {})
+    assert good.raw_path == b"/reports/2021-06-30/reports/A1.b-2_c/x"
+
+
+async def test_post_read_timeout_is_unavailable_not_ambiguous() -> None:
+    from app.adapters.base import MarketplaceAmbiguous, MarketplaceUnavailable
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        raise httpx.ReadTimeout("slow", request=request)
+
+    client = spapi_client(build_fake(), transport=httpx.MockTransport(handler))
+    with pytest.raises(MarketplaceUnavailable) as caught:
+        await client.create_report("GET_MERCHANT_LISTINGS_ALL_DATA")
+    assert not isinstance(caught.value, MarketplaceAmbiguous)

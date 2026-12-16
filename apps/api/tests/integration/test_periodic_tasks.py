@@ -42,6 +42,7 @@ def test_periodic_table_literal() -> None:
         "schedule_error_diagnosis": "*/10 * * * *",  # SI13
         "schedule_photo_matches": "*/5 * * * *",  # F4
         "schedule_photo_links": "*/2 * * * *",  # G2
+        "schedule_monitor_pass": "0 21 * * *",  # v2-4
     }
 
 

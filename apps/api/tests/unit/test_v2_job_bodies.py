@@ -20,7 +20,7 @@ from typing import Any
 from uuid import UUID, uuid4
 
 import pytest
-from app.workers import health_jobs, registry
+from app.workers import health_jobs, monitor_jobs, registry
 from app.workers.errors import JobFailed
 from app.workers.registry import JobContext
 from mkos_schemas.codes import ErrorCode
@@ -218,12 +218,6 @@ async def test_scan_id_must_be_the_jobs_entity(world: _World, job: dict[str, Any
     assert world.scans.added == {}
 
 
-async def test_monitor_pass_is_unavailable_and_writes_nothing(world: _World) -> None:
-    outcome = await health_jobs.run_monitor_pass(_ctx({}))
-    assert (outcome.status, outcome.result) == ("succeeded", {"status": "unavailable"})
-    assert world.scans.added == {}
-
-
 def test_body_reaches_the_pipeline_only_through_the_seam() -> None:
     """v2-3 T18 (replaces v2-0's "never reach the pipeline or the budget" pin): the scan body
     calls the engine only through `health_seam`, never `mkos_pipeline` itself."""
@@ -246,7 +240,7 @@ def test_both_kinds_are_registered() -> None:
         registry.REGISTRY.clear()
         register_bodies()
         assert registry.body_for(JobKind.HEALTH_SCAN) is health_jobs.run_health_scan
-        assert registry.body_for(JobKind.MONITOR_PASS) is health_jobs.run_monitor_pass
+        assert registry.body_for(JobKind.MONITOR_PASS) is monitor_jobs.run_monitor_pass
     finally:
         registry.REGISTRY.clear()
         registry.REGISTRY.update(saved)

@@ -1947,6 +1947,7 @@ This needs a Canon PR (A§25) first. The Day 3–12 targets have slipped; the Te
 | `0045_v2_bulk_draft` | **[V2 M3-05, v2-2]** One transaction with `lock_timeout = '5s'`: `ck_batches_item_count` becomes per kind (`item_count >= 1 AND (item_count <= 200 OR (kind = 'generate' AND item_count <= 20000))`), dropped and added again under the same name NOT VALID, then validated. Then in an autocommit block: `ix_job_runs_waiting_generate` on `job_runs (tenant_id, queued_at, id) WHERE kind = 'listing_generate' AND status = 'queued' AND queue_job_id IS NULL`, built CONCURRENTLY after `DROP INDEX CONCURRENTLY IF EXISTS`. Chained on `0042_v2_listing_health`. Downgrade drops the index, refuses while a batch over 200 items exists, then restores the 1..200 CHECK. | Claimed 2026-12-05 (user via chat; Canon ledger); applied in prod 2026-12-07 |
 | `0046_v2_week1_v11` | **[V2 Week 1 v1.1, items 3-7]** ONE expand-only revision (Appendix C), `lock_timeout = '5s'` in every phase. Phase A (autocommit, idempotent): nullable `agent_runs.marketplace|feature|sku`, five `health_scans` compliance summary columns, `listing_snapshots.field_digests|normalised_errors` and its marketplace CHECK widened to five, each CHECK NOT VALID then validated; the `evaluation_*` marketplace CHECKs widened to five; the `validated` fix state and `validated_at`; `uq_optimization_versions_open` rebuilt CONCURRENTLY with `validated`, same name; the fix key `(tenant_id, id, listing_id)` built CONCURRENTLY. Phase B (one transaction, no ACCESS EXCLUSIVE on an existing table): `marketplace_capabilities`; the fix guard; `fix_events` (append-only, log triggers); `batch_items`; both purges; the FKs to `listings`, `listing_versions`, `products` and `batches`, then the fix FK, backfill and log triggers, last. No `listings` change. Downgrade refuses while any v1.1 row or value exists. Chained on `0045_v2_bulk_draft`. | Claimed 2026-12-08 (pending owner sign-off; Canon ledger); applied in prod 2026-12-08 |
 | `0049_v2_unknown_scan_refresh` | **[V2 Week 1 P0-1, P0-3; owner-approved values 10 Dec]** Expand only, no column, table or grant, `lock_timeout = '5s'` in every phase. Phase A1 (autocommit, idempotent, one `DROP CONSTRAINT IF EXISTS` plus `ADD ... NOT VALID` statement per table): `ck_health_scans_band` takes `insufficient_data` (`band` holds the overall band), `ck_health_scans_compliance_state` takes `unknown`, `ck_listing_snapshots_origin` takes `scan_refresh`; `ck_health_scans_content_band` is unchanged. Phase A2 (autocommit): each validated under SHARE UPDATE EXCLUSIVE. Chained on `0046_v2_week1_v11` (0047 and 0048 stay reserved and chain after it). Downgrade (local and CI only) refuses (GRD01) while a row holds a new value, then restores the 0042 and 0046 lists. | Claimed 2026-12-10 (Canon ledger); applied in prod 2026-12-10 17:22 UTC (`aimos-migrate-5f4mh`) |
+| `0047_v2_market_data` | **[V2 Week 2]** ONE expand-only revision (Appendix D), `lock_timeout = '5s'` in every phase. Phase A (autocommit, idempotent): A1a `listing_issues.acknowledged_at|acknowledged_by_user_id` with `ck_listing_issues_acknowledged` (both or neither) NOT VALID; A1b `fk_listing_issues_acknowledged_by_user_id` to `tenant_memberships` NOT VALID in its own statement, only when absent; A2 validates both; A3 `ix_listing_snapshots_account_created` CONCURRENTLY. Phase B (one transaction): the append-only tenant table `listing_keyword_sets`; both purges take it; its FKs last (`tenants` first). No `comparables`, no prune function, no `digest_version`. Downgrade refuses while a keyword set or an acknowledged alert exists. Chained on `0049_v2_unknown_scan_refresh` (re-chained 11 Dec; was `0046_v2_week1_v11`). | Claimed 2026-12-09 (pending owner sign-off; Canon ledger) |
 | `0035_variant_photo_match` | **[V1.1]** `ck_job_runs_entity_type` gains `photo_match` (an `image_compliance` job about one image: does the photo show this product in its colour; NOT VALID, then VALIDATE, list from the head). The verdict, scores, reason, `checked_at` and the seller's keep (who, when) live in `images.metadata.photo_match`, fenced on the clean hash and the match key. Expand only, one transaction. The downgrade refuses while a `photo_match` job exists. Chained on `0032_owner_self_approval` | [V1.1] |
 | `0036_section_locks` | **[Client feedback 14]** `listings.locked_paths text[] NOT NULL DEFAULT '{}'` (the paths the seller edited; no regenerate changes them; `ck_listings_locked_paths` at most 256) and `agent_runs.run_reason` / `agent_runs.run_scope` (why a generation job's model call ran and the paths it could change; CHECKs NOT VALID, then VALIDATE). Expand only, one transaction, constant default (no rewrite). Chained on `0032_owner_self_approval` | [Client feedback] |
 | `0037_signup_info_request` | **[ADR-0019 amendment, client item 2]** `signup_requests.info_question text`, `info_asked_at timestamptz`, `info_reply text`, `info_replied_at timestamptz` (`ck_signup_requests_info`: each text with its time, a reply only after a question, each 1..1000 characters; NOT VALID, then VALIDATE); app_rw UPDATE on the two question columns only (a platform admin through `sr_admin`); `signup_requests_info_guard` (BEFORE INSERT OR UPDATE OF the question columns: no info column at insert, and one question, by a platform admin, on a pending request; GRD01; migrator and superusers exempt); the SECURITY DEFINER `app_reply_signup_info(bytea, text)` (the one reply on the request whose live status handle has this sha256: `replied`, `same`, `conflict` or `not_found`). The request stays `pending`: no status, index or CHECK on `status` changes. Not granted to the read-only roles. Chained on `0036_section_locks` | [Claimed 2026-11-11 under the V1 delegation; CANON.md ledger row] |
@@ -2016,7 +2017,10 @@ flowchart LR
 | `listing_items`, `listing_submissions` (+ payload and raw-response objects), `publish_field_results`, `listing_publish` jobs | life of the listing; a listing linked to a marketplace account is deleted with its tree (submissions and objects included) 20 days after the account is revoked or disconnected; a reconnect of the same seller moves the listing and its submissions to the new account first (`purge_marketplace_account`, 0011b; Amazon DPP 1.7) |
 | `listing_issues`, `human_tasks` | open: life of the listing; closed or terminal: 13 months (`prune_closed`); references between them are soft (§5.7), so pruning order doesn't matter |
 | `job_runs` (other kinds) | 90 days (180 if `failed`/`dead_letter`), pruned by whole requeue chain |
-| `listing_snapshots`, `health_scans`, `health_check_results`, `health_issues`, `optimization_versions` (V2, 0042) | Week 1: kept until the tenant or account purge (no prune; `app_rw` holds no DELETE on any of them). A migrator-run prune of old snapshots, scans, results and issues is an open owner step before monitoring (v2-4) turns on |
+| `listing_snapshots`, `health_scans`, `health_check_results`, `health_issues` (V2, 0042) | `HEALTH_SCAN_RETENTION_DAYS` / `LISTING_SNAPSHOT_RETENTION_DAYS` (default 400 days, floor 90; readiness Q7), pruned by the maintenance job's migrator step `listing_health_prune` while `LISTING_HEALTH_PRUNE_ENABLED` is true (off by default: the step deletes nothing) (`app/repositories/health_retention.py`; no function, no migration; `app_rw` holds no DELETE on any of them). Scans go with their results and issues, children first, and never: the newest scan or the newest `succeeded` scan of a target (a draft's listing; a snapshot's account and seller SKU), a scan a fix or a remaining keyword set names, a scan with an issue mirrored to an open Inbox row, the scan of an open monitor `HEALTH_SCORE_DROP` row's job and that scan's score-drop baseline (the newest earlier succeeded scan of the SKU on the same rubric that rated other content), or the `previous_scan_id` of a kept scan (transitively). Snapshots go one account at a time and never: the newest row of a SKU (by `fetched_at` and by `created_at`), its newest row older than the window, a row a remaining scan or keyword set or a live `health_scan` job names, or the drift-baseline rows (a Kuinn SKU's oldest row; for an adopted (import-rooted) listing of the SKU, the first row fetched at or after its `first_published_at`, the read it was adopted from; and, per last finished own publish, the last row at or before it, the first row after it and the rows inside the landing span) |
+| `optimization_versions` (V2, 0042) | kept until the tenant or account purge (a fix is the record of a published change) |
+| `listing_snapshots` first prunable row (V2) | rows are written since 2026-12-07 (status sync under `LISTING_HEALTH_ENABLED`), so the step deletes nothing before 2028-01 at the 400-day default (2027-03-07 if the owner sets the 90-day floor). The retention period itself is still the owner's pick |
+| `listing_keyword_sets` (V2, 0047) | `LISTING_KEYWORD_SET_RETENTION_DAYS` (default 400, floor 90), the same migrator step, first; never the newest set of a listing (append-only: the `listing_health_append_only()` guard lets the DELETE through only under `app.prune_table`; `app_rw` holds no UPDATE or DELETE). The 24 h reuse copy never reaches a pruned set |
 | `fix_events` (V2, 0046) | kept until the tenant or account purge (append-only: the `listing_health_append_only()` guard; `app_rw` holds no UPDATE or DELETE) |
 | `batch_items` (V2, 0046) | life of the batch, i.e. of the tenant (kept after its `job_runs` are pruned; `job_run_id` is a soft reference); a listing delete clears only `listing_id` |
 | `marketplace_capabilities` (V2, 0046) | forever (platform data; never deleted, superseded by a new version) |
@@ -2031,7 +2035,7 @@ flowchart LR
 - **Fact evidence outlives its source rows.** Facts live for the life of the product, but `import_rows` go at 90 days and `human_tasks`/`agent_runs` at 13 months. So a Fact whose `evidence_ref` has a prunable kind carries an `evidence_snapshot` written with it (§5.6, enforced by `fact_map_valid`); after pruning the ref dangles harmlessly and the proof stays readable. Matrix cells' `import:<id>` refs may dangle the same way.
 - **Mutable tables:** a daily task loops over tenants with `set_config` and deletes in batches of 1,000, children first (`import_rows`, `imports`, then `job_runs`), then `refresh_tokens` 7 days past `expires_at`, `invitations` 30 days after they closed (`coalesce(accepted_at, revoked_at, expires_at)`) and inactive `brand_chunks` 30 days after deactivation (`updated_at`) (`retention_daily`; audit DB-3).
 - **`job_runs` chains** are deleted only when every member is terminal and past its cutoff; job references from longer-lived tables are soft, and `parent_job_id` is NO ACTION, so no SET NULL ever UPDATEs a terminal row.
-- **Tables where `app_rw` has no DELETE** (`audit_log`, `agent_runs`, `validation_runs`, closed `listing_issues`, terminal `human_tasks`) are pruned only by the migrator-only `prune_audit_log(cutoff)`, `prune_append_only(regclass, cutoff)` and `prune_closed(regclass, cutoff)`, run from the Cloud Run job. Each refuses a cutoff inside its table's floor and sets the prune GUC the triggers check. The §8.2 catalog assertion fails if a table is missing from this map.
+- **Tables where `app_rw` has no DELETE** (`audit_log`, `agent_runs`, `validation_runs`, closed `listing_issues`, terminal `human_tasks`) are pruned only by the migrator-only `prune_audit_log(cutoff)`, `prune_append_only(regclass, cutoff)` and `prune_closed(regclass, cutoff)`, run from the Cloud Run job. The V2 listing-health tables are pruned by the maintenance job's migrator session directly (`listing_health_prune`, after the account purge): per tenant, batches of 1,000 in short transactions under `lock_timeout = '5s'`, each DELETE right after `set_config('app.prune_table', '<table>', true)`; the 0042/07 guard checks `session_user`, so a SECURITY DEFINER function could not do it. Each refuses a cutoff inside its table's floor and sets the prune GUC the triggers check. The §8.2 catalog assertion fails if a table is missing from this map.
 
 **Tenant lifecycle and DPDP erasure** [Decided 2026-09-27 statuses; Proposed #6 purge; Fix KI-B "audit CASCADE vs append-only"]:
 
@@ -2463,7 +2467,7 @@ Written by v2-1 (Week 1: the status sync, `origin = status_sync`, for a tenant
 - A snapshot never fails the sync: the rows are inserted in a SAVEPOINT after the sync's own
   writes, retried one by one, and a row that still fails is counted and logged
   (`snapshot.write_failed`, counts only). A cross-tenant guard error still fails the job.
-- Append-only, no prune until v2-4 (retention table above).
+- Append-only; pruned by the migrator step `listing_health_prune` (retention table above).
 
 #### `health_scans` (tenant, append-only) — 0042/05
 One finished scan, of a Kuinn draft (`listing_version_id` with its `listing_id`; FK `(listing_id,
@@ -2726,3 +2730,80 @@ and are reconciled from `job_runs` by the newer code. The schema stays.
 value exists (a non-backfilled fix event, a batch item, a `validated` fix, a new-marketplace
 definition or snapshot, a tag, a compliance summary, a digest or normalised error); then swaps
 the index back, runs the B down files in reverse and drops the A columns in one transaction.
+
+## Appendix D. V2 Week 2 — revision `0047_v2_market_data`
+
+One expand-only revision, as migrator (design `docs/plans/V2-W2-0047-DESIGN.md`, revision 2).
+CHECK constraints live only in `apps/api/alembic/sql/0047/` and the phase A lists of the revision.
+No table is scanned while ACCESS EXCLUSIVE is held, and no existing table is held in ACCESS
+EXCLUSIVE beyond one catalog-only statement.
+
+**Phases.** A1a (autocommit, one idempotent `ALTER TABLE` on `listing_issues` only); A1b
+(autocommit, its own statement: the membership FK NOT VALID, added only when `pg_constraint` has
+no such name, never with a DROP, so it takes SHARE ROW EXCLUSIVE on `listing_issues` and
+`tenant_memberships` and never ACCESS EXCLUSIVE; split from A1a because memberships are written
+on every sign-in); A2 (autocommit, `VALIDATE CONSTRAINT` for the CHECK and the FK); A3
+(autocommit, `ix_listing_snapshots_account_created` CONCURRENTLY after dropping an INVALID
+leftover, `lock_timeout 0`, `statement_timeout 120s`); B (one transaction, `sql/0047/01..04`:
+the table with no FK, both purge bodies, then every FK of the table, `tenants` first, then
+`listings`, `listing_versions`, `listing_snapshots`, `health_scans`, SHARE ROW EXCLUSIVE until the
+commit). A failed B rolls back and leaves A; a rerun repeats A as no-ops. Alembic stamps at the
+end of B.
+
+#### `listing_issues` — 0047 A1a, A1b, A2
+`acknowledged_at timestamptz?` and `acknowledged_by_user_id uuid?` (`ck_listing_issues_acknowledged`:
+both or neither; `fk_listing_issues_acknowledged_by_user_id` → `tenant_memberships (tenant_id,
+user_id)`, the same shape as `resolved_by_user_id`). An acknowledged alert keeps `status = 'open'`,
+so `ck_listing_issues_status`, `ck_listing_issues_open`, `li_one_open` (an acknowledged alert still
+dedupes), the open partial indexes and `listing_issues_guard()` are unchanged; a closed issue
+stays immutable through that guard. Which sources may be acknowledged (`monitor`,
+`amazon_adapter`, `flipkart_adapter`) and set-once are repository rules
+(`ListingIssueRepository.acknowledge`). Not audited (UI state; the who and when are on the row).
+The read roles see both columns through their whole-table grant (no text).
+
+#### `listing_snapshots` — 0047 A3
+`ix_listing_snapshots_account_created (tenant_id, marketplace_account_id, created_at)`: the
+monitor's daily event window per account (`changed_since`), and the snapshot prune's SKU pages. No
+column change; no `digest_version` until a second digest rule exists (NULL will mean rule 1).
+
+#### `listing_keyword_sets` (tenant, append-only) — 0047/01, 0047/04
+The trusted keyword clusters of one succeeded scan of a Kuinn listing: `listing_id`, `scan_id`
+(unique per tenant: one set per scan), `listing_version_id` (the version the scan read: a draft target's
+own version, or for a snapshot target the listing's current version when the scan inputs were
+built), `snapshot_id?` (a snapshot
+target), `engine_version` (1..120), `clusters` and `coverage` (jsonb arrays of at most 5, each at
+most 256 KiB), `created_at`. The DB keeps the shape only: the keyword `source` list and the
+empty-demand rule live in the contract (`KeywordTerm`) and the store hook. FKs: tenant (CASCADE);
+listing, version (also `(listing_id, listing_version_id)`, so the version is the set's listing's),
+snapshot and scan, all NO ACTION and tenant-bound. Indexes: `ix_listing_keyword_sets_listing
+(tenant_id, listing_id, created_at DESC)` (the latest set) and `ix_listing_keyword_sets_snapshot
+(tenant_id, snapshot_id) WHERE snapshot_id IS NOT NULL` (the snapshot FK's referencing side) and
+`ix_listing_keyword_sets_version (listing_version_id)` (both version FKs' referencing side, for the
+purges' version deletes). The
+0042/07 append-only guard (DELETE only for the migrator's purge or prune), SELECT and INSERT for
+`app_rw`, RLS on the 0005 template, read roles see every column but `clusters` and `coverage`.
+**Writer:** the scan store's keyword hook only (`services/listing_health/keyword_store.py`), inside
+the scan's fenced terminal transaction after the scan row, in a SAVEPOINT (a refused set is logged
+`keyword_set.write_failed` and the scan is kept), while `KEYWORDS_ENABLED` is on for the tenant and
+the scan is of a Kuinn listing with a current version (never the creation gate, `NO_SET_REASONS`;
+never the fix job's rescore of a proposed version, which passes no keyword target; a post-publish
+`fix_verify` scan of a fresh snapshot does store one); a reused scan copies its
+source's set. **Growth:** no trim in Week 2 (design 2.3). Each succeeded scan writes one set, and
+a reused scan (no spend) copies its source's whole set: the reuse source is the newest succeeded
+scan of the digest, a reused one included, so a skipped copy would starve the next reuse. The
+retention step keeps the newest set of each listing and every set younger than
+`LISTING_KEYWORD_SET_RETENTION_DAYS` (reuse looks back 24 h only). **Readers:** `keywords_listing_get` (the latest, on
+`ix_listing_keyword_sets_listing`) and the apply's latest-set check.
+
+**Purges (0047/02, 0047/03).** `purge_tenant_order()` is 0046's with `listing_keyword_sets` right
+before `health_check_results`. `purge_marketplace_account()` is 0046's plus one counted DELETE
+(`listing_keyword_sets`) right after the doomed scans are collected: the sets of every doomed
+listing, every doomed scan (the chain included) and every snapshot of the account.
+
+**Rollback (redeploy the older image).** Nothing to do: the older image never names the new
+columns or the table; the purges' extra count key is read generically.
+
+**Downgrade (local and CI only).** Refuses (GRD01) before anything changes while a keyword set or
+an acknowledged alert exists; then drops the index CONCURRENTLY and, in one transaction, runs the
+B down files in reverse (the purges back to 0046's bodies byte for byte) and drops the A columns
+(their CHECK and FK go with them).

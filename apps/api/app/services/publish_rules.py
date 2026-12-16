@@ -14,11 +14,17 @@
 - `publish_event` / `mode_for`: the listing event a publish request writes, from the listing's
   status and reason (None = not publishable), and the job mode (D2: a publish of a
   `failed/publish_partial` listing is a field retry, never a whole re-push, L12033).
+- `adopted_patch_paths` (v2-5 W2-A T25; PLAN D6, CD15): the only paths an adopted listing (one
+  Kuinn did not create) is ever sent: the listing text that differs between the published and
+  the approved version, at adapter level. `blocks_adopted` says whether an approve-gate item still
+  blocks such a listing (PLAN D8).
 """
 
 from __future__ import annotations
 
 import hashlib
+import re
+import unicodedata
 import uuid
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
@@ -26,6 +32,9 @@ from datetime import datetime
 from typing import Any, Final, Literal
 
 from mkos_schemas.enums import Severity
+from mkos_schemas.listing import CanonicalListing
+
+from app.adapters.base import submitted_fields
 
 Operation = Literal["create", "update", "patch"]
 Justification = Literal["retryable_condition", "marketplace_transition", "human_resolution"]
@@ -123,3 +132,149 @@ def mode_for(status: str, reason: str | None) -> Mode:
     if status == "blocked" and reason == RESUME_REASON:
         return "resume"
     return "publish"
+
+
+# ---- v2-5 W2-A: adopted listings (PLAN D6, D8; CODE-PLAN T24, T25, CD14, CD15) ----
+
+TEXT_PATHS: Final = ("content.title", "content.bullets", "content.description")
+KEYWORD_PATHS: Final = ("keywords.search_terms", "keywords.hidden_terms")
+_TEXT_ROOTS: Final = ("content.", "keywords.", "attributes.")
+_INDEX: Final = re.compile(r"\[[0-9]+\]$")
+
+
+def _nfc(value: Any) -> Any:
+    if isinstance(value, str):
+        return unicodedata.normalize("NFC", value)
+    if isinstance(value, list):
+        return [_nfc(v) for v in value]
+    return value
+
+
+def _text_values(listing: CanonicalListing) -> dict[str, Any]:
+    """The listing text an adopted PATCH may carry, by adapter-level path (bullets whole)."""
+    values: dict[str, Any] = {
+        "content.title": listing.content.title,
+        "content.bullets": list(listing.content.bullets),
+        "content.description": listing.content.description,
+        "keywords.search_terms": list(listing.keywords.search_terms),
+        "keywords.hidden_terms": list(listing.keywords.hidden_terms),
+    }
+    values.update({f"attributes.{k}": v for k, v in listing.attributes.items()})
+    return {path: _nfc(value) for path, value in values.items()}
+
+
+def adopted_patch_paths(
+    published: CanonicalListing | None, approved: CanonicalListing
+) -> tuple[str, ...]:
+    """The sorted adapter-level paths whose text differs from `published` to `approved`.
+
+    Paths are `content.title`, `content.description`, `content.bullets` (any bullet change, order
+    or count is the whole path, as the adapter maps it), the keyword paths and `attributes.<k>`;
+    the result is always inside `submitted_fields(approved)` minus images, so it never holds an
+    image path, a `[n]` index, a `facts.*` path or a price. Strings compare after NFC. `published`
+    None (no published version: never expected for an adopted listing) treats every text path as
+    changed, the strictest gate. Pure.
+
+    Provisional (CODE-PLAN T25 says both "a removed attribute gives its path" and "the result is
+    inside `submitted_fields(approved)`"; the adapter's PATCH sends `replace` ops only, no
+    `delete`): an attribute or keyword list the approved version removed is not in this diff;
+    `adopted_removed_paths` names it and the approve and publish refuse it."""
+    allowed = {f for f in submitted_fields(approved) if f.startswith(_TEXT_ROOTS)}
+    after = _text_values(approved)
+    before = {} if published is None else _text_values(published)
+    changed = {
+        path
+        for path in allowed
+        if path in after and (published is None or before.get(path) != after[path])
+    }
+    return tuple(sorted(changed))
+
+
+ADOPTED_REMOVAL_MESSAGE: Final = (
+    "The approved version removes text the marketplace still shows. An adopted listing is only "
+    "sent changed text, so a removal cannot reach the marketplace: keep the text or change it."
+)
+
+
+def _blank(value: Any) -> bool:
+    """None, a blank string or a list of only blank values (the adapters send none of them)."""
+    if value is None:
+        return True
+    if isinstance(value, str):
+        return not value.strip()
+    if isinstance(value, list):
+        return all(_blank(v) for v in value)
+    return False
+
+
+def adopted_removed_paths(
+    published: CanonicalListing | None, approved: CanonicalListing
+) -> tuple[str, ...]:
+    """The sorted text paths `published` holds (not blank) that `approved` removes or blanks
+    (review finding 2 of W2-A). An adopted PATCH sends `replace` ops only, never a `delete`, so
+    such a path would stay on the marketplace while the ledger moved to a version without it:
+    the approve and the publish refuse it (fail closed; a provisional choice until the owner
+    rules on removals). `published` None -> (). Pure."""
+    if published is None:
+        return ()
+    before, after = _text_values(published), _text_values(approved)
+    return tuple(sorted(p for p, v in before.items() if not _blank(v) and _blank(after.get(p))))
+
+
+def keep_published_text(
+    published: CanonicalListing | None, generated: CanonicalListing
+) -> CanonicalListing:
+    """`generated` with every text path it removes or blanks (`adopted_removed_paths`) given back
+    its `published` value. A generation of an adopted listing (a regenerate or a health fix)
+    writes only what its agents returned, so text they left out (search terms, an imported
+    attribute) would read as a removal the PATCH cannot send and the approve would refuse it
+    with nothing the reviewer can do. The PATCH leaves that text on the marketplace, so the
+    saved version keeps it. Text the generation changed is kept as generated. Pure."""
+    removed = adopted_removed_paths(published, generated)
+    if published is None or not removed:
+        return generated
+    content: dict[str, Any] = {}
+    keywords: dict[str, Any] = {}
+    attributes = dict(generated.attributes)
+    for path in removed:
+        root, _, key = path.partition(".")
+        if root == "content":
+            content[key] = getattr(published.content, key)
+        elif root == "keywords":
+            keywords[key] = list(getattr(published.keywords, key))
+        else:
+            attributes[key] = published.attributes[key]
+    return generated.model_copy(
+        update={
+            "content": generated.content.model_copy(update=content),
+            "keywords": generated.keywords.model_copy(update=keywords),
+            "attributes": attributes,
+        }
+    )
+
+
+def _base_path(field: str) -> str:
+    return _INDEX.sub("", field)
+
+
+def blocks_adopted(field: str, changed: frozenset[str]) -> bool:
+    """D8 on an adopted listing: does an approve-gate item on `field` still block?
+
+    - an image path (`images`, `images[n]`) or a seller fact (`facts.*`: price, MRP, origin,
+      manufacturer) never blocks: neither is managed nor sent for an adopted listing (the plan
+      default, CODE-PLAN T24: an item outside `changed` does not block);
+    - a listing-text path blocks only when it is in `changed` (`content.bullets[2]` matches
+      `content.bullets`); the two keyword lists are one marketplace value (Amazon
+      `generic_keyword`, Flipkart `keywords`: the adapter's PATCH sends both when either
+      changed), so a keyword item blocks when either list is in `changed`;
+    - any other field (`listing`, `variants`) keeps blocking. Provisional, a deviation from the
+      plan default: an item on the whole listing (e.g. `CATEGORY_NOT_MAPPED`) refuses the PATCH
+      too, so approving past it would only fail the publish."""
+    base = _base_path(field)
+    if base == "images" or base.startswith("facts."):
+        return False
+    if base in KEYWORD_PATHS:
+        return any(path in changed for path in KEYWORD_PATHS)
+    if base.startswith(_TEXT_ROOTS):
+        return base in changed
+    return True

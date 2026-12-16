@@ -36,6 +36,11 @@
    `reject_regenerate`, the approval voided). The reviewer becomes the maker of the regenerated
    version.
 
+v2-5 W2-A (PLAN D8, CD14, CD15): on an adopted listing (root version origin `import`, read once
+per item with no switch) the image gate does not run and the marketplace-check and preview gates
+refuse only on the text the publish would send (`adopted_changed`: published vs approved). Text
+the approved version removes refuses it (`_removal_gate`): a PATCH cannot remove text.
+
 The approver is always `principal.user_id`; nothing in the request names one. Feedback and
 reasons are never logged. No adapter is imported and no publish job is written (invariant 1).
 """
@@ -53,6 +58,7 @@ from mkos_schemas.codes import ERROR_CODE_META, ErrorCode
 from mkos_schemas.enums import ErrorSource, RetryClass, Severity
 from mkos_schemas.errors import MAX_ERROR_ITEMS, ErrorItem, ErrorReport
 from mkos_schemas.images import ImageReport
+from mkos_schemas.listing import CanonicalListing
 
 from app.core.errors import ConflictError, DomainError, NotFoundError
 from app.core.logging import get_logger
@@ -73,6 +79,7 @@ from app.services.budget import (
 from app.services.generation import enqueue_generate
 from app.services.generation_context import previous_listing
 from app.services.image_gate import evaluate_image_gate
+from app.services.listing_health.adopt import is_adopted
 from app.services.listing_health.fixes import on_approved as on_fix_approved
 from app.services.listing_health.fixes import on_rejected as on_fix_rejected
 from app.services.listings import current_pins
@@ -83,6 +90,12 @@ from app.services.maker_checker import (
     contributor_chain,
 )
 from app.services.photo_views import listing_findings
+from app.services.publish_rules import (
+    ADOPTED_REMOVAL_MESSAGE,
+    adopted_patch_paths,
+    adopted_removed_paths,
+    blocks_adopted,
+)
 
 log = get_logger(__name__)
 
@@ -231,9 +244,88 @@ def _version_images(listing: Any, version: Any) -> list[uuid.UUID]:
     return [] if canonical is None else [ref.image_id for ref in canonical.images]
 
 
-async def _image_gate(ctx: _Ctx, listing: Any, version: Any) -> None:
+async def adopted_changed(uow: Any, listing: Any, version: Any) -> frozenset[str] | None:
+    """v2-5 W2-A T24 (PLAN D8, CD14, CD15): None for a Kuinn listing (every gate as before);
+    for an adopted (import-rooted) listing, the paths the publish would send: the
+    `adopted_patch_paths` of its published version and `version`, never `changed_paths`. One
+    read per listing, no switch read."""
+    if not await is_adopted(uow, listing.id):
+        return None
+    return await adopted_paths(uow, listing, previous_listing(listing, version))
+
+
+async def adopted_paths(
+    uow: Any, listing: Any, approved: CanonicalListing | None
+) -> frozenset[str]:
+    """`adopted_changed` for an adopted listing whose new text is `approved` (a seller edit reads
+    it before its version is written): the published -> `approved` text diff."""
+    if approved is None:  # unreadable: the strictest gate, every text path counts as changed
+        return frozenset({"content.title", "content.bullets", "content.description"})
+    published_id = listing.published_version_id
+    published = (
+        None if published_id is None else await uow.listing_versions.get(listing.id, published_id)
+    )
+    return frozenset(adopted_patch_paths(previous_listing(listing, published), approved))
+
+
+async def _removal_gate(
+    ctx: _Ctx, listing: Any, version: Any, changed: frozenset[str] | None
+) -> None:
+    """v2-5 W2-A (review finding 2): on an adopted listing (`changed` set), text the approved
+    version removes or blanks refuses the item 422 `VALIDATION_FAILED`, one item per path: the
+    PATCH only replaces, so the marketplace would keep it while the ledger says it is gone.
+    Provisional (fail closed) until the owner rules on removals."""
+    if changed is None:
+        return
+    approved = previous_listing(listing, version)
+    published_id = listing.published_version_id
+    row = (
+        None
+        if published_id is None
+        else await ctx.uow.listing_versions.get(listing.id, published_id)
+    )
+    published = previous_listing(listing, row)
+    if approved is None or published is None:
+        return  # nothing readable to compare: the diff gate already counts every path
+    removed = adopted_removed_paths(published, approved)
+    if not removed:
+        return
+    report = ErrorReport(
+        status="failed",
+        error_code=ErrorCode.VALIDATION_FAILED,
+        retryable=False,
+        errors=[
+            ErrorItem(
+                field=path,
+                error_code=ErrorCode.VALIDATION_FAILED,
+                severity=Severity.ERROR,
+                message=ADOPTED_REMOVAL_MESSAGE,
+                source=ErrorSource.SYSTEM,
+                retryable=False,
+            )
+            for path in removed[:MAX_ERROR_ITEMS]
+        ],
+        request_id=current_request_id(),
+        listing_id=listing.id,
+    )
+    raise Refused(ErrorCode.VALIDATION_FAILED, report)
+
+
+def _blocking(items: Sequence[ErrorItem], changed: frozenset[str] | None) -> list[ErrorItem]:
+    if changed is None:
+        return list(items)
+    return [item for item in items if blocks_adopted(item.field, changed)]
+
+
+async def _image_gate(
+    ctx: _Ctx, listing: Any, version: Any, changed: frozenset[str] | None = None
+) -> None:
     """S17b's gate over the version's images, plus (feedback 7 and 8) the product's missing
-    required photo views and size chart, which block even a listing with no image."""
+    required photo views and size chart, which block even a listing with no image. v2-5 W2-A
+    (D8): never on an adopted listing (`changed` set): its images are neither managed nor sent,
+    so a missing view or size chart cannot block the approval of a text diff."""
+    if changed is not None:
+        return
     canonical = previous_listing(listing, version)
     if canonical is None:
         return
@@ -260,11 +352,13 @@ async def _image_gate(ctx: _Ctx, listing: Any, version: Any) -> None:
         raise Refused(ErrorCode.IMAGE_NON_COMPLIANT, report)
 
 
-async def _adapter_gate(ctx: _Ctx, listing: Any) -> None:
+async def _adapter_gate(ctx: _Ctx, listing: Any, changed: frozenset[str] | None = None) -> None:
     """SI9 B4: the marketplace check on the current version (the one approved); a blocking item
-    refuses the item 422 `VALIDATION_FAILED` with the check's items."""
+    refuses the item 422 `VALIDATION_FAILED` with the check's items. v2-5 W2-A (D8): on an
+    adopted listing only an item that `blocks_adopted` refuses (a text path outside the
+    diff does not)."""
     adapter = await adapter_check(ctx.uow, listing.id)
-    if adapter is None or not adapter.blocking:
+    if adapter is None or not _blocking(adapter.blocking, changed):
         return
     report = ErrorReport(
         status="failed",
@@ -277,16 +371,18 @@ async def _adapter_gate(ctx: _Ctx, listing: Any) -> None:
     raise Refused(ErrorCode.VALIDATION_FAILED, report)
 
 
-async def _preview_gate(ctx: _Ctx, listing: Any) -> None:
+async def _preview_gate(ctx: _Ctx, listing: Any, changed: frozenset[str] | None = None) -> None:
     """SI11 T8 (P:A3, D6): an open ERROR of the marketplace's dry run on the current version
     refuses the item 422 `VALIDATION_FAILED` with those rows as items. A check that is pending or
-    failed, a WARNING, or a row of an older version never refuses."""
+    failed, a WARNING, or a row of an older version never refuses. v2-5 W2-A (D8): on an adopted
+    listing only a row that `blocks_adopted` refuses."""
     rows = [
         row
         for row in await ctx.uow.listing_issues.open_errors(
             listing.id, ["amazon_adapter"], channel="preview"
         )
         if row.listing_version_id == listing.current_version_id
+        and (changed is None or blocks_adopted(row.field_path, changed))
     ]
     if not rows:
         return
@@ -313,13 +409,23 @@ async def _preview_gate(ctx: _Ctx, listing: Any) -> None:
     raise Refused(ErrorCode.VALIDATION_FAILED, report)
 
 
-async def _pins_digest(ctx: _Ctx, listing: Any, version: Any) -> bytes:
-    """The passed run's `facts_digest` when a run with the current pins passed, else 409."""
+async def _pins_digest(
+    ctx: _Ctx, listing: Any, version: Any, changed: frozenset[str] | None = None
+) -> bytes:
+    """The passed run's `facts_digest` when a run with the current pins passed, else 409.
+    v2-5 W2-A (D8): on an adopted listing (`changed` set) a run whose every blocking item is one
+    `blocks_adopted` lets through (a seller fact or text the PATCH never sends) counts as passed:
+    an imported product has no MRP, price or colour, and none of them is sent."""
     pins = await current_pins(ctx.uow, listing)
     run = await ctx.uow.validation_runs.find_equal_pins(
         version.id, pins.rules_version, pins.template_id, pins.template_version, pins.facts_digest
     )
-    if run is None or not run.passed or run.facts_digest is None:
+    # lazy: `adopted_checks` reads `adopted_paths` from this module
+    from app.services.adopted_checks import adopted_passed
+
+    if run is None or run.facts_digest is None:
+        raise Refused(ErrorCode.STALE_VERSION)
+    if not run.passed and (changed is None or not adopted_passed(run, changed)):
         raise Refused(ErrorCode.STALE_VERSION)
     digest: bytes = run.facts_digest
     return digest
@@ -395,10 +501,12 @@ async def _approve_one(ctx: _Ctx, listing: Any, item: ReviewItem) -> ItemOutcome
     if version.approved_by_user_id is not None:
         raise Refused(ErrorCode.INVALID_STATUS_TRANSITION)  # CP-D4: ALREADY_APPROVED
     bulk_check(ctx.multi, listing.status)
-    await _image_gate(ctx, listing, version)
-    await _adapter_gate(ctx, listing)
-    await _preview_gate(ctx, listing)
-    digest = await _pins_digest(ctx, listing, version)
+    changed = await adopted_changed(ctx.uow, listing, version)  # v2-5 W2-A: None = Kuinn
+    await _image_gate(ctx, listing, version, changed)
+    await _adapter_gate(ctx, listing, changed)
+    await _preview_gate(ctx, listing, changed)
+    await _removal_gate(ctx, listing, version, changed)
+    digest = await _pins_digest(ctx, listing, version, changed)
     block = await _maker_checker(ctx, listing, version)
     if block is not None:
         return await _deny(ctx, listing.id, listing.status)

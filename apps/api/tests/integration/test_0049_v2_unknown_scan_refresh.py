@@ -49,11 +49,12 @@ def _version(conn: Conn) -> str:
     return str(scalar(conn, "SELECT version_num FROM alembic_version"))
 
 
-def test_single_head_on_0046() -> None:
+def test_chained_on_0046() -> None:
     from app.db.migrations import alembic_config
 
     script = ScriptDirectory.from_config(alembic_config())
-    assert script.get_heads() == [REVISION]
+    # the Week 2 0047_v2_market_data sits on top (`test_0047_v2_market_data.py`)
+    assert REVISION in {r.revision for r in script.walk_revisions()}
     rev = script.get_revision(REVISION)
     assert rev is not None and rev.down_revision == PREVIOUS
 

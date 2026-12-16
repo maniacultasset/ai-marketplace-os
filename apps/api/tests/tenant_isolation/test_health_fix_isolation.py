@@ -1,7 +1,8 @@
 """v2-5 T36 (AC18; fix, read and verify clauses): fixes across tenants, as `app_rw` through
 `tenant_uow` on `mos_iso`. Tenant B never reads, moves, drafts or verifies A's fix; a fix request
 naming A's scan under B is 404 with no row and no job; A's fix cannot be drafted onto B's version
-(the composite foreign keys). The adopt and bulk clauses are Week 2's."""
+(the composite foreign keys). Bulk (W2-C): a bulk fix under B naming A's scan answers that item
+`NOT_FOUND` and writes nothing. The adopt clause is W2-B's."""
 
 from __future__ import annotations
 
@@ -117,3 +118,32 @@ async def test_iso_as_fix_cannot_be_drafted_onto_bs_version(
     with pytest.raises((DomainError, DBAPIError)):
         async with tenant_uow(a.tenant_id) as uow:
             await uow.optimization_versions.set_after(rows["fix"], b.version_id, bytes(32), None)
+
+
+async def test_iso_bulk_fix_naming_as_scan_under_b_is_that_items_not_found(
+    iso_settings: None, two: tuple[TenantSeed, TenantSeed, dict[str, Any]], admin_conn: Conn
+) -> None:
+    """v2-5 W2-C T36: the item answers NOT_FOUND inside the batch; B writes no fix and no job."""
+    from app.core.rbac import Principal
+    from app.repositories.uow import tenant_uow
+    from app.services.health_fix_requests import FixItemIn, request_fixes
+    from mkos_schemas.codes import ErrorCode
+
+    _a, b, rows = two
+    principal = Principal(b.user_id, b.tenant_id, "owner", "owner@b.example", "jti")
+    async with tenant_uow(b.tenant_id, user_id=b.user_id) as uow:
+        body, accepted = await request_fixes(
+            uow,
+            principal,
+            f"k-{uuid.uuid4()}",
+            [FixItemIn(rows["scan"]), FixItemIn(uuid.uuid4())],
+            available=True,
+        )
+    assert accepted == []
+    assert [d["error_code"] for d in body["data"]] == [ErrorCode.NOT_FOUND, ErrorCode.NOT_FOUND]
+    for table in ("optimization_versions", "job_runs"):
+        found = admin_conn.execute(
+            f"SELECT count(*) FROM {table} WHERE tenant_id = %s",  # noqa: S608
+            [b.tenant_id],
+        ).fetchone()
+        assert found == (0,), table

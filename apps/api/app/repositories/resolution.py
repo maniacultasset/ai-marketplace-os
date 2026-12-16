@@ -8,7 +8,9 @@ criterion for every table it names (`_criterion_for` + `_scoped_read`, as the an
   `result_json.account_id`) flagged
   `result_json.preview_applied` finished after the newest close of such a task (a crash between
   the job and its task).
-- `open_severities(listing_id)`: the severities of the listing's open issue rows.
+- `open_severities(listing_id)`: the severities of the listing's open issue rows, inert sources
+  (`health`, `monitor`: `INERT_ISSUE_SOURCES`) left out, so an advisory row never holds a clean
+  dry run's listing in `blocked` or sends it to `needs_review` (AC11, v2-4 D8).
 - `human_mark(listing_id)` (CP-D8): the newest human event on the listing: a review decision, an
   `edit` version, an answered or applied task linked through its issues, or a generate or publish
   job a member requested (`trigger` absent or `user`). `cycles_since_human` counts the listing's
@@ -36,6 +38,7 @@ from app.db.models.listings import ListingVersion, ReviewDecision
 from app.db.models.ops import JobRun
 from app.db.models.resolution import ListingRepair
 from app.repositories.base import TenantScopedRepository
+from app.repositories.listing_issues import INERT_ISSUE_SOURCES
 
 BREAKER_KIND: Final = "marketplace_error_review"
 READ_JOB_KINDS: Final = ("listing_status_sync", "listing_generate", "listing_publish")
@@ -108,7 +111,10 @@ class ResolutionRepository(TenantScopedRepository[ListingRepair]):
         stmt = (
             select(i.severity)
             .where(
-                self._criterion_for(ListingIssue), i.listing_id == listing_id, i.status == "open"
+                self._criterion_for(ListingIssue),
+                i.listing_id == listing_id,
+                i.status == "open",
+                i.source.not_in(INERT_ISSUE_SOURCES),
             )
             .distinct()
         )

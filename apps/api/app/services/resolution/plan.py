@@ -100,10 +100,10 @@ IDENTIFIER_EDIT_CODES: Final = frozenset(
 )
 ANSWERABLE_FACTS: Final = ("facts.gender", "facts.brand_name")
 ADAPTER_SOURCES: Final = frozenset({"amazon_adapter", "flipkart_adapter"})
-# v2-3 (AC11): advisory rows the planner never takes (the listing-health Inbox mirror). The same
-# set as `app.repositories.listing_issues.INERT_ISSUE_SOURCES`, which this pure module may not
-# import; a unit test keeps the two equal.
-INERT_SOURCES: Final = frozenset({ErrorSource.HEALTH.value})
+# v2-3 (AC11): advisory rows the planner never takes (the listing-health Inbox mirror; v2-4 D8:
+# the monitor's rows). The same set as `app.repositories.listing_issues.INERT_ISSUE_SOURCES`,
+# which this pure module may not import; a unit test keeps the two equal.
+INERT_SOURCES: Final = frozenset({ErrorSource.HEALTH.value, ErrorSource.MONITOR.value})
 _CONTENT_ROOTS: Final = ("content.", "keywords.")
 _FACT_ROOTS: Final = ("facts.", "attributes.")
 _IMAGE_PATH: Final = re.compile(r"images\[\d+\]")

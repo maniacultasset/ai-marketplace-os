@@ -194,6 +194,8 @@ IMPLEMENTED: frozenset[str] = frozenset(
         "listing_health_fixes_list",
         "listing_health_fix_history",  # Week 1 v1.1 (M5-02)
         "listing_health_listing_fix_history",
+        "listing_health_fixes_create",  # v2-5 W2-C: bulk "fix selected"
+        "listing_health_snapshots_adopt",  # v2-5 W2-B: Bring into Kuinn
         "imports_sheet_read",  # v2-2
         "imports_draft",  # v2-2
         "listings_generate_batch",  # v2-2
@@ -201,7 +203,16 @@ IMPLEMENTED: frozenset[str] = frozenset(
         "batches_failed_items",  # Week 1 item 5
         "batches_failed_items_csv",  # Week 1 item 5
         "batches_retry_failed",  # Week 1 item 5
+        # v2-4 PR-3: continuous monitoring
+        "monitoring_alerts_list",
+        "monitoring_alerts_get",
+        "monitoring_alerts_acknowledge",
+        "monitoring_listing_timeline",
+        "keywords_listing_get",  # v2-6
+        "keywords_listing_apply",  # v2-6
         "listing_health_listings_refresh_snapshot",  # W1 audit P0-3
+        "listing_health_catalog_imports_create",  # v2-1 Week 2
+        "listing_health_snapshots_list",  # v2-1 Week 2
     }
 )
 

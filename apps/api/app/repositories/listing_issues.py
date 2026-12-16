@@ -14,6 +14,8 @@
   and a system compare-and-set close in the status `closed_status(resolution)` names.
 - `lock(issue_id)` and `dismiss(issue_id, user_id)`: the dismissal is a compare-and-set that only
   matches an open warning; `listing_issues_guard` (GRD01) is the backstop.
+- `acknowledge(issue_id, user_id)` (0047, v2-4): the set-once compare-and-set that marks an open
+  alert of an `ACKABLE_SOURCES` source as seen, never a dry run's row; the status stays `open`.
 
 Every write is a Core statement scoped to the repository's tenant (no raw SQL INSERT).
 """
@@ -27,13 +29,16 @@ from dataclasses import dataclass
 from datetime import datetime
 from typing import Any, Final, Literal
 
+from mkos_schemas.enums import ErrorSource
 from sqlalchemy import (
     ColumnElement,
+    and_,
     exists,
     func,
     literal,
     literal_column,
     not_,
+    or_,
     select,
     text,
     tuple_,
@@ -50,11 +55,26 @@ from app.repositories.base import TenantScopedRepository
 from app.repositories.human_tasks import task_in_inbox
 
 PAGE_LIMIT_MAX: Final = 200
+# 0047 (design V2-W2-0047 2.1): the sources whose open alerts a seller may acknowledge. A repository
+# rule, not a DB CHECK: the v1.1 "new marketplace error" alert is the adapter row, not a monitor
+# row. A `health` mirror row (and any V1 rules or vision row) is never acknowledged.
+ACKABLE_SOURCES: Final = frozenset(
+    {
+        ErrorSource.MONITOR.value,
+        ErrorSource.AMAZON_ADAPTER.value,
+        ErrorSource.FLIPKART_ADAPTER.value,
+    }
+)
+# v2-4 (design V2-W2 5.5): the one acknowledgeable source whose open row is repeated only by a
+# new event (the monitor pass), so `last_seen_at > acknowledged_at` is a real re-raise there. An
+# adapter row is repeated by every status sync while the error persists (never a re-raise;
+# `services.monitoring.lifecycle.REPEATING_SOURCES`).
+RERAISABLE_SOURCE: Final = ErrorSource.MONITOR.value
 OPEN: Final = "open"
 # v2-3 (B1, AC11): sources whose rows are advisory. The Inbox list, its groups and its count show
 # them; Home's tiles, the needs-you count and the display state never count them, so a health
-# mirror row changes nothing a V1 seller already sees.
-INERT_ISSUE_SOURCES: Final = frozenset({"health"})
+# mirror row (and, v2-4 D8, a monitor row) changes nothing a V1 seller already sees.
+INERT_ISSUE_SOURCES: Final = frozenset({"health", "monitor"})
 # SI11 (CP-D4): the dry run's rows (`services.issues.PREVIEW_SUFFIX`); `|` is not a LIKE wildcard
 PREVIEW_KEY_LIKE: Final = "%|preview"
 
@@ -571,6 +591,49 @@ class ListingIssueRepository(TenantScopedRepository[ListingIssue]):
         )
         return (await self.db.execute(stmt)).scalar_one_or_none()
 
+    async def open_for_source(
+        self, listing_ids: Sequence[uuid.UUID], source: str
+    ) -> builtins.list[ListingIssue]:
+        """v2-4 T9 (AC7 sweeps): the open rows of `source` on these listings, one query. Rows
+        already in the session are refreshed (`populate_existing`), so a re-read after this
+        pass's own upserts sees their new `last_seen_at`."""
+        wanted = sorted({i for i in listing_ids if isinstance(i, uuid.UUID)})
+        if not wanted:
+            return []
+        stmt = (
+            self._select()
+            .where(
+                ListingIssue.listing_id.in_(wanted),
+                ListingIssue.source == source,
+                ListingIssue.status == OPEN,
+            )
+            .order_by(ListingIssue.listing_id, ListingIssue.created_at, ListingIssue.id)
+        )
+        return builtins.list(
+            (await self.db.execute(stmt, execution_options={"populate_existing": True})).scalars()
+        )
+
+    async def seen_at(self, listing_id: uuid.UUID, keys: Sequence[str]) -> dict[str, datetime]:
+        """v2-4 T9 (CODE-PLAN B1): each key's `last_seen_at`, from its open row, else its newest
+        closed row (dismissed or closed); a key never raised is absent. `resolved_at` is never
+        used: a snapshot after the raising pass and before a dismissal must re-open."""
+        wanted = sorted({k for k in keys if isinstance(k, str)})
+        if not wanted:
+            return {}
+        stmt = (
+            self._select()
+            .where(ListingIssue.listing_id == listing_id, ListingIssue.dedupe_key.in_(wanted))
+            .order_by(
+                ListingIssue.dedupe_key,
+                (ListingIssue.status == OPEN).desc(),
+                ListingIssue.created_at.desc(),
+                ListingIssue.id.desc(),
+            )
+            .distinct(ListingIssue.dedupe_key)
+            .with_only_columns(ListingIssue.dedupe_key, ListingIssue.last_seen_at)
+        )
+        return {str(k): at for k, at in (await self.db.execute(stmt)).all()}
+
     async def close_open(self, issue_id: uuid.UUID, resolution: str) -> bool:
         """The compare-and-set that closes one open row with a system resolution (no user), in
         the status `closed_status` names. False for a closed row or another tenant's id."""
@@ -686,3 +749,79 @@ class ListingIssueRepository(TenantScopedRepository[ListingIssue]):
         ).returning(ListingIssue)
         found: ListingIssue | None = (await self._run(stmt)).scalar_one_or_none()
         return found
+
+    async def alerts_page(
+        self,
+        *,
+        listing_id: uuid.UUID | None,
+        open_only: bool,
+        after: tuple[datetime, uuid.UUID] | None,
+        limit: int,
+    ) -> tuple[builtins.list[ListingIssue], bool]:
+        """v2-4 (V2-W2 design 5.5): the monitoring alerts, newest first by `(created_at, id)`
+        (keyset below `after`): rows of an `ACKABLE_SOURCES` source (the monitor's own, and the
+        adapters' new-marketplace-error rows), never a dry run's row (`PREVIEW_KEY_LIKE`: a
+        pre-check finding, not a live alert, and never acknowledgeable), optionally one
+        listing's, optionally open only.
+        At most `limit` rows, and whether more follow."""
+        if not 1 <= limit <= PAGE_LIMIT_MAX:
+            raise ValueError("limit out of range")
+        stmt = self._select().where(
+            ListingIssue.source.in_(sorted(ACKABLE_SOURCES)),
+            not_(ListingIssue.dedupe_key.like(PREVIEW_KEY_LIKE)),
+            issue_in_inbox(),
+        )
+        if listing_id is not None:
+            stmt = stmt.where(ListingIssue.listing_id == listing_id)
+        if open_only:
+            stmt = stmt.where(ListingIssue.status == OPEN)
+        if after is not None:
+            at, last = after
+            bound = tuple_(
+                literal(at, ListingIssue.created_at.type), literal(last, ListingIssue.id.type)
+            )
+            stmt = stmt.where(tuple_(ListingIssue.created_at, ListingIssue.id) < bound)
+        stmt = stmt.order_by(ListingIssue.created_at.desc(), ListingIssue.id.desc()).limit(
+            limit + 1
+        )
+        rows = builtins.list((await self.db.execute(stmt)).scalars())
+        return rows[:limit], len(rows) > limit
+
+    async def acknowledge(self, issue_id: uuid.UUID, user_id: uuid.UUID) -> ListingIssue | None:
+        """0047 (v2-4): mark an open alert of an `ACKABLE_SOURCES` source as seen by `user_id`,
+        once per raise: a `RERAISABLE_SOURCE` row raised again after its acknowledgement
+        (`last_seen_at > acknowledged_at`, the derived `reraised`) may be acknowledged again,
+        which moves the who and when to this call. The status stays `open` (an acknowledged alert
+        still dedupes and can be resolved).
+        A second call, a closed row, another source or a dry run's row (`PREVIEW_KEY_LIKE`: a
+        pre-check finding, not a live alert) changes nothing and returns the row as it is; None
+        for an unknown id or another tenant's. `ck_listing_issues_acknowledged` and the
+        membership FK are the backstops. The FK admits a deactivated member (memberships are
+        never deleted), so the caller (the PR-3 route) checks that `user_id` is active."""
+        self._own_session()
+        criterion = self._tenant_criterion(include_platform=False)
+        stmt = self._scoped_write(
+            update(ListingIssue)
+            .where(
+                criterion,
+                ListingIssue.id == issue_id,
+                ListingIssue.status == OPEN,
+                or_(
+                    ListingIssue.acknowledged_at.is_(None),
+                    and_(
+                        ListingIssue.source == RERAISABLE_SOURCE,
+                        ListingIssue.last_seen_at > ListingIssue.acknowledged_at,
+                    ),
+                ),
+                ListingIssue.source.in_(sorted(ACKABLE_SOURCES)),
+                not_(ListingIssue.dedupe_key.like(PREVIEW_KEY_LIKE)),
+            )
+            .values(acknowledged_at=func.now(), acknowledged_by_user_id=user_id)
+        ).returning(ListingIssue)
+        found: ListingIssue | None = (await self._run(stmt)).scalar_one_or_none()
+        if found is not None:
+            return found
+        current = self._select().where(ListingIssue.id == issue_id)
+        return (
+            await self.db.execute(current, execution_options={"populate_existing": True})
+        ).scalar_one_or_none()

@@ -50,9 +50,11 @@ def test_long_field_key_stays_within_400() -> None:
     assert len(key) <= 400
 
 
-def test_issue_sources_v2_3() -> None:
-    """V2 (v2-3 T15; replaces v2-0's `test_issue_sources_exclude_v2_until_v2_3`): the Inbox
-    mirror writes source `health` (and re-scans may reclassify it); `monitor` waits for v2-4."""
+def test_issue_sources_v2_4() -> None:
+    """V2 (v2-4 T10; replaces v2-3's `test_issue_sources_v2_3`): the Inbox mirror writes source
+    `health` (re-scans may reclassify it) and the monitoring pass writes `monitor`, directly and
+    never through `sync_rows`, so `monitor` is not reclassified."""
+    from app.services.issue_questions import QUESTION_SOURCES
     from app.services.issues import ISSUE_SOURCES, RECLASSIFIED_SOURCES
     from mkos_schemas.enums import ErrorSource
 
@@ -65,10 +67,13 @@ def test_issue_sources_v2_3() -> None:
                 "amazon_adapter",
                 "flipkart_adapter",
                 "health",
+                "monitor",
             }
         )
         == ISSUE_SOURCES
     )
     assert ErrorSource.HEALTH.value in ISSUE_SOURCES
-    assert ErrorSource.MONITOR.value not in ISSUE_SOURCES
+    assert ErrorSource.MONITOR.value in ISSUE_SOURCES
     assert ErrorSource.HEALTH.value in RECLASSIFIED_SOURCES
+    assert ErrorSource.MONITOR.value not in RECLASSIFIED_SOURCES
+    assert ErrorSource.MONITOR.value not in QUESTION_SOURCES

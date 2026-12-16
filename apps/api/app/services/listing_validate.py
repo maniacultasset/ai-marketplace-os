@@ -27,6 +27,9 @@ concurrent validates with equal pins write one run):
 4c. SI11 fix round 2: with equal pins and an open pre-check ERROR on the current version (the
    facts were changed and changed back), the marketplace's dry run is asked again;
 5. always 200: a failed check is `passed: false`, never an error.
+
+v2-5 W2-A: on an adopted listing's current version, steps 3-4b' read the reports through
+`adopted_checks` (only what its PATCH would send blocks or opens a row; no photo check).
 """
 
 from __future__ import annotations
@@ -43,12 +46,12 @@ from app.core.logging import get_logger
 from app.core.rbac import Principal
 from app.repositories.listings import UserActor
 from app.repositories.uow import TenantUnitOfWork, tenant_uow
-from app.repositories.validation_runs import summary_of
 from app.services.adapter_check import adapter_check
+from app.services.adopted_checks import adopted_scope, adopted_summary, adopted_view, edit_move
 from app.services.generation_context import previous_listing
 from app.services.issue_questions import ask_after_check
 from app.services.issues import dedupe_key, sync_issues
-from app.services.listings import human_move, insert_run, rules_check
+from app.services.listings import insert_run, rules_check
 
 log = get_logger(__name__)
 MOVABLE: Final = frozenset({"validated", "needs_review", "approved", "blocked"})
@@ -89,12 +92,16 @@ async def validate_listing(
         raise NotFoundError("listing_version_id")
     check = await rules_check(uow, listing, canonical)
     current = version.id == listing.current_version_id
-    adapter = await adapter_check(uow, listing.id) if current else None
+    # v2-5 W2-A: an adopted listing is judged by what its PATCH would send (`adopted_checks`)
+    scope = await adopted_scope(uow, listing, canonical) if current else None
+    # the whole check decides the move (`edit_move` counts what it drops); the view is synced
+    checked = await adapter_check(uow, listing.id) if current else None
+    adapter = checked if checked is None or scope is None else adopted_view(checked, scope)
     pins = check.pins
     same = await uow.validation_runs.find_equal_pins(
         version.id, pins.rules_version, pins.template_id, pins.template_version, pins.facts_digest
     )
-    photos = await photo_report(uow, canonical, version) if current else None
+    photos = await photo_report(uow, canonical, version) if current and scope is None else None
     if same is not None and same_flags(same, check.report):
         schema = adapter is not None and await schema_changed(uow, listing, adapter)
         pictures = photos is not None and await photos_changed(uow, listing, photos)
@@ -103,7 +110,7 @@ async def validate_listing(
                 await _sync_schema(uow, listing, version.id, adapter)
             if pictures and photos is not None:
                 await _sync_photos(uow, listing, version.id, photos)
-            listing = await _revalidate(uow, principal, listing, check, adapter, on_reject)
+            listing = await _revalidate(uow, principal, listing, check, checked, on_reject, scope)
             await ask_after_check(
                 uow,
                 listing,
@@ -120,15 +127,22 @@ async def validate_listing(
 
             recheck = await uow.resolution.has_open_preview_error(listing.id, version.id)
             await request_preview(uow, listing, version.id, recheck=recheck)
-        return summary_of([same])
+        return adopted_summary([same], scope)
     # only the current version's issues are the listing's inbox (a past version's run is history)
-    run = await insert_run(uow, listing, version.id, check, cause="revalidate" if current else None)
+    run = await insert_run(
+        uow,
+        listing,
+        version.id,
+        check,
+        cause="revalidate" if current else None,
+        issues=None if scope is None else adopted_view(check.report, scope),
+    )
     if adapter is not None:
         await _sync_schema(uow, listing, version.id, adapter)
     if photos is not None:
         await _sync_photos(uow, listing, version.id, photos)
     if current:
-        listing = await _revalidate(uow, principal, listing, check, adapter, on_reject)
+        listing = await _revalidate(uow, principal, listing, check, checked, on_reject, scope)
         # SI4 A13: the questions of the current version's check (never of a past version's)
         await ask_after_check(
             uow,
@@ -137,7 +151,7 @@ async def validate_listing(
             canonical.images,
             template=check.template,
         )
-    return summary_of([run])
+    return adopted_summary([run], scope)
 
 
 def _flags(report: ErrorReport) -> set[tuple[str, str, str]]:
@@ -233,9 +247,10 @@ async def _revalidate(
     check: Any,
     adapter: ErrorReport | None,
     on_reject: bool = False,
+    scope: frozenset[str] | None = None,
 ) -> Any:
     """The current version's `revalidate` move, when the outcome's status differs."""
-    to, reason = human_move(check.report, adapter)
+    to, reason = edit_move(check.report, adapter, scope)
     target = _target(listing, to)
     if on_reject and listing.status == "approved" and target != "blocked":
         target = None  # warnings only: the approval stands

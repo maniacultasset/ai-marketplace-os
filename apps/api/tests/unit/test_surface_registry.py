@@ -204,6 +204,13 @@ FROZEN: tuple[tuple[str, str, str], ...] = (
         "GET",
         "/listing-health/listings/{listing_id}/fix-history",
     ),
+    # v2-5 W2-C (157 + 1): bulk "fix selected"
+    ("listing_health_fixes_create", "POST", "/listing-health/fixes"),
+    # v2-4 PR-3 (153 + 4): continuous monitoring, 3.x MINOR new paths
+    ("monitoring_alerts_list", "GET", "/monitoring/alerts"),
+    ("monitoring_alerts_get", "GET", "/monitoring/alerts/{alert_id}"),
+    ("monitoring_alerts_acknowledge", "POST", "/monitoring/alerts/{alert_id}/acknowledge"),
+    ("monitoring_listing_timeline", "GET", "/monitoring/listings/{listing_id}/timeline"),
     # v2-2 (143 + 4): bulk listing
     ("imports_sheet_read", "POST", "/imports/sheet-read"),
     ("imports_draft", "POST", "/imports/{import_id}/draft"),
@@ -213,12 +220,17 @@ FROZEN: tuple[tuple[str, str, str], ...] = (
     ("batches_failed_items", "GET", "/batches/{batch_id}/failed-items"),
     ("batches_failed_items_csv", "GET", "/batches/{batch_id}/failed-items.csv"),
     ("batches_retry_failed", "POST", "/batches/{batch_id}/retry-failed"),
+    # v2-6 Week 2 (154 + 2): keywords
+    ("keywords_listing_get", "GET", "/keywords/listings/{listing_id}"),
+    ("keywords_listing_apply", "POST", "/keywords/listings/{listing_id}/apply"),
     # W1 audit P0-3 (153 + 1): the staff snapshot refresh
     (
         "listing_health_listings_refresh_snapshot",
         "POST",
         "/listing-health/listings/{listing_id}/refresh-snapshot",
     ),
+    # v2-1 Week 2 (160 + 1): the catalog import
+    ("listing_health_catalog_imports_create", "POST", "/listing-health/catalog-imports"),
 )
 
 E = ErrorCode
@@ -373,10 +385,13 @@ D9_IDEMPOTENT = {
     "listing_health_scans_create",  # v2-0 (v2-3 builds it)
     "listing_health_scans_fix",  # v2-0 (v2-5 builds it)
     "listing_health_snapshots_adopt",  # v2-0 (v2-5 builds it)
+    "listing_health_fixes_create",  # v2-5 W2-C
     "imports_draft",  # v2-2
     "listings_generate_batch",  # v2-2
+    "keywords_listing_apply",  # v2-6
     "batches_retry_failed",  # Week 1 item 5
     "listing_health_listings_refresh_snapshot",  # W1 audit P0-3
+    "listing_health_catalog_imports_create",  # v2-1 Week 2
 }
 
 
@@ -574,8 +589,10 @@ def test_operation_count() -> None:
     # v2-5 adds the fix list; v2-2 adds the XLSX sheet read, the two bulk drafts and the batch read
     # Week 1 v1.1 item 5 adds the failed-rows page, its CSV and "retry failed only"
     # Week 1 v1.1 item 4 adds the fix history (one fix, one listing)
-    # W1 audit P0-3 adds the staff snapshot refresh
-    assert len(OPS) == 154
+    # W1 audit P0-3 adds the staff snapshot refresh; v2-6 (Week 2) the keyword read and the apply
+    # v2-1 (Week 2) adds the catalog import
+    # v2-4 PR-3 adds 4 monitoring ops
+    assert len(OPS) == 162  # v2-5 W2-C: + the bulk fix
 
 
 def test_error_codes_per_d2() -> None:
@@ -678,6 +695,25 @@ def test_error_codes_per_d2() -> None:
             E.INVALID_STATUS_TRANSITION,
             E.NOT_IMPLEMENTED,  # Week 1: no propose_fix in the installed pipeline
         ),
+        # v2-5 W2-C: bulk is off whenever the single fix is (no propose_fix installed)
+        "listing_health_fixes_create": (E.IDEMPOTENCY_KEY_REUSED, E.NOT_IMPLEMENTED),
+        # v2-1 Week 2: an account that must reconnect
+        "listing_health_catalog_imports_create": (E.IDEMPOTENCY_KEY_REUSED, E.AUTH_EXPIRED),
+        # v2-5 W2-B: a newer different read of the SKU, or the SKU on another product
+        "listing_health_snapshots_adopt": (
+            E.IDEMPOTENCY_KEY_REUSED,
+            E.STALE_VERSION,
+            E.SKU_CONFLICT,
+        ),
+        # v2-6: an older keyword set or a moved listing, and the V1 edit refusals
+        "keywords_listing_apply": (
+            E.IDEMPOTENCY_KEY_REUSED,
+            E.STALE_VERSION,
+            E.LISTING_BUSY,
+            E.LISTING_PAUSED,
+            E.LISTING_ARCHIVED,
+            E.INVALID_STATUS_TRANSITION,
+        ),
     }
     # SI10: generate and regenerate also answer a daily cap (429) and the platform AI pause (503)
     ai_admission = {
@@ -688,6 +724,7 @@ def test_error_codes_per_d2() -> None:
         "catalog_category_suggest",  # client feedback 11 Nov
         "listing_health_scans_create",  # v2-0: a paid judge call per scan (v2-3)
         "listing_health_scans_fix",  # v2-0: a paid propose_fix call (v2-5)
+        "listing_health_fixes_create",  # v2-5 W2-C: a paid propose_fix call per item
         "imports_draft",  # v2-2: a bulk draft sends paid generations
         "listings_generate_batch",  # v2-2
         "batches_retry_failed",  # Week 1 item 5: a retry sends paid generations
@@ -769,6 +806,9 @@ def test_error_codes_per_d2() -> None:
                 "products_category_suggest": (E.FACT_LEVEL_INVALID,),  # SI14: a variant
                 "imports_column_map_confirm": (E.IMPORT_FAILED,),  # SI14: required columns
                 "listing_health_scans_create": (E.BATCH_TOO_LARGE,),  # v2-3: over 200 targets
+                "listing_health_fixes_create": (E.BATCH_TOO_LARGE,),  # v2-5 W2-C: over 200 items
+                # v2-5 W2-B: no single mapped category for the read's product type
+                "listing_health_snapshots_adopt": (E.CATEGORY_NOT_MAPPED,),
                 # V1.1: a variant; a colour style or a standalone holding a barcode
                 "products_size_run_create": (E.FACT_LEVEL_INVALID, E.VARIATION_INVALID),
                 "imports_sheet_read": (E.IMPORT_FAILED,),  # v2-2: the reader's file report
@@ -783,7 +823,8 @@ def test_owner_steps_known() -> None:
     allowed = {
         "S10", "S12", "S13", "S14b", "S15", "S16", "S17b", "S18", "S19", "S20", "S21", "S23",
         "ADR-0019", "DPP-1", "ADR-0020", "ADR-0023", "SI1", "SI3", "SI5", "SI7", "SI9", "SI10", "SI11",
-        "SI12", "SI14", "PD1", "FB6", "FB18", "ADR-0032", "G1", "G2", "v2-1", "v2-2", "v2-3", "v2-5",
+        "SI12", "SI14", "PD1", "FB6", "FB18", "ADR-0032", "G1", "G2", "v2-1", "v2-2", "v2-3", "v2-4", "v2-5",
+        "v2-6",
         "w1-bulk", "P0-3",
     }  # fmt: skip
     for op in OPS.values():

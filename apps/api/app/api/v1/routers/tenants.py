@@ -27,6 +27,7 @@ from app.core.config import get_settings
 from app.core.errors import ForbiddenError
 from app.core.flags import publish_enabled, v2_feature_on
 from app.core.rbac import Principal
+from app.services import health_fix_requests as fixes
 from app.services import tenant_create, tenants
 
 router = APIRouter()
@@ -34,10 +35,15 @@ CurrentPrincipal = Annotated[Principal, Depends(get_current_principal)]
 Claims = Annotated[JWTClaims, Depends(access_claims)]
 
 
-def capabilities_out(tenant_id: UUID) -> TenantCapabilitiesOut:
+def capabilities_out(tenant_id: UUID, *, fix_engine: bool = False) -> TenantCapabilitiesOut:
     """The deployment's switches, read the way the services read them; a V2 switch for
-    `tenant_id` (its pilot scope)."""
+    `tenant_id` (its pilot scope). `fix_engine` is the fix routes' `propose_fix` lookup
+    (`capabilities_for` makes it); a fix can run only when Listing Health is on too."""
     s = get_settings()
+    # Catalog import, monitoring, adopt and keywords run only on top of Listing Health (the v2-1,
+    # v2-4, v2-5 and v2-6 gate rule), so their capabilities are true only when Listing Health is
+    # on for the tenant too.
+    listing_health = v2_feature_on("LISTING_HEALTH_ENABLED", tenant_id, s)
     return TenantCapabilitiesOut(
         amazon_publishing_enabled=publish_enabled(Marketplace.AMAZON, s),
         category_suggest_enabled=s.category_suggest_enabled,
@@ -48,11 +54,28 @@ def capabilities_out(tenant_id: UUID) -> TenantCapabilitiesOut:
         image_edit_enabled=s.image_edit_enabled,
         sheet_photos_enabled=s.sheet_photos_enabled,
         tenant_create_enabled=s.tenant_create_enabled,
-        listing_health_enabled=v2_feature_on("LISTING_HEALTH_ENABLED", tenant_id, s),
+        listing_health_enabled=listing_health,
+        listing_health_fixes_enabled=listing_health and fix_engine,
+        catalog_import_enabled=listing_health
+        and v2_feature_on("CATALOG_IMPORT_ENABLED", tenant_id, s),
+        monitoring_enabled=listing_health and v2_feature_on("MONITORING_ENABLED", tenant_id, s),
+        listing_health_adopt_enabled=listing_health
+        and v2_feature_on("LISTING_HEALTH_ADOPT_ENABLED", tenant_id, s),
+        keywords_enabled=listing_health and v2_feature_on("KEYWORDS_ENABLED", tenant_id, s),
+        new_categories_enabled=v2_feature_on("NEW_CATEGORIES_ENABLED", tenant_id, s),
+        category_requests_enabled=v2_feature_on("CATEGORY_REQUESTS_ENABLED", tenant_id, s),
+        ai_spend_view_enabled=v2_feature_on("AI_SPEND_VIEW_ENABLED", tenant_id, s),
     )
 
 
-def _out(view: tenants.TenantView) -> TenantOut:
+async def capabilities_for(tenant_id: UUID) -> TenantCapabilitiesOut:
+    """`capabilities_out` with the fix routes' own checks: Listing Health on for the tenant, then
+    the `propose_fix` lookup (off the event loop; skipped while Listing Health is off)."""
+    on = v2_feature_on("LISTING_HEALTH_ENABLED", tenant_id, get_settings())
+    return capabilities_out(tenant_id, fix_engine=on and await fixes.fix_engine_available())
+
+
+async def _out(view: tenants.TenantView) -> TenantOut:
     return TenantOut.model_validate(
         {
             "id": view.id,
@@ -63,7 +86,7 @@ def _out(view: tenants.TenantView) -> TenantOut:
             "glossary": view.glossary,
             "status": view.status,
             "trial_ends_at": view.trial_ends_at,
-            "capabilities": capabilities_out(view.id),
+            "capabilities": await capabilities_for(view.id),
             "owner_self_approval": view.owner_self_approval,
             "auto_fix_enabled": view.auto_fix_enabled,
         }
@@ -75,7 +98,7 @@ async def tenants_me(principal: CurrentPrincipal, response: Response) -> TenantO
     """The brand profile of the caller's tenant (tone, guidelines, glossary), with its `ETag`."""
     view, tag = await tenants.get_profile(principal)
     response.headers["ETag"] = tag
-    return _out(view)
+    return await _out(view)
 
 
 @route(router, OPS["tenants_me_update"])
@@ -101,7 +124,7 @@ async def tenants_me_update(
     except ForbiddenError:  # demoted or deactivated since the request's probe
         raise ApiError(403, ErrorCode.PERMISSION_DENIED) from None
     response.headers["ETag"] = tag
-    return _out(view)
+    return await _out(view)
 
 
 # ADR-0032: the 403 messages say which rule refused (one code, PERMISSION_DENIED)

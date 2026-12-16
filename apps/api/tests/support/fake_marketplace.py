@@ -37,7 +37,8 @@ confirmed at DW1): `PUT|PATCH|GET /listings/2021-08-01/items/{sellerId}/{sku}?ma
   {mode: expired|denied, times}` (expired -> 401, denied -> 403), `spapi_summary {sku:
   BUYABLE|DISCOVERABLE}`, `spapi_body redirect|oversize|html` (the next SP-API answer, once).
 - `GET /__calls`: every SP-API call (method, path, time, body sha256; v2-1: the item route's raw
-  `query` too).
+  `query` too; the item route's PUT and PATCH also keep the request `body` as text, so an e2e can
+  name the attributes a write sent).
 - V1 hardening #11 (the seller check of a connect): a token from an LWA grant acts only for its
   own seller, so an SP-API call under another `sellerId` is 403 `Unauthorized` (a callback whose
   `selling_partner_id` was swapped, or `next_exchange_seller`, which grants another seller).
@@ -76,6 +77,28 @@ confirmed at DW1): `PUT|PATCH|GET /listings/2021-08-01/items/{sellerId}/{sku}?ma
   `enforcements: {actions: [{action}], exemption: {status}}` (no `exemption`: the key is left out).
   `spapi_get {sku: buyable_only}` answers `[BUYABLE]` with no `DISCOVERABLE`. The reset by prefix
   clears both knobs.
+- v2-1 T12 (rest): `GET /listings/2021-08-01/items/{seller}` (searchListingsItems) needs
+  `identifiersType=SKU`, 1-20 `identifiers` and `pageSize` <= 20 (else 400), and answers
+  `{numberOfResults, items: [{sku, summaries, attributes, issues, offers}]}` for stored SKUs (as
+  their snapshot GET reads) and the scripted catalog rows, leaving unknown SKUs out.
+  `/__control spapi_search_oversize [sku]` (or `{sku: bytes}`) pads those SKUs' attributes (by
+  default 300 KiB, so a padded page of 20 passes 4 MiB and one of 10 fits);
+  `spapi_search_paginate n` pages the search at n items (`nextToken` `p<offset>`). The Catalog
+  Items route also takes `keywords` (XOR `identifiers`, else 400; `classificationIds` only with
+  keywords), answering `spapi_catalog_keywords {keyword: [items]}` (`nextToken` `k<offset>`).
+- v2-1 T13 (Reports 2021-06-30): `POST /reports/2021-06-30/reports` needs a known `reportType`
+  and one marketplace id (body sha256 in `/__calls`), and answers 202 `{reportId}` (sequential
+  digits). `GET .../reports/{id}` walks the states scripted by `/__control spapi_report {states:
+  [...]}` (default `["DONE"]`), one per call, naming `reportDocumentId` once DONE.
+  `GET .../documents/{docId}` answers `{reportDocumentId, url, compressionAlgorithm?}`, the url
+  `<base>/__report_docs/<token>?X-Amz-Signature=<canary>`, `<base>` being
+  `FakeConfig.report_doc_base` or the request's own origin. `GET /__report_docs/{token}` answers
+  400 when `x-amz-access-token` is sent, 403 past `spapi_report_expire_after n` downloads, and
+  serves the merchant-listings TSV (BOM, English headers) from `spapi_catalog_listings {rows:
+  [{sku, asin, status, item_name, price}], gzip, pad_to}`. `spapi_report_body
+  gzip_bomb|corrupt_gzip|redirect|content_encoding` is a one-shot download fault.
+  `FakeConfig.enforce_quotas` gives each SP-API read op a token bucket at Amazon's published rate
+  and burst (`QUOTAS`, on `FakeConfig.clock`), answering 429 when it is empty.
 - SI13 (T2): more `spapi_scenario` names. Read side: `wrong_product_type` (a GET's
   `summaries[0].productType` is `PANTS`, whatever was sent), `reassign_burst` (a GET carries three
   90220 MISSING_ATTRIBUTE issues once the SKU is stored). Write side: `category_code` (writes
@@ -138,11 +161,12 @@ from __future__ import annotations
 import argparse
 import asyncio
 import base64
+import gzip
 import hashlib
 import json
 import secrets
 import time
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any, Final
@@ -205,6 +229,12 @@ class FakeConfig:
     default_seller: str = "A1FAKESELLER"
     expires_in: int = 3600
     timeout_s: float = 15.0
+    # v2-1 T13: the origin of a report document link (None: the request's own origin, so the
+    # live fake serves a link the local download exception accepts), the clock of the quota
+    # buckets, and whether each SP-API read op answers 429 past Amazon's published rate
+    report_doc_base: str | None = None
+    clock: Callable[[], float] = time.monotonic
+    enforce_quotas: bool = False
 
 
 @dataclass
@@ -252,6 +282,19 @@ class FakeState:
     spapi_catalog_page_5xx: bool = False  # a request with a pageToken answers 500
     spapi_first_type: dict[str, str] = field(default_factory=dict)
     spapi_participations: str = "participating"  # the connection check (Sellers v1)
+    # ---- v2-1 T12/T13: listings search, keyword search, reports, quotas ----
+    spapi_search_oversize: dict[str, int] = field(default_factory=dict)  # sku -> pad bytes
+    spapi_search_paginate: int | None = None  # page the listings search at this size
+    spapi_catalog_keywords: dict[str, list[dict[str, Any]]] = field(default_factory=dict)
+    spapi_report_states: list[str] = field(default_factory=lambda: ["DONE"])
+    reports: dict[str, dict[str, Any]] = field(default_factory=dict)
+    report_docs: dict[str, dict[str, Any]] = field(default_factory=dict)  # doc id -> served doc
+    report_served: dict[str, dict[str, Any]] = field(default_factory=dict)  # token -> doc
+    spapi_catalog_listings: dict[str, Any] = field(default_factory=dict)
+    spapi_report_expire_after: int | None = None
+    report_downloads: int = 0
+    spapi_report_body: str | None = None  # a one-shot download fault
+    quota_buckets: dict[str, tuple[float, float]] = field(default_factory=dict)
     # ---- S26 failure injection ----
     spapi_drop_after_write: set[str] = field(default_factory=set)
     spapi_bad_seller: set[str] = field(default_factory=set)  # V1 hardening #11
@@ -441,6 +484,7 @@ def build_fake(config: FakeConfig | None = None) -> Starlette:
         if "expires_in" in body:
             state.expires_in = body["expires_in"]
         _spapi_control(state, body)
+        _v2_read_control(state, body)
         _flipkart_control(state, body)
         _ptd_control(state, body)
         return JSONResponse({"ok": True})
@@ -457,12 +501,6 @@ def build_fake(config: FakeConfig | None = None) -> Starlette:
 
     async def healthz(request: Request) -> Response:
         return PlainTextResponse("ok")
-
-    async def spapi(request: Request) -> Response:
-        return await _spapi(state, request)
-
-    async def catalog(request: Request) -> Response:
-        return _catalog_search(state, request)
 
     async def restrictions(request: Request) -> Response:
         return _restrictions(state, request)
@@ -486,6 +524,36 @@ def build_fake(config: FakeConfig | None = None) -> Starlette:
     async def ptd_schema(request: Request) -> Response:
         return _ptd_schema(state, request)
 
+    def _limited(op: str) -> Response | None:
+        return _quota(state, cfg, op)
+
+    async def spapi_quota(request: Request) -> Response:
+        if request.method == "GET" and (refused := _limited("get")) is not None:
+            return refused
+        return await _spapi(state, request)
+
+    async def listings_search(request: Request) -> Response:
+        return _limited("listings_search") or _listings_search(state, request)
+
+    async def catalog_quota(request: Request) -> Response:
+        keywords = "keywords" in request.query_params
+        if keywords and (refused := _limited("catalog_keyword_search")) is not None:
+            return refused
+        return _catalog_search(state, request)
+
+    async def report_create(request: Request) -> Response:
+        return _limited("report_create") or await _report_create(state, request)
+
+    async def report_get(request: Request) -> Response:
+        return _limited("report_get") or _report_get(state, request)
+
+    async def report_document(request: Request) -> Response:
+        base = cfg.report_doc_base or f"{request.url.scheme}://{request.url.netloc}"
+        return _limited("report_document_get") or _report_document(state, request, base)
+
+    async def report_download(request: Request) -> Response:
+        return _report_download(state, request)
+
     app = Starlette(
         routes=[
             Route("/healthz", healthz, methods=["GET"]),
@@ -493,10 +561,15 @@ def build_fake(config: FakeConfig | None = None) -> Starlette:
             Route("/__control", control, methods=["POST"]),
             Route("/__control/reset", reset, methods=["POST"]),
             Route("/__calls", calls, methods=["GET"]),
-            Route(CATALOG_ROUTE, catalog, methods=["GET"]),
+            Route(CATALOG_ROUTE, catalog_quota, methods=["GET"]),
             Route(RESTRICTIONS_ROUTE, restrictions, methods=["GET"]),
             Route(PARTICIPATIONS_ROUTE, participations, methods=["GET"]),
-            Route(SPAPI_ROUTE, spapi, methods=["GET", "PUT", "PATCH"]),
+            Route(LISTINGS_SEARCH_ROUTE, listings_search, methods=["GET"]),
+            Route(REPORTS_ROUTE, report_create, methods=["POST"]),
+            Route(REPORT_ROUTE, report_get, methods=["GET"]),
+            Route(REPORT_DOCUMENT_ROUTE, report_document, methods=["GET"]),
+            Route(REPORT_DOWNLOAD_ROUTE, report_download, methods=["GET"]),
+            Route(SPAPI_ROUTE, spapi_quota, methods=["GET", "PUT", "PATCH"]),
             Route(PTD_GET_ROUTE, ptd_get, methods=["GET"]),
             Route(PTD_SCHEMA_ROUTE, ptd_schema, methods=["GET"]),
             Route(FK_CREATE_ROUTE, flipkart, methods=["POST"]),
@@ -872,6 +945,8 @@ async def _spapi(state: FakeState, request: Request) -> Response:
             "body_sha256": hashlib.sha256(raw).hexdigest(),
         }
     )
+    if request.method in ("PUT", "PATCH"):
+        state.calls[-1]["body"] = raw.decode("utf-8", "replace")
     if request.query_params.get("marketplaceIds") is None:
         return _errors("InvalidInput", "marketplaceIds is required", 400)
     token = request.headers.get("x-amz-access-token", "")
@@ -1160,6 +1235,8 @@ def _catalog_search(state: FakeState, request: Request) -> Response:
     refused = _read_auth(state, request)
     if refused is not None:
         return refused
+    if "keywords" in request.query_params or "classificationIds" in request.query_params:
+        return _catalog_keywords(state, request)
     eans = [e for e in request.query_params.get("identifiers", "").split(",") if e]
     if not eans or request.query_params.get("identifiersType") not in ("EAN", "UPC", "GTIN"):
         return _errors("InvalidInput", "identifiers and identifiersType are required", 400)
@@ -1637,6 +1714,356 @@ def _ptd_schema(state: FakeState, request: Request) -> Response:
     if _ptd_once(state, "oversize"):
         return Response(b'"' + b"x" * (PTD_OVERSIZE - 2) + b'"', media_type="application/json")
     return Response(body, media_type="application/json")
+
+
+# ---- v2-1 T12 (rest) and T13: listings search, keyword search, reports, quotas ----
+
+LISTINGS_SEARCH_ROUTE: Final = "/listings/2021-08-01/items/{seller}"
+REPORTS_ROUTE: Final = "/reports/2021-06-30/reports"
+REPORT_ROUTE: Final = "/reports/2021-06-30/reports/{report_id}"
+REPORT_DOCUMENT_ROUTE: Final = "/reports/2021-06-30/documents/{document_id}"
+REPORT_DOWNLOAD_ROUTE: Final = "/__report_docs/{token}"
+MARKETPLACE_ID: Final = "A21TJRUUN4KGV"
+SEARCH_PAD_BYTES: Final = 300 * 1024  # 20 padded SKUs pass 4 MiB, 10 fit
+REPORT_TYPES: Final = frozenset(
+    {"GET_MERCHANT_LISTINGS_ALL_DATA", "GET_FLAT_FILE_ALL_ORDERS_DATA_BY_ORDER_DATE_GENERAL"}
+)
+REPORT_STATES: Final = frozenset({"IN_QUEUE", "IN_PROGRESS", "DONE", "CANCELLED", "FATAL"})
+REPORT_FAULTS: Final = frozenset({"gzip_bomb", "corrupt_gzip", "redirect", "content_encoding"})
+REPORT_SIGNATURE: Final = f"{CANARY}sig"  # the canary in every document link's signature
+GZIP_BOMB_BYTES: Final = 64 * 1024 * 1024 + 1
+# the columns of a merchant listings (all data) report, English headers (a subset, in order)
+REPORT_COLUMNS: Final = (
+    "item-name",
+    "item-description",
+    "listing-id",
+    "seller-sku",
+    "price",
+    "quantity",
+    "open-date",
+    "asin1",
+    "fulfillment-channel",
+    "status",
+)
+# Amazon's published rate and burst per op (SP-API-FACTS §2.2-2.3): (tokens per second, burst)
+QUOTAS: Final[Mapping[str, tuple[float, float]]] = {
+    "listings_search": (5.0, 5.0),
+    "report_create": (0.0167, 15.0),
+    "report_get": (2.0, 15.0),
+    "report_document_get": (0.0167, 15.0),
+    "catalog_keyword_search": (2.0, 2.0),
+    "get": (5.0, 10.0),
+}
+
+
+def _v2_read_control(state: FakeState, body: dict[str, Any]) -> None:
+    oversize = body.get("spapi_search_oversize")
+    if isinstance(oversize, list):
+        state.spapi_search_oversize.update({str(sku): SEARCH_PAD_BYTES for sku in oversize})
+    elif isinstance(oversize, dict):
+        state.spapi_search_oversize.update({str(k): int(v) for k, v in oversize.items()})
+    if isinstance(body.get("spapi_search_paginate"), int):
+        state.spapi_search_paginate = max(1, body["spapi_search_paginate"])
+    keywords = body.get("spapi_catalog_keywords")
+    if isinstance(keywords, dict):
+        state.spapi_catalog_keywords.update(
+            {str(k): list(v) for k, v in keywords.items() if isinstance(v, list)}
+        )
+    report = body.get("spapi_report")
+    if isinstance(report, dict) and isinstance(report.get("states"), list):
+        states = [str(x) for x in report["states"] if x in REPORT_STATES]
+        state.spapi_report_states = states or ["DONE"]
+    if isinstance(body.get("spapi_report_expire_after"), int):
+        state.spapi_report_expire_after = body["spapi_report_expire_after"]
+        state.report_downloads = 0
+    if body.get("spapi_report_body") in REPORT_FAULTS:
+        state.spapi_report_body = body["spapi_report_body"]
+    listings = body.get("spapi_catalog_listings")
+    if isinstance(listings, dict) and isinstance(listings.get("rows"), list):
+        state.spapi_catalog_listings = {
+            "rows": [dict(r) for r in listings["rows"] if isinstance(r, dict)],
+            "gzip": listings.get("gzip") is True,
+            "pad_to": int(listings.get("pad_to") or 0),
+        }
+
+
+def _quota(state: FakeState, cfg: FakeConfig, op: str) -> Response | None:
+    """A token bucket per op at Amazon's published rate and burst (`enforce_quotas` only)."""
+    if not cfg.enforce_quotas or op not in QUOTAS:
+        return None
+    rate, burst = QUOTAS[op]
+    now = cfg.clock()
+    tokens, at = state.quota_buckets.get(op, (burst, now))
+    tokens = min(burst, tokens + (now - at) * rate)
+    if tokens < 1:
+        state.quota_buckets[op] = (tokens, now)
+        return _errors("QuotaExceeded", "You exceeded your quota for the requested resource.", 429)
+    state.quota_buckets[op] = (tokens - 1, now)
+    return None
+
+
+def _token_auth(state: FakeState, request: Request) -> Response | None:
+    if request.headers.get("x-amz-access-token", "") not in state.access_tokens:
+        return _errors("Unauthorized", "Access to requested resource is denied.", 403)
+    return None
+
+
+def _catalog_row(state: FakeState, sku: str) -> dict[str, Any] | None:
+    """The scripted catalog row of `sku` (first wins), through an index built once per catalog,
+    so a 10,000-row catalog search stays cheap (the rate simulation, T25)."""
+    rows = state.spapi_catalog_listings.get("rows") or []
+    index = state.spapi_catalog_listings.get("_index")
+    if not isinstance(index, dict) or state.spapi_catalog_listings.get("_indexed") is not rows:
+        index = {}
+        for row in rows:
+            index.setdefault(str(row.get("sku")), row)
+        state.spapi_catalog_listings["_index"] = index
+        state.spapi_catalog_listings["_indexed"] = rows
+    found = index.get(sku)
+    return found if isinstance(found, dict) else None
+
+
+def _search_item(state: FakeState, seller: str, sku: str) -> dict[str, Any] | None:
+    """One searchListingsItems item: a stored SKU as its snapshot GET reads, else a row of the
+    scripted catalog (`spapi_catalog_listings`), else None (Amazon leaves it out)."""
+    if (seller, sku) in state.spapi_items:
+        response = _spapi_get(state, (seller, sku), offers=True)
+        if response.status_code != 200:
+            return None
+        item: dict[str, Any] = json.loads(bytes(response.body))
+    else:
+        row = _catalog_row(state, sku)
+        if row is None:
+            return None
+        asin = str(row.get("asin") or "B0" + hashlib.sha256(sku.encode()).hexdigest()[:8].upper())
+        name = str(row.get("item_name") or "A catalog listing")
+        summary = {
+            "marketplaceId": MARKETPLACE_ID,
+            "asin": asin,
+            "productType": "SHIRT",
+            "status": ["BUYABLE", "DISCOVERABLE"],
+            "itemName": name,
+        }
+        price = row.get("price")
+        offers = (
+            [
+                {
+                    "marketplaceId": MARKETPLACE_ID,
+                    "offerType": "B2C",
+                    "price": {"currencyCode": "INR", "amount": str(price)},
+                }
+            ]
+            if price not in (None, "")
+            else []
+        )
+        item = {
+            "sku": sku,
+            "summaries": [summary],
+            "attributes": {"item_name": [{"value": name, "marketplace_id": MARKETPLACE_ID}]},
+            "issues": [],
+            "offers": offers,
+        }
+    pad = state.spapi_search_oversize.get(sku)
+    if pad:
+        item["attributes"] = {**item["attributes"], "pad": [{"value": "x" * pad}]}
+    return item
+
+
+def _listings_search(state: FakeState, request: Request) -> Response:
+    """searchListingsItems by SKU: `identifiersType=SKU`, 1-20 identifiers, `pageSize` <= 20."""
+    _record(state, request)
+    refused = _read_auth(state, request)
+    if refused is not None:
+        return refused
+    seller = request.path_params["seller"]
+    granted = state.access_sellers.get(request.headers.get("x-amz-access-token", ""))
+    if granted is not None and granted != seller:
+        return _errors("Unauthorized", "Access to requested resource is denied.", 403)
+    params = request.query_params
+    skus = [s for s in params.get("identifiers", "").split(",") if s]
+    if params.get("identifiersType") != "SKU" or not 1 <= len(skus) <= 20:
+        return _errors("InvalidInput", "1 to 20 SKU identifiers with identifiersType=SKU", 400)
+    size_text = params.get("pageSize", "10")
+    if not size_text.isdigit() or not 1 <= int(size_text) <= 20:
+        return _errors("InvalidInput", "pageSize must be 1 to 20", 400)
+    token = params.get("pageToken")
+    if token is not None and (not token.startswith("p") or not token[1:].isdigit()):
+        return _errors("InvalidInput", "bad pageToken", 400)
+    found = [item for sku in skus if (item := _search_item(state, seller, sku)) is not None]
+    size = state.spapi_search_paginate or int(size_text)
+    start = 0 if token is None else int(token[1:])
+    body: dict[str, Any] = {"numberOfResults": len(found), "items": found[start : start + size]}
+    if start + size < len(found):
+        body["pagination"] = {"nextToken": f"p{start + size}"}
+    return JSONResponse(body)
+
+
+def _catalog_keywords(state: FakeState, request: Request) -> Response:
+    """searchCatalogItems by keywords: `keywords` XOR `identifiers`; `classificationIds` only
+    with keywords. Items come from `spapi_catalog_keywords {keyword: [items]}`."""
+    params = request.query_params
+    if "keywords" not in params:
+        return _errors("InvalidInput", "classificationIds needs keywords", 400)
+    if "identifiers" in params:
+        return _errors("InvalidInput", "keywords and identifiers are exclusive", 400)
+    words = [w for w in params.get("keywords", "").split(",") if w]
+    if not words or len(words) > 20:
+        return _errors("InvalidInput", "1 to 20 keywords", 400)
+    items: list[dict[str, Any]] = []
+    for word in words:
+        items += state.spapi_catalog_keywords.get(word, [])
+    size_text = params.get("pageSize", "10")
+    token = params.get("pageToken")
+    if not size_text.isdigit() or not 1 <= int(size_text) <= 20:
+        return _errors("InvalidInput", "pageSize must be 1 to 20", 400)
+    if token is not None and (not token.startswith("k") or not token[1:].isdigit()):
+        return _errors("InvalidInput", "bad pageToken", 400)
+    size, start = int(size_text), 0 if token is None else int(token[1:])
+    body: dict[str, Any] = {"numberOfResults": len(items), "items": items[start : start + size]}
+    if start + size < len(items):
+        body["pagination"] = {"nextToken": f"k{start + size}"}
+    return JSONResponse(body)
+
+
+def _record_body(state: FakeState, request: Request, raw: bytes) -> None:
+    _record(state, request)
+    state.calls[-1]["body_sha256"] = hashlib.sha256(raw).hexdigest()
+
+
+async def _report_create(state: FakeState, request: Request) -> Response:
+    raw = await request.body()
+    _record_body(state, request, raw)
+    refused = _token_auth(state, request)
+    if refused is not None:
+        return refused
+    try:
+        body = json.loads(raw or b"{}")
+    except ValueError:
+        return _errors("InvalidInput", "body is not JSON", 400)
+    marketplaces = body.get("marketplaceIds") if isinstance(body, dict) else None
+    if (
+        not isinstance(body, dict)
+        or body.get("reportType") not in REPORT_TYPES
+        or not isinstance(marketplaces, list)
+        or len(marketplaces) != 1
+    ):
+        return _errors("InvalidInput", "reportType and one marketplaceId are required", 400)
+    report_id = str(50_000 + len(state.reports) + 1)
+    state.reports[report_id] = {
+        "type": body["reportType"],
+        "states": list(state.spapi_report_states),
+        "polls": 0,
+    }
+    return JSONResponse({"reportId": report_id}, status_code=202)
+
+
+def _report_get(state: FakeState, request: Request) -> Response:
+    _record(state, request)
+    refused = _token_auth(state, request)
+    if refused is not None:
+        return refused
+    report_id = request.path_params["report_id"]
+    report = state.reports.get(report_id)
+    if report is None:
+        return _errors("NotFound", "The report was not found.", 404)
+    states = report["states"]
+    status = states[min(report["polls"], len(states) - 1)]
+    report["polls"] += 1
+    reply: dict[str, Any] = {
+        "reportId": report_id,
+        "reportType": report["type"],
+        "processingStatus": status,
+        "marketplaceIds": [MARKETPLACE_ID],
+    }
+    if status == "DONE":
+        reply["reportDocumentId"] = f"amzn1.spdoc.1.4.eu.{report_id}"
+    return JSONResponse(reply)
+
+
+def merchant_listings_tsv(rows: list[Mapping[str, Any]], pad_to: int = 0) -> bytes:
+    """The merchant listings report a test scripts: a BOM, English headers, CRLF line ends."""
+    lines = ["\t".join(REPORT_COLUMNS)]
+    for n, row in enumerate(rows):
+        cells = {
+            "item-name": str(row.get("item_name", f"Listing {n}")),
+            "item-description": "",
+            "listing-id": f"L{n:08d}",
+            "seller-sku": str(row.get("sku", "")),
+            "price": str(row.get("price", "")),
+            "quantity": "1",
+            "open-date": "2026-11-01 10:00:00 IST",
+            "asin1": str(row.get("asin", "")),
+            "fulfillment-channel": "DEFAULT",
+            "status": str(row.get("status", "Active")),
+        }
+        lines.append("\t".join(cells[c] for c in REPORT_COLUMNS))
+    text = "\r\n".join(lines) + "\r\n"
+    data = b"\xef\xbb\xbf" + text.encode("utf-8")
+    if len(data) < pad_to:  # a blank-SKU row whose description fills the rest
+        filler = "\t" * 1 + "x" * (pad_to - len(data)) + "\t" * (len(REPORT_COLUMNS) - 2)
+        data += (filler + "\r\n").encode("utf-8")
+    return data
+
+
+def _report_document(state: FakeState, request: Request, base: str) -> Response:
+    _record(state, request)
+    refused = _token_auth(state, request)
+    if refused is not None:
+        return refused
+    document_id = request.path_params["document_id"]
+    if not document_id.startswith("amzn1.spdoc.1.4.eu."):
+        return _errors("NotFound", "The report document was not found.", 404)
+    listings = state.spapi_catalog_listings
+    body = merchant_listings_tsv(listings.get("rows") or [], listings.get("pad_to") or 0)
+    compressed = listings.get("gzip") is True
+    token = secrets.token_hex(8)
+    state.report_served[token] = {"body": gzip.compress(body) if compressed else body}
+    reply: dict[str, Any] = {
+        "reportDocumentId": document_id,
+        "url": f"{base}/__report_docs/{token}?X-Amz-Expires=300&X-Amz-Signature={REPORT_SIGNATURE}",
+    }
+    if compressed:
+        reply["compressionAlgorithm"] = "GZIP"
+    return JSONResponse(reply)
+
+
+_BOMB: list[bytes] = []
+
+
+def _gzip_bomb() -> bytes:
+    if not _BOMB:
+        _BOMB.append(gzip.compress(b"\0" * GZIP_BOMB_BYTES, compresslevel=9))
+    return _BOMB[0]
+
+
+def _report_download(state: FakeState, request: Request) -> Response:
+    """The pre-signed document link: 400 if a token is sent (S3 refuses the SP-API header), 403
+    once expired (`spapi_report_expire_after n`), one-shot faults from `spapi_report_body`."""
+    _record(state, request)
+    if "x-amz-access-token" in request.headers:
+        return Response(b"<Error><Code>InvalidArgument</Code></Error>", status_code=400)
+    served = state.report_served.get(request.path_params["token"])
+    if served is None:
+        return Response(b"<Error><Code>AccessDenied</Code></Error>", status_code=403)
+    state.report_downloads += 1
+    expiry = state.spapi_report_expire_after
+    if expiry is not None and state.report_downloads > expiry:
+        return Response(b"<Error><Code>AccessDenied</Code></Error>", status_code=403)
+    fault, state.spapi_report_body = state.spapi_report_body, None
+    if fault == "redirect":
+        return RedirectResponse("/__report_docs/elsewhere", status_code=302)
+    if fault == "gzip_bomb":
+        return Response(_gzip_bomb(), media_type="application/octet-stream")
+    if fault == "corrupt_gzip":
+        whole = gzip.compress(b"seller-sku\tprice\r\nA\t1\r\n" * 50)
+        return Response(whole[: len(whole) // 2], media_type="application/octet-stream")
+    if fault == "content_encoding":
+        return Response(
+            gzip.compress(served["body"]),
+            media_type="text/tab-separated-values",
+            headers={"content-encoding": "gzip"},
+        )
+    return Response(served["body"], media_type="application/octet-stream")
 
 
 CONFIG_KEYS: Final = (

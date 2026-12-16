@@ -99,6 +99,7 @@ async def is_stale(uow: TenantUnitOfWork, listing: Any) -> bool:
     open `vision_model` rows, or other blocking marketplace-check items than the open `schema`
     rows."""
     from app.services.adapter_check import adapter_check
+    from app.services.adopted_checks import adopted_scope, adopted_view
     from app.services.generation_context import previous_listing
     from app.services.listing_validate import (
         photo_report,
@@ -119,9 +120,15 @@ async def is_stale(uow: TenantUnitOfWork, listing: Any) -> bool:
     )
     if same is None or not same_flags(same, check.report):
         return True
-    if await photos_changed(uow, listing, await photo_report(uow, canonical, version)):
+    # v2-5 W2-A: an adopted listing is checked as `validate_listing` checks it (`adopted_checks`)
+    scope = await adopted_scope(uow, listing, canonical)
+    if scope is None and await photos_changed(
+        uow, listing, await photo_report(uow, canonical, version)
+    ):
         return True  # a photo re-checked since (new photo rules, a fixed photo)
     adapter = await adapter_check(uow, listing.id)
+    if adapter is not None and scope is not None:
+        adapter = adopted_view(adapter, scope)
     return adapter is not None and await schema_changed(uow, listing, adapter)
 
 

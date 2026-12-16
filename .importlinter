@@ -383,8 +383,8 @@ allow_indirect_imports = True
 # a worker or the AI pipeline. Indirect imports are allowed (as `status-sync-reader-only`) because
 # `app.adapters.registry`, the sanctioned pure door, imports the mapping modules and
 # `app.adapters.base`. The builder itself imports only `mkos_schemas`, the stdlib and
-# `app.adapters.snapshots` (an AST test). The catalog import's `reports` module joins this list
-# with the Week 2 import.
+# `app.adapters.snapshots` (an AST test). v2-1 Week 2: the catalog import's `reports` module (the
+# report download and parser) joins the list.
 [importlinter:contract:listing-health-pure]
 name = listing health reaches no marketplace client, adapter, worker or pipeline
 type = forbidden
@@ -393,11 +393,63 @@ source_modules =
 forbidden_modules =
     app.adapters.amazon.client
     app.adapters.amazon.adapter
+    app.adapters.amazon.reports
     app.adapters.flipkart.client
     app.adapters.flipkart.adapter
     app.adapters.fake
     app.workers
     mkos_pipeline
+allow_indirect_imports = True
+
+# v2-4 (AC17): the monitoring core is pure rules over stored rows; it reaches no marketplace
+# client, adapter, worker or pipeline (the pass reads Amazon only through v2-1's catalog reader).
+[importlinter:contract:monitoring-pure]
+name = monitoring reaches no marketplace client, adapter, worker or pipeline
+type = forbidden
+source_modules =
+    app.services.monitoring
+forbidden_modules =
+    app.adapters
+    app.workers
+    mkos_pipeline
+allow_indirect_imports = True
+
+# v2-6 (Week 2): market data (the keyword reads and the apply) works on stored rows only: no
+# marketplace client or adapter, no worker, no AI pipeline.
+[importlinter:contract:market-data-pure]
+name = market data reaches no marketplace adapter, worker or pipeline
+type = forbidden
+source_modules =
+    app.services.market_data
+forbidden_modules =
+    app.adapters.amazon
+    app.adapters.flipkart
+    app.adapters.fake
+    app.workers
+    mkos_pipeline
+allow_indirect_imports = True
+
+# v2-1 T21 (AC12; invariant 1): the catalog import only reads. Its job and the listing-health
+# service never import a mutating adapter, `open_adapter` or `app.adapters.base`; the job gets
+# the read-only `CatalogReaderView` from `app.workers.catalog_readers` (four reads and `aclose`)
+# and takes its budget and row types from the neutral `app.adapters.snapshots`. Indirect imports
+# are allowed, as in `status-sync-reader-only`. The job (`app.workers.catalog_import`) and its
+# request service (`app.services.catalog_imports`) are sources too.
+[importlinter:contract:catalog-import-reader-only]
+name = the catalog import reaches the marketplace only through the catalog reader view
+type = forbidden
+source_modules =
+    app.services.listing_health
+    app.services.catalog_imports
+    app.workers.catalog_import
+forbidden_modules =
+    app.workers.adapters
+    app.workers.publish
+    app.adapters.base
+    app.adapters.amazon.adapter
+    app.adapters.amazon.client
+    app.adapters.amazon.reports
+    app.adapters.fake
 allow_indirect_imports = True
 
 # SI11 T5/T7 (ADR-0028): the marketplace dry run reaches Amazon only through

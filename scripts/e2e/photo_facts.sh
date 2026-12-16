@@ -8,6 +8,13 @@
 # "No second vision call" is not visible over HTTP (`PhotoFactOut` hides the run id); the
 # integration suite proves it (`tests/integration/test_photo_generation.py`, AC3).
 #
+# This flow is the read at generation. The worker it starts runs with
+# PHOTO_READ_ON_UPLOAD_ENABLED=false (the V1.1 read on upload, #145, on in .env.example): the
+# upload checks still queue that read, and the worker ends it `skipped` with no call and no photo
+# set. With the switch on, the stub's read on upload fills every key at 0.95, colour included,
+# before the `photo_mix` generation runs, so no colour question would ever be asked. The read on
+# upload has its own suite (`tests/integration/test_photo_read_on_upload.py`).
+#
 # Usage: WORKER_START=<cmd> WORKER_STOP=<cmd> TEMPLATES_LOAD=<cmd> scripts/e2e/photo_facts.sh [base_url]
 # TEMPLATES_LOAD gets the seeded platform templates file as "$1" (the kurta templates list the
 # visual keys the photo step reads). Local only.
@@ -163,19 +170,27 @@ step login_acme_operator
 operator="$(login operator@acme.test)"
 
 step worker_start
-bash -c "$WORKER_START" || fail "the WORKER_START hook failed"
+# the read on upload off in the worker only (see the header): generation does the photo read
+PHOTO_READ_ON_UPLOAD_ENABLED=false bash -c "$WORKER_START" || fail "the WORKER_START hook failed"
 worker_running=1
 
 step create_product_201
 sku="E2E-SI3-$run"
-call POST /products "$operator" "" "{\"sku\": \"$sku\", \"title\": \"E2E Photo Kurta Set\", \"category\": \"ethnic_wear_kurta_sets\", \"mrp\": \"1499.00\", \"attributes\": {\"fabric_type\": \"cotton\", \"style\": \"Straight\"}}"
+# every fact the kurta templates require except the colour (scripts/e2e/lib/product_facts.sh
+# without `color`), so the photo colour question is the product's only task
+call POST /products "$operator" "" "{\"sku\": \"$sku\", \"title\": \"E2E Photo Kurta Set\", \"category\": \"ethnic_wear_kurta_sets\", \"mrp\": \"1499.00\", \"selling_price\": \"999.00\", \"gender\": \"women\", \"identifier_exemption\": true, \"attributes\": {\"fabric_type\": \"cotton\", \"style\": \"Straight\"}}"
 expect 201
 product="$(json 'b["id"]')"
 
 n=0
 for slot in main secondary lifestyle; do
   n=$((n + 1))
-  image 1200 1200 "$((40 * n)),20,30" JPEG "$work/$slot.jpg"
+  if [ "$slot" = main ]; then
+    # the main photo passes Amazon's checks (white background, 94 % fill), so no replacement task
+    image 1200 1200 255,255,255 JPEG "$work/$slot.jpg" 0.94
+  else
+    image 1200 1200 "$((40 * n)),20,30" JPEG "$work/$slot.jpg"
+  fi
   size="$(wc -c <"$work/$slot.jpg" | tr -d ' ')"
   step "upload_url_$slot"
   call POST /images/upload-url "$operator" "" "{\"product_id\": \"$product\", \"slot\": \"$slot\", \"content_type\": \"image/jpeg\", \"bytes\": $size}"

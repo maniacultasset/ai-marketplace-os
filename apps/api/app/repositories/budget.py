@@ -285,3 +285,13 @@ async def global_health_scan_spend(platform_session: Any, day: date) -> Decimal:
     return Decimal((await platform_session.execute(spent)).scalar_one()) + Decimal(
         (await platform_session.execute(reserved)).scalar_one()
     )
+
+
+async def global_queued_health_scans(platform_session: Any) -> int:
+    """v2-4 (monitor rescans): every tenant's `health_scan` jobs still `queued` (no reservation
+    yet, so `global_health_scan_spend` does not see them). Cross-tenant: only in the read-only
+    `platform_scope()` session (`job_runs` is a whole-table read there, 0003 grants)."""
+    stmt = select(func.count()).where(
+        JobRun.kind == JobKind.HEALTH_SCAN.value, JobRun.status == "queued"
+    )
+    return int((await platform_session.execute(stmt)).scalar_one())

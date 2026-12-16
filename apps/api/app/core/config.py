@@ -334,6 +334,23 @@ class Settings(BaseSettings):
     # `V2_PILOT_TENANT_IDS`; `on` for every tenant. `true`/`false` still parse as `on`/`off`. Read
     # only through `app.core.flags.v2_feature_on` (tests/meta/test_v2_switch_reads.py).
     listing_health_enabled: V2SwitchValue = "off"
+    # V2 Weeks 2-4 switches, registered ahead of their steps; the same `off|pilot|on` type and
+    # rule, each read only through `v2_feature_on` and, until its step lands, only by the tenant
+    # capabilities. Off (the default and the committed staging/prod value) hides the feature.
+    # v2-1 (T36): the catalog import of a seller's existing listings.
+    catalog_import_enabled: V2SwitchValue = "off"
+    # v2-4 (T31): the monitor pass, its scheduler and the `/monitoring/*` routes.
+    monitoring_enabled: V2SwitchValue = "off"
+    # v2-5 (T42): adopt an imported listing into Kuinn (the adopt route only).
+    listing_health_adopt_enabled: V2SwitchValue = "off"
+    # v2-6 (T42): keyword sets and the keywords apply.
+    keywords_enabled: V2SwitchValue = "off"
+    # v2-7 (T18): the registry's new category rows (picker, offers, generation).
+    new_categories_enabled: V2SwitchValue = "off"
+    # v2-7 (T18): the seller's category request route.
+    category_requests_enabled: V2SwitchValue = "off"
+    # v2-8 (T10a): the tenant's AI spend view.
+    ai_spend_view_enabled: V2SwitchValue = "off"
     # V2: the pilot tenants of every `pilot` switch, comma-separated tenant UUIDs (default none);
     # a malformed id refuses boot.
     v2_pilot_tenant_ids: Annotated[frozenset[UUID], NoDecode] = frozenset()
@@ -384,6 +401,15 @@ class Settings(BaseSettings):
     # P0-3: a manual or bulk scan of a published Kuinn listing reads the live listing first
     # (`app.workers.scan_refresh`). Off: the scan evaluates the stored row, as before P0-3.
     health_scan_fresh_read_enabled: bool = True
+    # Readiness Q7: the listing-health retention prune (`app.repositories.health_retention`, the
+    # maintenance job's migrator step). Off (the default and the committed staging/prod value):
+    # the step logs a skip and reads or deletes nothing.
+    listing_health_prune_enabled: bool = False
+    # Days a row is kept at least; floor 90 (DATABASE.md retention table), default 400 (13 months,
+    # as `agent_runs`).
+    listing_snapshot_retention_days: int = Field(default=400, ge=90, le=3650)
+    health_scan_retention_days: int = Field(default=400, ge=90, le=3650)
+    listing_keyword_set_retention_days: int = Field(default=400, ge=90, le=3650)
 
     # ---- amazon: the redirect URI is the exact string filed in the application ----
     amazon_app_id: str | None = None

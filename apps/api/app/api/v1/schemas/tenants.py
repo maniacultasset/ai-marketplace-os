@@ -93,6 +93,73 @@ class TenantCapabilitiesOut(WireModel):
             "501 and nothing is scanned."
         ),
     )
+    listing_health_fixes_enabled: bool = Field(
+        default=False,
+        description=(
+            "V2: a Listing Health fix can run for this tenant: `listing_health_enabled` is true "
+            "**and** the installed AI engine has the fix step, the same two checks the fix routes "
+            "make (`POST /listing-health/scans/{scan_id}/fix` and `POST /listing-health/fixes`). "
+            "False while either is missing: those routes answer 501 (Listing Health off) or 409 "
+            '`NOT_IMPLEMENTED` "Fixes are not available yet." (no fix step), so hide or '
+            "disable the fix actions."
+        ),
+    )
+    catalog_import_enabled: bool = Field(
+        default=False,
+        description=(
+            "`CATALOG_IMPORT_ENABLED` (V2, v2-1): the catalog import of the seller's existing "
+            "listings is on for this tenant. True only when `listing_health_enabled` is true too "
+            "(the import runs on top of Listing Health). The same `off|pilot|on` rule as "
+            "`listing_health_enabled`; false: hide the feature."
+        ),
+    )
+    monitoring_enabled: bool = Field(
+        default=False,
+        description=(
+            "`MONITORING_ENABLED` (V2, v2-4): listing monitoring is on for this tenant. True only "
+            "when `listing_health_enabled` is true too (monitoring runs on top of Listing Health). "
+            "The same `off|pilot|on` rule as `listing_health_enabled`; false: hide the feature."
+        ),
+    )
+    listing_health_adopt_enabled: bool = Field(
+        default=False,
+        description=(
+            "`LISTING_HEALTH_ADOPT_ENABLED` (V2, v2-5): adopting an imported listing into Kuinn is "
+            "on for this tenant. True only when `listing_health_enabled` is true too (adopt runs "
+            "on top of Listing Health). The same `off|pilot|on` rule as `listing_health_enabled`; "
+            "false: hide the feature."
+        ),
+    )
+    keywords_enabled: bool = Field(
+        default=False,
+        description=(
+            "`KEYWORDS_ENABLED` (V2, v2-6): the keyword sets and their apply are on for this "
+            "tenant. True only when `listing_health_enabled` is true too (keyword sets come from "
+            "Listing Health scans). The same `off|pilot|on` rule as `listing_health_enabled`; "
+            "false: hide the feature."
+        ),
+    )
+    new_categories_enabled: bool = Field(
+        default=False,
+        description=(
+            "`NEW_CATEGORIES_ENABLED` (V2, v2-7): the new categories are offered to this tenant. "
+            "The same `off|pilot|on` rule as `listing_health_enabled`; false: hide the feature."
+        ),
+    )
+    category_requests_enabled: bool = Field(
+        default=False,
+        description=(
+            "`CATEGORY_REQUESTS_ENABLED` (V2, v2-7): this tenant can ask for a new category. The "
+            "same `off|pilot|on` rule as `listing_health_enabled`; false: hide the feature."
+        ),
+    )
+    ai_spend_view_enabled: bool = Field(
+        default=False,
+        description=(
+            "`AI_SPEND_VIEW_ENABLED` (V2, v2-8): the AI spend view is on for this tenant. The same "
+            "`off|pilot|on` rule as `listing_health_enabled`; false: hide the feature."
+        ),
+    )
 
 
 class TenantOut(WireModel):

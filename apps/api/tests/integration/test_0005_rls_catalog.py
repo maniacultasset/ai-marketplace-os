@@ -70,6 +70,8 @@ POLICIES: dict[str, frozenset[str]] = {
     # 0046 (V2 v1.1): the plain template on the fix history and the bulk-draft items
     "fix_events": TEMPLATE,
     "batch_items": TEMPLATE,
+    # 0047 (V2 Week 2): the plain template on the keyword sets
+    "listing_keyword_sets": TEMPLATE,
 }
 MFA_TABLES = frozenset(
     {"user_mfa_factors", "user_recovery_codes", "mfa_challenges", "user_password_history"}

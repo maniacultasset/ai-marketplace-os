@@ -53,6 +53,12 @@ queue entry carries only `{"timestamp"}`, never tenant data.
   that transaction commits (a retry is safe: a missing key counts as deleted). One account's failure is logged and the pass goes on. Not a worker
   slot: the worker has no migrator URL, and `app.workers.maintenance` runs it with the other
   daily steps.
+- `prune_listing_health` (daily, in the maintenance job only, readiness Q7): the tenants with a
+  listing-health row past its retention window, each through `health_retention.prune_tenant` as
+  `migrator` (keyword sets, then scans with their results and issues, then snapshots; batches of
+  1,000 in short transactions). Not a worker slot, for the same reason. Off unless
+  `LISTING_HEALTH_PRUNE_ENABLED` is true: off, it logs `periodic.listing_health_prune_skipped`
+  and reads or deletes nothing.
 - `schedule_status_sync` (every minute, S21 T22; DATABASE.md:770): the due listings through
   `platform_scope()` (ids only), then per listing in its tenant's `unit_of_work`: re-check under
   `FOR UPDATE SKIP LOCKED`, enqueue a `listing_status_sync` job (no user) and set `next_sync_at`
@@ -113,7 +119,7 @@ from app.core.logging import get_logger
 from app.core.model_prices import is_usable_openai_key
 from app.core.request_context import new_request_id, request_context
 from app.db.session import platform_scope, unit_of_work
-from app.repositories import account_purge, rate_limits, retention
+from app.repositories import account_purge, health_retention, rate_limits, retention
 from app.repositories.ai_credit import AiCreditRepository
 from app.repositories.idempotency import IdempotencyKeyRepository
 from app.repositories.identity import pending_signup_count
@@ -138,6 +144,7 @@ from app.services.ai_credit import CREDIT_ALERT_PCTS, CREDIT_FLOOR_USD
 from app.services.generation_backlog import promote_tenant
 from app.services.image_keys import parse_image_key
 from app.services.job_hooks import run_terminal_hook
+from app.services.monitoring.events import MONITOR_PUBLISH_GRACE_S
 from app.workers import rollup
 from app.workers.alerting import alert
 from app.workers.budget import pause_ai
@@ -860,6 +867,41 @@ async def purge_disconnected_accounts() -> dict[str, int]:
     return counts
 
 
+async def prune_listing_health() -> dict[str, int]:
+    """Readiness Q7: the listing-health retention prune (`app.repositories.health_retention`),
+    in the maintenance job only (it needs the migrator URL). The tenants with a row past its
+    window are read through `platform_scope()` (ids only); nothing due opens no migrator
+    connection. Each tenant prunes on its own, so one tenant's failure (logged, counted in
+    `tenants_failed`) never stops the others; the next daily run retries it. Logs carry counts
+    and ids only. Off unless `LISTING_HEALTH_PRUNE_ENABLED` is true: off, it logs a skip and
+    returns zero counts before any read, so nothing is opened or deleted."""
+    totals: dict[str, int] = dict.fromkeys(health_retention.PRUNED_TABLES, 0)
+    totals["tenants_failed"] = 0
+    if not get_settings().listing_health_prune_enabled:
+        log.info("periodic.listing_health_prune_skipped", reason="switch_off")
+        return totals
+    windows = health_retention.windows_from_settings(MONITOR_PUBLISH_GRACE_S)
+    async with platform_scope() as session:
+        due = await health_retention.due_tenants(session, windows)
+    if due:
+        async with health_retention.pruner() as begin:
+            for tenant_id in due:
+                try:
+                    counts = await health_retention.prune_tenant(begin, tenant_id, windows)
+                except Exception as exc:  # this tenant's open batch rolled back alone
+                    log.exception(
+                        "periodic.listing_health_prune_failed",
+                        tenant_id=str(tenant_id),
+                        error_class=type(exc).__name__,
+                    )
+                    totals["tenants_failed"] += 1
+                    continue
+                for table, rows in counts.items():
+                    totals[table] += rows
+    log.info("periodic.listing_health_prune", tenants=len(due), **totals)
+    return totals
+
+
 # ---- S23 T24: the alert checks (AC11; D7, C8, C9) ----
 
 ERROR_RATE_MIN_TERMINAL: Final = 20
@@ -1021,6 +1063,51 @@ async def refresh_ai_credit(
     return "cleared" if cleared else "recorded"
 
 
+async def schedule_monitor_pass(now: datetime | None = None) -> int:
+    """v2-4: one `monitor_pass` job per `(tenant, account)` of `monitor_targets` (ids only, read
+    in `platform_scope()`) for which monitoring is on (`monitoring_on`: both switches), keyed by
+    account and UTC day, so a second run the same day queues nothing; the count enqueued. With
+    monitoring off for every tenant (`monitoring_possible`) it returns 0 before any read."""
+    from mkos_schemas.enums import JobKind
+
+    from app.repositories.jobs import MONITOR_ENTITY, EnqueueSpec
+    from app.repositories.listing_health import monitor_targets
+    from app.services.monitoring.gate import monitoring_on, monitoring_possible
+    from app.workers.monitor_jobs import monitor_job_key
+
+    settings = get_settings()
+    if not monitoring_possible(settings):
+        return 0
+    day = (now or datetime.now(UTC)).astimezone(UTC).date().isoformat()
+    async with platform_scope() as session:
+        targets = await monitor_targets(session, enabled_marketplaces(settings))
+    enqueued = 0
+    for tenant_id, account_id in targets:
+        if not monitoring_on(tenant_id, settings):
+            continue
+        try:
+            async with unit_of_work(tenant_id) as session:
+                made = await JobRunRepository(session, tenant_id).enqueue(
+                    EnqueueSpec(
+                        kind=JobKind.MONITOR_PASS,
+                        entity_type=MONITOR_ENTITY,
+                        entity_id=account_id,
+                        created_by=None,
+                        payload={"marketplace_account_id": str(account_id)},
+                        job_key=monitor_job_key(account_id, day),
+                    )
+                )
+                enqueued += int(made.created)
+        except Exception as exc:  # one account's failure never blocks another tenant's pass
+            log.exception(
+                "monitor.schedule_failed",
+                account_id=str(account_id),
+                error_class=type(exc).__name__,
+            )
+    log.info("periodic.monitor_pass_scheduled", targets=len(targets), enqueued=enqueued)
+    return enqueued
+
+
 def _plain(fn: Callable[[], Awaitable[Any]]) -> Callable[[int], Awaitable[None]]:
     async def task(timestamp: int) -> None:
         with request_context(new_request_id()):
@@ -1044,6 +1131,8 @@ PERIODIC: Final[dict[str, tuple[str, Any, bool]]] = {
     "schedule_error_diagnosis": ("*/10 * * * *", _plain(schedule_error_diagnosis), False),  # SI13
     "schedule_photo_matches": ("*/5 * * * *", _plain(schedule_photo_matches), False),  # F4
     "schedule_photo_links": ("*/2 * * * *", _plain(schedule_photo_links), False),  # G2
+    # v2-4: one monitoring pass per account a day (02:30 IST), only where monitoring is on
+    "schedule_monitor_pass": ("0 21 * * *", _plain(schedule_monitor_pass), False),
 }
 
 

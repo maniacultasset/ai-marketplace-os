@@ -39,6 +39,9 @@ ALLOWED = {
     # 0046 (V2 v1.1) restates it again with the fix-event delete; its down file restores 0042's.
     "apps/api/alembic/sql/0046/09_account_purge.up.sql: INSERT INTO public.audit_log",
     "apps/api/alembic/sql/0046/09_account_purge.down.sql: INSERT INTO public.audit_log",
+    # 0047 (V2 Week 2) restates it again with the keyword-set delete; its down file restores 0046's.
+    "apps/api/alembic/sql/0047/03_account_purge.up.sql: INSERT INTO public.audit_log",
+    "apps/api/alembic/sql/0047/03_account_purge.down.sql: INSERT INTO public.audit_log",
 }
 DEFINES_AUDIT = re.compile(r"CREATE\s+(OR\s+REPLACE\s+)?FUNCTION\s+(public\.)?audit\s*\(", re.I)
 

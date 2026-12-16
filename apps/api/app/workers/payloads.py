@@ -148,3 +148,10 @@ class DiagnosisPayload(_Payload):
     op: Literal["diagnose"] = "diagnose"
     proposal_id: UUID
     sample_issue_id: UUID
+
+
+class CatalogImportPayload(_Payload):
+    """v2-1 T23: a `bulk_import` job about a `catalog_import` (entity = the account)."""
+
+    op: Literal["catalog_import"]
+    marketplace_account_id: UUID

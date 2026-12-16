@@ -598,3 +598,29 @@ async def test_si2_listing_requirements_serve_the_listing_definition() -> None:
     assert fetched.requirements == "LISTING"
     assert fetched.schema == json.loads(ptd_fixture("KURTA.listing.schema.json"))
     assert "purchasable_offer" in fetched.schema["required"]
+
+
+# ---- v2-1 T7: the address check and the pinned request are module functions now ----
+
+
+async def test_shared_download_helpers_keep_the_ptd_behaviour() -> None:
+    from app.adapters.amazon.definitions import _Link, pinned_request, public_addresses
+    from app.adapters.base import MarketplaceUnavailable
+
+    async def resolver(host: str) -> list[str]:
+        if host == "gone.amazonaws.com":
+            raise OSError("no such host")
+        return {"ok.amazonaws.com": ["::ffff:52.1.2.3"], "bad.amazonaws.com": ["10.0.0.1"]}[host]
+
+    assert await public_addresses(resolver, "ok.amazonaws.com", "m") == ["::ffff:52.1.2.3"]
+    with pytest.raises(MarketplaceUnavailable) as caught:
+        await public_addresses(resolver, "bad.amazonaws.com", "The schema link's host is bad.")
+    assert caught.value.report.errors[0].message == "The schema link's host is bad."
+    with pytest.raises(MarketplaceUnavailable):
+        await public_addresses(resolver, "gone.amazonaws.com", "m")
+    async with httpx.AsyncClient() as http:
+        link = _Link("ok.amazonaws.com", b"/s?X-Amz-Signature=x")
+        request = pinned_request(http, link, "::ffff:52.1.2.3", {"accept": "application/json"})
+    assert str(request.url) == "https://52.1.2.3/s?X-Amz-Signature=x"
+    assert request.headers["host"] == "ok.amazonaws.com"
+    assert request.extensions["sni_hostname"] == "ok.amazonaws.com"

@@ -1,4 +1,5 @@
-"""The bodies of the two V2 job kinds (migration 0042; v2-0 CODE-PLAN T19; v2-3 T18).
+"""The `health_scan` job body (migration 0042; v2-0 CODE-PLAN T19; v2-3 T18); the
+`monitor_pass` body is `app.workers.monitor_jobs` (v2-4).
 
 - `run_health_scan(ctx)` (v2-3 T18; AC3, AC5, AC6; D9-D12): a `health_scan` job about a
   `health_scan` entity, whose `entity_id` is the scan id drawn when the scan was asked for.
@@ -36,10 +37,15 @@
      are still kept when they validate. A trusted report's records are stamped from the job and
      committed first in their own transaction (invariant 7), then the store
      (`store.store_report`) writes the row, results, issues and the Inbox mirror.
-  Every terminal path zeroes the reservation. The mirror target (CD8): a snapshot scan of a
+  Every terminal path zeroes the reservation. (v2-6) When `KEYWORDS_ENABLED` is on for the
+  job's tenant, a scan of a Kuinn listing (not the creation gate) also stores the
+  report's trusted keyword part, or a reused scan its source's set, against the version it read:
+  a draft target's own version, a snapshot target's listing's current version read with the
+  inputs (`keyword_store`). The mirror target (CD8): a snapshot scan of a
   Kuinn listing whose snapshot is still the listing's latest, or a draft scan of the listing's
-  current version while the listing has no snapshot.
-- `run_monitor_pass(ctx)`: succeeds `unavailable` and writes nothing (v2-4 owns the pass).
+  current version while the listing has no snapshot. When monitoring is on for the job's tenant
+  (`monitoring_on`), both store paths run the score-drop hook (`monitoring.score_drop.
+  on_scan_stored`, in its own SAVEPOINT) in the same terminal transaction.
 
 A missing or malformed scan id, an id other than the job's entity, both or neither target, an
 unknown reason, or a draft scan whose job names no listing fails the job (`INTERNAL_ERROR`,
@@ -75,16 +81,24 @@ from app.services.listing_health.inputs import (
     draft_scan_inputs,
     snapshot_scan_inputs,
 )
+from app.services.listing_health.keyword_store import (
+    KEYWORDS_FLAG,
+    KeywordTarget,
+    keyword_target,
+)
 from app.services.listing_health.store import (
     DIGEST_REUSE_S,
     MirrorTarget,
     ScanTarget,
+    StoreHook,
     copy_reused,
     input_digest,
     mirror_target,
     store_report,
 )
 from app.services.listing_health.trust import check_report, stamp_health_record
+from app.services.monitoring.gate import monitoring_on
+from app.services.monitoring.score_drop import on_scan_stored
 from app.services.run_tagging import scan_sku
 from app.workers import health_seam
 from app.workers.errors import JobFailed, system_report
@@ -230,6 +244,26 @@ async def _insert_records(
     return sum((r.cost_usd for r in stamped), Decimal("0"))
 
 
+async def _keyword_target(
+    uow: TenantUnitOfWork, ctx: JobContext, reason: str, inputs: ScanInputs, settings: Any
+) -> KeywordTarget | None:
+    """v2-6 CD7: the set's target. A draft target's set names the version scanned; a snapshot
+    target's the listing's current version, read now, at input time."""
+    enabled = v2_feature_on(KEYWORDS_FLAG, ctx.tenant_id, settings)
+    listing_id = inputs.ref.listing_id
+    listing = await uow.listings.get(listing_id) if enabled and listing_id is not None else None
+    return keyword_target(
+        enabled=enabled,
+        reason=reason,
+        listing_id=None if listing is None else listing.id,
+        current_version_id=None if listing is None else listing.current_version_id,
+        snapshot_id=inputs.ref.snapshot_id,
+        scanned_version_id=(
+            inputs.ref.listing_version_id if inputs.ref.source == "kuinn_draft" else None
+        ),
+    )
+
+
 async def _mirror_target(uow: TenantUnitOfWork, inputs: ScanInputs) -> MirrorTarget | None:
     """CD8 at read time (`store.mirror_target`): only an early skip; the store asks again in
     its terminal transaction, as the listing may move on while the engine runs."""
@@ -243,6 +277,11 @@ async def _mirror_target(uow: TenantUnitOfWork, inputs: ScanInputs) -> MirrorTar
         snapshot_id=ref.snapshot_id,
         check_names={c.check_id: c.name for c in inputs.defs.checks},
     )
+
+
+def _store_hook(ctx: JobContext, settings: Any) -> StoreHook | None:
+    """V2-W2 design 6.5: the score-drop hook, only while monitoring is on for the tenant."""
+    return on_scan_stored if monitoring_on(ctx.tenant_id, settings) else None
 
 
 def _with_verify(ctx: JobContext, persist: Persist | None) -> Persist:
@@ -342,6 +381,7 @@ async def _run_health_scan(ctx: JobContext) -> Outcome:
                 ctx, target, ErrorCode.CATEGORY_NOT_MAPPED, "The listing's category is not known."
             )
         mirror = await _mirror_target(uow, inputs)
+        keywords = await _keyword_target(uow, ctx, reason, inputs, settings)
         # 0046 cost tags, read before the seam so a salvaged record carries them too; the
         # feature follows the scan's reason (`SCAN_REASON_FEATURE`)
         tags = RunTags.of(
@@ -372,8 +412,18 @@ async def _run_health_scan(ctx: JobContext) -> Outcome:
         log.info("health_scan.reused", scan_id=str(scan_id), reused_scan_id=str(reused.id))
         source = reused
 
+        hook = _store_hook(ctx, settings)
+
         async def persist_copy(terminal: TenantUnitOfWork) -> None:
-            await copy_reused(terminal, target, source, found=found, mirror=mirror)
+            await copy_reused(
+                terminal,
+                target,
+                source,
+                found=found,
+                mirror=mirror,
+                on_stored=hook,
+                keywords=keywords,
+            )
 
         return Outcome(
             "succeeded",
@@ -381,7 +431,9 @@ async def _run_health_scan(ctx: JobContext) -> Outcome:
             zero_reservation=True,
             persist=persist_copy,
         )
-    return await _evaluate(ctx, target, request, digest, found, mirror, started, settings, tags)
+    return await _evaluate(
+        ctx, target, request, digest, found, mirror, started, settings, tags, keywords
+    )
 
 
 async def _evaluate(
@@ -394,6 +446,7 @@ async def _evaluate(
     started: datetime,
     settings: Any,
     tags: RunTags,
+    keywords: KeywordTarget | None = None,
 ) -> Outcome:
     from app.services.pipeline_deps import SeamPortError, health_credentials
     from app.workers.budget import (
@@ -443,13 +496,17 @@ async def _evaluate(
         return _settled(target, UNAVAILABLE)
     # 7. trust, records first, then the store
     hard_gates = frozenset(c.check_id for c in request.checks if c.hard_gate)
-    checked = check_report(report, request, defs_hard_gates=hard_gates)
+    # the keyword part is checked (trimmed, logged) only when this scan stores a set
+    checked = check_report(
+        report, request, defs_hard_gates=hard_gates, keywords=keywords is not None
+    )
     if isinstance(checked, str):
         log.info("health_scan.untrusted", scan_id=str(target.scan_id), check=checked)
         await _salvage(ctx, target, report, started, tags)
         raise _fail(ctx, target, ErrorCode.INTERNAL_ERROR, "The health report was not trusted.")
     cost = await _insert_records(ctx, target, list(checked.agent_runs), started, tags)
     trusted: HealthReport = checked
+    hook = _store_hook(ctx, settings)
 
     async def persist(terminal: TenantUnitOfWork) -> None:
         stored = await store_report(
@@ -461,6 +518,8 @@ async def _evaluate(
             found=found,
             mirror=mirror,
             category_pack_version=request.listing.category_pack_version,
+            on_stored=hook,
+            keywords=keywords,
         )
         log.info(
             "health_scan.stored",
@@ -476,8 +535,3 @@ async def _evaluate(
         zero_reservation=True,
         persist=persist,
     )
-
-
-async def run_monitor_pass(ctx: JobContext) -> Outcome:
-    log.info("monitor_pass.unavailable", job_run_id=str(ctx.job_run_id))
-    return Outcome("succeeded", {"status": UNAVAILABLE})

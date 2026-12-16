@@ -7,8 +7,11 @@ diagnose`):
 - no `op` (or an empty one): the spreadsheet import, `run_import` (unchanged);
 - `op: "import_draft"`: the bulk draft driver, `run_draft` (v2-2), which loads its own job row and
   refuses to run unless its entity type is `import_draft`;
-- any other `op`: `ValueError`, a bug (the job fails `INTERNAL_ERROR`, never retried). v2-1 adds
-  `"catalog_import"` here in Week 2; a later step adds a route, never a second body.
+- `op: "catalog_import"`: the catalog import of a seller's existing listings,
+  `run_catalog_import` (v2-1 T22), which refuses to run unless its entity type is
+  `catalog_import` and its entity the payload's account;
+- any other `op`: `ValueError`, a bug (the job fails `INTERNAL_ERROR`, never retried). A later
+  step adds a route here, never a second body.
 """
 
 from __future__ import annotations
@@ -17,9 +20,11 @@ from typing import Final
 
 from app.services.bulk_draft.driver import run_draft
 from app.services.imports.runner import run_import
+from app.workers.catalog_import import run_catalog_import
 from app.workers.registry import JobContext, Outcome
 
 DRAFT_OP: Final = "import_draft"
+CATALOG_IMPORT_OP: Final = "catalog_import"
 
 
 async def run_bulk_import_job(ctx: JobContext) -> Outcome:
@@ -28,4 +33,6 @@ async def run_bulk_import_job(ctx: JobContext) -> Outcome:
         return await run_import(ctx)
     if op == DRAFT_OP:
         return await run_draft(ctx)
+    if op == CATALOG_IMPORT_OP:
+        return await run_catalog_import(ctx)
     raise ValueError("unknown bulk_import op")

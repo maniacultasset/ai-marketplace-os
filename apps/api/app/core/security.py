@@ -64,8 +64,10 @@ def issue_claims(
     amr: list[AuthMethod] | None = None,
     mfa_at: int | None = None,
     sid: uuid.UUID | None = None,
+    jti: str | None = None,
 ) -> JWTClaims:
-    """Fresh claims with the configured issuer, audience and lifetime for `typ`."""
+    """Fresh claims with the configured issuer, audience and lifetime for `typ`; `jti` is a
+    fresh UUID unless the caller names one."""
     settings = get_settings()
     now = int(time.time())
     ttl = (
@@ -79,7 +81,7 @@ def issue_claims(
         roles=[role],
         email=email,
         typ=typ,
-        jti=new_jti(),
+        jti=jti or new_jti(),
         iss=settings.jwt_issuer,
         aud=settings.jwt_audience,
         iat=now,

@@ -27,6 +27,13 @@ CANON.md:113: the backend is the only writer of listing versions, `validation_ru
    one was saved, with the job's `run_reason` and `run_scope` (0033, client feedback 14);
 6. the move, with the job as actor.
 
+v2-5 W2-A (review gap A): on an adopted listing the move and the three issue syncs of steps 3b
+and 4 read the reports through `adopted_checks` (only what its PATCH would send blocks or opens
+a row, `adopted_move`; no `vision_model` sync, as its photos are never sent), unless the plan's
+`firm_block` keeps a `blocked` move. The runs keep the whole report. Published text the generation left out is
+kept in the saved version (`adopted_generated`): the PATCH cannot remove it, and the approve
+refuses a version that removes it.
+
 SI3: when the plan carries a photo decision, `apply_photo_decision` runs first, right after the
 listing lock (`services/photo_facts_store.py`: the product lock, the superseded check, the guarded
 photo writes and questions, their audit rows, the re-read). The version-linked re-check then
@@ -135,6 +142,9 @@ class PersistPlan:
     # v2-5 (PLAN D23): a health fix built on the published version while a rejected fix's
     # version is current names its base as the parent (None: the old current version)
     parent_version_id: uuid.UUID | None = None
+    # v2-5 W2-A: a `blocked` move no adopted scope relaxes (a fix whose deterministic re-check
+    # failed at apply time, `health_fix_job`)
+    firm_block: bool = False
 
 
 def _run(
@@ -297,6 +307,15 @@ def make_persist(plan: PersistPlan) -> Any:
             raise ValueError("a generation job needs the human who triggered it")
         number = await uow.listing_versions.next_version(listing.id)
         regeneration = await uow.review_decisions.has_regenerate_for_job(plan.job_id)
+        # v2-5 W2-A (review gap A): an adopted listing is judged by what its PATCH would send
+        # (`adopted_checks`, imported here to break an import cycle): a seller fact it never
+        # sends (MRP, price, colour) opens no row, no question and no publish-gate block, and
+        # its photos are not checked. The runs keep the whole report. Published text the
+        # generation left out (search terms, an imported attribute) is kept in the version, as
+        # the PATCH cannot remove it and the approve refuses a removal.
+        from app.services.adopted_checks import adopted_generated, adopted_move, adopted_view
+
+        generated, scope = await adopted_generated(uow, listing, plan.listing)
         # SI9 B4 (CP-D2): the marketplace check on the content before the insert, so the
         # version's status stamp is the move's
         adapter = await adapter_check(
@@ -305,17 +324,23 @@ def make_persist(plan: PersistPlan) -> Any:
             version=SourceVersion(
                 plan.version_id,
                 number,
-                plan.listing.model_dump(mode="json"),
+                generated.model_dump(mode="json"),
                 plan.pins.template_id,
             ),
         )
-        move = escalate(plan.move, adapter)
+        rules_issues, market, base = plan.recheck, adapter, plan.move
+        if scope is not None:
+            if not plan.firm_block:
+                base = adopted_move(plan.move, plan.recheck, adapter, scope)
+            rules_issues = None if plan.recheck is None else adopted_view(plan.recheck, scope)
+            market = None if adapter is None else adopted_view(adapter, scope)
+        move = escalate(base, market)
         if plan.result is not None and move is not plan.move:
             plan.result["status"] = move.to
         # client feedback 11: `used_in` of each keyword reason on the copy this version stores,
         # for every generation version (the auto-fix job's trim included), terms no longer
         # listed dropped
-        content = refresh_keyword_reasons(plan.listing).model_copy(
+        content = refresh_keyword_reasons(generated).model_copy(
             update={
                 "version": number,
                 "status": ListingStatus(move.to),
@@ -359,20 +384,20 @@ def make_persist(plan: PersistPlan) -> Any:
                 critical_keys=critical,
                 cause="regenerate" if regeneration else "generate",
             )
-        if recheck is not None and plan.recheck is not None:
+        if recheck is not None and rules_issues is not None:
             # S19 T18 (CP-D2): only the version-linked re-check feeds the issue inbox
             await sync_issues(
                 uow,
                 listing,
                 "rules_engine",
-                plan.recheck,
+                rules_issues,
                 run_id=recheck.id,
                 cause="regenerate" if regeneration else "generate",
                 version_id=version.id,
                 job_id=plan.job_id,
                 critical_keys=critical,
             )
-        if recheck is not None:
+        if recheck is not None and scope is None:
             # SI4 A14 (CP-D1): the stored image findings, full scope on `vision_model`
             stored = {r.image_id: r for r in plan.image_reports_stored}
             await sync_issues(
@@ -388,20 +413,20 @@ def make_persist(plan: PersistPlan) -> Any:
                 job_id=plan.job_id,
                 critical_keys=critical,
             )
-        if adapter is not None:
+        if market is not None:
             # SI9 B4 (D6): the check's items under `schema`, full scope
             await sync_issues(
                 uow,
                 listing,
                 "schema",
-                adapter,
+                market,
                 run_id=None,
                 cause="regenerate" if regeneration else "generate",
                 version_id=version.id,
                 job_id=plan.job_id,
                 critical_keys=critical,
             )
-        move = await _ask(uow, listing, plan, move, plan.listing, critical)
+        move = await _ask(uow, listing, plan, move, generated, critical)
         await _insert_records(uow, plan, version.id)
         moved = await uow.listings.move(
             listing,

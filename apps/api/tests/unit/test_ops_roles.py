@@ -138,10 +138,17 @@ Q7: dict[str, str] = {
     "listing_health_scans_fix": "listing:regenerate",
     "listing_health_snapshots_list": "tenant:read",
     "listing_health_snapshots_adopt": "product:import",
+    "listing_health_catalog_imports_create": "product:import",  # v2-1 Week 2
     "listing_health_fixes_get": "tenant:read",
     "listing_health_fixes_list": "tenant:read",
     "listing_health_fix_history": "tenant:read",  # Week 1 v1.1 (M5-02)
     "listing_health_listing_fix_history": "tenant:read",
+    # v2-4 PR-3: any active member reads and acknowledges (design 9 Q4 default)
+    "monitoring_alerts_list": "tenant:read",
+    "monitoring_alerts_get": "tenant:read",
+    "monitoring_alerts_acknowledge": "tenant:read",
+    "monitoring_listing_timeline": "tenant:read",
+    "listing_health_fixes_create": "listing:regenerate",  # v2-5 W2-C (CD16)
     "imports_sheet_read": "product:import",  # v2-2
     "imports_draft": "listing:generate",  # v2-2
     "listings_generate_batch": "listing:generate",  # v2-2
@@ -149,6 +156,8 @@ Q7: dict[str, str] = {
     "batches_failed_items": "tenant:read",  # Week 1 item 5
     "batches_failed_items_csv": "tenant:read",  # Week 1 item 5
     "batches_retry_failed": "listing:generate",  # Week 1 item 5: it sends paid generations
+    "keywords_listing_get": "tenant:read",  # v2-6
+    "keywords_listing_apply": "listing:edit",  # v2-6
     "members_list": "team:manage",
     "members_patch": "team:manage",
     # ADR-0019: the public sign-up and the platform admin's queue (no role in the matrix)

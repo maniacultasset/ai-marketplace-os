@@ -26,8 +26,9 @@ def _report() -> dict[str, Any]:
 
 
 def stub_scan(scan_id: str) -> dict[str, Any]:
-    """The `HealthScanOut` body of the fixture scan, under `scan_id`; no `agent_runs`."""
-    report = {k: v for k, v in _report().items() if k != "agent_runs"}
+    """The `HealthScanOut` body of the fixture scan, under `scan_id`; no `agent_runs` and no
+    `keywords` (the scan read hides both, v2-6)."""
+    report = {k: v for k, v in _report().items() if k not in {"agent_runs", "keywords"}}
     ref = report["listing_ref"]
     return {
         "id": scan_id,

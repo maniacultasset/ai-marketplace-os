@@ -1,0 +1,584 @@
+{
+  "gates": {
+    "adapter": {
+      "code": "VALIDATION_FAILED",
+      "fields": [
+        "attributes.color",
+        "content.title",
+        "listing"
+      ]
+    },
+    "image": {
+      "code": "IMAGE_NON_COMPLIANT",
+      "fields": [
+        "images[0]",
+        "images[1]",
+        "listing"
+      ]
+    },
+    "preview": {
+      "code": "VALIDATION_FAILED",
+      "fields": [
+        "attributes.color",
+        "content.title"
+      ]
+    }
+  },
+  "publish": {
+    "field_retry": {
+      "operation": "patch",
+      "per_sku": {
+        "PIN-SKU-1": [
+          "content.title"
+        ]
+      },
+      "requests": [
+        {
+          "body": {
+            "patches": [
+              {
+                "op": "replace",
+                "path": "/attributes/item_name",
+                "value": [
+                  {
+                    "language_tag": "en_IN",
+                    "marketplace_id": "A21TJRUUN4KGV",
+                    "value": "Fabrica Organic Cotton Kurta Set for Women | Indigo | Handloom Weave"
+                  }
+                ]
+              }
+            ],
+            "productType": "KURTA"
+          },
+          "method": "PATCH",
+          "sku": "PIN-SKU-1"
+        }
+      ],
+      "status": "published"
+    },
+    "first_publish": {
+      "operation": "create",
+      "per_sku": null,
+      "requests": [
+        {
+          "body": {
+            "attributes": {
+              "age_range_description": [
+                {
+                  "language_tag": "en_IN",
+                  "marketplace_id": "A21TJRUUN4KGV",
+                  "value": "Adult"
+                }
+              ],
+              "brand": [
+                {
+                  "language_tag": "en_IN",
+                  "marketplace_id": "A21TJRUUN4KGV",
+                  "value": "Test Brand"
+                }
+              ],
+              "bullet_point": [
+                {
+                  "language_tag": "en_IN",
+                  "marketplace_id": "A21TJRUUN4KGV",
+                  "value": "Crafted from organic cotton for breathable comfort"
+                },
+                {
+                  "language_tag": "en_IN",
+                  "marketplace_id": "A21TJRUUN4KGV",
+                  "value": "Traditional handloom weave with a contemporary relaxed silhouette"
+                },
+                {
+                  "language_tag": "en_IN",
+                  "marketplace_id": "A21TJRUUN4KGV",
+                  "value": "Set includes full-length kurta and matching palazzo with elasticated waist"
+                },
+                {
+                  "language_tag": "en_IN",
+                  "marketplace_id": "A21TJRUUN4KGV",
+                  "value": "Machine washable at 30 degrees C - retains colour wash after wash"
+                },
+                {
+                  "language_tag": "en_IN",
+                  "marketplace_id": "A21TJRUUN4KGV",
+                  "value": "Available in sizes XS through XXL with a detailed size guide"
+                }
+              ],
+              "color": [
+                {
+                  "language_tag": "en_IN",
+                  "marketplace_id": "A21TJRUUN4KGV",
+                  "value": "Navy"
+                }
+              ],
+              "condition_type": [
+                {
+                  "marketplace_id": "A21TJRUUN4KGV",
+                  "value": "new_new"
+                }
+              ],
+              "country_of_origin": [
+                {
+                  "language_tag": "en_IN",
+                  "marketplace_id": "A21TJRUUN4KGV",
+                  "value": "IN"
+                }
+              ],
+              "department": [
+                {
+                  "language_tag": "en_IN",
+                  "marketplace_id": "A21TJRUUN4KGV",
+                  "value": "Women"
+                }
+              ],
+              "externally_assigned_product_identifier": [
+                {
+                  "marketplace_id": "A21TJRUUN4KGV",
+                  "type": "ean",
+                  "value": "4006381333931"
+                }
+              ],
+              "fabric_type": [
+                {
+                  "language_tag": "en_IN",
+                  "marketplace_id": "A21TJRUUN4KGV",
+                  "value": "100% Cotton"
+                }
+              ],
+              "fit_type": [
+                {
+                  "language_tag": "en_IN",
+                  "marketplace_id": "A21TJRUUN4KGV",
+                  "value": "Relaxed"
+                }
+              ],
+              "generic_keyword": [
+                {
+                  "language_tag": "en_IN",
+                  "marketplace_id": "A21TJRUUN4KGV",
+                  "value": "organic cotton kurta ethnic wear women block print suit cotton kurta set indigo kurta artisan ethnic"
+                }
+              ],
+              "item_name": [
+                {
+                  "language_tag": "en_IN",
+                  "marketplace_id": "A21TJRUUN4KGV",
+                  "value": "Fabrica Organic Cotton Kurta Set for Women | Indigo | Handloom Weave"
+                }
+              ],
+              "main_product_image_locator": [
+                {
+                  "marketplace_id": "A21TJRUUN4KGV",
+                  "media_location": "https://images.example.test/1f0b7c22-9d41-4a3e-b0f5-6c2a11e8d900.jpg"
+                }
+              ],
+              "manufacturer": [
+                {
+                  "language_tag": "en_IN",
+                  "marketplace_id": "A21TJRUUN4KGV",
+                  "value": "Test Mills Pvt Ltd"
+                }
+              ],
+              "manufacturer_contact_information": [
+                {
+                  "language_tag": "en_IN",
+                  "marketplace_id": "A21TJRUUN4KGV",
+                  "value": "Test Mills Pvt Ltd, 1 Mill Road, Surat, GJ, 395003, IN"
+                }
+              ],
+              "material": [
+                {
+                  "language_tag": "en_IN",
+                  "marketplace_id": "A21TJRUUN4KGV",
+                  "value": "Cotton"
+                }
+              ],
+              "model_number": [
+                {
+                  "marketplace_id": "A21TJRUUN4KGV",
+                  "value": "PIN-SKU-1"
+                }
+              ],
+              "other_product_image_locator_1": [
+                {
+                  "marketplace_id": "A21TJRUUN4KGV",
+                  "media_location": "https://images.example.test/2a9e5d61-4c72-4b88-91aa-7d3f20c4e511.jpg"
+                }
+              ],
+              "part_number": [
+                {
+                  "marketplace_id": "A21TJRUUN4KGV",
+                  "value": "PIN-SKU-1"
+                }
+              ],
+              "product_description": [
+                {
+                  "language_tag": "en_IN",
+                  "marketplace_id": "A21TJRUUN4KGV",
+                  "value": "Elevate your ethnic wardrobe with the Fabrica Organic Cotton Kurta Set."
+                }
+              ],
+              "purchasable_offer": [
+                {
+                  "currency": "INR",
+                  "marketplace_id": "A21TJRUUN4KGV",
+                  "maximum_retail_price": [
+                    {
+                      "schedule": [
+                        {
+                          "value_with_tax": 999.0
+                        }
+                      ]
+                    }
+                  ],
+                  "our_price": [
+                    {
+                      "schedule": [
+                        {
+                          "value_with_tax": 499.0
+                        }
+                      ]
+                    }
+                  ]
+                }
+              ],
+              "size": [
+                {
+                  "language_tag": "en_IN",
+                  "marketplace_id": "A21TJRUUN4KGV",
+                  "value": "M"
+                }
+              ],
+              "sleeve_length_description": [
+                {
+                  "language_tag": "en_IN",
+                  "marketplace_id": "A21TJRUUN4KGV",
+                  "value": "Three-Quarter Sleeve"
+                }
+              ],
+              "style": [
+                {
+                  "language_tag": "en_IN",
+                  "marketplace_id": "A21TJRUUN4KGV",
+                  "value": "Straight"
+                }
+              ],
+              "target_gender": [
+                {
+                  "marketplace_id": "A21TJRUUN4KGV",
+                  "value": "female"
+                }
+              ]
+            },
+            "productType": "KURTA",
+            "requirements": "LISTING"
+          },
+          "method": "PUT",
+          "sku": "PIN-SKU-1"
+        }
+      ],
+      "status": "published"
+    },
+    "next_version": {
+      "operation": "update",
+      "per_sku": null,
+      "requests": [
+        {
+          "body": {
+            "patches": [
+              {
+                "op": "replace",
+                "path": "/attributes/age_range_description",
+                "value": [
+                  {
+                    "language_tag": "en_IN",
+                    "marketplace_id": "A21TJRUUN4KGV",
+                    "value": "Adult"
+                  }
+                ]
+              },
+              {
+                "op": "replace",
+                "path": "/attributes/brand",
+                "value": [
+                  {
+                    "language_tag": "en_IN",
+                    "marketplace_id": "A21TJRUUN4KGV",
+                    "value": "Test Brand"
+                  }
+                ]
+              },
+              {
+                "op": "replace",
+                "path": "/attributes/bullet_point",
+                "value": [
+                  {
+                    "language_tag": "en_IN",
+                    "marketplace_id": "A21TJRUUN4KGV",
+                    "value": "Crafted from organic cotton for breathable comfort"
+                  },
+                  {
+                    "language_tag": "en_IN",
+                    "marketplace_id": "A21TJRUUN4KGV",
+                    "value": "Traditional handloom weave with a contemporary relaxed silhouette"
+                  },
+                  {
+                    "language_tag": "en_IN",
+                    "marketplace_id": "A21TJRUUN4KGV",
+                    "value": "Set includes full-length kurta and matching palazzo with elasticated waist"
+                  },
+                  {
+                    "language_tag": "en_IN",
+                    "marketplace_id": "A21TJRUUN4KGV",
+                    "value": "Machine washable at 30 degrees C - retains colour wash after wash"
+                  },
+                  {
+                    "language_tag": "en_IN",
+                    "marketplace_id": "A21TJRUUN4KGV",
+                    "value": "Available in sizes XS through XXL with a detailed size guide"
+                  }
+                ]
+              },
+              {
+                "op": "replace",
+                "path": "/attributes/color",
+                "value": [
+                  {
+                    "language_tag": "en_IN",
+                    "marketplace_id": "A21TJRUUN4KGV",
+                    "value": "Navy"
+                  }
+                ]
+              },
+              {
+                "op": "replace",
+                "path": "/attributes/country_of_origin",
+                "value": [
+                  {
+                    "language_tag": "en_IN",
+                    "marketplace_id": "A21TJRUUN4KGV",
+                    "value": "IN"
+                  }
+                ]
+              },
+              {
+                "op": "replace",
+                "path": "/attributes/department",
+                "value": [
+                  {
+                    "language_tag": "en_IN",
+                    "marketplace_id": "A21TJRUUN4KGV",
+                    "value": "Women"
+                  }
+                ]
+              },
+              {
+                "op": "replace",
+                "path": "/attributes/fabric_type",
+                "value": [
+                  {
+                    "language_tag": "en_IN",
+                    "marketplace_id": "A21TJRUUN4KGV",
+                    "value": "100% Cotton"
+                  }
+                ]
+              },
+              {
+                "op": "replace",
+                "path": "/attributes/fit_type",
+                "value": [
+                  {
+                    "language_tag": "en_IN",
+                    "marketplace_id": "A21TJRUUN4KGV",
+                    "value": "Relaxed"
+                  }
+                ]
+              },
+              {
+                "op": "replace",
+                "path": "/attributes/generic_keyword",
+                "value": [
+                  {
+                    "language_tag": "en_IN",
+                    "marketplace_id": "A21TJRUUN4KGV",
+                    "value": "organic cotton kurta ethnic wear women block print suit cotton kurta set indigo kurta artisan ethnic"
+                  }
+                ]
+              },
+              {
+                "op": "replace",
+                "path": "/attributes/item_name",
+                "value": [
+                  {
+                    "language_tag": "en_IN",
+                    "marketplace_id": "A21TJRUUN4KGV",
+                    "value": "Fabrica Organic Cotton Kurta Set for Women | Indigo | Handloom Weave"
+                  }
+                ]
+              },
+              {
+                "op": "replace",
+                "path": "/attributes/main_product_image_locator",
+                "value": [
+                  {
+                    "marketplace_id": "A21TJRUUN4KGV",
+                    "media_location": "https://images.example.test/1f0b7c22-9d41-4a3e-b0f5-6c2a11e8d900.jpg"
+                  }
+                ]
+              },
+              {
+                "op": "replace",
+                "path": "/attributes/manufacturer",
+                "value": [
+                  {
+                    "language_tag": "en_IN",
+                    "marketplace_id": "A21TJRUUN4KGV",
+                    "value": "Test Mills Pvt Ltd"
+                  }
+                ]
+              },
+              {
+                "op": "replace",
+                "path": "/attributes/manufacturer_contact_information",
+                "value": [
+                  {
+                    "language_tag": "en_IN",
+                    "marketplace_id": "A21TJRUUN4KGV",
+                    "value": "Test Mills Pvt Ltd, 1 Mill Road, Surat, GJ, 395003, IN"
+                  }
+                ]
+              },
+              {
+                "op": "replace",
+                "path": "/attributes/material",
+                "value": [
+                  {
+                    "language_tag": "en_IN",
+                    "marketplace_id": "A21TJRUUN4KGV",
+                    "value": "Cotton"
+                  }
+                ]
+              },
+              {
+                "op": "replace",
+                "path": "/attributes/model_number",
+                "value": [
+                  {
+                    "marketplace_id": "A21TJRUUN4KGV",
+                    "value": "PIN-SKU-1"
+                  }
+                ]
+              },
+              {
+                "op": "replace",
+                "path": "/attributes/other_product_image_locator_1",
+                "value": [
+                  {
+                    "marketplace_id": "A21TJRUUN4KGV",
+                    "media_location": "https://images.example.test/2a9e5d61-4c72-4b88-91aa-7d3f20c4e511.jpg"
+                  }
+                ]
+              },
+              {
+                "op": "replace",
+                "path": "/attributes/part_number",
+                "value": [
+                  {
+                    "marketplace_id": "A21TJRUUN4KGV",
+                    "value": "PIN-SKU-1"
+                  }
+                ]
+              },
+              {
+                "op": "replace",
+                "path": "/attributes/product_description",
+                "value": [
+                  {
+                    "language_tag": "en_IN",
+                    "marketplace_id": "A21TJRUUN4KGV",
+                    "value": "Elevate your ethnic wardrobe with the Fabrica Organic Cotton Kurta Set."
+                  }
+                ]
+              },
+              {
+                "op": "replace",
+                "path": "/attributes/purchasable_offer",
+                "value": [
+                  {
+                    "currency": "INR",
+                    "marketplace_id": "A21TJRUUN4KGV",
+                    "maximum_retail_price": [
+                      {
+                        "schedule": [
+                          {
+                            "value_with_tax": 999.0
+                          }
+                        ]
+                      }
+                    ],
+                    "our_price": [
+                      {
+                        "schedule": [
+                          {
+                            "value_with_tax": 499.0
+                          }
+                        ]
+                      }
+                    ]
+                  }
+                ]
+              },
+              {
+                "op": "replace",
+                "path": "/attributes/size",
+                "value": [
+                  {
+                    "language_tag": "en_IN",
+                    "marketplace_id": "A21TJRUUN4KGV",
+                    "value": "M"
+                  }
+                ]
+              },
+              {
+                "op": "replace",
+                "path": "/attributes/sleeve_length_description",
+                "value": [
+                  {
+                    "language_tag": "en_IN",
+                    "marketplace_id": "A21TJRUUN4KGV",
+                    "value": "Three-Quarter Sleeve"
+                  }
+                ]
+              },
+              {
+                "op": "replace",
+                "path": "/attributes/style",
+                "value": [
+                  {
+                    "language_tag": "en_IN",
+                    "marketplace_id": "A21TJRUUN4KGV",
+                    "value": "Straight"
+                  }
+                ]
+              },
+              {
+                "op": "replace",
+                "path": "/attributes/target_gender",
+                "value": [
+                  {
+                    "marketplace_id": "A21TJRUUN4KGV",
+                    "value": "female"
+                  }
+                ]
+              }
+            ],
+            "productType": "KURTA"
+          },
+          "method": "PATCH",
+          "sku": "PIN-SKU-1"
+        }
+      ],
+      "status": "published"
+    }
+  }
+}

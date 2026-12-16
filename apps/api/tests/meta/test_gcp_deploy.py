@@ -974,6 +974,34 @@ def test_env_files_carry_the_maintenance_keys(repo_root: Path, env_name: str) ->
     assert values["MAINT_SCHEDULE"] == '"0 3 * * *"'
 
 
+@pytest.mark.parametrize("env_name", ["staging", "prod"])
+def test_env_files_keep_the_listing_health_prune_off(repo_root: Path, env_name: str) -> None:
+    """Readiness Q7: the listing-health retention prune is committed off in staging and prod."""
+    assert _env_values(repo_root, env_name)["LISTING_HEALTH_PRUNE_ENABLED"] == "false"
+
+
+def test_listing_health_prune_switch_reaches_the_maintenance_job_only(
+    toolkit: Path, tmp_path: Path
+) -> None:
+    """LISTING_HEALTH_PRUNE_ENABLED is off unless the env file turns it on, reaches the
+    maintenance job (shell role) and never the api or the worker, and a bad value stops the
+    deploy."""
+    _set_env(toolkit, "prod", WORKER_ENABLED="true", PIPELINE_REF=PIPELINE_SHA)
+    out = _run(toolkit, tmp_path, "prod", "deploy", "--dry-run", "--sha", SHA).stdout
+    maint = yaml.safe_load(_blocks(out, "env file")[-1])
+    assert maint["APP_ROLE"] == "shell"
+    assert maint["LISTING_HEALTH_PRUNE_ENABLED"] == "false"
+    assert "LISTING_HEALTH_PRUNE_ENABLED" not in _api_env(out)
+    assert "LISTING_HEALTH_PRUNE_ENABLED" not in _worker_container(out)[0]
+    _set_env(toolkit, "prod", LISTING_HEALTH_PRUNE_ENABLED="true")
+    out = _run(toolkit, tmp_path, "prod", "deploy", "--dry-run", "--sha", SHA).stdout
+    assert yaml.safe_load(_blocks(out, "env file")[-1])["LISTING_HEALTH_PRUNE_ENABLED"] == "true"
+    _set_env(toolkit, "prod", LISTING_HEALTH_PRUNE_ENABLED="on")
+    result = _run(toolkit, tmp_path, "prod", "deploy", "--dry-run", "--sha", SHA)
+    assert result.returncode != 0
+    assert "LISTING_HEALTH_PRUNE_ENABLED must be true or false" in result.stderr
+
+
 # ---- the setup guard: a release refuses before the build when `setup` predates the job ----
 
 FAKE_GCLOUD_OLD_SETUP = """#!/bin/sh
@@ -3241,7 +3269,17 @@ def test_prod_bc_release_switches_reach_their_roles(toolkit: Path, tmp_path: Pat
 # ---- V2 (v2-0 M1-02): the V2 switches and their pilot scope ----
 
 # Every V2 switch, off in staging and prod (`false`), and the roles it reaches.
-V2_OFF = {"LISTING_HEALTH_ENABLED": ("api", "worker")}
+V2_OFF = {
+    "LISTING_HEALTH_ENABLED": ("api", "worker"),
+    # Weeks 2-4, registered ahead of their steps (v2-1, v2-4, v2-5, v2-6, v2-7 twice, v2-8)
+    "CATALOG_IMPORT_ENABLED": ("api", "worker"),
+    "MONITORING_ENABLED": ("api", "worker"),
+    "LISTING_HEALTH_ADOPT_ENABLED": ("api", "worker"),
+    "KEYWORDS_ENABLED": ("api", "worker"),
+    "NEW_CATEGORIES_ENABLED": ("api", "worker"),
+    "CATEGORY_REQUESTS_ENABLED": ("api", "worker"),
+    "AI_SPEND_VIEW_ENABLED": ("api", "worker"),
+}
 # The V2 switches prod.env commits as `pilot` (empty in v2-0: no switch is on in prod).
 V2_PROD_PILOT: dict[str, tuple[str, ...]] = {}
 # The V2 switches prod.env commits as `true` (on for every tenant), each with the owner's OK:
@@ -3320,16 +3358,28 @@ def test_v2_pilot_ids_pinned(repo_root: Path) -> None:
 
 
 @pytest.mark.parametrize("value", ["false", "on", "pilot", "", "TRUE"])
-def test_v2_switch_check_refuses_prod_on(repo_root: Path, value: str) -> None:
+@pytest.mark.parametrize("name", sorted(V2_PROD_ON))
+def test_v2_switch_check_refuses_prod_on(repo_root: Path, name: str, value: str) -> None:
     """Guard-must-fail: a V2_PROD_ON switch at anything but `true` (`false`, `on`, an un-pinned
     `pilot`, blank, `TRUE`) is refused."""
     staging = _env_values(repo_root, "staging")
-    prod = {**_env_values(repo_root, "prod"), "LISTING_HEALTH_ENABLED": value}
+    prod = {**_env_values(repo_root, "prod"), name: value}
     assert _v2_switch_problems(staging, prod) != []
 
 
-def test_v2_switch_check_refuses_staging_on(repo_root: Path) -> None:
-    staging = {**_env_values(repo_root, "staging"), "LISTING_HEALTH_ENABLED": "pilot"}
+@pytest.mark.parametrize("value", ["true", "on", "pilot", "", "TRUE"])
+@pytest.mark.parametrize("name", sorted(set(V2_OFF) - V2_PROD_ON))
+def test_v2_switch_check_refuses_prod_off_switch_on(repo_root: Path, name: str, value: str) -> None:
+    """Guard-must-fail: a switch outside V2_PROD_ON at `true`, `on`, an un-pinned `pilot`, blank
+    or `TRUE` in prod is refused."""
+    staging = _env_values(repo_root, "staging")
+    prod = {**_env_values(repo_root, "prod"), name: value}
+    assert _v2_switch_problems(staging, prod) != []
+
+
+@pytest.mark.parametrize("name", list(V2_OFF))
+def test_v2_switch_check_refuses_staging_on(repo_root: Path, name: str) -> None:
+    staging = {**_env_values(repo_root, "staging"), name: "pilot"}
     assert _v2_switch_problems(staging, _env_values(repo_root, "prod")) != []
     staging = {**_env_values(repo_root, "staging"), "V2_PILOT_TENANT_IDS": V2_TENANT_A}
     assert _v2_switch_problems(staging, _env_values(repo_root, "prod")) != []
@@ -3395,12 +3445,16 @@ def test_v2_switches_forwarded(toolkit: Path, tmp_path: Path, env_name: str) -> 
         assert env["V2_PILOT_TENANT_IDS"] == ""
 
 
-def test_v2_pilot_values_reach_both_roles(toolkit: Path, tmp_path: Path) -> None:
+@pytest.mark.parametrize("name", list(V2_OFF))
+def test_v2_pilot_values_reach_both_roles(toolkit: Path, tmp_path: Path, name: str) -> None:
     ids = f"{V2_TENANT_A},{V2_TENANT_B}"
-    _set_env(toolkit, "staging", LISTING_HEALTH_ENABLED="pilot", V2_PILOT_TENANT_IDS=ids)
+    _set_env(toolkit, "staging", **{name: "pilot"}, V2_PILOT_TENANT_IDS=ids)
     out = _run(toolkit, tmp_path, "staging", "deploy", "--dry-run", "--sha", SHA).stdout
     for env in (_api_env(out), _worker_container(out)[0]):
-        assert env["LISTING_HEALTH_ENABLED"] == "pilot"
+        assert env[name] == "pilot"
+        assert {other: env[other] for other in V2_OFF if other != name} == dict.fromkeys(
+            set(V2_OFF) - {name}, "false"
+        )
         assert env["V2_PILOT_TENANT_IDS"] == ids
 
 
@@ -3409,6 +3463,9 @@ def test_v2_pilot_values_reach_both_roles(toolkit: Path, tmp_path: Path) -> None
     [
         ({"LISTING_HEALTH_ENABLED": "on"}, "LISTING_HEALTH_ENABLED must be true, false or pilot"),
         ({"LISTING_HEALTH_ENABLED": "yes"}, "LISTING_HEALTH_ENABLED must be true, false or pilot"),
+        ({"MONITORING_ENABLED": "on"}, "MONITORING_ENABLED must be true, false or pilot"),
+        ({"AI_SPEND_VIEW_ENABLED": "off"}, "AI_SPEND_VIEW_ENABLED must be true, false or pilot"),
+        ({"CATALOG_IMPORT_ENABLED": "yes"}, "CATALOG_IMPORT_ENABLED must be true, false or pilot"),
         ({"V2_PILOT_TENANT_IDS": "test"}, "V2_PILOT_TENANT_IDS must be"),
         # quoted: the env file is sourced by bash
         ({"V2_PILOT_TENANT_IDS": f'"{V2_TENANT_A};{V2_TENANT_B}"'}, "V2_PILOT_TENANT_IDS must be"),
@@ -3521,6 +3578,385 @@ def test_prod_pipeline_ref_comment_names_the_freeze(repo_root: Path) -> None:
     assert any("V2_ENGINE_GATE_PASSED" in line for line in above)
 
 
+# ---- V2 Week 2 (design 0047 6.1): the monitor inert-rule deploy guard ----
+
+INERT_SHA = "0123456789abcdef0123456789abcdef01234567"
+# The released backend shas that carry the inert monitor rule: equal to deploy.sh's
+# MONITORING_INERT_RELEASES, so adding one takes an edit in both places (with the release evidence);
+# test_every_listed_inert_release_carries_the_rule then checks the rule at each listed sha.
+MONITORING_INERT_RELEASES: tuple[str, ...] = ()
+
+
+def _inert_releases(repo_root: Path) -> list[str]:
+    text = (repo_root / DEPLOY / "deploy.sh").read_text(encoding="utf-8")
+    found = re.search(r"^MONITORING_INERT_RELEASES=\(([^)]*)\)", text, re.MULTILINE)
+    assert found, "deploy.sh has no MONITORING_INERT_RELEASES=(...) array"
+    return found.group(1).split()
+
+
+def test_monitoring_inert_guard_as_committed(repo_root: Path) -> None:
+    """No release carries the inert rule yet, so prod keeps MONITORING_ENABLED false and records
+    no rollback target; each listed sha is a full 40-hex sha."""
+    prod = _env_values(repo_root, "prod")
+    releases = _inert_releases(repo_root)
+    assert all(re.fullmatch(r"[0-9a-f]{40}", sha) for sha in releases)
+    assert tuple(releases) == MONITORING_INERT_RELEASES
+    if prod["MONITORING_ENABLED"] != "false":
+        assert prod["MONITORING_ROLLBACK_SHA"] in releases
+    assert prod["MONITORING_ROLLBACK_SHA"] == "" or prod["MONITORING_ROLLBACK_SHA"] in releases
+
+
+@pytest.mark.parametrize("value", ["true", "pilot"])
+@pytest.mark.parametrize("rollback", ["", INERT_SHA])
+def test_monitoring_refused_in_prod_without_an_inert_rollback(
+    toolkit: Path, tmp_path: Path, value: str, rollback: str
+) -> None:
+    """Guard-must-fail: prod MONITORING_ENABLED on or pilot while the recorded rollback target is
+    blank or not a released sha with the inert rule stops before any revision."""
+    _set_env(
+        toolkit,
+        "prod",
+        WORKER_ENABLED="true",
+        PIPELINE_REF=PIPELINE_SHA,
+        MONITORING_ENABLED=value,
+        MONITORING_ROLLBACK_SHA=rollback,
+        V2_PILOT_TENANT_IDS=V2_TENANT_A if value == "pilot" else "",
+    )
+    result = _run(toolkit, tmp_path, "prod", "deploy", "--dry-run", "--sha", SHA)
+    assert result.returncode != 0
+    assert "needs MONITORING_ROLLBACK_SHA set to a released sha with the inert monitor rule" in (
+        result.stderr
+    )
+    assert "run deploy" not in result.stdout
+
+
+def test_monitoring_allowed_in_prod_with_an_inert_rollback(toolkit: Path, tmp_path: Path) -> None:
+    """The guard passes once the rollback target is a listed release (the list edited here the
+    way the flip PR would)."""
+    script = toolkit / "deploy.sh"
+    text = script.read_text(encoding="utf-8")
+    script.write_text(
+        text.replace("MONITORING_INERT_RELEASES=()", f"MONITORING_INERT_RELEASES=({INERT_SHA})"),
+        encoding="utf-8",
+    )
+    _set_env(
+        toolkit,
+        "prod",
+        WORKER_ENABLED="true",
+        PIPELINE_REF=PIPELINE_SHA,
+        MONITORING_ENABLED="true",
+        MONITORING_ROLLBACK_SHA=INERT_SHA,
+    )
+    out = _run(toolkit, tmp_path, "prod", "deploy", "--dry-run", "--sha", SHA).stdout
+    for env in (_api_env(out), _worker_container(out)[0]):
+        assert env["MONITORING_ENABLED"] == "true"
+        assert "MONITORING_ROLLBACK_SHA" not in env
+
+
+def _with_inert_release(toolkit: Path) -> None:
+    script = toolkit / "deploy.sh"
+    text = script.read_text(encoding="utf-8")
+    assert "MONITORING_INERT_RELEASES=()" in text
+    script.write_text(
+        text.replace("MONITORING_INERT_RELEASES=()", f"MONITORING_INERT_RELEASES=({INERT_SHA})"),
+        encoding="utf-8",
+    )
+
+
+@pytest.mark.parametrize(
+    "rollback",
+    ["", "fedcba9876543210fedcba9876543210fedcba98", INERT_SHA[:12], INERT_SHA + "0"],
+)
+def test_monitoring_refused_with_a_listed_release_but_another_rollback(
+    toolkit: Path, tmp_path: Path, rollback: str
+) -> None:
+    """Guard-must-fail with a non-empty list: a blank rollback target, another full sha, a
+    prefix of the listed sha or a longer string is refused; only an exact match passes."""
+    _with_inert_release(toolkit)
+    _set_env(
+        toolkit,
+        "prod",
+        WORKER_ENABLED="true",
+        PIPELINE_REF=PIPELINE_SHA,
+        MONITORING_ENABLED="true",
+        MONITORING_ROLLBACK_SHA=rollback,
+    )
+    result = _run(toolkit, tmp_path, "prod", "deploy", "--dry-run", "--sha", SHA)
+    assert result.returncode != 0
+    assert "needs MONITORING_ROLLBACK_SHA set to a released sha with the inert monitor rule" in (
+        result.stderr
+    )
+    assert "run deploy" not in result.stdout
+
+
+# What a release must carry to be listed in MONITORING_INERT_RELEASES: every V1 reader that could
+# count a monitor row as blocking, plan work for it or move a listing status on it leaves the inert
+# sources out. Path (from the repo root) -> the checks on that file's text at the released sha.
+INERT_RULE_FILES: dict[str, tuple[tuple[str, str], ...]] = {
+    "apps/api/app/repositories/listing_issues.py": (
+        (r"INERT_ISSUE_SOURCES: Final = frozenset\(\{[^}]*\"monitor\"[^}]*\}\)", "monitor inert"),
+    ),
+    "apps/api/app/services/resolution/plan.py": (
+        (r"INERT_SOURCES: Final = frozenset\(\{[^}]*ErrorSource\.MONITOR\.value", "planner inert"),
+    ),
+    "apps/api/app/services/resolution/read.py": (
+        (r"def blocking_errors\([^)]*\)[^:]*:(?:(?!\ndef ).)*not in INERT_SOURCES", "read inert"),
+    ),
+    "apps/api/app/repositories/resolution.py": (
+        (
+            r"def open_severities\((?:(?!\n    async def ).)*not_in\(INERT_ISSUE_SOURCES\)",
+            "preview unblock inert",
+        ),
+    ),
+    "apps/api/app/services/inbox_groups.py": (
+        (
+            r"blocking=issue\.severity == \"error\" and issue\.source not in INERT_ISSUE_SOURCES",
+            "inbox",
+        ),
+    ),
+}
+
+
+def _inert_rule_gaps(read: Callable[[str], str]) -> list[str]:
+    """The inert-rule checks a tree fails; `read(path)` gives a file's text in that tree."""
+    gaps = []
+    for path, checks in INERT_RULE_FILES.items():
+        text = read(path)
+        for pattern, label in checks:
+            if not re.search(pattern, text, re.DOTALL):
+                gaps.append(f"{path}: {label}")
+    return gaps
+
+
+def test_the_inert_rule_check_passes_on_this_tree_and_fails_without_monitor(
+    repo_root: Path,
+) -> None:
+    """The checker is not vacuous: this tree carries the rule, and the same tree with `monitor`
+    taken out of any one place fails."""
+
+    def here(path: str) -> str:
+        return (repo_root / path).read_text(encoding="utf-8")
+
+    assert _inert_rule_gaps(here) == []
+    breaks = {
+        "apps/api/app/repositories/listing_issues.py": ('{"health", "monitor"}', '{"health"}'),
+        "apps/api/app/services/resolution/plan.py": (", ErrorSource.MONITOR.value", ""),
+        "apps/api/app/services/resolution/read.py": (
+            "r.source not in INERT_SOURCES",
+            "r.source != 'health'",
+        ),
+        "apps/api/app/repositories/resolution.py": (
+            "i.source.not_in(INERT_ISSUE_SOURCES),",
+            "",
+        ),
+        "apps/api/app/services/inbox_groups.py": (
+            " and issue.source not in INERT_ISSUE_SOURCES",
+            "",
+        ),
+    }
+    for broken, (old, new) in breaks.items():
+        assert old in here(broken), broken
+
+        def mutated(path: str, broken: str = broken, old: str = old, new: str = new) -> str:
+            text = here(path)
+            return text.replace(old, new) if path == broken else text
+
+        assert [g.split(":")[0] for g in _inert_rule_gaps(mutated)] == [broken]
+
+
+def test_every_listed_inert_release_carries_the_rule(repo_root: Path) -> None:
+    """Each sha in MONITORING_INERT_RELEASES is checked at that sha (`git show`), so a release
+    without the inert rule can never be listed as a safe rollback target. The list is empty until
+    the switches release ships."""
+    for sha in MONITORING_INERT_RELEASES:
+
+        def at_sha(path: str, sha: str = sha) -> str:
+            return subprocess.run(
+                ["git", "-C", str(repo_root), "show", f"{sha}:{path}"],
+                check=True,
+                capture_output=True,
+                text=True,
+            ).stdout
+
+        assert _inert_rule_gaps(at_sha) == [], sha
+
+
+@pytest.mark.parametrize("value", ["true", "pilot"])
+def test_monitoring_guard_leaves_staging_alone(toolkit: Path, tmp_path: Path, value: str) -> None:
+    ids = V2_TENANT_A if value == "pilot" else ""
+    _set_env(toolkit, "staging", MONITORING_ENABLED=value, V2_PILOT_TENANT_IDS=ids)
+    out = _run(toolkit, tmp_path, "staging", "deploy", "--dry-run", "--sha", SHA).stdout
+    for env in (_api_env(out), _worker_container(out)[0]):
+        assert env["MONITORING_ENABLED"] == value
+
+
+# ---- V2 Week 2 (Bring into Kuinn): the adopted-publish rollback guard ----
+
+# The released backend shas that carry the adopted-publish rule (an import-rooted listing is only
+# ever sent a PATCH of its approved text diff): equal to deploy.sh's ADOPT_INERT_RELEASES, so adding
+# one takes an edit in both places; test_every_listed_adopt_release_carries_the_rule then checks
+# the rule at each listed sha.
+ADOPT_INERT_RELEASES: tuple[str, ...] = ()
+ADOPT_REFUSAL = "needs ADOPT_ROLLBACK_SHA set to a released sha with the adopted-publish rule"
+
+
+def _adopt_releases(repo_root: Path) -> list[str]:
+    text = (repo_root / DEPLOY / "deploy.sh").read_text(encoding="utf-8")
+    found = re.search(r"^ADOPT_INERT_RELEASES=\(([^)]*)\)", text, re.MULTILINE)
+    assert found, "deploy.sh has no ADOPT_INERT_RELEASES=(...) array"
+    return found.group(1).split()
+
+
+def _with_adopt_release(toolkit: Path) -> None:
+    script = toolkit / "deploy.sh"
+    text = script.read_text(encoding="utf-8")
+    assert "ADOPT_INERT_RELEASES=()" in text
+    script.write_text(
+        text.replace("ADOPT_INERT_RELEASES=()", f"ADOPT_INERT_RELEASES=({INERT_SHA})"),
+        encoding="utf-8",
+    )
+
+
+def test_adopt_guard_as_committed(repo_root: Path) -> None:
+    """No release carries the rule yet, so prod keeps LISTING_HEALTH_ADOPT_ENABLED false and
+    records no rollback target; each listed sha is a full 40-hex sha."""
+    prod = _env_values(repo_root, "prod")
+    releases = _adopt_releases(repo_root)
+    assert all(re.fullmatch(r"[0-9a-f]{40}", sha) for sha in releases)
+    assert tuple(releases) == ADOPT_INERT_RELEASES
+    if prod["LISTING_HEALTH_ADOPT_ENABLED"] != "false":
+        assert prod["ADOPT_ROLLBACK_SHA"] in releases
+    assert prod["ADOPT_ROLLBACK_SHA"] == "" or prod["ADOPT_ROLLBACK_SHA"] in releases
+
+
+@pytest.mark.parametrize("value", ["true", "pilot"])
+@pytest.mark.parametrize("rollback", ["", INERT_SHA])
+def test_adopt_refused_in_prod_without_a_safe_rollback(
+    toolkit: Path, tmp_path: Path, value: str, rollback: str
+) -> None:
+    """Guard-must-fail: prod adopt on or pilot while the recorded rollback target is blank or
+    not a released sha with the adopted-publish rule stops before any revision."""
+    _set_env(
+        toolkit,
+        "prod",
+        WORKER_ENABLED="true",
+        PIPELINE_REF=PIPELINE_SHA,
+        LISTING_HEALTH_ADOPT_ENABLED=value,
+        ADOPT_ROLLBACK_SHA=rollback,
+        V2_PILOT_TENANT_IDS=V2_TENANT_A if value == "pilot" else "",
+    )
+    result = _run(toolkit, tmp_path, "prod", "deploy", "--dry-run", "--sha", SHA)
+    assert result.returncode != 0
+    assert ADOPT_REFUSAL in result.stderr
+    assert "run deploy" not in result.stdout
+
+
+@pytest.mark.parametrize(
+    "rollback",
+    ["", "fedcba9876543210fedcba9876543210fedcba98", INERT_SHA[:12], INERT_SHA + "0"],
+)
+def test_adopt_refused_with_a_listed_release_but_another_rollback(
+    toolkit: Path, tmp_path: Path, rollback: str
+) -> None:
+    _with_adopt_release(toolkit)
+    _set_env(
+        toolkit,
+        "prod",
+        WORKER_ENABLED="true",
+        PIPELINE_REF=PIPELINE_SHA,
+        LISTING_HEALTH_ADOPT_ENABLED="true",
+        ADOPT_ROLLBACK_SHA=rollback,
+    )
+    result = _run(toolkit, tmp_path, "prod", "deploy", "--dry-run", "--sha", SHA)
+    assert result.returncode != 0
+    assert ADOPT_REFUSAL in result.stderr
+    assert "run deploy" not in result.stdout
+
+
+def test_adopt_allowed_in_prod_with_a_safe_rollback(toolkit: Path, tmp_path: Path) -> None:
+    """The guard passes once the rollback target is a listed release; the target itself never
+    reaches a container."""
+    _with_adopt_release(toolkit)
+    _set_env(
+        toolkit,
+        "prod",
+        WORKER_ENABLED="true",
+        PIPELINE_REF=PIPELINE_SHA,
+        LISTING_HEALTH_ADOPT_ENABLED="true",
+        ADOPT_ROLLBACK_SHA=INERT_SHA,
+    )
+    out = _run(toolkit, tmp_path, "prod", "deploy", "--dry-run", "--sha", SHA).stdout
+    for env in (_api_env(out), _worker_container(out)[0]):
+        assert env["LISTING_HEALTH_ADOPT_ENABLED"] == "true"
+        assert "ADOPT_ROLLBACK_SHA" not in env
+
+
+@pytest.mark.parametrize("value", ["true", "pilot"])
+def test_adopt_guard_leaves_staging_alone(toolkit: Path, tmp_path: Path, value: str) -> None:
+    ids = V2_TENANT_A if value == "pilot" else ""
+    _set_env(toolkit, "staging", LISTING_HEALTH_ADOPT_ENABLED=value, V2_PILOT_TENANT_IDS=ids)
+    out = _run(toolkit, tmp_path, "staging", "deploy", "--dry-run", "--sha", SHA).stdout
+    for env in (_api_env(out), _worker_container(out)[0]):
+        assert env["LISTING_HEALTH_ADOPT_ENABLED"] == value
+
+
+# What a release must carry to be listed in ADOPT_INERT_RELEASES: the publish worker reads whether
+# a listing is import-rooted and, for one that is, plans only the approved text diff.
+ADOPT_RULE_FILES: dict[str, tuple[tuple[str, str], ...]] = {
+    "apps/api/app/repositories/listings.py": (
+        (r"def import_rooted_select\((?:(?!\n    def ).)*v\.origin == \"import\"", "import root"),
+    ),
+    "apps/api/app/services/listing_health/adopt.py": ((r"async def is_adopted\(", "adopted read"),),
+    "apps/api/app/workers/publish.py": (
+        (r"adopted = await is_adopted\(uow, listing\.id\)", "publish reads adopted"),
+        (r"adopted_patch_paths\(published, approved\)", "publish patches the text diff"),
+    ),
+}
+
+
+def _adopt_rule_gaps(read: Callable[[str], str]) -> list[str]:
+    gaps = []
+    for path, checks in ADOPT_RULE_FILES.items():
+        text = read(path)
+        for pattern, label in checks:
+            if not re.search(pattern, text, re.DOTALL):
+                gaps.append(f"{path}: {label}")
+    return gaps
+
+
+def test_the_adopt_rule_check_passes_on_this_tree_and_fails_without_it(repo_root: Path) -> None:
+    def here(path: str) -> str:
+        return (repo_root / path).read_text(encoding="utf-8")
+
+    assert _adopt_rule_gaps(here) == []
+    breaks = {
+        "apps/api/app/repositories/listings.py": ('v.origin == "import"', 'v.origin == "x"'),
+        "apps/api/app/workers/publish.py": ("adopted_patch_paths(published, approved)", "[]"),
+    }
+    for broken, (old, new) in breaks.items():
+        assert old in here(broken), broken
+
+        def mutated(path: str, broken: str = broken, old: str = old, new: str = new) -> str:
+            text = here(path)
+            return text.replace(old, new) if path == broken else text
+
+        assert [g.split(":")[0] for g in _adopt_rule_gaps(mutated)] == [broken]
+
+
+def test_every_listed_adopt_release_carries_the_rule(repo_root: Path) -> None:
+    for sha in ADOPT_INERT_RELEASES:
+
+        def at_sha(path: str, sha: str = sha) -> str:
+            return subprocess.run(
+                ["git", "-C", str(repo_root), "show", f"{sha}:{path}"],
+                check=True,
+                capture_output=True,
+                text=True,
+            ).stdout
+
+        assert _adopt_rule_gaps(at_sha) == [], sha
+
+
 # ---- V2 (v2-3 T31): the listing-health scan budget ----
 
 SCAN_CAPS = {"HEALTH_SCAN_DAILY_BUDGET_USD": "2.00", "HEALTH_SCAN_TENANT_DAILY_BUDGET_USD": "0.50"}
@@ -3563,6 +3999,20 @@ def test_switch_maps_share_no_name() -> None:
     assert set(V2_PROD_PILOT) <= set(V2_OFF)
     assert set(V2_OFF) >= V2_PROD_ON
     assert not V2_PROD_ON & set(V2_PROD_PILOT)
+
+
+def test_v2_switch_lists_name_the_same_switches(repo_root: Path) -> None:
+    # A switch added to `V2Switch` but not to deploy.sh's `V2_SWITCHES` (or to `V2_OFF`) would
+    # never reach staging or prod, and its pilot would silently not work.
+    from app.core.flags import V2_SWITCHES as FLAG_SWITCHES
+
+    text = (repo_root / DEPLOY / "deploy.sh").read_text(encoding="utf-8")
+    found = re.search(r"^V2_SWITCHES=\(([^)]*)\)", text, re.MULTILINE)
+    assert found, "deploy.sh has no V2_SWITCHES=(...) array"
+    deploy_switches = found.group(1).split()
+    assert len(deploy_switches) == len(set(deploy_switches))
+    assert set(deploy_switches) == set(FLAG_SWITCHES)
+    assert set(V2_OFF) == set(FLAG_SWITCHES)
 
 
 # ---- V1 hardening #9: the worker's size and its parallel image check children ----

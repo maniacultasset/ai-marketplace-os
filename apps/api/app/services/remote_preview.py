@@ -25,7 +25,8 @@ writes Amazon's issues as `amazon_adapter` rows of the `preview` channel (CP-D4)
   version is still current and the listing is still pre-approval (or `blocked/validation_errors`);
   otherwise the verdict is stale and nothing is written, so a late ERROR never lands on an
   approved or published version (the publish gate would refuse it). Then: the issues (full scope
-  of the sent paths), `remote_check_*`, and the move: an ERROR moves `validated`, `needs_review`
+  of the sent paths; v2-5 W2-A, on an adopted listing only the ERRORs its PATCH would carry,
+  `blocks_adopted`), `remote_check_*`, and the move: an ERROR moves `validated`, `needs_review`
   or `approved` to `blocked/validation_errors` (`revalidate`; an approval is voided); a clean
   verdict on a `blocked/validation_errors` listing with no other open ERROR moves it back to the
   Rules verdict (`validated`, or `needs_review` while a WARNING row is open). `failed` moves
@@ -43,7 +44,7 @@ import uuid
 from typing import Any, Final, Literal
 
 from mkos_schemas.enums import JobKind, Severity
-from mkos_schemas.errors import ErrorReport
+from mkos_schemas.errors import ErrorItem, ErrorReport
 
 from app.adapters.base import RemotePreview
 from app.core.config import get_settings
@@ -58,6 +59,7 @@ from app.repositories.repairs import repair_set_digest
 from app.repositories.resolution import BREAKER_KIND, BREAKER_TARGET
 from app.repositories.uow import TenantUnitOfWork, repositories_on
 from app.services.issues import adapter_source, sync_issues
+from app.services.publish_rules import blocks_adopted
 from app.workers.payloads import StatusSyncPayload, dump
 from app.workers.registry import Outcome
 
@@ -237,6 +239,24 @@ async def _open_preview_keys(
     return [row.dedupe_key for row in rows if row.listing_version_id == version_id]
 
 
+async def _adopted_errors(
+    uow: TenantUnitOfWork, listing: Any, version_id: uuid.UUID, errors: list[ErrorItem]
+) -> list[ErrorItem]:
+    """v2-5 W2-A (review gap B): on an adopted listing, the verdict's items without the ERRORs
+    its PATCH would not carry (`blocks_adopted` False: a seller fact, an image, text outside
+    the published -> current diff), as the approve's preview gate reads them; warnings are kept.
+    A Kuinn listing's items as they are."""
+    from app.services.review import adopted_changed  # lazy: an import cycle
+
+    version = await uow.listing_versions.get(listing.id, version_id)
+    changed = await adopted_changed(uow, listing, version)
+    if changed is None:
+        return errors
+    return [
+        e for e in errors if e.severity is not Severity.ERROR or blocks_adopted(e.field, changed)
+    ]
+
+
 async def apply_preview(
     uow: TenantUnitOfWork,
     job_id: uuid.UUID,
@@ -260,7 +280,8 @@ async def apply_preview(
         )
         return {"remote_check": "failed"}
     errors = list(result.errors)
-    report = ErrorReport(status="failed" if errors else "passed", errors=errors)
+    kept = await _adopted_errors(uow, listing, version_id, errors)
+    report = ErrorReport(status="failed" if kept else "passed", errors=kept)
     await sync_issues(
         uow,
         listing,
@@ -268,13 +289,14 @@ async def apply_preview(
         report,
         run_id=None,
         cause="revalidate",
+        # every answered field stays in scope, so a dropped item's older row closes
         scope_fields=sorted({*result.scope, "listing", *(e.field for e in errors)}),
         critical_keys=await uow.product_facts.critical_keys(),
         version_id=version_id,
         job_id=job_id,
         channel="preview",
     )
-    blocking = any(e.severity is Severity.ERROR for e in errors)
+    blocking = any(e.severity is Severity.ERROR for e in kept)
     status = "issues" if blocking else "clean"
     await uow.listings.set_remote_check(listing.id, version_id, status, only_version=version_id)
     actor = JobActor(job_id)

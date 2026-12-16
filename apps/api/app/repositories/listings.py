@@ -37,7 +37,7 @@ from typing import Any, Final
 from mkos_schemas.codes import ErrorCode
 from mkos_schemas.enums import JobKind
 from mkos_schemas.jobs import CategoryTemplate as WireTemplate
-from sqlalchemy import exists, func, literal, select, tuple_, update
+from sqlalchemy import exists, func, literal, select, text, tuple_, update
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.exc import DBAPIError, IntegrityError
 
@@ -299,6 +299,69 @@ class ListingRepository(TenantScopedRepository[Listing]):
             .limit(1)
         )
         return (await self.db.execute(stmt)).first() is not None
+
+    def import_rooted_select(self, listing_id: uuid.UUID) -> Any:
+        """The `import_rooted` statement (v2-5 W2-A; a unit test reads its SQL)."""
+        v = ListingVersion
+        return (
+            _Versions(self.db, self.tenant_id)
+            ._select()
+            .where(
+                v.listing_id == listing_id,
+                v.origin == "import",
+                v.parent_version_id.is_(None),
+            )
+            .with_only_columns(v.id)
+            .limit(1)
+        )
+
+    async def import_rooted(self, listing_id: uuid.UUID) -> bool:
+        """v2-5 W2-A (CD14): True when the listing's root version (the one with no parent) came
+        from a marketplace import, i.e. Kuinn adopted a listing it did not create. Tenant-scoped:
+        another tenant's listing reads False. No switch is read here or by any caller."""
+        stmt = self.import_rooted_select(listing_id)
+        return (await self.db.execute(stmt)).first() is not None
+
+    async def insert_adopted(self, new: AdoptedListing) -> None:
+        """v2-5 W2-B: the `listings` row of a listing brought in from the marketplace, already
+        published there: `status published`,
+        `marketplace_state processing` until the queued status sync reads it live, the current
+        and published pointers on the `import` version the caller inserts next in the same
+        transaction (the two FKs are deferred to commit here), no approved or live version, and
+        the first and last publish times set to the read's `fetched_at`."""
+        self._own_session()
+        await self.db.execute(
+            text(
+                "SET CONSTRAINTS fk_listings_current_version_id, "
+                "fk_listings_published_version_id DEFERRED"
+            )
+        )
+        stmt = pg_insert(Listing).values(
+            id=new.listing_id,
+            tenant_id=self.tenant_id,
+            product_id=new.product_id,
+            marketplace=new.marketplace,
+            category=new.category,
+            status="published",
+            marketplace_state="processing",
+            marketplace_state_changed_at=new.published_at,
+            current_version_id=new.version_id,
+            published_version_id=new.version_id,
+            first_published_at=new.published_at,
+            last_published_at=new.published_at,
+            external_id=new.external_id,
+            marketplace_sku=new.marketplace_sku,
+            marketplace_account_id=new.account_id,
+        )
+        try:
+            await self.db.execute(stmt)
+        except IntegrityError as exc:
+            raise to_conflict(exc) from exc
+        except DBAPIError as exc:
+            mapped = map_db_error(exc)
+            if mapped is not None:
+                raise mapped from exc
+            raise
 
     async def for_product(self, product_id: uuid.UUID) -> list[Listing]:
         """Every listing of the product in id order, unlocked (SI13: the planner's read-only
@@ -893,6 +956,21 @@ class ListingRepository(TenantScopedRepository[Listing]):
         if row is None:
             return None
         return SourceVersion(row.id, row.version, dict(row.content_json), row.category_template_id)
+
+
+@dataclass(frozen=True, slots=True)
+class AdoptedListing:
+    """The columns of an adopted listing's `listings` INSERT (v2-5 W2-B)."""
+
+    listing_id: uuid.UUID
+    product_id: uuid.UUID
+    marketplace: str
+    category: str
+    account_id: uuid.UUID
+    version_id: uuid.UUID
+    external_id: str | None
+    marketplace_sku: str
+    published_at: datetime
 
 
 @dataclass(frozen=True, slots=True)

@@ -19,6 +19,8 @@ the job spine. Every write names the tenant and, for a running job, fences on th
   `EnqueueRefused` before anything is written. The one-off Amazon dry run
   (`app.workers.amazon_preview`) runs inside it, so that process can never queue a publish, a
   resend, a fix or any other job.
+- v2-4 (T5) monitor reads: `publishes_between` (our own publish in an event's window, D6/B4),
+  `last_publish_at` (the drift close), `latest_monitor_watermark` (CD1).
 """
 
 from __future__ import annotations
@@ -65,6 +67,15 @@ TERMINAL: Final = frozenset({"succeeded", "partial", "failed", "cancelled", "dea
 LIVE: Final = ("queued", "running")
 _ENTITY_LOCK: Final = text("SELECT pg_advisory_xact_lock(hashtextextended(:k, 0))")
 DRAFT_ENTITY: Final = "import_draft"  # v2-2: the bulk draft driver's entity type
+# v2-4 (T5): the monitor pass's entity type and the result key of its event watermark (CD1)
+MONITOR_ENTITY: Final = "monitor_pass"
+MONITOR_WATERMARK: Final = "watermark"
+MONITOR_PENDING: Final = "pending_rescans"
+# v2-4 (D6, T0 F3): every live-content write runs as `listing_publish` (the seller's publish, the
+# V1 auto-fix resend in `resolution/run.py` and the v2-5 fix publish, which uses V1's path). A
+# `partial` publish also wrote content, so it counts (provisional, CODE-PLAN T5).
+MONITOR_PUBLISH_KINDS: Final = (JobKind.LISTING_PUBLISH.value,)
+MONITOR_PUBLISH_DONE: Final = ("succeeded", "partial")
 _ENQUEUE_REFUSED: ContextVar[str | None] = ContextVar("enqueue_refused", default=None)
 
 
@@ -653,6 +664,37 @@ class JobRunRepository(TenantScopedRepository[JobRun]):
             .limit(1)
         )
         return (await self.db.execute(stmt)).scalar_one_or_none()
+
+    async def last_succeeded_at(
+        self,
+        kind: JobKind,
+        entity_type: str,
+        entity_id: uuid.UUID,
+        *,
+        free_stops: Sequence[str] = (),
+    ) -> datetime | None:
+        """v2-1 T18 (B9): the `finished_at` of the newest `succeeded` job of `kind` on one entity
+        (the catalog import's per-account cooldown); a failed or live job never counts, and
+        neither does a succeeded job whose `result_json.stopped` is one of `free_stops` (an
+        import that stopped before reading, or on an account that left `active`)."""
+        if not isinstance(entity_id, uuid.UUID):
+            raise ValueError("entity_id must be a UUID")
+        stops = sorted({str(s) for s in free_stops})
+        free = (
+            [func.coalesce(JobRun.result_json["stopped"].astext, "").not_in(stops)] if stops else []
+        )
+        stmt = self._scoped_read(
+            select(func.max(JobRun.finished_at)).where(
+                self._criterion_for(JobRun),
+                JobRun.kind == JobKind(kind).value,
+                JobRun.entity_type == entity_type,
+                JobRun.entity_id == entity_id,
+                JobRun.status == "succeeded",
+                *free,
+            )
+        )
+        found = (await self.db.execute(stmt)).scalar_one_or_none()
+        return found if isinstance(found, datetime) else None
 
     async def lock_entity(self, name: str) -> None:
         """v2-1 T18 (B4): a transaction advisory lock on `name` (for example
@@ -1267,3 +1309,113 @@ class JobRunRepository(TenantScopedRepository[JobRun]):
             )
         )
         return old, new.job
+
+    # ---- v2-4 (T5; CD1, D6, B4): the monitor's job reads ----
+
+    async def publishes_between(
+        self, pairs: Sequence[tuple[uuid.UUID, datetime, datetime]]
+    ) -> set[tuple[uuid.UUID, datetime, datetime]]:
+        """The `(listing_id, start, end)` pairs in which a live-content write of the listing ended
+        well: a `listing_publish` job (`MONITOR_PUBLISH_KINDS`) in `MONITOR_PUBLISH_DONE` whose
+        `finished_at` is in `(start, end]`. One query over the pairs' listings and their widest
+        span; each pair is matched in Python."""
+        wanted = [p for p in pairs if isinstance(p[0], uuid.UUID)]
+        if not wanted:
+            return set()
+        listing_ids = sorted({p[0] for p in wanted})
+        stmt = (
+            self._select()
+            .where(
+                JobRun.kind.in_(MONITOR_PUBLISH_KINDS),
+                JobRun.status.in_(MONITOR_PUBLISH_DONE),
+                JobRun.listing_id.in_(listing_ids),
+                JobRun.finished_at > min(p[1] for p in wanted),
+                JobRun.finished_at <= max(p[2] for p in wanted),
+            )
+            .with_only_columns(JobRun.listing_id, JobRun.finished_at)
+        )
+        finished: dict[uuid.UUID, list[datetime]] = {}
+        for listing_id, at in (await self.db.execute(stmt)).all():
+            finished.setdefault(listing_id, []).append(at)
+        return {
+            (lid, start, end)
+            for lid, start, end in wanted
+            if any(start < at <= end for at in finished.get(lid, ()))
+        }
+
+    async def last_publish_at(self, listing_ids: Sequence[uuid.UUID]) -> dict[uuid.UUID, datetime]:
+        """The newest `finished_at` of a well-ended live-content write of each listing (the
+        monitor's drift close and same-pass skip, CODE-PLAN B1); a listing with none is absent."""
+        wanted = sorted({i for i in listing_ids if isinstance(i, uuid.UUID)})
+        if not wanted:
+            return {}
+        stmt = (
+            self._select()
+            .where(
+                JobRun.kind.in_(MONITOR_PUBLISH_KINDS),
+                JobRun.status.in_(MONITOR_PUBLISH_DONE),
+                JobRun.listing_id.in_(wanted),
+                JobRun.finished_at.is_not(None),
+            )
+            .with_only_columns(JobRun.listing_id, func.max(JobRun.finished_at))
+            .group_by(JobRun.listing_id)
+        )
+        return {row[0]: row[1] for row in (await self.db.execute(stmt)).all()}
+
+    async def db_now(self) -> datetime:
+        """The database's `now()` (the transaction's start): the clock of `created_at`,
+        `last_seen_at` and `finished_at`, so the monitor's window and freshness rules never mix
+        it with the app clock."""
+        value = (await self.db.execute(select(func.now()))).scalar_one()
+        if not isinstance(value, datetime):  # pragma: no cover - the driver returns a datetime
+            raise TypeError("now() did not return a timestamp")
+        return value
+
+    async def latest_monitor_pending(self, account_id: uuid.UUID) -> Any:
+        """v2-4 (PLAN `MonitorPassResult.pending_rescans`): the raw `pending_rescans` of the same
+        pass `latest_monitor_watermark` reads (the account's newest `succeeded` pass that stored
+        a watermark); None when there is none. The caller parses it (`rescore.pending_in`)."""
+        if not isinstance(account_id, uuid.UUID):
+            raise ValueError("account_id must be a UUID")
+        stmt = (
+            self._select()
+            .where(
+                JobRun.kind == JobKind.MONITOR_PASS.value,
+                JobRun.entity_type == MONITOR_ENTITY,
+                JobRun.entity_id == account_id,
+                JobRun.status == "succeeded",
+                JobRun.result_json.has_key(MONITOR_WATERMARK),
+            )
+            .with_only_columns(JobRun.result_json[MONITOR_PENDING])
+            .order_by(JobRun.finished_at.desc().nulls_last(), JobRun.id.desc())
+            .limit(1)
+        )
+        return (await self.db.execute(stmt)).scalar_one_or_none()
+
+    async def latest_monitor_watermark(self, account_id: uuid.UUID) -> datetime | None:
+        """CD1: the `watermark` of the account's newest `succeeded` monitor pass that stored one
+        (a stopped pass stores none, so it never moves the window). None when there is none or
+        the stored value is not an ISO time."""
+        if not isinstance(account_id, uuid.UUID):
+            raise ValueError("account_id must be a UUID")
+        stmt = (
+            self._select()
+            .where(
+                JobRun.kind == JobKind.MONITOR_PASS.value,
+                JobRun.entity_type == MONITOR_ENTITY,
+                JobRun.entity_id == account_id,
+                JobRun.status == "succeeded",
+                JobRun.result_json.has_key(MONITOR_WATERMARK),
+            )
+            .with_only_columns(JobRun.result_json[MONITOR_WATERMARK].astext)
+            .order_by(JobRun.finished_at.desc().nulls_last(), JobRun.id.desc())
+            .limit(1)
+        )
+        raw = (await self.db.execute(stmt)).scalar_one_or_none()
+        if not isinstance(raw, str):
+            return None
+        try:
+            at = datetime.fromisoformat(raw)
+        except ValueError:
+            return None
+        return at if at.tzinfo is not None else at.replace(tzinfo=UTC)

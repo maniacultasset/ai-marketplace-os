@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 from collections.abc import AsyncIterator
 from typing import Any
 
@@ -168,6 +169,22 @@ async def test_fake_spapi_calls_recorded(fake: Any) -> None:
     assert [c["method"] for c in calls] == ["PUT", "GET"]
     assert calls[0]["raw_path"] == f"{BASE}/a%2Fb"
     assert len(calls[0]["body_sha256"]) == 64 and calls[1]["time"] >= calls[0]["time"]
+    assert calls[0]["body"] and "body" not in calls[1]
+
+
+async def test_fake_spapi_patch_call_keeps_its_body(fake: Any) -> None:
+    """An e2e reads which attributes a PATCH named from `/__calls`."""
+    client, token, _ = fake
+    await client.put(f"{BASE}/SKU-P", params=Q, json=_body(), headers=_h(token))
+    patch = {
+        "productType": "KURTA",
+        "patches": [{"op": "replace", "path": "/attributes/item_name", "value": [{"value": "K2"}]}],
+    }
+    r = await client.patch(f"{BASE}/SKU-P", params=Q, json=patch, headers=_h(token))
+    assert r.json()["status"] == "ACCEPTED"
+    calls = (await client.get("/__calls")).json()
+    assert [c["method"] for c in calls] == ["PUT", "PATCH"]
+    assert [p["path"] for p in json.loads(calls[1]["body"])["patches"]] == ["/attributes/item_name"]
 
 
 async def test_fake_spapi_lwa_token_is_accepted() -> None:

@@ -54,7 +54,9 @@ __all__ = [
 ]
 
 # the report as stored and shown: the cost records stay with `agent_runs` (B4)
-STORED_EXCLUDE: Final = frozenset({"agent_runs"})
+# v2-6: the keyword part never lands in `health_scans.report`, whatever the switches; its trusted
+# copy goes to `listing_keyword_sets` (the scan store's keyword hook)
+STORED_EXCLUDE: Final = frozenset({"agent_runs", "keywords"})
 # the CHECKs `ck_health_scans_content_band` (0046) and `ck_health_scans_compliance_state` (0049)
 CONTENT_BANDS: Final = frozenset(get_args(HealthBand))
 COMPLIANCE_STATES: Final = frozenset(get_args(ComplianceState))
@@ -144,7 +146,7 @@ def fix_request_issue_keys(fix: FixRequest) -> list[str]:
 
 
 def stored_report(report: HealthReport) -> dict[str, Any]:
-    """The report as `health_scans.report` stores it: JSON, without `agent_runs`."""
+    """The report as `health_scans.report` stores it: JSON, without `agent_runs` or `keywords`."""
     return report.model_dump(mode="json", exclude=set(STORED_EXCLUDE))
 
 

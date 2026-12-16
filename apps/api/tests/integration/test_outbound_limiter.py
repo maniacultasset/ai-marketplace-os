@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import math
 import uuid
 from collections import Counter
 from collections.abc import AsyncIterator
@@ -232,3 +233,52 @@ async def test_outbound_limiter_amazon_preview_bucket(limiter_db: None) -> None:
     await limiter.acquire("put")  # the write bucket is not the preview's
     assert fake.sleeps == []
     assert bucket_key("amazon", account, "put_preview").endswith(":put_preview")
+
+
+# ---- v2-1 T2 (AC1): fractional windows over the real rate_limit_counters ----
+
+
+def _aligned(per_s: float) -> float:
+    return math.floor(_start() / per_s) * per_s
+
+
+async def test_outbound_limiter_rate_1_per_60_shared_by_two_workers(limiter_db: None) -> None:
+    """Two limiters (two workers) on one account and one clock admit one `report_create` per
+    60 s window between them."""
+    from app.adapters.rates import Rate
+
+    account = uuid.uuid4()
+    start = _aligned(60.0)
+    fake = FakeTime(start)
+    rates = {"report_create": Rate(1, 60)}
+    a, b = _limiter(account, fake, rates=rates), _limiter(account, fake, rates=rates)
+    assert await a.acquire("report_create") == start
+    fake.now = start + 1
+    assert await b.acquire("report_create") == start + 60
+    assert fake.sleeps == [59.0]
+    fake.now = start + 61
+    assert await a.acquire("report_create") == start + 120
+
+
+async def test_outbound_limiter_300_s_window_survives_the_prune(limiter_db: None) -> None:
+    """The longest window (300 s): the 5-minute prune at window start + 299 s keeps the row, so
+    another caller in that window is still held back."""
+    from datetime import UTC, datetime
+
+    from app.adapters.base import RateLimited
+    from app.adapters.rates import RATE_WINDOW_MAX_S, Rate
+    from app.repositories.rate_limits import prune
+    from app.workers.periodic import RATE_LIMIT_KEEP
+
+    assert RATE_LIMIT_KEEP.total_seconds() == RATE_WINDOW_MAX_S
+    account = uuid.uuid4()
+    start = _aligned(300.0)
+    fake = FakeTime(start)
+    rates = {"report_get": Rate(1, 300)}
+    first = _limiter(account, fake, rates=rates)
+    assert await first.acquire("report_get") == start
+    fake.now = start + 299
+    await prune(datetime.fromtimestamp(fake.now, UTC) - RATE_LIMIT_KEEP)
+    second = _limiter(account, fake, rates=rates, max_waits=0)
+    with pytest.raises(RateLimited):
+        await second.acquire("report_get")  # the window's row is still there: full

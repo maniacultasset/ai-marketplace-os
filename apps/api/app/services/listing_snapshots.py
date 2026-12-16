@@ -7,7 +7,8 @@ Pure rules plus one async writer, shared by the status sync (and later the catal
   statuses, issues and fetch time do not (B2).
 - `should_insert(new, latest, now)` (D5): a new row when there is none yet, or the digest, the
   statuses, `suppressed`, the set of issue codes or the price changed, or the latest row is more
-  than 24 h old.
+  than 24 h old. v2-5 W2-B (CR6): also when the read names a Kuinn listing the latest row does
+  not (a SKU just brought into Kuinn), so its next read is recorded against the new listing.
 - `changes(new, latest)`: what moved since the latest row, `{content_paths, statuses,
   suppressed, issues_added, issues_cleared, price}` with unchanged parts left out; None on a
   SKU's first row.
@@ -89,11 +90,18 @@ def _codes(issues: Sequence[Mapping[str, Any]]) -> frozenset[str]:
     return frozenset(str(i["code"]) for i in issues if i.get("code") is not None)
 
 
-def should_insert(new: SnapshotRead, latest: LatestSnapshot | None, now: datetime) -> bool:
+def should_insert(
+    new: SnapshotRead,
+    latest: LatestSnapshot | None,
+    now: datetime,
+    *,
+    listing_id: uuid.UUID | None = None,
+) -> bool:
     if latest is None:
         return True
     return (
-        content_digest(new) != latest.content_digest
+        (listing_id is not None and listing_id != latest.listing_id)  # CR6: newly in Kuinn
+        or content_digest(new) != latest.content_digest
         or set(new.statuses) != set(latest.statuses)
         or new.suppressed != latest.suppressed
         or _codes(new.issues) != latest.issue_codes
@@ -221,7 +229,7 @@ async def record(
     rows: list[dict[str, Any]] = []
     for sku, (snapshot, listing_id) in firsts.items():
         latest = prior.get(sku)
-        if not force and not should_insert(snapshot, latest, now):
+        if not force and not should_insert(snapshot, latest, now, listing_id=listing_id):
             skipped += 1
             continue
         rows.append(

@@ -51,8 +51,17 @@ from app.services.rules_engine import is_recommendation
 log = get_logger(__name__)
 
 ISSUE_SOURCES: Final = frozenset(
-    # v2-3: `health`, the Inbox mirror of a scan's Critical and High issues (`monitor` is v2-4's)
-    {"schema", "rules_engine", "vision_model", "amazon_adapter", "flipkart_adapter", "health"}
+    # v2-3: `health`, the Inbox mirror of a scan's Critical and High issues; v2-4: `monitor`, the
+    # monitoring pass's rows (written directly, never through `sync_rows`, so not reclassified)
+    {
+        "schema",
+        "rules_engine",
+        "vision_model",
+        "amazon_adapter",
+        "flipkart_adapter",
+        "health",
+        "monitor",
+    }
 )
 RESOLUTIONS: Final = {
     "edit": "human_edit",

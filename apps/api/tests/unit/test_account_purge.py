@@ -18,10 +18,11 @@ from app.workers import maintenance, periodic
 from sqlalchemy.dialects import postgresql
 
 ALEMBIC_SQL = Path(account_purge.__file__).resolve().parents[2] / "alembic/sql"
-# purge_marketplace_account: 0042 restates 0011b's body with the V2 deletes, and 0046 (the head)
-# restates 0042's with the fix-event delete.
+# purge_marketplace_account: 0042 restates 0011b's body with the V2 deletes, 0046 restates 0042's
+# with the fix-event delete, and 0047 (the head) restates 0046's with the keyword-set delete.
 SQL = ALEMBIC_SQL / "0042/11_account_purge.up.sql"
-HEAD_SQL = ALEMBIC_SQL / "0046/09_account_purge.up.sql"
+SQL_0046 = ALEMBIC_SQL / "0046/09_account_purge.up.sql"
+HEAD_SQL = ALEMBIC_SQL / "0047/03_account_purge.up.sql"
 SQL_0011B = ALEMBIC_SQL / "0011b/01_account_purge.up.sql"
 
 
@@ -261,15 +262,18 @@ async def test_an_incomplete_purge_fails_the_run_at_error_level(
     assert await maintenance.run((("account_purge", clean),)) == 0
 
 
-def test_run_order_ends_with_the_purge() -> None:
+def test_run_order_puts_the_purge_before_the_listing_health_prune() -> None:
+    """The DPP purge never waits on the listing-health prune (readiness Q7), which runs last."""
     assert [name for name, _ in maintenance.STEPS] == [
         "oauth_states",
         "idempotency_keys",
         "login_flows",
         "retention",
         "account_purge",
+        "listing_health_prune",
     ]
-    assert maintenance.STEPS[-1][1] is periodic.purge_disconnected_accounts
+    assert maintenance.STEPS[-2][1] is periodic.purge_disconnected_accounts
+    assert maintenance.STEPS[-1][1] is periodic.prune_listing_health
 
 
 def test_purge_scope_is_the_account_listings_only() -> None:
@@ -335,13 +339,13 @@ def test_purge_takes_scans_chained_after_and_fixes_naming_a_doomed_scan() -> Non
         assert f"o.{column} = ANY (scans)" in fixes, column
 
 
-def test_head_purge_is_0042_plus_the_fix_event_delete() -> None:
-    """0046 (V2 v1.1): the head body is 0042's with one counted `fix_events` DELETE right before
+def test_0046_purge_is_0042_plus_the_fix_event_delete() -> None:
+    """0046 (V2 v1.1): the 0046 body is 0042's with one counted `fix_events` DELETE right before
     the fix DELETE (the events' fix FK is NO ACTION), covering the doomed fixes and every event of
     a doomed listing; the 0046 down file restores 0042's body."""
     parent = SQL.read_text(encoding="utf-8")
     body = parent[parent.index("CREATE OR REPLACE FUNCTION") :]
-    head = HEAD_SQL.read_text(encoding="utf-8")
+    head = SQL_0046.read_text(encoding="utf-8")
     added = head[
         head.index("  -- 0046:") : head.index("  DELETE FROM public.optimization_versions")
     ]
@@ -355,7 +359,29 @@ def test_head_purge_is_0042_plus_the_fix_event_delete() -> None:
     ):
         assert f"o.{column}" in added, column
     assert "jsonb_build_object('fix_events', n)" in added
-    down = (HEAD_SQL.parent / "09_account_purge.down.sql").read_text(encoding="utf-8")
+    down = (SQL_0046.parent / "09_account_purge.down.sql").read_text(encoding="utf-8")
+    assert down[down.index("CREATE OR REPLACE FUNCTION") :] == body
+
+
+def test_head_purge_is_0046_plus_the_keyword_set_delete() -> None:
+    """0047 (V2 Week 2): the head body is 0046's with one counted `listing_keyword_sets` DELETE
+    right after the doomed scans are collected and before the fix events (the sets' scan,
+    snapshot, version and listing FKs are NO ACTION), covering the sets of every doomed listing,
+    doomed scan and account snapshot; the 0047 down file restores 0046's body byte for byte."""
+    parent = SQL_0046.read_text(encoding="utf-8")
+    body = parent[parent.index("CREATE OR REPLACE FUNCTION") :]
+    head = HEAD_SQL.read_text(encoding="utf-8")
+    added = head[head.index("  -- 0047:") : head.index("  -- 0046:")]
+    assert head[head.index("CREATE OR REPLACE FUNCTION") :].replace(added, "") == body
+    assert head.index("INTO scans FROM doomed_scans d;") < head.index("  -- 0047:")
+    for clause in (
+        "k.listing_id = ANY (doomed)",
+        "k.scan_id = ANY (scans)",
+        "ls.marketplace_account_id = a",
+    ):
+        assert clause in added, clause
+    assert "jsonb_build_object('listing_keyword_sets', n)" in added
+    down = (HEAD_SQL.parent / "03_account_purge.down.sql").read_text(encoding="utf-8")
     assert down[down.index("CREATE OR REPLACE FUNCTION") :] == body
 
 
@@ -386,9 +412,10 @@ def test_backup_days_match_the_deploy_settings() -> None:
 
 
 def test_listing_health_rows_are_kept_until_a_purge() -> None:
-    """0042 (V2, Week 1): the five listing-health tenant tables have no retention prune yet; they
-    go only with the tenant or account purge (DATABASE.md retention table). A prune of the
-    append-only scans needs its own migrator-run step before monitoring turns on."""
+    """0042 (V2): app_rw holds no DELETE on the five listing-health tenant tables, so the app_rw
+    retention pass never names them; the migrator step `prune_listing_health`
+    (`app.repositories.health_retention`, test_health_retention.py) prunes them instead, and
+    `optimization_versions` (the fixes) is kept until the tenant or account purge."""
     from app.repositories.retention import PRUNED_TABLES
 
     v2 = {

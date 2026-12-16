@@ -15,6 +15,9 @@ transaction (the idempotent handler's) and returns one summary per target, in re
 - one `health_scan` job per new target on the `scan` queue (its `entity_id` the pre-drawn scan
   id; `listing_id` only for a draft); no scan row is written here (the job writes it when it
   ends). Reason `manual` for one target, `bulk` for more.
+- v2-4 system entry (V2-W2 design 6.4): `system_reason="monitor"` with no user (`user_id` None, the
+  job's `created_by` NULL) is the monitoring pass's re-score of stored snapshots; the same
+  budget and backlog checks apply.
 
 `refresh_target(uow, listing_id)` (W1 audit P0-3, the staff "refresh snapshot"): the one target
 that makes the scan job read the live listing first (`app.workers.scan_refresh`): the listing's
@@ -35,7 +38,7 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from decimal import Decimal
-from typing import TYPE_CHECKING, Any, Final
+from typing import TYPE_CHECKING, Any, Final, Literal
 
 from mkos_schemas.codes import ErrorCode
 from mkos_schemas.enums import JobKind
@@ -133,13 +136,16 @@ async def request_scans(
     reservation: Decimal,
     tenant_cap: Decimal,
     now: datetime | None = None,
+    system_reason: Literal["monitor"] | None = None,
 ) -> list[dict[str, Any]]:
     """One scan summary per target (module docstring)."""
     if len(targets) > MAX_SCAN_TARGETS:
         raise InputError(ErrorCode.BATCH_TOO_LARGE, "targets")
+    if system_reason is not None and user_id is not None:
+        raise ValueError("a monitor re-score is the system's, never a person's")
     at = now or datetime.now(UTC)
     resolved = [await _resolve(uow, n, target) for n, target in enumerate(targets)]
-    reason = "manual" if len(targets) == 1 else "bulk"
+    reason: str = system_reason or ("manual" if len(targets) == 1 else "bulk")
     tenant = uow.job_runs.tenant_id
     # (a) the tenant's scan budget: one reservation, not one per target (D25)
     await uow.job_runs.lock_entity(f"{QUOTA_LOCK}{tenant}")
