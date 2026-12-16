@@ -199,7 +199,8 @@ about a new sign-up. Owner decision: Resend, sender `Kuinn <no-reply@notify.kuin
   takes the brand name on one line, at most 60 characters. No images or tracking.
 - **The applicant's three mails** (`app/services/signup_mail.py`), to the applicant's own email
   on the request row: approved (a link to `/login`), needs more info (the admin's question and a
-  link to `/signup/status`) and rejected (the reason). They go only for a real transition, after
+  link to `/signup/status`, which takes email and password; a Google applicant, who has no
+  password, gets `/login` and answers after "Continue with Google") and rejected (the reason). They go only for a real transition, after
   the decision's transaction has committed: approve, reject and ask return the stored row of a
   repeat inside the transaction, so a repeat sends nothing. The send is awaited on the admin's
   request (5 s in all at most), because Cloud Run does not promise CPU to work left running after the answer; a

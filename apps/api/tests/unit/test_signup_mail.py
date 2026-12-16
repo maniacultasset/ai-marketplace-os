@@ -63,6 +63,23 @@ def test_info_requested_carries_the_question_and_no_handle() -> None:
     assert message.idempotency_key == "signup-info_requested-11111111-1111-4111-8111-111111111111"
 
 
+def test_info_requested_sends_a_google_applicant_to_the_sign_in() -> None:
+    message = _message(
+        "info_requested", status="pending", info_question="Your GSTIN?", verified_via="google"
+    )
+    assert f"{BASE}/login" in message.text and f'href="{BASE}/login"' in message.html
+    assert "Continue with Google" in message.text and "Continue with Google" in message.html
+    for part in (message.text, message.html):
+        assert "/signup/status" not in part and "password" not in part
+
+
+def test_info_requested_sends_a_password_applicant_to_the_status_page() -> None:
+    message = _message("info_requested", status="pending", info_question="Your GSTIN?")
+    assert f'href="{BASE}/signup/status"' in message.html
+    assert "email and password you applied with" in message.text
+    assert "/login" not in message.text
+
+
 def test_rejected_carries_the_reason() -> None:
     message = _message("rejected", status="rejected", reason="We could not verify the brand.")
     assert "Reason: We could not verify the brand." in message.text

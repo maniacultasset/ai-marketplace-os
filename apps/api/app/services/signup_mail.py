@@ -2,7 +2,7 @@
 
 - `notify_applicant(kind, row)`: the applicant's mail after a real decision commits: `approved`
   (a link to the sign-in), `info_requested` (the admin's question and a link to the sign-up
-  status page; never a status handle: a new handle would replace the applicant's live one, and
+  status page, or to the sign-in for a Google applicant, who has no password; never a status handle: a new handle would replace the applicant's live one, and
   a handle in a mail is a bearer token) or `rejected` (the reason). Sent to the applicant's own
   email (`SignupRow.email`), with `Idempotency-Key` `signup-<kind>-<request id>`. It never
   raises: a failed render or send is logged (kind and request id only) and the decision stands.
@@ -92,15 +92,27 @@ def applicant_message(
             f"workspace: {_link(url, 'Sign in to Kuinn')}",
         ]
     elif kind == "info_requested":
-        url = f"{base_url}{STATUS_PATH}"
+        # A Google applicant has no password, and the status page only takes email and
+        # password: they see and answer the question after "Continue with Google" on the
+        # sign-in page (the pending status card).
+        if row.verified_via == "google":
+            url = f"{base_url}{LOGIN_PATH}"
+            how = "Please choose Continue with Google on the sign-in page to see and answer it"
+            label = "Sign in to Kuinn"
+        else:
+            url = f"{base_url}{STATUS_PATH}"
+            how = (
+                "Please answer it on your sign-up status page, with the email and password you "
+                "applied with"
+            )
+            label = "Open sign-up status"
         question = row.info_question or ""
         subject = f"One question about {subject_text(brand)} on Kuinn"
         text_parts = [
             greeting,
             f"Thanks for signing up {brand} on Kuinn. Before we decide, we have one question:",
             question,
-            f"Please answer it on your sign-up status page (sign in the same way you signed up):\n"
-            f"{url}",
+            f"{how}:\n{url}",
         ]
         html_parts = [
             _html_text(greeting),
@@ -108,8 +120,7 @@ def applicant_message(
             "decide, we have one question:",
             f'<span style="display:block;padding:12px 16px;background:#f4f4f2;border-radius:8px">'
             f"{_html_text(question)}</span>",
-            "Please answer it on your sign-up status page (sign in the same way you signed up): "
-            f"{_link(url, 'Open sign-up status')}",
+            f"{html.escape(how)}: {_link(url, label)}",
         ]
     else:
         reason = row.reason or ""
