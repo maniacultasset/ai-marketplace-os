@@ -7,7 +7,9 @@ hold, over HTTP as app_rw on the pipeline stub.
   run records kept (invariant 7). Each rejects the fix and the one-open-fix index never sticks
   (AC10). A raise or a timeout brought back no run record, so its reservation stays as the spend
   (design 0046, metering); the untrusted answer's records are the spend, so its reservation is
-  zeroed. The deferred listing never moves (DOC 2.13).
+  zeroed, and so are a raise's that carries the records of the calls it paid for (`agent_runs`
+  on the exception). An answer with no changes ends after one round with "Kuinn found nothing to
+  change.", its records kept. The deferred listing never moves (DOC 2.13).
 - AC8: a fix's apply job delivered again after it drafted (the wrapper drops the claim) writes no
   second version and leaves the fix, the listing and its status as the first delivery left them.
 - AC9: a reviewer's reject of the fix version rejects the fix and keeps the reason as a
@@ -119,6 +121,26 @@ async def _times_out(*_a: Any) -> Any:
     raise TimeoutError
 
 
+class _EngineError(RuntimeError):
+    """An engine failure that reports the calls it paid for before it failed."""
+
+    def __init__(self, agent_runs: list[Any]) -> None:
+        super().__init__("judge failed")
+        self.agent_runs = agent_runs
+
+
+PAID: list[Any] = []  # the records the last `_raises_after_paid_calls` carried
+
+
+async def _raises_after_paid_calls(request: Any, credentials: Any) -> Any:
+    from mkos_pipeline.fix import propose_fix
+
+    result = await propose_fix(request, credentials)
+    assert result.agent_runs  # the stub's records: what a real engine pays for
+    PAID[:] = list(result.agent_runs)
+    raise _EngineError(list(result.agent_runs))
+
+
 async def _off_target(request: Any, credentials: Any) -> Any:
     """The stub's own answer plus a change on a field the request never targeted."""
     from mkos_pipeline.fix import propose_fix
@@ -137,10 +159,11 @@ async def _off_target(request: Any, credentials: Any) -> Any:
     ("answer", "code", "runs"),
     [
         (_raises, "INTERNAL_ERROR", False),
+        (_raises_after_paid_calls, "INTERNAL_ERROR", True),
         (_times_out, "JOB_TIMEOUT", False),
         (_off_target, "GENERATION_FAILED", True),
     ],
-    ids=["raise", "timeout", "off_target"],
+    ids=["raise", "raise_with_runs", "timeout", "off_target"],
 )
 async def test_a_failed_fix_job_rejects_the_fix_and_the_listing_takes_a_new_fix(
     api: httpx.AsyncClient,
@@ -179,6 +202,76 @@ async def test_a_failed_fix_job_rejects_the_fix_and_the_listing_takes_a_new_fix(
     again = await _fix(api, gen_world, scan_id)
     assert again.status_code == 202, again.text
     assert again.json()["fix"]["id"] != fix["id"]
+
+
+async def test_a_raise_with_run_records_meters_them_at_their_cost(
+    api: httpx.AsyncClient, gen_world: GenWorld, demo_defs: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Forward-compatible metering: the records a raised `propose_fix` exception carries are
+    stored like an answer's, at their own cost, and they replace the reservation as the spend."""
+    from decimal import Decimal
+
+    made, scan_id = await _scanned(gen_world)
+    before = gen_world.listing(made.listing_id)
+    _seam(monkeypatch, _raises_after_paid_calls)
+    fix = (await _fix(api, gen_world, scan_id)).json()["fix"]
+    job = uuid.UUID(fix["job_id"])
+    await run_job(job)
+    status, error, reserved = _row(
+        gen_world, "SELECT status, error_code, cost_reserved_usd FROM job_runs WHERE id = %s", [job]
+    )
+    assert (status, error, reserved) == ("failed", "INTERNAL_ERROR", 0)
+    count, cost = _row(
+        gen_world,
+        "SELECT count(*), coalesce(sum(cost_usd), 0) FROM agent_runs"
+        " WHERE job_id = %s AND run_reason = 'health_fix'",
+        [job],
+    )
+    assert count == len(PAID) > 0
+    assert cost == sum((Decimal(str(r.cost_usd)) for r in PAID), Decimal("0"))
+    assert _state(gen_world, fix["id"]) == ("rejected", None)
+    assert gen_world.listing(made.listing_id)["status"] == before["status"]
+
+
+async def test_an_empty_proposal_ends_after_one_round_with_no_change(
+    api: httpx.AsyncClient, gen_world: GenWorld, demo_defs: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """An answer with no changes is final at once: one proposal, one failed `validation` event,
+    the fix dropped with "Kuinn found nothing to change.", and the round's records metered (no
+    retry is paid for the same answer)."""
+    from app.workers import health_fix_job
+    from mkos_pipeline.fix import propose_fix
+
+    proposals: list[str] = []
+
+    async def empty(request: Any, credentials: Any) -> Any:
+        proposals.append(request.request_id)
+        result = await propose_fix(request, credentials)
+        return result.model_copy(update={"changes": []})
+
+    made, scan_id = await _scanned(gen_world)
+    versions = _versions(gen_world, made.listing_id)
+    _seam(monkeypatch, empty)
+    fix = (await _fix(api, gen_world, scan_id)).json()["fix"]
+    job = uuid.UUID(fix["job_id"])
+    await run_job(job)
+    assert len(proposals) == 1
+    status, error, reserved, message = _row(
+        gen_world,
+        "SELECT status, error_code, cost_reserved_usd,"
+        " error_report_json->'errors'->0->>'message' FROM job_runs WHERE id = %s",
+        [job],
+    )
+    assert (status, error, reserved) == ("failed", "GENERATION_FAILED", 0)
+    assert message == health_fix_job.NO_CHANGE == "Kuinn found nothing to change."
+    rounds = [e for e in fix_events(gen_world, fix["id"]) if e["kind"] == "validation"]
+    assert [(e["round"], e["passed"]) for e in rounds] == [(1, False)]
+    recorded = gen_world.scalar(
+        "SELECT count(*) FROM agent_runs WHERE job_id = %s AND run_reason = 'health_fix'", [job]
+    )
+    assert recorded > 0
+    assert _state(gen_world, fix["id"]) == ("rejected", None)
+    assert _versions(gen_world, made.listing_id) == versions
 
 
 async def test_a_fix_job_delivered_again_after_it_drafted_writes_nothing(

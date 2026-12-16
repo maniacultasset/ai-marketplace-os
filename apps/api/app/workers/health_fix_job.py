@@ -26,9 +26,13 @@ The check job, in order:
    changed. Try again." before any reservation.
 2. **Reserve** the generation amount (V1 refusals and messages).
 3. **Rounds** (at most `MAX_FIX_ROUNDS`): the seam `propose_fix` under a timeout (timeout ->
-   `JOB_TIMEOUT`, raise -> `INTERNAL_ERROR`, both keep the reservation as spend because no run
-   record came back; none installed -> `GENERATION_FAILED` "Fixes are not available yet."), its
-   run records committed first (CD3, invariant 7), then the four checks in order (DOC 2.13):
+   `JOB_TIMEOUT`, keeping the reservation as spend because no run record came back; raise ->
+   `INTERNAL_ERROR`: an exception that carries `agent_runs` (run records) has them stored and
+   metered like an answer's and the reservation zeroed, otherwise the reservation stays as
+   spend; none installed -> `GENERATION_FAILED` "Fixes are not available yet."), its run records
+   committed first (CD3, invariant 7). An answer with no changes at all ends the rounds at once:
+   its round is recorded and the fix fails with "Kuinn found nothing to change." (no retry is
+   paid for). Otherwise the four checks in order (DOC 2.13):
    deterministic (trust, merge, the Rules Engine re-check on the changed paths, critical facts,
    unbacked claims), marketplace (`fix_market.marketplace_validate`), re-score (the unsaved merged
    draft through `evaluate_listing`, trusted by `check_report`, with the findings a draft scan
@@ -65,7 +69,9 @@ The check job, in order:
      moves.
 
 So a fix that fails never moves a deferred listing: an approved or published listing keeps its
-status, reason and approval. Its model calls stay metered: run records are kept on every path.
+status, reason and approval. Its model calls stay metered: every run record that comes back (an
+answer's, an untrusted answer's that validates, or one a raised exception carries) is stored
+before the job fails; a timeout, or a raise with no records, keeps the reservation as the spend.
 
 The apply job loads the passing event, merges its changes on the base again and persists
 exactly as above (version, after-scan from the event's report, passing event bound to the
@@ -393,6 +399,27 @@ def _salvage(answer: object) -> list[AgentRunRecord]:
     return out
 
 
+async def _store_raised(ctx: JobContext, loaded: _Loaded, error: BaseException) -> bool:
+    """The run records a raised `propose_fix` exception carries (`agent_runs`, the engine's way
+    to report the calls it paid for before it failed), stored and metered as an answer's are.
+    True when records were stored; False when it carries none (or none that validate) or the
+    store failed, so the caller keeps the reservation as the spend."""
+    records = _salvage(error)
+    if not records:
+        return False
+    try:
+        await _store_records(ctx, loaded, records)
+    except Exception as failure:  # never mask the seam's failure; the reservation stays
+        log.error(
+            "health_fix.records_not_stored",
+            job_run_id=str(ctx.job_run_id),
+            error=type(failure).__name__,
+        )
+        return False
+    log.info("health_fix.raised_records", job_run_id=str(ctx.job_run_id), records=len(records))
+    return True
+
+
 @dataclass(frozen=True)
 class _Proposal:
     """The engine's answer: `result` None when the backend refused it (`reason`)."""
@@ -420,8 +447,10 @@ async def _propose(
         log.info(
             "health_fix.seam_failed", job_run_id=str(ctx.job_run_id), error=type(error).__name__
         )
+        stored = await _store_raised(ctx, loaded, error)
+        # the records stand for the spend when stored; with none, the reservation does
         raise _fail(
-            ctx, ErrorCode.INTERNAL_ERROR, "The fix failed.", zero_reservation=False
+            ctx, ErrorCode.INTERNAL_ERROR, "The fix failed.", zero_reservation=stored
         ) from None
     if answer is None:
         raise _fail(ctx, ErrorCode.GENERATION_FAILED, UNAVAILABLE)
@@ -581,6 +610,7 @@ class _Round:
     score: _Score | None = None
     final: bool = False  # no retry: the re-score or the marketplace check cannot run
     repeated: bool = False  # the same changes as an earlier failed round: no check ran
+    empty: bool = False  # the engine proposed no change at all: no retry, NO_CHANGE
 
 
 def _claims(loaded: _Loaded, listing: CanonicalListing) -> Callable[[str], str | None]:
@@ -631,6 +661,9 @@ async def _round(
     if result is None:
         return stop(fc.failed("deterministic", [OFF_CONTRACT]))
     changes = tuple(result.changes)
+    if not changes:  # nothing proposed: a retry would pay for the same answer
+        log.info("health_fix.no_change", job_run_id=str(ctx.job_run_id), round=number)
+        return stop(fc.failed("deterministic", [NO_CHANGE]), empty=True)
     if seen and changes_digest(changes) in seen:
         log.info("health_fix.repeated", job_run_id=str(ctx.job_run_id), round=number)
         return stop(fc.failed("deterministic", [REPEATED]), changes=changes, repeated=True)
@@ -754,7 +787,8 @@ async def _checked(
 ) -> tuple[_Round, int]:
     """Rounds until one passes (`fix_checks.MAX_FIX_ROUNDS`); the passing round and its number.
     A retry takes its reservation again first; a retry that repeats an earlier failed round's
-    changes ends the rounds with that round's reasons (module docstring, step 3)."""
+    changes ends the rounds with that round's reasons, and an answer with no changes ends them
+    with `NO_CHANGE` (module docstring, step 3)."""
     rnd: _Round | None = None
     failed: dict[bytes, FixValidation] = {}
     for number in range(1, fc.MAX_FIX_ROUNDS + 1):
@@ -766,6 +800,8 @@ async def _checked(
         await _record_failed(ctx, loaded, payload.fix_id, rnd, number)
         if rnd.final:
             raise _unscored(ctx)
+        if rnd.empty:
+            raise _fail(ctx, ErrorCode.GENERATION_FAILED, NO_CHANGE)
         digest = changes_digest(rnd.changes)
         if rnd.repeated and digest is not None:
             log.info(
