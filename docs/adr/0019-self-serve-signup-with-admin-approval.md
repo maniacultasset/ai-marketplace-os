@@ -182,3 +182,47 @@ status handle still signs nobody in.
   in once opens the workspace.
 - **Follow-ups.** `redact_user()` does not yet clear `info_reply` (as for `owner_name` and
   `phone` in Consequences). One round only: a second question waits for a real need.
+
+## Amendment (16 Dec 2026): the sign-up mails (Resend)
+
+Client V1 item 2b: an applicant hears about the decision by mail, and the platform admin hears
+about a new sign-up. Owner decision: Resend, sender `Kuinn <no-reply@notify.kuinn.in>`, replies to
+`mukul@kuinn.in` (the landing page address). No migration and no new job kind.
+
+- **The sender** (`app/core/email.py`, modelled on the Slack sink). One POST to
+  `https://api.resend.com/emails` with `RESEND_API_KEY` as a Bearer token, 5 s, one attempt, no
+  redirects, no proxy from the environment, and an `Idempotency-Key` stable per event (Resend
+  keeps it 24 hours). It never raises and never logs the key, a recipient, a subject, a body or
+  Resend's answer body: only the mail kind, a reference (request id or slot) and the status or
+  exception class. Off unless `EMAIL_ENABLED=true` and the key is set; a blank key sends nothing.
+  Every user value is HTML-escaped in the HTML part, a text part always goes too, and a subject
+  takes the brand name on one line, at most 60 characters. No images or tracking.
+- **The applicant's three mails** (`app/services/signup_mail.py`), to the applicant's own email
+  on the request row: approved (a link to `/login`), needs more info (the admin's question and a
+  link to `/signup/status`) and rejected (the reason). They go only for a real transition, after
+  the decision's transaction has committed: approve, reject and ask return the stored row of a
+  repeat inside the transaction, so a repeat sends nothing. The send is awaited on the admin's
+  request, because Cloud Run does not promise CPU to work left running after the answer; a
+  failed render or send is logged and the decision stands. Key `signup-<kind>-<request id>`. The
+  question mail never carries a status handle: minting one would replace the applicant's live
+  handle, and a handle in a mail would be a bearer token for the request.
+- **The admin's new sign-up mail comes from the worker, not the form.** `signup()` is built so
+  that an existing email and a new one, or a right and a wrong password, cost the same and answer
+  alike. A send in the form, even only on the new-request path, would bring back a timing signal
+  and let anyone trigger mail per request. Instead the worker's periodic `signup_admin_digest`
+  (every 5 minutes, a Cloud Run worker pool with its CPU always on) reads, through the read-only
+  platform scope, the brand names of the requests created in `[slot − 6 min, slot − 1 min)` that
+  still wait, and sends one mail to `EMAIL_ADMIN_NOTIFY_TO` naming up to 20 of them with a link to
+  `/admin/signups` (key `signup-admin-<slot>`). The windows meet end to end, so a request is named
+  at most once and nothing is stored; the minute of lag covers a sign-up's own transaction,
+  whose `created_at` is its start. It covers the Google sign-up too (it writes the same rows),
+  never names a re-submission (no new row) and at most one mail goes per 5 minutes whatever
+  the traffic. Best effort: a slot the worker misses beyond procrastinate's 10-minute catch-up
+  mails nothing, and the admin queue still lists the request. The mail names brands only, never
+  the applicant's email, phone or anything about their password.
+- **Deploy.** `RESEND_API_KEY` lives only in Secret Manager. With `EMAIL_ENABLED=true`, `setup`
+  asks for it, the api mounts it, the worker mounts it while `EMAIL_ADMIN_NOTIFY_TO` is set, and
+  the deploy refuses without a version (`email guard`). prod is `true`; the `notify.kuinn.in`
+  domain must be verified in Resend first, or every mail is refused (and logged).
+- **Follow-ups.** No retry of a failed mail (the decision is final and the applicant can read the
+  status page); no bounce handling.
