@@ -386,8 +386,13 @@ esac
 # V2 Week 2 (design 0047 6.1): a monitor issue row is inert (never a blocking error, never a
 # resolution lane) only in images that carry the inert rule. Prod may run MONITORING_ENABLED other
 # than false only while its recorded rollback target, MONITORING_ROLLBACK_SHA (the backend sha a
-# code rollback goes to), is a released sha with that rule. Empty until such a release exists.
-MONITORING_INERT_RELEASES=()
+# code rollback goes to), is a released sha with that rule.
+# Released with the rule (each checked at its sha by tests/meta/test_gcp_deploy.py): 423928aa, the
+# Week 2 release R-W2 (#259); 58484cb8 (#260, the fixes switch, released with it off); 2591655720b1
+# (#261, released 2026-12-16, smoke OK), the prod release the Week 2 pilot flip records as rollback.
+MONITORING_INERT_RELEASES=(423928aa8a5dfe6ede0e5f0ee156c897747faf2b
+  58484cb880a028108bcf301c733eeaf51686ab27
+  2591655720b186f90882bffa9e35b9eece8e5a24)
 MONITORING_ROLLBACK_SHA="${MONITORING_ROLLBACK_SHA:-}"
 if [ "$ENV_NAME" = prod ] && [ "$MONITORING_ENABLED" != false ]; then
   inert_ok=false
@@ -402,8 +407,13 @@ fi
 # older image sends a full PUT that replaces the seller's listing (images and attributes Kuinn
 # never held). The adopted rows outlive the switch, so prod may run LISTING_HEALTH_ADOPT_ENABLED
 # other than false only while its recorded rollback target, ADOPT_ROLLBACK_SHA, is a released sha
-# with that rule. Empty until such a release exists.
-ADOPT_INERT_RELEASES=()
+# with that rule.
+# Released with the rule (each checked at its sha by tests/meta/test_gcp_deploy.py): 423928aa, the
+# Week 2 release R-W2 (#259); 58484cb8 (#260, the fixes switch, released with it off); 2591655720b1
+# (#261, released 2026-12-16, smoke OK), the prod release the Week 2 pilot flip records as rollback.
+ADOPT_INERT_RELEASES=(423928aa8a5dfe6ede0e5f0ee156c897747faf2b
+  58484cb880a028108bcf301c733eeaf51686ab27
+  2591655720b186f90882bffa9e35b9eece8e5a24)
 ADOPT_ROLLBACK_SHA="${ADOPT_ROLLBACK_SHA:-}"
 if [ "$ENV_NAME" = prod ] && [ "$LISTING_HEALTH_ADOPT_ENABLED" != false ]; then
   adopt_ok=false

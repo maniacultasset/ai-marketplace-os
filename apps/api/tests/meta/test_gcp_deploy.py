@@ -3284,16 +3284,27 @@ V2_OFF = {
     # the Listing Health fixes (the fix requests and the fix check job)
     "LISTING_HEALTH_FIXES_ENABLED": ("api", "worker"),
 }
-# The V2 switches prod.env commits as `pilot` (empty in v2-0: no switch is on in prod).
-V2_PROD_PILOT: dict[str, tuple[str, ...]] = {}
+# The V2 switches prod.env commits as `pilot`, each with the owner's OK: the Week 2 pilot, catalog
+# import, monitoring and Bring into Kuinn for the Staff test brand only, owner via chat 2026-12-16
+# (then every brand after an e2e check).
+V2_PILOT_WEEK2: frozenset[str] = frozenset(
+    {"CATALOG_IMPORT_ENABLED", "MONITORING_ENABLED", "LISTING_HEALTH_ADOPT_ENABLED"}
+)
+V2_PROD_PILOT: dict[str, tuple[str, ...]] = {
+    "CATALOG_IMPORT_ENABLED": ("api", "worker"),
+    "MONITORING_ENABLED": ("api", "worker"),
+    "LISTING_HEALTH_ADOPT_ENABLED": ("api", "worker"),
+}
 # The V2 switches prod.env commits as `true` (on for every tenant), each with the owner's OK:
 # Listing Health and bulk drafting, owner via chat 2026-12-07 (all brands, V2-DECISIONS 35).
 V2_PROD_ON: frozenset[str] = frozenset({"LISTING_HEALTH_ENABLED"})
 # The allow-list of prod pilot tenants: tenant id -> the V2 switches the owner OKed for that
-# tenant. Empty until the owner OKs the test brand (`# slug test`) in the first flip PR; one
-# V2_PILOT_TENANT_IDS list turns every `pilot` switch on for every listed id, so each id records
-# its own OK.
-PROD_PILOT_TENANT_IDS: dict[str, frozenset[str]] = {}
+# tenant. One V2_PILOT_TENANT_IDS list turns every `pilot` switch on for every listed id, so each id
+# records its own OK. Brand Yash (the owner's real account) is never listed.
+PROD_PILOT_TENANT_IDS: dict[str, frozenset[str]] = {
+    # Staff, our own test brand (no Amazon account): the Week 2 pilot, owner via chat 2026-12-16
+    "2e5814ae-8947-4a39-b069-5cae24a74e0d": V2_PILOT_WEEK2,
+}
 V2_TENANT_A = "6a0f1e2d-3c4b-4a59-8e7f-1a2b3c4d5e6f"
 V2_TENANT_B = "7b1f2e3d-4c5b-4a6a-9f80-2b3c4d5e6f70"
 
@@ -3372,13 +3383,32 @@ def test_v2_switch_check_refuses_prod_on(repo_root: Path, name: str, value: str)
 
 
 @pytest.mark.parametrize("value", ["true", "on", "pilot", "", "TRUE"])
-@pytest.mark.parametrize("name", sorted(set(V2_OFF) - V2_PROD_ON))
+@pytest.mark.parametrize("name", sorted(set(V2_OFF) - V2_PROD_ON - set(V2_PROD_PILOT)))
 def test_v2_switch_check_refuses_prod_off_switch_on(repo_root: Path, name: str, value: str) -> None:
-    """Guard-must-fail: a switch outside V2_PROD_ON at `true`, `on`, an un-pinned `pilot`, blank
-    or `TRUE` in prod is refused."""
+    """Guard-must-fail: a switch outside V2_PROD_ON and V2_PROD_PILOT at `true`, `on`, an
+    un-pinned `pilot`, blank or `TRUE` in prod is refused."""
     staging = _env_values(repo_root, "staging")
     prod = {**_env_values(repo_root, "prod"), name: value}
     assert _v2_switch_problems(staging, prod) != []
+
+
+@pytest.mark.parametrize("value", ["false", "true", "on", "", "TRUE"])
+@pytest.mark.parametrize("name", sorted(V2_PROD_PILOT))
+def test_v2_switch_check_refuses_prod_pilot_moved(repo_root: Path, name: str, value: str) -> None:
+    """Guard-must-fail: a V2_PROD_PILOT switch at anything but `pilot` (`false`, `true`, `on`,
+    blank, `TRUE`) in prod is refused, so widening a pilot to every brand takes its own edit."""
+    staging = _env_values(repo_root, "staging")
+    prod = {**_env_values(repo_root, "prod"), name: value}
+    assert _v2_switch_problems(staging, prod) != []
+
+
+def test_v2_prod_pilot_is_staff_only(repo_root: Path) -> None:
+    """The committed pilot list is the Staff test brand alone, and the fixes switch (engine pin
+    pending) and keywords (no engine emits KeywordIntel yet) stay false beside it."""
+    prod = _env_values(repo_root, "prod")
+    assert _pilot_ids(prod["V2_PILOT_TENANT_IDS"]) == ["2e5814ae-8947-4a39-b069-5cae24a74e0d"]
+    assert prod["LISTING_HEALTH_FIXES_ENABLED"] == "false"
+    assert prod["KEYWORDS_ENABLED"] == "false"
 
 
 @pytest.mark.parametrize("name", list(V2_OFF))
@@ -3438,15 +3468,21 @@ def test_v2_switches_forwarded(toolkit: Path, tmp_path: Path, env_name: str) -> 
         _set_env(toolkit, "prod", WORKER_ENABLED="true", PIPELINE_REF=PIPELINE_SHA)
     out = _run(toolkit, tmp_path, env_name, "deploy", "--dry-run", "--sha", SHA).stdout
     by_role = {"api": _api_env(out), "worker": _worker_container(out)[0]}
+    prod = env_name == "prod"
     for name, roles in V2_OFF.items():
-        want = "true" if env_name == "prod" and name in V2_PROD_ON else "false"
+        want = "false"
+        if prod and name in V2_PROD_ON:
+            want = "true"
+        elif prod and name in V2_PROD_PILOT:
+            want = "pilot"
         for role, env in by_role.items():
             if role in roles:
                 assert env[name] == want, (name, role)
             else:
                 assert name not in env, (name, role)
+    want_ids = ",".join(PROD_PILOT_TENANT_IDS) if prod else ""
     for env in by_role.values():
-        assert env["V2_PILOT_TENANT_IDS"] == ""
+        assert env["V2_PILOT_TENANT_IDS"] == want_ids
 
 
 @pytest.mark.parametrize("name", list(V2_OFF))
@@ -3573,7 +3609,7 @@ def test_v2_engine_pin_check_allows_the_documented_rollback(repo_root: Path, swi
 def test_v2_engine_pin_check_allows_a_bump_with_v2_off(repo_root: Path) -> None:
     prod = {
         **_env_values(repo_root, "prod"),
-        "LISTING_HEALTH_ENABLED": "false",
+        **dict.fromkeys(V2_OFF, "false"),
         "PIPELINE_REF": PIPELINE_SHA,
     }
     assert _engine_pin_problems(prod, gate_passed=False) == []
@@ -3592,7 +3628,15 @@ INERT_SHA = "0123456789abcdef0123456789abcdef01234567"
 # The released backend shas that carry the inert monitor rule: equal to deploy.sh's
 # MONITORING_INERT_RELEASES, so adding one takes an edit in both places (with the release evidence);
 # test_every_listed_inert_release_carries_the_rule then checks the rule at each listed sha.
-MONITORING_INERT_RELEASES: tuple[str, ...] = ()
+MONITORING_INERT_RELEASES: tuple[str, ...] = (
+    # 423928aa: the Week 2 release R-W2 (#259), released with every Week 2 switch false
+    "423928aa8a5dfe6ede0e5f0ee156c897747faf2b",
+    # 58484cb8: the fixes switch (#260), released with it false
+    "58484cb880a028108bcf301c733eeaf51686ab27",
+    # 2591655720b1: sign-up emails (#261), released 2026-12-16 (smoke OK); the rollback target the
+    # Week 2 pilot flip records in prod.env
+    "2591655720b186f90882bffa9e35b9eece8e5a24",
+)
 
 
 def _inert_releases(repo_root: Path) -> list[str]:
@@ -3603,8 +3647,8 @@ def _inert_releases(repo_root: Path) -> list[str]:
 
 
 def test_monitoring_inert_guard_as_committed(repo_root: Path) -> None:
-    """No release carries the inert rule yet, so prod keeps MONITORING_ENABLED false and records
-    no rollback target; each listed sha is a full 40-hex sha."""
+    """Prod runs MONITORING_ENABLED other than false only with a listed rollback target, and the
+    Week 2 pilot records the current prod release; each listed sha is a full 40-hex sha."""
     prod = _env_values(repo_root, "prod")
     releases = _inert_releases(repo_root)
     assert all(re.fullmatch(r"[0-9a-f]{40}", sha) for sha in releases)
@@ -3639,14 +3683,11 @@ def test_monitoring_refused_in_prod_without_an_inert_rollback(
 
 
 def test_monitoring_allowed_in_prod_with_an_inert_rollback(toolkit: Path, tmp_path: Path) -> None:
-    """The guard passes once the rollback target is a listed release (the list edited here the
-    way the flip PR would)."""
+    """The guard passes once the rollback target is a listed release (the list narrowed here
+    to a test-only sha)."""
     script = toolkit / "deploy.sh"
     text = script.read_text(encoding="utf-8")
-    script.write_text(
-        text.replace("MONITORING_INERT_RELEASES=()", f"MONITORING_INERT_RELEASES=({INERT_SHA})"),
-        encoding="utf-8",
-    )
+    script.write_text(_listing_only(text, "MONITORING_INERT_RELEASES"), encoding="utf-8")
     _set_env(
         toolkit,
         "prod",
@@ -3661,14 +3702,18 @@ def test_monitoring_allowed_in_prod_with_an_inert_rollback(toolkit: Path, tmp_pa
         assert "MONITORING_ROLLBACK_SHA" not in env
 
 
+def _listing_only(text: str, array: str) -> str:
+    """deploy.sh `text` with the `array` of released shas replaced by INERT_SHA alone (exactly one
+    substitution), as a test-only stand-in release."""
+    new, count = re.subn(rf"^{array}=\([^)]*\)", f"{array}=({INERT_SHA})", text, flags=re.MULTILINE)
+    assert count == 1, array
+    return new
+
+
 def _with_inert_release(toolkit: Path) -> None:
     script = toolkit / "deploy.sh"
     text = script.read_text(encoding="utf-8")
-    assert "MONITORING_INERT_RELEASES=()" in text
-    script.write_text(
-        text.replace("MONITORING_INERT_RELEASES=()", f"MONITORING_INERT_RELEASES=({INERT_SHA})"),
-        encoding="utf-8",
-    )
+    script.write_text(_listing_only(text, "MONITORING_INERT_RELEASES"), encoding="utf-8")
 
 
 @pytest.mark.parametrize(
@@ -3774,8 +3819,7 @@ def test_the_inert_rule_check_passes_on_this_tree_and_fails_without_monitor(
 
 def test_every_listed_inert_release_carries_the_rule(repo_root: Path) -> None:
     """Each sha in MONITORING_INERT_RELEASES is checked at that sha (`git show`), so a release
-    without the inert rule can never be listed as a safe rollback target. The list is empty until
-    the switches release ships."""
+    without the inert rule can never be listed as a safe rollback target."""
     for sha in MONITORING_INERT_RELEASES:
 
         def at_sha(path: str, sha: str = sha) -> str:
@@ -3804,7 +3848,15 @@ def test_monitoring_guard_leaves_staging_alone(toolkit: Path, tmp_path: Path, va
 # ever sent a PATCH of its approved text diff): equal to deploy.sh's ADOPT_INERT_RELEASES, so adding
 # one takes an edit in both places; test_every_listed_adopt_release_carries_the_rule then checks
 # the rule at each listed sha.
-ADOPT_INERT_RELEASES: tuple[str, ...] = ()
+ADOPT_INERT_RELEASES: tuple[str, ...] = (
+    # 423928aa: the Week 2 release R-W2 (#259), released with every Week 2 switch false
+    "423928aa8a5dfe6ede0e5f0ee156c897747faf2b",
+    # 58484cb8: the fixes switch (#260), released with it false
+    "58484cb880a028108bcf301c733eeaf51686ab27",
+    # 2591655720b1: sign-up emails (#261), released 2026-12-16 (smoke OK); the rollback target the
+    # Week 2 pilot flip records in prod.env
+    "2591655720b186f90882bffa9e35b9eece8e5a24",
+)
 ADOPT_REFUSAL = "needs ADOPT_ROLLBACK_SHA set to a released sha with the adopted-publish rule"
 
 
@@ -3818,16 +3870,12 @@ def _adopt_releases(repo_root: Path) -> list[str]:
 def _with_adopt_release(toolkit: Path) -> None:
     script = toolkit / "deploy.sh"
     text = script.read_text(encoding="utf-8")
-    assert "ADOPT_INERT_RELEASES=()" in text
-    script.write_text(
-        text.replace("ADOPT_INERT_RELEASES=()", f"ADOPT_INERT_RELEASES=({INERT_SHA})"),
-        encoding="utf-8",
-    )
+    script.write_text(_listing_only(text, "ADOPT_INERT_RELEASES"), encoding="utf-8")
 
 
 def test_adopt_guard_as_committed(repo_root: Path) -> None:
-    """No release carries the rule yet, so prod keeps LISTING_HEALTH_ADOPT_ENABLED false and
-    records no rollback target; each listed sha is a full 40-hex sha."""
+    """Prod runs LISTING_HEALTH_ADOPT_ENABLED other than false only with a listed rollback target,
+    and the Week 2 pilot records the current prod release; each listed sha is a full 40-hex sha."""
     prod = _env_values(repo_root, "prod")
     releases = _adopt_releases(repo_root)
     assert all(re.fullmatch(r"[0-9a-f]{40}", sha) for sha in releases)
