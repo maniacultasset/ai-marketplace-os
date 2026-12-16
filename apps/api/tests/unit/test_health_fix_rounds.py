@@ -400,8 +400,10 @@ class _PaidError(RuntimeError):
         (RuntimeError("pipeline bug"), False),  # no records: the reservation is the spend
         (_PaidError([]), False),
         (_PaidError([{"not": "a record"}]), False),  # records that do not validate: none kept
+        # more than the cap: the extra calls would go unmetered, so the reservation stays
+        (_PaidError(_agent_runs() * 11), False),
     ],
-    ids=["with_runs", "without_runs", "empty_runs", "bad_runs"],
+    ids=["with_runs", "without_runs", "empty_runs", "bad_runs", "too_many_runs"],
 )
 async def test_a_raise_meters_the_records_it_carries(
     harness: dict[str, Any], monkeypatch: pytest.MonkeyPatch, raised: Exception, stored: bool

@@ -165,6 +165,7 @@ log = get_logger(__name__)
 GENERATING: Final = "generating"
 SEAM_GRACE_S: Final = 15
 RUN_REASON: Final = "health_fix"
+MAX_SALVAGED_RUNS: Final = 20  # run records taken from an untrusted answer or a raise
 FLAG: Final = "LISTING_HEALTH_ENABLED"
 FIXES_FLAG: Final = "LISTING_HEALTH_FIXES_ENABLED"
 CHANGED: Final = "The listing changed. Try again."
@@ -390,7 +391,7 @@ def _salvage(answer: object) -> list[AgentRunRecord]:
     if not isinstance(raw, list | tuple):
         return []
     out: list[AgentRunRecord] = []
-    for item in raw[:20]:
+    for item in raw[:MAX_SALVAGED_RUNS]:
         try:
             body = item.model_dump(mode="json") if hasattr(item, "model_dump") else item
             out.append(AgentRunRecord.model_validate(body))
@@ -402,8 +403,13 @@ def _salvage(answer: object) -> list[AgentRunRecord]:
 async def _store_raised(ctx: JobContext, loaded: _Loaded, error: BaseException) -> bool:
     """The run records a raised `propose_fix` exception carries (`agent_runs`, the engine's way
     to report the calls it paid for before it failed), stored and metered as an answer's are.
-    True when records were stored; False when it carries none (or none that validate) or the
-    store failed, so the caller keeps the reservation as the spend."""
+    True when records were stored; False when it carries none (or none that validate), more than
+    `MAX_SALVAGED_RUNS` (the extra calls would go unmetered, so none are stored) or the store
+    failed, so the caller keeps the reservation as the spend."""
+    raw = getattr(error, "agent_runs", None)
+    if isinstance(raw, list | tuple) and len(raw) > MAX_SALVAGED_RUNS:
+        log.info("health_fix.raised_records_capped", job_run_id=str(ctx.job_run_id))
+        return False
     records = _salvage(error)
     if not records:
         return False
