@@ -81,6 +81,11 @@ queue entry carries only `{"timestamp"}`, never tenant data.
   terminal hook), then queues one sheet photo download job for each product with a `queued` link
   and no queued download (a job that ran out of time or upload room, or a crash). One tenant's
   failure is logged and the pass goes on.
+- `signup_admin_digest` (every 5 min, ADR-0019 amendment of 16 Dec 2026; off unless
+  `EMAIL_ENABLED`, `RESEND_API_KEY` and `EMAIL_ADMIN_NOTIFY_TO`): one mail to the platform admin
+  naming the brands whose sign-up request was created in the slot's window `[slot - 6 min,
+  slot - 1 min)` and still waits. Windows meet end to end, so a request is mailed at most once
+  and nothing is stored; the public sign-up form itself never sends a mail.
 - `refresh_ai_credit` (every 5 min, SI10 D3): only under `LLM_GATEWAY=openrouter` with a key, one
   `GET /key` (`app.adapters.openrouter.key`). A 200, in one transaction, first runs the CP-D3
   auto-clear against the stored previous check (`app_ai_credit_auto_clear`), then records the
@@ -122,7 +127,7 @@ from app.db.session import platform_scope, unit_of_work
 from app.repositories import account_purge, health_retention, rate_limits, retention
 from app.repositories.ai_credit import AiCreditRepository
 from app.repositories.idempotency import IdempotencyKeyRepository
-from app.repositories.identity import pending_signup_count
+from app.repositories.identity import new_pending_signups, pending_signup_count
 from app.repositories.images import ImageRepository
 from app.repositories.jobs import (
     LOST,
@@ -423,6 +428,58 @@ async def prune_login_flows() -> int:
         log.warning("signup.pending_backlog", count=pending)
         sentry_sdk.capture_message("signup.pending_backlog", level="warning")
     return total
+
+
+# ADR-0019 amendment (16 Dec 2026): the platform admin's new sign-up mail. Each 5-minute slot
+# mails the requests created in [slot - 6 min, slot - 1 min): the windows meet end to end, so a
+# request falls in exactly one slot and is mailed at most once, with no "notified" state. The
+# minute of lag covers a sign-up's transaction (argon2 and up to a 5 s lock wait), whose
+# `created_at` is its start time. A slot the worker never runs (down over procrastinate's 10
+# minute catch-up) mails nothing: best effort, and the admin queue still lists the request.
+SIGNUP_DIGEST_EVERY: Final = timedelta(minutes=5)
+SIGNUP_DIGEST_LAG: Final = timedelta(minutes=1)
+
+
+async def signup_admin_digest(
+    timestamp: int, *, transport: httpx.AsyncBaseTransport | None = None
+) -> int:
+    """One mail to `EMAIL_ADMIN_NOTIFY_TO` naming the brands that signed up in this slot's
+    window and still wait (module docstring); the count named. Off (no read, no mail) unless
+    `EMAIL_ENABLED`, a key and a recipient. Brand names only: never an email, phone or password
+    detail. A failed send is logged by the sender and the slot is not retried."""
+    from app.core.email import sender_from_settings
+    from app.services import signup_mail
+
+    settings = get_settings()
+    recipients = signup_mail.admin_recipients(settings.email_admin_notify_to)
+    sender = sender_from_settings(transport=transport)
+    if not recipients or not sender.enabled:
+        return 0
+    until = datetime.fromtimestamp(timestamp, UTC) - SIGNUP_DIGEST_LAG
+    async with platform_scope() as session:
+        brands = await new_pending_signups(
+            session,
+            since=until - SIGNUP_DIGEST_EVERY,
+            until=until,
+            limit=signup_mail.DIGEST_MAX_BRANDS + 1,
+        )
+    if not brands:
+        return 0
+    message = signup_mail.admin_digest(
+        brands,
+        more=len(brands) > signup_mail.DIGEST_MAX_BRANDS,
+        slot=timestamp,
+        to=recipients,
+        base_url=settings.dashboard_base_url.rstrip("/"),
+    )
+    sent = await sender.send(message)
+    log.info("periodic.signup_admin_digest", count=len(brands), sent=sent)
+    return len(brands)
+
+
+async def _signup_digest(timestamp: int) -> None:
+    with request_context(new_request_id()):
+        await signup_admin_digest(timestamp)
 
 
 SYNC_BATCH: Final = 500
@@ -1133,6 +1190,8 @@ PERIODIC: Final[dict[str, tuple[str, Any, bool]]] = {
     "schedule_photo_links": ("*/2 * * * *", _plain(schedule_photo_links), False),  # G2
     # v2-4: one monitoring pass per account a day (02:30 IST), only where monitoring is on
     "schedule_monitor_pass": ("0 21 * * *", _plain(schedule_monitor_pass), False),
+    # ADR-0019 amendment (16 Dec 2026): the admin's new sign-up mail, off unless EMAIL_* is set
+    "signup_admin_digest": ("*/5 * * * *", _signup_digest, False),
 }
 
 

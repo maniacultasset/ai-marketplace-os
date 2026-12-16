@@ -43,6 +43,7 @@ def test_periodic_table_literal() -> None:
         "schedule_photo_matches": "*/5 * * * *",  # F4
         "schedule_photo_links": "*/2 * * * *",  # G2
         "schedule_monitor_pass": "0 21 * * *",  # v2-4
+        "signup_admin_digest": "*/5 * * * *",  # ADR-0019 amendment (16 Dec 2026)
     }
 
 

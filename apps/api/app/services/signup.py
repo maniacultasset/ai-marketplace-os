@@ -40,6 +40,12 @@
   `INVALID_STATUS_TRANSITION`. Both are audited (`signup.info_requested` as `staff` with the
   admin's email and the question as the reason; `signup.info_replied` as `system`, without the
   reply's text). The admin may still approve or reject at any time.
+- Mails (ADR-0019 amendment, 16 Dec 2026): a real approve, reject or ask (never the "same"
+  answer of a repeat, which returns inside the transaction) mails the applicant once the
+  transaction has committed (`signup_mail.notify_applicant`, awaited, 5 s at most, never raises,
+  so a failed mail never undoes or fails the decision). The public form sends nothing: the admin's
+  new sign-up mail comes from the worker (`signup_admin_digest`), so the form's timing and
+  answers stay the same for every email.
 """
 
 from __future__ import annotations
@@ -72,7 +78,7 @@ from app.repositories.identity import (
 )
 from app.repositories.parties import BrandProfileRepository
 from app.repositories.transactions import identity_session, set_gucs
-from app.services import auth_events
+from app.services import auth_events, signup_mail
 from app.services.auth import dummy_hash, inet
 from app.services.sign_in_policy import is_locked
 
@@ -440,6 +446,7 @@ async def approve(
         decided = await requests.lock(request_id)
     if decided is None:
         raise RuntimeError("an approved sign-up is not readable")
+    await signup_mail.notify_applicant("approved", decided)  # after the commit; never raises
     return decided
 
 
@@ -475,6 +482,7 @@ async def reject(principal: Principal, request_id: uuid.UUID, *, reason: str) ->
         decided = await requests.lock(request_id)
     if decided is None:
         raise RuntimeError("a rejected sign-up is not readable")
+    await signup_mail.notify_applicant("rejected", decided)  # after the commit; never raises
     return decided
 
 
@@ -507,6 +515,7 @@ async def ask(principal: Principal, request_id: uuid.UUID, *, question: str) -> 
         asked = await requests.lock(request_id)
     if asked is None:
         raise RuntimeError("an asked sign-up is not readable")
+    await signup_mail.notify_applicant("info_requested", asked)  # after the commit; never raises
     return asked
 
 
