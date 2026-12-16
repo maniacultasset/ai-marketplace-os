@@ -323,6 +323,7 @@ def _listing_health_on(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
     monkeypatch.setenv("KEYWORDS_ENABLED", "on")
     monkeypatch.setenv("LISTING_HEALTH_ADOPT_ENABLED", "on")  # v2-5 W2-B: the adopt answers
     monkeypatch.setenv("CATALOG_IMPORT_ENABLED", "on")
+    monkeypatch.setenv("LISTING_HEALTH_FIXES_ENABLED", "on")  # the fix requests past the switch
     get_settings.cache_clear()
     yield
     get_settings.cache_clear()

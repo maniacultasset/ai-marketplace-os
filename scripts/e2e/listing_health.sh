@@ -24,14 +24,16 @@
 # - a tenant outside the pilot (bharat) gets 501.
 #
 # HEALTH_FIX_MODE (default `stub`): `unavailable` is for a stack whose installed pipeline has no
-# `propose_fix` (the real health engine today, whose report never names the stub's issue key).
+# `propose_fix` (the real health engine today, whose report never names the stub's issue key), or
+# whose LISTING_HEALTH_FIXES_ENABLED is off for acme (the same 409).
 # The fix leg then checks the clean refusal instead: the fix request (no `issue_keys`, every
 # issue) and a replay of its key both get 409 `NOT_IMPLEMENTED` "Fixes are not available yet."
 # (no key is kept), the listing keeps its status, version and approval, and it has no fix; the
 # later fix legs (replay, check job, review, approve, publish, verify) print a SKIP. Any other
 # value exits 2 before any request.
 #
-# Needs a stack with LISTING_HEALTH_ENABLED=pilot and acme (only) in V2_PILOT_TENANT_IDS, the
+# Needs a stack with LISTING_HEALTH_ENABLED=pilot (and, for HEALTH_FIX_MODE=stub,
+# LISTING_HEALTH_FIXES_ENABLED=pilot) and acme (only) in V2_PILOT_TENANT_IDS, the
 # evaluation definitions loaded for amazon/ethnic_wear_kurta_sets (without them every scan ends
 # `failed` CATEGORY_NOT_MAPPED) and the stub pipeline. With Listing Health off for acme it prints a
 # SKIP and exits 0 (the default stack); with it on for bharat too, the 501 leg is skipped.

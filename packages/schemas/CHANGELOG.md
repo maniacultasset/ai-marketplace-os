@@ -115,6 +115,10 @@ as `"@mkos/schemas": "npm:@maniacultasset/schemas@<version>"`) share one version
 - The fixes capability (Week 2). **Additive** under the open 3.0.0 heading: one optional response field, no version bump, no new operation, error code, enum member or migration.
   - **Contract.** `TenantCapabilitiesOut.listing_health_fixes_enabled` (default false) on `GET /tenants/me` and `PATCH /tenants/me`: true only when a Listing Health fix can run for the tenant, that is `listing_health_enabled` is true **and** the installed AI engine has `propose_fix`, the same two checks `listing_health_scans_fix` and `listing_health_fixes_create` make before anything is written. No switch of its own.
   - **FE notice.** Show the fix actions (single fix and "fix selected") only while `capabilities.listing_health_fixes_enabled` is true; false with `listing_health_enabled` true means the routes answer 409 `NOT_IMPLEMENTED` "Fixes are not available yet.".
+- The fixes switch (engine 0.11.0 pin safeguard). **Description-only** under the open 3.0.0 heading: no version bump, no new field, operation, error code, enum member or migration.
+  - **Contract.** The description of `TenantCapabilitiesOut.listing_health_fixes_enabled` names a third check: the V2 switch `LISTING_HEALTH_FIXES_ENABLED` (`off|pilot|on`, `pilot` only for the tenants in `V2_PILOT_TENANT_IDS`) on for the tenant, as well as `listing_health_enabled` and the engine's `propose_fix`.
+  - **Behaviour.** With the switch off for the caller's tenant, `listing_health_scans_fix` and `listing_health_fixes_create` answer the existing 409 `NOT_IMPLEMENTED` "Fixes are not available yet." (no admission, no lock, nothing written), the capability is false, and a queued fix check job fails `GENERATION_FAILED` "Fixes are not available yet." (the fix is rejected). Off in staging and prod.
+  - **FE notice.** None: the FE already hides the fix actions while `capabilities.listing_health_fixes_enabled` is false.
 
 ## 2.1.0 (unreleased)
 

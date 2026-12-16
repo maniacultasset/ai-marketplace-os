@@ -357,3 +357,39 @@ async def test_no_propose_fix_refuses_the_whole_bulk_and_writes_nothing(
     after = gen_world.listing(made.listing_id)
     for column in ("status", "status_reason", "approved_version_id", "current_version_id"):
         assert after[column] == before[column], column
+
+
+@pytest.mark.parametrize("fixes", ["off", "pilot"])
+async def test_fixes_switch_off_refuses_the_whole_bulk_and_writes_nothing(
+    api: httpx.AsyncClient,
+    gen_world: GenWorld,
+    demo_defs: str,
+    monkeypatch: pytest.MonkeyPatch,
+    fixes: str,
+) -> None:
+    """`LISTING_HEALTH_FIXES_ENABLED` off, or `pilot` without the caller's tenant: the whole bulk
+    is the single fix's 409 "Fixes are not available yet.", nothing written. Engine-independent."""
+    made, scan_id = await _any_scan(gen_world)
+    switch(monkeypatch, "on", str(uuid.uuid4()), fixes=fixes)
+    before = gen_world.listing(made.listing_id)
+    was = (*_counts(gen_world), _count(gen_world, "idempotency_keys"))
+    response = await _bulk(api, gen_world, [{"scan_id": str(scan_id)}])
+    assert response.status_code == 409, response.text
+    error = response.json()["error"]
+    assert error["type"] == "NOT_IMPLEMENTED"
+    assert error["message"] == "Fixes are not available yet."
+    assert (*_counts(gen_world), _count(gen_world, "idempotency_keys")) == was
+    after = gen_world.listing(made.listing_id)
+    for column in ("status", "status_reason", "approved_version_id", "current_version_id"):
+        assert after[column] == before[column], column
+
+
+@pytest.mark.stub_only
+async def test_fixes_switch_pilot_with_the_tenant_accepts_the_bulk(
+    api: httpx.AsyncClient, gen_world: GenWorld, demo_defs: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    made, scan_id = await _scanned(gen_world)
+    switch(monkeypatch, "on", str(gen_world.tenant("acme")), fixes="pilot")
+    response = await _bulk(api, gen_world, [{"scan_id": str(scan_id), "issue_keys": [FIX_KEY]}])
+    assert response.status_code == 202, response.text
+    assert _fixes_of(gen_world, made.listing_id) == 1

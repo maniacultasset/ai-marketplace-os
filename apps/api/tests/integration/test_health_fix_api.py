@@ -606,6 +606,83 @@ async def test_no_propose_fix_is_409_and_nothing_moves(
     assert _one(gen_world, _NOTHING_WRITTEN, tenant) == was
 
 
+@pytest.mark.parametrize("fixes", ["off", "pilot"])
+async def test_fixes_switch_off_is_409_and_nothing_moves(
+    api: httpx.AsyncClient,
+    gen_world: GenWorld,
+    demo_defs: str,
+    monkeypatch: pytest.MonkeyPatch,
+    fixes: str,
+) -> None:
+    """`LISTING_HEALTH_FIXES_ENABLED` off, or `pilot` without the caller's tenant, with Listing
+    Health on and `propose_fix` installed: the no-`propose_fix` refusal (409 `NOT_IMPLEMENTED`
+    "Fixes are not available yet."), nothing written, the listing as it was, and the tenant
+    capability false. Engine-independent: not `stub_only`."""
+    made, scan_id = await _any_scan(gen_world)
+    switch(monkeypatch, "on", str(uuid.uuid4()), fixes=fixes)
+    tenant = [gen_world.tenant("acme")] * 7
+    before = gen_world.listing(made.listing_id)
+    was = _one(gen_world, _NOTHING_WRITTEN, tenant)
+    response = await _fix(api, gen_world, scan_id, {"issue_keys": [FIX_KEY]})
+    assert response.status_code == 409, response.text
+    error = response.json()["error"]
+    assert error["type"] == "NOT_IMPLEMENTED"
+    assert error["message"] == "Fixes are not available yet."
+    after = gen_world.listing(made.listing_id)
+    for column in ("status", "status_reason", "approved_version_id", "current_version_id"):
+        assert after[column] == before[column], column
+    assert _one(gen_world, _NOTHING_WRITTEN, tenant) == was
+    # a foreign or missing scan is still a 404 first
+    missing = await _fix(api, gen_world, uuid.uuid4(), {"issue_keys": [FIX_KEY]})
+    assert missing.status_code == 404, missing.text
+    me = await api.get("/api/v1/tenants/me", headers=_read(gen_world))
+    assert me.json()["capabilities"]["listing_health_fixes_enabled"] is False
+
+
+@pytest.mark.stub_only
+async def test_fixes_switch_pilot_with_the_tenant_is_202(
+    api: httpx.AsyncClient, gen_world: GenWorld, demo_defs: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """`pilot` with the caller's tenant in `V2_PILOT_TENANT_IDS` (Listing Health on for all): the
+    fix is accepted, and the tenant capability says so."""
+    made, scan_id = await _scanned(gen_world)
+    switch(monkeypatch, "on", str(gen_world.tenant("acme")), fixes="pilot")
+    response = await _fix(api, gen_world, scan_id, {"issue_keys": [FIX_KEY]})
+    assert response.status_code == 202, response.text
+    assert response.json()["fix"] is not None
+    assert _fixes(gen_world, made.listing_id) == 1
+    me = await api.get("/api/v1/tenants/me", headers=_read(gen_world))
+    assert me.json()["capabilities"]["listing_health_fixes_enabled"] is True
+
+
+@pytest.mark.stub_only
+async def test_fixes_switch_off_before_the_job_drafts_nothing(
+    api: httpx.AsyncClient, gen_world: GenWorld, demo_defs: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The fix check job reads `LISTING_HEALTH_FIXES_ENABLED` for its tenant: switched off
+    between the request and the job (Listing Health still on), it reserves nothing, calls no
+    model, drafts no version, and the fix is rejected (a queued fix fails closed)."""
+    from app.workers import fix_seam
+
+    calls: list[Any] = []
+
+    async def spy(*args: Any) -> None:
+        calls.append(args)
+
+    made, scan_id = await _scanned(gen_world)
+    fix = (await _fix(api, gen_world, scan_id)).json()["fix"]
+    switch(monkeypatch, "on", fixes="off")
+    monkeypatch.setattr(fix_seam, "call_propose_fix", spy)
+    job = _job_of(gen_world, made.listing_id)
+    await run_job(job)
+    assert calls == []
+    status, code, reserved = _one(
+        gen_world, "SELECT status, error_code, cost_reserved_usd FROM job_runs WHERE id = %s", [job]
+    )
+    assert (status, code, reserved) == ("failed", "GENERATION_FAILED", 0)
+    assert _fix_row(gen_world, fix["id"])["state"] == "rejected"
+
+
 @pytest.mark.stub_only
 @pytest.mark.endpoint("listing_health_scans_fix", case="validation")
 @pytest.mark.parametrize(

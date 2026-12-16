@@ -96,12 +96,13 @@ class TenantCapabilitiesOut(WireModel):
     listing_health_fixes_enabled: bool = Field(
         default=False,
         description=(
-            "V2: a Listing Health fix can run for this tenant: `listing_health_enabled` is true "
-            "**and** the installed AI engine has the fix step, the same two checks the fix routes "
+            "V2: a Listing Health fix can run for this tenant: `listing_health_enabled` is true, "
+            "`LISTING_HEALTH_FIXES_ENABLED` is on for this tenant (the same `off|pilot|on` rule) "
+            "**and** the installed AI engine has the fix step, the same checks the fix routes "
             "make (`POST /listing-health/scans/{scan_id}/fix` and `POST /listing-health/fixes`). "
-            "False while either is missing: those routes answer 501 (Listing Health off) or 409 "
-            '`NOT_IMPLEMENTED` "Fixes are not available yet." (no fix step), so hide or '
-            "disable the fix actions."
+            "False while any is missing: those routes answer 501 (Listing Health off) or 409 "
+            '`NOT_IMPLEMENTED` "Fixes are not available yet." (fixes switched off, or no fix '
+            "step), so hide or disable the fix actions."
         ),
     )
     catalog_import_enabled: bool = Field(

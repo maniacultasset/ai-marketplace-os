@@ -11,8 +11,10 @@ A `listing_generate` job with payload `HealthFixPayload` (`mode health_fix`), ro
 
 The check job, in order:
 
-0. **Switch**: `v2_feature_on("LISTING_HEALTH_ENABLED", <the job's tenant>)` false ->
-   `GENERATION_FAILED` "Fixes are not available yet." (no reservation, no model call).
+0. **Switch**: `v2_feature_on("LISTING_HEALTH_ENABLED", <the job's tenant>)` or
+   `v2_feature_on("LISTING_HEALTH_FIXES_ENABLED", <the job's tenant>)` false ->
+   `GENERATION_FAILED` "Fixes are not available yet." (no reservation, no model call), so a fix
+   queued before the fixes switch went off fails closed.
 1. **Load** (one read transaction): the job, the listing, the fix row (`proposed`, not drafted,
    of this listing, built on `base_version_id`), the base still valid, the scan's stored report,
    the locks, the rules, the product projection (`for_prompt`, invariant 6), the health
@@ -71,7 +73,8 @@ version, `validated`). It reserves nothing and calls no model. By then the check
 moved the listing to `generating`, and there is no edge back to its old status (design 0046 2.8,
 the restore, is not built), so the apply job refuses as little as it can:
 
-- it does not re-read the Listing Health switch (the check job passed it; a person still decides);
+- it does not re-read the Listing Health or fixes switch (the check job passed them; a person
+  still decides);
 - it re-runs the deterministic check on today's rules and facts. A check that no longer passes
   (the rules, the critical facts or the claim vocabulary changed since the check) does not fail
   the job: the version is drafted `blocked`, so a person sees it and nobody can approve it as it
@@ -157,6 +160,7 @@ GENERATING: Final = "generating"
 SEAM_GRACE_S: Final = 15
 RUN_REASON: Final = "health_fix"
 FLAG: Final = "LISTING_HEALTH_ENABLED"
+FIXES_FLAG: Final = "LISTING_HEALTH_FIXES_ENABLED"
 CHANGED: Final = "The listing changed. Try again."
 UNAVAILABLE: Final = "Fixes are not available yet."
 NO_CHANGE: Final = "Kuinn found nothing to change."
@@ -1076,10 +1080,12 @@ async def run_health_fix(ctx: JobContext) -> Outcome:
         raise _fail(ctx, ErrorCode.INTERNAL_ERROR, "health fix failed") from None
     if payload.checked_event_id is not None:  # the apply job: no switch, reservation or model
         return await _run_apply(ctx, payload)
-    # 0. the switch, for this job's tenant: off (or a tenant outside the pilot) drafts nothing,
-    # reserves nothing and calls no model; the terminal hook rejects the fix
+    # 0. the switches, for this job's tenant: either off (or a tenant outside the pilot) drafts
+    # nothing, reserves nothing and calls no model; the terminal hook rejects the fix
     settings = get_settings()
-    if not v2_feature_on(FLAG, ctx.tenant_id, settings):
+    if not v2_feature_on(FLAG, ctx.tenant_id, settings) or not v2_feature_on(
+        FIXES_FLAG, ctx.tenant_id, settings
+    ):
         log.info("health_fix.unavailable", job_run_id=str(ctx.job_run_id), cause="switch")
         raise _fail(ctx, ErrorCode.GENERATION_FAILED, UNAVAILABLE)
     # 1. load, before any reservation
