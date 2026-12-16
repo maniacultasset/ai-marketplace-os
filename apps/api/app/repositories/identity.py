@@ -1251,6 +1251,25 @@ async def pending_signup_count(session: AsyncSession) -> int:
     return int((await session.execute(stmt)).scalar_one())
 
 
+async def new_pending_signups(
+    session: AsyncSession, *, since: datetime, until: datetime, limit: int
+) -> list[str]:
+    """The brand names of the sign-up requests created in `[since, until)` that still wait for
+    a platform admin, oldest first, at most `limit`. Cross-user: run it only in
+    `platform_scope()` (the worker's new sign-up mail, ADR-0019 amendment of 16 Dec 2026)."""
+    stmt = identity_scope(
+        select(SignupRequest.brand_name)
+        .where(
+            SignupRequest.status == "pending",
+            SignupRequest.created_at >= since,
+            SignupRequest.created_at < until,
+        )
+        .order_by(SignupRequest.created_at, SignupRequest.id)
+        .limit(limit)
+    )
+    return [str(name) for name in (await session.execute(stmt)).scalars()]
+
+
 @dataclass(frozen=True, slots=True)
 class ConsumedState:
     tenant_id: uuid.UUID

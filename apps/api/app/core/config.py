@@ -156,6 +156,8 @@ GOOGLE_ENDPOINTS: Final[Mapping[str, tuple[str, str]]] = MappingProxyType(
     }
 )
 GOOGLE_CLIENT_ID_SUFFIX: Final = ".apps.googleusercontent.com"
+# The sign-up mails' sender (owner decision 16 Dec 2026); its domain is verified in Resend.
+DEFAULT_EMAIL_FROM: Final = "Kuinn <no-reply@notify.kuinn.in>"
 GOOGLE_CALLBACK_PATH: Final = "/auth/google/callback"
 
 OtelSampler = Literal[
@@ -472,6 +474,16 @@ class Settings(BaseSettings):
     otel_traces_sampler_arg: float = Field(default=0.1, ge=0, le=1, allow_inf_nan=False)
     alert_slack_webhook: str | None = Field(default=None, repr=False)
 
+    # ---- transactional email (ADR-0019 amendment, 16 Dec 2026) ----
+    # The sign-up mails through Resend: the applicant's approved / needs more info / rejected
+    # mail (api) and the platform admin's new sign-up digest (worker). Off unless EMAIL_ENABLED
+    # and RESEND_API_KEY are both set; a blank key sends nothing.
+    email_enabled: bool = False
+    email_from: str = DEFAULT_EMAIL_FROM
+    email_reply_to: str | None = None
+    email_admin_notify_to: str | None = None
+    resend_api_key: SecretStr | None = Field(default=None, repr=False)
+
     @field_validator(
         "sentry_dsn",
         "gcp_project_id",
@@ -494,6 +506,9 @@ class Settings(BaseSettings):
         "llm_gateway_classify",
         "llm_gateway_columns",
         "sheet_photos_local_hosts",
+        "email_reply_to",
+        "email_admin_notify_to",
+        "resend_api_key",
         mode="before",
     )
     @classmethod
@@ -502,6 +517,14 @@ class Settings(BaseSettings):
         # `AMAZON_APP_ID=`: blank means unset.
         if isinstance(value, str) and not value.strip():
             return None
+        return value
+
+    @field_validator("email_from", mode="before")
+    @classmethod
+    def _blank_email_from(cls, value: object) -> object:
+        # `.env.example` and the deploy env files leave EMAIL_FROM blank: the default sender
+        if isinstance(value, str) and not value.strip():
+            return DEFAULT_EMAIL_FROM
         return value
 
     @field_validator("v2_pilot_tenant_ids", mode="before")

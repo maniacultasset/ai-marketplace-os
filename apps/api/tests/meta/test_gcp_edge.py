@@ -173,6 +173,8 @@ def toolkit(repo_root: Path, tmp_path: Path) -> Iterator[Path]:
             if source.name == "prod.env":
                 text = re.sub(r"^PIPELINE_REF=.*$", "PIPELINE_REF=", text, flags=re.M)
                 text = re.sub(r"^WORKER_ENABLED=.*$", "WORKER_ENABLED=false", text, flags=re.M)
+            # The sign-up mails are covered by test_gcp_deploy; keep them off in the edge copy.
+            text = re.sub(r"^EMAIL_ENABLED=.*$", "EMAIL_ENABLED=false", text, flags=re.M)
             # The Amazon app is covered by test_gcp_deploy; keep it off in the edge copy.
             text = re.sub(r"^AMAZON_APP_ID=.*$", "AMAZON_APP_ID=", text, flags=re.M)
             text = re.sub(r"^AMAZON_CLIENT_ID=.*$", "AMAZON_CLIENT_ID=", text, flags=re.M)

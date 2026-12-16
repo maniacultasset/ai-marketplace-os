@@ -26,6 +26,9 @@ HOSTILE = ("http://127.0.0.1:1/x.jpg", "http://169.254.169.254/latest/meta-data/
 # that supplies the URL and the Settings attribute (or pinned constant) it reads.
 OUTBOUND_CLIENTS = {
     "core/slack.py": ("workers/alerting.py", "alert_slack_webhook"),
+    # ADR-0019 amendment (16 Dec 2026): the sign-up mails, one POST to the pinned https Resend
+    # base (no Setting moves the host), 5 s in all, follow_redirects=False and trust_env=False
+    "core/email.py": ("core/email.py", 'RESEND_BASE_URL: Final = "https://api.resend.com"'),
     "adapters/oauth/http.py": ("adapters/oauth/__init__.py", "s.amazon_lwa_token_url"),
     "adapters/amazon/client.py": ("workers/adapters.py", "amazon_spapi_endpoint"),
     # S22 (merged after S26a): the base comes from settings and is pinned off local (T128)
