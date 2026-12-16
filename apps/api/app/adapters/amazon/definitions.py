@@ -161,6 +161,45 @@ def check_link(resource: str, policy: LinkPolicy) -> _Link:
     return _Link(host, raw.encode("ascii"))
 
 
+async def _resolve_quietly(
+    resolver: Callable[[str], Awaitable[Sequence[str]]], host: str
+) -> list[str]:
+    try:
+        return list(await resolver(host))
+    except (OSError, UnicodeError):  # an unresolvable host is refused by the caller
+        return []
+
+
+async def public_addresses(
+    resolver: Callable[[str], Awaitable[Sequence[str]]], host: str, message: str
+) -> list[str]:
+    """Every address `host` resolves to, or `MarketplaceUnavailable(message)` when it resolves to
+    none or to any address that is not public (shared by the PTD schema and the report download,
+    v2-1 T7)."""
+    found = await _resolve_quietly(resolver, host)
+    if not found or not all(is_public_address(a) for a in found):
+        raise _unavailable(message)
+    return found
+
+
+def pinned_request(
+    http: httpx.AsyncClient, link: _Link, address: str, headers: Mapping[str, str]
+) -> httpx.Request:
+    """A GET of `link` connected to the checked `address`, with `Host` and the TLS server name set
+    to the link's host, so DNS rebinding cannot move it and the certificate is still verified for
+    the hostname (C7). A v4-mapped v6 address connects as its v4 address."""
+    ip = ipaddress.ip_address(address.split("%", 1)[0])
+    if isinstance(ip, ipaddress.IPv6Address) and ip.ipv4_mapped is not None:
+        ip = ip.ipv4_mapped
+    url = httpx.URL(scheme="https", host=str(ip), raw_path=link.raw_path)
+    return http.build_request(
+        "GET",
+        url,
+        headers={"host": link.host, **headers},
+        extensions={"sni_hostname": link.host},
+    )
+
+
 def _split(resource: str) -> tuple[SplitResult | None, int | None]:
     # Errors are turned into a value here, so the raise in `check_link` carries no context that
     # could hold the pre-signed link.
@@ -311,30 +350,14 @@ class DefinitionsClient:
             digest=canonical_digest(schema),
         )
 
-    async def _resolve_quietly(self, host: str) -> list[str]:
-        try:
-            return list(await self._resolver(host))
-        except (OSError, UnicodeError):  # an unresolvable host is refused below
-            return []
-
     async def _addresses(self, host: str) -> list[str]:
-        found = await self._resolve_quietly(host)
-        if not found or not all(is_public_address(a) for a in found):
-            raise _unavailable("The schema link's host is not a public address.")
-        return found
+        return await public_addresses(
+            self._resolver, host, "The schema link's host is not a public address."
+        )
 
     async def _download(self, link: _Link) -> bytes:
         address = (await self._addresses(link.host))[0]
-        ip = ipaddress.ip_address(address.split("%", 1)[0])
-        if isinstance(ip, ipaddress.IPv6Address) and ip.ipv4_mapped is not None:
-            ip = ip.ipv4_mapped
-        url = httpx.URL(scheme="https", host=str(ip), raw_path=link.raw_path)
-        request = self._http.build_request(
-            "GET",
-            url,
-            headers={"host": link.host, "accept": "application/json"},
-            extensions={"sni_hostname": link.host},
-        )
+        request = pinned_request(self._http, link, address, {"accept": "application/json"})
         started = self._clock()
         # Every failure is recorded as a message and raised after the `except` block, so no
         # httpx exception (it holds the pre-signed URL) is the error's __context__.

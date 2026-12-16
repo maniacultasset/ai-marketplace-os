@@ -94,6 +94,17 @@ class FactWriter(TenantScopedRepository[Product]):
             )
         return self._definitions[key]
 
+    async def accepts(self, key: str, source: str) -> bool:
+        """v2-5 W2-B (B10): True when `key` is an enabled `attributes` key whose
+        `allowed_sources` names `source` (the check `set_attribute` makes, asked first so an
+        adopt writes only the facts the dictionary takes from that source)."""
+        definition = await self._definition(key)
+        return (
+            definition is not None
+            and definition.storage == "attributes"
+            and source in definition.allowed_sources
+        )
+
     async def column_key(self, column: str) -> str | None:
         """The dictionary key of a typed `products` column (`attribute_columns`), or None."""
         if self._column_keys is None:

@@ -223,6 +223,54 @@ _FIX_HISTORY: Final[dict[str, Any]] = {
     "truncated": False,
 }
 _PAGE_END: Final = {"next_cursor": None, "has_more": False, "limit": 50}
+# v2-4 PR-3: a monitor alert (a content drift a member acknowledged) and a listing's timeline
+_ALERT: Final[dict[str, Any]] = {
+    "id": "0b1c2d3e-0000-4000-8000-0000000000c1",
+    "listing_id": "0b1c2d3e-0000-4000-8000-0000000000c2",
+    "marketplace": "amazon",
+    "source": "monitor",
+    "error_code": "CONTENT_DRIFT",
+    "severity": "warning",
+    "field_path": "content.title",
+    "seller_sku": "KURTA-RED-M",
+    "message": "This listing changed on Amazon, and the change did not come from Kuinn.",
+    "occurrences": 1,
+    "first_seen_at": "2026-12-23T21:00:05Z",
+    "last_seen_at": "2026-12-23T21:00:05Z",
+    "status": "open",
+    "lifecycle": "acknowledged",
+    "reraised": False,
+    "acknowledged_at": "2026-12-24T04:10:00Z",
+    "acknowledged_by": "0b1c2d3e-0000-4000-8000-0000000000c3",
+    "resolution": None,
+    "resolved_at": None,
+    "created_at": "2026-12-23T21:00:05Z",
+}
+_TIMELINE: Final[dict[str, Any]] = {
+    "data": [
+        {
+            "kind": "content_drift",
+            "severity": "high",
+            "occurred_at": "2026-12-23T18:42:11Z",
+            "marketplace_account_id": "0b1c2d3e-0000-4000-8000-0000000000c4",
+            "seller_sku": "KURTA-RED-M",
+            "snapshot_id": "0b1c2d3e-0000-4000-8000-0000000000c5",
+            "scan_id": None,
+            "detail": {"paths": ["title"]},
+        },
+        {
+            "kind": "price_change",
+            "severity": "low",
+            "occurred_at": "2026-12-22T18:40:02Z",
+            "marketplace_account_id": "0b1c2d3e-0000-4000-8000-0000000000c4",
+            "seller_sku": "KURTA-RED-M",
+            "snapshot_id": "0b1c2d3e-0000-4000-8000-0000000000c6",
+            "scan_id": None,
+            "detail": {"from": "899.00", "to": "799.00"},
+        },
+    ],
+    "page": {"next_cursor": None, "has_more": False, "limit": 50},
+}
 
 _MEMBERSHIPS: Final = [{"tenant_id": TENANT, "tenant_name": "Fabrica", "role": "owner"}]
 _TOKENS: Final = {
@@ -919,6 +967,46 @@ _DRAFT_ACCEPTED: Final = {
 
 _BATCH_URL: Final = _DRAFT_ACCEPTED["batch_url"]
 _RETRY_JOB: Final = "0b1c2d3e-0000-4000-8000-0000000000b4"
+
+
+# v2-6 (Week 2): one stored keyword set, Kuinn-inferred terms with their source and no volumes
+def _kw_term(term: str, source: str, relevance: str, **extra: Any) -> dict[str, Any]:
+    return {
+        "term": term,
+        "source": source,
+        "volume": None,
+        "trend": None,
+        "provider": None,
+        "fetched_at": None,
+        "relevance": relevance,
+        "placements": [],
+        "covered": False,
+        **extra,
+    }
+
+
+_KEYWORD_SET: Final = {
+    "id": "0b1c2d3e-0000-4000-8000-0000000000c2",
+    "scan_id": "0b1c2d3e-0000-4000-8000-0000000000c3",
+    "engine_version": "health-1.0",
+    "created_at": "2026-12-09T09:00:00Z",
+    "clusters": [
+        {
+            "kind": "primary",
+            "terms": [
+                _kw_term("linen shirt", "facts", "high", placements=["title"], covered=True),
+                _kw_term("summer shirt", "keyword_writer", "medium"),
+            ],
+        },
+        {
+            "kind": "wrong_intent",
+            "terms": [_kw_term("linen fabric roll", "category_seed", "wrong")],
+        },
+    ],
+    "coverage": [{"kind": "primary", "covered_in": ["title"]}],
+    "stale": False,
+}
+
 
 SUCCESS_EXAMPLES: Final[Mapping[str, Any]] = MappingProxyType(
     {
@@ -2054,6 +2142,8 @@ SUCCESS_EXAMPLES: Final[Mapping[str, Any]] = MappingProxyType(
             ],
             "page": _PAGE_END,
         },
+        # v2-1 Week 2: the catalog import's job
+        "listing_health_catalog_imports_create": _JOB_ACCEPTED,
         "listing_health_snapshots_adopt": {
             "product_id": PRODUCT_1,
             "listing_id": LISTING,
@@ -2062,8 +2152,39 @@ SUCCESS_EXAMPLES: Final[Mapping[str, Any]] = MappingProxyType(
         },
         "listing_health_fixes_get": _FIX,
         "listing_health_fixes_list": {"data": [_FIX], "page": _PAGE_END},
+        # v2-6 (Week 2): keywords
+        "keywords_listing_get": {
+            "listing_id": "0b1c2d3e-0000-4000-8000-0000000000c1",
+            "keyword_set": _KEYWORD_SET,
+        },
+        "keywords_listing_apply": {
+            "listing_id": "0b1c2d3e-0000-4000-8000-0000000000c1",
+            "version_id": "0b1c2d3e-0000-4000-8000-0000000000c4",
+            "added": ["summer shirt"],
+            "skipped": [
+                {"term": "linen shirt", "reason": "already_present"},
+                {"term": "linen fabric roll", "reason": "low_relevance"},
+            ],
+        },
         "listing_health_fix_history": _FIX_HISTORY,
         "listing_health_listing_fix_history": _FIX_HISTORY,
+        # v2-4 PR-3: continuous monitoring
+        "monitoring_alerts_list": {"data": [_ALERT], "page": _PAGE_END},
+        "monitoring_alerts_get": _ALERT,
+        "monitoring_alerts_acknowledge": _ALERT,
+        "monitoring_listing_timeline": _TIMELINE,
+        # v2-5 W2-C: bulk "fix selected", one answer per item in request order
+        "listing_health_fixes_create": {
+            "data": [
+                {"scan_id": SCAN, "fix_id": FIX, "job_id": JOB, "error_code": None},
+                {
+                    "scan_id": "0b1c2d3e-0000-4000-8000-000000001803",
+                    "fix_id": None,
+                    "job_id": None,
+                    "error_code": "LISTING_BUSY",
+                },
+            ]
+        },
         # v2-2: bulk listing
         "imports_draft": _DRAFT_ACCEPTED,
         "listings_generate_batch": {**_DRAFT_ACCEPTED, "item_count": 2},

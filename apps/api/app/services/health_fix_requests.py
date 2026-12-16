@@ -37,6 +37,18 @@ under `lock_generate_enqueue` (the V1 regenerate lock):
    sequence now (the `regenerate_requested` decision, `-> generating`, approval cleared). Either
    way one `listing.fix_requested` audit row.
 
+`request_fixes` (v2-5 W2-C T17, AC14; CD8) is bulk "fix selected": up to `MAX_FIX_ITEMS` scans in
+one request. More -> 422 `BATCH_TOO_LARGE` before any read or admission. Each scan is resolved
+tenant-scoped (missing or foreign -> that item `NOT_FOUND`), the items run in listing-id order,
+each in its own SAVEPOINT around `request_fix` (a refusal rolls back that item alone and answers
+its code), and a second item on a listing an earlier item of this request already took (a fix
+written, or questions only; a refused item takes nothing) -> that item `LISTING_BUSY`. Bulk fix is off whenever the single fix is: the same router switch (501), and
+with no `propose_fix` the whole request is 409 `NOT_IMPLEMENTED` before admission, nothing
+written. `accept_fixes` peeks the Idempotency-Key replay first, then admits n x the
+generation reservation (the worker claim's rule, no connection held), then runs everything under
+one `lock_generate_enqueue` and gives each written job the generate slot (`take_slot`, one per
+job). The answer is in request order.
+
 The Listing Health switch is read by the router through `v2_feature_on`. AI never approves or
 publishes: the version the job drafts waits for a second person (maker-checker).
 """
@@ -48,6 +60,7 @@ import json
 import re
 import uuid
 from collections.abc import Callable, Sequence
+from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Any, Final
 
@@ -69,18 +82,23 @@ from app.workers.payloads import HealthFixPayload, dump
 __all__ = [
     "DEFERRED_STATUSES",
     "FIXES_UNAVAILABLE",
+    "MAX_FIX_ITEMS",
     "NOTHING_TO_FIX",
+    "FixItemIn",
     "FixesUnavailableError",
     "NothingToFixError",
     "accept_fix",
+    "accept_fixes",
     "fix_history",
     "get_fix",
     "listing_fix_history",
     "page_fixes",
     "record_request",
     "request_fix",
+    "request_fixes",
 ]
 
+MAX_FIX_ITEMS: Final = 200
 GENERATING: Final = "generating"
 CREATED: Final = "created"
 METHOD: Final = "POST"
@@ -392,6 +410,170 @@ async def accept_fix(
         )
         if accepted is not None:
             await take_slot(uow, accepted)
+        return 202, json.loads(json.dumps(body, default=_json))
+
+    _status, stored = await idempotent(principal, key, METHOD, path, payload, handler)
+    return stored
+
+
+@dataclass(frozen=True, slots=True)
+class FixItemIn:
+    """One item of a bulk fix (`HealthFixBatchItem`)."""
+
+    scan_id: uuid.UUID
+    issue_keys: tuple[str, ...] | None = None
+
+
+def _item_code(exc: DomainError) -> ErrorCode | None:
+    if isinstance(exc, NotFoundError):
+        return ErrorCode.NOT_FOUND
+    if isinstance(exc, ConflictError | InputError):
+        return exc.code
+    return None
+
+
+async def _listing_for(uow: TenantUnitOfWork, scan_id: uuid.UUID) -> uuid.UUID:
+    """The scan's Kuinn listing (tenant-scoped, no lock) for the run order; raises as
+    `request_fix` would (missing -> NOT_FOUND, no Kuinn listing -> LISTING_NOT_IN_KUINN)."""
+    scan = await uow.health_scans.get(scan_id)
+    if scan is None:
+        raise NotFoundError("scan_id")
+    listing_id, _snapshot = await _listing_of(uow, scan)
+    return listing_id
+
+
+async def request_fixes(
+    uow: TenantUnitOfWork,
+    principal: Principal,
+    http_key: str,
+    items: Sequence[FixItemIn],
+    *,
+    available: bool,
+) -> tuple[dict[str, Any], list[ItemAccepted]]:
+    """The 202 body (one answer per item, request order) and the jobs written (module docstring).
+    Runs inside the caller's transaction, under its generate lock. `available` as for
+    `request_fix`: False refuses the whole request before any item is read."""
+    if len(items) > MAX_FIX_ITEMS:
+        raise InputError(ErrorCode.BATCH_TOO_LARGE, "items")
+    if not available:  # the single fix's gate: off for one item is off for every item
+        raise FixesUnavailableError
+    answers: dict[int, dict[str, Any]] = {}
+    order: list[tuple[uuid.UUID, int]] = []
+    for index, item in enumerate(items):
+        try:
+            async with uow.session.begin_nested():
+                order.append((await _listing_for(uow, item.scan_id), index))
+        except DomainError as exc:
+            code = _item_code(exc)
+            if code is None:
+                raise
+            answers[index] = {"scan_id": item.scan_id, "error_code": code}
+    taken: set[uuid.UUID] = set()
+    accepted: list[ItemAccepted] = []
+    for listing_id, index in sorted(order):
+        item = items[index]
+        if listing_id in taken:  # CD8: one fix per listing per request
+            answers[index] = {"scan_id": item.scan_id, "error_code": ErrorCode.LISTING_BUSY}
+            continue
+        try:
+            async with uow.session.begin_nested():
+                body, job = await request_fix(
+                    uow, principal, http_key, item.scan_id, item.issue_keys, available=available
+                )
+        except DomainError as exc:
+            code = _item_code(exc)
+            if code is None:
+                raise
+            answers[index] = {"scan_id": item.scan_id, "error_code": code}
+            continue
+        # only an item that went through claims the listing (a fix, or questions only): a refused
+        # one wrote nothing, so a later scan of the same listing is still tried
+        taken.add(listing_id)
+        fix = body.get("fix")
+        answers[index] = {
+            "scan_id": item.scan_id,
+            "fix_id": None if fix is None else fix["id"],
+            "job_id": None if job is None else job.job_id,
+        }
+        if job is not None:
+            accepted.append(job)
+    data = [
+        {"fix_id": None, "job_id": None, "error_code": None, **answers[i]}
+        for i in range(len(items))
+    ]
+    return {"data": data}, accepted
+
+
+async def _peek(principal: Principal, key: str, path: str, payload: bytes) -> dict[str, Any] | None:
+    """The stored body of a completed replay of the key, else None; another body under the
+    key is 409 `IDEMPOTENCY_KEY_REUSED`."""
+    from app.repositories.idempotency import IdempotencyKeyRepository, Mismatch, Replay
+    from app.services.idempotency import key_reused, request_hash
+
+    digest = request_hash(METHOD, path, payload)
+    async with tenant_uow(principal.tenant_id, user_id=principal.user_id) as uow:
+        seen = await IdempotencyKeyRepository(uow.session, principal.tenant_id).peek(
+            key, f"{METHOD} {path}", digest, principal.user_id
+        )
+    if isinstance(seen, Mismatch):
+        raise key_reused()
+    if isinstance(seen, Replay):
+        return seen.body
+    return None
+
+
+async def fix_engine_available() -> bool:
+    """The `propose_fix` lookup the fix requests make (`fix_seam.propose_fix_available`, once per
+    process, off the event loop), for the tenant capability `listing_health_fixes_enabled`."""
+    from app.workers.fix_seam import propose_fix_available
+
+    return await asyncio.to_thread(propose_fix_available)
+
+
+def fixes_payload(items: Sequence[FixItemIn]) -> bytes:
+    """The canonical request body the idempotency digest covers."""
+    body = [
+        {
+            "scan_id": str(i.scan_id),
+            "issue_keys": None if i.issue_keys is None else list(i.issue_keys),
+        }
+        for i in items
+    ]
+    return json.dumps({"items": body}, sort_keys=True).encode()
+
+
+async def accept_fixes(
+    principal: Principal, key: str, path: str, items: Sequence[FixItemIn]
+) -> dict[str, Any]:
+    """Idempotent 202 for a bulk fix (module docstring): the size cap, the replay, the
+    `propose_fix` lookup (no `propose_fix`: 409 `NOT_IMPLEMENTED` for the whole request, before
+    admission, with nothing written, as the single fix answers), the admission for every item,
+    then the requests under one generate lock and a slot per written job."""
+    from app.services.budget import admit, refuse
+    from app.services.idempotency import idempotent
+    from app.workers.budget import GENERATION_RESERVATION_USD
+    from app.workers.fix_seam import propose_fix_available
+
+    if len(items) > MAX_FIX_ITEMS:
+        raise InputError(ErrorCode.BATCH_TOO_LARGE, "items")
+    payload = fixes_payload(items)
+    replay = await _peek(principal, key, path, payload)
+    if replay is not None:  # a replay is answered before any admission (v2-3 pattern)
+        return replay
+    available = await asyncio.to_thread(propose_fix_available)
+    if not available:
+        raise FixesUnavailableError
+    now = datetime.now(UTC)
+    refuse(
+        await admit(principal.tenant_id, now, amount=GENERATION_RESERVATION_USD * len(items)), now
+    )
+
+    async def handler(session: Any) -> tuple[int, dict[str, Any]]:
+        uow = repositories_on(session, principal.tenant_id)
+        await uow.job_runs.lock_generate_enqueue()
+        body, accepted = await request_fixes(uow, principal, key, items, available=available)
+        for job in accepted:
+            await take_slot(uow, job)
         return 202, json.loads(json.dumps(body, default=_json))
 
     _status, stored = await idempotent(principal, key, METHOD, path, payload, handler)

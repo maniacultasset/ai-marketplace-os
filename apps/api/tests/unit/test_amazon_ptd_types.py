@@ -9,6 +9,7 @@ import uuid
 import pytest
 from app.adapters.amazon import constants as c
 from app.adapters.base import AdapterListing, ProductTypeSchema
+from app.adapters.rates import Rate
 from tests.adapters.contract import sample_listing
 
 
@@ -89,6 +90,11 @@ def test_ptd_constants() -> None:
         "put_preview",
         "catalog_search",  # SI13
         "restrictions_get",  # SI13
+        "listings_search",  # v2-1 T3: searchListingsItems by SKU
+        "report_create",  # v2-1 T3: createReport (merchant listings)
+        "report_get",  # v2-1 T3: getReport
+        "report_document_get",  # v2-1 T3: getReportDocument
+        "catalog_keyword_search",  # v2-1 T3: searchCatalogItems by keywords
     )
     assert dict(c.RATES) == {
         "put": 1,
@@ -97,6 +103,11 @@ def test_ptd_constants() -> None:
         "put_preview": 1,
         "catalog_search": 1,
         "restrictions_get": 1,
+        "listings_search": 1,
+        "report_create": Rate(1, 60),
+        "report_get": 1,
+        "report_document_get": Rate(1, 60),
+        "catalog_keyword_search": 1,
     }
     pattern = re.compile(c.PRODUCT_TYPE_PATTERN)
     assert pattern.fullmatch("KURTA") and pattern.fullmatch("A" * 64)

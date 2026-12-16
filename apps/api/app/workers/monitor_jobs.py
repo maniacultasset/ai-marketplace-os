@@ -1,0 +1,327 @@
+"""The monitoring pass (v2-4 PR-2; V2-W2 design 4, 5, 6.4): one `monitor_pass` job per active
+Amazon account, on the `scan` queue.
+
+**No Amazon read.** The pass reads only the `listing_snapshots` rows status sync already stores
+(about one per published SKU a day, design 4.1). A SKU whose newest row is older than
+`MONITOR_FRESH_S` is only counted (`skus_stale`); the refresh read (PR-4) is out of Week 2.
+
+`run_monitor_pass(ctx)`, payload `{marketplace_account_id}`:
+1. gate: `monitoring_gate` for the job's tenant (both switches) -> `stopped` `switch_off` /
+   `health_off`, nothing read or written; an account that is gone or not `active` ->
+   `stopped` `account_inactive`;
+2. the window `(after, until]` on `created_at` (DB clock): from the last succeeded pass's
+   `watermark` minus `MONITOR_WINDOW_OVERLAP_S` (first pass: `MONITOR_FIRST_WINDOW_S` back, plus
+   each SKU's newest row when it is already suppressed, B7), never more than
+   `MONITOR_STALE_DAYS` back; `until` is the database's `now()`;
+3. events: every row of the window with the SKU's previous row through `events.classify`
+   (`compare_snapshots`; drift on any `CONTENT_PATHS` key; our own publish in the window makes
+   it `content_published`);
+4. Inbox, Kuinn listings only (published, not archived): `plan_monitor_items` opens or repeats
+   `monitor` rows (advisory and inert: they never block publish or move a listing status), and
+   `plan_closes` closes open rows that a fresh snapshot verifies;
+5. re-score: the SKUs with a `RESCORE_KINDS` event, on their newest snapshot, minus snapshots
+   already scanned, up to `rescan_headroom` (the monitor's share of the brand's scan budget, of
+   the platform scan budget and of the live-scan cap), as normal `health_scan` jobs (`request_scans`, reason `monitor`, no
+   user): no Amazon read (`snapshot_scan_inputs`), and no model call or reservation here. A
+   listing with no event gets no scan (DOC 2.14: unchanged listings make no model call). Picks
+   over the share or refused by the budget go to the result's `pending_rescans` and are offered
+   again by the next pass (`rescore.pending_in`), still on the SKU's newest snapshot.
+
+The pass never writes `agent_runs` (the scans it enqueues tag their own, feature `health_scan`).
+One transaction: a failure rolls the pass back and the retry repeats it (opens dedupe by key,
+closes are compare-and-set, a live scan is returned, not queued again).
+
+`app.workers.periodic.schedule_monitor_pass()` is the daily periodic: one job per
+`(tenant, account)` of `monitor_targets` for which monitoring is on, keyed by account and UTC day
+(`monitor_job_key`).
+"""
+
+from __future__ import annotations
+
+import hashlib
+import uuid
+from collections import Counter
+from datetime import UTC, date, datetime, timedelta
+from decimal import Decimal
+from functools import partial
+from typing import Any, Final
+
+from mkos_schemas.codes import ErrorCode
+
+from app.adapters.registry import snapshot_price
+from app.core.config import get_settings
+from app.core.logging import get_logger
+from app.repositories.jobs import MONITOR_ENTITY, MONITOR_PENDING, MONITOR_WATERMARK
+from app.repositories.listing_health import SnapshotEventRow
+from app.repositories.uow import TenantUnitOfWork, tenant_uow
+from app.services.budget import BudgetExceededError
+from app.services.listing_health.scans import ScanTargetIn, request_scans
+from app.services.monitoring.events import (
+    MONITOR_FIRST_WINDOW_S,
+    MONITOR_FRESH_S,
+    MONITOR_MAX_SKUS,
+    MONITOR_PUBLISH_GRACE_S,
+    MONITOR_STALE_DAYS,
+    MONITOR_WINDOW_OVERLAP_S,
+    MonitorEvent,
+    MonitorEventKind,
+    classify,
+    publish_window,
+)
+from app.services.monitoring.gate import monitoring_gate
+from app.services.monitoring.inbox import (
+    MONITOR_CODE,
+    MONITOR_SOURCE,
+    ListingRef,
+    apply_closes,
+    apply_monitor_items,
+    event_field,
+    monitor_key,
+    plan_closes,
+    plan_monitor_items,
+    settle_drift,
+    sku_from_key,
+)
+from app.services.monitoring.rescore import (
+    RescanRef,
+    pending_in,
+    pending_out,
+    pick_rescans,
+    rescan_headroom,
+)
+from app.workers.registry import JobContext, Outcome
+
+log = get_logger(__name__)
+
+__all__ = ["ACCOUNT_INACTIVE", "monitor_account", "monitor_job_key", "run_monitor_pass"]
+
+ACCOUNT_INACTIVE: Final = "account_inactive"
+ACTIVE: Final = "active"
+
+
+def _account_id(ctx: JobContext) -> uuid.UUID | None:
+    try:
+        return uuid.UUID(str(ctx.payload.get("marketplace_account_id")))
+    except (TypeError, ValueError):
+        return None
+
+
+def _stopped(stop: str) -> Outcome:
+    return Outcome("succeeded", {"stopped": stop})
+
+
+def _window(watermark: datetime | None, until: datetime) -> tuple[datetime, datetime]:
+    if watermark is None:
+        after = until - timedelta(seconds=MONITOR_FIRST_WINDOW_S)
+    else:
+        after = watermark - timedelta(seconds=MONITOR_WINDOW_OVERLAP_S)
+    return max(after, until - timedelta(days=MONITOR_STALE_DAYS)), until
+
+
+async def platform_scan_committed(day: date, reservation: Decimal) -> Decimal:
+    """Every tenant's scan spend today plus open reservations, plus `reservation` per queued
+    scan, in one short read-only platform session (the monitor's platform share). The read is
+    `app.workers.budget.platform_scan_committed`: repo rule R5 keeps the cross-tenant session in
+    the budget worker module."""
+    from app.workers.budget import platform_scan_committed as committed
+
+    return await committed(day, reservation)
+
+
+def _with_first_rows(
+    rows: list[SnapshotEventRow], suppressed: list[SnapshotEventRow]
+) -> list[SnapshotEventRow]:
+    seen = {r.snapshot_id for r in rows}
+    return [*rows, *(r for r in suppressed if r.snapshot_id not in seen)]
+
+
+async def monitor_account(
+    uow: TenantUnitOfWork,
+    *,
+    account_id: uuid.UUID,
+    marketplace: str,
+    job_id: uuid.UUID,
+    settings: Any,
+) -> dict[str, Any]:
+    """One pass over one account (module docstring, steps 2-5); the job result."""
+    from app.workers.budget import HEALTH_SCAN_RESERVATION_USD
+
+    price_of = partial(snapshot_price, marketplace)
+    until = await uow.job_runs.db_now()
+    watermark = await uow.job_runs.latest_monitor_watermark(account_id)
+    after, until = _window(watermark, until)
+    snaps = uow.listing_snapshots
+    rows = await snaps.changed_since(account_id, after, until, price_of=price_of)
+    if watermark is None:
+        rows = _with_first_rows(rows, await snaps.latest_suppressed(account_id, price_of=price_of))
+
+    kuinn = await uow.listing_items.published_skus(account_id)  # SKU -> listing
+    kuinn_listings = frozenset(kuinn.values())
+    monitored = await snaps.monitored_latest(
+        account_id, MONITOR_STALE_DAYS, kuinn, limit=MONITOR_MAX_SKUS
+    )
+    stale_before = until - timedelta(seconds=MONITOR_FRESH_S)
+    skus_stale = sum(
+        1 for m in monitored if m.latest_created_at is None or m.latest_created_at < stale_before
+    )
+
+    # 3. events
+    pairs = {
+        r.snapshot_id: (r.listing_id, *window)
+        for r in rows
+        if r.listing_id is not None and (window := publish_window(r)) is not None
+    }
+    own = await uow.job_runs.publishes_between(list(pairs.values()))
+    events: list[MonitorEvent] = []
+    for row in rows:
+        pair = pairs.get(row.snapshot_id)
+        events.extend(classify(row, published_in_window=pair is not None and pair in own))
+
+    # 4. Inbox (Kuinn listings only); a drift back at the baseline is our content returning
+    latest = await snaps.latest_sides(account_id, list(kuinn), price_of=price_of)
+    last_publish = await uow.job_runs.last_publish_at(sorted(kuinn_listings))
+    open_rows = await uow.listing_issues.open_for_source(sorted(kuinn_listings), MONITOR_SOURCE)
+    since: dict[str, datetime | None] = {
+        sku: last_publish.get(row.listing_id)
+        for row in open_rows
+        if row.error_code == ErrorCode.CONTENT_DRIFT.value
+        and (sku := sku_from_key(row.dedupe_key)) is not None
+    }
+    for event in events:
+        if event.kind is MonitorEventKind.CONTENT_DRIFT and event.listing_id is not None:
+            since.setdefault(event.seller_sku, last_publish.get(event.listing_id))
+    baselines = await snaps.drift_baselines(
+        account_id, since, price_of=price_of, landing_s=MONITOR_PUBLISH_GRACE_S
+    )
+    events = settle_drift(events, {r.snapshot_id: r.new for r in rows}, baselines)
+    opened = 0
+    by_listing: dict[uuid.UUID, list[MonitorEvent]] = {}
+    for event in events:
+        if event.listing_id in kuinn_listings and event.listing_id is not None:
+            by_listing.setdefault(event.listing_id, []).append(event)
+    for listing_id, mine in sorted(by_listing.items(), key=lambda kv: str(kv[0])):
+        keys = [
+            monitor_key(event_field(e), MONITOR_CODE[e.kind], e.seller_sku)
+            for e in mine
+            if e.kind in MONITOR_CODE
+        ]
+        planned = plan_monitor_items(
+            mine,
+            listing=ListingRef(listing_id, marketplace),
+            seen=await uow.listing_issues.seen_at(listing_id, keys),
+            # the previous pass's own watermark, never `after` (which reaches the overlap back):
+            # an overlap row that pass already counted must not be raised again
+            watermark=watermark if watermark is not None else after,
+            bound=until,
+            latest_by_sku=latest,
+            last_publish_at=last_publish.get(listing_id),
+            job_id=job_id,
+            baselines=baselines,
+        )
+        opened += await apply_monitor_items(uow, planned)
+    # re-read: this pass's own upserts moved `last_seen_at` of the rows they repeated
+    open_rows = await uow.listing_issues.open_for_source(sorted(kuinn_listings), MONITOR_SOURCE)
+    closes = plan_closes(
+        open_rows, latest_by_sku=latest, baselines=baselines, last_publish_at=last_publish
+    )
+    closed = await apply_closes(uow, closes)
+
+    # 5. re-score (Kuinn SKUs with a content event, plus the previous pass's leftovers; unchanged
+    # listings get no scan). Only the picked snapshots are checked for an existing scan.
+    rescore = [e for e in events if e.listing_id in kuinn_listings]
+    pending = [
+        ref
+        for ref in pending_in(await uow.job_runs.latest_monitor_pending(account_id))
+        if ref.seller_sku in kuinn
+    ]
+    wanted = pick_rescans(rescore, pending, latest, set())
+    # only the monitor's own scans count: a manual scan's fresh read may have written the drifted
+    # row first, and a score drop is raised by a `monitor` scan alone
+    scanned = await uow.health_scans.scanned_snapshot_ids(
+        [r.snapshot_id for r in wanted], reason="monitor"
+    )
+    picks = [r for r in wanted if r.snapshot_id not in scanned]
+    skipped: Counter[str] = Counter()
+    enqueued = 0
+    left: list[RescanRef] = []
+    if picks:
+        today = until.astimezone(UTC).date()
+        cap = settings.health_scan_tenant_daily_budget_usd
+        headroom = rescan_headroom(
+            await uow.budget.health_scan_spend(today),
+            await uow.health_scans.count_live(),
+            scan_cap=await uow.budget.scan_cap(cap),
+            reservation=HEALTH_SCAN_RESERVATION_USD,
+            platform_committed=await platform_scan_committed(today, HEALTH_SCAN_RESERVATION_USD),
+            platform_cap=settings.health_scan_daily_budget_usd,
+        )
+        targets = picks[:headroom]
+        left = picks[headroom:]
+        skipped["share"] = len(left)
+        if targets:
+            try:
+                await request_scans(
+                    uow,
+                    [ScanTargetIn(snapshot_id=t.snapshot_id) for t in targets],
+                    user_id=None,
+                    reservation=HEALTH_SCAN_RESERVATION_USD,
+                    tenant_cap=cap,
+                    now=until,
+                    system_reason="monitor",
+                )
+                enqueued = len(targets)
+            except BudgetExceededError:
+                skipped["budget"] = len(targets)
+                left = [*targets, *left]
+    return {
+        MONITOR_WATERMARK: until.isoformat(),
+        "window_from": after.isoformat(),
+        "skus_monitored": len(monitored),
+        "skus_stale": skus_stale,
+        "events": dict(sorted(Counter(e.kind.value for e in events).items())),
+        "inbox_opened": opened,
+        "inbox_closed": closed,
+        "rescans_enqueued": enqueued,
+        "rescans_skipped": dict(sorted(skipped.items())),
+        MONITOR_PENDING: pending_out(left),
+        "stopped": None,
+    }
+
+
+async def run_monitor_pass(ctx: JobContext) -> Outcome:
+    """The pass body (module docstring)."""
+    settings = get_settings()
+    stop = monitoring_gate(ctx.tenant_id, settings)
+    if stop is not None:
+        log.info("monitor.pass_done", job_run_id=str(ctx.job_run_id), stopped=stop)
+        return _stopped(stop)
+    account_id = _account_id(ctx)
+    async with tenant_uow(ctx.tenant_id) as uow:
+        account = (
+            None if account_id is None else await uow.marketplace_accounts.active_by_id(account_id)
+        )
+        if account is None or account.status != ACTIVE:
+            log.info("monitor.pass_done", job_run_id=str(ctx.job_run_id), stopped=ACCOUNT_INACTIVE)
+            return _stopped(ACCOUNT_INACTIVE)
+        result = await monitor_account(
+            uow,
+            account_id=account.id,
+            marketplace=account.marketplace,
+            job_id=ctx.job_run_id,
+            settings=settings,
+        )
+    log.info(
+        "monitor.pass_done",
+        job_run_id=str(ctx.job_run_id),
+        events=sum(result["events"].values()),
+        inbox_opened=result["inbox_opened"],
+        inbox_closed=result["inbox_closed"],
+        rescans_enqueued=result["rescans_enqueued"],
+        skus_stale=result["skus_stale"],
+    )
+    return Outcome("succeeded", result)
+
+
+def monitor_job_key(account_id: uuid.UUID, day: str) -> str:
+    """The daily pass's system key: one pass per account and UTC day."""
+    return hashlib.sha256(f"{MONITOR_ENTITY}:{account_id}:{day}".encode()).hexdigest()

@@ -44,6 +44,7 @@ from app.repositories.resolution import FIX_JOB_STATUSES, LinkedTask, VersionRow
 from app.repositories.uow import TenantUnitOfWork, tenant_uow
 from app.services.resolution.plan import (
     ADAPTER_SOURCES,
+    INERT_SOURCES,
     Cause,
     IssueView,
     Lane,
@@ -277,6 +278,17 @@ async def recategorizable_listings(
         if listing is not None and await recategorizable(uow, listing):
             found.add(listing_id)
     return frozenset(found)
+
+
+def blocking_errors(rows: Iterable[Any]) -> list[Any]:
+    """The open ERROR rows that can stop a listing: never an advisory `health` or `monitor`
+    row (v2-3 AC11, v2-4 D8), so `state_of` shows a V1 seller the same state with or without
+    them."""
+    return [
+        r
+        for r in rows
+        if r.status == "open" and r.severity == "error" and r.source not in INERT_SOURCES
+    ]
 
 
 def seller_action(rows: Iterable[Any], lanes: Mapping[uuid.UUID, tuple[Lane, Cause]]) -> str | None:
@@ -669,7 +681,7 @@ async def build(uow: TenantUnitOfWork, listing: Any) -> dict[str, Any]:
         held=await suggested_issues(uow, listing, issues, repairs, jobs),
     )
     live_tasks = {t.task_id: t.kind for t in tasks if t.status in LIVE_TASK}
-    open_errors = [i for i in issues if i.status == "open" and i.severity == "error"]
+    open_errors = blocking_errors(issues)
     fix_job_ids = {j.id for j in jobs if _is_fix_job(j)}
     current = versions.get(listing.current_version_id) if listing.current_version_id else None
     latest = submissions[0] if submissions else None

@@ -174,6 +174,11 @@ def _world(db: Conn) -> tuple[UUID, UUID]:
         f.fix_event(db, side.tenant_id, fix, side.listing_id)
         batch = f.batch(db, side.tenant_id, kind="generate")
         f.batch_item(db, side.tenant_id, batch, side.product_id, listing_id=side.listing_id)
+        # 0047 (V2 Week 2): the draft scan's keyword set, which also names the snapshot
+        f.listing_keyword_set(
+            db, side.tenant_id, side.listing_id, side.version_id, scan_id=first,
+            snapshot_id=snapshot,
+        )  # fmt: skip
         party = f.party(db, side.tenant_id)
         f.brand_profile(db, side.tenant_id, default_manufacturer_party_id=party)
         f.insert(

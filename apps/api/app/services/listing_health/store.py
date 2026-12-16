@@ -16,11 +16,17 @@
   3. the scan row, `succeeded`, once (`add_finished`), with the report less `agent_runs`, its
      summary columns and (0046) the v1.1 ones: Content Quality's band, the compliance section
      and the request's category pack version (`report_fields.summary_columns`);
-  4. one result row per check; 5. the issues, linked to their Inbox rows.
+  4. one result row per check; 5. the issues, linked to their Inbox rows;
+  6. (v2-6) the report's trusted keyword part as one `listing_keyword_sets` row when the scan
+     has a `keywords` target (`keyword_store`, in a SAVEPOINT: a failed set never loses the scan).
   The agent records were committed before, in their own transaction (invariant 7), so a store
   that fails never loses a paid call's record or its spend.
 - `copy_reused(...)`: the same, from a stored `succeeded` scan of the same digest: a new row with
-  `cost_usd` 0 and that scan as `previous_scan_id`, its report re-read and stored again.
+  `cost_usd` 0 and that scan as `previous_scan_id`, its report re-read and stored again, and
+  (v2-6) the source scan's keyword set copied under the new scan's target.
+- `on_stored` (V2-W2 design 6.5): a store hook both writers call, in the same transaction, after
+  the rows are written (monitoring's score drop, passed by the worker when monitoring is on for
+  the tenant). The hook guards itself with a SAVEPOINT, so it never fails the store.
 
 Every report field is read through `report_fields`.
 """
@@ -30,7 +36,7 @@ from __future__ import annotations
 import hashlib
 import json
 import uuid
-from collections.abc import Mapping
+from collections.abc import Awaitable, Callable, Mapping
 from dataclasses import dataclass, field
 from decimal import Decimal
 from typing import TYPE_CHECKING, Any, Final
@@ -41,6 +47,11 @@ from sqlalchemy import null
 from app.db.models.listing_health import HealthCheckResult, HealthIssue
 from app.services.listing_health import report_fields as rf
 from app.services.listing_health.findings import FindingSet
+from app.services.listing_health.keyword_store import (
+    KeywordTarget,
+    copy_keyword_set,
+    store_keyword_set,
+)
 from app.services.listing_health.mirror import MIRROR_SOURCE, apply_mirror, plan_mirror
 
 if TYPE_CHECKING:
@@ -52,6 +63,7 @@ __all__ = [
     "PG_INT_MAX",
     "MirrorTarget",
     "ScanTarget",
+    "StoreHook",
     "copy_reused",
     "input_digest",
     "mirror_target",
@@ -59,6 +71,8 @@ __all__ = [
 ]
 
 DIGEST_REUSE_S: Final = 86_400
+# a store hook: called with the terminal unit of work and the stored scan's id
+StoreHook = Callable[["TenantUnitOfWork", uuid.UUID], Awaitable[None]]
 DISMISSED: Final = "dismissed"
 # the largest PG `integer` (`health_scans.category_pack_version`); a larger value stores NULL
 PG_INT_MAX: Final = 2_147_483_647
@@ -203,6 +217,8 @@ async def store_report(
     mirror: MirrorTarget | None,
     previous_scan_id: uuid.UUID | None = None,
     category_pack_version: int | None = None,
+    on_stored: StoreHook | None = None,
+    keywords: KeywordTarget | None = None,
 ) -> bool:
     """Write the `succeeded` scan, its results and issues, and its Inbox mirror (module
     docstring); False (nothing written) when the scan's row is already there.
@@ -227,6 +243,11 @@ async def store_report(
     )
     await uow.health_check_results.add_many(_results(target.scan_id, report))
     await uow.health_issues.add_many(_issues(target.scan_id, report, links))
+    await store_keyword_set(
+        uow, target.scan_id, keywords, report.keywords, engine_version=report.engine_version
+    )
+    if on_stored is not None:
+        await on_stored(uow, target.scan_id)
     return True
 
 
@@ -245,10 +266,12 @@ async def copy_reused(
     *,
     found: FindingSet,
     mirror: MirrorTarget | None,
+    on_stored: StoreHook | None = None,
+    keywords: KeywordTarget | None = None,
 ) -> bool:
     """Store `source`'s report again as this scan's, at no cost (module docstring)."""
     report = HealthReport.model_validate(source.report)
-    return await store_report(
+    stored = await store_report(
         uow,
         target,
         report,
@@ -259,4 +282,8 @@ async def copy_reused(
         previous_scan_id=source.id,
         # the same digest is the same request, so the same pack
         category_pack_version=source.category_pack_version,
+        on_stored=on_stored,
     )
+    if stored:
+        await copy_keyword_set(uow, target.scan_id, keywords, source.id)
+    return stored

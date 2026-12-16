@@ -45,6 +45,7 @@ from app.repositories.listing_health import (
 )
 from app.repositories.listing_issues import ListingIssueRepository
 from app.repositories.listings import ListingRepository, ListingVersionRepository
+from app.repositories.market import ListingKeywordSetRepository
 from app.repositories.marketplace_accounts import MarketplaceAccountRepository
 from app.repositories.members import MembersRepository
 from app.repositories.oauth_states import OAuthStateRepository
@@ -136,6 +137,8 @@ class TenantUnitOfWork:
     optimization_versions: OptimizationVersionRepository
     fix_events: FixEventRepository
     evaluation_defs: EvaluationDefsRepository
+    # V2 (0047, v2-6): the keyword sets
+    keyword_sets: ListingKeywordSetRepository
 
 
 def repositories_on(session: AsyncSession, tenant_id: UUID) -> TenantUnitOfWork:
@@ -191,6 +194,7 @@ def repositories_on(session: AsyncSession, tenant_id: UUID) -> TenantUnitOfWork:
         optimization_versions=OptimizationVersionRepository(session, tenant_id),
         fix_events=FixEventRepository(session, tenant_id),
         evaluation_defs=EvaluationDefsRepository(session),
+        keyword_sets=ListingKeywordSetRepository(session, tenant_id),
     )
 
 

@@ -82,3 +82,48 @@ async def test_job_failure_hook_ignores_other_jobs(status: str) -> None:
     job = types.SimpleNamespace(id=uuid.uuid4(), status=status, payload_json={"mode": "sections"})
     assert await fixes.on_fix_job_failed(uow, job) is False
     assert uow.optimization_versions.reads == []
+
+
+# ---- v2-5 W2-A T33 (CD14): the adopted branch ignores every V2 switch ----
+
+
+def test_publish_and_review_read_no_v2_switch() -> None:
+    """The adopted publish branch and the D8 relaxation depend only on the root version origin;
+    turning `LISTING_HEALTH_ENABLED` or `LISTING_HEALTH_ADOPT_ENABLED` off must not send a full
+    update to a listing Kuinn did not create (guard: gating the branch on a switch fails here)."""
+    from app.core.flags import V2_SWITCHES
+    from app.services import review
+    from app.services.listing_health import adopt
+    from app.workers import publish
+
+    for module in (publish, review, adopt):
+        tree = ast.parse(inspect.getsource(module))
+        for node in ast.walk(tree):  # docstrings may name the switches; code may not
+            body = getattr(node, "body", None)
+            first = body[0] if isinstance(body, list) and body else None
+            docstring = (
+                isinstance(first, ast.Expr)
+                and isinstance(first.value, ast.Constant)
+                and isinstance(first.value.value, str)
+            )
+            if docstring and isinstance(body, list):
+                body[0] = ast.Pass()
+        code = ast.unparse(tree)
+        assert "v2_feature_on" not in code, module.__name__
+        for name in V2_SWITCHES:
+            assert name not in code and name.lower() not in code, (module.__name__, name)
+
+
+async def test_adopted_listing_with_every_switch_off_is_still_one_patch_of_the_diff() -> None:
+    """Every V2 switch `off` (the default): a manual edit of an adopted listing publishes as one
+    PATCH of its diff, and its gates still use the relaxation (`test_review_adopted_gates.py`)."""
+    from app.core.config import get_settings
+    from app.core.flags import V2_SWITCHES, v2_feature_on
+    from tests.unit.test_publish_adopted_branch import CTX, SKU, _payload, _prep
+
+    settings = get_settings()
+    assert not any(v2_feature_on(name, CTX.tenant_id, settings) for name in V2_SWITCHES)  # type: ignore[arg-type]
+    from app.workers import publish
+
+    plan = publish._plan_new(CTX, _prep(("content.title",), applied=True), _payload())
+    assert (plan.operation, plan.per_sku) == ("patch", {SKU: ("content.title",)})

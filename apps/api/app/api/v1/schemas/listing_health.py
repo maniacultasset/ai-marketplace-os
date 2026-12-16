@@ -28,6 +28,7 @@ from mkos_schemas.health import (
     HealthConfidence,
     HealthReport,
     IssueKey,
+    KeywordIntel,
     OverallBand,
 )
 from pydantic import AwareDatetime, Field, model_validator
@@ -116,6 +117,9 @@ class HealthReportOut(HealthReport):
     with the staff views)."""
 
     agent_runs: SkipJsonSchema[list[AgentRunRecord]] = Field(default_factory=list, exclude=True)
+    # v2-6: hidden as well, so this op's schema is unchanged; the keyword set has its own read
+    # (`keywords_listing_get`) behind its own switch
+    keywords: SkipJsonSchema[KeywordIntel | None] = Field(default=None, exclude=True)
 
 
 class HealthScanBatchOut(WireModel):
@@ -263,6 +267,51 @@ class HealthFixAcceptedOut(WireModel):
     skipped: list[HealthFixSkip] = Field(default_factory=list)
 
 
+class HealthFixBatchItem(StrictModel):
+    """One scan to fix in a bulk "fix selected", with the same issue choice as a single fix."""
+
+    scan_id: UUID
+    issue_keys: Annotated[list[IssueKey], Field(min_length=1, max_length=MAX_FIX_ISSUES)] | None = (
+        None
+    )
+
+    @model_validator(mode="after")
+    def _unique(self) -> HealthFixBatchItem:
+        if self.issue_keys is not None and len(self.issue_keys) != len(set(self.issue_keys)):
+            raise ValueError("issue_keys must be unique")
+        return self
+
+
+class HealthFixBatchIn(StrictModel):
+    """Bulk "fix selected" (W2-C). No model maximum: the service refuses more than 200 items
+    with 422 `BATCH_TOO_LARGE` (the v2-3 B10 rule)."""
+
+    items: Annotated[list[HealthFixBatchItem], Field(min_length=1)]
+
+    @model_validator(mode="after")
+    def _unique(self) -> HealthFixBatchIn:
+        ids = [i.scan_id for i in self.items]
+        if len(ids) != len(set(ids)):
+            raise ValueError("scan_id must be unique")
+        return self
+
+
+class HealthFixBatchItemOut(WireModel):
+    """One item's answer: the fix and its job, or the code that refused it (`NOT_FOUND`,
+    `LISTING_BUSY`, `STALE_VERSION`, ...). All three null: only seller questions were opened."""
+
+    scan_id: UUID
+    fix_id: UUID | None = None
+    job_id: UUID | None = None
+    error_code: ErrorCode | None = None
+
+
+class HealthFixBatchOut(WireModel):
+    """The 202 body of a bulk fix: one item per request item, in request order."""
+
+    data: list[HealthFixBatchItemOut]
+
+
 class AdoptOut(WireModel):
     """A marketplace listing brought into Kuinn; `created` false on a replay."""
 
@@ -304,3 +353,12 @@ class ListingSnapshotOut(WireModel):
 
 class ListingSnapshotPage(Page[ListingSnapshotOut]):
     pass
+
+
+# ---- catalog import (v2-1 Week 2) ----
+
+
+class CatalogImportIn(StrictModel):
+    """The Amazon account whose existing listings are read into Listing Health."""
+
+    marketplace_account_id: UUID

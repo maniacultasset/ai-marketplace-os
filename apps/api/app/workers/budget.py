@@ -58,6 +58,7 @@ from app.repositories.budget import (
     BudgetRepository,
     BudgetState,
     global_health_scan_spend,
+    global_queued_health_scans,
     global_state,
     global_unstarted,
     image_edit_spend,
@@ -221,6 +222,16 @@ class ImageEditLimits:
             platform_share=settings.image_edit_platform_daily_share,
             exclude_id=exclude_id,
         )
+
+
+async def platform_scan_committed(day: date, reservation: Decimal) -> Decimal:
+    """V2-W2 monitoring: every tenant's scan spend today plus open reservations, plus
+    `reservation` per queued scan, in one short read-only platform session (the monitor pass's
+    platform share, `monitor_jobs.platform_scan_committed`)."""
+    async with platform_scope() as platform:
+        spent = await global_health_scan_spend(platform, day)
+        queued = await global_queued_health_scans(platform)
+    return spent + reservation * queued
 
 
 async def platform_image_spend(day: date) -> Decimal:

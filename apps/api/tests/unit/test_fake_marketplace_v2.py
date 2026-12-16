@@ -4,10 +4,14 @@ buyable_only` reads BUYABLE without DISCOVERABLE. No network: the fake runs in p
 
 from __future__ import annotations
 
+import gzip
+import hashlib
+import zlib
 from typing import Any
 
 import httpx
-from tests.support.fake_marketplace import build_fake, issue_token, reset_prefix
+import pytest
+from tests.support.fake_marketplace import FakeConfig, build_fake, issue_token, reset_prefix
 
 SELLER = "A1FAKESELLER"
 ITEMS = f"/listings/2021-08-01/items/{SELLER}"
@@ -146,3 +150,223 @@ async def test_calls_record_the_included_data() -> None:
     assert call["query"] == (
         "marketplaceIds=A21TJRUUN4KGV&includedData=summaries%2Cattributes%2Cissues%2Coffers"
     )
+
+
+# ---- v2-1 T12 (rest): searchListingsItems and the keyword search ----
+
+SEARCH = {"marketplaceIds": "A21TJRUUN4KGV", "identifiersType": "SKU", "pageSize": "20"}
+
+
+async def _search(app: Any, skus: list[str], **extra: str) -> httpx.Response:
+    return await _get(app, ITEMS, {**SEARCH, "identifiers": ",".join(skus), **extra})
+
+
+async def test_listings_search_answers_stored_and_catalog_skus() -> None:
+    app = build_fake()
+    _store(app, "SKU-1", OFFER_ATTRIBUTE)
+    await _control(app, spapi_catalog_listings={"rows": [{"sku": "CAT-1", "price": "399.00"}]})
+    response = await _search(app, ["SKU-1", "CAT-1", "UNKNOWN"])
+    assert response.status_code == 200
+    body = response.json()
+    assert body["numberOfResults"] == 2
+    assert [item["sku"] for item in body["items"]] == ["SKU-1", "CAT-1"]
+    for item in body["items"]:
+        assert set(item) >= {"sku", "summaries", "attributes", "issues", "offers"}
+    assert body["items"][1]["offers"][0]["price"]["amount"] == "399.00"
+    (call,) = app.state.fake.calls
+    assert call["path"] == ITEMS and "identifiersType=SKU" in call["query"]
+
+
+async def test_listings_search_400s() -> None:
+    app = build_fake()
+    assert (await _search(app, ["A"], identifiersType="ASIN")).status_code == 400
+    assert (await _search(app, [f"S{n}" for n in range(21)])).status_code == 400
+    assert (await _get(app, ITEMS, {**SEARCH, "identifiers": ""})).status_code == 400
+    assert (await _search(app, ["A"], pageSize="21")).status_code == 400
+
+
+async def test_listings_search_oversize_pads_twenty_past_4_mib_and_ten_under() -> None:
+    app = build_fake()
+    skus = [f"SKU-{n}" for n in range(20)]
+    for sku in skus:
+        _store(app, sku)
+    await _control(app, spapi_search_oversize=skus)
+    full = await _search(app, skus)
+    half = await _search(app, skus[:10])
+    assert len(full.content) > 4 * 1024 * 1024
+    assert len(half.content) < 4 * 1024 * 1024
+
+
+async def test_listings_search_paginates_on_request() -> None:
+    app = build_fake()
+    for n in range(5):
+        _store(app, f"SKU-{n}")
+    await _control(app, spapi_search_paginate=2)
+    skus = [f"SKU-{n}" for n in range(5)]
+    first = (await _search(app, skus)).json()
+    assert len(first["items"]) == 2 and first["pagination"] == {"nextToken": "p2"}
+    second = (await _search(app, skus, pageToken="p2")).json()
+    assert [i["sku"] for i in second["items"]] == ["SKU-2", "SKU-3"]
+
+
+CATALOG = "/catalog/2022-04-01/items"
+
+
+async def test_keyword_search_answers_scripted_items() -> None:
+    app = build_fake()
+    item = {"asin": "B0KEYWORD1", "summaries": [{"itemName": "Kurta"}]}
+    await _control(app, spapi_catalog_keywords={"kurta": [item]})
+    query = {"marketplaceIds": "A21TJRUUN4KGV", "keywords": "kurta", "pageSize": "20"}
+    body = (await _get(app, CATALOG, query)).json()
+    assert body == {"numberOfResults": 1, "items": [item]}
+    with_class = {**query, "classificationIds": "1968024031"}
+    assert (await _get(app, CATALOG, with_class)).status_code == 200
+
+
+async def test_keyword_search_400s() -> None:
+    app = build_fake()
+    base = {"marketplaceIds": "A21TJRUUN4KGV"}
+    both = {**base, "keywords": "kurta", "identifiers": "8901234567890", "identifiersType": "EAN"}
+    assert (await _get(app, CATALOG, both)).status_code == 400
+    assert (await _get(app, CATALOG, {**base, "classificationIds": "1"})).status_code == 400
+    barcode = {**base, "identifiers": "8901234567890", "identifiersType": "EAN"}
+    assert (await _get(app, CATALOG, barcode)).status_code == 200  # the barcode search as before
+
+
+# ---- v2-1 T13: reports, documents, the download, quotas ----
+
+
+async def _post(app: Any, path: str, body: Any, token: str | None = None) -> httpx.Response:
+    token = token or issue_token(app)
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app), base_url="http://fake.test"
+    ) as client:
+        return await client.post(path, json=body, headers={"x-amz-access-token": token})
+
+
+async def _plain(app: Any, url: str, **headers: str) -> httpx.Response:
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app), base_url="http://fake.test"
+    ) as client:
+        return await client.get(url, headers=headers)
+
+
+REPORTS = "/reports/2021-06-30/reports"
+MERCHANT = {"reportType": "GET_MERCHANT_LISTINGS_ALL_DATA", "marketplaceIds": ["A21TJRUUN4KGV"]}
+
+
+async def test_report_create_and_state_walk() -> None:
+    app = build_fake()
+    await _control(app, spapi_report={"states": ["IN_QUEUE", "IN_PROGRESS", "DONE"]})
+    created = await _post(app, REPORTS, MERCHANT)
+    assert created.status_code == 202
+    report_id = created.json()["reportId"]
+    assert report_id.isdigit()
+    seen = [(await _get(app, f"{REPORTS}/{report_id}", {})).json() for _ in range(4)]
+    assert [s["processingStatus"] for s in seen] == ["IN_QUEUE", "IN_PROGRESS", "DONE", "DONE"]
+    assert "reportDocumentId" not in seen[0] and seen[2]["reportDocumentId"]
+    assert app.state.fake.calls[0]["method"] == "POST"
+    assert app.state.fake.calls[0]["body_sha256"] != hashlib.sha256(b"").hexdigest()
+
+
+async def test_report_fatal_and_cancelled_are_scriptable() -> None:
+    app = build_fake()
+    for final in ("FATAL", "CANCELLED"):
+        await _control(app, spapi_report={"states": [final]})
+        report_id = (await _post(app, REPORTS, MERCHANT)).json()["reportId"]
+        got = (await _get(app, f"{REPORTS}/{report_id}", {})).json()
+        assert got["processingStatus"] == final
+
+
+async def test_report_create_400s() -> None:
+    app = build_fake()
+    assert (await _post(app, REPORTS, {**MERCHANT, "reportType": "X"})).status_code == 400
+    two = {**MERCHANT, "marketplaceIds": ["A21TJRUUN4KGV", "A1F83G8C2ARO7P"]}
+    assert (await _post(app, REPORTS, two)).status_code == 400
+    assert (await _post(app, REPORTS, MERCHANT, token="not-issued")).status_code == 403
+
+
+async def _document(app: Any, **listings: Any) -> dict[str, Any]:
+    await _control(app, spapi_catalog_listings=listings)
+    report_id = (await _post(app, REPORTS, MERCHANT)).json()["reportId"]
+    doc_id = (await _get(app, f"{REPORTS}/{report_id}", {})).json()["reportDocumentId"]
+    reply = await _get(app, f"/reports/2021-06-30/documents/{doc_id}", {})
+    assert reply.status_code == 200
+    document: dict[str, Any] = reply.json()
+    return document
+
+
+async def test_document_download_bom_tsv_and_token_refusal() -> None:
+    app = build_fake()
+    doc = await _document(app, rows=[{"sku": "SKU-1", "asin": "B0AAAAAAA1", "price": "499.00"}])
+    assert "compressionAlgorithm" not in doc
+    assert doc["url"].startswith("http://fake.test/__report_docs/")
+    assert "X-Amz-Signature=" in doc["url"]
+    with_token = await _plain(app, doc["url"], **{"x-amz-access-token": issue_token(app)})
+    assert with_token.status_code == 400
+    plain = await _plain(app, doc["url"])
+    assert plain.status_code == 200
+    assert plain.content.startswith(b"\xef\xbb\xbfitem-name\t")
+    assert b"\tSKU-1\t499.00\t" in plain.content
+
+
+async def test_document_gzip_and_base() -> None:
+    app = build_fake(FakeConfig(report_doc_base="https://reports.fake.amazonaws.com"))
+    doc = await _document(app, rows=[{"sku": "SKU-1"}], gzip=True)
+    assert doc["compressionAlgorithm"] == "GZIP"
+    assert doc["url"].startswith("https://reports.fake.amazonaws.com/__report_docs/")
+    path = doc["url"].split("amazonaws.com", 1)[1]
+    raw = (await _plain(app, path)).content
+    assert gzip.decompress(raw).startswith(b"\xef\xbb\xbf")
+
+
+async def test_document_pad_to() -> None:
+    app = build_fake()
+    doc = await _document(app, rows=[{"sku": "SKU-1"}], pad_to=3 * 1024 * 1024)
+    assert len((await _plain(app, doc["url"])).content) >= 3 * 1024 * 1024
+
+
+async def test_download_expiry_and_one_shot_faults() -> None:
+    app = build_fake()
+    doc = await _document(app, rows=[{"sku": "SKU-1"}])
+    await _control(app, spapi_report_body="redirect")
+    assert (await _plain(app, doc["url"])).status_code == 302
+    await _control(app, spapi_report_body="content_encoding")
+    encoded = await _plain(app, doc["url"])
+    assert encoded.headers["content-encoding"] == "gzip"
+    await _control(app, spapi_report_body="corrupt_gzip")
+    corrupt = (await _plain(app, doc["url"])).content
+    with pytest.raises((EOFError, OSError)):
+        gzip.decompress(corrupt)
+    assert (await _plain(app, doc["url"])).status_code == 200  # one-shot
+    await _control(app, spapi_report_expire_after=1)
+    assert (await _plain(app, doc["url"])).status_code == 200
+    assert (await _plain(app, doc["url"])).status_code == 403
+
+
+async def test_download_gzip_bomb_fault() -> None:
+    app = build_fake()
+    doc = await _document(app, rows=[{"sku": "SKU-1"}])
+    await _control(app, spapi_report_body="gzip_bomb")
+    bomb = (await _plain(app, doc["url"])).content
+    assert len(bomb) < 1024 * 1024
+    assert len(zlib.decompressobj(16 + zlib.MAX_WBITS).decompress(bomb, 64 * 1024 * 1024 + 2)) > (
+        64 * 1024 * 1024
+    )
+
+
+async def test_quota_bucket_answers_429_past_the_burst() -> None:
+    now = [1_000.0]
+    app = build_fake(FakeConfig(enforce_quotas=True, clock=lambda: now[0]))
+    token = issue_token(app)
+    statuses = [(await _post(app, REPORTS, MERCHANT, token=token)).status_code for _ in range(16)]
+    assert statuses[:15] == [202] * 15 and statuses[15] == 429
+    now[0] += 60  # one token per 60 s at 0.0167/s
+    assert (await _post(app, REPORTS, MERCHANT, token=token)).status_code == 202
+
+
+async def test_quotas_off_by_default() -> None:
+    app = build_fake()
+    token = issue_token(app)
+    for _ in range(20):
+        assert (await _post(app, REPORTS, MERCHANT, token=token)).status_code == 202

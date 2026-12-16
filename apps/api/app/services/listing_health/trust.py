@@ -1,6 +1,11 @@
 """Trust a scan's `HealthReport` before storing it (v2-3 T9; AC3; CD4 reversed, Week 1 realign).
 
-`check_report(report, request, *, defs_hard_gates)` returns the report, re-validated through JSON,
+`check_report(report, request, *, defs_hard_gates, keywords=False)` returns the report,
+re-validated through JSON, with its keyword part (v2-6) split off first. With `keywords` (the
+scan stores a set: `KEYWORDS_ENABLED` on and a keyword target) the part is checked apart and
+dropped alone when it fails (`keyword_part`; a part that breaks the contract usually fails inside
+the engine already, see there); without, it is dropped unchecked and unlogged (nothing would
+store it),
 or the reason it is not trusted (a short code for logs; the scan then ends `failed`). It mirrors
 `generation_result.check_result`: nothing the engine says is stored before these rules pass.
 
@@ -32,6 +37,7 @@ Every report field is read through `report_fields`.
 
 from __future__ import annotations
 
+import json
 from collections.abc import Collection, Mapping, Sequence
 from datetime import datetime, timedelta
 from typing import Final
@@ -52,6 +58,7 @@ from pydantic import BaseModel, ValidationError
 
 from app.core.run_tags import RunTags
 from app.services.listing_health import report_fields as rf
+from app.services.listing_health.keyword_part import split_keywords, trusted_keywords
 
 __all__ = [
     "HEALTH_AGENT",
@@ -201,20 +208,32 @@ def issue_rules(
     return None
 
 
-def _revalidate(report: object) -> HealthReport | None:
+def _revalidate(report: object, *, keywords: bool) -> HealthReport | None:
+    """The report through JSON. Its keyword part (v2-6) is split off first and, with `keywords`,
+    checked on its own (`keyword_part`), so a bad part is dropped and never fails the report."""
     if not isinstance(report, BaseModel):
         return None
     try:
-        return HealthReport.model_validate_json(report.model_dump_json())
-    except (ValidationError, ValueError):
+        raw = json.loads(report.model_dump_json())
+        if not isinstance(raw, dict):
+            return None
+        core, part = split_keywords(raw)
+        checked = HealthReport.model_validate_json(json.dumps(core))
+    except (ValidationError, ValueError, TypeError):
         return None
+    intel = trusted_keywords(part) if keywords else None
+    return checked if intel is None else checked.model_copy(update={"keywords": intel})
 
 
 def check_report(
-    report: object, request: EvaluateRequest, *, defs_hard_gates: Collection[str]
+    report: object,
+    request: EvaluateRequest,
+    *,
+    defs_hard_gates: Collection[str],
+    keywords: bool = False,
 ) -> HealthReport | str:
     """The trusted report, or why it is not trusted (module docstring)."""
-    checked = _revalidate(report)
+    checked = _revalidate(report, keywords=keywords)
     if checked is None:
         return "schema"
     if rf.listing_ref(checked) != request.ref:

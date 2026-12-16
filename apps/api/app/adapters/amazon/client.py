@@ -16,6 +16,9 @@ connect 5 s / read 10 s, and each reply read through a 1 MiB cap.
   `MarketplaceUnavailable`; after a write was sent, a 5xx, a timeout, a redirect, an oversized or
   non-JSON body is `MarketplaceAmbiguous` (read the listing before any retry); any failure of a
   GET is `MarketplaceUnavailable`. Any other answer (2xx, 400, 404) goes back to the adapter.
+- v2-1 T4: each route may carry its own reply cap (`_Route.max_body`, else the client's 1 MiB).
+  A read whose reply passes it raises `ReplyTooLarge`, a `MarketplaceUnavailable` with the same
+  code and message as before; a write's oversize stays `MarketplaceAmbiguous`.
 - C16: a SKU of `.` or `..` is refused, and every built request's raw path must equal the
   template with exactly the encoded seller and SKU segments, before anything is sent.
 - SI11: `put_preview` is the dry run (`mode=VALIDATION_PREVIEW`, which saves nothing). It has its
@@ -29,9 +32,15 @@ connect 5 s / read 10 s, and each reply read through a 1 MiB cap.
 - The connection check (`app.workers.amazon_check`): `get_participations`, Sellers API v1
   getMarketplaceParticipations, GET only, with no query and no seller in the path.
 - The publish kill switch (`app.core.flags.publish_enabled`): with `AMAZON_PUBLISH_ENABLED=false`
-  every call that is not a GET (`put`, `patch`, `put_preview`, and any write route added later)
-  raises `PublishingPaused` before the limiter, the token or the network is touched, and logs
-  `marketplace.write_refused`. GETs (the listing read, PTD, catalog search, restrictions) pass.
+  every call but a GET or an allow-listed POST read (`put`, `patch`, `put_preview`, and any
+  route added later) raises `PublishingPaused` before the limiter, the token or the network is
+  touched, and logs `marketplace.write_refused`. GETs (the listing read, PTD, catalog and listing
+  searches, restrictions, reports) pass. v2-1 T5: a POST passes only as an exact
+  `(operation, method, path template)` triple of `c.POST_READ_ROUTES` (createReport only), with
+  `write=False` and a raw path that re-matches its template, as built by `_post_read_route`, the
+  one constructor of a POST read. The createReport body is pinned (exactly `reportType` in
+  `ALLOWED_REPORT_TYPES` and this marketplace) before the switch is read, so the pin holds with
+  publishing on too.
 - One log line `marketplace.call` per try: operation, method, path template, duration, status,
   the rate-limit header, the first issue code and the try number. Never a URL, SKU, product
   type, body, header or token. The token is a `SecretStr` until the header is built.
@@ -87,6 +96,19 @@ PRODUCT_TYPE_RE: Final = re.compile(c.PRODUCT_TYPE_PATTERN)
 ITEM_DENIED: Final = "The Amazon account did not grant the Listings role to this app."
 PTD_DENIED: Final = "The Amazon app may not read product type definitions for this marketplace."
 UNSAFE_SKUS: Final = frozenset({".", ".."})
+SKU_MAX_LENGTH: Final = 40  # Amazon's seller SKU limit
+
+
+def validate_sku(value: object) -> bool:
+    """v2-1 T8: a seller SKU the import may read: a printable string (no control or format
+    character), 1-40 characters after trimming, never `.` or `..`. A comma or a slash is valid
+    (the path encodes it; a comma SKU is read with a single GET, never a search)."""
+    if not isinstance(value, str) or not value.isprintable():
+        return False
+    trimmed = value.strip()
+    return 0 < len(trimmed) <= SKU_MAX_LENGTH and trimmed not in UNSAFE_SKUS
+
+
 GET_INCLUDED: Final = "summaries,attributes,issues"
 PREVIEW_MODE: Final = "VALIDATION_PREVIEW"
 # SI13: the read-only pre-check routes. Only ASCII digits for a barcode and an upper-case ASIN, so
@@ -95,6 +117,18 @@ BARCODE_RE: Final = re.compile(r"[0-9]{8,14}", re.ASCII)
 ASIN_RE: Final = re.compile(r"[A-Z0-9]{10}", re.ASCII)
 CATALOG_DENIED: Final = "The Amazon account did not grant the Product Listing role to this app."
 SELLERS_DENIED: Final = "The Amazon account did not let this app read its marketplaces."
+REPORT_DENIED: Final = (
+    "The Amazon account did not grant the Product Listing role to this app (listing reports)."
+)
+# v2-1 T6: the Reports API ids and states, checked before any id reaches a path
+REPORT_ID_RE: Final = re.compile(r"[0-9]{1,32}", re.ASCII)
+DOCUMENT_ID_RE: Final = re.compile(r"[A-Za-z0-9._-]{1,128}", re.ASCII)
+REPORT_STATES: Final = frozenset({"IN_QUEUE", "IN_PROGRESS", "DONE", "CANCELLED", "FATAL"})
+# v2-1 T11: the keyword search's inputs (ASCII digits only for a classification id)
+CLASSIFICATION_RE: Final = re.compile(r"[0-9]{1,20}", re.ASCII)
+KEYWORD_MAX_LENGTH: Final = 100
+REPORT_PATH_TEMPLATE: Final = f"{c.REPORTS_PATH}/{{reportId}}"
+DOCUMENT_PATH_TEMPLATE: Final = f"{c.REPORT_DOCUMENTS_PATH}/{{reportDocumentId}}"
 _RETRYABLE: Final = frozenset({RetryClass.AUTO_RETRY, RetryClass.AI_CORRECT})
 _BEFORE_SEND: Final = (httpx.ConnectError, httpx.ConnectTimeout, httpx.PoolTimeout)
 
@@ -111,6 +145,27 @@ class SpApiResponse:
     raw: bytes
 
 
+@dataclass(frozen=True)
+class ReportStatus:
+    """v2-1 T6: getReport's answer: the processing state and, once DONE, the document id."""
+
+    processing_status: Literal["IN_QUEUE", "IN_PROGRESS", "DONE", "CANCELLED", "FATAL"]
+    document_id: str | None
+
+
+@dataclass(frozen=True)
+class ReportDocument:
+    """v2-1 T6: getReportDocument's answer. The pre-signed URL is a `SecretStr`, so no repr or
+    log line can show it or its signature."""
+
+    url: SecretStr
+    compression: Literal["GZIP"] | None
+
+
+def _unexpected(message: str) -> MarketplaceUnavailable:
+    return MarketplaceUnavailable(failure(ErrorCode.MARKETPLACE_UNAVAILABLE, message))
+
+
 _PAGE_TOKEN_MAX: Final = 2048
 # marks a partial search whose next token was refused (not a credential)
 UNFOLLOWED_TOKEN: Final = "unfollowed"  # noqa: S105
@@ -120,6 +175,12 @@ def _next_token(body: Mapping[str, Any]) -> str | None:
     """`pagination.nextToken` of a searchCatalogItems reply, or None (a bounded string only)."""
     pagination = body.get("pagination")
     token = pagination.get("nextToken") if isinstance(pagination, dict) else None
+    if isinstance(token, str) and 0 < len(token) <= _PAGE_TOKEN_MAX and token.isprintable():
+        return token
+    return None
+
+
+def _bounded_token(token: object) -> str | None:
     if isinstance(token, str) and 0 < len(token) <= _PAGE_TOKEN_MAX and token.isprintable():
         return token
     return None
@@ -169,10 +230,45 @@ class _Route:
     raw_path: bytes
     write: bool
     denied_message: str
+    # v2-1 T4: the reply cap of this route; None is the client's own (`MAX_BODY`, 1 MiB)
+    max_body: int | None = None
 
 
 class _TooLarge(Exception):  # noqa: N818 - private signal
     pass
+
+
+_TEMPLATE_NAME: Final = re.compile(r"\{([A-Za-z]+)\}")
+_PATH_VALUE: Final = re.compile(r"[A-Za-z0-9._-]{1,128}", re.ASCII)
+
+
+def _template_pattern(template: str) -> re.Pattern[str]:
+    """The template re-derived: its literal segments, each `{name}` one encoded segment."""
+    parts = _TEMPLATE_NAME.split(template)
+    pattern = "".join(re.escape(part) if i % 2 == 0 else r"[^/?#]+" for i, part in enumerate(parts))
+    return re.compile(pattern, re.ASCII)
+
+
+def is_allowed_read(route: _Route) -> bool:
+    """v2-1 T5: a GET, or an exact allow-listed POST read (`c.POST_READ_ROUTES`) that is not a
+    write and whose raw path (no query) re-matches its template. Nothing else."""
+    if route.method == "GET":
+        return True
+    if (route.operation, route.method, route.path_template) not in c.POST_READ_ROUTES:
+        return False
+    if route.write is not False:
+        return False
+    try:
+        raw = route.raw_path.decode("ascii")
+    except UnicodeDecodeError:
+        return False
+    return _template_pattern(route.path_template).fullmatch(raw) is not None
+
+
+class ReplyTooLarge(MarketplaceUnavailable):
+    """v2-1 T4: a read's reply passed its route's body cap. Still a `MarketplaceUnavailable` (the
+    same code and message as before), so every existing caller sees no change; the catalog read
+    catches it to halve a listings search. A write's oversize stays `MarketplaceAmbiguous`."""
 
 
 def _first_code(body: Any) -> str | None:
@@ -343,6 +439,199 @@ class SpApiClient:
         )
         return await self._call(route, None)
 
+    # ---- v2-1 T10, T11: the listings search by SKU and the catalog search by keywords ----
+
+    async def search_listings(
+        self, skus: Sequence[str], *, page_token: str | None = None
+    ) -> SpApiResponse:
+        """searchListingsItems by SKU (T10; D11): 1-20 SKUs, each passing `validate_sku` with no
+        comma (a comma SKU is read with a single `get`), for this seller and marketplace, with the
+        snapshot `includedData` and `pageSize=20`. The reply cap is `LISTINGS_SEARCH_MAX_BODY`
+        (4 MiB; past it `ReplyTooLarge`). Follows `pagination.nextToken` for at most
+        `LISTINGS_SEARCH_MAX_PAGES` pages and merges the items; a page not followed leaves a
+        `pagination.nextToken` in the reply (as `search_catalog`), so the caller knows it is
+        partial. Refused before the limiter or the token on any bad input."""
+        values = list(skus) if not isinstance(skus, str) else []
+        if not values or len(values) > c.LISTINGS_SEARCH_MAX_IDENTIFIERS:
+            raise ValueError("1 to 20 seller SKUs per search")
+        if not all(validate_sku(v) and "," not in v for v in values):
+            raise ValueError("refused seller SKU")
+        if self._seller is None:
+            raise ValueError("seller_id is required")
+        if page_token is not None and _bounded_token(page_token) is None:
+            raise ValueError("refused page token")
+        query = {
+            "marketplaceIds": self._marketplace_id,
+            "identifiers": ",".join(values),
+            "identifiersType": "SKU",
+            "includedData": c.LISTINGS_INCLUDED_SNAPSHOT,
+            "pageSize": str(c.LISTINGS_SEARCH_PAGE_SIZE),
+        }
+        path = f"{c.ITEMS_PATH}/{quote(self._seller, safe='')}"
+
+        def route(token: str | None) -> _Route:
+            paged = {**query, "pageToken": token} if token is not None else query
+            return self._read_route(
+                "listings_search",
+                path,
+                paged,
+                denied=ITEM_DENIED,
+                template=c.LISTINGS_SEARCH_PATH,
+                max_body=c.LISTINGS_SEARCH_MAX_BODY,
+            )
+
+        return await self._paged(route, page_token, c.LISTINGS_SEARCH_MAX_PAGES)
+
+    async def search_catalog_keywords(
+        self,
+        keywords: Sequence[str],
+        *,
+        classification_ids: Sequence[str] = (),
+        page_size: int = c.CATALOG_PAGE_SIZE,
+    ) -> SpApiResponse:
+        """searchCatalogItems by keywords (T11; v2-6 market data), on its own
+        `catalog_keyword_search` op. 1-20 keywords, each printable, 1-100 characters, no comma;
+        at most 20 classification ids of 1-20 ASCII digits; one marketplace; `identifiers` is
+        never sent, so keywords XOR identifiers holds by construction. Pages are bounded by
+        `CATALOG_MAX_PAGES` with the same partial marker as `search_catalog` (which is
+        unchanged)."""
+        words = list(keywords) if not isinstance(keywords, str) else []
+        if not words or len(words) > c.CATALOG_MAX_KEYWORDS:
+            raise ValueError("1 to 20 keywords per search")
+        if not all(
+            isinstance(w, str)
+            and w.isprintable()
+            and w.strip()
+            and len(w) <= KEYWORD_MAX_LENGTH
+            and "," not in w
+            for w in words
+        ):
+            raise ValueError("refused keyword")
+        classes = list(classification_ids) if not isinstance(classification_ids, str) else None
+        if classes is None or len(classes) > c.CATALOG_MAX_CLASSIFICATIONS:
+            raise ValueError("at most 20 classification ids")
+        if not all(isinstance(x, str) and CLASSIFICATION_RE.fullmatch(x) for x in classes):
+            raise ValueError("refused classification id")
+        if isinstance(page_size, bool) or not isinstance(page_size, int):
+            raise ValueError("refused page size")
+        if not 1 <= page_size <= c.CATALOG_PAGE_SIZE:
+            raise ValueError("refused page size")
+        query = {
+            "keywords": ",".join(words),
+            "marketplaceIds": self._marketplace_id,
+            "includedData": c.CATALOG_KEYWORD_INCLUDED,
+            "pageSize": str(page_size),
+        }
+        if classes:
+            query["classificationIds"] = ",".join(classes)
+
+        def route(token: str | None) -> _Route:
+            paged = {**query, "pageToken": token} if token is not None else query
+            return self._read_route("catalog_keyword_search", c.CATALOG_PATH, paged)
+
+        return await self._paged(route, None, c.CATALOG_MAX_PAGES)
+
+    async def _paged(
+        self,
+        route: Callable[[str | None], _Route],
+        first_token: str | None,
+        max_pages: int,
+    ) -> SpApiResponse:
+        """The first page (a failure raises), then each `nextToken` for at most `max_pages`
+        pages, items merged. A page that fails, the bound, or a token refused (too long, not
+        printable) leaves `pagination.nextToken` in the merged reply: the search is partial."""
+        first = await self._call(route(first_token), None)
+        body = first.json if isinstance(first.json, dict) else {}
+        items = list(body.get("items") or []) if isinstance(body.get("items"), list) else []
+        token = _next_token(body)
+        unfollowed = token is None and _has_more(body)
+        pages = 1
+        while token is not None and pages < max_pages:
+            try:
+                page = await self._call(route(token), None)
+            except AdapterError:
+                break  # the token stays: the caller treats the search as incomplete
+            found = page.json if isinstance(page.json, dict) else {}
+            if page.status != 200 or not isinstance(found.get("items"), list):
+                break
+            items += found["items"]
+            token = _next_token(found)
+            unfollowed = token is None and _has_more(found)
+            pages += 1
+        merged: dict[str, Any] = {**body, "items": items}
+        merged.pop("pagination", None)
+        if token is not None:
+            merged["pagination"] = {"nextToken": token}
+        elif unfollowed:
+            merged["pagination"] = {"nextToken": UNFOLLOWED_TOKEN}
+        return SpApiResponse(status=first.status, json=merged, headers=first.headers, raw=first.raw)
+
+    # ---- v2-1 T6: the Reports API 2021-06-30 (the merchant-listings export) ----
+
+    async def create_report(self, report_type: str) -> str:
+        """createReport for one allowed report type (`GET_MERCHANT_LISTINGS_ALL_DATA`) on this
+        marketplace, with no `reportOptions` (D12). The only POST read: built by
+        `_post_read_route`, so it passes the kill switch while publishing is paused. Answers the
+        report id (1-32 digits), else `MarketplaceUnavailable`."""
+        if report_type not in c.ALLOWED_REPORT_TYPES:
+            raise ValueError("refused report type")
+        body = {"reportType": report_type, "marketplaceIds": [self._marketplace_id]}
+        reply = await self._call(self._post_read_route("report_create", {}, {}), body)
+        found = reply.json.get("reportId") if isinstance(reply.json, dict) else None
+        if reply.status not in (200, 202) or not isinstance(found, str):
+            raise _unexpected("Amazon answered with an unexpected report.")
+        if not REPORT_ID_RE.fullmatch(found):
+            raise _unexpected("Amazon answered with an unexpected report id.")
+        return found
+
+    async def get_report(self, report_id: str) -> ReportStatus:
+        """getReport: the report's state. The id must be 1-32 ASCII digits (refused before the
+        limiter or the token); an unknown state or document id is `MarketplaceUnavailable`."""
+        if not isinstance(report_id, str) or not REPORT_ID_RE.fullmatch(report_id):
+            raise ValueError("refused report id")
+        route = self._read_route(
+            "report_get",
+            f"{c.REPORTS_PATH}/{report_id}",
+            {},
+            denied=REPORT_DENIED,
+            template=REPORT_PATH_TEMPLATE,
+        )
+        reply = await self._call(route, None)
+        body = reply.json if isinstance(reply.json, dict) else None
+        if reply.status != 200 or body is None:
+            raise _unexpected("Amazon answered with an unexpected report.")
+        state = body.get("processingStatus")
+        document = body.get("reportDocumentId")
+        if state not in REPORT_STATES:
+            raise _unexpected("Amazon answered with an unknown report state.")
+        if document is not None and (
+            not isinstance(document, str) or not DOCUMENT_ID_RE.fullmatch(document)
+        ):
+            raise _unexpected("Amazon answered with an unexpected report document id.")
+        return ReportStatus(processing_status=state, document_id=document)
+
+    async def get_report_document(self, document_id: str) -> ReportDocument:
+        """getReportDocument: the pre-signed link of a DONE report (expires after 5 minutes) and
+        its compression. Only `GZIP` or none is accepted."""
+        if not isinstance(document_id, str) or not DOCUMENT_ID_RE.fullmatch(document_id):
+            raise ValueError("refused report document id")
+        route = self._read_route(
+            "report_document_get",
+            f"{c.REPORT_DOCUMENTS_PATH}/{document_id}",
+            {},
+            denied=REPORT_DENIED,
+            template=DOCUMENT_PATH_TEMPLATE,
+        )
+        reply = await self._call(route, None)
+        body = reply.json if isinstance(reply.json, dict) else None
+        url = body.get("url") if body is not None else None
+        if reply.status != 200 or body is None or not isinstance(url, str) or not url:
+            raise _unexpected("Amazon answered with an unexpected report document.")
+        compression = body.get("compressionAlgorithm")
+        if compression not in (None, "GZIP"):
+            raise _unexpected("Amazon answered with an unknown report compression.")
+        return ReportDocument(url=SecretStr(url), compression=compression)
+
     # ---- internals ----
 
     def _read_route(
@@ -352,11 +641,56 @@ class SpApiClient:
         query: Mapping[str, str],
         *,
         denied: str = CATALOG_DENIED,
+        template: str | None = None,
+        max_body: int | None = None,
     ) -> _Route:
-        """A GET with no body (`write=False`), checked raw-path-exact as every other route."""
+        """A GET with no body (`write=False`), checked raw-path-exact as every other route.
+        `template` is the logged path when `path` carries an id; `max_body` the route's cap."""
         raw = f"{path}?{urlencode(dict(query), safe='')}" if query else path
         return _Route(
-            operation, "GET", path, self._endpoint + raw, raw.encode("ascii"), False, denied
+            operation,
+            "GET",
+            template or path,
+            self._endpoint + raw,
+            raw.encode("ascii"),
+            False,
+            denied,
+            max_body,
+        )
+
+    def _post_read_route(
+        self, operation: str, path_params: Mapping[str, str], query: Mapping[str, str]
+    ) -> _Route:
+        """v2-1 T4/T5: the ONLY constructor of a POST `_Route` with `write=False`. The operation
+        must have an entry in `c.POST_READ_ROUTES`; the raw path is built from that entry's
+        template, each `{name}` replaced by its validated, encoded value (a missing or extra
+        name, or a value outside `[A-Za-z0-9._-]`, `.` or `..`, raises)."""
+        entries = [t for t in c.POST_READ_ROUTES if t[0] == operation]
+        if len(entries) != 1:
+            raise ValueError("not a POST read")
+        _, method, template = entries[0]
+        names = _TEMPLATE_NAME.findall(template)
+        if set(path_params) != set(names) or len(names) != len(set(names)):
+            raise ValueError("refused path parameters")
+        path = template
+        for name in names:
+            value = path_params[name]
+            if (
+                not isinstance(value, str)
+                or not _PATH_VALUE.fullmatch(value)
+                or value in UNSAFE_SKUS
+            ):
+                raise ValueError("refused path parameter")
+            path = path.replace(f"{{{name}}}", quote(value, safe=""))
+        raw = f"{path}?{urlencode(dict(query), safe='')}" if query else path
+        return _Route(
+            operation,
+            method,
+            template,
+            self._endpoint + raw,
+            raw.encode("ascii"),
+            False,
+            REPORT_DENIED,
         )
 
     def _item_route(
@@ -416,12 +750,12 @@ class SpApiClient:
             raise ValueError("request path differs from the SP-API template")
         return request
 
-    async def _read(self, response: httpx.Response) -> bytes:
+    async def _read(self, response: httpx.Response, cap: int) -> bytes:
         chunks: list[bytes] = []
         size = 0
         async for chunk in response.aiter_bytes():  # decoded: the cap holds for gzip too
             size += len(chunk)
-            if size > self._max_body:
+            if size > cap:
                 raise _TooLarge
             chunks.append(chunk)
         return b"".join(chunks)
@@ -443,10 +777,24 @@ class SpApiClient:
             return MarketplaceAmbiguous(failure(ErrorCode.MARKETPLACE_UNCONFIRMED, message))
         return MarketplaceUnavailable(failure(ErrorCode.MARKETPLACE_UNAVAILABLE, message))
 
-    def _refuse_paused_write(self, route: _Route) -> None:
-        """The kill switch, at the one door every request passes: anything but a GET is a write
-        (a preview included) and is refused while publishing to Amazon is paused."""
-        if route.method == "GET" or publish_enabled(Marketplace.AMAZON, get_settings()):
+    def _pin_report_body(self, body: Mapping[str, Any] | None) -> None:
+        """v2-1 T5 (AC2(d)): a createReport body is exactly `{reportType, marketplaceIds}`, the
+        type allowed and this one marketplace. Checked before the switch is read."""
+        if (
+            not isinstance(body, Mapping)
+            or set(body) != {"reportType", "marketplaceIds"}
+            or body["reportType"] not in c.ALLOWED_REPORT_TYPES
+            or body["marketplaceIds"] != [self._marketplace_id]
+        ):
+            raise ValueError("refused report request")
+
+    def _refuse_paused_write(self, route: _Route, body: Mapping[str, Any] | None = None) -> None:
+        """The kill switch, at the one door every request passes. Default deny: anything but a
+        GET or an allow-listed POST read is a write (a preview included) and is refused while
+        publishing to Amazon is paused. The createReport body pin runs first, switch on or off."""
+        if route.operation == "report_create":
+            self._pin_report_body(body)
+        if is_allowed_read(route) or publish_enabled(Marketplace.AMAZON, get_settings()):
             return
         log.warning(
             "marketplace.write_refused",
@@ -460,7 +808,7 @@ class SpApiClient:
 
     async def _call(self, route: _Route, body: Mapping[str, Any] | None) -> SpApiResponse:
         # the route was built (and refused) before the limiter or the token is touched
-        self._refuse_paused_write(route)
+        self._refuse_paused_write(route, body)
         content = None
         if body is not None:
             content = json.dumps(body, sort_keys=True, separators=(",", ":")).encode("utf-8")
@@ -492,10 +840,19 @@ class SpApiClient:
                         write, "Amazon did not answer the request in time."
                     ) from None
                 try:
-                    raw = await self._read(response)
+                    raw = await self._read(response, route.max_body or self._max_body)
                 except _TooLarge:
                     self._log(route, started, response.status_code, attempt=attempt)
-                    raise self._unknown(write, "Amazon answered with an oversized reply.") from None
+                    if write:
+                        raise self._unknown(
+                            True, "Amazon answered with an oversized reply."
+                        ) from None
+                    raise ReplyTooLarge(
+                        failure(
+                            ErrorCode.MARKETPLACE_UNAVAILABLE,
+                            "Amazon answered with an oversized reply.",
+                        )
+                    ) from None
                 except httpx.HTTPError as exc:
                     self._log(
                         route,

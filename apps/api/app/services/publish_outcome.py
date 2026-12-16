@@ -300,9 +300,12 @@ async def move_only(uow: TenantUnitOfWork, ctx: AttemptCtx, decision: Decision) 
 
 async def revalidate(uow: TenantUnitOfWork, job_id: uuid.UUID, listing_id: uuid.UUID) -> str | None:
     """CP10: the Rules Engine re-check; the listing moves out of `publishing` with the approval
-    voided (`needs_review`, or `blocked/validation_errors` on a blocking finding)."""
+    voided (`needs_review`, or `blocked/validation_errors` on a blocking finding). v2-5 W2-A: on
+    an adopted listing only a finding its PATCH would carry blocks (`edit_move`, as its approve
+    judges it); a seller fact it never sends (MRP, price, colour) leaves it in `needs_review`."""
     from app.services.adapter_input import canonical_listing
-    from app.services.listings import human_move, rules_check
+    from app.services.adopted_checks import adopted_scope, edit_move
+    from app.services.listings import rules_check
 
     listing = await uow.listings.get_for_update(listing_id)
     if listing is None or listing.status != "publishing":
@@ -310,8 +313,10 @@ async def revalidate(uow: TenantUnitOfWork, job_id: uuid.UUID, listing_id: uuid.
     source = await uow.listings.preview_source(listing_id)
     to, reason = "needs_review", None
     if source is not None and source.version is not None:
-        check = await rules_check(uow, listing, canonical_listing(source))
-        to, reason = human_move(check.report)
+        canonical = canonical_listing(source)
+        check = await rules_check(uow, listing, canonical)
+        scope = await adopted_scope(uow, listing, canonical)
+        to, reason = edit_move(check.report, None, scope)
         if to == "validated":  # publishing has no edge to validated: a person looks again
             to, reason = "needs_review", None
     await uow.listings.move(

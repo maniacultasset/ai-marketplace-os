@@ -1713,6 +1713,31 @@ export interface ClassifyResult {
 }
 /**
  * This interface was referenced by `MkosContracts`'s JSON-Schema
+ * via the `definition` "ClusterCoverage".
+ */
+export interface ClusterCoverage {
+  /**
+   * @maxItems 4
+   */
+  covered_in?:
+    | []
+    | ["title" | "bullets" | "description" | "backend"]
+    | ["title" | "bullets" | "description" | "backend", "title" | "bullets" | "description" | "backend"]
+    | [
+        "title" | "bullets" | "description" | "backend",
+        "title" | "bullets" | "description" | "backend",
+        "title" | "bullets" | "description" | "backend"
+      ]
+    | [
+        "title" | "bullets" | "description" | "backend",
+        "title" | "bullets" | "description" | "backend",
+        "title" | "bullets" | "description" | "backend",
+        "title" | "bullets" | "description" | "backend"
+      ];
+  kind: "primary" | "material" | "fit" | "style" | "wrong_intent";
+}
+/**
+ * This interface was referenced by `MkosContracts`'s JSON-Schema
  * via the `definition` "ColumnMapRequest".
  */
 export interface ColumnMapRequest {
@@ -4116,6 +4141,7 @@ export interface HealthReport {
    * @maxItems 100
    */
   issues?: HealthIssue[];
+  keywords?: KeywordIntel | null;
   listing_ref: HealthListingRef;
   model_versions?: {
     [k: string]: string;
@@ -4126,6 +4152,80 @@ export interface HealthReport {
   not_measured?: string[];
   overall: "healthy" | "needs_work" | "at_risk" | "critical" | "insufficient_data";
   schema_version?: string;
+}
+/**
+ * The engine's keyword clusters for one listing and where the copy covers each kind.
+ *
+ * This interface was referenced by `MkosContracts`'s JSON-Schema
+ * via the `definition` "KeywordIntel".
+ */
+export interface KeywordIntel {
+  /**
+   * @maxItems 5
+   */
+  clusters?:
+    | []
+    | [KeywordCluster]
+    | [KeywordCluster, KeywordCluster]
+    | [KeywordCluster, KeywordCluster, KeywordCluster]
+    | [KeywordCluster, KeywordCluster, KeywordCluster, KeywordCluster]
+    | [KeywordCluster, KeywordCluster, KeywordCluster, KeywordCluster, KeywordCluster];
+  /**
+   * @maxItems 5
+   */
+  coverage?:
+    | []
+    | [ClusterCoverage]
+    | [ClusterCoverage, ClusterCoverage]
+    | [ClusterCoverage, ClusterCoverage, ClusterCoverage]
+    | [ClusterCoverage, ClusterCoverage, ClusterCoverage, ClusterCoverage]
+    | [ClusterCoverage, ClusterCoverage, ClusterCoverage, ClusterCoverage, ClusterCoverage];
+}
+/**
+ * This interface was referenced by `MkosContracts`'s JSON-Schema
+ * via the `definition` "KeywordCluster".
+ */
+export interface KeywordCluster {
+  kind: "primary" | "material" | "fit" | "style" | "wrong_intent";
+  /**
+   * @maxItems 30
+   */
+  terms?: KeywordIntelTerm[];
+}
+/**
+ * Main's `KeywordTerm` (`term`, `source`, the demand fields) with the engine's reading of it:
+ * how relevant it is, where the copy should place it and whether the copy already covers it.
+ *
+ * This interface was referenced by `MkosContracts`'s JSON-Schema
+ * via the `definition` "KeywordIntelTerm".
+ */
+export interface KeywordIntelTerm {
+  covered?: boolean;
+  fetched_at?: string | null;
+  /**
+   * @maxItems 4
+   */
+  placements?:
+    | []
+    | ["title" | "bullets" | "description" | "backend"]
+    | ["title" | "bullets" | "description" | "backend", "title" | "bullets" | "description" | "backend"]
+    | [
+        "title" | "bullets" | "description" | "backend",
+        "title" | "bullets" | "description" | "backend",
+        "title" | "bullets" | "description" | "backend"
+      ]
+    | [
+        "title" | "bullets" | "description" | "backend",
+        "title" | "bullets" | "description" | "backend",
+        "title" | "bullets" | "description" | "backend",
+        "title" | "bullets" | "description" | "backend"
+      ];
+  provider?: string | null;
+  relevance: "high" | "medium" | "low" | "wrong";
+  source: "facts" | "category_seed" | "keyword_writer" | "seller_terms" | "external_demand";
+  term: string;
+  trend?: string | null;
+  volume?: number | null;
 }
 /**
  * One edit of one product photo. The image is the backend's square JPEG (at most 1024 px).

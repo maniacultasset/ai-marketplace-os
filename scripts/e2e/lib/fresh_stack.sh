@@ -234,7 +234,7 @@ up() {
       echo "GOOGLE_ISSUER=$fake/google"
       echo "AUTH_GOOGLE_RATE_LIMIT_PER_MIN=60"
       local overrides="COMPOSE_PROJECT_NAME=$COMPOSE_PROJECT_NAME PG_HOST_PORT=$PG_HOST_PORT API_HOST_PORT=$API_HOST_PORT"
-      echo "WORKER_START='mkdir -p $STACK_DIR/e2e; env $overrides DATABASE_URL=$app_dsn ALEMBIC_DATABASE_URL=$migrator_dsn S3_ENDPOINT_URL=$s3${photo_switches:+ $photo_switches} APP_ROLE=worker APP_NAME=marketplace-os-worker OTEL_SERVICE_NAME=marketplace-os-worker nohup uv run --frozen python -m app.workers.main >$STACK_DIR/logs/worker.log 2>&1 & echo \$! >$STACK_DIR/e2e/worker.pid'"
+      echo "WORKER_START='mkdir -p $STACK_DIR/e2e; set -a; . $STACK_DIR/process.env; set +a; env $overrides DATABASE_URL=$app_dsn ALEMBIC_DATABASE_URL=$migrator_dsn S3_ENDPOINT_URL=$s3${photo_switches:+ $photo_switches} APP_ROLE=worker APP_NAME=marketplace-os-worker OTEL_SERVICE_NAME=marketplace-os-worker nohup uv run --frozen python -m app.workers.main >$STACK_DIR/logs/worker.log 2>&1 & echo \$! >$STACK_DIR/e2e/worker.pid'"
       echo "WORKER_STOP='pid=\$(cat $STACK_DIR/e2e/worker.pid); kill -TERM \$pid; for _ in \$(seq 1 30); do kill -0 \$pid 2>/dev/null || break; sleep 1; done; ! kill -0 \$pid 2>/dev/null && rm -f $STACK_DIR/e2e/worker.pid'"
       echo "TEMPLATES_LOAD='env ALEMBIC_DATABASE_URL=$migrator_dsn uv run --frozen python -m app.cli templates load --file \"\$1\"'"
       echo "ERRORS_LOAD='env ALEMBIC_DATABASE_URL=$migrator_dsn uv run --frozen python -m app.cli errors load --file \"\$1\"'"
@@ -255,7 +255,8 @@ up() {
   stack_make bootstrap-db >&2
   (load_env "$STACK_DIR" && uv run --frozen alembic -c apps/api/alembic.ini upgrade head) >&2
   (load_env "$STACK_DIR" && APP_ROLE=migrate uv run --frozen python -m app.cli dictionary sync) >&2
-  # FRESH_ENV_FILE's lines reach the API, the worker and the fake (whose Google client and
+  # FRESH_ENV_FILE's lines reach the API, the worker (WORKER_START sources process.env when it runs)
+  # and the fake (whose Google client and
   # redirect URI must match what the API sends: config_from_env reads the environment first)
   local proc_env=(env)
   while IFS= read -r line; do proc_env+=("$line"); done < <(grep -v '^$' "$STACK_DIR/process.env" || true)

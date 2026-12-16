@@ -5,14 +5,15 @@ from the code, then pinned.
 How the list is derived (no hand-kept route table):
 
 - a **gate** is `if not <switch read>: raise NotImplementedYet(...)`, where the switch read is
-  `v2_feature_on(...)` or a service helper that returns it (`upload.xlsx_enabled`);
+  `v2_feature_on(...)` or a service helper that returns it (`upload.xlsx_enabled`,
+  `monitoring.gate.monitoring_on`);
 - a router helper whose body holds a gate (`_gate`, `_switch`) is a gate too;
 - a route (`@route(router, OPS[...])`) whose body holds a gate or calls a gate helper is gated.
 
 Three pins keep the list honest:
 
 1. the derived set equals `GATED`, so a new gated route (or a removed gate) changes this file;
-2. every op under `/listing-health` or `/batches` is in `GATED` or is a `@stub` (501 whatever
+2. every op under `/listing-health`, `/batches`, `/monitoring` or `/keywords` is in `GATED` or is a `@stub` (501 whatever
    the flag), so a new V2 route added with no gate fails here;
 3. a route that reads the switch without a 501 (the capability flag in the `/tenants/me` body,
    through `_out` -> `capabilities_out`) is pinned in `READS_NO_501`, never silently skipped.
@@ -53,8 +54,8 @@ from tests.api_requests import V2_STUB_OPS, valid_request
 from tests.support.fake_auth import FAKE_TENANT
 
 ROUTERS = Path(__file__).resolve().parents[2] / "app" / "api" / "v1" / "routers"
-SWITCH_READS = frozenset({"v2_feature_on", "xlsx_enabled"})
-V2_PREFIXES = ("/listing-health", "/batches")
+SWITCH_READS = frozenset({"v2_feature_on", "xlsx_enabled", "monitoring_on"})
+V2_PREFIXES = ("/listing-health", "/batches", "/monitoring", "/keywords")
 OTHER_TENANT = "7b1f2e3d-4c5b-4a6a-9f80-2b3c4d5e6f70"
 
 GATED: frozenset[str] = frozenset(
@@ -69,6 +70,13 @@ GATED: frozenset[str] = frozenset(
         "listing_health_fix_history",
         "listing_health_listing_fix_history",
         "listing_health_listings_refresh_snapshot",  # W1 audit P0-3 (staff)
+        "listing_health_fixes_create",  # Week 2 bulk fix (v2-5 W2-C): the single fix's switch
+        # Week 2 catalog import (v2-1): CATALOG_IMPORT_ENABLED and the health switch
+        "listing_health_catalog_imports_create",
+        # Week 2 snapshot list (v2-1): the health switch alone
+        "listing_health_snapshots_list",
+        # Week 2 Bring into Kuinn (v2-5 W2-B): LISTING_HEALTH_ADOPT_ENABLED and the health switch
+        "listing_health_snapshots_adopt",
         # bulk draft and its batch reads (v2-2)
         "imports_draft",
         "imports_sheet_read",
@@ -77,6 +85,14 @@ GATED: frozenset[str] = frozenset(
         "batches_failed_items",
         "batches_failed_items_csv",
         "batches_retry_failed",
+        # Week 2 continuous monitoring (v2-4 PR-3): MONITORING_ENABLED and the health switch
+        "monitoring_alerts_list",
+        "monitoring_alerts_get",
+        "monitoring_alerts_acknowledge",
+        "monitoring_listing_timeline",
+        # Week 2 keywords (v2-6): KEYWORDS_ENABLED and the health switch
+        "keywords_listing_get",
+        "keywords_listing_apply",
     }
 )
 READS_NO_501: frozenset[str] = frozenset({"tenants_me", "tenants_me_update"})

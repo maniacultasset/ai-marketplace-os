@@ -3,7 +3,10 @@ and the JWKS cache (`app.core.google_oidc`), against tokens the fake Google sign
 
 from __future__ import annotations
 
+import subprocess
+import sys
 import time
+from pathlib import Path
 from typing import Any
 from urllib.parse import parse_qs, urlsplit
 
@@ -11,6 +14,7 @@ import jwt
 import pytest
 from app.core import google_oidc as g
 from tests.support.fake_google import (
+    KID,
     FakeGoogleConfig,
     claims_for,
     jwks,
@@ -97,9 +101,7 @@ def test_exp_within_leeway_passes() -> None:
 
 
 def test_alg_none_refused() -> None:
-    token = jwt.encode(
-        _claims(), None, algorithm="none", headers={"kid": "fake-1"}  # type: ignore[arg-type]
-    )
+    token = jwt.encode(_claims(), None, algorithm="none", headers={"kid": KID})  # type: ignore[arg-type]
     with pytest.raises(g.InvalidIdToken) as info:
         _verify(token)
     assert info.value.reason == "algorithm"
@@ -114,7 +116,7 @@ def test_hs256_confusion_refused() -> None:
         .public_key()
         .public_bytes(serialization.Encoding.PEM, serialization.PublicFormat.SubjectPublicKeyInfo)
     )
-    token = jwt.encode(_claims(), pem[:64], algorithm="HS256", headers={"kid": "fake-1"})
+    token = jwt.encode(_claims(), pem[:64], algorithm="HS256", headers={"kid": KID})
     with pytest.raises(g.InvalidIdToken) as info:
         _verify(token)
     assert info.value.reason == "algorithm"
@@ -226,9 +228,24 @@ def test_parse_jwks_skips_non_rsa_and_non_sig() -> None:
         {"kty": "EC", "kid": "ec"},
         {**document["keys"][0], "kid": "enc", "use": "enc"},
     ]
-    assert set(g.parse_jwks(document)) == {"fake-1"}
+    assert set(g.parse_jwks(document)) == {KID}
     with pytest.raises(ValueError, match="not a JWKS"):
         g.parse_jwks({"nope": []})
+
+
+def test_restarted_fake_google_serves_a_new_kid() -> None:
+    # each fake process signs with its own key, so it must name it with its own kid: the API
+    # refetches its JWKS on an unknown kid only (make e2e-fresh restarts the fake per pass)
+    probe = "from tests.support.fake_google import KID; print(KID)"
+    root = Path(__file__).resolve().parents[2]
+    kids = {
+        subprocess.run(
+            [sys.executable, "-c", probe], cwd=root, check=True, capture_output=True, text=True
+        ).stdout.strip()
+        for _ in range(2)
+    }
+    assert len(kids) == 2
+    assert all(kid.startswith("fake-") for kid in kids)
 
 
 def test_jwks_cache_ttl_and_miss_throttle() -> None:

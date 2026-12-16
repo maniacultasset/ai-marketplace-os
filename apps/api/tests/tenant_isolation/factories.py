@@ -157,6 +157,11 @@ def _tenant_rows(conn: Conn, world: World) -> None:
     put("fix_events", f.fix_event(conn, t, fix, side.listing_id))
     batch = f.batch(conn, t, kind="generate", created_by_user_id=side.user_id)
     put("batch_items", f.batch_item(conn, t, batch, side.product_id, listing_id=side.listing_id))
+    # 0047 (V2 Week 2): a keyword set of the draft scan
+    put(
+        "listing_keyword_sets",
+        f.listing_keyword_set(conn, t, side.listing_id, side.version_id, scan_id=scan),
+    )
     ops.idempotency_key(conn, side)
     put("idempotency_keys", None)
     put("refresh_tokens", ops.refresh_token(conn, side))

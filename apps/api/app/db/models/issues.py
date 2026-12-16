@@ -145,6 +145,8 @@ class ListingIssue(TenantScoped, Base):
             ["rule_id"], ["rules.id"], name=conv("fk_listing_issues_rule_id_rules")
         ),
         to_membership("listing_issues", "resolved_by_user_id"),
+        # 0047: who acknowledged the alert (added NOT VALID + VALIDATE, as resolved_by)
+        to_membership("listing_issues", "acknowledged_by_user_id"),
         # added by 0003 (NOT VALID + VALIDATE); error-map rows are never deleted (§5.2)
         ForeignKeyConstraint(
             ["error_map_id"], ["marketplace_error_map.id"], name=conv("li_error_map_fk")
@@ -251,6 +253,9 @@ class ListingIssue(TenantScoped, Base):
     action_taken: Mapped[str | None] = mapped_column(Text)
     resolved_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     resolved_by_user_id: Mapped[uuid.UUID | None] = mapped_column(Uuid)
+    # 0047 (v2-4): the alert was seen; the status stays `open` (both set or neither)
+    acknowledged_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    acknowledged_by_user_id: Mapped[uuid.UUID | None] = mapped_column(Uuid)
     # soft references: closed issues and terminal tasks are pruned at 13 months
     human_task_id: Mapped[uuid.UUID | None] = mapped_column(Uuid)
     recurrence_of_id: Mapped[uuid.UUID | None] = mapped_column(Uuid)

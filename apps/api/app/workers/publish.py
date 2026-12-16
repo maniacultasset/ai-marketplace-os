@@ -33,6 +33,21 @@ listing is locked only in the short write-ahead transaction.
    by `ensure_public`; with images and no public hosting configured the job fails closed with
    `INTERNAL_ERROR`, never a signed URL), `create`/`update`/`patch` with the submission key and
    attempt, buffer the raw bodies, store them once.
+**Adopted listings** (v2-5 W2-A; PLAN D6, CD5, CD14; approval A4): a listing whose root version
+came from a marketplace import (Kuinn did not create it) is read as such in step 1, with no switch
+read. Every attempt is then a `patch` of its one standalone SKU carrying only
+`adopted_patch_paths(published, approved)`, the text that changed (a field retry: the failed paths
+inside that diff). Never `create` or `update`, never images, price or seller facts. An empty diff,
+an adopted listing with no published version or a family fails the job before any adapter call
+(`DUPLICATE_SUBMISSION_BLOCKED` / `INVALID_STATUS_TRANSITION`), and so does text the approved
+version removes (`VALIDATION_FAILED`: a PATCH only replaces, it cannot remove). Its images and MRP
+are never read or checked. Review gap D: the Rules run the approve passed (the approved
+version's newest `rules_engine` run with the approval's facts digest) is judged again by this
+publish's own diff (`adopted_passed`), as the published pointer may have moved since the approve:
+an error it now carries fails the job `VALIDATION_FAILED` at that field, and no such run
+`STALE_VERSION`, before any adapter call; either way the listing goes back to `needs_review`
+with its approval voided. A Kuinn listing plans as before.
+
 6. **Route** (`publish_ledger`): every ledger write happens in the wrapper's terminal transaction
    (`persist`), fenced on this job's `pending` row; a definitive RATE_LIMITED first writes the
    `error` row in its own transaction and raises `RetryableJobError`; an ambiguous or connect
@@ -50,6 +65,7 @@ from dataclasses import dataclass, field
 from typing import Any, Final
 
 from mkos_schemas.codes import ErrorCode
+from mkos_schemas.enums import ErrorSource
 from mkos_schemas.errors import ErrorReport
 from mkos_schemas.publish import ListingResult
 
@@ -83,17 +99,23 @@ from app.core.errors import ConflictError, DomainError
 from app.core.flags import PAUSED_REASON, publish_enabled, publishing_paused_report
 from app.core.logging import get_logger
 from app.core.resolved_facts import listing_facts_digest
-from app.repositories.listings import PreviewSource
+from app.repositories.listings import JobActor, PreviewSource, SourceVersion
 from app.repositories.submissions import NewItem, NewSubmission
 from app.repositories.uow import TenantUnitOfWork, tenant_uow
 from app.services import public_images
 from app.services.adapter_input import FamilyFacts, build_adapter_listing, canonical_listing
+from app.services.adopted_checks import adopted_passed
+from app.services.listing_health.adopt import is_adopted
 from app.services.product_type_schema import current_schemas
 from app.services.publish import missing_mrp
 from app.services.publish_ledger import Decision, ErrorKind, route_error, route_result
 from app.services.publish_outcome import AttemptCtx, apply_decision, refusal_report, revalidate
 from app.services.publish_rules import (
+    ADOPTED_REMOVAL_MESSAGE,
     PreviousAttempt,
+    adopted_patch_paths,
+    adopted_removed_paths,
+    blocks_adopted,
     choose_justification,
     choose_operation,
     submission_key,
@@ -184,6 +206,13 @@ class Prepared:
     # (seller SKU, field path, from digest, to digest)
     trigger: str = "user"
     trail: tuple[tuple[str, str, str, str], ...] = ()
+    # v2-5 W2-A: an import-rooted listing (Kuinn did not create it), its one SKU and the only
+    # paths it may be sent: the published -> approved text diff (`adopted_patch_paths`)
+    adopted: bool = False
+    adopted_sku: str | None = None
+    adopted_paths: tuple[str, ...] = ()
+    # the text the approved version removes (`adopted_removed_paths`): refused, never sent
+    adopted_removed: tuple[str, ...] = ()
 
 
 def _fail(
@@ -217,8 +246,11 @@ async def _read(ctx: JobContext, payload: PublishJobPayload) -> Prepared:
         if source is None or source.version is None:
             raise _fail(ErrorCode.INVALID_STATUS_TRANSITION, "the listing has no version")
         family = await uow.product_facts.resolve_family(listing.product_id)
+        # v2-5 W2-A: read once, no switch (CD14). An adopted listing sends neither price nor
+        # images (T26), so neither its MRP nor its images are read, checked or hosted here
+        adopted = await is_adopted(uow, listing.id)
         # SI1 D8: a unit without MRP is never sent (the request checked it; facts can change)
-        missing = await missing_mrp(uow, listing.product_id)
+        missing = None if adopted else await missing_mrp(uow, listing.product_id)
         if missing is not None:
             raise _fail(ErrorCode.CRITICAL_FACT_MISSING, missing.message, field_path=missing.field)
         prep = Prepared(
@@ -240,7 +272,7 @@ async def _read(ctx: JobContext, payload: PublishJobPayload) -> Prepared:
             with_parent=source.product.variation_theme is not None,
         )
         canonical = canonical_listing(source)
-        for index, ref in enumerate(canonical.images):
+        for index, ref in enumerate(() if adopted else canonical.images):
             row = await uow.images.get_live(ref.image_id)
             prep.images.append(
                 ImageCheck(
@@ -276,7 +308,101 @@ async def _read(ctx: JobContext, payload: PublishJobPayload) -> Prepared:
         )
         if prep.prev is not None and prep.prev.outcome != "pending":
             prep.justification = await _justify(uow, listing, prep.prev)
+        if adopted:
+            await _read_adopted(uow, prep, canonical)
+            await _recheck_adopted(ctx, uow, prep)
     return prep
+
+
+async def _read_adopted(uow: TenantUnitOfWork, prep: Prepared, approved: Any) -> None:
+    """v2-5 W2-A: mark `prep` adopted with its SKU and its published -> approved diff. A family,
+    a marketplace SKU that is not the product's SKU, or no readable published version fails the
+    job here: nothing is planned or sent."""
+    listing, source = prep.listing, prep.source
+    if source.product.variation_theme is not None:
+        raise _fail(
+            ErrorCode.INVALID_STATUS_TRANSITION,
+            "An adopted listing is a single item, not a family.",
+        )
+    marketplace_sku = listing.marketplace_sku
+    if marketplace_sku is not None and marketplace_sku != source.product.sku:
+        # the PATCH names the product's SKU: never another marketplace item (T0 fact 10)
+        raise _fail(
+            ErrorCode.INVALID_STATUS_TRANSITION,
+            "The adopted listing's marketplace SKU is not its product's SKU.",
+        )
+    published_id = listing.published_version_id
+    row = None if published_id is None else await uow.listing_versions.get(listing.id, published_id)
+    if row is None:
+        raise _fail(
+            ErrorCode.INVALID_STATUS_TRANSITION, "The adopted listing has no published version."
+        )
+    published = canonical_listing(
+        dataclasses.replace(
+            source,
+            version=SourceVersion(
+                row.id, row.version, dict(row.content_json or {}), row.category_template_id
+            ),
+        )
+    )
+    prep.adopted = True
+    prep.adopted_sku = source.product.sku
+    prep.adopted_paths = adopted_patch_paths(published, approved)
+    prep.adopted_removed = adopted_removed_paths(published, approved)
+
+
+def _void_persist(ctx: JobContext, listing_id: uuid.UUID) -> Any:
+    """Review gap D: the listing leaves `publishing` for `needs_review` with its approval voided
+    (event `revalidate`), so a person looks again; nothing was sent. Not `revalidate`, whose
+    whole-report re-check would block an adopted listing on the facts it never sends."""
+
+    async def persist(uow: TenantUnitOfWork) -> None:
+        listing = await uow.listings.get_for_update(listing_id)
+        if listing is None or listing.status != "publishing":
+            return
+        await uow.listings.move(
+            listing,
+            to="needs_review",
+            event="revalidate",
+            reason=None,
+            actor=JobActor(ctx.job_run_id),
+            clear_approval=True,
+        )
+
+    return persist
+
+
+async def _recheck_adopted(ctx: JobContext, uow: TenantUnitOfWork, prep: Prepared) -> None:
+    """Review gap D (module docstring): the approve's Rules run judged by this publish's diff.
+    No approval digest is left to `_check_pins`, which refuses it."""
+    if prep.approve_digest is None:
+        return
+    persist = _void_persist(ctx, prep.listing.id)
+    runs = [
+        run
+        for run in await uow.validation_runs.for_version(prep.version_id)
+        if run.source == ErrorSource.RULES_ENGINE.value and run.facts_digest == prep.approve_digest
+    ]
+    if not runs:
+        raise _fail(
+            ErrorCode.STALE_VERSION, "The approved version has no checked run.", persist=persist
+        )
+    run = runs[-1]
+    if adopted_passed(run, frozenset(prep.adopted_paths)):
+        return
+    field = "listing"
+    try:
+        blocking = ErrorReport.model_validate(run.error_report_json or {}).blocking
+    except ValueError:
+        blocking = []
+    sent = [
+        item.field for item in blocking if blocks_adopted(item.field, frozenset(prep.adopted_paths))
+    ]
+    if sent:
+        field = sent[0]
+    raise _fail(
+        ErrorCode.VALIDATION_FAILED, ADOPTED_RECHECK_MESSAGE, field_path=field, persist=persist
+    )
 
 
 async def _justify(uow: TenantUnitOfWork, listing: Any, prev: Any) -> str | None:
@@ -570,6 +696,44 @@ async def _aclose(adapter: MarketplaceAdapter) -> None:
 # ---- the body ----
 
 
+EMPTY_DIFF_MESSAGE: Final = "The approved version changes nothing on the marketplace."
+ADOPTED_RECHECK_MESSAGE: Final = (
+    "The text this publish would send fails a check the approval did not cover; review the "
+    "listing again."
+)
+
+
+def _adopted_recorded(
+    prep: Prepared, narrow: Mapping[str, Sequence[str]] | None
+) -> dict[str, tuple[str, ...]]:
+    """v2-5 W2-A: the paths an adopted row answers for when it is only resolved, never sent:
+    the diff (inside the failed paths, if any), never the whole item's image and fact paths.
+    Does not refuse, unlike `_adopted_per_sku`."""
+    diff = set(prep.adopted_paths)
+    paths = diff if not narrow else diff & {p for ps in narrow.values() for p in ps}
+    return {prep.adopted_sku or prep.source.product.sku: tuple(sorted(paths))}
+
+
+def _adopted_per_sku(
+    prep: Prepared, narrow: Mapping[str, Sequence[str]] | None
+) -> dict[str, tuple[str, ...]]:
+    """v2-5 W2-A: the one SKU's paths for an adopted listing: the diff, or (a retry) the failed
+    paths inside the diff. Empty -> the job fails before any adapter call (CD5). A removal
+    (`adopted_removed`) fails it first: a PATCH cannot remove text (review finding 2)."""
+    if prep.adopted_removed:
+        raise _fail(
+            ErrorCode.VALIDATION_FAILED,
+            ADOPTED_REMOVAL_MESSAGE,
+            field_path=prep.adopted_removed[0],
+        )
+    if prep.adopted_sku is None:
+        raise _fail(ErrorCode.DUPLICATE_SUBMISSION_BLOCKED, EMPTY_DIFF_MESSAGE)
+    per_sku = _adopted_recorded(prep, narrow)
+    if not per_sku[prep.adopted_sku]:
+        raise _fail(ErrorCode.DUPLICATE_SUBMISSION_BLOCKED, EMPTY_DIFF_MESSAGE)
+    return per_sku
+
+
 def _plan_new(ctx: JobContext, prep: Prepared, payload: PublishJobPayload) -> Attempt:
     attempt = prep.count + 1
     if attempt > MAX_SUBMISSIONS:
@@ -603,6 +767,17 @@ def _plan_new(ctx: JobContext, prep: Prepared, payload: PublishJobPayload) -> At
         for sku, path, _before, _after in prep.trail:
             merged.setdefault(sku, set()).add(path)
         per_sku = {sku: tuple(sorted(paths)) for sku, paths in merged.items()}
+    if prep.adopted:
+        # v2-5 W2-A (D6, CD14): always a PATCH of the diff, whatever was published or retried
+        return Attempt(
+            submission_id=uuid.uuid4(),
+            attempt=attempt,
+            operation="patch",
+            key="",
+            per_sku=_adopted_per_sku(prep, per_sku),
+            justification=justification,
+            previous_id=previous,
+        )
     previously = (
         prep.listing.published_version_id is not None or prep.applied_before or prep.listing_applied
     )
@@ -822,6 +997,9 @@ async def _call(
     *,
     fence_job: bool = True,
 ) -> Outcome:
+    if prep.adopted and (operation != "patch" or not per_sku):
+        # v2-5 W2-A backstop: an adopted listing never falls back to a whole send
+        raise _fail(ErrorCode.DUPLICATE_SUBMISSION_BLOCKED, EMPTY_DIFF_MESSAGE)
     attempt_ctx = _ctx_for(ctx, prep, submission_id, item, per_sku, fence_job=fence_job)
     await _mark_sent(ctx, prep, submission_id)
     try:
@@ -934,7 +1112,10 @@ async def _resolve_open(
             log.info("publish.read_found_applied", job_run_id=str(ctx.job_run_id))
             return _finish(attempt_ctx, decision)
     if own or row.sent_at is None:
-        # the same row and key, uncounted (T19): PUT/PATCH are idempotent (D8)
+        # the same row and key, uncounted (T19): PUT/PATCH are idempotent (D8). v2-5 W2-A: an
+        # adopted resend carries the diff again (inside the failed paths, if any); it is read
+        # here only, so a refusal never leaves an ended job's row unresolved
+        resend = _adopted_per_sku(prep, per_sku) if prep.adopted else per_sku
         return await _call(
             ctx,
             prep,
@@ -943,7 +1124,7 @@ async def _resolve_open(
             item,
             row.id,
             row.operation,
-            per_sku,
+            resend,
             row.attempt,
             fence_job=own,
         )
@@ -963,7 +1144,8 @@ async def _resolve_open(
         )
     log.info("publish.read_not_applied", job_run_id=str(ctx.job_run_id), attempt=row.attempt)
     if row.attempt >= MAX_SUBMISSIONS:
-        attempt_ctx = _ctx_for(ctx, prep, row.id, item, per_sku, fence_job=False)
+        recorded = _adopted_recorded(prep, per_sku) if prep.adopted else per_sku
+        attempt_ctx = _ctx_for(ctx, prep, row.id, item, recorded, fence_job=False)
         decision = Decision(
             outcome="error",
             job_status="failed",

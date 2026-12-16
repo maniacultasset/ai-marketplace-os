@@ -5,7 +5,7 @@ value is sent as jsonb, a list as a PostgreSQL array (wrap it in `Jsonb` for a j
 from __future__ import annotations
 
 import itertools
-from typing import Any
+from typing import Any, Final
 from uuid import UUID
 
 import psycopg
@@ -718,3 +718,43 @@ def batch_item(
         **columns,
     }
     return insert(conn, "batch_items", **values)  # type: ignore[no-any-return]
+
+
+# ---- 0047 (V2 Week 2: v2-6 keyword sets) ----
+
+KEYWORD_CLUSTERS: Final = [
+    {
+        "kind": "primary",
+        "terms": [
+            {"term": "linen shirt", "source": "keyword_writer", "relevance": "high"},
+            {"term": "summer shirt", "source": "keyword_writer", "relevance": "medium"},
+        ],
+    },
+]
+
+
+def listing_keyword_set(
+    conn: Conn,
+    tenant_id: UUID,
+    listing_id: UUID,
+    listing_version_id: UUID,
+    scan_id: UUID | None = None,
+    **columns: Any,
+) -> UUID:
+    """The keyword set of a scan of `listing_id`'s `listing_version_id` (a new draft scan of that
+    version unless `scan_id` is given), with `KEYWORD_CLUSTERS`."""
+    if scan_id is None:
+        scan_id = health_scan(
+            conn, tenant_id, listing_id=listing_id, listing_version_id=listing_version_id
+        )
+    values: dict[str, Any] = {
+        "tenant_id": tenant_id,
+        "listing_id": listing_id,
+        "scan_id": scan_id,
+        "listing_version_id": listing_version_id,
+        "engine_version": "health-stub-1",
+        "clusters": Jsonb(KEYWORD_CLUSTERS),
+        "coverage": Jsonb([{"kind": "primary", "covered_in": ["title"]}]),
+        **columns,
+    }
+    return insert(conn, "listing_keyword_sets", **values)  # type: ignore[no-any-return]

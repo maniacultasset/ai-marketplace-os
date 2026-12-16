@@ -330,15 +330,62 @@ case "$MKOS_CONTENT_V5" in
   true | false) ;;
   *) die "MKOS_CONTENT_V5 must be true or false (in $ENV_NAME.env)" ;;
 esac
-# V2 (v2-0 M1-02): Listing Health, true | false | pilot here. Prod and staging never take `on` in
-# Week 1 (a GA set needs the owner's OK); `pilot` opens it only for V2_PILOT_TENANT_IDS, a comma list
-# of lower-case tenant UUIDs (blank: none). Both reach the api (routes) and the worker (jobs).
-LISTING_HEALTH_ENABLED="${LISTING_HEALTH_ENABLED:-false}"
-case "$LISTING_HEALTH_ENABLED" in
-  true | false | pilot) ;;
-  *) die "LISTING_HEALTH_ENABLED must be true, false or pilot (in $ENV_NAME.env)" ;;
-esac
+# V2 (v2-0 M1-02): the V2 switches, each true | false | pilot here. Prod and staging never take
+# `on` (a GA set needs the owner's OK); `pilot` opens a switch only for V2_PILOT_TENANT_IDS, a comma
+# list of lower-case tenant UUIDs (blank: none). All reach the api (routes) and the worker (jobs).
+# Listing Health (v2-0), then the Weeks 2-4 switches registered ahead of their steps: catalog import
+# (v2-1), monitoring (v2-4), adopt (v2-5), keywords (v2-6), new categories and category requests
+# (v2-7), the AI spend view (v2-8).
+V2_SWITCHES=(LISTING_HEALTH_ENABLED CATALOG_IMPORT_ENABLED MONITORING_ENABLED
+  LISTING_HEALTH_ADOPT_ENABLED KEYWORDS_ENABLED NEW_CATEGORIES_ENABLED CATEGORY_REQUESTS_ENABLED
+  AI_SPEND_VIEW_ENABLED)
+for switch in "${V2_SWITCHES[@]}"; do
+  value="${!switch:-false}"
+  case "$value" in
+    true | false | pilot) ;;
+    *) die "$switch must be true, false or pilot (in $ENV_NAME.env)" ;;
+  esac
+  printf -v "$switch" '%s' "$value"
+done
 V2_PILOT_TENANT_IDS="${V2_PILOT_TENANT_IDS:-}"
+# Readiness Q7: the listing-health retention prune, the maintenance job's last step. Off by default
+# (the step logs a skip and touches nothing); true | false here, sent to the shell role only (the
+# maintenance job is the one process that runs it).
+LISTING_HEALTH_PRUNE_ENABLED="${LISTING_HEALTH_PRUNE_ENABLED:-false}"
+case "$LISTING_HEALTH_PRUNE_ENABLED" in
+  true | false) ;;
+  *) die "LISTING_HEALTH_PRUNE_ENABLED must be true or false (in $ENV_NAME.env)" ;;
+esac
+# V2 Week 2 (design 0047 6.1): a monitor issue row is inert (never a blocking error, never a
+# resolution lane) only in images that carry the inert rule. Prod may run MONITORING_ENABLED other
+# than false only while its recorded rollback target, MONITORING_ROLLBACK_SHA (the backend sha a
+# code rollback goes to), is a released sha with that rule. Empty until such a release exists.
+MONITORING_INERT_RELEASES=()
+MONITORING_ROLLBACK_SHA="${MONITORING_ROLLBACK_SHA:-}"
+if [ "$ENV_NAME" = prod ] && [ "$MONITORING_ENABLED" != false ]; then
+  inert_ok=false
+  for released in ${MONITORING_INERT_RELEASES[@]+"${MONITORING_INERT_RELEASES[@]}"}; do
+    [ "$MONITORING_ROLLBACK_SHA" = "$released" ] && inert_ok=true
+  done
+  [ "$inert_ok" = true ] ||
+    die "MONITORING_ENABLED=$MONITORING_ENABLED needs MONITORING_ROLLBACK_SHA set to a released sha with the inert monitor rule (in $ENV_NAME.env)"
+fi
+# V2 Week 2 (Bring into Kuinn): a listing adopted from the marketplace may only ever be sent a
+# PATCH of its approved text diff, and only images with the adopted-publish rule know that; an
+# older image sends a full PUT that replaces the seller's listing (images and attributes Kuinn
+# never held). The adopted rows outlive the switch, so prod may run LISTING_HEALTH_ADOPT_ENABLED
+# other than false only while its recorded rollback target, ADOPT_ROLLBACK_SHA, is a released sha
+# with that rule. Empty until such a release exists.
+ADOPT_INERT_RELEASES=()
+ADOPT_ROLLBACK_SHA="${ADOPT_ROLLBACK_SHA:-}"
+if [ "$ENV_NAME" = prod ] && [ "$LISTING_HEALTH_ADOPT_ENABLED" != false ]; then
+  adopt_ok=false
+  for released in ${ADOPT_INERT_RELEASES[@]+"${ADOPT_INERT_RELEASES[@]}"}; do
+    [ "$ADOPT_ROLLBACK_SHA" = "$released" ] && adopt_ok=true
+  done
+  [ "$adopt_ok" = true ] ||
+    die "LISTING_HEALTH_ADOPT_ENABLED=$LISTING_HEALTH_ADOPT_ENABLED needs ADOPT_ROLLBACK_SHA set to a released sha with the adopted-publish rule (in $ENV_NAME.env)"
+fi
 v2_uuid='[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}'
 if [ -n "$V2_PILOT_TENANT_IDS" ] && ! [[ "$V2_PILOT_TENANT_IDS" =~ ^${v2_uuid}(,${v2_uuid})*$ ]]; then
   die "V2_PILOT_TENANT_IDS must be comma-separated lower-case tenant UUIDs (in $ENV_NAME.env)"
@@ -1210,9 +1257,11 @@ app_env() {
       # Bulk test 15 Nov: the Inbox groups and the sheet photo links, one value on api and worker
       printf 'INBOX_GROUPS_ENABLED\t%s\nSHEET_PHOTOS_ENABLED\t%s\n' \
         "$INBOX_GROUPS_ENABLED" "$SHEET_PHOTOS_ENABLED"
-      # V2 (v2-0 M1-02): Listing Health and its pilot tenants, one value on api and worker
-      printf 'LISTING_HEALTH_ENABLED\t%s\nV2_PILOT_TENANT_IDS\t%s\n' \
-        "$LISTING_HEALTH_ENABLED" "$V2_PILOT_TENANT_IDS"
+      # V2 (v2-0 M1-02): every V2 switch and the pilot tenants, one value on api and worker
+      for switch in "${V2_SWITCHES[@]}"; do
+        printf '%s\t%s\n' "$switch" "${!switch}"
+      done
+      printf 'V2_PILOT_TENANT_IDS\t%s\n' "$V2_PILOT_TENANT_IDS"
       # v2-3: the scan budget, one value on api (the request check) and worker (the reservation)
       [ -z "$HEALTH_SCAN_DAILY_BUDGET_USD" ] ||
         printf 'HEALTH_SCAN_DAILY_BUDGET_USD\t%s\n' "$HEALTH_SCAN_DAILY_BUDGET_USD"
@@ -1226,6 +1275,9 @@ app_env() {
         printf 'IMAGE_EDIT_PLATFORM_DAILY_SHARE\t%s\n' "$IMAGE_EDIT_PLATFORM_DAILY_SHARE"
       ;;
   esac
+  # Readiness Q7: the listing-health prune switch, on the shell role only (the maintenance job)
+  [ "$role" != "shell" ] ||
+    printf 'LISTING_HEALTH_PRUNE_ENABLED\t%s\n' "$LISTING_HEALTH_PRUNE_ENABLED"
   # DPP-1 (ADR-0021): the MFA switch and its key, on the api only (the worker refuses the key)
   [ "$role" != "api" ] || printf 'MFA_ENFORCEMENT\t%s\nMFA_GRACE_UNTIL\t%s\nMFA_KMS_KEY_URI\t%s\n' \
     "$MFA_ENFORCEMENT" "$MFA_GRACE_UNTIL" "$MFA_KMS_KEY_URI"

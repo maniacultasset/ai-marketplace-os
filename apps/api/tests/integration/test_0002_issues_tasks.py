@@ -542,6 +542,14 @@ def _issue_resolved_by(db: Conn, a: UUID, b: UUID) -> None:
     f.listing_issue(db, a, f.listing(db, a), **RESOLVED, resolved_by_user_id=f.member(db, b))
 
 
+def _issue_acknowledged_by(db: Conn, a: UUID, b: UUID) -> None:
+    # 0047 (V2 Week 2): the monitor alert's acknowledging member, the same tenant key
+    f.listing_issue(
+        db, a, f.listing(db, a), source="monitor",
+        acknowledged_at="2026-12-01T00:00:00Z", acknowledged_by_user_id=f.member(db, b),
+    )  # fmt: skip
+
+
 CROSS_TENANT: dict[str, tuple[Build, str]] = {
     **{
         f"human_tasks.{column}": (_task(column), f"fk_human_tasks_{column}")
@@ -558,6 +566,10 @@ CROSS_TENANT: dict[str, tuple[Build, str]] = {
     "listing_issues.resolved_by_user_id": (
         _issue_resolved_by,
         "fk_listing_issues_resolved_by_user_id",
+    ),
+    "listing_issues.acknowledged_by_user_id": (
+        _issue_acknowledged_by,
+        "fk_listing_issues_acknowledged_by_user_id",
     ),
 }
 CROSS_TENANT_FK_COLUMNS = frozenset(CROSS_TENANT)

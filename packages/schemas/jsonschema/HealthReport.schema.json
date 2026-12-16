@@ -319,6 +319,41 @@
       "title": "CheckResult",
       "type": "object"
     },
+    "ClusterCoverage": {
+      "additionalProperties": false,
+      "properties": {
+        "covered_in": {
+          "items": {
+            "enum": [
+              "title",
+              "bullets",
+              "description",
+              "backend"
+            ],
+            "type": "string"
+          },
+          "maxItems": 4,
+          "title": "Covered In",
+          "type": "array"
+        },
+        "kind": {
+          "enum": [
+            "primary",
+            "material",
+            "fit",
+            "style",
+            "wrong_intent"
+          ],
+          "title": "Kind",
+          "type": "string"
+        }
+      },
+      "required": [
+        "kind"
+      ],
+      "title": "ClusterCoverage",
+      "type": "object"
+    },
     "ComplianceStatus": {
       "additionalProperties": false,
       "description": "Compliance & Status, its own section (DOC:147): a score over C01-C05 and a state, `blocked`\nexactly when a C hard gate fails. Named apart from the V1 listing's `compliance_status`\nstring only by where it sits (`HealthReport.compliance_status`).",
@@ -1195,6 +1230,169 @@
       "title": "HealthListingRef",
       "type": "object"
     },
+    "KeywordCluster": {
+      "additionalProperties": false,
+      "properties": {
+        "kind": {
+          "enum": [
+            "primary",
+            "material",
+            "fit",
+            "style",
+            "wrong_intent"
+          ],
+          "title": "Kind",
+          "type": "string"
+        },
+        "terms": {
+          "items": {
+            "$ref": "#/$defs/KeywordIntelTerm"
+          },
+          "maxItems": 30,
+          "title": "Terms",
+          "type": "array"
+        }
+      },
+      "required": [
+        "kind"
+      ],
+      "title": "KeywordCluster",
+      "type": "object"
+    },
+    "KeywordIntel": {
+      "additionalProperties": false,
+      "description": "The engine's keyword clusters for one listing and where the copy covers each kind.",
+      "properties": {
+        "clusters": {
+          "items": {
+            "$ref": "#/$defs/KeywordCluster"
+          },
+          "maxItems": 5,
+          "title": "Clusters",
+          "type": "array"
+        },
+        "coverage": {
+          "items": {
+            "$ref": "#/$defs/ClusterCoverage"
+          },
+          "maxItems": 5,
+          "title": "Coverage",
+          "type": "array"
+        }
+      },
+      "title": "KeywordIntel",
+      "type": "object"
+    },
+    "KeywordIntelTerm": {
+      "additionalProperties": false,
+      "description": "Main's `KeywordTerm` (`term`, `source`, the demand fields) with the engine's reading of it:\nhow relevant it is, where the copy should place it and whether the copy already covers it.",
+      "properties": {
+        "covered": {
+          "default": false,
+          "title": "Covered",
+          "type": "boolean"
+        },
+        "fetched_at": {
+          "anyOf": [
+            {
+              "format": "date-time",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Fetched At"
+        },
+        "placements": {
+          "items": {
+            "enum": [
+              "title",
+              "bullets",
+              "description",
+              "backend"
+            ],
+            "type": "string"
+          },
+          "maxItems": 4,
+          "title": "Placements",
+          "type": "array"
+        },
+        "provider": {
+          "anyOf": [
+            {
+              "maxLength": 200,
+              "minLength": 1,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Provider"
+        },
+        "relevance": {
+          "enum": [
+            "high",
+            "medium",
+            "low",
+            "wrong"
+          ],
+          "title": "Relevance",
+          "type": "string"
+        },
+        "source": {
+          "enum": [
+            "facts",
+            "category_seed",
+            "keyword_writer",
+            "seller_terms",
+            "external_demand"
+          ],
+          "title": "Source",
+          "type": "string"
+        },
+        "term": {
+          "title": "Term",
+          "type": "string"
+        },
+        "trend": {
+          "anyOf": [
+            {
+              "pattern": "^(?!^[-+.]*$)[+-]?0*\\d*\\.?\\d*$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Trend"
+        },
+        "volume": {
+          "anyOf": [
+            {
+              "minimum": 0,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Volume"
+        }
+      },
+      "required": [
+        "term",
+        "source",
+        "relevance"
+      ],
+      "title": "KeywordIntelTerm",
+      "type": "object"
+    },
     "Marketplace": {
       "enum": [
         "amazon",
@@ -1348,6 +1546,17 @@
       "maxItems": 100,
       "title": "Issues",
       "type": "array"
+    },
+    "keywords": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/KeywordIntel"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null
     },
     "listing_ref": {
       "$ref": "#/$defs/HealthListingRef"

@@ -256,15 +256,19 @@ async def _issue(
 ) -> tuple[str, str, UUID]:
     """A signed access + refresh pair for one tenant, the refresh row stored by hash with the
     session proof (`amr`, `mfa_at`). The tokens carry `amr`, `mfa_at` and `sid` (the family)
-    only under `MFA_ENFORCEMENT=all`: with MFA off they keep today's ten claims. The caller has
-    set `app.tenant_id` = `tenant_id` and `app.user_id` = `user_id` (Q10)."""
+    only under `MFA_ENFORCEMENT=all`: with MFA off they keep today's ten claims. The access
+    token's `jti` is the refresh row's id, so a token with no `sid` still names its own family
+    (`_caller_family`). The caller has set `app.tenant_id` = `tenant_id` and `app.user_id` =
+    `user_id` (Q10)."""
     claim_extra: dict[str, Any] = {}
     if _enforcing():
         claim_extra = {"amr": amr or ["pwd"], "mfa_at": _unix(mfa_at), "sid": family_id}
-    access = issue_claims(sub=user_id, tid=tenant_id, role=role, email=email, typ="access", **claim_extra)  # type: ignore[arg-type]
+    row_id = uuid.uuid4()
+    access = issue_claims(sub=user_id, tid=tenant_id, role=role, email=email, typ="access", jti=str(row_id), **claim_extra)  # type: ignore[arg-type]
     refresh_claims = issue_claims(sub=user_id, tid=tenant_id, role=role, email=email, typ="refresh", **claim_extra)  # type: ignore[arg-type]
     raw_refresh = encode(refresh_claims)
-    row_id = await RefreshTokenRepository(session).insert(
+    await RefreshTokenRepository(session).insert(
+        row_id=row_id,
         tenant_id=tenant_id,
         user_id=user_id,
         family_id=family_id,
@@ -1020,6 +1024,23 @@ async def regenerate_codes(principal: Principal, *, ip: str | None) -> list[str]
     return codes
 
 
+async def _caller_family(session: Any, principal: Principal, claims: JWTClaims) -> UUID | None:
+    """The caller's own refresh family: `sid` under `MFA_ENFORCEMENT=all`; with MFA off (no
+    `sid`) the family of the refresh row the access token was minted with (its `jti`, see
+    `_issue`). None when neither names one of the caller's rows (a token minted before the `jti`
+    link, or a job principal), and then no family is kept. Needs `app.tenant_id` and
+    `app.user_id` set to the caller's."""
+    if claims.sid is not None:
+        return claims.sid
+    try:
+        row_id = UUID(claims.jti)
+    except ValueError:
+        return None
+    return await RefreshTokenRepository(session).family_of_row(
+        principal.tenant_id, row_id, principal.user_id
+    )
+
+
 def _own_family(principal: Principal, claims: JWTClaims) -> tuple[UUID, UUID] | None:
     """The caller's own refresh family (tenant, `sid`), or None for a token minted with MFA off."""
     return None if claims.sid is None else (principal.tenant_id, claims.sid)
@@ -1326,8 +1347,9 @@ async def sign_out_all(
         refused = await _owner_gate(session, principal, ip=ip)
         if refused is not None:
             return refused
+        own = await _caller_family(session, principal, claims)
         await RefreshTokenRepository(session).revoke_user_everywhere(
-            principal.user_id, keep_family=claims.sid, reason="sign_out_all"
+            principal.user_id, keep_family=own, reason="sign_out_all"
         )
         forgotten = await trusted.forget_all(
             session,
@@ -1335,7 +1357,7 @@ async def sign_out_all(
             "sign_out_all",
             ip=inet(ip),
             tenant_id=principal.tenant_id,
-            keep_family=_own_family(principal, claims),
+            keep_family=None if own is None else (principal.tenant_id, own),
         )
         if not forgotten:  # the user's own request is audited even with no browser to forget
             await auth_events.record(

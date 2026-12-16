@@ -45,11 +45,13 @@ from __future__ import annotations
 import dataclasses
 import hashlib
 import re
+from collections import Counter
 from collections.abc import Iterable, Mapping, Sequence
 from datetime import date
 from typing import Any, Final
 from uuid import UUID
 
+import httpx
 from mkos_schemas.codes import ErrorCode
 from mkos_schemas.enums import ItemMarketplaceState, Marketplace, MarketplaceState, Severity
 from mkos_schemas.errors import MAX_ERROR_ITEMS, ErrorItem, ErrorReport
@@ -57,8 +59,15 @@ from mkos_schemas.marketplace_config import NormalisedError
 from mkos_schemas.publish import FieldResult, ItemResult, ListingResult
 
 from app.adapters.amazon import constants as c
-from app.adapters.amazon import precheck
-from app.adapters.amazon.client import SpApiClient, SpApiResponse, failure
+from app.adapters.amazon import precheck, reports
+from app.adapters.amazon.client import (
+    TIMEOUT,
+    ReplyTooLarge,
+    SpApiClient,
+    SpApiResponse,
+    failure,
+    validate_sku,
+)
 from app.adapters.amazon.mapping import (
     DEFAULT_MARKETPLACE_ID,
     IMAGE_NAMES,
@@ -80,6 +89,7 @@ from app.adapters.base import (
     AdapterItem,
     AdapterListing,
     AdapterPreview,
+    CatalogExportUnreadable,
     ListingNotFound,
     MarketplaceAdapter,
     MarketplaceAmbiguous,
@@ -98,7 +108,14 @@ from app.adapters.base import (
 )
 from app.adapters.error_map import ErrorMapper, ListingRead, fold_read_issue, read_issue
 from app.adapters.normalise import normalise, normalise_many
-from app.adapters.snapshots import SnapshotRead, fit_normalised_errors
+from app.adapters.snapshots import (
+    CatalogExport,
+    ExportStatus,
+    ListingsBatch,
+    ReadBudget,
+    SnapshotRead,
+    fit_normalised_errors,
+)
 from app.core.logging import get_logger
 
 log = get_logger(__name__)
@@ -164,12 +181,23 @@ class AmazonAdapter(MarketplaceAdapter):
         sink: RawResponseSink | None = None,
         *,
         marketplace_id: str = DEFAULT_MARKETPLACE_ID,
+        report_transport: httpx.AsyncBaseTransport | None = None,
+        report_resolver: reports.Resolver | None = None,
+        report_app_env: str = "production",
+        report_endpoint: str = "",
     ) -> None:
         self._client = client
         self._map = error_map
         self._sink = sink or NullSink()
         self._marketplace_id = marketplace_id
         self.marketplace = Marketplace.AMAZON
+        # v2-1 T17: the report document download's transport and resolver (tests inject them),
+        # and the APP_ENV and SP-API endpoint its local-only exception compares against (the
+        # worker passes them: this adapter reads no setting; the default allows no exception)
+        self._report_transport = report_transport
+        self._report_resolver = report_resolver
+        self._report_app_env = report_app_env
+        self._report_endpoint = report_endpoint
 
     def __repr__(self) -> str:
         return "AmazonAdapter()"
@@ -825,6 +853,140 @@ class AmazonAdapter(MarketplaceAdapter):
 
     def normalise_error(self, raw: RawIssue) -> NormalisedError:
         return normalise(self._map, Marketplace.AMAZON, raw)
+
+    # ---- v2-1 T17: the catalog reads (`app.adapters.base.CatalogReader`) ----
+
+    async def start_catalog_export(self) -> str:
+        """The seller's whole catalog as a GET_MERCHANT_LISTINGS_ALL_DATA report: its id."""
+        return await self._client.create_report(c.MERCHANT_LISTINGS_REPORT)
+
+    async def catalog_export_status(self, export_id: str) -> ExportStatus:
+        """IN_QUEUE and IN_PROGRESS are pending, DONE is done (with its document), FATAL and
+        CANCELLED are failed."""
+        found = await self._client.get_report(export_id)
+        if found.processing_status == "DONE":
+            if found.document_id is None:
+                raise _unavailable("Amazon finished the report without a document.")
+            return ExportStatus(state="done", document_id=found.document_id)
+        if found.processing_status in ("FATAL", "CANCELLED"):
+            return ExportStatus(state="failed")
+        return ExportStatus(state="pending")
+
+    async def read_catalog_export(self, document_id: str) -> CatalogExport:
+        """The report document, downloaded (`reports.download_report`, its own short-lived httpx
+        client: no redirects, no environment) and parsed. A report that is not the expected TSV
+        is `CatalogExportUnreadable`."""
+        document = await self._client.get_report_document(document_id)
+        resolver = self._report_resolver or reports.DEFAULT_RESOLVER
+        async with httpx.AsyncClient(
+            transport=self._report_transport,
+            timeout=TIMEOUT,
+            follow_redirects=False,
+            trust_env=False,
+        ) as http:
+            body = await reports.download_report(
+                document,
+                http=http,
+                app_env=self._report_app_env,
+                spapi_endpoint=self._report_endpoint,
+                resolver=resolver,
+            )
+        try:
+            return reports.parse_merchant_listings(body)
+        except reports.ReportUnreadable as exc:
+            raise CatalogExportUnreadable(exc.report) from None
+
+    async def read_listings(self, skus: Sequence[str], *, budget: ReadBudget) -> ListingsBatch:
+        """The current content of a batch of SKUs, normally up to 20 (D11; PLAN B9). A SKU that
+        fails `validate_sku` (empty, over 40 characters, a control or format character, `.` or
+        `..`) is never sent: it is skipped (`invalid_sku`), so one bad row never fails the
+        batch. A SKU with a comma cannot ride a search (`identifiers` is comma separated): it is
+        read with one `get(offers=True)` while `budget.single_gets_left` lasts, else skipped
+        (`single_get_cap`). The rest go to searchListingsItems, 20 per call (more than 20 plain
+        SKUs cost one call per 20); a reply past its cap (`ReplyTooLarge`) halves the batch,
+        down to one SKU, each extra call spending `budget.extra_search_calls_left` (none left:
+        the SKUs are skipped as `oversize`); one SKU still too large is missing. Every item goes
+        through `_snapshot` (`normalise_item` with this session's secrets, issues normalised); a
+        SKU in no reply is missing."""
+        found: dict[str, SnapshotRead] = {}
+        missing: list[str] = []
+        skipped: Counter[str] = Counter()
+        wanted: list[str] = []
+        for sku in dict.fromkeys(skus):
+            if validate_sku(sku):
+                wanted.append(sku)
+            else:
+                skipped["invalid_sku"] += 1
+        for sku in (s for s in wanted if "," in s):
+            if budget.single_gets_left <= 0:
+                skipped["single_get_cap"] += 1
+                continue
+            budget.single_gets_left -= 1
+            response = await self._client.get(sku, offers=True)
+            if response.status == 404:
+                missing.append(sku)
+                continue
+            if response.status != 200:
+                raise _unavailable("Amazon did not return the listing.")
+            snapshot = self._snapshot(response.json, None)
+            if snapshot is None or snapshot.seller_sku != sku:
+                missing.append(sku)
+            else:
+                found[sku] = snapshot
+        plain = [s for s in wanted if "," not in s]
+        size = c.LISTINGS_SEARCH_MAX_IDENTIFIERS
+        for start in range(0, len(plain), size):
+            await self._search_listings(
+                plain[start : start + size], budget, found, missing, skipped, extra=False
+            )
+        return ListingsBatch(
+            snapshots=[found[s] for s in wanted if s in found],
+            missing=missing,
+            skipped=dict(skipped),
+        )
+
+    async def _search_listings(
+        self,
+        batch: list[str],
+        budget: ReadBudget,
+        found: dict[str, SnapshotRead],
+        missing: list[str],
+        skipped: Counter[str],
+        *,
+        extra: bool,
+    ) -> None:
+        if extra:
+            if budget.extra_search_calls_left <= 0:
+                skipped["oversize"] += len(batch)
+                return
+            budget.extra_search_calls_left -= 1
+        try:
+            reply = await self._client.search_listings(batch)
+        except ReplyTooLarge:
+            if len(batch) == 1:
+                missing.append(batch[0])
+                return
+            half = len(batch) // 2
+            for part in (batch[:half], batch[half:]):
+                await self._search_listings(part, budget, found, missing, skipped, extra=True)
+            return
+        body = reply.json if isinstance(reply.json, dict) else None
+        items = body.get("items") if body is not None else None
+        if reply.status != 200 or not isinstance(items, list):
+            raise _unavailable("Amazon did not return the listings.")
+        asked = set(batch)
+        for item in items:
+            snapshot = self._snapshot(item, None)
+            if snapshot is not None and snapshot.seller_sku in asked:
+                found.setdefault(snapshot.seller_sku, snapshot)
+        partial = isinstance(body.get("pagination"), dict) if body is not None else False
+        for sku in batch:
+            if sku in found:
+                continue
+            if partial:  # a page was left unread: the SKU may be on it (provisional, T17)
+                skipped["partial_page"] += 1
+            else:
+                missing.append(sku)
 
     def _read_fields(
         self, paths: Sequence[str], issues: Sequence[Any], index: Mapping[str, tuple[str, ...]]

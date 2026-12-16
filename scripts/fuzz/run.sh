@@ -17,7 +17,8 @@
 # by-design 501 (9 Dec nightly: the scan, fix, batch, sheet-read, import draft, bulk generate and
 # photo-link retry 501s were the run's 13 "server errors"). MFA stays off, the committed default.
 # scripts/fuzz/schemathesis.toml accepts a 501 only where it is documented: the eight MFA routes
-# (G4, 10 Nov nightly) and the two Listing Health snapshot ops not built yet (list, adopt). Seeds the
+# (G4, 10 Nov nightly) and the Listing Health snapshot adopt, whose own switch stays off as in
+# prod (LISTING_HEALTH_ADOPT_ENABLED). Seeds the
 # local demo tenants, logs in one user per role over HTTP and runs `schemathesis run` once per
 # token: every check but the two below, every phase (stateful included), the given seed.
 # Excluded (S26 DEVIATIONS): `positive_data_acceptance` (the API's validators are stricter than

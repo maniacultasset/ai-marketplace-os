@@ -13,6 +13,7 @@ import pytest
 
 from .conftest import LOCAL_HOSTS
 from .generation_support import GenWorld, gen_world
+from .publish_support import PubWorld, pub
 from .review_support import (
     REVIEWER,
     decisions,
@@ -22,9 +23,10 @@ from .review_support import (
     only_item,
     post_approve,
 )
+from .test_health_adopt_sync import adopt_on
 
 pytestmark = pytest.mark.allow_hosts(LOCAL_HOSTS)
-__all__ = ["gen_world"]
+__all__ = ["adopt_on", "gen_world", "pub"]
 STALE = (409, "STALE_VERSION")
 
 
@@ -131,3 +133,90 @@ async def test_approve_after_validate_refresh_ok(
         200,
         None,
     )
+
+
+# ---- v2-5 W2-A review gaps T1 and T3: the equal-pins run on a Kuinn and an adopted listing ----
+
+
+def _failed_run(conn: Any, version_id: uuid.UUID, field: str) -> None:
+    """A newer failed `rules_engine` run with the same pins whose one ERROR is on `field`."""
+    from mkos_schemas.codes import ErrorCode
+    from mkos_schemas.enums import ErrorSource, Severity
+    from mkos_schemas.errors import ErrorItem, ErrorReport
+    from psycopg.types.json import Jsonb
+
+    report = ErrorReport(
+        status="failed",
+        errors=[
+            ErrorItem(
+                field=field,
+                error_code=ErrorCode.MISSING_ATTRIBUTE,
+                severity=Severity.ERROR,
+                message="blocked",
+                source=ErrorSource.RULES_ENGINE,
+                retryable=False,
+            )
+        ],
+    )
+    conn.execute(
+        "INSERT INTO validation_runs (tenant_id, listing_id, listing_version_id, marketplace, "
+        "source, passed, error_report_json, attempt, rules_version, category_template_id, "
+        "template_version, facts_digest, blocking_count, warning_count, created_at) "
+        "SELECT tenant_id, listing_id, listing_version_id, marketplace, source, false, %s, "
+        "attempt, rules_version, category_template_id, template_version, facts_digest, 1, 0, "
+        "created_at + interval '1 second' FROM validation_runs "
+        "WHERE listing_version_id = %s AND source = 'rules_engine' "
+        "ORDER BY created_at DESC LIMIT 1",
+        [Jsonb(report.model_dump(mode="json")), version_id],
+    )
+
+
+async def test_t1_a_kuinn_listing_with_only_an_mrp_error_is_stale_and_never_published(
+    api: httpx.AsyncClient, gen_world: GenWorld
+) -> None:
+    """The adopted relaxation never reaches a Kuinn listing: a newest equal-pins run failed on
+    `facts.mrp` alone still refuses the approve, and the listing cannot be published."""
+    from .products_support import bearer_for
+
+    made = await generated(gen_world)
+    with gen_world.conn.transaction():
+        gen_world.conn.execute("SET LOCAL session_replication_role = replica")
+        gen_world.conn.execute(
+            "UPDATE listings SET status = 'needs_review', status_reason = NULL WHERE id = %s",
+            [made.listing_id],
+        )
+    _failed_run(gen_world.conn, made.version_id, "facts.mrp")
+    assert _code(only_item(await post_approve(api, gen_world, REVIEWER, [item(made)]))) == STALE
+    assert decisions(gen_world, made.listing_id) == 0
+    response = await api.post(
+        "/api/v1/listings/publish",
+        headers={**bearer_for(gen_world, REVIEWER), "Idempotency-Key": str(uuid.uuid4())},
+        json={"items": [{"listing_id": str(made.listing_id)}]},
+    )
+    if response.status_code < 300:
+        (published,) = response.json()["items"]
+        assert published.get("error") is not None, published
+    jobs = gen_world.conn.execute(
+        "SELECT count(*) FROM job_runs WHERE listing_id = %s AND kind = 'listing_publish'",
+        [made.listing_id],
+    ).fetchone()
+    assert jobs is not None and jobs[0] == 0
+    listing = gen_world.listing(made.listing_id)
+    assert listing["status"] == "needs_review" and listing["approved_version_id"] is None
+
+
+async def test_t3_an_adopted_run_with_an_in_diff_error_is_stale_from_the_digest(
+    api: httpx.AsyncClient, pub: PubWorld, adopt_on: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The listing is reviewable (`needs_review`, so the status gate passes); the equal-pins run
+    fails on `content.title`, the path its PATCH sends, so the digest gate answers 409 STALE."""
+    from .test_adopted_edit_publish import _adopted_live, _approve, _edit_title
+
+    listing_id, version_id, _sku = await _adopted_live(api, pub, monkeypatch)
+    edited_body = await _edit_title(api, pub, listing_id, version_id, "Navy Cotton Kurta, Fit")
+    version = uuid.UUID(edited_body["current_version_id"])
+    assert pub.listing(listing_id)["status"] == "needs_review"
+    _failed_run(pub.conn, version, "content.title")
+    refused = await _approve(api, pub, listing_id, version)
+    assert (refused["http_status"], refused["error"]["error_code"]) == STALE, refused
+    assert pub.listing(listing_id)["status"] == "needs_review"

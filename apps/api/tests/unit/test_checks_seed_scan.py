@@ -120,7 +120,10 @@ def world(monkeypatch: pytest.MonkeyPatch, frozen_pipeline: None) -> _World:
 
     w = _World(scans=_Scans(), job=None)
     monkeypatch.setattr(health_jobs, "tenant_uow", w.uow)
-    monkeypatch.setattr(health_jobs, "v2_feature_on", lambda *_a: True)  # prod: on, all brands
+    # prod: Listing Health on for all brands, every later V2 switch (KEYWORDS_ENABLED) off
+    monkeypatch.setattr(
+        health_jobs, "v2_feature_on", lambda flag, *_a: flag == "LISTING_HEALTH_ENABLED"
+    )
 
     async def no_mirror(*_a: Any) -> None:
         return None

@@ -28,6 +28,7 @@ from app.core.rbac import Principal
 from app.repositories.listings import QUEUE_STATUSES, ListingFilter
 from app.repositories.uow import tenant_uow
 from app.services import listing_display
+from app.services.adopted_checks import version_summary
 from app.services.generation_context import previous_listing
 from app.services.listing_display import needs_you_counts, recheck_page, recheck_stale
 from app.services.listings import listing_fields, to_detail
@@ -104,8 +105,11 @@ async def detail(principal: Principal, listing_id: uuid.UUID) -> tuple[dict[str,
             raise NotFoundError("listing_id")
         listing = await recheck_stale(uow, principal, listing)
         version = await uow.listing_versions.current(listing)
-        summary = None if version is None else await uow.validation_runs.summary_for(version.id)
         content = previous_listing(listing, version)
+        # v2-5 W2-A: an adopted listing's `passed` reads its run as the approve does
+        summary = (
+            None if version is None else await version_summary(uow, listing, version.id, content)
+        )
         counts = await needs_you_counts(uow, [listing])
         body = to_detail(listing, content, summary, counts.get(listing.id, 0))
         body.update(await approve_fields(uow, principal, listing, version))

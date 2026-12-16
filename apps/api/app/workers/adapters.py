@@ -61,6 +61,7 @@ from app.adapters.flipkart.endpoint import (
     flipkart_oauth_endpoint_errors,
 )
 from app.adapters.oauth.http import make_transport
+from app.adapters.rates import Rate
 from app.core.config import Settings, get_settings
 from app.core.flags import marketplace_enabled, not_enabled_report
 from app.repositories.uow import tenant_uow
@@ -197,12 +198,18 @@ async def open_adapter(
         transport=transport or make_transport(),
     )
     return AmazonAdapter(
-        client, ErrorMapper(rows), sink, marketplace_id=settings.amazon_marketplace_id
+        client,
+        ErrorMapper(rows),
+        sink,
+        marketplace_id=settings.amazon_marketplace_id,
+        # v2-1 T17: the report download's one local exception compares against these
+        report_app_env=settings.app_env,
+        report_endpoint=settings.amazon_spapi_endpoint,
     )
 
 
 def _limiter(
-    marketplace: str, account_id: uuid.UUID, sync_rates: Mapping[str, int], lane: Lane
+    marketplace: str, account_id: uuid.UUID, sync_rates: Mapping[str, int | Rate], lane: Lane
 ) -> PgOutboundLimiter:
     if lane == SCAN_LANE:
         return PgOutboundLimiter(

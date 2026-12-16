@@ -56,7 +56,7 @@ from dataclasses import dataclass, field
 from datetime import date
 from decimal import Decimal, InvalidOperation
 from types import MappingProxyType
-from typing import Any, Final, Literal, Protocol, get_args
+from typing import Any, Final, Literal, Protocol, get_args, runtime_checkable
 from uuid import UUID
 
 from mkos_schemas.codes import ERROR_CODE_META, ErrorCode
@@ -71,7 +71,14 @@ from mkos_schemas.publish import ItemResult, ListingResult
 from pydantic import SecretStr
 
 from app.adapters.capabilities import CapabilityMatrix, CapabilitySource, read_capabilities
-from app.adapters.snapshots import SnapshotRead, field_digests
+from app.adapters.snapshots import (
+    CatalogExport,
+    ExportStatus,
+    ListingsBatch,
+    ReadBudget,
+    SnapshotRead,
+    field_digests,
+)
 from app.core.redaction import REDACTED
 
 ItemRole = Literal["standalone", "parent", "child"]
@@ -1005,6 +1012,25 @@ class MarketplaceReader(Protocol):
     async def get_listing(
         self, seller_sku: str, *, listing_id: UUID | None = None, with_snapshot: bool = False
     ) -> ListingResult: ...
+
+
+class CatalogExportUnreadable(AdapterError):  # noqa: N818 - the plan's name (v2-1 T17)
+    """The seller's catalog export is not the expected report (not UTF-8, another locale)."""
+
+
+@runtime_checkable
+class CatalogReader(Protocol):
+    """v2-1 T17 (AC8; D11, D12; PLAN B9): the catalog import's reads, never a write. An adapter
+    that cannot read a seller's whole catalog (Flipkart) does not implement it. The types are
+    the neutral ones of `app.adapters.snapshots`."""
+
+    async def start_catalog_export(self) -> str: ...
+
+    async def catalog_export_status(self, export_id: str) -> ExportStatus: ...
+
+    async def read_catalog_export(self, document_id: str) -> CatalogExport: ...
+
+    async def read_listings(self, skus: Sequence[str], *, budget: ReadBudget) -> ListingsBatch: ...
 
 
 class MarketplaceAdapter(ABC):

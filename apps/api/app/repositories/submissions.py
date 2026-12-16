@@ -469,6 +469,32 @@ class ListingItemRepository(TenantScopedRepository[ListingItem]):
             _log.info("listing_items.sku_on_two_listings", skus=len(out), shared=shared)
         return out
 
+    async def published_skus(self, account_id: uuid.UUID) -> dict[str, uuid.UUID]:
+        """v2-4 T5 (CD8): every seller SKU of the account's Kuinn listings that reached the
+        marketplace (`last_published_at` set; provisional: a published listing being edited
+        again is still live) and are not archived, to its listing. One SKU on two listings
+        follows `listing_ids_by_sku`'s rule (the most recently published wins)."""
+        if not isinstance(account_id, uuid.UUID):
+            raise ValueError("account_id must be a UUID")
+        item, listing = ListingItem, Listing
+        stmt = self._scoped_read(
+            select(item.seller_sku, listing.id)
+            .join(listing, and_(listing.id == item.listing_id, listing.tenant_id == item.tenant_id))
+            .where(
+                self._criterion_for(item),
+                self._criterion_for(listing),
+                listing.marketplace_account_id == account_id,
+                listing.archived_at.is_(None),
+                listing.last_published_at.is_not(None),
+                item.seller_sku.is_not(None),
+            )
+            .order_by(item.seller_sku, listing.last_published_at.desc().nulls_last(), listing.id)
+        )
+        out: dict[str, uuid.UUID] = {}
+        for sku, listing_id in (await self.db.execute(stmt)).all():
+            out.setdefault(sku, listing_id)
+        return out
+
     async def upsert_for_submission(
         self, listing_id: uuid.UUID, marketplace: str, items: Sequence[NewItem]
     ) -> dict[str, ListingItem]:
@@ -499,6 +525,35 @@ class ListingItemRepository(TenantScopedRepository[ListingItem]):
             )
             await _run(self.db, stmt)
         return {row.seller_sku: row for row in await self.for_listing(listing_id)}
+
+    async def add_adopted_standalone(
+        self,
+        *,
+        listing_id: uuid.UUID,
+        marketplace: str,
+        product_id: uuid.UUID,
+        seller_sku: str,
+        external_id: str | None,
+        submitted_at: datetime | None = None,
+    ) -> None:
+        """v2-5 W2-B: the one standalone item of an adopted listing, `processing` until the
+        queued status sync reads it (`li_guard` checks role, product and SKU). The item is
+        already on the marketplace, so `first_submitted_at` is set (`ck_item_live_minimum`:
+        any state but `not_submitted` needs it): the read it was adopted from, else now."""
+        if self.db.info.get(TENANT_INFO_KEY) != self.tenant_id:
+            raise CrossTenantQueryError("listing_items write for another tenant's session")
+        stmt = pg_insert(ListingItem).values(
+            tenant_id=self.tenant_id,
+            listing_id=listing_id,
+            marketplace=marketplace,
+            product_id=product_id,
+            item_role="standalone",
+            seller_sku=seller_sku,
+            external_id=external_id,
+            marketplace_state="processing",
+            first_submitted_at=submitted_at if submitted_at is not None else func.now(),
+        )
+        await _run(self.db, stmt)
 
     async def for_listing(self, listing_id: uuid.UUID) -> builtins.list[ListingItem]:
         stmt = (

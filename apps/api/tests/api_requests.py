@@ -17,12 +17,8 @@ PREFIX = "/api/v1"
 # v2-0 (M1-02): the Listing Health ops that still answer 501 NOT_IMPLEMENTED, whatever the flag,
 # until their owner step builds them. Suites that treat a 5xx as a failure skip exactly these;
 # each owner step removes its op here when it lands.
-V2_STUB_OPS: frozenset[str] = frozenset(
-    {
-        "listing_health_snapshots_list",  # v2-1
-        "listing_health_snapshots_adopt",  # v2-5
-    }
-)
+# v2-5 W2-B built the snapshot adopt, the last one: none is left.
+V2_STUB_OPS: frozenset[str] = frozenset()
 _V2_PATH_IDS = ("scan_id", "snapshot_id", "fix_id")
 BEARER = {"Authorization": "Bearer test"}
 ID = str(uuid.UUID("0b1c2d3e-0000-4000-8000-00000000abcd"))
@@ -124,6 +120,15 @@ _JSON_BODIES: dict[str, dict[str, Any]] = {
     # G1
     # v2-0: Listing Health (the fix body is optional, so it is not listed)
     "listing_health_scans_create": {"targets": [{"listing_id": ID}]},
+    # v2-1 Week 2: the catalog import
+    "listing_health_catalog_imports_create": {"marketplace_account_id": ID},
+    # v2-6: keywords (the set and version are not the listing's: a 409/422 past validation)
+    "keywords_listing_apply": {
+        "keyword_set_id": ID,
+        "based_on_version_id": VERSION_ID,
+        "terms": ["summer shirt"],
+    },
+    "listing_health_fixes_create": {"items": [{"scan_id": ID}]},  # v2-5 W2-C
     # v2-2: bulk draft
     "imports_draft": {"marketplaces": ["amazon"]},
     "listings_generate_batch": {"product_ids": [ID], "marketplaces": ["amazon"]},

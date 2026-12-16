@@ -604,9 +604,11 @@ class RefreshTokenRepository:
         mfa_at: datetime | None = None,
         device_id: uuid.UUID | None = None,
         device_auth_at: datetime | None = None,
+        row_id: uuid.UUID | None = None,
     ) -> uuid.UUID:
-        """A new refresh row (id chosen here, so no RETURNING has to pass a SELECT policy)."""
-        row_id = uuid.uuid4()
+        """A new refresh row (id chosen here, or by the caller, so no RETURNING has to pass a
+        SELECT policy)."""
+        row_id = row_id or uuid.uuid4()
         stmt = identity_scope(
             insert(RefreshToken).values(
                 id=row_id,
@@ -708,6 +710,20 @@ class RefreshTokenRepository:
             update(RefreshToken).where(where).values(amr=list(amr), mfa_at=mfa_at)
         ).execution_options(synchronize_session=False)
         return _rowcount(await self.db.execute(stmt))
+
+    async def family_of_row(
+        self, tenant_id: uuid.UUID, row_id: uuid.UUID, user_id: uuid.UUID
+    ) -> uuid.UUID | None:
+        """The family of the refresh row `row_id` of `user_id`, revoked or not (needs
+        `app.tenant_id` = `tenant_id` and `app.user_id` = `user_id`), or None."""
+        stmt = identity_scope(
+            select(RefreshToken.family_id).where(
+                RefreshToken.tenant_id == tenant_id,
+                RefreshToken.id == row_id,
+                RefreshToken.user_id == user_id,
+            )
+        )
+        return (await self.db.execute(stmt)).scalar_one_or_none()
 
     async def family_device(
         self, tenant_id: uuid.UUID, family_id: uuid.UUID, user_id: uuid.UUID

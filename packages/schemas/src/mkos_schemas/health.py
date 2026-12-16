@@ -41,6 +41,7 @@ from .base import (
 from .codes import ErrorCode
 from .enums import Marketplace
 from .listing import CanonicalListing
+from .marketplace_config import ClusterKind, KeywordTerm
 from .paths import is_valid_field_path
 
 # ---- vocabularies (TL:117-169, V2:97, V2:158-162, V2:280) ----
@@ -472,6 +473,107 @@ class ComplianceStatus(_HealthModel):
         return self
 
 
+# ---- v2-6 (2.14, DOC:399): keyword intelligence, an optional part of the report ----
+# Provisional until the AI and FE leads sign off (V2-W2-0047-DESIGN 9 Q8). One term is main's
+# `KeywordTerm` (its `source`, and the demand fields that stay empty until a provider is approved)
+# plus what the apply needs: `relevance`, `placements` and `covered`. The backend strips the part
+# from `health_scans.report` and keeps a trusted copy in `listing_keyword_sets`.
+
+KeywordRelevance = Literal["high", "medium", "low", "wrong"]
+KeywordPlacement = Literal["title", "bullets", "description", "backend"]
+
+MAX_KEYWORD_TERM: Final = 100
+MAX_CLUSTER_TERMS: Final = 30
+MAX_KEYWORD_CLUSTERS: Final = 5
+# the demand fields of `KeywordTerm` (DOC:399): empty until a demand provider is approved
+KEYWORD_DEMAND_FIELDS: Final = ("volume", "trend", "provider", "fetched_at")
+# Refused in a term: C0 and C1 controls, DEL, and the bidirectional overrides, embeddings, isolates
+# and marks (a reversed term would read one way and publish another). ZWJ and ZWNJ stay allowed:
+# Indic scripts need them.
+_BIDI_CONTROLS: Final = frozenset(
+    "\u061c\u200e\u200f\u202a\u202b\u202c\u202d\u202e\u2066\u2067\u2068\u2069"
+)
+
+
+def _keyword_term(value: str) -> str:
+    term = unicodedata.normalize("NFC", value).strip()
+    if not term:
+        raise ValueError("a keyword term must not be blank")
+    if len(term) > MAX_KEYWORD_TERM:
+        raise ValueError(f"a keyword term is at most {MAX_KEYWORD_TERM} characters")
+    for ch in term:
+        code = ord(ch)
+        if code < 0x20 or 0x7F <= code <= 0x9F or ch in _BIDI_CONTROLS:
+            raise ValueError("a keyword term must not hold control or bidirectional characters")
+    return term
+
+
+KeywordText = Annotated[str, AfterValidator(_keyword_term)]
+
+
+def keyword_key(term: str) -> str:
+    """The case-folded form two terms are compared by (`Linen` and ` linen ` are one term)."""
+    return unicodedata.normalize("NFKC", term).strip().casefold()
+
+
+class KeywordIntelTerm(KeywordTerm):
+    """Main's `KeywordTerm` (`term`, `source`, the demand fields) with the engine's reading of it:
+    how relevant it is, where the copy should place it and whether the copy already covers it."""
+
+    term: KeywordText
+    relevance: KeywordRelevance
+    placements: Annotated[list[KeywordPlacement], Field(max_length=4)] = Field(default_factory=list)
+    covered: bool = False
+
+    @model_validator(mode="after")
+    def _unique_placements(self) -> KeywordIntelTerm:
+        _refuse_duplicates("placement", list(self.placements))
+        return self
+
+
+class KeywordCluster(_HealthModel):
+    kind: ClusterKind
+    terms: Annotated[list[KeywordIntelTerm], Field(max_length=MAX_CLUSTER_TERMS)] = Field(
+        default_factory=list
+    )
+
+    @model_validator(mode="after")
+    def _unique_terms(self) -> KeywordCluster:
+        _refuse_duplicates("term", [keyword_key(t.term) for t in self.terms])
+        return self
+
+
+class ClusterCoverage(_HealthModel):
+    kind: ClusterKind
+    covered_in: Annotated[list[KeywordPlacement], Field(max_length=4)] = Field(default_factory=list)
+
+    @model_validator(mode="after")
+    def _unique_placements(self) -> ClusterCoverage:
+        _refuse_duplicates("placement", list(self.covered_in))
+        return self
+
+
+class KeywordIntel(_HealthModel):
+    """The engine's keyword clusters for one listing and where the copy covers each kind."""
+
+    clusters: Annotated[list[KeywordCluster], Field(max_length=MAX_KEYWORD_CLUSTERS)] = Field(
+        default_factory=list
+    )
+    coverage: Annotated[list[ClusterCoverage], Field(max_length=MAX_KEYWORD_CLUSTERS)] = Field(
+        default_factory=list
+    )
+
+    @model_validator(mode="after")
+    def _kinds(self) -> KeywordIntel:
+        kinds = [c.kind for c in self.clusters]
+        _refuse_duplicates("cluster kind", list(kinds))
+        _refuse_duplicates("coverage kind", [c.kind for c in self.coverage])
+        stray = next((c.kind for c in self.coverage if c.kind not in kinds), None)
+        if stray is not None:
+            raise ValueError(f"coverage names kind {stray!r} that has no cluster")
+        return self
+
+
 class HealthReport(_HealthModel):
     """One shape for the creation gate, the health API, monitoring and the frontend (TL:121-134)."""
 
@@ -498,6 +600,8 @@ class HealthReport(_HealthModel):
     agent_runs: Annotated[list[AgentRunRecord], Field(max_length=MAX_AGENT_RUNS)] = Field(
         default_factory=list
     )
+    # v2-6: optional; never stored in `health_scans.report` and never shown by the scan read
+    keywords: KeywordIntel | None = None
 
     @model_validator(mode="after")
     def _rules(self) -> HealthReport:

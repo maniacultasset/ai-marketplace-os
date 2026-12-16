@@ -19,6 +19,13 @@ operation with no scan rate has no scan lane: a scan-lane limiter refuses it as 
 operation, so a scan session can only ever read: an operation outside the scan lane is refused
 as `MarketplaceDisabled` (NOT_IMPLEMENTED) before anything is counted, a token read or a byte sent
 (a typed adapter error, never a bare ValueError a caller would not map).
+v2-1 T1 (PLAN B3, D16): the windows are per operation. A rate is an int `n` (`n` calls per 1 s
+window, every V1 operation, unchanged) or an `app.adapters.rates.Rate(calls, per_s)` with a
+fractional window of up to 300 s (`RATE_WINDOW_MAX_S`, equal to the prune's `RATE_LIMIT_KEEP`, so
+the 5-minute prune never deletes a live window's row). The wait is also bounded in time: the
+requested sleeps may add up to `min(max_waits x window, MAX_WAIT_S)` (120 s); a sleep that would
+pass that budget raises `RateLimited` before it sleeps. For a 1 s window the 30-wait bound is hit
+first, exactly as before.
 
 The in-flight bound follows: calls within one adapter session are sequential (D11), so at most
 `rate x the longest call` (15 at 1/s with a 15 s worst case) are in flight per account and
@@ -39,10 +46,13 @@ from uuid import UUID
 from mkos_schemas.codes import ErrorCode
 
 from app.adapters.base import MarketplaceDisabled, RateLimited, marketplace_failure
+from app.adapters.rates import Rate, as_rate
 from app.repositories.rate_limits import increment as pg_increment
 
 MAX_WAITS: Final = 30
-WINDOW_S: Final = 1.0
+WINDOW_S: Final = 1.0  # the window of an int (V1) rate
+MAX_WAIT_S: Final = 120.0
+_SLACK_S: Final = 1e-6  # float rounding of the summed sleeps never trims a V1 wait
 
 Increment = Callable[[str, datetime], Awaitable[int]]
 Lane = Literal["sync", "scan"]
@@ -76,15 +86,23 @@ def scan_rates(marketplace: str) -> Mapping[str, int]:
     return SCAN_RATES.get(marketplace, MappingProxyType({}))
 
 
+def _per_second(value: int | Rate | None) -> float:
+    if value is None:
+        return 0.0
+    rate = as_rate(value)
+    return rate.calls / rate.per_s
+
+
 def lane_rates_fit(
-    sync: Mapping[str, int], scan: Mapping[str, int], published: Mapping[str, int]
+    sync: Mapping[str, int | Rate], scan: Mapping[str, int], published: Mapping[str, int]
 ) -> list[str]:
-    """The scan operations whose sync plus scan rate passes the published rate (or that have no
-    published rate): empty when the two lanes fit."""
+    """The scan operations whose sync plus scan rate (calls per second; a `Rate` window counts
+    as its average) passes the published rate (or that have no published rate): empty when the
+    two lanes fit."""
     return sorted(
         op
         for op, rate in scan.items()
-        if op not in published or sync.get(op, 0) + rate > published[op]
+        if op not in published or _per_second(sync.get(op)) + rate > published[op]
     )
 
 
@@ -94,19 +112,19 @@ class PgOutboundLimiter:
         marketplace: str,
         account_id: UUID,
         *,
-        rates: Mapping[str, int],
+        rates: Mapping[str, int | Rate],
         sleep: Callable[[float], Awaitable[None]] = asyncio.sleep,
         clock: Callable[[], float] = time.time,
         max_waits: int = MAX_WAITS,
         increment: Increment = pg_increment,
         lane: Lane = "sync",
     ) -> None:
-        if any(r < 1 for r in rates.values()):
-            raise ValueError("every rate is at least 1 call per window")
+        # every rate is valid (at least 1 call, a 0-300 s window) or `Rate` raises ValueError
+        normalised = {operation: as_rate(value) for operation, value in rates.items()}
         self._marketplace = marketplace
         self._account = account_id
         self._lane: Lane = lane
-        self._rates = dict(rates)
+        self._rates = normalised
         self._sleep = sleep
         self._clock = clock
         self._max_waits = max_waits
@@ -118,24 +136,28 @@ class PgOutboundLimiter:
         return f"PgOutboundLimiter({self._marketplace!r})"
 
     async def acquire(self, operation: str) -> float:
-        limit = self._rates.get(operation)
-        if limit is None and self._lane == SCAN_LANE:
+        rate = self._rates.get(operation)
+        if rate is None and self._lane == SCAN_LANE:
             raise MarketplaceDisabled(
                 marketplace_failure(
                     self._marketplace, ErrorCode.NOT_IMPLEMENTED, SCAN_LANE_WRITE_MESSAGE
                 )
             )
-        if limit is None:
+        if rate is None:
             raise ValueError("unknown marketplace operation")
         key = bucket_key(self._marketplace, self._account, operation, self._lane)
+        window = rate.per_s
+        budget = min(self._max_waits * window, MAX_WAIT_S)
         waits = 0
+        slept = 0.0
         while True:
             now = self._clock()
-            start = math.floor(now / WINDOW_S) * WINDOW_S
+            start = math.floor(now / window) * window
             count = await self._increment(key, datetime.fromtimestamp(start, UTC))
-            if count <= limit:
+            if count <= rate.calls:
                 return start
-            if waits >= self._max_waits:
+            delay = start + window - now
+            if waits >= self._max_waits or slept + delay > budget + _SLACK_S:
                 raise RateLimited(
                     marketplace_failure(
                         self._marketplace,
@@ -144,4 +166,5 @@ class PgOutboundLimiter:
                     )
                 )
             waits += 1
-            await self._sleep(start + WINDOW_S - now)
+            slept += delay
+            await self._sleep(delay)

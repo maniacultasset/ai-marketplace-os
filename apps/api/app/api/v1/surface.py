@@ -115,6 +115,7 @@ from app.api.v1.schemas.issues import IssueOut, IssuePage
 from app.api.v1.schemas.listing_health import (
     AdoptOut,
     HealthFixAcceptedOut,
+    HealthFixBatchOut,
     HealthFixHistoryOut,
     HealthFixOut,
     HealthFixPage,
@@ -131,10 +132,16 @@ from app.api.v1.schemas.listings import (
     ListingStatusOut,
     ListingVersionPage,
 )
+from app.api.v1.schemas.market import KeywordApplyOut, KeywordsOut
 from app.api.v1.schemas.marketplaces import (
     ConnectOut,
     MarketplaceAccountOut,
     MarketplaceAccountPage,
+)
+from app.api.v1.schemas.monitoring import (
+    MonitoringAlertOut,
+    MonitoringAlertPage,
+    MonitoringTimelinePage,
 )
 from app.api.v1.schemas.photo_links import PhotoLinksRetryOut
 from app.api.v1.schemas.product_delete import ProductBulkDeleteResult
@@ -554,6 +561,10 @@ _501: Final = MappingProxyType({501: (E.NOT_IMPLEMENTED,)})
 # v2-3: a scan request while Listing Health is off for the tenant (501), a daily cap or the AI
 # pause (the admission) and more than 200 targets (422); a foreign target is the body id's 404
 _SCAN_CREATE: Final = MappingProxyType({**_501, **_AI_ADMISSION, 422: (E.BATCH_TOO_LARGE,)})
+# v2-1 Week 2: a catalog import while either switch is off (501), a revoked or needs_reconnect
+# account (409 AUTH_EXPIRED) and the per-account cooldown (429); a Flipkart account is the
+# default 422 VALIDATION_FAILED
+_CATALOG_IMPORT: Final = MappingProxyType({**_501, 409: (E.AUTH_EXPIRED,), 429: (E.RATE_LIMITED,)})
 # v2-5: a fix request (the scan's listing must be in Kuinn, current and free of another fix);
 # 409 NOT_IMPLEMENTED when the installed pipeline has no propose_fix (501 stays the switch-off)
 _FIX_CREATE: Final = MappingProxyType(
@@ -570,6 +581,33 @@ _FIX_CREATE: Final = MappingProxyType(
             E.NOT_IMPLEMENTED,
         ),
     }
+)
+# v2-6: a keyword apply (the V1 edit refusals and an older keyword set), 501 while switched off
+_KEYWORD_APPLY: Final = MappingProxyType(
+    {
+        **_501,
+        409: (
+            E.LISTING_BUSY,
+            E.LISTING_PAUSED,
+            E.LISTING_ARCHIVED,
+            E.INVALID_STATUS_TRANSITION,
+        ),
+    }
+)
+# v2-5 W2-B: Bring into Kuinn (a newer different read 409, the SKU on another product 409; a
+# variation, an inactive account or text Kuinn cannot hold 422; no single mapped category 422)
+_ADOPT: Final = MappingProxyType(
+    {
+        **_501,
+        409: (E.STALE_VERSION, E.SKU_CONFLICT),
+        422: (E.CATEGORY_NOT_MAPPED,),
+    }
+)
+# v2-5 W2-C: bulk "fix selected" (each item answers its own refusal inside the 202; a foreign
+# scan is that item's NOT_FOUND, so no 404): over 200 items 422, the admission 429/503, 409
+# NOT_IMPLEMENTED while the installed pipeline has no propose_fix (the single fix's refusal)
+_FIX_BATCH: Final = MappingProxyType(
+    {**_501, **_AI_ADMISSION, 409: (E.NOT_IMPLEMENTED,), 422: (E.BATCH_TOO_LARGE,)}
 )
 # v2-2: a bulk draft (one live run per tenant, the SI10 admission, 501 while switched off)
 _BULK_DRAFT: Final = MappingProxyType(
@@ -1154,10 +1192,13 @@ _ROWS: Final[tuple[Operation, ...]] = (
               extra_codes=_FIX_CREATE, action=A.LISTING_REGENERATE),
     Operation("listing_health_snapshots_list", "GET", "/listing-health/snapshots", 200,
               ListingSnapshotPage, "listing_health", "Live and imported marketplace listings",
-              "v2-1", query=("limit", "cursor"), extra_codes=_501, action=A.TENANT_READ),
+              "v2-1", query=("marketplace_account_id", "in_kuinn", "suppressed", "limit", "cursor"),
+              extra_codes=_501, action=A.TENANT_READ),
+    # v2-5 W2-B: LISTING_HEALTH_ADOPT_ENABLED and the health switch; 200 when already in Kuinn
     Operation("listing_health_snapshots_adopt", "POST",
               "/listing-health/snapshots/{snapshot_id}/adopt", 201, AdoptOut, "listing_health",
-              "Bring a marketplace listing into Kuinn", "v2-5", idempotency=True, extra_codes=_501, action=A.PRODUCT_IMPORT),
+              "Bring a marketplace listing into Kuinn", "v2-5", path_id="snapshot_id",
+              idempotency=True, extra_codes=_ADOPT, action=A.PRODUCT_IMPORT, also_status=200),
     Operation("listing_health_fixes_get", "GET", "/listing-health/fixes/{fix_id}", 200,
               HealthFixOut, "listing_health", "One fix and its before, after and verify scores",
               "v2-5", path_id="fix_id", extra_codes=_501, action=A.TENANT_READ),
@@ -1173,6 +1214,28 @@ _ROWS: Final[tuple[Operation, ...]] = (
               "/listing-health/listings/{listing_id}/fix-history", 200, HealthFixHistoryOut,
               "listing_health", "A listing's fix history, oldest first", "v2-5",
               path_id="listing_id", extra_codes=_501, action=A.TENANT_READ),
+    # v2-5 W2-C: bulk "fix selected", off whenever the single fix is off
+    Operation("listing_health_fixes_create", "POST", "/listing-health/fixes", 202,
+              HealthFixBatchOut, "listing_health",
+              "Fix many scans at once (a human approves each)", "v2-5", has_body=True,
+              idempotency=True, extra_codes=_FIX_BATCH, action=A.LISTING_REGENERATE),
+    # ---- V2 (v2-4 PR-3): continuous monitoring; 501 while monitoring is off for the caller's
+    # tenant (MONITORING_ENABLED and LISTING_HEALTH_ENABLED); 3.x MINOR, new paths only ----
+    Operation("monitoring_alerts_list", "GET", "/monitoring/alerts", 200, MonitoringAlertPage,
+              "monitoring", "Monitoring alerts, newest first", "v2-4",
+              query=("listing_id", "state", "limit", "cursor"), extra_codes=_501,
+              action=A.TENANT_READ),
+    Operation("monitoring_alerts_get", "GET", "/monitoring/alerts/{alert_id}", 200,
+              MonitoringAlertOut, "monitoring", "One monitoring alert and its lifecycle", "v2-4",
+              path_id="alert_id", extra_codes=_501, action=A.TENANT_READ),
+    # set once, so a repeat is harmless and needs no Idempotency-Key; any member (design Q4)
+    Operation("monitoring_alerts_acknowledge", "POST", "/monitoring/alerts/{alert_id}/acknowledge",
+              200, MonitoringAlertOut, "monitoring", "Acknowledge a monitoring alert", "v2-4",
+              path_id="alert_id", extra_codes=_501, action=A.TENANT_READ),
+    Operation("monitoring_listing_timeline", "GET", "/monitoring/listings/{listing_id}/timeline",
+              200, MonitoringTimelinePage, "monitoring",
+              "A listing's change events, newest first", "v2-4", path_id="listing_id",
+              query=("limit", "cursor"), extra_codes=_501, action=A.TENANT_READ),
     # ---- V2 (v2-2): bulk listing; 501 while the V2 switch is off for the caller's tenant ----
     # B15: one XLSX parse per tenant at a time (429); nothing is stored, so not idempotent
     Operation("imports_sheet_read", "POST", "/imports/sheet-read", 200, SheetRead, "imports",
@@ -1212,6 +1275,20 @@ _ROWS: Final[tuple[Operation, ...]] = (
               "Send a bulk draft run's failed rows again, and only those", "w1-bulk",
               path_id="batch_id", idempotency=True, conflict_code=E.INVALID_STATUS_TRANSITION,
               action=A.LISTING_GENERATE, extra_codes=_BULK_DRAFT),
+    # ---- V2 (v2-6, Week 2): keywords; 501 unless KEYWORDS_ENABLED and LISTING_HEALTH_ENABLED
+    # are both on for the caller's tenant ----
+    Operation("keywords_listing_get", "GET", "/keywords/listings/{listing_id}", 200, KeywordsOut,
+              "keywords", "The listing's latest keyword clusters, their coverage and whether "
+              "they are stale", "v2-6", path_id="listing_id", action=A.TENANT_READ,
+              extra_codes=_501),
+    # an older keyword set or a moved listing is 409 STALE_VERSION; a set of another listing 422.
+    # The apply is a V1 seller edit; a blocking rules or marketplace item on the search terms
+    # refuses it with 422 (design 9 Q6 default, open for Ashish)
+    Operation("keywords_listing_apply", "POST", "/keywords/listings/{listing_id}/apply", 200,
+              KeywordApplyOut, "keywords",
+              "Add chosen keywords to the listing's search terms (a new version that another "
+              "member approves)", "v2-6", path_id="listing_id", has_body=True, idempotency=True,
+              conflict_code=E.STALE_VERSION, action=A.LISTING_EDIT, extra_codes=_KEYWORD_APPLY),
     # W1 audit P0-3: the staff snapshot refresh (platform admins, in the caller's own tenant):
     # one manual scan of the published listing's latest snapshot, which reads the live listing
     # first; not published, paused, archived or no snapshot is 409 INVALID_STATUS_TRANSITION
@@ -1221,6 +1298,13 @@ _ROWS: Final[tuple[Operation, ...]] = (
               "Staff: read a published listing again from the marketplace now", "P0-3",
               path_id="listing_id", idempotency=True, conflict_code=E.INVALID_STATUS_TRANSITION,
               extra_codes=MappingProxyType({**_501, **_AI_ADMISSION}), platform_admin=True),
+    # v2-1 Week 2 (BE-05): import the listings Kuinn did not create; 501 unless both
+    # CATALOG_IMPORT_ENABLED and LISTING_HEALTH_ENABLED are on for the caller's tenant
+    Operation("listing_health_catalog_imports_create", "POST", "/listing-health/catalog-imports",
+              202, JobAccepted, "listing_health",
+              "Read the account's existing Amazon listings into Listing Health", "v2-1",
+              has_body=True, body_ids=("marketplace_account_id",), idempotency=True,
+              extra_codes=_CATALOG_IMPORT, action=A.PRODUCT_IMPORT),
 )  # fmt: skip
 
 OPS: Final[Mapping[str, Operation]] = MappingProxyType({op.op_id: op for op in _ROWS})

@@ -196,3 +196,17 @@ def test_photo_link_jobs_share_one_platform_lock() -> None:
     assert policy.lock_for(JobKind.IMAGE_COMPLIANCE, "photo_links", two) == "photo_link"
     assert policy.lock_for(JobKind.IMAGE_COMPLIANCE, "photo_links", None) == "photo_link"
     assert policy.lock_for(JobKind.LISTING_GENERATE, "photo_links", one) is None
+
+
+# ---- v2-1 T22 (D9): every catalog import shares one platform-wide lock ----
+
+
+@pytest.mark.parametrize("tenant", [None, "t1", "t2"])
+def test_catalog_imports_share_one_platform_lock(tenant: str | None) -> None:
+    assert policy.lock_for(JobKind.BULK_IMPORT, "catalog_import", tenant) == "catalog_import"
+
+
+@pytest.mark.parametrize("entity", [None, "import", "import_draft", "competitor_refresh"])
+def test_every_other_bulk_import_stays_unlocked(entity: str | None) -> None:
+    """Guard: a spreadsheet import or a bulk draft never waits on a catalog import."""
+    assert policy.lock_for(JobKind.BULK_IMPORT, entity, "t1") is None

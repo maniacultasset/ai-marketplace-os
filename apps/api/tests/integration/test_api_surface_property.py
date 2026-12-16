@@ -130,6 +130,14 @@ def surface(
     monkeypatch.setenv("SHEET_PHOTOS_ENABLED", "true")
     # v2-0: Listing Health is on, so the fixture scan read answers instead of the switched-off 501
     monkeypatch.setenv("LISTING_HEALTH_ENABLED", "on")
+    # v2-4 PR-3: monitoring is on too, so the monitoring ops answer instead of the switched-off 501
+    monkeypatch.setenv("MONITORING_ENABLED", "on")
+    # v2-6: keywords are on too, so the keyword ops answer instead of the switched-off 501
+    monkeypatch.setenv("KEYWORDS_ENABLED", "on")
+    # v2-5 W2-B: Bring into Kuinn is on too, so the adopt answers instead of the switched-off 501
+    monkeypatch.setenv("LISTING_HEALTH_ADOPT_ENABLED", "on")
+    # v2-1 W2-C2: the catalog import is on too, so its create answers instead of the switched-off 501
+    monkeypatch.setenv("CATALOG_IMPORT_ENABLED", "on")
     monkeypatch.chdir(tmp_path)
     get_settings.cache_clear()
     get_sessionmaker.cache_clear()

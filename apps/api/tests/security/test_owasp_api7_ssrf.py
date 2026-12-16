@@ -41,6 +41,14 @@ OUTBOUND_CLIENTS = {
     # (core/public_address.py), connected by the vetted address, each of at most 3 redirects
     # checked again, follow_redirects=False (tests/unit/test_photo_fetch.py)
     "adapters/photo_fetch/fetcher.py": ("adapters/photo_fetch/fetcher.py", "is_public_address"),
+    # v2-1 T7: the catalog import's report document, the pre-signed link getReportDocument names:
+    # https on 443, a host under .amazonaws.com (`REPORT_LINK_POLICY`), every resolved address
+    # public, connected by the checked address, follow_redirects=False and trust_env=False
+    # (adapters/amazon/reports.py `_request`; tests/unit/test_amazon_reports.py)
+    "adapters/amazon/adapter.py": (
+        "adapters/amazon/reports.py",
+        "check_link(url, REPORT_LINK_POLICY)",
+    ),
 }
 CLIENT_CTORS = {"Client", "AsyncClient", "AsyncOpenAI"}
 MODULE_CALLS = {"get", "post", "put", "patch", "delete", "request", "stream", "head", "options"}

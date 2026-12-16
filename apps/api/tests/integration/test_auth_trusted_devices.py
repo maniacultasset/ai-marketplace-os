@@ -748,6 +748,52 @@ async def test_sign_out_all_keeps_this_session_only(
     assert again["status"] == "mfa_required"
 
 
+def _revoked_reasons(conn: Conn, refresh_token: str) -> tuple[Any, ...] | None:
+    digest = hashlib.sha256(refresh_token.encode()).digest()
+    return conn.execute(
+        "SELECT revoked_reason FROM refresh_tokens WHERE token_hash = %s", [digest]
+    ).fetchone()
+
+
+async def test_sign_out_all_with_mfa_off_keeps_this_session_only(
+    api: httpx.AsyncClient, world: World, auth_db: Conn
+) -> None:
+    """MFA off: the tokens carry no `sid`, so the caller's family is found through the access
+    token's `jti` (its refresh row): the other session ends, this one still rotates."""
+    first = (await _login(api, auth_db, EMAIL)).json()
+    second = (await _login(api, auth_db, EMAIL)).json()
+    assert "sid" not in _claims(second["access_token"])
+    done = await api.post(SIGN_OUT_ALL, headers=bearer(second["access_token"]))
+    assert done.status_code == 204, done.text
+    assert _revoked_reasons(auth_db, first["refresh_token"]) == ("sign_out_all",)
+    assert _revoked_reasons(auth_db, second["refresh_token"]) == (None,)
+    assert (
+        await api.post(REFRESH, json={"refresh_token": first["refresh_token"]})
+    ).status_code == 401
+    kept = await api.post(REFRESH, json={"refresh_token": second["refresh_token"]})
+    assert kept.status_code == 200, kept.text
+    # only the ended session's refresh counts as a reuse, never the kept one
+    assert len(audit_rows(auth_db, "auth.refresh_reuse_detected")) == 1
+
+
+async def test_sign_out_all_with_mfa_off_keeps_a_rotated_session(
+    api: httpx.AsyncClient, world: World, auth_db: Conn
+) -> None:
+    """An access token outlives the refresh row it was minted with: after a rotation the old
+    access token still names its family, whose newest token keeps rotating."""
+    other = (await _login(api, auth_db, EMAIL)).json()
+    mine = (await _login(api, auth_db, EMAIL)).json()
+    rotated = await api.post(REFRESH, json={"refresh_token": mine["refresh_token"]})
+    assert rotated.status_code == 200, rotated.text
+    done = await api.post(SIGN_OUT_ALL, headers=bearer(mine["access_token"]))
+    assert done.status_code == 204, done.text
+    assert (
+        await api.post(REFRESH, json={"refresh_token": other["refresh_token"]})
+    ).status_code == 401
+    kept = await api.post(REFRESH, json={"refresh_token": rotated.json()["refresh_token"]})
+    assert kept.status_code == 200, kept.text
+
+
 def _age_sessions(conn: Conn, days: float) -> None:
     """Move every live session's code and trusted sign-in times `days` into the past (the
     clock moving on)."""

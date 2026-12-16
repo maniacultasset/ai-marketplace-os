@@ -112,13 +112,15 @@ MFA_ROUTES = (
 )
 
 
-SNAPSHOT_STUB_OPS = ("listing_health_snapshots_list", "listing_health_snapshots_adopt")
+# the adopt answers its switch-off 501 (LISTING_HEALTH_ADOPT_ENABLED stays off, as in prod)
+SNAPSHOT_STUB_OPS = ("listing_health_snapshots_adopt",)
 
 
 def test_fuzz_config_accepts_only_the_documented_501s(repo_root: Path, v1_app: FastAPI) -> None:
     """G4 (10 Nov nightly): with MFA_ENFORCEMENT=off the eight MFA routes answer their documented
-    501 NOT_IMPLEMENTED. 9 Dec nightly: with Listing Health on, the snapshot list and adopt still
-    answer theirs (not built yet). The config accepts that 501 on exactly those operations, never
+    501 NOT_IMPLEMENTED. 9 Dec nightly: with Listing Health on, the snapshot adopt still answers
+    its own (v2-5 W2-B built it behind LISTING_HEALTH_ADOPT_ENABLED, off in prod and so in the
+    fuzz stack; the snapshot list is built since v2-1 Week 2). The config accepts that 501 on exactly those operations, never
     on `batches_get` or any other op, and never a 500. Matched per operation (method, path and
     operation id) against the served OpenAPI, the same filters Schemathesis applies, so a new
     method on a listed path fails here instead of being accepted silently."""

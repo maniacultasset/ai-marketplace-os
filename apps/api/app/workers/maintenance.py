@@ -15,6 +15,10 @@ in this order, each in its own transactions:
    queue's own entries are the worker's (no queue app here).
 4. `purge_disconnected_accounts`: every marketplace account revoked or disconnected for 20 days,
    as `migrator` (ALEMBIC_DATABASE_URL).
+5. `prune_listing_health` (readiness Q7): the listing-health growth tables (keyword sets, scans
+   with their results and issues, snapshots) past their retention windows, as `migrator`, after
+   the DPP purge so that deadline never waits on it. Off unless `LISTING_HEALTH_PRUNE_ENABLED` is
+   true (`deploy.sh` forwards it to this job): off, the step logs a skip and touches nothing.
 
 Every step is idempotent, so a second run the same day, or a run beside a worker, deletes nothing
 twice. A failing step is logged and the next one still runs; the exit code is 1 when any step
@@ -47,6 +51,7 @@ STEPS: Final[tuple[tuple[str, Step], ...]] = (
     ("login_flows", periodic.prune_login_flows),
     ("retention", periodic.retention_daily),
     ("account_purge", periodic.purge_disconnected_accounts),
+    ("listing_health_prune", periodic.prune_listing_health),
 )
 
 

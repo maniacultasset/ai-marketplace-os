@@ -28,6 +28,8 @@ MAX_CURSOR_LENGTH: Final = 512
 _CURSOR_ALPHABET: Final = re.compile(r"[A-Za-z0-9_-]+")
 _CURSOR_KEYS: Final = frozenset({"t", "id"})
 _TAGGED_KEYS: Final = frozenset({"o", "t", "id"})
+_SKU_KEYS: Final = frozenset({"o", "a", "s"})
+_SKU_TAG: Final = "sku"
 _TAG: Final = re.compile(r"[a-z_]{1,16}")
 
 
@@ -81,6 +83,27 @@ def decode_tagged_cursor(cursor: str, tag: str) -> tuple[datetime, uuid.UUID]:
     if value.get("o") != tag:
         _bad_cursor()
     return _keyset(value)
+
+
+def encode_sku_cursor(account_id: uuid.UUID, seller_sku: str) -> str:
+    """v2-1 T28: the keyset `(marketplace_account_id, seller_sku)` of a list ordered by account
+    then SKU (the snapshot list), tagged so a time-ordered cursor is refused by it."""
+    raw = json.dumps({"o": _SKU_TAG, "a": str(account_id), "s": seller_sku}, separators=(",", ":"))
+    return base64.urlsafe_b64encode(raw.encode("ascii")).decode("ascii").rstrip("=")
+
+
+def decode_sku_cursor(cursor: str) -> tuple[uuid.UUID, str]:
+    """The keyset of a cursor made by `encode_sku_cursor`; 422 for any other."""
+    value = _decode_json(cursor, _SKU_KEYS)
+    account, sku = value["a"], value["s"]
+    if value.get("o") != _SKU_TAG or not isinstance(account, str) or not isinstance(sku, str):
+        _bad_cursor()
+    if not sku:
+        _bad_cursor()
+    try:
+        return uuid.UUID(account), sku
+    except ValueError:
+        _bad_cursor()
 
 
 def _decode_json(cursor: str, keys: frozenset[str]) -> dict[str, object]:

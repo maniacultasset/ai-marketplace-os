@@ -121,6 +121,7 @@ class _Stored:
         self.fetched_at = NOW
         self.content = {"title": "K"}
         self.attributes: dict[str, Any] = {"color": []}
+        self.listing_id: UUID | None = None
 
 
 async def test_latest_for_skus_is_one_scoped_distinct_on_query() -> None:
@@ -151,6 +152,50 @@ async def test_latest_for_skus_with_no_skus_reads_nothing() -> None:
     repo = ListingSnapshotRepository(session, TENANT)  # type: ignore[arg-type]
     assert await repo.latest_for_skus(ACCOUNT, [], price_of=lambda o: None) == {}
     assert session.executed == []
+
+
+# ---- the snapshot list (T28's `list_latest`) ----
+
+
+class _Mapped:
+    def mappings(self) -> _Mapped:
+        return self
+
+    def all(self) -> list[Any]:
+        return []
+
+
+class _MappedSession(_Session):
+    async def execute(self, stmt: Any) -> Any:
+        self.executed.append(stmt)
+        return _Mapped()
+
+
+async def test_list_latest_scopes_the_tenant_then_filters_the_latest_row() -> None:
+    """The tenant and the account narrow the inner DISTINCT ON (the latest row of each account and
+    SKU); `in_kuinn`, `suppressed` and the keyset apply to that latest row only, outside it."""
+    session = _MappedSession()
+    repo = ListingSnapshotRepository(session, TENANT)  # type: ignore[arg-type]
+    out = await repo.list_latest(
+        account_id=ACCOUNT,
+        in_kuinn=True,
+        suppressed=True,
+        after=(ACCOUNT, "SKU-1"),
+        limit=50,
+        price_of=lambda _m, _o: None,
+    )
+    assert out == ([], False)
+    (stmt,) = session.executed
+    inner, outer = _sql(stmt).split(") AS anon_1", 1)
+    assert (
+        "DISTINCT ON (listing_snapshots.marketplace_account_id, listing_snapshots.seller_sku)"
+        in inner
+    )
+    assert "listing_snapshots.tenant_id = " in inner
+    assert "listing_snapshots.marketplace_account_id = " in inner
+    for late in ("listing_id IS NOT NULL", "suppressed IS true", "seller_sku) > ("):
+        assert late in outer and late not in inner, late
+    assert outer.rstrip().endswith("LIMIT %(param_3)s")
 
 
 # ---- the listing ids by SKU, the live job on an entity, the entity lock ----

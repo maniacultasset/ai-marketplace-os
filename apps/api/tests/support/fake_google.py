@@ -15,8 +15,9 @@ serves it for the e2e run; tests mount `build_fake_google(cfg)` in process over 
   nonce and the identity.
 - `POST /token` (form): `grant_type=authorization_code`, the client id and secret, the code, the
   redirect URI and the PKCE verifier; the code works once. Answers an RS256 ID token signed with
-  an in-memory key (`kid` `fake-1`), plus an access token holding the canary `CANARYzq9`, which
-  the API never keeps. `invalid_grant` for a bad, used or mismatched code or verifier.
+  an in-memory key (`kid` `fake-<random>`, one per process: `KID`), plus an access token holding
+  the canary `CANARYzq9`, which the API never keeps. `invalid_grant` for a bad, used or
+  mismatched code or verifier.
 - `GET /certs`: the JWKS.
 - `mint(claims)` signs any claims with the fake key (the verifier tests use it).
 """
@@ -40,7 +41,11 @@ from starlette.requests import Request
 from starlette.responses import JSONResponse, RedirectResponse, Response
 from starlette.routing import Route
 
-KID: Final = "fake-1"
+# One signing key per process (`signing_key`), so one kid per process too: a restarted fake is a
+# key rotation, as Google does it (a new key always has a new kid). With a fixed kid, an API that
+# outlives the fake (the second pass of `make e2e-fresh`) would keep the old key under the same
+# kid, refuse every new ID token's signature and never refetch (it refetches on an unknown kid).
+KID: Final = f"fake-{secrets.token_hex(8)}"
 CANARY: Final = "CANARYzq9"
 DEFAULT_EMAIL: Final = "asha.rao@gmail.com"
 AUTHORIZE_PARAMS: Final = frozenset(

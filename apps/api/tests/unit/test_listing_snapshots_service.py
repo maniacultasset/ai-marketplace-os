@@ -179,6 +179,20 @@ def test_no_prior_row_inserts() -> None:
     assert svc.should_insert(snap(), None, NOW) is True
 
 
+def test_a_newly_named_kuinn_listing_inserts_an_unchanged_young_read() -> None:
+    """v2-5 W2-B (CR6): a SKU just brought into Kuinn gets a row naming its listing at once,
+    even though its content, statuses and price are unchanged and the latest row is young."""
+    new, listing = snap(), uuid.uuid4()
+    young = latest(new, age=timedelta(minutes=5))
+    assert svc.should_insert(new, young, NOW) is False
+    assert svc.should_insert(new, young, NOW, listing_id=listing) is True
+    assert svc.should_insert(new, latest(new, listing_id=listing), NOW, listing_id=listing) is (
+        False
+    )
+    # a read that names no listing never inserts on that alone (an unlinked read is not news)
+    assert svc.should_insert(new, latest(new, listing_id=listing), NOW, listing_id=None) is False
+
+
 def test_unchanged_within_24h_skips_and_after_24h_inserts() -> None:
     new = snap()
     assert svc.should_insert(new, latest(new, age=timedelta(hours=23, minutes=59)), NOW) is False
@@ -335,7 +349,8 @@ async def _record(
 
 async def test_record_inserts_new_and_skips_unchanged() -> None:
     same = snap("SKU-SAME")
-    repo = FakeSnapshots(prior={"SKU-SAME": latest(same)})
+    # the prior row already names the listing (CR6: a newly named listing would insert)
+    repo = FakeSnapshots(prior={"SKU-SAME": latest(same, listing_id=LISTING)})
     uow = FakeUow(repo)
     counts = await _record(uow, [(snap("SKU-NEW"), LISTING), (same, LISTING)])
     assert counts == svc.RecordCounts(inserted=1, skipped=1, failed=0)

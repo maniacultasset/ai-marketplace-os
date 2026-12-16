@@ -476,3 +476,40 @@ def test_purge_closure_covers_long_chains_and_every_fix_scan_column(db: Conn) ->
     for listing in (fl.listing_id, kept2, kept3):
         assert _count(db, "SELECT count(*) FROM listings WHERE id = %s", listing) == 1
     assert _count(db, "SELECT count(*) FROM listings WHERE id = %s", doomed) == 0
+
+
+def test_purge_takes_the_account_keyword_sets(db: Conn) -> None:
+    """0047 (V2 Week 2): the account's keyword sets (of its listings, of a scan chained after one
+    of its scans, or naming one of its snapshots) go, counted, before the scans, snapshots,
+    versions, listings and the account they reference; another account's set stays. (Against
+    0046's body the sets' NO ACTION keys refuse the purge.)"""
+    from .integrity_support import flow
+
+    fl = flow(db)
+    t = fl.tenant_id
+    other = f.marketplace_account(db, t, marketplace="flipkart", connected_by_user_id=fl.owner)
+    kept_listing = f.listing(db, t, marketplace="flipkart", marketplace_account_id=other)
+    kept_version = f.version(db, t, kept_listing)
+    kept_set = f.listing_keyword_set(db, t, kept_listing, kept_version)
+
+    f.listing_keyword_set(db, t, fl.listing_id, fl.v1)
+    # a kept listing's set on a scan chained after one of the account's snapshot scans, and a
+    # kept listing's set naming one of the account's snapshots
+    snapshot = f.listing_snapshot(db, t, fl.account_id)
+    snapshot_scan = f.health_scan(db, t, snapshot_id=snapshot)
+    chained = f.health_scan(
+        db, t, listing_id=kept_listing, listing_version_id=kept_version,
+        previous_scan_id=snapshot_scan,
+    )  # fmt: skip
+    f.listing_keyword_set(db, t, kept_listing, kept_version, scan_id=chained)
+    f.listing_keyword_set(db, t, kept_listing, kept_version, snapshot_id=snapshot)
+    with as_migrator(db):
+        result = db.execute(FORCE, (t, fl.account_id)).fetchone()
+        db.execute("SET CONSTRAINTS ALL IMMEDIATE")
+    assert result is not None
+    assert result[0]["row_counts"]["listing_keyword_sets"] == 3
+    assert {
+        row[0]
+        for row in db.execute("SELECT id FROM listing_keyword_sets WHERE tenant_id = %s", (t,))
+    } == {kept_set}
+    assert _count(db, "SELECT count(*) FROM listings WHERE id = %s", kept_listing) == 1

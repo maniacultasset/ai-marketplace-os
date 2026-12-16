@@ -25,10 +25,12 @@ from app.api.v1.routers import (
     invites,
     issues,
     jobs,
+    keywords,
     listing_health,
     listings,
     marketplaces,
     members,
+    monitoring,
     photo_links,
     product_delete,
     products,
@@ -73,6 +75,8 @@ for module in (
     inbox_groups,
     photo_links,
     listing_health,
+    monitoring,
     batches,
+    keywords,
 ):
     router.include_router(module.router)

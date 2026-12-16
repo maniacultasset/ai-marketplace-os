@@ -13,6 +13,8 @@ from decimal import Decimal
 from types import MappingProxyType
 from typing import Final
 
+from app.adapters.rates import Rate
+
 API_VERSION: Final = "2021-08-01"
 ITEMS_PATH: Final = f"/listings/{API_VERSION}/items"
 LANGUAGE_TAG: Final = "en_IN"
@@ -172,8 +174,32 @@ VARIATION_ATTRIBUTES: Final = (THEME_ATTRIBUTE, PARENTAGE_ATTRIBUTE, RELATIONSHI
 # SI13 (CP-D15): `catalog_search` (Catalog Items 2022-04-01 searchCatalogItems; Amazon publishes
 # 2 req/s) and `restrictions_get` (Listings Restrictions 2021-08-01 getListingsRestrictions; Amazon
 # publishes 5 req/s) start at 1/s per account, the read-only pre-check inside the dry-run job.
-OPERATIONS: Final = ("put", "patch", "get", "put_preview", "catalog_search", "restrictions_get")
-RATES: Final[Mapping[str, int]] = MappingProxyType(
+#
+# v2-1 T3 (AC5, AC9; D15; SP-API-FACTS §2.2-2.3): the read operations of the catalog import, the
+# listing searches and the keyword search. Each starts at or below Amazon's published rate:
+# - `listings_search`: searchListingsItems (Listings Items 2021-08-01), Amazon publishes 5 req/s
+#   burst 5; 1/s per account.
+# - `report_create`: createReport (Reports 2021-06-30), Amazon publishes 0.0167 req/s burst 15;
+#   exactly 1 call per 60 s per account.
+# - `report_get`: getReport, Amazon publishes 2 req/s burst 15; 1/s per account.
+# - `report_document_get`: getReportDocument, Amazon publishes 0.0167 req/s burst 15; exactly 1
+#   call per 60 s per account.
+# - `catalog_keyword_search`: searchCatalogItems by keywords (Catalog Items 2022-04-01), Amazon
+#   publishes 2 req/s burst 2; 1/s per account, its own bucket beside the barcode search.
+OPERATIONS: Final = (
+    "put",
+    "patch",
+    "get",
+    "put_preview",
+    "catalog_search",
+    "restrictions_get",
+    "listings_search",
+    "report_create",
+    "report_get",
+    "report_document_get",
+    "catalog_keyword_search",
+)
+RATES: Final[Mapping[str, int | Rate]] = MappingProxyType(
     {
         "put": 1,
         "patch": 1,
@@ -181,11 +207,51 @@ RATES: Final[Mapping[str, int]] = MappingProxyType(
         "put_preview": 1,
         "catalog_search": 1,
         "restrictions_get": 1,
+        "listings_search": 1,
+        "report_create": Rate(1, 60),
+        "report_get": 1,
+        "report_document_get": Rate(1, 60),
+        "catalog_keyword_search": 1,
     }
 )
 # v2-1 (D3): the listing snapshot read is the V1 item GET plus `offers` (getListingsItem
 # `includedData`); only a sync the worker asks for a snapshot sends it, on the same `get` op.
 LISTINGS_INCLUDED_SNAPSHOT: Final = "summaries,attributes,issues,offers"
+# v2-1 T3: searchListingsItems by SKU (the seller in the path, at most 20 SKUs a call, one page of
+# 20; the reply carries attributes and offers, so it gets its own 4 MiB body cap)
+LISTINGS_SEARCH_PATH: Final = f"{ITEMS_PATH}/{{sellerId}}"
+LISTINGS_SEARCH_PAGE_SIZE: Final = 20
+LISTINGS_SEARCH_MAX_IDENTIFIERS: Final = 20
+LISTINGS_SEARCH_MAX_PAGES: Final = 2
+LISTINGS_SEARCH_MAX_BODY: Final = 4 * 1024 * 1024
+# v2-1 T3: the Reports API 2021-06-30 (the merchant-listings export of the catalog import)
+REPORTS_API_VERSION: Final = "2021-06-30"
+REPORTS_PATH: Final = f"/reports/{REPORTS_API_VERSION}/reports"
+REPORT_DOCUMENTS_PATH: Final = f"/reports/{REPORTS_API_VERSION}/documents"
+MERCHANT_LISTINGS_REPORT: Final = "GET_MERCHANT_LISTINGS_ALL_DATA"
+ALLOWED_REPORT_TYPES: Final = frozenset({MERCHANT_LISTINGS_REPORT})
+# v2-1 T5 (AC2; PLAN D2 (b), VD 33(c)): the publish kill switch's POST allow-list. While
+# AMAZON_PUBLISH_ENABLED is false only a GET or one of these exact (operation, method, path
+# template) triples, built by the client's single POST-read builder, may be sent. It holds ONLY
+# createReport, whose body the client pins to `ALLOWED_REPORT_TYPES` (switch on or off). Any
+# other POST read (pricing, fees) needs its own owner OK and its own entry.
+POST_READ_ROUTES: Final[frozenset[tuple[str, str, str]]] = frozenset(
+    {("report_create", "POST", REPORTS_PATH)}
+)
+REPORT_MAX_WIRE: Final = 32 * 1024 * 1024
+REPORT_MAX_DECODED: Final = 64 * 1024 * 1024
+REPORT_POLL_S: Final = 15
+REPORT_WAIT_S: Final = 600
+# v2-1 T3: the catalog import's bounds (NAMES; PLAN B9 cost bounds)
+MAX_CATALOG_SKUS: Final = 10_000
+MAX_SINGLE_GETS: Final = 200
+MAX_EXTRA_SEARCH_CALLS: Final = 200
+CATALOG_IMPORT_BUDGET_S: Final = 2_400
+CATALOG_IMPORT_COOLDOWN_S: Final = 86_400
+# v2-1 T11: searchCatalogItems by keywords (v2-6 market data)
+CATALOG_KEYWORD_INCLUDED: Final = "summaries,classifications,salesRanks,attributes"
+CATALOG_MAX_KEYWORDS: Final = 20
+CATALOG_MAX_CLASSIFICATIONS: Final = 20
 CATALOG_API_VERSION: Final = "2022-04-01"
 CATALOG_PATH: Final = f"/catalog/{CATALOG_API_VERSION}/items"
 RESTRICTIONS_PATH: Final = f"/listings/{API_VERSION}/restrictions"

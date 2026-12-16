@@ -53,6 +53,7 @@ from app.core.errors import ConflictError, InputError, NotFoundError
 from app.core.rbac import Principal
 from app.repositories.analytics import _budget_error
 from app.repositories.inbox_groups import ListingRef, ProductFactsRow
+from app.repositories.listing_issues import INERT_ISSUE_SOURCES
 from app.repositories.uow import TenantUnitOfWork, repositories_on, tenant_uow
 from app.services import inbox_groups_model as model
 from app.services.product_facts import fact_stamp
@@ -208,7 +209,8 @@ def _issue_members(issues: Sequence[Any]) -> list[model.Member]:
                 item_kind="issue",
                 scope="per_item",
                 at=issue.created_at,
-                blocking=issue.severity == "error",
+                # an inert row (`health`, `monitor`) is advisory, never blocking (AC11, v2-4 D8)
+                blocking=issue.severity == "error" and issue.source not in INERT_ISSUE_SOURCES,
                 item_id=issue.id,
                 field=model.field_family(issue.field_path),
                 error_code=issue.error_code,

@@ -173,6 +173,13 @@ class ListingSnapshot(TenantScoped, Base):
         Index(
             conv("ix_listing_snapshots_listing"), "tenant_id", "listing_id", text("fetched_at DESC")
         ),
+        # 0047 (built CONCURRENTLY): the monitor's daily event window per account (created_at)
+        Index(
+            conv("ix_listing_snapshots_account_created"),
+            "tenant_id",
+            "marketplace_account_id",
+            "created_at",
+        ),
         Index(conv("ix_listing_snapshots_digest"), "tenant_id", "content_digest"),
     )
 
