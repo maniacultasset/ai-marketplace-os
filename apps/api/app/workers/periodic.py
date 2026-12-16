@@ -434,8 +434,9 @@ async def prune_login_flows() -> int:
 # mails the requests created in [slot - 6 min, slot - 1 min): the windows meet end to end, so a
 # request falls in exactly one slot and is mailed at most once, with no "notified" state. The
 # minute of lag covers a sign-up's transaction (argon2 and up to a 5 s lock wait), whose
-# `created_at` is its start time. A slot the worker never runs (down over procrastinate's 10
-# minute catch-up) mails nothing: best effort, and the admin queue still lists the request.
+# `created_at` is its start time. Best effort: a worker that starts again catches up only the
+# latest missed slot, and only within 10 minutes (procrastinate's periodic deferrer), so a slot
+# no worker ran mails nothing; the admin queue still lists the request.
 SIGNUP_DIGEST_EVERY: Final = timedelta(minutes=5)
 SIGNUP_DIGEST_LAG: Final = timedelta(minutes=1)
 

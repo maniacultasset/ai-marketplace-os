@@ -179,3 +179,20 @@ def test_sender_from_settings_needs_switch_and_key(monkeypatch: pytest.MonkeyPat
         == settings(email_from="").email_from
         == ("Kuinn <no-reply@notify.kuinn.in>")
     )
+
+
+async def test_email_total_time_is_capped(log_lines: Any, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The cap is on the whole send, not per phase: a slow answer ends at TIMEOUT_S."""
+    import asyncio
+
+    from app.core import email
+
+    async def slow(request: httpx.Request) -> httpx.Response:
+        await asyncio.sleep(5)
+        return httpx.Response(200)
+
+    monkeypatch.setattr(email, "TIMEOUT_S", 0.05)
+    capture = log_lines()
+    assert await _sender(slow).send(_message()) is False
+    [line] = [x for x in capture.lines() if x["message"] == "email.failed"]
+    assert line["error_class"] == "TimeoutError"

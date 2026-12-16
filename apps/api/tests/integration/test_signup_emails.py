@@ -256,3 +256,31 @@ async def test_digest_off_reads_and_sends_nothing(
     slot = int(time.time()) + 120
     assert await signup_admin_digest(slot, transport=box.transport()) == 0
     assert box.requests == []
+
+
+async def test_digest_covers_a_google_sign_up(
+    gapi: httpx.AsyncClient, gw: Any, digest_on: None
+) -> None:
+    """The Google sign-up writes the same pending row, so the same slot names it."""
+    from app.workers.periodic import signup_admin_digest
+
+    from .google_support import SIGNUP_GOOGLE, GoogleBrowser
+
+    start = int(time.time()) - 1
+    browser = GoogleBrowser(gapi, gw)
+    done = (await browser.sign_in(**{"as": "asha.rao@gmail.com"})).json()
+    assert done["outcome"] == "needs_details", done
+    response = await gapi.post(
+        SIGNUP_GOOGLE,
+        json={
+            "details_handle": done["details"]["details_handle"],
+            "binding": browser.secret,
+            "brand_name": "Asha Botanicals",
+            "owner_name": "Asha Rao",
+        },
+    )
+    assert response.status_code == 202, response.text
+    box = Outbox()
+    assert await signup_admin_digest(start + 300, transport=box.transport()) == 1
+    [body] = box.bodies()
+    assert "Asha Botanicals" in body["text"] and "asha.rao@gmail.com" not in body["text"]

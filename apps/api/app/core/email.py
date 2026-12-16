@@ -3,8 +3,8 @@
 `EmailSender(api_key, sender=..., reply_to=..., transport=None).send(message)`: one POST of
 `{from, to, reply_to, subject, html, text}` to `https://api.resend.com/emails` with the key as a
 Bearer token and the message's `idempotency_key` as the `Idempotency-Key` header (Resend keeps a
-key for 24 hours, so a retried send of the same transition is one mail). 5 s timeout, one attempt,
-no redirects, no proxy from the environment. No key: nothing is sent. A base URL that is not
+key for 24 hours, so a retried send of the same transition is one mail). 5 s in all (connect,
+write and read together), one attempt, no redirects, no proxy from the environment. No key: nothing is sent. A base URL that is not
 `https` is refused (`email.refused`, nothing sent). A transport error or a non-2xx answer logs
 `email.failed` with the status or the exception class and is never raised. The key is a secret:
 `repr()` hides it and no log line names it, and no log line carries a recipient, a subject or a
@@ -16,6 +16,7 @@ body either (only the kind and the reference the caller gives, such as a request
 
 from __future__ import annotations
 
+import asyncio
 from collections.abc import Sequence
 from dataclasses import dataclass
 from typing import Final
@@ -87,12 +88,15 @@ class EmailSender:
         if self._reply_to is not None:
             body["reply_to"] = self._reply_to
         try:
-            async with httpx.AsyncClient(
-                transport=self._transport,
-                timeout=TIMEOUT_S,
-                follow_redirects=False,
-                trust_env=False,
-            ) as client:
+            async with (
+                asyncio.timeout(TIMEOUT_S),
+                httpx.AsyncClient(
+                    transport=self._transport,
+                    timeout=TIMEOUT_S,
+                    follow_redirects=False,
+                    trust_env=False,
+                ) as client,
+            ):
                 response = await client.post(
                     f"{self._base_url}/emails",
                     json=body,

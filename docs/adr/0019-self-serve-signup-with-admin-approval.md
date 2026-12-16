@@ -202,7 +202,7 @@ about a new sign-up. Owner decision: Resend, sender `Kuinn <no-reply@notify.kuin
   link to `/signup/status`) and rejected (the reason). They go only for a real transition, after
   the decision's transaction has committed: approve, reject and ask return the stored row of a
   repeat inside the transaction, so a repeat sends nothing. The send is awaited on the admin's
-  request, because Cloud Run does not promise CPU to work left running after the answer; a
+  request (5 s in all at most), because Cloud Run does not promise CPU to work left running after the answer; a
   failed render or send is logged and the decision stands. Key `signup-<kind>-<request id>`. The
   question mail never carries a status handle: minting one would replace the applicant's live
   handle, and a handle in a mail would be a bearer token for the request.
@@ -217,8 +217,9 @@ about a new sign-up. Owner decision: Resend, sender `Kuinn <no-reply@notify.kuin
   at most once and nothing is stored; the minute of lag covers a sign-up's own transaction,
   whose `created_at` is its start. It covers the Google sign-up too (it writes the same rows),
   never names a re-submission (no new row) and at most one mail goes per 5 minutes whatever
-  the traffic. Best effort: a slot the worker misses beyond procrastinate's 10-minute catch-up
-  mails nothing, and the admin queue still lists the request. The mail names brands only, never
+  the traffic. Best effort: a worker that starts again catches up only the latest missed slot,
+  and only within 10 minutes (procrastinate's periodic deferrer), so a slot no worker ran mails
+  nothing; the admin queue still lists the request. The mail names brands only, never
   the applicant's email, phone or anything about their password.
 - **Deploy.** `RESEND_API_KEY` lives only in Secret Manager. With `EMAIL_ENABLED=true`, `setup`
   asks for it, the api mounts it, the worker mounts it while `EMAIL_ADMIN_NOTIFY_TO` is set, and
