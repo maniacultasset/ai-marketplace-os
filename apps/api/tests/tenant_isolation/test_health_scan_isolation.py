@@ -62,7 +62,7 @@ async def test_iso_scan_reads_never_cross_tenants(
         assert await uow.health_scans.count_live() == 0
         assert await uow.health_scans.page(listing_id=a.listing_id, limit=10) == ([], False)
         assert await uow.health_scans.page(snapshot_id=rows["snapshot"], limit=10) == ([], False)
-        assert await uow.health_scans.reusable(rows["digest"], 1, since) is None
+        assert await uow.health_scans.reusable(rows["digest"], 1, "health-1.0", since) is None
         assert await uow.health_check_results.for_scan(rows["scan"]) == []
         assert await uow.health_issues.for_scan(rows["scan"]) == []
         assert await uow.listing_snapshots.latest_for_listings([a.listing_id]) == {}

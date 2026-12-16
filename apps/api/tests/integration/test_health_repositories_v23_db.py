@@ -146,7 +146,7 @@ async def test_get_view_queued_written_and_failed_without_row(jobs_db: JobWorld)
         assert await uow.health_scans.get_view(done) is None
 
 
-async def test_reusable_needs_digest_version_recency_and_success(jobs_db: JobWorld) -> None:
+async def test_reusable_needs_digest_versions_recency_and_success(jobs_db: JobWorld) -> None:
     tenant, account, _listing, _version = _draft(jobs_db)
     snapshot = f.listing_snapshot(jobs_db.conn, tenant, account)
     digest = bytes(range(32))
@@ -168,14 +168,16 @@ async def test_reusable_needs_digest_version_recency_and_success(jobs_db: JobWor
     )
     since = datetime.now(UTC) - timedelta(hours=24)
     async with tenant_uow(tenant) as uow:
-        found = await uow.health_scans.reusable(digest, 3, since)
+        found = await uow.health_scans.reusable(digest, 3, "stub-1", since)
         assert found is not None and found.id == ok
-        assert await uow.health_scans.reusable(digest, 4, since) is None
-        assert await uow.health_scans.reusable(bytes(32), 3, since) is None
+        assert await uow.health_scans.reusable(digest, 4, "stub-1", since) is None
+        assert await uow.health_scans.reusable(bytes(32), 3, "stub-1", since) is None
+        # another engine's score is never reused (engine 0.11.0 pin safeguard)
+        assert await uow.health_scans.reusable(digest, 3, "stub-2", since) is None
         later = datetime.now(UTC) + timedelta(minutes=5)
-        assert await uow.health_scans.reusable(digest, 3, later) is None
+        assert await uow.health_scans.reusable(digest, 3, "stub-1", later) is None
     async with tenant_uow(jobs_db.tenant("bharat")) as uow:
-        assert await uow.health_scans.reusable(digest, 3, since) is None
+        assert await uow.health_scans.reusable(digest, 3, "stub-1", since) is None
 
 
 async def test_page_is_finished_history_with_snapshot_scans(jobs_db: JobWorld) -> None:

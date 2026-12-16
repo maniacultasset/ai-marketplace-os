@@ -19,7 +19,7 @@ row is inserted once, when its job ends), so its live state is read from `job_ru
 - `HealthScanRepository.live_for_target` (a draft target matches on the job's `listing_id`, as
   `ux_job_runs_live` does; a snapshot target on the payload's `snapshot_id`), `count_live`,
   `get_view` (the row when written, else its job), `reusable` (a `succeeded` scan of the same
-  input digest), `page` (finished scans, newest first; a listing's page includes the scans of
+  input digest, definitions and engine version), `page` (finished scans, newest first; a listing's page includes the scans of
   its snapshots);
 - `HealthCheckResultRepository.for_scan`, `HealthIssueRepository.for_scan`;
 - `ListingSnapshotRepository.latest_for_listing` / `latest_for_listings`.
@@ -1143,14 +1143,16 @@ class HealthScanRepository(TenantScopedRepository[HealthScan]):
         return {row[0]: row[1] for row in (await self.db.execute(stmt)).all()}
 
     async def reusable(
-        self, input_digest: bytes, checks_version: int, since: datetime
+        self, input_digest: bytes, checks_version: int, engine_version: str, since: datetime
     ) -> HealthScan | None:
-        """The newest `succeeded` scan of the same input digest and definitions since `since`."""
+        """The newest `succeeded` scan of the same input digest, definitions and engine version
+        since `since` (a scan scored by another engine is never reused)."""
         stmt = (
             self._select()
             .where(
                 HealthScan.input_digest == input_digest,
                 HealthScan.checks_version == checks_version,
+                HealthScan.engine_version == engine_version,
                 HealthScan.status == "succeeded",
                 HealthScan.created_at >= since,
             )
