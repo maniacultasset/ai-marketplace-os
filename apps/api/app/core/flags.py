@@ -34,7 +34,9 @@ V2 switches (v2-0 M1-02; PLAN NAMES "Pilot scope"):
 
 - `V2Switch`: the env names of the V2 switches, each a `V2SwitchValue` setting (`off|pilot|on`).
   The Weeks 2-4 names (v2-1, v2-4, v2-5, v2-6, v2-7, v2-8) are registered ahead of their steps,
-  off everywhere; a later step appends its own name. `V2_SWITCHES` is the same set as a tuple.
+  off everywhere; a later step appends its own name. `LISTING_HEALTH_FIXES_ENABLED` (the fix
+  routes and the fix check job, on top of Listing Health and the engine's `propose_fix`) keeps
+  the fixes off while the pinned engine has them. `V2_SWITCHES` is the same set as a tuple.
 - `v2_feature_on(switch, tenant_id, settings)`: the one question every V2 gate asks. `off` is
   False, `on` True, `pilot` True only for a tenant in `V2_PILOT_TENANT_IDS`. Routes pass the
   principal's `tid`, workers the job row's tenant. Nothing else reads a V2 switch setting
@@ -69,6 +71,7 @@ V2Switch = Literal[
     "NEW_CATEGORIES_ENABLED",
     "CATEGORY_REQUESTS_ENABLED",
     "AI_SPEND_VIEW_ENABLED",
+    "LISTING_HEALTH_FIXES_ENABLED",
 ]
 V2_SWITCHES: Final[tuple[str, ...]] = get_args(V2Switch)
 

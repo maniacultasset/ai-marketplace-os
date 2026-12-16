@@ -38,7 +38,8 @@ Claims = Annotated[JWTClaims, Depends(access_claims)]
 def capabilities_out(tenant_id: UUID, *, fix_engine: bool = False) -> TenantCapabilitiesOut:
     """The deployment's switches, read the way the services read them; a V2 switch for
     `tenant_id` (its pilot scope). `fix_engine` is the fix routes' `propose_fix` lookup
-    (`capabilities_for` makes it); a fix can run only when Listing Health is on too."""
+    (`capabilities_for` makes it); a fix can run only when Listing Health and the fixes switch
+    `LISTING_HEALTH_FIXES_ENABLED` are on for the tenant too."""
     s = get_settings()
     # Catalog import, monitoring, adopt and keywords run only on top of Listing Health (the v2-1,
     # v2-4, v2-5 and v2-6 gate rule), so their capabilities are true only when Listing Health is
@@ -55,7 +56,9 @@ def capabilities_out(tenant_id: UUID, *, fix_engine: bool = False) -> TenantCapa
         sheet_photos_enabled=s.sheet_photos_enabled,
         tenant_create_enabled=s.tenant_create_enabled,
         listing_health_enabled=listing_health,
-        listing_health_fixes_enabled=listing_health and fix_engine,
+        listing_health_fixes_enabled=listing_health
+        and v2_feature_on("LISTING_HEALTH_FIXES_ENABLED", tenant_id, s)
+        and fix_engine,
         catalog_import_enabled=listing_health
         and v2_feature_on("CATALOG_IMPORT_ENABLED", tenant_id, s),
         monitoring_enabled=listing_health and v2_feature_on("MONITORING_ENABLED", tenant_id, s),
@@ -69,9 +72,11 @@ def capabilities_out(tenant_id: UUID, *, fix_engine: bool = False) -> TenantCapa
 
 
 async def capabilities_for(tenant_id: UUID) -> TenantCapabilitiesOut:
-    """`capabilities_out` with the fix routes' own checks: Listing Health on for the tenant, then
-    the `propose_fix` lookup (off the event loop; skipped while Listing Health is off)."""
+    """`capabilities_out` with the fix routes' own checks: Listing Health and the fixes switch on
+    for the tenant, then the `propose_fix` lookup (off the event loop; skipped while either is
+    off)."""
     on = v2_feature_on("LISTING_HEALTH_ENABLED", tenant_id, get_settings())
+    on = on and fixes.fixes_switch_on(tenant_id)
     return capabilities_out(tenant_id, fix_engine=on and await fixes.fix_engine_available())
 
 

@@ -566,7 +566,8 @@ _SCAN_CREATE: Final = MappingProxyType({**_501, **_AI_ADMISSION, 422: (E.BATCH_T
 # default 422 VALIDATION_FAILED
 _CATALOG_IMPORT: Final = MappingProxyType({**_501, 409: (E.AUTH_EXPIRED,), 429: (E.RATE_LIMITED,)})
 # v2-5: a fix request (the scan's listing must be in Kuinn, current and free of another fix);
-# 409 NOT_IMPLEMENTED when the installed pipeline has no propose_fix (501 stays the switch-off)
+# 409 NOT_IMPLEMENTED when the installed pipeline has no propose_fix or LISTING_HEALTH_FIXES_ENABLED
+# is off for the tenant (501 stays the Listing Health switch-off)
 _FIX_CREATE: Final = MappingProxyType(
     {
         **_501,
@@ -605,7 +606,8 @@ _ADOPT: Final = MappingProxyType(
 )
 # v2-5 W2-C: bulk "fix selected" (each item answers its own refusal inside the 202; a foreign
 # scan is that item's NOT_FOUND, so no 404): over 200 items 422, the admission 429/503, 409
-# NOT_IMPLEMENTED while the installed pipeline has no propose_fix (the single fix's refusal)
+# NOT_IMPLEMENTED while the installed pipeline has no propose_fix or LISTING_HEALTH_FIXES_ENABLED is
+# off for the tenant (the single fix's refusal)
 _FIX_BATCH: Final = MappingProxyType(
     {**_501, **_AI_ADMISSION, 409: (E.NOT_IMPLEMENTED,), 422: (E.BATCH_TOO_LARGE,)}
 )

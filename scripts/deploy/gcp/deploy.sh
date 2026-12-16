@@ -335,10 +335,10 @@ esac
 # list of lower-case tenant UUIDs (blank: none). All reach the api (routes) and the worker (jobs).
 # Listing Health (v2-0), then the Weeks 2-4 switches registered ahead of their steps: catalog import
 # (v2-1), monitoring (v2-4), adopt (v2-5), keywords (v2-6), new categories and category requests
-# (v2-7), the AI spend view (v2-8).
+# (v2-7), the AI spend view (v2-8), the Listing Health fixes.
 V2_SWITCHES=(LISTING_HEALTH_ENABLED CATALOG_IMPORT_ENABLED MONITORING_ENABLED
   LISTING_HEALTH_ADOPT_ENABLED KEYWORDS_ENABLED NEW_CATEGORIES_ENABLED CATEGORY_REQUESTS_ENABLED
-  AI_SPEND_VIEW_ENABLED)
+  AI_SPEND_VIEW_ENABLED LISTING_HEALTH_FIXES_ENABLED)
 for switch in "${V2_SWITCHES[@]}"; do
   value="${!switch:-false}"
   case "$value" in

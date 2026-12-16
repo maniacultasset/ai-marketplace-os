@@ -109,6 +109,9 @@ def harness(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
         state.setdefault("request_ids", []).append(request.request_id)
         if state["untrusted"]:
             return job._Proposal(None, Decimal("0.01"), "off_target")
+        if state.get("empty"):  # the engine proposed nothing
+            nothing: Any = types.SimpleNamespace(changes=[])
+            return job._Proposal(nothing, Decimal("0.01"))
         # each round its own rewrite unless `same`: a repeat ends the rounds (`changes_digest`)
         after = "same" if state["same"] else f"title {state['proposals']}"
         body = {"field_path": "content.title", "after": after}
@@ -356,6 +359,94 @@ async def test_a_seam_timeout_keeps_the_reservation_as_spend(
     with pytest.raises(JobFailed) as caught:
         await job._propose(_ctx(), loaded, object(), CREDS)  # type: ignore[arg-type]
     assert caught.value.report.error_code == ErrorCode.JOB_TIMEOUT
+    assert caught.value.zero_reservation is False
+
+
+async def test_an_empty_proposal_is_final_at_once(harness: dict[str, Any]) -> None:
+    """No changes at all: one round (its event recorded), no retry reservation, no further
+    paid proposal, and the fix fails with "Kuinn found nothing to change."."""
+    harness["empty"] = True
+    with pytest.raises(JobFailed) as caught:
+        await job.run_health_fix(_ctx())
+    assert harness["proposals"] == 1 and harness["extended"] == 0
+    [(number, rnd)] = harness["recorded"]
+    assert number == 1 and rnd.empty and not rnd.validation.passed
+    assert fc.failure_reasons(rnd.validation) == [job.NO_CHANGE]
+    assert caught.value.report.error_code == ErrorCode.GENERATION_FAILED
+    assert [e.message for e in caught.value.report.errors] == [job.NO_CHANGE]
+    assert caught.value.zero_reservation is True  # the round's records are the spend
+
+
+def _agent_runs() -> list[Any]:
+    from pathlib import Path
+
+    from mkos_schemas.agent import AgentRunRecord
+
+    raw = Path(__file__).resolve().parents[4] / "packages/schemas/fixtures/AgentRunRecord.json"
+    record = AgentRunRecord.model_validate_json(raw.read_text(encoding="utf-8"))
+    return [record, record.model_copy(update={"cost_usd": Decimal("0.0042")})]
+
+
+class _PaidError(RuntimeError):
+    def __init__(self, agent_runs: Any) -> None:
+        super().__init__("judge failed")
+        self.agent_runs = agent_runs
+
+
+@pytest.mark.parametrize(
+    ("raised", "stored"),
+    [
+        (_PaidError(_agent_runs()), True),
+        (RuntimeError("pipeline bug"), False),  # no records: the reservation is the spend
+        (_PaidError([]), False),
+        (_PaidError([{"not": "a record"}]), False),  # records that do not validate: none kept
+        # more than the cap: the extra calls would go unmetered, so the reservation stays
+        (_PaidError(_agent_runs() * 11), False),
+    ],
+    ids=["with_runs", "without_runs", "empty_runs", "bad_runs", "too_many_runs"],
+)
+async def test_a_raise_meters_the_records_it_carries(
+    harness: dict[str, Any], monkeypatch: pytest.MonkeyPatch, raised: Exception, stored: bool
+) -> None:
+    """Forward-compatible metering: an exception's `agent_runs` are stored like an answer's and
+    replace the reservation as the spend; with none, the reservation stays (`INTERNAL_ERROR`
+    either way)."""
+    monkeypatch.undo()  # the real `_propose`
+    kept: list[Any] = []
+
+    async def raising(*_a: Any, **_k: Any) -> Any:
+        raise raised
+
+    async def store(_ctx: Any, _loaded: Any, records: list[Any]) -> Decimal:
+        kept.extend(records)
+        return sum((r.cost_usd for r in records), Decimal("0"))
+
+    monkeypatch.setattr(fix_seam, "call_propose_fix", raising)
+    monkeypatch.setattr(job, "_store_records", store)
+    with pytest.raises(JobFailed) as caught:
+        await job._propose(_ctx(), _loaded(False), object(), CREDS)  # type: ignore[arg-type]
+    assert caught.value.report.error_code == ErrorCode.INTERNAL_ERROR
+    assert caught.value.zero_reservation is stored
+    want = list(getattr(raised, "agent_runs", [])) if stored else []
+    assert [r.model_dump() for r in kept] == [r.model_dump() for r in want]
+
+
+async def test_a_raise_whose_records_cannot_be_stored_keeps_the_reservation(
+    harness: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.undo()
+
+    async def raising(*_a: Any, **_k: Any) -> Any:
+        raise _PaidError(_agent_runs())
+
+    async def broken(*_a: Any) -> Decimal:
+        raise RuntimeError("database down")
+
+    monkeypatch.setattr(fix_seam, "call_propose_fix", raising)
+    monkeypatch.setattr(job, "_store_records", broken)
+    with pytest.raises(JobFailed) as caught:
+        await job._propose(_ctx(), _loaded(False), object(), CREDS)  # type: ignore[arg-type]
+    assert caught.value.report.error_code == ErrorCode.INTERNAL_ERROR
     assert caught.value.zero_reservation is False
 
 

@@ -3279,6 +3279,8 @@ V2_OFF = {
     "NEW_CATEGORIES_ENABLED": ("api", "worker"),
     "CATEGORY_REQUESTS_ENABLED": ("api", "worker"),
     "AI_SPEND_VIEW_ENABLED": ("api", "worker"),
+    # the Listing Health fixes (the fix requests and the fix check job)
+    "LISTING_HEALTH_FIXES_ENABLED": ("api", "worker"),
 }
 # The V2 switches prod.env commits as `pilot` (empty in v2-0: no switch is on in prod).
 V2_PROD_PILOT: dict[str, tuple[str, ...]] = {}
@@ -3466,6 +3468,10 @@ def test_v2_pilot_values_reach_both_roles(toolkit: Path, tmp_path: Path, name: s
         ({"MONITORING_ENABLED": "on"}, "MONITORING_ENABLED must be true, false or pilot"),
         ({"AI_SPEND_VIEW_ENABLED": "off"}, "AI_SPEND_VIEW_ENABLED must be true, false or pilot"),
         ({"CATALOG_IMPORT_ENABLED": "yes"}, "CATALOG_IMPORT_ENABLED must be true, false or pilot"),
+        (
+            {"LISTING_HEALTH_FIXES_ENABLED": "on"},
+            "LISTING_HEALTH_FIXES_ENABLED must be true, false or pilot",
+        ),
         ({"V2_PILOT_TENANT_IDS": "test"}, "V2_PILOT_TENANT_IDS must be"),
         # quoted: the env file is sourced by bash
         ({"V2_PILOT_TENANT_IDS": f'"{V2_TENANT_A};{V2_TENANT_B}"'}, "V2_PILOT_TENANT_IDS must be"),

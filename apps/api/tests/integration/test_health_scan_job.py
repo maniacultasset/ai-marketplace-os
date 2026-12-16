@@ -112,6 +112,36 @@ async def test_second_scan_within_a_day_is_reused_at_no_cost(
                   [snapshot]) == 2  # fmt: skip
 
 
+@pytest.mark.parametrize("installed", ["health-other", None])
+async def test_a_scan_of_another_or_an_unknown_engine_is_not_reused(
+    jobs_db: JobWorld, monkeypatch: pytest.MonkeyPatch, installed: str | None
+) -> None:
+    """The 24 h reuse matches the installed engine's version too: after an engine bump (or with
+    an engine that names no version) the same input is evaluated again, never copied from a
+    report the old engine scored (guard-must-fail: drop the version from `reusable` and the
+    second scan is a free copy)."""
+    switch(monkeypatch)
+    category = seed_defs(jobs_db.conn)
+    _listing, snapshot = live_snapshot(jobs_db.conn, jobs_db.tenant("acme"), category=category)
+    _job1, first = await _scan_once(jobs_db, snapshot)
+    calls: list[Any] = []
+    real = health_seam.call_evaluate_listing
+
+    async def counting(request: Any, credentials: Any) -> Any:
+        calls.append(request)
+        return await real(request, credentials)
+
+    monkeypatch.setattr(health_seam, "call_evaluate_listing", counting)
+    monkeypatch.setattr(health_seam, "engine_version", lambda: installed)
+    job2, second = await _scan_once(jobs_db, snapshot)
+    assert len(calls) == 1  # evaluated, not copied
+    status, _code, _reserved, result = _job(jobs_db, job2)
+    assert status == "succeeded" and "reused_scan_id" not in result
+    row = _scan(jobs_db, second)
+    assert row is not None and row["status"] == "succeeded" and row["job_run_id"] == job2
+    assert second != first
+
+
 @pytest.mark.parametrize("value", ["off", "pilot"])
 async def test_switch_closed_for_the_tenant_is_unavailable(
     jobs_db: JobWorld, monkeypatch: pytest.MonkeyPatch, value: str

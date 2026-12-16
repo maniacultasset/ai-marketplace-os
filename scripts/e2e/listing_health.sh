@@ -24,17 +24,20 @@
 # - a tenant outside the pilot (bharat) gets 501.
 #
 # HEALTH_FIX_MODE (default `stub`): `unavailable` is for a stack whose installed pipeline has no
-# `propose_fix` (the real health engine today, whose report never names the stub's issue key).
+# `propose_fix` (the real health engine today, whose report never names the stub's issue key), or
+# whose LISTING_HEALTH_FIXES_ENABLED is off for acme (the same 409).
 # The fix leg then checks the clean refusal instead: the fix request (no `issue_keys`, every
 # issue) and a replay of its key both get 409 `NOT_IMPLEMENTED` "Fixes are not available yet."
 # (no key is kept), the listing keeps its status, version and approval, and it has no fix; the
 # later fix legs (replay, check job, review, approve, publish, verify) print a SKIP. Any other
 # value exits 2 before any request.
 #
-# Needs a stack with LISTING_HEALTH_ENABLED=pilot and acme (only) in V2_PILOT_TENANT_IDS, the
-# evaluation definitions loaded for amazon/ethnic_wear_kurta_sets (without them every scan ends
-# `failed` CATEGORY_NOT_MAPPED) and the stub pipeline. With Listing Health off for acme it prints a
-# SKIP and exits 0 (the default stack); with it on for bharat too, the 501 leg is skipped.
+# Needs a stack with LISTING_HEALTH_ENABLED=pilot (and, for HEALTH_FIX_MODE=stub,
+# LISTING_HEALTH_FIXES_ENABLED=pilot, else fix_scan_202 fails naming the switch) and acme (only)
+# in V2_PILOT_TENANT_IDS, the evaluation definitions loaded for amazon/ethnic_wear_kurta_sets
+# (without them every scan ends `failed` CATEGORY_NOT_MAPPED) and the stub pipeline. With Listing
+# Health off for acme it prints a SKIP and exits 0 (the default stack); with it on for bharat
+# too, the 501 leg is skipped.
 #
 # Usage: [FAKE_URL=<fake>] [HEALTH_FIX_MODE=stub|unavailable] WORKER_START=<cmd> WORKER_STOP=<cmd>
 #   scripts/e2e/listing_health.sh [base_url]
@@ -395,6 +398,9 @@ if ! skip_unless_fixes; then
   # the issue the stub fix rewrites and the stub evaluator then clears (`[weak-title]` is not used)
   fix_body='{"issue_keys": ["t03:title_missing_fit"]}'
   call POST "/listing-health/scans/$again/fix" "$owner" "e2e-health-fix-$run" "$fix_body"
+  if [ "$status" = 409 ] && [ "$(json 'b["error"]["type"]')" = NOT_IMPLEMENTED ]; then
+    fail "fixes are off for acme: set LISTING_HEALTH_FIXES_ENABLED=pilot (or HEALTH_FIX_MODE=unavailable)"
+  fi
   expect 202
   json 'b["fix"] is not None and b["fix"]["state"] == "proposed" and b["fix"]["job_id"] is not None' >/dev/null
   fix_id="$(json 'b["fix"]["id"]')"

@@ -1,9 +1,11 @@
 """`POST /listing-health/scans/{scan_id}/fix` and the fix reads (v2-5 T15, T16, T32; PLAN AC6,
 AC15, AC16; D11, D16, D22, D23, CD11, B11, B14).
 
-`accept_fix` first asks whether the installed pipeline has `propose_fix`
+`accept_fix` first asks whether a fix can run for the caller's tenant (`fixes_available`): the
+switch `LISTING_HEALTH_FIXES_ENABLED` for the tenant (`v2_feature_on`, its pilot scope; off skips
+the engine lookup), then whether the installed pipeline has `propose_fix`
 (`fix_seam.propose_fix_available`, the job's own lookup, once per process and off the event
-loop). When it has none, the request skips admission, and inside the idempotency transaction it
+loop). When either is missing, the request skips admission, and inside the idempotency transaction it
 reads only the scan, tenant-scoped (missing -> 404, on any pipeline, so a foreign scan reads as
 missing whatever is installed), then refuses with 409 `NOT_IMPLEMENTED` "Fixes are not available
 yet." (`FixesUnavailableError`): before the AI admission refusal and before the tenant generate
@@ -44,12 +46,13 @@ each in its own SAVEPOINT around `request_fix` (a refusal rolls back that item a
 its code), and a second item on a listing an earlier item of this request already took (a fix
 written, or questions only; a refused item takes nothing) -> that item `LISTING_BUSY`. Bulk fix is off whenever the single fix is: the same router switch (501), and
 with no `propose_fix` the whole request is 409 `NOT_IMPLEMENTED` before admission, nothing
-written. `accept_fixes` peeks the Idempotency-Key replay first, then admits n x the
+written (the switch off for the tenant answers the same). `accept_fixes` peeks the Idempotency-Key replay first, then admits n x the
 generation reservation (the worker claim's rule, no connection held), then runs everything under
 one `lock_generate_enqueue` and gives each written job the generate slot (`take_slot`, one per
 job). The answer is in request order.
 
-The Listing Health switch is read by the router through `v2_feature_on`. AI never approves or
+The Listing Health switch is read by the router through `v2_feature_on`; the fixes switch here
+(`fixes_switch_on`), and again by the fix check job for the job's tenant. AI never approves or
 publishes: the version the job drafts waits for a second person (maker-checker).
 """
 
@@ -68,7 +71,9 @@ from mkos_schemas.codes import ErrorCode
 from mkos_schemas.health import HealthReport
 from pydantic import ValidationError
 
+from app.core.config import get_settings
 from app.core.errors import ConflictError, DomainError, InputError, NotFoundError
+from app.core.flags import v2_feature_on
 from app.core.rbac import Principal
 from app.repositories.listings import UserActor
 from app.repositories.uow import TenantUnitOfWork, repositories_on, tenant_uow
@@ -89,7 +94,10 @@ __all__ = [
     "NothingToFixError",
     "accept_fix",
     "accept_fixes",
+    "fix_engine_available",
     "fix_history",
+    "fixes_available",
+    "fixes_switch_on",
     "get_fix",
     "listing_fix_history",
     "page_fixes",
@@ -102,6 +110,7 @@ MAX_FIX_ITEMS: Final = 200
 GENERATING: Final = "generating"
 CREATED: Final = "created"
 METHOD: Final = "POST"
+FIXES_SWITCH: Final = "LISTING_HEALTH_FIXES_ENABLED"
 # DOC 2.13: a fix on a listing in one of these is checked while the listing stays as it is; the
 # listing moves (`auto_fix`) only once every check passed, so a failed fix never changes an
 # approved or published listing. `blocked` and `failed` keep the V1 regenerate move at request.
@@ -382,20 +391,19 @@ async def accept_fix(
     scan_id: uuid.UUID,
     issue_keys: Sequence[str] | None,
 ) -> dict[str, Any]:
-    """Idempotent 202 (the `accept_regenerate` pattern): the `propose_fix` lookup (off the event
-    loop, once per process) and admission before any connection, then the request under the
-    generate lock, then the generate slot when a job was written. With no `propose_fix` there is
-    no admission and no lock: only the scan read (404 first), then the 409 refusal (module
-    docstring)."""
+    """Idempotent 202 (the `accept_regenerate` pattern): the fixes switch for the tenant and the
+    `propose_fix` lookup (`fixes_available`) and admission before any connection, then the
+    request under the generate lock, then the generate slot when a job was written. With the
+    switch off or no `propose_fix` there is no admission and no lock: only the scan read (404
+    first), then the 409 refusal (module docstring)."""
     from app.services.budget import admit, refuse
     from app.services.idempotency import idempotent
-    from app.workers.fix_seam import propose_fix_available
 
     payload = json.dumps(
         {"issue_keys": None if issue_keys is None else list(issue_keys)}, sort_keys=True
     ).encode()
     now = datetime.now(UTC)
-    available = await asyncio.to_thread(propose_fix_available)
+    available = await fixes_available(principal.tenant_id)
     refusal = await admit(principal.tenant_id, now) if available else None
 
     async def handler(session: Any) -> tuple[int, dict[str, Any]]:
@@ -524,10 +532,25 @@ async def _peek(principal: Principal, key: str, path: str, payload: bytes) -> di
 
 async def fix_engine_available() -> bool:
     """The `propose_fix` lookup the fix requests make (`fix_seam.propose_fix_available`, once per
-    process, off the event loop), for the tenant capability `listing_health_fixes_enabled`."""
+    process, off the event loop), also for the tenant capability `listing_health_fixes_enabled`."""
     from app.workers.fix_seam import propose_fix_available
 
     return await asyncio.to_thread(propose_fix_available)
+
+
+def fixes_switch_on(tenant_id: uuid.UUID) -> bool:
+    """`LISTING_HEALTH_FIXES_ENABLED` for `tenant_id` (`v2_feature_on`: `pilot` only for a pilot
+    tenant)."""
+    return v2_feature_on(FIXES_SWITCH, tenant_id, get_settings())
+
+
+async def fixes_available(tenant_id: uuid.UUID) -> bool:
+    """Can a fix run for `tenant_id`: the fixes switch on for it, then the `propose_fix` lookup
+    (skipped while the switch is off). False -> the fix requests' 409 "Fixes are not available
+    yet.", with no admission and no lock."""
+    if not fixes_switch_on(tenant_id):
+        return False
+    return await fix_engine_available()
 
 
 def fixes_payload(items: Sequence[FixItemIn]) -> bytes:
@@ -545,14 +568,14 @@ def fixes_payload(items: Sequence[FixItemIn]) -> bytes:
 async def accept_fixes(
     principal: Principal, key: str, path: str, items: Sequence[FixItemIn]
 ) -> dict[str, Any]:
-    """Idempotent 202 for a bulk fix (module docstring): the size cap, the replay, the
-    `propose_fix` lookup (no `propose_fix`: 409 `NOT_IMPLEMENTED` for the whole request, before
-    admission, with nothing written, as the single fix answers), the admission for every item,
-    then the requests under one generate lock and a slot per written job."""
+    """Idempotent 202 for a bulk fix (module docstring): the size cap, the replay, the fixes
+    switch and the `propose_fix` lookup (`fixes_available`; either missing: 409
+    `NOT_IMPLEMENTED` for the whole request, before admission, with nothing written, as the
+    single fix answers), the admission for every item, then the requests under one generate lock
+    and a slot per written job."""
     from app.services.budget import admit, refuse
     from app.services.idempotency import idempotent
     from app.workers.budget import GENERATION_RESERVATION_USD
-    from app.workers.fix_seam import propose_fix_available
 
     if len(items) > MAX_FIX_ITEMS:
         raise InputError(ErrorCode.BATCH_TOO_LARGE, "items")
@@ -560,7 +583,7 @@ async def accept_fixes(
     replay = await _peek(principal, key, path, payload)
     if replay is not None:  # a replay is answered before any admission (v2-3 pattern)
         return replay
-    available = await asyncio.to_thread(propose_fix_available)
+    available = await fixes_available(principal.tenant_id)
     if not available:
         raise FixesUnavailableError
     now = datetime.now(UTC)

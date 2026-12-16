@@ -45,6 +45,16 @@ def _fresh_lookup() -> Iterator[None]:
     fix_seam.propose_fix_available.cache_clear()
 
 
+@pytest.fixture(autouse=True)
+def _fixes_switch_on(monkeypatch: pytest.MonkeyPatch) -> None:
+    """`LISTING_HEALTH_FIXES_ENABLED` on, so each refusal here is the engine lookup's (the
+    switch's own refusal is pinned in `test_health_fix_switch_gate.py`)."""
+    from app.core.config import get_settings
+
+    on = get_settings().model_copy(update={"listing_health_fixes_enabled": "on"})
+    monkeypatch.setattr(fixes, "get_settings", lambda: on)
+
+
 # ---- the lookup: the fix job's own ----
 
 

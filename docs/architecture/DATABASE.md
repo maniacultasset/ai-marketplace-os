@@ -2531,8 +2531,9 @@ Inbox mirror, v2-3; `SET NULL (listing_issue_id)` when that row goes), `created_
   `succeeded` with its results and issues, `unavailable`, or `failed`. A job that ended another
   way (cancelled, reaped, timed out) gets its `failed` row from the `health_scan` terminal hook,
   in a savepoint; when the target is gone (the FK refuses), no row is written and the job's own
-  `failed` status and `error_code` are the record. A `succeeded` scan of the same input digest
-  and `checks_version` within 24 h is copied at `cost_usd` 0 with `previous_scan_id` set.
+  `failed` status and `error_code` are the record. A `succeeded` scan of the same input digest,
+  `checks_version` and `engine_version` (the installed engine's `ENGINE_VERSION`; an engine that
+  names none reuses nothing) within 24 h is copied at `cost_usd` 0 with `previous_scan_id` set.
 - *History.* `GET /listing-health/scans` lists finished rows only, newest first; a listing's
   history includes the scans of its snapshots.
 - *Inbox mirror.* Only Critical (as `error`) and High (as `warning`) issues of a `manual` or

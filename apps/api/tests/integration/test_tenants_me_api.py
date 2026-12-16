@@ -173,8 +173,8 @@ async def test_tenants_me_publishing_paused_with_assists_on(
 async def test_tenants_me_fixes_capability_follows_the_fix_engine(
     jobs_db: JobWorld, api: httpx.AsyncClient, monkeypatch: pytest.MonkeyPatch, has_fix: bool
 ) -> None:
-    """With Listing Health on, GET and PATCH say a fix can run exactly when the installed engine
-    has `propose_fix` (the fix routes' own lookup)."""
+    """With Listing Health and the fixes switch on, GET and PATCH say a fix can run exactly when
+    the installed engine has `propose_fix` (the fix routes' own lookup)."""
     import mkos_pipeline
     from app.core.config import get_settings
     from app.workers import fix_seam
@@ -184,6 +184,7 @@ async def test_tenants_me_fixes_capability_follows_the_fix_engine(
 
     try:
         monkeypatch.setenv("LISTING_HEALTH_ENABLED", "on")
+        monkeypatch.setenv("LISTING_HEALTH_FIXES_ENABLED", "on")
         get_settings.cache_clear()
         if has_fix:
             monkeypatch.setattr(mkos_pipeline, "propose_fix", propose_fix, raising=False)

@@ -31,6 +31,8 @@ T03 "missing fit" issue) are left out, so a stub verify scan of a fix the market
 `verified_live` (v2-5). The checks, scores and band are unchanged; every other title gets the
 golden issues as before.
 
+`ENGINE_VERSION` is the fixture's `engine_version`, as the real engine exports its own.
+
 `agent_runs` stays empty until the `health` agent and `evaluate` trigger exist (v2-0 PR-C).
 `LAST_REQUEST` keeps the last request so tests can assert what the backend sent.
 """
@@ -68,6 +70,9 @@ from mkos_schemas.health import (
 )
 from mkos_schemas.jobs import ModelCredentials
 
+# the real engine's `mkos_pipeline.health.ENGINE_VERSION`: the `engine_version` every report
+# carries (the golden fixture's), which the backend's scan reuse matches on
+ENGINE_VERSION: Final = "health-1.0"
 PROMPT_VERSION: Final = "health/stub"
 MODEL_VERSIONS: Final = {"judge": "stub", "prompt": PROMPT_VERSION}
 STALE_AFTER: Final = timedelta(hours=24)

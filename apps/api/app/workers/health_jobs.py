@@ -24,8 +24,10 @@
      and PTD check); gone -> `failed` `NOT_FOUND` (no row when the FK refuses it); a version
      whose content is not a listing -> `failed` `INTERNAL_ERROR`; no category or no loaded
      definitions -> `failed` `CATEGORY_NOT_MAPPED`;
-  4. reuse: a `succeeded` scan of the same input digest and definitions in the last 24 h is
-     copied at no cost (`health_scan.reused`), no reservation, no seam call;
+  4. reuse: a `succeeded` scan of the same input digest, definitions and engine version
+     (`health_seam.engine_version`, the installed engine's `ENGINE_VERSION`) in the last 24 h is
+     copied at no cost (`health_scan.reused`), no reservation, no seam call; an engine that names
+     no version reuses nothing;
   5. reserve `HEALTH_SCAN_RESERVATION_USD` under the brand's scan cap (`HealthScanLimits`, lowered
      to the brand's own cap override when that is less), the platform scan cap and the platform
      cap, never the brand's drafting cap (Week 1 item 7); refused -> `failed` `BUDGET_EXCEEDED`
@@ -360,6 +362,9 @@ async def _run_health_scan(ctx: JobContext) -> Outcome:
         if refreshed.snapshot_id != snapshot:
             snapshot = refreshed.snapshot_id
             target = dataclasses.replace(target, snapshot_id=snapshot)
+    # the installed engine's version for step 4, read before any transaction (the first import
+    # of the real pipeline is heavy)
+    engine = health_seam.engine_version()
     async with tenant_uow(ctx.tenant_id) as uow:
         # 3. the target
         inputs: ScanInputs | None
@@ -403,9 +408,13 @@ async def _run_health_scan(ctx: JobContext) -> Outcome:
             deterministic_findings=list(inputs.finding_set.findings),
         )
         digest = input_digest(request)
-        # 4. reuse
-        reused = await uow.health_scans.reusable(
-            digest, defs.checks_version, now - timedelta(seconds=DIGEST_REUSE_S)
+        # 4. reuse, only of a scan the installed engine scored (an unknown version: none)
+        reused = (
+            None
+            if engine is None
+            else await uow.health_scans.reusable(
+                digest, defs.checks_version, engine, now - timedelta(seconds=DIGEST_REUSE_S)
+            )
         )
     found = inputs.finding_set
     if reused is not None:
