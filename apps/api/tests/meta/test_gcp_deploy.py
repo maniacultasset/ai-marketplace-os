@@ -53,6 +53,8 @@ SECRET_VALUES = {
     "OPENROUTER_API_KEY": "sk-or-test-" + "8" * 32,
     "GOOGLE_OAUTH_CLIENT_SECRET": "test-only-google-client-secret-" + "f" * 8,
     "AMAZON_CLIENT_SECRET": "test-only-amazon-client-secret-" + "7" * 8,
+    # ADR-0019 amendment: prod.env runs EMAIL_ENABLED=true, which binds the Resend key
+    "RESEND_API_KEY": "re_" + "testonly" + "5" * 24,
     # ADR-0025: prod.env runs EDGE_PROVIDER=cloudflare, which binds the Worker's origin secret
     "EDGE_ORIGIN_SECRET": "6" * 64,
 }
@@ -4114,3 +4116,103 @@ def test_v2_engine_pin_check_allows_the_documented_v0_9_rollback(
         "PIPELINE_REF": rollback,
     }
     assert _engine_pin_problems(prod, gate_passed=False) == []
+
+
+# ---- ADR-0019 amendment (16 Dec 2026): the sign-up mails through Resend ----
+
+EMAIL_OWNER = "mukul@kuinn.in"
+
+
+@pytest.mark.parametrize("env_name", ["staging", "prod"])
+def test_env_files_ship_the_email_switch(repo_root: Path, env_name: str) -> None:
+    """prod mails (owner decision 16 Dec 2026) with replies and the admin mail to the landing
+    page address; staging does not. No file names the key or an angle-bracket sender."""
+    values = _env_values(repo_root, env_name)
+    on = env_name == "prod"
+    assert values["EMAIL_ENABLED"] == ("true" if on else "false")
+    assert (
+        values["EMAIL_REPLY_TO"] == values["EMAIL_ADMIN_NOTIFY_TO"] == (EMAIL_OWNER if on else "")
+    )
+    assert "RESEND_API_KEY" not in values and "EMAIL_FROM" not in values
+    text = (repo_root / DEPLOY / f"{env_name}.env").read_text(encoding="utf-8")
+    assert "notify.kuinn.in domain" in text and "verified in Resend" in text
+
+
+def test_email_on_binds_the_key_to_api_and_worker_and_boots(
+    toolkit: Path, tmp_path: Path, clean_env: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _set_env(toolkit, "prod", WORKER_ENABLED="true", PIPELINE_REF=PIPELINE_SHA)
+    out = _run(toolkit, tmp_path, "prod", "deploy", "--dry-run", "--sha", SHA).stdout
+    assert "deploy: email guard: skipped (dry run)" in out
+    env = _api_env(out)
+    assert env["EMAIL_ENABLED"] == "true" and env["EMAIL_REPLY_TO"] == EMAIL_OWNER
+    assert "EMAIL_ADMIN_NOTIFY_TO" not in env and "EMAIL_FROM" not in env
+    deploy = next(line for line in out.splitlines() if line.startswith("+ gcloud run deploy "))
+    secrets = _secret_names(deploy)
+    assert "RESEND_API_KEY" in secrets
+    worker_env, worker_secrets = _worker_container(out)
+    assert worker_env["EMAIL_ENABLED"] == "true"
+    assert worker_env["EMAIL_ADMIN_NOTIFY_TO"] == EMAIL_OWNER
+    assert "RESEND_API_KEY" in worker_secrets
+    assert SECRET_VALUES["RESEND_API_KEY"] not in out
+    _boot(monkeypatch, env, secrets)
+    from app.core.config import get_settings
+    from app.core.email import sender_from_settings
+
+    settings = get_settings()
+    assert settings.email_from == "Kuinn <no-reply@notify.kuinn.in>"
+    assert sender_from_settings().enabled
+    setup = _run(toolkit, tmp_path, "prod", "setup", "--dry-run", "--sha", SHA).stdout
+    for account in ("aimos-api", "aimos-worker"):
+        assert "RESEND_API_KEY" in _secret_grants(setup, account), account
+    for account in ("aimos-ops", "aimos-maint", "aimos-migrate"):
+        assert "RESEND_API_KEY" not in _secret_grants(setup, account), account
+    assert 'bash -c \'read -rsp "RESEND_API_KEY: " v; echo; printf %s "$v" | ' in setup
+
+
+def test_email_on_without_an_admin_recipient_keeps_the_worker_unbound(
+    toolkit: Path, tmp_path: Path
+) -> None:
+    _set_env(
+        toolkit, "prod", WORKER_ENABLED="true", PIPELINE_REF=PIPELINE_SHA, EMAIL_ADMIN_NOTIFY_TO=""
+    )
+    out = _run(toolkit, tmp_path, "prod", "deploy", "--dry-run", "--sha", SHA).stdout
+    deploy = next(line for line in out.splitlines() if line.startswith("+ gcloud run deploy "))
+    assert "RESEND_API_KEY" in _secret_names(deploy)
+    worker_env, worker_secrets = _worker_container(out)
+    assert "RESEND_API_KEY" not in worker_secrets
+    assert "EMAIL_ADMIN_NOTIFY_TO" not in worker_env
+
+
+def test_email_off_binds_and_asks_nothing(
+    toolkit: Path, tmp_path: Path, clean_env: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    out = _run(toolkit, tmp_path, "staging", "deploy", "--dry-run", "--sha", SHA).stdout
+    assert "deploy: email guard: the sign-up mails are off" in out
+    env = _api_env(out)
+    assert env["EMAIL_ENABLED"] == "false" and "EMAIL_REPLY_TO" not in env
+    deploy = next(line for line in out.splitlines() if line.startswith("+ gcloud run deploy "))
+    secrets = _secret_names(deploy)
+    assert "RESEND_API_KEY" not in secrets
+    _boot(monkeypatch, env, secrets)
+    setup = _run(toolkit, tmp_path, "staging", "setup", "--dry-run", "--sha", SHA).stdout
+    for account in ("aimos-api", "aimos-worker"):
+        assert "RESEND_API_KEY" not in _secret_grants(setup, account), account
+    assert 'read -rsp "RESEND_API_KEY: "' not in setup
+
+
+@pytest.mark.parametrize(
+    ("values", "message"),
+    [
+        ({"EMAIL_ENABLED": "on"}, "EMAIL_ENABLED must be true or false"),
+        ({"EMAIL_REPLY_TO": "mukul"}, "must be plain addresses"),
+        ({"EMAIL_ADMIN_NOTIFY_TO": "'Mukul <mukul@kuinn.in>'"}, "must be plain addresses"),
+    ],
+)
+def test_email_bad_values_stop_the_deploy(
+    toolkit: Path, tmp_path: Path, values: dict[str, str], message: str
+) -> None:
+    _set_env(toolkit, "prod", **values)
+    result = _run(toolkit, tmp_path, "prod", "deploy", "--dry-run", "--sha", SHA)
+    assert result.returncode != 0
+    assert message in result.stderr

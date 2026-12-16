@@ -43,7 +43,7 @@ HERE="$(cd "$(dirname "$0")" && pwd)"
 ROOT="$(cd "$HERE/../../.." && pwd)"
 PLACEHOLDER="__FILL_ME__"
 # The worker's model keys (MODEL_KEYS) join USER_SECRETS and WORKER_SECRETS by LLM_GATEWAY, below.
-USER_SECRETS="SENTRY_DSN GOOGLE_OAUTH_CLIENT_SECRET AMAZON_CLIENT_SECRET ALERT_SLACK_WEBHOOK"
+USER_SECRETS="SENTRY_DSN GOOGLE_OAUTH_CLIENT_SECRET AMAZON_CLIENT_SECRET ALERT_SLACK_WEBHOOK RESEND_API_KEY"
 # Optional user secrets: `setup` creates and grants them, but a process gets one only once it has
 # an enabled version (an empty secret would fail the deploy). ALERT_SLACK_WEBHOOK: the worker's
 # Slack sink for the alert kinds in app/core/alerts.py SLACK_KINDS (V1 hardening #2).
@@ -243,6 +243,33 @@ case "$TENANT_CREATE_MAX_OWNED" in
   '' | [1-9] | [1-9][0-9] | 100) ;;
   *) die "TENANT_CREATE_MAX_OWNED must be 1-100 or blank (in $ENV_NAME.env)" ;;
 esac
+
+# ADR-0019 amendment (16 Dec 2026): the sign-up mails through Resend. Off by default. On, the api
+# (the applicant's approved / needs more info / rejected mail) mounts RESEND_API_KEY, and so does
+# the worker while EMAIL_ADMIN_NOTIFY_TO names a recipient (the admin's new sign-up mail, sent by
+# its periodic loop); `setup` asks for the key and the deploy refuses without it. EMAIL_FROM blank
+# keeps the Settings sender ("Kuinn <no-reply@notify.kuinn.in>"), whose domain must be verified
+# in Resend first.
+EMAIL_ENABLED="${EMAIL_ENABLED:-false}"
+EMAIL_FROM="${EMAIL_FROM-}"
+EMAIL_REPLY_TO="${EMAIL_REPLY_TO-}"
+EMAIL_ADMIN_NOTIFY_TO="${EMAIL_ADMIN_NOTIFY_TO-}"
+case "$EMAIL_ENABLED" in
+  true | false) ;;
+  *) die "EMAIL_ENABLED must be true or false (in $ENV_NAME.env)" ;;
+esac
+for email_value in "$EMAIL_REPLY_TO" "$EMAIL_ADMIN_NOTIFY_TO"; do
+  case "$email_value" in
+    '') ;;
+    *[[:space:]]* | *[\<\>\"]*) die "EMAIL_REPLY_TO and EMAIL_ADMIN_NOTIFY_TO must be plain addresses (in $ENV_NAME.env)" ;;
+    ?*@?*.?*) ;;
+    *) die "EMAIL_REPLY_TO and EMAIL_ADMIN_NOTIFY_TO must be plain addresses (in $ENV_NAME.env)" ;;
+  esac
+done
+if [ "$EMAIL_ENABLED" = "true" ]; then
+  API_SECRETS="$API_SECRETS RESEND_API_KEY"
+  [ -z "$EMAIL_ADMIN_NOTIFY_TO" ] || WORKER_SECRETS="$WORKER_SECRETS RESEND_API_KEY"
+fi
 
 # ADR-0033: comma separated tenant slugs; blank (an older env file too) refuses every one.
 AMAZON_PTD_TENANT_SLUGS="${AMAZON_PTD_TENANT_SLUGS:-}"
@@ -1003,6 +1030,8 @@ check_user_secrets() {
   [ "$GOOGLE_OAUTH_ENABLED" != "true" ] || wanted="$wanted GOOGLE_OAUTH_CLIENT_SECRET"
   # The Amazon app's LWA client secret, only while AMAZON_APP_ID is set
   [ -z "$AMAZON_APP_ID" ] || wanted="$wanted AMAZON_CLIENT_SECRET"
+  # ADR-0019 amendment: the Resend key, only while the sign-up mails are switched on
+  [ "$EMAIL_ENABLED" != "true" ] || wanted="$wanted RESEND_API_KEY"
   for name in $wanted; do
     if secret_has_version "$name"; then
       say "secret $name: present"
@@ -1285,6 +1314,17 @@ app_env() {
   # URI is derived from DASHBOARD_BASE_URL by the api itself)
   [ "$role" != "api" ] || printf 'GOOGLE_OAUTH_ENABLED\t%s\nGOOGLE_OAUTH_CLIENT_ID\t%s\n' \
     "$GOOGLE_OAUTH_ENABLED" "$GOOGLE_OAUTH_CLIENT_ID"
+  # ADR-0019 amendment: the sign-up mail switch and addresses, on the api (the applicant's mail)
+  # and the worker (the admin's new sign-up mail; only it reads the admin recipient)
+  case "$role" in
+    api | worker)
+      printf 'EMAIL_ENABLED\t%s\n' "$EMAIL_ENABLED"
+      [ -z "$EMAIL_FROM" ] || printf 'EMAIL_FROM\t%s\n' "$EMAIL_FROM"
+      [ -z "$EMAIL_REPLY_TO" ] || printf 'EMAIL_REPLY_TO\t%s\n' "$EMAIL_REPLY_TO"
+      ;;
+  esac
+  [ "$role" != "worker" ] || [ -z "$EMAIL_ADMIN_NOTIFY_TO" ] ||
+    printf 'EMAIL_ADMIN_NOTIFY_TO\t%s\n' "$EMAIL_ADMIN_NOTIFY_TO"
   # ADR-0032: the add-another-brand switch and its cap, on the api only
   if [ "$role" = "api" ]; then
     printf 'TENANT_CREATE_ENABLED\t%s\n' "$TENANT_CREATE_ENABLED"
@@ -1551,6 +1591,23 @@ google_guard() {
   say "google guard: OK (GOOGLE_OAUTH_CLIENT_SECRET)"
 }
 
+# ADR-0019 amendment: with EMAIL_ENABLED=true the api (and the worker, with a recipient) mounts
+# RESEND_API_KEY, and Cloud Run refuses a secret reference with no version mid-release, so the
+# deploy refuses first.
+email_guard() {
+  if [ "$EMAIL_ENABLED" != "true" ]; then
+    say "email guard: the sign-up mails are off"
+    return 0
+  fi
+  if [ "$DRY_RUN" -eq 1 ]; then
+    say "email guard: skipped (dry run)"
+    return 0
+  fi
+  secret_has_version RESEND_API_KEY ||
+    die "secret RESEND_API_KEY has no value in $PROJECT: run scripts/deploy/gcp/deploy.sh $ENV_NAME setup first"
+  say "email guard: OK (RESEND_API_KEY)"
+}
+
 # ADR-0025: with EDGE_PROVIDER=cloudflare the api mounts EDGE_ORIGIN_SECRET, and Cloud Run refuses
 # a secret reference with no version mid-release, so the deploy refuses first.
 origin_guard() {
@@ -1609,6 +1666,7 @@ cmd_deploy() {
   kms_guard
   setup_guard
   google_guard
+  email_guard
   origin_guard
   amazon_guard
   model_key_guard
@@ -1689,6 +1747,7 @@ cmd_release() {
   kms_guard
   setup_guard
   google_guard
+  email_guard
   origin_guard
   amazon_guard
   model_key_guard
