@@ -474,7 +474,34 @@ async def test_an_unscored_fix_drafts_no_version(
     from app.workers import health_fix_job, health_seam
 
     made, scan_id = await _scanned(gen_world)  # the before-scan uses the real stub evaluator
+    judge_cost = Decimal("0.004200")
     if cause == "untrusted":
+        from datetime import UTC, datetime
+
+        from mkos_schemas.agent import AgentRunRecord
+
+        evaluate = health_seam.call_evaluate_listing
+
+        async def with_judge_record(*args: Any) -> Any:
+            # the stub pays for no call (`agent_runs=[]`): the re-score carries one judge record
+            now = datetime.now(UTC)
+            record = AgentRunRecord(
+                id=uuid.uuid4(),
+                tenant_id=uuid.uuid4(),
+                request_id="req-judge",
+                agent_name="health",
+                trigger="evaluate",
+                model_used="judge-model",
+                cost_usd=judge_cost,
+                status="completed",
+                started_at=now,
+                created_at=now,
+            )
+            report = await evaluate(*args)
+            assert report is not None
+            return report.model_copy(update={"agent_runs": [record]})
+
+        monkeypatch.setattr(health_seam, "call_evaluate_listing", with_judge_record)
         monkeypatch.setattr(health_fix_job, "check_report", lambda *_a, **_k: "forced")
     else:
 
@@ -497,6 +524,18 @@ async def test_an_unscored_fix_drafts_no_version(
     # a raised re-score brought back no run record: its reservation stays as the spend
     assert (status, code, reserved == 0) == ("failed", "GENERATION_FAILED", cause != "failed")
     assert message == health_fix_job.UNSCORED
+    # an untrusted re-score's judge record is stored (metered, never a score); a raise with no
+    # records and an unavailable score store none. The one failed round's event counts every
+    # stored record, the proposal's and the re-score's.
+    judged, spent = _one(
+        gen_world,
+        "SELECT count(*) FILTER (WHERE cost_usd = %s), coalesce(sum(cost_usd), 0) FROM agent_runs"
+        " WHERE job_id = %s AND run_reason = 'health_fix'",
+        [judge_cost, job],
+    )
+    assert judged == (1 if cause == "untrusted" else 0)
+    [round_] = [e for e in fix_events(gen_world, fix["id"]) if e["kind"] == "validation"]
+    assert round_["cost_usd"] == spent
     assert _fix_row(gen_world, fix["id"]) == {
         "state": "rejected",
         "after": None,

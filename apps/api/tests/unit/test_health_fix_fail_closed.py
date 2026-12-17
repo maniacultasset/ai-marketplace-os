@@ -59,6 +59,7 @@ def _loaded(defs: Any = "default") -> Any:
 
 
 CREDS = types.SimpleNamespace(timeout_seconds=1)
+RAISED_COST = Decimal("0.0042")  # what the stubbed `_store_raised` reports it stored
 
 
 @pytest.fixture
@@ -87,9 +88,9 @@ def seams(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
 
     monkeypatch.setattr(job, "_store_records", store)
 
-    async def store_raised(_ctx: Any, _loaded: Any, carrier: Any) -> bool:
+    async def store_raised(_ctx: Any, _loaded: Any, carrier: Any) -> Decimal | None:
         state["raised"].append(carrier)
-        return bool(getattr(carrier, "agent_runs", None))
+        return RAISED_COST if getattr(carrier, "agent_runs", None) else None
 
     monkeypatch.setattr(job, "_store_raised", store_raised)
 
@@ -104,8 +105,11 @@ def seams(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
     return state
 
 
-def _assert_unscored(failed: JobFailed, *, zero_reservation: bool = True) -> None:
+def _assert_unscored(
+    failed: JobFailed, *, zero_reservation: bool = True, cost: Decimal = Decimal("0")
+) -> None:
     assert failed.zero_reservation is zero_reservation and failed.persist is None
+    assert isinstance(failed, job._Unscored) and failed.cost == cost  # the round's event cost
     assert failed.report.error_code == ErrorCode.GENERATION_FAILED
     assert [e.message for e in failed.report.errors] == [job.UNSCORED]
 
@@ -147,7 +151,7 @@ async def test_a_raised_score_with_records_meters_them(seams: dict[str, Any]) ->
     seams["answer"] = error
     with pytest.raises(JobFailed) as caught:
         await _rescore(_loaded())
-    _assert_unscored(caught.value)  # the stored records stand for the spend
+    _assert_unscored(caught.value, cost=RAISED_COST)  # the stored records stand for the spend
     assert seams["raised"] == [error]
 
 
@@ -158,7 +162,7 @@ async def test_an_untrusted_score_fails_closed_and_meters_its_records(
     seams["answer"], seams["trusted"] = report, False
     with pytest.raises(JobFailed) as caught:
         await _rescore(_loaded())
-    _assert_unscored(caught.value)  # its stored records stand for the spend
+    _assert_unscored(caught.value, cost=RAISED_COST)  # its stored records stand for the spend
     assert seams["raised"] == [report]  # metered, never stored as a score
 
 
@@ -295,3 +299,49 @@ async def test_no_checks_fails_before_the_reservation_and_the_proposal(
     with pytest.raises(JobFailed) as caught:
         await job.run_health_fix(_ctx())
     _assert_unscored(caught.value)
+
+
+def _record(cost: str) -> Any:
+    from datetime import UTC, datetime
+
+    from mkos_schemas.agent import AgentRunRecord
+
+    now = datetime.now(UTC)
+    return AgentRunRecord(
+        id=uuid.uuid4(),
+        tenant_id=TENANT,
+        request_id="req-fix",
+        agent_name="health",
+        trigger="evaluate",
+        model_used="judge-model",
+        cost_usd=Decimal(cost),
+        status="completed",
+        started_at=now,
+        created_at=now,
+    )
+
+
+@pytest.mark.parametrize(
+    ("runs", "stored"),
+    [
+        ([_record("0.001"), _record("0.002")], Decimal("0.003")),
+        ([object()], None),  # none that validate: nothing stored, the reservation stays
+        ([_record("0.001")] * (job.MAX_SALVAGED_RUNS + 1), None),  # over the cap: none stored
+    ],
+)
+async def test_the_real_store_raised_meters_a_report_shaped_answer(
+    monkeypatch: pytest.MonkeyPatch, runs: list[Any], stored: Decimal | None
+) -> None:
+    """The real `_store_raised` / `_salvage` on an untrusted report-shaped answer (no stub): the
+    records it carries reach `_store_records` and their total comes back."""
+    written: list[Any] = []
+
+    async def store(_ctx: Any, _loaded: Any, records: list[Any]) -> Decimal:
+        written.extend(records)
+        return sum((r.cost_usd for r in records), Decimal("0"))
+
+    monkeypatch.setattr(job, "_store_records", store)
+    report = types.SimpleNamespace(name="report", agent_runs=runs)
+    got = await job._meter_untrusted(_ctx(), _loaded(), report)
+    assert got == stored
+    assert len(written) == (len(runs) if stored is not None else 0)
