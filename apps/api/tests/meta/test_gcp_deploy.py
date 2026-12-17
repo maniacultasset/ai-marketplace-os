@@ -3817,10 +3817,26 @@ def test_the_inert_rule_check_passes_on_this_tree_and_fails_without_monitor(
         assert [g.split(":")[0] for g in _inert_rule_gaps(mutated)] == [broken]
 
 
+def _require_release_sha(repo_root: Path, sha: str) -> None:
+    """A listed release must be readable to be checked. The api-tests shards check out one commit
+    (shallow), so there the check is skipped; ci-meta checks out the full history
+    (fetch-depth: 0) and runs it, so a missing or rule-less sha still fails CI."""
+    git = ["git", "-C", str(repo_root)]
+    if subprocess.run(
+        [*git, "cat-file", "-e", f"{sha}^{{commit}}"], capture_output=True
+    ).returncode:
+        shallow = subprocess.run(
+            [*git, "rev-parse", "--is-shallow-repository"], capture_output=True, text=True
+        ).stdout.strip()
+        if shallow == "true":
+            pytest.skip(f"{sha} is not in this shallow checkout (ci-meta checks it)")
+
+
 def test_every_listed_inert_release_carries_the_rule(repo_root: Path) -> None:
     """Each sha in MONITORING_INERT_RELEASES is checked at that sha (`git show`), so a release
     without the inert rule can never be listed as a safe rollback target."""
     for sha in MONITORING_INERT_RELEASES:
+        _require_release_sha(repo_root, sha)
 
         def at_sha(path: str, sha: str = sha) -> str:
             return subprocess.run(
@@ -4001,6 +4017,7 @@ def test_the_adopt_rule_check_passes_on_this_tree_and_fails_without_it(repo_root
 
 def test_every_listed_adopt_release_carries_the_rule(repo_root: Path) -> None:
     for sha in ADOPT_INERT_RELEASES:
+        _require_release_sha(repo_root, sha)
 
         def at_sha(path: str, sha: str = sha) -> str:
             return subprocess.run(
