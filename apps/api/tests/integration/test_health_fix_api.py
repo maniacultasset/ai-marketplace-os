@@ -494,7 +494,8 @@ async def test_an_unscored_fix_drafts_no_version(
         " error_report_json->'errors'->0->>'message' FROM job_runs WHERE id = %s",
         [job],
     )
-    assert (status, code, reserved) == ("failed", "GENERATION_FAILED", 0)
+    # a raised re-score brought back no run record: its reservation stays as the spend
+    assert (status, code, reserved == 0) == ("failed", "GENERATION_FAILED", cause != "failed")
     assert message == health_fix_job.UNSCORED
     assert _fix_row(gen_world, fix["id"]) == {
         "state": "rejected",

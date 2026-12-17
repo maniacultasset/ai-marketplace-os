@@ -2,9 +2,13 @@
 
 An unavailable (no checks, no seam), failed (the seam raises or times out) or untrusted
 (`check_report` refuses it) re-score ends the fix job `GENERATION_FAILED` with a sentence the
-seller can read, zeroes the reservation and never reaches the persist step, so no version a
+seller can read and never reaches the persist step, so no version a
 person could approve is drafted; the job's terminal hook then rejects the fix. Proved over the DB
 in `tests/integration/test_health_fix_api.py::test_an_unscored_fix_drafts_no_version`.
+
+Metering: a re-score that may have paid for judge calls stays metered. An untrusted report's run
+records are stored before the job fails; a raise stores the records it carries; a timeout, or a
+failure with no stored records, keeps the reservation as the spend (`zero_reservation=False`).
 """
 
 from __future__ import annotations
@@ -60,7 +64,7 @@ CREDS = types.SimpleNamespace(timeout_seconds=1)
 @pytest.fixture
 def seams(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
     """The re-score's pure helpers stubbed; `state["answer"]` is what the evaluator does."""
-    state: dict[str, Any] = {"answer": None, "trusted": True, "stored": 0}
+    state: dict[str, Any] = {"answer": None, "trusted": True, "stored": 0, "raised": []}
     report = types.SimpleNamespace(name="report")
     health = types.SimpleNamespace(category_pack_version=None)  # the score keeps the pack
     monkeypatch.setattr(job, "build_draft_health_listing", lambda *_a, **_k: (health, object()))
@@ -83,6 +87,12 @@ def seams(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
 
     monkeypatch.setattr(job, "_store_records", store)
 
+    async def store_raised(_ctx: Any, _loaded: Any, carrier: Any) -> bool:
+        state["raised"].append(carrier)
+        return bool(getattr(carrier, "agent_runs", None))
+
+    monkeypatch.setattr(job, "_store_raised", store_raised)
+
     async def evaluate(*_a: Any) -> Any:
         answer = state["answer"]
         if isinstance(answer, BaseException):
@@ -94,8 +104,8 @@ def seams(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
     return state
 
 
-def _assert_unscored(failed: JobFailed) -> None:
-    assert failed.zero_reservation is True and failed.persist is None
+def _assert_unscored(failed: JobFailed, *, zero_reservation: bool = True) -> None:
+    assert failed.zero_reservation is zero_reservation and failed.persist is None
     assert failed.report.error_code == ErrorCode.GENERATION_FAILED
     assert [e.message for e in failed.report.errors] == [job.UNSCORED]
 
@@ -122,18 +132,55 @@ async def test_no_evaluator_fails_closed(seams: dict[str, Any]) -> None:
 async def test_a_failed_or_timed_out_score_fails_closed(
     seams: dict[str, Any], error: BaseException
 ) -> None:
+    """No record stands for the calls it may have paid for: the reservation stays as the spend."""
     seams["answer"] = error
     with pytest.raises(JobFailed) as caught:
         await _rescore(_loaded())
-    _assert_unscored(caught.value)
+    _assert_unscored(caught.value, zero_reservation=False)
+    # a raise is offered to the records store; a timeout carries nothing to store
+    assert seams["raised"] == ([] if isinstance(error, TimeoutError) else [error])
 
 
-async def test_an_untrusted_score_fails_closed(seams: dict[str, Any]) -> None:
-    seams["answer"], seams["trusted"] = seams["report"], False
+async def test_a_raised_score_with_records_meters_them(seams: dict[str, Any]) -> None:
+    error = RuntimeError("judge failed")
+    error.agent_runs = [object()]  # type: ignore[attr-defined]
+    seams["answer"] = error
+    with pytest.raises(JobFailed) as caught:
+        await _rescore(_loaded())
+    _assert_unscored(caught.value)  # the stored records stand for the spend
+    assert seams["raised"] == [error]
+
+
+async def test_an_untrusted_score_fails_closed_and_meters_its_records(
+    seams: dict[str, Any],
+) -> None:
+    report = types.SimpleNamespace(name="report", agent_runs=[object()])
+    seams["answer"], seams["trusted"] = report, False
+    with pytest.raises(JobFailed) as caught:
+        await _rescore(_loaded())
+    _assert_unscored(caught.value)  # its stored records stand for the spend
+    assert seams["raised"] == [report]  # metered, never stored as a score
+
+
+async def test_an_untrusted_score_with_no_records_keeps_the_reservation(
+    seams: dict[str, Any],
+) -> None:
+    seams["answer"], seams["trusted"] = seams["report"], False  # carries no agent_runs
+    with pytest.raises(JobFailed) as caught:
+        await _rescore(_loaded())
+    _assert_unscored(caught.value, zero_reservation=False)
+    assert seams["raised"] == [seams["report"]]
+
+
+async def test_an_untrusted_score_that_paid_for_nothing_zeroes_the_reservation(
+    seams: dict[str, Any],
+) -> None:
+    report = types.SimpleNamespace(name="report", agent_runs=[])  # no model call made
+    seams["answer"], seams["trusted"] = report, False
     with pytest.raises(JobFailed) as caught:
         await _rescore(_loaded())
     _assert_unscored(caught.value)
-    assert seams["stored"] == 0  # an untrusted report's records are not stored as a score
+    assert seams["raised"] == []
 
 
 async def test_a_trusted_score_is_returned(seams: dict[str, Any]) -> None:
@@ -154,11 +201,13 @@ async def test_a_trusted_score_keeps_the_request_pack_version(
     assert score.pack_version == 4
 
 
+@pytest.mark.parametrize(("answer", "zero"), [(None, True), (TimeoutError(), False)])
 async def test_an_unscored_fix_never_reaches_persist(
-    seams: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+    seams: dict[str, Any], monkeypatch: pytest.MonkeyPatch, answer: Any, zero: bool
 ) -> None:
     """The whole job: past the proposal, merge and re-check, an unavailable re-score raises before
-    `make_persist`, so no version, after-scan or `set_after` is written."""
+    `make_persist`, so no version, after-scan or `set_after` is written. A timed-out re-score's
+    kept reservation reaches the job's failure through the final round."""
     loaded = types.SimpleNamespace(
         **vars(_loaded()),
         base=types.SimpleNamespace(version=1),  # the base version number (the dry run sends +1)
@@ -207,10 +256,10 @@ async def test_an_unscored_fix_never_reaches_persist(
     monkeypatch.setattr(job, "deterministic", lambda *_a: fc.passed("deterministic"))
     monkeypatch.setattr(fix_market, "marketplace_validate", market)
     monkeypatch.setattr(job, "_record_failed", record)
-    seams["answer"] = None
+    seams["answer"] = answer
     with pytest.raises(JobFailed) as caught:
         await job.run_health_fix(_ctx())
-    _assert_unscored(caught.value)
+    _assert_unscored(caught.value, zero_reservation=zero)
     # one round only (no retry), recorded as a failed validation with the re-score unavailable
     [round_] = recorded
     assert not round_.validation.passed and round_.final
