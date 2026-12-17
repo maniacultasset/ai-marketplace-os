@@ -202,9 +202,9 @@ async def listing_health_scans_fix(
     body: Annotated[HealthFixIn | None, Body()] = None,
 ) -> HealthFixAcceptedOut:
     """Fix a scan's issues (v2-5). Kuinn rewrites only the fields the chosen issues name (no
-    body: every critical, high and medium issue) into a new version, which a second person
-    approves before anything is published; an issue only the seller can answer becomes a
-    question. 202 names the fix (`proposed`; null when only questions were asked), the questions
+    body: every critical, high and medium issue) into a new version that waits for a person's
+    approval before anything is published (an owner of a self-approve brand may approve their
+    own); an issue only the seller can answer becomes a question. 202 names the fix (`proposed`; null when only questions were asked), the questions
     and the skipped issues. Poll `GET /listing-health/fixes/{fix_id}`."""
     _gate(principal, "listing_health_scans_fix")
     keys = None if body is None else body.issue_keys
@@ -239,7 +239,8 @@ async def listing_health_fixes_create(
     that refused it (`NOT_FOUND`, `LISTING_NOT_IN_KUINN`, `STALE_VERSION`, `LISTING_BUSY`, ...);
     a later scan of a listing an earlier item already took (a fix or questions) is
     `LISTING_BUSY`; a refused item takes nothing. Every drafted version waits for a
-    second person's approval before anything is published."""
+    person's approval before anything is published (an owner of a self-approve brand may approve
+    their own)."""
     _gate(principal, "listing_health_fixes_create")
     items = [
         fixes.FixItemIn(i.scan_id, None if i.issue_keys is None else tuple(i.issue_keys))
@@ -334,8 +335,9 @@ async def listing_health_snapshots_adopt(
     becomes a Kuinn product and listing with its live text as version 1, so Listing Health can
     fix it. Nothing is sent to the marketplace. 201 names the new product, listing and version;
     200 (`created` false) when the SKU is already a Kuinn listing on the same seller account.
-    Later fixes are approved by a second person and sent as a text-only update: never images,
-    price or seller facts."""
+    A later fix drafts a version that waits for a person's approval (an owner of a self-approve
+    brand may approve their own) and is sent as a text-only update: never images, price or
+    seller facts."""
     settings = get_settings()
     if not (
         v2_feature_on(FLAG, principal.tenant_id, settings)

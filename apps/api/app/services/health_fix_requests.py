@@ -53,7 +53,8 @@ job). The answer is in request order.
 
 The Listing Health switch is read by the router through `v2_feature_on`; the fixes switch here
 (`fixes_switch_on`), and again by the fix check job for the job's tenant. AI never approves or
-publishes: the version the job drafts waits for a second person (maker-checker).
+publishes: the version the job drafts waits for a person's approval (maker-checker; an owner of
+a self-approve brand may approve their own, ADR-0031).
 """
 
 from __future__ import annotations
