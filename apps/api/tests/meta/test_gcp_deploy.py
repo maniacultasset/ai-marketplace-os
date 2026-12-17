@@ -3284,27 +3284,23 @@ V2_OFF = {
     # the Listing Health fixes (the fix requests and the fix check job)
     "LISTING_HEALTH_FIXES_ENABLED": ("api", "worker"),
 }
-# The V2 switches prod.env commits as `pilot`, each with the owner's OK: the Week 2 pilot, catalog
-# import, monitoring and Bring into Kuinn for the Staff test brand only, owner via chat 2026-12-16
-# (then every brand after an e2e check).
-V2_PILOT_WEEK2: frozenset[str] = frozenset(
+# The V2 switches prod.env commits as `pilot`, each with the owner's OK: none. The Week 2 pilot
+# (catalog import, monitoring and Bring into Kuinn for the Staff test brand, owner via chat
+# 2026-12-16, released in #262) moved to every brand on 2026-12-17 (V2_PROD_ON).
+V2_PROD_PILOT: dict[str, tuple[str, ...]] = {}
+# The V2 switches prod.env commits as `true` (on for every tenant), each with the owner's OK:
+# Listing Health and bulk drafting, owner via chat 2026-12-07 (all brands, V2-DECISIONS 35); the
+# Week 2 switches, catalog import, monitoring and Bring into Kuinn, owner via chat 2026-12-17
+# (delivered work is on by default for every brand, never held dark).
+V2_PROD_WEEK2: frozenset[str] = frozenset(
     {"CATALOG_IMPORT_ENABLED", "MONITORING_ENABLED", "LISTING_HEALTH_ADOPT_ENABLED"}
 )
-V2_PROD_PILOT: dict[str, tuple[str, ...]] = {
-    "CATALOG_IMPORT_ENABLED": ("api", "worker"),
-    "MONITORING_ENABLED": ("api", "worker"),
-    "LISTING_HEALTH_ADOPT_ENABLED": ("api", "worker"),
-}
-# The V2 switches prod.env commits as `true` (on for every tenant), each with the owner's OK:
-# Listing Health and bulk drafting, owner via chat 2026-12-07 (all brands, V2-DECISIONS 35).
-V2_PROD_ON: frozenset[str] = frozenset({"LISTING_HEALTH_ENABLED"})
+V2_PROD_ON: frozenset[str] = frozenset({"LISTING_HEALTH_ENABLED"}) | V2_PROD_WEEK2
 # The allow-list of prod pilot tenants: tenant id -> the V2 switches the owner OKed for that
 # tenant. One V2_PILOT_TENANT_IDS list turns every `pilot` switch on for every listed id, so each id
-# records its own OK. Brand Yash (the owner's real account) is never listed.
-PROD_PILOT_TENANT_IDS: dict[str, frozenset[str]] = {
-    # Staff, our own test brand (no Amazon account): the Week 2 pilot, owner via chat 2026-12-16
-    "2e5814ae-8947-4a39-b069-5cae24a74e0d": V2_PILOT_WEEK2,
-}
+# records its own OK. Empty since 2026-12-17: no switch is `pilot` (the Staff test brand,
+# 2e5814ae-8947-4a39-b069-5cae24a74e0d, was the Week 2 pilot 2026-12-16 to 2026-12-17).
+PROD_PILOT_TENANT_IDS: dict[str, frozenset[str]] = {}
 V2_TENANT_A = "6a0f1e2d-3c4b-4a59-8e7f-1a2b3c4d5e6f"
 V2_TENANT_B = "7b1f2e3d-4c5b-4a6a-9f80-2b3c4d5e6f70"
 
@@ -3402,13 +3398,22 @@ def test_v2_switch_check_refuses_prod_pilot_moved(repo_root: Path, name: str, va
     assert _v2_switch_problems(staging, prod) != []
 
 
-def test_v2_prod_pilot_is_staff_only(repo_root: Path) -> None:
-    """The committed pilot list is the Staff test brand alone, and the fixes switch (engine pin
-    pending) and keywords (no engine emits KeywordIntel yet) stay false beside it."""
+def test_v2_prod_week2_on_for_every_brand(repo_root: Path) -> None:
+    """Week 2 is on for every brand (owner via chat 2026-12-17) with no pilot list, and beside it
+    the fixes switch (engine with propose_fix not pinned), keywords (no pinned engine emits
+    KeywordIntel), the Week 3 switches and the prune stay false."""
     prod = _env_values(repo_root, "prod")
-    assert _pilot_ids(prod["V2_PILOT_TENANT_IDS"]) == ["2e5814ae-8947-4a39-b069-5cae24a74e0d"]
-    assert prod["LISTING_HEALTH_FIXES_ENABLED"] == "false"
-    assert prod["KEYWORDS_ENABLED"] == "false"
+    assert _pilot_ids(prod["V2_PILOT_TENANT_IDS"]) == []
+    assert all(prod[name] == "true" for name in V2_PROD_WEEK2)
+    for name in (
+        "LISTING_HEALTH_FIXES_ENABLED",
+        "KEYWORDS_ENABLED",
+        "NEW_CATEGORIES_ENABLED",
+        "CATEGORY_REQUESTS_ENABLED",
+        "AI_SPEND_VIEW_ENABLED",
+        "LISTING_HEALTH_PRUNE_ENABLED",
+    ):
+        assert prod[name] == "false", name
 
 
 @pytest.mark.parametrize("name", list(V2_OFF))
@@ -3634,8 +3639,11 @@ MONITORING_INERT_RELEASES: tuple[str, ...] = (
     # 58484cb8: the fixes switch (#260), released with it false
     "58484cb880a028108bcf301c733eeaf51686ab27",
     # 2591655720b1: sign-up emails (#261), released 2026-12-16 (smoke OK); the rollback target the
-    # Week 2 pilot flip records in prod.env
+    # Week 2 pilot flip recorded in prod.env
     "2591655720b186f90882bffa9e35b9eece8e5a24",
+    # b7a3a7776e6f: the Staff pilot (#262, config only on top of 2591655720b1), released
+    # 2026-12-17 (smoke OK); the rollback target the Week 2 all-brands flip records in prod.env
+    "b7a3a7776e6f5fde8e35f75c321f82773f7914d3",
 )
 
 
@@ -3648,7 +3656,7 @@ def _inert_releases(repo_root: Path) -> list[str]:
 
 def test_monitoring_inert_guard_as_committed(repo_root: Path) -> None:
     """Prod runs MONITORING_ENABLED other than false only with a listed rollback target, and the
-    Week 2 pilot records the current prod release; each listed sha is a full 40-hex sha."""
+    Week 2 flip records the current prod release; each listed sha is a full 40-hex sha."""
     prod = _env_values(repo_root, "prod")
     releases = _inert_releases(repo_root)
     assert all(re.fullmatch(r"[0-9a-f]{40}", sha) for sha in releases)
@@ -3870,8 +3878,11 @@ ADOPT_INERT_RELEASES: tuple[str, ...] = (
     # 58484cb8: the fixes switch (#260), released with it false
     "58484cb880a028108bcf301c733eeaf51686ab27",
     # 2591655720b1: sign-up emails (#261), released 2026-12-16 (smoke OK); the rollback target the
-    # Week 2 pilot flip records in prod.env
+    # Week 2 pilot flip recorded in prod.env
     "2591655720b186f90882bffa9e35b9eece8e5a24",
+    # b7a3a7776e6f: the Staff pilot (#262, config only on top of 2591655720b1), released
+    # 2026-12-17 (smoke OK); the rollback target the Week 2 all-brands flip records in prod.env
+    "b7a3a7776e6f5fde8e35f75c321f82773f7914d3",
 )
 ADOPT_REFUSAL = "needs ADOPT_ROLLBACK_SHA set to a released sha with the adopted-publish rule"
 
@@ -3891,7 +3902,7 @@ def _with_adopt_release(toolkit: Path) -> None:
 
 def test_adopt_guard_as_committed(repo_root: Path) -> None:
     """Prod runs LISTING_HEALTH_ADOPT_ENABLED other than false only with a listed rollback target,
-    and the Week 2 pilot records the current prod release; each listed sha is a full 40-hex sha."""
+    and the Week 2 flip records the current prod release; each listed sha is a full 40-hex sha."""
     prod = _env_values(repo_root, "prod")
     releases = _adopt_releases(repo_root)
     assert all(re.fullmatch(r"[0-9a-f]{40}", sha) for sha in releases)

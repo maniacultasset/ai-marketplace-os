@@ -389,10 +389,12 @@ esac
 # code rollback goes to), is a released sha with that rule.
 # Released with the rule (each checked at its sha by tests/meta/test_gcp_deploy.py): 423928aa, the
 # Week 2 release R-W2 (#259); 58484cb8 (#260, the fixes switch, released with it off); 2591655720b1
-# (#261, released 2026-12-16, smoke OK), the prod release the Week 2 pilot flip records as rollback.
+# (#261, released 2026-12-16, smoke OK), the Week 2 pilot flip's rollback; b7a3a7776e6f (#262, the
+# Staff pilot, released 2026-12-17, smoke OK), the rollback the Week 2 all-brands flip records.
 MONITORING_INERT_RELEASES=(423928aa8a5dfe6ede0e5f0ee156c897747faf2b
   58484cb880a028108bcf301c733eeaf51686ab27
-  2591655720b186f90882bffa9e35b9eece8e5a24)
+  2591655720b186f90882bffa9e35b9eece8e5a24
+  b7a3a7776e6f5fde8e35f75c321f82773f7914d3)
 MONITORING_ROLLBACK_SHA="${MONITORING_ROLLBACK_SHA:-}"
 if [ "$ENV_NAME" = prod ] && [ "$MONITORING_ENABLED" != false ]; then
   inert_ok=false
@@ -410,10 +412,12 @@ fi
 # with that rule.
 # Released with the rule (each checked at its sha by tests/meta/test_gcp_deploy.py): 423928aa, the
 # Week 2 release R-W2 (#259); 58484cb8 (#260, the fixes switch, released with it off); 2591655720b1
-# (#261, released 2026-12-16, smoke OK), the prod release the Week 2 pilot flip records as rollback.
+# (#261, released 2026-12-16, smoke OK), the Week 2 pilot flip's rollback; b7a3a7776e6f (#262, the
+# Staff pilot, released 2026-12-17, smoke OK), the rollback the Week 2 all-brands flip records.
 ADOPT_INERT_RELEASES=(423928aa8a5dfe6ede0e5f0ee156c897747faf2b
   58484cb880a028108bcf301c733eeaf51686ab27
-  2591655720b186f90882bffa9e35b9eece8e5a24)
+  2591655720b186f90882bffa9e35b9eece8e5a24
+  b7a3a7776e6f5fde8e35f75c321f82773f7914d3)
 ADOPT_ROLLBACK_SHA="${ADOPT_ROLLBACK_SHA:-}"
 if [ "$ENV_NAME" = prod ] && [ "$LISTING_HEALTH_ADOPT_ENABLED" != false ]; then
   adopt_ok=false
