@@ -2009,8 +2009,9 @@ export interface paths {
          * @description Fix a scan's issues (v2-5). Kuinn rewrites only the fields the chosen issues name (no
          *     body: every critical, high and medium issue) into a new version that waits for a person's
          *     approval before anything is published (an owner of a self-approve brand may approve their
-         *     own); an issue only the seller can answer becomes a question. 202 names the fix (`proposed`; null when only questions were asked), the questions
-         *     and the skipped issues. Poll `GET /listing-health/fixes/{fix_id}`.
+         *     own); an issue only the seller can answer becomes a question. 202 names the fix (`proposed`;
+         *     null when only questions were asked), the questions and the skipped issues. Poll
+         *     `GET /listing-health/fixes/{fix_id}`.
          */
         post: operations["listing_health_scans_fix"];
         delete?: never;
