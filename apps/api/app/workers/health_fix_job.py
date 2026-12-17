@@ -70,8 +70,9 @@ The check job, in order:
 
 So a fix that fails never moves a deferred listing: an approved or published listing keeps its
 status, reason and approval. Its model calls stay metered: every run record that comes back (an
-answer's, an untrusted answer's that validates, or one a raised exception carries) is stored
-before the job fails; a timeout, or a raise with no records, keeps the reservation as the spend.
+answer's or re-score's, an untrusted one's that validates, or one a raised exception carries) is
+stored before the job fails; a timeout, or a raise or untrusted answer with no stored records,
+keeps the reservation as the spend.
 
 The apply job loads the passing event, merges its changes on the base again and persists
 exactly as above (version, after-scan from the event's report, passing event bound to the
@@ -400,30 +401,41 @@ def _salvage(answer: object) -> list[AgentRunRecord]:
     return out
 
 
-async def _store_raised(ctx: JobContext, loaded: _Loaded, error: BaseException) -> bool:
+async def _store_raised(ctx: JobContext, loaded: _Loaded, error: object) -> Decimal | None:
     """The run records a raised `propose_fix` exception carries (`agent_runs`, the engine's way
     to report the calls it paid for before it failed), stored and metered as an answer's are.
-    True when records were stored; False when it carries none (or none that validate), more than
-    `MAX_SALVAGED_RUNS` (the extra calls would go unmetered, so none are stored) or the store
-    failed, so the caller keeps the reservation as the spend."""
+    The re-score uses it too, for a raise and for an untrusted report's records.
+    The stored records' total cost when records were stored; None when it carries none (or none
+    that validate), more than `MAX_SALVAGED_RUNS` (the extra calls would go unmetered, so none are
+    stored) or the store failed, so the caller keeps the reservation as the spend."""
     raw = getattr(error, "agent_runs", None)
     if isinstance(raw, list | tuple) and len(raw) > MAX_SALVAGED_RUNS:
         log.info("health_fix.raised_records_capped", job_run_id=str(ctx.job_run_id))
-        return False
+        return None
     records = _salvage(error)
     if not records:
-        return False
+        return None
     try:
-        await _store_records(ctx, loaded, records)
+        cost = await _store_records(ctx, loaded, records)
     except Exception as failure:  # never mask the seam's failure; the reservation stays
         log.error(
             "health_fix.records_not_stored",
             job_run_id=str(ctx.job_run_id),
             error=type(failure).__name__,
         )
-        return False
+        return None
     log.info("health_fix.raised_records", job_run_id=str(ctx.job_run_id), records=len(records))
-    return True
+    return cost
+
+
+async def _meter_untrusted(ctx: JobContext, loaded: _Loaded, report: object) -> Decimal | None:
+    """An untrusted re-score's run records, stored and metered (never as a score). Their total
+    cost when they stand for the spend: stored, or an empty list (it paid for no call, so 0);
+    None when it carries none that could be stored, so the reservation stays as the spend."""
+    raw = getattr(report, "agent_runs", None)
+    if isinstance(raw, list | tuple) and not raw:
+        return Decimal("0")
+    return await _store_raised(ctx, loaded, report)
 
 
 @dataclass(frozen=True)
@@ -456,7 +468,7 @@ async def _propose(
         stored = await _store_raised(ctx, loaded, error)
         # the records stand for the spend when stored; with none, the reservation does
         raise _fail(
-            ctx, ErrorCode.INTERNAL_ERROR, "The fix failed.", zero_reservation=stored
+            ctx, ErrorCode.INTERNAL_ERROR, "The fix failed.", zero_reservation=stored is not None
         ) from None
     if answer is None:
         raise _fail(ctx, ErrorCode.GENERATION_FAILED, UNAVAILABLE)
@@ -532,9 +544,24 @@ async def market_findings(
     return draft_findings(rules_report, schema_report, defs=defs, schema_stored=stored)
 
 
-def _unscored(ctx: JobContext) -> JobFailed:
+class _Unscored(JobFailed):
+    """`_unscored`'s failure. `cost`: the run records stored for the failed re-score, so its
+    round's event counts them."""
+
+    def __init__(self, failed: JobFailed, cost: Decimal) -> None:
+        super().__init__(failed.report, zero_reservation=failed.zero_reservation)
+        self.cost = cost
+
+
+def _unscored(
+    ctx: JobContext, *, zero_reservation: bool = True, cost: Decimal = Decimal("0")
+) -> JobFailed:
+    """`zero_reservation=False` when the re-score may have paid for calls no stored record
+    stands for (it raised or timed out, or its untrusted report's records were not stored): the
+    reservation stays as that spend (module docstring, metering). `cost`: the records stored."""
     log.info("health_fix.unscored", job_run_id=str(ctx.job_run_id))
-    return _fail(ctx, ErrorCode.GENERATION_FAILED, UNSCORED)
+    failed = _fail(ctx, ErrorCode.GENERATION_FAILED, UNSCORED, zero_reservation=zero_reservation)
+    return _Unscored(failed, cost)
 
 
 async def _rescore(
@@ -579,7 +606,14 @@ async def _rescore(
             job_run_id=str(ctx.job_run_id),
             cause=type(error).__name__,
         )
-        raise _unscored(ctx) from None
+        # the judge calls it may have paid for: the records a raise carries stand for them when
+        # stored; a timeout, or a raise with none, keeps the reservation as the spend
+        stored = (
+            None if isinstance(error, TimeoutError) else await _store_raised(ctx, loaded, error)
+        )
+        raise _unscored(
+            ctx, zero_reservation=stored is not None, cost=stored or Decimal("0")
+        ) from None
     if report is None:
         log.info("health_fix.rescore_unavailable", job_run_id=str(ctx.job_run_id), cause="seam")
         raise _unscored(ctx)
@@ -587,7 +621,10 @@ async def _rescore(
     checked = check_report(report, request, defs_hard_gates=gates)
     if isinstance(checked, str):
         log.info("health_fix.rescore_untrusted", job_run_id=str(ctx.job_run_id), check=checked)
-        raise _unscored(ctx)
+        # never stored as a score, but its run records are metered (as the scan job salvages
+        # an untrusted report's); with none stored, the reservation stays as the spend
+        metered = await _meter_untrusted(ctx, loaded, report)
+        raise _unscored(ctx, zero_reservation=metered is not None, cost=metered or Decimal("0"))
     cost = await _store_records(ctx, loaded, list(rf.agent_runs(checked)))
     target = ScanTarget(
         scan_id=uuid.uuid4(),
@@ -617,6 +654,8 @@ class _Round:
     final: bool = False  # no retry: the re-score or the marketplace check cannot run
     repeated: bool = False  # the same changes as an earlier failed round: no check ran
     empty: bool = False  # the engine proposed no change at all: no retry, NO_CHANGE
+    # a final round whose failed re-score may have paid for calls no stored record stands for
+    keep_reservation: bool = False
 
 
 def _claims(loaded: _Loaded, listing: CanonicalListing) -> Callable[[str], str | None]:
@@ -703,9 +742,14 @@ async def _round(
         return _Round(fc.validation_of([det, market]), version_id, cost, final=final, **made)
     try:
         score = await _rescore(ctx, loaded, merged, version_id, rules_report, credentials, rid)
-    except JobFailed:  # the re-score could not run or was not trusted: fail closed, no retry
+    except JobFailed as failed:  # the re-score could not run or was not trusted: fail closed
         checks = [det, market, fc.unavailable_rescore()]
-        return _Round(fc.validation_of(checks), version_id, cost, final=True, **made)
+        keep = not failed.zero_reservation
+        if isinstance(failed, _Unscored):  # the records it stored count in the round's event
+            cost += failed.cost
+        return _Round(
+            fc.validation_of(checks), version_id, cost, final=True, keep_reservation=keep, **made
+        )
     cost += score.cost
     issue_keys = list(request.issue_keys)
     rescored = fc.rescore_check(loaded.report, score.report, issue_keys)
@@ -805,7 +849,7 @@ async def _checked(
             return rnd, number
         await _record_failed(ctx, loaded, payload.fix_id, rnd, number)
         if rnd.final:
-            raise _unscored(ctx)
+            raise _unscored(ctx, zero_reservation=not rnd.keep_reservation)
         if rnd.empty:
             raise _fail(ctx, ErrorCode.GENERATION_FAILED, NO_CHANGE)
         digest = changes_digest(rnd.changes)

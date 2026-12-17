@@ -1852,7 +1852,8 @@ export interface paths {
          *     that refused it (`NOT_FOUND`, `LISTING_NOT_IN_KUINN`, `STALE_VERSION`, `LISTING_BUSY`, ...);
          *     a later scan of a listing an earlier item already took (a fix or questions) is
          *     `LISTING_BUSY`; a refused item takes nothing. Every drafted version waits for a
-         *     second person's approval before anything is published.
+         *     person's approval before anything is published (an owner of a self-approve brand may approve
+         *     their own).
          */
         post: operations["listing_health_fixes_create"];
         delete?: never;
@@ -2006,10 +2007,11 @@ export interface paths {
         /**
          * Fix a scan's issues (a human approves)
          * @description Fix a scan's issues (v2-5). Kuinn rewrites only the fields the chosen issues name (no
-         *     body: every critical, high and medium issue) into a new version, which a second person
-         *     approves before anything is published; an issue only the seller can answer becomes a
-         *     question. 202 names the fix (`proposed`; null when only questions were asked), the questions
-         *     and the skipped issues. Poll `GET /listing-health/fixes/{fix_id}`.
+         *     body: every critical, high and medium issue) into a new version that waits for a person's
+         *     approval before anything is published (an owner of a self-approve brand may approve their
+         *     own); an issue only the seller can answer becomes a question. 202 names the fix (`proposed`;
+         *     null when only questions were asked), the questions and the skipped issues. Poll
+         *     `GET /listing-health/fixes/{fix_id}`.
          */
         post: operations["listing_health_scans_fix"];
         delete?: never;
@@ -2056,8 +2058,9 @@ export interface paths {
          *     becomes a Kuinn product and listing with its live text as version 1, so Listing Health can
          *     fix it. Nothing is sent to the marketplace. 201 names the new product, listing and version;
          *     200 (`created` false) when the SKU is already a Kuinn listing on the same seller account.
-         *     Later fixes are approved by a second person and sent as a text-only update: never images,
-         *     price or seller facts.
+         *     A later fix drafts a version that waits for a person's approval (an owner of a self-approve
+         *     brand may approve their own) and is sent as a text-only update: never images, price or
+         *     seller facts.
          */
         post: operations["listing_health_snapshots_adopt"];
         delete?: never;

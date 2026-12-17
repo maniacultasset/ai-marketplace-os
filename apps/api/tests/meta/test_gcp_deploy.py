@@ -1463,7 +1463,7 @@ def test_env_files_carry_the_pipeline_and_the_gateway(repo_root: Path) -> None:
         "false",
     )
     assert (prod["LLM_MODEL_VISION"], staging["LLM_MODEL_VISION"]) == ("gpt-4o", "")
-    assert prod["PIPELINE_REF"] == "66db10cb0402e9f1d6ce154a15510596e7af8d77"
+    assert prod["PIPELINE_REF"] == "d63f8388ad7b27b01e8c23e794ce112c85176a8d"
     assert staging["WORKER_ENABLED"] == "true"
 
 
@@ -3248,7 +3248,7 @@ def test_prod_bc_release_switches_as_committed(repo_root: Path) -> None:
     values = dict(re.findall(r"^([A-Z0-9_]+)=(.*)$", text, re.MULTILINE))
     for name in PROD_BC_ON:
         assert values[name] == "true", name
-    assert values["PIPELINE_REF"] == "66db10cb0402e9f1d6ce154a15510596e7af8d77"
+    assert values["PIPELINE_REF"] == "d63f8388ad7b27b01e8c23e794ce112c85176a8d"
     assert values["CATEGORY_SUGGEST_ENABLED"] == "true"
     assert values["AMAZON_PUBLISH_ENABLED"] == "true"
 
@@ -3291,11 +3291,14 @@ V2_PROD_PILOT: dict[str, tuple[str, ...]] = {}
 # The V2 switches prod.env commits as `true` (on for every tenant), each with the owner's OK:
 # Listing Health and bulk drafting, owner via chat 2026-12-07 (all brands, V2-DECISIONS 35); the
 # Week 2 switches, catalog import, monitoring and Bring into Kuinn, owner via chat 2026-12-17
-# (delivered work is on by default for every brand, never held dark).
+# (delivered work is on by default for every brand, never held dark); the Listing Health fixes with
+# engine v0.11.0 (propose_fix), owner via chat 2026-12-17 (V2-DECISIONS 44, "on for every brand").
 V2_PROD_WEEK2: frozenset[str] = frozenset(
     {"CATALOG_IMPORT_ENABLED", "MONITORING_ENABLED", "LISTING_HEALTH_ADOPT_ENABLED"}
 )
-V2_PROD_ON: frozenset[str] = frozenset({"LISTING_HEALTH_ENABLED"}) | V2_PROD_WEEK2
+V2_PROD_ON: frozenset[str] = (
+    frozenset({"LISTING_HEALTH_ENABLED", "LISTING_HEALTH_FIXES_ENABLED"}) | V2_PROD_WEEK2
+)
 # The allow-list of prod pilot tenants: tenant id -> the V2 switches the owner OKed for that
 # tenant. One V2_PILOT_TENANT_IDS list turns every `pilot` switch on for every listed id, so each id
 # records its own OK. Empty since 2026-12-17: no switch is `pilot` (the Staff test brand,
@@ -3399,14 +3402,14 @@ def test_v2_switch_check_refuses_prod_pilot_moved(repo_root: Path, name: str, va
 
 
 def test_v2_prod_week2_on_for_every_brand(repo_root: Path) -> None:
-    """Week 2 is on for every brand (owner via chat 2026-12-17) with no pilot list, and beside it
-    the fixes switch (engine with propose_fix not pinned), keywords (no pinned engine emits
-    KeywordIntel), the Week 3 switches and the prune stay false."""
+    """Week 2 and the fixes are on for every brand (owner via chat 2026-12-17; the fixes with
+    engine v0.11.0, V2-DECISIONS 44) with no pilot list, and beside them keywords (v0.11.0 sends no
+    keyword part), the Week 3 switches and the prune stay false."""
     prod = _env_values(repo_root, "prod")
     assert _pilot_ids(prod["V2_PILOT_TENANT_IDS"]) == []
     assert all(prod[name] == "true" for name in V2_PROD_WEEK2)
+    assert prod["LISTING_HEALTH_FIXES_ENABLED"] == "true"
     for name in (
-        "LISTING_HEALTH_FIXES_ENABLED",
         "KEYWORDS_ENABLED",
         "NEW_CATEGORIES_ENABLED",
         "CATEGORY_REQUESTS_ENABLED",
@@ -3555,9 +3558,10 @@ a scan is scored, and a fix request answers 409 before anything moves (the reque
 propose_fix is missing, PR #238). 79fc22e is v0.9.0, the health engine core (M2-01, M3-06,
 M4-01; V1 eval gates identical to v0.8.4), pinned with the owner's OK (V2-DECISIONS 43), and the
 rollback of 66db10c. 66db10c is v0.10.0 (P0-1: compliance `unknown`, overall `insufficient_data`;
-still no propose_fix). An engine with propose_fix is never listed here; it needs
+still no propose_fix), and the rollback of the v0.11.0 pin d63f838, only together with
+LISTING_HEALTH_FIXES_ENABLED=false. An engine with propose_fix is never listed here; it needs
 V2_ENGINE_GATE_PASSED."""
-V2_ENGINE_GATE_PASSED = False
+V2_ENGINE_GATE_PASSED = True
 """The recorded marker that lets prod's PIPELINE_REF move to an engine with evaluate_listing or
 propose_fix while a V2 switch is on. Flip it to True only in the PR that makes that bump, and only
 once (1) a fix fails closed without a trusted re-score (health_fix_job step 7) and (2) the four fix
@@ -3565,7 +3569,17 @@ checks of the tech-lead doc v1.1 2.13 (deterministic, marketplace, re-score, reg
 built and the engine has passed Ashish's gate, (3) a failed fix never changes the status of an
 approved or published listing, and (4) the spend of a fix that fails after its paid calls is
 still metered. The PR records the gate evidence and the owner's OK in V2-DECISIONS. Never flip it
-for a rollback or a V1-only release: list that sha above."""
+for a rollback or a V1-only release: list that sha above.
+
+Flipped with the v0.11.0 pin (mkos-pipeline #30 merge d63f838, propose_fix), V2-DECISIONS 44:
+(1) and (3) hold by code: health_fix_job's re-score fails closed, and the listing status moves
+only in the passing terminal branch. (2) The four checks are built (health_fix_job, fix_checks).
+Ashish's gate was not run (its golden sets were never built): the owner waived it on 2026-12-17
+and gave the OK, on this evidence: three review rounds on #30, the engine suite and all 13 CI eval
+replays green, and a probe of the real engine through the backend's check_report, check_fix and
+_salvage (every judge call metered, propose_fix triggered as designed, a failed proposal carrying
+its run records). (4) holds with "meter a fix's failed re-score spend" and _store_raised (PIN-3).
+Its rollback, v0.10.0 66db10c, goes only with LISTING_HEALTH_FIXES_ENABLED=false."""
 
 
 def _engine_pin_problems(prod: dict[str, str], *, gate_passed: bool) -> list[str]:
@@ -3582,6 +3596,16 @@ def _engine_pin_problems(prod: dict[str, str], *, gate_passed: bool) -> list[str
 def test_v2_engine_pin_frozen_as_committed(repo_root: Path) -> None:
     prod = _env_values(repo_root, "prod")
     assert _engine_pin_problems(prod, gate_passed=V2_ENGINE_GATE_PASSED) == []
+
+
+def test_v2_engine_with_propose_fix_pinned_only_past_the_gate(repo_root: Path) -> None:
+    """The v0.11.0 pin (propose_fix) is in neither known-ref set, so it stands on the gate marker
+    alone (V2-DECISIONS 44), and the fixes switch it opens is on."""
+    prod = _env_values(repo_root, "prod")
+    assert prod["PIPELINE_REF"] == "d63f8388ad7b27b01e8c23e794ce112c85176a8d"
+    assert prod["PIPELINE_REF"] not in V2_PRE_ENGINE_PIPELINE_REFS | V2_ENGINE_NO_FIX_PIPELINE_REFS
+    assert V2_ENGINE_GATE_PASSED
+    assert _engine_pin_problems(prod, gate_passed=False) != []
 
 
 @pytest.mark.parametrize("switch", ["true", "pilot"])
@@ -4173,6 +4197,28 @@ def test_v2_engine_pin_check_allows_the_documented_engine_rollback(
     prod = {
         **_env_values(repo_root, "prod"),
         "LISTING_HEALTH_ENABLED": switch,
+        "PIPELINE_REF": rollback,
+    }
+    assert _engine_pin_problems(prod, gate_passed=False) == []
+
+
+@pytest.mark.parametrize("switch", ["true", "pilot"])
+def test_v2_engine_pin_check_allows_the_documented_v0_10_rollback(
+    repo_root: Path, switch: str
+) -> None:
+    """The v0.10.0 rollback named for the v0.11.0 pin passes with V2 on and the marker off, and
+    prod.env names it only together with the fixes switch off."""
+    text = (repo_root / DEPLOY / "prod.env").read_text(encoding="utf-8")
+    rollback = "66db10cb0402e9f1d6ce154a15510596e7af8d77"
+    assert (
+        f"Rollback: v0.10.0 = {rollback} (only together with LISTING_HEALTH_FIXES_ENABLED=false)"
+        in text
+    )
+    assert rollback in V2_ENGINE_NO_FIX_PIPELINE_REFS
+    prod = {
+        **_env_values(repo_root, "prod"),
+        "LISTING_HEALTH_ENABLED": switch,
+        "LISTING_HEALTH_FIXES_ENABLED": "false",
         "PIPELINE_REF": rollback,
     }
     assert _engine_pin_problems(prod, gate_passed=False) == []
