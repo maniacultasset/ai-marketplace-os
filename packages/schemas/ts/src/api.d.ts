@@ -5399,9 +5399,8 @@ export interface components {
         };
         /**
          * HealthFixBatchIn
-         * @description Bulk "fix selected" (W2-C). The service refuses more than 200 items with 422
-         *     `BATCH_TOO_LARGE` (the v2-3 B10 rule); the model maximum of 1000 only bounds the body it
-         *     parses.
+         * @description Bulk "fix selected" (W2-C). No model maximum: the service refuses more than 200 items
+         *     with 422 `BATCH_TOO_LARGE` (the v2-3 B10 rule).
          */
         HealthFixBatchIn: {
             /** Items */
@@ -5750,8 +5749,8 @@ export interface components {
         };
         /**
          * HealthScanCreateIn
-         * @description One scan or a selection. The service refuses more than 200 targets with its own code
-         *     (v2-3 B10); the model maximum of 1000 only bounds the body it parses.
+         * @description One scan or a selection. No model maximum: the service refuses an oversized batch with
+         *     its own code (v2-3 B10).
          */
         HealthScanCreateIn: {
             /** Targets */

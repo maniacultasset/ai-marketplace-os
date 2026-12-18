@@ -37,8 +37,6 @@ from pydantic.json_schema import SkipJsonSchema
 from app.api.pagination import Page
 
 MAX_FIX_ISSUES: Final = 50
-# a body bound well above the 200 business cap, so 201..1000 still get BATCH_TOO_LARGE
-MAX_BODY_ITEMS: Final = 1000
 
 HealthScanStatus = Literal["queued", "running", "succeeded", "unavailable", "failed"]
 HealthScanReason = Literal["creation_gate", "manual", "bulk", "monitor", "fix_verify"]
@@ -75,10 +73,10 @@ class HealthScanTarget(StrictModel):
 
 
 class HealthScanCreateIn(StrictModel):
-    """One scan or a selection. The service refuses more than 200 targets with its own code
-    (v2-3 B10); the model maximum of 1000 only bounds the body it parses."""
+    """One scan or a selection. No model maximum: the service refuses an oversized batch with
+    its own code (v2-3 B10)."""
 
-    targets: Annotated[list[HealthScanTarget], Field(min_length=1, max_length=MAX_BODY_ITEMS)]
+    targets: Annotated[list[HealthScanTarget], Field(min_length=1)]
 
     @model_validator(mode="after")
     def _unique(self) -> HealthScanCreateIn:
@@ -285,11 +283,10 @@ class HealthFixBatchItem(StrictModel):
 
 
 class HealthFixBatchIn(StrictModel):
-    """Bulk "fix selected" (W2-C). The service refuses more than 200 items with 422
-    `BATCH_TOO_LARGE` (the v2-3 B10 rule); the model maximum of 1000 only bounds the body it
-    parses."""
+    """Bulk "fix selected" (W2-C). No model maximum: the service refuses more than 200 items
+    with 422 `BATCH_TOO_LARGE` (the v2-3 B10 rule)."""
 
-    items: Annotated[list[HealthFixBatchItem], Field(min_length=1, max_length=MAX_BODY_ITEMS)]
+    items: Annotated[list[HealthFixBatchItem], Field(min_length=1)]
 
     @model_validator(mode="after")
     def _unique(self) -> HealthFixBatchIn:

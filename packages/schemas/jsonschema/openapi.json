@@ -5221,13 +5221,12 @@
       },
       "HealthFixBatchIn": {
         "additionalProperties": false,
-        "description": "Bulk \"fix selected\" (W2-C). The service refuses more than 200 items with 422\n`BATCH_TOO_LARGE` (the v2-3 B10 rule); the model maximum of 1000 only bounds the body it\nparses.",
+        "description": "Bulk \"fix selected\" (W2-C). No model maximum: the service refuses more than 200 items\nwith 422 `BATCH_TOO_LARGE` (the v2-3 B10 rule).",
         "properties": {
           "items": {
             "items": {
               "$ref": "#/components/schemas/HealthFixBatchItem"
             },
-            "maxItems": 1000,
             "minItems": 1,
             "title": "Items",
             "type": "array"
@@ -6308,13 +6307,12 @@
       },
       "HealthScanCreateIn": {
         "additionalProperties": false,
-        "description": "One scan or a selection. The service refuses more than 200 targets with its own code\n(v2-3 B10); the model maximum of 1000 only bounds the body it parses.",
+        "description": "One scan or a selection. No model maximum: the service refuses an oversized batch with\nits own code (v2-3 B10).",
         "properties": {
           "targets": {
             "items": {
               "$ref": "#/components/schemas/HealthScanTarget"
             },
-            "maxItems": 1000,
             "minItems": 1,
             "title": "Targets",
             "type": "array"
