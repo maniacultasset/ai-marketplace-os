@@ -865,8 +865,10 @@ def test_0021_is_the_single_head() -> None:
     # then the category suggestion flags (0041, client feedback 17 Nov), then the V2
     # listing-health foundation (0042, Week 1 M1-03), then the bulk draft (0045, v2-2), then the
     # Week 1 v1.1 schema (0046), the owner-approved 3.0.0 values (0049, 10 Dec), then the
-    # Week 2 schema (0047, the reserved name, chained on 0049)
-    assert revisions - parents == {"0047_v2_market_data"}
+    # Week 2 schema (0047, the reserved name, chained on 0049), then the Week 3 category requests
+    # (0048, the reserved name, chained on 0047), then the Week 3 comparables (0050, the reserved
+    # name, chained on 0048)
+    assert revisions - parents == {"0050_v2_competitor_snapshots"}
 
 
 @pytest.mark.parametrize(

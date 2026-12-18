@@ -1,0 +1,2300 @@
+{
+  "slugs": [
+    "ethnic_wear_kurta_sets",
+    "tshirts",
+    "home_decor_lamps",
+    "jeans",
+    "trousers",
+    "track_pants",
+    "shorts",
+    "skirts"
+  ],
+  "per_slug": {
+    "ethnic_wear_kurta_sets": {
+      "label": "Kurta sets",
+      "group": "ethnic",
+      "enabled_lamps_off": true,
+      "enabled_lamps_on": true,
+      "hsn": {
+        "value": "6204",
+        "basis": "category"
+      },
+      "hsn_when_set": null,
+      "sku_code": "KUR",
+      "package_range": {
+        "min_cm": "0.3",
+        "max_cm": "100",
+        "min_g": 20,
+        "max_g": 5000,
+        "noun": "clothing",
+        "limit_cm": "150",
+        "limit_g": 30000
+      },
+      "size_profile": {
+        "size_system": "alpha",
+        "sizes": [
+          "XS",
+          "S",
+          "M",
+          "L",
+          "XL",
+          "XXL",
+          "3XL"
+        ],
+        "measures": [
+          "chest",
+          "waist",
+          "hip",
+          "length"
+        ]
+      }
+    },
+    "tshirts": {
+      "label": "T-shirts",
+      "group": "topwear",
+      "enabled_lamps_off": true,
+      "enabled_lamps_on": true,
+      "hsn": {
+        "value": "6109",
+        "basis": "category"
+      },
+      "hsn_when_set": null,
+      "sku_code": "TSH",
+      "package_range": {
+        "min_cm": "0.3",
+        "max_cm": "100",
+        "min_g": 20,
+        "max_g": 5000,
+        "noun": "clothing",
+        "limit_cm": "150",
+        "limit_g": 30000
+      },
+      "size_profile": {
+        "size_system": "alpha",
+        "sizes": [
+          "XS",
+          "S",
+          "M",
+          "L",
+          "XL",
+          "XXL",
+          "3XL"
+        ],
+        "measures": [
+          "chest",
+          "waist",
+          "hip",
+          "length"
+        ]
+      }
+    },
+    "home_decor_lamps": {
+      "label": "Lamps",
+      "group": "home",
+      "enabled_lamps_off": false,
+      "enabled_lamps_on": true,
+      "hsn": {
+        "value": "9405",
+        "basis": "category"
+      },
+      "hsn_when_set": null,
+      "sku_code": "LMP",
+      "package_range": {
+        "min_cm": "1",
+        "max_cm": "200",
+        "min_g": 50,
+        "max_g": 30000,
+        "noun": "a lamp",
+        "limit_cm": "300",
+        "limit_g": 100000
+      },
+      "size_profile": null
+    },
+    "jeans": {
+      "label": "Jeans",
+      "group": "bottomwear",
+      "enabled_lamps_off": true,
+      "enabled_lamps_on": true,
+      "hsn": {
+        "value": "6203",
+        "basis": "category"
+      },
+      "hsn_when_set": null,
+      "sku_code": "JNS",
+      "package_range": {
+        "min_cm": "0.3",
+        "max_cm": "100",
+        "min_g": 20,
+        "max_g": 5000,
+        "noun": "clothing",
+        "limit_cm": "150",
+        "limit_g": 30000
+      },
+      "size_profile": {
+        "size_system": "waist",
+        "sizes": [
+          "26",
+          "28",
+          "30",
+          "32",
+          "34",
+          "36",
+          "38",
+          "40",
+          "42",
+          "44"
+        ],
+        "measures": [
+          "waist",
+          "hip",
+          "inseam",
+          "length"
+        ]
+      }
+    },
+    "trousers": {
+      "label": "Trousers",
+      "group": "bottomwear",
+      "enabled_lamps_off": true,
+      "enabled_lamps_on": true,
+      "hsn": {
+        "value": "6203",
+        "basis": "category"
+      },
+      "hsn_when_set": null,
+      "sku_code": "TRS",
+      "package_range": {
+        "min_cm": "0.3",
+        "max_cm": "100",
+        "min_g": 20,
+        "max_g": 5000,
+        "noun": "clothing",
+        "limit_cm": "150",
+        "limit_g": 30000
+      },
+      "size_profile": {
+        "size_system": "waist",
+        "sizes": [
+          "26",
+          "28",
+          "30",
+          "32",
+          "34",
+          "36",
+          "38",
+          "40",
+          "42",
+          "44"
+        ],
+        "measures": [
+          "waist",
+          "hip",
+          "inseam",
+          "length"
+        ]
+      }
+    },
+    "track_pants": {
+      "label": "Track pants",
+      "group": "bottomwear",
+      "enabled_lamps_off": true,
+      "enabled_lamps_on": true,
+      "hsn": {
+        "value": "6103",
+        "basis": "category"
+      },
+      "hsn_when_set": null,
+      "sku_code": "TRK",
+      "package_range": {
+        "min_cm": "0.3",
+        "max_cm": "100",
+        "min_g": 20,
+        "max_g": 5000,
+        "noun": "clothing",
+        "limit_cm": "150",
+        "limit_g": 30000
+      },
+      "size_profile": {
+        "size_system": "alpha",
+        "sizes": [
+          "XS",
+          "S",
+          "M",
+          "L",
+          "XL",
+          "XXL",
+          "3XL"
+        ],
+        "measures": [
+          "waist",
+          "hip",
+          "inseam",
+          "length"
+        ]
+      }
+    },
+    "shorts": {
+      "label": "Shorts",
+      "group": "bottomwear",
+      "enabled_lamps_off": true,
+      "enabled_lamps_on": true,
+      "hsn": {
+        "value": "6203",
+        "basis": "category"
+      },
+      "hsn_when_set": null,
+      "sku_code": "SHT",
+      "package_range": {
+        "min_cm": "0.3",
+        "max_cm": "100",
+        "min_g": 20,
+        "max_g": 5000,
+        "noun": "clothing",
+        "limit_cm": "150",
+        "limit_g": 30000
+      },
+      "size_profile": {
+        "size_system": "waist",
+        "sizes": [
+          "26",
+          "28",
+          "30",
+          "32",
+          "34",
+          "36",
+          "38",
+          "40"
+        ],
+        "measures": [
+          "waist",
+          "hip",
+          "length"
+        ]
+      }
+    },
+    "skirts": {
+      "label": "Skirts",
+      "group": "bottomwear",
+      "enabled_lamps_off": true,
+      "enabled_lamps_on": true,
+      "hsn": {
+        "value": "6204",
+        "basis": "category"
+      },
+      "hsn_when_set": null,
+      "sku_code": "SKT",
+      "package_range": {
+        "min_cm": "0.3",
+        "max_cm": "100",
+        "min_g": 20,
+        "max_g": 5000,
+        "noun": "clothing",
+        "limit_cm": "150",
+        "limit_g": 30000
+      },
+      "size_profile": {
+        "size_system": "alpha",
+        "sizes": [
+          "XS",
+          "S",
+          "M",
+          "L",
+          "XL",
+          "XXL",
+          "3XL"
+        ],
+        "measures": [
+          "waist",
+          "hip",
+          "length"
+        ]
+      }
+    },
+    "new_thing_x": {
+      "label": "New thing x",
+      "group": "other",
+      "enabled_lamps_off": true,
+      "enabled_lamps_on": true,
+      "hsn": null,
+      "hsn_when_set": null,
+      "sku_code": "X",
+      "package_range": {
+        "min_cm": "0.1",
+        "max_cm": "300",
+        "min_g": 5,
+        "max_g": 100000,
+        "noun": null,
+        "limit_cm": null,
+        "limit_g": null
+      },
+      "size_profile": null
+    },
+    "home_decor_vases": {
+      "label": "Home decor vases",
+      "group": "other",
+      "enabled_lamps_off": true,
+      "enabled_lamps_on": true,
+      "hsn": null,
+      "hsn_when_set": null,
+      "sku_code": "VAS",
+      "package_range": {
+        "min_cm": "0.1",
+        "max_cm": "300",
+        "min_g": 5,
+        "max_g": 100000,
+        "noun": null,
+        "limit_cm": null,
+        "limit_g": null
+      },
+      "size_profile": null
+    },
+    "uncategorized": {
+      "label": "Uncategorized",
+      "group": "other",
+      "enabled_lamps_off": true,
+      "enabled_lamps_on": true,
+      "hsn": null,
+      "hsn_when_set": null,
+      "sku_code": "UNC",
+      "package_range": {
+        "min_cm": "0.1",
+        "max_cm": "300",
+        "min_g": 5,
+        "max_g": 100000,
+        "noun": null,
+        "limit_cm": null,
+        "limit_g": null
+      },
+      "size_profile": null
+    },
+    "": {
+      "label": "",
+      "group": "other",
+      "enabled_lamps_off": true,
+      "enabled_lamps_on": true,
+      "hsn": null,
+      "hsn_when_set": null,
+      "sku_code": "GEN",
+      "package_range": {
+        "min_cm": "0.1",
+        "max_cm": "300",
+        "min_g": 5,
+        "max_g": 100000,
+        "noun": null,
+        "limit_cm": null,
+        "limit_g": null
+      },
+      "size_profile": null
+    }
+  },
+  "constants": {
+    "catalog_categories.CATEGORY_LABELS": {
+      "ethnic_wear_kurta_sets": "Kurta sets",
+      "home_decor_lamps": "Lamps",
+      "jeans": "Jeans",
+      "shorts": "Shorts",
+      "skirts": "Skirts",
+      "track_pants": "Track pants",
+      "trousers": "Trousers",
+      "tshirts": "T-shirts"
+    },
+    "catalog_categories.CATEGORY_GROUPS": {
+      "ethnic_wear_kurta_sets": "ethnic",
+      "home_decor_lamps": "home",
+      "jeans": "bottomwear",
+      "shorts": "bottomwear",
+      "skirts": "bottomwear",
+      "track_pants": "bottomwear",
+      "trousers": "bottomwear",
+      "tshirts": "topwear"
+    },
+    "hsn_suggest.HSN_BY_CATEGORY": {
+      "ethnic_wear_kurta_sets": "6204",
+      "home_decor_lamps": "9405",
+      "jeans": "6203",
+      "shorts": "6203",
+      "skirts": "6204",
+      "track_pants": "6103",
+      "trousers": "6203",
+      "tshirts": "6109"
+    },
+    "sku_help.CATEGORY_CODES": {
+      "ethnic_wear_kurta_sets": "KUR",
+      "home_decor_lamps": "LMP",
+      "jeans": "JNS",
+      "shorts": "SHT",
+      "skirts": "SKT",
+      "track_pants": "TRK",
+      "trousers": "TRS",
+      "tshirts": "TSH"
+    },
+    "package_sense.RANGES": {
+      "ethnic_wear_kurta_sets": {
+        "min_cm": "0.3",
+        "max_cm": "100",
+        "min_g": 20,
+        "max_g": 5000,
+        "noun": "clothing",
+        "limit_cm": "150",
+        "limit_g": 30000
+      },
+      "home_decor_lamps": {
+        "min_cm": "1",
+        "max_cm": "200",
+        "min_g": 50,
+        "max_g": 30000,
+        "noun": "a lamp",
+        "limit_cm": "300",
+        "limit_g": 100000
+      },
+      "jeans": {
+        "min_cm": "0.3",
+        "max_cm": "100",
+        "min_g": 20,
+        "max_g": 5000,
+        "noun": "clothing",
+        "limit_cm": "150",
+        "limit_g": 30000
+      },
+      "shorts": {
+        "min_cm": "0.3",
+        "max_cm": "100",
+        "min_g": 20,
+        "max_g": 5000,
+        "noun": "clothing",
+        "limit_cm": "150",
+        "limit_g": 30000
+      },
+      "skirts": {
+        "min_cm": "0.3",
+        "max_cm": "100",
+        "min_g": 20,
+        "max_g": 5000,
+        "noun": "clothing",
+        "limit_cm": "150",
+        "limit_g": 30000
+      },
+      "track_pants": {
+        "min_cm": "0.3",
+        "max_cm": "100",
+        "min_g": 20,
+        "max_g": 5000,
+        "noun": "clothing",
+        "limit_cm": "150",
+        "limit_g": 30000
+      },
+      "trousers": {
+        "min_cm": "0.3",
+        "max_cm": "100",
+        "min_g": 20,
+        "max_g": 5000,
+        "noun": "clothing",
+        "limit_cm": "150",
+        "limit_g": 30000
+      },
+      "tshirts": {
+        "min_cm": "0.3",
+        "max_cm": "100",
+        "min_g": 20,
+        "max_g": 5000,
+        "noun": "clothing",
+        "limit_cm": "150",
+        "limit_g": 30000
+      }
+    },
+    "size_profiles.load()": {
+      "ethnic_wear_kurta_sets": {
+        "size_system": "alpha",
+        "sizes": [
+          "XS",
+          "S",
+          "M",
+          "L",
+          "XL",
+          "XXL",
+          "3XL"
+        ],
+        "measures": [
+          "chest",
+          "waist",
+          "hip",
+          "length"
+        ]
+      },
+      "jeans": {
+        "size_system": "waist",
+        "sizes": [
+          "26",
+          "28",
+          "30",
+          "32",
+          "34",
+          "36",
+          "38",
+          "40",
+          "42",
+          "44"
+        ],
+        "measures": [
+          "waist",
+          "hip",
+          "inseam",
+          "length"
+        ]
+      },
+      "shorts": {
+        "size_system": "waist",
+        "sizes": [
+          "26",
+          "28",
+          "30",
+          "32",
+          "34",
+          "36",
+          "38",
+          "40"
+        ],
+        "measures": [
+          "waist",
+          "hip",
+          "length"
+        ]
+      },
+      "skirts": {
+        "size_system": "alpha",
+        "sizes": [
+          "XS",
+          "S",
+          "M",
+          "L",
+          "XL",
+          "XXL",
+          "3XL"
+        ],
+        "measures": [
+          "waist",
+          "hip",
+          "length"
+        ]
+      },
+      "track_pants": {
+        "size_system": "alpha",
+        "sizes": [
+          "XS",
+          "S",
+          "M",
+          "L",
+          "XL",
+          "XXL",
+          "3XL"
+        ],
+        "measures": [
+          "waist",
+          "hip",
+          "inseam",
+          "length"
+        ]
+      },
+      "trousers": {
+        "size_system": "waist",
+        "sizes": [
+          "26",
+          "28",
+          "30",
+          "32",
+          "34",
+          "36",
+          "38",
+          "40",
+          "42",
+          "44"
+        ],
+        "measures": [
+          "waist",
+          "hip",
+          "inseam",
+          "length"
+        ]
+      },
+      "tshirts": {
+        "size_system": "alpha",
+        "sizes": [
+          "XS",
+          "S",
+          "M",
+          "L",
+          "XL",
+          "XXL",
+          "3XL"
+        ],
+        "measures": [
+          "chest",
+          "waist",
+          "hip",
+          "length"
+        ]
+      }
+    },
+    "amazon.EXTRA_NEEDS": {
+      "null": [
+        "identifier",
+        "package_dimensions",
+        "package_weight"
+      ],
+      "ethnic_wear_kurta_sets": [
+        "gender"
+      ],
+      "jeans": [
+        "gender"
+      ],
+      "shorts": [
+        "gender"
+      ],
+      "skirts": [
+        "gender"
+      ],
+      "track_pants": [
+        "gender"
+      ],
+      "trousers": [
+        "gender"
+      ],
+      "tshirts": [
+        "gender"
+      ]
+    },
+    "amazon.PRODUCT_TYPE_NAMES": {
+      "KURTA": "Kurta",
+      "LAMP": "Lamp",
+      "PANTS": "Pants",
+      "SHIRT": "Shirt",
+      "SHORTS": "Shorts",
+      "SKIRT": "Skirt"
+    },
+    "flipkart.EXTRA_NEEDS": {
+      "null": [
+        "hsn_code",
+        "package_dimensions",
+        "package_weight"
+      ]
+    },
+    "flipkart.PRODUCT_TYPE_NAMES": {
+      "jean": "Jeans",
+      "kurta": "Kurta",
+      "short": "Shorts",
+      "skirt": "Skirt",
+      "t_shirt": "T-shirt",
+      "table_lamp": "Table lamp",
+      "track_pant": "Track pants",
+      "trouser": "Trousers"
+    },
+    "container_types": {
+      "catalog_categories.CATEGORY_LABELS": "dict",
+      "catalog_categories.CATEGORY_GROUPS": "dict",
+      "hsn_suggest.HSN_BY_CATEGORY": "mappingproxy",
+      "sku_help.CATEGORY_CODES": "dict",
+      "package_sense.RANGES": "mappingproxy",
+      "size_profiles.load()": "dict",
+      "amazon.EXTRA_NEEDS": "mappingproxy",
+      "amazon.PRODUCT_TYPE_NAMES": "mappingproxy",
+      "flipkart.EXTRA_NEEDS": "mappingproxy",
+      "flipkart.PRODUCT_TYPE_NAMES": "mappingproxy"
+    },
+    "package_sense.DEFAULT_RANGE": {
+      "min_cm": "0.1",
+      "max_cm": "300",
+      "min_g": 5,
+      "max_g": 100000,
+      "noun": null,
+      "limit_cm": null,
+      "limit_g": null
+    },
+    "amazon.AUDIENCE_PRODUCT_TYPES": [
+      "KURTA",
+      "PANTS",
+      "SHIRT",
+      "SHORTS",
+      "SKIRT"
+    ],
+    "amazon.PTD_REQUIRED_PRODUCT_TYPES": [
+      "PANTS",
+      "SHORTS",
+      "SKIRT"
+    ],
+    "amazon.PTD_REQUIRED_MESSAGE": "Kuinn can draft this category now; sending it to Amazon opens soon.",
+    "category_gate.LAMPS": "home_decor_lamps",
+    "sku_help.NO_CATEGORY": "GEN"
+  },
+  "honesty": {
+    "GROUP_WORDS": [
+      [
+        "bottomwear",
+        [
+          "jeans",
+          "jean",
+          "denim",
+          "trouser",
+          "trousers",
+          "pant",
+          "pants",
+          "chino",
+          "chinos",
+          "jogger",
+          "joggers",
+          "track pant",
+          "track pants",
+          "trackpant",
+          "trackpants",
+          "cargo",
+          "cargos",
+          "shorts",
+          "short",
+          "skirt",
+          "skirts",
+          "palazzo",
+          "palazzos",
+          "leggings"
+        ]
+      ],
+      [
+        "topwear",
+        [
+          "t-shirt",
+          "t-shirts",
+          "tshirt",
+          "tshirts",
+          "tee",
+          "tees",
+          "shirt",
+          "shirts",
+          "top",
+          "tops",
+          "polo",
+          "hoodie",
+          "hoodies",
+          "sweatshirt",
+          "sweatshirts"
+        ]
+      ],
+      [
+        "ethnic",
+        [
+          "kurta",
+          "kurtas",
+          "kurti",
+          "kurtis",
+          "saree",
+          "sarees",
+          "sari",
+          "lehenga",
+          "dupatta"
+        ]
+      ]
+    ],
+    "LOOKS_LIKE_GROUPS": [
+      "bottomwear",
+      "ethnic",
+      "topwear"
+    ],
+    "word_groups": {
+      "Slim fit denim jeans": [
+        "bottomwear"
+      ],
+      "Cotton kurta with palazzo pants": [
+        "bottomwear",
+        "ethnic"
+      ],
+      "Short sleeve t-shirt": [
+        "topwear"
+      ],
+      "Short kurta": [
+        "ethnic"
+      ],
+      "Table top lamp, top quality": [],
+      "Polo t-shirt and track pants": [
+        "bottomwear",
+        "topwear"
+      ],
+      "Silk saree": [
+        "ethnic"
+      ],
+      "Men's shirt": [
+        "topwear"
+      ],
+      "Hoodie": [
+        "topwear"
+      ],
+      "Ceramic vase": []
+    },
+    "word_groups_joined": [
+      "bottomwear",
+      "topwear",
+      "ethnic"
+    ]
+  },
+  "seller_facts.style_value": {
+    "amazon:ethnic_wear_kurta_sets": {
+      "kurta_type_only": [
+        "Straight",
+        "kurta_type"
+      ],
+      "kurta_type_and_fit": [
+        "Anarkali",
+        "kurta_type"
+      ],
+      "fit_only": null,
+      "neckline_and_fit": null,
+      "leg_style_and_fit": null,
+      "none": null
+    },
+    "amazon:tshirts": {
+      "kurta_type_only": null,
+      "kurta_type_and_fit": [
+        "Regular Fit",
+        "fit"
+      ],
+      "fit_only": [
+        "Slim Fit",
+        "fit"
+      ],
+      "neckline_and_fit": [
+        "Round Neck",
+        "neckline"
+      ],
+      "leg_style_and_fit": [
+        "Slim Fit",
+        "fit"
+      ],
+      "none": null
+    },
+    "amazon:home_decor_lamps": {
+      "kurta_type_only": null,
+      "kurta_type_and_fit": null,
+      "fit_only": null,
+      "neckline_and_fit": null,
+      "leg_style_and_fit": null,
+      "none": null
+    },
+    "amazon:jeans": {
+      "kurta_type_only": null,
+      "kurta_type_and_fit": [
+        "Regular Fit",
+        "fit"
+      ],
+      "fit_only": [
+        "Slim Fit",
+        "fit"
+      ],
+      "neckline_and_fit": [
+        "Regular Fit",
+        "fit"
+      ],
+      "leg_style_and_fit": [
+        "Straight, Slim Fit",
+        "leg_style"
+      ],
+      "none": null
+    },
+    "amazon:trousers": {
+      "kurta_type_only": null,
+      "kurta_type_and_fit": [
+        "Regular Fit",
+        "fit"
+      ],
+      "fit_only": [
+        "Slim Fit",
+        "fit"
+      ],
+      "neckline_and_fit": [
+        "Regular Fit",
+        "fit"
+      ],
+      "leg_style_and_fit": [
+        "Straight, Slim Fit",
+        "leg_style"
+      ],
+      "none": null
+    },
+    "amazon:track_pants": {
+      "kurta_type_only": null,
+      "kurta_type_and_fit": [
+        "Regular Fit",
+        "fit"
+      ],
+      "fit_only": [
+        "Slim Fit",
+        "fit"
+      ],
+      "neckline_and_fit": [
+        "Regular Fit",
+        "fit"
+      ],
+      "leg_style_and_fit": [
+        "Straight, Slim Fit",
+        "leg_style"
+      ],
+      "none": null
+    },
+    "amazon:shorts": {
+      "kurta_type_only": null,
+      "kurta_type_and_fit": [
+        "Regular Fit",
+        "fit"
+      ],
+      "fit_only": [
+        "Slim Fit",
+        "fit"
+      ],
+      "neckline_and_fit": [
+        "Regular Fit",
+        "fit"
+      ],
+      "leg_style_and_fit": [
+        "Straight, Slim Fit",
+        "leg_style"
+      ],
+      "none": null
+    },
+    "amazon:skirts": {
+      "kurta_type_only": null,
+      "kurta_type_and_fit": [
+        "Regular Fit",
+        "fit"
+      ],
+      "fit_only": [
+        "Slim Fit",
+        "fit"
+      ],
+      "neckline_and_fit": [
+        "Regular Fit",
+        "fit"
+      ],
+      "leg_style_and_fit": [
+        "Straight, Slim Fit",
+        "leg_style"
+      ],
+      "none": null
+    },
+    "flipkart:ethnic_wear_kurta_sets": {
+      "kurta_type_only": null,
+      "kurta_type_and_fit": null,
+      "fit_only": null,
+      "neckline_and_fit": null,
+      "leg_style_and_fit": null,
+      "none": null
+    },
+    "flipkart:tshirts": {
+      "kurta_type_only": null,
+      "kurta_type_and_fit": null,
+      "fit_only": null,
+      "neckline_and_fit": null,
+      "leg_style_and_fit": null,
+      "none": null
+    },
+    "flipkart:home_decor_lamps": {
+      "kurta_type_only": null,
+      "kurta_type_and_fit": null,
+      "fit_only": null,
+      "neckline_and_fit": null,
+      "leg_style_and_fit": null,
+      "none": null
+    },
+    "flipkart:jeans": {
+      "kurta_type_only": null,
+      "kurta_type_and_fit": null,
+      "fit_only": null,
+      "neckline_and_fit": null,
+      "leg_style_and_fit": null,
+      "none": null
+    },
+    "flipkart:trousers": {
+      "kurta_type_only": null,
+      "kurta_type_and_fit": null,
+      "fit_only": null,
+      "neckline_and_fit": null,
+      "leg_style_and_fit": null,
+      "none": null
+    },
+    "flipkart:track_pants": {
+      "kurta_type_only": null,
+      "kurta_type_and_fit": null,
+      "fit_only": null,
+      "neckline_and_fit": null,
+      "leg_style_and_fit": null,
+      "none": null
+    },
+    "flipkart:shorts": {
+      "kurta_type_only": null,
+      "kurta_type_and_fit": null,
+      "fit_only": null,
+      "neckline_and_fit": null,
+      "leg_style_and_fit": null,
+      "none": null
+    },
+    "flipkart:skirts": {
+      "kurta_type_only": null,
+      "kurta_type_and_fit": null,
+      "fit_only": null,
+      "neckline_and_fit": null,
+      "leg_style_and_fit": null,
+      "none": null
+    }
+  },
+  "requirements.needs_for": {
+    "amazon:ethnic_wear_kurta_sets": [
+      "brand_name",
+      "color",
+      "country_of_origin",
+      "fabric_type",
+      "gender",
+      "identifier",
+      "manufacturer",
+      "mrp",
+      "package_dimensions",
+      "package_weight",
+      "selling_price"
+    ],
+    "amazon:tshirts": [
+      "brand_name",
+      "color",
+      "country_of_origin",
+      "fabric_type",
+      "gender",
+      "identifier",
+      "manufacturer",
+      "mrp",
+      "package_dimensions",
+      "package_weight",
+      "selling_price"
+    ],
+    "amazon:home_decor_lamps": [
+      "brand_name",
+      "color",
+      "country_of_origin",
+      "identifier",
+      "manufacturer",
+      "mrp",
+      "package_dimensions",
+      "package_weight",
+      "product_dimensions",
+      "selling_price"
+    ],
+    "amazon:jeans": [
+      "brand_name",
+      "color",
+      "country_of_origin",
+      "fabric_type",
+      "gender",
+      "identifier",
+      "manufacturer",
+      "mrp",
+      "package_dimensions",
+      "package_weight",
+      "selling_price"
+    ],
+    "amazon:trousers": [
+      "brand_name",
+      "color",
+      "country_of_origin",
+      "fabric_type",
+      "gender",
+      "identifier",
+      "manufacturer",
+      "mrp",
+      "package_dimensions",
+      "package_weight",
+      "selling_price"
+    ],
+    "amazon:track_pants": [
+      "brand_name",
+      "color",
+      "country_of_origin",
+      "fabric_type",
+      "gender",
+      "identifier",
+      "manufacturer",
+      "mrp",
+      "package_dimensions",
+      "package_weight",
+      "selling_price"
+    ],
+    "amazon:shorts": [
+      "brand_name",
+      "color",
+      "country_of_origin",
+      "fabric_type",
+      "gender",
+      "identifier",
+      "manufacturer",
+      "mrp",
+      "package_dimensions",
+      "package_weight",
+      "selling_price"
+    ],
+    "amazon:skirts": [
+      "brand_name",
+      "color",
+      "country_of_origin",
+      "fabric_type",
+      "gender",
+      "identifier",
+      "manufacturer",
+      "mrp",
+      "package_dimensions",
+      "package_weight",
+      "selling_price"
+    ],
+    "flipkart:ethnic_wear_kurta_sets": [
+      "color",
+      "country_of_origin",
+      "fabric_type",
+      "hsn_code",
+      "manufacturer",
+      "mrp",
+      "package_dimensions",
+      "package_weight",
+      "selling_price"
+    ],
+    "flipkart:tshirts": [
+      "color",
+      "country_of_origin",
+      "fabric_type",
+      "hsn_code",
+      "manufacturer",
+      "mrp",
+      "package_dimensions",
+      "package_weight",
+      "selling_price"
+    ],
+    "flipkart:home_decor_lamps": [
+      "color",
+      "country_of_origin",
+      "hsn_code",
+      "manufacturer",
+      "mrp",
+      "package_dimensions",
+      "package_weight",
+      "product_dimensions",
+      "selling_price"
+    ],
+    "flipkart:jeans": [
+      "color",
+      "country_of_origin",
+      "fabric_type",
+      "hsn_code",
+      "manufacturer",
+      "mrp",
+      "package_dimensions",
+      "package_weight",
+      "selling_price"
+    ],
+    "flipkart:trousers": [
+      "color",
+      "country_of_origin",
+      "fabric_type",
+      "hsn_code",
+      "manufacturer",
+      "mrp",
+      "package_dimensions",
+      "package_weight",
+      "selling_price"
+    ],
+    "flipkart:track_pants": [
+      "color",
+      "country_of_origin",
+      "fabric_type",
+      "hsn_code",
+      "manufacturer",
+      "mrp",
+      "package_dimensions",
+      "package_weight",
+      "selling_price"
+    ],
+    "flipkart:shorts": [
+      "color",
+      "country_of_origin",
+      "fabric_type",
+      "hsn_code",
+      "manufacturer",
+      "mrp",
+      "package_dimensions",
+      "package_weight",
+      "selling_price"
+    ],
+    "flipkart:skirts": [
+      "color",
+      "country_of_origin",
+      "fabric_type",
+      "hsn_code",
+      "manufacturer",
+      "mrp",
+      "package_dimensions",
+      "package_weight",
+      "selling_price"
+    ],
+    "amazon:new_thing_x": [
+      "brand_name",
+      "country_of_origin",
+      "identifier",
+      "manufacturer",
+      "mrp",
+      "package_dimensions",
+      "package_weight",
+      "selling_price"
+    ],
+    "flipkart:new_thing_x": [
+      "country_of_origin",
+      "hsn_code",
+      "manufacturer",
+      "mrp",
+      "package_dimensions",
+      "package_weight",
+      "selling_price"
+    ]
+  },
+  "amazon.ptd_guard_without_definition": {
+    "ethnic_wear_kurta_sets": false,
+    "tshirts": false,
+    "home_decor_lamps": false,
+    "jeans": true,
+    "trousers": true,
+    "track_pants": true,
+    "shorts": true,
+    "skirts": true
+  },
+  "category_gate": {
+    "lamps_off": {
+      "offers": [
+        {
+          "category": "ethnic_wear_kurta_sets",
+          "template_version": 5,
+          "key_attributes": [
+            "fit",
+            "kurta_type",
+            "neckline",
+            "pattern",
+            "sleeve_length",
+            "size"
+          ],
+          "name": "Kurta sets"
+        },
+        {
+          "category": "tshirts",
+          "template_version": 4,
+          "key_attributes": [
+            "fit",
+            "neckline",
+            "pattern",
+            "sleeve_length",
+            "product_weight",
+            "size"
+          ],
+          "name": "T-shirts"
+        },
+        {
+          "category": "jeans",
+          "template_version": 2,
+          "key_attributes": [
+            "fit",
+            "leg_style",
+            "pattern",
+            "rise",
+            "wash",
+            "closure",
+            "distressed",
+            "size",
+            "stretch",
+            "waist_style"
+          ],
+          "name": "Jeans"
+        },
+        {
+          "category": "trousers",
+          "template_version": 2,
+          "key_attributes": [
+            "fit",
+            "leg_style",
+            "pattern",
+            "rise",
+            "closure",
+            "size",
+            "stretch",
+            "waist_style"
+          ],
+          "name": "Trousers"
+        },
+        {
+          "category": "track_pants",
+          "template_version": 2,
+          "key_attributes": [
+            "fit",
+            "leg_style",
+            "pattern",
+            "rise",
+            "closure",
+            "size",
+            "stretch",
+            "waist_style"
+          ],
+          "name": "Track pants"
+        },
+        {
+          "category": "shorts",
+          "template_version": 2,
+          "key_attributes": [
+            "fit",
+            "leg_style",
+            "pattern",
+            "rise",
+            "closure",
+            "size",
+            "stretch",
+            "waist_style"
+          ],
+          "name": "Shorts"
+        },
+        {
+          "category": "skirts",
+          "template_version": 2,
+          "key_attributes": [
+            "fit",
+            "pattern",
+            "rise",
+            "closure",
+            "leg_style",
+            "size",
+            "stretch",
+            "waist_style"
+          ],
+          "name": "Skirts"
+        }
+      ],
+      "options": [
+        {
+          "category": "ethnic_wear_kurta_sets",
+          "name": "Kurta sets",
+          "key_attributes": [
+            "fit",
+            "kurta_type",
+            "neckline",
+            "pattern",
+            "sleeve_length",
+            "size"
+          ],
+          "template_version": 5
+        },
+        {
+          "category": "tshirts",
+          "name": "T-shirts",
+          "key_attributes": [
+            "fit",
+            "neckline",
+            "pattern",
+            "sleeve_length",
+            "product_weight",
+            "size"
+          ],
+          "template_version": 4
+        },
+        {
+          "category": "jeans",
+          "name": "Jeans",
+          "key_attributes": [
+            "fit",
+            "leg_style",
+            "pattern",
+            "rise",
+            "wash",
+            "closure",
+            "distressed",
+            "size",
+            "stretch",
+            "waist_style"
+          ],
+          "template_version": 2
+        },
+        {
+          "category": "trousers",
+          "name": "Trousers",
+          "key_attributes": [
+            "fit",
+            "leg_style",
+            "pattern",
+            "rise",
+            "closure",
+            "size",
+            "stretch",
+            "waist_style"
+          ],
+          "template_version": 2
+        },
+        {
+          "category": "track_pants",
+          "name": "Track pants",
+          "key_attributes": [
+            "fit",
+            "leg_style",
+            "pattern",
+            "rise",
+            "closure",
+            "size",
+            "stretch",
+            "waist_style"
+          ],
+          "template_version": 2
+        },
+        {
+          "category": "shorts",
+          "name": "Shorts",
+          "key_attributes": [
+            "fit",
+            "leg_style",
+            "pattern",
+            "rise",
+            "closure",
+            "size",
+            "stretch",
+            "waist_style"
+          ],
+          "template_version": 2
+        },
+        {
+          "category": "skirts",
+          "name": "Skirts",
+          "key_attributes": [
+            "fit",
+            "pattern",
+            "rise",
+            "closure",
+            "leg_style",
+            "size",
+            "stretch",
+            "waist_style"
+          ],
+          "template_version": 2
+        },
+        {
+          "category": "not_listed",
+          "name": "None of these: the product is not in this list",
+          "key_attributes": [],
+          "template_version": null
+        }
+      ],
+      "pickable": {
+        "ethnic_wear_kurta_sets": true,
+        "tshirts": true,
+        "home_decor_lamps": false,
+        "jeans": true,
+        "trousers": true,
+        "track_pants": true,
+        "shorts": true,
+        "skirts": true,
+        "new_thing_x": false,
+        "home_decor_vases": false,
+        "uncategorized": false,
+        "": false
+      }
+    },
+    "lamps_on": {
+      "offers": [
+        {
+          "category": "ethnic_wear_kurta_sets",
+          "template_version": 5,
+          "key_attributes": [
+            "fit",
+            "kurta_type",
+            "neckline",
+            "pattern",
+            "sleeve_length",
+            "size"
+          ],
+          "name": "Kurta sets"
+        },
+        {
+          "category": "tshirts",
+          "template_version": 4,
+          "key_attributes": [
+            "fit",
+            "neckline",
+            "pattern",
+            "sleeve_length",
+            "product_weight",
+            "size"
+          ],
+          "name": "T-shirts"
+        },
+        {
+          "category": "home_decor_lamps",
+          "template_version": 3,
+          "key_attributes": [
+            "product_dimensions",
+            "lamp_material",
+            "lamp_type",
+            "light_source_type",
+            "shade_material"
+          ],
+          "name": "Lamps"
+        },
+        {
+          "category": "jeans",
+          "template_version": 2,
+          "key_attributes": [
+            "fit",
+            "leg_style",
+            "pattern",
+            "rise",
+            "wash",
+            "closure",
+            "distressed",
+            "size",
+            "stretch",
+            "waist_style"
+          ],
+          "name": "Jeans"
+        },
+        {
+          "category": "trousers",
+          "template_version": 2,
+          "key_attributes": [
+            "fit",
+            "leg_style",
+            "pattern",
+            "rise",
+            "closure",
+            "size",
+            "stretch",
+            "waist_style"
+          ],
+          "name": "Trousers"
+        },
+        {
+          "category": "track_pants",
+          "template_version": 2,
+          "key_attributes": [
+            "fit",
+            "leg_style",
+            "pattern",
+            "rise",
+            "closure",
+            "size",
+            "stretch",
+            "waist_style"
+          ],
+          "name": "Track pants"
+        },
+        {
+          "category": "shorts",
+          "template_version": 2,
+          "key_attributes": [
+            "fit",
+            "leg_style",
+            "pattern",
+            "rise",
+            "closure",
+            "size",
+            "stretch",
+            "waist_style"
+          ],
+          "name": "Shorts"
+        },
+        {
+          "category": "skirts",
+          "template_version": 2,
+          "key_attributes": [
+            "fit",
+            "pattern",
+            "rise",
+            "closure",
+            "leg_style",
+            "size",
+            "stretch",
+            "waist_style"
+          ],
+          "name": "Skirts"
+        }
+      ],
+      "options": [
+        {
+          "category": "ethnic_wear_kurta_sets",
+          "name": "Kurta sets",
+          "key_attributes": [
+            "fit",
+            "kurta_type",
+            "neckline",
+            "pattern",
+            "sleeve_length",
+            "size"
+          ],
+          "template_version": 5
+        },
+        {
+          "category": "tshirts",
+          "name": "T-shirts",
+          "key_attributes": [
+            "fit",
+            "neckline",
+            "pattern",
+            "sleeve_length",
+            "product_weight",
+            "size"
+          ],
+          "template_version": 4
+        },
+        {
+          "category": "home_decor_lamps",
+          "name": "Lamps",
+          "key_attributes": [
+            "product_dimensions",
+            "lamp_material",
+            "lamp_type",
+            "light_source_type",
+            "shade_material"
+          ],
+          "template_version": 3
+        },
+        {
+          "category": "jeans",
+          "name": "Jeans",
+          "key_attributes": [
+            "fit",
+            "leg_style",
+            "pattern",
+            "rise",
+            "wash",
+            "closure",
+            "distressed",
+            "size",
+            "stretch",
+            "waist_style"
+          ],
+          "template_version": 2
+        },
+        {
+          "category": "trousers",
+          "name": "Trousers",
+          "key_attributes": [
+            "fit",
+            "leg_style",
+            "pattern",
+            "rise",
+            "closure",
+            "size",
+            "stretch",
+            "waist_style"
+          ],
+          "template_version": 2
+        },
+        {
+          "category": "track_pants",
+          "name": "Track pants",
+          "key_attributes": [
+            "fit",
+            "leg_style",
+            "pattern",
+            "rise",
+            "closure",
+            "size",
+            "stretch",
+            "waist_style"
+          ],
+          "template_version": 2
+        },
+        {
+          "category": "shorts",
+          "name": "Shorts",
+          "key_attributes": [
+            "fit",
+            "leg_style",
+            "pattern",
+            "rise",
+            "closure",
+            "size",
+            "stretch",
+            "waist_style"
+          ],
+          "template_version": 2
+        },
+        {
+          "category": "skirts",
+          "name": "Skirts",
+          "key_attributes": [
+            "fit",
+            "pattern",
+            "rise",
+            "closure",
+            "leg_style",
+            "size",
+            "stretch",
+            "waist_style"
+          ],
+          "template_version": 2
+        },
+        {
+          "category": "not_listed",
+          "name": "None of these: the product is not in this list",
+          "key_attributes": [],
+          "template_version": null
+        }
+      ],
+      "pickable": {
+        "ethnic_wear_kurta_sets": true,
+        "tshirts": true,
+        "home_decor_lamps": true,
+        "jeans": true,
+        "trousers": true,
+        "track_pants": true,
+        "shorts": true,
+        "skirts": true,
+        "new_thing_x": false,
+        "home_decor_vases": false,
+        "uncategorized": false,
+        "": false
+      }
+    }
+  },
+  "catalog_categories": {
+    "lamps_off": [
+      {
+        "category": "jeans",
+        "label": "Jeans",
+        "enabled": true,
+        "marketplaces": [
+          {
+            "marketplace": "amazon",
+            "product_type": "PANTS",
+            "product_type_name": "Pants",
+            "external_category_id": null,
+            "template_version": 2
+          },
+          {
+            "marketplace": "flipkart",
+            "product_type": "jean",
+            "product_type_name": "Jeans",
+            "external_category_id": null,
+            "template_version": 1
+          }
+        ],
+        "group": "bottomwear"
+      },
+      {
+        "category": "ethnic_wear_kurta_sets",
+        "label": "Kurta sets",
+        "enabled": true,
+        "marketplaces": [
+          {
+            "marketplace": "amazon",
+            "product_type": "KURTA",
+            "product_type_name": "Kurta",
+            "external_category_id": null,
+            "template_version": 5
+          },
+          {
+            "marketplace": "flipkart",
+            "product_type": "kurta",
+            "product_type_name": "Kurta",
+            "external_category_id": null,
+            "template_version": 4
+          }
+        ],
+        "group": "ethnic"
+      },
+      {
+        "category": "home_decor_lamps",
+        "label": "Lamps",
+        "enabled": false,
+        "marketplaces": [
+          {
+            "marketplace": "amazon",
+            "product_type": "LAMP",
+            "product_type_name": "Lamp",
+            "external_category_id": null,
+            "template_version": 3
+          },
+          {
+            "marketplace": "flipkart",
+            "product_type": "table_lamp",
+            "product_type_name": "Table lamp",
+            "external_category_id": null,
+            "template_version": 3
+          }
+        ],
+        "group": "home"
+      },
+      {
+        "category": "shorts",
+        "label": "Shorts",
+        "enabled": true,
+        "marketplaces": [
+          {
+            "marketplace": "amazon",
+            "product_type": "SHORTS",
+            "product_type_name": "Shorts",
+            "external_category_id": null,
+            "template_version": 2
+          },
+          {
+            "marketplace": "flipkart",
+            "product_type": "short",
+            "product_type_name": "Shorts",
+            "external_category_id": null,
+            "template_version": 1
+          }
+        ],
+        "group": "bottomwear"
+      },
+      {
+        "category": "skirts",
+        "label": "Skirts",
+        "enabled": true,
+        "marketplaces": [
+          {
+            "marketplace": "amazon",
+            "product_type": "SKIRT",
+            "product_type_name": "Skirt",
+            "external_category_id": null,
+            "template_version": 2
+          },
+          {
+            "marketplace": "flipkart",
+            "product_type": "skirt",
+            "product_type_name": "Skirt",
+            "external_category_id": null,
+            "template_version": 1
+          }
+        ],
+        "group": "bottomwear"
+      },
+      {
+        "category": "tshirts",
+        "label": "T-shirts",
+        "enabled": true,
+        "marketplaces": [
+          {
+            "marketplace": "amazon",
+            "product_type": "SHIRT",
+            "product_type_name": "Shirt",
+            "external_category_id": null,
+            "template_version": 4
+          },
+          {
+            "marketplace": "flipkart",
+            "product_type": "t_shirt",
+            "product_type_name": "T-shirt",
+            "external_category_id": null,
+            "template_version": 3
+          }
+        ],
+        "group": "topwear"
+      },
+      {
+        "category": "track_pants",
+        "label": "Track pants",
+        "enabled": true,
+        "marketplaces": [
+          {
+            "marketplace": "amazon",
+            "product_type": "PANTS",
+            "product_type_name": "Pants",
+            "external_category_id": null,
+            "template_version": 2
+          },
+          {
+            "marketplace": "flipkart",
+            "product_type": "track_pant",
+            "product_type_name": "Track pants",
+            "external_category_id": null,
+            "template_version": 1
+          }
+        ],
+        "group": "bottomwear"
+      },
+      {
+        "category": "trousers",
+        "label": "Trousers",
+        "enabled": true,
+        "marketplaces": [
+          {
+            "marketplace": "amazon",
+            "product_type": "PANTS",
+            "product_type_name": "Pants",
+            "external_category_id": null,
+            "template_version": 2
+          },
+          {
+            "marketplace": "flipkart",
+            "product_type": "trouser",
+            "product_type_name": "Trousers",
+            "external_category_id": null,
+            "template_version": 1
+          }
+        ],
+        "group": "bottomwear"
+      }
+    ],
+    "lamps_on": [
+      {
+        "category": "jeans",
+        "label": "Jeans",
+        "enabled": true,
+        "marketplaces": [
+          {
+            "marketplace": "amazon",
+            "product_type": "PANTS",
+            "product_type_name": "Pants",
+            "external_category_id": null,
+            "template_version": 2
+          },
+          {
+            "marketplace": "flipkart",
+            "product_type": "jean",
+            "product_type_name": "Jeans",
+            "external_category_id": null,
+            "template_version": 1
+          }
+        ],
+        "group": "bottomwear"
+      },
+      {
+        "category": "ethnic_wear_kurta_sets",
+        "label": "Kurta sets",
+        "enabled": true,
+        "marketplaces": [
+          {
+            "marketplace": "amazon",
+            "product_type": "KURTA",
+            "product_type_name": "Kurta",
+            "external_category_id": null,
+            "template_version": 5
+          },
+          {
+            "marketplace": "flipkart",
+            "product_type": "kurta",
+            "product_type_name": "Kurta",
+            "external_category_id": null,
+            "template_version": 4
+          }
+        ],
+        "group": "ethnic"
+      },
+      {
+        "category": "home_decor_lamps",
+        "label": "Lamps",
+        "enabled": true,
+        "marketplaces": [
+          {
+            "marketplace": "amazon",
+            "product_type": "LAMP",
+            "product_type_name": "Lamp",
+            "external_category_id": null,
+            "template_version": 3
+          },
+          {
+            "marketplace": "flipkart",
+            "product_type": "table_lamp",
+            "product_type_name": "Table lamp",
+            "external_category_id": null,
+            "template_version": 3
+          }
+        ],
+        "group": "home"
+      },
+      {
+        "category": "shorts",
+        "label": "Shorts",
+        "enabled": true,
+        "marketplaces": [
+          {
+            "marketplace": "amazon",
+            "product_type": "SHORTS",
+            "product_type_name": "Shorts",
+            "external_category_id": null,
+            "template_version": 2
+          },
+          {
+            "marketplace": "flipkart",
+            "product_type": "short",
+            "product_type_name": "Shorts",
+            "external_category_id": null,
+            "template_version": 1
+          }
+        ],
+        "group": "bottomwear"
+      },
+      {
+        "category": "skirts",
+        "label": "Skirts",
+        "enabled": true,
+        "marketplaces": [
+          {
+            "marketplace": "amazon",
+            "product_type": "SKIRT",
+            "product_type_name": "Skirt",
+            "external_category_id": null,
+            "template_version": 2
+          },
+          {
+            "marketplace": "flipkart",
+            "product_type": "skirt",
+            "product_type_name": "Skirt",
+            "external_category_id": null,
+            "template_version": 1
+          }
+        ],
+        "group": "bottomwear"
+      },
+      {
+        "category": "tshirts",
+        "label": "T-shirts",
+        "enabled": true,
+        "marketplaces": [
+          {
+            "marketplace": "amazon",
+            "product_type": "SHIRT",
+            "product_type_name": "Shirt",
+            "external_category_id": null,
+            "template_version": 4
+          },
+          {
+            "marketplace": "flipkart",
+            "product_type": "t_shirt",
+            "product_type_name": "T-shirt",
+            "external_category_id": null,
+            "template_version": 3
+          }
+        ],
+        "group": "topwear"
+      },
+      {
+        "category": "track_pants",
+        "label": "Track pants",
+        "enabled": true,
+        "marketplaces": [
+          {
+            "marketplace": "amazon",
+            "product_type": "PANTS",
+            "product_type_name": "Pants",
+            "external_category_id": null,
+            "template_version": 2
+          },
+          {
+            "marketplace": "flipkart",
+            "product_type": "track_pant",
+            "product_type_name": "Track pants",
+            "external_category_id": null,
+            "template_version": 1
+          }
+        ],
+        "group": "bottomwear"
+      },
+      {
+        "category": "trousers",
+        "label": "Trousers",
+        "enabled": true,
+        "marketplaces": [
+          {
+            "marketplace": "amazon",
+            "product_type": "PANTS",
+            "product_type_name": "Pants",
+            "external_category_id": null,
+            "template_version": 2
+          },
+          {
+            "marketplace": "flipkart",
+            "product_type": "trouser",
+            "product_type_name": "Trousers",
+            "external_category_id": null,
+            "template_version": 1
+          }
+        ],
+        "group": "bottomwear"
+      }
+    ],
+    "type_names": {
+      "amazon:KURTA": "Kurta",
+      "amazon:LAMP": "Lamp",
+      "amazon:PANTS": "Pants",
+      "amazon:SHIRT": "Shirt",
+      "amazon:SHORTS": "Shorts",
+      "amazon:SKIRT": "Skirt",
+      "flipkart:jean": "Jeans",
+      "flipkart:kurta": "Kurta",
+      "flipkart:short": "Shorts",
+      "flipkart:skirt": "Skirt",
+      "flipkart:t_shirt": "T-shirt",
+      "flipkart:table_lamp": "Table lamp",
+      "flipkart:track_pant": "Track pants",
+      "flipkart:trouser": "Trousers",
+      "amazon:NEW_TYPE_X": "New type x",
+      "flipkart:NEW_TYPE_X": "New type x"
+    }
+  },
+  "generated": {
+    "platform_templates.json": "bffb059dc61cf6500deb0cc3c0f263fbec959d1963c4fefe7ee4caf4e7c25055",
+    "render_platform_templates()": "bffb059dc61cf6500deb0cc3c0f263fbec959d1963c4fefe7ee4caf4e7c25055",
+    "templates": [
+      [
+        "amazon:ethnic_wear_kurta_sets:v5",
+        "KURTA",
+        "ba11e576601f6877a443863ea61f04a8cc63621ddbd2178e8e5c4213fe0fa625"
+      ],
+      [
+        "amazon:tshirts:v4",
+        "SHIRT",
+        "6e0d61d0a2371cdd4b987a46be9173078585e96894bced34ebd6983937b73808"
+      ],
+      [
+        "amazon:home_decor_lamps:v3",
+        "LAMP",
+        "1b30664d2fc4a49bb01393f22a97cfd184af4dfffe29b832b18af5d209bee9db"
+      ],
+      [
+        "amazon:jeans:v2",
+        "PANTS",
+        "fcc606b8e0c7ac75ce45f260ae2a910d3e3f6b460b9c4858fa26d8df6edc3ab1"
+      ],
+      [
+        "amazon:trousers:v2",
+        "PANTS",
+        "724cd0c246613829bd5ad1590e50ca4858662a2181a3a24295051a5651ed4c7d"
+      ],
+      [
+        "amazon:track_pants:v2",
+        "PANTS",
+        "6c3bc554bc1860a87341ce965f79a2f586937514123e3ced736e3ce0541eaf15"
+      ],
+      [
+        "amazon:shorts:v2",
+        "SHORTS",
+        "9f4e6f2b916a7d294969e378ecf5c5979e8bba3548bde8dd995438e194a36456"
+      ],
+      [
+        "amazon:skirts:v2",
+        "SKIRT",
+        "dd8acba60f28308bb2d9ced14c689e4a7ade3038813571d021829ee49c63d72c"
+      ],
+      [
+        "flipkart:ethnic_wear_kurta_sets:v4",
+        "kurta",
+        "b3be91acaf02d8f74fdf6713b0b559f7025e203f5f628a7a3523b0bcb2438b51"
+      ],
+      [
+        "flipkart:tshirts:v3",
+        "t_shirt",
+        "42a99554f398619882264ebc35b497944b676e9229e5121a1f3903bef5e7cea5"
+      ],
+      [
+        "flipkart:home_decor_lamps:v3",
+        "table_lamp",
+        "a95aab503fe7663fa70af20a895f6e3fe9c77cfa9b8468ce8c83a86808c902f6"
+      ],
+      [
+        "flipkart:jeans:v1",
+        "jean",
+        "f69dcd2627c7db4d53bdf9588a56643ea94443d956163052faec6722e192e622"
+      ],
+      [
+        "flipkart:trousers:v1",
+        "trouser",
+        "d20faceec4ded92cf2381d9831f94d041d44a136719d59e086bf5c47b9d12fe7"
+      ],
+      [
+        "flipkart:track_pants:v1",
+        "track_pant",
+        "439b39db93a5f0dba91e24c2ca85414a958bccdc18faeb5157e7eed3a0ea2edd"
+      ],
+      [
+        "flipkart:shorts:v1",
+        "short",
+        "66e0414f1a9adc55a90bf97bf5b0577bc782c2f1505996a091c00323f85ab92e"
+      ],
+      [
+        "flipkart:skirts:v1",
+        "skirt",
+        "daa9936c6c4bbc5c4c4f89834934c8ce94145482d18ef1f38c186f433f686dea"
+      ]
+    ],
+    "rules.seed.json": "fea1d17dff1af0948fe4c5a6bc794054dabccf381856fb2fb941a66f43ec32ef",
+    "rule_sets": [
+      [
+        "amazon:ethnic_wear_kurta_sets",
+        37,
+        "71810a4b3ed648fb7004e2b44c0af27a13da600a8fb80912ce07223c0a09ac87"
+      ],
+      [
+        "amazon:home_decor_lamps",
+        11,
+        "dec148f0f1f2938c35272de38a7005f2a5b6698d2190fe5f611b1483bfebdde7"
+      ],
+      [
+        "flipkart:ethnic_wear_kurta_sets",
+        26,
+        "4434a717e07e121a16edd0bcca6e393792940503499fff3104419d682c5e47ae"
+      ],
+      [
+        "flipkart:home_decor_lamps",
+        11,
+        "eafbb526002c3e923c795ee97d83efee425256d859b1ba7f3a245a807fa95448"
+      ],
+      [
+        "amazon:tshirts",
+        15,
+        "49e47ed24d9dec8466ee6e6295c1366540fb33e9e2cadcbf514c462ce3b0c50e"
+      ],
+      [
+        "flipkart:tshirts",
+        10,
+        "18a630de4a0a0719f271ab4078477c400b8e4b36bdc58a70937fc277ba3c200e"
+      ],
+      [
+        "amazon:jeans",
+        15,
+        "c6efffeb1efe9ce92518537066aec2f17f759e20a48cab0100366dbb6e489ff1"
+      ],
+      [
+        "amazon:trousers",
+        15,
+        "9bbfaba50a50b109e24bfce49324521ddca83ccc0082013b666ec075d7e13fcd"
+      ],
+      [
+        "amazon:track_pants",
+        15,
+        "c6c8f53d217b5c32c14920b287d437f7d3d1d69cbef028c4702be44885bcd2ef"
+      ],
+      [
+        "amazon:shorts",
+        15,
+        "c1762275d8894481335a12ebb215ddc518dd56f882c85f22c7ab37160d0c3fe1"
+      ],
+      [
+        "amazon:skirts",
+        15,
+        "416efa3b98fd4833fb72599c7011ffb677379531a482d59db78368abba638dc6"
+      ],
+      [
+        "flipkart:jeans",
+        10,
+        "9d30d09e3f960d95f566e85127e8db8cd9bfe6a658f35ba757208ab56b8e7565"
+      ],
+      [
+        "flipkart:trousers",
+        10,
+        "c5a7495187452d757623047ccdf931ab300829c07ebdf6849da3154eff99b28b"
+      ],
+      [
+        "flipkart:track_pants",
+        10,
+        "4ee145fda704ab6509b2c6faabdb3981e82c2a1a8e84a795ab66fd3f35b1058f"
+      ],
+      [
+        "flipkart:shorts",
+        10,
+        "5a40c253b0347662f719322329a076289549408cbbf9521543537e33ca4b7744"
+      ],
+      [
+        "flipkart:skirts",
+        10,
+        "6fd7c18088faaafb09d3556329cc01f8b437b5c0a16489d248356aff4430f4b0"
+      ]
+    ]
+  }
+}

@@ -123,11 +123,12 @@ async def test_callback_unknown_marketplace_path_422(
 async def test_callback_marketplace_without_adapter_409(
     mkt: MktWorld, mapi: httpx.AsyncClient, marketplace: str
 ) -> None:
-    """v1.1: in the contract with no adapter, so no state is ever issued for it: 409, never 5xx."""
+    """v1.1: in the contract with no adapter, so no state is ever issued for it: 409, never 5xx.
+    MKT-02: the callback keeps its 409; the staged 501 wording is not used here."""
     query = await _consented(mapi, mkt, "amazon")
-    _assert_bad_state(
-        await callback(mapi, marketplace, {"state": query["state"], "code": "c"}), mkt
-    )
+    response = await callback(mapi, marketplace, {"state": query["state"], "code": "c"})
+    _assert_bad_state(response, mkt)
+    assert "not supported in Kuinn yet" not in response.text
     assert len(_state_rows(mkt)) == 1  # the amazon state is not burnt
 
 

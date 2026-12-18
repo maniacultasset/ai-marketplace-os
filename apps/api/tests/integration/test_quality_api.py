@@ -3,6 +3,7 @@ platform admin, every tenant or one) over HTTP."""
 
 from __future__ import annotations
 
+import json
 import types
 import uuid
 from typing import Any
@@ -180,3 +181,83 @@ async def test_unknown_target_tenant_reads_empty(
         params={"target_tenant_id": str(uuid.uuid4())},
     )
     assert response.status_code == 200 and response.json()["by_tenant"] == []
+
+
+# ---- W3 SPEND-11: the cost per listing-health scan, platform admins only ----
+
+
+def _scans(world: GenWorld) -> None:
+    """Today: one manual scan of acme and one of bharat, each with its own scan run; a reused scan
+    of acme (no run); a creation-gate scan of acme billed inside its generation."""
+    from datetime import UTC, datetime, timedelta
+
+    from .ai_spend_support import generate_job, run, scan_job, scan_row
+
+    now = datetime.now(UTC)
+    at = datetime.combine(now.date(), datetime.min.time(), tzinfo=UTC) + timedelta(seconds=1)
+    for slug, cost in (("acme", "0.004000"), ("bharat", "0.006000")):
+        tenant = world.tenant(slug)
+        job = scan_job(world.conn, tenant, at=at)
+        scan_row(world.conn, tenant, at=at, job=job)
+        run(world.conn, tenant, cost, at, job=job, agent="health", feature="health_scan")
+    acme = world.tenant("acme")
+    again = scan_job(world.conn, acme, at=at, reused=True)
+    scan_row(world.conn, acme, at=at, job=again)
+    gen = generate_job(world.conn, acme, at=at)
+    scan_row(world.conn, acme, at=at, reason="creation_gate", job=gen, cost="0.003000")
+
+
+async def test_admin_quality_carries_the_platform_scan_cost(
+    api: httpx.AsyncClient, gen_world: GenWorld
+) -> None:
+    _admin(gen_world)
+    _scans(gen_world)
+    for params in ({}, {"target_tenant_id": str(gen_world.tenant("bharat"))}):
+        response = await api.get(ADMIN_QUALITY, headers=_hdrs(gen_world, ADMIN), params=params)
+        assert response.status_code == 200, response.text
+        scan_cost = response.json()["scan_cost"]
+        manual = scan_cost["rows"][0]
+        # platform-wide even when one tenant is asked for: both brands' scans
+        assert manual == {
+            "reason": "manual",
+            "scans": 3,
+            "reused": 1,
+            "failed": 0,
+            "spend_usd": "0.010000",
+            "per_scan_usd": "0.003333",
+            "per_engine_scan_usd": "0.005000",
+        }
+        assert [r["reason"] for r in scan_cost["rows"]] == [
+            "manual",
+            "bulk",
+            "monitor",
+            "fix_verify",
+        ]
+        assert scan_cost["total"]["spend_usd"] == "0.010000"
+        assert scan_cost["gate"]["spend_usd"] == "0.003000"  # outside the total
+        assert "tenant_id" not in json.dumps(scan_cost)
+
+
+async def test_admin_quality_scan_cost_null_past_90_days(
+    api: httpx.AsyncClient, gen_world: GenWorld
+) -> None:
+    from datetime import UTC, datetime, timedelta
+
+    _admin(gen_world)
+    today = datetime.now(UTC).date()
+    params = {"from": (today - timedelta(days=90)).isoformat(), "to": today.isoformat()}
+    response = await api.get(ADMIN_QUALITY, headers=_hdrs(gen_world, ADMIN), params=params)
+    assert response.status_code == 200, response.text
+    assert response.json()["scan_cost"] is None
+
+
+async def test_tenant_owner_never_sees_the_scan_cost(
+    api: httpx.AsyncClient, gen_world: GenWorld
+) -> None:
+    _scans(gen_world)
+    mine = await api.get(QUALITY, headers=_hdrs(gen_world, "owner@acme.test"))
+    assert mine.status_code == 200, mine.text
+    assert mine.json()["scan_cost"] is None
+    admin = await api.get(ADMIN_QUALITY, headers=_hdrs(gen_world, "owner@acme.test"))
+    assert admin.status_code == 403
+    assert "scan_cost" not in admin.text

@@ -1,7 +1,8 @@
 """v2-2 T18 (B1, B9): the one `bulk_import` body routes on the payload's `op`.
 
 No `op` is the spreadsheet import (unchanged); `import_draft` is the bulk draft driver;
-`catalog_import` is the catalog import (v2-1 T22); any other op is a bug (`ValueError`), and no
+`catalog_import` is the catalog import (v2-1 T22); `competitor_refresh` is the competitor
+refresh (v2-6 W3CA-25); any other op is a bug (`ValueError`), and no
 body runs. `register_bodies()` registers exactly this
 router for the kind, and keeps a body a test installed first."""
 
@@ -38,7 +39,13 @@ def calls(monkeypatch: pytest.MonkeyPatch) -> list[str]:
 
     monkeypatch.setattr(import_jobs, "run_import", run_import)
     monkeypatch.setattr(import_jobs, "run_draft", run_draft)
+
+    async def run_competitor_refresh(c: JobContext) -> Outcome:
+        seen.append("competitor")
+        return Outcome("succeeded")
+
     monkeypatch.setattr(import_jobs, "run_catalog_import", run_catalog_import)
+    monkeypatch.setattr(import_jobs, "run_competitor_refresh", run_competitor_refresh)
     return seen
 
 
@@ -60,7 +67,32 @@ async def test_catalog_import_is_the_catalog_import(calls: list[str]) -> None:
     assert calls == ["catalog"]
 
 
-@pytest.mark.parametrize("op", ["draft", "catalog", "CATALOG_IMPORT", "IMPORT_DRAFT"])
+async def test_competitor_refresh_is_the_competitor_refresh(calls: list[str]) -> None:
+    await import_jobs.run_bulk_import_job(
+        ctx(
+            {
+                "op": "competitor_refresh",
+                "listing_id": str(uuid.uuid4()),
+                "marketplace_account_id": str(uuid.uuid4()),
+            }
+        )
+    )
+    assert calls == ["competitor"]
+
+
+@pytest.mark.parametrize(
+    "op",
+    [
+        "draft",
+        "catalog",
+        "CATALOG_IMPORT",
+        "IMPORT_DRAFT",
+        "comptitor_refresh",
+        "COMPETITOR_REFRESH",
+        "competitor",
+        "fee_estimate",
+    ],
+)
 async def test_an_unknown_op_runs_nothing(calls: list[str], op: str) -> None:
     with pytest.raises(ValueError, match="unknown bulk_import op"):
         await import_jobs.run_bulk_import_job(ctx({"op": op}))
@@ -98,7 +130,7 @@ class _NoSession:
         raise AssertionError(f"the import hook touched the session ({name})")
 
 
-@pytest.mark.parametrize("entity_type", ["catalog_import", "import_draft"])
+@pytest.mark.parametrize("entity_type", ["catalog_import", "import_draft", "competitor_refresh"])
 async def test_import_hooks_do_nothing_for_other_bulk_import_jobs(entity_type: str) -> None:
     from types import SimpleNamespace
 
@@ -151,3 +183,88 @@ async def test_import_hooks_act_on_a_spreadsheet_import(monkeypatch: pytest.Monk
     )
     await hooks.import_terminal_hook(object(), job, Outcome("succeeded"))
     assert seen == ["totals", "finish"]
+
+
+# ---- v2-6 W3CA-25: the competitor refresh payload ----
+
+
+def _refresh(**extra: Any) -> dict[str, Any]:
+    return {
+        "op": "competitor_refresh",
+        "listing_id": str(uuid.uuid4()),
+        "marketplace_account_id": str(uuid.uuid4()),
+        **extra,
+    }
+
+
+def test_refresh_payload_round_trips_with_its_op() -> None:
+    from app.workers.payloads import CompetitorRefreshPayload, dump
+
+    raw = _refresh()
+    payload = CompetitorRefreshPayload.model_validate(raw)
+    assert dump(payload) == {"v": 1, **raw}
+
+
+@pytest.mark.parametrize(
+    "raw",
+    [
+        _refresh(price="499"),
+        _refresh(seller_id="A3X"),
+        {k: v for k, v in _refresh().items() if k != "op"},
+        {k: v for k, v in _refresh().items() if k != "listing_id"},
+        {k: v for k, v in _refresh().items() if k != "marketplace_account_id"},
+        _refresh(op="catalog_import"),
+        _refresh(listing_id="not-a-uuid"),
+    ],
+)
+def test_refresh_payload_refuses_extra_missing_or_wrong_keys(raw: dict[str, Any]) -> None:
+    from app.workers.payloads import CompetitorRefreshPayload
+    from pydantic import ValidationError
+
+    with pytest.raises(ValidationError):
+        CompetitorRefreshPayload.model_validate(raw)
+
+
+async def test_refresh_body_fails_a_payload_with_an_extra_key() -> None:
+    from app.workers import market_data
+    from app.workers.errors import JobFailed
+    from mkos_schemas.codes import ErrorCode
+
+    with pytest.raises(JobFailed) as caught:
+        await market_data.run_competitor_refresh(ctx(_refresh(price="499")))
+    assert caught.value.report.error_code is ErrorCode.INTERNAL_ERROR
+
+
+@pytest.mark.parametrize("value", ["off", "false", ""])
+async def test_refresh_body_stops_with_the_switch_off(
+    monkeypatch: pytest.MonkeyPatch, value: str
+) -> None:
+    from app.core.config import get_settings
+    from app.workers import market_data
+
+    monkeypatch.setenv("LISTING_HEALTH_ENABLED", "on")
+    monkeypatch.setenv("COMPETITORS_ENABLED", value or "off")
+    get_settings.cache_clear()
+    try:
+        out = await market_data.run_competitor_refresh(ctx(_refresh()))
+    finally:
+        get_settings.cache_clear()
+    assert out.status == "succeeded"
+    assert out.result == {"op": "competitor_refresh", "stopped": "switch_off"}
+
+
+async def test_refresh_body_stops_when_listing_health_is_off(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Competitors are ANDed with Listing Health (the v2-6 family rule)."""
+    from app.core.config import get_settings
+    from app.workers import market_data
+
+    monkeypatch.setenv("LISTING_HEALTH_ENABLED", "off")
+    monkeypatch.setenv("COMPETITORS_ENABLED", "on")
+    get_settings.cache_clear()
+    try:
+        out = await market_data.run_competitor_refresh(ctx(_refresh()))
+    finally:
+        get_settings.cache_clear()
+    assert out.result == {"op": "competitor_refresh", "stopped": "switch_off"}

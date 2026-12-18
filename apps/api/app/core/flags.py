@@ -28,7 +28,9 @@ refresh query and `open_adapter`) asks the same question the same way:
   the account sells on this deployment's `AMAZON_MARKETPLACE_ID` (A21TJRUUN4KGV, India). Flipkart
   is India only and has no marketplace id.
 
-The message names the marketplace only: never a URL, an id or a setting value.
+The message names the marketplace only: never a URL, an id or a setting value. A staged
+marketplace (in the contract, not in `ADAPTER_MARKETPLACES`) gets the same 501 worded
+"<Name> is not supported in Kuinn yet" (MKT-02), for a switch-off and a paused publish alike.
 
 V2 switches (v2-0 M1-02; PLAN NAMES "Pilot scope"):
 
@@ -36,7 +38,8 @@ V2 switches (v2-0 M1-02; PLAN NAMES "Pilot scope"):
   The Weeks 2-4 names (v2-1, v2-4, v2-5, v2-6, v2-7, v2-8) are registered ahead of their steps,
   off everywhere; a later step appends its own name. `LISTING_HEALTH_FIXES_ENABLED` (the fix
   routes and the fix check job, on top of Listing Health and the engine's `propose_fix`) keeps
-  the fixes off while the pinned engine has them. `V2_SWITCHES` is the same set as a tuple.
+  the fixes off while the pinned engine has them. Week 3 adds `COMPETITORS_ENABLED`
+  (v2-6). `V2_SWITCHES` is the same set as a tuple.
 - `v2_feature_on(switch, tenant_id, settings)`: the one question every V2 gate asks. `off` is
   False, `on` True, `pilot` True only for a tenant in `V2_PILOT_TENANT_IDS`. Routes pass the
   principal's `tid`, workers the job row's tenant. Nothing else reads a V2 switch setting
@@ -57,6 +60,9 @@ if TYPE_CHECKING:
     from app.core.config import Settings
 
 NOT_ENABLED_MESSAGE: Final = "Flipkart is not enabled"
+NOT_SUPPORTED_MESSAGE: Final = "Flipkart is not supported in Kuinn yet"
+"""A staged marketplace's refusal (MKT-02): in the contract, no adapter. "Flipkart" is replaced
+by the marketplace's name, as in `NOT_ENABLED_MESSAGE`."""
 PAUSED_MESSAGE: Final = (
     "Publishing to Amazon is paused for this workspace. Nothing was sent to Amazon."
 )
@@ -72,6 +78,7 @@ V2Switch = Literal[
     "CATEGORY_REQUESTS_ENABLED",
     "AI_SPEND_VIEW_ENABLED",
     "LISTING_HEALTH_FIXES_ENABLED",
+    "COMPETITORS_ENABLED",
 ]
 V2_SWITCHES: Final[tuple[str, ...]] = get_args(V2Switch)
 
@@ -96,7 +103,7 @@ def v2_feature_on(switch: V2Switch, tenant_id: UUID, settings: Settings) -> bool
 def marketplace_enabled(marketplace: Marketplace | str, settings: Settings) -> bool:
     market = Marketplace(marketplace)
     if market not in ADAPTER_MARKETPLACES:
-        return False  # 3.0.0: in the contract, no adapter yet (501 wherever it is asked for)
+        return False  # staged, no adapter: the 501 "<Name> is not supported in Kuinn yet"
     if market is Marketplace.FLIPKART:
         return bool(settings.flipkart_enabled)
     return True
@@ -138,12 +145,15 @@ def account_marketplace(
 
 def publishing_paused_message(marketplace: Marketplace | str) -> str:
     market = Marketplace(marketplace)
+    if market not in ADAPTER_MARKETPLACES:
+        return not_enabled_message(market)  # a staged marketplace has nothing to pause
     return PAUSED_MESSAGE.replace("Amazon", market.value.capitalize())
 
 
 def not_enabled_message(marketplace: Marketplace | str) -> str:
     market = Marketplace(marketplace)
-    return NOT_ENABLED_MESSAGE.replace("Flipkart", market.value.capitalize())
+    template = NOT_ENABLED_MESSAGE if market in ADAPTER_MARKETPLACES else NOT_SUPPORTED_MESSAGE
+    return template.replace("Flipkart", market.value.capitalize())
 
 
 class MarketplaceNotEnabled(Exception):  # noqa: N818 - a 501, not a failure of the request

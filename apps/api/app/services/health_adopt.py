@@ -161,7 +161,9 @@ async def adopt_snapshot(
         raise InputError(ErrorCode.VALIDATION_FAILED, FIELD)
     row = _row(snapshot)
     category = await snapshot_category(uow, row)
-    if category is None or not category_enabled(category, get_settings()):
+    if category is None or not category_enabled(
+        category, get_settings(), tenant_id=principal.tenant_id
+    ):
         raise InputError(ErrorCode.CATEGORY_NOT_MAPPED, FIELD)
     current = await uow.templates.current(snapshot.marketplace, category)
     if current is None:

@@ -5,7 +5,10 @@ requeue control (D10; requeue is the S13 staff CLI). Templates keep Jinja autoes
 S23 (C6): the cost page takes `?day=YYYY-MM-DD` (default today UTC; malformed, empty or more than
 366 days back is 400) and adds that day's spend per model and per trigger and the top 50 listings
 by 30-day cost; `ops/cost/listings/{listing_id}` shows one listing's all-time cost (a malformed id
-is 400, an unknown one 404). The numbers come from `app/workers/rollup.py`. SI11 T19: `ops/errors`, the marketplace
+is 400, an unknown one 404). The numbers come from `app/workers/rollup.py`. W3 SPEND-10: the cost
+page adds that day's spend per feature, per marketplace (the 0046 cost tags, `untagged` when none)
+and per brand (tenant id and slug only), and the cost per listing-health scan (`rollup.scan_cost`;
+for a day 90 or more days back the text "not kept past 90 days" instead). SI11 T19: `ops/errors`, the marketplace
 error catalogue (`app.repositories.error_catalog`, `services/resolution/catalog`). Local-only until the
 staging admin sits behind IAM (S4): outside local the gate refuses every request."""
 
@@ -73,6 +76,10 @@ class OpsView(BaseView):
             per_listing = await ops.cost_per_published_listing(session, now)
             by_model = await rollup.cost_by_model(session, day)
             by_trigger = await rollup.cost_by_trigger(session, day)
+            by_feature = await rollup.cost_by_feature(session, day)
+            by_marketplace = await rollup.cost_by_marketplace(session, day)
+            by_brand = await rollup.cost_by_brand(session, day)
+            scans = await rollup.scan_cost(session, day, day, today=now.astimezone(UTC).date())
             top = await rollup.cost_per_listing(session, now)
         return await self._render(
             request,
@@ -82,6 +89,11 @@ class OpsView(BaseView):
             day=day,
             by_model=by_model,
             by_trigger=by_trigger,
+            by_feature=by_feature,
+            by_marketplace=by_marketplace,
+            by_brand=by_brand,
+            scans=scans,
+            scan_days=rollup.SCAN_COST_DAYS,
             top=top,
         )
 

@@ -16,6 +16,7 @@ from __future__ import annotations
 from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import Final
+from uuid import UUID
 
 from mkos_schemas.enums import Marketplace
 
@@ -69,10 +70,12 @@ def needs_for(
     return tuple(sorted(keys))
 
 
-async def requirements(uow: TenantUnitOfWork, category: str) -> Requirements:
+async def requirements(
+    uow: TenantUnitOfWork, category: str, *, tenant_id: UUID | None = None
+) -> Requirements:
     """SI14: a category switched off (lamps while CATEGORY_LAMPS_ENABLED is off) answers as an
-    unknown one: the marketplace facts only."""
-    enabled = category_enabled(category, get_settings())
+    unknown one: the marketplace facts only; W3C-23: so does one hidden from `tenant_id`."""
+    enabled = category_enabled(category, get_settings(), tenant_id=tenant_id)
     views = photo_views.enabled()
     slug = category if enabled else UNCATEGORIZED
     out: dict[Marketplace, tuple[str, ...]] = {}
@@ -97,4 +100,4 @@ async def requirements(uow: TenantUnitOfWork, category: str) -> Requirements:
 
 async def get_requirements(principal: Principal, category: str) -> Requirements:
     async with tenant_uow(principal.tenant_id, user_id=principal.user_id) as uow:
-        return await requirements(uow, category)
+        return await requirements(uow, category, tenant_id=principal.tenant_id)

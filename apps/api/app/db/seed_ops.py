@@ -972,5 +972,11 @@ async def seed_demo_flipkart(session: AsyncSession) -> None:
 
 
 if __name__ == "__main__":  # pragma: no cover - the regeneration command, run by hand
+    from app.core.category_registry import registry
+    from app.db.seed_rules import RULES_SEED_PATH, render_rule_sets
+
     target = Path(__file__).resolve().parent / "seed_data/platform_templates.json"
     target.write_text(render_platform_templates(), encoding="utf-8")
+    # W3C-09: the committed RuleSets pass through; a registry row with `rules_from` gets a copy
+    rule_sets = json.loads(RULES_SEED_PATH.read_text(encoding="utf-8"))
+    RULES_SEED_PATH.write_text(render_rule_sets(rule_sets, registry()), encoding="utf-8")

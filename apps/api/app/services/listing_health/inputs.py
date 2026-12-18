@@ -11,6 +11,9 @@ reads as None), resolves its category, template, attribute index and price, and 
   attributes to Kuinn paths through it (B2: at build time, so the stored digest never depends on
   a template).
 - Price: `registry.snapshot_price` of the stored offers (the marketplace normaliser's pick).
+- Category pack version (W3C-14): the shipped pack version of the category at build time
+  (`category_pack_index.pack_version`); None while the category has no released pack (every
+  category today), so the listing and its scan digest are unchanged.
 
 `snapshot_scan_inputs(uow, snapshot_id)` (v2-3 T17a; AC2, AC3) adds what a scan sends with that
 listing: the current check definitions of its marketplace and category, and the deterministic
@@ -38,6 +41,7 @@ from __future__ import annotations
 import uuid
 from collections.abc import Mapping
 from dataclasses import dataclass
+from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any, Final
 
 from mkos_schemas.codes import ErrorCode
@@ -53,6 +57,7 @@ from app.core.logging import get_logger
 from app.repositories.capabilities import CapabilityRepository
 from app.repositories.evaluation_defs import CurrentDefinitions
 from app.repositories.listings import PreviewSource, SourceVersion
+from app.services import category_pack_index as packs
 from app.services.adapter_check import check_source
 from app.services.adapter_input import canonical_listing
 from app.services.listing_health.builder import build_draft_health_listing, build_health_listing
@@ -144,7 +149,12 @@ async def _built(
         price=snapshot_price(row.marketplace, row.offers),
         fetched_at=row.fetched_at,
     )
-    health, ref = build_health_listing(snapshot, attribute_index=index, category=category)
+    health, ref = build_health_listing(
+        snapshot,
+        attribute_index=index,
+        category=category,
+        pack_version=packs.pack_version(category, datetime.now(UTC)),
+    )
     return health, ref, category, index
 
 
@@ -275,7 +285,11 @@ async def draft_scan_inputs(
         )
         raise UnreadableDraftError(str(version_id)) from None
     health, ref = build_draft_health_listing(
-        canonical, listing_id=listing.id, listing_version_id=row.id, category=listing.category
+        canonical,
+        listing_id=listing.id,
+        listing_version_id=row.id,
+        category=listing.category,
+        pack_version=packs.pack_version(listing.category, datetime.now(UTC)),
     )
     defs = await uow.evaluation_defs.current(listing.marketplace, listing.category)
     if defs is None:

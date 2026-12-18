@@ -201,3 +201,33 @@ is a stub reading only.
 | `CHUNK_ITEMS` | 100 (unchanged, v2-2) | `app/services/bulk_draft/items.py` |
 | `INSERT_CHUNK` | 1,000 rows per insert | `app/repositories/batch_items.py` |
 | `CSV_MAX_ROWS` | 20,000 (the batch cap) | `app/services/bulk_draft/read.py` |
+
+## Competitor refresh quota share (Week 3, W3CA-27)
+
+A competitor refresh (`app/workers/market_data.py`) reads Amazon with GETs only. One refresh makes
+at most 1 `catalog_item_get`, at most 2 `catalog_keyword_search` calls (one page each) and 1
+`pricing_competitive_get` (the own item plus up to 10 comparables, at most 20 ASINs a call).
+
+| Operation | Amazon's published quota | Our limiter per account (`RATES`) |
+|---|---|---|
+| `catalog_item_get` | 2/s, burst 2 | 1/s |
+| `catalog_keyword_search` | 2/s, burst 2 | 1/s |
+| `pricing_competitive_get` | 0.5/s, burst 1 | 1 call per 3 s, each sent at its window end (W3CA-27) |
+
+How the quota is shared:
+- SP-API quotas are per selling partner. A seller id is connected once across Kuinn
+  (`uq_marketplace_accounts_marketplace_seller_id`), and the limiter's bucket key is the account
+  (`bucket_key`), so one account is one Amazon quota. Tenants never share a quota.
+- Every refresh takes the one platform-wide `market_read` lock, so refreshes run one after
+  another across all tenants. A waiting refresh holds no worker slot. The body's read budget
+  (`MARKET_READ_BUDGET_S`, 300 s) bounds how long one refresh holds the lock.
+- The limiter buckets are per account and operation, and no other job calls these three
+  operations today (the keyword search had no app caller before W3CA-20). So a refresh shares
+  its buckets only with other refreshes of the same account.
+- Week 3 has no per-tenant live-job cap or cooldown. Those come with `request_refresh` (W3CA-28,
+  moved to Week 4 by cut line B), and nothing enqueues a refresh until then.
+
+Proof: `apps/api/tests/unit/test_market_rate_safety.py` uses the real `RATES`, one quota-enforcing
+fake per seller and one fake clock. Ten refreshes back to back, on one account and across three
+tenants, give no window over its rate, no wait past `MAX_WAIT_S` and no 429. Each refresh ends
+inside the read budget. With a pricing rate above Amazon's, the fake answers 429 (guard-must-fail).

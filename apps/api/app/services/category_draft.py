@@ -265,7 +265,7 @@ async def request_draft_suggestion(
         return 200, _body("unavailable")
     now = datetime.now(UTC)
     async with tenant_uow(tenant, user_id=principal.user_id) as uow:
-        offers = await category_offers(uow, settings)
+        offers = await category_offers(uow, settings, tenant_id=tenant)
         digest = draft_digest(text, offer_digest_slugs(offers))
         fast = await _earlier(uow, digest, now) if offers else None
     if not offers:

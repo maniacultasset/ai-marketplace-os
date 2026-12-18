@@ -68,6 +68,7 @@ from typing import Any, Final
 from mkos_schemas.codes import ErrorCode
 from sqlalchemy.exc import DBAPIError
 
+from app.core.config import get_settings
 from app.core.errors import ConflictError, InputError, NotFoundError
 from app.core.rbac import Principal
 from app.repositories.attribute_definitions import AttributeDef
@@ -75,6 +76,7 @@ from app.repositories.parties import MATCH_UPDATABLE, PartyFields
 from app.repositories.uow import tenant_uow
 from app.services import product_identifier
 from app.services.category_confirm import settle_on_category_write
+from app.services.category_gate import refuse_hidden
 from app.services.intake_values import PartyInput
 from app.services.listing_validate import validate_listing
 from app.services.photo_facts import V1_KEYS
@@ -618,6 +620,8 @@ async def _update_product(
             children = await uow.products.child_prices(row.id)
         has_listing = False
         if patch.get("category") is not None and patch["category"] != row.category:
+            # W3C-24: a category hidden from this tenant (NEW_CATEGORIES_ENABLED) never lands
+            refuse_hidden(patch["category"], get_settings(), tenant_id=principal.tenant_id)
             has_listing = await uow.listings.any_for_product(row.id)
         attribute_names = list((patch.get("attributes") or {}).keys())
         attribute_names += list(patch.get("confirm_attributes") or ())

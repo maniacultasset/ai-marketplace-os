@@ -108,6 +108,17 @@ class CategoryTemplateRepository:
             return False
         return marketplace != "amazon" or bool(row.product_type)
 
+    async def product_type(self, marketplace: str, category: str) -> str | None:
+        """v2-6 W3CA-26: the current template's product type for the pair (blank is None), the
+        competitor refresh's target type for a draft with no ASIN (PLAN AC6)."""
+        stmt = select(CategoryTemplate.product_type).where(
+            CategoryTemplate.marketplace == marketplace,
+            CategoryTemplate.category == category,
+            CategoryTemplate.is_current.is_(True),
+        )
+        value = (await self.db.execute(stmt)).scalar_one_or_none()
+        return value.strip() or None if isinstance(value, str) else None
+
     async def current(self, marketplace: str, category: str) -> CurrentTemplate | None:
         stmt = select(
             CategoryTemplate.id,

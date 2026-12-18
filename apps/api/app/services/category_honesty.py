@@ -20,68 +20,17 @@ from typing import Final
 
 from mkos_schemas.classify import ClassifyResult, ProductText
 
+from app.core.category_registry import group_words, registry
 from app.services.catalog_categories import category_group
 from app.services.category_gate import NOT_LISTED
 
 __all__ = ["GROUP_WORDS", "LOOKS_LIKE_GROUPS", "Honesty", "assess", "word_groups"]
 
-# group -> the words that name it (whole words, case-insensitive; a space also matches a hyphen)
-GROUP_WORDS: Final[Mapping[str, tuple[str, ...]]] = {
-    "bottomwear": (
-        "jeans",
-        "jean",
-        "denim",
-        "trouser",
-        "trousers",
-        "pant",
-        "pants",
-        "chino",
-        "chinos",
-        "jogger",
-        "joggers",
-        "track pant",
-        "track pants",
-        "trackpant",
-        "trackpants",
-        "cargo",
-        "cargos",
-        "shorts",
-        "short",
-        "skirt",
-        "skirts",
-        "palazzo",
-        "palazzos",
-        "leggings",
-    ),
-    "topwear": (
-        "t-shirt",
-        "t-shirts",
-        "tshirt",
-        "tshirts",
-        "tee",
-        "tees",
-        "shirt",
-        "shirts",
-        "top",
-        "tops",
-        "polo",
-        "hoodie",
-        "hoodies",
-        "sweatshirt",
-        "sweatshirts",
-    ),
-    "ethnic": (
-        "kurta",
-        "kurtas",
-        "kurti",
-        "kurtis",
-        "saree",
-        "sarees",
-        "sari",
-        "lehenga",
-        "dupatta",
-    ),
-}
+# group -> the words that name it (whole words, case-insensitive; a space also matches a hyphen).
+# W3C-06: the registry's group words (`app/core/data/category_registry.json` `groups`), in file
+# order (bottomwear, topwear, ethnic: the order `word_groups` answers in); a group with no words
+# (home, other) is left out.
+GROUP_WORDS: Final[Mapping[str, tuple[str, ...]]] = group_words(registry())
 LOOKS_LIKE_GROUPS: Final = frozenset(GROUP_WORDS)
 # "short sleeve" / "short kurta" describe a top, not shorts
 _NOT_SHORTS: Final = r"(?![\s-]+(?:sleeve|sleeves|sleeved|kurta|kurti|length|top))"

@@ -393,6 +393,26 @@ async def test_fix_drafts_a_version_a_second_member_approves(
 
 
 @pytest.mark.stub_only
+async def test_w3c14_a_fix_rescore_records_the_released_fixture_pack(
+    api: httpx.AsyncClient, gen_world: GenWorld, demo_defs: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """W3C-14: the re-score builds through the shipped pack index; with a fixture index that
+    releases v3 of the listing's category (after the first scan), its scan row stores 3."""
+    from tests.unit.test_health_pack_version import released
+
+    made, scan_id = await _scanned(gen_world)
+    assert _rescore_summary(gen_world, scan_id)["category_pack_version"] is None
+    released(monkeypatch, gen_world.listing(made.listing_id)["category"])
+    response = await _fix(api, gen_world, scan_id)
+    assert response.status_code == 202, response.text
+    job = _job_of(gen_world, made.listing_id)
+    assert await run_fix(gen_world, job) is not None
+    row = _fix_row(gen_world, response.json()["fix"]["id"])
+    assert row["after_scan"] is not None
+    assert _rescore_summary(gen_world, row["after_scan"])["category_pack_version"] == 3
+
+
+@pytest.mark.stub_only
 async def test_a_fix_rescore_stores_its_request_pack_version(
     api: httpx.AsyncClient, gen_world: GenWorld, demo_defs: str, monkeypatch: pytest.MonkeyPatch
 ) -> None:

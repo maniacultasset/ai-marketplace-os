@@ -324,3 +324,40 @@ async def test_paused_ai_still_creates_with_no_job(
     assert created.status_code == 201, created.text
     assert created.json()["category"] is None
     assert _created_jobs(images_db) == 0
+
+
+async def test_w3c_24_a_hidden_category_is_never_offered(
+    images_db: JobWorld, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """W3C-24 [DB]: the suggestion's offers (and so its digest and the classify options) leave
+    out a NEW_CATEGORIES_ENABLED row the tenant cannot see; the pilot tenant is offered it, so a
+    suggestion made while pilot was on is stale (another digest) once the switch is off."""
+    from app.core.config import get_settings
+    from app.repositories.uow import tenant_uow
+    from app.services import category_gate
+    from app.services.category_suggest import suggest_inputs
+    from tests.unit.test_new_categories_switch import GATED, REG
+
+    seed_templates(images_db.conn, *GATED)
+    monkeypatch.setattr(category_gate, "registry", lambda: REG)
+    p = _product(images_db)
+    acme = images_db.tenant("acme")
+
+    async def offered(value: str) -> tuple[set[str], str]:
+        monkeypatch.setenv("NEW_CATEGORIES_ENABLED", value)
+        monkeypatch.setenv("V2_PILOT_TENANT_IDS", str(acme))
+        get_settings.cache_clear()
+        async with tenant_uow(acme) as uow:
+            product = await uow.products.get_by_id(p)
+            assert product is not None
+            inputs = await suggest_inputs(uow, product, get_settings())
+        return {o.category for o in inputs.offers}, inputs.digest
+
+    try:
+        off, off_digest = await offered("off")
+        pilot, pilot_digest = await offered("pilot")
+    finally:
+        get_settings.cache_clear()
+    assert not off & set(GATED)
+    assert set(GATED) <= pilot
+    assert off_digest != pilot_digest

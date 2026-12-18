@@ -32,6 +32,7 @@ from typing import Any, Final, Literal
 
 from mkos_schemas.codes import ErrorCode
 
+from app.core.category_registry import NO_CATEGORY_CODE, Registry, registry, rows
 from app.core.config import get_settings
 from app.core.errors import InputError
 from app.core.logging import get_logger
@@ -49,6 +50,7 @@ __all__ = [
     "SkuCheck",
     "brand_prefix",
     "category_code",
+    "category_codes",
     "check_sku",
     "check_skus",
     "format_sku",
@@ -57,17 +59,15 @@ __all__ = [
 
 log = get_logger(__name__)
 METHOD: Final = "POST"
-CATEGORY_CODES: Final[Mapping[str, str]] = {
-    "ethnic_wear_kurta_sets": "KUR",
-    "tshirts": "TSH",
-    "home_decor_lamps": "LMP",
-    "jeans": "JNS",
-    "trousers": "TRS",
-    "track_pants": "TRK",
-    "shorts": "SHT",
-    "skirts": "SKT",
-}
-NO_CATEGORY: Final = "GEN"
+
+
+def category_codes(reg: Registry) -> dict[str, str]:
+    """The seeded short code per registry row (W3C-05: the rows' `sku_code`)."""
+    return {row.slug: row.sku_code for row in rows(reg)}
+
+
+CATEGORY_CODES: Final[Mapping[str, str]] = category_codes(registry())
+NO_CATEGORY: Final = NO_CATEGORY_CODE
 NO_BRAND: Final = "SKU"
 PREFIX_CHARS: Final = 4
 CODE_CHARS: Final = 3
@@ -175,7 +175,7 @@ async def suggest_sku(
     tenant = principal.tenant_id
     if category is not None:
         async with tenant_uow(tenant, user_id=principal.user_id) as uow:
-            known = await pickable(uow, category, get_settings())
+            known = await pickable(uow, category, get_settings(), tenant_id=tenant)
         if not known:
             raise InputError(ErrorCode.VALIDATION_FAILED, "category")
     payload = json.dumps(

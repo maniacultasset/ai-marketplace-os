@@ -40,12 +40,14 @@ from typing import Any, Final
 
 from mkos_schemas.codes import ErrorCode
 
+from app.core.config import get_settings
 from app.core.errors import ConflictError, InputError, NotFoundError
 from app.core.logging import get_logger
 from app.core.rbac import Principal
 from app.repositories.listings import UserActor
 from app.repositories.uow import TenantUnitOfWork, tenant_uow
 from app.services.category_confirm import settle_on_category_write
+from app.services.category_gate import refuse_hidden
 from app.services.product_facts import seller_column_fact
 from app.services.products import ProductView, full_view
 
@@ -118,6 +120,8 @@ async def recategorize_product(
             raise InputError(ErrorCode.VALIDATION_FAILED, "category")
         if row.category == category:
             return await full_view(uow, row)
+        # W3C-24: a category hidden from this tenant (NEW_CATEGORIES_ENABLED) never lands
+        refuse_hidden(category, get_settings(), tenant_id=principal.tenant_id)
         if await uow.products.live_child_ids(row.id):
             raise ConflictError(ErrorCode.INVALID_STATUS_TRANSITION, "product_variants")
         listings = await uow.listings.for_product_for_update(row.id)

@@ -139,6 +139,7 @@ from app.core.run_tags import FIX, RunTags
 from app.repositories.jobs import EnqueueSpec
 from app.repositories.listings import JobActor, SourceVersion
 from app.repositories.uow import TenantUnitOfWork, tenant_uow
+from app.services import category_pack_index as packs
 from app.services.ai_credit import REASON_CODE
 from app.services.budget import CREDIT_MESSAGES
 from app.services.generation_context import previous_listing
@@ -593,14 +594,19 @@ async def _rescore(
         log.info("health_fix.rescore_unavailable", job_run_id=str(ctx.job_run_id), cause="defs")
         raise _unscored(ctx)
     listing = loaded.listing
-    health, ref = build_draft_health_listing(
-        merged, listing_id=listing.id, listing_version_id=version_id, category=listing.category
-    )
     found = await market_findings(ctx, loaded, merged, version_id, rules_report)
+    now = datetime.now(UTC)  # one clock: the pack version and the request's `as_of` (W3C-14)
+    health, ref = build_draft_health_listing(
+        merged,
+        listing_id=listing.id,
+        listing_version_id=version_id,
+        category=listing.category,
+        pack_version=packs.pack_version(listing.category, now),
+    )
     request = EvaluateRequest(
         request_id=request_id or ctx.request_id,
         tenant_id=ctx.tenant_id,
-        as_of=datetime.now(UTC),
+        as_of=now,
         listing=health,
         ref=ref,
         checks_version=defs.checks_version,

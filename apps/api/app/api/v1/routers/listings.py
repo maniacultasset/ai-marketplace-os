@@ -261,10 +261,8 @@ async def listings_preview(
     """What the marketplace adapter would send for the current version, per SKU, with its
     mapping errors. Sends nothing and needs no marketplace account. 409 LISTING_BUSY while the
     listing has no version or is generating; 501 for a marketplace with no adapter yet."""
-    try:
-        return await listing_preview.preview_listing(principal, listing_id)
-    except listing_preview.MarketplaceNotSupported:
-        raise NotImplementedYet("listings_preview") from None
+    # a staged marketplace: the registry raises MarketplaceNotEnabled, the one 501 (MKT-03)
+    return await listing_preview.preview_listing(principal, listing_id)
 
 
 @route(router, OPS["listings_requirements"])

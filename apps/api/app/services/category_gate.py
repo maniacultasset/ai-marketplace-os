@@ -12,11 +12,17 @@ from __future__ import annotations
 
 import re
 from dataclasses import dataclass
-from typing import Final, Protocol
+from typing import Final, Protocol, cast
+from uuid import UUID
 
 from mkos_schemas.classify import CategoryOption
+from mkos_schemas.codes import ErrorCode
 
+from app.core.category_registry import Registry, registry
+from app.core.category_registry import row as registry_row
 from app.core.config import Settings
+from app.core.errors import InputError
+from app.core.flags import V2_SWITCHES, V2Switch, v2_feature_on
 from app.repositories.templates import CurrentCategory
 
 UNCATEGORIZED: Final = "uncategorized"
@@ -61,10 +67,41 @@ class CategoryOffer:
     name: str | None = None
 
 
-def category_enabled(slug: str, settings: Settings) -> bool:
-    """False only for lamps while `CATEGORY_LAMPS_ENABLED` is off (PLAN E): no new lamps listing
-    and no lamps suggestion."""
-    return slug != LAMPS or settings.category_lamps_enabled
+def _v2_switch(name: str) -> V2Switch | None:
+    """The V2 switch a registry row's `switch` names (`new_categories_enabled`), else None (the
+    V1 settings-wide booleans, `category_lamps_enabled`)."""
+    upper = name.upper()
+    return cast(V2Switch, upper) if upper in V2_SWITCHES else None
+
+
+def category_hidden(
+    slug: str, settings: Settings, reg: Registry | None = None, *, tenant_id: UUID | None
+) -> bool:
+    """W3C-23: a registry row gated by a V2 switch (`NEW_CATEGORIES_ENABLED`) that is not on for
+    `tenant_id` (`v2_feature_on`: `off`, or `pilot` and the tenant is not a pilot). With no tenant
+    it is hidden (fail closed). A row with no switch or a V1 switch (lamps) is never hidden."""
+    found = registry_row(registry() if reg is None else reg, slug)
+    switch = None if found is None or found.switch is None else _v2_switch(found.switch)
+    if switch is None:
+        return False
+    return tenant_id is None or not v2_feature_on(switch, tenant_id, settings)
+
+
+def category_enabled(
+    slug: str, settings: Settings, reg: Registry | None = None, *, tenant_id: UUID | None = None
+) -> bool:
+    """False for a registry row whose `switch` is off: today lamps, while
+    `CATEGORY_LAMPS_ENABLED` is off (PLAN E, settings-wide); W3C-23: a row gated by a V2 switch
+    is on only where `v2_feature_on` says so for `tenant_id` (`category_hidden`), never by the
+    setting's truthiness (the string `off` is truthy). No new listing and no suggestion of a
+    category switched off. A slug with no row, or a row with no switch, is on."""
+    reg = registry() if reg is None else reg
+    found = registry_row(reg, slug)
+    if found is None or found.switch is None:
+        return True
+    if _v2_switch(found.switch) is not None:
+        return not category_hidden(slug, settings, reg, tenant_id=tenant_id)
+    return bool(getattr(settings, found.switch))
 
 
 def _key_attributes(row: CurrentCategory) -> tuple[str, ...]:
@@ -74,9 +111,11 @@ def _key_attributes(row: CurrentCategory) -> tuple[str, ...]:
     return tuple(k for k in keys if _KEY.fullmatch(k) and k not in SHARED_KEYS)[:MAX_KEY_ATTRIBUTES]
 
 
-async def category_offers(uow: _HasTemplates, settings: Settings) -> list[CategoryOffer]:
-    """The enabled categories with a current template, sorted, with their plain names, at most
-    `MAX_OFFERED - 1` (the last request slot is `NOT_LISTED`)."""
+async def category_offers(
+    uow: _HasTemplates, settings: Settings, *, tenant_id: UUID | None = None
+) -> list[CategoryOffer]:
+    """The enabled categories (for `tenant_id`, W3C-23) with a current template, sorted, with
+    their plain names, at most `MAX_OFFERED - 1` (the last request slot is `NOT_LISTED`)."""
     from app.services.catalog_categories import category_label  # it imports this module
 
     offers = [
@@ -87,7 +126,8 @@ async def category_offers(uow: _HasTemplates, settings: Settings) -> list[Catego
             name=category_label(row.category),
         )
         for row in await uow.templates.current_categories()
-        if category_enabled(row.category, settings) and row.category != UNCATEGORIZED
+        if category_enabled(row.category, settings, tenant_id=tenant_id)
+        and row.category != UNCATEGORIZED
     ]
     return offers[: MAX_OFFERED - 1]
 
@@ -112,16 +152,28 @@ def offer_digest_slugs(offers: list[CategoryOffer]) -> list[str]:
     return [*(offer.category for offer in offers), NOT_LISTED]
 
 
-async def pickable(uow: _HasTemplates, category: str, settings: Settings) -> bool:
-    """`category` has a current template and is switched on (not capped at `MAX_OFFERED`)."""
-    if category == UNCATEGORIZED or not category_enabled(category, settings):
+async def pickable(
+    uow: _HasTemplates, category: str, settings: Settings, *, tenant_id: UUID | None = None
+) -> bool:
+    """`category` has a current template and is switched on for `tenant_id` (not capped at
+    `MAX_OFFERED`)."""
+    if category == UNCATEGORIZED or not category_enabled(category, settings, tenant_id=tenant_id):
         return False
     return any(row.category == category for row in await uow.templates.current_categories())
 
 
-async def allowed_categories(uow: _HasTemplates, settings: Settings) -> list[str]:
+async def allowed_categories(
+    uow: _HasTemplates, settings: Settings, *, tenant_id: UUID | None = None
+) -> list[str]:
     """The slugs of `category_offers`."""
-    return [offer.category for offer in await category_offers(uow, settings)]
+    return [offer.category for offer in await category_offers(uow, settings, tenant_id=tenant_id)]
+
+
+def refuse_hidden(slug: str | None, settings: Settings, *, tenant_id: UUID) -> None:
+    """W3C-24: no path lands a slug hidden from the tenant (`category_hidden`): 422
+    VALIDATION_FAILED at `category`. Lamps and every V1 category are untouched."""
+    if slug is not None and category_hidden(slug, settings, tenant_id=tenant_id):
+        raise InputError(ErrorCode.VALIDATION_FAILED, "category")
 
 
 def rules_category(category: str | None) -> str:

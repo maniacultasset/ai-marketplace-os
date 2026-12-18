@@ -1,7 +1,7 @@
 [
   {
     "marketplace": "amazon",
-    "effective_from": "2026-12-08T00:00:00+05:30",
+    "effective_from": "2026-12-14T00:00:00+05:30",
     "capabilities": [
       {
         "capability": "read_listing",
@@ -16,7 +16,11 @@
       {
         "capability": "read_offer",
         "access": "yes",
-        "status": "api_validated"
+        "status": "api_validated",
+        "fields": [
+          "offers"
+        ],
+        "restrictions": "Own offer: getListingsItem with includedData offers (Listings Items 2021-08-01, Product Listing role). Competitor prices: getCompetitivePricing v0 (GET) under the Pricing or Product Listing role, so no re-authorisation is needed for it. getCompetitiveSummary 2022-05-01 needs the Pricing role, which brands connected before 5 Nov 2026 must re-authorise to grant; it is a POST and Kuinn does not call it. Amazon publishes 0.5 req/s, burst 1 for getCompetitivePricing; Kuinn sends at most 1 call per 2 s per account. Amounts are kept exactly as Amazon gives them, with their currency. No live amazon.in pricing answer is recorded, so not live_tested."
       },
       {
         "capability": "write",
@@ -44,7 +48,16 @@
       {
         "capability": "catalog_search",
         "access": "yes",
-        "status": "api_validated"
+        "status": "api_validated",
+        "fields": [
+          "summaries",
+          "identifiers",
+          "classifications",
+          "salesRanks",
+          "attributes",
+          "productTypes"
+        ],
+        "restrictions": "Catalog Items API 2022-04-01 under the Product Listing role, so no re-authorisation: searchCatalogItems by barcode (the restrictions pre-check) and by keywords, and getCatalogItem for one ASIN (competitor reads). GET only. Amazon publishes 2 req/s, burst 2; Kuinn sends at most 1 call/s per account for each operation. Catalog data carries no price or seller data. No live amazon.in record for the competitor reads, so not live_tested."
       },
       {
         "capability": "reports",
@@ -113,154 +126,181 @@
   },
   {
     "marketplace": "myntra",
-    "effective_from": "2026-12-08T00:00:00+05:30",
+    "effective_from": "2026-12-14T00:00:00+05:30",
     "capabilities": [
       {
         "capability": "read_listing",
         "access": "no",
-        "status": "unsupported"
+        "status": "unsupported",
+        "restrictions": "No official public Myntra API reference found (checked 2026-12-14); Kuinn holds no Myntra API access. Evidence: docs/v2/STAGED-MARKETPLACES.md section 5."
       },
       {
         "capability": "read_issues",
         "access": "no",
-        "status": "unsupported"
+        "status": "unsupported",
+        "restrictions": "No official public Myntra API reference found (checked 2026-12-14); Kuinn holds no Myntra API access. Evidence: docs/v2/STAGED-MARKETPLACES.md section 5."
       },
       {
         "capability": "read_offer",
         "access": "no",
-        "status": "unsupported"
+        "status": "unsupported",
+        "restrictions": "No official public Myntra API reference found (checked 2026-12-14); Kuinn holds no Myntra API access. Evidence: docs/v2/STAGED-MARKETPLACES.md section 5."
       },
       {
         "capability": "write",
         "access": "no",
-        "status": "unsupported"
+        "status": "unsupported",
+        "restrictions": "No official public Myntra API reference found (checked 2026-12-14); Kuinn holds no Myntra API access. Evidence: docs/v2/STAGED-MARKETPLACES.md section 5."
       },
       {
         "capability": "validate_dry_run",
         "access": "no",
-        "status": "unsupported"
+        "status": "unsupported",
+        "restrictions": "No official public Myntra API reference found (checked 2026-12-14); Kuinn holds no Myntra API access. Evidence: docs/v2/STAGED-MARKETPLACES.md section 5."
       },
       {
         "capability": "schema_source",
         "access": "no",
-        "status": "unsupported"
+        "status": "unsupported",
+        "restrictions": "No official public Myntra API reference found (checked 2026-12-14); Kuinn holds no Myntra API access. Evidence: docs/v2/STAGED-MARKETPLACES.md section 5."
       },
       {
         "capability": "search_terms_field",
         "access": "no",
-        "status": "unsupported"
+        "status": "unsupported",
+        "restrictions": "No official public Myntra API reference found (checked 2026-12-14); Kuinn holds no Myntra API access. Evidence: docs/v2/STAGED-MARKETPLACES.md section 5."
       },
       {
         "capability": "catalog_search",
         "access": "no",
-        "status": "unsupported"
+        "status": "unsupported",
+        "restrictions": "No official public Myntra API reference found (checked 2026-12-14); Kuinn holds no Myntra API access. Evidence: docs/v2/STAGED-MARKETPLACES.md section 5."
       },
       {
         "capability": "reports",
         "access": "no",
-        "status": "unsupported"
+        "status": "unsupported",
+        "restrictions": "No official public Myntra API reference found (checked 2026-12-14); Kuinn holds no Myntra API access. Evidence: docs/v2/STAGED-MARKETPLACES.md section 5."
       }
     ]
   },
   {
     "marketplace": "meesho",
-    "effective_from": "2026-12-08T00:00:00+05:30",
+    "effective_from": "2026-12-14T00:00:00+05:30",
     "capabilities": [
       {
         "capability": "read_listing",
         "access": "no",
-        "status": "unsupported"
+        "status": "unsupported",
+        "restrictions": "No official public Meesho API reference found (checked 2026-12-14); Kuinn holds no Meesho API access. Evidence: docs/v2/STAGED-MARKETPLACES.md section 5."
       },
       {
         "capability": "read_issues",
         "access": "no",
-        "status": "unsupported"
+        "status": "unsupported",
+        "restrictions": "No official public Meesho API reference found (checked 2026-12-14); Kuinn holds no Meesho API access. Evidence: docs/v2/STAGED-MARKETPLACES.md section 5."
       },
       {
         "capability": "read_offer",
         "access": "no",
-        "status": "unsupported"
+        "status": "unsupported",
+        "restrictions": "No official public Meesho API reference found (checked 2026-12-14); Kuinn holds no Meesho API access. Evidence: docs/v2/STAGED-MARKETPLACES.md section 5."
       },
       {
         "capability": "write",
         "access": "no",
-        "status": "unsupported"
+        "status": "unsupported",
+        "restrictions": "No official public Meesho API reference found (checked 2026-12-14); Kuinn holds no Meesho API access. Evidence: docs/v2/STAGED-MARKETPLACES.md section 5."
       },
       {
         "capability": "validate_dry_run",
         "access": "no",
-        "status": "unsupported"
+        "status": "unsupported",
+        "restrictions": "No official public Meesho API reference found (checked 2026-12-14); Kuinn holds no Meesho API access. Evidence: docs/v2/STAGED-MARKETPLACES.md section 5."
       },
       {
         "capability": "schema_source",
         "access": "no",
-        "status": "unsupported"
+        "status": "unsupported",
+        "restrictions": "No official public Meesho API reference found (checked 2026-12-14); Kuinn holds no Meesho API access. Evidence: docs/v2/STAGED-MARKETPLACES.md section 5."
       },
       {
         "capability": "search_terms_field",
         "access": "no",
-        "status": "unsupported"
+        "status": "unsupported",
+        "restrictions": "No official public Meesho API reference found (checked 2026-12-14); Kuinn holds no Meesho API access. Evidence: docs/v2/STAGED-MARKETPLACES.md section 5."
       },
       {
         "capability": "catalog_search",
         "access": "no",
-        "status": "unsupported"
+        "status": "unsupported",
+        "restrictions": "No official public Meesho API reference found (checked 2026-12-14); Kuinn holds no Meesho API access. Evidence: docs/v2/STAGED-MARKETPLACES.md section 5."
       },
       {
         "capability": "reports",
         "access": "no",
-        "status": "unsupported"
+        "status": "unsupported",
+        "restrictions": "No official public Meesho API reference found (checked 2026-12-14); Kuinn holds no Meesho API access. Evidence: docs/v2/STAGED-MARKETPLACES.md section 5."
       }
     ]
   },
   {
     "marketplace": "nykaa",
-    "effective_from": "2026-12-08T00:00:00+05:30",
+    "effective_from": "2026-12-14T00:00:00+05:30",
     "capabilities": [
       {
         "capability": "read_listing",
         "access": "no",
-        "status": "unsupported"
+        "status": "unsupported",
+        "restrictions": "No official public Nykaa API reference found (checked 2026-12-14); Kuinn holds no Nykaa API access. Evidence: docs/v2/STAGED-MARKETPLACES.md section 5."
       },
       {
         "capability": "read_issues",
         "access": "no",
-        "status": "unsupported"
+        "status": "unsupported",
+        "restrictions": "No official public Nykaa API reference found (checked 2026-12-14); Kuinn holds no Nykaa API access. Evidence: docs/v2/STAGED-MARKETPLACES.md section 5."
       },
       {
         "capability": "read_offer",
         "access": "no",
-        "status": "unsupported"
+        "status": "unsupported",
+        "restrictions": "No official public Nykaa API reference found (checked 2026-12-14); Kuinn holds no Nykaa API access. Evidence: docs/v2/STAGED-MARKETPLACES.md section 5."
       },
       {
         "capability": "write",
         "access": "no",
-        "status": "unsupported"
+        "status": "unsupported",
+        "restrictions": "No official public Nykaa API reference found (checked 2026-12-14); Kuinn holds no Nykaa API access. Evidence: docs/v2/STAGED-MARKETPLACES.md section 5."
       },
       {
         "capability": "validate_dry_run",
         "access": "no",
-        "status": "unsupported"
+        "status": "unsupported",
+        "restrictions": "No official public Nykaa API reference found (checked 2026-12-14); Kuinn holds no Nykaa API access. Evidence: docs/v2/STAGED-MARKETPLACES.md section 5."
       },
       {
         "capability": "schema_source",
         "access": "no",
-        "status": "unsupported"
+        "status": "unsupported",
+        "restrictions": "No official public Nykaa API reference found (checked 2026-12-14); Kuinn holds no Nykaa API access. Evidence: docs/v2/STAGED-MARKETPLACES.md section 5."
       },
       {
         "capability": "search_terms_field",
         "access": "no",
-        "status": "unsupported"
+        "status": "unsupported",
+        "restrictions": "No official public Nykaa API reference found (checked 2026-12-14); Kuinn holds no Nykaa API access. Evidence: docs/v2/STAGED-MARKETPLACES.md section 5."
       },
       {
         "capability": "catalog_search",
         "access": "no",
-        "status": "unsupported"
+        "status": "unsupported",
+        "restrictions": "No official public Nykaa API reference found (checked 2026-12-14); Kuinn holds no Nykaa API access. Evidence: docs/v2/STAGED-MARKETPLACES.md section 5."
       },
       {
         "capability": "reports",
         "access": "no",
-        "status": "unsupported"
+        "status": "unsupported",
+        "restrictions": "No official public Nykaa API reference found (checked 2026-12-14); Kuinn holds no Nykaa API access. Evidence: docs/v2/STAGED-MARKETPLACES.md section 5."
       }
     ]
   }

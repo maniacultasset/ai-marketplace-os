@@ -12,7 +12,9 @@ class Marketplace(StrEnum):
     AMAZON = "amazon"
     FLIPKART = "flipkart"
     # 3.0.0 (v1.1, DOC:134): in the contract and the capability matrix now, so their adapters
-    # land later without another MAJOR. No adapter, account, listing or DB row takes them yet.
+    # land later without another MAJOR. No adapter, account or listing takes them yet; their only
+    # rows are the 27 capability cells (0046 also lets agent_runs, listing_snapshots and the
+    # evaluation tables name them).
     MYNTRA = "myntra"
     MEESHO = "meesho"
     NYKAA = "nykaa"

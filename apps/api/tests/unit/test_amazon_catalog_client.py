@@ -326,3 +326,127 @@ async def test_barcode_search_unchanged_beside_keywords() -> None:
     client = spapi_client(app)
     await client.search_catalog([EAN], "EAN")
     assert client._limiter.calls == ["catalog_search"]
+
+
+# ---- v2-6 W3CA-16: the competitor read constants (GET only) ----
+
+
+def test_competitor_read_ops_are_gets_with_their_own_rates() -> None:
+    from app.adapters.amazon import constants as c
+    from app.adapters.rates import Rate
+
+    assert tuple(c.RATES) == c.OPERATIONS
+    assert c.OPERATIONS[-2:] == ("catalog_item_get", "pricing_competitive_get")
+    assert c.RATES["catalog_item_get"] == 1  # Amazon publishes 2 req/s, burst 2
+    assert c.RATES["pricing_competitive_get"] == Rate(1, 3, spaced=True)  # Amazon: 0.5/s, burst 1
+    # no POST op: the kill switch's POST allow-list is still createReport alone
+    assert {op for op, _, _ in c.POST_READ_ROUTES} == {"report_create"}
+    assert not {"pricing_competitive_summary", "fees_estimate_sku"} & set(c.OPERATIONS)
+
+
+def test_competitor_read_paths_and_included_data() -> None:
+    from app.adapters.amazon import constants as c
+
+    assert c.CATALOG_ITEM_PATH == "/catalog/2022-04-01/items/{asin}"
+    assert c.COMPETITIVE_PRICE_PATH == "/products/pricing/v0/competitivePrice"
+    included = c.CATALOG_ITEM_INCLUDED.split(",")
+    # no `attributes`: the parsers never read them, and 20 per search page are the bulk of
+    # the reply under the client's 1 MiB cap (W3 post-review fix 1)
+    assert included == ["summaries", "classifications", "salesRanks", "productTypes"]
+    assert "attributes" not in included
+    assert len(set(included)) == len(included)
+    # the keyword search's default set stays as it was: W3CA-18 lets a caller pass this one
+    assert c.CATALOG_KEYWORD_INCLUDED == "summaries,classifications,salesRanks,attributes"
+
+
+def test_competitor_rate_comments_cite_amazon_quota() -> None:
+    from pathlib import Path
+
+    from app.adapters.amazon import constants as c
+
+    text = Path(c.__file__).read_text(encoding="utf-8")
+    block = text[text.index("v2-6 W3CA-16") : text.index("OPERATIONS: Final")]
+    assert "getCatalogItem" in block and "2 req/s burst 2" in block
+    assert "getCompetitivePricing" in block and "0.5 req/s burst 1" in block
+
+
+# ---- v2-6 W3CA-18: the keyword search's `included` and `max_pages` ----
+
+DEFAULT_KEYWORD_URL = (
+    "/catalog/2022-04-01/items?keywords=kurta&marketplaceIds=A21TJRUUN4KGV"
+    "&includedData=summaries%2Cclassifications%2CsalesRanks%2Cattributes&pageSize=20"
+)
+
+
+async def test_keyword_defaults_are_byte_identical() -> None:
+    app = build_fake()
+    client = spapi_client(app)
+    await client.search_catalog_keywords(["kurta"])
+    from app.adapters.amazon import constants as c
+
+    await client.search_catalog_keywords(
+        ["kurta"], included=c.CATALOG_KEYWORD_INCLUDED, max_pages=c.CATALOG_MAX_PAGES
+    )
+    first, second = _calls(app)
+    assert f"{first['raw_path']}?{first['query']}" == DEFAULT_KEYWORD_URL
+    assert f"{second['raw_path']}?{second['query']}" == DEFAULT_KEYWORD_URL
+
+
+async def test_keyword_search_can_ask_for_product_types() -> None:
+    from app.adapters.amazon import constants as c
+
+    app = build_fake()
+    client = spapi_client(app)
+    await client.search_catalog_keywords(["kurta"], included=c.CATALOG_ITEM_INCLUDED)
+    (call,) = _calls(app)
+    assert "includedData=summaries%2Cclassifications%2CsalesRanks%2CproductTypes" in (call["query"])
+    assert client._limiter.calls == ["catalog_keyword_search"]
+
+
+async def test_max_pages_one_makes_one_call_and_keeps_the_token() -> None:
+    """Guard-must-fail: ignore `max_pages` and the search follows the token (2+ calls)."""
+    app = build_fake()
+    items = [{"asin": f"B0KW{n:06d}"} for n in range(5)]
+    await _control(app, spapi_catalog_keywords={"kurta": items})
+    client = spapi_client(app)
+    reply = await client.search_catalog_keywords(["kurta"], page_size=2, max_pages=1)
+    assert [i["asin"] for i in reply.json["items"]] == [i["asin"] for i in items[:2]]
+    assert reply.json["pagination"] == {"nextToken": "k2"}  # partial: the next token stays
+    assert client._limiter.calls == ["catalog_keyword_search"]
+    assert len(_calls(app)) == 1
+
+
+async def test_max_pages_bounds_the_walk() -> None:
+    app = build_fake()
+    items = [{"asin": f"B0KW{n:06d}"} for n in range(9)]
+    await _control(app, spapi_catalog_keywords={"kurta": items})
+    client = spapi_client(app)
+    reply = await client.search_catalog_keywords(["kurta"], page_size=2, max_pages=3)
+    assert len(reply.json["items"]) == 6
+    assert reply.json["pagination"] == {"nextToken": "k6"}
+    assert client._limiter.calls == ["catalog_keyword_search"] * 3
+
+
+@pytest.mark.parametrize(
+    "over",
+    [
+        {"max_pages": 0},
+        {"max_pages": 6},
+        {"max_pages": True},
+        {"max_pages": 1.0},
+        {"max_pages": "1"},
+        {"included": ""},
+        {"included": "summaries,summaries"},
+        {"included": "summaries,offers"},
+        {"included": "summaries, productTypes"},
+        {"included": "summaries&pageSize=1"},
+        {"included": ["summaries"]},
+    ],
+)
+async def test_included_and_max_pages_refused_before_anything(over: dict[str, Any]) -> None:
+    app = build_fake()
+    client = spapi_client(app)
+    with pytest.raises(ValueError):
+        await client.search_catalog_keywords(["kurta"], **over)
+    assert client._limiter.calls == [] and _calls(app) == []
+    assert client.used_secrets() == []

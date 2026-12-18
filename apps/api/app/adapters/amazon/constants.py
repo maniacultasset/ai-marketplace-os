@@ -14,6 +14,8 @@ from types import MappingProxyType
 from typing import Final
 
 from app.adapters.rates import Rate
+from app.core.category_registry import DEFAULT_SEND, Registry, Send, registry, rows
+from app.core.category_support import needs_definition
 
 API_VERSION: Final = "2021-08-01"
 ITEMS_PATH: Final = f"/listings/{API_VERSION}/items"
@@ -38,31 +40,29 @@ REQUIRED_FACTS: Final = ("mrp", "selling_price", "manufacturer", "country_of_ori
 # types send target_gender, department and age_range_description from it (SI8).
 # Package (client item 15, 2026-11-11): the packed box as shipped, which Amazon uses for
 # shipping and fees; asked of every category, sent on sellable items when given.
-EXTRA_NEEDS: Final[Mapping[str | None, tuple[str, ...]]] = MappingProxyType(
-    {
-        None: ("identifier", "package_dimensions", "package_weight"),
-        "tshirts": ("gender",),
-        "ethnic_wear_kurta_sets": ("gender",),
-        "jeans": ("gender",),
-        "trousers": ("gender",),
-        "track_pants": ("gender",),
-        "shorts": ("gender",),
-        "skirts": ("gender",),
+# W3C-07: the per-category needs are the registry rows' `extra_needs.amazon`
+# (app/core/data/category_registry.json); the every-category ones stay here.
+EVERY_CATEGORY_NEEDS: Final = ("identifier", "package_dimensions", "package_weight")
+
+
+def extra_needs(reg: Registry) -> dict[str | None, tuple[str, ...]]:
+    """`None`: every category; then each row with Amazon needs of its own, in file order."""
+    return {None: EVERY_CATEGORY_NEEDS} | {
+        row.slug: row.extra_needs.amazon for row in rows(reg) if row.extra_needs.amazon
     }
-)
+
+
+EXTRA_NEEDS: Final[Mapping[str | None, tuple[str, ...]]] = MappingProxyType(extra_needs(registry()))
+
+
 # Client feedback 11 Nov (item 5): the plain name of each seeded Amazon product type, shown beside
 # the type itself in the category picker ("On Amazon: Kurta (KURTA)"). A type missing here reads
-# as words from its code.
-PRODUCT_TYPE_NAMES: Final[Mapping[str, str]] = MappingProxyType(
-    {
-        "KURTA": "Kurta",
-        "SHIRT": "Shirt",
-        "LAMP": "Lamp",
-        "PANTS": "Pants",
-        "SHORTS": "Shorts",
-        "SKIRT": "Skirt",
-    }
-)
+# as words from its code. W3C-07: the registry's `product_types.amazon` names.
+def product_type_names(reg: Registry) -> dict[str, str]:
+    return {name: t.name for name, t in reg.product_types.amazon.items()}
+
+
+PRODUCT_TYPE_NAMES: Final[Mapping[str, str]] = MappingProxyType(product_type_names(registry()))
 # Client feedback item 5 (2026-11-12): the Amazon browse node a category's listings ask for. The
 # node id is the category template's `external_category_id` (the mapping table of spec [71]);
 # each item sends it as `recommended_browse_nodes` when it is set. A browse node id is digits
@@ -116,12 +116,45 @@ AUDIENCE: Final[Mapping[str, Mapping[str, str]]] = MappingProxyType(
     }
 )
 """`products.gender` -> the three Amazon audience attributes (SI8 PLAN §2.2; believed, DL-A)."""
-AUDIENCE_PRODUCT_TYPES: Final = frozenset({"KURTA", "SHIRT", "PANTS", "SHORTS", "SKIRT"})
-"""The apparel product types that send (and need) the audience."""
-PTD_REQUIRED_PRODUCT_TYPES: Final = frozenset({"PANTS", "SHORTS", "SKIRT"})
-"""Feedback 17 Nov: the bottomwear product types, whose attribute names are believed only. Check
-and publish refuse them (`CATEGORY_NOT_MAPPED`) until a stored LISTING definition exists for the
-type; draft, generate and edit stay open. Lift a type by the owner's PTD refresh, no code change."""
+
+
+def audience_types(reg: Registry) -> frozenset[str]:
+    """The registry's Amazon product types with `audience: true`."""
+    return frozenset(name for name, t in reg.product_types.amazon.items() if t.audience)
+
+
+def send_states(reg: Registry) -> Mapping[str, Send]:
+    """The registry's `send` of each Amazon product type (W3C-20); `send_of` reads a type the
+    registry does not name as `guarded`."""
+    return MappingProxyType({name: t.send for name, t in reg.product_types.amazon.items()})
+
+
+def ptd_required(reg: Registry) -> frozenset[str]:
+    """The registry's Amazon product types whose `send` needs a stored definition (W3C-19: the one
+    mapping, `category_support.needs_definition`; not `unguarded`)."""
+    return frozenset(
+        name for name, t in reg.product_types.amazon.items() if needs_definition(t.send)
+    )
+
+
+AUDIENCE_PRODUCT_TYPES: Final = audience_types(registry())
+"""The apparel product types that send (and need) the audience (the registry's `audience`)."""
+PTD_REQUIRED_PRODUCT_TYPES: Final = ptd_required(registry())
+"""Feedback 17 Nov: the product types whose attribute names are believed only (the bottomwear
+types today: the registry's `send` is not `unguarded`). Check and publish refuse them
+(`CATEGORY_NOT_MAPPED`) until a stored LISTING definition exists for the type; draft, generate and
+edit stay open. The stored definition comes from the owner's PTD refresh; making a type
+`unguarded` is a reviewed registry change, no code change."""
+SEND_STATES: Final[Mapping[str, Send]] = send_states(registry())
+"""W3C-20: the three-state Amazon definition guard's input, per registered product type."""
+
+
+def send_of(product_type: str | None) -> Send:
+    """The shipped registry's send state of `product_type`; an unregistered type (or none) is
+    `guarded` (`category_registry.send_state`)."""
+    return SEND_STATES.get(product_type, DEFAULT_SEND) if product_type else DEFAULT_SEND
+
+
 PTD_REQUIRED_MESSAGE: Final = "Kuinn can draft this category now; sending it to Amazon opens soon."
 TEXT_IDENTITY: Final = frozenset({BRAND_ATTRIBUTE, DEPARTMENT, AGE_RANGE})
 """The identity attributes whose entries carry `language_tag`."""
@@ -186,6 +219,14 @@ VARIATION_ATTRIBUTES: Final = (THEME_ATTRIBUTE, PARENTAGE_ATTRIBUTE, RELATIONSHI
 #   call per 60 s per account.
 # - `catalog_keyword_search`: searchCatalogItems by keywords (Catalog Items 2022-04-01), Amazon
 #   publishes 2 req/s burst 2; 1/s per account, its own bucket beside the barcode search.
+#
+# v2-6 W3CA-16 (SP-API-FACTS §2.3-2.4; docs/v2/SP-API-ROLES.md): the competitor reads, both GET,
+# so no POST_READ_ROUTES entry. Each starts at or below Amazon's published rate:
+# - `catalog_item_get`: getCatalogItem (Catalog Items 2022-04-01), Amazon publishes 2 req/s burst 2;
+#   1/s per account.
+# - `pricing_competitive_get`: getCompetitivePricing (Product Pricing v0), Amazon publishes
+#   0.5 req/s burst 1; 1 call per 3 s per account, `spaced` (each sent at its window's end), so
+#   two sends are at least 3 s apart from any phase and with some network jitter (W3CA-27).
 OPERATIONS: Final = (
     "put",
     "patch",
@@ -198,6 +239,8 @@ OPERATIONS: Final = (
     "report_get",
     "report_document_get",
     "catalog_keyword_search",
+    "catalog_item_get",
+    "pricing_competitive_get",
 )
 RATES: Final[Mapping[str, int | Rate]] = MappingProxyType(
     {
@@ -212,6 +255,8 @@ RATES: Final[Mapping[str, int | Rate]] = MappingProxyType(
         "report_get": 1,
         "report_document_get": Rate(1, 60),
         "catalog_keyword_search": 1,
+        "catalog_item_get": 1,
+        "pricing_competitive_get": Rate(1, 3, spaced=True),
     }
 )
 # v2-1 (D3): the listing snapshot read is the V1 item GET plus `offers` (getListingsItem
@@ -250,10 +295,39 @@ CATALOG_IMPORT_BUDGET_S: Final = 2_400
 CATALOG_IMPORT_COOLDOWN_S: Final = 86_400
 # v2-1 T11: searchCatalogItems by keywords (v2-6 market data)
 CATALOG_KEYWORD_INCLUDED: Final = "summaries,classifications,salesRanks,attributes"
+# W3CA-18: the `includedData` names searchCatalogItems and getCatalogItem document (SP-API-FACTS
+# §2.3); a caller's own `included` for the keyword search may name only these
+CATALOG_INCLUDED_DATA: Final = frozenset(
+    {
+        "attributes",
+        "classifications",
+        "dimensions",
+        "identifiers",
+        "images",
+        "productTypes",
+        "relationships",
+        "salesRanks",
+        "summaries",
+        "vendorDetails",
+    }
+)
 CATALOG_MAX_KEYWORDS: Final = 20
 CATALOG_MAX_CLASSIFICATIONS: Final = 20
 CATALOG_API_VERSION: Final = "2022-04-01"
 CATALOG_PATH: Final = f"/catalog/{CATALOG_API_VERSION}/items"
+# v2-6 W3CA-16: getCatalogItem for one ASIN, and getCompetitivePricing (Product Pricing v0). The
+# product type is read only from `productTypes`, never from `summaries` (SP-API-FACTS §2.3).
+# No `attributes`: the market parsers never read them, and on a 20-item search page they are the
+# part of the reply that grows toward the client's 1 MiB cap.
+CATALOG_ITEM_PATH: Final = f"{CATALOG_PATH}/{{asin}}"
+CATALOG_ITEM_INCLUDED: Final = "summaries,classifications,salesRanks,productTypes"
+PRICING_V0_VERSION: Final = "v0"
+COMPETITIVE_PRICE_PATH: Final = f"/products/pricing/{PRICING_V0_VERSION}/competitivePrice"
+# W3CA-17: Kuinn's own bound on the ASINs one getCompetitivePricing call carries (the reply's
+# `payload` is a PriceList of at most 20, CODE-PLAN MX-2; Amazon's per-call maximum for `Asins` is
+# not recorded in docs/v2/SP-API-ROLES.md). The item type is always `Asin`: no SKU is ever sent.
+COMPETITIVE_PRICE_MAX_ASINS: Final = 20
+COMPETITIVE_PRICE_ITEM_TYPE: Final = "Asin"
 RESTRICTIONS_PATH: Final = f"/listings/{API_VERSION}/restrictions"
 CATALOG_MAX_IDENTIFIERS: Final = 20  # searchCatalogItems takes up to 20 identifiers per call
 CATALOG_INCLUDED: Final = "summaries,identifiers"

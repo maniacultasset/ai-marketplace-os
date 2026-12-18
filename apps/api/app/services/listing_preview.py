@@ -6,8 +6,9 @@ marketplace account, no token), so it sends nothing (invariant 1) and gives no v
 Rules Engine decides, invariant 2). One `tenant_uow` read: another tenant's listing is 404.
 
 - No listing → 404; no current version, or `generating` → 409 LISTING_BUSY.
-- A marketplace with no adapter → `MarketplaceNotSupported` (501); since S22 both have one. A
-  Flipkart family previews its children only (no parent row), whatever `FLIPKART_ENABLED` says.
+- A staged marketplace (no adapter) → the registry's `MarketplaceNotEnabled`, which the API
+  answers with the one 501 "<Name> is not supported in Kuinn yet" (MKT-03). A Flipkart family
+  previews its children only (no parent row), whatever `FLIPKART_ENABLED` says.
 - Images are opaque `image:<id>` references, never URLs.
 - DW2: an Amazon listing is also checked against the stored Product Type Definition of its
   product type, when one is current (read in the same unit of work; `product_type_schema`).
@@ -35,10 +36,6 @@ from app.services.product_type_schema import current_schemas
 LISTING_BUSY_REASON: Final = "listing_busy"
 
 
-class MarketplaceNotSupported(Exception):  # noqa: N818 - a 501, not a failure of the request
-    """No adapter for this marketplace yet; the router answers 501 NOT_IMPLEMENTED."""
-
-
 async def preview_listing(principal: Principal, listing_id: uuid.UUID) -> MarketplacePreview:
     async with tenant_uow(principal.tenant_id, user_id=principal.user_id) as uow:
         source = await uow.listings.preview_source(listing_id)
@@ -59,10 +56,7 @@ async def preview_listing(principal: Principal, listing_id: uuid.UUID) -> Market
         raise NotFoundError("product_id")
     if source.version is None or source.status == ListingStatus.GENERATING.value:
         raise ConflictError(ErrorCode.LISTING_BUSY, LISTING_BUSY_REASON)
-    try:
-        preview = previewer(source.marketplace)
-    except NotImplementedError:
-        raise MarketplaceNotSupported(source.marketplace) from None
+    preview = previewer(source.marketplace)  # a staged marketplace raises the typed 501
     adapter_listing = adapter_listing_for(
         source, family, schema, parent_schema, idempotency_key=f"preview:{listing_id}"
     )

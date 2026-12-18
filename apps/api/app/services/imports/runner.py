@@ -62,6 +62,7 @@ from app.adapters.storage import (
     csv_bucket,
     get_storage,
 )
+from app.core.config import get_settings
 from app.core.errors import ConflictError, InputError, RowCountError
 from app.core.logging import get_logger
 from app.db.models.catalog import Product
@@ -84,6 +85,7 @@ from app.repositories.uow import repositories_on
 from app.repositories.variants import ColourwayRepository, MatrixCellRepository
 from app.services import family_conversion as conversion
 from app.services.category_confirm import settle_on_category_write
+from app.services.category_gate import category_hidden
 from app.services.imports.column_map import Renamer, apply_map
 from app.services.imports.csv_file import CsvRow, ImportFileError, iter_rows
 from app.services.imports.db_errors import column_for_field, row_db_item
@@ -429,7 +431,14 @@ async def run_import(ctx: JobContext) -> Outcome:
 async def _run_batch(run: Run, batch: list[Unit]) -> None:
     async with unit_of_work(run.tenant) as session:
         categories = {p.row.category for u in batch for p in u.rows if p.row is not None}
-        run.mapped = await mapped_categories(session, categories)
+        # W3C-24: a category hidden from the tenant (NEW_CATEGORIES_ENABLED) reads as unmapped,
+        # so its rows fail CATEGORY_NOT_MAPPED and never land; lamps and V1 rows are untouched
+        settings = get_settings()
+        run.mapped = {
+            c
+            for c in await mapped_categories(session, categories)
+            if not category_hidden(c, settings, tenant_id=run.tenant)
+        }
         writer = _Writer(run, session)
         for unit in batch:
             if unit.family is None:

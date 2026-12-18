@@ -4,7 +4,10 @@ Services may import this module and nothing else of an adapter: it reaches only 
 mappings, never a client, a token or a socket (`.importlinter` `pure-mapping-no-io` and
 `marketplace-io-only-in-adapters-and-workers`).
 
-- `previewer(marketplace)`: the pure `preview` of that marketplace's adapter.
+- `previewer(marketplace)`: the pure `preview` of that marketplace's adapter. A staged
+  marketplace (in the contract, no adapter) raises `MarketplaceNotEnabled`, the one 501
+  "<Name> is not supported in Kuinn yet" (MKT-03); the other helpers answer it with their
+  neutral default (no parent rule, no price, `standalone`), never a refusal.
 - `family_has_parent(marketplace)`: whether a family sends a parent row (Amazon) or its children
   only (Flipkart: DATABASE.md:471, :754-755, :848; T45). The shared input builder
   (`app.services.adapter_input.build_adapter_listing`) reads it, so preview, publish and the
@@ -34,19 +37,20 @@ from mkos_schemas.jobs import CategoryTemplate
 from app.adapters.amazon import mapping as amazon_mapping
 from app.adapters.base import AdapterListing, AdapterPreview, ProductTypeSchema
 from app.adapters.flipkart import mapping as flipkart_mapping
+from app.core.flags import MarketplaceNotEnabled
 
 Previewer = Callable[[AdapterListing], AdapterPreview]
 Warner = Callable[[AdapterListing], list[ErrorItem]]
 
 
 def previewer(marketplace: Marketplace | str) -> Previewer:
-    """The pure `preview` for `marketplace`."""
+    """The pure `preview` for `marketplace`; `MarketplaceNotEnabled` for a staged one."""
     market = Marketplace(marketplace)
     if market is Marketplace.AMAZON:
         return amazon_mapping.preview
     if market is Marketplace.FLIPKART:
         return flipkart_mapping.preview
-    raise NotImplementedError(f"no {market.value} adapter yet")
+    raise MarketplaceNotEnabled(market)
 
 
 def readiness_warnings(marketplace: Marketplace | str) -> Warner | None:

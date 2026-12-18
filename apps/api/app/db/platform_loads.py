@@ -22,7 +22,7 @@ from dataclasses import dataclass
 from decimal import Decimal
 from importlib import resources
 from pathlib import Path
-from typing import Annotated, Any, Final, Literal
+from typing import Annotated, Any, Final, Literal, Self
 
 from mkos_schemas.base import Slug
 from mkos_schemas.codes import ErrorCode
@@ -68,6 +68,8 @@ from sqlalchemy import Connection, func, literal_column, null, select, text, tup
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncConnection, AsyncEngine
 
+from app.core.category_registry import Registry, registry
+from app.core.category_registry import rows as registry_rows
 from app.db.models.listing_health import (
     EvaluationCheck,
     EvaluationDimension,
@@ -507,7 +509,10 @@ _ERROR_MAP_CONTENT: Final = (
 )
 
 
-class ErrorMapIn(_Strict):
+class ErrorMapShape(_Strict):
+    """A seed row's shape: every `ErrorMapIn` rule but the adapter gate (MKT-05), so a row for
+    a marketplace with no adapter yet can be written and checked before it can load."""
+
     marketplace: Marketplace
     match_on: Literal["code", "category"]
     raw_value: Annotated[str, StringConstraints(min_length=1, max_length=128)]
@@ -525,8 +530,7 @@ class ErrorMapIn(_Strict):
     enabled: bool = True
 
     @model_validator(mode="after")
-    def _checks(self) -> ErrorMapIn:
-        _adapter_marketplace(self.marketplace)
+    def _checks(self) -> Self:
         if self.auto_fixable != (self.fix_action is not None):
             raise ValueError("auto_fixable must match fix_action (mem_fix)")
         if self.field_hint is not None and not is_valid_field_path(self.field_hint):
@@ -540,9 +544,74 @@ class ErrorMapIn(_Strict):
                 )
         return self
 
+
+class ErrorMapIn(ErrorMapShape):
+    """A row `errors load` writes: the shape, then the load gate (the DB CHECKs allow only the
+    adapter marketplaces)."""
+
+    @model_validator(mode="after")
+    def _load_gate(self) -> ErrorMapIn:
+        _adapter_marketplace(self.marketplace)
+        return self
+
     def content(self) -> dict[str, Any]:
         dumped = self.model_dump(mode="json")
         return {k: dumped[k] for k in _ERROR_MAP_CONTENT}
+
+
+# The evidence rule of a seed file (MKT-05; DATABASE.md §5.2): a row is copied from a public page
+# (`policy_ref.source` ends in `-docs`, `doc` is its https URL, `observed` false) or from an
+# observed answer (`observed` true with a `note`); `public-integrator-docs` rows also carry a
+# `note`. The local fake marketplace's rows (`FAKE-` / `FAKE_` codes) cite nothing. Staff-approved
+# AI proposals are written by `errors proposals approve`, never by a seed file.
+_SEED_SOURCE = re.compile(r"[a-z][a-z0-9-]*-docs")
+_FAKE_PREFIXES: Final = ("FAKE-", "FAKE_")
+
+
+def _policy_ref_problems(row: dict[str, Any]) -> list[str]:
+    raw = row.get("raw_value")
+    ref = row.get("policy_ref")
+    if ref is None and isinstance(raw, str) and raw.startswith(_FAKE_PREFIXES):
+        return []
+    if not isinstance(ref, dict):
+        return ["policy_ref is required (an object naming the public source)"]
+    found: list[str] = []
+    source = ref.get("source")
+    if not isinstance(source, str) or not _SEED_SOURCE.fullmatch(source):
+        found.append("policy_ref.source must name a public docs source ending in -docs")
+    observed = ref.get("observed")
+    if not isinstance(observed, bool):
+        found.append("policy_ref.observed must be true or false")
+    doc = ref.get("doc")
+    if observed is not True and (not isinstance(doc, str) or not doc.startswith("https://")):
+        found.append("policy_ref.doc must be the https URL of the page the row is copied from")
+    note = ref.get("note")
+    needs_note = source == "public-integrator-docs" or observed is True
+    if needs_note and (not isinstance(note, str) or not note.strip()):
+        found.append("policy_ref.note is required for an integrator page or an observed row")
+    return found
+
+
+def error_map_seed_problems(rows: Sequence[Any]) -> list[str]:
+    """Each problem of a seed file's rows, as `row <i> (<key>): <problem>`; empty when the file
+    passes. Shape (`ErrorMapShape`) and evidence only: the adapter gate is the load's, and no
+    value is echoed (pydantic locations and messages only). A test-only call (MKT-05)."""
+    problems: list[str] = []
+    for index, row in enumerate(rows):
+        if not isinstance(row, dict):
+            problems.append(f"row {index}: not an object")
+            continue
+        key = "/".join(str(row.get(k, "?"))[:64] for k in ("marketplace", "match_on", "raw_value"))
+        label = f"row {index} ({key})"
+        try:
+            ErrorMapShape.model_validate(row)
+        except ValidationError as exc:
+            problems += [
+                f"{label}: {'.'.join(str(p) for p in error['loc']) or 'row'}: {error['msg']}"
+                for error in exc.errors(include_url=False, include_input=False)
+            ]
+        problems += [f"{label}: {problem}" for problem in _policy_ref_problems(row)]
+    return problems
 
 
 class ErrorMapConflict(Exception):  # noqa: N818 - the CLI names it in its exit line
@@ -1000,7 +1069,9 @@ async def load_capabilities(
 
 # ---- `checks load` (V2 M1-04; DOC 2.5, 2.7; 0042/01-03) ----
 # The file (`app/db/seed_data/evaluation_checks.json` by default) is a `CheckFile`: sets of
-# definitions, each expanded over its marketplaces x categories into one `(marketplace, category,
+# definitions, each expanded over its marketplaces x the registry's `health_scored` categories
+# (W3C-25, `seed_scopes`; the seed lists no category, a one-off file may narrow to scoped ones)
+# into one `(marketplace, category,
 # checks_version)` version of `evaluation_dimensions` and `evaluation_checks`. Versioned like
 # `category_templates`: a scan pins its `checks_version`, so a number means the same content in
 # every environment. Per pair: a stored version with the same content is a no-op; a stored version
@@ -1144,12 +1215,16 @@ class DimensionSeed(_Strict):
 
 
 class CheckSet(_Strict):
-    """One `checks_version` of the same definitions for every marketplace x category listed."""
+    """One `checks_version` of the same definitions for every marketplace listed x every
+    scoped category (W3C-25: `seed_scopes`, the registry's `health_scored` rows). The seed names
+    no category. A one-off file may narrow a set to `categories` (a version bump for one
+    category), each of which must be a scoped registry category: the registry alone decides
+    what is scoped."""
 
     checks_version: Annotated[int, Field(ge=1)]
     effective_from: AwareDatetime
     marketplaces: Annotated[list[Marketplace], Field(min_length=1, max_length=5)]
-    categories: Annotated[list[Slug], Field(min_length=1, max_length=64)]
+    categories: Annotated[list[Slug], Field(min_length=1, max_length=64)] | None = None
     dimensions: Annotated[list[DimensionSeed], Field(min_length=1, max_length=MAX_DIMENSIONS)]
     checks: Annotated[list[CheckSeed], Field(min_length=1, max_length=MAX_CHECKS)]
 
@@ -1157,7 +1232,7 @@ class CheckSet(_Strict):
     def _rules(self) -> CheckSet:
         for what, values in (
             ("marketplaces", [m.value for m in self.marketplaces]),
-            ("categories", list(self.categories)),
+            ("categories", list(self.categories or ())),
             ("dimensions", [d.dimension for d in self.dimensions]),
             ("checks", [c.check_id for c in self.checks]),
         ):
@@ -1250,14 +1325,35 @@ def _as_request(pair: PairDefs) -> EvaluateRequest:
     )
 
 
-def expand_check_file(data: CheckFile) -> list[PairDefs]:
-    """Every pair version of the file, sorted; `ValueError` for a pair version listed twice and
-    `ValidationError` for one the contract refuses."""
+def seed_scopes(reg: Registry) -> tuple[str, ...]:
+    """W3C-25 (v2-7 T27, B4): the categories a check set covers, the registry's rows with
+    `health_scored`, switch-gated rows included, in file order. Lamps (`health_scored: false`)
+    is out, so today's 7 give the same 14 pairs as the hand-listed seed and the first
+    registry-scoped load is a no-op; a new `health_scored` row adds its pairs (inserted, never a
+    conflict), and a row with `health_scored: false` adds none."""
+    return tuple(r.slug for r in registry_rows(reg) if r.health_scored)
+
+
+def _set_scopes(check_set: CheckSet, scopes: tuple[str, ...]) -> tuple[str, ...]:
+    """The set's categories: every scope, or the ones it narrows to (each must be a scope)."""
+    if check_set.categories is None:
+        return scopes
+    for category in check_set.categories:
+        if category not in scopes:
+            raise ValueError(f"{category} is not a health-scored registry category")
+    return tuple(check_set.categories)
+
+
+def expand_check_file(data: CheckFile, reg: Registry | None = None) -> list[PairDefs]:
+    """Every pair version of the file over `seed_scopes(reg)` (default: the shipped registry),
+    sorted; `ValueError` for a pair version listed twice and `ValidationError` for one the
+    contract refuses."""
     pairs: list[PairDefs] = []
     seen: set[tuple[str, str, int]] = set()
+    scopes = seed_scopes(registry() if reg is None else reg)
     for check_set in data.sets:
         for marketplace in check_set.marketplaces:
-            for category in check_set.categories:
+            for category in _set_scopes(check_set, scopes):
                 key = (marketplace.value, category, check_set.checks_version)
                 if key in seen:
                     raise ValueError(f"{key[0]}/{key[1]} v{key[2]} is listed twice")
@@ -1285,10 +1381,10 @@ def expand_check_file(data: CheckFile) -> list[PairDefs]:
     return sorted(pairs, key=lambda p: (p.marketplace, p.category, p.checks_version))
 
 
-def load_check_file(path: Path | None = None) -> list[PairDefs]:
-    """The file, validated and expanded; `FileNotFoundError`, `ValidationError` and `ValueError`
-    propagate."""
-    return expand_check_file(CheckFile.model_validate_json((path or CHECKS_PATH).read_bytes()))
+def load_check_file(path: Path | None = None, reg: Registry | None = None) -> list[PairDefs]:
+    """The file, validated and expanded over the registry's scopes; `FileNotFoundError`,
+    `ValidationError` and `ValueError` propagate."""
+    return expand_check_file(CheckFile.model_validate_json((path or CHECKS_PATH).read_bytes()), reg)
 
 
 def _dimension_content(

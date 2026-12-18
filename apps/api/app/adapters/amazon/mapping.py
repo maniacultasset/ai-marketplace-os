@@ -106,6 +106,7 @@ from app.adapters.base import (
     submitted_fields,
     unit_images,
 )
+from app.core.category_support import awaits_definition
 from app.services.rules_engine.text import enum_match, submitted_keywords
 
 DEFAULT_MARKETPLACE_ID: Final = "A21TJRUUN4KGV"
@@ -1003,13 +1004,17 @@ def _family_errors(listing: AdapterListing, template: CategoryTemplate | None) -
     return []
 
 
-def _awaits_definition(listing: AdapterListing, template: AdapterTemplate) -> bool:
-    """Feedback 17 Nov: a bottomwear product type with no stored LISTING definition of its own
-    (the names in its mapping are believed only), so Amazon is not sent it yet."""
-    if template.product_type not in c.PTD_REQUIRED_PRODUCT_TYPES:
-        return False
+def _awaits_definition(
+    listing: AdapterListing, template: AdapterTemplate, *, dry_run: bool
+) -> bool:
+    """Feedback 17 Nov, W3C-20: the three-state definition guard (`category_support.
+    awaits_definition`) on the registry's send state of the template's product type. A `cleared`
+    type (bottomwear today) with no stored LISTING definition of its own (the names in its
+    mapping are believed only) is not sent; a `guarded` one (none shipped; an unregistered type)
+    is not sent even with one, except as a dry run."""
     stored = listing.product_type_schema
-    return stored is None or stored.product_type != template.product_type
+    own = stored is not None and stored.product_type == template.product_type
+    return awaits_definition(c.send_of(template.product_type), own, dry_run=dry_run)
 
 
 def build(
@@ -1020,15 +1025,18 @@ def build(
     preview: bool = False,
     require_identifier: bool = True,
     definition_guard: bool | None = None,
+    dry_run: bool = False,
 ) -> tuple[list[MappedItem], list[ErrorItem]]:
     """Every item's mapping and every blocking error (`check`), in item order. `schema=False`
     leaves out the stored-definition check: the update path (PATCH) is never blocked by it.
     `preview=True` (only from `preview()`) lets the opaque `image:<id>` tags through.
     `require_identifier=False` (the update path, CP-D14, and the preview of a live listing, whose
     next send is an update) does not refuse an item with no barcode and no exemption.
-    `definition_guard` (default: `schema`) refuses a `PTD_REQUIRED_PRODUCT_TYPES` type with no
-    stored definition of its own; the update path turns it on, as publish loads the definition
-    for every send."""
+    `definition_guard` (default: `schema`) applies the three-state definition guard
+    (`_awaits_definition`): a `PTD_REQUIRED_PRODUCT_TYPES` type with no stored definition of its
+    own is refused; the update path turns it on, as publish loads the definition for every send.
+    `dry_run=True` (only from `preview_remote`, Amazon's VALIDATION_PREVIEW) lets a `guarded`
+    type through when its own definition is stored (W3C-20)."""
     template = listing.template if is_mapped(listing.template) else None
     mapped = template.template if template is not None else None
     errors: list[ErrorItem] = []
@@ -1041,7 +1049,7 @@ def build(
             )
         )
     elif (schema if definition_guard is None else definition_guard) and _awaits_definition(
-        listing, template
+        listing, template, dry_run=dry_run
     ):
         errors.append(error("listing", ErrorCode.CATEGORY_NOT_MAPPED, c.PTD_REQUIRED_MESSAGE))
     errors += _family_errors(listing, mapped)

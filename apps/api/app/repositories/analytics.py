@@ -38,6 +38,7 @@ GENERATED_ORIGINS: Final = ("generation", "regeneration")
 SUCCEEDED: Final = frozenset({"accepted", "live", "superseded"})
 FAILED: Final = frozenset({"partially_accepted", "rejected", "error"})
 REQUEST_BUDGET: Final = "5s"
+SNAPSHOT_ISOLATION: Final = "REPEATABLE READ"
 # statement_timeout cancels (57014); transaction_timeout ends the session (25P04, PostgreSQL 17)
 BUDGET_SQLSTATES: Final = frozenset({"57014", "25P04"})
 
@@ -65,6 +66,15 @@ def _lit(value: str | int) -> Any:
 
 class AnalyticsRepository(TenantScopedRepository[ListingVersion]):
     model = ListingVersion
+
+    async def one_snapshot(self) -> None:
+        """W3 SPEND-05: REPEATABLE READ for the request's transaction, so every read sees one
+        snapshot. Only before the transaction's first statement (PostgreSQL refuses it later):
+        the isolation is set on the connection as the session first takes it, and the pool
+        puts the connection back to its default when the transaction ends."""
+        if self.db.in_transaction():
+            raise RuntimeError("one_snapshot() must come before the transaction begins")
+        await self.db.connection(execution_options={"isolation_level": SNAPSHOT_ISOLATION})
 
     async def bounded(self) -> None:
         """One budget for the whole request: READ ONLY, a 5 s transaction and statement cap."""

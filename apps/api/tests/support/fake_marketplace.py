@@ -117,6 +117,23 @@ confirmed at DW1): `PUT|PATCH|GET /listings/2021-08-01/items/{sellerId}/{sku}?ma
   `spapi_catalog_page_5xx: true` fails every page after the first. Restriction `brand_restricted` (APPROVAL_REQUIRED with a Seller Central https
   link), `brand_restricted_bad_link` (an `http://` link), `restrictions_5xx`. An unscripted EAN has
   no match and an unscripted ASIN no restriction. Both are recorded in `/__calls`.
+- v2-6 W3CA-21 (the competitor reads): Catalog Items 2022-04-01 `GET
+  /catalog/2022-04-01/items/{asin}` (getCatalogItem; `marketplaceIds` required) answers the item
+  scripted by `/__control spapi_catalog_item {asin: item}` (sticky), else 404 `NotFound`; a bad
+  ASIN is 400. Product Pricing v0 `GET /products/pricing/v0/competitivePrice`
+  (getCompetitivePricing) needs `MarketplaceId`, `ItemType=Asin` and 1-20 ASINs in `Asins`
+  (else 400) and answers `{payload: [Price]}`, one per ASIN: a New Buy Box entry
+  (`CompetitivePriceId` "1") whose `ListingPrice.Amount` is the scripted amount written as raw
+  JSON number text (so `499.50` is on the wire), from `/__control spapi_pricing {asin: {amount,
+  currency, status}}` (sticky); an unscripted ASIN has no competitive price. Each entry carries
+  a fake `sellerId` and `belongsToRequester`, so a test can prove they never reach a DTO.
+  `/__control spapi_market_fail {op: mode}` (op `catalog_item_get` or
+  `pricing_competitive_get`; sticky, or `{mode, times}` for the next n calls): `403`
+  (`Unauthorized`), `429` (`QuotaExceeded` with `Retry-After: 1`), `500` (`InternalFailure`),
+  `client_error` (pricing: every item's `status` is `ClientError`; catalog: 400
+  `InvalidInput`), `non_inr` (pricing: every amount in USD). `POST /__control/reset
+  {"market": true}` clears all three knobs. Both reads are recorded in `/__calls` and have
+  quota buckets (`QUOTAS`: 2/s burst 2, and 0.5/s burst 1).
 - The Amazon connection check: Sellers v1 `GET /sellers/v1/marketplaceParticipations` (no query)
   answers `{payload: [{marketplace: {id, countryCode, name, ...}, participation:
   {isParticipating, hasSuspendedListings}, storeName}]}` for the token's seller, with the
@@ -164,6 +181,7 @@ import base64
 import gzip
 import hashlib
 import json
+import re
 import secrets
 import time
 from collections.abc import Callable, Mapping
@@ -298,6 +316,11 @@ class FakeState:
     # ---- S26 failure injection ----
     spapi_drop_after_write: set[str] = field(default_factory=set)
     spapi_bad_seller: set[str] = field(default_factory=set)  # V1 hardening #11
+    # ---- v2-6 W3CA-21: the competitor reads ----
+    spapi_catalog_item: dict[str, dict[str, Any]] = field(default_factory=dict)
+    spapi_pricing: dict[str, dict[str, str]] = field(default_factory=dict)
+    # op -> [mode, calls left] (None: sticky)
+    spapi_market_fail: dict[str, list[Any]] = field(default_factory=dict)
     refresh_canary: str = "CANARYzq9-0000000000000000"
     calls: list[dict[str, Any]] = field(default_factory=list)
     submissions: int = 0
@@ -487,6 +510,7 @@ def build_fake(config: FakeConfig | None = None) -> Starlette:
         _v2_read_control(state, body)
         _flipkart_control(state, body)
         _ptd_control(state, body)
+        _market_control(state, body)
         return JSONResponse({"ok": True})
 
     async def reset(request: Request) -> Response:
@@ -495,6 +519,11 @@ def build_fake(config: FakeConfig | None = None) -> Starlette:
             state.ptd.clear()
             state.ptd_served.clear()
             return JSONResponse({"reset": "ptd"})
+        if isinstance(body, dict) and body.get("market") is True:
+            state.spapi_catalog_item.clear()
+            state.spapi_pricing.clear()
+            state.spapi_market_fail.clear()
+            return JSONResponse({"reset": "market"})
         if not isinstance(body, dict) or not isinstance(body.get("prefix"), str):
             return _bad("expected {prefix}")
         return JSONResponse({"reset": reset_prefix(state, body["prefix"])})
@@ -554,6 +583,14 @@ def build_fake(config: FakeConfig | None = None) -> Starlette:
     async def report_download(request: Request) -> Response:
         return _report_download(state, request)
 
+    async def catalog_item(request: Request) -> Response:
+        _record(state, request)
+        return _limited("catalog_item_get") or _catalog_item_get(state, request)
+
+    async def competitive_price(request: Request) -> Response:
+        _record(state, request)
+        return _limited("pricing_competitive_get") or _competitive_price(state, request)
+
     app = Starlette(
         routes=[
             Route("/healthz", healthz, methods=["GET"]),
@@ -562,6 +599,8 @@ def build_fake(config: FakeConfig | None = None) -> Starlette:
             Route("/__control/reset", reset, methods=["POST"]),
             Route("/__calls", calls, methods=["GET"]),
             Route(CATALOG_ROUTE, catalog_quota, methods=["GET"]),
+            Route(CATALOG_ITEM_ROUTE, catalog_item, methods=["GET"]),
+            Route(COMPETITIVE_PRICE_ROUTE, competitive_price, methods=["GET"]),
             Route(RESTRICTIONS_ROUTE, restrictions, methods=["GET"]),
             Route(PARTICIPATIONS_ROUTE, participations, methods=["GET"]),
             Route(LISTINGS_SEARCH_ROUTE, listings_search, methods=["GET"]),
@@ -1753,6 +1792,9 @@ QUOTAS: Final[Mapping[str, tuple[float, float]]] = {
     "report_document_get": (0.0167, 15.0),
     "catalog_keyword_search": (2.0, 2.0),
     "get": (5.0, 10.0),
+    # v2-6 W3CA-21 (SP-API-FACTS §2.3-2.4)
+    "catalog_item_get": (2.0, 2.0),
+    "pricing_competitive_get": (0.5, 1.0),
 }
 
 
@@ -2143,6 +2185,135 @@ def main(argv: list[str] | None = None) -> int:
     config = replace(config, google=google)
     uvicorn.run(build_fake(config), host="127.0.0.1", port=args.port, log_level="warning")
     return 0
+
+
+# ---- v2-6 W3CA-21: getCatalogItem and getCompetitivePricing ----
+
+CATALOG_ITEM_ROUTE: Final = "/catalog/2022-04-01/items/{asin}"
+COMPETITIVE_PRICE_ROUTE: Final = "/products/pricing/v0/competitivePrice"
+MARKET_OPS: Final = frozenset({"catalog_item_get", "pricing_competitive_get"})
+MARKET_FAULTS: Final = frozenset({"403", "429", "500", "client_error", "non_inr"})
+FAKE_PRICE_SELLER: Final = "A3FAKEPRICESELLER"
+_FAKE_ASIN: Final = re.compile(r"[A-Z0-9]{10}", re.ASCII)
+# a JSON number's text (the fake writes amounts raw, so `499.50` reaches the client as is)
+_JSON_NUMBER: Final = re.compile(r"-?(0|[1-9][0-9]*)(\.[0-9]+)?([eE][+-]?[0-9]+)?", re.ASCII)
+
+
+def _market_control(state: FakeState, body: dict[str, Any]) -> None:
+    items = body.get("spapi_catalog_item")
+    if isinstance(items, dict):
+        state.spapi_catalog_item.update(
+            {str(k): dict(v) for k, v in items.items() if isinstance(v, dict)}
+        )
+    pricing = body.get("spapi_pricing")
+    if isinstance(pricing, dict):
+        for asin, spec in pricing.items():
+            if isinstance(spec, dict):
+                state.spapi_pricing[str(asin)] = {k: str(v) for k, v in spec.items()}
+    fails = body.get("spapi_market_fail")
+    if isinstance(fails, dict):
+        for op, spec in fails.items():
+            mode, times = (
+                (spec.get("mode"), spec.get("times")) if isinstance(spec, dict) else (spec, None)
+            )
+            if op in MARKET_OPS and str(mode) in MARKET_FAULTS:
+                state.spapi_market_fail[op] = [str(mode), times if isinstance(times, int) else None]
+
+
+def _market_fault(state: FakeState, op: str) -> str | None:
+    """The scripted fault for `op` on this call (a counted fault is used up)."""
+    found = state.spapi_market_fail.get(op)
+    if found is None:
+        return None
+    mode, left = found
+    if left is not None:
+        if left <= 0:
+            del state.spapi_market_fail[op]
+            return None
+        found[1] = left - 1
+    return str(mode)
+
+
+def _fault_reply(mode: str | None) -> Response | None:
+    if mode == "403":
+        return _errors("Unauthorized", "Access to requested resource is denied.", 403)
+    if mode == "429":
+        reply = _errors("QuotaExceeded", "You exceeded your quota for the requested resource.", 429)
+        reply.headers["Retry-After"] = "1"
+        return reply
+    if mode == "500":
+        return _errors("InternalFailure", "We encountered an internal error.", 500)
+    return None
+
+
+def _catalog_item_get(state: FakeState, request: Request) -> Response:
+    refused = _read_auth(state, request)
+    if refused is not None:
+        return refused
+    mode = _market_fault(state, "catalog_item_get")
+    if (fault := _fault_reply(mode)) is not None:
+        return fault
+    asin = request.path_params.get("asin", "")
+    if mode == "client_error" or not _FAKE_ASIN.fullmatch(asin):
+        return _errors("InvalidInput", "Invalid ASIN.", 400)
+    item = state.spapi_catalog_item.get(asin)
+    if item is None:
+        return _errors("NotFound", f"Requested item '{asin}' not found.", 404)
+    return JSONResponse({"asin": asin, **item})
+
+
+def _price_entry(asin: str, spec: Mapping[str, str] | None, *, mode: str | None) -> dict[str, Any]:
+    status = "ClientError" if mode == "client_error" else (spec or {}).get("status", "Success")
+    prices: list[dict[str, Any]] = []
+    if spec is not None and "amount" in spec:
+        currency = "USD" if mode == "non_inr" else spec.get("currency", "INR")
+        prices.append(
+            {
+                "CompetitivePriceId": "1",
+                "condition": "New",
+                "offerType": "B2C",
+                "sellerId": FAKE_PRICE_SELLER,
+                "belongsToRequester": False,
+                "Price": {"ListingPrice": {"CurrencyCode": currency, "Amount": f"@@{asin}@@"}},
+            }
+        )
+    return {
+        "status": status,
+        "ASIN": asin,
+        "Product": {
+            "Identifiers": {"MarketplaceASIN": {"MarketplaceId": "A21TJRUUN4KGV", "ASIN": asin}},
+            "CompetitivePricing": {
+                "CompetitivePrices": prices,
+                "NumberOfOfferListings": [{"condition": "New", "Count": len(prices)}],
+            },
+        },
+    }
+
+
+def _competitive_price(state: FakeState, request: Request) -> Response:
+    refused = _token_auth(state, request)
+    if refused is not None:
+        return refused
+    mode = _market_fault(state, "pricing_competitive_get")
+    if (fault := _fault_reply(mode)) is not None:
+        return fault
+    params = request.query_params
+    asins = [a for a in params.get("Asins", "").split(",") if a]
+    if not params.get("MarketplaceId") or params.get("ItemType") != "Asin":
+        return _errors("InvalidInput", "MarketplaceId and ItemType=Asin are required", 400)
+    if not 1 <= len(asins) <= 20 or not all(_FAKE_ASIN.fullmatch(a) for a in asins):
+        return _errors("InvalidInput", "1 to 20 ASINs are required", 400)
+    if {"Skus", "SellerSKU", "sellerId"} & set(params):
+        return _errors("InvalidInput", "the fake reads ASINs only", 400)
+    text = json.dumps(
+        {"payload": [_price_entry(a, state.spapi_pricing.get(a), mode=mode) for a in asins]}
+    )
+    for asin in asins:
+        amount = (state.spapi_pricing.get(asin) or {}).get("amount", "0")
+        if not _JSON_NUMBER.fullmatch(amount):
+            return _errors("InternalFailure", "the fake was scripted a non-number amount", 500)
+        text = text.replace(f'"@@{asin}@@"', amount)
+    return Response(text, media_type="application/json")
 
 
 if __name__ == "__main__":

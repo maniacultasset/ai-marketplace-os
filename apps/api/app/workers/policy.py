@@ -115,6 +115,12 @@ SCAN_LOCK_PREFIX: Final = "scan:"
 # import reads a marketplace at a time across all tenants; a waiting one holds no worker slot.
 CATALOG_IMPORT_ENTITY: Final = "catalog_import"
 CATALOG_IMPORT_LOCK: Final = "catalog_import"
+# V2 (v2-6 W3CA-25; PLAN D6): a competitor refresh is a `bulk_import` job about a
+# `competitor_refresh` (entity = the listing). Every one runs under one platform-wide lock, so at
+# most one competitor refresh reads Amazon's catalog and pricing at a time across all tenants; a
+# waiting one holds no worker slot. The body's own time budget bounds how long one holds it.
+COMPETITOR_REFRESH_ENTITY: Final = "competitor_refresh"
+MARKET_READ_LOCK: Final = "market_read"
 TENANT_LOCKED_ENTITIES: Final = frozenset(
     {
         CANDIDATE_ENTITY,
@@ -137,10 +143,13 @@ def lock_for(
     platform-wide `photo_link`. A listing-health scan (v2-3 T13, V20:41) takes `scan:<tenant_id>`,
     so a tenant's scans run one at a time; a monitor pass takes none. A catalog import (a
     `bulk_import` about a `catalog_import`, v2-1 T22) takes the one platform-wide
-    `catalog_import`; every other `bulk_import` takes none."""
+    `catalog_import`; a competitor refresh (a `bulk_import` about a `competitor_refresh`, v2-6
+    W3CA-25) takes the one platform-wide `market_read`; every other `bulk_import` takes none."""
     known = JobKind(kind)
     if known is JobKind.BULK_IMPORT:
-        return CATALOG_IMPORT_LOCK if entity_type == CATALOG_IMPORT_ENTITY else None
+        if entity_type == CATALOG_IMPORT_ENTITY:
+            return CATALOG_IMPORT_LOCK
+        return MARKET_READ_LOCK if entity_type == COMPETITOR_REFRESH_ENTITY else None
     if known is JobKind.HEALTH_SCAN:
         if tenant_id is None:
             raise ValueError("a health scan job's lock needs its tenant")

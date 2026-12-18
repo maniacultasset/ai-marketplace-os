@@ -1,0 +1,515 @@
+{
+  "version": 1,
+  "groups": [
+    {
+      "group": "bottomwear",
+      "words": [
+        "jeans",
+        "jean",
+        "denim",
+        "trouser",
+        "trousers",
+        "pant",
+        "pants",
+        "chino",
+        "chinos",
+        "jogger",
+        "joggers",
+        "track pant",
+        "track pants",
+        "trackpant",
+        "trackpants",
+        "cargo",
+        "cargos",
+        "shorts",
+        "short",
+        "skirt",
+        "skirts",
+        "palazzo",
+        "palazzos",
+        "leggings"
+      ]
+    },
+    {
+      "group": "topwear",
+      "words": [
+        "t-shirt",
+        "t-shirts",
+        "tshirt",
+        "tshirts",
+        "tee",
+        "tees",
+        "shirt",
+        "shirts",
+        "top",
+        "tops",
+        "polo",
+        "hoodie",
+        "hoodies",
+        "sweatshirt",
+        "sweatshirts"
+      ]
+    },
+    {
+      "group": "ethnic",
+      "words": [
+        "kurta",
+        "kurtas",
+        "kurti",
+        "kurtis",
+        "saree",
+        "sarees",
+        "sari",
+        "lehenga",
+        "dupatta"
+      ]
+    },
+    {
+      "group": "home",
+      "words": []
+    },
+    {
+      "group": "other",
+      "words": []
+    }
+  ],
+  "product_types": {
+    "amazon": {
+      "KURTA": {
+        "name": "Kurta",
+        "audience": true,
+        "send": "unguarded"
+      },
+      "SHIRT": {
+        "name": "Shirt",
+        "audience": true,
+        "send": "unguarded"
+      },
+      "LAMP": {
+        "name": "Lamp",
+        "audience": false,
+        "send": "unguarded"
+      },
+      "PANTS": {
+        "name": "Pants",
+        "audience": true,
+        "send": "cleared"
+      },
+      "SHORTS": {
+        "name": "Shorts",
+        "audience": true,
+        "send": "cleared"
+      },
+      "SKIRT": {
+        "name": "Skirt",
+        "audience": true,
+        "send": "cleared"
+      }
+    },
+    "flipkart": {
+      "kurta": {
+        "name": "Kurta"
+      },
+      "t_shirt": {
+        "name": "T-shirt"
+      },
+      "table_lamp": {
+        "name": "Table lamp"
+      },
+      "jean": {
+        "name": "Jeans"
+      },
+      "trouser": {
+        "name": "Trousers"
+      },
+      "track_pant": {
+        "name": "Track pants"
+      },
+      "short": {
+        "name": "Shorts"
+      },
+      "skirt": {
+        "name": "Skirt"
+      }
+    }
+  },
+  "categories": [
+    {
+      "slug": "ethnic_wear_kurta_sets",
+      "label": "Kurta sets",
+      "group": "ethnic",
+      "family": "kurta",
+      "family_args": null,
+      "switch": null,
+      "health_scored": true,
+      "hsn": "6204",
+      "sku_code": "KUR",
+      "package_range": "apparel",
+      "size_profile": "ethnic_wear_kurta_sets",
+      "extra_needs": {
+        "amazon": [
+          "gender"
+        ],
+        "flipkart": []
+      },
+      "marketplaces": {
+        "amazon": {
+          "product_type": "KURTA",
+          "version": 5
+        },
+        "flipkart": {
+          "product_type": "kurta",
+          "version": 4
+        }
+      },
+      "rule_index": 1,
+      "rules_from": null
+    },
+    {
+      "slug": "tshirts",
+      "label": "T-shirts",
+      "group": "topwear",
+      "family": "tshirt",
+      "family_args": null,
+      "switch": null,
+      "health_scored": true,
+      "hsn": "6109",
+      "sku_code": "TSH",
+      "package_range": "apparel",
+      "size_profile": "tshirts",
+      "extra_needs": {
+        "amazon": [
+          "gender"
+        ],
+        "flipkart": []
+      },
+      "marketplaces": {
+        "amazon": {
+          "product_type": "SHIRT",
+          "version": 4
+        },
+        "flipkart": {
+          "product_type": "t_shirt",
+          "version": 3
+        }
+      },
+      "rule_index": 3,
+      "rules_from": null
+    },
+    {
+      "slug": "home_decor_lamps",
+      "label": "Lamps",
+      "group": "home",
+      "family": "lamp",
+      "family_args": null,
+      "switch": "category_lamps_enabled",
+      "health_scored": false,
+      "hsn": "9405",
+      "sku_code": "LMP",
+      "package_range": "lamps",
+      "size_profile": null,
+      "extra_needs": {
+        "amazon": [],
+        "flipkart": []
+      },
+      "marketplaces": {
+        "amazon": {
+          "product_type": "LAMP",
+          "version": 3
+        },
+        "flipkart": {
+          "product_type": "table_lamp",
+          "version": 3
+        }
+      },
+      "rule_index": 2,
+      "rules_from": null
+    },
+    {
+      "slug": "jeans",
+      "label": "Jeans",
+      "group": "bottomwear",
+      "family": "bottomwear",
+      "family_args": {
+        "sizes": [
+          "26",
+          "28",
+          "30",
+          "32",
+          "34",
+          "36",
+          "38",
+          "40",
+          "42",
+          "44",
+          "XS",
+          "S",
+          "M",
+          "L",
+          "XL",
+          "XXL",
+          "3XL"
+        ],
+        "extra_keys": [
+          "wash",
+          "distressed"
+        ],
+        "recommended": [
+          "fit",
+          "leg_style",
+          "pattern",
+          "rise",
+          "wash"
+        ]
+      },
+      "switch": null,
+      "health_scored": true,
+      "hsn": "6203",
+      "sku_code": "JNS",
+      "package_range": "apparel",
+      "size_profile": "jeans",
+      "extra_needs": {
+        "amazon": [
+          "gender"
+        ],
+        "flipkart": []
+      },
+      "marketplaces": {
+        "amazon": {
+          "product_type": "PANTS",
+          "version": 2
+        },
+        "flipkart": {
+          "product_type": "jean",
+          "version": 1
+        }
+      },
+      "rule_index": 4,
+      "rules_from": null
+    },
+    {
+      "slug": "trousers",
+      "label": "Trousers",
+      "group": "bottomwear",
+      "family": "bottomwear",
+      "family_args": {
+        "sizes": [
+          "26",
+          "28",
+          "30",
+          "32",
+          "34",
+          "36",
+          "38",
+          "40",
+          "42",
+          "44",
+          "XS",
+          "S",
+          "M",
+          "L",
+          "XL",
+          "XXL",
+          "3XL"
+        ],
+        "extra_keys": [],
+        "recommended": [
+          "fit",
+          "leg_style",
+          "pattern",
+          "rise"
+        ]
+      },
+      "switch": null,
+      "health_scored": true,
+      "hsn": "6203",
+      "sku_code": "TRS",
+      "package_range": "apparel",
+      "size_profile": "trousers",
+      "extra_needs": {
+        "amazon": [
+          "gender"
+        ],
+        "flipkart": []
+      },
+      "marketplaces": {
+        "amazon": {
+          "product_type": "PANTS",
+          "version": 2
+        },
+        "flipkart": {
+          "product_type": "trouser",
+          "version": 1
+        }
+      },
+      "rule_index": 5,
+      "rules_from": null
+    },
+    {
+      "slug": "track_pants",
+      "label": "Track pants",
+      "group": "bottomwear",
+      "family": "bottomwear",
+      "family_args": {
+        "sizes": [
+          "XS",
+          "S",
+          "M",
+          "L",
+          "XL",
+          "XXL",
+          "3XL",
+          "26",
+          "28",
+          "30",
+          "32",
+          "34",
+          "36",
+          "38",
+          "40",
+          "42",
+          "44"
+        ],
+        "extra_keys": [],
+        "recommended": [
+          "fit",
+          "leg_style",
+          "pattern",
+          "rise"
+        ]
+      },
+      "switch": null,
+      "health_scored": true,
+      "hsn": "6103",
+      "sku_code": "TRK",
+      "package_range": "apparel",
+      "size_profile": "track_pants",
+      "extra_needs": {
+        "amazon": [
+          "gender"
+        ],
+        "flipkart": []
+      },
+      "marketplaces": {
+        "amazon": {
+          "product_type": "PANTS",
+          "version": 2
+        },
+        "flipkart": {
+          "product_type": "track_pant",
+          "version": 1
+        }
+      },
+      "rule_index": 6,
+      "rules_from": null
+    },
+    {
+      "slug": "shorts",
+      "label": "Shorts",
+      "group": "bottomwear",
+      "family": "bottomwear",
+      "family_args": {
+        "sizes": [
+          "26",
+          "28",
+          "30",
+          "32",
+          "34",
+          "36",
+          "38",
+          "40",
+          "XS",
+          "S",
+          "M",
+          "L",
+          "XL",
+          "XXL",
+          "3XL"
+        ],
+        "extra_keys": [],
+        "recommended": [
+          "fit",
+          "leg_style",
+          "pattern",
+          "rise"
+        ]
+      },
+      "switch": null,
+      "health_scored": true,
+      "hsn": "6203",
+      "sku_code": "SHT",
+      "package_range": "apparel",
+      "size_profile": "shorts",
+      "extra_needs": {
+        "amazon": [
+          "gender"
+        ],
+        "flipkart": []
+      },
+      "marketplaces": {
+        "amazon": {
+          "product_type": "SHORTS",
+          "version": 2
+        },
+        "flipkart": {
+          "product_type": "short",
+          "version": 1
+        }
+      },
+      "rule_index": 7,
+      "rules_from": null
+    },
+    {
+      "slug": "skirts",
+      "label": "Skirts",
+      "group": "bottomwear",
+      "family": "bottomwear",
+      "family_args": {
+        "sizes": [
+          "XS",
+          "S",
+          "M",
+          "L",
+          "XL",
+          "XXL",
+          "3XL",
+          "26",
+          "28",
+          "30",
+          "32",
+          "34"
+        ],
+        "extra_keys": [],
+        "recommended": [
+          "fit",
+          "pattern",
+          "rise"
+        ]
+      },
+      "switch": null,
+      "health_scored": true,
+      "hsn": "6204",
+      "sku_code": "SKT",
+      "package_range": "apparel",
+      "size_profile": "skirts",
+      "extra_needs": {
+        "amazon": [
+          "gender"
+        ],
+        "flipkart": []
+      },
+      "marketplaces": {
+        "amazon": {
+          "product_type": "SKIRT",
+          "version": 2
+        },
+        "flipkart": {
+          "product_type": "skirt",
+          "version": 1
+        }
+      },
+      "rule_index": 8,
+      "rules_from": null
+    }
+  ]
+}

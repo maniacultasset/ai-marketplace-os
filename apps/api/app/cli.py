@@ -250,6 +250,11 @@ current definition (read-only on `DATABASE_URL`) or a saved schema file. Value-f
 | drift (one line per drift)           | stdout | 1    |
 | `--from-file` missing, bad arguments | stderr | 2    |
 | could not compare (no stored definition, unreadable file, a failure) | stderr | 3 |
+
+`categories requests [--since DAYS]` (W3C-39, v2-7 T26) prints the category request aggregate
+(`words_key<TAB>requests<TAB>tenants`, keys typed by two or more tenants, the rest folded into one
+line) read-only through `platform_scope()`; no tenant id leaves it. Exits 0, 1 (class only), 2.
+The prod job half (`deploy.sh prod categories requests` in `aimos-ptd-read`) waits for W3C-31.
 """
 
 from __future__ import annotations
@@ -635,6 +640,54 @@ async def run_errors_catalog(*, unmapped: bool, limit: int) -> int:
 
 
 PHOTO_DAYS_MAX = 365
+
+# ---- W3C-39 (v2-7 T26): the category request aggregate (read-only, staff) ----
+
+SINCE_DAYS_MAX: Final = 365
+
+
+def _since_days(value: str) -> int:
+    try:
+        number = int(value)
+    except ValueError:
+        raise argparse.ArgumentTypeError("--since must be an integer") from None
+    if not 1 <= number <= SINCE_DAYS_MAX:
+        raise argparse.ArgumentTypeError(f"--since must be in 1..{SINCE_DAYS_MAX}")
+    return number
+
+
+async def run_category_requests(days: int, *, now: datetime | None = None) -> int:
+    """`categories requests [--since DAYS]`: the words sellers typed for a missing category,
+    every tenant summed, over the last `days` days (default 30, 1..365), as
+    `words_key<TAB>requests<TAB>tenants` lines. A key appears only when two or more tenants typed
+    it; the rest is one `(other, single tenant)` line (`category_request_counts`, 0048). No
+    tenant, product or member id is read or printed. Read-only through `platform_scope()`.
+
+    | outcome         | stream               | exit |
+    |-----------------|----------------------|------|
+    | read            | stdout (+ a summary) | 0    |
+    | any failure     | stderr (class only)  | 1    |
+    | bad arguments   | stderr (argparse)    | 2    |
+    """
+    from app.core.request_context import new_request_id
+    from app.core.request_context import request_context as request_scope
+    from app.db.session import dispose_engine, platform_scope
+    from app.repositories.category_request_stats import counts
+
+    since = (now or datetime.now(UTC)) - timedelta(days=days)
+    try:
+        with request_scope(new_request_id()):
+            async with platform_scope() as session:
+                rows = await counts(session, since)
+    except Exception as exc:  # class and SQLSTATE only, never the message
+        sys.stderr.write(f"categories requests: failed ({_describe(exc)})\n")
+        return EXIT_FAILED
+    finally:
+        await dispose_engine()
+    for row in rows:
+        sys.stdout.write(f"{row.words_key}\t{row.requests}\t{row.tenants}\n")
+    sys.stderr.write(f"categories requests: {len(rows)} line(s) over {days} day(s)\n")
+    return EXIT_OK
 
 
 # ---- SI13 T15: value-map proposals from outcomes (read-only, staff) ----
@@ -2363,6 +2416,12 @@ def build_parser() -> argparse.ArgumentParser:
     platform_commands = platform.add_subparsers(dest="command", required=True)
     platform_load = platform_commands.add_parser("load", help="templates, rules, error map")
     platform_load.add_argument("--error-map", type=Path, default=ERROR_MAP_FAKE_PATH)
+    categories = groups.add_parser("categories", help="category requests (staff, read-only)")
+    categories_commands = categories.add_subparsers(dest="command", required=True)
+    requests = categories_commands.add_parser(
+        "requests", help="the words sellers typed for a missing category, all tenants summed"
+    )
+    requests.add_argument("--since", type=_since_days, default=30, metavar="DAYS")
     ops = groups.add_parser("ops", help="staff read-only reports (SI10)")
     ops_commands = ops.add_subparsers(dest="command", required=True)
     accuracy = ops_commands.add_parser(
@@ -2480,6 +2539,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         return asyncio.run(run_dead_letter_list(args.tenant, args.limit))
     if args.group == "seed":
         return asyncio.run(run_seed(args.profile, reset=args.reset))
+    if args.group == "categories":
+        return asyncio.run(run_category_requests(args.since))
     if args.group == "ops" and args.command == "amazon-check":
         return run_amazon_check(args)
     if args.group == "ops" and args.command == "amazon-preview":

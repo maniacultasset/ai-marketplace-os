@@ -356,6 +356,8 @@ class Settings(BaseSettings):
     # Listing Health fixes: the single and bulk fix requests, the capability and the fix check
     # job, on top of `LISTING_HEALTH_ENABLED` and the engine's `propose_fix`.
     listing_health_fixes_enabled: V2SwitchValue = "off"
+    # v2-6 (W3CA-15): the competitor reads (refresh job and the `/competitors/*` routes).
+    competitors_enabled: V2SwitchValue = "off"
     # V2: the pilot tenants of every `pilot` switch, comma-separated tenant UUIDs (default none);
     # a malformed id refuses boot.
     v2_pilot_tenant_ids: Annotated[frozenset[UUID], NoDecode] = frozenset()

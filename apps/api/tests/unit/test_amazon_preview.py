@@ -332,3 +332,68 @@ async def test_bottomwear_preview_without_definition_sends_nothing(fake: Any) ->
     result = await adapter.preview_remote(dataclasses.replace(jeans, product_type_schema=stored))
     assert "CATEGORY_NOT_MAPPED" not in {e.error_code.value for e in result.errors}
     await adapter.aclose()
+
+
+# ---- W3C-20: a `guarded` type is dry-run only with its stored definition (#215 extended) ----
+
+
+def _pants(product_type: str = "PANTS") -> Any:
+    from app.adapters.base import ProductTypeSchema
+
+    return ProductTypeSchema(
+        definition_id=uuid.uuid4(),
+        product_type=product_type,
+        product_type_version="1",
+        requirements="LISTING",
+        enforced=True,
+        digest=bytes(32),
+    )
+
+
+async def test_guarded_preview_with_its_definition_is_sent(
+    fake: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from types import MappingProxyType
+
+    monkeypatch.setattr(c, "SEND_STATES", MappingProxyType({**c.SEND_STATES, "PANTS": "guarded"}))
+    adapter = _adapter(fake)
+    body = amazon_item().listing.model_copy(update={"category": "jeans"})
+    jeans = _no_images(amazon_item(body, template=template("jeans")))
+    result = await adapter.preview_remote(dataclasses.replace(jeans, product_type_schema=_pants()))
+    assert "CATEGORY_NOT_MAPPED" not in {e.error_code.value for e in result.errors}
+    assert fake.state.fake.spapi_preview_calls >= 1
+    await adapter.aclose()
+
+
+async def test_guarded_preview_with_none_or_another_definition_sends_nothing(
+    fake: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from types import MappingProxyType
+
+    monkeypatch.setattr(c, "SEND_STATES", MappingProxyType({**c.SEND_STATES, "PANTS": "guarded"}))
+    adapter = _adapter(fake)
+    body = amazon_item().listing.model_copy(update={"category": "jeans"})
+    jeans = _no_images(amazon_item(body, template=template("jeans")))
+    for item in (jeans, dataclasses.replace(jeans, product_type_schema=_pants("SHIRT"))):
+        result = await adapter.preview_remote(item)
+        assert result.status == "failed"
+        assert [
+            e.message for e in result.errors if e.error_code.value == "CATEGORY_NOT_MAPPED"
+        ] == [c.PTD_REQUIRED_MESSAGE]
+    assert fake.state.fake.spapi_preview_calls == 0
+    await adapter.aclose()
+
+
+async def test_guarded_type_is_never_created_even_with_its_definition(
+    fake: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from types import MappingProxyType
+
+    monkeypatch.setattr(c, "SEND_STATES", MappingProxyType({**c.SEND_STATES, "PANTS": "guarded"}))
+    adapter = _adapter(fake)
+    body = amazon_item().listing.model_copy(update={"category": "jeans"})
+    jeans = _no_images(amazon_item(body, template=template("jeans")))
+    created = await adapter.create_listing(dataclasses.replace(jeans, product_type_schema=_pants()))
+    assert created.status != "published"
+    assert fake.state.fake.calls == []
+    await adapter.aclose()

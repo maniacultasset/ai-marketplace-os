@@ -19,10 +19,12 @@ from sqlalchemy.dialects import postgresql
 
 ALEMBIC_SQL = Path(account_purge.__file__).resolve().parents[2] / "alembic/sql"
 # purge_marketplace_account: 0042 restates 0011b's body with the V2 deletes, 0046 restates 0042's
-# with the fix-event delete, and 0047 (the head) restates 0046's with the keyword-set delete.
+# with the fix-event delete, 0047 restates 0046's with the keyword-set delete, and 0050 (the head)
+# restates 0047's with the comparables delete (test_0050_sql_parity.py pins that step).
 SQL = ALEMBIC_SQL / "0042/11_account_purge.up.sql"
 SQL_0046 = ALEMBIC_SQL / "0046/09_account_purge.up.sql"
-HEAD_SQL = ALEMBIC_SQL / "0047/03_account_purge.up.sql"
+SQL_0047 = ALEMBIC_SQL / "0047/03_account_purge.up.sql"
+HEAD_SQL = ALEMBIC_SQL / "0050/03_account_purge.up.sql"
 SQL_0011B = ALEMBIC_SQL / "0011b/01_account_purge.up.sql"
 
 
@@ -363,14 +365,14 @@ def test_0046_purge_is_0042_plus_the_fix_event_delete() -> None:
     assert down[down.index("CREATE OR REPLACE FUNCTION") :] == body
 
 
-def test_head_purge_is_0046_plus_the_keyword_set_delete() -> None:
-    """0047 (V2 Week 2): the head body is 0046's with one counted `listing_keyword_sets` DELETE
+def test_0047_purge_is_0046_plus_the_keyword_set_delete() -> None:
+    """0047 (V2 Week 2): the 0047 body is 0046's with one counted `listing_keyword_sets` DELETE
     right after the doomed scans are collected and before the fix events (the sets' scan,
     snapshot, version and listing FKs are NO ACTION), covering the sets of every doomed listing,
     doomed scan and account snapshot; the 0047 down file restores 0046's body byte for byte."""
     parent = SQL_0046.read_text(encoding="utf-8")
     body = parent[parent.index("CREATE OR REPLACE FUNCTION") :]
-    head = HEAD_SQL.read_text(encoding="utf-8")
+    head = SQL_0047.read_text(encoding="utf-8")
     added = head[head.index("  -- 0047:") : head.index("  -- 0046:")]
     assert head[head.index("CREATE OR REPLACE FUNCTION") :].replace(added, "") == body
     assert head.index("INTO scans FROM doomed_scans d;") < head.index("  -- 0047:")
@@ -381,7 +383,7 @@ def test_head_purge_is_0046_plus_the_keyword_set_delete() -> None:
     ):
         assert clause in added, clause
     assert "jsonb_build_object('listing_keyword_sets', n)" in added
-    down = (HEAD_SQL.parent / "03_account_purge.down.sql").read_text(encoding="utf-8")
+    down = (SQL_0047.parent / "03_account_purge.down.sql").read_text(encoding="utf-8")
     assert down[down.index("CREATE OR REPLACE FUNCTION") :] == body
 
 

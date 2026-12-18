@@ -1,4 +1,8 @@
-"""v2-3 T11 (AC6; D11): the scan input digest ignores `request_id` and nothing else."""
+"""v2-3 T11 (AC6; D11): the scan input digest ignores `request_id` and nothing else.
+
+W3C-15 (Q17): it covers the listing's category pack version, and a listing with none hashes as
+before the version was wired in (`test_health_digest_pin.py` pins the bytes). The stored product
+type definition's digest is not part of it: that waits for Ashish's answer to Q17 (proposed no)."""
 
 from __future__ import annotations
 
@@ -43,3 +47,18 @@ def test_unicode_is_stable() -> None:
 def test_dict_order_does_not_count() -> None:
     listing = dict(reversed(list(BASE["listing"].items())))
     assert input_digest(req(listing=listing)) == input_digest(req())
+
+
+def test_w3c15_the_category_pack_version_counts() -> None:
+    def packed(version: int | None) -> bytes:
+        return input_digest(req(listing={**BASE["listing"], "category_pack_version": version}))
+
+    assert len({packed(None), packed(1), packed(2)}) == 3
+    assert packed(2) == packed(2)
+
+
+def test_w3c15_no_pack_version_hashes_as_an_absent_one() -> None:
+    absent = {k: v for k, v in BASE["listing"].items() if k != "category_pack_version"}
+    with_null = {**BASE["listing"], "category_pack_version": None}
+    assert input_digest(req(listing=absent)) == input_digest(req(listing=with_null))
+    assert input_digest(req(listing=with_null)) == input_digest(req())

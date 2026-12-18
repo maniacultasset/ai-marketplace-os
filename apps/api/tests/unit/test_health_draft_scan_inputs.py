@@ -306,3 +306,18 @@ async def test_content_that_is_not_a_listing_raises(patched: dict[str, Any]) -> 
     broken = _Version(content_json={"title": "A title"})
     with pytest.raises(UnreadableDraftError):
         await draft_scan_inputs(_Uow(broken), LISTING, VERSION)  # type: ignore[arg-type]
+
+
+async def test_w3c14_a_released_pack_of_the_category_is_recorded(
+    patched: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """W3C-14: none today; a released fixture pack of the listing's category is sent."""
+    from tests.unit.test_health_pack_version import released
+
+    got = await draft_scan_inputs(_Uow(), LISTING, VERSION)  # type: ignore[arg-type]
+    assert got is not None and got.listing.category_pack_version is None
+    released(monkeypatch, KURTA)
+    again = await draft_scan_inputs(_Uow(), LISTING, VERSION)  # type: ignore[arg-type]
+    assert again is not None and again.listing.category_pack_version == 3
+    exclude = {"category_pack_version"}
+    assert again.listing.model_dump(exclude=exclude) == got.listing.model_dump(exclude=exclude)

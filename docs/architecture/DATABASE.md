@@ -1947,7 +1947,9 @@ This needs a Canon PR (A§25) first. The Day 3–12 targets have slipped; the Te
 | `0045_v2_bulk_draft` | **[V2 M3-05, v2-2]** One transaction with `lock_timeout = '5s'`: `ck_batches_item_count` becomes per kind (`item_count >= 1 AND (item_count <= 200 OR (kind = 'generate' AND item_count <= 20000))`), dropped and added again under the same name NOT VALID, then validated. Then in an autocommit block: `ix_job_runs_waiting_generate` on `job_runs (tenant_id, queued_at, id) WHERE kind = 'listing_generate' AND status = 'queued' AND queue_job_id IS NULL`, built CONCURRENTLY after `DROP INDEX CONCURRENTLY IF EXISTS`. Chained on `0042_v2_listing_health`. Downgrade drops the index, refuses while a batch over 200 items exists, then restores the 1..200 CHECK. | Claimed 2026-12-05 (user via chat; Canon ledger); applied in prod 2026-12-07 |
 | `0046_v2_week1_v11` | **[V2 Week 1 v1.1, items 3-7]** ONE expand-only revision (Appendix C), `lock_timeout = '5s'` in every phase. Phase A (autocommit, idempotent): nullable `agent_runs.marketplace|feature|sku`, five `health_scans` compliance summary columns, `listing_snapshots.field_digests|normalised_errors` and its marketplace CHECK widened to five, each CHECK NOT VALID then validated; the `evaluation_*` marketplace CHECKs widened to five; the `validated` fix state and `validated_at`; `uq_optimization_versions_open` rebuilt CONCURRENTLY with `validated`, same name; the fix key `(tenant_id, id, listing_id)` built CONCURRENTLY. Phase B (one transaction, no ACCESS EXCLUSIVE on an existing table): `marketplace_capabilities`; the fix guard; `fix_events` (append-only, log triggers); `batch_items`; both purges; the FKs to `listings`, `listing_versions`, `products` and `batches`, then the fix FK, backfill and log triggers, last. No `listings` change. Downgrade refuses while any v1.1 row or value exists. Chained on `0045_v2_bulk_draft`. | Claimed 2026-12-08 (pending owner sign-off; Canon ledger); applied in prod 2026-12-08 |
 | `0049_v2_unknown_scan_refresh` | **[V2 Week 1 P0-1, P0-3; owner-approved values 10 Dec]** Expand only, no column, table or grant, `lock_timeout = '5s'` in every phase. Phase A1 (autocommit, idempotent, one `DROP CONSTRAINT IF EXISTS` plus `ADD ... NOT VALID` statement per table): `ck_health_scans_band` takes `insufficient_data` (`band` holds the overall band), `ck_health_scans_compliance_state` takes `unknown`, `ck_listing_snapshots_origin` takes `scan_refresh`; `ck_health_scans_content_band` is unchanged. Phase A2 (autocommit): each validated under SHARE UPDATE EXCLUSIVE. Chained on `0046_v2_week1_v11` (0047 and 0048 stay reserved and chain after it). Downgrade (local and CI only) refuses (GRD01) while a row holds a new value, then restores the 0042 and 0046 lists. | Claimed 2026-12-10 (Canon ledger); applied in prod 2026-12-10 17:22 UTC (`aimos-migrate-5f4mh`) |
-| `0047_v2_market_data` | **[V2 Week 2]** ONE expand-only revision (Appendix D), `lock_timeout = '5s'` in every phase. Phase A (autocommit, idempotent): A1a `listing_issues.acknowledged_at|acknowledged_by_user_id` with `ck_listing_issues_acknowledged` (both or neither) NOT VALID; A1b `fk_listing_issues_acknowledged_by_user_id` to `tenant_memberships` NOT VALID in its own statement, only when absent; A2 validates both; A3 `ix_listing_snapshots_account_created` CONCURRENTLY. Phase B (one transaction): the append-only tenant table `listing_keyword_sets`; both purges take it; its FKs last (`tenants` first). No `comparables`, no prune function, no `digest_version`. Downgrade refuses while a keyword set or an acknowledged alert exists. Chained on `0049_v2_unknown_scan_refresh` (re-chained 11 Dec; was `0046_v2_week1_v11`). | Claimed 2026-12-09 (pending owner sign-off; Canon ledger) |
+| `0047_v2_market_data` | **[V2 Week 2]** ONE expand-only revision (Appendix D), `lock_timeout = '5s'` in every phase. Phase A (autocommit, idempotent): A1a `listing_issues.acknowledged_at|acknowledged_by_user_id` with `ck_listing_issues_acknowledged` (both or neither) NOT VALID; A1b `fk_listing_issues_acknowledged_by_user_id` to `tenant_memberships` NOT VALID in its own statement, only when absent; A2 validates both; A3 `ix_listing_snapshots_account_created` CONCURRENTLY. Phase B (one transaction): the append-only tenant table `listing_keyword_sets`; both purges take it; its FKs last (`tenants` first). No `comparables`, no prune function, no `digest_version`. Downgrade refuses while a keyword set or an acknowledged alert exists. Chained on `0049_v2_unknown_scan_refresh` (re-chained 11 Dec; was `0046_v2_week1_v11`). | Claimed 2026-12-09; owner sign-off 2026-12-14 (in chat; Canon ledger) |
+| `0048_v2_category_registry` | **[V2 Week 3, v2-7 P4]** Expand only (Appendix E), one transaction, as migrator, `lock_timeout = '5s'`. The reserved name keeps its number; it holds the tenant table `category_requests` only (the seller's own words for a category Kuinn does not offer, at most one row per product); the reserved `category_registry` **table** is not created. Steps `sql/0048/01..04`: the table with no FK (CHECKs, the partial unique per product, the FK-side indexes, `set_updated_at`, app_rw SELECT, INSERT and UPDATE of `words`, `words_key`, `updated_at` only, read roles see every column but `words` and `words_key`, RLS on the 0005 template); `purge_tenant_order()` is 0047's body plus `category_requests` ahead of `products`; then its FKs, `tenants` first, then `products` and `tenant_memberships`, NO ACTION but `tenants`. `purge_marketplace_account()` is untouched (no account FK). Last, the staff aggregate `category_request_counts(since)` (v2-7 CODE-PLAN B7): migrator-owned SECURITY DEFINER, pinned search_path, EXECUTE for app_platform_ro only, the keys at least two tenants typed with their counts and the rest folded into one row, no tenant, product or member id. Downgrade (local and CI only) refuses (GRD01) while a request exists, then restores 0047's purge body byte for byte. Chained on `0047_v2_market_data`. | Claimed 2026-12-14 (owner sign-off in chat; Canon ledger) |
+| `0050_v2_competitor_snapshots` | **[V2 Week 3, v2-6 W3CA-08, 10, 11]** Expand only (Appendix F), one transaction, as migrator, `lock_timeout = '5s'`. The reserved name keeps its number; it holds the tenant table `comparables` only (one stored competitor refresh of a listing: up to 10 other sellers' products of the same product type, the seller's own item and the search terms, each in the frozen competitor model's JSON, prices kept exactly as given as amount text plus currency, no money column). The v2-6 gaps columns and their `health_scans` FK are left out (W3-ADV-PRE, Q14). Steps `sql/0050/01..04`: the table with no FK (CHECKs: `items` at most 10, `query` at most 3, `items`/`own`/`query` each at most 256 KiB, the ASIN pattern, the pricing state, the closed `cannot_measure` list; `UNIQUE (tenant_id, job_run_id)`; the listing and account indexes; app_rw SELECT, INSERT and DELETE, no UPDATE; the read roles see every column but `items`, `own`, `query` and `pricing`; RLS on the 0005 template); `purge_tenant_order()` is 0048's body plus `comparables` right after `listing_keyword_sets`; `purge_marketplace_account()` is 0047's body (0048 does not touch it) plus one counted `comparables` DELETE (a doomed listing's sets or the account's) before the job, listing and account deletes, and its lease check and job DELETE also match the doomed listings' `competitor_refresh` jobs by `entity_id` (their `listing_id` is NULL); then its FKs, `tenants` first, then `listings` (CASCADE), `marketplace_accounts` (NO ACTION) and `job_runs` (`SET NULL (job_run_id)`). Downgrade (local and CI only) refuses (GRD01) while a set exists, then restores both purge bodies byte for byte. Chained on `0048_v2_category_registry`. | Claimed 2026-12-14 (owner approval in chat; Canon ledger) |
 | `0035_variant_photo_match` | **[V1.1]** `ck_job_runs_entity_type` gains `photo_match` (an `image_compliance` job about one image: does the photo show this product in its colour; NOT VALID, then VALIDATE, list from the head). The verdict, scores, reason, `checked_at` and the seller's keep (who, when) live in `images.metadata.photo_match`, fenced on the clean hash and the match key. Expand only, one transaction. The downgrade refuses while a `photo_match` job exists. Chained on `0032_owner_self_approval` | [V1.1] |
 | `0036_section_locks` | **[Client feedback 14]** `listings.locked_paths text[] NOT NULL DEFAULT '{}'` (the paths the seller edited; no regenerate changes them; `ck_listings_locked_paths` at most 256) and `agent_runs.run_reason` / `agent_runs.run_scope` (why a generation job's model call ran and the paths it could change; CHECKs NOT VALID, then VALIDATE). Expand only, one transaction, constant default (no rewrite). Chained on `0032_owner_self_approval` | [Client feedback] |
 | `0037_signup_info_request` | **[ADR-0019 amendment, client item 2]** `signup_requests.info_question text`, `info_asked_at timestamptz`, `info_reply text`, `info_replied_at timestamptz` (`ck_signup_requests_info`: each text with its time, a reply only after a question, each 1..1000 characters; NOT VALID, then VALIDATE); app_rw UPDATE on the two question columns only (a platform admin through `sr_admin`); `signup_requests_info_guard` (BEFORE INSERT OR UPDATE OF the question columns: no info column at insert, and one question, by a platform admin, on a pending request; GRD01; migrator and superusers exempt); the SECURITY DEFINER `app_reply_signup_info(bytea, text)` (the one reply on the request whose live status handle has this sha256: `replied`, `same`, `conflict` or `not_found`). The request stays `pending`: no status, index or CHECK on `status` changes. Not granted to the read-only roles. Chained on `0036_section_locks` | [Claimed 2026-11-11 under the V1 delegation; CANON.md ledger row] |
@@ -2021,6 +2023,8 @@ flowchart LR
 | `optimization_versions` (V2, 0042) | kept until the tenant or account purge (a fix is the record of a published change) |
 | `listing_snapshots` first prunable row (V2) | rows are written since 2026-12-07 (status sync under `LISTING_HEALTH_ENABLED`), so the step deletes nothing before 2028-01 at the 400-day default (2027-03-07 if the owner sets the 90-day floor). The retention period itself is still the owner's pick |
 | `listing_keyword_sets` (V2, 0047) | `LISTING_KEYWORD_SET_RETENTION_DAYS` (default 400, floor 90), the same migrator step, first; never the newest set of a listing (append-only: the `listing_health_append_only()` guard lets the DELETE through only under `app.prune_table`; `app_rw` holds no UPDATE or DELETE). The 24 h reuse copy never reaches a pruned set |
+| `category_requests` (V2, 0048) | kept until the tenant purge (the data phase deletes them with the tenant's other rows); a product's row is replaced in place, never duplicated; a product's soft delete keeps it. No prune yet |
+| `comparables` (V2, 0050) | the newest 10 sets per listing (`ComparableRepository.add` prunes the older ones in the same transaction; never the newest); all of a listing's sets go with the listing (CASCADE), the account purge or the tenant purge; a pruned refresh job leaves `job_run_id` NULL |
 | `fix_events` (V2, 0046) | kept until the tenant or account purge (append-only: the `listing_health_append_only()` guard; `app_rw` holds no UPDATE or DELETE) |
 | `batch_items` (V2, 0046) | life of the batch, i.e. of the tenant (kept after its `job_runs` are pruned; `job_run_id` is a soft reference); a listing delete clears only `listing_id` |
 | `marketplace_capabilities` (V2, 0046) | forever (platform data; never deleted, superseded by a new version) |
@@ -2808,3 +2812,136 @@ columns or the table; the purges' extra count key is read generically.
 an acknowledged alert exists; then drops the index CONCURRENTLY and, in one transaction, runs the
 B down files in reverse (the purges back to 0046's bodies byte for byte) and drops the A columns
 (their CHECK and FK go with them).
+
+## Appendix E. V2 Week 3 — revision `0048_v2_category_registry`
+
+One expand-only revision, as migrator (v2-7 PLAN P4 and D3, CODE-PLAN T21 as revised by the 12 Dec
+Week 3 refresh). The reserved name keeps its number and holds `category_requests` only; the
+reserved `category_registry` table is not created (the registry is the data file
+`app/core/data/category_registry.json`, v2-7 D2). CHECK constraints live only in
+`apps/api/alembic/sql/0048/`.
+
+**Steps.** One transaction, `SET lock_timeout = '5s'` first, `sql/0048/01..04`, each an up/down
+pair: `01` the table with no FK; `02` the purge order; `03` every FK of the table, `tenants` in its
+own statement first, then `products` and `tenant_memberships`; `04` the staff aggregate. ADD FOREIGN KEY takes SHARE ROW
+EXCLUSIVE on the referenced table until the commit, milliseconds later; the new table is empty,
+so nothing is validated by a scan. `tenant_memberships` is written on every sign-in: its writers
+wait at most the 5 s lock_timeout, and a failed run rolls back whole and can be rerun.
+
+#### `category_requests` (tenant) — 0048/01, 0048/03
+The seller's own words for a category Kuinn does not offer ("My category isn't here"), saved
+through `catalog_category_requests_create` behind `CATEGORY_REQUESTS_ENABLED`. Columns: `id`,
+`tenant_id`, `product_id uuid?` (the product the seller was adding, or none), `words text` (1..120
+characters, no control character: `ck_category_requests_words`; the service trims and NFC-normalises
+first and refuses every Cc, Cf, Zl and Zp character except U+200C and U+200D, the Indic
+joiners it keeps on purpose; the CHECK is the narrower backstop, which the joiners and U+2028
+pass), `words_key text`
+(the words casefolded with whitespace runs single-spaced, 1..360 characters because a casefold can
+grow a string up to 3x, `ß` to `ss`: `ck_category_requests_words_key`), `created_by uuid` (the
+member who typed them), `created_at`, `updated_at` (`set_updated_at` trigger). Keys:
+`uq_category_requests_tenant_id_id`; `uq_category_requests_product (tenant_id, product_id) WHERE
+product_id IS NOT NULL` (one request per product; the service's upsert replaces the words in
+place); rows without a product are not deduplicated. FKs: tenant (CASCADE); `(tenant_id,
+product_id)` to `products` (products are soft-deleted, so a request outlives its product's
+delete until the tenant purge); `(tenant_id, created_by)` to `tenant_memberships (tenant_id,
+user_id)`, NO ACTION, as on `photo_links.requested_by`: a membership is only deactivated, never
+deleted, except by the tenants CASCADE of the final purge, which runs after the data phase has
+deleted every request. Indexes: the partial unique above (the product FK's referencing side;
+`product_id = $1` implies NOT NULL), `ix_category_requests_created (tenant_id, created_at)` (the
+100-a-day cap without a product, and the tenant FK's side) and `ix_category_requests_created_by
+(tenant_id, created_by)` (the membership FK's side). **Grants:** `app_rw` SELECT and INSERT, and
+UPDATE of `words`, `words_key` and `updated_at` only (the 0000 default privileges also gave
+UPDATE of every column and DELETE: revoked, with TRUNCATE); `app_ro` and `app_platform_ro` SELECT
+of every column but `words` and `words_key` (the key is only the words casefolded, so it is the
+seller's text too). RLS ENABLE and FORCE with `t_tenant`, `t_platform` and `t_migrator` (the 0005
+template); through `t_platform` the read roles see a request's ids and times, never its words.
+
+**Staff aggregate (0048/04).** `category_request_counts(since timestamptz) RETURNS TABLE
+(words_key text, requests bigint, tenants bigint)` (v2-7 CODE-PLAN B7): owned by the migrator,
+`SECURITY DEFINER`, `STABLE`, `SET search_path = pg_catalog, public, pg_temp`, EXECUTE revoked
+from PUBLIC and granted to `app_platform_ro` only (`app_ro` inherits it through the 0000
+bootstrap; `app_rw` reaches it only by `SET ROLE`, as `platform_scope()` does). Over the requests
+created at or after `since`, it returns each key that at least two tenants typed, with its
+request and tenant counts, and folds every other key into one `(other, single tenant)` row, left
+out when nothing is folded. It reads every tenant through `t_migrator` and returns no tenant,
+product or member id. The read roles have no grant on `words_key`, so this is the only staff read
+of the key; the staff CLI (`categories requests`, W3C-39) needs no migration of its own. Its body
+is `BEGIN ATOMIC`, so the table cannot be dropped while the function exists.
+
+**Purge (0048/02).** `purge_tenant_order()` is 0047's body with `category_requests` on its own
+line right before the `'product_colourways', ... 'products'` line: ahead of `products` and
+`marketplace_accounts`, behind every listing table; `photo_links` and `image_candidates` stay
+first. `tenant_memberships` is never in the array (the final purge's tenants CASCADE removes it).
+`purge_marketplace_account()` is unchanged: a request names no account or listing.
+
+**Rollback (redeploy the older image).** Nothing to do: the older image never names the table.
+
+**Downgrade (local and CI only).** Refuses (GRD01) before anything changes while a request
+exists; then, in the same transaction, runs the down files in reverse: drops the staff
+aggregate and the FKs, restores 0047's purge body byte for byte and drops the table (its trigger
+and policies go with it).
+
+## Appendix F. V2 Week 3 — revision `0050_v2_competitor_snapshots`
+
+One expand-only revision, as migrator (v2-6 PLAN D9, CODE-PLAN T15 as revised by the Week 3
+decisions of 14 Dec 2026: option B for the capability vocabulary, so no CHECK widen; money kept as
+given, A3a open; no gaps columns, W3-ADV-PRE). The reserved name keeps its number and holds
+`comparables` only. CHECK constraints live only in `apps/api/alembic/sql/0050/`.
+
+**Steps.** One transaction, `SET lock_timeout = '5s'` first, `sql/0050/01..04`, each an up/down
+pair: `01` the table with no FK; `02` the tenant purge order; `03` the account purge; `04` every FK
+of the table, `tenants` in its own statement first, then `listings`, `marketplace_accounts` and
+`job_runs`. ADD FOREIGN KEY takes SHARE ROW EXCLUSIVE on the referenced table until the commit,
+milliseconds later; the new table is empty, so nothing is validated by a scan. `job_runs` is
+written by every worker: its writers wait at most the 5 s lock_timeout, and a failed run rolls back
+whole and can be rerun.
+
+#### `comparables` (tenant) — 0050/01, 0050/04
+One stored competitor refresh of a Kuinn listing (W3CA-26 writes it; `competitors_listing_get`
+reads the latest). Columns: `id`, `tenant_id`, `listing_id`, `marketplace_account_id` (the account
+the reads went through), `job_run_id uuid?` (the refresh job; NULL once job retention prunes it),
+`anchor_sku text` (1..200: `ck_comparables_anchor_sku`), `anchor_asin text?` (`^[A-Z0-9]{10}$`:
+`ck_comparables_anchor_asin`; none for a draft), `query jsonb` (the search terms, an array of at
+most 3: `ck_comparables_query`), `own jsonb?` (the seller's own item, an object:
+`ck_comparables_own`), `items jsonb` (the comparables, an array of at most 10:
+`ck_comparables_items`), `pricing text` (`ok`, `partial` or `role_missing`:
+`ck_comparables_pricing`), `cannot_measure text[]` (the closed `CannotMeasure` list of the
+competitor models, at most 10 entries, no NULL: `ck_comparables_cannot_measure`; the models
+refuse a repeat, the DB does not), `partial boolean`,
+`fetched_at timestamptz`, `created_at`. Each jsonb is at most 256 KiB (`pg_column_size`). `items`
+and `own` hold the frozen `ComparableItem` JSON (`api/v1/schemas/competitors.py`, W3CA-07); a
+price inside is a `MarketAmount {amount, currency}`, Amazon's amount text exactly as given plus
+its currency: nothing is converted, rounded or stored in minor units (A3a). The price position is
+derived from them at read, so it has no column. Keys: `uq_comparables_tenant_id_id`;
+`uq_comparables_job_run_id (tenant_id, job_run_id)` (one row per refresh job, so a retried attempt
+writes one row; NULLs are distinct). FKs: tenant (CASCADE); `(tenant_id, listing_id)` to
+`listings` ON DELETE CASCADE (a set has no meaning without its listing); `(tenant_id,
+marketplace_account_id)` to `marketplace_accounts`, NO ACTION (the account purge deletes the sets
+first); `(tenant_id, job_run_id)` to `job_runs` ON DELETE SET NULL (`job_run_id`) (PG 15+, as
+0042 `health_scans`). Indexes: `ix_comparables_listing (tenant_id, listing_id, fetched_at DESC)`
+(the latest set, the keep-10 prune and the listing FK's side) and
+`ix_comparables_marketplace_account (tenant_id, marketplace_account_id)` (the account FK's side);
+the job FK's side is the unique key. No trigger. **Grants:** `app_rw` SELECT, INSERT and DELETE
+(the keep-10 prune; the 0000 default privileges also gave UPDATE: revoked, with TRUNCATE);
+`app_ro` and `app_platform_ro` SELECT of every column but `items`, `own`, `query` and `pricing`
+(other sellers' text and the search; v2-6 CODE-PLAN B7). RLS ENABLE and FORCE with `t_tenant`,
+`t_platform` and `t_migrator` (the 0005 template). The v2-6 `gaps` and `gaps_scan_id` columns and
+their `health_scans` FK are not created (W3-ADV-PRE; Q14: a later nullable expand).
+
+**Purges (0050/02, 0050/03).** `purge_tenant_order()` is 0048's body with `comparables` on its own
+line right after `listing_keyword_sets`: ahead of `job_runs`, `health_scans`, `listings` and
+`marketplace_accounts`; `photo_links` and `image_candidates` stay first.
+`purge_marketplace_account()` is 0047's body (0048 does not touch it) with one DELETE, counted as
+`comparables`, right after the keyword-set DELETE and before the fix events: every set of a doomed
+listing or read through the account (a reconnect moves the listings to the new account, not their
+older sets), ahead of the job, listing and account deletes. A competitor refresh job keeps
+`listing_id` NULL (its listing is its `entity_id`), so the live-lease check and the job DELETE
+also match `entity_type = 'competitor_refresh' AND entity_id = ANY (doomed)`: a running refresh of
+a doomed listing refuses the purge, and the account's refresh jobs go with it.
+
+**Rollback (redeploy the older image).** Nothing to do: the older image never names the table.
+
+**Downgrade (local and CI only).** Refuses (GRD01) before anything changes while a set exists;
+then, in the same transaction, runs the down files in reverse: drops the FKs, restores 0047's
+account purge and 0048's tenant purge bodies byte for byte and drops the table (its policies go
+with it).

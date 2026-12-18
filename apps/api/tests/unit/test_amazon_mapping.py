@@ -367,3 +367,87 @@ def test_amazon_launch_categories_never_wait_for_a_definition(category: str) -> 
     body = listing().model_copy(update={"category": category})
     sent = amazon_item(body, template=template(category))
     assert "CATEGORY_NOT_MAPPED" not in {e[1] for e in _codes(sent)}
+
+
+# ---- W3C-20: the three-state definition guard reads the registry's send state ----
+
+
+def _guarded_pants(monkeypatch: pytest.MonkeyPatch, send: str = "guarded") -> None:
+    """The shipped registry with PANTS set to `send` (no shipped type is `guarded`)."""
+    from types import MappingProxyType
+
+    from app.adapters.amazon import constants as c
+
+    monkeypatch.setattr(c, "SEND_STATES", MappingProxyType({**c.SEND_STATES, "PANTS": send}))
+
+
+def _not_mapped(errors: Any) -> bool:
+    return "CATEGORY_NOT_MAPPED" in {e.error_code.value for e in errors}
+
+
+def _send_paths(item: Any) -> dict[str, bool]:
+    """Each guard caller: local check, the create build, the update build, the dry run build."""
+    from app.adapters.amazon.mapping import build, check
+
+    return {
+        "check": _not_mapped(check(item)),
+        "create": _not_mapped(build(item)[1]),
+        "update": _not_mapped(
+            build(item, schema=False, require_identifier=False, definition_guard=True)[1]
+        ),
+        "dry_run": _not_mapped(build(item, schema=False, definition_guard=True, dry_run=True)[1]),
+    }
+
+
+def test_guarded_with_no_definition_refuses_every_path(monkeypatch: pytest.MonkeyPatch) -> None:
+    _guarded_pants(monkeypatch)
+    assert _send_paths(_bottom("jeans")) == dict.fromkeys(
+        ("check", "create", "update", "dry_run"), True
+    )
+
+
+def test_guarded_with_its_definition_goes_only_as_a_dry_run(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _guarded_pants(monkeypatch)
+    stored = _bottom("jeans", product_type_schema=_ptd("PANTS"))
+    assert _send_paths(stored) == {"check": True, "create": True, "update": True, "dry_run": False}
+    # another type's stored definition never lifts it, not even for the dry run
+    other = _bottom("jeans", product_type_schema=_ptd("SHIRT"))
+    assert all(_send_paths(other).values())
+
+
+def test_cleared_follows_its_stored_definition_on_every_path() -> None:
+    """Today's bottomwear (shipped `cleared`): refused with none, sent with its own."""
+    assert all(_send_paths(_bottom("jeans")).values())
+    stored = _bottom("jeans", product_type_schema=_ptd("PANTS"))
+    assert not any(_send_paths(stored).values())
+
+
+def test_guard_must_fail_an_unguarded_pants_is_never_refused(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _guarded_pants(monkeypatch, "unguarded")
+    assert not any(_send_paths(_bottom("jeans")).values())
+
+
+@pytest.mark.parametrize("category", ["ethnic_wear_kurta_sets", "tshirts", "home_decor_lamps"])
+def test_unguarded_types_pass_every_path_with_no_definition(category: str) -> None:
+    """Prod tshirts and kurta (and lamps) are unchanged: no stored definition is needed."""
+    body = listing().model_copy(update={"category": category})
+    item = amazon_item(body, template=template(category))
+    assert not any(_send_paths(item).values())
+
+
+def test_an_unknown_type_behaves_as_guarded() -> None:
+    import dataclasses
+
+    body = listing().model_copy(update={"category": "tshirts"})
+    item = amazon_item(body, template=template("tshirts"))
+    assert item.template is not None
+    unknown = dataclasses.replace(
+        item, template=dataclasses.replace(item.template, product_type="NOT_A_TYPE_X")
+    )
+    assert all(_send_paths(unknown).values())
+    stored = dataclasses.replace(unknown, product_type_schema=_ptd("NOT_A_TYPE_X"))
+    assert _send_paths(stored) == {"check": True, "create": True, "update": True, "dry_run": False}

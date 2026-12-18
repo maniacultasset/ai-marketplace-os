@@ -145,7 +145,7 @@ async def suggest_inputs(
 ) -> SuggestInputs:
     text = classify_text(product)
     images = classify_images(await uow.images.listing_set(product.id))
-    offers = await category_offers(uow, settings)
+    offers = await category_offers(uow, settings, tenant_id=product.tenant_id)
     hashes = [row.clean_content_hash for row in images if row.clean_content_hash is not None]
     digest = compute_digest(text, hashes, offer_digest_slugs(offers))
     return SuggestInputs(text=text, images=images, offers=offers, digest=digest)

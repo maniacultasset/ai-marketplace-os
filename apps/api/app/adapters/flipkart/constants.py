@@ -19,6 +19,8 @@ from decimal import Decimal
 from types import MappingProxyType
 from typing import Final
 
+from app.core.category_registry import Registry, registry, rows
+
 # C6: paths under FLIPKART_API_BASE (believed, DW1)
 CREATE_PATH: Final = "/listings/v3"  # POST, a batch of listings
 UPDATE_PATH: Final = "/listings/v3/update"  # POST, a batch, named attributes only
@@ -92,24 +94,28 @@ REQUIRED_FACTS: Final = ("mrp", "selling_price", "manufacturer", "country_of_ori
 # SI12 B7 (PLAN D7, CP-D1; client input 2026-11-08 D2): the other dictionary keys Flipkart needs
 # from the seller (key None: every category). Shown as "Needed", never sent in v1: the keys
 # below stay in FORBIDDEN_ATTRIBUTES (`hsn`, `package_*`).
-EXTRA_NEEDS: Final[Mapping[str | None, tuple[str, ...]]] = MappingProxyType(
-    {None: ("hsn_code", "package_dimensions", "package_weight")}
-)
+# W3C-07: a category's own needs are the registry rows' `extra_needs.flipkart` (none today).
+EVERY_CATEGORY_NEEDS: Final = ("hsn_code", "package_dimensions", "package_weight")
+
+
+def extra_needs(reg: Registry) -> dict[str | None, tuple[str, ...]]:
+    """`None`: every category; then each row with Flipkart needs of its own, in file order."""
+    return {None: EVERY_CATEGORY_NEEDS} | {
+        row.slug: row.extra_needs.flipkart for row in rows(reg) if row.extra_needs.flipkart
+    }
+
+
+EXTRA_NEEDS: Final[Mapping[str | None, tuple[str, ...]]] = MappingProxyType(extra_needs(registry()))
+
 
 # Client feedback 11 Nov (item 5): the plain name of each seeded Flipkart vertical, shown in the
 # category picker ("On Flipkart: Kurta"). A vertical missing here reads as words from its code.
-PRODUCT_TYPE_NAMES: Final[Mapping[str, str]] = MappingProxyType(
-    {
-        "kurta": "Kurta",
-        "t_shirt": "T-shirt",
-        "table_lamp": "Table lamp",
-        "jean": "Jeans",
-        "trouser": "Trousers",
-        "track_pant": "Track pants",
-        "short": "Shorts",
-        "skirt": "Skirt",
-    }
-)
+# W3C-07: the registry's `product_types.flipkart` names.
+def product_type_names(reg: Registry) -> dict[str, str]:
+    return {name: t.name for name, t in reg.product_types.flipkart.items()}
+
+
+PRODUCT_TYPE_NAMES: Final[Mapping[str, str]] = MappingProxyType(product_type_names(registry()))
 
 # Never sent in v1. Any payload key here is a bug (price travels only inside `price`).
 FORBIDDEN_ATTRIBUTES: Final = frozenset(

@@ -1,0 +1,442 @@
+"""v2-6 W3CA-26 (PLAN AC7; CODE-PLAN T22, T24, CD2): the competitor refresh's reads and the row
+it builds, on a scripted reader (no database, no network), plus the reader view itself.
+
+The full job through the real wrapper, the database and the fake marketplace is
+`tests/integration/test_competitor_refresh.py`."""
+
+from __future__ import annotations
+
+import asyncio
+import time
+import uuid
+from collections.abc import Sequence
+from datetime import UTC, datetime
+from typing import Any
+
+import pytest
+from app.adapters.base import (
+    AuthExpired,
+    CatalogItemNotFound,
+    MarketplaceUnavailable,
+    RateLimited,
+    marketplace_failure,
+)
+from app.adapters.capabilities import CapabilityMatrix
+from app.adapters.market import CatalogItemRead, MarketAmount, MarketRead, PriceRead
+from app.api.v1.schemas.competitors import ComparableSetOut
+from app.workers import market_data as job
+from app.workers.market_readers import (
+    AccountInactive,
+    AnchorMissing,
+    MarketReaderView,
+    ReadFailed,
+)
+from app.workers.registry import JobContext
+from mkos_schemas.codes import ErrorCode
+from mkos_schemas.enums import JobKind, Marketplace
+from mkos_schemas.marketplace_config import CapabilityRow
+
+ANCHOR = "B0ANCHOR01"
+NODE = "1968255031"
+INR = "INR"
+
+
+def matrix() -> CapabilityMatrix:
+    rows = {
+        c: CapabilityRow(capability=c, access="yes", status="api_validated")
+        for c in ("catalog_search", "read_offer")
+    }
+    return CapabilityMatrix(Marketplace.AMAZON, rows)
+
+
+def item(asin: str, rank: int | None = 1, *, ptype: str = "SHIRT", **over: Any) -> CatalogItemRead:
+    values: dict[str, Any] = {
+        "asin": asin,
+        "title": f"Shirt {asin}",
+        "brand": "Other",
+        "product_type": ptype,
+        "browse_node": NODE,
+        "sales_rank": rank,
+        **over,
+    }
+    return CatalogItemRead(**values)
+
+
+def asins(n: int, prefix: str = "B0COMP") -> list[str]:
+    return [f"{prefix}{i:04d}" for i in range(n)]
+
+
+def priced(*codes: str, amount: str = "499.00") -> dict[str, PriceRead]:
+    return {a: PriceRead(a, MarketAmount(amount, INR)) for a in codes}
+
+
+class Reader:
+    """A scripted `MarketReaderView`, recording each read in order."""
+
+    def __init__(
+        self,
+        *,
+        anchor: Any = None,
+        searches: list[Any] | None = None,
+        pricing: Any = None,
+    ) -> None:
+        self.anchor = anchor if anchor is not None else MarketRead(item(ANCHOR, 5))
+        self.searches = list(
+            searches or [MarketRead(tuple(item(a, i + 1) for i, a in enumerate(asins(12))))]
+        )
+        self.pricing = pricing
+        self.calls: list[tuple[str, Any]] = []
+
+    async def read_catalog_item(self, asin: str, *, capabilities: Any) -> Any:
+        self.calls.append(("catalog_item", asin))
+        if isinstance(self.anchor, BaseException):
+            raise self.anchor
+        return self.anchor
+
+    async def search_comparables(
+        self,
+        keywords: Sequence[str],
+        *,
+        capabilities: Any,
+        classification_id: str | None = None,
+        rank_node: str | None = None,
+    ) -> Any:
+        self.calls.append(("search", classification_id))
+        found = self.searches.pop(0) if len(self.searches) > 1 else self.searches[0]
+        if isinstance(found, BaseException):
+            raise found
+        return found
+
+    async def read_competitive_pricing(self, codes: Sequence[str], *, capabilities: Any) -> Any:
+        self.calls.append(("pricing", tuple(codes)))
+        script = self.pricing
+        if callable(script):
+            return await script(codes)
+        if isinstance(script, BaseException):
+            raise script
+        if script is not None:
+            return script
+        return MarketRead(priced(*codes))
+
+    async def aclose(self) -> None:
+        self.calls.append(("close", None))
+
+
+def plan(**over: Any) -> job.Plan:
+    values: dict[str, Any] = {
+        "listing_id": uuid.uuid4(),
+        "account_id": uuid.uuid4(),
+        "anchor_sku": "SKU-1",
+        "anchor_asin": ANCHOR,
+        "own_asins": (ANCHOR,),
+        "own_brand": "Acme",
+        "own_price": MarketAmount("450.00", INR),
+        "currency": INR,
+        "title": "Linen shirt for men",
+        "search_terms": ("linen", "shirt"),
+        "clusters": (),
+        "template_type": None,
+        "capabilities": matrix(),
+        **over,
+    }
+    return job.Plan(**values)
+
+
+def ctx() -> JobContext:
+    return JobContext(uuid.uuid4(), uuid.uuid4(), JobKind.BULK_IMPORT, "req", {})
+
+
+async def gather(reader: Reader, p: job.Plan | None = None, budget_s: float = 300.0) -> Any:
+    return await job._read(reader, p or plan(), time.monotonic() + budget_s)  # type: ignore[arg-type]
+
+
+def as_out(row: Any) -> ComparableSetOut:
+    """The stored row read back through the frozen API model (position recomputed)."""
+    return ComparableSetOut.model_validate(
+        {
+            "id": uuid.uuid4(),
+            "fetched_at": row.fetched_at,
+            "anchor_asin": row.anchor_asin,
+            "query": row.query,
+            "own": row.own,
+            "items": row.items,
+            "pricing": row.pricing,
+            "partial": row.partial,
+            "cannot_measure": row.cannot_measure,
+        }
+    )
+
+
+# ---- the reads ----
+
+
+async def test_full_refresh_reads_in_order_and_stores_10_items_ok() -> None:
+    reader = Reader()
+    found = await gather(reader)
+    kinds = [k for k, _ in reader.calls]
+    assert kinds == ["catalog_item", "search", "pricing"]
+    assert reader.calls[1] == ("search", NODE)  # the anchor's node narrows the first search
+    priced_codes = reader.calls[2][1]
+    assert priced_codes[0] == ANCHOR and len(priced_codes) == 11  # own + 10, one call
+    row = job._row(ctx(), plan(), found)
+    assert len(row.items) == 10 and row.pricing == "ok" and row.partial is False
+    assert [i["asin"] for i in row.items] == asins(10)  # best sales rank first
+    assert row.own is not None and row.own["asin"] == ANCHOR
+    assert row.own["price"] == {"amount": "450.00", "currency": "INR"}  # the seller's own price
+    assert row.cannot_measure == ["reviews", "ratings"]
+    out = as_out(row)
+    assert out.items[0].price is not None and out.items[0].price.amount == "499.00"
+
+
+async def test_fewer_than_10_after_the_node_search_runs_one_search_without_it() -> None:
+    few = MarketRead(tuple(item(a) for a in asins(4)))
+    more = MarketRead(tuple(item(a) for a in asins(12, "B0MORE")))
+    reader = Reader(searches=[few, more, more])
+    found = await gather(reader)
+    searches = [c for c in reader.calls if c[0] == "search"]
+    assert searches == [("search", NODE), ("search", None)]  # at most 2 searches
+    assert len(found.items) == 10
+
+
+async def test_no_node_means_one_search_only() -> None:
+    reader = Reader(
+        anchor=MarketRead(item(ANCHOR, browse_node=None)),
+        searches=[MarketRead(tuple(item(a) for a in asins(3)))],
+    )
+    await gather(reader)
+    assert [c for c in reader.calls if c[0] == "search"] == [("search", None)]
+
+
+async def test_draft_without_asin_reads_no_catalog_item_and_uses_the_template_type() -> None:
+    reader = Reader()
+    p = plan(anchor_asin=None, own_asins=(), template_type="SHIRT")
+    found = await gather(reader, p)
+    assert [k for k, _ in reader.calls] == ["search", "pricing"]
+    assert reader.calls[0] == ("search", None)
+    assert ANCHOR not in reader.calls[1][1] and len(reader.calls[1][1]) == 10
+    row = job._row(ctx(), p, found)
+    assert row.own is None and row.anchor_asin is None and len(row.items) == 10
+    assert row.query == ["linen", "shirt"]
+    # no stored own item, so no reader can place an own price: `price`, never a silent position
+    assert row.cannot_measure == ["reviews", "ratings", "price"]
+    assert as_out(row).own is None
+
+
+async def test_no_target_type_searches_nothing() -> None:
+    reader = Reader()
+    p = plan(anchor_asin=None, own_asins=(), template_type=None)
+    found = await gather(reader, p)
+    assert [k for k, _ in reader.calls] == []
+    row = job._row(ctx(), p, found)
+    assert row.items == [] and "product_type" in row.cannot_measure
+    assert "too_few_prices" in row.cannot_measure
+
+
+async def test_only_same_type_other_brand_items_are_kept() -> None:
+    mixed = (
+        item("B0COMP0001"),
+        item("B0COMP0002", ptype="KURTA"),
+        item("B0COMP0003", brand=" acme "),
+        item(ANCHOR),
+        item("B0COMP0004", title=None),
+    )
+    reader = Reader(searches=[MarketRead(mixed)])
+    found = await gather(reader)
+    assert [i.asin for i in found.items] == ["B0COMP0001"]
+
+
+async def test_pricing_role_missing_stores_no_position() -> None:
+    reader = Reader(pricing=MarketRead(reason="pricing_role_missing"))
+    found = await gather(reader)
+    row = job._row(ctx(), plan(), found)
+    assert row.pricing == "role_missing" and row.partial is False
+    assert "pricing_role_missing" in row.cannot_measure
+    assert "too_few_prices" not in row.cannot_measure  # no position is attempted
+    assert all("price" not in i for i in row.items)
+    assert as_out(row).price_position is None
+
+
+async def test_pricing_access_pending_is_partial_pricing_with_its_reason() -> None:
+    reader = Reader(pricing=MarketRead(reason="marketplace_access_pending"))
+    row = job._row(ctx(), plan(), await gather(reader))
+    assert row.pricing == "partial" and row.partial is False
+    assert "marketplace_access_pending" in row.cannot_measure
+
+
+async def test_failed_price_read_ends_partial() -> None:
+    reader = Reader(pricing=ReadFailed("RateLimited"))
+    row = job._row(ctx(), plan(), await gather(reader))
+    assert row.pricing == "partial" and row.partial is True
+    assert len(row.items) == 10 and all("price" not in i for i in row.items)
+    assert "too_few_prices" in row.cannot_measure
+
+
+async def test_prices_are_read_in_batches_of_at_most_price_batch(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(job, "PRICE_BATCH", 4)
+    reader = Reader()
+    found = await gather(reader)
+    calls = [c[1] for c in reader.calls if c[0] == "pricing"]
+    assert [len(c) for c in calls] == [4, 4, 3]
+    assert sum(calls, ()) == (ANCHOR, *asins(10))  # every ASIN once
+    assert len(found.prices) == 11
+
+
+def test_price_batch_is_amazons_cap() -> None:
+    from app.adapters.amazon import constants as c
+
+    assert job.PRICE_BATCH == c.COMPETITIVE_PRICE_MAX_ASINS == 20
+
+
+async def test_a_gone_anchor_stores_product_type_and_reads_nothing_more() -> None:
+    reader = Reader(anchor=AnchorMissing("CatalogItemNotFound"))
+    found = await gather(reader)
+    assert found is None and [k for k, _ in reader.calls] == ["catalog_item"]
+    row = job._row(ctx(), plan(), found)
+    assert row.items == [] and row.own is None and row.anchor_asin == ANCHOR
+    assert row.cannot_measure == ["reviews", "ratings", "product_type"]
+    as_out(row)
+
+
+async def test_a_failed_catalog_read_raises_for_the_retry() -> None:
+    reader = Reader(anchor=ReadFailed("MarketplaceUnavailable"))
+    with pytest.raises(ReadFailed):
+        await gather(reader)
+
+
+async def test_a_failed_search_raises_for_the_retry() -> None:
+    reader = Reader(searches=[ReadFailed("MarketplaceUnavailable")])
+    with pytest.raises(ReadFailed):
+        await gather(reader)
+
+
+async def test_gate_reasons_are_listed_and_nothing_is_called() -> None:
+    reader = Reader(
+        anchor=MarketRead(reason="marketplace_unsupported"),
+        searches=[MarketRead(reason="marketplace_unsupported")],
+        pricing=MarketRead(reason="marketplace_unsupported"),
+    )
+    p = plan(template_type="SHIRT")
+    row = job._row(ctx(), p, await gather(reader, p))
+    assert "marketplace_unsupported" in row.cannot_measure
+    assert row.items == [] and row.own is None
+
+
+async def test_catalog_role_refusal_is_stored_as_access_pending() -> None:
+    """W3 post-review fix 3: a seller without the catalog role gets a 403 on both catalog reads,
+    which the adapter answers as `marketplace_access_pending`: the set is stored with that reason
+    (no item, no anchor), never raised for a retry."""
+    reader = Reader(
+        anchor=MarketRead(reason="marketplace_access_pending"),
+        searches=[MarketRead(reason="marketplace_access_pending")],
+    )
+    p = plan(template_type="SHIRT")
+    row = job._row(ctx(), p, await gather(reader, p))
+    assert [k for k, _ in reader.calls] == ["catalog_item", "search"]  # nothing to price
+    assert row.cannot_measure.count("marketplace_access_pending") == 1
+    assert row.items == [] and row.own is None and row.partial is False
+
+
+async def test_a_hanging_price_read_ends_partial_inside_the_budget() -> None:
+    """Guard-must-fail: without the deadline this test hangs until pytest's timeout."""
+
+    async def hang(codes: Sequence[str]) -> Any:
+        await asyncio.sleep(3600)
+
+    reader = Reader(pricing=hang)
+    started = time.monotonic()
+    found = await gather(reader, budget_s=0.2)
+    assert time.monotonic() - started < 1.2
+    row = job._row(ctx(), plan(), found)
+    assert row.partial is True and row.pricing == "partial" and len(row.items) == 10
+
+
+async def test_a_read_past_the_budget_is_never_started() -> None:
+    reader = Reader()
+    found = await gather(reader, budget_s=-1.0)
+    assert reader.calls == [] and found.partial is True
+
+
+async def test_amounts_are_stored_exactly_as_given() -> None:
+    odd = {a: PriceRead(a, MarketAmount("1299.500000", INR)) for a in [ANCHOR, *asins(10)]}
+    reader = Reader(pricing=MarketRead(odd))
+    row = job._row(ctx(), plan(), await gather(reader))
+    assert {i["price"]["amount"] for i in row.items} == {"1299.500000"}
+
+
+async def test_a_foreign_currency_price_is_kept_and_named() -> None:
+    usd = {a: PriceRead(a, MarketAmount("9.99", "USD"), ("currency",)) for a in asins(10)}
+    reader = Reader(pricing=MarketRead(usd))
+    row = job._row(ctx(), plan(), await gather(reader))
+    assert row.items[0]["price"] == {"amount": "9.99", "currency": "USD"}
+    assert "currency" in row.items[0]["cannot_measure"]
+    assert {"currency", "too_few_prices"} <= set(row.cannot_measure)
+
+
+async def test_row_holds_no_seller_or_offer_id() -> None:
+    reader = Reader()
+    row = job._row(ctx(), plan(), await gather(reader))
+    text = repr((row.own, row.items, row.query))
+    assert "seller" not in text.lower() and "offer" not in text.lower()
+
+
+def test_result_holds_ids_and_counts_only() -> None:
+    from app.db.models.market import Comparable
+
+    row = Comparable(
+        id=uuid.uuid4(),
+        items=[{"asin": "B0COMP0001"}],
+        pricing="ok",
+        partial=False,
+        fetched_at=datetime.now(UTC),
+    )
+    assert set(job._result(row)) == {"op", "comparables_id", "items", "pricing", "partial"}
+
+
+# ---- the reader view (CODE-PLAN T22) ----
+
+
+def test_view_exposes_only_the_market_reads() -> None:
+    public = {n for n in dir(MarketReaderView) if not n.startswith("_")}
+    assert public == {
+        "read_catalog_item",
+        "search_comparables",
+        "read_competitive_pricing",
+        "aclose",
+    }
+    assert "__getattr__" not in vars(MarketReaderView)
+    assert MarketReaderView.__slots__ == ("__adapter",)
+
+
+def _fail(cls: type[Exception]) -> Exception:
+    return cls(marketplace_failure("amazon", ErrorCode.MARKETPLACE_UNAVAILABLE, "x"))
+
+
+@pytest.mark.parametrize(
+    ("raised", "signal"),
+    [
+        (_fail(AuthExpired), AccountInactive),
+        (_fail(CatalogItemNotFound), AnchorMissing),
+        (_fail(MarketplaceUnavailable), ReadFailed),
+        (_fail(RateLimited), ReadFailed),
+    ],
+)
+async def test_view_maps_adapter_errors_to_signals(raised: Exception, signal: type) -> None:
+    class Adapter:
+        async def read_catalog_item(self, *_a: Any, **_k: Any) -> Any:
+            raise raised
+
+        async def search_comparables(self, *_a: Any, **_k: Any) -> Any:
+            raise raised
+
+        async def read_competitive_pricing(self, *_a: Any, **_k: Any) -> Any:
+            raise raised
+
+    view = MarketReaderView(Adapter())  # type: ignore[arg-type]
+    with pytest.raises(signal):
+        await view.read_catalog_item(ANCHOR, capabilities=matrix())
+    with pytest.raises(signal):
+        await view.search_comparables(["linen"], capabilities=matrix())
+    with pytest.raises(signal):
+        await view.read_competitive_pricing([ANCHOR], capabilities=matrix())

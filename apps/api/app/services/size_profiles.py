@@ -5,6 +5,9 @@ letters or `waist` inches), the sizes offered in that order, and the size chart 
 seller fills, in display order. A category without a profile (lamps, an unknown or no category)
 has no size step: `profile_for` answers None. Tops and kurta sets keep the web form's old
 defaults (XS-3XL; chest, waist, hip, length), so they read exactly as before.
+
+W3C-06: a category's registry row names its profile key (`size_profile`, null for lamps), so a
+new row can reuse an existing profile; a slug with no registry row keeps the lookup by slug.
 """
 
 from __future__ import annotations
@@ -14,6 +17,9 @@ from dataclasses import dataclass
 from functools import lru_cache
 from pathlib import Path
 from typing import Any, Final, Literal
+
+from app.core.category_registry import Registry, registry
+from app.core.category_registry import row as registry_row
 
 __all__ = ["DATA_PATH", "MEASURES", "SizeProfile", "load", "parse", "profile_for"]
 
@@ -53,6 +59,11 @@ def load() -> dict[str, SizeProfile]:
     return parse(json.loads(DATA_PATH.read_text(encoding="utf-8")))
 
 
-def profile_for(category: str | None) -> SizeProfile | None:
+def profile_for(category: str | None, reg: Registry | None = None) -> SizeProfile | None:
     """The category's size profile, or None when it has no size step."""
-    return load().get(category) if category else None
+    if not category:
+        return None
+    found = registry_row(registry() if reg is None else reg, category)
+    if found is None:
+        return load().get(category)
+    return None if found.size_profile is None else load().get(found.size_profile)

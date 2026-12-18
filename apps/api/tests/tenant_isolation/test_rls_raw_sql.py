@@ -68,6 +68,8 @@ TENANT_COLUMN: dict[str, str] = {
     "fix_events": "tenant_id",  # 0046 (V2 v1.1)
     "batch_items": "tenant_id",  # 0046 (V2 v1.1)
     "listing_keyword_sets": "tenant_id",  # 0047 (V2 Week 2)
+    "category_requests": "tenant_id",  # 0048 (V2 Week 3)
+    "comparables": "tenant_id",  # 0050 (V2 Week 3)
     "tenant_memberships": "tenant_id",
     "tenants": "id",
     "validation_runs": "tenant_id",

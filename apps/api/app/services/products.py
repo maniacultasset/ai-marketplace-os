@@ -51,6 +51,7 @@ from app.repositories.variants import ColourwayRow
 from app.services import category_suggest, image_views, photo_views, product_identifier
 from app.services import photo_links as sheet_photos
 from app.services.budget import admit
+from app.services.category_gate import refuse_hidden
 from app.services.category_honesty import LOOKS_LIKE_GROUPS as CATEGORY_GROUP_NAMES
 from app.services.field_sources import FieldSource, field_sources
 from app.services.hsn_suggest import HsnSuggestion, suggest_hsn
@@ -904,6 +905,8 @@ async def _create_product(principal: Principal, cmd: NewProduct) -> ProductView:
         raise NotFoundError("images[0]")
     check_price_le_mrp(cmd.selling_price, cmd.mrp)
     check_package(cmd.category, cmd.package_dims, cmd.package_weight_g)
+    # W3C-24: a category hidden from this tenant (NEW_CATEGORIES_ENABLED) never lands
+    refuse_hidden(cmd.category, get_settings(), tenant_id=principal.tenant_id)
     if cmd.item_dims is not None and ITEM_DIMS_KEY in cmd.attributes:
         raise InputError(ErrorCode.VALIDATION_FAILED, "item")
     if bool(cmd.image_uploads) != (cmd.id is not None):

@@ -41,6 +41,15 @@ raw marketplace code and text (`ErrorItem.raw_code`, `message`).
   mapping and schema check, then the marketplace's dry run where it has one) and
   `normalise_error(raw)` (the contract's `NormalisedError`; the default maps nothing, so every
   issue is `unknown` for staff; Amazon, Flipkart and the fake map through their error map).
+- v2-6 W3CA-20: three market reads, each a concrete GET-only method taking the marketplace's
+  `capabilities` matrix (required, as `validate`) and answering a neutral `MarketRead`:
+  `read_catalog_item(asin)` and `search_comparables(keywords)` need the `catalog_search` cell,
+  `read_competitive_pricing(asins)` the `read_offer` cell. `market_gate(marketplace,
+  capabilities, capability)` (the method form `self.market_gate(capabilities, capability)`)
+  decides before any call: a matrix of another marketplace or an unusable cell answers
+  `marketplace_access_pending` (access `role_pending`) or `marketplace_unsupported`. The default
+  (Flipkart, the fake, any staged marketplace) reads nothing and answers that gate's reason, or
+  `marketplace_unsupported` when the cell says usable but the adapter has no such read.
 """
 
 from __future__ import annotations
@@ -60,17 +69,19 @@ from typing import Any, Final, Literal, Protocol, get_args, runtime_checkable
 from uuid import UUID
 
 from mkos_schemas.codes import ERROR_CODE_META, ErrorCode
-from mkos_schemas.enums import ErrorClass, ErrorSource, ImageSlot, Marketplace, RetryClass, Severity
+from mkos_schemas.enums import ErrorClass, ImageSlot, Marketplace, RetryClass, Severity
 from mkos_schemas.errors import ErrorItem, ErrorReport
 from mkos_schemas.health import FixCheck, FixCheckOutcome
 from mkos_schemas.jobs import CategoryTemplate
 from mkos_schemas.listing import CanonicalListing
-from mkos_schemas.marketplace_config import NormalisedError
+from mkos_schemas.marketplace_config import Capability, NormalisedError
 from mkos_schemas.paths import is_valid_field_path
 from mkos_schemas.publish import ItemResult, ListingResult
 from pydantic import SecretStr
 
 from app.adapters.capabilities import CapabilityMatrix, CapabilitySource, read_capabilities
+from app.adapters.error_map import adapter_source
+from app.adapters.market import CatalogItemRead, MarketRead, MarketReadReason, PriceRead
 from app.adapters.snapshots import (
     CatalogExport,
     ExportStatus,
@@ -420,6 +431,13 @@ class MarketplaceUnavailable(AdapterError):  # noqa: N818 - the plan's name (S20
     """Definitive: nothing was sent or nothing was applied (connect error, a failed GET)."""
 
 
+class CatalogItemNotFound(MarketplaceUnavailable):
+    """v2-6 W3CA-26: the marketplace answered that the catalog item does not exist (Amazon's 404
+    on getCatalogItem). Still a `MarketplaceUnavailable`, so every older caller is unchanged; the
+    competitor refresh tells it from an outage and stores a set that says the anchor is gone
+    instead of retrying."""
+
+
 class MarketplaceDisabled(AdapterError):  # noqa: N818 - the plan's name (S22 C4)
     """The marketplace is switched off here (`FLIPKART_ENABLED=false`): nothing was unsealed or
     sent. The report is the 501 NOT_IMPLEMENTED refusal (source `system`)."""
@@ -480,7 +498,8 @@ def throttle_wait(backoff: float, retry_after: str | None, *, waited: float) -> 
 def marketplace_failure(
     marketplace: Marketplace | str, code: ErrorCode, message: str
 ) -> ErrorReport:
-    """A whole-call failure as the one ErrorReport, from `<marketplace>_adapter` (invariant 8):
+    """A whole-call failure as the one ErrorReport, from `<marketplace>_adapter` (invariant 8;
+    `system` for a staged marketplace, MKT-04):
     one `listing` item with the code's class and retry class (S22: the limiter and the Flipkart
     client; the Amazon client keeps its own identical `failure`)."""
     market = Marketplace(marketplace)
@@ -490,7 +509,7 @@ def marketplace_failure(
         field="listing",
         error_code=code,
         message=message,
-        source=ErrorSource(f"{market.value}_adapter"),
+        source=adapter_source(market),
         retryable=retryable,
         marketplace=market,
         error_class=meta.error_class,
@@ -1179,3 +1198,62 @@ class MarketplaceAdapter(ABC):
         """One raw issue in the common shape (DOC 2.14). Default: this adapter maps no code, so
         every issue is `unknown` for staff."""
         return unknown_error(self.marketplace, raw)
+
+    # ---- v2-6 W3CA-20: the market reads (GET only), gated by the capability matrix ----
+
+    def market_gate(
+        self, capabilities: CapabilityMatrix, capability: Capability
+    ) -> MarketReadReason | None:
+        """None when this marketplace's matrix makes `capability` usable, else the reason."""
+        return market_gate(self.marketplace, capabilities, capability)
+
+    async def read_catalog_item(
+        self, asin: str, *, capabilities: CapabilityMatrix
+    ) -> MarketRead[CatalogItemRead]:
+        """One catalog item by its marketplace id. Default: no catalog read."""
+        return MarketRead(
+            reason=self.market_gate(capabilities, "catalog_search") or MARKET_UNSUPPORTED
+        )
+
+    async def search_comparables(
+        self,
+        keywords: Sequence[str],
+        *,
+        capabilities: CapabilityMatrix,
+        classification_id: str | None = None,
+        rank_node: str | None = None,
+    ) -> MarketRead[tuple[CatalogItemRead, ...]]:
+        """One bounded page of catalog items for `keywords`. Default: no catalog search."""
+        return MarketRead(
+            reason=self.market_gate(capabilities, "catalog_search") or MARKET_UNSUPPORTED
+        )
+
+    async def read_competitive_pricing(
+        self, asins: Sequence[str], *, capabilities: CapabilityMatrix
+    ) -> MarketRead[dict[str, PriceRead]]:
+        """Each item's competitive price, exactly as given. Default: no price read."""
+        return MarketRead(reason=self.market_gate(capabilities, "read_offer") or MARKET_UNSUPPORTED)
+
+
+MARKET_UNSUPPORTED: Final[MarketReadReason] = "marketplace_unsupported"
+MARKET_ACCESS_PENDING: Final[MarketReadReason] = "marketplace_access_pending"
+PRICING_ROLE_MISSING: Final[MarketReadReason] = "pricing_role_missing"
+
+
+def market_gate(
+    marketplace: Marketplace, capabilities: CapabilityMatrix, capability: Capability
+) -> MarketReadReason | None:
+    """W3CA-20: None when `capabilities` is `marketplace`'s matrix and `capability` is usable;
+    `marketplace_access_pending` when its access is `role_pending`; else
+    `marketplace_unsupported` (fail closed: another marketplace's matrix, no cell, access `no`,
+    status `unsupported`). The same split as `capabilities.unsupported_reason`."""
+    if capabilities.marketplace is not marketplace:
+        return MARKET_UNSUPPORTED
+    if capabilities.usable(capability):
+        return None
+    row = capabilities.rows.get(capability)
+    return (
+        MARKET_ACCESS_PENDING
+        if row is not None and row.access == "role_pending"
+        else MARKET_UNSUPPORTED
+    )

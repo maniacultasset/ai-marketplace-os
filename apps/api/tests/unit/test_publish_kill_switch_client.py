@@ -2,7 +2,9 @@
 (PUT, PATCH and the VALIDATION_PREVIEW dry run) is refused before the limiter, the token or the
 network, so the fake marketplace sees zero requests; every read still goes out. v2-1 T5: the
 only POST that passes is the exact createReport triple of `POST_READ_ROUTES`, its body pinned to
-the merchant listings report whether the switch is on or off."""
+the merchant listings report whether the switch is on or off. v2-6 W3CA-22: the competitor reads
+(getCatalogItem, getCompetitivePricing) are GETs that reach the fake while publishing is paused,
+the allow-list is still createReport alone, and no competitive-summary or fees POST exists."""
 
 from __future__ import annotations
 
@@ -135,7 +137,12 @@ OP_TABLE = {
     "report_get": ("get_report", "read"),
     "report_document_get": ("get_report_document", "read"),
     "catalog_keyword_search": ("search_catalog_keywords", "read"),
+    "catalog_item_get": ("get_catalog_item", "read"),  # v2-6 W3CA-16
+    "pricing_competitive_get": ("get_competitive_pricing", "read"),  # v2-6 W3CA-16
 }
+# An op whose client method has not landed yet (the classification test goes red as soon as a
+# method exists while its op is still listed here). W3CA-17 added the two competitor reads.
+CLIENT_PENDING: frozenset[str] = frozenset()
 
 
 def _templates() -> list[str]:
@@ -152,6 +159,8 @@ def _templates() -> list[str]:
         cl.REPORT_PATH_TEMPLATE,
         cl.DOCUMENT_PATH_TEMPLATE,
         c.LISTINGS_SEARCH_PATH,
+        c.CATALOG_ITEM_PATH,
+        c.COMPETITIVE_PRICE_PATH,
     ]
 
 
@@ -184,6 +193,10 @@ def test_every_operation_is_classified() -> None:
 
     assert set(OP_TABLE) == set(c.OPERATIONS)
     for op, (method, _) in OP_TABLE.items():
+        if op in CLIENT_PENDING:
+            assert getattr(SpApiClient, method, None) is None, f"{op}: drop it from CLIENT_PENDING"
+            assert OP_TABLE[op][1] == "read", op
+            continue
         assert callable(getattr(SpApiClient, method, None)), op
     posts = {op for op, _, _ in c.POST_READ_ROUTES}
     assert posts <= {op for op, (_, kind) in OP_TABLE.items() if kind == "read"}
@@ -358,3 +371,85 @@ def test_property_only_get_or_the_exact_triple_passes(
     path = raw if raw is not None else _concrete(template)
     exact = (op, method, template) == ALLOWED and not write and path == ALLOWED[2]
     assert is_allowed_read(route) is (method == "GET" or exact)
+
+
+# ---- v2-6 W3CA-22: the competitor reads are GETs and pass while publishing is paused ----
+
+ASIN = "B0ABCDEF12"
+
+
+async def test_competitor_reads_reach_the_fake_while_paused(paused: None) -> None:
+    from app.core.config import get_settings
+    from app.core.flags import publish_enabled
+    from mkos_schemas.enums import Marketplace
+
+    assert publish_enabled(Marketplace.AMAZON, get_settings()) is False
+    app = build_fake()
+    client = spapi_client(app)
+    item = await client.get_catalog_item(ASIN)
+    priced = await client.get_competitive_pricing([ASIN, "B0ZZZZZZ99"])
+    assert item.status == 404 and priced.status == 200  # answered: nothing was refused
+    assert [(c["method"], c["path"]) for c in app.state.fake.calls] == [
+        ("GET", f"/catalog/2022-04-01/items/{ASIN}"),
+        ("GET", "/products/pricing/v0/competitivePrice"),
+    ]
+    assert client._limiter.calls == ["catalog_item_get", "pricing_competitive_get"]
+    assert _writes(app) == []
+    await client.aclose()
+
+
+async def test_competitor_routes_are_built_as_gets(paused: None) -> None:
+    """Each competitor read builds one GET with no body and `write=False`, the only kind the
+    switch lets through without an allow-list entry."""
+    from app.adapters.amazon import constants as c
+
+    client = spapi_client(build_fake())
+    seen: list[Any] = []
+
+    async def capture(route: Any, body: Any) -> Any:
+        seen.append((route, body))
+        raise RuntimeError("stop")
+
+    client._call = capture
+    for call in (client.get_catalog_item(ASIN), client.get_competitive_pricing([ASIN])):
+        with pytest.raises(RuntimeError):
+            await call
+    (item, _), (price, _) = seen
+    assert [(r.operation, r.method, r.path_template, r.write) for r in (item, price)] == [
+        ("catalog_item_get", "GET", c.CATALOG_ITEM_PATH, False),
+        ("pricing_competitive_get", "GET", c.COMPETITIVE_PRICE_PATH, False),
+    ]
+    assert all(body is None for _, body in seen)
+
+
+@pytest.mark.parametrize("method", ["POST", "PUT", "PATCH", "DELETE"])
+@pytest.mark.parametrize("op", ["catalog_item_get", "pricing_competitive_get"])
+async def test_competitor_ops_as_non_gets_are_refused(paused: None, method: str, op: str) -> None:
+    from app.adapters.amazon import constants as c
+
+    app = build_fake()
+    client = spapi_client(app)
+    for template in (c.CATALOG_ITEM_PATH, c.COMPETITIVE_PRICE_PATH):
+        for write in (True, False):
+            with pytest.raises(PublishingPaused):
+                await client._call(_route(op, method, template, write=write), None)
+    assert app.state.fake.calls == [] and client._limiter.calls == []
+    assert client.used_secrets() == []
+    await client.aclose()
+
+
+def test_no_competitive_summary_or_fees_post_exists() -> None:
+    """Week 3 is GET reads only: getCompetitiveSummary and the fees estimate are POSTs that need
+    their own owner OK (breakdown Q4), so neither an op, a path, a client method nor an
+    allow-list entry exists for them."""
+    from app.adapters.amazon import client as cl
+    from app.adapters.amazon import constants as c
+
+    assert frozenset({ALLOWED}) == c.POST_READ_ROUTES
+    for name in ("pricing_competitive_summary", "fees_estimate_sku"):
+        assert name not in c.OPERATIONS and name not in c.RATES
+    for method in ("get_competitive_summary", "estimate_fees_for_sku", "get_item_offers_batch"):
+        assert not hasattr(cl.SpApiClient, method), method
+    values = [v for v in vars(c).values() if isinstance(v, str)]
+    assert not any("competitiveSummary" in v or "feesEstimate" in v for v in values)
+    assert not hasattr(c, "SUMMARY_INCLUDED_DATA")

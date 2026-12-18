@@ -1,0 +1,190 @@
+{
+  "version": 1,
+  "source": "docs/v2/launch-matrix.json",
+  "as_of": "2026-12-09",
+  "marketplaces": [
+    "amazon",
+    "flipkart",
+    "myntra",
+    "meesho",
+    "nykaa"
+  ],
+  "categories": [
+    {
+      "id": "tshirts",
+      "availability": "draft",
+      "support": {
+        "amazon": "api_validated",
+        "flipkart": "unsupported",
+        "myntra": "unsupported",
+        "meesho": "unsupported",
+        "nykaa": "unsupported"
+      }
+    },
+    {
+      "id": "ethnic_wear_kurta_sets",
+      "availability": "draft",
+      "support": {
+        "amazon": "api_validated",
+        "flipkart": "unsupported",
+        "myntra": "unsupported",
+        "meesho": "unsupported",
+        "nykaa": "unsupported"
+      }
+    },
+    {
+      "id": "jeans",
+      "availability": "draft",
+      "support": {
+        "amazon": "unknown",
+        "flipkart": "unsupported",
+        "myntra": "unsupported",
+        "meesho": "unsupported",
+        "nykaa": "unsupported"
+      }
+    },
+    {
+      "id": "trousers",
+      "availability": "draft",
+      "support": {
+        "amazon": "unknown",
+        "flipkart": "unsupported",
+        "myntra": "unsupported",
+        "meesho": "unsupported",
+        "nykaa": "unsupported"
+      }
+    },
+    {
+      "id": "track_pants",
+      "availability": "draft",
+      "support": {
+        "amazon": "unknown",
+        "flipkart": "unsupported",
+        "myntra": "unsupported",
+        "meesho": "unsupported",
+        "nykaa": "unsupported"
+      }
+    },
+    {
+      "id": "shorts",
+      "availability": "draft",
+      "support": {
+        "amazon": "unknown",
+        "flipkart": "unsupported",
+        "myntra": "unsupported",
+        "meesho": "unsupported",
+        "nykaa": "unsupported"
+      }
+    },
+    {
+      "id": "skirts",
+      "availability": "draft",
+      "support": {
+        "amazon": "unknown",
+        "flipkart": "unsupported",
+        "myntra": "unsupported",
+        "meesho": "unsupported",
+        "nykaa": "unsupported"
+      }
+    },
+    {
+      "id": "shirts",
+      "availability": "not_available",
+      "support": {
+        "amazon": "unsupported",
+        "flipkart": "unsupported",
+        "myntra": "unsupported",
+        "meesho": "unsupported",
+        "nykaa": "unsupported"
+      }
+    },
+    {
+      "id": "tops",
+      "availability": "not_available",
+      "support": {
+        "amazon": "unsupported",
+        "flipkart": "unsupported",
+        "myntra": "unsupported",
+        "meesho": "unsupported",
+        "nykaa": "unsupported"
+      }
+    },
+    {
+      "id": "kurtis",
+      "availability": "not_available",
+      "support": {
+        "amazon": "unsupported",
+        "flipkart": "unsupported",
+        "myntra": "unsupported",
+        "meesho": "unsupported",
+        "nykaa": "unsupported"
+      }
+    },
+    {
+      "id": "dresses",
+      "availability": "not_available",
+      "support": {
+        "amazon": "unsupported",
+        "flipkart": "unsupported",
+        "myntra": "unsupported",
+        "meesho": "unsupported",
+        "nykaa": "unsupported"
+      }
+    },
+    {
+      "id": "sarees",
+      "availability": "not_available",
+      "support": {
+        "amazon": "unsupported",
+        "flipkart": "unsupported",
+        "myntra": "unsupported",
+        "meesho": "unsupported",
+        "nykaa": "unsupported"
+      }
+    },
+    {
+      "id": "sweatshirts",
+      "availability": "not_available",
+      "support": {
+        "amazon": "unsupported",
+        "flipkart": "unsupported",
+        "myntra": "unsupported",
+        "meesho": "unsupported",
+        "nykaa": "unsupported"
+      }
+    },
+    {
+      "id": "leggings",
+      "availability": "not_available",
+      "support": {
+        "amazon": "unsupported",
+        "flipkart": "unsupported",
+        "myntra": "unsupported",
+        "meesho": "unsupported",
+        "nykaa": "unsupported"
+      }
+    },
+    {
+      "id": "unnamed_1",
+      "availability": "unknown",
+      "support": {
+        "amazon": "unknown",
+        "flipkart": "unknown",
+        "myntra": "unknown",
+        "meesho": "unknown",
+        "nykaa": "unknown"
+      }
+    },
+    {
+      "id": "unnamed_2",
+      "availability": "unknown",
+      "support": {
+        "amazon": "unknown",
+        "flipkart": "unknown",
+        "myntra": "unknown",
+        "meesho": "unknown",
+        "nykaa": "unknown"
+      }
+    }
+  ]
+}

@@ -110,7 +110,9 @@ async def test_photo_views_add_the_size_chart_need(
 
     monkeypatch.setattr(photo_views, "enabled", lambda: on)
     monkeypatch.setattr(requirements, "get_settings", lambda: None)
-    monkeypatch.setattr(requirements, "category_enabled", lambda slug, settings: True)
+    monkeypatch.setattr(
+        requirements, "category_enabled", lambda slug, settings, tenant_id=None: True
+    )
     kurta = await requirements.requirements(_Uow(), "ethnic_wear_kurta_sets")  # type: ignore[arg-type]
     lamps = await requirements.requirements(_Uow(), "home_decor_lamps")  # type: ignore[arg-type]
     assert ("size_measurements" in kurta.amazon) is on

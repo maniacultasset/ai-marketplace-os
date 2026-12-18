@@ -39,6 +39,55 @@
   {% endfor %}
   </tbody>
 </table>
+<h3>Spend on {{ day.isoformat() }} (UTC) per feature</h3>
+<table class="table table-vcenter card-table" data-ops="by-feature">
+  <thead><tr><th>Feature</th><th>USD</th><th>Runs</th></tr></thead>
+  <tbody>
+  {% for row in by_feature %}
+    <tr><td>{{ row.key }}</td><td>{{ row.cost_usd }}</td><td>{{ row.runs }}</td></tr>
+  {% endfor %}
+  </tbody>
+</table>
+<h3>Spend on {{ day.isoformat() }} (UTC) per marketplace</h3>
+<table class="table table-vcenter card-table" data-ops="by-marketplace">
+  <thead><tr><th>Marketplace</th><th>USD</th><th>Runs</th></tr></thead>
+  <tbody>
+  {% for row in by_marketplace %}
+    <tr><td>{{ row.key }}</td><td>{{ row.cost_usd }}</td><td>{{ row.runs }}</td></tr>
+  {% endfor %}
+  </tbody>
+</table>
+<h3>Spend on {{ day.isoformat() }} (UTC) per brand</h3>
+<table class="table table-vcenter card-table" data-ops="by-brand">
+  <thead><tr><th>Tenant id</th><th>Slug</th><th>USD</th><th>Runs</th></tr></thead>
+  <tbody>
+  {% for row in by_brand %}
+    <tr><td>{{ row.tenant_id }}</td><td>{{ row.slug }}</td><td>{{ row.cost_usd }}</td><td>{{ row.runs }}</td></tr>
+  {% endfor %}
+  </tbody>
+</table>
+<h3>Cost per listing-health scan on {{ day.isoformat() }} (UTC)</h3>
+{% if scans is none %}
+<p class="text-muted" data-ops="scan-cost-expired">Scan costs are not kept past {{ scan_days }} days.</p>
+{% else %}
+{% macro scan_row(row, label) %}
+<tr><td>{{ label }}</td><td>{{ row.scans }}</td><td>{{ row.reused }}</td><td>{{ row.failed }}</td><td>{{ row.spend_usd }}</td><td>{{ row.per_scan_usd if row.per_scan_usd is not none else "-" }}</td><td>{{ row.per_engine_scan_usd if row.per_engine_scan_usd is not none else "-" }}</td></tr>
+{% endmacro %}
+<table class="table table-vcenter card-table" data-ops="scan-cost">
+  <thead><tr><th>Reason</th><th>Scans</th><th>Reused</th><th>Failed</th><th>USD</th><th>Per scan USD</th><th>Per engine scan USD</th></tr></thead>
+  <tbody>
+  {% for row in scans.rows %}{{ scan_row(row, row.reason) }}{% endfor %}
+  {{ scan_row(scans.total, "total") }}
+  </tbody>
+</table>
+<p class="text-muted">The creation gate is billed inside the listing generation, so it is not in the total.</p>
+<table class="table table-vcenter card-table" data-ops="scan-cost-gate">
+  <thead><tr><th>Reason</th><th>Scans</th><th>Reused</th><th>Failed</th><th>USD</th><th>Per scan USD</th><th>Per engine scan USD</th></tr></thead>
+  <tbody>
+  {% if scans.gate is not none %}{{ scan_row(scans.gate, "creation_gate") }}{% else %}<tr><td>creation_gate</td><td colspan="6">-</td></tr>{% endif %}
+  </tbody>
+</table>
+{% endif %}
 <h3>Top listings by cost (30 days)</h3>
 <table class="table table-vcenter card-table" data-ops="top-listings">
   <thead><tr><th>Listing</th><th>Tenant</th><th>USD</th><th>Runs</th></tr></thead>

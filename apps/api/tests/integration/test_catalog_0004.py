@@ -105,6 +105,7 @@ def test_catalog_definer_search_path(db: Conn) -> None:
         "app_reply_signup_info(bytea,text)",  # 0033 (client item 2)
         "app_set_signup_status_handle(uuid,bytea)",  # 0030 (ADR-0019 amendment)
         "app_unlink_google_sub(uuid)",  # 0012
+        "category_request_counts(timestamp with time zone)",  # 0048 (v2-7 B7)
         "expire_trials()",
         "extend_tenant_trial(uuid,integer,text,text)",  # 0017 (ADR-0029)
         "set_tenant_lifecycle(uuid,text,text)",

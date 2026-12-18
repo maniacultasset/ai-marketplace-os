@@ -93,6 +93,8 @@ GATED: frozenset[str] = frozenset(
         # Week 2 keywords (v2-6): KEYWORDS_ENABLED and the health switch
         "keywords_listing_get",
         "keywords_listing_apply",
+        # W3C-38 category requests (v2-7 P4): CATEGORY_REQUESTS_ENABLED alone
+        "catalog_category_requests_create",
     }
 )
 READS_NO_501: frozenset[str] = frozenset({"tenants_me", "tenants_me_update"})

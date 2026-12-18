@@ -140,6 +140,10 @@ def surface(
     monkeypatch.setenv("CATALOG_IMPORT_ENABLED", "on")
     # the Listing Health fixes are on too, so the fix requests reach the engine lookup
     monkeypatch.setenv("LISTING_HEALTH_FIXES_ENABLED", "on")
+    # W3 SPEND-06: the AI spend view is on too, so its read answers instead of the switched-off 501
+    monkeypatch.setenv("AI_SPEND_VIEW_ENABLED", "on")
+    # W3C-38: category requests are on too, so the create answers instead of the 501
+    monkeypatch.setenv("CATEGORY_REQUESTS_ENABLED", "on")
     monkeypatch.chdir(tmp_path)
     get_settings.cache_clear()
     get_sessionmaker.cache_clear()

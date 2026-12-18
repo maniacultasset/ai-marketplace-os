@@ -137,7 +137,7 @@ async def _read(ctx: JobContext) -> tuple[list[CategoryOffer], datetime]:
     from app.core.config import get_settings
 
     async with tenant_uow(ctx.tenant_id) as uow:
-        offers = await category_offers(uow, get_settings())
+        offers = await category_offers(uow, get_settings(), tenant_id=ctx.tenant_id)
         job = await uow.job_runs.get_by_id(ctx.job_run_id)
     return offers, (job.started_at if job else None) or datetime.now(UTC)
 

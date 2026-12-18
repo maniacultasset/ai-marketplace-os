@@ -157,6 +157,8 @@ Q7: dict[str, str] = {
     "batches_failed_items_csv": "tenant:read",  # Week 1 item 5
     "batches_retry_failed": "listing:generate",  # Week 1 item 5: it sends paid generations
     "keywords_listing_get": "tenant:read",  # v2-6
+    "analytics_ai_spend": "analytics:read",  # W3 SPEND-06: every role reads its own brand (Q27)
+    "catalog_category_requests_create": "product:import",  # W3C-38: who adds products
     "keywords_listing_apply": "listing:edit",  # v2-6
     "members_list": "team:manage",
     "members_patch": "team:manage",

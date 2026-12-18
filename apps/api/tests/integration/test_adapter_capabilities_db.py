@@ -81,3 +81,34 @@ async def test_snapshot_scan_inputs_gate_what_the_matrix_cannot_measure(jobs_db:
         assert found[check_id].result == "no_data", check_id
         assert found[check_id].evidence[0].text.startswith("Not measured: Flipkart"), check_id
     assert "C02" not in got.finding_set.items
+
+
+@pytest.mark.parametrize(
+    ("marketplace", "why"),
+    [
+        ("flipkart", "the access is still pending"),
+        ("myntra", "it is not supported yet"),
+        ("meesho", "it is not supported yet"),
+        ("nykaa", "it is not supported yet"),
+    ],
+)
+async def test_market_read_cells_are_not_measured_from_the_database(
+    jobs_db: JobWorld, marketplace: str, why: str
+) -> None:
+    """MKT-09: the seeded `read_offer` and `catalog_search` cells of Flipkart and the staged
+    marketplaces, read back through the repository, are not usable and give the "Not measured"
+    reason (tests only, no behaviour change)."""
+    from app.adapters.capabilities import read_capabilities, unsupported_reason
+
+    seed_capabilities(jobs_db.conn, marketplace)
+    async with tenant_uow(jobs_db.tenant("acme")) as uow:
+        matrix = await read_capabilities(CapabilityRepository(uow.session), marketplace)
+    name = marketplace.capitalize()
+    for capability, label in (
+        ("read_offer", "reading the price and offer"),
+        ("catalog_search", "catalog search"),
+    ):
+        assert not matrix.usable(capability)  # type: ignore[arg-type]
+        assert unsupported_reason(matrix, capability) == (  # type: ignore[arg-type]
+            f"Not measured: {name} {label} is not available ({why})"
+        )

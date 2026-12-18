@@ -26,12 +26,15 @@ from decimal import ROUND_HALF_UP, Decimal
 from types import MappingProxyType
 from typing import Final
 
+from app.core.category_registry import Registry, registry, rows
+
 __all__ = [
     "DEFAULT_RANGE",
     "RANGES",
     "PackageRange",
     "package_errors",
     "package_warnings",
+    "ranges",
 ]
 
 
@@ -54,18 +57,16 @@ _APPAREL: Final = PackageRange(
 )
 _LAMPS: Final = PackageRange(Decimal(1), Decimal(200), 50, 30_000, "a lamp", Decimal(300), 100_000)
 DEFAULT_RANGE: Final = PackageRange(Decimal("0.1"), Decimal(300), 5, 100_000, None)
-RANGES: Final[Mapping[str, PackageRange]] = MappingProxyType(
-    {
-        "tshirts": _APPAREL,
-        "ethnic_wear_kurta_sets": _APPAREL,
-        "home_decor_lamps": _LAMPS,
-        "jeans": _APPAREL,
-        "trousers": _APPAREL,
-        "track_pants": _APPAREL,
-        "shorts": _APPAREL,
-        "skirts": _APPAREL,
-    }
-)
+# W3C-05: a registry row names its range by id (`package_range`); the ranges stay code
+_BY_ID: Final[Mapping[str, PackageRange]] = MappingProxyType({"apparel": _APPAREL, "lamps": _LAMPS})
+
+
+def ranges(reg: Registry) -> dict[str, PackageRange]:
+    """The packed-box range per registry row."""
+    return {row.slug: _BY_ID[row.package_range] for row in rows(reg)}
+
+
+RANGES: Final[Mapping[str, PackageRange]] = MappingProxyType(ranges(registry()))
 
 
 def _num(value: Decimal | int) -> str:

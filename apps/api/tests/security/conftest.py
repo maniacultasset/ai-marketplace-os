@@ -315,7 +315,9 @@ def _listing_health_on(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
     for real instead of the switched-off 501, which the 5xx checks would flag. v2-4: the
     monitoring routes (`monitoring_*`) need both switches. v2-6: keywords (`keywords_listing_*`)
     ride the health scan and need both switches. Week 2: the catalog import
-    (`listing_health_catalog_imports_create`) needs its own switch and Listing Health."""
+    (`listing_health_catalog_imports_create`) needs its own switch and Listing Health. W3
+    SPEND-06: the AI spend view (`analytics_ai_spend`) needs its own switch; W3C-38 the
+    category request (`catalog_category_requests_create`) its own."""
     from app.core.config import get_settings
 
     monkeypatch.setenv("LISTING_HEALTH_ENABLED", "on")
@@ -324,6 +326,8 @@ def _listing_health_on(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
     monkeypatch.setenv("LISTING_HEALTH_ADOPT_ENABLED", "on")  # v2-5 W2-B: the adopt answers
     monkeypatch.setenv("CATALOG_IMPORT_ENABLED", "on")
     monkeypatch.setenv("LISTING_HEALTH_FIXES_ENABLED", "on")  # the fix requests past the switch
+    monkeypatch.setenv("AI_SPEND_VIEW_ENABLED", "on")
+    monkeypatch.setenv("CATEGORY_REQUESTS_ENABLED", "on")  # W3C-38
     get_settings.cache_clear()
     yield
     get_settings.cache_clear()
@@ -383,6 +387,10 @@ def call_for(op: Operation, world: World2, slug: str) -> Call:
             # DPP-1 (ADR-0021): a wrong current password is a 422 by design, so the valid call
             # carries the seeded caller's real one
             body["current_password"] = PASSWORD
+        if op.op_id == "catalog_category_requests_create":
+            # W3C-38: the valid body leaves the optional product out (tests/api_requests.py), so
+            # the side's product is named here and a foreign call sends a foreign product_id
+            body["product_id"] = str(side.ids["product_id"])
         for name in (
             "product_id",
             "listing_id",

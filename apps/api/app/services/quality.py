@@ -7,6 +7,11 @@ and per marketplace, with the 20 most edited fields; the admin view adds a per-t
 ids and counts only. A rate is null while its denominator is 0. The tenant read keeps the S23 rules
 (READ ONLY, one 5 s budget, at most 2 in flight per tenant); the platform read runs on the read-only
 platform session `app.workers.rollup.rollup_session()` (R5) with the same 5 s cap.
+
+W3 SPEND-11: the platform read adds `scan_cost`, the cost per listing-health scan of every tenant
+for the range (`rollup.scan_cost`, in the same session and under the same cap; platform-wide even
+when one tenant is asked for; null when the range starts 90 or more days back). The tenant read
+leaves it null.
 """
 
 from __future__ import annotations
@@ -16,7 +21,10 @@ from datetime import date
 from decimal import Decimal
 from typing import Any, Final
 
+from sqlalchemy.exc import DBAPIError
+
 from app.core.rbac import Principal
+from app.repositories.analytics import _budget_error
 from app.repositories.quality import QualityCounts, QualityRead, QualityRepository, platform_quality
 from app.repositories.transactions import unit_of_work
 from app.services.analytics import (
@@ -28,7 +36,7 @@ from app.services.analytics import (
     utc_now,
 )
 
-__all__ = ["get_platform_quality", "get_quality", "summarize_quality"]
+__all__ = ["get_platform_quality", "get_quality", "scan_cost_body", "summarize_quality"]
 
 MAX_TENANTS: Final = 200
 COST_QUANTUM: Final = Decimal("0.000001")
@@ -50,6 +58,33 @@ def _rates(counts: QualityCounts) -> dict[str, Any]:
         "first_pass_rate": _float(rate(counts.first_pass, counts.approved)),
         "blocked_rate": _float(rate(min(counts.blocked, counts.generated), counts.generated)),
         "edit_rate": _float(rate(counts.edited, counts.approved)),
+    }
+
+
+def _usd(value: Decimal | None) -> str | None:
+    return None if value is None else format(value.quantize(COST_QUANTUM), "f")
+
+
+def _scan_row(row: Any) -> dict[str, Any]:
+    return {
+        "reason": row.reason,
+        "scans": row.scans,
+        "reused": row.reused,
+        "failed": row.failed,
+        "spend_usd": _usd(row.spend_usd),
+        "per_scan_usd": _usd(row.per_scan_usd),
+        "per_engine_scan_usd": _usd(row.per_engine_scan_usd),
+    }
+
+
+def scan_cost_body(found: Any) -> dict[str, Any] | None:
+    """`rollup.ScanCost` (or None) as the `ScanCostOut` body: money as 6-place strings."""
+    if found is None:
+        return None
+    return {
+        "rows": [_scan_row(r) for r in found.rows],
+        "gate": None if found.gate is None else _scan_row(found.gate),
+        "total": _scan_row(found.total),
     }
 
 
@@ -77,6 +112,7 @@ def summarize_quality(
         ],
         "edited_fields": [{"path": path, "count": n} for path, n in read.edited_fields],
         "by_tenant": None,
+        "scan_cost": None,
     }
     if platform:
         tenants = sorted(
@@ -102,9 +138,19 @@ async def get_quality(principal: Principal, from_: date | None, to: date | None)
 async def get_platform_quality(
     principal: Principal, from_: date | None, to: date | None, tenant_id: uuid.UUID | None
 ) -> dict[str, Any]:
-    from app.workers.rollup import rollup_session
+    from app.workers.rollup import rollup_session, scan_cost
 
-    period = resolve_range(from_, to, today=utc_now().date())
+    today = utc_now().date()
+    period = resolve_range(from_, to, today=today)
     async with inflight(principal.tenant_id), rollup_session() as session:
         read = await platform_quality(session, *period.bounds(), tenant_id)
-    return summarize_quality(period, read, platform=True)
+        try:  # same session, so the same statement cap as the read above
+            scans = await scan_cost(session, period.start, period.end, today=today)
+        except DBAPIError as exc:
+            budget = _budget_error(exc)
+            if budget is None:
+                raise
+            raise budget from None
+    body = summarize_quality(period, read, platform=True)
+    body["scan_cost"] = scan_cost_body(scans)
+    return body
