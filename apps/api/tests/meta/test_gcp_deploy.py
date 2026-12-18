@@ -976,10 +976,12 @@ def test_env_files_carry_the_maintenance_keys(repo_root: Path, env_name: str) ->
     assert values["MAINT_SCHEDULE"] == '"0 3 * * *"'
 
 
-@pytest.mark.parametrize("env_name", ["staging", "prod"])
-def test_env_files_keep_the_listing_health_prune_off(repo_root: Path, env_name: str) -> None:
-    """Readiness Q7: the listing-health retention prune is committed off in staging and prod."""
-    assert _env_values(repo_root, env_name)["LISTING_HEALTH_PRUNE_ENABLED"] == "false"
+@pytest.mark.parametrize(("env_name", "want"), [("staging", "false"), ("prod", "true")])
+def test_env_files_pin_the_listing_health_prune(repo_root: Path, env_name: str, want: str) -> None:
+    """Readiness Q7: the listing-health retention prune is off in staging and on in prod (owner
+    via chat 2026-12-18, V2-DECISIONS 45; default 400-day windows, the oldest V2 row is from
+    2026-12-07, so the first deletes fall due in 2028)."""
+    assert _env_values(repo_root, env_name)["LISTING_HEALTH_PRUNE_ENABLED"] == want
 
 
 def test_listing_health_prune_switch_reaches_the_maintenance_job_only(
@@ -988,7 +990,13 @@ def test_listing_health_prune_switch_reaches_the_maintenance_job_only(
     """LISTING_HEALTH_PRUNE_ENABLED is off unless the env file turns it on, reaches the
     maintenance job (shell role) and never the api or the worker, and a bad value stops the
     deploy."""
-    _set_env(toolkit, "prod", WORKER_ENABLED="true", PIPELINE_REF=PIPELINE_SHA)
+    _set_env(
+        toolkit,
+        "prod",
+        WORKER_ENABLED="true",
+        PIPELINE_REF=PIPELINE_SHA,
+        LISTING_HEALTH_PRUNE_ENABLED="false",
+    )
     out = _run(toolkit, tmp_path, "prod", "deploy", "--dry-run", "--sha", SHA).stdout
     maint = yaml.safe_load(_blocks(out, "env file")[-1])
     assert maint["APP_ROLE"] == "shell"
@@ -3404,17 +3412,18 @@ def test_v2_switch_check_refuses_prod_pilot_moved(repo_root: Path, name: str, va
 def test_v2_prod_week2_on_for_every_brand(repo_root: Path) -> None:
     """Week 2 and the fixes are on for every brand (owner via chat 2026-12-17; the fixes with
     engine v0.11.0, V2-DECISIONS 44) with no pilot list, and beside them keywords (v0.11.0 sends no
-    keyword part), the Week 3 switches and the prune stay false."""
+    keyword part) and the Week 3 switches stay false. The prune is on since 2026-12-18
+    (V2-DECISIONS 45)."""
     prod = _env_values(repo_root, "prod")
     assert _pilot_ids(prod["V2_PILOT_TENANT_IDS"]) == []
     assert all(prod[name] == "true" for name in V2_PROD_WEEK2)
     assert prod["LISTING_HEALTH_FIXES_ENABLED"] == "true"
+    assert prod["LISTING_HEALTH_PRUNE_ENABLED"] == "true"
     for name in (
         "KEYWORDS_ENABLED",
         "NEW_CATEGORIES_ENABLED",
         "CATEGORY_REQUESTS_ENABLED",
         "AI_SPEND_VIEW_ENABLED",
-        "LISTING_HEALTH_PRUNE_ENABLED",
     ):
         assert prod[name] == "false", name
 

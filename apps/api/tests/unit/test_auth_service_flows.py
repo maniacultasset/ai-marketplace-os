@@ -963,7 +963,9 @@ def _device(user: UserRow, trusted_at: datetime = TRUSTED_AT) -> trusted_service
 
 
 async def _login_with_device(
-    world: World, password: str = PASSWORD, token: str = "dt-old"  # noqa: S107 - a test value
+    world: World,
+    password: str = PASSWORD,
+    token: str = "dt-old",  # noqa: S107 - a test value
 ) -> auth.SignInResult | None:
     return _signed(
         await auth.login(
@@ -1200,7 +1202,7 @@ async def test_mfa_off_keeps_the_family_of_the_jti_row(world: World, reason: str
 
 
 @pytest.mark.parametrize("reason", list(FLOWS))
-@pytest.mark.parametrize("jti", ["j", "old-random-jti", str(uuid.uuid4())])
+@pytest.mark.parametrize("jti", ["j", "old-random-jti", "3f0c6d52-8a1e-4b7d-9c2f-5e6a7b8c9d0e"])
 async def test_mfa_off_old_random_jti_keeps_nothing(world: World, reason: str, jti: str) -> None:
     """A token minted before the `jti` link (random jti, a UUID or not) names no row: no family
     is kept and none is singled out, so every session of the caller ends."""
