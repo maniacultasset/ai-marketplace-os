@@ -15,10 +15,13 @@ terminal hook calls `restore_on_fix_end` instead of the V1 `failed/generation_fa
 
 `repair_tenant` is the staff repair (`listings restore-fix-state`) for listings the old hook
 already moved to `failed/generation_failed`: the listing's newest generate job is a `health_fix`
-job that ended without a version, and its fix recorded a `blocked` or `failed` prior state. It
-moves `failed -> <prior>` on `fix_not_applied` (the same job as actor) and writes a `staff`
-audit row. A listing already put back is no longer `failed/generation_failed`, so a rerun
-changes nothing.
+job that ended without a version, and its fix recorded a `blocked` or `failed` prior state. A
+fix asked for after an earlier failed fix recorded `failed/generation_failed` (the old hook's
+state), so the repair walks back through the listing's generate jobs while each is such a fix
+whose prior is `generation_failed`, and takes the first other prior (at most `CHAIN_LIMIT`
+jobs; any other job in the chain skips the listing). It moves `failed -> <prior>` on
+`fix_not_applied` (the newest job as actor) and writes one `staff` audit row. A listing already
+put back is no longer `failed/generation_failed`, so a rerun changes nothing.
 """
 
 from __future__ import annotations
@@ -38,6 +41,8 @@ EVENT: Final = "fix_not_applied"
 HEALTH_FIX_MODE: Final = "health_fix"
 ENDED: Final = frozenset({"failed", "dead_letter", "cancelled"})
 RESTORE_STATUSES: Final = frozenset({"blocked", "failed"})
+OLD_HOOK_REASON: Final = "generation_failed"
+CHAIN_LIMIT: Final = 5
 
 
 @dataclass(frozen=True, slots=True)
@@ -126,12 +131,11 @@ async def repair_tenant(uow: TenantUnitOfWork, *, staff_email: str, apply: bool)
         if listing is None or not _still_failed(listing):
             counts.skipped += 1
             continue
-        job_id = await uow.listings.latest_generate_job_id(listing_id)
-        job = await uow.job_runs.get_by_id(job_id) if job_id is not None else None
-        prior = await prior_state(uow, job) if job is not None else None
-        if job is None or prior is None or prior.reason == "generation_failed":
+        found = await _chain_prior(uow, listing_id)
+        if found is None:
             counts.skipped += 1
             continue
+        job, prior = found
         counts.restored.append(listing_id)
         if not apply:
             continue
@@ -141,6 +145,23 @@ async def repair_tenant(uow: TenantUnitOfWork, *, staff_email: str, apply: bool)
         await _audit(uow, moved, job, "failed", staff_email=staff_email)
         log.info("health_fix.listing_repaired", job_run_id=str(job.id), status=prior.status)
     return counts
+
+
+async def _chain_prior(
+    uow: TenantUnitOfWork, listing_id: uuid.UUID
+) -> tuple[Any, PriorState] | None:
+    """The newest generate job and the state to put back, walking back through fixes that each
+    recorded the old hook's `failed/generation_failed`; None when the chain breaks or runs out."""
+    newest: Any = None
+    for job_id in await uow.listings.generate_job_ids(listing_id, limit=CHAIN_LIMIT):
+        job = await uow.job_runs.get_by_id(job_id)
+        prior = await prior_state(uow, job) if job is not None else None
+        if prior is None:
+            return None
+        newest = newest or job
+        if prior.reason != OLD_HOOK_REASON:
+            return newest, prior
+    return None
 
 
 def _still_failed(listing: Any) -> bool:

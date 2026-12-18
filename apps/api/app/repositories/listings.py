@@ -628,6 +628,22 @@ class ListingRepository(TenantScopedRepository[Listing]):
         found: uuid.UUID | None = (await self.db.execute(stmt)).scalar_one_or_none()
         return found
 
+    async def generate_job_ids(self, listing_id: uuid.UUID, *, limit: int) -> list[uuid.UUID]:
+        """The listing's newest `limit` generate job ids, newest first (the order
+        `latest_generate_job_id` reads)."""
+        jobs = _Jobs(self.db, self.tenant_id)
+        stmt = (
+            jobs._select()
+            .where(
+                JobRun.listing_id == listing_id,
+                JobRun.kind == JobKind.LISTING_GENERATE.value,
+            )
+            .order_by(JobRun.queued_at.desc(), JobRun.id.desc())
+            .limit(limit)
+            .with_only_columns(JobRun.id)
+        )
+        return list((await self.db.execute(stmt)).scalars().all())
+
     async def move(
         self,
         listing: Listing,
