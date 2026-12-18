@@ -126,7 +126,6 @@ def test_upgrade_downgrade_upgrade(alembic_env: MakeConfig, scratch_db: ScratchD
         order_before = list(scalar(conn, "SELECT purge_tenant_order()"))
     assert TABLE not in before["tables"]
     command.upgrade(cfg, REVISION)
-    command.check(cfg)  # the ORM mirrors the table, its keys, its FKs and its indexes
     with psycopg.connect(scratch_db.libpq, autocommit=True) as conn:
         after = _shape(conn)
         assert after["tables"] == before["tables"] | {TABLE}
@@ -146,6 +145,9 @@ def test_upgrade_downgrade_upgrade(alembic_env: MakeConfig, scratch_db: ScratchD
     command.upgrade(cfg, REVISION)
     with psycopg.connect(scratch_db.libpq, autocommit=True) as conn:
         assert _shape(conn) == after
+    # `alembic check` compares at head; 0052 sits on top and the ORM mirrors both
+    command.upgrade(cfg, "head")
+    command.check(cfg)  # the ORM mirrors the table, its keys, its FKs and its indexes
 
 
 def test_rerun_after_the_fk_tail_times_out(alembic_env: MakeConfig, scratch_db: ScratchDb) -> None:

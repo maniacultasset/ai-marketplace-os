@@ -45,7 +45,9 @@ def _shape(conn: Conn) -> dict[str, Any]:
         " allowed_reasons, requires_from_reason FROM listing_status_transitions"
         " ORDER BY 1, 2, 3"
     ).fetchall()
-    return {"checks": defs, "edges": [tuple(e) for e in edges]}
+    # `allowed_reasons` reads as a list: a tuple, so the edges can go in a set
+    edges = [tuple(tuple(v) if isinstance(v, list) else v for v in e) for e in edges]
+    return {"checks": defs, "edges": edges}
 
 
 def _version(conn: Conn) -> str:

@@ -20,10 +20,10 @@ import pytest
 
 from .conftest import LOCAL_HOSTS
 from .generation_support import GenWorld, gen_world, make_generating, set_status
-from .health_support import fix_events, switch
+from .health_support import fix_events, run_fix, switch
 from .jobs_support import job_row
 from .review_support import run_job
-from .test_health_fix_api import OWNER, _fix, _fix_row, _job_of, _scanned, clean_title, demo_defs
+from .test_health_fix_api import OWNER, _fix, _fix_row, _job_of, _scanned, demo_defs
 
 __all__ = ["demo_defs", "gen_world"]
 pytestmark = [pytest.mark.allow_hosts(LOCAL_HOSTS), pytest.mark.stub_only]
@@ -139,11 +139,12 @@ async def test_a_dead_lettered_fix_puts_the_listing_back(
 
 
 async def test_a_fix_that_passes_still_drafts_its_version(
-    api: httpx.AsyncClient, gen_world: GenWorld, demo_defs: str, monkeypatch: pytest.MonkeyPatch
+    api: httpx.AsyncClient, gen_world: GenWorld, demo_defs: str
 ) -> None:
-    clean_title(monkeypatch)
+    """The pipeline stub's own fix (the one `test_fix_drafts_a_version_a_second_member_approves`
+    drafts): its re-score improves, so the checks pass."""
     listing_id, fix_id, job = await _requested(api, gen_world, "blocked", "validation_errors")
-    await run_job(job)
+    await run_fix(gen_world, job)
     assert job_row(gen_world.conn, job)["status"] == "succeeded"
     status, _reason, event = _state(gen_world, listing_id)
     assert event != "fix_not_applied" and status in ("validated", "needs_review", "blocked")
