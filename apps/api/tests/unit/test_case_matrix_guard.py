@@ -213,6 +213,8 @@ IMPLEMENTED: frozenset[str] = frozenset(
         "listing_health_listings_refresh_snapshot",  # W1 audit P0-3
         "listing_health_catalog_imports_create",  # v2-1 Week 2
         "listing_health_snapshots_list",  # v2-1 Week 2
+        "analytics_ai_spend",  # W3 SPEND-06
+        "catalog_category_requests_create",  # W3C-38
     }
 )
 

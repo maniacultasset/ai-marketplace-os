@@ -161,6 +161,15 @@ class TenantCapabilitiesOut(WireModel):
             "`off|pilot|on` rule as `listing_health_enabled`; false: hide the feature."
         ),
     )
+    competitors_enabled: bool = Field(
+        default=False,
+        description=(
+            "`COMPETITORS_ENABLED` (V2, v2-6): the competitor view (comparable products and the "
+            "price position) is on for this tenant. True only when `listing_health_enabled` is "
+            "true too (competitors run on top of Listing Health). The same `off|pilot|on` rule as "
+            "`listing_health_enabled`; false: hide the feature."
+        ),
+    )
 
 
 class TenantOut(WireModel):

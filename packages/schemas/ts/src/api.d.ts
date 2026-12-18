@@ -239,6 +239,29 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/analytics/ai-spend": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * The brand's AI spend today against its caps, and per day over a range
+         * @description W3 SPEND-06: the brand's own AI spend today against its drafting cap and its scan cap,
+         *     whether one more generation would start now, and the range (default the 7 days ending today,
+         *     at most 31, starting fewer than 90 days back) per UTC day and broken down by agent, feature,
+         *     marketplace and SKU. 501 while the spend view is off for the brand.
+         */
+        get: operations["analytics_ai_spend"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/analytics/quality": {
         parameters: {
             query?: never;
@@ -1017,11 +1040,38 @@ export interface paths {
          *     picked for a new product (`enabled`; lamps only while `CATEGORY_LAMPS_ENABLED` is on), and
          *     per marketplace the product type the listing sends, its plain name and the external
          *     category id (null until mapped). `suggest_enabled` says whether the category suggestion is
-         *     switched on. The same answer for every tenant.
+         *     switched on. W3C-22: the category's `availability` and, per marketplace, its
+         *     `support_level` and `publishable` (`catalog_categories.support_of`). The same answer for
+         *     every tenant, except W3C-23: a category gated by NEW_CATEGORIES_ENABLED is `enabled` only
+         *     where that switch is on for the caller's tenant (`pilot`: the pilot tenants).
          */
         get: operations["catalog_categories_list"];
         put?: never;
         post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/catalog/category-requests": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Save the category a seller says is missing
+         * @description Save the category a seller says Kuinn does not offer ("My category isn't here"), in
+         *     the seller's own words, optionally for the product being added. A later request for the
+         *     same product replaces its words (still one request). The words are stored and counted for
+         *     the team only; they are never sent to a model. At most 100 requests a day without a
+         *     product (429). 501 while category requests are switched off for this workspace.
+         */
+        post: operations["catalog_category_requests_create"];
         delete?: never;
         options?: never;
         head?: never;
@@ -3732,6 +3782,247 @@ export interface components {
             usage_usd?: string | null;
         };
         /**
+         * AiSpendAgent
+         * @description One agent's recorded spend over the range, split as the days are.
+         */
+        AiSpendAgent: {
+            /**
+             * Agent Name
+             * @enum {string}
+             */
+            agent_name: "content" | "keyword" | "attribute" | "image" | "correction" | "embedding" | "quality" | "health";
+            /** Calls */
+            calls: number;
+            /**
+             * Drafting Spent Usd
+             * @description USD as a decimal string with 6 places.
+             * @example 9.600000
+             */
+            drafting_spent_usd: string;
+            /**
+             * Scan Spent Usd
+             * @description USD as a decimal string with 6 places.
+             * @example 9.600000
+             */
+            scan_spent_usd: string;
+        };
+        /**
+         * AiSpendCap
+         * @description Today's (UTC) spend against one of the brand's daily caps.
+         */
+        AiSpendCap: {
+            /**
+             * Cap Usd
+             * @description USD as a decimal string with 6 places.
+             * @example 9.600000
+             */
+            cap_usd: string;
+            /**
+             * Reached
+             * @description `used_usd` is at or above the cap.
+             */
+            reached: boolean;
+            /**
+             * Remaining Usd
+             * @description The cap minus `used_usd`, never below 0.
+             * @example 9.600000
+             */
+            remaining_usd: string;
+            /**
+             * Reserved Usd
+             * @description Held by running jobs; null when only the total with reservations is known.
+             */
+            reserved_usd?: string | null;
+            /**
+             * Spent Usd
+             * @description Recorded spend; null when only the total with reservations is known.
+             */
+            spent_usd?: string | null;
+            /**
+             * Used Usd
+             * @description Spend plus the open reservations of running jobs, the figure the cap is checked against. It can fall when a job finishes and gives back what it did not spend.
+             * @example 9.600000
+             */
+            used_usd: string;
+        };
+        /**
+         * AiSpendDay
+         * @description One UTC day's recorded spend, split in two parts that never overlap.
+         */
+        AiSpendDay: {
+            /**
+             * Day
+             * Format: date
+             */
+            day: string;
+            /**
+             * Drafting Spent Usd
+             * @description Spend outside listing-health scans.
+             * @example 9.600000
+             */
+            drafting_spent_usd: string;
+            /**
+             * Scan Spent Usd
+             * @description Spend of the brand's listing-health scans.
+             * @example 9.600000
+             */
+            scan_spent_usd: string;
+        };
+        /** AiSpendFeature */
+        AiSpendFeature: {
+            /** Calls */
+            calls: number;
+            /**
+             * Feature
+             * @description Null: calls recorded with no feature.
+             */
+            feature: ("creation" | "health_scan" | "fix" | "bulk") | null;
+            /**
+             * Spent Usd
+             * @description USD as a decimal string with 6 places.
+             * @example 9.600000
+             */
+            spent_usd: string;
+        };
+        /** AiSpendMarketplace */
+        AiSpendMarketplace: {
+            /** Calls */
+            calls: number;
+            /** @description Null: calls recorded with no marketplace. */
+            marketplace: components["schemas"]["Marketplace"] | null;
+            /**
+             * Spent Usd
+             * @description USD as a decimal string with 6 places.
+             * @example 9.600000
+             */
+            spent_usd: string;
+        };
+        /**
+         * AiSpendOut
+         * @description The brand's own AI spend: today against its daily caps, and the range day by day and
+         *     broken down. Figures are this brand's only; nothing about the service as a whole.
+         */
+        AiSpendOut: {
+            /** @description The brand's drafting spend against its daily cap. Listing-health scan spend is not in it. */
+            brand: components["schemas"]["AiSpendCap"];
+            /**
+             * By Agent
+             * @description The range's spend per agent, highest first.
+             */
+            by_agent: components["schemas"]["AiSpendAgent"][];
+            /**
+             * By Feature
+             * @description The range's spend per feature, highest first.
+             */
+            by_feature: components["schemas"]["AiSpendFeature"][];
+            /**
+             * By Marketplace
+             * @description The range's spend per marketplace, highest first.
+             */
+            by_marketplace: components["schemas"]["AiSpendMarketplace"][];
+            /** @description The range's spend per SKU. */
+            by_sku: components["schemas"]["AiSpendSkus"];
+            /**
+             * Day
+             * Format: date
+             * @description Today (UTC), the day `brand`, `scans` and `total` cover.
+             */
+            day: string;
+            /**
+             * Days
+             * @description Each UTC day of the range, oldest first, zero when nothing was spent.
+             */
+            days: components["schemas"]["AiSpendDay"][];
+            /**
+             * From
+             * Format: date
+             */
+            from: string;
+            /**
+             * Next Generation
+             * @description Whether one more listing generation would start now: `brand_cap` or `platform_cap` when a daily cap would be passed, `paused` while AI is paused. It can be `brand_cap` while `brand.reached` is false: less than one generation's hold is left.
+             * @enum {string}
+             */
+            next_generation: "allowed" | "brand_cap" | "platform_cap" | "paused";
+            /**
+             * Resets At
+             * Format: date-time
+             * @description The next UTC midnight (05:30 IST), when caps reset.
+             */
+            resets_at: string;
+            /**
+             * Scan Enabled
+             * @description Listing Health is on for the brand.
+             */
+            scan_enabled: boolean;
+            /** @description Listing-health scan spend against the brand's own daily scan cap, apart from the drafting cap. Shown even while Listing Health is off for the brand. */
+            scans: components["schemas"]["AiSpendCap"];
+            /**
+             * To
+             * Format: date
+             */
+            to: string;
+            /** @description `brand` plus `scans`: the brand's whole AI spend today, with no cap of its own. */
+            total: components["schemas"]["AiSpendTotal"];
+        };
+        /** AiSpendSku */
+        AiSpendSku: {
+            /** Calls */
+            calls: number;
+            /**
+             * Sku
+             * @description Null: calls recorded with no SKU.
+             */
+            sku: string | null;
+            /**
+             * Spent Usd
+             * @description USD as a decimal string with 6 places.
+             * @example 9.600000
+             */
+            spent_usd: string;
+        };
+        /**
+         * AiSpendSkuOther
+         * @description The SKUs past the listed ones, folded into one line.
+         */
+        AiSpendSkuOther: {
+            /** Calls */
+            calls: number;
+            /**
+             * Skus
+             * @description How many SKUs are folded in.
+             */
+            skus: number;
+            /**
+             * Spent Usd
+             * @description USD as a decimal string with 6 places.
+             * @example 9.600000
+             */
+            spent_usd: string;
+        };
+        /** AiSpendSkus */
+        AiSpendSkus: {
+            /** @description Every further SKU in one line; null when none is left over. */
+            other?: components["schemas"]["AiSpendSkuOther"] | null;
+            /**
+             * Rows
+             * @description The 50 SKUs with the highest spend, highest first, plus the line with no SKU when there is one.
+             */
+            rows: components["schemas"]["AiSpendSku"][];
+        };
+        /**
+         * AiSpendTotal
+         * @description Today's whole AI spend of the brand: drafting and scans together.
+         */
+        AiSpendTotal: {
+            /**
+             * Used Usd
+             * @description `brand.used_usd` + `scans.used_usd`. There is no cap on the sum itself.
+             * @example 9.600000
+             */
+            used_usd: string;
+        };
+        /**
          * AnalyticsCounts
          * @description The counts each rate is computed from, for the range.
          */
@@ -4534,6 +4825,13 @@ export interface components {
         };
         /** CategoryOut */
         CategoryOut: {
+            /**
+             * Availability
+             * @description W3C-16: whether Kuinn takes the category: `not_available`, `draft` (drafted and scored from its V1 template) or `available` (against a released category pack).
+             * @default not_available
+             * @enum {string}
+             */
+            availability: "not_available" | "draft" | "available";
             /** Category */
             category: string;
             /** Enabled */
@@ -4549,6 +4847,49 @@ export interface components {
             label: string;
             /** Marketplaces */
             marketplaces?: components["schemas"]["MarketplaceCategoryOut"][];
+        };
+        /**
+         * CategoryRequestIn
+         * @description The seller's own words for a category Kuinn does not offer ("My category isn't here").
+         *     `words` is NFC-normalised and trimmed, then must be 1 to 120 characters with no control,
+         *     format or line separator character (newline and tab included). `product_id` names the
+         *     product being added, or null; a second request for one product replaces the first one's
+         *     words.
+         */
+        CategoryRequestIn: {
+            /** Product Id */
+            product_id?: string | null;
+            /**
+             * Words
+             * @description The category as the seller would name it, 1-120 characters after trimming (NFC). Stored as typed; never sent to a model.
+             */
+            words: string;
+        };
+        /**
+         * CategoryRequestOut
+         * @description A saved category request. `updated_at` moves when a later request for the same product
+         *     replaces the words.
+         */
+        CategoryRequestOut: {
+            /**
+             * Created At
+             * Format: date-time
+             */
+            created_at: string;
+            /**
+             * Id
+             * Format: uuid
+             */
+            id: string;
+            /** Product Id */
+            product_id?: string | null;
+            /**
+             * Updated At
+             * Format: date-time
+             */
+            updated_at: string;
+            /** Words */
+            words: string;
         };
         /**
          * CategorySuggestionAccepted
@@ -7810,6 +8151,19 @@ export interface components {
             product_type: string;
             /** Product Type Name */
             product_type_name: string;
+            /**
+             * Publishable
+             * @description W3C-16: true only at `live_tested` on an offered category. False means "draft and score only" by the support level; it does not by itself stop a V1 publish.
+             * @default false
+             */
+            publishable: boolean;
+            /**
+             * Support Level
+             * @description W3C-16: how far Kuinn's listing of the category on this marketplace is proven (the launch matrix cell; an unknown cell reads as `unsupported`). Worst first: `unsupported`, `limited`, `api_validated`, `schema_validated`, `sandbox_tested`, `live_tested`.
+             * @default unsupported
+             * @enum {string}
+             */
+            support_level: "unsupported" | "limited" | "api_validated" | "schema_validated" | "sandbox_tested" | "live_tested";
             /** Template Version */
             template_version: number;
         };
@@ -9145,6 +9499,8 @@ export interface components {
             from: string;
             /** Listings Generated */
             listings_generated: number;
+            /** @description Platform admins only (`/admin/quality`): the AI cost per listing-health scan of every tenant over the range, even when one tenant is asked for. Null on `/analytics/quality`, and null when the range starts 90 or more days back (scan jobs are purged then, so the figures would read low). */
+            scan_cost?: components["schemas"]["ScanCostOut"] | null;
             /**
              * To
              * Format: date
@@ -9344,6 +9700,48 @@ export interface components {
             /** Data */
             data: components["schemas"]["RuleOut"][];
             page: components["schemas"]["PageInfo"];
+        };
+        /**
+         * ScanCostOut
+         * @description The AI cost per listing-health scan across every tenant: one row per reason (`manual`,
+         *     `bulk`, `monitor`, `fix_verify`), their `total`, and the creation gate on its own line
+         *     (`gate`, billed inside the listing generation, so outside the total).
+         */
+        ScanCostOut: {
+            gate?: components["schemas"]["ScanCostRowOut"] | null;
+            /** Rows */
+            rows: components["schemas"]["ScanCostRowOut"][];
+            total: components["schemas"]["ScanCostRowOut"];
+        };
+        /**
+         * ScanCostRowOut
+         * @description One scan reason's cost over the range: counts and money only, never a tenant or any text.
+         *     `scans` counts succeeded scans (reused ones included), `reused` the succeeded scans that
+         *     reused an earlier result, `failed` the failed ones. `per_scan_usd` = spend / scans,
+         *     `per_engine_scan_usd` = spend / (scans - reused); null when the divisor is 0.
+         */
+        ScanCostRowOut: {
+            /** Failed */
+            failed: number;
+            /** Per Engine Scan Usd */
+            per_engine_scan_usd?: string | null;
+            /** Per Scan Usd */
+            per_scan_usd?: string | null;
+            /**
+             * Reason
+             * @description The scan reason; null on the total row.
+             */
+            reason?: ("manual" | "bulk" | "monitor" | "fix_verify" | "creation_gate") | null;
+            /** Reused */
+            reused: number;
+            /** Scans */
+            scans: number;
+            /**
+             * Spend Usd
+             * @description USD as a decimal string with 6 places.
+             * @example 9.600000
+             */
+            spend_usd: string;
         };
         /** SecurityOut */
         SecurityOut: {
@@ -10231,6 +10629,12 @@ export interface components {
              * @default false
              */
             column_map_ai_enabled: boolean;
+            /**
+             * Competitors Enabled
+             * @description `COMPETITORS_ENABLED` (V2, v2-6): the competitor view (comparable products and the price position) is on for this tenant. True only when `listing_health_enabled` is true too (competitors run on top of Listing Health). The same `off|pilot|on` rule as `listing_health_enabled`; false: hide the feature.
+             * @default false
+             */
+            competitors_enabled: boolean;
             /**
              * Image Edit Enabled
              * @description `IMAGE_EDIT_ENABLED`: the AI white-background edit.
@@ -11288,6 +11692,57 @@ export interface operations {
                      *       "first_pass_rate": 0.6,
                      *       "from": "2026-11-01",
                      *       "listings_generated": 12,
+                     *       "scan_cost": {
+                     *         "gate": {
+                     *           "failed": 0,
+                     *           "per_engine_scan_usd": "0.004000",
+                     *           "per_scan_usd": "0.004000",
+                     *           "reason": "creation_gate",
+                     *           "reused": 0,
+                     *           "scans": 12,
+                     *           "spend_usd": "0.048000"
+                     *         },
+                     *         "rows": [
+                     *           {
+                     *             "failed": 1,
+                     *             "per_engine_scan_usd": "0.005000",
+                     *             "per_scan_usd": "0.004000",
+                     *             "reason": "manual",
+                     *             "reused": 8,
+                     *             "scans": 40,
+                     *             "spend_usd": "0.160000"
+                     *           },
+                     *           {
+                     *             "failed": 0,
+                     *             "reason": "bulk",
+                     *             "reused": 0,
+                     *             "scans": 0,
+                     *             "spend_usd": "0.000000"
+                     *           },
+                     *           {
+                     *             "failed": 0,
+                     *             "reason": "monitor",
+                     *             "reused": 0,
+                     *             "scans": 0,
+                     *             "spend_usd": "0.000000"
+                     *           },
+                     *           {
+                     *             "failed": 0,
+                     *             "reason": "fix_verify",
+                     *             "reused": 0,
+                     *             "scans": 0,
+                     *             "spend_usd": "0.000000"
+                     *           }
+                     *         ],
+                     *         "total": {
+                     *           "failed": 1,
+                     *           "per_engine_scan_usd": "0.005000",
+                     *           "per_scan_usd": "0.004000",
+                     *           "reused": 8,
+                     *           "scans": 40,
+                     *           "spend_usd": "0.160000"
+                     *         }
+                     *       },
                      *       "to": "2026-11-09"
                      *     }
                      */
@@ -14531,6 +14986,401 @@ export interface operations {
                      *         "message": "Too many requests.",
                      *         "status": 429,
                      *         "type": "RATE_LIMITED"
+                     *       }
+                     *     }
+                     */
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Any other failure, in the same envelope: 405 `METHOD_NOT_ALLOWED`, 500 `INTERNAL_ERROR`. */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    /**
+                     * @example {
+                     *       "error": {
+                     *         "correlation_id": "req-example-0001",
+                     *         "error_report": {
+                     *           "attempts_used": 0,
+                     *           "error_code": "INTERNAL_ERROR",
+                     *           "errors": [
+                     *             {
+                     *               "auto_fixable": false,
+                     *               "error_code": "INTERNAL_ERROR",
+                     *               "field": "request",
+                     *               "message": "Internal server error.",
+                     *               "retryable": false,
+                     *               "severity": "error",
+                     *               "source": "system"
+                     *             }
+                     *           ],
+                     *           "max_attempts": 3,
+                     *           "request_id": "req-example-0001",
+                     *           "retryable": false,
+                     *           "schema_version": "3.0.0",
+                     *           "status": "failed"
+                     *         },
+                     *         "message": "Internal server error.",
+                     *         "status": 500,
+                     *         "type": "INTERNAL_ERROR"
+                     *       }
+                     *     }
+                     */
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    analytics_ai_spend: {
+        parameters: {
+            query?: {
+                from?: string | null;
+                to?: string | null;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    /**
+                     * @example {
+                     *       "brand": {
+                     *         "cap_usd": "1.800000",
+                     *         "reached": false,
+                     *         "remaining_usd": "1.330000",
+                     *         "reserved_usd": "0.050000",
+                     *         "spent_usd": "0.420000",
+                     *         "used_usd": "0.470000"
+                     *       },
+                     *       "by_agent": [
+                     *         {
+                     *           "agent_name": "content",
+                     *           "calls": 30,
+                     *           "drafting_spent_usd": "1.330000",
+                     *           "scan_spent_usd": "0.000000"
+                     *         },
+                     *         {
+                     *           "agent_name": "health",
+                     *           "calls": 9,
+                     *           "drafting_spent_usd": "0.000000",
+                     *           "scan_spent_usd": "0.070000"
+                     *         }
+                     *       ],
+                     *       "by_feature": [
+                     *         {
+                     *           "calls": 30,
+                     *           "feature": "creation",
+                     *           "spent_usd": "1.330000"
+                     *         },
+                     *         {
+                     *           "calls": 9,
+                     *           "feature": "health_scan",
+                     *           "spent_usd": "0.070000"
+                     *         }
+                     *       ],
+                     *       "by_marketplace": [
+                     *         {
+                     *           "calls": 39,
+                     *           "marketplace": "amazon",
+                     *           "spent_usd": "1.400000"
+                     *         }
+                     *       ],
+                     *       "by_sku": {
+                     *         "rows": [
+                     *           {
+                     *             "calls": 20,
+                     *             "sku": "KUR-001",
+                     *             "spent_usd": "0.900000"
+                     *           },
+                     *           {
+                     *             "calls": 19,
+                     *             "spent_usd": "0.500000"
+                     *           }
+                     *         ]
+                     *       },
+                     *       "day": "2026-10-05",
+                     *       "days": [
+                     *         {
+                     *           "day": "2026-10-04",
+                     *           "drafting_spent_usd": "0.910000",
+                     *           "scan_spent_usd": "0.040000"
+                     *         },
+                     *         {
+                     *           "day": "2026-10-05",
+                     *           "drafting_spent_usd": "0.420000",
+                     *           "scan_spent_usd": "0.030000"
+                     *         }
+                     *       ],
+                     *       "from": "2026-10-04",
+                     *       "next_generation": "allowed",
+                     *       "resets_at": "2026-10-06T00:00:00Z",
+                     *       "scan_enabled": true,
+                     *       "scans": {
+                     *         "cap_usd": "0.400000",
+                     *         "reached": false,
+                     *         "remaining_usd": "0.370000",
+                     *         "used_usd": "0.030000"
+                     *       },
+                     *       "to": "2026-10-05",
+                     *       "total": {
+                     *         "used_usd": "0.500000"
+                     *       }
+                     *     }
+                     */
+                    "application/json": components["schemas"]["AiSpendOut"];
+                };
+            };
+            /** @description The request could not be parsed. Codes: `VALIDATION_FAILED`. */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    /**
+                     * @example {
+                     *       "error": {
+                     *         "correlation_id": "req-example-0001",
+                     *         "error_report": {
+                     *           "attempts_used": 0,
+                     *           "error_code": "VALIDATION_FAILED",
+                     *           "errors": [
+                     *             {
+                     *               "auto_fixable": false,
+                     *               "error_code": "VALIDATION_FAILED",
+                     *               "field": "request",
+                     *               "message": "The request could not be parsed.",
+                     *               "retryable": false,
+                     *               "severity": "error",
+                     *               "source": "system"
+                     *             }
+                     *           ],
+                     *           "max_attempts": 3,
+                     *           "request_id": "req-example-0001",
+                     *           "retryable": false,
+                     *           "schema_version": "3.0.0",
+                     *           "status": "failed"
+                     *         },
+                     *         "message": "The request could not be parsed.",
+                     *         "status": 400,
+                     *         "type": "VALIDATION_FAILED"
+                     *       }
+                     *     }
+                     */
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Authentication required. Codes: `UNAUTHENTICATED`. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    /**
+                     * @example {
+                     *       "error": {
+                     *         "correlation_id": "req-example-0001",
+                     *         "error_report": {
+                     *           "attempts_used": 0,
+                     *           "error_code": "UNAUTHENTICATED",
+                     *           "errors": [
+                     *             {
+                     *               "auto_fixable": false,
+                     *               "error_code": "UNAUTHENTICATED",
+                     *               "field": "request",
+                     *               "message": "Authentication required.",
+                     *               "retryable": false,
+                     *               "severity": "error",
+                     *               "source": "system"
+                     *             }
+                     *           ],
+                     *           "max_attempts": 3,
+                     *           "request_id": "req-example-0001",
+                     *           "retryable": false,
+                     *           "schema_version": "3.0.0",
+                     *           "status": "failed"
+                     *         },
+                     *         "message": "Authentication required.",
+                     *         "status": 401,
+                     *         "type": "UNAUTHENTICATED"
+                     *       }
+                     *     }
+                     */
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Request body too large. Codes: `PAYLOAD_TOO_LARGE`. */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    /**
+                     * @example {
+                     *       "error": {
+                     *         "correlation_id": "req-example-0001",
+                     *         "error_report": {
+                     *           "attempts_used": 0,
+                     *           "error_code": "PAYLOAD_TOO_LARGE",
+                     *           "errors": [
+                     *             {
+                     *               "auto_fixable": false,
+                     *               "error_code": "PAYLOAD_TOO_LARGE",
+                     *               "field": "request",
+                     *               "message": "Request body too large.",
+                     *               "retryable": false,
+                     *               "severity": "error",
+                     *               "source": "system"
+                     *             }
+                     *           ],
+                     *           "max_attempts": 3,
+                     *           "request_id": "req-example-0001",
+                     *           "retryable": false,
+                     *           "schema_version": "3.0.0",
+                     *           "status": "failed"
+                     *         },
+                     *         "message": "Request body too large.",
+                     *         "status": 413,
+                     *         "type": "PAYLOAD_TOO_LARGE"
+                     *       }
+                     *     }
+                     */
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Request validation failed. Codes: `VALIDATION_FAILED`. */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    /**
+                     * @example {
+                     *       "error": {
+                     *         "correlation_id": "req-example-0001",
+                     *         "details": [
+                     *           {
+                     *             "loc": [
+                     *               "body",
+                     *               "field"
+                     *             ],
+                     *             "msg": "Field required"
+                     *           }
+                     *         ],
+                     *         "error_report": {
+                     *           "attempts_used": 0,
+                     *           "error_code": "VALIDATION_FAILED",
+                     *           "errors": [
+                     *             {
+                     *               "auto_fixable": false,
+                     *               "error_code": "VALIDATION_FAILED",
+                     *               "field": "request",
+                     *               "message": "Request validation failed.",
+                     *               "retryable": false,
+                     *               "severity": "error",
+                     *               "source": "system"
+                     *             }
+                     *           ],
+                     *           "max_attempts": 3,
+                     *           "request_id": "req-example-0001",
+                     *           "retryable": false,
+                     *           "schema_version": "3.0.0",
+                     *           "status": "failed"
+                     *         },
+                     *         "message": "Request validation failed.",
+                     *         "status": 422,
+                     *         "type": "VALIDATION_FAILED"
+                     *       }
+                     *     }
+                     */
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Too many requests. Codes: `RATE_LIMITED`. */
+            429: {
+                headers: {
+                    /**
+                     * @description Whole seconds to wait before retrying. Every 429 carries it: the limiter's window, the rest of a per-listing window, or a fixed hint for a per-tenant cap.
+                     * @example 30
+                     */
+                    "Retry-After"?: number;
+                    [name: string]: unknown;
+                };
+                content: {
+                    /**
+                     * @example {
+                     *       "error": {
+                     *         "correlation_id": "req-example-0001",
+                     *         "error_report": {
+                     *           "attempts_used": 0,
+                     *           "error_code": "RATE_LIMITED",
+                     *           "errors": [
+                     *             {
+                     *               "auto_fixable": false,
+                     *               "error_code": "RATE_LIMITED",
+                     *               "field": "request",
+                     *               "message": "Too many requests.",
+                     *               "retryable": true,
+                     *               "severity": "error",
+                     *               "source": "system"
+                     *             }
+                     *           ],
+                     *           "max_attempts": 3,
+                     *           "request_id": "req-example-0001",
+                     *           "retryable": true,
+                     *           "schema_version": "3.0.0",
+                     *           "status": "failed"
+                     *         },
+                     *         "message": "Too many requests.",
+                     *         "status": 429,
+                     *         "type": "RATE_LIMITED"
+                     *       }
+                     *     }
+                     */
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Not implemented yet. Codes: `NOT_IMPLEMENTED`. */
+            501: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    /**
+                     * @example {
+                     *       "error": {
+                     *         "correlation_id": "req-example-0001",
+                     *         "error_report": {
+                     *           "attempts_used": 0,
+                     *           "error_code": "NOT_IMPLEMENTED",
+                     *           "errors": [
+                     *             {
+                     *               "auto_fixable": false,
+                     *               "error_code": "NOT_IMPLEMENTED",
+                     *               "field": "request",
+                     *               "message": "Not implemented yet.",
+                     *               "retryable": false,
+                     *               "severity": "error",
+                     *               "source": "system"
+                     *             }
+                     *           ],
+                     *           "max_attempts": 3,
+                     *           "request_id": "req-example-0001",
+                     *           "retryable": false,
+                     *           "schema_version": "3.0.0",
+                     *           "status": "failed"
+                     *         },
+                     *         "message": "Not implemented yet.",
+                     *         "status": 501,
+                     *         "type": "NOT_IMPLEMENTED"
                      *       }
                      *     }
                      */
@@ -25924,6 +26774,446 @@ export interface operations {
                      *         "message": "Too many requests.",
                      *         "status": 429,
                      *         "type": "RATE_LIMITED"
+                     *       }
+                     *     }
+                     */
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Any other failure, in the same envelope: 405 `METHOD_NOT_ALLOWED`, 500 `INTERNAL_ERROR`. */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    /**
+                     * @example {
+                     *       "error": {
+                     *         "correlation_id": "req-example-0001",
+                     *         "error_report": {
+                     *           "attempts_used": 0,
+                     *           "error_code": "INTERNAL_ERROR",
+                     *           "errors": [
+                     *             {
+                     *               "auto_fixable": false,
+                     *               "error_code": "INTERNAL_ERROR",
+                     *               "field": "request",
+                     *               "message": "Internal server error.",
+                     *               "retryable": false,
+                     *               "severity": "error",
+                     *               "source": "system"
+                     *             }
+                     *           ],
+                     *           "max_attempts": 3,
+                     *           "request_id": "req-example-0001",
+                     *           "retryable": false,
+                     *           "schema_version": "3.0.0",
+                     *           "status": "failed"
+                     *         },
+                     *         "message": "Internal server error.",
+                     *         "status": 500,
+                     *         "type": "INTERNAL_ERROR"
+                     *       }
+                     *     }
+                     */
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    catalog_category_requests_create: {
+        parameters: {
+            query?: never;
+            header: {
+                /** @description 1-255 visible ASCII characters. The same key with the same body replays the stored response; with a different body it is 409 IDEMPOTENCY_KEY_REUSED (24 h). */
+                "Idempotency-Key": string;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["CategoryRequestIn"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    /**
+                     * @example {
+                     *       "created_at": "2026-12-14T10:00:00Z",
+                     *       "id": "7d1b3c52-6a0e-4f43-9c5b-1f2e3d4c5b6a",
+                     *       "product_id": "3f0c2a8e-5b7d-4e1f-8a9c-0d1e2f3a4b5c",
+                     *       "updated_at": "2026-12-14T10:00:00Z",
+                     *       "words": "Nehru jackets"
+                     *     }
+                     */
+                    "application/json": components["schemas"]["CategoryRequestOut"];
+                };
+            };
+            /** @description The request could not be parsed. Codes: `VALIDATION_FAILED`. */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    /**
+                     * @example {
+                     *       "error": {
+                     *         "correlation_id": "req-example-0001",
+                     *         "error_report": {
+                     *           "attempts_used": 0,
+                     *           "error_code": "VALIDATION_FAILED",
+                     *           "errors": [
+                     *             {
+                     *               "auto_fixable": false,
+                     *               "error_code": "VALIDATION_FAILED",
+                     *               "field": "request",
+                     *               "message": "The request could not be parsed.",
+                     *               "retryable": false,
+                     *               "severity": "error",
+                     *               "source": "system"
+                     *             }
+                     *           ],
+                     *           "max_attempts": 3,
+                     *           "request_id": "req-example-0001",
+                     *           "retryable": false,
+                     *           "schema_version": "3.0.0",
+                     *           "status": "failed"
+                     *         },
+                     *         "message": "The request could not be parsed.",
+                     *         "status": 400,
+                     *         "type": "VALIDATION_FAILED"
+                     *       }
+                     *     }
+                     */
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Authentication required. Codes: `UNAUTHENTICATED`. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    /**
+                     * @example {
+                     *       "error": {
+                     *         "correlation_id": "req-example-0001",
+                     *         "error_report": {
+                     *           "attempts_used": 0,
+                     *           "error_code": "UNAUTHENTICATED",
+                     *           "errors": [
+                     *             {
+                     *               "auto_fixable": false,
+                     *               "error_code": "UNAUTHENTICATED",
+                     *               "field": "request",
+                     *               "message": "Authentication required.",
+                     *               "retryable": false,
+                     *               "severity": "error",
+                     *               "source": "system"
+                     *             }
+                     *           ],
+                     *           "max_attempts": 3,
+                     *           "request_id": "req-example-0001",
+                     *           "retryable": false,
+                     *           "schema_version": "3.0.0",
+                     *           "status": "failed"
+                     *         },
+                     *         "message": "Authentication required.",
+                     *         "status": 401,
+                     *         "type": "UNAUTHENTICATED"
+                     *       }
+                     *     }
+                     */
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Permission denied. Codes: `PERMISSION_DENIED`. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    /**
+                     * @example {
+                     *       "error": {
+                     *         "correlation_id": "req-example-0001",
+                     *         "error_report": {
+                     *           "attempts_used": 0,
+                     *           "error_code": "PERMISSION_DENIED",
+                     *           "errors": [
+                     *             {
+                     *               "auto_fixable": false,
+                     *               "error_code": "PERMISSION_DENIED",
+                     *               "field": "request",
+                     *               "message": "Permission denied.",
+                     *               "retryable": false,
+                     *               "severity": "error",
+                     *               "source": "system"
+                     *             }
+                     *           ],
+                     *           "max_attempts": 3,
+                     *           "request_id": "req-example-0001",
+                     *           "retryable": false,
+                     *           "schema_version": "3.0.0",
+                     *           "status": "failed"
+                     *         },
+                     *         "message": "Permission denied.",
+                     *         "status": 403,
+                     *         "type": "PERMISSION_DENIED"
+                     *       }
+                     *     }
+                     */
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Not found. Codes: `NOT_FOUND`. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    /**
+                     * @example {
+                     *       "error": {
+                     *         "correlation_id": "req-example-0001",
+                     *         "error_report": {
+                     *           "attempts_used": 0,
+                     *           "error_code": "NOT_FOUND",
+                     *           "errors": [
+                     *             {
+                     *               "auto_fixable": false,
+                     *               "error_code": "NOT_FOUND",
+                     *               "field": "request",
+                     *               "message": "Not found.",
+                     *               "retryable": false,
+                     *               "severity": "error",
+                     *               "source": "system"
+                     *             }
+                     *           ],
+                     *           "max_attempts": 3,
+                     *           "request_id": "req-example-0001",
+                     *           "retryable": false,
+                     *           "schema_version": "3.0.0",
+                     *           "status": "failed"
+                     *         },
+                     *         "message": "Not found.",
+                     *         "status": 404,
+                     *         "type": "NOT_FOUND"
+                     *       }
+                     *     }
+                     */
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description The request conflicts with the current state. Codes: `IDEMPOTENCY_KEY_REUSED`. */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    /**
+                     * @example {
+                     *       "error": {
+                     *         "correlation_id": "req-example-0001",
+                     *         "error_report": {
+                     *           "attempts_used": 0,
+                     *           "error_code": "IDEMPOTENCY_KEY_REUSED",
+                     *           "errors": [
+                     *             {
+                     *               "auto_fixable": false,
+                     *               "error_code": "IDEMPOTENCY_KEY_REUSED",
+                     *               "field": "request",
+                     *               "message": "The request conflicts with the current state.",
+                     *               "retryable": false,
+                     *               "severity": "error",
+                     *               "source": "system"
+                     *             }
+                     *           ],
+                     *           "max_attempts": 3,
+                     *           "request_id": "req-example-0001",
+                     *           "retryable": false,
+                     *           "schema_version": "3.0.0",
+                     *           "status": "failed"
+                     *         },
+                     *         "message": "The request conflicts with the current state.",
+                     *         "status": 409,
+                     *         "type": "IDEMPOTENCY_KEY_REUSED"
+                     *       }
+                     *     }
+                     */
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Request body too large. Codes: `PAYLOAD_TOO_LARGE`. */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    /**
+                     * @example {
+                     *       "error": {
+                     *         "correlation_id": "req-example-0001",
+                     *         "error_report": {
+                     *           "attempts_used": 0,
+                     *           "error_code": "PAYLOAD_TOO_LARGE",
+                     *           "errors": [
+                     *             {
+                     *               "auto_fixable": false,
+                     *               "error_code": "PAYLOAD_TOO_LARGE",
+                     *               "field": "request",
+                     *               "message": "Request body too large.",
+                     *               "retryable": false,
+                     *               "severity": "error",
+                     *               "source": "system"
+                     *             }
+                     *           ],
+                     *           "max_attempts": 3,
+                     *           "request_id": "req-example-0001",
+                     *           "retryable": false,
+                     *           "schema_version": "3.0.0",
+                     *           "status": "failed"
+                     *         },
+                     *         "message": "Request body too large.",
+                     *         "status": 413,
+                     *         "type": "PAYLOAD_TOO_LARGE"
+                     *       }
+                     *     }
+                     */
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Request validation failed. Codes: `VALIDATION_FAILED`. */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    /**
+                     * @example {
+                     *       "error": {
+                     *         "correlation_id": "req-example-0001",
+                     *         "details": [
+                     *           {
+                     *             "loc": [
+                     *               "body",
+                     *               "field"
+                     *             ],
+                     *             "msg": "Field required"
+                     *           }
+                     *         ],
+                     *         "error_report": {
+                     *           "attempts_used": 0,
+                     *           "error_code": "VALIDATION_FAILED",
+                     *           "errors": [
+                     *             {
+                     *               "auto_fixable": false,
+                     *               "error_code": "VALIDATION_FAILED",
+                     *               "field": "request",
+                     *               "message": "Request validation failed.",
+                     *               "retryable": false,
+                     *               "severity": "error",
+                     *               "source": "system"
+                     *             }
+                     *           ],
+                     *           "max_attempts": 3,
+                     *           "request_id": "req-example-0001",
+                     *           "retryable": false,
+                     *           "schema_version": "3.0.0",
+                     *           "status": "failed"
+                     *         },
+                     *         "message": "Request validation failed.",
+                     *         "status": 422,
+                     *         "type": "VALIDATION_FAILED"
+                     *       }
+                     *     }
+                     */
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Too many requests. Codes: `RATE_LIMITED`. */
+            429: {
+                headers: {
+                    /**
+                     * @description Whole seconds to wait before retrying. Every 429 carries it: the limiter's window, the rest of a per-listing window, or a fixed hint for a per-tenant cap.
+                     * @example 30
+                     */
+                    "Retry-After"?: number;
+                    [name: string]: unknown;
+                };
+                content: {
+                    /**
+                     * @example {
+                     *       "error": {
+                     *         "correlation_id": "req-example-0001",
+                     *         "error_report": {
+                     *           "attempts_used": 0,
+                     *           "error_code": "RATE_LIMITED",
+                     *           "errors": [
+                     *             {
+                     *               "auto_fixable": false,
+                     *               "error_code": "RATE_LIMITED",
+                     *               "field": "request",
+                     *               "message": "Too many requests.",
+                     *               "retryable": true,
+                     *               "severity": "error",
+                     *               "source": "system"
+                     *             }
+                     *           ],
+                     *           "max_attempts": 3,
+                     *           "request_id": "req-example-0001",
+                     *           "retryable": true,
+                     *           "schema_version": "3.0.0",
+                     *           "status": "failed"
+                     *         },
+                     *         "message": "Too many requests.",
+                     *         "status": 429,
+                     *         "type": "RATE_LIMITED"
+                     *       }
+                     *     }
+                     */
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Not implemented yet. Codes: `NOT_IMPLEMENTED`. */
+            501: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    /**
+                     * @example {
+                     *       "error": {
+                     *         "correlation_id": "req-example-0001",
+                     *         "error_report": {
+                     *           "attempts_used": 0,
+                     *           "error_code": "NOT_IMPLEMENTED",
+                     *           "errors": [
+                     *             {
+                     *               "auto_fixable": false,
+                     *               "error_code": "NOT_IMPLEMENTED",
+                     *               "field": "request",
+                     *               "message": "Not implemented yet.",
+                     *               "retryable": false,
+                     *               "severity": "error",
+                     *               "source": "system"
+                     *             }
+                     *           ],
+                     *           "max_attempts": 3,
+                     *           "request_id": "req-example-0001",
+                     *           "retryable": false,
+                     *           "schema_version": "3.0.0",
+                     *           "status": "failed"
+                     *         },
+                     *         "message": "Not implemented yet.",
+                     *         "status": 501,
+                     *         "type": "NOT_IMPLEMENTED"
                      *       }
                      *     }
                      */

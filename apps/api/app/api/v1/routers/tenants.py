@@ -41,9 +41,9 @@ def capabilities_out(tenant_id: UUID, *, fix_engine: bool = False) -> TenantCapa
     (`capabilities_for` makes it); a fix can run only when Listing Health and the fixes switch
     `LISTING_HEALTH_FIXES_ENABLED` are on for the tenant too."""
     s = get_settings()
-    # Catalog import, monitoring, adopt and keywords run only on top of Listing Health (the v2-1,
-    # v2-4, v2-5 and v2-6 gate rule), so their capabilities are true only when Listing Health is
-    # on for the tenant too.
+    # Catalog import, monitoring, adopt, keywords and competitors run only on top of Listing Health
+    # (the v2-1, v2-4, v2-5 and v2-6 gate rule), so their capabilities are true only when Listing
+    # Health is on for the tenant too.
     listing_health = v2_feature_on("LISTING_HEALTH_ENABLED", tenant_id, s)
     return TenantCapabilitiesOut(
         amazon_publishing_enabled=publish_enabled(Marketplace.AMAZON, s),
@@ -68,6 +68,7 @@ def capabilities_out(tenant_id: UUID, *, fix_engine: bool = False) -> TenantCapa
         new_categories_enabled=v2_feature_on("NEW_CATEGORIES_ENABLED", tenant_id, s),
         category_requests_enabled=v2_feature_on("CATEGORY_REQUESTS_ENABLED", tenant_id, s),
         ai_spend_view_enabled=v2_feature_on("AI_SPEND_VIEW_ENABLED", tenant_id, s),
+        competitors_enabled=listing_health and v2_feature_on("COMPETITORS_ENABLED", tenant_id, s),
     )
 
 

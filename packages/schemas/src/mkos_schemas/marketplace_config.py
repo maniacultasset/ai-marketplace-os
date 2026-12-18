@@ -49,6 +49,11 @@ CapabilityAccess = Literal["yes", "no", "role_pending"]
 SupportLevel = Literal[
     "unsupported", "limited", "api_validated", "schema_validated", "sandbox_tested", "live_tested"
 ]
+# W3C-16 (DOC:335, 2.12): whether Kuinn can take a category at all, kept apart from each
+# marketplace's `SupportLevel`. `not_available`: not offered; `draft`: drafted and scored from
+# its V1 template; `available`: drafted and scored against a released category pack. The launch
+# matrix's `unknown` is never sent: it reads as `not_available`.
+CategoryAvailability = Literal["not_available", "draft", "available"]
 
 
 class CapabilityRow(_PlatformModel):

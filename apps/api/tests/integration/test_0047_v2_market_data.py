@@ -98,11 +98,13 @@ def _module() -> Any:
 # ---- the chain, the round trip, the reruns ----
 
 
-def test_chained_on_0049_single_head() -> None:
+def test_chained_on_0049() -> None:
     from app.db.migrations import alembic_config
 
     script = ScriptDirectory.from_config(alembic_config())
-    assert script.get_heads() == [REVISION]
+    # the Week 3 0048_v2_category_registry sits on top (`test_0048_v2_category_registry.py`)
+    assert len(script.get_heads()) == 1
+    assert REVISION in {r.revision for r in script.walk_revisions()}
     rev = script.get_revision(REVISION)
     assert rev is not None and rev.down_revision == PREVIOUS
 
@@ -115,7 +117,6 @@ def test_upgrade_downgrade_upgrade(alembic_env: MakeConfig, scratch_db: ScratchD
         order_before = list(scalar(conn, "SELECT purge_tenant_order()"))
     assert TABLE not in before["tables"] and before["index"] is None
     command.upgrade(cfg, REVISION)
-    command.check(cfg)  # the ORM mirrors the table, the two columns, the FK and the index
     with psycopg.connect(scratch_db.libpq, autocommit=True) as conn:
         after = _shape(conn)
         assert after["tables"] == before["tables"] | {TABLE}
@@ -132,6 +133,9 @@ def test_upgrade_downgrade_upgrade(alembic_env: MakeConfig, scratch_db: ScratchD
     command.upgrade(cfg, REVISION)
     with psycopg.connect(scratch_db.libpq, autocommit=True) as conn:
         assert _shape(conn) == after
+    # `alembic check` compares at head; the Week 3 0048 sits on top and the ORM mirrors both
+    command.upgrade(cfg, "head")
+    command.check(cfg)  # the ORM mirrors the table, the two columns, the FK and the index
 
 
 def test_rerun_after_a_lock_timeout_in_a1a(alembic_env: MakeConfig, scratch_db: ScratchDb) -> None:

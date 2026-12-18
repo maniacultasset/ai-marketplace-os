@@ -6,7 +6,10 @@ The launch matrix is 16 categories x 5 marketplaces: category availability (`not
 `SupportLevel`), `unknown` where nothing is known; a level above `unsupported` carries a note,
 `live_tested` cites its live-test record and `available` its released pack, and listing support
 needs the marketplace's `write` capability in the capability seed. The current categories are the check
-registry's seed categories. The capability page's table is the 45-cell seed."""
+registry's seed categories. The capability page's table is the 45-cell seed.
+
+W3C-17: the app's runtime copy (`app/core/data/support_levels.json`) holds the same 16x5 values,
+so the evidence rules above hold for what the app reads."""
 
 from __future__ import annotations
 
@@ -15,14 +18,16 @@ import re
 from pathlib import Path
 from typing import Any, get_args
 
+import pytest
 from mkos_schemas.enums import Marketplace
-from mkos_schemas.marketplace_config import SupportLevel
+from mkos_schemas.marketplace_config import CategoryAvailability, SupportLevel
 
 REPO = Path(__file__).resolve().parents[4]
 DOCS = REPO / "docs/v2"
 SEED = REPO / "apps/api/app/db/seed_data"
 UNKNOWN = "unknown"
-AVAILABILITY = {"not_available", "draft", "available", UNKNOWN}
+# W3C-16: the contract's `CategoryAvailability`, plus the matrix's own `unknown`
+AVAILABILITY = set(get_args(CategoryAvailability)) | {UNKNOWN}
 GROUPS = {"current", "agreed", "candidate", "unknown"}
 
 
@@ -110,8 +115,10 @@ def test_listing_support_needs_the_marketplace_write_capability() -> None:
 
 
 def test_current_categories_are_the_check_registry_seed() -> None:
-    seed = json.loads((SEED / "evaluation_checks.json").read_text(encoding="utf-8"))
-    seeded = {c for s in seed["sets"] for c in s["categories"]}
+    # W3C-25: the seed lists no category; its scopes are the registry's health-scored rows
+    from app.db.platform_loads import load_check_file
+
+    seeded = {p.category for p in load_check_file(SEED / "evaluation_checks.json")}
     current = {c["id"] for c in _matrix()["categories"] if c["group"] == "current"}
     assert current == seeded and len(current) == 7
     agreed = {c["id"] for c in _matrix()["categories"] if c["group"] == "agreed"}
@@ -152,3 +159,83 @@ def test_capability_doc_is_the_45_cell_seed() -> None:
     }
     assert documented == cells
     assert "45 cells" in text
+
+
+def _parity_problems(table: Any, data: dict[str, Any]) -> list[str]:
+    """W3C-17: where the app's runtime table differs from the launch matrix (empty: equal)."""
+    found: list[str] = []
+    if list(table.marketplaces) != data["marketplaces"]:
+        found.append("marketplaces differ")
+    if table.as_of != data["as_of"]:
+        found.append("as_of differs")
+    runtime = [(c.id, c.availability, dict(c.support)) for c in table.categories]
+    matrix = [(c["id"], c["availability"], c["support"]) for c in data["categories"]]
+    if [r[0] for r in runtime] != [m[0] for m in matrix]:
+        found.append("categories differ or are out of order")
+    for got, want in zip(runtime, matrix, strict=False):
+        if got != want:
+            found.append(f"{want[0]}: runtime {got[1:]} != matrix {want[1:]}")
+    return found
+
+
+def test_the_runtime_support_levels_are_the_matrix() -> None:
+    """W3C-17: every availability and support cell the app reads equals the matrix, in order."""
+    from app.core.support_levels import support_levels
+
+    table = support_levels()
+    assert _parity_problems(table, _matrix()) == []
+    assert len(table.categories) == 16
+    assert sum(len(c.support) for c in table.categories) == 80
+
+
+@pytest.mark.parametrize(
+    "mutate",
+    [
+        lambda d: d["categories"][0]["support"].update(amazon="live_tested"),
+        lambda d: d["categories"][2].update(availability="available"),
+        lambda d: d["categories"].pop(),
+        lambda d: d["categories"].reverse(),
+        lambda d: d.update(as_of="2027-01-01"),
+    ],
+)
+def test_guard_must_fail_a_runtime_table_that_drifts_from_the_matrix(mutate: Any) -> None:
+    from app.core import support_levels as sl
+
+    data = json.loads(sl.SUPPORT_LEVELS_PATH.read_text(encoding="utf-8"))
+    mutate(data)
+    assert _parity_problems(sl.parse(data), _matrix())
+
+
+AMAZON_COMPETITOR_OPERATIONS = (
+    "getListingsItem",
+    "getCompetitivePricing",
+    "getCompetitiveSummary",
+    "searchCatalogItems",
+    "getCatalogItem",
+)
+
+
+def test_amazon_competitor_read_cells_cite_public_urls() -> None:
+    """W3CA-06: every SP-API operation named in the Amazon `read_offer` and `catalog_search`
+    restrictions has a public source with a URL and a checked date in STAGED-MARKETPLACES.md."""
+    seed = json.loads((SEED / "marketplace_capabilities.json").read_text(encoding="utf-8"))
+    amazon = next(e for e in seed if e["marketplace"] == "amazon")
+    restrictions = " ".join(
+        r["restrictions"]
+        for r in amazon["capabilities"]
+        if r["capability"] in {"read_offer", "catalog_search"}
+    )
+    named = [op for op in AMAZON_COMPETITOR_OPERATIONS if op in restrictions]
+    assert named == list(AMAZON_COMPETITOR_OPERATIONS)
+    text = (DOCS / "STAGED-MARKETPLACES.md").read_text(encoding="utf-8")
+    heading = "### Amazon competitor reads"
+    assert heading in text
+    section = text.split(heading, 1)[1].split("\n#", 1)[0]
+    sources = dict(re.findall(r"^- \[(A\d+)\] (.+?)(?=^- \[|^\S|\Z)", section, re.M | re.S))
+    assert sources
+    for key, body in sources.items():
+        assert "https://" in body, key
+        assert "(2026-12-14)" in body, key
+    for op in named:
+        cited = [key for key, body in sources.items() if f"`{op}`" in body]
+        assert cited, f"{op} has no source"

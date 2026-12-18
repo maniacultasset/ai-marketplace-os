@@ -231,3 +231,38 @@ def test_app_roles_only_read_the_definitions(
         assert scalar(conn, "SELECT count(*) FROM evaluation_checks WHERE is_current") == 476
         with pytest.raises(psycopg.errors.InsufficientPrivilege):
             conn.execute("UPDATE evaluation_checks SET is_current = false")
+
+
+def test_w3c_25_a_new_health_scored_row_inserts_only_its_pairs(
+    alembic_env: MakeConfig, scratch_db: ScratchDb
+) -> None:
+    """W3C-25 [DB]: after the seed, a registry with one more `health_scored` row inserts that
+    row's two pairs (the seed's check count per pair, read, never a literal) and changes nothing
+    else; a `health_scored: false` row adds none; a changed stored row is still refused."""
+    from app.db.platform_loads import ChecksConflict, load_check_file
+    from tests.unit.test_checks_load import _registry_with
+
+    command.upgrade(alembic_env(None), "head")
+    seeded = load_check_file()
+    assert _run(scratch_db.url, seeded) == (14, 0, 14)
+    per_pair = len(seeded[0].checks)
+    assert _run(scratch_db.url, load_check_file(reg=_registry_with(health_scored=False))) == (
+        0,
+        14,
+        0,
+    )
+    grown = load_check_file(reg=_registry_with(health_scored=True))
+    assert _run(scratch_db.url, grown) == (2, 14, 2)
+    with psycopg.connect(scratch_db.libpq, autocommit=True) as conn:
+        assert (
+            scalar(conn, "SELECT count(*) FROM evaluation_checks WHERE category = 'probe_scoped'")
+            == 2 * per_pair
+        )
+        assert scalar(conn, "SELECT count(*) FROM evaluation_checks") == 16 * per_pair
+    changed = _seed()
+    for dim in changed["sets"][0]["dimensions"]:
+        dim["name"] = dim["name"] + " (edited)"
+    from app.db.platform_loads import CheckFile, expand_check_file
+
+    with pytest.raises(ChecksConflict):
+        _run(scratch_db.url, expand_check_file(CheckFile.model_validate(changed)))

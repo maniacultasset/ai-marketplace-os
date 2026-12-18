@@ -12,7 +12,9 @@ marketplace_capabilities.json` (contract type `MarketplaceCapabilities`,
 ## How a cell is read
 
 - **access**: `yes` (Kuinn holds the role or credentials), `role_pending` (it exists but we do not
-  hold it yet), `no` (the marketplace offers no such API). `no` always means `unsupported`.
+  hold it yet), `no` (Kuinn has no route to such an API: no public documentation was found, or
+  the API is partner-gated and Kuinn holds no access; the cell's `restrictions` say which and the
+  date checked, Q35). `no` always means `unsupported`.
 - **status**: the contract's `SupportLevel`, worst first: `unsupported` · `limited` ·
   `api_validated` · `schema_validated` · `sandbox_tested` · `live_tested`. The seed is
   conservative: **no cell is `live_tested`** without a cited live-test record.
@@ -24,7 +26,8 @@ marketplace_capabilities.json` (contract type `MarketplaceCapabilities`,
   V1 path (publish, create, update, status sync), and no cell decides whether Kuinn may publish.
 - **Changing a cell**: edit the JSON in a PR; the next `capabilities load` inserts the changed cell
   as its next version and promotes it (audited, no deploy needed for the data itself). Unchanged
-  cells are a no-op.
+  cells are a no-op. Versions are per cell, not per file: the Week 3 seed change (MKT-08 with
+  W3CA-06) gives 29 cells their version 2 and leaves the other 16 at version 1.
 
 ## The capabilities
 
@@ -59,8 +62,11 @@ marketplace_capabilities.json` (contract type `MarketplaceCapabilities`,
 - **Amazon** (amazon.in, SP-API; roles in `docs/v2/SP-API-ROLES.md`): all 9 capabilities have
   access `yes`. `schema_source` is `schema_validated` (Product Type Definitions, stored per
   product type); the other 8 are `api_validated`. `write` and `validate_dry_run` note "no live-test
-  record cited yet, so not live_tested". So an Amazon snapshot scan measures C01, C02, C04, C05 and
-  K06.
+  record cited yet, so not live_tested". `read_offer` and `catalog_search` name the operations,
+  roles and rates of the competitor reads in `restrictions`, and the included data in `fields`
+  (W3CA-06; public SP-API URLs, quotes and the date checked in `docs/v2/STAGED-MARKETPLACES.md`
+  section 5, "Amazon competitor reads"; roles held in `docs/v2/SP-API-ROLES.md`). So an Amazon
+  snapshot scan measures C01, C02, C04, C05 and K06.
 - **Flipkart**: the V1 adapter exists behind a flag, but there are no seller API credentials yet,
   so 7 capabilities are `role_pending / unsupported` and 2 are `no / unsupported`
   (`validate_dry_run`: Flipkart has no dry run, so a Flipkart fix is "not marketplace-validated";
@@ -68,7 +74,41 @@ marketplace_capabilities.json` (contract type `MarketplaceCapabilities`,
   `not_applicable` on Flipkart in the check registry). A Flipkart scan sends C01, C02, C04 and C05
   as `no_data` ("Not measured: Flipkart ...").
 - **Myntra, Meesho, Nykaa**: in the contract (`Marketplace` has 5 members) and in this matrix only:
-  all 27 cells are `no / unsupported`. No adapter, account or listing takes them yet.
+  all 27 cells are `no / unsupported`. No adapter, account or listing takes them yet. Each cell's
+  `restrictions` says no official public API reference was found (checked 2026-12-14) and that
+  Kuinn holds no API access (evidence in `docs/v2/STAGED-MARKETPLACES.md` section 5).
+
+## Competitor reads (Week 3)
+
+The competitor reads use two existing capabilities, and every cell below rests on the evidence in
+`docs/v2/SP-API-ROLES.md` ("Competitor reads in Week 3"). No new capability is added.
+
+| Cell | Operation (method) | Role | Amazon rate (burst) | Access today | Source and date |
+|---|---|---|---|---|---|
+| Amazon `catalog_search` | `searchCatalogItems` and `getCatalogItem` 2022-04-01 (GET) | Product Listing | 2/s (2) | yes | SP-API models d2f82d9afd (2026-12-03); Role Mappings page (updated 2026-10-28), read 2026-12-04 |
+| Amazon `read_offer` | `getCompetitivePricing` v0 (GET) | Pricing or Product Listing | 0.5/s (1) | yes | same; Deprecation Schedule (updated 2026-09-09) lists no v0 pricing operation |
+| (left out) | `getCompetitiveSummary` 2022-05-01 (POST) | Pricing only, brands connected before 5 Nov re-authorise | 0.033/s (1) | not called | same; Reauthorize Applications page (updated 2026-11-18) |
+| (not used) | `getItemOffersBatch` v0 (POST) | Pricing or Product Listing | 0.1/s (1) | not called | same |
+| Flipkart and staged `read_offer`, `catalog_search` | no competitor read found (checked 2026-12-14); Flipkart reads the seller's own data only | | | unchanged | MKT-07, checked 2026-12-14: `docs/v2/STAGED-MARKETPLACES.md` section 5 ("Flipkart competitor reads", "Staged marketplaces x 9 capabilities") |
+
+Not verified: a live amazon.in answer for either read. No competitor cell is `live_tested`.
+
+**Contract decision (W3CA-03, option B, 14 Dec 2026).** The capability vocabulary stays the 9
+kinds of tech-lead doc section 2.11. The competitor reads reuse `read_offer` (competitive
+pricing) and `catalog_search` (catalog search and the catalog item read); there is no
+`competitor_pricing` value. So:
+
+- no migration: the `ck_marketplace_capabilities_capability` CHECK is not widened (W3CA-09 does
+  not apply);
+- no contract change: the contract's `Capability` type (`mkos_schemas.marketplace_config`)
+  keeps its 9 members, so the capability reader needs no forward-compatible skip (W3CA-04 does
+  not apply), and the matrix stays 45 cells;
+- the Pricing-role and re-authorisation needs are written into the Amazon cells' `restrictions`
+  and `fields` text instead (W3CA-06, in the same seed commit as MKT-08; versions are per cell, so
+  that load gives 29 cells their version 2 and leaves 16 at version 1).
+
+Option A (a new `competitor_pricing` value) would have needed both of those tasks and 50 cells.
+Ashish confirms the choice at the Week 3 gate (W3CA-34).
 
 ## Counts
 

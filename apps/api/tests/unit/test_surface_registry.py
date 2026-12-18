@@ -231,6 +231,10 @@ FROZEN: tuple[tuple[str, str, str], ...] = (
     ),
     # v2-1 Week 2 (160 + 1): the catalog import
     ("listing_health_catalog_imports_create", "POST", "/listing-health/catalog-imports"),
+    # W3 SPEND-06 (162 + 1): the brand's AI spend view
+    ("analytics_ai_spend", "GET", "/analytics/ai-spend"),
+    # W3C-38 (163 + 1): the seller's words for a missing category
+    ("catalog_category_requests_create", "POST", "/catalog/category-requests"),
 )
 
 E = ErrorCode
@@ -372,6 +376,7 @@ D9_IDEMPOTENT = {
     "imports_column_map_confirm",  # SI14
     "products_size_run_create",  # V1.1
     "catalog_category_suggest",  # client feedback 11 Nov
+    "catalog_category_requests_create",  # W3C-38
     "skus_suggest",  # client feedback 11 Nov
     "images_photo_match_keep",  # V1.1
     "image_candidates_accept",  # SI7
@@ -591,8 +596,9 @@ def test_operation_count() -> None:
     # Week 1 v1.1 item 4 adds the fix history (one fix, one listing)
     # W1 audit P0-3 adds the staff snapshot refresh; v2-6 (Week 2) the keyword read and the apply
     # v2-1 (Week 2) adds the catalog import
-    # v2-4 PR-3 adds 4 monitoring ops
-    assert len(OPS) == 162  # v2-5 W2-C: + the bulk fix
+    # v2-4 PR-3 adds 4 monitoring ops; v2-5 W2-C the bulk fix
+    # W3 SPEND-06 adds the brand's AI spend view; W3C-38 the category request
+    assert len(OPS) == 164
 
 
 def test_error_codes_per_d2() -> None:
@@ -824,7 +830,7 @@ def test_owner_steps_known() -> None:
         "S10", "S12", "S13", "S14b", "S15", "S16", "S17b", "S18", "S19", "S20", "S21", "S23",
         "ADR-0019", "DPP-1", "ADR-0020", "ADR-0023", "SI1", "SI3", "SI5", "SI7", "SI9", "SI10", "SI11",
         "SI12", "SI14", "PD1", "FB6", "FB18", "ADR-0032", "G1", "G2", "v2-1", "v2-2", "v2-3", "v2-4", "v2-5",
-        "v2-6",
+        "v2-6", "v2-7", "v2-8",
         "w1-bulk", "P0-3",
     }  # fmt: skip
     for op in OPS.values():

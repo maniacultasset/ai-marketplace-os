@@ -179,3 +179,104 @@ async def test_cost_page_no_external_assets(
         listing = await client.get(f"{COST}/listings/{costs['one']}")
     assert external_refs(page.text) == []
     assert external_refs(listing.text) == []
+
+
+# ---- W3 SPEND-10: per feature, per marketplace, per brand (id and slug only), cost per scan ----
+
+
+@pytest.fixture
+def tagged(costs: dict[str, Any], ops_world: OpsWorld) -> dict[str, Any]:
+    """On top of `costs`: two tagged acme runs on 5 Oct, one of them a manual scan's run (its
+    `health_scan` job and its `health_scans` row ended the same day)."""
+    from datetime import datetime
+
+    from .ai_spend_support import run, scan_job, scan_row
+
+    conn, acme = ops_world.conn, ops_world.world.tenant("acme")
+    at = datetime.fromisoformat("2026-10-05T07:00:00+00:00")
+    job = scan_job(conn, acme, at=at)
+    scan_row(conn, acme, at=at, job=job)
+    run(conn, acme, "0.100000", at, feature="creation", marketplace="amazon")
+    run(
+        conn,
+        acme,
+        "0.020000",
+        at,
+        job=job,
+        agent="health",
+        feature="health_scan",
+        marketplace="amazon",
+    )
+    return {**costs, "acme": acme, "bharat": ops_world.world.tenant("bharat")}
+
+
+async def test_cost_page_tag_and_brand_tables(
+    admin_client: AdminClient, tagged: dict[str, Any]
+) -> None:
+    async with admin_client() as client:
+        response = await client.get(COST, params={"day": "2026-10-05"})
+    assert response.status_code == 200, response.text
+    html = response.text
+    assert _cells(html, "by-feature") == [
+        ["untagged", "0.650003", "4"],
+        ["creation", "0.100000", "1"],
+        ["health_scan", "0.020000", "1"],
+    ]
+    assert _cells(html, "by-marketplace") == [
+        ["untagged", "0.650003", "4"],
+        ["amazon", "0.120000", "2"],
+    ]
+    assert _cells(html, "by-brand") == [
+        [str(tagged["bharat"]), "bharat", "0.400000", "1"],
+        [str(tagged["acme"]), "acme", "0.370003", "5"],
+    ]
+    brand = html.split('data-ops="by-brand"', 1)[1].split("</table>", 1)[0]
+    assert "Acme" not in brand  # the name never shows, only the id and slug
+
+
+async def test_cost_page_scan_cost_table(admin_client: AdminClient, tagged: dict[str, Any]) -> None:
+    async with admin_client() as client:
+        response = await client.get(COST, params={"day": "2026-10-05"})
+    html = response.text
+    assert _cells(html, "scan-cost") == [
+        ["manual", "1", "0", "0", "0.020000", "0.020000", "0.020000"],
+        ["bulk", "0", "0", "0", "0.000000", "-", "-"],
+        ["monitor", "0", "0", "0", "0.000000", "-", "-"],
+        ["fix_verify", "0", "0", "0", "0.000000", "-", "-"],
+        ["total", "1", "0", "0", "0.020000", "0.020000", "0.020000"],
+    ]
+    assert _cells(html, "scan-cost-gate") == [["creation_gate", "-"]]
+    assert 'data-ops="scan-cost-expired"' not in html
+
+
+@pytest.mark.parametrize(("day", "kept"), [("2026-07-08", True), ("2026-07-07", False)])
+async def test_cost_page_scan_cost_past_90_days(
+    admin_client: AdminClient, ops_world: OpsWorld, day: str, kept: bool
+) -> None:
+    """NOW is 5 Oct: 8 Jul is 89 days back (answered), 7 Jul exactly 90 (partly purged, the
+    text instead of the table, as `rollup.scan_cost_kept`)."""
+    async with admin_client() as client:
+        response = await client.get(COST, params={"day": day})
+    assert response.status_code == 200
+    assert ('data-ops="scan-cost"' in response.text) is kept
+    assert ("Scan costs are not kept past 90 days." in response.text) is not kept
+    assert 'data-ops="by-brand"' in response.text
+
+
+async def test_cost_page_new_tables_staging_403(
+    admin_client: AdminClient, tagged: dict[str, Any], ops_world: OpsWorld
+) -> None:
+    headers = bearer_for(ops_world.world, "admin@acme.test")
+    async with admin_client("staging") as client:
+        response = await client.get(COST, params={"day": "2026-10-05"}, headers=headers)
+    assert response.status_code == 403
+    assert "by-brand" not in response.text and "scan-cost" not in response.text
+
+
+@pytest.mark.parametrize("method", ["POST", "PUT", "PATCH", "DELETE"])
+async def test_cost_page_with_the_new_tables_write_405(
+    admin_client: AdminClient, tagged: dict[str, Any], method: str
+) -> None:
+    async with admin_client() as client:
+        response = await client.request(method, COST, params={"day": "2026-10-05"})
+    assert response.status_code == 405

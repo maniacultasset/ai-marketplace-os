@@ -1,0 +1,272 @@
+"""The pure comparable selection and price position (v2-6 W3CA-23, W3CA-24; PLAN AC6, D7, D8;
+CODE-PLAN T19, superseded on money by the Week 3 decisions: amounts are kept exactly as given).
+
+Nothing here reads the database or a marketplace: the refresh job (W3CA-26) passes in what it
+read and stores what comes back. Every function is total and deterministic on its inputs.
+
+- `anchor_item(items)`: the listing item comparables are found for (D8). The `standalone` item;
+  else the first `child` by `seller_sku` that has an ASIN (`external_id`), else the first child
+  by `seller_sku` (a draft family, no ASIN yet: the product type then comes from the template);
+  a `parent` never.
+- `target_product_type(anchor_type, template_type)`: the anchor ASIN's product type, else the
+  listing's current Amazon template product type, else None.
+- `build_query(clusters, search_terms, title)`: at most `MAX_QUERY_TERMS` (3) search terms, in
+  AC6 order: the `high` and `medium` terms of the keyword set's `primary` cluster, else the
+  listing's `search_terms`, else the title's words. Each cleaned (`clean_market_text`) and kept
+  once by its case-folded key (`keyword_key`).
+- `select_comparables(candidates, own_asins, own_brand, product_type)`: at most
+  `MAX_COMPARABLES` (10). With no target product type nothing is kept and the reasons name
+  `product_type` (the filter is never skipped). A candidate is dropped when it has no title, no
+  product type or another one, is the seller's own (the anchor or own ASIN), carries the
+  seller's own brand (NFKC, trimmed, case-folded; a candidate with no brand is kept), or repeats
+  an ASIN. Order: sales rank in the anchor's node ascending (none last), then ASIN.
+- `price_position(own, prices, currency)`: the plain min, median and max of the comparables'
+  prices in the listing's `currency` and where the seller's own price sits: `below` the min,
+  `above` the max, else `within` (equal to an end is `within`). No band, threshold, fee or
+  margin. Amounts are compared as `Decimal` and returned as the very `MarketAmount` given, never
+  rewritten; for an even count the median is the lower middle price, so it is always a price the
+  marketplace gave (a mean would be an amount nobody quoted). No position when fewer than 2
+  comparables are priced in `currency` (`too_few_prices`), the own price is missing (`price`), or
+  the own price is in another currency (`currency`); every reason that applies is listed, in the
+  `CannotMeasure` order. A comparable price in another currency is never compared and always
+  named (`currency`), also beside a position, so a left-out price is never silent.
+
+The reason names are the closed `CannotMeasure` list of the competitor models (pinned by test).
+`reviews` and `ratings` are always listed by the caller (`CANNOT_MEASURE_ALWAYS`).
+"""
+
+from __future__ import annotations
+
+from collections.abc import Iterable, Mapping, Sequence
+from dataclasses import dataclass
+from decimal import Decimal
+from typing import Any, Final, Literal, Protocol
+
+from mkos_schemas.health import keyword_key
+
+from app.adapters.market import (
+    TEXT_MAX,
+    CannotMeasure,
+    CatalogItemRead,
+    MarketAmount,
+    clean_market_text,
+)
+
+__all__ = [
+    "CANNOT_MEASURE_ALWAYS",
+    "MAX_COMPARABLES",
+    "MAX_QUERY_TERMS",
+    "QUERY_RELEVANCE",
+    "QUERY_TERM_MAX",
+    "AnchorCandidate",
+    "PricePlace",
+    "PricePosition",
+    "Selection",
+    "anchor_item",
+    "brand_key",
+    "build_query",
+    "price_position",
+    "select_comparables",
+    "target_product_type",
+]
+
+# the caps of app/api/v1/schemas/competitors.py (pinned equal by test)
+MAX_COMPARABLES: Final = 10
+MAX_QUERY_TERMS: Final = 3
+# the keyword search takes a term of at most 100 characters (`SpApiClient.search_catalog_keywords`,
+# `KEYWORD_MAX_LENGTH`; pinned equal by test), with no comma and printable
+QUERY_TERM_MAX: Final = 100
+CANNOT_MEASURE_ALWAYS: Final[tuple[CannotMeasure, ...]] = ("reviews", "ratings")
+QUERY_RELEVANCE: Final = frozenset({"high", "medium"})
+PRIMARY_CLUSTER: Final = "primary"
+
+PricePlace = Literal["below", "within", "above"]
+
+
+class AnchorCandidate(Protocol):
+    """What `anchor_item` reads of a listing item (`ListingItem` fits)."""
+
+    @property
+    def item_role(self) -> str: ...
+
+    @property
+    def seller_sku(self) -> str: ...
+
+    @property
+    def external_id(self) -> str | None: ...
+
+
+def anchor_item[T: AnchorCandidate](items: Iterable[T]) -> T | None:
+    """The standalone item, else the first child by SKU with an ASIN, else the first child by
+    SKU; never a parent; None when there is neither."""
+    rows = list(items)
+    standalone = sorted((i for i in rows if i.item_role == "standalone"), key=_sku)
+    if standalone:
+        return standalone[0]
+    children = sorted((i for i in rows if i.item_role == "child"), key=_sku)
+    with_asin = [i for i in children if i.external_id]
+    if with_asin:
+        return with_asin[0]
+    return children[0] if children else None
+
+
+def _sku(item: AnchorCandidate) -> str:
+    return item.seller_sku
+
+
+def target_product_type(anchor_type: str | None, template_type: str | None) -> str | None:
+    """The anchor ASIN's product type, else the template's (a draft), else None."""
+    for value in (anchor_type, template_type):
+        if isinstance(value, str) and value.strip():
+            return value.strip()
+    return None
+
+
+def build_query(
+    clusters: Sequence[Mapping[str, Any]] | None,
+    search_terms: Sequence[object] | None,
+    title: str | None,
+) -> tuple[str, ...]:
+    """At most 3 terms (each one the keyword search takes, `_pieces`): the primary cluster's high
+    and medium terms, else the listing's search terms, else the title's words (the first source
+    that gives any term wins)."""
+    primary: list[object] = []
+    for cluster in clusters or ():
+        if not isinstance(cluster, Mapping) or cluster.get("kind") != PRIMARY_CLUSTER:
+            continue
+        terms = cluster.get("terms")
+        for term in terms if isinstance(terms, list) else ():
+            if isinstance(term, Mapping) and term.get("relevance") in QUERY_RELEVANCE:
+                primary.append(term.get("term"))
+    words: list[object] = list(title.split()) if isinstance(title, str) else []
+    for source in (primary, list(search_terms or ()), words):
+        picked = _terms(source)
+        if picked:
+            return picked
+    return ()
+
+
+def _pieces(value: object) -> list[str]:
+    """`value` as keyword-search terms: split at commas (the client sends keywords comma-joined,
+    so it refuses one with a comma), unprintable characters out, each capped at
+    `QUERY_TERM_MAX`; blank pieces dropped."""
+    text = clean_market_text(value, TEXT_MAX)
+    if text is None:
+        return []
+    out: list[str] = []
+    for part in text.split(","):
+        kept = clean_market_text("".join(ch for ch in part if ch.isprintable()), QUERY_TERM_MAX)
+        if kept is not None:
+            out.append(kept)
+    return out
+
+
+def _terms(values: Iterable[object]) -> tuple[str, ...]:
+    out: list[str] = []
+    seen: set[str] = set()
+    for value in values:
+        for text in _pieces(value):
+            key = keyword_key(text)
+            if key in seen:
+                continue
+            seen.add(key)
+            out.append(text)
+            if len(out) == MAX_QUERY_TERMS:
+                return tuple(out)
+    return tuple(out)
+
+
+def brand_key(brand: str | None) -> str | None:
+    """The form two brands are compared by (`NIKE` and ` nike ` are one brand), or None."""
+    if not isinstance(brand, str):
+        return None
+    key = " ".join(keyword_key(brand).split())
+    return key or None
+
+
+@dataclass(frozen=True, slots=True)
+class Selection:
+    items: tuple[CatalogItemRead, ...]
+    cannot_measure: tuple[CannotMeasure, ...] = ()
+
+
+def select_comparables(
+    candidates: Iterable[CatalogItemRead],
+    *,
+    own_asins: Iterable[str | None],
+    own_brand: str | None,
+    product_type: str | None,
+) -> Selection:
+    """At most 10 other sellers' products of the same product type, best sales rank first."""
+    if product_type is None:
+        return Selection((), ("product_type",))
+    mine = {a for a in own_asins if a}
+    own = brand_key(own_brand)
+    kept: list[CatalogItemRead] = []
+    for item in candidates:
+        if item.title is None or item.product_type != product_type or item.asin in mine:
+            continue
+        if own is not None and brand_key(item.brand) == own:
+            continue
+        kept.append(item)
+    kept.sort(key=_rank_order)
+    out: list[CatalogItemRead] = []
+    seen: set[str] = set()
+    for item in kept:
+        if item.asin in seen:
+            continue
+        seen.add(item.asin)
+        out.append(item)
+        if len(out) == MAX_COMPARABLES:
+            break
+    return Selection(tuple(out))
+
+
+def _rank_order(item: CatalogItemRead) -> tuple[bool, int, str]:
+    rank = item.sales_rank
+    return (rank is None, rank or 0, item.asin)
+
+
+@dataclass(frozen=True, slots=True)
+class PricePosition:
+    min: MarketAmount
+    median: MarketAmount
+    max: MarketAmount
+    own: PricePlace
+
+
+def price_position(
+    own: MarketAmount | None,
+    prices: Iterable[MarketAmount | None],
+    *,
+    currency: str,
+) -> tuple[PricePosition | None, tuple[CannotMeasure, ...]]:
+    """The plain min, median and max of the prices in `currency` and the own price's place (or
+    None), with every reason that applies. `currency` is listed whenever a price was left out
+    for being in another currency, even beside a position."""
+    given = [p for p in prices if p is not None]
+    priced = sorted(
+        (p for p in given if p.currency == currency),
+        key=lambda p: (Decimal(p.amount), p.amount),
+    )
+    foreign = len(priced) < len(given) or (own is not None and own.currency != currency)
+    found: list[CannotMeasure] = []
+    if own is None:
+        found.append("price")
+    if foreign:
+        found.append("currency")
+    if len(priced) < 2:
+        found.append("too_few_prices")
+    reasons = tuple(found)
+    if own is None or own.currency != currency or len(priced) < 2:
+        return None, reasons
+    low, high = priced[0], priced[-1]
+    median = priced[(len(priced) - 1) // 2]
+    value = Decimal(own.amount)
+    if value < Decimal(low.amount):
+        place: PricePlace = "below"
+    elif value > Decimal(high.amount):
+        place = "above"
+    else:
+        place = "within"
+    return PricePosition(low, median, high, place), reasons

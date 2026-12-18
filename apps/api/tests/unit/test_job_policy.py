@@ -206,7 +206,27 @@ def test_catalog_imports_share_one_platform_lock(tenant: str | None) -> None:
     assert policy.lock_for(JobKind.BULK_IMPORT, "catalog_import", tenant) == "catalog_import"
 
 
-@pytest.mark.parametrize("entity", [None, "import", "import_draft", "competitor_refresh"])
+@pytest.mark.parametrize("entity", [None, "import", "import_draft", "fee_estimate"])
 def test_every_other_bulk_import_stays_unlocked(entity: str | None) -> None:
     """Guard: a spreadsheet import or a bulk draft never waits on a catalog import."""
     assert policy.lock_for(JobKind.BULK_IMPORT, entity, "t1") is None
+
+
+# ---- v2-6 W3CA-25 (PLAN D6): every competitor refresh shares one platform-wide lock ----
+
+
+@pytest.mark.parametrize("tenant", [None, "t1", "t2"])
+def test_competitor_refreshes_share_one_platform_lock(tenant: str | None) -> None:
+    assert policy.MARKET_READ_LOCK == "market_read"
+    assert policy.lock_for(JobKind.BULK_IMPORT, "competitor_refresh", tenant) == "market_read"
+
+
+def test_market_read_lock_is_only_for_a_bulk_import() -> None:
+    """Guard: the entity name on another kind never takes the market lock, and the catalog
+    import keeps its own lock (the two never wait on each other)."""
+    for kind in JobKind:
+        if kind is JobKind.BULK_IMPORT:
+            continue
+        tenant = "t1"
+        assert policy.lock_for(kind, "competitor_refresh", tenant) != "market_read"
+    assert policy.lock_for(JobKind.BULK_IMPORT, "catalog_import", "t1") == "catalog_import"

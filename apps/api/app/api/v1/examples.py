@@ -43,6 +43,108 @@ _QUALITY: Final[dict[str, Any]] = {
     ],
     "edited_fields": [{"path": "content.title", "count": 2}],
     "by_tenant": None,
+    "scan_cost": None,
+}
+# W3 SPEND-11: the cost per listing-health scan on the platform quality read
+_SCAN_COST_ROW: Final[dict[str, Any]] = {
+    "scans": 0,
+    "reused": 0,
+    "failed": 0,
+    "spend_usd": "0.000000",
+    "per_scan_usd": None,
+    "per_engine_scan_usd": None,
+}
+_SCAN_COST: Final[dict[str, Any]] = {
+    "rows": [
+        {
+            "reason": "manual",
+            "scans": 40,
+            "reused": 8,
+            "failed": 1,
+            "spend_usd": "0.160000",
+            "per_scan_usd": "0.004000",
+            "per_engine_scan_usd": "0.005000",
+        },
+        {**_SCAN_COST_ROW, "reason": "bulk"},
+        {**_SCAN_COST_ROW, "reason": "monitor"},
+        {**_SCAN_COST_ROW, "reason": "fix_verify"},
+    ],
+    "gate": {
+        "reason": "creation_gate",
+        "scans": 12,
+        "reused": 0,
+        "failed": 0,
+        "spend_usd": "0.048000",
+        "per_scan_usd": "0.004000",
+        "per_engine_scan_usd": "0.004000",
+    },
+    "total": {
+        "reason": None,
+        "scans": 40,
+        "reused": 8,
+        "failed": 1,
+        "spend_usd": "0.160000",
+        "per_scan_usd": "0.004000",
+        "per_engine_scan_usd": "0.005000",
+    },
+}
+# W3 SPEND-06: the brand's own AI spend. brand = drafting only, scans = the scan day against the
+# brand's own scan cap, total = brand + scans; every breakdown sums to the days (1.400000). The caps
+# are invented: neither equals a settings default
+_AI_SPEND: Final[dict[str, Any]] = {
+    "from": "2026-10-04",
+    "to": "2026-10-05",
+    "day": "2026-10-05",
+    "resets_at": "2026-10-06T00:00:00Z",
+    "brand": {
+        "spent_usd": "0.420000",
+        "reserved_usd": "0.050000",
+        "used_usd": "0.470000",
+        "cap_usd": "1.800000",
+        "remaining_usd": "1.330000",
+        "reached": False,
+    },
+    "scans": {
+        "spent_usd": None,
+        "reserved_usd": None,
+        "used_usd": "0.030000",
+        "cap_usd": "0.400000",
+        "remaining_usd": "0.370000",
+        "reached": False,
+    },
+    "total": {"used_usd": "0.500000"},
+    "scan_enabled": True,
+    "next_generation": "allowed",
+    "days": [
+        {"day": "2026-10-04", "drafting_spent_usd": "0.910000", "scan_spent_usd": "0.040000"},
+        {"day": "2026-10-05", "drafting_spent_usd": "0.420000", "scan_spent_usd": "0.030000"},
+    ],
+    "by_agent": [
+        {
+            "agent_name": "content",
+            "drafting_spent_usd": "1.330000",
+            "scan_spent_usd": "0.000000",
+            "calls": 30,
+        },
+        {
+            "agent_name": "health",
+            "drafting_spent_usd": "0.000000",
+            "scan_spent_usd": "0.070000",
+            "calls": 9,
+        },
+    ],
+    "by_feature": [
+        {"feature": "creation", "spent_usd": "1.330000", "calls": 30},
+        {"feature": "health_scan", "spent_usd": "0.070000", "calls": 9},
+    ],
+    "by_marketplace": [{"marketplace": "amazon", "spent_usd": "1.400000", "calls": 39}],
+    "by_sku": {
+        "rows": [
+            {"sku": "KUR-001", "spent_usd": "0.900000", "calls": 20},
+            {"sku": None, "spent_usd": "0.500000", "calls": 19},
+        ],
+        "other": None,
+    },
 }
 _COLUMN_MAP: Final[dict[str, Any]] = {
     "id": COLUMN_MAP,
@@ -1765,6 +1867,7 @@ SUCCESS_EXAMPLES: Final[Mapping[str, Any]] = MappingProxyType(
                     "cost_usd": 0.084,
                 }
             ],
+            "scan_cost": _SCAN_COST,
         },
         "imports_column_map_create": _COLUMN_MAP,
         "imports_column_map_get": _COLUMN_MAP,
@@ -2286,6 +2389,16 @@ SUCCESS_EXAMPLES: Final[Mapping[str, Any]] = MappingProxyType(
             "paused_at": None,
             "remaining_usd": "6.000000",
             "usage_usd": "4.000000",
+        },
+        # W3 SPEND-06: the brand's own AI spend
+        "analytics_ai_spend": _AI_SPEND,
+        # W3C-38 (v2-7 P4): a saved category request for the product being added
+        "catalog_category_requests_create": {
+            "id": "7d1b3c52-6a0e-4f43-9c5b-1f2e3d4c5b6a",
+            "words": "Nehru jackets",
+            "product_id": "3f0c2a8e-5b7d-4e1f-8a9c-0d1e2f3a4b5c",
+            "created_at": "2026-12-14T10:00:00Z",
+            "updated_at": "2026-12-14T10:00:00Z",
         },
     }
 )

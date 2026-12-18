@@ -24,6 +24,7 @@ from app.repositories.brand_chunks import BrandChunkRepository
 from app.repositories.brand_documents import BrandDocumentRepository
 from app.repositories.brand_profile import BrandPromptRepository
 from app.repositories.budget import BudgetRepository
+from app.repositories.category_requests import CategoryRequestRepository
 from app.repositories.column_maps import ImportColumnMapRepository
 from app.repositories.dictionary import DictionaryRevisionRepository
 from app.repositories.error_map import ErrorMapRepository
@@ -45,7 +46,7 @@ from app.repositories.listing_health import (
 )
 from app.repositories.listing_issues import ListingIssueRepository
 from app.repositories.listings import ListingRepository, ListingVersionRepository
-from app.repositories.market import ListingKeywordSetRepository
+from app.repositories.market import ComparableRepository, ListingKeywordSetRepository
 from app.repositories.marketplace_accounts import MarketplaceAccountRepository
 from app.repositories.members import MembersRepository
 from app.repositories.oauth_states import OAuthStateRepository
@@ -139,6 +140,10 @@ class TenantUnitOfWork:
     evaluation_defs: EvaluationDefsRepository
     # V2 (0047, v2-6): the keyword sets
     keyword_sets: ListingKeywordSetRepository
+    # V2 (0050, v2-6 W3CA-13): the stored competitor refreshes
+    comparables: ComparableRepository
+    # V2 (0048, v2-7 P4): the seller's words for a missing category
+    category_requests: CategoryRequestRepository
 
 
 def repositories_on(session: AsyncSession, tenant_id: UUID) -> TenantUnitOfWork:
@@ -195,6 +200,8 @@ def repositories_on(session: AsyncSession, tenant_id: UUID) -> TenantUnitOfWork:
         fix_events=FixEventRepository(session, tenant_id),
         evaluation_defs=EvaluationDefsRepository(session),
         keyword_sets=ListingKeywordSetRepository(session, tenant_id),
+        comparables=ComparableRepository(session, tenant_id),
+        category_requests=CategoryRequestRepository(session, tenant_id),
     )
 
 

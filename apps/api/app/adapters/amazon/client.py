@@ -41,6 +41,11 @@ connect 5 s / read 10 s, and each reply read through a 1 MiB cap.
   one constructor of a POST read. The createReport body is pinned (exactly `reportType` in
   `ALLOWED_REPORT_TYPES` and this marketplace) before the switch is read, so the pin holds with
   publishing on too.
+- v2-6 W3CA-17: the competitor reads, both GETs through `_read_route` (no write path, no POST):
+  `get_catalog_item` (getCatalogItem 2022-04-01, one ASIN) and `get_competitive_pricing`
+  (getCompetitivePricing v0, 1-20 distinct ASINs, `PRICING_DENIED` on a 403). Neither sends a
+  seller id or SKU. The pricing route parses numbers as `Decimal` (`_Route.decimal_json`), so an
+  amount keeps Amazon's exact text; every other route parses as before.
 - One log line `marketplace.call` per try: operation, method, path template, duration, status,
   the rate-limit header, the first issue code and the try number. Never a URL, SKU, product
   type, body, header or token. The token is a `SecretStr` until the header is built.
@@ -55,6 +60,7 @@ import re
 import time
 from collections.abc import Awaitable, Callable, Mapping, Sequence
 from dataclasses import dataclass
+from decimal import Decimal, InvalidOperation
 from typing import Any, Final, Literal, Protocol
 from urllib.parse import quote, urlencode
 
@@ -119,6 +125,12 @@ CATALOG_DENIED: Final = "The Amazon account did not grant the Product Listing ro
 SELLERS_DENIED: Final = "The Amazon account did not let this app read its marketplaces."
 REPORT_DENIED: Final = (
     "The Amazon account did not grant the Product Listing role to this app (listing reports)."
+)
+# W3CA-17: getCompetitivePricing needs the Pricing or the Product Listing role
+# (docs/v2/SP-API-ROLES.md); a 403 after the fresh token is this message, never an ErrorCode.
+PRICING_DENIED: Final = (
+    "The Amazon account did not grant the Pricing or Product Listing role to this app"
+    " (competitive prices)."
 )
 # v2-1 T6: the Reports API ids and states, checked before any id reaches a path
 REPORT_ID_RE: Final = re.compile(r"[0-9]{1,32}", re.ASCII)
@@ -232,10 +244,36 @@ class _Route:
     denied_message: str
     # v2-1 T4: the reply cap of this route; None is the client's own (`MAX_BODY`, 1 MiB)
     max_body: int | None = None
+    # W3CA-17 (CODE-PLAN B5): parse JSON numbers as `Decimal`, so a price keeps Amazon's exact
+    # text (`499.50` stays `499.50`). Only the competitive pricing read sets it; every other
+    # route parses as before.
+    decimal_json: bool = False
 
 
 class _TooLarge(Exception):  # noqa: N818 - private signal
     pass
+
+
+def _refuse_constant(name: str) -> Any:
+    raise ValueError(f"not JSON: {name}")
+
+
+def _exact_number(text: str) -> Decimal:
+    """A JSON number as `Decimal`. One past Decimal's exponent limit raises `InvalidOperation`,
+    an ArithmeticError, so it is re-raised as the ValueError every unreadable body gives."""
+    try:
+        return Decimal(text)
+    except InvalidOperation:
+        raise ValueError("not JSON: a number past the exact range") from None
+
+
+def _parse_json(raw: bytes, *, decimal: bool) -> Any:
+    """The reply body. A `decimal` route (W3CA-17) reads every JSON number with a fraction or
+    exponent as `Decimal` (its text kept) and refuses `NaN`, `Infinity` and numbers past
+    Decimal's range; every other route parses exactly as before."""
+    if not decimal:
+        return json.loads(raw)
+    return json.loads(raw, parse_float=_exact_number, parse_constant=_refuse_constant)
 
 
 _TEMPLATE_NAME: Final = re.compile(r"\{([A-Za-z]+)\}")
@@ -439,6 +477,51 @@ class SpApiClient:
         )
         return await self._call(route, None)
 
+    # ---- v2-6 W3CA-17: the competitor reads (GET only) ----
+
+    async def get_catalog_item(self, asin: str) -> SpApiResponse:
+        """getCatalogItem (Catalog Items 2022-04-01) for one ASIN on this marketplace, with
+        `CATALOG_ITEM_INCLUDED` (product type from `productTypes`; no `attributes`). Sends only
+        the ASIN in the path, the marketplace and the included set: no seller. Refused before
+        the limiter or the token when the ASIN is not 10 upper-case ASCII letters or digits."""
+        if not isinstance(asin, str) or not ASIN_RE.fullmatch(asin):
+            raise ValueError("refused ASIN")
+        query = {"marketplaceIds": self._marketplace_id, "includedData": c.CATALOG_ITEM_INCLUDED}
+        route = self._read_route(
+            "catalog_item_get",
+            f"{c.CATALOG_PATH}/{asin}",
+            query,
+            template=c.CATALOG_ITEM_PATH,
+        )
+        return await self._call(route, None)
+
+    async def get_competitive_pricing(self, asins: Sequence[str]) -> SpApiResponse:
+        """getCompetitivePricing (Product Pricing v0) for 1-20 distinct ASINs on this
+        marketplace: `MarketplaceId`, `ItemType=Asin` and `Asins`, nothing else (no seller, no
+        SKU, no customer type). The reply's numbers are parsed as `Decimal`, so an amount keeps
+        Amazon's exact text. A 403 after the fresh token is `PermissionDenied` with
+        `PRICING_DENIED`. Refused before the limiter or the token on any bad input."""
+        values = list(asins) if not isinstance(asins, str) else []
+        if not values or len(values) > c.COMPETITIVE_PRICE_MAX_ASINS:
+            raise ValueError("1 to 20 ASINs per pricing call")
+        if not all(isinstance(v, str) and ASIN_RE.fullmatch(v) for v in values):
+            raise ValueError("refused ASIN")
+        if len(set(values)) != len(values):
+            raise ValueError("repeated ASIN")
+        query = {
+            "MarketplaceId": self._marketplace_id,
+            "ItemType": c.COMPETITIVE_PRICE_ITEM_TYPE,
+            "Asins": ",".join(values),
+        }
+        route = self._read_route(
+            "pricing_competitive_get",
+            c.COMPETITIVE_PRICE_PATH,
+            query,
+            denied=PRICING_DENIED,
+            decimal_json=True,
+        )
+        return await self._call(route, None)
+
     # ---- v2-1 T10, T11: the listings search by SKU and the catalog search by keywords ----
 
     async def search_listings(
@@ -488,13 +571,18 @@ class SpApiClient:
         *,
         classification_ids: Sequence[str] = (),
         page_size: int = c.CATALOG_PAGE_SIZE,
+        included: str = c.CATALOG_KEYWORD_INCLUDED,
+        max_pages: int = c.CATALOG_MAX_PAGES,
     ) -> SpApiResponse:
         """searchCatalogItems by keywords (T11; v2-6 market data), on its own
         `catalog_keyword_search` op. 1-20 keywords, each printable, 1-100 characters, no comma;
         at most 20 classification ids of 1-20 ASCII digits; one marketplace; `identifiers` is
         never sent, so keywords XOR identifiers holds by construction. Pages are bounded by
-        `CATALOG_MAX_PAGES` with the same partial marker as `search_catalog` (which is
-        unchanged)."""
+        `max_pages` (1 to `CATALOG_MAX_PAGES`, the default) with the same partial marker as
+        `search_catalog` (which is unchanged). W3CA-18: `included` is the `includedData` sent
+        (default `CATALOG_KEYWORD_INCLUDED`, so a call without it is byte-identical to before);
+        it must be distinct names from `CATALOG_INCLUDED_DATA`, e.g. `CATALOG_ITEM_INCLUDED`
+        for the product type."""
         words = list(keywords) if not isinstance(keywords, str) else []
         if not words or len(words) > c.CATALOG_MAX_KEYWORDS:
             raise ValueError("1 to 20 keywords per search")
@@ -516,10 +604,17 @@ class SpApiClient:
             raise ValueError("refused page size")
         if not 1 <= page_size <= c.CATALOG_PAGE_SIZE:
             raise ValueError("refused page size")
+        if isinstance(max_pages, bool) or not isinstance(max_pages, int):
+            raise ValueError("refused page bound")
+        if not 1 <= max_pages <= c.CATALOG_MAX_PAGES:
+            raise ValueError("refused page bound")
+        names = included.split(",") if isinstance(included, str) else []
+        if not names or len(set(names)) != len(names) or not set(names) <= c.CATALOG_INCLUDED_DATA:
+            raise ValueError("refused included data")
         query = {
             "keywords": ",".join(words),
             "marketplaceIds": self._marketplace_id,
-            "includedData": c.CATALOG_KEYWORD_INCLUDED,
+            "includedData": included,
             "pageSize": str(page_size),
         }
         if classes:
@@ -529,7 +624,7 @@ class SpApiClient:
             paged = {**query, "pageToken": token} if token is not None else query
             return self._read_route("catalog_keyword_search", c.CATALOG_PATH, paged)
 
-        return await self._paged(route, None, c.CATALOG_MAX_PAGES)
+        return await self._paged(route, None, max_pages)
 
     async def _paged(
         self,
@@ -643,9 +738,11 @@ class SpApiClient:
         denied: str = CATALOG_DENIED,
         template: str | None = None,
         max_body: int | None = None,
+        decimal_json: bool = False,
     ) -> _Route:
         """A GET with no body (`write=False`), checked raw-path-exact as every other route.
-        `template` is the logged path when `path` carries an id; `max_body` the route's cap."""
+        `template` is the logged path when `path` carries an id; `max_body` the route's cap;
+        `decimal_json` parses the reply's numbers as `Decimal` (W3CA-17)."""
         raw = f"{path}?{urlencode(dict(query), safe='')}" if query else path
         return _Route(
             operation,
@@ -656,6 +753,7 @@ class SpApiClient:
             False,
             denied,
             max_body,
+            decimal_json,
         )
 
     def _post_read_route(
@@ -869,7 +967,7 @@ class SpApiClient:
                 parsed: Any = None
                 parsed_ok = True
                 try:
-                    parsed = json.loads(raw) if raw else {}
+                    parsed = _parse_json(raw, decimal=route.decimal_json) if raw else {}
                 except (ValueError, RecursionError):  # a deeply nested body is unreadable too
                     parsed_ok = False
                 self._log(

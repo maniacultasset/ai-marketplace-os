@@ -1,15 +1,19 @@
 """SI12: what each marketplace needs for a category (`GET /catalog/requirements`). Feedback 7:
 the photo views the category's checklist asks for. Client feedback 11 Nov: the category picker
 (`GET /catalog/categories`) and the suggestion before save (`POST /catalog/category-suggestions`,
-`GET /catalog/category-suggestions/{suggestion_id}`)."""
+`GET /catalog/category-suggestions/{suggestion_id}`). v2-7 P4 (3.0.0): the seller's own words for
+a category Kuinn does not offer (`CategoryRequestIn`, `CategoryRequestOut`)."""
 
 from __future__ import annotations
 
-from typing import Annotated, Literal
+import unicodedata
+from datetime import datetime
+from typing import Annotated, Final, Literal
 from uuid import UUID
 
 from mkos_schemas.base import NonBlankStr, Slug, StrictModel, WireModel
 from mkos_schemas.enums import ImageRole, ImageSlot, Marketplace
+from mkos_schemas.marketplace_config import CategoryAvailability, SupportLevel
 from pydantic import AfterValidator, Field, StringConstraints
 from pydantic_core import PydanticCustomError
 
@@ -102,6 +106,23 @@ class MarketplaceCategoryOut(WireModel):
     external_category_id: Annotated[str, Field(max_length=200)] | None = None
     """The marketplace's browse node or category id, once mapped (null until then)."""
     template_version: int
+    support_level: SupportLevel = Field(
+        default="unsupported",
+        description=(
+            "W3C-16: how far Kuinn's listing of the category on this marketplace is proven "
+            "(the launch matrix cell; an unknown cell reads as `unsupported`). Worst first: "
+            "`unsupported`, `limited`, `api_validated`, `schema_validated`, `sandbox_tested`, "
+            "`live_tested`."
+        ),
+    )
+    publishable: bool = Field(
+        default=False,
+        description=(
+            "W3C-16: true only at `live_tested` on an offered category. False means "
+            '"draft and score only" by the support level; it does not by itself stop a V1 '
+            "publish."
+        ),
+    )
 
 
 class CategoryOut(WireModel):
@@ -113,6 +134,13 @@ class CategoryOut(WireModel):
     marketplaces: list[MarketplaceCategoryOut] = Field(default_factory=list)
     group: CategoryGroup = Field(
         default="other", description="Feedback 17 Nov: the picker heading the category sits under."
+    )
+    availability: CategoryAvailability = Field(
+        default="not_available",
+        description=(
+            "W3C-16: whether Kuinn takes the category: `not_available`, `draft` (drafted and "
+            "scored from its V1 template) or `available` (against a released category pack)."
+        ),
     )
 
 
@@ -175,3 +203,70 @@ class CategoryDraftSuggestionOut(WireModel):
     looks_like: CategoryGroup | None = None
     """The group the seller's own words name when the top candidate sits in another one (the
     candidates are then guesses)."""
+
+
+# ---- v2-7 P4 (3.0.0): "My category isn't here" ----
+
+CATEGORY_REQUEST_WORDS_MAX: Final = 120
+# Cc: every C0 and C1 control, newline and tab included; Cf: the format characters (bidi
+# overrides and isolates, the zero-width space, the BOM), which would spoof a line in the staff
+# read or split one key into two; Zl and Zp: the line and paragraph separators, a line break by
+# another name. The zero-width non-joiner and joiner stay: Indic scripts use them inside a word
+# to pick a conjunct form.
+_REFUSED_CATEGORIES: Final = frozenset({"Cc", "Cf", "Zl", "Zp"})
+_INDIC_JOINERS: Final = frozenset({"\u200c", "\u200d"})
+
+
+def _category_words(value: str) -> str:
+    """NFC first, then trimmed; 1..120 characters after both; no Cc, Cf, Zl or Zp character
+    except U+200C and U+200D (the Indic joiners)."""
+    words = unicodedata.normalize("NFC", value).strip()
+    if any(
+        unicodedata.category(ch) in _REFUSED_CATEGORIES and ch not in _INDIC_JOINERS for ch in words
+    ):
+        raise PydanticCustomError(
+            "mkos_invalid",
+            "The category name may not contain control, format or line break characters.",
+        )
+    if not 1 <= len(words) <= CATEGORY_REQUEST_WORDS_MAX:
+        raise PydanticCustomError(
+            "mkos_invalid",
+            "Type the category in 1 to {max} characters.",
+            {"max": CATEGORY_REQUEST_WORDS_MAX},
+        )
+    return words
+
+
+CategoryRequestWords = Annotated[
+    str,
+    # a bound on the raw body before normalising (NFC never grows a string past 3x)
+    StringConstraints(max_length=4 * CATEGORY_REQUEST_WORDS_MAX),
+    AfterValidator(_category_words),
+]
+
+
+class CategoryRequestIn(StrictModel):
+    """The seller's own words for a category Kuinn does not offer ("My category isn't here").
+    `words` is NFC-normalised and trimmed, then must be 1 to 120 characters with no control,
+    format or line separator character (newline and tab included). `product_id` names the
+    product being added, or null; a second request for one product replaces the first one's
+    words."""
+
+    words: CategoryRequestWords = Field(
+        description=(
+            "The category as the seller would name it, 1-120 characters after trimming (NFC). "
+            "Stored as typed; never sent to a model."
+        )
+    )
+    product_id: UUID | None = None
+
+
+class CategoryRequestOut(WireModel):
+    """A saved category request. `updated_at` moves when a later request for the same product
+    replaces the words."""
+
+    id: UUID
+    words: Annotated[str, Field(min_length=1, max_length=CATEGORY_REQUEST_WORDS_MAX)]
+    product_id: UUID | None = None
+    created_at: datetime
+    updated_at: datetime

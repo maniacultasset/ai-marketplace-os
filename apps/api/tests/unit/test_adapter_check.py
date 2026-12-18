@@ -224,8 +224,11 @@ def test_item_cap(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 def test_no_previewer_is_none(monkeypatch: pytest.MonkeyPatch) -> None:
+    """MKT-03: the registry's typed refusal for a marketplace with no adapter is skipped."""
+    from app.core.flags import MarketplaceNotEnabled
+
     def none(_m: str) -> Any:
-        raise NotImplementedError
+        raise MarketplaceNotEnabled("myntra")
 
     monkeypatch.setattr(check, "previewer", none)
     assert _check(_source(), None) is None

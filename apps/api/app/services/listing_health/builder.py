@@ -16,11 +16,15 @@ row: every value is cut to the v2-0 caps or left out.
   more than a `value`). Image, `content.*`, `keywords.*`, `variants` and price paths are left
   out, and so is an unmapped name. At most 128, and the whole listing under 1 MiB.
 - `price`: the row's price (the marketplace normaliser's pick) at 2 dp, or None.
+- `category_pack_version` (W3C-14): the `pack_version` the caller resolved for the listing's
+  category (`category_pack_index.pack_version`), or None. With no released pack it is None and
+  the listing is byte for byte what it was before packs, so its scan digest is too (W3C-15).
 
 `build_draft_health_listing` (v2-3 T6; AC1) is the draft half: a stored Kuinn version through
 the contract's `health_listing_from_canonical`, with a `kuinn_draft` ref naming the listing and
 the version. Its `attributes` use the same keys as a snapshot's `attributes.<key>` paths; a
-draft carries no seller facts, so the `facts.<key>` ones (brand, fibre, package) are absent.
+draft carries no seller facts, so the `facts.<key>` ones (brand, fibre, package) are absent. It
+takes `pack_version` the same way.
 """
 
 from __future__ import annotations
@@ -72,6 +76,7 @@ def build_health_listing(
     *,
     attribute_index: Mapping[str, tuple[str, ...]],
     category: str | None,
+    pack_version: int | None = None,
 ) -> tuple[HealthListing, HealthListingRef]:
     """The engine input and its ref for one stored snapshot (module docstring)."""
     row = snapshot_row
@@ -80,6 +85,7 @@ def build_health_listing(
     listing = HealthListing(
         source=source,
         marketplace=Marketplace(row.marketplace),
+        category_pack_version=pack_version,
         title=_text(content.get("title"), MAX_TITLE),
         bullets=_bullets(content.get("bullets")),
         description=_text(content.get("description"), MAX_DESCRIPTION),
@@ -106,6 +112,7 @@ def build_draft_health_listing(
     listing_id: uuid.UUID,
     listing_version_id: uuid.UUID,
     category: str | None,
+    pack_version: int | None = None,
 ) -> tuple[HealthListing, HealthListingRef]:
     """The engine input and its ref for one stored Kuinn version (module docstring)."""
     ref = HealthListingRef(
@@ -115,7 +122,12 @@ def build_draft_health_listing(
         marketplace=Marketplace(version_content.marketplace),
         category=category if isinstance(category, str) and SLUG_RE.fullmatch(category) else None,
     )
-    return health_listing_from_canonical(version_content), ref
+    listing = health_listing_from_canonical(version_content)
+    if pack_version is not None:
+        listing = HealthListing.model_validate(
+            {**listing.model_dump(), "category_pack_version": pack_version}
+        )
+    return listing, ref
 
 
 # ---- content ----

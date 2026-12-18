@@ -47,10 +47,13 @@ requires what the Rules Engine does not (invariant 2).
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Any, Final
 
 from mkos_schemas.jobs import CategoryTemplate
+
+from app.core.category_registry import CategoryRow, Registry, registry, rows
 
 SOURCE: Final = "manual"
 
@@ -266,13 +269,13 @@ def _with_style(specs: dict[str, Any]) -> dict[str, Any]:
     return {**specs, STYLE_SPEC_KEY: _text("style", "required")}
 
 
-def _kurta() -> dict[str, Any]:
+def _kurta(slug: str) -> dict[str, Any]:
     specs = _with_style(_apparel_specs())
     # the kurta type is the fallback for `style`, never an Amazon field of its own (two values)
     specs["kurta_type"] = {"requirement": "optional", "value_type": "text"}
     return {
         "marketplace": "amazon",
-        "category": "ethnic_wear_kurta_sets",
+        "category": slug,
         "external_category_id": None,
         "required_attributes": ["color", "fabric_type"],
         "optional_attributes": sorted(
@@ -284,7 +287,7 @@ def _kurta() -> dict[str, Any]:
     }
 
 
-def _tshirt() -> dict[str, Any]:
+def _tshirt(slug: str) -> dict[str, Any]:
     specs = _with_style(_apparel_specs())
     specs["product_weight"] = {
         "requirement": "optional",
@@ -294,7 +297,7 @@ def _tshirt() -> dict[str, Any]:
     }
     return {
         "marketplace": "amazon",
-        "category": "tshirts",
+        "category": slug,
         "external_category_id": None,
         "required_attributes": ["color", "fabric_type"],
         "optional_attributes": sorted(
@@ -313,20 +316,38 @@ class SeedTemplate:
     template: CategoryTemplate
 
 
-KURTA_PRODUCT_TYPE: Final = "KURTA"
-TSHIRT_PRODUCT_TYPE: Final = "SHIRT"
+def _first_type(family: str, marketplace: str) -> str:
+    """The product type of the first registry row of `family` on `marketplace`."""
+    first = next(r for r in rows(registry()) if r.family == family)
+    return (
+        first.marketplaces.amazon if marketplace == "amazon" else first.marketplaces.flipkart
+    ).product_type
 
 
-def seed_templates() -> list[SeedTemplate]:
-    """The three Amazon mappings, as the S13 loader takes them (no database needed)."""
+KURTA_PRODUCT_TYPE: Final = _first_type("kurta", "amazon")
+TSHIRT_PRODUCT_TYPE: Final = _first_type("tshirt", "amazon")
+
+
+# W3C-08: one builder per registry `family`; each takes the row (its slug, and for bottomwear its
+# `family_args` and product types). The registry rows give the product type and version.
+_AMAZON_BUILDERS: Final[dict[str, Callable[[CategoryRow], dict[str, Any]]]] = {
+    "kurta": lambda r: _kurta(r.slug),
+    "tshirt": lambda r: _tshirt(r.slug),
+    "lamp": lambda r: _amazon_lamp(r.slug),
+    "bottomwear": lambda r: _amazon_bottom(bottomwear(r)),
+}
+
+
+def seed_templates(reg: Registry | None = None) -> list[SeedTemplate]:
+    """One Amazon mapping per registry row, in file order, as the S13 loader takes them (no
+    database needed). `reg`: the shipped registry unless given (a fixture in tests)."""
     return [
-        SeedTemplate(KURTA_PRODUCT_TYPE, 5, CategoryTemplate.model_validate(_kurta())),
-        SeedTemplate(TSHIRT_PRODUCT_TYPE, 4, CategoryTemplate.model_validate(_tshirt())),
-        SeedTemplate(LAMP_PRODUCT_TYPE, 3, CategoryTemplate.model_validate(_amazon_lamp())),
-        *(
-            SeedTemplate(b.amazon_type, 2, CategoryTemplate.model_validate(_amazon_bottom(b)))
-            for b in BOTTOMWEAR
-        ),
+        SeedTemplate(
+            r.marketplaces.amazon.product_type,
+            r.marketplaces.amazon.version,
+            CategoryTemplate.model_validate(_AMAZON_BUILDERS[r.family](r)),
+        )
+        for r in rows(registry() if reg is None else reg)
     ]
 
 
@@ -445,25 +466,27 @@ def _flipkart(
     }
 
 
-FLIPKART_KURTA_VERTICAL: Final = "kurta"
-FLIPKART_TSHIRT_VERTICAL: Final = "t_shirt"
+FLIPKART_KURTA_VERTICAL: Final = _first_type("kurta", "flipkart")
+FLIPKART_TSHIRT_VERTICAL: Final = _first_type("tshirt", "flipkart")
+
+_FLIPKART_BUILDERS: Final[dict[str, Callable[[CategoryRow], dict[str, Any]]]] = {
+    "kurta": lambda r: _flipkart(r.slug, {"kurta_type": _text("Type")}, KURTA_RECOMMENDED),
+    "tshirt": lambda r: _flipkart(r.slug, {}),
+    "lamp": lambda r: _flipkart_lamp(r.slug),
+    "bottomwear": lambda r: _flipkart_bottom(bottomwear(r)),
+}
 
 
-def flipkart_seed_templates() -> list[SeedTemplate]:
-    """The three Flipkart mappings, as the S13 loader takes them (no database needed)."""
-    kurta = _flipkart("ethnic_wear_kurta_sets", {"kurta_type": _text("Type")}, KURTA_RECOMMENDED)
-    tshirt = _flipkart("tshirts", {})
-    lamp = _flipkart_lamp()
+def flipkart_seed_templates(reg: Registry | None = None) -> list[SeedTemplate]:
+    """One Flipkart mapping per registry row, in file order, as the S13 loader takes them (no
+    database needed). `reg`: the shipped registry unless given (a fixture in tests)."""
     return [
-        SeedTemplate(FLIPKART_KURTA_VERTICAL, 4, CategoryTemplate.model_validate(kurta)),
-        SeedTemplate(FLIPKART_TSHIRT_VERTICAL, 3, CategoryTemplate.model_validate(tshirt)),
-        SeedTemplate(FLIPKART_LAMP_VERTICAL, 3, CategoryTemplate.model_validate(lamp)),
-        *(
-            SeedTemplate(
-                b.flipkart_vertical, 1, CategoryTemplate.model_validate(_flipkart_bottom(b))
-            )
-            for b in BOTTOMWEAR
-        ),
+        SeedTemplate(
+            r.marketplaces.flipkart.product_type,
+            r.marketplaces.flipkart.version,
+            CategoryTemplate.model_validate(_FLIPKART_BUILDERS[r.family](r)),
+        )
+        for r in rows(registry() if reg is None else reg)
     ]
 
 
@@ -478,8 +501,8 @@ def flipkart_seed_templates() -> list[SeedTemplate]:
 # "30 x 15 x 15 cm"). Every marketplace name here (product type, vertical, attribute names, enum
 # spellings) is believed, not confirmed: DW1 and DW2 confirm them, as for the apparel mappings.
 
-LAMP_PRODUCT_TYPE: Final = "LAMP"
-FLIPKART_LAMP_VERTICAL: Final = "table_lamp"
+LAMP_PRODUCT_TYPE: Final = _first_type("lamp", "amazon")
+FLIPKART_LAMP_VERTICAL: Final = _first_type("lamp", "flipkart")
 LAMP_THEMES: Final = [["color"]]
 LAMP_REQUIRED: Final = ("color", "product_dimensions")
 LAMP_RECOMMENDED: Final = ("lamp_material", "lamp_type", "light_source_type", "shade_material")
@@ -510,10 +533,10 @@ FK_LAMP_COLORS: Final = (*LAMP_COLORS, "Navy Blue")
 FK_LAMP_COLOR_MAP: Final = {**LAMP_COLOR_MAP, "navy blue": "Navy Blue", "navy": "Navy Blue"}
 
 
-def _lamp(marketplace: str, specs: dict[str, Any]) -> dict[str, Any]:
+def _lamp(marketplace: str, slug: str, specs: dict[str, Any]) -> dict[str, Any]:
     return {
         "marketplace": marketplace,
-        "category": "home_decor_lamps",
+        "category": slug,
         "external_category_id": None,
         "required_attributes": list(LAMP_REQUIRED),
         "optional_attributes": sorted(k for k in specs if k not in LAMP_REQUIRED),
@@ -526,9 +549,10 @@ def _lamp(marketplace: str, specs: dict[str, Any]) -> dict[str, Any]:
 # product_dimensions goes out as one text value, a stopgap: the dictionary declares it a measure in
 # cm, and Amazon's item_dimensions is likely structured (length, width, height, each with a unit).
 # DW1/DW2 confirm the shape; a structured one needs a multi-part measurement in the adapter.
-def _amazon_lamp() -> dict[str, Any]:
+def _amazon_lamp(slug: str) -> dict[str, Any]:
     return _lamp(
         "amazon",
+        slug,
         {
             "color": _enum("color", LAMP_COLORS, LAMP_COLOR_MAP, "required"),
             "product_dimensions": _text("item_dimensions", "required"),
@@ -541,9 +565,10 @@ def _amazon_lamp() -> dict[str, Any]:
     )
 
 
-def _flipkart_lamp() -> dict[str, Any]:
+def _flipkart_lamp(slug: str) -> dict[str, Any]:
     return _lamp(
         "flipkart",
+        slug,
         {
             "color": _enum("Colour", FK_LAMP_COLORS, FK_LAMP_COLOR_MAP, "required"),
             "product_dimensions": _text("Dimensions", "required"),
@@ -568,7 +593,6 @@ def _flipkart_lamp() -> dict[str, Any]:
 # believed, not confirmed: no product type definition is stored for them yet, so Amazon check and
 # publish refuse these categories (`adapters/amazon/mapping.py`) until the owner's PTD refresh.
 
-WAIST_SIZES: Final = tuple(str(n) for n in range(26, 46, 2))
 WAIST_MAP: Final = {f"{n}w": str(n) for n in range(26, 46, 2)} | {
     f"w{n}": str(n) for n in range(26, 46, 2)
 }
@@ -586,31 +610,8 @@ class Bottomwear:
     recommended: tuple[str, ...] = BOTTOM_RECOMMENDED
 
 
-def _sizes(*groups: tuple[str, ...]) -> tuple[str, ...]:
-    out: list[str] = []
-    for group in groups:
-        out.extend(v for v in group if v not in out)
-    return tuple(out)
-
-
-BOTTOMWEAR: Final = (
-    Bottomwear(
-        "jeans",
-        "PANTS",
-        "jean",
-        _sizes(WAIST_SIZES, SIZES),
-        ("wash", "distressed"),
-        tuple(sorted((*BOTTOM_RECOMMENDED, "wash"))),
-    ),
-    Bottomwear("trousers", "PANTS", "trouser", _sizes(WAIST_SIZES, SIZES)),
-    Bottomwear("track_pants", "PANTS", "track_pant", _sizes(SIZES, WAIST_SIZES)),
-    Bottomwear("shorts", "SHORTS", "short", _sizes(WAIST_SIZES[:8], SIZES)),
-    Bottomwear(
-        "skirts", "SKIRT", "skirt", _sizes(SIZES, WAIST_SIZES[:5]), (), ("fit", "pattern", "rise")
-    ),
-)
-BOTTOMWEAR_CATEGORIES: Final = frozenset(b.category for b in BOTTOMWEAR)
-
+# W3C-08: each bottomwear row's sizes, extra keys and recommended keys are its registry
+# `family_args` (app/core/data/category_registry.json), in the order the templates list them.
 # marketplace field per bottomwear key: (Amazon, Flipkart)
 _BOTTOM_FIELDS: Final = {
     "rise": ("rise_style", "Rise"),
@@ -621,6 +622,28 @@ _BOTTOM_FIELDS: Final = {
     "wash": ("finish_type", "Wash"),
     "distressed": ("special_feature", "Distressed"),
 }
+
+
+def bottomwear(row: CategoryRow) -> Bottomwear:
+    """The bottomwear builder's arguments for a registry row of the bottomwear family."""
+    args = row.family_args
+    if args is None:
+        raise ValueError(f"{row.slug}: a bottomwear row needs family_args")
+    unknown = [k for k in args.extra_keys if k not in _BOTTOM_FIELDS]
+    if unknown:
+        raise ValueError(f"{row.slug}: unknown bottomwear keys {unknown}")
+    return Bottomwear(
+        row.slug,
+        row.marketplaces.amazon.product_type,
+        row.marketplaces.flipkart.product_type,
+        args.sizes,
+        args.extra_keys,
+        args.recommended,
+    )
+
+
+BOTTOMWEAR: Final = tuple(bottomwear(r) for r in rows(registry()) if r.family == "bottomwear")
+BOTTOMWEAR_CATEGORIES: Final = frozenset(b.category for b in BOTTOMWEAR)
 
 
 def _bottomwear_specs(b: Bottomwear, *, flipkart: bool) -> dict[str, Any]:

@@ -248,7 +248,7 @@ async def _generate_one(
     if listing is None:
         # SI14 (PLAN E, D11): while CATEGORY_LAMPS_ENABLED is off no new lamps listing is made;
         # an existing one regenerates, corrects and publishes as before (the other branch)
-        if not category_enabled(category, get_settings()):
+        if not category_enabled(category, get_settings(), tenant_id=principal.tenant_id):
             raise InputError(ErrorCode.VALIDATION_FAILED, "category")
         listing = await uow.listings.create(product.id, marketplace, category)
     if listing.category != category:

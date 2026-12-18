@@ -203,6 +203,7 @@ DEFINERS = frozenset(
         "app_ai_credit_auto_clear(numeric)",  # 0021 (SI10 D3)
         "app_set_signup_status_handle(uuid,bytea)",  # 0030 (ADR-0019 amendment)
         "app_reply_signup_info(bytea,text)",  # 0033 (client item 2)
+        "category_request_counts(timestamp with time zone)",  # 0048 (v2-7 B7, the staff read)
     }
 )
 

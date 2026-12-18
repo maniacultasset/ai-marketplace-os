@@ -522,3 +522,77 @@ def test_bottomwear_templates_have_bottomwear_keys_and_sizes(
     for text, value in template.specs["size"].value_map.items():
         assert value in sizes, text
     assert template.specs["size"].value_map.get("32w") == "32"
+
+
+# ---- W3C-08: the generator reads the registry rows by family ----
+
+
+def _registry(mutate: Any) -> Any:
+    import copy
+
+    from app.core import category_registry as cr
+
+    data = json.loads(cr.REGISTRY_PATH.read_text("utf-8"))
+    data = copy.deepcopy(data)
+    mutate(data)
+    return cr.parse(data)
+
+
+def test_generator_follows_registry_order() -> None:
+    from app.db.seed_templates import flipkart_seed_templates, seed_templates
+
+    reg = _registry(lambda d: d["categories"].reverse())
+    today = [s.template.category for s in seed_templates()]
+    assert [s.template.category for s in seed_templates(reg)] == today[::-1]
+    flipkart = [s.template.category for s in flipkart_seed_templates()]
+    assert [s.template.category for s in flipkart_seed_templates(reg)] == flipkart[::-1]
+
+
+def test_generator_takes_type_version_and_bottomwear_args_from_the_row() -> None:
+    from app.db.seed_templates import flipkart_seed_templates, seed_templates
+
+    def change(d: dict[str, Any]) -> None:
+        jeans = next(r for r in d["categories"] if r["slug"] == "jeans")
+        jeans["marketplaces"]["amazon"]["version"] = 7
+        jeans["family_args"]["sizes"] = ["30", "32", "M"]
+        jeans["family_args"]["extra_keys"] = ["wash"]
+        jeans["family_args"]["recommended"] = ["fit"]
+
+    reg = _registry(change)
+    (amazon,) = [s for s in seed_templates(reg) if s.template.category == "jeans"]
+    (flipkart,) = [s for s in flipkart_seed_templates(reg) if s.template.category == "jeans"]
+    assert (amazon.product_type, amazon.version) == ("PANTS", 7)
+    for seed in (amazon, flipkart):
+        assert seed.template.specs["size"].allowed_values == ["30", "32", "M"]
+        assert "wash" in seed.template.specs and "distressed" not in seed.template.specs
+        assert seed.template.recommended_attributes == ["fit"]
+
+
+def test_generator_refuses_an_unknown_bottomwear_key() -> None:
+    from app.db.seed_templates import seed_templates
+
+    def change(d: dict[str, Any]) -> None:
+        next(r for r in d["categories"] if r["slug"] == "jeans")["family_args"]["extra_keys"] = [
+            "pockets"
+        ]
+
+    with pytest.raises(ValueError, match=r"jeans.*pockets"):
+        seed_templates(_registry(change))
+
+
+def test_guard_must_fail_a_changed_row_changes_the_rendered_file() -> None:
+    from app.db.seed_ops import render_platform_templates
+    from app.db.seed_templates import flipkart_seed_templates, seed_templates
+
+    def change(d: dict[str, Any]) -> None:
+        next(r for r in d["categories"] if r["slug"] == "skirts")["family_args"]["sizes"].pop()
+
+    reg = _registry(change)
+    assert [s.template for s in seed_templates(reg)] != [s.template for s in seed_templates()]
+    assert [s.template for s in flipkart_seed_templates(reg)] != [
+        s.template for s in flipkart_seed_templates()
+    ]
+    committed = (
+        Path(__file__).resolve().parents[2] / "app/db/seed_data/platform_templates.json"
+    ).read_text("utf-8")
+    assert render_platform_templates() == committed

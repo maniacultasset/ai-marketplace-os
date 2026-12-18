@@ -53,7 +53,7 @@ from app.api.v1.examples import (
     SUCCESS_EXAMPLES,
 )
 from app.api.v1.schemas.ai_credit import AiCreditOut
-from app.api.v1.schemas.analytics import AnalyticsSummary, QualitySummary
+from app.api.v1.schemas.analytics import AiSpendOut, AnalyticsSummary, QualitySummary
 from app.api.v1.schemas.auth import (
     LoginConfirmOut,
     LoginResult,
@@ -80,6 +80,7 @@ from app.api.v1.schemas.brand_profile import BrandProfileOut
 from app.api.v1.schemas.catalog import (
     CategoryCatalogOut,
     CategoryDraftSuggestionOut,
+    CategoryRequestOut,
     RequirementsOut,
 )
 from app.api.v1.schemas.category_suggestion import CategorySuggestionAccepted
@@ -1307,6 +1308,19 @@ _ROWS: Final[tuple[Operation, ...]] = (
               "Read the account's existing Amazon listings into Listing Health", "v2-1",
               has_body=True, body_ids=("marketplace_account_id",), idempotency=True,
               extra_codes=_CATALOG_IMPORT, action=A.PRODUCT_IMPORT),
+    # ---- V2 Week 3 ----
+    # W3 SPEND-06 (v2-8): the brand's own AI spend; 501 while AI_SPEND_VIEW_ENABLED is off for the
+    # caller's tenant. Every ANALYTICS_READ role reads its own brand's figures (Q27)
+    Operation("analytics_ai_spend", "GET", "/analytics/ai-spend", 200, AiSpendOut, "analytics",
+              "The brand's AI spend today against its caps, and per day over a range", "v2-8",
+              query=("from", "to"), action=A.ANALYTICS_READ, extra_codes=_501),
+    # W3C-38 (v2-7 P4): the seller's words for a missing category; 501 while
+    # CATEGORY_REQUESTS_ENABLED is off for the caller's tenant; 100 a day without a product (429)
+    Operation("catalog_category_requests_create", "POST", "/catalog/category-requests", 201,
+              CategoryRequestOut, "catalog", "Save the category a seller says is missing", "v2-7",
+              has_body=True, body_ids=("product_id",), idempotency=True,
+              action=A.PRODUCT_IMPORT,
+              extra_codes=MappingProxyType({**_501, 429: (E.RATE_LIMITED,)})),
 )  # fmt: skip
 
 OPS: Final[Mapping[str, Operation]] = MappingProxyType({op.op_id: op for op in _ROWS})

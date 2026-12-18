@@ -35,6 +35,7 @@ from sqlalchemy.exc import DBAPIError
 from app.adapters.base import AdapterListing, ProductTypeSchema
 from app.adapters.registry import previewer, readiness_warnings
 from app.core.config import get_settings
+from app.core.flags import MarketplaceNotEnabled
 from app.core.logging import get_logger
 from app.repositories.listings import PreviewSource, SourceVersion
 from app.services.adapter_input import (
@@ -101,7 +102,7 @@ def check_source(
 ) -> ErrorReport | None:
     try:
         preview = previewer(source.marketplace)
-    except NotImplementedError:
+    except MarketplaceNotEnabled:  # a staged marketplace: no adapter, nothing to check
         return None
     try:
         built = adapter_listing_for(

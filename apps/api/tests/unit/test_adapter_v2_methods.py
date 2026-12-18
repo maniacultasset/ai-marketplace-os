@@ -927,3 +927,381 @@ async def test_a_refused_sku_is_a_typed_result_never_a_raise() -> None:
     checked = await fake.validate(contract_item(), capabilities=DRY_RUN)
     assert checked.outcome == "failed" and checked.check.reasons == [SNAPSHOT_REFUSED]
     assert not checked.could_not_run  # such a SKU can never be sent: not worth a retry
+
+
+# ---- v2-6 W3CA-20: the market reads, gated by CapabilityMatrix.usable ----
+
+MKT_ID = "A21TJRUUN4KGV"
+MKT_ASIN = "B0ABCDEF12"
+MKT_OTHER = "B0ZZZZZZ99"
+
+
+def _market_matrix(
+    marketplace: Marketplace = Marketplace.AMAZON,
+    *,
+    catalog: tuple[str, str] | None = ("yes", "api_validated"),
+    offer: tuple[str, str] | None = ("yes", "api_validated"),
+) -> CapabilityMatrix:
+    rows = {}
+    for name, cell in (("catalog_search", catalog), ("read_offer", offer)):
+        if cell is not None:
+            rows[name] = CapabilityRow(capability=name, access=cell[0], status=cell[1])
+    return CapabilityMatrix(marketplace, rows)
+
+
+class _MarketClient:
+    """A stub SpApiClient for the three market reads: records each call, answers `replies`."""
+
+    def __init__(self, **replies: Any) -> None:
+        from app.adapters.amazon.client import SpApiResponse
+
+        self.calls: list[tuple[str, Any, dict[str, Any]]] = []
+        self._replies = replies
+        self._response = SpApiResponse
+
+    def _answer(self, name: str) -> Any:
+        found = self._replies.get(name, (200, {}))
+        if isinstance(found, Exception):
+            raise found
+        status, body = found
+        return self._response(status=status, json=body, headers={}, raw=b"")
+
+    async def get_catalog_item(self, asin: str) -> Any:
+        self.calls.append(("get_catalog_item", asin, {}))
+        return self._answer("get_catalog_item")
+
+    async def search_catalog_keywords(self, keywords: Any, **kw: Any) -> Any:
+        self.calls.append(("search_catalog_keywords", list(keywords), kw))
+        return self._answer("search_catalog_keywords")
+
+    async def get_competitive_pricing(self, asins: Any) -> Any:
+        self.calls.append(("get_competitive_pricing", list(asins), {}))
+        return self._answer("get_competitive_pricing")
+
+    def used_secrets(self) -> list[str]:
+        return []
+
+    async def aclose(self) -> None:
+        return None
+
+
+def _market_adapter(client: _MarketClient) -> Any:
+    from app.adapters.amazon.adapter import AmazonAdapter
+
+    return AmazonAdapter(client, _mapper())  # type: ignore[arg-type]
+
+
+def _catalog_body(asin: str = MKT_ASIN) -> dict[str, Any]:
+    return {
+        "asin": asin,
+        "summaries": [{"marketplaceId": MKT_ID, "itemName": "Cotton Kurta", "brand": "Acme"}],
+        "productTypes": [{"marketplaceId": MKT_ID, "productType": "KURTA"}],
+        "sellerId": "A3FAKESELLER9",
+    }
+
+
+def _pricing_body(amount: Decimal = Decimal("499.50")) -> dict[str, Any]:
+    entry = {
+        "CompetitivePriceId": "1",
+        "condition": "New",
+        "sellerId": "A3FAKESELLER9",
+        "Price": {"ListingPrice": {"CurrencyCode": "INR", "Amount": amount}},
+    }
+    return {
+        "payload": [
+            {
+                "status": "Success",
+                "ASIN": MKT_ASIN,
+                "Product": {"CompetitivePricing": {"CompetitivePrices": [entry]}},
+            }
+        ]
+    }
+
+
+async def _three_reads(adapter: Any, matrix: CapabilityMatrix) -> list[Any]:
+    return [
+        await adapter.read_catalog_item(MKT_ASIN, capabilities=matrix),
+        await adapter.search_comparables(["kurta"], capabilities=matrix),
+        await adapter.read_competitive_pricing([MKT_ASIN], capabilities=matrix),
+    ]
+
+
+async def test_amazon_market_reads_call_the_client() -> None:
+    from app.adapters.market import CatalogItemRead, MarketAmount
+
+    client = _MarketClient(
+        get_catalog_item=(200, _catalog_body()),
+        search_catalog_keywords=(200, {"items": [_catalog_body(MKT_OTHER)]}),
+        get_competitive_pricing=(200, _pricing_body()),
+    )
+    item, found, prices = await _three_reads(_market_adapter(client), _market_matrix())
+    assert isinstance(item.value, CatalogItemRead) and item.reason is None
+    assert (item.value.asin, item.value.product_type, item.value.brand) == (
+        MKT_ASIN,
+        "KURTA",
+        "Acme",
+    )
+    assert [r.asin for r in found.value] == [MKT_OTHER]
+    assert prices.value[MKT_ASIN].price == MarketAmount("499.50", "INR")
+    assert [name for name, _, _ in client.calls] == [
+        "get_catalog_item",
+        "search_catalog_keywords",
+        "get_competitive_pricing",
+    ]
+
+
+async def test_comparable_search_is_one_page_with_product_types() -> None:
+    from app.adapters.amazon import constants as c
+
+    client = _MarketClient()
+    adapter = _market_adapter(client)
+    await adapter.search_comparables(
+        ["kurta", "cotton"], capabilities=_market_matrix(), classification_id="1968255031"
+    )
+    ((_, keywords, kw),) = client.calls
+    assert keywords == ["kurta", "cotton"]
+    assert kw["max_pages"] == 1 and "productTypes" in kw["included"].split(",")
+    assert kw["included"] == c.CATALOG_ITEM_INCLUDED
+    assert list(kw["classification_ids"]) == ["1968255031"]
+
+
+@pytest.mark.parametrize(
+    ("catalog", "offer", "want"),
+    [
+        (None, None, "marketplace_unsupported"),
+        (("no", "unsupported"), ("no", "unsupported"), "marketplace_unsupported"),
+        (("yes", "unsupported"), ("yes", "unsupported"), "marketplace_unsupported"),
+        (("role_pending", "limited"), ("role_pending", "limited"), "marketplace_access_pending"),
+    ],
+)
+async def test_unusable_cell_gives_its_reason_with_no_call(
+    catalog: Any, offer: Any, want: str
+) -> None:
+    client = _MarketClient()
+    reads = await _three_reads(
+        _market_adapter(client), _market_matrix(catalog=catalog, offer=offer)
+    )
+    assert [(r.value, r.reason) for r in reads] == [(None, want)] * 3
+    assert client.calls == []  # role_pending, unsupported: no network call
+
+
+async def test_each_read_reads_its_own_cell() -> None:
+    client = _MarketClient(get_competitive_pricing=(200, _pricing_body()))
+    adapter = _market_adapter(client)
+    matrix = _market_matrix(catalog=("role_pending", "limited"))
+    item, found, prices = await _three_reads(adapter, matrix)
+    assert item.reason == found.reason == "marketplace_access_pending"
+    assert prices.reason is None
+    assert [name for name, _, _ in client.calls] == ["get_competitive_pricing"]
+
+
+async def test_another_marketplaces_matrix_is_unsupported() -> None:
+    client = _MarketClient()
+    reads = await _three_reads(_market_adapter(client), _market_matrix(Marketplace.FLIPKART))
+    assert {r.reason for r in reads} == {"marketplace_unsupported"}
+    assert client.calls == []
+
+
+async def test_amazon_market_reads_through_the_real_client_touch_nothing_when_gated() -> None:
+    app = build_fake()
+    adapter = amazon_adapter(app)
+    reads = await _three_reads(adapter, _market_matrix(catalog=None, offer=None))
+    assert {r.reason for r in reads} == {"marketplace_unsupported"}
+    assert app.state.fake.calls == [] and adapter._client._limiter.calls == []
+    assert adapter._client.used_secrets() == []
+    await adapter.aclose()
+
+
+async def test_pricing_403_is_pricing_role_missing_never_a_raise() -> None:
+    from app.adapters.amazon.client import PRICING_DENIED, failure
+    from app.adapters.base import PermissionDenied
+    from structlog.testing import capture_logs
+
+    denied = PermissionDenied(failure(ErrorCode.ACCOUNT_PERMISSION_DENIED, PRICING_DENIED))
+    client = _MarketClient(get_competitive_pricing=denied)
+    with capture_logs() as logs:
+        got = await _market_adapter(client).read_competitive_pricing(
+            [MKT_ASIN], capabilities=_market_matrix()
+        )
+    assert (got.value, got.reason) == (None, "pricing_role_missing")
+    assert [line["event"] for line in logs] == ["market_read.role_missing"]
+
+
+@pytest.mark.parametrize(
+    ("method", "operation"),
+    [
+        ("get_catalog_item", "catalog_item_get"),
+        ("search_catalog_keywords", "catalog_keyword_search"),
+    ],
+)
+async def test_catalog_403_is_access_pending_never_a_raise(method: str, operation: str) -> None:
+    """W3 post-review fix 3: a 403 after the fresh token on a catalog read (the account has not
+    granted the Product Listing role) is the gate-style `marketplace_access_pending`, as pricing's
+    403 is `pricing_role_missing`: stored, never a `ReadFailed` retry (each retry would force
+    another LWA refresh before the same 403). Guard-must-fail: without the catch it raises."""
+    from app.adapters.amazon.client import CATALOG_DENIED, failure
+    from app.adapters.base import PermissionDenied
+    from structlog.testing import capture_logs
+
+    denied = PermissionDenied(failure(ErrorCode.ACCOUNT_PERMISSION_DENIED, CATALOG_DENIED))
+    client = _MarketClient(**{method: denied})
+    adapter = _market_adapter(client)
+    with capture_logs() as logs:
+        if method == "get_catalog_item":
+            got: Any = await adapter.read_catalog_item(MKT_ASIN, capabilities=_market_matrix())
+        else:
+            got = await adapter.search_comparables(["kurta"], capabilities=_market_matrix())
+    assert (got.value, got.reason) == (None, "marketplace_access_pending")
+    assert [(line["event"], line["operation"]) for line in logs] == [
+        ("market_read.role_missing", operation)
+    ]
+    assert [name for name, _, _ in client.calls] == [method]  # one call, no retry here
+
+
+@pytest.mark.parametrize(
+    ("method", "reply"),
+    [
+        ("get_catalog_item", (404, {"errors": [{"code": "NotFound"}]})),
+        ("get_catalog_item", (200, {"asin": "B0OTHER999"})),
+        ("get_catalog_item", (200, {})),
+        ("search_catalog_keywords", (400, {"errors": []})),
+        ("get_competitive_pricing", (400, {"errors": []})),
+    ],
+)
+async def test_unexpected_reply_is_unavailable(method: str, reply: Any) -> None:
+    from app.adapters.base import MarketplaceUnavailable
+
+    client = _MarketClient(**{method: reply})
+    adapter = _market_adapter(client)
+    matrix = _market_matrix()
+    with pytest.raises(MarketplaceUnavailable):
+        if method == "get_catalog_item":
+            await adapter.read_catalog_item(MKT_ASIN, capabilities=matrix)
+        elif method == "search_catalog_keywords":
+            await adapter.search_comparables(["kurta"], capabilities=matrix)
+        else:
+            await adapter.read_competitive_pricing([MKT_ASIN], capabilities=matrix)
+    assert [name for name, _, _ in client.calls] == [method]
+
+
+@pytest.mark.parametrize(
+    ("reply", "missing"),
+    [
+        ((404, {"errors": [{"code": "NotFound"}]}), True),
+        ((200, {"asin": "B0OTHER999"}), False),
+        ((200, {}), False),
+        ((500, {"errors": []}), False),
+    ],
+)
+async def test_only_a_catalog_404_is_the_item_not_found(reply: Any, missing: bool) -> None:
+    """W3CA-26: the refresh stores a set for a gone anchor, so only Amazon's 404 may say it; an
+    unexpected or failed reply stays a plain `MarketplaceUnavailable` (the job's retry)."""
+    from app.adapters.base import CatalogItemNotFound, MarketplaceUnavailable
+
+    adapter = _market_adapter(_MarketClient(get_catalog_item=reply))
+    with pytest.raises(MarketplaceUnavailable) as caught:
+        await adapter.read_catalog_item(MKT_ASIN, capabilities=_market_matrix())
+    assert isinstance(caught.value, CatalogItemNotFound) is missing
+
+
+async def test_pricing_5xx_propagates() -> None:
+    from app.adapters.amazon.client import failure
+    from app.adapters.base import MarketplaceUnavailable
+
+    boom = MarketplaceUnavailable(failure(ErrorCode.MARKETPLACE_UNAVAILABLE, "x"))
+    adapter = _market_adapter(_MarketClient(get_competitive_pricing=boom))
+    with pytest.raises(MarketplaceUnavailable):
+        await adapter.read_competitive_pricing([MKT_ASIN], capabilities=_market_matrix())
+
+
+async def test_flipkart_and_fake_give_the_matrix_reason_and_read_nothing() -> None:
+    from tests.adapters.flipkart_support import flipkart_adapter
+
+    app = build_fake()
+    flipkart = flipkart_adapter(app)
+    pending = _market_matrix(Marketplace.FLIPKART, catalog=("role_pending", "limited"), offer=None)
+    reads = await _three_reads(flipkart, pending)
+    assert [r.reason for r in reads] == [
+        "marketplace_access_pending",
+        "marketplace_access_pending",
+        "marketplace_unsupported",
+    ]
+    # a cell that says usable still reads nothing on an adapter without the read
+    usable = _market_matrix(Marketplace.FLIPKART)
+    assert {r.reason for r in await _three_reads(flipkart, usable)} == {"marketplace_unsupported"}
+    fake = FakeAdapter("amazon")
+    assert {r.reason for r in await _three_reads(fake, _market_matrix())} == {
+        "marketplace_unsupported"
+    }
+    assert app.state.fake.calls == []
+
+
+def test_market_read_has_a_value_or_a_reason() -> None:
+    from app.adapters.market import MarketRead
+
+    with pytest.raises(ValueError):
+        MarketRead()
+    with pytest.raises(ValueError):
+        MarketRead(value=(), reason="marketplace_unsupported")
+    assert MarketRead(value=()).reason is None
+
+
+def test_market_reasons_are_competitor_reasons() -> None:
+    from typing import get_args
+
+    from app.adapters.market import CannotMeasure, MarketReadReason
+
+    assert set(get_args(MarketReadReason)) <= set(get_args(CannotMeasure))
+
+
+def test_market_reads_are_methods_only_on_the_contract() -> None:
+    """The three reads are concrete on the base class (fail closed); no V1 listing method calls
+    them, and no engine or service module names a marketplace to reach them."""
+    from app.adapters.base import MarketplaceAdapter
+
+    for name in ("read_catalog_item", "search_comparables", "read_competitive_pricing"):
+        assert name in MarketplaceAdapter.__dict__, name
+        assert name not in MarketplaceAdapter.__abstractmethods__, name
+    source = (APP / "adapters/base.py").read_text(encoding="utf-8")
+    tree = ast.parse(source)
+    for node in ast.walk(tree):
+        if isinstance(node, ast.AsyncFunctionDef) and node.name in (
+            "get_listing",
+            "create_listing",
+            "update_listing",
+            "publish_listing",
+            "validate",
+        ):
+            text = ast.unparse(node)
+            assert "read_competitive_pricing" not in text and "search_comparables" not in text
+
+
+@pytest.mark.parametrize(
+    ("marketplace", "want"),
+    [
+        ("amazon", None),
+        ("flipkart", "marketplace_access_pending"),
+        ("myntra", "marketplace_unsupported"),
+        ("meesho", "marketplace_unsupported"),
+        ("nykaa", "marketplace_unsupported"),
+    ],
+)
+def test_seeded_matrix_gives_each_marketplace_its_market_reason(
+    marketplace: str, want: str | None
+) -> None:
+    """The committed capability seed through `market_gate`: Amazon's two cells are usable,
+    Flipkart's are `role_pending` (access pending) and every staged marketplace's are `no`."""
+    from app.adapters.base import market_gate
+
+    matrix = _seeded(marketplace)
+    for capability in ("catalog_search", "read_offer"):
+        assert market_gate(Marketplace(marketplace), matrix, capability) == want
+
+
+async def test_seeded_flipkart_matrix_reads_nothing() -> None:
+    from tests.adapters.flipkart_support import flipkart_adapter
+
+    app = build_fake()
+    reads = await _three_reads(flipkart_adapter(app), _seeded("flipkart"))
+    assert {r.reason for r in reads} == {"marketplace_access_pending"}
+    assert app.state.fake.calls == []

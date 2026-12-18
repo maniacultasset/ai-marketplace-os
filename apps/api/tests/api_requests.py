@@ -61,6 +61,8 @@ _JSON_BODIES: dict[str, dict[str, Any]] = {
     "products_size_run_create": {"sizes": ["M"]},  # V1.1
     # client feedback 11 Nov
     "catalog_category_suggest": {"title": "Cotton kurta set with dupatta"},
+    # W3C-38: no product, so the request never needs a seeded product id
+    "catalog_category_requests_create": {"words": "Nehru jackets"},
     "skus_suggest": {"brand_name": "Acme"},  # a category needs a current template
     "skus_availability_check": {"skus": ["ACME-KUR-0001"]},  # client feedback item 3
     "brand_profile_update": {"default_manufacturer": None},
@@ -152,6 +154,9 @@ _QUERY: dict[str, dict[str, str]] = {
     "analytics_summary": {"from": "2026-09-01", "to": "2026-09-30"},
     "analytics_quality": {"from": "2026-09-01", "to": "2026-09-30"},  # SI14
     "admin_quality": {"from": "2026-09-01", "to": "2026-09-30"},  # SI14
+    # W3 SPEND-06: the default range (the 7 days ending today); fixed dates would soon start 90 or
+    # more days back, which the spend view refuses (422)
+    "analytics_ai_spend": {},
     # ADR-0020
     "auth_google_start": {"b": "B" * 43},
     "auth_google_callback": {"code": "g-code", "state": "st_0123456789"},

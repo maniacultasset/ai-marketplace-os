@@ -7,15 +7,6 @@
         "amazon",
         "flipkart"
       ],
-      "categories": [
-        "ethnic_wear_kurta_sets",
-        "jeans",
-        "shorts",
-        "skirts",
-        "track_pants",
-        "trousers",
-        "tshirts"
-      ],
       "dimensions": [
         {
           "dimension": "T",

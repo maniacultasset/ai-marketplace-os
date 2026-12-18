@@ -72,6 +72,12 @@ POLICIES: dict[str, frozenset[str]] = {
     "batch_items": TEMPLATE,
     # 0047 (V2 Week 2): the plain template on the keyword sets
     "listing_keyword_sets": TEMPLATE,
+    # 0048 (V2 Week 3): the plain template on the category requests (the read roles' column
+    # grant leaves out the words)
+    "category_requests": TEMPLATE,
+    # 0050 (V2 Week 3): the plain template on the comparable sets (the read roles' column grant
+    # leaves out the items, the own item, the query and the pricing state)
+    "comparables": TEMPLATE,
 }
 MFA_TABLES = frozenset(
     {"user_mfa_factors", "user_recovery_codes", "mfa_challenges", "user_password_history"}

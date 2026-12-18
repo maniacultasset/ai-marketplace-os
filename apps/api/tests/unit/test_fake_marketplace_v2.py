@@ -370,3 +370,172 @@ async def test_quotas_off_by_default() -> None:
     token = issue_token(app)
     for _ in range(20):
         assert (await _post(app, REPORTS, MERCHANT, token=token)).status_code == 202
+
+
+# ---- v2-6 W3CA-21: getCatalogItem and getCompetitivePricing ----
+
+ASIN = "B0ABCDEF12"
+OTHER = "B0ZZZZZZ99"
+ITEM_PATH = f"/catalog/2022-04-01/items/{ASIN}"
+ITEM_QUERY = {"marketplaceIds": "A21TJRUUN4KGV", "includedData": "summaries,productTypes"}
+PRICE_PATH = "/products/pricing/v0/competitivePrice"
+PRICE_QUERY = {"MarketplaceId": "A21TJRUUN4KGV", "ItemType": "Asin", "Asins": ASIN}
+ITEM = {
+    "summaries": [{"marketplaceId": "A21TJRUUN4KGV", "itemName": "Kurta", "brand": "Acme"}],
+    "productTypes": [{"marketplaceId": "A21TJRUUN4KGV", "productType": "KURTA"}],
+}
+
+
+async def test_catalog_item_answers_the_scripted_item() -> None:
+    app = build_fake()
+    await _control(app, spapi_catalog_item={ASIN: ITEM})
+    response = await _get(app, ITEM_PATH, ITEM_QUERY)
+    assert response.status_code == 200
+    assert response.json() == {"asin": ASIN, **ITEM}
+    (call,) = app.state.fake.calls
+    assert call["path"] == ITEM_PATH and call["method"] == "GET"
+
+
+async def test_catalog_item_404_400_and_auth() -> None:
+    app = build_fake()
+    assert (await _get(app, ITEM_PATH, ITEM_QUERY)).status_code == 404
+    bad = await _get(app, "/catalog/2022-04-01/items/b0abcdef12", ITEM_QUERY)
+    assert bad.status_code == 400
+    assert (await _get(app, ITEM_PATH, {})).status_code == 400  # marketplaceIds required
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app), base_url="http://fake.test"
+    ) as client:
+        assert (await client.get(ITEM_PATH, params=ITEM_QUERY)).status_code == 403
+
+
+async def test_pricing_writes_the_amount_as_raw_number_text() -> None:
+    app = build_fake()
+    await _control(app, spapi_pricing={ASIN: {"amount": "499.50", "currency": "INR"}})
+    response = await _get(app, PRICE_PATH, {**PRICE_QUERY, "Asins": f"{ASIN},{OTHER}"})
+    assert response.status_code == 200
+    assert b'"Amount": 499.50' in response.content  # not 499.5, not a string
+    first, second = response.json()["payload"]
+    assert first["ASIN"] == ASIN and first["status"] == "Success"
+    (price,) = first["Product"]["CompetitivePricing"]["CompetitivePrices"]
+    assert price["CompetitivePriceId"] == "1"
+    assert price["sellerId"] and price["belongsToRequester"] is False  # B12: ids to drop
+    assert price["Price"]["ListingPrice"]["CurrencyCode"] == "INR"
+    assert second["Product"]["CompetitivePricing"]["CompetitivePrices"] == []  # unscripted
+
+
+@pytest.mark.parametrize(
+    "query",
+    [
+        {**PRICE_QUERY, "ItemType": "Sku"},
+        {k: v for k, v in PRICE_QUERY.items() if k != "MarketplaceId"},
+        {**PRICE_QUERY, "Asins": ""},
+        {**PRICE_QUERY, "Asins": ",".join(f"B0{n:08d}" for n in range(21))},
+        {**PRICE_QUERY, "Asins": "b0abcdef12"},
+        {**PRICE_QUERY, "Skus": "SKU-1"},
+    ],
+)
+async def test_pricing_400s(query: dict[str, str]) -> None:
+    app = build_fake()
+    assert (await _get(app, PRICE_PATH, query)).status_code == 400
+
+
+@pytest.mark.parametrize(
+    ("op", "path", "query"),
+    [
+        ("catalog_item_get", ITEM_PATH, ITEM_QUERY),
+        ("pricing_competitive_get", PRICE_PATH, PRICE_QUERY),
+    ],
+)
+@pytest.mark.parametrize(("mode", "status"), [("403", 403), ("429", 429), ("500", 500)])
+async def test_market_fail_status_faults(
+    op: str, path: str, query: dict[str, str], mode: str, status: int
+) -> None:
+    app = build_fake()
+    await _control(app, spapi_catalog_item={ASIN: ITEM}, spapi_market_fail={op: mode})
+    first = await _get(app, path, query)
+    assert first.status_code == status
+    if mode == "429":
+        assert first.headers["Retry-After"] == "1"
+    assert (await _get(app, path, query)).status_code == status  # sticky
+
+
+async def test_market_fail_times_then_clears() -> None:
+    app = build_fake()
+    await _control(
+        app,
+        spapi_catalog_item={ASIN: ITEM},
+        spapi_market_fail={"catalog_item_get": {"mode": "429", "times": 1}},
+    )
+    assert (await _get(app, ITEM_PATH, ITEM_QUERY)).status_code == 429
+    assert (await _get(app, ITEM_PATH, ITEM_QUERY)).status_code == 200
+
+
+async def test_market_fail_client_error_and_non_inr() -> None:
+    app = build_fake()
+    await _control(app, spapi_pricing={ASIN: {"amount": "10.00"}})
+    await _control(app, spapi_market_fail={"pricing_competitive_get": "client_error"})
+    (entry,) = (await _get(app, PRICE_PATH, PRICE_QUERY)).json()["payload"]
+    assert entry["status"] == "ClientError"
+    await _control(app, spapi_market_fail={"pricing_competitive_get": "non_inr"})
+    (entry,) = (await _get(app, PRICE_PATH, PRICE_QUERY)).json()["payload"]
+    (price,) = entry["Product"]["CompetitivePricing"]["CompetitivePrices"]
+    assert price["Price"]["ListingPrice"]["CurrencyCode"] == "USD"
+    await _control(app, spapi_market_fail={"catalog_item_get": "client_error"})
+    await _control(app, spapi_catalog_item={ASIN: ITEM})
+    assert (await _get(app, ITEM_PATH, ITEM_QUERY)).status_code == 400
+
+
+async def test_market_reset_clears_the_knobs() -> None:
+    app = build_fake()
+    await _control(
+        app,
+        spapi_catalog_item={ASIN: ITEM},
+        spapi_pricing={ASIN: {"amount": "1"}},
+        spapi_market_fail={"pricing_competitive_get": "403"},
+    )
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app), base_url="http://fake.test"
+    ) as client:
+        response = await client.post("/__control/reset", json={"market": True})
+        assert response.json() == {"reset": "market"}
+    fake = app.state.fake
+    assert fake.spapi_catalog_item == {} and fake.spapi_pricing == {}
+    assert fake.spapi_market_fail == {}
+
+
+async def test_market_quota_buckets() -> None:
+    clock = {"t": 0.0}
+    app = build_fake(FakeConfig(enforce_quotas=True, clock=lambda: clock["t"]))
+    await _control(app, spapi_catalog_item={ASIN: ITEM})
+    assert (await _get(app, PRICE_PATH, PRICE_QUERY)).status_code == 200
+    assert (await _get(app, PRICE_PATH, PRICE_QUERY)).status_code == 429  # burst 1
+    clock["t"] = 2.0  # 0.5/s refills one token
+    assert (await _get(app, PRICE_PATH, PRICE_QUERY)).status_code == 200
+    assert (await _get(app, ITEM_PATH, ITEM_QUERY)).status_code == 200
+    assert (await _get(app, ITEM_PATH, ITEM_QUERY)).status_code == 200
+    assert (await _get(app, ITEM_PATH, ITEM_QUERY)).status_code == 429  # burst 2
+
+
+def test_fake_runs_as_a_script_with_the_market_read_routes(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Any
+) -> None:
+    """The launchers (Makefile, scripts/ci/fake_marketplace.sh, scripts/e2e/lib/fresh_stack.sh)
+    run the file as a script, so every route name must exist before the `__main__` guard runs."""
+    import runpy
+    import sys
+    import types
+    from pathlib import Path
+
+    import tests.support.fake_marketplace as fake_module
+
+    served: list[Any] = []
+    stub = types.ModuleType("uvicorn")
+    stub.run = lambda app, **_: served.append(app)  # type: ignore[attr-defined]
+    monkeypatch.setitem(sys.modules, "uvicorn", stub)
+    monkeypatch.setattr(sys, "argv", ["fake_marketplace.py", "--port", "4999"])
+    monkeypatch.chdir(tmp_path)  # no local .env: the run must not depend on this machine
+    with pytest.raises(SystemExit) as exit_info:
+        runpy.run_path(str(Path(fake_module.__file__)), run_name="__main__")
+    assert exit_info.value.code == 0
+    paths = {getattr(route, "path", None) for route in served[0].routes}
+    assert {"/catalog/2022-04-01/items/{asin}", "/products/pricing/v0/competitivePrice"} <= paths

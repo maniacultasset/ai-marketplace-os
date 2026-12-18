@@ -5,6 +5,7 @@ value is sent as jsonb, a list as a PostgreSQL array (wrap it in `Jsonb` for a j
 from __future__ import annotations
 
 import itertools
+from datetime import UTC, datetime
 from typing import Any, Final
 from uuid import UUID
 
@@ -758,3 +759,55 @@ def listing_keyword_set(
         **columns,
     }
     return insert(conn, "listing_keyword_sets", **values)  # type: ignore[no-any-return]
+
+
+def comparable_item(asin: str, *, price: str | None = "499.00", **fields: Any) -> dict[str, Any]:
+    """One `ComparableItem` (W3CA-07) as stored in `comparables.items`, its price as given."""
+    item: dict[str, Any] = {"asin": asin, "title": f"Comparable {asin}", "brand": "Other"}
+    if price is not None:
+        item["price"] = {"amount": price, "currency": "INR"}
+    return {**item, "attributes": [], "cannot_measure": [], **fields}
+
+
+def comparable(
+    conn: Conn,
+    tenant_id: UUID,
+    listing_id: UUID,
+    marketplace_account_id: UUID,
+    **columns: Any,
+) -> UUID:
+    """v2-6 W3CA-08 (0050): one stored competitor refresh of `listing_id` read through
+    `marketplace_account_id`: two comparables and the seller's own item, priced as given."""
+    n = _next()
+    values: dict[str, Any] = {
+        "tenant_id": tenant_id,
+        "listing_id": listing_id,
+        "marketplace_account_id": marketplace_account_id,
+        "anchor_sku": f"SKU-{n}",
+        "anchor_asin": f"B{n:09d}"[-10:],
+        "query": Jsonb(["cotton trousers"]),
+        "own": Jsonb(comparable_item(f"B{n:09d}"[-10:])),
+        "items": Jsonb([comparable_item("B0COMP0001"), comparable_item("B0COMP0002", price=None)]),
+        "pricing": "ok",
+        "cannot_measure": ["reviews", "ratings"],
+        "fetched_at": datetime.now(UTC),
+        **columns,
+    }
+    return insert(conn, "comparables", **values)  # type: ignore[no-any-return]
+
+
+def category_request(
+    conn: Conn, tenant_id: UUID, created_by: UUID, product_id: UUID | None = None, **columns: Any
+) -> UUID:
+    """v2-7 P4 (0048): a seller's words for a missing category, typed by member `created_by`,
+    about `product_id` (none by default)."""
+    n = _next()
+    values: dict[str, Any] = {
+        "tenant_id": tenant_id,
+        "product_id": product_id,
+        "words": f"Pet beds {n}",
+        "words_key": f"pet beds {n}",
+        "created_by": created_by,
+        **columns,
+    }
+    return insert(conn, "category_requests", **values)  # type: ignore[no-any-return]

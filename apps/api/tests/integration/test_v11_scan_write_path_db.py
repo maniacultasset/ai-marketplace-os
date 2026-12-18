@@ -123,6 +123,55 @@ async def test_a_scan_stores_the_v11_summary_columns(
     assert row["category_pack_version"] is None
 
 
+async def test_w3c14_a_released_fixture_pack_is_recorded_on_the_scan(
+    jobs_db: JobWorld, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """W3C-14: the builder reads the shipped pack index (none released today, above); with a
+    fixture index releasing v3 of the listing's category, the scan sends and stores 3."""
+    from tests.unit.test_health_pack_version import released
+
+    switch(monkeypatch)
+    category = seed_defs(jobs_db.conn)
+    released(monkeypatch, category)
+    _listing, snapshot = live_snapshot(jobs_db.conn, jobs_db.tenant("acme"), category=category)
+    job, scan_id = await enqueue_scan(jobs_db.tenant("acme"), snapshot=snapshot)
+    await run_job(job)
+    row = _summary(jobs_db.conn, scan_id)
+    assert row["status"] == "succeeded" and row["category_pack_version"] == 3
+
+
+async def test_w3c15_a_released_pack_ends_reuse_for_its_category_only(
+    jobs_db: JobWorld, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """W3C-15 (Q17): the pack version is in the input digest. A scan stored with no pack is
+    reused while its category has none (another category's release changes nothing); once its
+    own category has a released pack the next scan is a new one, and that one is reused."""
+    from tests.unit.test_health_pack_version import released
+
+    switch(monkeypatch)
+    category = seed_defs(jobs_db.conn)
+    tenant = jobs_db.tenant("acme")
+    _listing, snapshot = live_snapshot(jobs_db.conn, tenant, category=category)
+
+    async def scan() -> dict[str, Any]:
+        job, scan_id = await enqueue_scan(tenant, snapshot=snapshot)
+        await run_job(job)
+        row = _summary(jobs_db.conn, scan_id)
+        assert row["status"] == "succeeded"
+        return {"id": scan_id, **row}
+
+    first = await scan()
+    released(monkeypatch, f"{category}_other")
+    second = await scan()
+    assert second["previous_scan_id"] == first["id"]  # reused: no new digest, no paid call
+    assert second["cost_usd"] == Decimal("0") and second["category_pack_version"] is None
+    released(monkeypatch, category)
+    third = await scan()
+    assert third["previous_scan_id"] is None and third["category_pack_version"] == 3
+    fourth = await scan()
+    assert fourth["previous_scan_id"] == third["id"] and fourth["category_pack_version"] == 3
+
+
 async def test_a_reused_scan_stores_the_same_summary(
     jobs_db: JobWorld, monkeypatch: pytest.MonkeyPatch
 ) -> None:

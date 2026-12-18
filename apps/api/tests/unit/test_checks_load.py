@@ -321,6 +321,11 @@ def test_seed_has_no_judge_hard_gate_and_no_secret_keys() -> None:
             id="category",
         ),
         pytest.param(
+            lambda d: _first_set(d).update(categories=["home_decor_lamps"]),
+            "home_decor_lamps is not a health-scored registry category",
+            id="category-not-scoped",  # W3C-25: the registry decides the scopes
+        ),
+        pytest.param(
             lambda d: _first_set(d).update(marketplaces=["ebay"]),
             "marketplaces.0\n  Input should be 'amazon'",
             id="marketplace",
@@ -1101,3 +1106,59 @@ def test_a_file_for_one_category_moves_only_its_pairs(
     current = memory_db.current()
     assert current.pop(("amazon", "tshirts")) == current.pop(("flipkart", "tshirts")) == {2}
     assert len(current) == 12 and all(v == {1} for v in current.values())
+
+
+# ---- W3C-25: the scopes come from the registry ----
+
+
+def _registry_with(**row: Any) -> Any:
+    """The shipped registry plus one row copied from tshirts with `row` changes."""
+    import copy
+
+    from app.core import category_registry as cr
+
+    data = json.loads(cr.REGISTRY_PATH.read_text(encoding="utf-8"))
+    extra = copy.deepcopy(next(r for r in data["categories"] if r["slug"] == "tshirts"))
+    extra.update(slug="probe_scoped", label="Probe scoped", sku_code="PSC", rule_index=95, **row)
+    data["categories"].append(extra)
+    return cr.parse(data)
+
+
+def test_first_registry_scoped_load_is_todays_14_pairs() -> None:
+    """The first load after W3C-25 is a no-op: the same 14 pairs as the hand-listed seed."""
+    from app.core.category_registry import registry
+    from app.db.platform_loads import seed_scopes
+
+    assert len(seed_scopes(registry())) == 7
+    assert len(load_check_file()) == 14
+    assert {p.category for p in load_check_file()} == V1_CATEGORIES
+
+
+def test_a_new_health_scored_row_adds_its_pairs() -> None:
+    reg = _registry_with(health_scored=True)
+    pairs = load_check_file(reg=reg)
+    assert len(pairs) == 16
+    assert {p.marketplace for p in pairs if p.category == "probe_scoped"} == {"amazon", "flipkart"}
+    # the new pairs are inserted by a load over today's stored pairs; nothing else changes
+    stored = load_check_file()
+    plan = plan_checks_load(pairs, _stored(*stored))
+    assert len(plan.unchanged) == 14
+    assert {(p.marketplace, p.category) for p in plan.inserts} == {
+        ("amazon", "probe_scoped"),
+        ("flipkart", "probe_scoped"),
+    }
+
+
+def test_a_switch_gated_row_not_health_scored_adds_none() -> None:
+    reg = _registry_with(health_scored=False, switch="new_categories_enabled")
+    assert len(load_check_file(reg=reg)) == 14
+
+
+def test_guard_must_fail_lamps_health_scored_adds_two() -> None:
+    from app.core import category_registry as cr
+
+    data = json.loads(cr.REGISTRY_PATH.read_text(encoding="utf-8"))
+    for r in data["categories"]:
+        if r["slug"] == "home_decor_lamps":
+            r["health_scored"] = True
+    assert len(load_check_file(reg=cr.parse(data))) == 16

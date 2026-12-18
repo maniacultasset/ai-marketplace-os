@@ -384,12 +384,14 @@ allow_indirect_imports = True
 # `app.adapters.registry`, the sanctioned pure door, imports the mapping modules and
 # `app.adapters.base`. The builder itself imports only `mkos_schemas`, the stdlib and
 # `app.adapters.snapshots` (an AST test). v2-1 Week 2: the catalog import's `reports` module (the
-# report download and parser) joins the list.
+# report download and parser) joins the list. W3C-12: the category pack version rules
+# (`app.services.category_packs`) are held to the same contract.
 [importlinter:contract:listing-health-pure]
 name = listing health reaches no marketplace client, adapter, worker or pipeline
 type = forbidden
 source_modules =
     app.services.listing_health
+    app.services.category_packs
 forbidden_modules =
     app.adapters.amazon.client
     app.adapters.amazon.adapter
@@ -450,6 +452,28 @@ forbidden_modules =
     app.adapters.amazon.client
     app.adapters.amazon.reports
     app.adapters.fake
+allow_indirect_imports = True
+
+# v2-6 W3CA-30 (CODE-PLAN T22): the competitor refresh reads Amazon only through the
+# `MarketReaderView` (`app.workers.market_readers`: the three GET market reads and `aclose`), so
+# it can never reach a write, a publish or the raw client. The pure market-data services reach
+# no marketplace at all (`market-data-pure` above).
+[importlinter:contract:market-data-reader-only]
+name = the competitor refresh reaches the marketplace only through the market reader view
+type = forbidden
+source_modules =
+    app.services.market_data
+    app.workers.market_data
+forbidden_modules =
+    app.workers.adapters
+    app.workers.publish
+    app.adapters.base
+    app.adapters.amazon.adapter
+    app.adapters.amazon.client
+    app.adapters.amazon.reports
+    app.adapters.flipkart
+    app.adapters.fake
+    mkos_pipeline
 allow_indirect_imports = True
 
 # SI11 T5/T7 (ADR-0028): the marketplace dry run reaches Amazon only through

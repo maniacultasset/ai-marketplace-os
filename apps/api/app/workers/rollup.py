@@ -19,6 +19,13 @@ Cost (spec L12705; BACKEND-ARCHITECTURE.md:2761):
 - `cost_per_listing(s, now, days=30, limit=50)`: the top listings by 30-day cost (cost desc, id asc).
 - `listing_cost(s, listing_id)`: one listing's all-time cost, or None for an unknown listing.
 - `cost_by_model(s, day)`, `cost_by_trigger(s, day)`: one UTC day's spend per model and trigger.
+- `cost_by_feature(s, day)`, `cost_by_marketplace(s, day)` (W3 SPEND-10): one UTC day's spend per
+  0046 cost tag (`agent_runs.feature`, `.marketplace`; a run with no tag is `untagged`).
+- `cost_by_brand(s, day)` (W3 SPEND-10): one UTC day's spend per brand, as the tenant id and slug
+  only (no name or other text).
+- `scan_cost(s, start, end, today=)` (W3 SPEND-09): the AI cost per listing-health scan over the
+  UTC days `start..end`, per scan reason, or None when `start` is `SCAN_COST_DAYS` (90) or more
+  days back (the rollup's own cutoff; see `scan_cost_kept`).
 
 Jobs (R12661a; the alert checks):
 - `job_outcomes(s, now, window=15 min)`: per job kind, terminal and failed counts finished in the
@@ -38,11 +45,13 @@ from decimal import Decimal
 from typing import Final
 from uuid import UUID
 
+from mkos_schemas.enums import JobKind
 from sqlalchemy import Date, and_, cast, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.sql.elements import ColumnElement
 
 from app.core.config import get_settings
+from app.db.models.listing_health import HealthScan
 from app.db.models.listings import Listing
 from app.db.models.ops import JobRun
 from app.db.models.runs import AgentRun
@@ -315,11 +324,11 @@ async def listing_cost(session: AsyncSession, listing_id: UUID) -> ListingCost |
 
 
 async def _by(
-    session: AsyncSession, column: ColumnElement[str | None], day: date
+    session: AsyncSession, column: ColumnElement[str | None], day: date, missing: str = "unknown"
 ) -> list[GroupCost]:
     start, end = _day_bounds(day)
     cost = func.sum(AgentRun.cost_usd)
-    key = func.coalesce(column, "unknown")
+    key = func.coalesce(column, missing)
     stmt = (
         select(key, cost, func.count())
         .where(AgentRun.started_at >= start, AgentRun.started_at < end)
@@ -335,6 +344,191 @@ async def cost_by_model(session: AsyncSession, day: date) -> list[GroupCost]:
 
 async def cost_by_trigger(session: AsyncSession, day: date) -> list[GroupCost]:
     return await _by(session, AgentRun.trigger, day)  # type: ignore[arg-type]
+
+
+# ---- W3 SPEND-10: the staff cost page's tag and brand tables ----
+
+UNTAGGED: Final = "untagged"
+
+
+async def cost_by_feature(session: AsyncSession, day: date) -> list[GroupCost]:
+    return await _by(session, AgentRun.feature, day, UNTAGGED)  # type: ignore[arg-type]
+
+
+async def cost_by_marketplace(session: AsyncSession, day: date) -> list[GroupCost]:
+    return await _by(session, AgentRun.marketplace, day, UNTAGGED)  # type: ignore[arg-type]
+
+
+@dataclass(frozen=True)
+class BrandCost:
+    """One brand's spend on a UTC day: its id and slug only, never its name or other text."""
+
+    tenant_id: UUID
+    slug: str
+    cost_usd: Decimal
+    runs: int
+
+
+async def cost_by_brand(session: AsyncSession, day: date) -> list[BrandCost]:
+    """One UTC day's spend per brand (every kind of run), highest first, then by slug."""
+    start, end = _day_bounds(day)
+    cost = func.sum(AgentRun.cost_usd)
+    stmt = (
+        select(Tenant.id, Tenant.slug, cost, func.count())
+        .select_from(AgentRun)
+        .join(Tenant, Tenant.id == AgentRun.tenant_id)
+        .where(AgentRun.started_at >= start, AgentRun.started_at < end)
+        .group_by(Tenant.id, Tenant.slug)
+        .order_by(cost.desc(), Tenant.slug)
+    )
+    return [
+        BrandCost(tenant, str(slug), _money(c), int(n))
+        for tenant, slug, c, n in (await session.execute(stmt)).all()
+    ]
+
+
+# ---- W3 SPEND-09: the cost per listing-health scan ----
+
+# the scan reasons with a line of their own, in this order (`health_scans.reason`, but the gate)
+SCAN_COST_REASONS: Final[tuple[str, ...]] = ("manual", "bulk", "monitor", "fix_verify")
+GATE_REASON: Final = "creation_gate"
+# The rollup's own cutoff, in days: a range starting this many days back or more is not answered.
+# It is a rule of this rollup, not what retention leaves: succeeded `job_runs` are purged after
+# `retention.JOB_DAYS` (90) and their scans' `job_run_id` goes NULL, but failed and dead-letter
+# chains are kept for `FAILED_JOB_DAYS` (180). Past 90 days the reused counts and the spend of the
+# succeeded scans would read low while the failed ones still counted, so no figure is given at all.
+SCAN_COST_DAYS: Final = 90
+
+
+@dataclass(frozen=True)
+class ScanCostRow:
+    """One scan reason's figures (`reason` None on the total). `scans` = succeeded scans, reused
+    ones included; `reused` = succeeded scans whose job reused an earlier result; `failed` =
+    failed scans. `per_scan_usd` = spend / scans, `per_engine_scan_usd` = spend / (scans -
+    reused); None when the divisor is 0."""
+
+    reason: str | None
+    scans: int
+    reused: int
+    failed: int
+    spend_usd: Decimal
+    per_scan_usd: Decimal | None
+    per_engine_scan_usd: Decimal | None
+
+
+@dataclass(frozen=True)
+class ScanCost:
+    rows: list[ScanCostRow]
+    gate: ScanCostRow | None
+    total: ScanCostRow
+
+
+def scan_cost_row(
+    reason: str | None, *, scans: int, reused: int, failed: int, spend: Decimal
+) -> ScanCostRow:
+    if min(scans, reused, failed) < 0 or reused > scans:
+        raise ValueError("counts must be >= 0 and reused <= scans")
+    money = _money(spend)
+    engine = scans - reused
+    return ScanCostRow(
+        reason,
+        scans,
+        reused,
+        failed,
+        money,
+        None if scans == 0 else (money / scans).quantize(MONEY),
+        None if engine == 0 else (money / engine).quantize(MONEY),
+    )
+
+
+def scan_cost_kept(start: date, today: date) -> bool:
+    """Does `scan_cost` answer a range starting `start`? Only when `start` is fewer than
+    `SCAN_COST_DAYS` days back. The job purge cuts at the current time of day, so the day exactly
+    90 days back is already partly gone: it is not answered either."""
+    return start > today - timedelta(days=SCAN_COST_DAYS)
+
+
+def _scan_job_join() -> ColumnElement[bool]:
+    return and_(JobRun.tenant_id == HealthScan.tenant_id, JobRun.id == HealthScan.job_run_id)
+
+
+async def scan_cost(
+    session: AsyncSession, start: date, end: date, *, today: date
+) -> ScanCost | None:
+    """The cost per listing-health scan of every tenant, for the scans that ended (`created_at`)
+    in the UTC days `start..end`; None when `scan_cost_kept(start, today)` is false (nothing is
+    read then).
+
+    - `manual`, `bulk`, `monitor`, `fix_verify` (`rows`, in that order, a zero row when none):
+      the spend is `SUM(agent_runs.cost_usd)` of the runs of each scan's own `health_scan` job
+      (`health_scans.job_run_id`, tenant matched on every join), failed scans' runs included. A
+      scan job with no `health_scans` row (still running, or cancelled) is not counted. The
+      counts cover the same scans as the spend: only scans whose job is a `health_scan` job. A
+      fix re-score (`fix_verify`, stored by `health_fix_job` inside the fix's `listing_generate`
+      job) is billed inside that job, as drafting spend, and is on no line; nor is a scan whose
+      job row is gone (inside the window only an operator delete does that).
+    - `creation_gate` (`gate`, None when there was none): billed inside the listing generation,
+      so its spend is `SUM(health_scans.cost_usd)` and it stays out of `total`.
+    - an `unavailable` scan counts neither as a scan nor as failed; its runs' spend counts.
+
+    Reads only the `health_scans` columns `app_platform_ro` is granted (0042), `job_runs`
+    (whole-table grant, 0003) and `agent_runs`; ids, counts and money only: no text leaves it."""
+    if start > end:
+        raise ValueError("start must not be after end")
+    if not scan_cost_kept(start, today):
+        return None
+    lo, _ = _day_bounds(start)
+    _, hi = _day_bounds(end)
+    in_range = and_(HealthScan.created_at >= lo, HealthScan.created_at < hi)
+    succeeded = HealthScan.status == "succeeded"
+    reused = and_(succeeded, JobRun.result_json.has_key("reused_scan_id"))
+    own_scan_job = JobRun.kind == JobKind.HEALTH_SCAN.value
+    counts_stmt = (
+        select(
+            HealthScan.reason,
+            func.count().filter(succeeded),
+            func.count().filter(reused),
+            func.count().filter(HealthScan.status == "failed"),
+            func.coalesce(func.sum(HealthScan.cost_usd), ZERO),
+        )
+        .select_from(HealthScan)
+        .outerjoin(JobRun, _scan_job_join())
+        .where(in_range, or_(HealthScan.reason == GATE_REASON, own_scan_job))
+        .group_by(HealthScan.reason)
+    )
+    spend_stmt = (
+        select(HealthScan.reason, func.coalesce(func.sum(AgentRun.cost_usd), ZERO))
+        .select_from(HealthScan)
+        .join(JobRun, and_(_scan_job_join(), own_scan_job))
+        .join(AgentRun, and_(AgentRun.tenant_id == JobRun.tenant_id, AgentRun.job_id == JobRun.id))
+        .where(in_range, HealthScan.reason != GATE_REASON)
+        .group_by(HealthScan.reason)
+    )
+    counts = {
+        str(reason): (int(ok), int(again), int(bad), Decimal(billed))
+        for reason, ok, again, bad, billed in (await session.execute(counts_stmt)).all()
+    }
+    spend = {
+        str(reason): Decimal(total) for reason, total in (await session.execute(spend_stmt)).all()
+    }
+    rows = []
+    for reason in SCAN_COST_REASONS:
+        ok, again, bad, _ = counts.get(reason, (0, 0, 0, ZERO))
+        rows.append(
+            scan_cost_row(reason, scans=ok, reused=again, failed=bad, spend=spend.get(reason, ZERO))
+        )
+    gate = None
+    if GATE_REASON in counts:
+        ok, again, bad, billed = counts[GATE_REASON]
+        gate = scan_cost_row(GATE_REASON, scans=ok, reused=again, failed=bad, spend=billed)
+    total = scan_cost_row(
+        None,
+        scans=sum(r.scans for r in rows),
+        reused=sum(r.reused for r in rows),
+        failed=sum(r.failed for r in rows),
+        spend=sum((r.spend_usd for r in rows), ZERO),
+    )
+    return ScanCost(rows, gate, total)
 
 
 # ---- jobs ----

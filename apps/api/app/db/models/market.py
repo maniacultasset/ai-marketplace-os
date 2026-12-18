@@ -1,10 +1,11 @@
-"""The v2-6 market-data table of revision 0047_v2_market_data (v2-6 PLAN D9; CODE-PLAN T15;
-DATABASE.md Appendix D).
+"""The v2-6 market-data tables of revisions 0047_v2_market_data and 0050_v2_competitor_snapshots
+(v2-6 PLAN D9; CODE-PLAN T15; DATABASE.md Appendices D and F).
 
 Tenant: `listing_keyword_sets` (the trusted keyword clusters of one scan; SELECT and INSERT only,
-append-only by the 0042/07 guard). Columns, defaults, keys and indexes mirror the revision under
-the same names; the CHECK constraints, grants, triggers and RLS policies live only in
-`alembic/sql/0047/`."""
+append-only by the 0042/07 guard) and `comparables` (one stored competitor refresh of a listing;
+SELECT, INSERT and DELETE for the keep-10 prune, never UPDATE). Columns, defaults, keys and
+indexes mirror the revisions under the same names; the CHECK constraints, grants, triggers and
+RLS policies live only in `alembic/sql/0047/` and `alembic/sql/0050/`."""
 
 from __future__ import annotations
 
@@ -13,6 +14,8 @@ from datetime import datetime
 from typing import Any
 
 from sqlalchemy import (
+    Boolean,
+    DateTime,
     ForeignKeyConstraint,
     Index,
     PrimaryKeyConstraint,
@@ -21,7 +24,7 @@ from sqlalchemy import (
     Uuid,
     text,
 )
-from sqlalchemy.dialects.postgresql import JSONB
+from sqlalchemy.dialects.postgresql import ARRAY, JSONB
 from sqlalchemy.orm import Mapped, mapped_column
 from sqlalchemy.sql.elements import conv
 
@@ -30,6 +33,7 @@ from app.db.models._tenant import TenantScoped
 from app.db.models.tenancy import anchor, created_at_column, id_column, tenant_fk, to_row
 
 EMPTY_LIST = text("'[]'::jsonb")
+EMPTY_TEXT_ARRAY = text("'{}'::text[]")
 
 
 class ListingKeywordSet(TenantScoped, Base):
@@ -76,4 +80,45 @@ class ListingKeywordSet(TenantScoped, Base):
     engine_version: Mapped[str] = mapped_column(Text)
     clusters: Mapped[list[Any]] = mapped_column(JSONB, server_default=EMPTY_LIST)
     coverage: Mapped[list[Any]] = mapped_column(JSONB, server_default=EMPTY_LIST)
+    created_at: Mapped[datetime] = created_at_column()
+
+
+class Comparable(TenantScoped, Base):
+    """One stored competitor refresh of a Kuinn listing: at most 10 other sellers' products of
+    the same product type, the seller's own item and the search terms, each in the frozen
+    competitor model's JSON (`api/v1/schemas/competitors.py`), prices as given (amount text plus
+    currency). One row per refresh job; the newest 10 per listing are kept."""
+
+    __tablename__ = "comparables"
+    __table_args__ = (
+        PrimaryKeyConstraint("id", name=conv("pk_comparables")),
+        anchor("comparables"),
+        UniqueConstraint("tenant_id", "job_run_id", name=conv("uq_comparables_job_run_id")),
+        tenant_fk("comparables"),
+        to_row("comparables", "listing_id", "listings", ondelete="CASCADE"),
+        to_row("comparables", "marketplace_account_id", "marketplace_accounts"),
+        to_row("comparables", "job_run_id", "job_runs", ondelete="SET NULL (job_run_id)"),
+        Index(
+            conv("ix_comparables_listing"),
+            "tenant_id",
+            "listing_id",
+            text("fetched_at DESC"),
+        ),
+        Index(conv("ix_comparables_marketplace_account"), "tenant_id", "marketplace_account_id"),
+    )
+
+    id: Mapped[uuid.UUID] = id_column()
+    tenant_id: Mapped[uuid.UUID] = mapped_column(Uuid)
+    listing_id: Mapped[uuid.UUID] = mapped_column(Uuid)
+    marketplace_account_id: Mapped[uuid.UUID] = mapped_column(Uuid)
+    job_run_id: Mapped[uuid.UUID | None] = mapped_column(Uuid)
+    anchor_sku: Mapped[str] = mapped_column(Text)
+    anchor_asin: Mapped[str | None] = mapped_column(Text)
+    query: Mapped[list[Any]] = mapped_column(JSONB, server_default=EMPTY_LIST)
+    own: Mapped[dict[str, Any] | None] = mapped_column(JSONB(none_as_null=True))
+    items: Mapped[list[Any]] = mapped_column(JSONB, server_default=EMPTY_LIST)
+    pricing: Mapped[str] = mapped_column(Text)
+    cannot_measure: Mapped[list[str]] = mapped_column(ARRAY(Text), server_default=EMPTY_TEXT_ARRAY)
+    partial: Mapped[bool] = mapped_column(Boolean, server_default=text("false"))
+    fetched_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
     created_at: Mapped[datetime] = created_at_column()

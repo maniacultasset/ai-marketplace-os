@@ -1,0 +1,75 @@
+{
+  "note": "W3C-10: two synthetic rows added to today's registry by tests/unit/test_registry_add_category.py. Test data only, never shipped.",
+  "product_types": {
+    "amazon": {
+      "TESTTYPE": {
+        "name": "Test type",
+        "audience": true
+      }
+    }
+  },
+  "categories": [
+    {
+      "slug": "shirts_x",
+      "label": "Shirts X",
+      "group": "topwear",
+      "family": "tshirt",
+      "family_args": null,
+      "switch": null,
+      "health_scored": false,
+      "hsn": "6109",
+      "sku_code": "SHX",
+      "package_range": "apparel",
+      "size_profile": "tshirts",
+      "extra_needs": {
+        "amazon": [
+          "gender"
+        ],
+        "flipkart": []
+      },
+      "marketplaces": {
+        "amazon": {
+          "product_type": "SHIRT",
+          "version": 1
+        },
+        "flipkart": {
+          "product_type": "t_shirt",
+          "version": 1
+        }
+      },
+      "rule_index": 90,
+      "rules_from": "tshirts"
+    },
+    {
+      "slug": "testtype_x",
+      "label": "Test type X",
+      "group": "topwear",
+      "family": "tshirt",
+      "family_args": null,
+      "switch": null,
+      "health_scored": false,
+      "hsn": "6109",
+      "sku_code": "TTX",
+      "package_range": "apparel",
+      "size_profile": "tshirts",
+      "extra_needs": {
+        "amazon": [
+          "gender"
+        ],
+        "flipkart": []
+      },
+      "marketplaces": {
+        "amazon": {
+          "product_type": "TESTTYPE",
+          "version": 1
+        },
+        "flipkart": {
+          "product_type": "t_shirt",
+          "version": 1
+        }
+      },
+      "rule_index": 91,
+      "rules_from": "tshirts"
+    }
+  ]
+}

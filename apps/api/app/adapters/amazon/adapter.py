@@ -82,20 +82,29 @@ from app.adapters.amazon.mapping import (
     reverse_index,
     seller_paths,
 )
+from app.adapters.amazon.market import (
+    parse_catalog_item,
+    parse_competitive_pricing,
+    parse_keyword_results,
+)
 from app.adapters.amazon.precheck import PrecheckResult
 from app.adapters.amazon.snapshot import normalise_item
 from app.adapters.base import (
+    MARKET_ACCESS_PENDING,
+    PRICING_ROLE_MISSING,
     AdapterError,
     AdapterItem,
     AdapterListing,
     AdapterPreview,
     CatalogExportUnreadable,
+    CatalogItemNotFound,
     ListingNotFound,
     MarketplaceAdapter,
     MarketplaceAmbiguous,
     MarketplaceUnavailable,
     NullSink,
     PerformanceDay,
+    PermissionDenied,
     RawIssue,
     RawResponseSink,
     RemotePreview,
@@ -104,9 +113,12 @@ from app.adapters.base import (
     UpdateFields,
     fields_by_sku,
     issue_text,
+    market_gate,
     party_secrets,
 )
+from app.adapters.capabilities import CapabilityMatrix
 from app.adapters.error_map import ErrorMapper, ListingRead, fold_read_issue, read_issue
+from app.adapters.market import CatalogItemRead, MarketRead, PriceRead
 from app.adapters.normalise import normalise, normalise_many
 from app.adapters.snapshots import (
     CatalogExport,
@@ -219,8 +231,10 @@ class AmazonAdapter(MarketplaceAdapter):
             marketplace_id=self._marketplace_id,
             schema=False,
             require_identifier=not item.live,
-            # Feedback 17 Nov: a bottomwear type with no stored definition is not sent at all
+            # Feedback 17 Nov: a bottomwear type with no stored definition is not sent at all;
+            # W3C-20: a dry run sends a `guarded` type with its stored definition
             definition_guard=True,
+            dry_run=True,
         )
         local = tuple(e for e in errors if e.severity is Severity.ERROR)
         if local:
@@ -1023,6 +1037,92 @@ class AmazonAdapter(MarketplaceAdapter):
                 fields = fold_read_issue(fields, one, warning=severity == "WARNING")
         return sorted(fields.values(), key=lambda f: f.field), errors[:MAX_ERROR_ITEMS]
 
+    # ---- v2-6 W3CA-20: the market reads (GET only; app.adapters.base) ----
+
+    async def read_catalog_item(
+        self, asin: str, *, capabilities: CapabilityMatrix
+    ) -> MarketRead[CatalogItemRead]:
+        """getCatalogItem for one ASIN, once the `catalog_search` cell is usable (else the gate's
+        reason, with no call). A 403 after the fresh token (the account has not granted the
+        catalog role) is `marketplace_access_pending` (logged `market_read.role_missing`), never
+        a raise, so the refresh stores it instead of retrying into the same 403. A reply that is
+        not a readable item is `MarketplaceUnavailable`; any other client failure propagates
+        (the refresh job decides)."""
+        reason = market_gate(self.marketplace, capabilities, "catalog_search")
+        if reason is not None:
+            return MarketRead(reason=reason)
+        try:
+            response = await self._client.get_catalog_item(asin)
+        except PermissionDenied:
+            return _catalog_denied("catalog_item_get")
+        if response.status == 404:
+            raise CatalogItemNotFound(
+                _unavailable("Amazon has no catalog item for this ASIN.").report
+            )
+        read = (
+            parse_catalog_item(response.json, marketplace_id=self._marketplace_id)
+            if response.status == 200
+            else None
+        )
+        if read is None or read.asin != asin:
+            raise _unavailable("Amazon answered with an unexpected catalog item.")
+        return MarketRead(read)
+
+    async def search_comparables(
+        self,
+        keywords: Sequence[str],
+        *,
+        capabilities: CapabilityMatrix,
+        classification_id: str | None = None,
+        rank_node: str | None = None,
+    ) -> MarketRead[tuple[CatalogItemRead, ...]]:
+        """One page (`max_pages=1`) of searchCatalogItems by keywords, asking for the product
+        type (`CATALOG_ITEM_INCLUDED`), once the `catalog_search` cell is usable. A 403 after
+        the fresh token is `marketplace_access_pending`, as for `read_catalog_item`."""
+        reason = market_gate(self.marketplace, capabilities, "catalog_search")
+        if reason is not None:
+            return MarketRead(reason=reason)
+        classes = () if classification_id is None else (classification_id,)
+        try:
+            response = await self._client.search_catalog_keywords(
+                keywords,
+                classification_ids=classes,
+                included=c.CATALOG_ITEM_INCLUDED,
+                max_pages=1,
+            )
+        except PermissionDenied:
+            return _catalog_denied("catalog_keyword_search")
+        if response.status != 200:
+            raise _unavailable("Amazon answered the catalog search with an error.")
+        items = parse_keyword_results(
+            response.json, marketplace_id=self._marketplace_id, rank_node=rank_node
+        )
+        return MarketRead(items)
+
+    async def read_competitive_pricing(
+        self, asins: Sequence[str], *, capabilities: CapabilityMatrix
+    ) -> MarketRead[dict[str, PriceRead]]:
+        """getCompetitivePricing for 1-20 ASINs, once the `read_offer` cell is usable. A 403
+        after the fresh token is `pricing_role_missing` (logged `market_read.role_missing`),
+        never a raise; every amount is kept exactly as given (`c.CURRENCY` is the listing's)."""
+        reason = market_gate(self.marketplace, capabilities, "read_offer")
+        if reason is not None:
+            return MarketRead(reason=reason)
+        try:
+            response = await self._client.get_competitive_pricing(asins)
+        except PermissionDenied:
+            log.info(
+                "market_read.role_missing",
+                marketplace="amazon",
+                operation="pricing_competitive_get",
+            )
+            return MarketRead(reason=PRICING_ROLE_MISSING)
+        if response.status != 200:
+            raise _unavailable("Amazon answered the price read with an error.")
+        return MarketRead(
+            parse_competitive_pricing(response.json, asins=list(asins), currency=c.CURRENCY)
+        )
+
     async def get_performance(
         self, listing_id: UUID, from_date: date, to_date: date
     ) -> list[PerformanceDay]:
@@ -1034,6 +1134,12 @@ class AmazonAdapter(MarketplaceAdapter):
 
 
 # ---- helpers ----
+
+
+def _catalog_denied(operation: str) -> MarketRead[Any]:
+    """A catalog read's 403 after the fresh token: the gate-style reason, logged once."""
+    log.info("market_read.role_missing", marketplace="amazon", operation=operation)
+    return MarketRead(reason=MARKET_ACCESS_PENDING)
 
 
 def _read_product_type(summary: Mapping[str, Any]) -> str | None:

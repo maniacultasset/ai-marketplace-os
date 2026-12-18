@@ -4,7 +4,9 @@ and `make e2e-fresh` runs them on a fresh stack. The flow map lives here (no dat
 
 from __future__ import annotations
 
+import json
 import re
+import subprocess
 from pathlib import Path
 
 E2E = "scripts/e2e"
@@ -35,6 +37,10 @@ FLOWS: dict[str, tuple[str, ...]] = {
     "brief_gaps": ("brief_gaps.sh",),  # SI13: category, barcode, brand and unknown codes
     # v2-3: scan -> report; v2-5: fix -> approve -> publish -> sync -> verified live
     "listing_health": ("listing_health.sh",),
+    # W3 SPEND-14: the brand's AI spend view (drafting, scans, KTEST SKU, 501 off)
+    "ai_spend": ("ai_spend.sh",),
+    # W3C-45: the Week 3 categories flow (picker cells, gated rows, category requests, 501 off)
+    "categories": ("categories.sh",),
 }
 # the steps that may read the database (`psql` through the compose postgres), each with its reason;
 # every one is read-only (no write SQL), names as built
@@ -191,9 +197,221 @@ def test_every_flow_has_e2e_script(repo_root: Path) -> None:
         "bharat_not_in_pilot_501",
     ):
         assert step in health, step
+    _, spend = _split(scripts["ai_spend.sh"])
+    for step in (
+        "range_reaching_the_purge_422",
+        "create_ktest_product_201",
+        "generate_draft",
+        "scan_draft",
+        "read_spend_200",
+        "creation_feature_line",
+        "health_scan_feature_line",
+        "scans_used_above_zero",
+        "brand_excludes_scans",
+        "ktest_sku_line",
+        "bharat_not_in_pilot_501",
+        "flag_off_501",
+    ):
+        assert step in spend, step
     _, jobs = _split(scripts["jobs.sh"])
     for step in ("poll_queued", "cancel_200", "cancel_again_409", "bharat_get_404"):
         assert step in jobs, step
+
+
+def test_ai_spend_legs_test_what_they_name(repo_root: Path) -> None:
+    """W3 SPEND-14: the purge leg sends a `to` within 31 days of its `from` (alone, `to` is today
+    and the 31-day rule answers first, at `to`); with the view off for acme the script still
+    checks the 501 before its SKIP; and `brand_excludes_scans` is a SKIP when no scan run is
+    recorded (scan spend 0 proves nothing about the split)."""
+    prefix, spend = _split(_scripts(repo_root)["ai_spend.sh"])
+    purge = spend["range_reaching_the_purge_422"]
+    assert re.search(r"from=\$purged&to=\$purged_to\b", purge), purge
+    days = re.search(r"^purged_to=.*timedelta\(days=(\d+)\)", prefix, re.MULTILINE)
+    assert days and 90 - int(days.group(1)) + 1 <= 31, "purged_to must keep the range at 31 days"
+    off = spend["switches_on_for_acme"].split('"listing_health_enabled"')[0]
+    assert "call GET /analytics/ai-spend" in off and "expect 501" in off, off
+    assert "NOT_IMPLEMENTED" in off, off
+    assert "skip_unless_scan_runs" in spend["brand_excludes_scans"]
+
+
+def test_categories_legs_test_what_they_name(repo_root: Path) -> None:
+    """W3C-45: the gated categories come from the registry by `switch`, never a named slug; with
+    requests off for acme the script still checks the 501 before the request legs SKIP; and the
+    two legs no HTTP path reaches (the pinned-off publish guard, the pack version) are a named
+    SKIP, never a pass."""
+    text = _scripts(repo_root)["categories.sh"]
+    prefix, steps = _split(text)
+    assert '== "new_categories_enabled"' in prefix and "category_registry.json" in prefix
+    for slug in ("shirts", "tops", "kurtis"):
+        assert not re.search(rf"\b{slug}\b", _code(text)), slug
+    off = steps["request_off_501"]
+    assert "call POST /catalog/category-requests" in off and "expect 501" in off, off
+    assert "NOT_IMPLEMENTED" in off, off
+    for step in ("request_201_when_pilot", "request_replay_same_201", "request_replaces_words"):
+        assert "skip_unless_requests" in steps[step], step
+    for step in ("publish_guard_refusal", "pack_version_recorded"):
+        assert steps[step].strip().startswith('echo "e2e: SKIP'), step
+        assert "call " not in steps[step], step
+
+
+def _run_helpers(
+    text: str, call: str, tmp: Path, env: dict[str, str] | None = None
+) -> subprocess.CompletedProcess[str]:
+    """Run CALL in bash with the script's helpers (the functions before its first step) defined,
+    from TMP (so a glob in a slug cannot match a repo file); no request is sent."""
+    prefix, _ = _split(text)
+    helpers = "".join(f"{name}() {{\n{body}}}\n" for name, body in _functions(prefix).items())
+    source = f'set -euo pipefail\ncurrent=probe\nstatus=""\n{helpers}{call}\n'
+    return subprocess.run(
+        ["bash", "-c", source],
+        cwd=tmp,
+        env={"PATH": "/usr/bin:/bin:/usr/local/bin:/opt/homebrew/bin", **(env or {})},
+        capture_output=True,
+        text=True,
+        check=False,
+        timeout=60,
+    )
+
+
+def _picker(*items: dict[str, object]) -> dict[str, object]:
+    return {"items": list(items)}
+
+
+def _launch(slug: str, cells: list[tuple[str, str, bool]]) -> dict[str, object]:
+    return {
+        "category": slug,
+        "enabled": True,
+        "availability": "draft",
+        "marketplaces": [
+            {"marketplace": m, "support_level": s, "publishable": p} for m, s, p in cells
+        ],
+    }
+
+
+LAUNCH_CELLS = [("amazon", "api_validated", False), ("flipkart", "unsupported", False)]
+
+
+def test_categories_launch_cells_need_each_slug_and_its_exact_cells(
+    repo_root: Path, tmp_path: Path
+) -> None:
+    """W3C-45 review: `launch_cells_unchanged` fails when T-shirts or the kurta set is missing from
+    the picker, or when a cell is missing, extra or moved (a subset test passed on an empty
+    `marketplaces`); lamps, when listed, is `not_available` and never publishable."""
+    text = _scripts(repo_root)["categories.sh"]
+    _, steps = _split(text)
+    leg = steps["launch_cells_unchanged"]
+    for slug in ("tshirts", "ethnic_wear_kurta_sets"):
+        assert slug in leg and "launch_cell " in leg, leg
+    assert "lamps_cell " in leg, leg
+    good_t = _launch("tshirts", LAUNCH_CELLS)
+    good_k = _launch("ethnic_wear_kurta_sets", LAUNCH_CELLS)
+    lamps = {
+        "category": "home_decor_lamps",
+        "enabled": False,
+        "availability": "not_available",
+        "marketplaces": [
+            {"marketplace": "amazon", "support_level": "unsupported", "publishable": False}
+        ],
+    }
+    cases: list[tuple[str, dict[str, object], bool]] = [
+        ("both cells", _picker(good_t, good_k, lamps), True),
+        ("no lamps", _picker(good_t, good_k), True),
+        ("tshirts missing", _picker(good_k), False),
+        ("amazon cell missing", _picker(_launch("tshirts", LAUNCH_CELLS[1:]), good_k), False),
+        ("no cells", _picker(_launch("tshirts", []), good_k), False),
+        (
+            "extra cell",
+            _picker(_launch("tshirts", [*LAUNCH_CELLS, ("myntra", "unsupported", False)]), good_k),
+            False,
+        ),
+        (
+            "publishable",
+            _picker(
+                _launch("tshirts", [("amazon", "api_validated", True), LAUNCH_CELLS[1]]), good_k
+            ),
+            False,
+        ),
+        ("listed twice", _picker(good_t, good_t, good_k), False),
+        (
+            "lamps publishable",
+            _picker(
+                good_t,
+                good_k,
+                {
+                    **lamps,
+                    "marketplaces": [
+                        {
+                            "marketplace": "amazon",
+                            "support_level": "live_tested",
+                            "publishable": True,
+                        }
+                    ],
+                },
+            ),
+            False,
+        ),
+    ]
+    for name, picker, ok in cases:
+        (tmp_path / "picker.json").write_text(json.dumps(picker), encoding="utf-8")
+        done = _run_helpers(
+            text,
+            'for s in tshirts ethnic_wear_kurta_sets; do launch_cell picker.json "$s"; done\n'
+            "lamps_cell picker.json",
+            tmp_path,
+        )
+        assert (done.returncode == 0) is ok, (name, done.stderr)
+        if not ok:
+            assert "e2e: FAILED at step probe" in done.stderr, (name, done.stderr)
+
+
+def test_categories_gated_slugs_are_trimmed_and_checked(repo_root: Path, tmp_path: Path) -> None:
+    """W3C-45 review: GATED_SLUGS with leading or extra spaces still gives the first slug (no
+    recategorise to ""); blank falls back to the registry; anything but slugs exits 2."""
+    text = _scripts(repo_root)["categories.sh"]
+    registry = tmp_path / "registry.json"
+    registry.write_text(
+        json.dumps(
+            {
+                "categories": [
+                    {"slug": "tshirts"},
+                    {"slug": "row_a", "switch": "new_categories_enabled"},
+                    {"slug": "row_b", "switch": "category_lamps_enabled"},
+                ]
+            }
+        ),
+        encoding="utf-8",
+    )
+    (tmp_path / "abc").write_text("", encoding="utf-8")  # a glob `a*` would match it
+    call = f'registry="{registry}"\ngated_slugs'
+    for raw, want in (
+        (" row_x", "row_x"),
+        ("  row_x \t row_y  ", "row_x row_y"),
+        ("row_x", "row_x"),
+        ("   ", "row_a"),
+        (None, "row_a"),
+    ):
+        env = {} if raw is None else {"GATED_SLUGS": raw}
+        done = _run_helpers(text, call, tmp_path, env)
+        assert done.returncode == 0 and done.stdout == f"{want}\n", (raw, done)
+    for bad in ("Shirts", "a*", "row-x", "x", "row_x ;rm"):
+        done = _run_helpers(text, call, tmp_path, {"GATED_SLUGS": bad})
+        assert done.returncode == 2 and not done.stdout, (bad, done)
+    _, steps = _split(text)
+    for step in ("gated_recategorize_422_when_off", "gated_recategorize_200_when_on"):
+        assert '[ -n "$first" ]' in steps[step], step
+
+
+def test_categories_failure_messages_print(repo_root: Path, tmp_path: Path) -> None:
+    """W3C-45 review: a leg's own failure message prints (`json` failing first used to exit with
+    "unexpected response shape" alone); no leg pipes `json` into `|| fail`."""
+    text = _scripts(repo_root)["categories.sh"]
+    joined = _code(text).replace("\\\n", " ")
+    assert not re.search(r"(?:^|\s)json '[^\n]*\|\|\s*fail", joined, re.M), "use check MESSAGE EXPR"
+    (tmp_path / "b.json").write_text('{"a": 1}', encoding="utf-8")
+    done = _run_helpers(text, "check 'a is not two' 'b[\"a\"] == 2' b.json", tmp_path)
+    assert done.returncode == 1 and "a is not two" in done.stderr, done
+    done = _run_helpers(text, "check 'never' 'b[\"a\"] == 1' b.json", tmp_path)
+    assert done.returncode == 0 and not done.stdout, done
 
 
 def test_generate_flow_covers_failed_terminal(repo_root: Path) -> None:

@@ -1,0 +1,1260 @@
+{
+  "container_types": {
+    "amazon.AUDIENCE_PRODUCT_TYPES": "frozenset",
+    "amazon.PTD_REQUIRED_PRODUCT_TYPES": "frozenset"
+  },
+  "by_category": {
+    "ethnic_wear_kurta_sets": {
+      "product_type": "KURTA",
+      "none": {
+        "check": [],
+        "preview": {
+          "status": "passed",
+          "errors": []
+        },
+        "build_repair_read": [],
+        "build_send_guard": [],
+        "audience_sent": [
+          [
+            "standalone",
+            "age_range_description",
+            "department",
+            "target_gender"
+          ]
+        ],
+        "create_listing": {
+          "status": "published",
+          "error": null,
+          "calls": [
+            "PUT"
+          ]
+        },
+        "update_listing": {
+          "seeded": "published",
+          "status": "published",
+          "error": null,
+          "calls": [
+            "PATCH"
+          ]
+        },
+        "preview_remote": {
+          "status": "clean",
+          "errors": [],
+          "preview_calls": 1
+        }
+      },
+      "own": {
+        "check": [],
+        "preview": {
+          "status": "passed",
+          "errors": []
+        },
+        "build_repair_read": [],
+        "build_send_guard": [],
+        "audience_sent": [
+          [
+            "standalone",
+            "age_range_description",
+            "department",
+            "target_gender"
+          ]
+        ],
+        "create_listing": {
+          "status": "published",
+          "error": null,
+          "calls": [
+            "PUT"
+          ]
+        },
+        "update_listing": {
+          "seeded": "published",
+          "status": "published",
+          "error": null,
+          "calls": [
+            "PATCH"
+          ]
+        },
+        "preview_remote": {
+          "status": "clean",
+          "errors": [],
+          "preview_calls": 1
+        }
+      },
+      "other": {
+        "check": [],
+        "preview": {
+          "status": "passed",
+          "errors": []
+        },
+        "build_repair_read": [],
+        "build_send_guard": [],
+        "audience_sent": [
+          [
+            "standalone",
+            "age_range_description",
+            "department",
+            "target_gender"
+          ]
+        ],
+        "create_listing": {
+          "status": "published",
+          "error": null,
+          "calls": [
+            "PUT"
+          ]
+        },
+        "update_listing": {
+          "seeded": "published",
+          "status": "published",
+          "error": null,
+          "calls": [
+            "PATCH"
+          ]
+        },
+        "preview_remote": {
+          "status": "clean",
+          "errors": [],
+          "preview_calls": 1
+        }
+      }
+    },
+    "tshirts": {
+      "product_type": "SHIRT",
+      "none": {
+        "check": [],
+        "preview": {
+          "status": "passed",
+          "errors": []
+        },
+        "build_repair_read": [],
+        "build_send_guard": [],
+        "audience_sent": [
+          [
+            "standalone",
+            "age_range_description",
+            "department",
+            "target_gender"
+          ]
+        ],
+        "create_listing": {
+          "status": "published",
+          "error": null,
+          "calls": [
+            "PUT"
+          ]
+        },
+        "update_listing": {
+          "seeded": "published",
+          "status": "published",
+          "error": null,
+          "calls": [
+            "PATCH"
+          ]
+        },
+        "preview_remote": {
+          "status": "clean",
+          "errors": [],
+          "preview_calls": 1
+        }
+      },
+      "own": {
+        "check": [],
+        "preview": {
+          "status": "passed",
+          "errors": []
+        },
+        "build_repair_read": [],
+        "build_send_guard": [],
+        "audience_sent": [
+          [
+            "standalone",
+            "age_range_description",
+            "department",
+            "target_gender"
+          ]
+        ],
+        "create_listing": {
+          "status": "published",
+          "error": null,
+          "calls": [
+            "PUT"
+          ]
+        },
+        "update_listing": {
+          "seeded": "published",
+          "status": "published",
+          "error": null,
+          "calls": [
+            "PATCH"
+          ]
+        },
+        "preview_remote": {
+          "status": "clean",
+          "errors": [],
+          "preview_calls": 1
+        }
+      },
+      "other": {
+        "check": [],
+        "preview": {
+          "status": "passed",
+          "errors": []
+        },
+        "build_repair_read": [],
+        "build_send_guard": [],
+        "audience_sent": [
+          [
+            "standalone",
+            "age_range_description",
+            "department",
+            "target_gender"
+          ]
+        ],
+        "create_listing": {
+          "status": "published",
+          "error": null,
+          "calls": [
+            "PUT"
+          ]
+        },
+        "update_listing": {
+          "seeded": "published",
+          "status": "published",
+          "error": null,
+          "calls": [
+            "PATCH"
+          ]
+        },
+        "preview_remote": {
+          "status": "clean",
+          "errors": [],
+          "preview_calls": 1
+        }
+      }
+    },
+    "home_decor_lamps": {
+      "product_type": "LAMP",
+      "none": {
+        "check": [],
+        "preview": {
+          "status": "passed",
+          "errors": []
+        },
+        "build_repair_read": [],
+        "build_send_guard": [],
+        "audience_sent": [
+          [
+            "standalone"
+          ]
+        ],
+        "create_listing": {
+          "status": "published",
+          "error": null,
+          "calls": [
+            "PUT"
+          ]
+        },
+        "update_listing": {
+          "seeded": "published",
+          "status": "published",
+          "error": null,
+          "calls": [
+            "PATCH"
+          ]
+        },
+        "preview_remote": {
+          "status": "clean",
+          "errors": [],
+          "preview_calls": 1
+        }
+      },
+      "own": {
+        "check": [],
+        "preview": {
+          "status": "passed",
+          "errors": []
+        },
+        "build_repair_read": [],
+        "build_send_guard": [],
+        "audience_sent": [
+          [
+            "standalone"
+          ]
+        ],
+        "create_listing": {
+          "status": "published",
+          "error": null,
+          "calls": [
+            "PUT"
+          ]
+        },
+        "update_listing": {
+          "seeded": "published",
+          "status": "published",
+          "error": null,
+          "calls": [
+            "PATCH"
+          ]
+        },
+        "preview_remote": {
+          "status": "clean",
+          "errors": [],
+          "preview_calls": 1
+        }
+      },
+      "other": {
+        "check": [],
+        "preview": {
+          "status": "passed",
+          "errors": []
+        },
+        "build_repair_read": [],
+        "build_send_guard": [],
+        "audience_sent": [
+          [
+            "standalone"
+          ]
+        ],
+        "create_listing": {
+          "status": "published",
+          "error": null,
+          "calls": [
+            "PUT"
+          ]
+        },
+        "update_listing": {
+          "seeded": "published",
+          "status": "published",
+          "error": null,
+          "calls": [
+            "PATCH"
+          ]
+        },
+        "preview_remote": {
+          "status": "clean",
+          "errors": [],
+          "preview_calls": 1
+        }
+      }
+    },
+    "jeans": {
+      "product_type": "PANTS",
+      "none": {
+        "check": [
+          [
+            "listing",
+            "CATEGORY_NOT_MAPPED",
+            "Kuinn can draft this category now; sending it to Amazon opens soon."
+          ]
+        ],
+        "preview": {
+          "status": "failed",
+          "errors": [
+            [
+              "listing",
+              "CATEGORY_NOT_MAPPED",
+              "Kuinn can draft this category now; sending it to Amazon opens soon."
+            ]
+          ]
+        },
+        "build_repair_read": [],
+        "build_send_guard": [
+          [
+            "listing",
+            "CATEGORY_NOT_MAPPED",
+            "Kuinn can draft this category now; sending it to Amazon opens soon."
+          ]
+        ],
+        "audience_sent": [
+          [
+            "standalone",
+            "age_range_description",
+            "department",
+            "target_gender"
+          ]
+        ],
+        "create_listing": {
+          "status": "failed",
+          "error": [
+            [
+              "listing",
+              "CATEGORY_NOT_MAPPED",
+              "Kuinn can draft this category now; sending it to Amazon opens soon."
+            ]
+          ],
+          "calls": []
+        },
+        "update_listing": {
+          "seeded": "published",
+          "status": "failed",
+          "error": [
+            [
+              "listing",
+              "CATEGORY_NOT_MAPPED",
+              "Kuinn can draft this category now; sending it to Amazon opens soon."
+            ]
+          ],
+          "calls": []
+        },
+        "preview_remote": {
+          "status": "failed",
+          "errors": [
+            [
+              "listing",
+              "CATEGORY_NOT_MAPPED",
+              "Kuinn can draft this category now; sending it to Amazon opens soon."
+            ]
+          ],
+          "preview_calls": 0
+        }
+      },
+      "own": {
+        "check": [],
+        "preview": {
+          "status": "passed",
+          "errors": []
+        },
+        "build_repair_read": [],
+        "build_send_guard": [],
+        "audience_sent": [
+          [
+            "standalone",
+            "age_range_description",
+            "department",
+            "target_gender"
+          ]
+        ],
+        "create_listing": {
+          "status": "published",
+          "error": null,
+          "calls": [
+            "PUT"
+          ]
+        },
+        "update_listing": {
+          "seeded": "published",
+          "status": "published",
+          "error": null,
+          "calls": [
+            "PATCH"
+          ]
+        },
+        "preview_remote": {
+          "status": "clean",
+          "errors": [],
+          "preview_calls": 1
+        }
+      },
+      "other": {
+        "check": [
+          [
+            "listing",
+            "CATEGORY_NOT_MAPPED",
+            "Kuinn can draft this category now; sending it to Amazon opens soon."
+          ]
+        ],
+        "preview": {
+          "status": "failed",
+          "errors": [
+            [
+              "listing",
+              "CATEGORY_NOT_MAPPED",
+              "Kuinn can draft this category now; sending it to Amazon opens soon."
+            ]
+          ]
+        },
+        "build_repair_read": [],
+        "build_send_guard": [
+          [
+            "listing",
+            "CATEGORY_NOT_MAPPED",
+            "Kuinn can draft this category now; sending it to Amazon opens soon."
+          ]
+        ],
+        "audience_sent": [
+          [
+            "standalone",
+            "age_range_description",
+            "department",
+            "target_gender"
+          ]
+        ],
+        "create_listing": {
+          "status": "failed",
+          "error": [
+            [
+              "listing",
+              "CATEGORY_NOT_MAPPED",
+              "Kuinn can draft this category now; sending it to Amazon opens soon."
+            ]
+          ],
+          "calls": []
+        },
+        "update_listing": {
+          "seeded": "published",
+          "status": "failed",
+          "error": [
+            [
+              "listing",
+              "CATEGORY_NOT_MAPPED",
+              "Kuinn can draft this category now; sending it to Amazon opens soon."
+            ]
+          ],
+          "calls": []
+        },
+        "preview_remote": {
+          "status": "failed",
+          "errors": [
+            [
+              "listing",
+              "CATEGORY_NOT_MAPPED",
+              "Kuinn can draft this category now; sending it to Amazon opens soon."
+            ]
+          ],
+          "preview_calls": 0
+        }
+      }
+    },
+    "trousers": {
+      "product_type": "PANTS",
+      "none": {
+        "check": [
+          [
+            "listing",
+            "CATEGORY_NOT_MAPPED",
+            "Kuinn can draft this category now; sending it to Amazon opens soon."
+          ]
+        ],
+        "preview": {
+          "status": "failed",
+          "errors": [
+            [
+              "listing",
+              "CATEGORY_NOT_MAPPED",
+              "Kuinn can draft this category now; sending it to Amazon opens soon."
+            ]
+          ]
+        },
+        "build_repair_read": [],
+        "build_send_guard": [
+          [
+            "listing",
+            "CATEGORY_NOT_MAPPED",
+            "Kuinn can draft this category now; sending it to Amazon opens soon."
+          ]
+        ],
+        "audience_sent": [
+          [
+            "standalone",
+            "age_range_description",
+            "department",
+            "target_gender"
+          ]
+        ],
+        "create_listing": {
+          "status": "failed",
+          "error": [
+            [
+              "listing",
+              "CATEGORY_NOT_MAPPED",
+              "Kuinn can draft this category now; sending it to Amazon opens soon."
+            ]
+          ],
+          "calls": []
+        },
+        "update_listing": {
+          "seeded": "published",
+          "status": "failed",
+          "error": [
+            [
+              "listing",
+              "CATEGORY_NOT_MAPPED",
+              "Kuinn can draft this category now; sending it to Amazon opens soon."
+            ]
+          ],
+          "calls": []
+        },
+        "preview_remote": {
+          "status": "failed",
+          "errors": [
+            [
+              "listing",
+              "CATEGORY_NOT_MAPPED",
+              "Kuinn can draft this category now; sending it to Amazon opens soon."
+            ]
+          ],
+          "preview_calls": 0
+        }
+      },
+      "own": {
+        "check": [],
+        "preview": {
+          "status": "passed",
+          "errors": []
+        },
+        "build_repair_read": [],
+        "build_send_guard": [],
+        "audience_sent": [
+          [
+            "standalone",
+            "age_range_description",
+            "department",
+            "target_gender"
+          ]
+        ],
+        "create_listing": {
+          "status": "published",
+          "error": null,
+          "calls": [
+            "PUT"
+          ]
+        },
+        "update_listing": {
+          "seeded": "published",
+          "status": "published",
+          "error": null,
+          "calls": [
+            "PATCH"
+          ]
+        },
+        "preview_remote": {
+          "status": "clean",
+          "errors": [],
+          "preview_calls": 1
+        }
+      },
+      "other": {
+        "check": [
+          [
+            "listing",
+            "CATEGORY_NOT_MAPPED",
+            "Kuinn can draft this category now; sending it to Amazon opens soon."
+          ]
+        ],
+        "preview": {
+          "status": "failed",
+          "errors": [
+            [
+              "listing",
+              "CATEGORY_NOT_MAPPED",
+              "Kuinn can draft this category now; sending it to Amazon opens soon."
+            ]
+          ]
+        },
+        "build_repair_read": [],
+        "build_send_guard": [
+          [
+            "listing",
+            "CATEGORY_NOT_MAPPED",
+            "Kuinn can draft this category now; sending it to Amazon opens soon."
+          ]
+        ],
+        "audience_sent": [
+          [
+            "standalone",
+            "age_range_description",
+            "department",
+            "target_gender"
+          ]
+        ],
+        "create_listing": {
+          "status": "failed",
+          "error": [
+            [
+              "listing",
+              "CATEGORY_NOT_MAPPED",
+              "Kuinn can draft this category now; sending it to Amazon opens soon."
+            ]
+          ],
+          "calls": []
+        },
+        "update_listing": {
+          "seeded": "published",
+          "status": "failed",
+          "error": [
+            [
+              "listing",
+              "CATEGORY_NOT_MAPPED",
+              "Kuinn can draft this category now; sending it to Amazon opens soon."
+            ]
+          ],
+          "calls": []
+        },
+        "preview_remote": {
+          "status": "failed",
+          "errors": [
+            [
+              "listing",
+              "CATEGORY_NOT_MAPPED",
+              "Kuinn can draft this category now; sending it to Amazon opens soon."
+            ]
+          ],
+          "preview_calls": 0
+        }
+      }
+    },
+    "track_pants": {
+      "product_type": "PANTS",
+      "none": {
+        "check": [
+          [
+            "listing",
+            "CATEGORY_NOT_MAPPED",
+            "Kuinn can draft this category now; sending it to Amazon opens soon."
+          ]
+        ],
+        "preview": {
+          "status": "failed",
+          "errors": [
+            [
+              "listing",
+              "CATEGORY_NOT_MAPPED",
+              "Kuinn can draft this category now; sending it to Amazon opens soon."
+            ]
+          ]
+        },
+        "build_repair_read": [],
+        "build_send_guard": [
+          [
+            "listing",
+            "CATEGORY_NOT_MAPPED",
+            "Kuinn can draft this category now; sending it to Amazon opens soon."
+          ]
+        ],
+        "audience_sent": [
+          [
+            "standalone",
+            "age_range_description",
+            "department",
+            "target_gender"
+          ]
+        ],
+        "create_listing": {
+          "status": "failed",
+          "error": [
+            [
+              "listing",
+              "CATEGORY_NOT_MAPPED",
+              "Kuinn can draft this category now; sending it to Amazon opens soon."
+            ]
+          ],
+          "calls": []
+        },
+        "update_listing": {
+          "seeded": "published",
+          "status": "failed",
+          "error": [
+            [
+              "listing",
+              "CATEGORY_NOT_MAPPED",
+              "Kuinn can draft this category now; sending it to Amazon opens soon."
+            ]
+          ],
+          "calls": []
+        },
+        "preview_remote": {
+          "status": "failed",
+          "errors": [
+            [
+              "listing",
+              "CATEGORY_NOT_MAPPED",
+              "Kuinn can draft this category now; sending it to Amazon opens soon."
+            ]
+          ],
+          "preview_calls": 0
+        }
+      },
+      "own": {
+        "check": [],
+        "preview": {
+          "status": "passed",
+          "errors": []
+        },
+        "build_repair_read": [],
+        "build_send_guard": [],
+        "audience_sent": [
+          [
+            "standalone",
+            "age_range_description",
+            "department",
+            "target_gender"
+          ]
+        ],
+        "create_listing": {
+          "status": "published",
+          "error": null,
+          "calls": [
+            "PUT"
+          ]
+        },
+        "update_listing": {
+          "seeded": "published",
+          "status": "published",
+          "error": null,
+          "calls": [
+            "PATCH"
+          ]
+        },
+        "preview_remote": {
+          "status": "clean",
+          "errors": [],
+          "preview_calls": 1
+        }
+      },
+      "other": {
+        "check": [
+          [
+            "listing",
+            "CATEGORY_NOT_MAPPED",
+            "Kuinn can draft this category now; sending it to Amazon opens soon."
+          ]
+        ],
+        "preview": {
+          "status": "failed",
+          "errors": [
+            [
+              "listing",
+              "CATEGORY_NOT_MAPPED",
+              "Kuinn can draft this category now; sending it to Amazon opens soon."
+            ]
+          ]
+        },
+        "build_repair_read": [],
+        "build_send_guard": [
+          [
+            "listing",
+            "CATEGORY_NOT_MAPPED",
+            "Kuinn can draft this category now; sending it to Amazon opens soon."
+          ]
+        ],
+        "audience_sent": [
+          [
+            "standalone",
+            "age_range_description",
+            "department",
+            "target_gender"
+          ]
+        ],
+        "create_listing": {
+          "status": "failed",
+          "error": [
+            [
+              "listing",
+              "CATEGORY_NOT_MAPPED",
+              "Kuinn can draft this category now; sending it to Amazon opens soon."
+            ]
+          ],
+          "calls": []
+        },
+        "update_listing": {
+          "seeded": "published",
+          "status": "failed",
+          "error": [
+            [
+              "listing",
+              "CATEGORY_NOT_MAPPED",
+              "Kuinn can draft this category now; sending it to Amazon opens soon."
+            ]
+          ],
+          "calls": []
+        },
+        "preview_remote": {
+          "status": "failed",
+          "errors": [
+            [
+              "listing",
+              "CATEGORY_NOT_MAPPED",
+              "Kuinn can draft this category now; sending it to Amazon opens soon."
+            ]
+          ],
+          "preview_calls": 0
+        }
+      }
+    },
+    "shorts": {
+      "product_type": "SHORTS",
+      "none": {
+        "check": [
+          [
+            "listing",
+            "CATEGORY_NOT_MAPPED",
+            "Kuinn can draft this category now; sending it to Amazon opens soon."
+          ]
+        ],
+        "preview": {
+          "status": "failed",
+          "errors": [
+            [
+              "listing",
+              "CATEGORY_NOT_MAPPED",
+              "Kuinn can draft this category now; sending it to Amazon opens soon."
+            ]
+          ]
+        },
+        "build_repair_read": [],
+        "build_send_guard": [
+          [
+            "listing",
+            "CATEGORY_NOT_MAPPED",
+            "Kuinn can draft this category now; sending it to Amazon opens soon."
+          ]
+        ],
+        "audience_sent": [
+          [
+            "standalone",
+            "age_range_description",
+            "department",
+            "target_gender"
+          ]
+        ],
+        "create_listing": {
+          "status": "failed",
+          "error": [
+            [
+              "listing",
+              "CATEGORY_NOT_MAPPED",
+              "Kuinn can draft this category now; sending it to Amazon opens soon."
+            ]
+          ],
+          "calls": []
+        },
+        "update_listing": {
+          "seeded": "published",
+          "status": "failed",
+          "error": [
+            [
+              "listing",
+              "CATEGORY_NOT_MAPPED",
+              "Kuinn can draft this category now; sending it to Amazon opens soon."
+            ]
+          ],
+          "calls": []
+        },
+        "preview_remote": {
+          "status": "failed",
+          "errors": [
+            [
+              "listing",
+              "CATEGORY_NOT_MAPPED",
+              "Kuinn can draft this category now; sending it to Amazon opens soon."
+            ]
+          ],
+          "preview_calls": 0
+        }
+      },
+      "own": {
+        "check": [],
+        "preview": {
+          "status": "passed",
+          "errors": []
+        },
+        "build_repair_read": [],
+        "build_send_guard": [],
+        "audience_sent": [
+          [
+            "standalone",
+            "age_range_description",
+            "department",
+            "target_gender"
+          ]
+        ],
+        "create_listing": {
+          "status": "published",
+          "error": null,
+          "calls": [
+            "PUT"
+          ]
+        },
+        "update_listing": {
+          "seeded": "published",
+          "status": "published",
+          "error": null,
+          "calls": [
+            "PATCH"
+          ]
+        },
+        "preview_remote": {
+          "status": "clean",
+          "errors": [],
+          "preview_calls": 1
+        }
+      },
+      "other": {
+        "check": [
+          [
+            "listing",
+            "CATEGORY_NOT_MAPPED",
+            "Kuinn can draft this category now; sending it to Amazon opens soon."
+          ]
+        ],
+        "preview": {
+          "status": "failed",
+          "errors": [
+            [
+              "listing",
+              "CATEGORY_NOT_MAPPED",
+              "Kuinn can draft this category now; sending it to Amazon opens soon."
+            ]
+          ]
+        },
+        "build_repair_read": [],
+        "build_send_guard": [
+          [
+            "listing",
+            "CATEGORY_NOT_MAPPED",
+            "Kuinn can draft this category now; sending it to Amazon opens soon."
+          ]
+        ],
+        "audience_sent": [
+          [
+            "standalone",
+            "age_range_description",
+            "department",
+            "target_gender"
+          ]
+        ],
+        "create_listing": {
+          "status": "failed",
+          "error": [
+            [
+              "listing",
+              "CATEGORY_NOT_MAPPED",
+              "Kuinn can draft this category now; sending it to Amazon opens soon."
+            ]
+          ],
+          "calls": []
+        },
+        "update_listing": {
+          "seeded": "published",
+          "status": "failed",
+          "error": [
+            [
+              "listing",
+              "CATEGORY_NOT_MAPPED",
+              "Kuinn can draft this category now; sending it to Amazon opens soon."
+            ]
+          ],
+          "calls": []
+        },
+        "preview_remote": {
+          "status": "failed",
+          "errors": [
+            [
+              "listing",
+              "CATEGORY_NOT_MAPPED",
+              "Kuinn can draft this category now; sending it to Amazon opens soon."
+            ]
+          ],
+          "preview_calls": 0
+        }
+      }
+    },
+    "skirts": {
+      "product_type": "SKIRT",
+      "none": {
+        "check": [
+          [
+            "listing",
+            "CATEGORY_NOT_MAPPED",
+            "Kuinn can draft this category now; sending it to Amazon opens soon."
+          ]
+        ],
+        "preview": {
+          "status": "failed",
+          "errors": [
+            [
+              "listing",
+              "CATEGORY_NOT_MAPPED",
+              "Kuinn can draft this category now; sending it to Amazon opens soon."
+            ]
+          ]
+        },
+        "build_repair_read": [],
+        "build_send_guard": [
+          [
+            "listing",
+            "CATEGORY_NOT_MAPPED",
+            "Kuinn can draft this category now; sending it to Amazon opens soon."
+          ]
+        ],
+        "audience_sent": [
+          [
+            "standalone",
+            "age_range_description",
+            "department",
+            "target_gender"
+          ]
+        ],
+        "create_listing": {
+          "status": "failed",
+          "error": [
+            [
+              "listing",
+              "CATEGORY_NOT_MAPPED",
+              "Kuinn can draft this category now; sending it to Amazon opens soon."
+            ]
+          ],
+          "calls": []
+        },
+        "update_listing": {
+          "seeded": "published",
+          "status": "failed",
+          "error": [
+            [
+              "listing",
+              "CATEGORY_NOT_MAPPED",
+              "Kuinn can draft this category now; sending it to Amazon opens soon."
+            ]
+          ],
+          "calls": []
+        },
+        "preview_remote": {
+          "status": "failed",
+          "errors": [
+            [
+              "listing",
+              "CATEGORY_NOT_MAPPED",
+              "Kuinn can draft this category now; sending it to Amazon opens soon."
+            ]
+          ],
+          "preview_calls": 0
+        }
+      },
+      "own": {
+        "check": [],
+        "preview": {
+          "status": "passed",
+          "errors": []
+        },
+        "build_repair_read": [],
+        "build_send_guard": [],
+        "audience_sent": [
+          [
+            "standalone",
+            "age_range_description",
+            "department",
+            "target_gender"
+          ]
+        ],
+        "create_listing": {
+          "status": "published",
+          "error": null,
+          "calls": [
+            "PUT"
+          ]
+        },
+        "update_listing": {
+          "seeded": "published",
+          "status": "published",
+          "error": null,
+          "calls": [
+            "PATCH"
+          ]
+        },
+        "preview_remote": {
+          "status": "clean",
+          "errors": [],
+          "preview_calls": 1
+        }
+      },
+      "other": {
+        "check": [
+          [
+            "listing",
+            "CATEGORY_NOT_MAPPED",
+            "Kuinn can draft this category now; sending it to Amazon opens soon."
+          ]
+        ],
+        "preview": {
+          "status": "failed",
+          "errors": [
+            [
+              "listing",
+              "CATEGORY_NOT_MAPPED",
+              "Kuinn can draft this category now; sending it to Amazon opens soon."
+            ]
+          ]
+        },
+        "build_repair_read": [],
+        "build_send_guard": [
+          [
+            "listing",
+            "CATEGORY_NOT_MAPPED",
+            "Kuinn can draft this category now; sending it to Amazon opens soon."
+          ]
+        ],
+        "audience_sent": [
+          [
+            "standalone",
+            "age_range_description",
+            "department",
+            "target_gender"
+          ]
+        ],
+        "create_listing": {
+          "status": "failed",
+          "error": [
+            [
+              "listing",
+              "CATEGORY_NOT_MAPPED",
+              "Kuinn can draft this category now; sending it to Amazon opens soon."
+            ]
+          ],
+          "calls": []
+        },
+        "update_listing": {
+          "seeded": "published",
+          "status": "failed",
+          "error": [
+            [
+              "listing",
+              "CATEGORY_NOT_MAPPED",
+              "Kuinn can draft this category now; sending it to Amazon opens soon."
+            ]
+          ],
+          "calls": []
+        },
+        "preview_remote": {
+          "status": "failed",
+          "errors": [
+            [
+              "listing",
+              "CATEGORY_NOT_MAPPED",
+              "Kuinn can draft this category now; sending it to Amazon opens soon."
+            ]
+          ],
+          "preview_calls": 0
+        }
+      }
+    }
+  },
+  "drift_audience_names": {
+    "KURTA": [
+      "age_range_description",
+      "department",
+      "target_gender"
+    ],
+    "LAMP": [],
+    "PANTS": [
+      "age_range_description",
+      "department",
+      "target_gender"
+    ],
+    "SHIRT": [
+      "age_range_description",
+      "department",
+      "target_gender"
+    ],
+    "SHORTS": [
+      "age_range_description",
+      "department",
+      "target_gender"
+    ],
+    "SKIRT": [
+      "age_range_description",
+      "department",
+      "target_gender"
+    ],
+    "OTHER_TYPE_X": []
+  }
+}

@@ -155,3 +155,15 @@ class CatalogImportPayload(_Payload):
 
     op: Literal["catalog_import"]
     marketplace_account_id: UUID
+
+
+class CompetitorRefreshPayload(_Payload):
+    """v2-6 W3CA-25 (PLAN NAMES): a `bulk_import` job about a `competitor_refresh` (entity = the
+    listing; `listing_id` stays NULL on the row, D5). Ids only. Unlike the older payloads it
+    refuses an unknown key, so a mistyped field fails the job instead of being dropped."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    op: Literal["competitor_refresh"]
+    listing_id: UUID
+    marketplace_account_id: UUID

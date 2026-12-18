@@ -25,7 +25,8 @@ fractional window of up to 300 s (`RATE_WINDOW_MAX_S`, equal to the prune's `RAT
 the 5-minute prune never deletes a live window's row). The wait is also bounded in time: the
 requested sleeps may add up to `min(max_waits x window, MAX_WAIT_S)` (120 s); a sleep that would
 pass that budget raises `RateLimited` before it sleeps. For a 1 s window the 30-wait bound is hit
-first, exactly as before.
+first, exactly as before. v2-6 W3CA-27: a `spaced` rate also holds the admitted call until its
+window's end (at most one window, outside the wait budget), so two sends are a window apart.
 
 The in-flight bound follows: calls within one adapter session are sequential (D11), so at most
 `rate x the longest call` (15 at 1/s with a 15 s worst case) are in flight per account and
@@ -155,6 +156,8 @@ class PgOutboundLimiter:
             start = math.floor(now / window) * window
             count = await self._increment(key, datetime.fromtimestamp(start, UTC))
             if count <= rate.calls:
+                if rate.spaced:  # W3CA-27: send at the window's end, a full window after the last
+                    await self._sleep(max(0.0, start + window - now))
                 return start
             delay = start + window - now
             if waits >= self._max_waits or slept + delay > budget + _SLACK_S:

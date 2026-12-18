@@ -25,6 +25,7 @@ from .integrity_support import (
     submission,
     transition,
 )
+from .ops_support import job_run
 from .test_0003_attacks import _full_tenant
 
 pytestmark = pytest.mark.allow_hosts(["localhost", "127.0.0.1", "::1"])
@@ -178,6 +179,14 @@ def _world(db: Conn) -> tuple[UUID, UUID]:
         f.listing_keyword_set(
             db, side.tenant_id, side.listing_id, side.version_id, scan_id=first,
             snapshot_id=snapshot,
+        )  # fmt: skip
+        # 0048 (V2 Week 3): the seller's words for a missing category, of the product and without
+        f.category_request(db, side.tenant_id, side.user_id, side.product_id)
+        f.category_request(db, side.tenant_id, side.user_id)
+        # 0050 (V2 Week 3): a stored competitor refresh of the listing, with its refresh job
+        f.comparable(
+            db, side.tenant_id, side.listing_id, side.account_id,
+            job_run_id=job_run(db, side.tenant_id),
         )  # fmt: skip
         party = f.party(db, side.tenant_id)
         f.brand_profile(db, side.tenant_id, default_manufacturer_party_id=party)

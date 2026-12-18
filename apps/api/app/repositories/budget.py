@@ -15,6 +15,18 @@ counts every kind: the platform cap is the one money ceiling. A brand's own cap 
 (`tenants.llm_daily_budget_usd`) still bounds its scans too (`scan_cap`): an override of 0 stops
 all of the brand's AI, scans included.
 
+W3 SPEND (the brand's AI spend view, decision 18(a)): `spend_by_day(start, end)` and
+`spend_by_agent(start, end)` split the tenant's recorded spend over a range of UTC days (at most
+`MAX_SPEND_DAYS`) in two parts that never overlap: `scan_spent`, the runs of its own `health_scan`
+jobs (`_scan_job_ids`, the rule `health_scan_spend` uses: monitor rescans included), and
+`drafting_spent`, every other run (the rule `tenant_state` uses: a run with no job, a run whose
+job row was purged and a creation-gate `health` run inside `listing_generate` included). Both
+come from one CASE on the same predicate, so each run lands in exactly one part.
+`spend_by_tag(tag, start, end)` sums the same runs per 0046 cost tag (`feature`, `marketplace` or
+`sku`, from the closed `SPEND_TAG_COLUMNS`), keeping a NULL tag as its own `None` line; `sku`
+lists the `SPEND_SKU_LIMIT` SKUs with the highest spend and folds the rest into one line, in SQL
+(the result is at most the limit plus two rows, never every SKU).
+
 `global_state(platform_session, day)` is the same sum over every tenant, read in the read-only
 platform session (the caller owns it; CANON-ADDENDUM.md:181).
 
@@ -25,15 +37,19 @@ claims never deadlock).
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 from dataclasses import dataclass
 from datetime import UTC, date, datetime, time, timedelta
 from decimal import Decimal
-from typing import Any, Final
+from types import MappingProxyType
+from typing import Any, Final, Literal, get_args
 
 from mkos_schemas.enums import JobKind
-from sqlalchemy import Select, func, literal, or_, select
+from sqlalchemy import Date, Select, and_, case, cast, false, func, literal, null, or_, select
+from sqlalchemy.orm import InstrumentedAttribute
 from sqlalchemy.sql.elements import ColumnElement
 
+from app.core.spend_view import MAX_SPEND_DAYS, SPEND_SKU_LIMIT
 from app.db.guard import TENANT_INFO_KEY, CrossTenantQueryError
 from app.db.models.ops import JobRun
 from app.db.models.runs import AgentRun
@@ -73,6 +89,77 @@ class BudgetState:
     @property
     def used(self) -> Decimal:
         return self.spent + self.reserved
+
+
+@dataclass(frozen=True, slots=True)
+class DaySpendRow:
+    """W3 SPEND-01: one UTC day's recorded spend of the tenant, in two disjoint parts."""
+
+    day: date
+    drafting_spent: Decimal
+    scan_spent: Decimal
+
+
+@dataclass(frozen=True, slots=True)
+class AgentSpendRow:
+    """W3 SPEND-01: one agent's recorded spend and run count over a range, split as the days."""
+
+    agent_name: str
+    drafting_spent: Decimal
+    scan_spent: Decimal
+    calls: int
+
+
+SpendTag = Literal["feature", "marketplace", "sku"]
+SPEND_TAGS: Final[tuple[str, ...]] = get_args(SpendTag)
+# the closed tag -> column map: a tag name never reaches SQL any other way
+SPEND_TAG_COLUMNS: Final[Mapping[str, InstrumentedAttribute[str | None]]] = MappingProxyType(
+    {"feature": AgentRun.feature, "marketplace": AgentRun.marketplace, "sku": AgentRun.sku}
+)
+# the tags whose values are open text, so their lines past the limit fold into one
+SPEND_TAG_LIMITS: Final[Mapping[str, int]] = MappingProxyType({"sku": SPEND_SKU_LIMIT})
+
+
+@dataclass(frozen=True, slots=True)
+class TagSpendRow:
+    """W3 SPEND-02: one tag value's recorded spend and run count (`key` None: untagged)."""
+
+    key: str | None
+    spent: Decimal
+    calls: int
+
+
+@dataclass(frozen=True, slots=True)
+class FoldedSpend:
+    """W3 SPEND-02: the tag values past the limit, as one line; `keys` counts them."""
+
+    keys: int
+    spent: Decimal
+    calls: int
+
+
+@dataclass(frozen=True, slots=True)
+class TagSpend:
+    rows: list[TagSpendRow]
+    other: FoldedSpend | None
+
+    @property
+    def spent(self) -> Decimal:
+        """Every line, the folded one included: the range's whole recorded spend."""
+        folded = self.other.spent if self.other is not None else ZERO
+        return sum((row.spent for row in self.rows), folded)
+
+
+def spend_bounds(start: date, end: date) -> tuple[datetime, datetime]:
+    """The half-open UTC instants of the days `start..end` (inclusive), refusing a reversed range
+    or one longer than `MAX_SPEND_DAYS` (the service checks first; this is the defence behind)."""
+    if start > end:
+        raise ValueError("start must not be after end")
+    if (end - start).days + 1 > MAX_SPEND_DAYS:
+        raise ValueError(f"a spend range spans at most {MAX_SPEND_DAYS} days")
+    lo, _ = day_bounds(start)
+    _, hi = day_bounds(end)
+    return lo, hi
 
 
 def not_a_scan_run() -> ColumnElement[bool]:
@@ -120,6 +207,116 @@ class BudgetRepository(TenantScopedRepository[AgentRun]):
             .where(JobRun.kind == SCAN_KIND)
             .with_only_columns(JobRun.id)
         )
+
+    def _split(self) -> tuple[ColumnElement[Any], ColumnElement[Any]]:
+        """(drafting, scan) cost of a run: one predicate, the scan part when the run's job is one
+        of this tenant's `health_scan` jobs, else the drafting part. Never `NOT IN`: a NULL
+        `job_id` makes that NULL, and a job-less run would fall out of both parts."""
+        is_scan = AgentRun.job_id.in_(self._scan_job_ids())
+        drafting = case((is_scan, ZERO), else_=AgentRun.cost_usd)
+        scan = case((is_scan, AgentRun.cost_usd), else_=ZERO)
+        return drafting, scan
+
+    def spend_by_day_stmt(self, start: date, end: date) -> Select[Any]:
+        lo, hi = spend_bounds(start, end)
+        day = cast(func.timezone("UTC", AgentRun.started_at), Date)
+        drafting, scan = self._split()
+        return (
+            self._select()
+            .where(AgentRun.started_at >= lo, AgentRun.started_at < hi)
+            .with_only_columns(
+                day,
+                func.coalesce(func.sum(drafting), ZERO),
+                func.coalesce(func.sum(scan), ZERO),
+            )
+            .group_by(day)
+            .order_by(day)
+        )
+
+    async def spend_by_day(self, start: date, end: date) -> list[DaySpendRow]:
+        """W3 SPEND-01: the tenant's recorded spend per UTC day of `started_at` over
+        `start..end`, only the days with a run (the service zero-fills). Recorded spend only:
+        reservations are not runs."""
+        rows = (await self.db.execute(self.spend_by_day_stmt(start, end))).all()
+        return [DaySpendRow(row[0], Decimal(row[1]), Decimal(row[2])) for row in rows]
+
+    def spend_by_agent_stmt(self, start: date, end: date) -> Select[Any]:
+        lo, hi = spend_bounds(start, end)
+        drafting, scan = self._split()
+        spent = func.coalesce(func.sum(AgentRun.cost_usd), ZERO)
+        return (
+            self._select()
+            .where(AgentRun.started_at >= lo, AgentRun.started_at < hi)
+            .with_only_columns(
+                AgentRun.agent_name,
+                func.coalesce(func.sum(drafting), ZERO),
+                func.coalesce(func.sum(scan), ZERO),
+                func.count(),
+            )
+            .group_by(AgentRun.agent_name)
+            .order_by(spent.desc(), AgentRun.agent_name)
+        )
+
+    async def spend_by_agent(self, start: date, end: date) -> list[AgentSpendRow]:
+        """W3 SPEND-01: the tenant's recorded spend and run count per `agent_name` over
+        `start..end`, highest spend first, then by name; `[]` when nothing ran."""
+        rows = (await self.db.execute(self.spend_by_agent_stmt(start, end))).all()
+        return [
+            AgentSpendRow(str(row[0]), Decimal(row[1]), Decimal(row[2]), int(row[3]))
+            for row in rows
+        ]
+
+    def spend_by_tag_stmt(self, tag: SpendTag, start: date, end: date) -> Select[Any]:
+        """One statement: the tenant's runs grouped by the tag (inner, ranked by spend within the
+        tagged lines), then the lines past the tag's limit folded into one (outer)."""
+        if tag not in SPEND_TAGS:
+            raise ValueError(f"{tag!r} is not a spend tag")
+        column = SPEND_TAG_COLUMNS[tag]
+        lo, hi = spend_bounds(start, end)
+        spent = func.coalesce(func.sum(AgentRun.cost_usd), ZERO)
+        rank = func.row_number().over(
+            partition_by=column.is_(None), order_by=(spent.desc(), column)
+        )
+        inner = (
+            self._select()
+            .where(AgentRun.started_at >= lo, AgentRun.started_at < hi)
+            .with_only_columns(
+                column.label("key"),
+                spent.label("spent"),
+                func.count().label("calls"),
+                rank.label("rank"),
+            )
+            .group_by(column)
+            .subquery("by_tag")
+        )
+        limit = SPEND_TAG_LIMITS.get(tag)
+        folded = (
+            false() if limit is None else and_(inner.c.key.is_not(None), inner.c.rank > limit)
+        ).label("folded")
+        ranked = select(inner.c.key, inner.c.spent, inner.c.calls, folded).subquery("ranked")
+        key = case((ranked.c.folded, null()), else_=ranked.c.key)
+        total = func.sum(ranked.c.spent)
+        stmt = (
+            select(key, ranked.c.folded, total, func.sum(ranked.c.calls), func.count())
+            .group_by(key, ranked.c.folded)
+            .order_by(ranked.c.folded, total.desc(), key)
+        )
+        return self._scoped_outer(stmt, inner)
+
+    async def spend_by_tag(self, tag: SpendTag, start: date, end: date) -> TagSpend:
+        """W3 SPEND-02: the tenant's recorded spend per value of the 0046 cost tag `tag` over
+        `start..end`, highest first; NULL is kept as the line `None`. `other` is the folded
+        line past `SPEND_TAG_LIMITS[tag]` (only `sku` has one), None when nothing is folded."""
+        rows: list[TagSpendRow] = []
+        other: FoldedSpend | None = None
+        for key, folded, spent, calls, keys in (
+            await self.db.execute(self.spend_by_tag_stmt(tag, start, end))
+        ).all():
+            if folded:
+                other = FoldedSpend(int(keys), Decimal(spent), int(calls))
+            else:
+                rows.append(TagSpendRow(key, Decimal(spent), int(calls)))
+        return TagSpend(rows, other)
 
     async def scan_cap(self, scan_cap: Decimal) -> Decimal:
         """The brand's scan cap for the day: `scan_cap` (HEALTH_SCAN_TENANT_DAILY_BUDGET_USD),

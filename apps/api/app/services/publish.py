@@ -26,6 +26,10 @@ SUBMISSION_ATTEMPTS_EXHAUSTED, and a retry with no justification (CP9) → 409
 DUPLICATE_SUBMISSION_BLOCKED (a partial with nothing failed to resend → 409
 INVALID_STATUS_TRANSITION).
 
+W3C-21: in a batch, between the gate and these checks, the publish guard below `live_tested`
+(`category_availability`) is off and unreachable in prod; on (tests only) it refuses a category
+the launch matrix names below `live_tested` with CATEGORY_NOT_MAPPED, nothing enqueued.
+
 An accepted item INSERTs the `listing_publish` job (`created_by` = the member, `batch_id`, payload
 v1, `parent_job_id` = the listing's previous publish job for a retry, CP3), then moves the listing
 to `publishing` with `publish|retry_publish|resume_publish` (the order the 0004 event rule needs),
@@ -45,6 +49,7 @@ import json
 import uuid
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
+from datetime import UTC, datetime
 from typing import Any, Final, NoReturn
 
 from mkos_schemas.codes import ERROR_CODE_META, ErrorCode
@@ -68,6 +73,7 @@ from app.core.request_context import current_request_id
 from app.repositories.jobs import EnqueueSpec
 from app.repositories.listings import UserActor
 from app.repositories.uow import TenantUnitOfWork, repositories_on
+from app.services import category_availability
 from app.services.listing_health.adopt import is_adopted
 from app.services.publish_rules import (
     Mode,
@@ -214,6 +220,23 @@ def _gate(listing: Any | None, version_id: uuid.UUID | None) -> Any:
     ):
         raise Refused(ErrorCode.INVALID_STATUS_TRANSITION)
     return listing
+
+
+def _require_support(listing: Any) -> None:
+    """W3C-21: the publish guard below `live_tested`, unreachable in prod
+    (`category_availability.ENFORCE_SUPPORT_LEVEL` is False and pinned so). Off, it returns
+    before any read. On, a category the launch matrix names below `live_tested` on the listing's
+    marketplace is refused per item before anything is enqueued; lamps (not in the matrix) never
+    is. Batch publish only: a field retry follows a send that already happened."""
+    if not category_availability.ENFORCE_SUPPORT_LEVEL:
+        return
+    if category_availability.publish_refused(
+        listing.category, listing.marketplace, as_of=datetime.now(UTC)
+    ):
+        raise Refused(
+            ErrorCode.CATEGORY_NOT_MAPPED,
+            message=category_availability.NOT_LIVE_TESTED_MESSAGE,
+        )
 
 
 async def _account(uow: TenantUnitOfWork, listing: Any) -> uuid.UUID:
@@ -469,6 +492,7 @@ async def _one(
     try:
         async with uow.session.begin_nested():
             _gate(listing, item.listing_version_id)
+            _require_support(listing)
             plan = await plan_publish(uow, listing)
             job_id = await enqueue_publish(
                 uow, principal, listing, plan, http_key=http_key, batch_id=batch_id

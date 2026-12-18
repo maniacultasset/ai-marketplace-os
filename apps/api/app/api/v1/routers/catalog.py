@@ -8,6 +8,7 @@ import no `sqlalchemy` or `app.db`; domain errors render through the shared hand
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 from typing import Annotated, Any
 from uuid import UUID
 
@@ -16,13 +17,15 @@ from fastapi import Path as PathParam
 from mkos_schemas.codes import ErrorCode
 from mkos_schemas.enums import Marketplace
 
-from app.api.errors import ApiError
+from app.api.errors import ApiError, NotImplementedYet
 from app.api.v1.deps import IdempotencyKey, get_current_principal
 from app.api.v1.schemas.catalog import (
     CategoryCatalogOut,
     CategoryDraftIn,
     CategoryDraftSuggestionOut,
     CategoryOut,
+    CategoryRequestIn,
+    CategoryRequestOut,
     MarketplaceCategoryOut,
     PhotoViewRuleOut,
     RequirementLevelsOut,
@@ -30,10 +33,13 @@ from app.api.v1.schemas.catalog import (
     SizeProfileOut,
 )
 from app.api.v1.surface import OPS, route
+from app.core.category_support import NOTHING, Support
+from app.core.config import get_settings
+from app.core.flags import v2_feature_on
 from app.core.rbac import Principal
-from app.services import category_draft
+from app.services import category_draft, category_requests
 from app.services.budget import BudgetExceededError, CreditPausedError
-from app.services.catalog_categories import list_categories
+from app.services.catalog_categories import CategoryChoice, list_categories
 from app.services.photo_views import VIEW_LABELS, VIEW_SLOTS, MergedView
 from app.services.requirements import get_requirements
 
@@ -99,23 +105,33 @@ async def catalog_categories_list(principal: CurrentPrincipal) -> CategoryCatalo
     picked for a new product (`enabled`; lamps only while `CATEGORY_LAMPS_ENABLED` is on), and
     per marketplace the product type the listing sends, its plain name and the external
     category id (null until mapped). `suggest_enabled` says whether the category suggestion is
-    switched on. The same answer for every tenant."""
+    switched on. W3C-22: the category's `availability` and, per marketplace, its
+    `support_level` and `publishable` (`catalog_categories.support_of`). The same answer for
+    every tenant, except W3C-23: a category gated by NEW_CATEGORIES_ENABLED is `enabled` only
+    where that switch is on for the caller's tenant (`pilot`: the pilot tenants)."""
     found = await list_categories(principal)
     return CategoryCatalogOut(
-        items=[
-            CategoryOut(
-                category=item.category,
-                label=item.label,
-                enabled=item.enabled,
-                group=item.group,
-                marketplaces=[
-                    MarketplaceCategoryOut.model_validate(m, from_attributes=True)
-                    for m in item.marketplaces
-                ],
-            )
-            for item in found.items
-        ],
+        items=[_category_out(item, found.support) for item in found.items],
         suggest_enabled=found.suggest_enabled,
+    )
+
+
+def _category_out(item: CategoryChoice, support: Mapping[tuple[str, str], Support]) -> CategoryOut:
+    """One picker row; a (category, marketplace) with no support entry reads as `NOTHING`."""
+    cells = [support.get((item.category, m.marketplace), NOTHING) for m in item.marketplaces]
+    return CategoryOut(
+        category=item.category,
+        label=item.label,
+        enabled=item.enabled,
+        group=item.group,
+        # the same on every marketplace (the matrix row's); none shown reads `not_available`
+        availability=cells[0].availability if cells else NOTHING.availability,
+        marketplaces=[
+            MarketplaceCategoryOut.model_validate(m, from_attributes=True).model_copy(
+                update={"support_level": cell.support_level, "publishable": cell.can_publish}
+            )
+            for m, cell in zip(item.marketplaces, cells, strict=True)
+        ],
     )
 
 
@@ -167,3 +183,29 @@ async def catalog_category_suggestion_get(
     Another tenant's suggestion is 404, as a missing one."""
     answer = await category_draft.read_draft_suggestion(principal, suggestion_id)
     return CategoryDraftSuggestionOut.model_validate(answer)
+
+
+@route(router, OPS["catalog_category_requests_create"])
+async def catalog_category_requests_create(
+    body: CategoryRequestIn,
+    idempotency_key: IdempotencyKey,
+    principal: CurrentPrincipal,
+    request: Request,
+    response: Response,
+) -> CategoryRequestOut:
+    """Save the category a seller says Kuinn does not offer ("My category isn't here"), in
+    the seller's own words, optionally for the product being added. A later request for the
+    same product replaces its words (still one request). The words are stored and counted for
+    the team only; they are never sent to a model. At most 100 requests a day without a
+    product (429). 501 while category requests are switched off for this workspace."""
+    if not v2_feature_on("CATEGORY_REQUESTS_ENABLED", principal.tenant_id, get_settings()):
+        raise NotImplementedYet("catalog_category_requests_create")
+    status, out = await category_requests.accept_category_request(
+        principal,
+        idempotency_key,
+        request.url.path,
+        words=body.words,
+        product_id=body.product_id,
+    )
+    response.status_code = status
+    return CategoryRequestOut.model_validate(out)

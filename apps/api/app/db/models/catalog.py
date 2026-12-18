@@ -1,7 +1,9 @@
 """Catalog models: `products` (styles, variants and standalone products, with their fact
 columns), `product_colourways` and `variant_matrix_cells` (DATABASE.md §5.2, §5.6; ADR-0007).
 Columns, defaults, keys and indexes mirror revision 0001_core_tenancy under the same names; the
-CHECK constraints live only in the revision."""
+CHECK constraints live only in the revision. `category_requests` (v2-7 P4) mirrors revision
+0048_v2_category_registry (DATABASE.md Appendix E); its CHECKs, grants, trigger and RLS policies
+live only in `alembic/sql/0048/`."""
 
 from __future__ import annotations
 
@@ -39,6 +41,7 @@ from app.db.models.tenancy import (
     id_column,
     tenant_fk,
     to_membership,
+    to_row,
     updated_at_column,
 )
 
@@ -270,5 +273,39 @@ class SkuCounter(TenantScoped, Base):
     tenant_id: Mapped[uuid.UUID] = mapped_column(Uuid)
     code: Mapped[str] = mapped_column(Text)
     last_value: Mapped[int] = mapped_column(BigInteger)
+    created_at: Mapped[datetime] = created_at_column()
+    updated_at: Mapped[datetime] = updated_at_column()
+
+
+class CategoryRequest(TenantScoped, Base):
+    """The seller's own words for a category Kuinn does not offer (v2-7 P4), at most one row per
+    product (the partial unique; the repository's upsert replaces the words in place) and any
+    number without a product. `words` and `words_key` are never granted to the read roles."""
+
+    __tablename__ = "category_requests"
+    __table_args__ = (
+        PrimaryKeyConstraint("id", name=conv("pk_category_requests")),
+        anchor("category_requests"),
+        tenant_fk("category_requests"),
+        to_row("category_requests", "product_id", "products"),
+        to_membership("category_requests", "created_by"),
+        Index(
+            conv("uq_category_requests_product"),
+            "tenant_id",
+            "product_id",
+            unique=True,
+            postgresql_where=text("product_id IS NOT NULL"),
+        ),
+        Index(conv("ix_category_requests_created"), "tenant_id", "created_at"),
+        Index(conv("ix_category_requests_created_by"), "tenant_id", "created_by"),
+    )
+
+    id: Mapped[uuid.UUID] = id_column()
+    tenant_id: Mapped[uuid.UUID] = mapped_column(Uuid)
+    product_id: Mapped[uuid.UUID | None] = mapped_column(Uuid)
+    # the seller's text (1..120, trimmed, NFC) and its casefolded key (1..360)
+    words: Mapped[str] = mapped_column(Text)
+    words_key: Mapped[str] = mapped_column(Text)
+    created_by: Mapped[uuid.UUID] = mapped_column(Uuid)
     created_at: Mapped[datetime] = created_at_column()
     updated_at: Mapped[datetime] = updated_at_column()

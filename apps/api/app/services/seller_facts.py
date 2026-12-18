@@ -40,6 +40,8 @@ from mkos_schemas.jobs import CategoryTemplate
 from mkos_schemas.listing import AttributeValue, CanonicalListing
 
 from app.adapters.base import SellerFacts, money, parse_item_dimensions
+from app.core.category_registry import Registry, registry
+from app.core.category_registry import row as registry_row
 from app.core.resolved_facts import ProductFacts, ResolvedFact
 from app.services.rules_engine.template import template_spellings
 from app.services.rules_engine.text import canonical_match
@@ -49,6 +51,7 @@ __all__ = [
     "FACTUAL_KEYS",
     "FACT_ONLY_KEYS",
     "STYLE_KEY",
+    "is_kurta",
     "seller_facts",
     "seller_overlay",
     "style_value",
@@ -270,7 +273,6 @@ def _kept_mapping(
 STYLE_KEY: Final = "style"
 # the seller's own values: typed, imported or read from the seller's documents, never the AI's
 _OWN_SOURCES: Final = frozenset({"seller", "document", "pim"})
-_KURTA: Final = "ethnic_wear_kurta_sets"
 
 
 def _own_text(facts: ProductFacts, key: str, sources: frozenset[str] = _OWN_SOURCES) -> str | None:
@@ -279,6 +281,12 @@ def _own_text(facts: ProductFacts, key: str, sources: frozenset[str] = _OWN_SOUR
         return None
     value = _seller_value(fact)
     return value.strip() if isinstance(value, str) and value.strip() else None
+
+
+def is_kurta(category: str | None, reg: Registry | None = None) -> bool:
+    """W3C-06: the category's registry row is of the kurta family (an unknown slug is not)."""
+    found = registry_row(registry() if reg is None else reg, category)
+    return found is not None and found.family == "kurta"
 
 
 def _fit_text(fit: str) -> str:
@@ -300,7 +308,7 @@ def style_value(facts: ProductFacts, template: CategoryTemplate | None) -> tuple
     if own is not None:
         return own, STYLE_KEY
     fit = _own_text(facts, "fit")
-    if template.category == _KURTA:
+    if is_kurta(template.category):
         kurta_type = _own_text(facts, "kurta_type")
         return None if kurta_type is None else (kurta_type, "kurta_type")
     if "neckline" in template.specs:

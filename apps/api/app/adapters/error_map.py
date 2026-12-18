@@ -24,6 +24,7 @@ from typing import Annotated, Final, Literal
 
 from mkos_schemas.codes import ERROR_CODE_META, ErrorCode
 from mkos_schemas.enums import (
+    ADAPTER_MARKETPLACES,
     ErrorClass,
     ErrorSource,
     FixAction,
@@ -64,6 +65,16 @@ class ErrorMapRow:
     plain_text: str
     seller_action: str | None
     enabled: bool = True
+
+
+def adapter_source(marketplace: Marketplace | str) -> ErrorSource:
+    """The error source of a marketplace's own answer: `<name>_adapter` for an adapter
+    marketplace; `system` for a staged one, as `ErrorSource` has no staged member (MKT-04; a
+    member is a contract change, MKT-10), so building an item never raises."""
+    market = Marketplace(marketplace)
+    if market not in ADAPTER_MARKETPLACES:
+        return ErrorSource.SYSTEM
+    return ErrorSource(f"{market.value}_adapter")
 
 
 def render_plain_text(template: str, *, value: str | None, field: str, marketplace: str) -> str:
@@ -131,7 +142,7 @@ class ErrorMapper:
         secrets: Iterable[str] = (),
     ) -> ErrorItem:
         market = Marketplace(marketplace)
-        source = ErrorSource(f"{market.value}_adapter")
+        source = adapter_source(market)
         code_text = raw_code.strip()[:RAW_CODE_MAX] or None
         raw_text = scrub(raw_message.strip(), secrets) or EMPTY_MESSAGE
         row = self.lookup(raw_code.strip(), categories) if code_text else None

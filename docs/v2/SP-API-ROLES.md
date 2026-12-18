@@ -44,6 +44,48 @@ Kuinn application holds that role today.
    fees page), pricing answers on a live India account, report processing time for the merchant
    listings report, and whether an old refresh token keeps its earlier roles after a role is added.
 
+## Competitor reads in Week 3 (W3CA-02)
+
+Which of the competitor operations above Week 3 calls, and on what terms. Week 3 calls only the
+two GET reads; every POST pricing operation stays out (the publish kill switch's POST allow-list
+stays exactly `report_create`, `apps/api/app/adapters/amazon/constants.py` `POST_READ_ROUTES`).
+
+| Operation | Version | Method and path | Kuinn op | Amazon rate (burst) | Kuinn rate per account | Role that is enough | Re-authorise | Week 3 |
+|---|---|---|---|---|---|---|---|---|
+| `searchCatalogItems` (keywords) | 2022-04-01 | `GET /catalog/2022-04-01/items` | `catalog_keyword_search` (v2-1) | 2/s (2) | 1/s | Product Listing | no | used (comparable search) |
+| `getCatalogItem` | 2022-04-01 | `GET /catalog/2022-04-01/items/{asin}` | `catalog_item_get` | 2/s (2) | 1/s | Product Listing | no | used (the anchor ASIN's product type and browse node) |
+| `getCompetitivePricing` | v0 | `GET /products/pricing/v0/competitivePrice` | `pricing_competitive_get` | 0.5/s (1) | 1 call per 3 s, sent at its window end | Pricing or Product Listing | no | used (Kuinn sends at most 20 ASINs a call, W3CA-17; Amazon's per-call maximum is not recorded here) |
+| `getCompetitiveSummary` | 2022-05-01 | `POST /batches/products/pricing/2022-05-01/items/competitiveSummary` | none | 0.033/s (1) | none | **Pricing only** | **yes**, brands connected before 5 Nov | left out: a POST, needs its own owner OK (breakdown Q4) |
+| `getItemOffersBatch` | v0 | `POST /batches/products/pricing/v0/itemOffers` | none | 0.1/s (1) | none | Pricing or Product Listing | no | not used |
+
+Sources, with the dates they were read:
+
+- Rates, paths and parameters: the public SP-API models (`amzn/selling-partner-api-models`, branch
+  `main`, commit `d2f82d9afd`, 2026-12-03), files `catalogItems_2022-04-01.json`,
+  `productPricingV0.json` and `productPricing_2022-05-01.json`, as recorded in the local research
+  note `docs/plans/v2-research/SP-API-FACTS.md` sections 2.3 and 2.4 (read 2026-12-04; that note
+  is kept outside git).
+- Roles: Amazon's "Role Mappings for SP-API Operations" page (developer-docs.amazon.com/sp-api,
+  `/docs/role-mappings`, page updated 2026-10-28), read 2026-12-04.
+- Re-authorisation: Amazon's "Reauthorize Applications" page (`/docs/reauthorize-applications`,
+  page updated 2026-11-18), read 2026-12-04, and the V1 go-live record (roles approved 5 Nov).
+- Deprecation: the SP-API Deprecation Schedule (`/docs/sp-api-deprecations`, page updated
+  2026-09-09), checked 2026-12-04, lists no v0 pricing operation. The v0 Catalog `getCatalogItem`
+  was removed on 2025-04-24, so only the 2022-04-01 version is used. A fresh check needs a person.
+- Kuinn rates: the outbound limiter counts whole calls, so each Kuinn rate is at or below Amazon's
+  published rate (`apps/api/app/adapters/amazon/constants.py` `RATES`).
+
+**Not verified:**
+
+- that `getCompetitivePricing` and `getCatalogItem` answer on a live amazon.in account (the role
+  rows name the EU region, which serves India; no live India call has been made);
+- whether an old refresh token keeps its earlier roles after a role is added;
+- the per-ASIN reply shapes on amazon.in (currency, missing prices). Until the money question
+  (A3a) is answered, Kuinn keeps Amazon's amount exactly as given, with its currency.
+
+Flipkart and the three staged marketplaces: their competitor reads are pending MKT-07 (the single
+public-docs evidence task); nothing is claimed for them here.
+
 ## Developer-profile request
 
 No profile change is needed for Week 1. Adding **Brand Analytics** is the only open request, and it

@@ -140,6 +140,40 @@ async def test_rate_2_per_10_admits_two_per_window() -> None:
     assert world.sleeps == [10.0]
 
 
+async def test_a_spaced_rate_sends_at_the_end_of_its_window() -> None:
+    """v2-6 W3CA-27: a fixed window lets one call go at a window's end and the next at the
+    following window's start; a spaced rate holds each admitted call to its window's end, so two
+    sends are at least one window apart from any start phase."""
+    world = World(1.9)
+    limiter = world.limiter({"op": Rate(1, 3, spaced=True)})
+    starts: list[float] = []
+    sent: list[float] = []
+    for _ in range(4):
+        starts.append(await limiter.acquire("op"))
+        sent.append(world.now)
+    assert starts == [0.0, 3.0, 6.0, 9.0]
+    assert sent == [3.0, 6.0, 9.0, 12.0]
+
+
+async def test_a_spaced_rate_late_and_early_calls_stay_a_window_apart() -> None:
+    """Guard-must-fail pair: the plain `Rate(1, 3)` lets calls at 2.9 and 3.0 through."""
+    for spaced, gap_ok in ((False, False), (True, True)):
+        world = World(2.9)
+        limiter = world.limiter({"op": Rate(1, 3, spaced=spaced)})
+        await limiter.acquire("op")
+        first = world.now
+        world.now = max(world.now, 3.0)
+        await limiter.acquire("op")
+        assert (world.now - first >= 3.0) is gap_ok
+
+
+def test_a_spaced_rate_admits_one_call() -> None:
+    with pytest.raises(ValueError):
+        Rate(2, 3, spaced=True)
+    assert Rate(1, 3, spaced=True) != Rate(1, 3)
+    assert as_rate(1) == Rate(1, 1.0, spaced=False)
+
+
 @pytest.mark.parametrize(
     ("calls", "per_s"),
     [(1, 0), (0, 1), (1, -1), (1, math.nan), (1, math.inf), (1, 301), (True, 1)],
@@ -207,6 +241,9 @@ PUBLISHED_PER_S = {
     "report_get": 2.0,
     "report_document_get": 0.0167,
     "catalog_keyword_search": 2.0,
+    # v2-6 W3CA-16 (SP-API-FACTS §2.3-2.4): getCatalogItem 2 req/s, getCompetitivePricing 0.5 req/s
+    "catalog_item_get": 2.0,
+    "pricing_competitive_get": 0.5,
 }
 
 
@@ -226,6 +263,7 @@ def test_new_ops_at_or_below_amazon_published_rate() -> None:
         assert rate.calls / rate.per_s <= published, op
     assert c.RATES["report_create"] == Rate(1, 60)
     assert c.RATES["report_document_get"] == Rate(1, 60)
+    assert c.RATES["pricing_competitive_get"] == Rate(1, 3, spaced=True)
 
 
 async def test_amazon_limiter_accepts_the_new_ops() -> None:
@@ -235,4 +273,5 @@ async def test_amazon_limiter_accepts_the_new_ops() -> None:
     limiter = world.limiter(c.RATES)
     for op in PUBLISHED_PER_S:
         await limiter.acquire(op)
-    assert world.sleeps == []
+    # only the spaced pricing op waits, to the end of its first 3 s window (W3CA-27)
+    assert world.sleeps == [3.0]

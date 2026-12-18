@@ -398,3 +398,21 @@ async def test_a_flipkart_snapshot_is_gated_by_its_seeded_matrix(patched: dict[s
         assert found[check_id].result == "no_data", check_id
         assert found[check_id].evidence[0].text.startswith("Not measured: Flipkart"), check_id
     assert "C02" not in got.finding_set.items
+
+
+async def test_w3c14_a_released_pack_of_the_category_is_recorded(
+    patched: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """W3C-14: none today; a released fixture pack of the snapshot's category is sent."""
+    from tests.unit.test_health_pack_version import released
+
+    got = await _scan(_Uow(_Row()), SNAPSHOT)
+    assert got is not None and got.listing.category_pack_version is None
+    released(monkeypatch, KURTA)
+    again = await _scan(_Uow(_Row()), SNAPSHOT)
+    assert again is not None and again.listing.category_pack_version == 3
+    exclude = {"category_pack_version"}
+    assert again.listing.model_dump(exclude=exclude) == got.listing.model_dump(exclude=exclude)
+    released(monkeypatch, "tshirts")
+    other = await _scan(_Uow(_Row()), SNAPSHOT)
+    assert other is not None and other.listing.category_pack_version is None
