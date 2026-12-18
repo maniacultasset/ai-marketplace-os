@@ -833,8 +833,10 @@ async def _end_sessions(api: httpx.AsyncClient, conn: Conn, how: str, access_tok
 async def test_mfa_off_ending_sessions_leaves_other_tenants_alone(
     api: httpx.AsyncClient, world: World, auth_db: Conn, how: str
 ) -> None:
-    """MFA off, two tenants: the acme owner ends their other sessions; the bharat owner's session
-    is untouched and the caller's own one still rotates."""
+    """MFA off, two tenants: the acme owner (also a bharat member, so both tenants are walked)
+    ends their other sessions; the bharat owner's session is untouched and the caller's own one
+    still rotates."""
+    add_member(auth_db, world.tenant("bharat"), world.user(EMAIL), "operator")
     theirs = (await _login(api, auth_db, "owner@bharat.test")).json()
     other = (await _login(api, auth_db, EMAIL)).json()
     mine = (await _login(api, auth_db, EMAIL)).json()
