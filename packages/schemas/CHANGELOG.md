@@ -122,6 +122,9 @@ as `"@mkos/schemas": "npm:@maniacultasset/schemas@<version>"`) share one version
 - Switch-tenant requires a live session. **Description-only** under the open 3.0.0 heading: no version bump, no new field, operation, error code, enum member or migration.
   - **Behaviour.** `POST /auth/switch-tenant` (`auth_switch_tenant`) answers 401 `UNAUTHENTICATED` when the caller's own session has ended (logout, sign out all or a password change from another session, a password reset, a removed browser, a new authenticator, a reused refresh token), even while its access token has not expired; nothing is minted. A live session switches as before.
   - **FE notice.** None: a 401 here is handled like any other 401 (sign in again).
+- Request list bounds on the Listing Health batch bodies. **Additive** under the open 3.0.0 heading: no version bump, no new operation, error code, enum member or migration.
+  - **Contract.** `HealthScanCreateIn.targets` (`listing_health_scans_create`) and `HealthFixBatchIn.items` (`listing_health_fixes_create`) gain `maxItems: 1000`. The service still refuses 201 to 1000 entries with 422 `BATCH_TOO_LARGE`; more than 1000 is now the model's 422 `VALIDATION_FAILED`.
+  - **FE notice.** None: the FE sends at most 200.
 
 ## 2.1.0 (unreleased)
 

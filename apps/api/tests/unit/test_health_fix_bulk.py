@@ -8,7 +8,7 @@ from types import SimpleNamespace
 from typing import Any
 
 import pytest
-from app.api.v1.schemas.listing_health import HealthFixBatchIn, HealthFixBatchOut
+from app.api.v1.schemas.listing_health import MAX_BODY_ITEMS, HealthFixBatchIn, HealthFixBatchOut
 from app.core.errors import ConflictError, InputError, NotFoundError
 from app.services import health_fix_requests as hfr
 from app.services.generation import ItemAccepted
@@ -222,10 +222,19 @@ def test_batch_in_refuses_empty_duplicate_and_extra() -> None:
             HealthFixBatchIn.model_validate(bad)
 
 
-def test_batch_in_has_no_model_maximum() -> None:
-    """The 200 cap is the service's (422 BATCH_TOO_LARGE), never the model's."""
-    items = [{"scan_id": str(uuid.uuid4())} for _ in range(hfr.MAX_FIX_ITEMS + 1)]
-    assert len(HealthFixBatchIn.model_validate({"items": items}).items) == 201
+def _items(count: int) -> list[dict[str, str]]:
+    return [{"scan_id": str(uuid.uuid4())} for _ in range(count)]
+
+
+def test_batch_in_model_maximum_is_above_the_service_cap() -> None:
+    """The 200 cap is the service's (422 BATCH_TOO_LARGE): 201..1000 pass the model."""
+    for count in (hfr.MAX_FIX_ITEMS + 1, MAX_BODY_ITEMS):
+        assert len(HealthFixBatchIn.model_validate({"items": _items(count)}).items) == count
+
+
+def test_batch_in_refuses_more_than_the_model_maximum() -> None:
+    with pytest.raises(ValidationError, match="at most 1000"):
+        HealthFixBatchIn.model_validate({"items": _items(MAX_BODY_ITEMS + 1)})
 
 
 def test_batch_out_round_trips() -> None:

@@ -8,6 +8,7 @@ from typing import Any
 
 import pytest
 from app.api.v1.schemas.listing_health import (
+    MAX_BODY_ITEMS,
     MAX_FIX_ISSUES,
     AdoptOut,
     HealthFixAcceptedOut,
@@ -162,10 +163,19 @@ def test_create_refuses_empty_and_duplicate_targets() -> None:
         HealthScanCreateIn.model_validate({"targets": [{"listing_id": A}, {"listing_id": A}]})
 
 
-def test_create_has_no_model_maximum() -> None:
-    # the service refuses an oversized batch with its own code (v2-3 B10)
-    targets = [{"listing_id": f"0b1c2d3e-0000-4000-8000-{i:012x}"} for i in range(201)]
-    assert len(HealthScanCreateIn.model_validate({"targets": targets}).targets) == 201
+def _targets(count: int) -> list[dict[str, str]]:
+    return [{"listing_id": f"0b1c2d3e-0000-4000-8000-{i:012x}"} for i in range(count)]
+
+
+def test_create_model_maximum_is_above_the_service_cap() -> None:
+    # 201..1000 pass the model, so the service refuses them with its own code (v2-3 B10)
+    for count in (201, MAX_BODY_ITEMS):
+        assert len(HealthScanCreateIn.model_validate({"targets": _targets(count)}).targets) == count
+
+
+def test_create_refuses_more_than_the_model_maximum() -> None:
+    with pytest.raises(ValidationError, match="at most 1000"):
+        HealthScanCreateIn.model_validate({"targets": _targets(MAX_BODY_ITEMS + 1)})
 
 
 def test_fix_in_keys() -> None:

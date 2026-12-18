@@ -17416,7 +17416,7 @@ Content type `application/json`, required. Schema: `HealthFixBatchIn`.
 
 | Field | Type | Required | Description | Constraints |
 |---|---|---|---|---|
-| `items` | array of HealthFixBatchItem | yes |  | min items 1 |
+| `items` | array of HealthFixBatchItem | yes |  | min items 1; max items 1000 |
 | `items[].issue_keys` | array of string or null | no |  | min items 1; max items 50 |
 | `items[].scan_id` | string (uuid) | yes |  |  |
 
@@ -18165,7 +18165,7 @@ Content type `application/json`, required. Schema: `HealthScanCreateIn`.
 
 | Field | Type | Required | Description | Constraints |
 |---|---|---|---|---|
-| `targets` | array of HealthScanTarget | yes |  | min items 1 |
+| `targets` | array of HealthScanTarget | yes |  | min items 1; max items 1000 |
 | `targets[].listing_id` | string (uuid) or null | no |  |  |
 | `targets[].snapshot_id` | string (uuid) or null | no |  |  |
 
