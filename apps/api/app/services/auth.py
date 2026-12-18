@@ -264,6 +264,8 @@ async def _issue(
     if _enforcing():
         claim_extra = {"amr": amr or ["pwd"], "mfa_at": _unix(mfa_at), "sid": family_id}
     row_id = uuid.uuid4()
+    # the access jti must stay the refresh row id: `_caller_family` finds the caller's own
+    # session through it when the tokens carry no `sid` (MFA off)
     access = issue_claims(sub=user_id, tid=tenant_id, role=role, email=email, typ="access", jti=str(row_id), **claim_extra)  # type: ignore[arg-type]
     refresh_claims = issue_claims(sub=user_id, tid=tenant_id, role=role, email=email, typ="refresh", **claim_extra)  # type: ignore[arg-type]
     raw_refresh = encode(refresh_claims)
@@ -953,7 +955,8 @@ async def totp_confirm(
 ) -> list[str] | Refusal:
     """The code proves the pending secret, which becomes the active factor with 10 recovery
     codes. The caller's family (`sid`) records the fresh code; the user's other families and
-    every trusted browser are revoked (ADR-0023)."""
+    every trusted browser are revoked (ADR-0023). The caller's own family is kept
+    (`_caller_family`)."""
     async with identity_session() as session:
         refused = await _bearer_gate(session, principal, ip=ip)
         if refused is not None:
@@ -973,6 +976,7 @@ async def totp_confirm(
             )
             return Refusal("wrong_code")
         await UserRepository(session).touch_mfa_changed(principal.user_id)
+        own = await _caller_family(session, principal, claims)
         tokens = RefreshTokenRepository(session)
         if claims.sid is not None:
             await tokens.step_up_family(
@@ -983,7 +987,7 @@ async def totp_confirm(
                 mfa_at=_now(),
             )
         await tokens.revoke_user_everywhere(
-            principal.user_id, keep_family=claims.sid, reason="mfa_enrolled"
+            principal.user_id, keep_family=own, reason="mfa_enrolled"
         )
         await trusted.forget_all(
             session,
@@ -991,7 +995,7 @@ async def totp_confirm(
             "mfa_changed",
             ip=inet(ip),
             tenant_id=principal.tenant_id,
-            keep_family=_own_family(principal, claims),
+            keep_family=None if own is None else (principal.tenant_id, own),
         )
         await auth_events.record(
             session,
@@ -1039,11 +1043,6 @@ async def _caller_family(session: Any, principal: Principal, claims: JWTClaims) 
     return await RefreshTokenRepository(session).family_of_row(
         principal.tenant_id, row_id, principal.user_id
     )
-
-
-def _own_family(principal: Principal, claims: JWTClaims) -> tuple[UUID, UUID] | None:
-    """The caller's own refresh family (tenant, `sid`), or None for a token minted with MFA off."""
-    return None if claims.sid is None else (principal.tenant_id, claims.sid)
 
 
 def _session_amr(claims: JWTClaims, method: str) -> list[AuthMethod]:
@@ -1146,7 +1145,7 @@ async def change_password(
 ) -> Refusal | None:
     """A self-service change: the current password, at most once a day, the DPP rules and none
     of the last 10. The caller's other refresh families and every trusted browser are revoked
-    (ADR-0023)."""
+    (ADR-0023); the caller's own family is kept (`_caller_family`)."""
     async with identity_session() as session:
         refused = await _bearer_gate(session, principal, ip=ip)
         if refused is not None:
@@ -1172,8 +1171,9 @@ async def change_password(
         if refusal is not None:
             return refusal
         await _store_password(session, user, new_password)
+        own = await _caller_family(session, principal, claims)
         await RefreshTokenRepository(session).revoke_user_everywhere(
-            principal.user_id, keep_family=claims.sid, reason="password_changed"
+            principal.user_id, keep_family=own, reason="password_changed"
         )
         await trusted.forget_all(
             session,
@@ -1181,7 +1181,7 @@ async def change_password(
             "password_changed",
             ip=inet(ip),
             tenant_id=principal.tenant_id,
-            keep_family=_own_family(principal, claims),
+            keep_family=None if own is None else (principal.tenant_id, own),
         )
         await ChallengeRepository(session).delete_open(principal.user_id)  # review E2E-1
         await auth_events.record(

@@ -794,6 +794,95 @@ async def test_sign_out_all_with_mfa_off_keeps_a_rotated_session(
     assert kept.status_code == 200, kept.text
 
 
+def _row_id(conn: Conn, refresh_token: str) -> uuid.UUID:
+    digest = hashlib.sha256(refresh_token.encode()).digest()
+    row = conn.execute("SELECT id FROM refresh_tokens WHERE token_hash = %s", [digest]).fetchone()
+    assert row is not None
+    return row[0]  # type: ignore[no-any-return]
+
+
+def _with_jti(access_token: str, jti: str) -> str:
+    """The same well-signed access token with another `jti`."""
+    from tests.conftest import CI_JWT_SECRET
+
+    claims = _claims(access_token)
+    claims["jti"] = jti
+    return jwt.encode(claims, CI_JWT_SECRET, algorithm="HS256")
+
+
+async def _end_sessions(api: httpx.AsyncClient, conn: Conn, how: str, access_token: str) -> str:
+    """Sign out everywhere, or change the password: both end the caller's other sessions. The
+    revocation reason."""
+    if how == "sign_out_all":
+        done = await api.post(SIGN_OUT_ALL, headers=bearer(access_token))
+    else:
+        conn.execute(
+            "UPDATE users SET password_changed_at = now() - interval '2 days' WHERE email = %s",
+            [EMAIL],
+        )
+        done = await api.post(
+            PASSWORD_CHANGE,
+            json={"current_password": PASSWORD, "new_password": NEW_PASSWORD},
+            headers=bearer(access_token),
+        )
+    assert done.status_code == 204, done.text
+    return how if how == "sign_out_all" else "password_changed"
+
+
+@pytest.mark.parametrize("how", ["sign_out_all", "password_change"])
+async def test_mfa_off_ending_sessions_leaves_other_tenants_alone(
+    api: httpx.AsyncClient, world: World, auth_db: Conn, how: str
+) -> None:
+    """MFA off, two tenants: the acme owner ends their other sessions; the bharat owner's session
+    is untouched and the caller's own one still rotates."""
+    theirs = (await _login(api, auth_db, "owner@bharat.test")).json()
+    other = (await _login(api, auth_db, EMAIL)).json()
+    mine = (await _login(api, auth_db, EMAIL)).json()
+    reason = await _end_sessions(api, auth_db, how, mine["access_token"])
+    assert _revoked_reasons(auth_db, other["refresh_token"]) == (reason,)
+    assert _revoked_reasons(auth_db, mine["refresh_token"]) == (None,)
+    assert _revoked_reasons(auth_db, theirs["refresh_token"]) == (None,)
+    for kept in (mine, theirs):
+        rotated = await api.post(REFRESH, json={"refresh_token": kept["refresh_token"]})
+        assert rotated.status_code == 200, rotated.text
+
+
+@pytest.mark.parametrize("how", ["sign_out_all", "password_change"])
+@pytest.mark.parametrize("jti", ["old", "not-a-uuid"])
+async def test_mfa_off_old_random_jti_keeps_no_session(
+    api: httpx.AsyncClient, world: World, auth_db: Conn, how: str, jti: str
+) -> None:
+    """An access token minted before the `jti` link (a random jti, naming no refresh row): every
+    session of the caller ends, none is kept by chance, and other users' sessions stay."""
+    theirs = (await _login(api, auth_db, OTHER)).json()
+    first = (await _login(api, auth_db, EMAIL)).json()
+    second = (await _login(api, auth_db, EMAIL)).json()
+    token = _with_jti(second["access_token"], str(uuid.uuid4()) if jti == "old" else jti)
+    reason = await _end_sessions(api, auth_db, how, token)
+    assert _revoked_reasons(auth_db, first["refresh_token"]) == (reason,)
+    assert _revoked_reasons(auth_db, second["refresh_token"]) == (reason,)
+    assert _revoked_reasons(auth_db, theirs["refresh_token"]) == (None,)
+
+
+@pytest.mark.parametrize("how", ["sign_out_all", "password_change"])
+@pytest.mark.parametrize("whose", [OTHER, "owner@bharat.test"])
+async def test_mfa_off_jti_of_another_users_row_neither_keeps_nor_revokes_it(
+    api: httpx.AsyncClient, world: World, auth_db: Conn, how: str, whose: str
+) -> None:
+    """A jti equal to another user's refresh row id (same tenant or another): that row is not the
+    caller's, so it keeps none of the caller's sessions and that user's session stays live."""
+    theirs = (await _login(api, auth_db, whose)).json()
+    first = (await _login(api, auth_db, EMAIL)).json()
+    second = (await _login(api, auth_db, EMAIL)).json()
+    token = _with_jti(second["access_token"], str(_row_id(auth_db, theirs["refresh_token"])))
+    reason = await _end_sessions(api, auth_db, how, token)
+    assert _revoked_reasons(auth_db, first["refresh_token"]) == (reason,)
+    assert _revoked_reasons(auth_db, second["refresh_token"]) == (reason,)
+    assert _revoked_reasons(auth_db, theirs["refresh_token"]) == (None,)
+    rotated = await api.post(REFRESH, json={"refresh_token": theirs["refresh_token"]})
+    assert rotated.status_code == 200, rotated.text
+
+
 def _age_sessions(conn: Conn, days: float) -> None:
     """Move every live session's code and trusted sign-in times `days` into the past (the
     clock moving on)."""

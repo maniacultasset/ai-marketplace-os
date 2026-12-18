@@ -69,6 +69,10 @@ class World:
     rotated: list[uuid.UUID] = field(default_factory=list)
     trusted: list[dict[str, Any]] = field(default_factory=list)
     forgotten: list[tuple[str, Any]] = field(default_factory=list)
+    # refresh rows by (tenant, row id, user) -> family, the lookups made, the revocations asked
+    rows: dict[tuple[uuid.UUID, uuid.UUID, uuid.UUID], uuid.UUID] = field(default_factory=dict)
+    family_lookups: list[tuple[uuid.UUID, uuid.UUID, uuid.UUID]] = field(default_factory=list)
+    revoked: list[dict[str, Any]] = field(default_factory=list)
 
 
 def _user(world: World, **changes: Any) -> UserRow:
@@ -189,8 +193,15 @@ def world(monkeypatch: pytest.MonkeyPatch) -> World:
         async def step_up_family(self, *_: Any, **__: Any) -> int:
             return w.stepped
 
-        async def revoke_user_everywhere(self, *_: Any, **__: Any) -> int:
+        async def revoke_user_everywhere(self, user_id: uuid.UUID, **kw: Any) -> int:
+            w.revoked.append({"user_id": user_id, **kw})
             return 0
+
+        async def family_of_row(
+            self, tenant_id: uuid.UUID, row_id: uuid.UUID, user_id: uuid.UUID
+        ) -> uuid.UUID | None:
+            w.family_lookups.append((tenant_id, row_id, user_id))
+            return w.rows.get((tenant_id, row_id, user_id))
 
     class Factors:
         def __init__(self, _: Any) -> None:
@@ -1120,3 +1131,104 @@ async def test_change_password_forgets_browsers_keeping_this_session(world: Worl
     )
     assert found is None
     assert world.forgotten == [("password_changed", (principal.tenant_id, sid))]
+
+
+# ---- the caller's own session is kept: `sid`, else the access token's `jti` ----
+# With MFA off the tokens carry no `sid`; `_caller_family` finds the family of the refresh row
+# the access token was minted with (its `jti`). The lookup is by (tenant, row, user), so a jti
+# naming another user's row, or no row, keeps nothing.
+
+
+async def _password_change(world: World, principal: Any, claims: JWTClaims) -> None:
+    found = await auth.change_password(principal, claims, PASSWORD, NEW_PASSWORD, ip=None)
+    assert found is None
+
+
+async def _totp_confirm(world: World, principal: Any, claims: JWTClaims) -> None:
+    world.has_factor = False
+    world.second_factor = "otp"
+    found = await auth.totp_confirm(principal, claims, "123456", ip=None)
+    assert found == ["rc"] * 10
+
+
+async def _sign_out_all(world: World, principal: Any, claims: JWTClaims) -> None:
+    assert await auth.sign_out_all(principal, claims, ip=None) is None
+
+
+FLOWS = {
+    "password_changed": _password_change,
+    "mfa_enrolled": _totp_confirm,
+    "sign_out_all": _sign_out_all,
+}
+FORGET_REASON = {
+    "password_changed": "password_changed",
+    "mfa_enrolled": "mfa_changed",
+    "sign_out_all": "sign_out_all",
+}
+
+
+def _with_jti(claims: JWTClaims, jti: str) -> JWTClaims:
+    return claims.model_copy(update={"jti": jti})
+
+
+@pytest.mark.parametrize("reason", list(FLOWS))
+async def test_mfa_all_keeps_the_sid_family_without_a_lookup(world: World, reason: str) -> None:
+    """MFA=all (prod): the same calls as before the `jti` link, byte for byte: `sid` is kept,
+    the jti is never read, even when it names one of the caller's own rows."""
+    user = _user(world)
+    principal = _principal(user)
+    sid = uuid.uuid4()
+    row_id = uuid.uuid4()
+    world.rows[(principal.tenant_id, row_id, user.id)] = uuid.uuid4()  # a different family
+    await FLOWS[reason](world, principal, _with_jti(_claims(user, sid=sid), str(row_id)))
+    assert world.family_lookups == []
+    assert world.revoked == [{"user_id": user.id, "keep_family": sid, "reason": reason}]
+    assert world.forgotten == [(FORGET_REASON[reason], (principal.tenant_id, sid))]
+
+
+@pytest.mark.parametrize("reason", list(FLOWS))
+async def test_mfa_off_keeps_the_family_of_the_jti_row(world: World, reason: str) -> None:
+    world.settings.mfa_enforcement = "off"
+    user = _user(world)
+    principal = _principal(user)
+    row_id, family = uuid.uuid4(), uuid.uuid4()
+    world.rows[(principal.tenant_id, row_id, user.id)] = family
+    await FLOWS[reason](world, principal, _with_jti(_claims(user, sid=None), str(row_id)))
+    assert world.family_lookups == [(principal.tenant_id, row_id, user.id)]
+    assert world.revoked == [{"user_id": user.id, "keep_family": family, "reason": reason}]
+    assert world.forgotten == [(FORGET_REASON[reason], (principal.tenant_id, family))]
+
+
+@pytest.mark.parametrize("reason", list(FLOWS))
+@pytest.mark.parametrize("jti", ["j", "old-random-jti", str(uuid.uuid4())])
+async def test_mfa_off_old_random_jti_keeps_nothing(world: World, reason: str, jti: str) -> None:
+    """A token minted before the `jti` link (random jti, a UUID or not) names no row: no family
+    is kept and none is singled out, so every session of the caller ends."""
+    world.settings.mfa_enforcement = "off"
+    user = _user(world)
+    principal = _principal(user)
+    world.rows[(principal.tenant_id, uuid.uuid4(), user.id)] = uuid.uuid4()  # a real session
+    await FLOWS[reason](world, principal, _with_jti(_claims(user, sid=None), jti))
+    assert world.revoked == [{"user_id": user.id, "keep_family": None, "reason": reason}]
+    assert world.forgotten == [(FORGET_REASON[reason], None)]
+
+
+@pytest.mark.parametrize("reason", list(FLOWS))
+@pytest.mark.parametrize("where", ["same_tenant", "other_tenant"])
+async def test_mfa_off_jti_of_another_users_row_keeps_nothing(
+    world: World, reason: str, where: str
+) -> None:
+    """A jti equal to another user's refresh row id: the lookup is scoped to the caller's tenant
+    and user, so that row's family is neither kept nor revoked (the revocation is the caller's
+    own, by user id)."""
+    world.settings.mfa_enforcement = "off"
+    user = _user(world)
+    principal = _principal(user)
+    other_user = uuid.uuid4()
+    other_tenant = principal.tenant_id if where == "same_tenant" else uuid.uuid4()
+    their_row, their_family = uuid.uuid4(), uuid.uuid4()
+    world.rows[(other_tenant, their_row, other_user)] = their_family
+    await FLOWS[reason](world, principal, _with_jti(_claims(user, sid=None), str(their_row)))
+    assert world.family_lookups == [(principal.tenant_id, their_row, user.id)]
+    assert world.revoked == [{"user_id": user.id, "keep_family": None, "reason": reason}]
+    assert world.forgotten == [(FORGET_REASON[reason], None)]
