@@ -831,7 +831,8 @@ export interface paths {
          * @description A new token pair, in a new family, for another of the caller's active tenants (the one
          *     body field naming a tenant: ADR-0006, CODE-PLAN S10 Q9). A tenant the caller is not an
          *     active member of, or that is not live, is 404. Tokens already issued keep their `tid`. With
-         *     MFA enforced, a session whose code is missing or 7 days old is 401: sign in again.
+         *     MFA enforced, a session whose code is missing or 7 days old is 401: sign in again. A token
+         *     whose session has ended (signed out, password changed) is 401 too.
          */
         post: operations["auth_switch_tenant"];
         delete?: never;

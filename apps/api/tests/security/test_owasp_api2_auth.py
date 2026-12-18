@@ -19,7 +19,7 @@ import jwt
 import pytest
 from app.api.v1.surface import Operation
 from tests.conftest import CI_JWT_SECRET
-from tests.integration.auth_support import PASSWORD, add_member
+from tests.integration.auth_support import PASSWORD, add_member, bearer, session_token_for
 
 from .conftest import World2, ids_of, ops, send
 
@@ -177,10 +177,11 @@ async def test_api2_switch_tenant_non_member_or_inactive_404(
             "operator",
             active=False,
         )
+    # a live session, so the 404 is the membership's
     response = await api.post(
         SWITCH,
         json={"target_tenant_id": str(world2.base.tenant("bharat"))},
-        headers=world2.headers(email),
+        headers=bearer(session_token_for(world2.base, email, "acme")),
     )
     assert response.status_code == 404, response.text
     assert response.json()["error"]["type"] == "NOT_FOUND"

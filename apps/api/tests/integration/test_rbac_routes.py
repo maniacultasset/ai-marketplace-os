@@ -17,7 +17,7 @@ from fastapi.routing import iter_route_contexts
 from tests.api_requests import valid_request
 from tests.support.rate_limits import reset_rate_limits
 
-from .auth_support import ROLES, Conn, World, build_world, tokens_for
+from .auth_support import ROLES, Conn, World, build_world, session_token_for, tokens_for
 from .conftest import LOCAL_HOSTS
 
 pytestmark = pytest.mark.allow_hosts(LOCAL_HOSTS)
@@ -116,7 +116,10 @@ async def test_rbac_matrix(api: httpx.AsyncClient, auth_db: Conn, role: str) -> 
     token = tokens_for(world, f"{role}@acme.test", "acme")
     for op in NON_PUBLIC:
         reset_rate_limits(auth_db)
-        response = await _call(api, op, token)
+        caller = token
+        if op.op_id == "auth_switch_tenant":  # the switch needs a live session first
+            caller = session_token_for(world, f"{role}@acme.test", "acme")
+        response = await _call(api, op, caller)
         if role in (op.roles or ()):
             assert response.status_code not in {401, 403}, (op.op_id, role, response.text)
             if response.status_code == 501:

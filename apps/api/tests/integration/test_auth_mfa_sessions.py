@@ -11,7 +11,16 @@ import httpx
 import jwt
 import pytest
 
-from .auth_support import Conn, World, add_member, bearer, build_world, tokens_for
+from .auth_support import (
+    Conn,
+    World,
+    add_member,
+    bearer,
+    build_world,
+    live_refresh_row,
+    session_token_for,
+    tokens_for,
+)
 from .conftest import LOCAL_HOSTS
 from .mfa_support import (
     RECOVERY_CODES,
@@ -97,11 +106,13 @@ async def test_switch_refused_for_pre_mfa_or_stale_mfa_at_under_all(
     target = {"target_tenant_id": str(world.tenant("bharat"))}
     # under off the switch works with any live session
     assert (
-        await api.post(SWITCH, json=target, headers=bearer(tokens_for(world, EMAIL, "acme")))
+        await api.post(SWITCH, json=target, headers=bearer(session_token_for(world, EMAIL, "acme")))
     ).status_code == 200
     mfa_on(monkeypatch)
+    # both sessions are live, so the 401s below are the 7-day rule's
+    pre_mfa = bearer(session_token_for(world, EMAIL, "acme"))
+    _, live_family = live_refresh_row(world, EMAIL, "acme")
     families = count(auth_db, "SELECT count(*) FROM refresh_tokens")
-    pre_mfa = bearer(tokens_for(world, EMAIL, "acme"))
     assert (await api.post(SWITCH, json=target, headers=pre_mfa)).status_code == 401
     from app.core.security import encode, issue_claims
 
@@ -113,7 +124,7 @@ async def test_switch_refused_for_pre_mfa_or_stale_mfa_at_under_all(
         typ="access",
         amr=["pwd", "otp"],
         mfa_at=int(time.time()) - 7 * 24 * 3600,
-        sid=world.user(EMAIL),
+        sid=live_family,
     )
     stale = bearer(encode(stale_claims))
     assert (await api.post(SWITCH, json=target, headers=stale)).status_code == 401

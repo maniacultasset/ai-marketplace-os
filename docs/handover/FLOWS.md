@@ -187,8 +187,11 @@ sequenceDiagram
     participant DB
     Note over FE: memberships from login or GET /api/v1/auth/me list the tenants the user can open
     FE->>API: POST /api/v1/auth/switch-tenant {target_tenant_id} with Bearer A1
+    API->>DB: check A1's own session F1 is still live
     API->>DB: check an active membership in a live tenant
-    alt not a member, inactive, or the tenant is not live
+    alt F1 ended (logout, sign out all, password change)
+        API-->>FE: 401 UNAUTHENTICATED
+    else not a member, inactive, or the tenant is not live
         API-->>FE: 404 NOT_FOUND
     else ok
         API->>DB: insert refresh token in a NEW family F2, audit auth.tenant_switched
