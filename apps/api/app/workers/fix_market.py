@@ -1,12 +1,19 @@
 """Step 2 of a fix's safety checks: marketplace validation (tech-lead doc v1.1 2.13; design 0046
 section 6, `validate()`).
 
-`marketplace_validate(tenant_id, listing, version)` gives the `marketplace` `FixCheck` of an
-unsaved fix version:
+`marketplace_validate(tenant_id, listing, version, base)` gives the `marketplace` `FixCheck` of
+an unsaved fix version:
 
 1. the local marketplace check the generation persist already runs (`adapter_check`: the
-   mapping and the stored product type definition, no network). A blocking item fails the check;
-   a check that could not run fails it too (fail closed);
+   mapping and the stored product type definition, no network), on the fix version and on the
+   version the fix is built on (`base`, given as an unsaved version with the same template, so
+   only the content differs; None reads the listing's current version). Only a blocking item
+   the fix adds fails the check: an item is the same when its field, code and message match. A
+   blocking item already on the base (say, a missing barcode while the fix rewrites the bullets)
+   is not the fix's doing, so it does not fail the round; the check is `not_validated` with each
+   such item in its reasons (`PRE_EXISTING`), and the dry run is skipped (it would refuse the
+   same item). Either check that could not run (None, or the check's own failure item) fails
+   the check with `COULD_NOT_RUN` (fail closed, never matched away);
 2. the marketplace's own dry run through the adapter contract's `validate(item, *,
    capabilities)` (lane `v2-w1-adapter`), when the adapter has one and the listing is on a
    seller account: its `check` is the result. Any error opening the adapter, reading the
@@ -28,13 +35,15 @@ import contextlib
 import uuid
 from typing import Any, Final
 
+from mkos_schemas.codes import ErrorCode
+from mkos_schemas.errors import ErrorItem, ErrorReport
 from mkos_schemas.health import FixCheck
 
 from app.adapters.base import MarketplaceAdapter
 from app.core.logging import get_logger
 from app.repositories.listings import SourceVersion
 from app.repositories.uow import TenantUnitOfWork, tenant_uow
-from app.services.adapter_check import adapter_check, adapter_listing_for
+from app.services.adapter_check import CHECK_FAILED_MESSAGE, adapter_check, adapter_listing_for
 from app.services.product_type_schema import current_schemas
 
 log = get_logger(__name__)
@@ -42,6 +51,7 @@ log = get_logger(__name__)
 __all__ = [
     "COULD_NOT_RUN",
     "NO_DRY_RUN",
+    "PRE_EXISTING",
     "could_not_run",
     "has_dry_run",
     "marketplace_validate",
@@ -51,6 +61,7 @@ NO_DRY_RUN: Final = (
     "This marketplace has no validation dry run; the version is not marketplace-validated."
 )
 COULD_NOT_RUN: Final = "The marketplace check could not run."
+PRE_EXISTING: Final = "Already on the listing, not changed by this fix"
 MAX_REASONS: Final = 20
 REASON_MAX: Final = 300
 
@@ -125,22 +136,45 @@ def could_not_run(check: FixCheck) -> bool:
     return check.outcome == "failed" and COULD_NOT_RUN in check.reasons
 
 
+def _key(item: ErrorItem) -> tuple[str, ErrorCode, str]:
+    """One blocking item, as the findings key it: field, code and message."""
+    return (item.field, item.error_code, item.message)
+
+
+def _ran(report: ErrorReport | None) -> bool:
+    """The check ran: a report, and not the check's own failure item (`adapter_check._failed`)."""
+    return report is not None and not any(
+        e.error_code is ErrorCode.INTERNAL_ERROR and e.message == CHECK_FAILED_MESSAGE
+        for e in report.blocking
+    )
+
+
 async def marketplace_validate(
-    tenant_id: uuid.UUID, listing: Any, version: SourceVersion
+    tenant_id: uuid.UUID,
+    listing: Any,
+    version: SourceVersion,
+    base: SourceVersion | None = None,
 ) -> FixCheck:
     """The `marketplace` check of one unsaved version (module docstring). Never raises."""
     try:
         async with tenant_uow(tenant_id) as uow:
             local = await adapter_check(uow, listing.id, version=version)
+            before = await adapter_check(uow, listing.id, version=base)
             dry = has_dry_run() and getattr(listing, "marketplace_account_id", None) is not None
             item = await _item(uow, listing.id, version) if dry else None
     except Exception as exc:  # a read failed: nothing was checked
         log.info("health_fix.market_failed", listing_id=str(listing.id), error=type(exc).__name__)
         return _check("failed", [COULD_NOT_RUN])
-    if local is None:
+    if local is None or before is None or not _ran(local) or not _ran(before):
         return _check("failed", [COULD_NOT_RUN])
-    if local.blocking:
-        return _check("failed", [f"{e.field}: {e.message}" for e in local.blocking])
+    had = {_key(e) for e in before.blocking}
+    added = [e for e in local.blocking if _key(e) not in had]
+    if added:
+        return _check("failed", [f"{e.field}: {e.message}" for e in added])
+    if local.blocking:  # all already on the base: noted, not the fix's fault
+        log.info("health_fix.market_pre_existing", listing_id=str(listing.id))
+        notes = [f"{PRE_EXISTING}: {e.field}: {e.message}" for e in local.blocking]
+        return _check("not_validated", notes)
     if item is None:
         return _check("not_validated", [NO_DRY_RUN])
     try:

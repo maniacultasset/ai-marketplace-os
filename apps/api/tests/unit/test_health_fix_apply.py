@@ -17,6 +17,7 @@ from decimal import Decimal
 from typing import Any
 
 import pytest
+from app.services.adapter_check import CHECK_FAILED_MESSAGE
 from app.services.generation_result import BLOCKED
 from app.services.listing_health import fix_checks as fc
 from app.services.listing_health import report_fields as rf
@@ -25,7 +26,9 @@ from app.workers import health_fix_job as job
 from app.workers.errors import JobFailed
 from app.workers.payloads import HealthFixPayload
 from app.workers.registry import JobContext
-from mkos_schemas.enums import JobKind
+from mkos_schemas.codes import ErrorCode
+from mkos_schemas.enums import ErrorSource, JobKind
+from mkos_schemas.errors import ErrorItem
 from mkos_schemas.health import FixCheck
 
 TENANT = uuid.uuid4()
@@ -322,14 +325,37 @@ class _Uow:
 
 LISTING = types.SimpleNamespace(id=uuid.uuid4(), marketplace_account_id=uuid.uuid4())
 VERSION: Any = object()
+BASE: Any = object()
+
+
+def _blocking(field: str, message: str, code: ErrorCode = ErrorCode.VALIDATION_FAILED) -> Any:
+    item = ErrorItem(
+        field=field,
+        error_code=code,
+        message=message,
+        source=ErrorSource.SCHEMA,
+        retryable=False,
+    )
+    return types.SimpleNamespace(blocking=[item])
+
+
+def _items(*made: Any) -> Any:
+    return types.SimpleNamespace(blocking=[i for m in made for i in m.blocking])
+
+
+BARCODE = _blocking("facts.identifier", "Add a barcode.", ErrorCode.IDENTIFIER_MISSING)
+TOO_LONG = _blocking("content.bullets", "Too long.")
+CHECK_FAILED = _blocking("listing", CHECK_FAILED_MESSAGE, ErrorCode.INTERNAL_ERROR)
 
 
 @pytest.fixture
 def market(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
-    state: dict[str, Any] = {"local": types.SimpleNamespace(blocking=[]), "dry": False}
+    clean = types.SimpleNamespace(blocking=[])
+    state: dict[str, Any] = {"local": clean, "before": clean, "dry": False, "seen": []}
 
-    async def adapter_check(*_a: Any, **_k: Any) -> Any:
-        return state["local"]
+    async def adapter_check(_uow: Any, _listing_id: Any, *, version: Any = None) -> Any:
+        state["seen"].append(version)
+        return state["local"] if version is VERSION else state["before"]
 
     async def item(*_a: Any) -> Any:
         return object()
@@ -350,13 +376,63 @@ async def test_a_failed_read_fails_the_check(
     assert fix_market.could_not_run(check)
 
 
-async def test_a_local_blocking_item_fails_the_check(market: dict[str, Any]) -> None:
-    market["local"] = types.SimpleNamespace(
-        blocking=[types.SimpleNamespace(field="content.title", message="Too long.")]
-    )
-    check = await fix_market.marketplace_validate(TENANT, LISTING, VERSION)
-    assert (check.outcome, check.reasons) == ("failed", ["content.title: Too long."])
+async def test_a_blocking_item_the_fix_adds_fails_the_check(market: dict[str, Any]) -> None:
+    market["local"] = TOO_LONG
+    check = await fix_market.marketplace_validate(TENANT, LISTING, VERSION, BASE)
+    assert (check.outcome, check.reasons) == ("failed", ["content.bullets: Too long."])
     assert not fix_market.could_not_run(check)  # a verdict on the version: a retry may help
+    assert market["seen"] == [VERSION, BASE]  # the base is checked as given, not re-read
+
+
+async def test_a_pre_existing_blocker_is_noted_not_failed(market: dict[str, Any]) -> None:
+    """Prod: a listing with no barcode, a fix that only rewrites the bullets. The barcode item
+    was on the base already, so the round goes on, labelled, and the dry run is skipped."""
+    market["local"] = market["before"] = BARCODE
+    market["dry"] = True
+    check = await fix_market.marketplace_validate(TENANT, LISTING, VERSION, BASE)
+    assert check.outcome == "not_validated"
+    assert check.reasons == [f"{fix_market.PRE_EXISTING}: facts.identifier: Add a barcode."]
+    assert not fix_market.could_not_run(check)
+
+
+async def test_a_new_blocker_next_to_a_pre_existing_one_fails(market: dict[str, Any]) -> None:
+    market["before"] = BARCODE
+    market["local"] = _items(BARCODE, TOO_LONG)
+    check = await fix_market.marketplace_validate(TENANT, LISTING, VERSION, BASE)
+    assert (check.outcome, check.reasons) == ("failed", ["content.bullets: Too long."])
+
+
+async def test_the_same_field_with_a_new_message_counts_as_new(market: dict[str, Any]) -> None:
+    market["before"] = TOO_LONG
+    market["local"] = _blocking("content.bullets", "Bullet 2 is empty.")
+    check = await fix_market.marketplace_validate(TENANT, LISTING, VERSION, BASE)
+    assert (check.outcome, check.reasons) == ("failed", ["content.bullets: Bullet 2 is empty."])
+
+
+async def test_a_base_with_no_version_given_reads_the_current_one(
+    market: dict[str, Any],
+) -> None:
+    market["local"] = market["before"] = BARCODE
+    check = await fix_market.marketplace_validate(TENANT, LISTING, VERSION)
+    assert check.outcome == "not_validated" and market["seen"] == [VERSION, None]
+
+
+@pytest.mark.parametrize("side", ["local", "before"])
+@pytest.mark.parametrize("broken", [None, CHECK_FAILED])
+async def test_a_check_that_could_not_run_on_either_side_fails_closed(
+    market: dict[str, Any], side: str, broken: Any
+) -> None:
+    """Never matched away: both sides failing to check would look like a pre-existing item."""
+    market["local"] = market["before"] = BARCODE
+    market[side] = broken
+    check = await fix_market.marketplace_validate(TENANT, LISTING, VERSION, BASE)
+    assert check.outcome == "failed" and fix_market.could_not_run(check)
+
+
+async def test_both_sides_failing_to_check_fails_closed(market: dict[str, Any]) -> None:
+    market["local"] = market["before"] = CHECK_FAILED
+    check = await fix_market.marketplace_validate(TENANT, LISTING, VERSION, BASE)
+    assert (check.outcome, check.reasons) == ("failed", [fix_market.COULD_NOT_RUN])
 
 
 async def test_a_local_check_that_could_not_run_fails_closed(market: dict[str, Any]) -> None:

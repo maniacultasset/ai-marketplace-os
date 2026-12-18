@@ -34,7 +34,9 @@ The check job, in order:
    its round is recorded and the fix fails with "Kuinn found nothing to change." (no retry is
    paid for). Otherwise the four checks in order (DOC 2.13):
    deterministic (trust, merge, the Rules Engine re-check on the changed paths, critical facts,
-   unbacked claims), marketplace (`fix_market.marketplace_validate`), re-score (the unsaved merged
+   unbacked claims), marketplace (`fix_market.marketplace_validate`, on the fix version against
+   its base: only a blocking marketplace item the fix adds fails it; one already on the base is
+   noted and the check is `not_validated`), re-score (the unsaved merged
    draft through `evaluate_listing`, trusted by `check_report`, with the findings a draft scan
    of it would send: the rules report and the marketplace check, `market_findings`) and
    regression. Every failed round
@@ -514,6 +516,17 @@ def fix_version(loaded: _Loaded, merged: CanonicalListing, version_id: uuid.UUID
     )
 
 
+def base_version(loaded: _Loaded) -> SourceVersion:
+    """The fix's base as the marketplace check reads it next to the fix version: the same
+    template pin, so the two checks differ only by the fix's changes."""
+    return SourceVersion(
+        loaded.base_version_id,
+        loaded.base.version,
+        loaded.base.model_dump(mode="json"),
+        loaded.rules.template_id,
+    )
+
+
 async def market_findings(
     ctx: JobContext,
     loaded: _Loaded,
@@ -736,6 +749,7 @@ async def _round(
         ctx.tenant_id,
         loaded.listing,
         fix_version(loaded, merged, version_id),
+        base_version(loaded),
     )
     if market.outcome not in ("passed", "not_validated"):
         final = fix_market.could_not_run(market)  # no verdict on the version: no retry

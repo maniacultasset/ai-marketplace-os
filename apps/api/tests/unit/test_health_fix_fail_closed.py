@@ -214,7 +214,8 @@ async def test_an_unscored_fix_never_reaches_persist(
     kept reservation reaches the job's failure through the final round."""
     loaded = types.SimpleNamespace(
         **vars(_loaded()),
-        base=types.SimpleNamespace(version=1),  # the base version number (the dry run sends +1)
+        # the base version number (the dry run sends +1) and its content (the market check's base)
+        base=types.SimpleNamespace(version=1, model_dump=lambda **_k: {}),
         base_version_id=uuid.uuid4(),
         locked=(),
         product={},

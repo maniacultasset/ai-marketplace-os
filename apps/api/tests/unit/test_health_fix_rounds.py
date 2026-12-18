@@ -64,7 +64,8 @@ def _loaded(deferred: bool, listing: Any = None) -> Any:
     return types.SimpleNamespace(
         listing=listing or _listing("published" if deferred else "generating"),
         defs=types.SimpleNamespace(checks=[], checks_version=1, dimensions=[]),
-        base=types.SimpleNamespace(version=1),  # the base version number (the dry run sends +1)
+        # the base version number (the dry run sends +1) and its content (the market check's base)
+        base=types.SimpleNamespace(version=1, model_dump=lambda **_k: {}),
         base_version_id=uuid.uuid4(),
         locked=(),
         product={},
