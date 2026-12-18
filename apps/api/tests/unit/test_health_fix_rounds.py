@@ -64,7 +64,8 @@ def _loaded(deferred: bool, listing: Any = None) -> Any:
     return types.SimpleNamespace(
         listing=listing or _listing("published" if deferred else "generating"),
         defs=types.SimpleNamespace(checks=[], checks_version=1, dimensions=[]),
-        base=types.SimpleNamespace(version=1),  # the base version number (the dry run sends +1)
+        # the base version number (the dry run sends +1) and its content (the market check's base)
+        base=types.SimpleNamespace(version=1, model_dump=lambda **_k: {}),
         base_version_id=uuid.uuid4(),
         locked=(),
         product={},
@@ -132,7 +133,8 @@ def harness(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
             else fc.failed("deterministic", ["content.title: Too long."])
         )
 
-    async def market(*_a: Any) -> Any:
+    async def market(*args: Any) -> Any:
+        state.setdefault("market_args", []).append(args)
         found: Any = state.get("market")
         return found if found is not None else fc.passed("marketplace")
 
@@ -644,6 +646,19 @@ async def test_a_failed_marketplace_check_is_a_failed_round(harness: dict[str, A
     checks = harness["recorded"][0][1].validation.checks
     assert [c.outcome for c in checks] == ["passed", "failed", "not_run", "not_run"]
     assert caught.value.report.errors[0].message.endswith("product_type: Unknown.")
+
+
+async def test_the_marketplace_check_compares_with_the_fixs_base(harness: dict[str, Any]) -> None:
+    """The base goes in as given, so a D23 base (the published version under a rejected fix's
+    current one) is never swapped for the listing's current version."""
+    harness["market"] = fc.failed("marketplace", ["product_type: Unknown."])
+    with pytest.raises(JobFailed):
+        await job.run_health_fix(_ctx())
+    loaded = harness["loaded"]
+    _tenant, _listing, version, base = harness["market_args"][0]
+    assert base.id == loaded.base_version_id and base.version == loaded.base.version == 1
+    assert base.category_template_id == version.category_template_id == loaded.rules.template_id
+    assert base.content == {} and version.version == 2
 
 
 async def test_a_marketplace_check_that_could_not_run_ends_the_rounds(

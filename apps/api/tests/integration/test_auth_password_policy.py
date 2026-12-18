@@ -68,10 +68,13 @@ async def test_change_revokes_other_families(
     mine = (await login(api, EMAIL)).json()
     response = await _change(api, bearer(mine["access_token"]), NEW_PASSWORD)
     assert response.status_code == 204, response.text
-    # with MFA off the token has no sid, so every family ends, the caller's included
+    # with MFA off the token has no sid: the caller's family is found through its jti and kept
     assert (
         await api.post(REFRESH, json={"refresh_token": other["refresh_token"]})
     ).status_code == 401
+    assert (
+        await api.post(REFRESH, json={"refresh_token": mine["refresh_token"]})
+    ).status_code == 200
     assert (await login(api, EMAIL, NEW_PASSWORD)).status_code == 200
     history = auth_db.execute(
         "SELECT count(*) FROM user_password_history WHERE user_id = %s",

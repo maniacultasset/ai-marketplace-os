@@ -114,9 +114,9 @@ def _failing_dry_run(monkeypatch: pytest.MonkeyPatch) -> list[Any]:
             "Adapter", (), {"capabilities": staticmethod(caps), "validate": staticmethod(validate)}
         )()
 
-    async def on_account(tenant_id: uuid.UUID, listing: Any, version: Any) -> Any:
+    async def on_account(tenant_id: uuid.UUID, listing: Any, version: Any, base: Any) -> Any:
         account = getattr(listing, "marketplace_account_id", None) or uuid.uuid4()
-        return await real(tenant_id, _OnAccount(listing, account), version)
+        return await real(tenant_id, _OnAccount(listing, account), version, base)
 
     monkeypatch.setattr(adapters, "open_adapter", open_adapter)
     monkeypatch.setattr(fix_market, "marketplace_validate", on_account)

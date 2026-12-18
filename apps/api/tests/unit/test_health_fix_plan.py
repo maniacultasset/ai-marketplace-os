@@ -125,6 +125,24 @@ def test_ask_with_and_without_a_fact() -> None:
     assert plan.targets == ()
 
 
+def test_a_seller_only_identifier_issue_never_starts_a_rewrite() -> None:
+    """A missing barcode (A08, and C05 from the marketplace check) is the seller's to fix: no
+    rewrite target, so the request opens no job (asked, or not fixable here)."""
+    plan = _plan(
+        _report(
+            _issue("a:8", "A08", fix="facts.identifier"),
+            _issue("c:5", "C05"),
+            _issue("a:8.c:5", "A08", "C05"),
+        )
+    )
+    assert plan.targets == () and plan.issue_keys == ()
+    assert [a.issue_key for a in plan.asks] == ["a:8"]
+    assert {s.issue_key: s.reason for s in plan.skipped} == {
+        "c:5": "not_fixable",
+        "a:8.c:5": "not_fixable",
+    }
+
+
 def test_a03_only_is_not_fixable() -> None:
     plan = _plan(_report(_issue("a:3", "A03")))
     assert plan.skipped == (PlannedSkip("a:3", "not_fixable"),)
