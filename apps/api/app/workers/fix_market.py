@@ -137,7 +137,7 @@ def could_not_run(check: FixCheck) -> bool:
 
 
 def _key(item: ErrorItem) -> tuple[str, ErrorCode, str]:
-    """One blocking item, as the findings key it: field, code and message."""
+    """One blocking item by its field, code and message (the fields `findings._sort_key` reads)."""
     return (item.field, item.error_code, item.message)
 
 
