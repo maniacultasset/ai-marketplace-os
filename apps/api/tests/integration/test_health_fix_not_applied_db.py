@@ -207,3 +207,48 @@ async def test_the_repair_puts_back_only_listings_a_rejected_fix_failed(
     # a rerun finds nothing left
     assert await run_restore_fix_state(tenant, STAFF, apply=True) == 0
     assert len(_audits(gen_world, hit)) == 1
+
+
+async def test_the_repair_walks_back_through_chained_failed_fixes(
+    api: httpx.AsyncClient, gen_world: GenWorld, demo_defs: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Two fixes asked for before 0052: the first failed the blocked listing, so the second
+    recorded `failed/generation_failed` and failed it again. The repair puts back the first
+    fix's prior, with the newest job as actor and one audit row."""
+    from app.cli import run_restore_fix_state
+    from app.services import generation_hooks
+
+    async def old_hook(*_a: Any) -> bool:
+        return False  # the hook before 0052
+
+    _no_fix(monkeypatch)
+    monkeypatch.setattr(generation_hooks, "_restore_after_fix", old_hook)
+    made, scan_id = await _scanned(gen_world)
+    set_status(gen_world, made.listing_id, "blocked", "validation_errors")
+    jobs: list[uuid.UUID] = []
+    for _ in range(2):
+        response = await _fix(api, gen_world, scan_id)
+        assert response.status_code == 202, response.text
+        jobs.append(_job_of(gen_world, made.listing_id))
+        await run_job(jobs[-1])
+        assert _state(gen_world, made.listing_id) == (
+            "failed",
+            "generation_failed",
+            "generation_failed",
+        )
+    second = response.json()["fix"]["id"]
+    (request,) = [e for e in fix_events(gen_world, second) if e["kind"] == "request"]
+    assert (request["prior_status"], request["prior_status_reason"]) == (
+        "failed",
+        "generation_failed",
+    )
+
+    tenant = gen_world.tenant("acme")
+    assert await run_restore_fix_state(tenant, STAFF, apply=True) == 0
+    assert _state(gen_world, made.listing_id) == ("blocked", "validation_errors", "fix_not_applied")
+    ((actor, audit_job, after),) = _audits(gen_world, made.listing_id)
+    assert (actor, audit_job) == ("staff", jobs[-1])
+    assert after == {"status": "blocked", "status_reason": "validation_errors"}
+
+    assert await run_restore_fix_state(tenant, STAFF, apply=True) == 0
+    assert len(_audits(gen_world, made.listing_id)) == 1
