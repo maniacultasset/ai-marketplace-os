@@ -36,8 +36,9 @@ under `lock_generate_enqueue` (the V1 regenerate lock):
    `DEFERRED_STATUSES` stays exactly as it is: the job checks the fix first and moves the listing
    only once every safety check passed (tech-lead doc v1.1 2.13), so a failed fix never changes
    an approved or published listing. A `blocked` or `failed` listing takes the V1 regenerate
-   sequence now (the `regenerate_requested` decision, `-> generating`, approval cleared). Either
-   way one `listing.fix_requested` audit row.
+   sequence now (the `regenerate_requested` decision, `-> generating`, approval cleared); if
+   that fix is rejected, the terminal hook puts the status and reason back (`fix_restore`,
+   0052). Either way one `listing.fix_requested` audit row.
 
 `request_fixes` (v2-5 W2-C T17, AC14; CD8) is bulk "fix selected": up to `MAX_FIX_ITEMS` scans in
 one request. More -> 422 `BATCH_TOO_LARGE` before any read or admission. Each scan is resolved
@@ -368,9 +369,10 @@ async def record_request(
     user_id: uuid.UUID | None,
 ) -> None:
     """The fix's `request` row (DOC 2.13, 0046/05): the listing's status, reason and approval
-    pointer as they were when the fix was asked for, before anything moves. Recording only:
-    nothing reads them back into the listing; the deferred job compares them to the listing to
-    see that nothing moved under it (`health_fix_job`)."""
+    pointer as they were when the fix was asked for, before anything moves. The deferred job
+    compares them to the listing to see that nothing moved under it (`health_fix_job`), and a
+    rejected fix of a blocked or failed listing puts its status and reason back
+    (`fix_restore`, 0052). The approval pointer is never read back."""
     await uow.fix_events.add_event(
         fix_id,
         listing.id,

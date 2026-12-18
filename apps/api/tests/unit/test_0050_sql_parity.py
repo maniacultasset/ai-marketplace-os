@@ -53,7 +53,9 @@ def test_single_head_chained_on_0048() -> None:
     from app.db.migrations import alembic_config
 
     script = ScriptDirectory.from_config(alembic_config())
-    assert script.get_heads() == [REVISION]
+    # 0052_v2_fix_not_applied sits on top (`test_0052_sql_parity.py`)
+    assert len(script.get_heads()) == 1
+    assert REVISION in {r.revision for r in script.walk_revisions()}
     module = _module()
     assert module.revision == REVISION
     assert module.down_revision == "0048_v2_category_registry"

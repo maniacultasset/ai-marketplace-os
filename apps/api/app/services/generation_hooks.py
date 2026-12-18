@@ -5,7 +5,9 @@
   never on `outcome` (None on every path but success): a job that ended `failed`, `dead_letter`
   or `cancelled` while its listing is still `generating` and owned by it (the newest
   `listing_generate` job of the listing) moves the listing to `failed/generation_failed`, with
-  the job as actor. Anything else is a no-op. It invents no `agent_runs` and leaves the budget
+  the job as actor. A Listing Health fix job (`mode` `health_fix`) instead puts the listing back
+  to the status and reason its fix recorded at request (`fix_restore`, event `fix_not_applied`),
+  when there is one to put back. Anything else is a no-op. It invents no `agent_runs` and leaves the budget
   reservation as it is (a timeout or crash stays counted, DATABASE.md:998). SI11: when that job
   was a resolution fix (`mode` `auto_fix` or `ai_field`), its still-open refusals then go to the
   human lanes (`resolution.run.hand_over`), so the listing never stalls with nobody told.
@@ -14,8 +16,9 @@
   B19: then, after every end, the tenant's oldest waiting generation takes the freed slot
   (`generation_backlog.promote_on_terminal`: a try of the generate lock, in a savepoint).
 - `on_generate_requeue(session, old, new)`: refused (CP5). A dead-lettered generation's listing is
-  already `failed/generation_failed`, and only a user `regenerate` (with its decision row) may
-  send it back to `generating`; the staff CLI exits 4.
+  already `failed/generation_failed` (or, for a `health_fix` job, back to its recorded state), and
+  only a user `regenerate` (with its decision row) may send it back to `generating`; the staff CLI
+  exits 4.
 """
 
 from __future__ import annotations
@@ -63,6 +66,8 @@ async def _fail_listing(session: Any, job: JobRun) -> None:
         return
     if await listings.latest_generate_job_id(listing.id) != job.id:
         return  # a newer generation owns the listing
+    if await _restore_after_fix(session, job, listing):
+        return
     await listings.move(
         listing,
         to="failed",
@@ -72,6 +77,17 @@ async def _fail_listing(session: Any, job: JobRun) -> None:
     )
     log.info("generation.listing_failed", job_run_id=str(job.id), job_status=job.status)
     await _hand_over_fix(session, job, listing)
+
+
+async def _restore_after_fix(session: Any, job: JobRun, listing: Any) -> bool:
+    """0052: a rejected Listing Health fix puts the listing back to the status and reason it had
+    before the fix (`fix_restore`); False for any other job, which keeps the move above."""
+    if (job.payload_json or {}).get("mode") != "health_fix":
+        return False
+    from app.repositories.uow import repositories_on
+    from app.services.listing_health.fix_restore import restore_on_fix_end
+
+    return await restore_on_fix_end(repositories_on(session, job.tenant_id), listing, job)
 
 
 async def _hand_over_fix(session: Any, job: JobRun, listing: Any) -> None:

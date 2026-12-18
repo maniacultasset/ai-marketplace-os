@@ -71,7 +71,8 @@ The check job, in order:
      moves.
 
 So a fix that fails never moves a deferred listing: an approved or published listing keeps its
-status, reason and approval. Its model calls stay metered: every run record that comes back (an
+status, reason and approval. A blocked or failed listing that this check job holds in
+`generating` gets its recorded status and reason back (`fix_restore`, 0052). Its model calls stay metered: every run record that comes back (an
 answer's or re-score's, an untrusted one's that validates, or one a raised exception carries) is
 stored before the job fails; a timeout, or a raise or untrusted answer with no stored records,
 keeps the reservation as the spend.
@@ -79,8 +80,9 @@ keeps the reservation as the spend.
 The apply job loads the passing event, merges its changes on the base again and persists
 exactly as above (version, after-scan from the event's report, passing event bound to the
 version, `validated`). It reserves nothing and calls no model. By then the check job has already
-moved the listing to `generating`, and there is no edge back to its old status (design 0046 2.8,
-the restore, is not built), so the apply job refuses as little as it can:
+moved the listing to `generating`, and there is no edge back to its old status (0052 restores
+only the request-time move of a blocked or failed listing; an approved listing would need its
+approval back), so the apply job refuses as little as it can:
 
 - it does not re-read the Listing Health or fixes switch (the check job passed them; a person
   still decides);

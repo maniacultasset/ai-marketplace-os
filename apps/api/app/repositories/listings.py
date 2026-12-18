@@ -597,6 +597,22 @@ class ListingRepository(TenantScopedRepository[Listing]):
             raise ConflictError(ErrorCode.LISTING_BUSY, "uq_listings_product_id_marketplace")
         return created
 
+    async def generation_failed_ids(self) -> builtins.list[uuid.UUID]:
+        """Ids of the tenant's `failed/generation_failed` listings, not paused or archived, in id
+        order (the fix-state repair, 0052)."""
+        stmt = (
+            self._select()
+            .where(
+                Listing.status == "failed",
+                Listing.status_reason == "generation_failed",
+                Listing.paused_at.is_(None),
+                Listing.archived_at.is_(None),
+            )
+            .order_by(Listing.id)
+            .with_only_columns(Listing.id)
+        )
+        return builtins.list((await self.db.execute(stmt)).scalars())
+
     async def latest_generate_job_id(self, listing_id: uuid.UUID) -> uuid.UUID | None:
         jobs = _Jobs(self.db, self.tenant_id)
         stmt = (

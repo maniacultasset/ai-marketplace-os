@@ -133,6 +133,8 @@ class JobRow:
     imported: int | None = None
     failed: int | None = None
     total_rows: int | None = None
+    # a `listing_generate` job: its payload `mode` (`health_fix` is a Listing Health fix)
+    mode: str | None = None
 
 
 def _result_int(key: str) -> ColumnElement[int]:
@@ -609,6 +611,7 @@ class HomeJobReads(TenantScopedRepository[JobRun]):
                 _result_int("imported"),
                 _result_int("failed"),
                 _result_int("total_rows"),
+                JobRun.payload_json["mode"].astext,
             )
             .order_by(JobRun.queued_at.desc(), JobRun.id.desc())
             .limit(limit)
