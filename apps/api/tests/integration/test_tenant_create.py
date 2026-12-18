@@ -26,6 +26,7 @@ from .auth_support import (
     audit_rows,
     bearer,
     build_world,
+    session_token_for,
     tokens_for,
 )
 from .conftest import LOCAL_HOSTS
@@ -162,7 +163,7 @@ async def test_switch_into_the_new_brand_sees_only_its_own_data(
     switched = await api.post(
         f"{PREFIX}/auth/switch-tenant",
         json={"target_tenant_id": new_id},
-        headers=_as(world, "owner@acme.test"),
+        headers=bearer(session_token_for(world, "owner@acme.test", "acme")),
     )
     assert switched.status_code == 200, switched.text
     headers = bearer(switched.json()["access_token"])
@@ -189,7 +190,7 @@ async def test_the_new_brand_belongs_to_its_creator_only(
     switched = await api.post(
         f"{PREFIX}/auth/switch-tenant",
         json={"target_tenant_id": theirs.json()["id"]},
-        headers=_as(world, "owner@acme.test"),
+        headers=bearer(session_token_for(world, "owner@acme.test", "acme")),
     )
     assert switched.status_code == 404
 

@@ -15,6 +15,7 @@ import httpx
 import pytest
 from app.api.v1.surface import OPS, Operation
 from tests.api_requests import V2_STUB_OPS
+from tests.integration.auth_support import bearer, session_token_for
 
 from .conftest import World2, call_for, ids_of, ops, send, tenant_fingerprint
 
@@ -94,7 +95,10 @@ async def test_api1_body_id_foreign_404(
             "slot": "main",
             "storage_key": _acme_key(world2),
         }
-    response = await send(api, call, world2.headers(OWNER))
+    headers = world2.headers(OWNER)
+    if op.op_id == "auth_switch_tenant":  # the switch needs a live session first
+        headers = bearer(session_token_for(world2.base, OWNER, "bharat"))
+    response = await send(api, call, headers)
     if op.op_id in {"products_create", "images_upload"}:
         # a foreign storage key is refused before any row is written
         assert response.status_code in (404, 422), (op.op_id, response.text)

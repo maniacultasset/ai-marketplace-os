@@ -57,16 +57,17 @@ async def _every_action(api: httpx.AsyncClient, world: World, auth_db: Conn) -> 
             f"{PREFIX}/auth/login", json={"email": "operator@acme.test", "password": PASSWORD}
         )
     ).json()
-    await api.post(
-        f"{PREFIX}/auth/logout",
-        json={"refresh_token": second["refresh_token"]},
-        headers=rid("auth.logout"),
-    )
     add_member(auth_db, world.tenant("bharat"), world.user("operator@acme.test"), "reviewer")
+    # the switch needs a live session, so it runs before the logout
     await api.post(
         f"{PREFIX}/auth/switch-tenant",
         json={"target_tenant_id": str(world.tenant("bharat"))},
         headers={**bearer(second["access_token"]), **rid("auth.tenant_switched")},
+    )
+    await api.post(
+        f"{PREFIX}/auth/logout",
+        json={"refresh_token": second["refresh_token"]},
+        headers=rid("auth.logout"),
     )
     owner = (
         await api.post(

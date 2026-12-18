@@ -119,6 +119,9 @@ as `"@mkos/schemas": "npm:@maniacultasset/schemas@<version>"`) share one version
   - **Contract.** The description of `TenantCapabilitiesOut.listing_health_fixes_enabled` names a third check: the V2 switch `LISTING_HEALTH_FIXES_ENABLED` (`off|pilot|on`, `pilot` only for the tenants in `V2_PILOT_TENANT_IDS`) on for the tenant, as well as `listing_health_enabled` and the engine's `propose_fix`.
   - **Behaviour.** With the switch off for the caller's tenant, `listing_health_scans_fix` and `listing_health_fixes_create` answer the existing 409 `NOT_IMPLEMENTED` "Fixes are not available yet." (no admission, no lock, nothing written), the capability is false, and a queued fix check job fails `GENERATION_FAILED` "Fixes are not available yet." (the fix is rejected). Off in staging and prod.
   - **FE notice.** None: the FE already hides the fix actions while `capabilities.listing_health_fixes_enabled` is false.
+- Switch-tenant requires a live session. **Description-only** under the open 3.0.0 heading: no version bump, no new field, operation, error code, enum member or migration.
+  - **Behaviour.** `POST /auth/switch-tenant` (`auth_switch_tenant`) answers 401 `UNAUTHENTICATED` when the caller's own session has ended (logout, sign out all or a password change from another session, a password reset, a removed browser, a new authenticator, a reused refresh token), even while its access token has not expired; nothing is minted. A live session switches as before.
+  - **FE notice.** None: a 401 here is handled like any other 401 (sign in again).
 
 ## 2.1.0 (unreleased)
 

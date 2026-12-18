@@ -132,6 +132,42 @@ def tokens_for(
     return encode(claims)
 
 
+def live_refresh_row(world: World, email: str, slug: str) -> tuple[uuid.UUID, uuid.UUID]:
+    """A live refresh row of `email` in `slug` in a new family: (row id, family id)."""
+    import hashlib
+    import secrets
+
+    row = world.conn.execute(
+        "INSERT INTO refresh_tokens (tenant_id, user_id, family_id, token_hash, expires_at) "
+        "VALUES (%s, %s, gen_random_uuid(), %s, now() + interval '1 hour') "
+        "RETURNING id, family_id",
+        [
+            world.tenant(slug),
+            world.user(email),
+            hashlib.sha256(secrets.token_bytes(32)).digest(),
+        ],
+    ).fetchone()
+    assert row is not None
+    return row[0], row[1]
+
+
+def session_token_for(world: World, email: str, slug: str, role: str | None = None) -> str:
+    """Like `tokens_for`, but backed by a live refresh row: the access `jti` names it, as a real
+    sign-in with MFA off does, so a route that needs a live session (switch-tenant) accepts it."""
+    from app.core.security import encode, issue_claims
+
+    row_id, _ = live_refresh_row(world, email, slug)
+    claims = issue_claims(
+        sub=world.user(email),
+        tid=world.tenant(slug),
+        role=(role or email.split("@", 1)[0]),  # type: ignore[arg-type]
+        email=email,
+        typ="access",
+        jti=str(row_id),
+    )
+    return encode(claims)
+
+
 def bearer(token: str) -> dict[str, str]:
     return {"Authorization": f"Bearer {token}"}
 

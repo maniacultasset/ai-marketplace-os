@@ -1560,17 +1560,28 @@ async def switch_tenant(
     target is checked against the caller's own active memberships only (memberships_own and
     tenants_switcher under `app.user_id`), then every write runs under the target's GUC. Under
     `all`, the access token's own code time passes the 7-day rule first, else `reauth_required`
-    (401), so a pre-MFA or stale token cannot renew itself by switching. The new family keeps
-    the token's `amr` and `mfa_at`, and (ADR-0023) the trusted browser and sign-in time of the
-    caller's own family, under the same rule as a refresh."""
+    (401), so a pre-MFA or stale token cannot renew itself by switching. The caller's own
+    session must still be live: its family (`_caller_family`) needs a refresh row that is not
+    revoked, else `no_session` (401), so a token whose session ended (logout, sign out all, a
+    password change or reset, a removed browser, a new authenticator, a reused refresh token)
+    cannot start a new one. The new family keeps the token's `amr` and `mfa_at`, and
+    (ADR-0023) the trusted browser and sign-in time of the caller's own family, under the same
+    rule as a refresh."""
     async with identity_session() as session:
         await set_gucs(session, user_id=principal.user_id, tenant_id=principal.tenant_id)
         mfa_at = _from_unix(claims.mfa_at)
-        own = None
-        if claims.sid is not None and _enforcing():
-            own = await RefreshTokenRepository(session).family_device(
-                principal.tenant_id, claims.sid, principal.user_id
+        family = await _caller_family(session, principal, claims)
+        live = (
+            None
+            if family is None
+            else await RefreshTokenRepository(session).family_device(
+                principal.tenant_id, family, principal.user_id
             )
+        )
+        if live is None:
+            return Refusal("no_session")
+        # the trusted browser carries over only from a `sid` family under `all`, as before
+        own = live if claims.sid is not None and _enforcing() else None
         device_id = own.device_id if own is not None else None
         device_auth_at = own.device_auth_at if own is not None else None
         if not await _renewal_allowed(

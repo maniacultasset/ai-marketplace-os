@@ -14,7 +14,16 @@ import jwt
 import pytest
 from tests.conftest import CI_JWT_SECRET
 
-from .auth_support import PREFIX, Conn, World, audit_rows, bearer, build_world, tokens_for
+from .auth_support import (
+    PREFIX,
+    Conn,
+    World,
+    audit_rows,
+    bearer,
+    build_world,
+    session_token_for,
+    tokens_for,
+)
 from .conftest import LOCAL_HOSTS
 
 pytestmark = pytest.mark.allow_hosts(LOCAL_HOSTS)
@@ -715,7 +724,7 @@ async def test_join_with_the_matching_account(
     switched = await api.post(
         f"{PREFIX}/auth/switch-tenant",
         json={"target_tenant_id": str(world.tenant("acme"))},
-        headers=caller,
+        headers=bearer(session_token_for(world, "owner@bharat.test", "bharat")),
     )
     assert switched.status_code == 200, switched.text
     again = await api.post(f"{INVITES}/join", json={"token": token}, headers=caller)

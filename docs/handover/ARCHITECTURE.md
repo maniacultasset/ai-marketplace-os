@@ -590,7 +590,8 @@ How to read it:
   it expires (at most 30 minutes); there is no access-token deny list.
 
 `POST /auth/switch-tenant` gives a new token pair (a new family) for another tenant the user
-belongs to. `GET /auth/me` lists the memberships.
+belongs to. The caller's own session must still be live: after a logout, sign out all or a
+password change, the old access token gets 401 here. `GET /auth/me` lists the memberships.
 
 ### 6.2 Roles and what each can do
 
