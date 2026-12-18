@@ -52,7 +52,9 @@ show two numbers for one thing.
 blocking issue in the seller's words), blocking questions, listings to approve, listings to
 publish; newest first within each. `activity`: at most 8 recent agent actions, newest first:
 the jobs of `HomeJobReads.recent` (writing, sending, photo checks, imports, brand documents)
-as completed, failed or pending, and the issues Kuinn fixed itself. `marketplaces`: each
+as completed, failed or pending, and the issues Kuinn fixed itself. A Listing Health fix job
+that ended without a version reads "Kuinn's fix was not applied ..." (its listing kept its
+state, 0052), never "Could not write ...". `marketplaces`: each
 marketplace's account and its one next step.
 
 The read first re-checks the review queue (`recheck_queue`, as the Inbox reads do), so a stale
@@ -408,6 +410,7 @@ _JOB_TEXT: Final[dict[str, tuple[str, dict[JobState, str]]]] = {
         },
     ),
 }
+FIX_NOT_APPLIED: Final = "Kuinn's fix was not applied to the {m} listing for {p}"
 _FIX_FIELD: Final = (
     ("title", "the title"),
     ("bullet", "a bullet point"),
@@ -453,6 +456,9 @@ def job_activity(job: JobRow) -> dict[str, Any] | None:
     at = job.finished_at or job.started_at or job.queued_at
     market = MARKETPLACE_NAME.get(job.marketplace or "", "the marketplace")
     text = words[state].format(p=job.title or "a product", m=market)
+    if job.kind == "listing_generate" and job.mode == "health_fix" and state == "failed":
+        # a rejected fix: the listing kept its state, nothing failed to be written
+        text = FIX_NOT_APPLIED.format(p=job.title or "a product", m=market)
     needs_fix = 0
     if job.kind == "bulk_import":
         said = _import_words(job, state)

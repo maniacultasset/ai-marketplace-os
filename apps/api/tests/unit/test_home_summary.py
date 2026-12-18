@@ -4,6 +4,7 @@ plain words."""
 
 from __future__ import annotations
 
+import dataclasses
 import uuid
 from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
@@ -315,6 +316,24 @@ def test_job_activity_words(kind: str, status: str, state: str, text: str) -> No
     assert item is not None
     assert item["state"] == state and item["text"] == text
     assert item["at"] == T0 + timedelta(seconds=5)  # started, not finished yet
+
+
+@pytest.mark.parametrize(
+    ("status", "text"),
+    [
+        ("failed", "Kuinn's fix was not applied to the Amazon listing for Kurta"),
+        ("dead_letter", "Kuinn's fix was not applied to the Amazon listing for Kurta"),
+        ("running", "Writing the Amazon listing for Kurta"),
+        ("succeeded", "Wrote the Amazon listing for Kurta"),
+    ],
+)
+def test_a_rejected_fix_is_said_as_not_applied(status: str, text: str) -> None:
+    """0052: a Listing Health fix job that ends without a version left the listing as it was,
+    so the feed does not say the listing could not be written."""
+    job = dataclasses.replace(_job("listing_generate", status), mode="health_fix")
+    item = job_activity(job)
+    assert item is not None and item["text"] == text
+    assert item["kind"] == "write"
 
 
 def test_job_activity_skips_unknown_and_cancelled() -> None:

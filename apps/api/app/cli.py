@@ -226,6 +226,20 @@ per-brand job cap per run (`DATABASE_URL`, tenant scope). The slug and the selle
 | bad arguments (argparse)             | stderr | 2    |
 | no such tenant, or a seller id that matches no tenant or more than one | stderr | 4 |
 
+`listings restore-fix-state (--tenant ID | --tenant-slug S | --seller-id ID) --staff-email E
+[--apply]` (0052) is the one-off repair for listings a rejected Listing Health fix moved to
+`failed/generation_failed` before the hook put them back: only a listing whose newest generate job
+is a `health_fix` job that ended without a version, and whose fix recorded a `blocked` or `failed`
+state, goes back to that status and reason (`fix_not_applied`, one `staff` audit row each).
+Without `--apply` it only counts. A rerun finds nothing left (`DATABASE_URL`, tenant scope).
+
+| outcome                              | stream | exit |
+|--------------------------------------|--------|------|
+| counted or restored (any count)      | stdout | 0    |
+| any failure                          | stderr | 1    |
+| bad arguments (argparse)             | stderr | 2    |
+| no such tenant, or a seller id that matches no tenant or more than one | stderr | 4 |
+
 `templates check [--product-type T] [--requirements R] [--list-browse-nodes]` (client item 5)
 checks every Amazon category template of `PLATFORM_TEMPLATES_PATH` against the stored current
 definition of its own product type (read-only on `DATABASE_URL`): per template, the stored
@@ -1257,6 +1271,38 @@ def run_images_recheck_cli(args: argparse.Namespace) -> int:
     if isinstance(resolved, int):
         return resolved
     return asyncio.run(run_images_recheck(resolved, args.staff_email))
+
+
+async def run_restore_fix_state(tenant_id: uuid.UUID, staff_email: str, *, apply: bool) -> int:
+    """`listings restore-fix-state`: one transaction in the tenant (`fix_restore.repair_tenant`);
+    prints the counts and the listing ids, nothing else."""
+    from app.db.session import dispose_engine
+    from app.repositories.uow import tenant_uow
+    from app.services.listing_health.fix_restore import repair_tenant
+
+    label = "listings restore-fix-state"
+    try:
+        async with tenant_uow(tenant_id) as uow:
+            counts = await repair_tenant(uow, staff_email=staff_email, apply=apply)
+    except Exception as exc:  # class and SQLSTATE only, never the message
+        sys.stderr.write(f"{label}: failed ({_describe(exc)})\n")
+        return EXIT_FAILED
+    finally:
+        await dispose_engine()
+    verb = "restored" if apply else "would_restore"
+    for listing_id in counts.restored:
+        sys.stdout.write(f"{label}: {verb} listing {listing_id}\n")
+    sys.stdout.write(f"{label}: ok ({verb}={len(counts.restored)} skipped={counts.skipped})\n")
+    return EXIT_OK
+
+
+def run_restore_fix_state_cli(args: argparse.Namespace) -> int:
+    tenant: uuid.UUID | int | None = args.tenant
+    if tenant is None:
+        tenant = resolve_tenant("listings restore-fix-state", args.tenant_slug, args.seller_id)
+    if isinstance(tenant, int):
+        return tenant
+    return asyncio.run(run_restore_fix_state(tenant, args.staff_email, apply=args.apply))
 
 
 async def _templates_load(admin_url: str, path: Path) -> tuple[int, int, int]:
@@ -2412,6 +2458,27 @@ def build_parser() -> argparse.ArgumentParser:
     recheck_cmd.add_argument(
         "--staff-email", type=_staff_email, default=None, help="named in one audit row"
     )
+    listings = groups.add_parser("listings", help="listing repairs (staff)")
+    listings_commands = listings.add_subparsers(dest="command", required=True)
+    restore_cmd = listings_commands.add_parser(
+        "restore-fix-state",
+        help="put back listings a rejected Listing Health fix moved to failed (0052)",
+    )
+    restore_for = restore_cmd.add_mutually_exclusive_group(required=True)
+    restore_for.add_argument("--tenant", type=_tenant_uuid, default=None)
+    restore_for.add_argument("--tenant-slug", type=_slug, default=None)
+    restore_for.add_argument(
+        "--seller-id",
+        type=_seller_id,
+        default=None,
+        help="find the tenant by its connected Amazon account's seller id",
+    )
+    restore_cmd.add_argument(
+        "--staff-email", type=_staff_email, required=True, help="named in each audit row"
+    )
+    restore_cmd.add_argument(
+        "--apply", action="store_true", help="write the moves (default: count only)"
+    )
     platform = groups.add_parser("platform", help="every platform row, no tenant (local only)")
     platform_commands = platform.add_subparsers(dest="command", required=True)
     platform_load = platform_commands.add_parser("load", help="templates, rules, error map")
@@ -2533,6 +2600,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         if args.command == "recheck":
             return run_images_recheck_cli(args)
         return asyncio.run(run_images_derive(args.tenant))
+    if args.group == "listings":
+        return run_restore_fix_state_cli(args)
     if args.group == "jobs":
         if args.command == "requeue":
             return asyncio.run(run_requeue(args.job_id, args.staff_email, args.reason))

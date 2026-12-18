@@ -867,8 +867,8 @@ def test_0021_is_the_single_head() -> None:
     # Week 1 v1.1 schema (0046), the owner-approved 3.0.0 values (0049, 10 Dec), then the
     # Week 2 schema (0047, the reserved name, chained on 0049), then the Week 3 category requests
     # (0048, the reserved name, chained on 0047), then the Week 3 comparables (0050, the reserved
-    # name, chained on 0048)
-    assert revisions - parents == {"0050_v2_competitor_snapshots"}
+    # name, chained on 0048), then a rejected fix puts its listing back (0052, chained on 0050)
+    assert revisions - parents == {"0052_v2_fix_not_applied"}
 
 
 @pytest.mark.parametrize(

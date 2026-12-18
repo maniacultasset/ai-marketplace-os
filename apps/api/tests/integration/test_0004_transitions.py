@@ -1,5 +1,6 @@
 """0004/01_transitions (DATABASE.md §6.1, :1376-1400): `listing_status_transitions` and its 63-row
-seed, plus `ck_listings_last_event`; 0022 (SI11) adds the `auto_fix` event and 9 worker edges. Every expected value here is written from DATABASE.md, never
+seed, plus `ck_listings_last_event`; 0022 (SI11) adds the `auto_fix` event and 9 worker edges,
+0052 the `fix_not_applied` event and 4 worker edges. Every expected value here is written from DATABASE.md, never
 read back from the SQL file."""
 
 from __future__ import annotations
@@ -106,7 +107,14 @@ SI11_EDGES = (
     ("needs_review", "blocked", "corrections_exhausted", "worker"),
     ("failed", "blocked", "corrections_exhausted", "worker"),
 )
-EDGES = SEED + SI11_EDGES
+# 0052: a rejected Listing Health fix puts the listing back (the hook, then the staff repair)
+FIX_NOT_APPLIED_EDGES = (
+    ("generating", "blocked", "fix_not_applied", "worker"),
+    ("generating", "failed", "fix_not_applied", "worker"),
+    ("failed", "blocked", "fix_not_applied", "worker"),
+    ("failed", "failed", "fix_not_applied", "worker"),
+)
+EDGES = SEED + SI11_EDGES + FIX_NOT_APPLIED_EDGES
 TRANSITION_EVENTS = frozenset(event for _, _, event, _ in EDGES)
 NO_CHANGE_EVENTS = frozenset(
     {"create", "sync", "refresh_requested", "pause", "unpause", "archive", "unarchive"}
@@ -124,7 +132,8 @@ def _rows(db: Conn) -> list[tuple[Any, ...]]:
 def test_transitions_seed_exact(db: Conn) -> None:
     assert len(SEED) == 63
     assert len(SI11_EDGES) == 9
-    assert len(TRANSITION_EVENTS) == 24
+    assert len(FIX_NOT_APPLIED_EDGES) == 4
+    assert len(TRANSITION_EVENTS) == 25
     assert sorted(r[:4] for r in _rows(db)) == sorted(EDGES)
 
 
@@ -180,8 +189,20 @@ def test_transitions_reason_columns(db: Conn) -> None:
     assert rows[("blocked", "generating", "auto_fix")][1] == ["validation_errors"]
     for src in ("generating", "validated", "needs_review", "failed"):
         assert rows[(src, "blocked", "corrections_exhausted")][0] == ["corrections_exhausted"]
+    blocked = ["corrections_exhausted", "validation_errors", "rejected", "human_task_open",
+               "marketplace_action_required", "publish_attempts_exhausted"]  # fmt: skip
+    assert rows[("generating", "blocked", "fix_not_applied")] == (blocked, None)
+    assert rows[("generating", "failed", "fix_not_applied")] == (
+        ["generation_failed", "publish_failed", "publish_partial", "marketplace_rejected"],
+        None,
+    )
+    assert rows[("failed", "blocked", "fix_not_applied")] == (blocked, ["generation_failed"])
+    assert rows[("failed", "failed", "fix_not_applied")] == (
+        ["publish_failed", "publish_partial", "marketplace_rejected"],
+        ["generation_failed"],
+    )
     with_from = {k for k, (_, need) in rows.items() if need is not None}
-    assert len(with_from) == 8
+    assert len(with_from) == 10
     for wanted in ("edit", "revalidate"):
         for (src, to, event), (allowed, _) in rows.items():
             if event == wanted and to == "blocked":
@@ -194,6 +215,11 @@ def test_transitions_checks(db: Conn) -> None:
         "allowed_reasons) VALUES (%s, %s, %s, %s, %s)"
     )
     expect_sqlstate(db, "23514", insert, ("created", "created", "edit", "user", None))
+    # 0052: only failed -> failed may stay on its status, and only on fix_not_applied
+    expect_sqlstate(db, "23514", insert, ("failed", "failed", "edit", "user", ["publish_failed"]))
+    expect_sqlstate(
+        db, "23514", insert, ("blocked", "blocked", "fix_not_applied", "worker", ["rejected"])
+    )
     expect_sqlstate(db, "23514", insert, ("created", "blocked", "edit", "user", None))
     expect_sqlstate(db, "23514", insert, ("created", "validated", "edit", "user", ["x"]))
     expect_sqlstate(db, "23514", insert, ("created", "validated", "nope", "user", None))
@@ -239,8 +265,9 @@ def test_transitions_event_vocab_exact(db: Conn) -> None:
         "archive",
         "unarchive",
         "auto_fix",
+        "fix_not_applied",
     }
-    assert len(expected) == 31
+    assert len(expected) == 32
     assert expected == VOCABULARY
     for event in expected:
         assert f"'{event}'::text" in str(definition[0]), event
@@ -294,7 +321,7 @@ def test_last_event_vocab_matches_transitions(db: Conn) -> None:
 )
 def test_transitions_app_rw_select_only(db: Conn, statement: str) -> None:
     with as_app_rw(db):
-        assert db.execute("SELECT count(*) FROM listing_status_transitions").fetchone() == (72,)
+        assert db.execute("SELECT count(*) FROM listing_status_transitions").fetchone() == (76,)
         expect_sqlstate(db, "42501", statement)
 
 

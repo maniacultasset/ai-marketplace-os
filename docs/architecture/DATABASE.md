@@ -2945,3 +2945,41 @@ a doomed listing refuses the purge, and the account's refresh jobs go with it.
 then, in the same transaction, runs the down files in reverse: drops the FKs, restores 0047's
 account purge and 0048's tenant purge bodies byte for byte and drops the table (its policies go
 with it).
+
+## Appendix G. V2 fix — revision `0052_v2_fix_not_applied`
+
+One expand-only revision, as migrator, chained on `0050_v2_competitor_snapshots` (0051 stays
+reserved for the fee tables). It builds the worker restore that Appendix C left out.
+
+**Why.** A "Fix with Kuinn" on a `blocked` or `failed` listing moves it to `generating` at request
+(the V1 regenerate move; the fix's `request` row in `fix_events` records the status, reason and
+approval pointer first). A fix that was rejected (its safety checks failed, or its job ended
+`failed`, `dead_letter` or `cancelled` without a version) then went on to
+`failed/generation_failed`, so the seller saw "Error" for a listing the fix never changed.
+
+**Event and edges.** The event `fix_not_applied` (both event CHECKs) and four `worker` edges, none
+with `requires_current_approval` or `voids_approval`:
+
+| from | to | allowed_reasons | requires_from_reason | used by |
+|---|---|---|---|---|
+| generating | blocked | every blocked reason | - | the terminal hook |
+| generating | failed | every failed reason | - | the terminal hook |
+| failed | blocked | every blocked reason | generation_failed | the staff repair |
+| failed | failed | publish_failed, publish_partial, marketplace_rejected | generation_failed | the staff repair |
+
+`ck_listing_status_transitions_moves` gains `OR (from_status = 'failed' AND event =
+'fix_not_applied')` for the last row.
+
+**What reads it.** `generation_hooks._fail_listing`: for a `health_fix` check job whose fix drafted
+nothing and whose `request` row recorded `blocked` or `failed` with a reason, the move goes back
+to that status and reason (the job as actor) with one `listing.fix_not_applied` audit row;
+every other generate job keeps the `failed/generation_failed` move. The approval pointer is not
+restored: the request cleared it, and only a person approves. The staff CLI `listings
+restore-fix-state` applies the same rule to listings the old hook already failed (their newest
+generate job is that fix job), once.
+
+**Phases.** A1 (autocommit): one `ALTER TABLE` per table, each CHECK `DROP CONSTRAINT IF EXISTS` +
+`ADD ... NOT VALID`. A2 (autocommit): `VALIDATE CONSTRAINT`. B (one transaction): the four edges,
+`ON CONFLICT DO NOTHING`. Downgrade (local and CI only) refuses (GRD01) while a listing's last
+event is `fix_not_applied`, deletes the edges, then restores the 0022 lists and the 0004 moves
+CHECK in the same two phases.
