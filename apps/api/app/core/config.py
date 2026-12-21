@@ -378,6 +378,12 @@ class Settings(BaseSettings):
     # one; the pipeline caps it at 120 s and the worker adds its seam grace). 60 s is the budget the
     # edit had before LLM_TIMEOUT_SECONDS moved to 40.
     image_edit_timeout_seconds: int = Field(default=60, ge=1, le=120)
+    # A listing-health scan's own model budget. The engine runs a scan's 12 judges 6 at a time,
+    # caps each call at 30 s and cuts every judge still running when this budget ends (measured
+    # from the start of the judge phase, so waiting for a slot counts). Two full waves need more
+    # than 60 s; at 40 s a slow first wave leaves the second wave `no_data`. 75 s covers two waves
+    # with room for jitter. A fix job keeps LLM_TIMEOUT_SECONDS (its 3 rounds fit 300 s).
+    health_scan_timeout_seconds: int = Field(default=75, ge=1, le=120)
     llm_max_correction_attempts: int = 3
     llm_daily_budget_usd: float = Field(default=12.0, allow_inf_nan=False)
     llm_tenant_daily_budget_usd: float = Field(default=2.5, allow_inf_nan=False)

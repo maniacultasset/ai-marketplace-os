@@ -457,7 +457,7 @@ async def _evaluate(
     tags: RunTags,
     keywords: KeywordTarget | None = None,
 ) -> Outcome:
-    from app.services.pipeline_deps import SeamPortError, health_credentials
+    from app.services.pipeline_deps import SeamPortError, health_scan_credentials
     from app.workers.budget import (
         HEALTH_SCAN_RESERVATION_USD,
         BudgetRefused,
@@ -466,7 +466,7 @@ async def _evaluate(
     )
 
     try:
-        credentials = health_credentials(settings)
+        credentials = health_scan_credentials(settings)
     except SeamPortError:
         log.info("health_scan.unavailable", scan_id=str(target.scan_id), cause="credentials")
         return _settled(target, UNAVAILABLE)
