@@ -177,6 +177,27 @@ async def test_listings_search_answers_stored_and_catalog_skus() -> None:
     assert call["path"] == ITEMS and "identifiersType=SKU" in call["query"]
 
 
+async def test_listings_search_catalog_row_text() -> None:
+    """A catalog row's optional bullets and description read as Amazon attributes; a row
+    without them carries `item_name` only."""
+    app = build_fake()
+    rows = [
+        {
+            "sku": "CAT-1",
+            "item_name": "Tee",
+            "bullets": ["Cotton", "Regular fit"],
+            "description": "A tee.",
+        },
+        {"sku": "CAT-2", "item_name": "Plain"},
+    ]
+    await _control(app, spapi_catalog_listings={"rows": rows})
+    items = (await _search(app, ["CAT-1", "CAT-2"])).json()["items"]
+    full, plain = items[0]["attributes"], items[1]["attributes"]
+    assert [b["value"] for b in full["bullet_point"]] == ["Cotton", "Regular fit"]
+    assert full["product_description"][0]["value"] == "A tee."
+    assert set(plain) == {"item_name"}
+
+
 async def test_listings_search_400s() -> None:
     app = build_fake()
     assert (await _search(app, ["A"], identifiersType="ASIN")).status_code == 400

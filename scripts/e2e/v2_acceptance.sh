@@ -20,7 +20,9 @@
 #   snapshots_list           the two imported SKUs read `in_kuinn: false`, the live SKU names its
 #                            Kuinn listing
 #   scan_selected_snapshots  one scan of both imported snapshots; each report is read
-#   bring_into_kuinn         adopt the first imported snapshot: 201 `created`, the same SKU again
+#   bring_into_kuinn         adopt the first imported snapshot (its row carries bullets and a
+#                            description: adopt refuses a read without them, 422 at
+#                            `content.bullets`): 201 `created`, the same SKU again
 #                            (a new key) is 200 with the same ids, the new Kuinn listing reads back
 #   monitor_pass             MONITOR_ONCE queues the daily pass; the live listing gets one open
 #                            LISTING_NOT_BUYABLE monitor alert
@@ -409,7 +411,9 @@ print(json.dumps({
     "spapi_catalog_listings": {"rows": [
         {"sku": live, "status": "Active", "item_name": "E2E V2 Kurta Set", "price": "549.00"},
         {"sku": a, "asin": "B0V2CATA01", "status": "Active",
-         "item_name": "Navy Cotton T-shirt for Men", "price": "399.00"},
+         "item_name": "Navy Cotton T-shirt for Men", "price": "399.00",
+         "bullets": ["Soft 100% cotton, regular fit", "Machine wash cold"],
+         "description": "A navy round-neck cotton T-shirt for everyday wear."},
         {"sku": b, "asin": "B0V2CATB01", "status": "Active",
          "item_name": "Grey Cotton T-shirt for Men", "price": "449.00"},
     ]},

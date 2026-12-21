@@ -95,8 +95,11 @@ confirmed at DW1): `PUT|PATCH|GET /listings/2021-08-01/items/{sellerId}/{sku}?ma
   `FakeConfig.report_doc_base` or the request's own origin. `GET /__report_docs/{token}` answers
   400 when `x-amz-access-token` is sent, 403 past `spapi_report_expire_after n` downloads, and
   serves the merchant-listings TSV (BOM, English headers) from `spapi_catalog_listings {rows:
-  [{sku, asin, status, item_name, price}], gzip, pad_to}`. `spapi_report_body
-  gzip_bomb|corrupt_gzip|redirect|content_encoding` is a one-shot download fault.
+  [{sku, asin, status, item_name, price}], gzip, pad_to}`. The listings search reads the same
+  rows (product type `SHIRT`, `item_name`; a row's optional `bullets` list and `description`
+  become `bullet_point` and `product_description`, so an imported row can be brought into
+  Kuinn). `spapi_report_body gzip_bomb|corrupt_gzip|redirect|content_encoding` is a one-shot
+  download fault.
   `FakeConfig.enforce_quotas` gives each SP-API read op a token bucket at Amazon's published rate
   and burst (`QUOTAS`, on `FakeConfig.clock`), answering 429 when it is empty.
 - SI13 (T2): more `spapi_scenario` names. Read side: `wrong_product_type` (a GET's
@@ -1898,10 +1901,22 @@ def _search_item(state: FakeState, seller: str, sku: str) -> dict[str, Any] | No
             if price not in (None, "")
             else []
         )
+        attributes: dict[str, Any] = {
+            "item_name": [{"value": name, "marketplace_id": MARKETPLACE_ID}]
+        }
+        bullets = row.get("bullets")
+        if isinstance(bullets, list) and bullets:
+            attributes["bullet_point"] = [
+                {"value": str(b), "marketplace_id": MARKETPLACE_ID} for b in bullets
+            ]
+        if row.get("description") not in (None, ""):
+            attributes["product_description"] = [
+                {"value": str(row["description"]), "marketplace_id": MARKETPLACE_ID}
+            ]
         item = {
             "sku": sku,
             "summaries": [summary],
-            "attributes": {"item_name": [{"value": name, "marketplace_id": MARKETPLACE_ID}]},
+            "attributes": attributes,
             "issues": [],
             "offers": offers,
         }

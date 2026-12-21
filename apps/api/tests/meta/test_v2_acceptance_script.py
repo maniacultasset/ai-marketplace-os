@@ -205,6 +205,8 @@ def test_week2_legs_check_what_they_name(repo_root: Path) -> None:
     assert '"discoverable"' in imp and '"spapi_catalog_listings"' in imp
     assert imp.count('call POST "$api/listing-health/catalog-imports"') == 2  # and its replay
     assert "wait_job" in imp and "succeeded" in imp
+    # the adopted row needs text to bring in: adopt refuses a read with no bullets (422)
+    assert '"bullets": [' in imp and '"description": ' in imp
     snaps = legs["snapshots_list"]
     assert '"in_kuinn"] is False' in snaps and '"catalog_import"' in snaps
     scan = legs["scan_selected_snapshots"]
