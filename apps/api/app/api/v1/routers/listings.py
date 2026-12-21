@@ -218,7 +218,8 @@ async def listings_list(
 ) -> ListingPage:
     """List the brand's listings, filtered by status, marketplace, product or Home bucket.
     `status=validated` or `needs_review` is the review queue, oldest first; any other filter is
-    newest first."""
+    newest first. Each row's `latest_health` is its newest finished health scan (null while
+    listing health is off); sort or filter by it on the client."""
     wanted = None if status is None else ListingStatus(status).value
     tag = listing_reads.order_tag(wanted)
     after = None if page.cursor is None else decode_tagged_cursor(page.cursor, tag)
@@ -230,6 +231,7 @@ async def listings_list(
         bucket=bucket,
         after=after,
         limit=page.limit,
+        health=v2_feature_on("LISTING_HEALTH_ENABLED", principal.tenant_id, get_settings()),
     )
     key = found.next_key
     return ListingPage(
@@ -248,7 +250,8 @@ async def listings_get(
 ) -> ListingDetail:
     """One listing with its current content and latest validation. `ETag` is the current
     version id: send it as `If-Match` on the content PATCH."""
-    body, etag = await listing_reads.detail(principal, listing_id)
+    health = v2_feature_on("LISTING_HEALTH_ENABLED", principal.tenant_id, get_settings())
+    body, etag = await listing_reads.detail(principal, listing_id, health=health)
     if etag is not None:
         response.headers["ETag"] = etag
     return ListingDetail.model_validate(body)
@@ -359,6 +362,8 @@ async def listings_content_patch(
         attributes=body.attributes,
         unlock=body.unlock,
     )
+    health = v2_feature_on("LISTING_HEALTH_ENABLED", principal.tenant_id, get_settings())
+    detail["latest_health"] = await listing_reads.health_of(principal, listing_id, enabled=health)
     etag = listing_reads.etag_of(detail.get("current_version_id"))
     if etag is not None:
         response.headers["ETag"] = etag

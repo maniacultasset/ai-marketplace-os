@@ -13,7 +13,7 @@ How the list is derived (no hand-kept route table):
 Three pins keep the list honest:
 
 1. the derived set equals `GATED`, so a new gated route (or a removed gate) changes this file;
-2. every op under `/listing-health`, `/batches`, `/monitoring` or `/keywords` is in `GATED` or is a `@stub` (501 whatever
+2. every op under `/listing-health`, `/batches`, `/monitoring`, `/keywords` or `/profit` is in `GATED` or is a `@stub` (501 whatever
    the flag), so a new V2 route added with no gate fails here;
 3. a route that reads the switch without a 501 (the capability flag in the `/tenants/me` body,
    through `_out` -> `capabilities_out`) is pinned in `READS_NO_501`, never silently skipped.
@@ -55,7 +55,7 @@ from tests.support.fake_auth import FAKE_TENANT
 
 ROUTERS = Path(__file__).resolve().parents[2] / "app" / "api" / "v1" / "routers"
 SWITCH_READS = frozenset({"v2_feature_on", "xlsx_enabled", "monitoring_on"})
-V2_PREFIXES = ("/listing-health", "/batches", "/monitoring", "/keywords")
+V2_PREFIXES = ("/listing-health", "/batches", "/monitoring", "/keywords", "/profit")
 OTHER_TENANT = "7b1f2e3d-4c5b-4a6a-9f80-2b3c4d5e6f70"
 
 GATED: frozenset[str] = frozenset(
@@ -95,6 +95,12 @@ GATED: frozenset[str] = frozenset(
         "keywords_listing_apply",
         # W3C-38 category requests (v2-7 P4): CATEGORY_REQUESTS_ENABLED alone
         "catalog_category_requests_create",
+        # W3CA-29 competitors (v2-6): COMPETITORS_ENABLED and the health switch
+        "competitors_listing_get",
+        "competitors_listing_refresh",
+        # W4-P3 profit (v2-6): PROFIT_ENABLED alone (the update is still a stub)
+        "profit_calculate",
+        "profit_fee_tables_list",
     }
 )
 READS_NO_501: frozenset[str] = frozenset({"tenants_me", "tenants_me_update"})

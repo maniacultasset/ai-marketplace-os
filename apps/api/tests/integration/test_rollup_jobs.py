@@ -104,14 +104,20 @@ async def test_oldest_queued_per_queue(tenants: tuple[Conn, UUID, UUID]) -> None
     from app.workers.rollup import QueueAge, oldest_queued
 
     conn, acme, bharat = tenants
-    assert await _ro(oldest_queued, NOW) == [QueueAge("default", None), QueueAge("publish", None)]
+    assert await _ro(oldest_queued, NOW) == [
+        QueueAge("default", None),
+        QueueAge("publish", None),
+        QueueAge("scan", None),
+    ]
     job(conn, acme, "queued", queued=NOW - timedelta(seconds=600))
     job(conn, bharat, "queued", queued=NOW - timedelta(seconds=30))
     job(conn, bharat, "running", queued=NOW - timedelta(hours=2))
     job(conn, acme, "queued", queue="publish", queued=NOW - timedelta(seconds=599))
+    job(conn, bharat, "queued", queue="scan", queued=NOW - timedelta(seconds=45))
     assert await _ro(oldest_queued, NOW) == [
         QueueAge("default", 600),
         QueueAge("publish", 599),
+        QueueAge("scan", 45),
     ]
 
 

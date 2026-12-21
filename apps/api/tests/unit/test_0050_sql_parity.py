@@ -1,4 +1,4 @@
-"""0050 (V2 Week 3, v2-6 W3CA-08, 10, 11) without a database: one head, chained on 0048; the
+"""0050 (V2 Week 3, v2-6 W3CA-08, 10, 11) without a database: chained on 0048 (0051 sits on top); the
 tenant purge order is 0048's plus exactly `comparables` right after `listing_keyword_sets`, the
 account purge is 0047's plus one counted `comparables` DELETE before the job, listing and account
 deletes, and both down files restore the previous bodies byte for byte; every step has its down
@@ -49,11 +49,12 @@ def _order(text: str) -> list[str]:
     return re.findall(r"'([a-z_]+)'", array)
 
 
-def test_single_head_chained_on_0048() -> None:
+def test_chained_on_0048() -> None:
     from app.db.migrations import alembic_config
 
     script = ScriptDirectory.from_config(alembic_config())
-    # 0052_v2_fix_not_applied sits on top (`test_0052_sql_parity.py`)
+    # 0052_v2_fix_not_applied sits on top, then the Week 4 0051_v2_fee_tables
+    # (`test_0052_sql_parity.py`, `test_0051_sql_parity.py`)
     assert len(script.get_heads()) == 1
     assert REVISION in {r.revision for r in script.walk_revisions()}
     module = _module()

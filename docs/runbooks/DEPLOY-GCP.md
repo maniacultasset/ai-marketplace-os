@@ -14,6 +14,9 @@ Every subcommand describes before it creates, so a rerun is safe. It prints each
 before running it. `--dry-run` prints the commands and runs none. No secret value is printed,
 passed on a command line or written to a committed file.
 
+V2 releases, switch flips and rollbacks (the switches, the pilot list, the rollback floors and the
+hazards) follow `docs/runbooks/V2-RELEASE.md`. Read it before a prod release or a `--sha` rollback.
+
 ## Subcommands
 
 | Subcommand | What it does |
@@ -151,6 +154,8 @@ until a new one is added, and the stub build never needs it.
 
 ## Roll back a bad revision
 
+In prod, check the V2 floors and hazards first (`docs/runbooks/V2-RELEASE.md`, S6 and S10).
+
 ```bash
 gcloud run revisions list --service=aimos-api --region=asia-south1 --project=aimos-staging
 gcloud run services update-traffic aimos-api --to-revisions=<GOOD_REVISION>=100 \
@@ -281,7 +286,8 @@ that channel and never creates it:
 it to the worker, prints how to add a value, and never stops for it. `deploy` binds it to the
 worker only once it has an enabled version, so an empty secret never fails a deploy. The worker
 posts the kinds in `SLACK_KINDS` (`app/core/alerts.py`): `llm_budget`, `llm_credit` (the OpenRouter
-credit at 50/80/95 %), `llm_provider_refused` (AI paused), `queue_latency`,
+credit at 50/80/95 %), `llm_provider_refused` (AI paused), `queue_latency`, `scan_budget` (scan
+spend at 80/100 % of a scan cap), `monitor_pass_missed` (no monitor pass in 26 h),
 `token_refresh_failed` and `job_dead_lettered` (each dead letter or failed publish, deduped per
 job per day, at most 20 per job kind per 15 minutes, then one summary). To turn it on: make an
 incoming webhook in the team's Slack, add it with the `read -rsp` command `setup` prints, then

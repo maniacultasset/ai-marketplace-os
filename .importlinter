@@ -476,6 +476,38 @@ forbidden_modules =
     mkos_pipeline
 allow_indirect_imports = True
 
+# W4-P4 PROFIT-15: money is pure (exact paise and bps, no DB, web or worker, not even through
+# another module). The profit check and the fee-table service import no sqlalchemy or app.db
+# themselves; they read through the repositories, which is the sanctioned route.
+[importlinter:contract:money-is-pure]
+name = market data money is pure
+type = forbidden
+source_modules =
+    app.services.market_data.money
+forbidden_modules =
+    app.api
+    app.db
+    app.repositories
+    app.workers
+    app.adapters
+    sqlalchemy
+    psycopg
+    fastapi
+    starlette
+    alembic
+
+[importlinter:contract:profit-imports-no-db]
+name = the profit check and fee tables never import sqlalchemy or app.db directly
+type = forbidden
+source_modules =
+    app.services.market_data.profit_check
+    app.services.market_data.fee_tables
+forbidden_modules =
+    sqlalchemy
+    psycopg
+    app.db
+allow_indirect_imports = True
+
 # SI11 T5/T7 (ADR-0028): the marketplace dry run reaches Amazon only through
 # `app.workers.previewers`, whose view exposes `preview_remote` alone; it never holds a mutating
 # adapter, so a preview can never publish (invariant 1).

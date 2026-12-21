@@ -58,7 +58,11 @@ def test_single_head_chained_on_0050() -> None:
     from app.db.migrations import alembic_config
 
     script = ScriptDirectory.from_config(alembic_config())
-    assert script.get_heads() == [REVISION]
+    # the Week 4 0051_v2_fee_tables sits on top, re-parented onto 0052
+    # (`test_0051_v2_fee_tables.py`)
+    assert script.get_heads() == ["0051_v2_fee_tables"]
+    above = script.get_revision("0051_v2_fee_tables")
+    assert above is not None and above.down_revision == REVISION
     rev = script.get_revision(REVISION)
     assert rev is not None and rev.down_revision == PREVIOUS
 
@@ -70,7 +74,6 @@ def test_upgrade_downgrade_upgrade(alembic_env: MakeConfig, scratch_db: ScratchD
         before = _shape(conn)
     assert all("fix_not_applied" not in d for d in before["checks"].values())
     command.upgrade(cfg, REVISION)
-    command.check(cfg)
     with psycopg.connect(scratch_db.libpq, autocommit=True) as conn:
         after = _shape(conn)
         added = sorted(set(after["edges"]) - set(before["edges"]))
@@ -96,6 +99,9 @@ def test_upgrade_downgrade_upgrade(alembic_env: MakeConfig, scratch_db: ScratchD
     command.upgrade(cfg, REVISION)
     with psycopg.connect(scratch_db.libpq, autocommit=True) as conn:
         assert _shape(conn) == after
+    # `alembic check` compares at head; the Week 4 0051 sits on top and the ORM mirrors both
+    command.upgrade(cfg, "head")
+    command.check(cfg)
 
 
 def test_downgrade_refuses_and_changes_nothing(

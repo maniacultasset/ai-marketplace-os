@@ -38,6 +38,16 @@ FIELDS: dict[str, dict[str, Any]] = {
     # SI10: the OpenRouter key's credit (warning) and a provider refusal or low credit (error)
     "llm_credit": {"threshold_pct": 80, "spend_usd": Decimal("8.0"), "limit_usd": Decimal("10")},
     "llm_provider_refused": {"error_code": "AI_CREDIT_EXHAUSTED", "remaining_usd": Decimal("0.4")},
+    # W4-M03: the scan budget, same fields as llm_budget
+    "scan_budget": {
+        "scope": "tenant",
+        "tenant_id": TENANT,
+        "threshold_pct": 80,
+        "spend_usd": Decimal("0.400000"),
+        "limit_usd": Decimal("0.50"),
+    },
+    # W4-M04: the missed monitor pass, counts only
+    "monitor_pass_missed": {"count": 1, "total": 2, "oldest_s": 93600},
 }
 
 
@@ -231,7 +241,9 @@ async def test_alert_slack_only_for_routed_kinds(sentry: Any) -> None:
         "llm_budget",
         "llm_credit",  # V1 hardening #2
         "llm_provider_refused",
+        "monitor_pass_missed",  # W4-M04
         "queue_latency",
+        "scan_budget",  # W4-M03
         "token_refresh_failed",
     ]
 

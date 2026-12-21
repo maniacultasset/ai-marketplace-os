@@ -107,3 +107,24 @@ def test_listing_health_pure_contract_present(repo_root: Path) -> None:
         "app.workers",
         "mkos_pipeline",
     } <= set(pure["forbidden_modules"].split())
+
+
+def test_profit_import_contracts_present(repo_root: Path) -> None:
+    """W4-P4 PROFIT-15: money imports no DB, web or worker module, even indirectly; the profit
+    check and the fee-table service import no sqlalchemy or app.db directly."""
+    parser = configparser.ConfigParser()
+    parser.read(repo_root / ".importlinter", encoding="utf-8")
+    money = parser["importlinter:contract:money-is-pure"]
+    assert money["type"] == "forbidden"
+    assert money["source_modules"].split() == ["app.services.market_data.money"]
+    assert {"app.db", "app.repositories", "sqlalchemy", "psycopg", "app.api"} <= set(
+        money["forbidden_modules"].split()
+    )
+    assert "allow_indirect_imports" not in money
+    profit = parser["importlinter:contract:profit-imports-no-db"]
+    assert profit["type"] == "forbidden"
+    assert set(profit["source_modules"].split()) == {
+        "app.services.market_data.profit_check",
+        "app.services.market_data.fee_tables",
+    }
+    assert {"sqlalchemy", "app.db"} <= set(profit["forbidden_modules"].split())

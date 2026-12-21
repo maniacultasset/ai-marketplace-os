@@ -118,7 +118,7 @@ from app.core.alerts import (
     day_window,
     floor_window,
 )
-from app.core.config import get_settings
+from app.core.config import Settings, get_settings
 from app.core.flags import enabled_marketplaces
 from app.core.logging import get_logger
 from app.core.model_prices import is_usable_openai_key
@@ -969,6 +969,21 @@ BUDGET_THRESHOLDS: Final = (80, 100)
 SLOT_WINDOW: Final = timedelta(minutes=30)
 SUMMARY_LOOKBACK: Final = timedelta(hours=25)
 CAP_PREFIX: Final = "alert:job_dead_lettered:cap:"
+# W4-M04 (Q33): an account monitoring is on for, with no real pass in this long, is a missed pass.
+# The pass runs once a day (21:00 UTC), so this leaves 2 h for a slow or retried pass.
+MONITOR_PASS_MISSED_AFTER: Final = timedelta(hours=26)
+# The daily `schedule_monitor_pass` run: its cron is "0 21 * * *" (`PERIODIC` below; a test pins
+# the two equal). A pass queued up to `MONITOR_RUN_GRACE` before that time counts as the run's.
+MONITOR_PASS_HOUR_UTC: Final = 21
+MONITOR_PASS_EVERY: Final = timedelta(days=1)
+MONITOR_RUN_GRACE: Final = timedelta(minutes=10)
+
+
+def latest_monitor_run(current: datetime) -> datetime:
+    """W4-A1: the time of the most recent daily monitor run at or before `current` (21:00 UTC)."""
+    at = current.astimezone(UTC)
+    run = at.replace(hour=MONITOR_PASS_HOUR_UTC, minute=0, second=0, microsecond=0)
+    return run if run <= at else run - MONITOR_PASS_EVERY
 
 
 async def check_alerts(now: datetime | None = None) -> dict[str, int]:
@@ -976,8 +991,10 @@ async def check_alerts(now: datetime | None = None) -> dict[str, int]:
     terminal jobs in 15 min and a failed share of 25 % or more), the LLM spend of today per tenant
     and in total (spend plus live reservations, as the kill switch counts) against 80 % and 100 %
     of its daily budget (a tenant's own `llm_daily_budget_usd`, else the default), the oldest
-    queued job per queue (10 minutes or more), and one summary per closed over-cap dead-letter
-    window. Each condition is deduped by its window; one failing emit never stops the others.
+    queued job per queue (10 minutes or more), one summary per closed over-cap dead-letter
+    window, (W4-M03) the scan spend against the scan caps (`_check_scan_budgets`) and (W4-M04)
+    the accounts whose monitor pass is missed (`_check_monitor_passes`). Each
+    condition is deduped by its window; one failing emit never stops the others.
     Returns the events sent per kind."""
     current = now or datetime.now(UTC)
     async with rollup.rollup_session() as session:
@@ -1056,8 +1073,118 @@ async def check_alerts(now: datetime | None = None) -> dict[str, int]:
             count=n - DEAD_LETTER_CAP,
             total=n,
         )
+    await _check_scan_budgets(current, settings, today, emit)
+    await _check_monitor_passes(current, settings, today, emit)
     log.info("periodic.alerts_checked", **sent)
     return sent
+
+
+async def _check_scan_budgets(
+    current: datetime,
+    settings: Settings,
+    today: datetime,
+    emit: Callable[..., Awaitable[None]],
+) -> None:
+    """W4-M03: the scan spend of today per tenant and in total (spend plus live scan
+    reservations, as the scan budget counts) against 80 % and 100 % (`BUDGET_THRESHOLDS`) of the
+    tenant's scan cap (`HEALTH_SCAN_TENANT_DAILY_BUDGET_USD`, or its own lower cap override) and
+    of `HEALTH_SCAN_DAILY_BUDGET_USD`, deduped per day. Its own read, so a failure here is logged and never stops
+    the checks above or the heartbeat line."""
+    try:
+        async with rollup.rollup_session() as session:
+            scans = await rollup.scan_spend_today(
+                session, current, tenant_cap=settings.health_scan_tenant_daily_budget_usd
+            )
+    except Exception as exc:
+        log.error("alert.check_failed", kind="scan_budget", error_class=type(exc).__name__)
+        return
+    rows: list[tuple[str, UUID | None, Decimal, Decimal, Decimal]] = [
+        ("tenant", tenant, b.spent, b.used, b.cap) for tenant, b in sorted(scans.budgets.items())
+    ]
+    rows.append(
+        (
+            "global",
+            None,
+            scans.global_spent,
+            scans.global_used,
+            Decimal(str(settings.health_scan_daily_budget_usd)),
+        )
+    )
+    for scope, tenant, usd, used, limit in rows:
+        for pct in BUDGET_THRESHOLDS:
+            if limit <= 0 or used < limit * pct / 100:
+                continue
+            ids: dict[str, Any] = {} if tenant is None else {"tenant_id": tenant}
+            await emit(
+                "scan_budget",
+                key=f"{scope}:{tenant or 'all'}:{pct}",
+                window_start=today,
+                scope=scope,
+                threshold_pct=pct,
+                spend_usd=usd,
+                limit_usd=limit,
+                **ids,
+            )
+
+
+async def _check_monitor_passes(
+    current: datetime,
+    settings: Settings,
+    today: datetime,
+    emit: Callable[..., Awaitable[None]],
+) -> None:
+    """W4-M04: one `monitor_pass_missed` a day while any account monitoring is on for (the
+    `schedule_monitor_pass` targets, `monitoring_on`) has had no real pass for
+    `MONITOR_PASS_MISSED_AFTER`: counted from its last real pass, or from its first queued pass
+    when none has succeeded yet. An account with no pass queued yet is waiting for its first
+    daily run and is not counted. While the scheduler is alive (some pass was queued within the
+    window), an account the latest 21:00 UTC run did not queue has not missed a pass yet (it was
+    out of monitoring, for example switched off), and its newest pass gets the same 2 h slack
+    (`MONITOR_PASS_MISSED_AFTER - MONITOR_PASS_EVERY`) as a daily pass, so an account coming back
+    after a pause is not alerted before its first pass could finish. When no pass was queued
+    anywhere within the window, every account is counted as before (a stopped scheduler). One
+    event for all accounts (`count` missed of `total` watched, `oldest_s` the longest gap), so a
+    stopped scheduler is one alert, not one per account. With monitoring off everywhere it reads
+    nothing. Its own read, so a failure here is logged and never stops the other checks or the
+    heartbeat line."""
+    from app.repositories.listing_health import monitor_targets
+    from app.services.monitoring.gate import monitoring_on, monitoring_possible
+
+    if not monitoring_possible(settings):
+        return
+    try:
+        async with rollup.rollup_session() as session:
+            targets = await monitor_targets(session, enabled_marketplaces(settings))
+            seen = await rollup.monitor_passes(session) if targets else {}
+    except Exception as exc:
+        log.error("alert.check_failed", kind="monitor_pass_missed", error_class=type(exc).__name__)
+        return
+    watched = [target for target in targets if monitoring_on(target[0], settings)]
+    newest = max((passes.last_queued for passes in seen.values()), default=None)
+    scheduler_alive = newest is not None and current - newest < MONITOR_PASS_MISSED_AFTER
+    run_from = latest_monitor_run(current) - MONITOR_RUN_GRACE
+    slack = MONITOR_PASS_MISSED_AFTER - MONITOR_PASS_EVERY
+    gaps: list[timedelta] = []
+    for target in watched:
+        passes = seen.get(target)
+        if passes is None:
+            continue
+        if scheduler_alive and (
+            passes.last_queued < run_from or current - passes.last_queued < slack
+        ):
+            continue  # not queued by the latest run, or its newest pass is still within the slack
+        gap = current - (passes.last_ok or passes.first_queued)
+        if gap >= MONITOR_PASS_MISSED_AFTER:
+            gaps.append(gap)
+    if gaps:
+        await emit(
+            "monitor_pass_missed",
+            key="all",
+            window_start=today,
+            count=len(gaps),
+            total=len(watched),
+            oldest_s=int(max(gaps).total_seconds()),
+        )
 
 
 async def _retention(context: procrastinate.JobContext, timestamp: int) -> None:

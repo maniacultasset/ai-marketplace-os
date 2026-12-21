@@ -1,21 +1,24 @@
-"""v2-6 T18 (0047, 0050): the thin keyword-set and comparable-set repositories, without a
-database. Every read and delete names the tenant; the writes refuse another tenant's unit of work
+"""v2-6 T18 (0047, 0050, 0051): the thin keyword-set, comparable-set and fee-table repositories,
+without a database. Every read and delete names the tenant; the writes refuse another tenant's unit of work
 (and a keyword set with no version); nothing issues an UPDATE; a comparable add prunes the listing
-to the newest 10 in the same session; the unit of work carries both."""
+to the newest 10 in the same session; a fee-table save is one statement fenced on the expected
+version; the unit of work carries all three."""
 
 from __future__ import annotations
 
+import re
 from datetime import UTC, datetime
 from typing import Any
 from uuid import UUID, uuid4
 
 import pytest
 from app.db.guard import TENANT_INFO_KEY, CrossTenantQueryError
-from app.db.models.market import Comparable, ListingKeywordSet
+from app.db.models.market import Comparable, FeeTable, ListingKeywordSet
 from app.repositories import market
 from app.repositories.market import (
     KEEP_COMPARABLE_SETS,
     ComparableRepository,
+    FeeTableRepository,
     ListingKeywordSetRepository,
 )
 from app.repositories.uow import repositories_on
@@ -133,9 +136,11 @@ def test_unit_of_work_carries_the_keyword_sets() -> None:
 def test_model_is_the_repositorys_model() -> None:
     assert ListingKeywordSetRepository.model is ListingKeywordSet
     assert ComparableRepository.model is Comparable
+    assert FeeTableRepository.model is FeeTable
     assert set(market.__all__) == {
         "KEEP_COMPARABLE_SETS",
         "ComparableRepository",
+        "FeeTableRepository",
         "ListingKeywordSetRepository",
     }
 
@@ -238,3 +243,139 @@ def test_unit_of_work_carries_the_comparables() -> None:
     uow = repositories_on(_Session(), TENANT)  # type: ignore[arg-type]
     assert isinstance(uow.comparables, ComparableRepository)
     assert uow.comparables.tenant_id == TENANT
+
+
+# ---- fee tables (0051, PROFIT-07) ----
+
+# opaque rules: the repository stores what the service gives it and never reads a value
+RULES: dict[str, Any] = {"shape": "opaque"}
+MEMBER = UUID("33333333-3333-3333-3333-333333333333")
+
+
+class _Rows:
+    def one_or_none(self) -> None:
+        return None
+
+    def __iter__(self) -> Any:
+        return iter(())
+
+
+class _RowResult(_Result):
+    def scalars(self) -> Any:
+        return _Rows()
+
+
+class _FeeSession(_Session):
+    async def execute(self, stmt: Any, **_kw: Any) -> _RowResult:
+        self.executed.append(stmt)
+        return _RowResult()
+
+
+def _fees(session: _Session) -> FeeTableRepository:
+    return FeeTableRepository(session, TENANT)  # type: ignore[arg-type]
+
+
+def _save(**overrides: Any) -> dict[str, Any]:
+    return {
+        "fee_table_id": uuid4(),
+        "marketplace": "amazon",
+        "category": "kurta",
+        "rules": RULES,
+        "expected_version": 0,
+        "updated_by": MEMBER,
+        **overrides,
+    }
+
+
+@pytest.mark.parametrize(
+    ("method", "args"), [("get", (uuid4(),)), ("for_pair", ("amazon", "kurta")),
+                         ("list_for_tenant", ())],
+)  # fmt: skip
+async def test_every_fee_table_read_names_the_tenant(method: str, args: tuple[Any, ...]) -> None:
+    session = _FeeSession()
+    await getattr(_fees(session), method)(*args)
+    text, params = _sql(session.executed[-1])
+    assert "fee_tables.tenant_id = " in text
+    assert TENANT in params.values()
+
+
+async def test_list_is_ordered_by_pair() -> None:
+    session = _FeeSession()
+    assert await _fees(session).list_for_tenant() == []
+    text, _ = _sql(session.executed[-1])
+    assert "ORDER BY fee_tables.marketplace, fee_tables.category" in text
+
+
+async def test_first_save_is_an_insert_at_version_one_that_does_nothing_on_conflict() -> None:
+    session = _FeeSession()
+    values = _save()
+    assert await _fees(session).upsert(**values) is None
+    (stmt,) = session.executed
+    text, params = _sql(stmt)
+    assert text.startswith("INSERT INTO fee_tables ")
+    assert "ON CONFLICT DO NOTHING RETURNING" in text
+    assert "UPDATE" not in text
+    assert params["version"] == 1 and params["tenant_id"] == TENANT
+    assert params["id"] == values["fee_table_id"] and params["updated_by"] == MEMBER
+    assert params["rules"] == RULES
+
+
+async def test_a_later_save_updates_only_where_the_version_is_still_expected() -> None:
+    session = _FeeSession()
+    values = _save(expected_version=3)
+    assert await _fees(session).upsert(**values) is None
+    (stmt,) = session.executed
+    text, params = _sql(stmt)
+    assert text.startswith("UPDATE fee_tables SET ")
+    assert "WHERE fee_tables.tenant_id = " in text and "fee_tables.version = " in text
+    assert "RETURNING" in text
+    assert TENANT in params.values() and values["fee_table_id"] in params.values()
+    # the fence is the expected version; the new one is one more
+    assert params["version_1"] == 3 and params["version"] == 4
+    set_clause = text[text.index(" SET ") + 5 : text.index(" WHERE ")]
+    assert set(re.findall(r"(\w+)=", set_clause.replace(" ", ""))) == {
+        "rules", "version", "updated_by", "updated_at",
+    }  # fmt: skip
+
+
+@pytest.mark.parametrize(
+    ("override", "match"),
+    [
+        ({"expected_version": -1}, "expected_version"),
+        ({"expected_version": True}, "expected_version"),
+        ({"expected_version": 1.0}, "expected_version"),
+        ({"marketplace": "amazon_in"}, "marketplace"),
+        ({"category": ""}, "category"),
+        ({"rules": []}, "rules"),
+        ({"fee_table_id": "x"}, "UUID"),
+        ({"updated_by": None}, "UUID"),
+    ],
+)
+async def test_save_refuses_bad_input_before_any_statement(
+    override: dict[str, Any], match: str
+) -> None:
+    session = _FeeSession()
+    with pytest.raises(ValueError, match=match):
+        await _fees(session).upsert(**_save(**override))
+    assert session.executed == []
+
+
+async def test_save_refuses_another_tenants_unit_of_work() -> None:
+    session = _FeeSession(OTHER)
+    with pytest.raises(CrossTenantQueryError):
+        await _fees(session).upsert(**_save())
+    assert session.executed == []
+
+
+async def test_no_fee_table_update_one_or_delete() -> None:
+    session = _FeeSession()
+    with pytest.raises(TypeError, match="upsert"):
+        await _fees(session).update_one(uuid4(), version=2)
+    assert session.executed == []
+    assert not hasattr(FeeTableRepository, "delete")
+
+
+def test_unit_of_work_carries_the_fee_tables() -> None:
+    uow = repositories_on(_Session(), TENANT)  # type: ignore[arg-type]
+    assert isinstance(uow.fee_tables, FeeTableRepository)
+    assert uow.fee_tables.tenant_id == TENANT

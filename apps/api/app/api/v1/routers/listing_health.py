@@ -120,6 +120,13 @@ CurrentPrincipal = Annotated[Principal, Depends(get_current_principal)]
 FLAG: Final = "LISTING_HEALTH_ENABLED"
 CATALOG_FLAG: Final = "CATALOG_IMPORT_ENABLED"
 ADOPT_FLAG: Final = "LISTING_HEALTH_ADOPT_ENABLED"
+# Smaller body caps for the two list posts (413 before parsing). Each sits well above the largest
+# body the service accepts: 200 scan targets are about 12 KB; 200 fix items with 50 keys of 120
+# characters each are about 1.25 MB.
+SCANS_PATH: Final = "/listing-health/scans"
+SCANS_MAX_BODY_BYTES: Final = 262_144
+FIXES_PATH: Final = "/listing-health/fixes"
+FIXES_MAX_BODY_BYTES: Final = 2_097_152
 
 
 def _gate(principal: Principal, op_id: str) -> None:

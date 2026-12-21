@@ -1,11 +1,13 @@
-"""The v2-6 market-data tables of revisions 0047_v2_market_data and 0050_v2_competitor_snapshots
-(v2-6 PLAN D9; CODE-PLAN T15; DATABASE.md Appendices D and F).
+"""The v2-6 market-data tables of revisions 0047_v2_market_data, 0050_v2_competitor_snapshots and
+0051_v2_fee_tables (v2-6 PLAN D9; CODE-PLAN T15, T16; DATABASE.md Appendices D, F and H).
 
 Tenant: `listing_keyword_sets` (the trusted keyword clusters of one scan; SELECT and INSERT only,
 append-only by the 0042/07 guard) and `comparables` (one stored competitor refresh of a listing;
-SELECT, INSERT and DELETE for the keep-10 prune, never UPDATE). Columns, defaults, keys and
-indexes mirror the revisions under the same names; the CHECK constraints, grants, triggers and
-RLS policies live only in `alembic/sql/0047/` and `alembic/sql/0050/`."""
+SELECT, INSERT and DELETE for the keep-10 prune, never UPDATE) and `fee_tables` (a brand's own
+fee table per marketplace and category; SELECT, INSERT and UPDATE of the rules, version, who and
+when, never DELETE). Columns, defaults, keys and indexes mirror the revisions under the same
+names; the CHECK constraints, grants, triggers and RLS policies live only in `alembic/sql/0047/`,
+`alembic/sql/0050/` and `alembic/sql/0051/`."""
 
 from __future__ import annotations
 
@@ -18,6 +20,7 @@ from sqlalchemy import (
     DateTime,
     ForeignKeyConstraint,
     Index,
+    Integer,
     PrimaryKeyConstraint,
     Text,
     UniqueConstraint,
@@ -30,7 +33,15 @@ from sqlalchemy.sql.elements import conv
 
 from app.db.base import Base
 from app.db.models._tenant import TenantScoped
-from app.db.models.tenancy import anchor, created_at_column, id_column, tenant_fk, to_row
+from app.db.models.tenancy import (
+    anchor,
+    created_at_column,
+    id_column,
+    tenant_fk,
+    to_membership,
+    to_row,
+    updated_at_column,
+)
 
 EMPTY_LIST = text("'[]'::jsonb")
 EMPTY_TEXT_ARRAY = text("'{}'::text[]")
@@ -121,4 +132,31 @@ class Comparable(TenantScoped, Base):
     cannot_measure: Mapped[list[str]] = mapped_column(ARRAY(Text), server_default=EMPTY_TEXT_ARRAY)
     partial: Mapped[bool] = mapped_column(Boolean, server_default=text("false"))
     fetched_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    created_at: Mapped[datetime] = created_at_column()
+
+
+class FeeTable(TenantScoped, Base):
+    """A brand's own fee table for one marketplace and category (Q37: tenant-owned, nothing
+    seeded; a missing pair reads `not_set`). `id` has no server default: the service derives it
+    (uuid5). `rules` is opaque here (the API's `FeeRules` checks it) and never granted to the read
+    roles. `version` starts at 1 and goes up by one per saved change."""
+
+    __tablename__ = "fee_tables"
+    __table_args__ = (
+        PrimaryKeyConstraint("id", name=conv("pk_fee_tables")),
+        anchor("fee_tables"),
+        UniqueConstraint("tenant_id", "marketplace", "category", name=conv("uq_fee_tables_pair")),
+        tenant_fk("fee_tables"),
+        to_membership("fee_tables", "updated_by"),
+        Index(conv("ix_fee_tables_updated_by"), "tenant_id", "updated_by"),
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(Uuid)
+    tenant_id: Mapped[uuid.UUID] = mapped_column(Uuid)
+    marketplace: Mapped[str] = mapped_column(Text)
+    category: Mapped[str] = mapped_column(Text)
+    rules: Mapped[dict[str, Any]] = mapped_column(JSONB)
+    version: Mapped[int] = mapped_column(Integer)
+    updated_by: Mapped[uuid.UUID] = mapped_column(Uuid)
+    updated_at: Mapped[datetime] = updated_at_column()
     created_at: Mapped[datetime] = created_at_column()

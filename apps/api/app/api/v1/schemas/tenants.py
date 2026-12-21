@@ -170,6 +170,14 @@ class TenantCapabilitiesOut(WireModel):
             "`listing_health_enabled`; false: hide the feature."
         ),
     )
+    profit_enabled: bool = Field(
+        default=False,
+        description=(
+            "`PROFIT_ENABLED` (V2, v2-6): the profit calculator and the fee tables are on for this "
+            "tenant. Alone: it does not need `listing_health_enabled`. The same `off|pilot|on` "
+            "rule as `listing_health_enabled`; false: hide the feature."
+        ),
+    )
 
 
 class TenantOut(WireModel):

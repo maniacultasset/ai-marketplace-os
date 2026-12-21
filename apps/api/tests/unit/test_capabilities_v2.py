@@ -93,6 +93,43 @@ NEEDS_LISTING_HEALTH = (
     "LISTING_HEALTH_FIXES_ENABLED",
     "COMPETITORS_ENABLED",  # W3CA-15: v2-6, the same family as keywords
 )
+# The capabilities that stand alone: on with Listing Health off (Q46 for profit).
+ALONE = (
+    "NEW_CATEGORIES_ENABLED",
+    "CATEGORY_REQUESTS_ENABLED",
+    "AI_SPEND_VIEW_ENABLED",
+    "PROFIT_ENABLED",  # W4-P1 (Q46)
+)
+
+
+def test_every_switch_is_in_one_family() -> None:
+    assert set(NEEDS_LISTING_HEALTH) | set(ALONE) | {"LISTING_HEALTH_ENABLED"} == set(V2_SWITCHES)
+    assert not set(NEEDS_LISTING_HEALTH) & set(ALONE)
+
+
+@pytest.mark.parametrize("switch", ALONE)
+@pytest.mark.parametrize("listing_health", ["off", "pilot", "on"])
+@pytest.mark.parametrize(
+    ("own", "pilot_on", "other_on"),
+    [("off", False, False), ("pilot", True, False), ("on", True, True)],
+)
+def test_alone_capability_ignores_listing_health(
+    env: pytest.MonkeyPatch,
+    switch: str,
+    listing_health: str,
+    own: str,
+    pilot_on: bool,
+    other_on: bool,
+) -> None:
+    # Guard-must-fail: AND profit with Listing Health and the `off`/`pilot` health rows go red.
+    _set(
+        env,
+        LISTING_HEALTH_ENABLED=listing_health,
+        **{switch: own},
+        V2_PILOT_TENANT_IDS=str(TENANT_A),
+    )
+    assert capabilities_out(TENANT_A, fix_engine=True).model_dump()[switch.lower()] is pilot_on
+    assert capabilities_out(TENANT_B, fix_engine=True).model_dump()[switch.lower()] is other_on
 
 
 @pytest.mark.parametrize("switch", V2_SWITCHES)

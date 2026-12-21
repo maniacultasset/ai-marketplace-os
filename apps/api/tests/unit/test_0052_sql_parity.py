@@ -33,7 +33,10 @@ def test_single_head_chained_on_0050() -> None:
     from app.db.migrations import alembic_config
 
     script = ScriptDirectory.from_config(alembic_config())
-    assert script.get_heads() == [REVISION]
+    # the Week 4 0051_v2_fee_tables sits on top, re-parented onto 0052 (`test_0051_sql_parity.py`)
+    assert script.get_heads() == ["0051_v2_fee_tables"]
+    above = script.get_revision("0051_v2_fee_tables")
+    assert above is not None and above.down_revision == REVISION
     assert _module().down_revision == "0050_v2_competitor_snapshots"
 
 

@@ -7,6 +7,7 @@ from uuid import UUID
 
 from mkos_schemas.base import AttrKey, Slug, StrictModel, WireModel
 from mkos_schemas.enums import ListingStatus, Marketplace, MarketplaceState
+from mkos_schemas.health import HealthConfidence, OverallBand
 from mkos_schemas.listing import AttributeValue, CanonicalListing, ListingContent, ListingKeywords
 from mkos_schemas.validation import ValidationSummary
 from pydantic import AwareDatetime, Field, model_validator
@@ -14,12 +15,29 @@ from pydantic_core import PydanticCustomError
 
 from app.api.pagination import Page
 from app.api.v1.schemas.batches import Instructions
+from app.api.v1.schemas.listing_health import Score
 from app.api.v1.schemas.resolution import RemoteCheckOut
 from app.core.text import CONTROL_CHAR_MESSAGE, has_control_char
 from app.services.listing_display import DisplayState
 from app.services.sections import LOCK_PATTERN, MAX_LOCKS, Section
 
 LockPath = Annotated[str, Field(pattern=LOCK_PATTERN, max_length=80)]
+
+
+class ListingHealthOut(WireModel):
+    """A listing's newest finished health scan, in the terms of `HealthScanSummaryOut`."""
+
+    scan_id: UUID
+    score: Score = Field(description="The scan's Content Quality score (T S A K only).")
+    band: OverallBand | None = Field(
+        default=None,
+        description=(
+            "The scan's `overall` band: the worse of Content Quality and compliance, or "
+            "`insufficient_data` when the scan had too little data to rate."
+        ),
+    )
+    confidence: HealthConfidence | None = None
+    finished_at: AwareDatetime
 
 
 class ListingOut(WireModel):
@@ -63,6 +81,16 @@ class ListingOut(WireModel):
         description=(
             "SI11: the marketplace's dry-run check of a version before approval (Amazon "
             "VALIDATION_PREVIEW): pending, clean, issues or failed. Null when none ran."
+        ),
+    )
+    latest_health: ListingHealthOut | None = Field(
+        default=None,
+        description=(
+            "The newest finished health scan of this listing (a scan of a draft version or of "
+            "its marketplace snapshot, whatever its status). Null while listing health is off "
+            "for the brand, when the listing has no finished scan, or when that newest scan has "
+            "no score (a failed or unavailable scan, or one with too little data to rate): an "
+            "older scan never stands in. Filled on the list, the detail and the content edit."
         ),
     )
     status_changed_at: AwareDatetime

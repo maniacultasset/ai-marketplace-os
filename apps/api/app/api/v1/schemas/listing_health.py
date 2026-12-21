@@ -31,12 +31,24 @@ from mkos_schemas.health import (
     KeywordIntel,
     OverallBand,
 )
-from pydantic import AwareDatetime, Field, model_validator
+from pydantic import AwareDatetime, Field, field_validator, model_validator
 from pydantic.json_schema import SkipJsonSchema
 
 from app.api.pagination import Page
 
 MAX_FIX_ISSUES: Final = 50
+# The most scan targets or fix items one body may carry. Well above the 200 business cap, so
+# 201..1000 still get the service's own code; more is refused before any item is read. Checked in
+# a validator, not in `Field`, so the published contract stays as it is.
+MAX_BODY_ITEMS: Final = 1000
+
+
+def _at_most_body_items(value: object) -> object:
+    """Refuse a list longer than MAX_BODY_ITEMS before its items are parsed (a 422)."""
+    if isinstance(value, list) and len(value) > MAX_BODY_ITEMS:
+        raise ValueError(f"List should have at most {MAX_BODY_ITEMS} items")
+    return value
+
 
 HealthScanStatus = Literal["queued", "running", "succeeded", "unavailable", "failed"]
 HealthScanReason = Literal["creation_gate", "manual", "bulk", "monitor", "fix_verify"]
@@ -77,6 +89,8 @@ class HealthScanCreateIn(StrictModel):
     its own code (v2-3 B10)."""
 
     targets: Annotated[list[HealthScanTarget], Field(min_length=1)]
+
+    _targets_bound = field_validator("targets", mode="before")(_at_most_body_items)
 
     @model_validator(mode="after")
     def _unique(self) -> HealthScanCreateIn:
@@ -287,6 +301,8 @@ class HealthFixBatchIn(StrictModel):
     with 422 `BATCH_TOO_LARGE` (the v2-3 B10 rule)."""
 
     items: Annotated[list[HealthFixBatchItem], Field(min_length=1)]
+
+    _items_bound = field_validator("items", mode="before")(_at_most_body_items)
 
     @model_validator(mode="after")
     def _unique(self) -> HealthFixBatchIn:

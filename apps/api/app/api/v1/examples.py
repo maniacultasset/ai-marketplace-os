@@ -474,6 +474,29 @@ def _page(data: list[Any], limit: int = 50) -> dict[str, Any]:
     return {"data": data, "page": {"next_cursor": None, "has_more": False, "limit": limit}}
 
 
+# W4-P1: a brand's fee tables. The rules below only show the shape (1 bps, 1 paise): they are not
+# a real fee or rate, and Kuinn seeds none.
+_FEE_TABLE_NOT_SET: Final = {
+    "id": "0b1c2d3e-0000-4000-8000-000000000a01",
+    "marketplace": "amazon",
+    "category": "ethnic_wear_kurta_sets",
+    "source": "not_set",
+    "version": 0,
+    "etag": "0b1c2d3e-0000-4000-8000-000000000a02",
+    "rules": None,
+}
+_FEE_TABLE_SET: Final = {
+    **_FEE_TABLE_NOT_SET,
+    "source": "seller",
+    "version": 1,
+    "etag": "0b1c2d3e-0000-4000-8000-000000000a03",
+    "rules": {
+        "referral": [{"up_to_paise": 100, "bps": 1}, {"up_to_paise": None, "bps": 1}],
+        "closing": [{"up_to_paise": None, "paise": 1}],
+        "fixed_paise": 1,
+        "gst_on_fees_bps": 1,
+    },
+}
 _JOB_ACCEPTED: Final = {
     "job_id": JOB,
     "listing_id": None,
@@ -1448,6 +1471,13 @@ SUCCESS_EXAMPLES: Final[Mapping[str, Any]] = MappingProxyType(
                     "approved_version_id": VERSION,
                     "live_url": "https://www.amazon.in/dp/B0EXAMPLE1",
                     "external_id": "B0EXAMPLE1",
+                    "latest_health": {
+                        "scan_id": SCAN,
+                        "score": "74.50",
+                        "band": "needs_work",
+                        "confidence": "high",
+                        "finished_at": T1,
+                    },
                 },
             ]
         ),
@@ -2400,5 +2430,60 @@ SUCCESS_EXAMPLES: Final[Mapping[str, Any]] = MappingProxyType(
             "created_at": "2026-12-14T10:00:00Z",
             "updated_at": "2026-12-14T10:00:00Z",
         },
+        # W3CA-29 (v2-6): a listing's latest comparable set (example prices, as Amazon gives them)
+        "competitors_listing_get": {
+            "listing_id": "5b2d7c1e-3f4a-4b6c-8d9e-0a1b2c3d4e5f",
+            "comparables": {
+                "id": "9c8b7a6d-5e4f-4a3b-9c2d-1e0f9a8b7c6d",
+                "fetched_at": "2026-12-18T09:30:00Z",
+                "anchor_asin": "B0OWNKURTA",
+                "query": ["cotton kurta"],
+                "own": {
+                    "asin": "B0OWNKURTA",
+                    "title": "Acme cotton kurta",
+                    "brand": "Acme",
+                    "product_type": "KURTA",
+                    "price": {"amount": "899.00", "currency": "INR"},
+                    "attributes": [],
+                    "cannot_measure": [],
+                },
+                "items": [
+                    {
+                        "asin": "B0KURTA001",
+                        "title": "Printed cotton kurta",
+                        "brand": "Other Brand",
+                        "product_type": "KURTA",
+                        "sales_rank": 120,
+                        "price": {"amount": "799.00", "currency": "INR"},
+                        "attributes": [],
+                        "cannot_measure": [],
+                    },
+                    {
+                        "asin": "B0KURTA002",
+                        "title": "Straight cotton kurta",
+                        "product_type": "KURTA",
+                        "sales_rank": 340,
+                        "price": {"amount": "999.00", "currency": "INR"},
+                        "attributes": [],
+                        "cannot_measure": [],
+                    },
+                ],
+                "pricing": "ok",
+                "partial": False,
+                "price_position": {
+                    "min": {"amount": "799.00", "currency": "INR"},
+                    "median": {"amount": "799.00", "currency": "INR"},
+                    "max": {"amount": "999.00", "currency": "INR"},
+                    "own": "within",
+                },
+                "cannot_measure": ["reviews", "ratings"],
+            },
+            "cannot_measure": [],
+        },
+        "competitors_listing_refresh": _JOB_ACCEPTED,
+        # W4-P1 (v2-6 profit, provisional): no fee table entered, so every fee reads unknown
+        "profit_calculate": {"fee_source": "none", "reasons": [], "warnings": ["fees_not_set"]},
+        "profit_fee_tables_list": {"data": [_FEE_TABLE_NOT_SET]},
+        "profit_fee_tables_update": _FEE_TABLE_SET,
     }
 )

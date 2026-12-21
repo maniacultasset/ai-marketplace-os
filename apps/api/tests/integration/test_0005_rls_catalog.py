@@ -78,6 +78,9 @@ POLICIES: dict[str, frozenset[str]] = {
     # 0050 (V2 Week 3): the plain template on the comparable sets (the read roles' column grant
     # leaves out the items, the own item, the query and the pricing state)
     "comparables": TEMPLATE,
+    # 0051 (V2 Week 4): the plain template on the fee tables (the read roles' column grant leaves
+    # out the rules)
+    "fee_tables": TEMPLATE,
 }
 MFA_TABLES = frozenset(
     {"user_mfa_factors", "user_recovery_codes", "mfa_challenges", "user_password_history"}

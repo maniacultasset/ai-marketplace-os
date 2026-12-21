@@ -215,6 +215,10 @@ IMPLEMENTED: frozenset[str] = frozenset(
         "listing_health_snapshots_list",  # v2-1 Week 2
         "analytics_ai_spend",  # W3 SPEND-06
         "catalog_category_requests_create",  # W3C-38
+        "competitors_listing_get",  # W3CA-29
+        "competitors_listing_refresh",  # W3CA-29
+        "profit_calculate",  # W4-P3 (tier A)
+        "profit_fee_tables_list",  # W4-P3 (tier A)
     }
 )
 

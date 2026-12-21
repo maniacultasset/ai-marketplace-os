@@ -12,22 +12,37 @@ V2-W2-0047 2.3), thin on purpose: only the calls the keywords and competitor ste
   the newest `keep`, never the newest one). app_rw holds INSERT and DELETE, never UPDATE
   (0050/01): `update_one` is refused.
 
+- `FeeTableRepository` (PROFIT-07, 0051): `get`, `for_pair` (one marketplace and category),
+  `list_for_tenant` (every stored table of the tenant; a pair with no row is `not_set`, which the
+  service fills in), and `upsert(expected_version=...)`: one statement either way. Expected 0 is
+  an INSERT at version 1 that does nothing on a conflict; expected n is an UPDATE of the rules to
+  version n + 1 only where the stored version is still n. Both return the row, or None when the
+  version moved (the service's 409 STALE_VERSION). Nothing deletes (app_rw holds no DELETE) and
+  `update_one` is refused. The rules are stored as given: no fee value is made up here.
+
 Every statement names the tenant (`_select()`, `_scoped_write()`), as every tenant repository's
 does.
 """
 
 from __future__ import annotations
 
-from typing import Final, NoReturn
+from typing import Any, Final, NoReturn
 from uuid import UUID
 
-from sqlalchemy import delete
+from mkos_schemas.enums import Marketplace
+from sqlalchemy import delete, func, update
+from sqlalchemy.dialects.postgresql import insert as pg_insert
 
 from app.db.guard import TENANT_INFO_KEY, CrossTenantQueryError
-from app.db.models.market import Comparable, ListingKeywordSet
+from app.db.models.market import Comparable, FeeTable, ListingKeywordSet
 from app.repositories.base import TenantScopedRepository
 
-__all__ = ["KEEP_COMPARABLE_SETS", "ComparableRepository", "ListingKeywordSetRepository"]
+__all__ = [
+    "KEEP_COMPARABLE_SETS",
+    "ComparableRepository",
+    "FeeTableRepository",
+    "ListingKeywordSetRepository",
+]
 
 KEEP_COMPARABLE_SETS: Final = 10  # v2-6 PLAN D9: the last 10 sets per listing
 
@@ -125,3 +140,109 @@ class ComparableRepository(TenantScopedRepository[Comparable]):
 
     async def update_one(self, id: UUID, /, **values: object) -> NoReturn:
         raise TypeError("comparables are never updated: a refresh writes a new set")
+
+
+_MARKETPLACES: Final = frozenset(m.value for m in Marketplace)
+
+
+def _version(value: object) -> int:
+    if isinstance(value, bool) or not isinstance(value, int) or value < 0:
+        raise ValueError("expected_version must be an int of at least 0")
+    return value
+
+
+class FeeTableRepository(TenantScopedRepository[FeeTable]):
+    model = FeeTable
+
+    def _own_unit_of_work(self) -> None:
+        if self.db.info.get(TENANT_INFO_KEY) != self.tenant_id:
+            raise CrossTenantQueryError("fee table write for another tenant's unit of work")
+
+    async def get(self, fee_table_id: UUID) -> FeeTable | None:
+        return await self.get_by_id(_uuid("fee_table_id", fee_table_id))
+
+    async def for_pair(self, marketplace: str, category: str) -> FeeTable | None:
+        """The tenant's table for one marketplace and category (`uq_fee_tables_pair`), or None
+        (the pair reads `not_set`)."""
+        stmt = self._select().where(
+            FeeTable.marketplace == str(marketplace), FeeTable.category == category
+        )
+        return (await self.db.execute(stmt)).scalar_one_or_none()
+
+    async def list_for_tenant(self) -> list[FeeTable]:
+        """Every stored table of the tenant, by marketplace then category. At most one row per
+        (marketplace, category) pair, so the list is as long as the pairs the brand has set."""
+        stmt = self._select().order_by(FeeTable.marketplace, FeeTable.category)
+        return list((await self.db.execute(stmt)).scalars())
+
+    def upsert_statement(
+        self,
+        *,
+        fee_table_id: UUID,
+        marketplace: str,
+        category: str,
+        rules: dict[str, Any],
+        expected_version: int,
+        updated_by: UUID,
+    ) -> Any:
+        """The one statement `upsert` runs (module docstring), returning the row."""
+        self._own_unit_of_work()
+        table_id = _uuid("fee_table_id", fee_table_id)
+        member = _uuid("updated_by", updated_by)
+        expected = _version(expected_version)
+        if str(marketplace) not in _MARKETPLACES:
+            raise ValueError("marketplace must be a Marketplace value")
+        if not isinstance(category, str) or not category:
+            raise ValueError("category must be a non-empty str")
+        if not isinstance(rules, dict):
+            raise ValueError("rules must be a dict")
+        if expected == 0:
+            insert = pg_insert(FeeTable).values(
+                id=table_id,
+                tenant_id=self.tenant_id,
+                marketplace=str(marketplace),
+                category=category,
+                rules=rules,
+                version=1,
+                updated_by=member,
+            )
+            stmt: Any = insert.on_conflict_do_nothing()
+        else:
+            stmt = self._scoped_write(
+                update(FeeTable)
+                .where(
+                    self._tenant_criterion(include_platform=False),
+                    FeeTable.id == table_id,
+                    FeeTable.marketplace == str(marketplace),
+                    FeeTable.category == category,
+                    FeeTable.version == expected,
+                )
+                .values(rules=rules, version=expected + 1, updated_by=member, updated_at=func.now())
+            )
+        return stmt.returning(FeeTable).execution_options(populate_existing=True)
+
+    async def upsert(
+        self,
+        *,
+        fee_table_id: UUID,
+        marketplace: str,
+        category: str,
+        rules: dict[str, Any],
+        expected_version: int,
+        updated_by: UUID,
+    ) -> FeeTable | None:
+        """Save the brand's rules for one pair if its stored version is still `expected_version`
+        (0: no row yet). Returns the saved row, or None when the version moved."""
+        stmt = self.upsert_statement(
+            fee_table_id=fee_table_id,
+            marketplace=marketplace,
+            category=category,
+            rules=rules,
+            expected_version=expected_version,
+            updated_by=updated_by,
+        )
+        row: FeeTable | None = (await self.db.execute(stmt)).scalars().one_or_none()
+        return row
+
+    async def update_one(self, id: UUID, /, **values: object) -> NoReturn:
+        raise TypeError("fee tables change only through upsert (rules, version, who and when)")

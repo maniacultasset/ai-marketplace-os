@@ -15,6 +15,12 @@ from app.api.errors import install_error_handlers
 from app.api.origin_auth import OriginGuard
 from app.api.security_headers import SecurityHeaders
 from app.api.v1.router import router as v1_router
+from app.api.v1.routers.listing_health import (
+    FIXES_MAX_BODY_BYTES,
+    FIXES_PATH,
+    SCANS_MAX_BODY_BYTES,
+    SCANS_PATH,
+)
 from app.api.v1.routers.rules import DRY_RUN_MAX_BODY_BYTES, DRY_RUN_PATH
 from app.core.asgi import MkosApp
 from app.core.config import get_settings
@@ -76,10 +82,16 @@ def create_app() -> FastAPI:
         mount_admin(app, settings)
     # The cap holds before any body parsing or auth dependency runs (CANON.md:83; S3 AC16).
     # The dry-run has its own, smaller cap (S14b C7): the engine is synchronous work per request.
+    # The health scan and bulk fix posts have smaller caps too: their lists are bounded.
+    prefix = settings.api_v1_prefix
     app.add_middleware(
         BodyLimitMiddleware,
         max_bytes=settings.request_max_body_bytes,
-        path_caps={settings.api_v1_prefix + DRY_RUN_PATH: DRY_RUN_MAX_BODY_BYTES},
+        path_caps={
+            prefix + DRY_RUN_PATH: DRY_RUN_MAX_BODY_BYTES,
+            prefix + SCANS_PATH: SCANS_MAX_BODY_BYTES,
+            prefix + FIXES_PATH: FIXES_MAX_BODY_BYTES,
+        },
     )
     # Added last, so CORS is the outermost user middleware: it reads headers only, and every
     # answer below it (a 413 from the cap, a 401, a 429) still carries the CORS grant.

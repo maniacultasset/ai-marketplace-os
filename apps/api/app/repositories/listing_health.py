@@ -31,6 +31,9 @@ v2-4 (T6, T7) adds the monitor's reads: `ListingSnapshotRepository.monitored_lat
 scanned_snapshot_ids` (rows plus scan jobs naming the snapshot), `by_job`, `previous_for_sku` (the
 score-drop baseline), `monitor_scans_since`; and the platform read `monitor_targets` (ids only).
 
+W4 FE-06 adds `HealthScanRepository.latest_for_listings` (each listing's newest finished scan, one
+`DISTINCT ON` query, for the listings list).
+
 `health_scans` and `health_check_results` are append-only (the `listing_health_append_only()`
 guard, and app_rw holds no UPDATE or DELETE): their repositories refuse the base `update_one`,
 and nothing here issues an UPDATE or DELETE on them.
@@ -55,6 +58,7 @@ from sqlalchemy import (
     func,
     insert,
     literal,
+    literal_column,
     null,
     or_,
     select,
@@ -90,6 +94,7 @@ __all__ = [
     "HealthCheckResultRepository",
     "HealthIssueRepository",
     "HealthScanRepository",
+    "LatestScan",
     "LatestSnapshot",
     "ListingSnapshotRepository",
     "MonitorScanRow",
@@ -946,6 +951,18 @@ def _rateable_baseline(
     )
 
 
+@dataclass(frozen=True, slots=True)
+class LatestScan:
+    """The summary columns of a listing's newest finished scan (`latest_for_listings`)."""
+
+    scan_id: UUID
+    status: str
+    score: Decimal | None
+    band: str | None
+    confidence: str | None
+    finished_at: datetime
+
+
 class HealthScanRepository(TenantScopedRepository[HealthScan]):
     model = HealthScan
 
@@ -1019,6 +1036,43 @@ class HealthScanRepository(TenantScopedRepository[HealthScan]):
             .with_only_columns(HealthScan.id, HealthScan.score)
         )
         return {row[0]: row[1] for row in (await self.db.execute(stmt)).all()}
+
+    async def latest_for_listings(self, listing_ids: Sequence[UUID]) -> dict[UUID, LatestScan]:
+        """W4 FE-06: the newest finished scan of each listing (any status), one `DISTINCT ON`
+        query. A listing's scans are its draft scans and the scans of its snapshots, as `page`
+        reads them; the key is the scan's `listing_id`, else its snapshot's. Summary columns
+        only (never the report). A listing with no scan is absent; empty `listing_ids`: no
+        query."""
+        wanted = sorted({_uuid("listing_id", i) for i in listing_ids})
+        if not wanted:
+            return {}
+        scan, snap = HealthScan, ListingSnapshot
+        snapshots = ListingSnapshotRepository(self.db, self.tenant_id)
+        of_listings = (
+            snapshots._select().where(snap.listing_id.in_(wanted)).with_only_columns(snap.id)
+        )
+        owner = (
+            snapshots._select()
+            .where(snap.id == scan.snapshot_id)
+            .with_only_columns(snap.listing_id)
+            .scalar_subquery()
+        )
+        key = func.coalesce(scan.listing_id, owner).label("owner_listing_id")
+        stmt = (
+            self._select()
+            .where(or_(scan.listing_id.in_(wanted), scan.snapshot_id.in_(of_listings)))
+            .with_only_columns(
+                key, scan.id, scan.status, scan.score, scan.band, scan.confidence, scan.created_at
+            )
+            .order_by(literal_column("owner_listing_id"), scan.created_at.desc(), scan.id.desc())
+            .distinct(literal_column("owner_listing_id"))
+        )
+        found: dict[UUID, LatestScan] = {}
+        for row in (await self.db.execute(stmt)).all():
+            listing_id, scan_id, status, score, band, confidence, at = row
+            if listing_id is not None:
+                found[listing_id] = LatestScan(scan_id, status, score, band, confidence, at)
+        return found
 
     def _jobs(self) -> Any:
         return _Jobs(self.db, self.tenant_id)._select()
