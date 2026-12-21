@@ -169,7 +169,15 @@ def rescore_check(before: HealthReport, after: HealthReport, issue_keys: Sequenc
     for key in issue_keys:
         was, now = old.get(key), new.get(key)
         if now is None:
-            continue  # resolved
+            # Resolved only if every check behind the issue was measured again: a judge that timed
+            # out (no_data) or a check left out raises no issue either, so the fix is not verified.
+            unmeasured = [c for c in rf.check_ids(was) if c not in new_scores] if was else []
+            if unmeasured:
+                reasons.append(
+                    f"{key}: {', '.join(unmeasured)} could not be measured again, "
+                    "so the fix is not verified."
+                )
+            continue
         if was is None:
             reasons.append(f"{key}: the issue is still there.")
             continue

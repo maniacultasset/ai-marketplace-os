@@ -136,6 +136,17 @@ def test_a_milder_issue_passes() -> None:
     assert fc.rescore_check(before, after, ["t:1"]).outcome == "passed"
 
 
+@pytest.mark.parametrize("after_scores", [{}, {"T03": None}, {"T05": 90}])
+def test_a_targeted_check_not_measured_again_is_not_verified(after_scores: dict[str, Any]) -> None:
+    """A judge that timed out (no_data) or a check left out raises no issue, so the issue only
+    looks resolved: the fix is not verified, never passed."""
+    before = _report({"T03": 40}, (("t:1", ("T03",), "medium"),))
+    after = _report(after_scores)
+    check = fc.rescore_check(before, after, ["t:1"])
+    assert check.outcome == "failed"
+    assert check.reasons == ["t:1: T03 could not be measured again, so the fix is not verified."]
+
+
 @pytest.mark.parametrize("after_score", [40, 30])
 def test_an_unchanged_or_worse_issue_fails(after_score: int) -> None:
     before = _report({"T03": 40}, (("t:1", ("T03",), "medium"),))
