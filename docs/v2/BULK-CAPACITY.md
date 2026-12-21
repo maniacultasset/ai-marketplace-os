@@ -190,6 +190,27 @@ scans ran on the `scan` queue, and generation wait and run time matched the forc
 and the 9 Dec run. Neither is a clean baseline (no same-day 200-row run without scans), so this
 is a stub reading only.
 
+**M4-01 load (`make load-scan-vs-draft`, 21 Dec 2026, `48231a0f`, stub).** The command runs
+`load-bulk-draft` as the baseline, with the checks loaded. It then imports a second 200-row XLSX
+and asks for one bulk scan of the 100 newest drafts. Right after that, it drafts the second
+import while bharat starts a generation. The JSON report's `scan_vs_draft` block holds the
+results. Drafting during the scan must meet the AC14 lines and reach at least 0.75 of the
+baseline's rows per minute (one 3 s poll tick is about 17 % of an 18 s run). Every scan must
+finish with none failed, and at least one scan must still be live when the second draft
+starts. The result passed:
+
+- **Scan.** 100 of 100 scans succeeded in 18.8 s by server time. All 100 were still live when
+  the draft started, and the last one finished at 21.7 s.
+- **Drafting.** The second draft took 24.3 s (493.8 rows/min). The baseline took 47.1 s
+  (254.8 rows/min).
+- **bharat's start.** 3.1 s during the scan, and 3.6 s in the baseline.
+- **Errors.** 0 dead letters, 0 5xx and 0 429.
+
+The baseline was the stack's first run, on a busy Mac, so the 1.94 ratio shows that the scan did
+not slow drafting. It does not show that the scan made drafting faster. Scans have their own
+`scan` slot (1, with the procrastinate lock `scan:<tenant>`), and the `default` queue has 4 slots
+for generations, all in the same worker process and app pool.
+
 ## Constants in code (Week 1 item 5)
 
 | Constant | Value | Where |
