@@ -30,6 +30,7 @@ stack=""
 switches=""
 fake_port=""
 off_port=""
+# shellcheck disable=SC2329  # run by the EXIT trap below
 cleanup() {
   if [ -n "$off_port" ]; then scripts/ci/flag_off_api.sh stop "$off_port" || true; fi
   if [ -n "$fake_port" ]; then scripts/ci/fake_marketplace.sh stop "$fake_port" || true; fi
@@ -81,6 +82,7 @@ export MONITOR_ONCE="set -a; . '$stack/process.env'; set +a; APP_ROLE=worker APP
 export FLAG_OFF_URL="http://127.0.0.1:$off_port"
 started="$(date +%s)"
 status=0
+# shellcheck disable=SC2154  # base_url comes from the sourced $stack/env
 scripts/e2e/v2_acceptance.sh "$base_url" || status=$?
 echo "v2-acceptance: elapsed $(($(date +%s) - started)) s, status=$status"
 exit "$status"
