@@ -186,3 +186,106 @@ def test_the_capacity_doc_has_the_load_sections(repo_root: Path) -> None:
     ):
         assert heading in doc, heading
     assert "make load-bulk-draft" in doc
+
+
+# ---- M4-01 load: `make load-scan-vs-draft` (bulk_draft.py --scan-listings) ----
+
+
+def test_scan_phase_rate_budget_under_100_per_min(load: ModuleType) -> None:
+    """The scan's list poll runs beside the second draft's batch poll: both under 100/min."""
+    plan = load.plan_polls("scan")
+    assert plan.interval_s >= 3.0
+    assert plan.peak_per_min + load.plan_polls("draft").peak_per_min <= 100
+
+
+def _block(scan: dict[str, Any] | None = None, **draft: Any) -> dict[str, Any]:
+    counts = _report(**draft)["counts"]
+    counts["rows_drafted_per_min"] = draft.get("rows_drafted_per_min", 600.0)
+    base_scan: dict[str, Any] = {
+        "requested": 100,
+        "finished": 100,
+        "unfinished": 0,
+        "by_status": {"succeeded": 100},
+        "failed_by_code": {},
+        "live_at_draft_start": 90,
+    }
+    base_scan.update(scan or {})
+    return {"draft": counts, "scan": base_scan}
+
+
+@pytest.mark.parametrize(
+    ("block", "missed"),
+    [
+        (_block(), None),
+        (_block(rows_drafted_per_min=450.0), None),  # 0.75 of 600: at the line, passes
+        (_block(rows_drafted_per_min=449.0), "ratio 0.748"),
+        (_block(rows_drafted_per_min=None), "ratio None"),
+        (_block(bharat_generation_start_s=61.0), "during scan: bharat"),
+        (_block(drafts_succeeded=199), "during scan: draft"),
+        (_block(dead_letters=1), "during scan: jobs"),
+        (_block({"unfinished": 3, "finished": 97}), "3 of 100 scans did not finish"),
+        (
+            _block({"by_status": {"succeeded": 98, "failed": 2}, "failed_by_code": {"X": 2}}),
+            "2 scans failed",
+        ),
+        (_block({"by_status": {"succeeded": 99, "unavailable": 1}}), "1 scans failed"),
+        (_block({"live_at_draft_start": 0}), "inconclusive"),
+    ],
+)
+def test_scan_thresholds(load: ModuleType, block: dict[str, Any], missed: str | None) -> None:
+    assert load.SCAN_THRESHOLDS == {
+        "scans_unfinished_max": 0,
+        "scans_failed_max": 0,
+        "scans_live_at_draft_start_min": 1,
+        "rows_per_min_ratio_min": 0.75,
+        "bharat_generation_start_max_s": 60,
+    }
+    found = load.scan_failures(block, 600.0)
+    if missed is None:
+        assert found == []
+    else:
+        assert len(found) == 1 and missed in found[0], found
+
+
+def test_failures_reads_the_scan_block_against_the_baseline(load: ModuleType) -> None:
+    report = _report(rows_drafted_per_min=600.0)
+    assert load.failures(report) == []
+    report["scan_vs_draft"] = _block(rows_drafted_per_min=300.0)
+    found = load.failures(report)
+    assert len(found) == 1 and "baseline 600.0" in found[0], found
+
+
+def test_scan_timeline_and_spans(load: ModuleType) -> None:
+    timeline = [(0.1, 0), (3.2, 10), (6.3, 40), (9.4, 100)]
+    assert load.finished_by(timeline, 0.0) == 0
+    assert load.finished_by(timeline, 3.2) == 10
+    assert load.finished_by(timeline, 8.0) == 40
+    assert load.finished_by(timeline, 99.0) == 100
+    scans = [
+        {"created_at": "2026-12-21T10:00:00+00:00", "finished_at": "2026-12-21T10:00:30+00:00"},
+        {"created_at": "2026-12-21T10:00:00+00:00", "finished_at": "2026-12-21T10:01:05.5+00:00"},
+    ]
+    assert load.server_span_s(scans) == 65.5
+    assert load.server_span_s([]) is None
+    assert load.rows_ratio(450.0, 600.0) == 0.75
+    assert load.rows_ratio(None, 600.0) is None
+    assert load.rows_ratio(450.0, 0.0) is None
+
+
+def test_scan_listings_bounded(load: ModuleType) -> None:
+    with pytest.raises(SystemExit):
+        load.main(["--base-url", "http://127.0.0.1:1", "--scan-listings", "201"])
+
+
+def test_wrapper_loads_checks_only_for_a_scan_run(repo_root: Path) -> None:
+    wrapper = (repo_root / WRAPPER).read_text(encoding="utf-8")
+    assert (
+        'if [ "$scan" -gt 0 ]; then\n  APP_ROLE=migrate uv run --frozen python -m app.cli checks '
+        "load >&2\nfi" in wrapper
+    )
+    assert '--scan-listings "$scan"' in wrapper
+    makefile = (repo_root / "Makefile").read_text(encoding="utf-8")
+    assert (
+        ".PHONY: load-scan-vs-draft\nload-scan-vs-draft:\n\tscripts/load/bulk_draft.sh "
+        "--scan-listings 100 --out $(LOAD_SCAN_VS_DRAFT_OUT)" in makefile
+    )
