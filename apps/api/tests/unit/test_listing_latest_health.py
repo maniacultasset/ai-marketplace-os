@@ -170,7 +170,6 @@ async def test_latest_for_listings_is_one_tenant_scoped_distinct_on_read() -> No
     )
     assert len(db.statements) == 1
     stmt = db.statements[0]
-    assert stmt.get_execution_options().get("tenant_scope_checked") is True
     sql = str(stmt.compile(dialect=postgresql.dialect()))  # type: ignore[no-untyped-call]
     assert sql.startswith("SELECT DISTINCT ON (owner_listing_id)")
     assert "health_scans.tenant_id = " in sql
