@@ -16,6 +16,8 @@ from app.services.pipeline_deps import (
     classify_credentials,
     column_map_credentials,
     credentials_for,
+    health_credentials,
+    health_scan_credentials,
     image_edit_credentials,
     size_chart_read_credentials,
 )
@@ -179,7 +181,26 @@ def test_per_call_timeout_is_the_spec_40_s() -> None:
     assert credentials_for(_ModelConfig.from_settings(tuned), "vision").timeout_seconds == 40.0
 
 
-@pytest.mark.parametrize("field", ["llm_timeout_seconds", "image_edit_timeout_seconds"])
+def test_a_health_scan_has_its_own_75_s_budget_and_a_fix_keeps_40() -> None:
+    """A scan's 12 judges run 6 at a time under one deadline, so two 30 s waves need more than
+    60 s: the scan gets HEALTH_SCAN_TIMEOUT_SECONDS (75). The fix job keeps the 40 s generation
+    budget, and the scan keeps the generation route's provider, model and key."""
+    s = _settings(llm_gateway="openrouter")
+    assert s.health_scan_timeout_seconds == 75
+    scan, fix = health_scan_credentials(s), health_credentials(s)
+    assert scan.timeout_seconds == 75.0
+    assert fix.timeout_seconds == 40.0
+    assert scan.model_dump(exclude={"timeout_seconds"}) == fix.model_dump(
+        exclude={"timeout_seconds"}
+    )
+    tuned = _settings(llm_gateway="openrouter", health_scan_timeout_seconds=90)
+    assert health_scan_credentials(tuned).timeout_seconds == 90.0
+    assert health_credentials(tuned).timeout_seconds == 40.0
+
+
+@pytest.mark.parametrize(
+    "field", ["llm_timeout_seconds", "image_edit_timeout_seconds", "health_scan_timeout_seconds"]
+)
 @pytest.mark.parametrize("value", [0, 121])
 def test_timeouts_are_bounded(field: str, value: int) -> None:
     from pydantic import ValidationError

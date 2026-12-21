@@ -235,9 +235,19 @@ def classify_credentials(settings: Settings) -> ModelCredentials:
 
 
 def health_credentials(settings: Settings) -> ModelCredentials:
-    """v2-3 T18 (D18): a listing-health scan's judge call is text only, so it takes the
-    generation route (provider, model, key, base and timeout); no new env var."""
+    """v2-3 T18 (D18): a listing-health judge call is text only, so it takes the generation route
+    (provider, model, key, base and timeout). The fix job uses these as they are."""
     return credentials_for(_ModelConfig.from_settings(settings), "generation")
+
+
+def health_scan_credentials(settings: Settings) -> ModelCredentials:
+    """The scan job's credentials: the generation route of `health_credentials` with the scan's own
+    budget, `HEALTH_SCAN_TIMEOUT_SECONDS`. The engine gives every judge of a scan that budget as
+    one deadline from the start of the judge phase, so 12 judges at 6 at a time need more than two
+    30 s calls (Settings.health_scan_timeout_seconds)."""
+    return health_credentials(settings).model_copy(
+        update={"timeout_seconds": float(settings.health_scan_timeout_seconds)}
+    )
 
 
 def column_map_credentials(settings: Settings) -> ModelCredentials:
