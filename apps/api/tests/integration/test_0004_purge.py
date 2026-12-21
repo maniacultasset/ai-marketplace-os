@@ -188,6 +188,8 @@ def _world(db: Conn) -> tuple[UUID, UUID]:
             db, side.tenant_id, side.listing_id, side.account_id,
             job_run_id=job_run(db, side.tenant_id),
         )  # fmt: skip
+        # 0051 (V2 Week 4): a brand's own fee table, saved by the owner
+        f.fee_table(db, side.tenant_id, side.user_id)
         party = f.party(db, side.tenant_id)
         f.brand_profile(db, side.tenant_id, default_manufacturer_party_id=party)
         f.insert(

@@ -69,14 +69,43 @@ categories and only 3 are agreed, so with the 4 candidates 2 slots are still unn
   while draft, generate and edit stay open.
 - **Flipkart is `unsupported` everywhere**: the adapter exists in V1 behind a flag, but there are
   no Flipkart seller API credentials yet (every Flipkart capability row is `unsupported`).
-- **Shirts, tops, kurtis are `not_available`**: agreed for V2 (V2-DECISIONS 33(d)) and built
-  locally, not released; no marketplace mapping is live.
+- **Shirts, tops, kurtis are `not_available`**: agreed for V2 (V2-DECISIONS 33(d)), with no
+  category row yet. The Week 3 release (#267) shipped only the switch and its gate:
+  `NEW_CATEGORIES_ENABLED` is `false` in `scripts/deploy/gcp/prod.env`, and no row of
+  `apps/api/app/core/data/category_registry.json` names these 3 (its words list holds "shirt",
+  "top" and "kurti" for grouping only). Their rows wait on the category data (W3C-26; Q7, Q8,
+  Q20), and no category pack is released
+  (`apps/api/app/core/data/category_packs/category_packs.lock.json` lists none). No marketplace
+  mapping is live.
 - **Dresses, sarees, sweatshirts, leggings are `not_available`**: Phase 2 candidates (V2 plan Q1),
   not agreed.
 - **The 2 unnamed rows are `unknown`**: the tech-lead doc says "[names to be added from the
   agreed V2 list]".
 - **Myntra, Meesho, Nykaa**: in the contract and the capability matrix only; no adapter,
   account or listing takes them yet, so every cell is `unsupported`.
+
+## Evidence check (W4-D04, 19 Dec 2026)
+
+A cell moves only with a record. This check found no new record, so no cell moved and `as_of`
+stays 2026-12-09. The app reads the same data from `apps/api/app/core/data/support_levels.json`
+(W3C-17). Prod (backend a2fe6a60) carries the same file, and the publish guard that would read it
+is pinned off (`ENFORCE_SUPPORT_LEVEL` is `False` in
+`apps/api/app/services/category_availability.py`). A meta test keeps this table equal to the JSON.
+
+| Cell | Level now | What would move it |
+|---|---|---|
+| Amazon `tshirts` | api_validated | A live-test record: a published listing read back live, cited in the note |
+| Amazon `ethnic_wear_kurta_sets` | api_validated | The same, for a kurta set |
+| Amazon `jeans` | unknown | The stored product type definition in prod and a passing Amazon validation preview (BE-11). The prod product-type query has no recorded result |
+| Amazon `trousers` | unknown | As jeans |
+| Amazon `track_pants` | unknown | As jeans |
+| Amazon `shorts` | unknown | As jeans |
+| Amazon `skirts` | unknown | As jeans |
+| `shirts` availability | not_available | A registry row behind `NEW_CATEGORIES_ENABLED` (W3C-26), the category data (Q8) and a released category pack |
+| `tops` availability | not_available | As shirts |
+| `kurtis` availability | not_available | As shirts |
+| Flipkart, every cell | unsupported; the 2 unnamed rows unknown | Seller API credentials, then the Flipkart capability rows |
+| Myntra, Meesho, Nykaa, every cell | unsupported; the 2 unnamed rows unknown | An adapter, an account and API access. The capability seed holds all 27 of their cells at `no / unsupported` |
 
 ## Open, for the owner
 

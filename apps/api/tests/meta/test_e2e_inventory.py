@@ -41,6 +41,10 @@ FLOWS: dict[str, tuple[str, ...]] = {
     "ai_spend": ("ai_spend.sh",),
     # W3C-45: the Week 3 categories flow (picker cells, gated rows, category requests, 501 off)
     "categories": ("categories.sh",),
+    # W3CA-32: the competitor view (refresh, poll, read with position, 429, role_missing, 501 off)
+    "competitors": ("competitors.sh",),
+    # W4-P4 PROFIT-14: the profit check, tier A (not_set tables, fees_not_set, 3x 501 off)
+    "profit": ("profit.sh",),
 }
 # the steps that may read the database (`psql` through the compose postgres), each with its reason;
 # every one is read-only (no write SQL), names as built
@@ -58,9 +62,10 @@ DB_ALLOWLIST: dict[tuple[str, str], str] = {
     ("regenerate.sh", "db_maker_is_reviewer"): "S18: the regeneration's maker",
     ("marketplace_preview.sh", "db_error_map_count_same"): "S20: the preview writes no error map",
 }
-# not a flow script: the onboarding clone harness (its own stack) and the acceptance run (its own
-# meta test, test_brd_walkthrough.py; `make e2e` skips both)
-NOT_FLOWS = frozenset({"onboarding.sh", "acceptance.sh"})
+# not a flow script: the onboarding clone harness (its own stack), the acceptance run (its own
+# meta test, test_brd_walkthrough.py) and the V2 acceptance run (W4-V1: it runs the V2 flow
+# scripts and its own legs; test_v2_acceptance_script.py); `make e2e` skips all three
+NOT_FLOWS = frozenset({"onboarding.sh", "acceptance.sh", "v2_acceptance.sh"})
 DB_CALL = re.compile(r"psql|docker compose exec|docker exec")
 WRITE_SQL = re.compile(
     r"\b(INSERT\s+INTO|UPDATE\s+\w+\s+SET|DELETE\s+FROM|TRUNCATE|DROP\s|ALTER\s|CREATE\s|GRANT\s)",
@@ -213,6 +218,39 @@ def test_every_flow_has_e2e_script(repo_root: Path) -> None:
         "flag_off_501",
     ):
         assert step in spend, step
+    _, competitors = _split(scripts["competitors.sh"])
+    for step in (
+        "switches_on_for_acme",
+        "no_token_401",
+        "publish_two_listings",
+        "read_before_refresh_null",
+        "reviewer_refresh_403",
+        "refresh_202",
+        "refresh_replay_same_job",
+        "poll_refresh_succeeded",
+        "read_max_10_with_position",
+        "refresh_again_429",
+        "pricing_403_role_missing",
+        "bharat_not_in_pilot_501",
+    ):
+        assert step in competitors, step
+    _, profit = _split(scripts["profit.sh"])
+    for step in (
+        "switches_on_for_acme",
+        "no_token_401",
+        "list_all_not_set",
+        "calculate_pair_fees_not_set",
+        "calculate_price_above_mrp",
+        "calculate_listing_fees_not_set",
+        "calculate_unknown_pair_422",
+        "calculate_float_422",
+        "update_operator_403",
+        "update_stub_501",
+        "list_still_not_set",
+        "bharat_not_in_pilot_501",
+        "flag_off_501",
+    ):
+        assert step in profit, step
     _, jobs = _split(scripts["jobs.sh"])
     for step in ("poll_queued", "cancel_200", "cancel_again_409", "bharat_get_404"):
         assert step in jobs, step
@@ -232,6 +270,51 @@ def test_ai_spend_legs_test_what_they_name(repo_root: Path) -> None:
     assert "call GET /analytics/ai-spend" in off and "expect 501" in off, off
     assert "NOT_IMPLEMENTED" in off, off
     assert "skip_unless_scan_runs" in spend["brand_excludes_scans"]
+
+
+def test_competitors_legs_test_what_they_name(repo_root: Path) -> None:
+    """W3CA-32: test SKUs only (`KTEST-` prefix, acme), both 501s checked before the off SKIP,
+    and the 429 leg reads the Retry-After header."""
+    prefix, steps = _split(_scripts(repo_root)["competitors.sh"])
+    assert 'prefix="KTEST-COMP-$run"' in prefix
+    off = steps["switches_on_for_acme"].split('"competitors_enabled"')[1]
+    assert off.count("expect 501") == 2 and "NOT_IMPLEMENTED" in off, off
+    assert (
+        "retry_after" in steps["refresh_again_429"] and "expect 429" in steps["refresh_again_429"]
+    )
+    assert "role_missing" in steps["pricing_403_role_missing"]
+
+
+def test_profit_legs_test_what_they_name(repo_root: Path) -> None:
+    """W4-P4 PROFIT-14: off checks all three routes' 501 before the SKIP, gated on
+    `profit_enabled` alone (Q46, never Listing Health); pilot reads every table `not_set` and
+    the check `fees_not_set` with every amount null (never 0); unlisted (bharat) is 501. The
+    request amounts are test inputs: every cost and rate 0."""
+    prefix, steps = _split(_scripts(repo_root)["profit.sh"])
+    code = _code(prefix)
+    assert "listing_health" not in _code(_scripts(repo_root)["profit.sh"])
+    off = steps["switches_on_for_acme"].split('"profit_enabled"')[1]
+    assert off.count("not_implemented") == 3, off
+    for route in ("POST /profit/calculate", "GET /profit/fee-tables", 'PATCH "/profit/fee-tables/'):
+        assert f"call {route}" in off, route
+    assert off.index("exit 0") > off.rindex("not_implemented")
+    helper = _functions(prefix)["not_implemented"]
+    assert "expect 501" in helper and "NOT_IMPLEMENTED" in helper
+    assert (
+        '"not_set"' in steps["list_all_not_set"] and '"version"] == 0' in steps["list_all_not_set"]
+    )
+    unknown = _functions(prefix)["unknown_answer"]
+    assert '"fees_not_set"' in unknown and "is None for k in" in unknown
+    for field in ("fees", "payout_paise", "profit_paise", "margin_bps"):
+        assert f'"{field}"' in unknown, field
+    for step in ("calculate_pair_fees_not_set", "calculate_price_above_mrp"):
+        assert "unknown_answer" in steps[step], step
+    bharat = steps["bharat_not_in_pilot_501"]
+    assert bharat.count("not_implemented") == 2 and "owner@bharat.test" in bharat
+    inputs = re.search(r"^inputs='(.*)'$", code, re.MULTILINE)
+    assert inputs, "the test inputs line"
+    amounts = dict(re.findall(r'"(\w+)": (\d+)', inputs.group(1)))
+    assert amounts.pop("price_paise") == "49950" and set(amounts.values()) == {"0"}, amounts
 
 
 def test_categories_legs_test_what_they_name(repo_root: Path) -> None:

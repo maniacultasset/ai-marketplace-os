@@ -1,0 +1,78 @@
+# V2: tag handover list (W4-T01)
+
+Which tags V2 still needs, the commit each one would point at, and who makes it. Checked on
+19 Dec 2026: this repo's tags with `git ls-remote --tags origin` (only `schemas-v1.0.0` to
+`schemas-v1.2.0` exist), the pipeline shas from `scripts/deploy/gcp/prod.env`. The pipeline
+remote was not read: its rows are as of `docs/v2/RELEASE-W1.md` (11 Dec) and the `prod.env`
+comments. Prod runs
+backend `a2fe6a60` (#268) and engine v0.11.0. This list creates no tag: it only says what to tag.
+
+Rules:
+
+- In this repo, `v*` and `schemas-v*` tags are made only by the tech lead (the `release-tags`
+  ruleset, `docs/EXECUTION-PLAN.md` section 4.2). The pipeline tags live in the mkos-pipeline
+  repo, under its own rules.
+- The pipeline is tagged by Yash, the contract and the week gates by Ashish (tech-lead plan, "Yash
+  tags the pipeline and bumps PIPELINE_REF ...; Ashish tags v2-w1-mN").
+- A sha marked "candidate" is read from git or from a release record. The person who tags it
+  checks it and may pick another commit. No gate here is recorded green.
+
+A meta test (`apps/api/tests/meta/test_tag_handover.py`) keeps the pipeline shas equal to
+`prod.env` and the schema shas equal to the local tags.
+
+## 1. Pipeline tags (mkos-pipeline repo)
+
+| Tag | Sha | State | Who | Waits on |
+|---|---|---|---|---|
+| `v0.8.4` | `3ed2bf6a6226b62d6e544f6abfadfd8d1657643e` | On the remote as of 11 Dec (`docs/v2/RELEASE-W1.md`, Known issues) | done | none |
+| `v0.9.0` | `79fc22e77a069c2d4647a2b1ed84e20e65ffe0e7` | Not on the remote as of 11 Dec. Prod ran it 9-11 Dec | Yash (W4-T02) | The owner's OK to push (Q36) |
+| `v0.10.0` | `66db10cb0402e9f1d6ce154a15510596e7af8d77` | Not on the remote as of 11 Dec. The engine rollback pin, only with `LISTING_HEALTH_FIXES_ENABLED=false` | Yash (W4-T02) | The owner's OK to push (Q36) |
+| `v0.11.0` | `d63f8388ad7b27b01e8c23e794ce112c85176a8d` | Tagged with mkos-pipeline #30 (`prod.env` comment). Prod `PIPELINE_REF` | done | none |
+
+Check after a push: `git ls-remote --tags <pipeline remote>` lists both tags at these shas.
+
+## 2. Contract tags (this repo, `packages/schemas`)
+
+| Tag | Sha | State | Who |
+|---|---|---|---|
+| `schemas-v1.0.0` | `67185f8ca8a3d5cac969c8e3bb5c10ac5fdb6e77` (#35) | Tagged | done |
+| `schemas-v1.1.0` | `a93a61d7d065919105ee0fd2c92465af29fbd193` (#60) | Tagged | done |
+| `schemas-v1.2.0` | `a3b134cb8c3d073bebd9ccf766de174dd10c6906` (#61) | Tagged | done |
+| `schemas-v2.0.0` | candidate `d91b5c4777fe141846a9b9e53871168faca053f4` (#72) | Not tagged. The CHANGELOG still reads "2.0.0 (unreleased)" | Ashish |
+| `schemas-v2.1.0` | candidate `b50de7a0e916280715a409b7d2db6da787b15660` (#219) | Not tagged. The CHANGELOG still reads "2.1.0 (unreleased)" | Ashish |
+| `schemas-v3.0.0` | none yet | Open. Dated only at Ashish's freeze (W4-T03) | Ashish |
+
+How the candidates were found: 2.1.0 opened in #73, so the 2.0.0 candidate is the last `main`
+commit before #73 (#72, whose newest heading is 2.0.0). 3.0.0 opened in #232, so the 2.1.0
+candidate is the last `main` commit before #232 (#219, whose newest heading is 2.1.0). Ashish
+picks.
+
+Things Ashish needs to know first:
+
+- **The CHANGELOG and the tags do not match.** The CHANGELOG says 3.0.0 "Opened after
+  `schemas-v2.1.0`", but no `schemas-v2.0.0` or `schemas-v2.1.0` tag exists. Either tag them at
+  the shas above, or reword the CHANGELOG. This list does not edit the CHANGELOG.
+- **3.0.0 is still open.** Week 4 adds to it (the competitor routes and profit tier A, regenerated
+  in W4-L3). Before the 3.0.0 tag: MKT-10 (the staged marketplaces' `ErrorSource` members) must
+  land (`docs/runbooks/V2-RELEASE.md`, R-W3 section). The profit shapes are provisional and the
+  tag comes after the fee rules are approved (Q47; `apps/api/app/api/v1/schemas/profit.py`).
+  Prod has run 3.0.0 content untagged since Week 1 (`docs/v2/RELEASE-W1.md`, Known issues).
+- Every version pin (`pyproject.toml`, `ts/package.json`, `SCHEMA_VERSION`, each fixture's
+  `schema_version`) already reads 3.0.0. The tag only dates it.
+
+## 3. Week gate tags (this repo)
+
+The tech-lead plan names `v2-w1-m1` to `v2-w1-m4` and `v2-w1`. It names no tag for Weeks 2-4.
+None of these exist. No gate is recorded green, so each sha is only the release commit that
+first holds the gate's work.
+
+| Tag | Candidate sha | Why this commit | What is not recorded | Who |
+|---|---|---|---|---|
+| `v2-w1-m1` | `b7210f40` (#238) | Check registry, launch matrix and capability matrix land on `main` | SEC-01 sign-off; the M1 gate itself | Ashish |
+| `v2-w1-m2` | `7719aed8` (#239) | Engine v0.9.0 pinned, the migrate job loads the check registry | The M2 gate (a live listing to a HealthReport) | Ashish |
+| `v2-w1-m3` | none | No G-keywords result is recorded, and `KEYWORDS_ENABLED` stays `false` until the engine sends KeywordIntel | The whole gate | Ashish |
+| `v2-w1-m4` | none | The 100-listing load run (M4-01) is not recorded | The whole gate | Ashish |
+| `v2-w1` | `51772704` (#249) | The Week 1 release head (`docs/v2/RELEASE-W1.md`) | m1 to m4 green | Ashish |
+| Week 2 | `423928aa` (#259) | The Week 2 release | No tag name in the plan; the gate | Ashish |
+| Week 3 | `e2fd5147` (#267) | The Week 3 release | No tag name in the plan; the gate | Ashish |
+| Week 4 | none | Not released | Everything | Ashish |

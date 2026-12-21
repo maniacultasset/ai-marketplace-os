@@ -220,6 +220,7 @@ ALL_MARKETPLACES = frozenset(
         "evaluation_checks",
         "listing_snapshots",
         "marketplace_capabilities",
+        "fee_tables",  # 0051 (W4 profit, Q48): one fee table per marketplace and category
     }
 )
 

@@ -1,0 +1,823 @@
+# V2 release runbook
+
+How V2 (Listing Health and the Weeks 2-4 features) is released to prod, switched on and rolled
+back. Times are UTC unless a commit date is quoted. This file holds no tenant id, email address or
+credential.
+
+Rules for every step below:
+
+- **Only a person runs a prod command.** No agent runs a prod command, and agents hold no GCP
+  credentials: every `deploy.sh prod ...`, `gcloud` read on `aimos-prod` and prod SQL query is run by
+  the user, never an agent. CI runs no prod command either.
+- Every release and every switch flip needs the owner's OK by name (S7).
+- Never approve or publish in the owner's own brand. Prod checks run on the Staff test brand.
+- Migrations are forward-only in prod (`docs/RULES.md` §7). Downgrades run only on a test stack.
+
+## S1 Train order and releases
+
+**Order across repos, per release:** contract (`packages/schemas`, in this repo) and migration with
+the backend, then the web that renders the new values, then the pipeline merge, then the backend
+`PIPELINE_REF` bump (S3). The web merges only after its backend release is live in prod.
+
+**Trains.** Week work is built on local week branches. A release is never a push of a week
+branch: it is a train branch cut from `main` with fresh commits, merged as one PR per repo, then
+released with `scripts/deploy/gcp/deploy.sh prod release` (a person), then smoke.
+
+**Identity rule.** The local week branches carry a personal address in their history, so they are
+never pushed. Every train commit is made fresh with the GitHub noreply address as author and
+committer, with plain engineering messages. Before the push, a person runs:
+
+```bash
+git log --format='%an <%ae>%n%cn <%ce>' origin/main..HEAD | sort -u
+```
+
+It must print only the noreply identity. Any other line stops the push: rebuild the commits.
+
+**Releases.**
+
+| Release | What it carries | State at this file's commit |
+|---|---|---|
+| R-W1 | 0042, 0045, 0046, 0049; `LISTING_HEALTH_ENABLED`; engine v0.9.0 then v0.10.0 | Released 7-11 Dec 2026. Record: `docs/v2/RELEASE-W1.md` |
+| R-W2 | 0047; catalog import, monitoring, Bring into Kuinn, keywords, the retention prune | Released 16 Dec 2026 as #259 (`423928aa`) with every Week 2 switch `false`. The fixes switch came next in #260 (`58484cb8`, released with it `false`). Flips after that: S4. Record: `docs/v2/RELEASE-W2.md` |
+| R-W3 | 0048, 0050; the category requests, new categories, AI spend view and competitors switches | Released 18 Dec 2026 as #267 (`e2fd5147`): 0048, 0050; category requests and AI spend view `true` for every brand, competitors `false`. Record: the PR and the release log |
+| R-W4 | 0051; `PROFIT_ENABLED`; the competitor routes; profit tier A | Not released. 0051 needs 0052 in prod (met since #268) and was re-parented onto it at the merge of `main` (S2, S12) |
+
+A step that slips moves to the next release; the release is not held for it.
+
+## S2 Migration chain
+
+The real chain up to the head of this branch. It is not in number order: 0049 merged on `main`
+first, so 0047 chains on 0049.
+
+| Order | Revision | `down_revision` | Release |
+|---|---|---|---|
+| 1 | `0041_category_suggestion_flags` | `0040_sheet_photo_links` | V1 |
+| 2 | `0042_v2_listing_health` | `0041_category_suggestion_flags` | R-W1 |
+| 3 | `0045_v2_bulk_draft` | `0042_v2_listing_health` | R-W1 |
+| 4 | `0046_v2_week1_v11` | `0045_v2_bulk_draft` | R-W1 |
+| 5 | `0049_v2_unknown_scan_refresh` | `0046_v2_week1_v11` | R-W1 |
+| 6 | `0047_v2_market_data` | `0049_v2_unknown_scan_refresh` | R-W2 |
+| 7 | `0048_v2_category_registry` | `0047_v2_market_data` | R-W3 |
+| 8 | `0050_v2_competitor_snapshots` | `0048_v2_category_registry` | R-W3 |
+| 9 | `0052_v2_fix_not_applied` | `0050_v2_competitor_snapshots` | #268 (prod fix) |
+| 10 | `0051_v2_fee_tables` | `0052_v2_fix_not_applied` | R-W4 |
+
+- 0043 and 0044 were never claimed and never appear (`docs/canon/CANON.md`, migration ledger).
+- **0047 ships in R-W2, before any W3 migration.** `0048_v2_category_registry` has
+  `down_revision = "0047_v2_market_data"`, so no W3 migration can apply on a database without 0047.
+  0047 reached prod with R-W2 (#259).
+- 0048 and 0050 reached prod with R-W3 (#267, S11). 0051 is R-W4 (S12).
+- **0051 sits on 0052.** Prod is at `0052_v2_fix_not_applied` since #268 (`a2fe6a60`, 18 Dec),
+  chained on 0050. 0051 was chained on 0050 too; it was re-parented onto 0052 at the merge of
+  `main` (d3b49394) because 0052 shipped first. The meta test
+  (`tests/meta/test_v2_release_runbook.py`) walks the real chain against this table.
+- Before every release: `alembic heads` prints one head, and `alembic history` matches this table.
+- Every migrate run is idempotent. Each 0047 phase starts with `lock_timeout = '5s'`; on a lock
+  timeout, rerun `migrate`. An index built `CONCURRENTLY` that stops is repaired by the rerun:
+  0046 phase A3 repairs the swap, and 0047 phase A3 drops the INVALID leftover first.
+
+## S3 Engine pin
+
+- `PIPELINE_REF` in `scripts/deploy/gcp/prod.env` pins the AI team's pipeline. Each pin's comment
+  names the version, what it changes, the owner's OK, the rollback sha and the switches that go off
+  with it.
+- `apps/api/tests/meta/test_gcp_deploy.py` refuses a pin that is not in its lists. While
+  `V2_ENGINE_GATE_PASSED` is False the pin must be in `V2_PRE_ENGINE_PIPELINE_REFS` or
+  `V2_ENGINE_NO_FIX_PIPELINE_REFS`. It has been True since the v0.11.0 pin (#264, 17 Dec).
+- Prod pin at this file's commit: v0.11.0 (`d63f8388`, `propose_fix`, so fixes run). Rollback:
+  v0.10.0 (`66db10cb`, in `V2_ENGINE_NO_FIX_PIPELINE_REFS`), only together with
+  `LISTING_HEALTH_FIXES_ENABLED=false` in the same change. That PR also moves the fixes switch out
+  of the literal set in `V2_PROD_ON` and updates
+  `test_v2_engine_with_propose_fix_pinned_only_past_the_gate`, which
+  names `d63f8388`.
+- Bump order: backend contract and migration released, then the web, then the pipeline merge (a
+  merge commit, so the pinned sha is on the pipeline's `main`), then the `PIPELINE_REF` PR.
+
+## S4 Switch table
+
+The Week 2 scope. The Week 3 and Week 4 switches get their rows in S11 and S12.
+
+How a switch reads:
+
+- The env files spell a V2 switch `true`, `false` or `pilot`. `deploy.sh` refuses any other word, so
+  prod and staging never take `on`. Settings reads `true` as `on` and `false` as `off`.
+- `pilot` is on only for the tenants in `V2_PILOT_TENANT_IDS`. One list serves every `pilot` switch.
+  The list stays blank while no switch is `pilot`, and `test_gcp_deploy.py` refuses ids then.
+- Code reads a switch only through `app.core.flags.v2_feature_on`
+  (`tests/meta/test_v2_switch_reads.py`).
+- **AND rule:** catalog import, monitoring, Bring into Kuinn, keywords and the fixes act only while
+  `LISTING_HEALTH_ENABLED` is on for the same tenant too. This holds in the capabilities
+  (`capabilities_out` in `app/api/v1/routers/tenants.py`), the routes and the worker gates.
+  The fixes also need a pinned engine with `propose_fix`.
+
+| Switch | Gates | Committed in `prod.env` on this branch | Off effect and rollback |
+|---|---|---|---|
+| `LISTING_HEALTH_ENABLED` | `/listing-health/*`, scans and `health_scan` jobs, bulk drafting and the XLSX, the scan snapshot | `true` for every brand since 7 Dec | `false` turns off every AND-ed switch below with it. Let the `scan` queue drain before a code rollback to a pre-V2 image (`b50de7a0` cannot read `health_scan` jobs) |
+| `CATALOG_IMPORT_ENABLED` | The catalog import: one merchant listings report request (the only allowed POST read) on a user's click | `true` since #263 (17 Dec) | `false` alone: no new import |
+| `MONITORING_ENABLED` | The daily monitor pass (stored snapshots only, no Amazon call) and its rescans, the alerts | `true` since #263 | `false` alone. A code rollback goes only to `MONITORING_ROLLBACK_SHA` or a later release in `MONITORING_INERT_RELEASES` (S5 step 4) |
+| `LISTING_HEALTH_ADOPT_ENABLED` | Bring into Kuinn: Kuinn rows only, on a user's click; an adopted listing is only ever sent a PATCH of its approved text diff | `true` since #263 | `false` stops new adopts only. Adopted listings keep the patch-only rule, so code never goes below `ADOPT_ROLLBACK_SHA` |
+| `KEYWORDS_ENABLED` | The keyword sets on a scan and the Keywords screen | `false`: no pinned engine sends keyword data | Stays `false` until an engine sends it |
+| `LISTING_HEALTH_FIXES_ENABLED` | The fix requests and the fix check job. A fix drafts a version that waits for a person's approval; nothing is published by it | `true` since #264 (17 Dec, with engine v0.11.0) | `false` alone; required with an engine rollback to v0.10.0 (S3) |
+| `LISTING_HEALTH_PRUNE_ENABLED` (not a V2 switch: `true` or `false` only, shell role only) | The retention prune, the last step of the daily maintenance job | `true` since #265 (18 Dec) | `false`: the step logs a skip and deletes nothing |
+
+**Flip order so far.** `LISTING_HEALTH_ENABLED` (R-W1, every brand), then R-W2 shipped with every
+Week 2 switch `false` (#259), then the fixes switch registered `false` (#260), then catalog import,
+monitoring and Bring into Kuinn as `pilot` for the Staff test brand (#262, 17 Dec), then the same
+three `true` for every brand (#263, 17 Dec), then the engine v0.11.0 pin with the fixes `true`
+(#264, 17 Dec), then the prune (#265, 18 Dec), then the Week 3 switches, category requests and AI
+spend view, `true` for every brand with no pilot (#267, 18 Dec). Keywords stay `false`. The
+owner's rule since 17 Dec: delivered work goes on for every brand, unless a fact only the owner
+has is missing. A pilot first is a choice per flip, not a rule.
+
+## S5 Per flip
+
+One flip, one PR, built from what #262, #263 and #264 changed.
+
+1. **Confirm the OK.** The owner OKs this switch by name, and says for whom: the pilot tenant or
+   every brand. Confirm the switch's preconditions in S4, S11 or S12.
+2. **`scripts/deploy/gcp/prod.env`.** Set the value (`pilot` or `true`). Its comment states what the
+   switch does, the owner's OK with the date, and the rollback.
+3. **`apps/api/tests/meta/test_gcp_deploy.py`.** Move the switch into `V2_PROD_PILOT` (for `pilot`),
+   or, for `true`, add it to its week set (`V2_PROD_WEEK2`, `V2_PROD_WEEK3`, or a new
+   `V2_PROD_WEEK4` joined into `V2_PROD_ON`). `V2_PROD_ON` is a union of these sets and a literal
+   set, so it is not edited by itself. For a pilot, add the tenant to `PROD_PILOT_TENANT_IDS` with
+   the set of switches the owner OKed for it. A pilot id gets every switch that is `pilot`. When no switch
+   is `pilot`, clear both the dict and `V2_PILOT_TENANT_IDS`.
+   **Check the list.** Before the PR, a person runs
+   `python -m app.cli v2 pilot-tenants` (or `--ids <id>,<id>` for the new list) where the
+   settings and the database are. It prints one id and slug per listed tenant, read-only, and
+   exits 1 on an id with no tenant. Each slug must be the brand the owner named, never the
+   owner's own brand. No `deploy.sh` prod job runs it yet.
+4. **Monitoring and Bring into Kuinn: the two-place edit.** `deploy.sh` refuses
+   `MONITORING_ENABLED` or `LISTING_HEALTH_ADOPT_ENABLED` other than `false` unless
+   `MONITORING_ROLLBACK_SHA` or `ADOPT_ROLLBACK_SHA` in `prod.env` is in that switch's release
+   list. Each list lives in two places that must stay equal: the `MONITORING_INERT_RELEASES` and
+   `ADOPT_INERT_RELEASES` arrays in `deploy.sh`, and the tuples of the same names in
+   `test_gcp_deploy.py`, which also check the rule at each listed sha. To record a new rollback
+   sha, add it to both, with its release evidence in the comment, and set the `*_ROLLBACK_SHA` in
+   `prod.env`. Only a released sha with smoke OK qualifies.
+5. **Engine-bound switches.** A flip that needs an engine (the fixes) carries the `PIPELINE_REF`
+   pin and its `test_gcp_deploy.py` lists in the same PR (S3).
+6. **`docs/canon/ENV.md`.** Update the switch's row.
+7. **CI green, merge, release.** A person runs `scripts/deploy/gcp/deploy.sh prod release`, then
+   checks that smoke passed.
+8. **Check the scope.** A person signs in on the Staff test brand and reads `GET /api/v1/tenants/me`:
+   the switch's capability is true. For a pilot, a tenant outside the list still reads false.
+9. **Watch 1 h.** Watch the 5xx count, errors in the API and worker logs, failed jobs of the
+   switch's job kinds, and the AI spend against the daily caps, with the watch queries in S10.
+   Anything new means the rollback in S6.
+10. **Record it.** Note the sha, API and worker revisions, the time and the rollback sha in the
+    release record.
+
+## S6 Rollback per switch
+
+Pick the smallest step that removes the problem. The schema never goes down in prod.
+
+1. **Switch off.** Set the switch to `false` in `prod.env` and redeploy the current backend
+   (`deploy.sh prod deploy`, a person). Each Week 2 switch can go off alone. `LISTING_HEALTH_ENABLED`
+   takes every AND-ed switch with it.
+2. **Engine only.** Move `PIPELINE_REF` back (S3). Going back to v0.10.0 needs
+   `LISTING_HEALTH_FIXES_ENABLED=false` in the same change.
+3. **Code.** Move API traffic back by revision (`docs/runbooks/DEPLOY-GCP.md`, "Roll back a bad
+   revision"), and redeploy the worker with `deploy.sh prod deploy --sha <sha>`. These floors hold:
+   - not below `ADOPT_ROLLBACK_SHA` while adopted listings exist (an older image sends a full PUT
+     that replaces the seller's listing);
+   - not below `MONITORING_ROLLBACK_SHA` while monitoring is on;
+   - not to a pre-V2 image until the `scan` queue is drained.
+4. **Older images.** An image that predates a stored value cannot read it. Count the rows that hold
+   the value first, and use the image only when the count is 0 (`docs/v2/RELEASE-W1.md`, Rollback,
+   step 3).
+
+## S7 Owner OK points
+
+The owner's OK, by name, is needed for:
+
+- each release (R-W1, R-W2, R-W3, R-W4);
+- each switch flip, and for whom (S5 step 1);
+- each engine pin;
+- each migration claim in the ledger;
+- any prod write outside a release, such as a one-off job.
+
+A person runs prod reads and records them; the record holds no tenant id.
+
+## S8 Final gate list
+
+To be added before R-W4.
+
+## S9 Proof method
+
+Before each release, prove that the prod code still works on the new schema. Expand-only means the
+prod image must run on the new head without errors.
+
+1. **Read the prod sha.** Take it from the latest release record (or the last released PR's merge
+   sha). Then a person confirms it with a read-only Cloud Run read:
+
+   ```bash
+   gcloud run services describe aimos-api --region=asia-south1 --project=aimos-prod \
+     --format='value(status.traffic)'
+   gcloud run revisions describe <revision with 100 percent> --region=asia-south1 \
+     --project=aimos-prod --format='value(spec.containers[0].image)'
+   ```
+
+   Read the revision that holds the traffic, not the latest template: after a traffic rollback
+   (S6) they differ. The image tag `sha-<12>` is the prod sha. The worker pool `aimos-worker` must
+   run the same image.
+   If the record and the read differ, the read wins and the record is fixed.
+2. **Build the proof stack.** Make a throwaway worktree at the prod sha and a fresh test database.
+   Apply the new head's migrations with the release branch's alembic. Then run the prod sha's
+   integration and security suites against that database. This needs Docker, and a person starts
+   it.
+3. **Sort every failure into an expected class:**
+   - ORM drift: the old models do not know the new tables or columns;
+   - head pins and up-down-up tests that name the old head;
+   - old fixed lists that do not name the new objects (purge seeds, SECURITY DEFINER lists, FK and
+     grant lists);
+   - setup errors from Postgres connection timeouts. Rerun those files alone; they must pass.
+
+   **Anything else is a real failure and stops the release.**
+4. **Record the counts:** passed, failed per class, the reruns, and "0 real".
+
+## S10 Hazards
+
+What can go wrong on a release or a code rollback. Each hazard names its check (a read-only
+query a person runs, or a test) and its rollback step. The queries count totals only, so the
+release record holds no tenant id. A person runs them on prod, as in S7.
+
+"Older image" means a code rollback target below the release that added the thing. Rollback
+targets are always named by the `prod.env` variable (`MONITORING_ROLLBACK_SHA`,
+`ADOPT_ROLLBACK_SHA`) or by a release in S1, never by a sha copied here.
+
+### H01 Job kinds and bulk ops an older image does not know
+
+The worker reads `job_runs.kind` with `JobKind(...)`, and the one `bulk_import` body routes on
+the payload's `op` (`apps/api/app/workers/import_jobs.py`).
+
+| Added in | What | An older image |
+|---|---|---|
+| R-W1 | kinds `health_scan`, `monitor_pass`; `bulk_import` op `import_draft`; `listing_generate` mode `health_fix` | `b50de7a0` (pre-V2) has no `health_scan` or `monitor_pass` in `JobKind`, and it parses `job_runs.kind` in the jobs list, the terminal hooks and the drift sweep, so a finished scan row can break it too. Its `bulk_import` body is the spreadsheet import, which fails an `op` job (`IMPORT_FAILED`, the import is not found). It reads mode `health_fix` as a whole regenerate |
+| R-W2 | `bulk_import` op `catalog_import` | An R-W1 image fails the job: `ValueError("unknown bulk_import op")`, `INTERNAL_ERROR`, never retried |
+| R-W3 | `bulk_import` op `competitor_refresh` | An R-W2 image fails the job the same way |
+
+**Check.** Live jobs by kind and op:
+
+```sql
+SELECT kind, payload_json->>'op' AS op, payload_json->>'mode' AS mode, status, count(*)
+FROM job_runs WHERE status IN ('queued', 'running') GROUP BY 1, 2, 3, 4;
+```
+
+For a pre-V2 target, also every V2 job row, live or not:
+`SELECT count(*) FROM job_runs WHERE kind IN ('health_scan', 'monitor_pass');`. Scans have run in
+prod since 9 Dec (`docs/v2/RELEASE-W1.md`), so expect it to be above 0: no pre-V2 image is a
+rollback target.
+
+**Rollback step.** Drain or cancel before a lower `--sha`:
+
+1. Switch off the feature that queues the job (S6 step 1), so no new one is queued.
+2. Wait until the live query shows no row of a kind or op the target lacks.
+3. A queued job can be cancelled only from inside its own brand
+   (`POST /api/v1/jobs/{job_id}/cancel`, `queued` only). A running job cannot be cancelled: wait
+   for it. Never update `job_runs` by hand.
+
+Tests that pin these kinds, ops and the mode to the code: `test_h01_names_only_real_kinds_and_ops`
+and `test_h01_names_every_v2_kind_and_the_fix_mode` in `tests/meta/test_v2_release_runbook.py`.
+
+### H02 Stored values an older image cannot read
+
+An image that predates a stored value can fail on it.
+
+**Check.** Before a rollback below a release in this table, run each count for that range. Use
+the image only when every count is 0.
+
+| Below | Value | Count |
+|---|---|---|
+| R-W1 0049 image (`docs/v2/RELEASE-W1.md`, Rollback step 3) | the `insufficient_data` band, `unknown` compliance, the `scan_refresh` snapshot | `SELECT count(*) FROM health_scans WHERE band = 'insufficient_data' OR compliance_state = 'unknown';` and `SELECT count(*) FROM listing_snapshots WHERE origin = 'scan_refresh';` |
+| R-W2 | an open `monitor` issue (H05) | the H05 query |
+| R-W2 | an import-rooted listing (H04) | the H04 query |
+| R-W2 | an acknowledged alert (0047 column) | `SELECT count(*) FROM listing_issues WHERE acknowledged_at IS NOT NULL;`. An older image does not map the column and never shows alerts, so this alone does not stop a rollback; it is counted so the record shows it |
+| Any | a live job of a kind or op the image lacks (H01) | the H01 query |
+
+What is not a hazard here:
+
+- 0048, 0050 and 0051 add only new tables (`category_requests`, `comparables`, `fee_tables`) and
+  restate DB functions (`purge_tenant_order`, `purge_marketplace_account`, `audit_allowlist`). An
+  older image never reads the new tables, and the functions live in the database, so they stay
+  current whatever image runs. The expand-only proof (S9) covers the old code on the new schema.
+- 0047 only adds two nullable columns to `listing_issues`, with a both-or-neither CHECK.
+- 0052 (#268, `a2fe6a60`, on prod since 18 Dec) widens three CHECKs: the event `fix_not_applied`
+  on `listings.last_event` and four new moves in `listing_status_transitions`. The code reads
+  `last_event` as plain text and the moves are rows, so an older image reads them. Below #268, a
+  rejected fix moves the listing to `failed/generation_failed` again (the old behaviour); the
+  staff command `listings restore-fix-state` is not in that image. This branch holds 0052 since the
+  merge of `main` (d3b49394), with 0051 on top of it.
+
+**Rollback step.** If a count is above 0, pick a later target (the oldest one with all counts 0),
+or switch the feature off and stay on the current image (S6 step 1). Never delete or rewrite
+rows to make a count 0.
+
+### H03 New env vars and an old deploy.sh
+
+- **One deploy.sh, any image.** `deploy.sh prod deploy --sha <sha>` runs the checked-out
+  `deploy.sh` and `prod.env` against the old image. The API, the worker and the maintenance job
+  get their env from `--env-vars-file` (it replaces every env var) and their secrets from
+  `--set-secrets`. So an old image gets today's switches (`COMPETITORS_ENABLED`,
+  `PROFIT_ENABLED`) and secrets (`RESEND_API_KEY`) that it does not know.
+- **The 7 Dec correction.** Settings has `extra="forbid"`, but it applies to the `.env` file, not
+  to process env. An unknown process env var is ignored, so an old image boots under the new
+  deploy.sh. This was proven on `b50de7a0` on 7 Dec with the V2 keys set
+  (the Week 1 release plan, "Rollback env proven"; the plans folder is not in git). A switch the image does not know does nothing there: its feature is not in that
+  image.
+- **A rollback by revision name keeps that revision's env.** `gcloud run services update-traffic`
+  (`docs/runbooks/DEPLOY-GCP.md`, "Roll back a bad revision") restores the switch values that
+  revision was deployed with, and it bypasses every `deploy.sh` guard. The worker pool has no
+  traffic split and is redeployed with `deploy.sh`, so after such a rollback the API and the
+  worker can read different switch values.
+
+**Check.** Before the rollback, a person reads the env of the target API revision:
+
+```bash
+gcloud run revisions describe <revision> --region=asia-south1 --project=aimos-prod \
+  --format='yaml(spec.containers[0].env)'
+```
+
+Compare its V2 switches with `prod.env`. `tests/meta/test_gcp_deploy.py` checks the committed
+`prod.env`, not a revision.
+
+**Rollback step.** If the revision's switches differ from `prod.env`, roll the API back with
+`deploy.sh prod deploy --sha <sha>` instead (both roles get one env), or set the switches in
+`prod.env` to the revision's values first. Never edit env vars by hand on Cloud Run.
+
+### H04 Adopted listings and the rollback floor
+
+An adopted (import-rooted) listing may only ever be sent a PATCH of its approved text diff. An
+image without that rule sends a full PUT that replaces the seller's listing.
+
+- **The floor.** Once one adopted listing exists, never roll back below `ADOPT_ROLLBACK_SHA` (a
+  release in `ADOPT_INERT_RELEASES`), even with `LISTING_HEALTH_ADOPT_ENABLED=false`.
+- **A runbook rule, not a guard (Q29).** `deploy.sh` refuses the adopt switch on while
+  `ADOPT_ROLLBACK_SHA` is not listed in `ADOPT_INERT_RELEASES`. Nothing refuses a `--sha` or a revision below the floor.
+- **AC22.** The plan wanted a prod count of import-rooted versions to be 0 before the first
+  Week 2 release. No result is recorded in the repo. Bring into Kuinn has been on for every brand
+  since #263 (17 Dec), so treat the count as above 0 until a person reads it.
+
+**Check.** The adopted-listing count and the live publishes of adopted listings, in
+`docs/runbooks/DEPLOY-GCP.md`, "Rolling back past the adopted-publish rule", steps 1 and 3 (sum
+the counts; record no tenant id). Tests: `test_adopt_guard_as_committed` and
+`test_every_listed_adopt_release_carries_the_rule` in `tests/meta/test_gcp_deploy.py`.
+
+**Rollback step.** Roll back only to a release listed in `ADOPT_INERT_RELEASES`. If an older image
+is the only way out, follow DEPLOY-GCP step 3 (drain or cancel the adopted publishes, then hold
+their approvals).
+
+### H05 The monitoring inert rule
+
+An open `monitor` issue row is advisory only in images with the inert rule. An older image counts
+an open monitor error as blocking, routes it into resolution and can hold a listing on it. The
+rows outlive `MONITORING_ENABLED=false`.
+
+- **Rollback target.** `MONITORING_ROLLBACK_SHA` in `prod.env`, a release listed in
+  `MONITORING_INERT_RELEASES`. `deploy.sh` refuses monitoring on while it is not listed. Nothing
+  refuses a `--sha` or a revision below it.
+- **The two-place edit.** The list is in `deploy.sh` (`MONITORING_INERT_RELEASES`) and in
+  `tests/meta/test_gcp_deploy.py` (a tuple of the same name). Both must stay equal; the test
+  checks the rule's code at each listed sha. To add a release: S5 step 4.
+
+**Check.** The open monitor rows: `docs/runbooks/DEPLOY-GCP.md`, "Rolling back past the inert
+monitor rule", step 1 (sum the counts). Tests: `test_monitoring_inert_guard_as_committed` (the
+committed list and `prod.env`), `test_every_listed_inert_release_carries_the_rule` (the rule at
+each sha) in `tests/meta/test_gcp_deploy.py`, and the DB proof
+`tests/integration/test_monitor_rows_inert.py`.
+
+**Rollback step.** While any open monitor row exists, roll back only to a release listed in
+`MONITORING_INERT_RELEASES`. An older image needs the count at 0 first, and a monitor error closes
+only through the monitor pass (DEPLOY-GCP step 3).
+
+### H06 Backend before engine, and the fix gate
+
+The engine (`PIPELINE_REF`) is built into the same image as the backend, with the backend's own
+`mkos-schemas` (`apps/api/Dockerfile`, installed `--no-deps`). Every health model refuses unknown
+keys (`_HealthModel`, `extra="forbid"`, in `packages/schemas/src/mkos_schemas/health.py`).
+
+- **Backend first.** An engine that sends a new report field needs a backend that already knows
+  it, released first. Otherwise the report cannot be built or does not validate, and every scan
+  ends `failed` (`health_scan.seam_failed` or `health_scan.untrusted`). `HealthReport.keywords`
+  is in the contract released with R-W2 (#259). v0.11.0 sends no keyword part. So a pin PR merges only after the
+  backend contract it needs is live in prod (S3 bump order).
+- **The fix gate.** `V2_ENGINE_GATE_PASSED` is True since the v0.11.0 pin (#264, 17 Dec). The
+  owner waived Ashish's gate and gave the OK (V2-DECISIONS 44). It lets an engine with
+  `propose_fix` be pinned while a V2 switch is on. An engine without `propose_fix` goes in one of
+  the two known-ref lists (S3).
+- **Fixes fail closed.** When the pinned engine has no `propose_fix`, a fix request answers 409
+  "Fixes are not available yet.", and a queued fix job ends `GENERATION_FAILED` with no model
+  call (`apps/api/app/workers/health_fix_job.py`).
+- **A code rollback moves the engine too.** Each image carries the engine pinned at its own
+  commit. `MONITORING_ROLLBACK_SHA` and `ADOPT_ROLLBACK_SHA` are #262, built with v0.10.0 before
+  the v0.11.0 pin. So `deploy.sh prod deploy --sha` to that floor also takes the engine back to
+  v0.10.0, while the checked-out `prod.env` still sends `LISTING_HEALTH_FIXES_ENABLED=true`.
+  Fixes then fail closed as above: nothing breaks, but sellers see "not available".
+
+**Check.** Before a pin PR, the pin comment in `scripts/deploy/gcp/prod.env` names the backend
+contract the engine needs. A person checks that it is in the prod sha (S9 step 1):
+`git merge-base --is-ancestor <contract sha> <prod sha>` must exit 0. Tests in
+`tests/meta/test_gcp_deploy.py`: `test_v2_engine_pin_frozen_as_committed`,
+`test_v2_engine_with_propose_fix_pinned_only_past_the_gate` and
+`test_v2_engine_pin_check_allows_the_documented_v0_10_rollback`.
+
+**Rollback step.** Engine only: move `PIPELINE_REF` to the "Rollback:" sha in the pin's comment
+(S3, S6 step 2). From v0.11.0 that is v0.10.0, only with `LISTING_HEALTH_FIXES_ENABLED=false` in
+the same change. An older engine on a newer backend is the safe direction while the contract only
+adds optional fields, as `keywords` is. Never pin an engine newer than the backend's contract. A
+code rollback to an image built before #264: set `LISTING_HEALTH_FIXES_ENABLED=false` in the same
+change, so the switch matches the engine in that image.
+
+### H07 The publish kill switch and its read allow-list
+
+`AMAZON_PUBLISH_ENABLED` is `true` in prod (publishing is on). The allow-list matters
+when a person sets it `false` to stop every publish. Then the SP-API client refuses every PUT,
+PATCH and preview, and every POST except the one createReport route in `POST_READ_ROUTES`
+(`apps/api/app/adapters/amazon/constants.py`), whose body is pinned to the merchant listings
+report. Every GET still goes out.
+
+- **The kill switch does not stop reads.** The catalog import (createReport and GETs), the
+  status sync, the scan's fresh read of a published listing and the fix verify read still read
+  Amazon. In R-W4 the competitor reads (getCatalogItem,
+  getCompetitivePricing) are GETs too, so they pass the kill switch. Their only gate is
+  `COMPETITORS_ENABLED`, which stays `false` until the owner's policy OK (Q4, still open).
+- **The allow-list stays `report_create` alone.** A new POST read (the pricing summary, the fees
+  estimate) needs its own owner OK and its own entry. Neither exists in the code.
+- **Where the tests are.** Nothing under `tests/security` covers the allow-list. The tests are
+  `test_allow_list_is_exactly_create_report`,
+  `test_every_non_get_route_refused_but_the_one_triple` and
+  `test_no_competitive_summary_or_fees_post_exists` in
+  `tests/unit/test_publish_kill_switch_client.py`, and the DB proof
+  `tests/integration/test_publish_kill_switch.py`.
+
+**Check.** The committed value: `grep -n '^AMAZON_PUBLISH_ENABLED=' scripts/deploy/gcp/prod.env`.
+During a stop, each refused write logs `marketplace.write_refused` (watch queries below). The
+tests above.
+
+**Rollback step.** To stop publishes: `AMAZON_PUBLISH_ENABLED=false` and redeploy (S6 step 1).
+`CATALOG_IMPORT_ENABLED=false` stops only the import's reads. The status sync, the scan fresh
+read and the fix verify keep reading by GET; no one switch stops every read. Keep
+`COMPETITORS_ENABLED` `false`. Never add a route to `POST_READ_ROUTES` to get past a refusal.
+
+### H08 One scan slot, the scan lock and the SP-API quota
+
+- **One scan slot for the whole platform.** Prod runs one worker process
+  (`WORKER_INSTANCES=1` in `prod.env`), and its `scan` queue has one slot (`SCAN_CONCURRENCY` is
+  1, `apps/api/app/workers/settings.py`). Every `health_scan` (creation gate, manual, bulk,
+  monitor rescans, fix verify) and every `monitor_pass` share it. A scan can hold it for up to
+  300 s, a monitor pass for up to 900 s (`apps/api/app/workers/policy.py`).
+- **The scan lock.** A brand's scans run one at a time (the `scan:<tenant>` lock). A monitor pass
+  takes no lock. So a bulk scan of one brand queues behind itself, and every other brand waits
+  for the one slot.
+- **What adds scans on a flip.** Monitoring: the daily pass queues rescans of changed listings,
+  within the monitor's share of the scan budget. Keywords: a keyword set is stored by a scan, so
+  it adds no job. Manual and bulk scans come from users.
+- **The `default` queue.** A catalog import and a competitor refresh (R-W4) are `bulk_import`
+  jobs on `default` (4 slots, shared with drafting), each under one platform-wide lock
+  (`catalog_import`, `market_read`). So at most one of each runs at a time across all brands. The
+  competitor refresh also has the Q13 limits: 6 h cooldown after a success, 15 min after a
+  failure, 3 live refreshes per brand.
+- **The SP-API quota.** Amazon's quota is per selling partner. The limiter counts per account and
+  operation in Postgres, shared by every worker process. Scans read in their own lane
+  (`SCAN_RATES`), and the two lanes together fit Amazon's published rate. createReport is 1 call
+  per 60 s per account (`RATES`).
+
+**Check.** Live work per queue, with no tenant column:
+
+```sql
+SELECT queue, kind, status, count(*), max(now() - queued_at) AS oldest
+FROM job_runs WHERE status IN ('queued', 'running') GROUP BY 1, 2, 3;
+```
+
+Scans of the last day by reason:
+
+```sql
+SELECT payload_json->>'reason' AS reason, status, count(*)
+FROM job_runs WHERE kind = 'health_scan' AND queued_at > now() - interval '1 day'
+GROUP BY 1, 2;
+```
+
+Amazon throttles: the `marketplace.call` watch query with status 429 (below). Tests:
+`test_v2_scan_kinds_policy`, `test_sync_and_scan_lanes_fit_the_published_quota` and
+`test_ten_refreshes_across_three_tenants_stay_inside_each_quota`.
+
+**Rollback step.** Load needs no code rollback. If the `scan` queue stays behind after a flip
+(oldest queued over 600 s, the `queue_latency` alert), switch off the feature that flip turned on
+(S6 step 1). A queued monitor pass then stops (`switch_off`). Scans already queued still run;
+with Listing Health off they end `unavailable`. Do not raise `SCAN_CONCURRENCY` or `WORKER_INSTANCES` as a
+quick fix: the jobs one process runs must stay below its database pool
+(`apps/api/app/workers/settings.py`).
+
+### H09 Keyword sets after a rollback
+
+`listing_keyword_sets` is insert-only for the app (app_rw holds no UPDATE or DELETE; the
+retention prune deletes old sets as `migrator` and keeps each listing's newest). Each row keeps
+the `engine_version` that made it. A row is written only while `KEYWORDS_ENABLED` is on for the
+brand, by a scan whose engine sends a keyword part.
+
+- **What a rollback leaves.** After an engine or code rollback, the sets a later engine wrote stay.
+  Nothing marks them. The keyword read and the apply use the listing's newest set whatever its
+  engine, and show `engine_version` only as a field. A set reads `stale` only once the listing's
+  current version moves on.
+- **What changes.** A reused scan copies a set only from a scan of the same engine version, so the
+  older engine never re-stamps the newer engine's set. The newer set stays the newest until a new
+  scan with a keyword part writes one.
+- **What the switch hides.** With `KEYWORDS_ENABLED=false`, every keyword route answers 501 and
+  no set is shown or applied; the rows stay. One reader ignores that switch: the competitor
+  refresh (R-W4, `COMPETITORS_ENABLED`) reads the newest set's clusters as search input.
+- **Today.** `KEYWORDS_ENABLED` is `false` in prod and no pinned engine sends keyword data, so the
+  count below should be 0.
+
+**Check.**
+`SELECT engine_version, count(*) FROM listing_keyword_sets GROUP BY 1;` (no tenant column).
+Tests: `test_every_route_501_unless_both_switches_are_on` in
+`tests/integration/test_keywords_listing_api.py`, and `test_off_by_default_is_501` in
+`tests/unit/test_keywords_gate.py`.
+
+**Rollback step.** Before an engine or code rollback while the count is above 0, set
+`KEYWORDS_ENABLED=false` in the same change. The sets are then hidden, not deleted. Never delete
+or update keyword set rows by hand. Turn keywords back on only after a scan on the kept engine
+has written new sets, or accept that the old sets show until then.
+
+### Alerts in place and the V2 gaps (M01)
+
+What exists in code. Whether the Cloud Monitoring part exists in prod is not recorded: a person
+checks it.
+
+- **Cloud Monitoring policies** (`deploy.sh prod edge alerts`, `ops_alerts`): `aimos-edge uptime
+  failing`, `aimos-worker heartbeat missing`, `aimos-worker restarting`, `aimos-worker job lag`
+  (the worker logged `alert.queue_latency`), `aimos-maintenance errors`, `aimos-db cpu high`,
+  `aimos-db disk filling`, `aimos-db connections high` and `aimos-api 5xx`. The command dies while
+  `ALERT_EMAIL` is blank, and it is blank in `prod.env`. So these 9 policies are unverified in
+  prod until a person sets `ALERT_EMAIL` and runs `deploy.sh prod edge alerts` (W4-M06).
+- **Worker alert kinds** (`AlertKind`, `apps/api/app/core/alerts.py`): `token_refresh_failed`,
+  `job_dead_lettered`, `job_error_rate`, `llm_budget`, `queue_latency`, `llm_credit`,
+  `llm_provider_refused`, `scan_budget` (W4-M03) and `monitor_pass_missed` (W4-M04). Each logs
+  `alert.<kind>` and goes to Sentry. Eight of them also post to Slack when the `ALERT_SLACK_WEBHOOK` secret has a value; the repo
+  cannot show whether it has one.
+- **The 5-minute check** (`check_alerts`, `apps/api/app/workers/periodic.py`): the job error rate
+  per kind (20 or more finished jobs in 15 min and 25 % or more failed; `health_scan` and
+  `monitor_pass` count like any kind), the drafting spend per brand and the total spend at 80 %
+  and 100 % of the daily cap (`BUDGET_THRESHOLDS`), the oldest queued job per queue at 600 s or
+  more (`QUEUE_LATENCY_S`), the dead-letter storm summary, (W4-M03) the scan spend per brand
+  and in total at the same 80 % and 100 % of the scan caps, and (W4-M04) a missed monitor pass
+  (`MONITOR_PASS_MISSED_AFTER`, 26 h).
+
+The V2 gaps and what W4-A1 built for them:
+
+| Gap | Today | Left open |
+|---|---|---|
+| The `scan` queue was not in `rollup.QUEUES` | Built (W4-M02): `QUEUES` is `("default", "publish", "scan")`, the same list as `app.db.queue.QUEUES`, so an empty `scan` queue is listed too | Nothing. The 600 s line is kept for `scan` too (Q33) |
+| No scan-budget alert | Built (W4-M03): `scan_budget`, per brand against `HEALTH_SCAN_TENANT_DAILY_BUDGET_USD` (or the brand's lower cap override) and in total against `HEALTH_SCAN_DAILY_BUDGET_USD`, at the same 80 % and 100 %, once a day each. It counts spend plus live scan reservations, as the scan budget does | No Cloud Monitoring policy matches it, so it reaches Sentry and Slack only, not `ALERT_EMAIL` |
+| No missed monitor-pass alert | Built (W4-M04): `monitor_pass_missed`, once a day, when an account monitoring is on for has had no real pass (`succeeded` with a watermark; a stopped pass does not count) for 26 h (Q33), counted from its first queued pass when none has succeeded. An account with no pass queued yet is waiting for its first 21:00 UTC run and is not counted. While any pass was queued in 26 h, an account the latest 21:00 UTC run did not queue (back from a pause) is not counted, and its newest pass gets 2 h. One event for all accounts (`count` of `total`, `oldest_s`), never per account | No Cloud Monitoring policy matches it, so it reaches Sentry and Slack only, not `ALERT_EMAIL` |
+| `ALERT_EMAIL` blank | `deploy.sh prod edge alerts` refuses, so no Cloud Monitoring mail goes out | W4-M06, person-run, before the next flip (Q25 is the owner's) |
+
+### Watch queries per flip (M05)
+
+Read-only Logs Explorer filters for S5 step 9 (watch 1 h). A person runs them on `aimos-prod` and
+records counts only. Lines can carry a `tenant_id` field: never copy one into a record.
+
+The resources:
+
+```text
+API:    resource.type="cloud_run_revision" AND resource.labels.service_name="aimos-api"
+WORKER: resource.type="cloud_run_worker_pool" AND resource.labels.worker_pool_name="aimos-worker"
+```
+
+Every flip:
+
+```text
+API 5xx:        <API> AND httpRequest.status>=500
+Worker errors:  <WORKER> AND severity>=ERROR
+Alerts raised:  <WORKER> AND jsonPayload.message=~"^alert\\."
+Job kinds run:  <WORKER> AND jsonPayload.message="job.claimed"
+```
+
+`job.finished` carries the job id and status but not the kind, so a filter on kind there finds
+nothing. Count outcomes per kind in the database instead:
+
+```sql
+SELECT kind, status, count(*) FROM job_runs
+WHERE finished_at > now() - interval '1 hour' GROUP BY 1, 2;
+```
+
+Per switch, on the worker:
+
+| Switch | Filter (after `<WORKER> AND`) |
+|---|---|
+| `LISTING_HEALTH_ENABLED` | `jsonPayload.message="health_scan.stored"` (the scans that worked), `jsonPayload.message="health_scan.seam_failed"`, `jsonPayload.message="health_scan.untrusted"`, `jsonPayload.message="health_scan.unavailable"` |
+| `CATALOG_IMPORT_ENABLED` | `jsonPayload.message="catalog_import.stopped"`, `jsonPayload.message="catalog_import.report_slow"` |
+| `MONITORING_ENABLED` | `jsonPayload.message="monitor.pass_done"` (one a day per account), `jsonPayload.message="monitor.score_drop_failed"` |
+| `LISTING_HEALTH_FIXES_ENABLED` | `jsonPayload.message="health_fix.failed"`, `jsonPayload.message="health_fix.propose_fix_missing"` |
+| `KEYWORDS_ENABLED` | `jsonPayload.message="health_scan.keywords_dropped"`, `jsonPayload.message="keyword_set.skipped"` |
+| `AMAZON_PUBLISH_ENABLED` (a stop) | `jsonPayload.message="marketplace.write_refused"` |
+| Any Amazon read | `jsonPayload.message="marketplace.call" AND jsonPayload.status=429` (throttled) |
+
+`LISTING_HEALTH_ADOPT_ENABLED`: the adopt service code logs no line of its own, so use the
+every-flip filters.
+
+Anything new or rising against the hour before the flip means the rollback in S6.
+
+## S11 R-W3
+
+Released 18 Dec 2026 as #267 (`e2fd5147`), on prod `main` at #266. The PR is the record; no
+`RELEASE-W3.md` exists yet (W4-D02). Its message lists the tests run: the DB batch, tenant
+isolation, e2e-fresh twice, a pilot e2e with the Week 3 switches on, and the expand-only proof of
+0048 and 0050 against the prod code (S9) with "0 real failures". The per-class counts of that
+proof are not in the repo.
+
+**Migrations.** Both add one tenant table and restate DB functions only (H02). An older image never
+reads the new tables.
+
+| Revision | Adds | Downgrade (test stacks only) | Purges |
+|---|---|---|---|
+| `0048_v2_category_registry` | `category_requests` (the words a seller typed for a missing category) and the staff aggregate `category_request_counts` | refused (GRD01) while a request exists | `purge_tenant_order` has it ahead of `products`. `category_requests` is not in the account purge: a request names a product, never an account or a listing |
+| `0050_v2_competitor_snapshots` | `comparables` (stored competitor refreshes of a listing). The gaps columns and their `health_scans` FK are left out | refused (GRD01) while a set exists | `purge_tenant_order` has it after `listing_keyword_sets`. The account purge deletes `comparables` of a doomed listing or account, and matches their `competitor_refresh` jobs by `entity_id` |
+
+Purge coverage over the whole V2 chain: `tests/unit/test_v2_purge_coverage.py` and the DB proof
+`tests/integration/test_v2_purge_coverage.py`.
+
+**Switches.** None has a `deploy.sh` rollback guard (no inert release list).
+
+| Switch | Gates | Committed in `prod.env` on this branch | Off effect and rollback |
+|---|---|---|---|
+| `CATEGORY_REQUESTS_ENABLED` | "My category isn't here" (`POST /catalog/category-requests`). The words are kept for staff only, never sent to a model or a marketplace | `true` for every brand since #267 (18 Dec) | `false` alone: no new request; stored requests stay |
+| `AI_SPEND_VIEW_ENABLED` | The AI spend view (`GET /analytics/ai-spend`), read from stored run costs only | `true` for every brand since #267 | `false` alone |
+| `NEW_CATEGORIES_ENABLED` | The gated rows of the category registry | `false`: no gated row exists, the owner's category data (Q8) is not in | Stays `false` until gated rows land |
+| `COMPETITORS_ENABLED` | The competitor reads and refresh jobs (Amazon GETs only, H07), AND-ed with `LISTING_HEALTH_ENABLED`; the routes come in R-W4 | `false` | Stays `false` until the owner's policy OK (Q4) is recorded. No flip in R-W3 or R-W4 |
+
+**Flip order (Q58).** Category requests first. #267 put category requests and the AI spend view on
+for every brand at once, with no pilot (the owner's rule, S4).
+
+**Prerequisites and their results.**
+
+- 0047 in prod before any W3 migration: met (R-W2, #259).
+- **The product-type check.** Since W3C-20 the Amazon definition guard reads a product type the
+  registry does not name as `guarded` and does not send it (only a dry run goes, with a stored
+  definition); before, it was sent unchecked. A person runs this read-only query on prod:
+  `SELECT DISTINCT product_type FROM category_templates WHERE marketplace='amazon'`.
+  It must return only KURTA, LAMP, PANTS, SHIRT, SHORTS, SKIRT (the Amazon types in
+  `apps/api/app/core/data/category_registry.json`). No result is recorded in the repo. Until a
+  person runs it and records the list, assume a listing of another type can no longer be sent.
+- The identity rule (S1): #267 is authored with the noreply address.
+- The merge order (competitors, then marketplaces) was done in the Week 3 merge, before #267.
+- Q4 must be recorded before `COMPETITORS_ENABLED` leaves `false`: still open.
+- The Pricing v0 deprecation check (a person): last read 4 Dec 2026. The competitor price read
+  is `getCompetitivePricing` (Pricing v0, `docs/v2/SP-API-ROLES.md`). A fresh read is needed
+  before `COMPETITORS_ENABLED` leaves `false`.
+
+### R-W3 hazards (W4-R09)
+
+Staged marketplaces (Myntra, Meesho, Nykaa):
+
+- **Capability restrictions are internal.** Only the capability repository and loader read them;
+  no API response carries them.
+- **Seed v2 is data.** On the first deploy, the migrate job's `capabilities load` inserts 29
+  version-2 cells (27 staged, 2 Amazon), each audited. Text only: access and status are the same,
+  so no check result changes. A rollback image's load inserts version 3 with the old text; it
+  never reuses version 1.
+- **User-visible text.** A staged marketplace's 501 reads "<Name> is not supported in Kuinn yet"
+  (before, "<Name> is not enabled", which Flipkart still reads), and the listings preview 501 carries the same text. No HTTP
+  path reaches it today: no staged listing can exist.
+- No migration and no switch came with the staged marketplaces.
+- **The 0046 downgrade guard.** `apps/api/alembic/versions/0046_v2_week1_v11.py` refuses its
+  downgrade (GRD01) once a widened table (agent_runs, listing_snapshots, the evaluation tables)
+  holds a staged marketplace value.
+- **ErrorSource `system`** stands in for a staged marketplace until the contract gets its own
+  members (MKT-10, before the 3.0.0 tag).
+- **family_has_parent is True for a staged marketplace** (the "not Flipkart" default). Harmless
+  while no staged listing exists; decide it per marketplace when an adapter lands.
+
+Area hazards:
+
+- **Comparables (W3CA-33).** `COMPETITORS_ENABLED` is `false`, the 0050 downgrade is refused, and
+  the account purge deletes comparables (above).
+- **The publish guard is unreachable (W3C-21, W3C-46).** `ENFORCE_SUPPORT_LEVEL` is a constant
+  pinned `False` (`test_enforcement_is_off_and_pinned_off`), so no request reaches the refusal.
+  The gated registry rows wait on the switch and on data, and the registry output is
+  byte-identical to the golden (`test_outputs_equal_the_golden_byte_for_byte`).
+- **The picker.** T-shirts and kurta read `publishable=false` (`api_validated` in
+  `docs/v2/launch-matrix.json`) but still publish while the guard is off. Lamps are not in the
+  launch matrix and still publish. The web must not hide either.
+- **The snapshot digest fix.** A bug in `_canonical` (`apps/api/app/adapters/snapshots.py`) that
+  dated from Week 1 is fixed. The digest changes only for input that collided before.
+- **The AI spend range (SPEND-15).** The range may span at most 31 days and must start fewer than
+  90 days before today (UTC), the succeeded-job retention (`JOB_DAYS`). Otherwise the answer is
+  422. A strict cutoff: the day exactly 90 days back is refused.
+- **Competitor jobs (the L5d notes).** In R-W3 nothing queues a competitor refresh: the refresh
+  route is R-W4 (S12). A `fee_estimate` bulk job takes no platform lock
+  (`test_every_other_bulk_import_stays_unlocked`) until PROFIT-B9 gives it one; no code queues one
+  today.
+
+Deferred and gaps:
+
+- **W3C-45 (the categories e2e) is partial.** The guard-refusal and pack-version legs are named
+  SKIPs: enforcement is pinned off and no category pack is released. The gated legs SKIP until rows
+  with `new_categories_enabled` land.
+- **W3C-21 does not cover `retry_fields` or the resolution resubmit.** No effect while the guard is
+  unreachable. Close it before enforcement is ever turned on.
+
+**Rollback.** Each W3 switch goes off alone (S6 step 1); stored rows stay. The schema never goes
+down. A code rollback below #267 meets the H01 `competitor_refresh` row (none can be queued while
+the switch is `false`) and nothing in H02.
+
+## S12 R-W4
+
+Not released. It carries 0051, `PROFIT_ENABLED` (`false`), the competitor routes (W3CA-28,
+W3CA-29) and profit tier A. Before the release: the merge of prod `main` (#268 onward) into the
+week branch, then one `alembic heads`.
+
+- **Engine pin.** R-W4 moves no pin: `PIPELINE_REF` stays v0.11.0 (`d63f8388`, S3).
+- **Expand-only proof of 0051 (S9).** Not run yet: it needs Docker and a person (W4-E08..E10).
+  The release waits for it, with "0 real" recorded.
+
+**Migration.**
+
+| Revision | Adds | Downgrade (test stacks only) | Purges |
+|---|---|---|---|
+| `0051_v2_fee_tables` | `fee_tables` (a brand's own fee table per marketplace and category). No row is seeded and no fee value lives in the schema | refused (GRD01) while a fee table exists | `purge_tenant_order` has it last. Not in the account purge: it has no account or listing FK (only its tenant and membership FKs) and stays when an account goes |
+
+- **The re-parent onto 0052.** Prod is at `0052_v2_fix_not_applied` (#268), chained on 0050. 0051
+  was chained on 0050 too, so the merge of `main` re-parented 0051 onto 0052 and added the 0052
+  row to S2. 0052 adds no table and does not touch the purge functions or the audit allow-list, so
+  0051 restates 0050's purge order and 0046's allow-list unchanged.
+- `fee_estimates` is not written (Q42 is the owner's). The number 0052 is taken on `main`, so a
+  later `fee_estimates` revision claims a new number in the ledger.
+
+**Switches.** No `deploy.sh` rollback guard for `PROFIT_ENABLED` or `COMPETITORS_ENABLED`: both stay
+`false` (proposed, owner to confirm).
+
+| Switch | Gates | Committed in `prod.env` on this branch | Off effect and rollback |
+|---|---|---|---|
+| `PROFIT_ENABLED` | The profit routes `POST /profit/calculate` and `GET /profit/fee-tables`. It stands alone, not AND-ed with Listing Health (Q46) | `false` | Stays `false` until the fee numbers exist and the owner OKs it. No flip in R-W4 |
+
+`COMPETITORS_ENABLED` (row in S11) gates the new competitor routes. It stays `false` in R-W4 (Q4).
+
+**What ships.**
+
+- **Competitor routes.** `GET /competitors/listings/{listing_id}` and
+  `POST /competitors/listings/{listing_id}/refresh`, 501 while the switch is off. The refresh is
+  the first route that queues a `bulk_import` op `competitor_refresh` job, under the Q13 limits
+  (H08).
+- **Profit tier A.** Money in integer paise and bps (Q1). `POST /profit/calculate` (Q47). The fee
+  tables are tenant-owned and shape only (Q37). All 5 marketplace values (Q48). The category key
+  is a category_templates slug, checked in the service (Q49).
+
+**Not in R-W4.**
+
+- The PTD rows (W3C-31): they wait on the platform-admin email (the owner's). The V1 PTD job
+  (`deploy.sh prod templates refresh`, `docs/runbooks/PTD-REFRESH.md`) is unchanged.
+- The W3C-39 prod job. The staff CLI `python -m app.cli categories requests` is built and
+  read-only; no `deploy.sh` prod job runs it yet.
+- `fee_estimates` (Q42), the fee-table update (PROFIT-B5), and the Amazon fee estimate (PROFIT-B9).
+- The Amazon error codes for the competitor reads (W3CA-17b, owner data).
+- The final gate list (S8) comes with W4-V07.
+
+### R-W4 hazards (PROFIT-15)
+
+- **Every fee is unknown.** No fee table is seeded, so `POST /profit/calculate` answers
+  `fee_source` `none` with the warning `fees_not_set`, and every fee, payout, profit, margin,
+  break-even and target price is null, never 0. Tests: `test_none_reads_fees_not_set_and_no_amount`
+  and `test_the_costs_never_turn_into_a_number`.
+- **Money stays local.** Paise and bps live in the money module, which imports no API, database,
+  repository, worker or adapter module and no SQLAlchemy, psycopg, FastAPI, Starlette or Alembic
+  (the `money-is-pure` import contract), until the money rules are final (Q1).
+- **The update is a 501 stub.** `PATCH /profit/fee-tables/{fee_table_id}` answers 501 for owner
+  and admin and 403 for the other roles, whatever the switch, until PROFIT-B5
+  (`test_only_the_update_is_still_a_stub`). So no brand can write a fee table in R-W4.
+- `amazon_estimate` is in the fee-source vocabulary but is never sent until Q42.
+- **Competitor reads.** They are GETs, so the publish kill switch does not stop them (H07). Their
+  only gate is `COMPETITORS_ENABLED`.
+
+**Check.** After the release, `SELECT count(*) FROM fee_tables;` reads 0 (no tenant column is
+read). Above 0 means a write path exists that this file does not know: stop and look.
+
+**Rollback.** `PROFIT_ENABLED` and `COMPETITORS_ENABLED` are already `false`. A code rollback below
+R-W4 leaves the empty `fee_tables` table, which no older image reads. The schema never goes down.
+
+### GA per switch (R11)
+
+Q28's default (every switch stays `pilot` at R-W4) is not used: since 17 Dec the owner's rule puts
+delivered work on for every brand unless a fact only the owner has is missing (S4). Q28 stays the
+owner's; this table records the state and decides nothing. No switch is `pilot` today, and
+`V2_PILOT_TENANT_IDS` is blank.
+
+| Switch | `prod.env` | State | What moves it |
+|---|---|---|---|
+| `LISTING_HEALTH_ENABLED` | `true` | Every brand since R-W1 | Done |
+| `CATALOG_IMPORT_ENABLED` | `true` | Every brand since #263 | Done |
+| `MONITORING_ENABLED` | `true` | Every brand since #263 | Done |
+| `LISTING_HEALTH_ADOPT_ENABLED` | `true` | Every brand since #263 | Done |
+| `LISTING_HEALTH_FIXES_ENABLED` | `true` | Every brand since #264 | Done |
+| `CATEGORY_REQUESTS_ENABLED` | `true` | Every brand since #267 | Done |
+| `AI_SPEND_VIEW_ENABLED` | `true` | Every brand since #267 | Done |
+| `KEYWORDS_ENABLED` | `false` | Off | An engine that sends keyword data (AI team) |
+| `NEW_CATEGORIES_ENABLED` | `false` | Off | The owner's category data (Q8) |
+| `COMPETITORS_ENABLED` | `false` | Off | The owner's policy OK (Q4) |
+| `PROFIT_ENABLED` | `false` | Off | The fee numbers and the owner's OK |
+
+**A move to every brand** is one S5 flip with `true`. From `pilot`: take the switch out of
+`V2_PROD_PILOT` and put it in its week set; when no switch is `pilot` any more, clear
+`PROD_PILOT_TENANT_IDS` and `V2_PILOT_TENANT_IDS`. Update the switch's ENV.md row and this table in
+the same PR, then watch 1 h (S5 step 9).

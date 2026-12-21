@@ -269,6 +269,11 @@ current definition (read-only on `DATABASE_URL`) or a saved schema file. Value-f
 (`words_key<TAB>requests<TAB>tenants`, keys typed by two or more tenants, the rest folded into one
 line) read-only through `platform_scope()`; no tenant id leaves it. Exits 0, 1 (class only), 2.
 The prod job half (`deploy.sh prod categories requests` in `aimos-ptd-read`) waits for W3C-31.
+
+`v2 pilot-tenants [--ids ID,ID]` (W4-R06, v2-8 T15a) prints `id<TAB>slug` for each tenant in
+`V2_PILOT_TENANT_IDS` (or in `--ids`, to check a list before it goes in `prod.env`), read-only
+through `platform_scope()`. An id with no tenant row is named on stderr and exits 1. No prod job
+runs it yet: a person runs it where the settings and the database are.
 """
 
 from __future__ import annotations
@@ -702,6 +707,66 @@ async def run_category_requests(days: int, *, now: datetime | None = None) -> in
         sys.stdout.write(f"{row.words_key}\t{row.requests}\t{row.tenants}\n")
     sys.stderr.write(f"categories requests: {len(rows)} line(s) over {days} day(s)\n")
     return EXIT_OK
+
+
+# ---- W4-R06 (v2-8 T15a): the V2 pilot tenants (read-only, staff) ----
+
+
+def _pilot_ids(value: str) -> frozenset[uuid.UUID]:
+    ids: set[uuid.UUID] = set()
+    for part in value.split(","):
+        if not part.strip():
+            continue
+        try:
+            ids.add(uuid.UUID(part.strip()))
+        except ValueError:
+            raise argparse.ArgumentTypeError("--ids must be comma-separated tenant UUIDs") from None
+    return frozenset(ids)
+
+
+async def run_pilot_tenants(ids: frozenset[uuid.UUID] | None = None) -> int:
+    """`v2 pilot-tenants [--ids ID,ID]`: one `id<TAB>slug` line per pilot tenant, in id order.
+    The ids are `V2_PILOT_TENANT_IDS` (the one list every `pilot` V2 switch reads), or `--ids`.
+    Nothing is written; only the id and the slug are read.
+
+    | outcome                       | stream               | exit |
+    |-------------------------------|----------------------|------|
+    | every id is a tenant          | stdout (+ a summary) | 0    |
+    | an id with no tenant row      | stderr names the id  | 1    |
+    | any failure                   | stderr (class only)  | 1    |
+    | bad arguments                 | stderr (argparse)    | 2    |
+    """
+    from sqlalchemy import select
+
+    from app.core.config import get_settings
+    from app.core.flags import v2_pilot_tenants
+    from app.core.request_context import new_request_id
+    from app.core.request_context import request_context as request_scope
+    from app.db.models.tenancy import Tenant
+    from app.db.session import dispose_engine, platform_scope
+
+    listed = sorted(ids if ids is not None else v2_pilot_tenants(get_settings()), key=str)
+    slugs: dict[uuid.UUID, str] = {}
+    if listed:
+        query = select(Tenant.id, Tenant.slug).where(Tenant.id.in_(listed))
+        try:
+            with request_scope(new_request_id()):
+                async with platform_scope() as session:
+                    found = await session.execute(query)
+                    slugs = {row[0]: row[1] for row in found.all()}
+        except Exception as exc:  # class and SQLSTATE only, never the message
+            sys.stderr.write(f"v2 pilot-tenants: failed ({_describe(exc)})\n")
+            return EXIT_FAILED
+        finally:
+            await dispose_engine()
+    unknown = [tenant_id for tenant_id in listed if tenant_id not in slugs]
+    for tenant_id in listed:
+        if tenant_id in slugs:
+            sys.stdout.write(f"{tenant_id}\t{slugs[tenant_id]}\n")
+    for tenant_id in unknown:
+        sys.stderr.write(f"v2 pilot-tenants: unknown tenant {tenant_id}\n")
+    sys.stderr.write(f"v2 pilot-tenants: {len(listed)} listed, {len(unknown)} unknown\n")
+    return EXIT_FAILED if unknown else EXIT_OK
 
 
 # ---- SI13 T15: value-map proposals from outcomes (read-only, staff) ----
@@ -2489,6 +2554,14 @@ def build_parser() -> argparse.ArgumentParser:
         "requests", help="the words sellers typed for a missing category, all tenants summed"
     )
     requests.add_argument("--since", type=_since_days, default=30, metavar="DAYS")
+    v2 = groups.add_parser("v2", help="V2 switch tools (staff, read-only)")
+    v2_commands = v2.add_subparsers(dest="command", required=True)
+    pilots = v2_commands.add_parser(
+        "pilot-tenants", help="the id and slug of each tenant in V2_PILOT_TENANT_IDS"
+    )
+    pilots.add_argument(
+        "--ids", type=_pilot_ids, default=None, help="check this list instead of the setting"
+    )
     ops = groups.add_parser("ops", help="staff read-only reports (SI10)")
     ops_commands = ops.add_subparsers(dest="command", required=True)
     accuracy = ops_commands.add_parser(
@@ -2610,6 +2683,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         return asyncio.run(run_seed(args.profile, reset=args.reset))
     if args.group == "categories":
         return asyncio.run(run_category_requests(args.since))
+    if args.group == "v2":
+        return asyncio.run(run_pilot_tenants(args.ids))
     if args.group == "ops" and args.command == "amazon-check":
         return run_amazon_check(args)
     if args.group == "ops" and args.command == "amazon-preview":

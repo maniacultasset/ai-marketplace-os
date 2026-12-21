@@ -696,6 +696,52 @@ class JobRunRepository(TenantScopedRepository[JobRun]):
         found = (await self.db.execute(stmt)).scalar_one_or_none()
         return found if isinstance(found, datetime) else None
 
+    async def last_unsuccessful_at(
+        self,
+        kind: JobKind,
+        entity_type: str,
+        entity_id: uuid.UUID,
+        *,
+        stops: Sequence[str] = (),
+    ) -> datetime | None:
+        """W3CA-28: the `finished_at` of the newest job of `kind` on one entity that failed
+        (`failed`, `dead_letter`) or succeeded with `result_json.stopped` in `stops` (the
+        competitor refresh's short failure cooldown). A live or cancelled job never counts."""
+        if not isinstance(entity_id, uuid.UUID):
+            raise ValueError("entity_id must be a UUID")
+        ended: ColumnElement[bool] = JobRun.status.in_(("failed", "dead_letter"))
+        names = sorted({str(s) for s in stops})
+        if names:
+            stopped = and_(
+                JobRun.status == "succeeded", JobRun.result_json["stopped"].astext.in_(names)
+            )
+            ended = or_(ended, stopped)
+        stmt = self._scoped_read(
+            select(func.max(JobRun.finished_at)).where(
+                self._criterion_for(JobRun),
+                JobRun.kind == JobKind(kind).value,
+                JobRun.entity_type == entity_type,
+                JobRun.entity_id == entity_id,
+                ended,
+            )
+        )
+        found = (await self.db.execute(stmt)).scalar_one_or_none()
+        return found if isinstance(found, datetime) else None
+
+    async def count_live_entity_type(self, kind: JobKind, entity_type: str) -> int:
+        """W3CA-28: the tenant's live (`queued`/`running`) jobs of `kind` about `entity_type`
+        (the competitor refresh's per-tenant cap). Callers take a tenant `lock_entity` first."""
+        stmt = (
+            self._select()
+            .where(
+                JobRun.kind == JobKind(kind).value,
+                JobRun.entity_type == entity_type,
+                JobRun.status.in_(LIVE),
+            )
+            .with_only_columns(func.count())
+        )
+        return int((await self.db.execute(stmt)).scalar_one())
+
     async def lock_entity(self, name: str) -> None:
         """v2-1 T18 (B4): a transaction advisory lock on `name` (for example
         `catalog_import:<account id>`), held until the transaction ends: the

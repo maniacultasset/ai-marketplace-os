@@ -7,7 +7,7 @@ from __future__ import annotations
 import itertools
 from datetime import UTC, datetime
 from typing import Any, Final
-from uuid import UUID
+from uuid import UUID, uuid4
 
 import psycopg
 from psycopg import sql
@@ -811,3 +811,27 @@ def category_request(
         **columns,
     }
     return insert(conn, "category_requests", **values)  # type: ignore[no-any-return]
+
+
+def fee_table(
+    conn: Conn,
+    tenant_id: UUID,
+    updated_by: UUID,
+    marketplace: str = "amazon",
+    category: str | None = None,
+    **columns: Any,
+) -> UUID:
+    """v2-6 PROFIT-06a (0051): a brand's own fee table for `marketplace` and a new category,
+    saved by member `updated_by`. The rules are an opaque object with no fee value in it."""
+    n = _next()
+    values: dict[str, Any] = {
+        "id": uuid4(),
+        "tenant_id": tenant_id,
+        "marketplace": marketplace,
+        "category": category if category is not None else f"category_{n}",
+        "rules": Jsonb({"shape": "opaque"}),
+        "version": 1,
+        "updated_by": updated_by,
+        **columns,
+    }
+    return insert(conn, "fee_tables", **values)  # type: ignore[no-any-return]

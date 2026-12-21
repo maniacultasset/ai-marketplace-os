@@ -317,7 +317,9 @@ def _listing_health_on(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
     ride the health scan and need both switches. Week 2: the catalog import
     (`listing_health_catalog_imports_create`) needs its own switch and Listing Health. W3
     SPEND-06: the AI spend view (`analytics_ai_spend`) needs its own switch; W3C-38 the
-    category request (`catalog_category_requests_create`) its own."""
+    category request (`catalog_category_requests_create`) its own; W3CA-29 competitors
+    (`competitors_listing_*`) need their switch and Listing Health; W4-P1 profit
+    (`profit_*`) its own switch alone."""
     from app.core.config import get_settings
 
     monkeypatch.setenv("LISTING_HEALTH_ENABLED", "on")
@@ -328,6 +330,8 @@ def _listing_health_on(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
     monkeypatch.setenv("LISTING_HEALTH_FIXES_ENABLED", "on")  # the fix requests past the switch
     monkeypatch.setenv("AI_SPEND_VIEW_ENABLED", "on")
     monkeypatch.setenv("CATEGORY_REQUESTS_ENABLED", "on")  # W3C-38
+    monkeypatch.setenv("COMPETITORS_ENABLED", "on")  # W3CA-29, with Listing Health
+    monkeypatch.setenv("PROFIT_ENABLED", "on")  # W4-P1/P3, alone
     get_settings.cache_clear()
     yield
     get_settings.cache_clear()

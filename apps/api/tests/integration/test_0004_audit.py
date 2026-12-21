@@ -61,6 +61,8 @@ ALLOWLIST: dict[str, set[str]] = {
     "evaluation_checks": {"is_current"},
     # 0046 (V2 v1.1): the `capabilities load` CLI's promotions
     "marketplace_capabilities": {"is_current"},
+    # 0051 (V2 Week 4): a fee-table save (the pair, the version and a rules digest; never the rules)
+    "fee_table": {"marketplace", "category", "version", "rules_digest"},
 }
 AUDIT_SQL = "SELECT audit(%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)"
 

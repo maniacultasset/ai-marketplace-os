@@ -204,3 +204,29 @@ async def test_tenants_me_fixes_capability_follows_the_fix_engine(
         monkeypatch.undo()
         get_settings.cache_clear()
         fix_seam.propose_fix_available.cache_clear()
+
+
+@pytest.mark.parametrize("listing_health", ["off", "on"])
+async def test_tenants_me_profit_capability_stands_alone(
+    jobs_db: JobWorld, api: httpx.AsyncClient, monkeypatch: pytest.MonkeyPatch, listing_health: str
+) -> None:
+    """W4-P1 (Q46): `profit_enabled` follows PROFIT_ENABLED alone, with Listing Health off too,
+    on GET and PATCH."""
+    from app.core.config import get_settings
+
+    try:
+        monkeypatch.setenv("LISTING_HEALTH_ENABLED", listing_health)
+        monkeypatch.setenv("PROFIT_ENABLED", "on")
+        get_settings.cache_clear()
+        got = await api.get(URL, headers=as_member(jobs_db, "owner@acme.test"))
+        assert got.status_code == 200, got.text
+        capabilities = got.json()["capabilities"]
+        assert capabilities["profit_enabled"] is True
+        assert capabilities["listing_health_enabled"] is (listing_health == "on")
+        headers = {**as_member(jobs_db, "owner@acme.test"), "If-Match": got.headers["ETag"]}
+        patched = await api.patch(URL, json={"tone": "warm"}, headers=headers)
+        assert patched.status_code == 200, patched.text
+        assert patched.json()["capabilities"]["profit_enabled"] is True
+    finally:
+        monkeypatch.undo()
+        get_settings.cache_clear()

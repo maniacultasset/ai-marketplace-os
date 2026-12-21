@@ -48,6 +48,8 @@ AlertKind = Literal[
     "queue_latency",
     "llm_credit",  # SI10: the OpenRouter key's credit used, at 50/80/95 %
     "llm_provider_refused",  # SI10: AI paused (credit or key) or the credit below the floor
+    "scan_budget",  # W4-M03: the scan spend per brand and in total at 80/100 % of its cap
+    "monitor_pass_missed",  # W4-M04: monitoring on, no real pass for an account in 26 h
 ]
 AlertLevel = Literal["warning", "error"]
 ALERT_LEVELS: Final[frozenset[str]] = frozenset(get_args(AlertLevel))
@@ -82,7 +84,9 @@ SLACK_KINDS: Final[frozenset[str]] = frozenset(
         "llm_budget",
         "llm_credit",
         "llm_provider_refused",
+        "monitor_pass_missed",
         "queue_latency",
+        "scan_budget",
         "token_refresh_failed",
     }
 )

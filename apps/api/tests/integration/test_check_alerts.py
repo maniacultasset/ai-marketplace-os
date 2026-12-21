@@ -226,6 +226,18 @@ async def test_alert_events_queue_latency(jobs_db: JobWorld, log_lines: Any) -> 
     assert (line["queue"], line["oldest_s"]) == ("default", "600")
 
 
+async def test_alert_queue_latency_scan_queue_same_600_s(jobs_db: JobWorld, log_lines: Any) -> None:
+    """W4-M02 (Q33): the `scan` queue alerts at the same 600 s as the others."""
+    conn, acme = jobs_db.conn, jobs_db.tenant("acme")
+    capture = log_lines()
+    job(conn, acme, "queued", queue="scan", queued=NOW - timedelta(seconds=599))
+    assert "queue_latency" not in await _check()
+    job(conn, acme, "queued", queue="scan", queued=NOW - timedelta(seconds=600))
+    assert (await _check())["queue_latency"] == 1
+    [line] = _lines(capture, "queue_latency")
+    assert (line["queue"], line["oldest_s"]) == ("scan", "600")
+
+
 async def test_check_alerts_periodic_fires_once_across_two_workers(jobs_db: JobWorld) -> None:
     """Two slots racing (two workers): every condition is claimed once."""
     _terminal(jobs_db.conn, jobs_db.tenant("acme"), ok=10, failed=10)

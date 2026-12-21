@@ -1,4 +1,5 @@
-"""v2-0 T25 (AC16; M1-02): each Listing Health stub checks the role before it answers 501.
+"""v2-0 T25 (AC16; M1-02): each V2 stub (Listing Health, then W4-P1 profit) checks the role
+before it answers 501.
 
 A role without the op's action gets 403 `PERMISSION_DENIED`; a role with it reaches the stub's
 501 `NOT_IMPLEMENTED`. Reviewers hold `LISTING_REGENERATE`, so they may ask for a fix: v2-5 relies
@@ -22,7 +23,9 @@ from tests.api_requests import V2_STUB_OPS, valid_request
 from tests.support.fake_auth import FAKE_TENANT, FAKE_USER
 from tests.unit.test_case_matrix_guard import IMPLEMENTED
 
-STUBS = [o for o in OPS.values() if o.group == "listing_health" and o.op_id not in IMPLEMENTED]
+# W4-P1: the profit stubs (v2-6) join the Listing Health ones
+STUB_GROUPS = ("listing_health", "profit")
+STUBS = [o for o in OPS.values() if o.group in STUB_GROUPS and o.op_id not in IMPLEMENTED]
 ROLES: tuple[Role, ...] = get_args(Role)
 CASES = [(op, role) for op in STUBS for role in ROLES]
 
@@ -37,8 +40,9 @@ def test_the_listing_health_stubs() -> None:
     # the shared list the 5xx-sensitive DB suites skip is exactly the stubs on the surface
     assert {o.op_id for o in STUBS} == V2_STUB_OPS
     # v2-3 built the scans, v2-5 the fix request, the read and the adopt, v2-1 Week 2 the
-    # snapshot list: no Listing Health stub is left
-    assert frozenset() == V2_STUB_OPS
+    # snapshot list: no Listing Health stub is left; W4-P3 leaves the profit fee-table update
+    assert not any(OPS[o].group == "listing_health" for o in V2_STUB_OPS)
+    assert {OPS[o].group for o in V2_STUB_OPS} == {"profit"}
 
 
 @pytest.mark.parametrize(("op", "role"), CASES, ids=[f"{o.op_id}-{r}" for o, r in CASES])

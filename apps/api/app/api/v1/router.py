@@ -16,6 +16,7 @@ from app.api.v1.routers import (
     catalog,
     category_suggestion,
     column_maps,
+    competitors,
     google,
     home,
     image_candidates,
@@ -34,6 +35,7 @@ from app.api.v1.routers import (
     photo_links,
     product_delete,
     products,
+    profit,
     rules,
     signup,
     size_chart_read,
@@ -78,5 +80,7 @@ for module in (
     monitoring,
     batches,
     keywords,
+    competitors,
+    profit,
 ):
     router.include_router(module.router)

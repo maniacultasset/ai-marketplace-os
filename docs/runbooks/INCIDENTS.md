@@ -27,7 +27,8 @@ The prod worker is meant to be on (`WORKER_ENABLED=true` in `prod.env`, worker p
 - **Sentry**: crashes of the api and of job bodies (tagged `job_kind`, `request_id`), and every
   alert kind of `app/core/alerts.py`.
 - **Slack** (once `ALERT_SLACK_WEBHOOK` has a value): `llm_budget`, `llm_credit`,
-  `llm_provider_refused`, `queue_latency`, `token_refresh_failed`, `job_dead_lettered`.
+  `llm_provider_refused`, `queue_latency`, `scan_budget`, `monitor_pass_missed`,
+  `token_refresh_failed`, `job_dead_lettered`.
 - **State**: `scripts/deploy/gcp/deploy.sh prod status` (revisions, worker pool, recent job runs);
   `scripts/deploy/gcp/deploy.sh prod smoke`.
 
@@ -75,6 +76,29 @@ status in Seller Central before asking brands.
    `python -m app.cli jobs requeue <job_id> --staff-email E --reason R`, run as the staff CLI in a
    one-off job of the release image (`deploy.sh` has no subcommand for them yet: the `tenant`
    subcommand shows how its job is built).
+
+### Scan spend near its cap (`scan_budget`)
+
+A brand's scan spend (`scope=tenant`, with its `tenant_id`) or all scans (`scope=global`) reached
+80 or 100 % of today's scan cap. At 100 % new scans end `failed` `BUDGET_EXCEEDED` until the next
+UTC day; drafting is not affected. Check the brand's spend view for what ran. Raising
+`HEALTH_SCAN_TENANT_DAILY_BUDGET_USD` or `HEALTH_SCAN_DAILY_BUDGET_USD` is the owner's call, never
+a guess.
+
+### Monitor pass missed (`monitor_pass_missed`)
+
+Monitoring is on, but `count` of `total` accounts had no real pass for 26 h or more (`oldest_s`
+is the longest gap). Check the heartbeat first. Then read the `periodic.monitor_pass_scheduled`
+line of the 21:00 UTC run, any `monitor.schedule_failed` lines, and the `monitor_pass` jobs in
+`/admin/ops/queue` or `python -m app.cli jobs dead-letter list`. A stuck `scan` queue also shows
+as `aimos-worker job lag`. Fix the cause; the next daily run queues a new pass.
+
+An account that was out of monitoring (switch or pilot entry off, account not active, or no
+published listing) is not counted until the 21:00 UTC run queues it again, and then only 2 h
+after that if its pass did not succeed. One case still alerts at once: when no pass was queued
+anywhere for 26 h (for example the only pilot brand is turned back on after a pause), the check
+reads it as a stopped scheduler. Expect that one alert on the day monitoring comes back; it
+clears when the 21:00 UTC pass succeeds.
 
 ### Maintenance job errors (`aimos-maintenance errors`)
 

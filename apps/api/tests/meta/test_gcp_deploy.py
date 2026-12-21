@@ -3293,6 +3293,8 @@ V2_OFF = {
     "LISTING_HEALTH_FIXES_ENABLED": ("api", "worker"),
     # Week 3 (W3CA-15): competitors (v2-6); its pricing GETs need the owner's policy OK first
     "COMPETITORS_ENABLED": ("api", "worker"),
+    # Week 4 (W4-P1): profit and the fee tables (v2-6); false until the fee numbers exist
+    "PROFIT_ENABLED": ("api", "worker"),
 }
 # The V2 switches prod.env commits as `pilot`, each with the owner's OK: none. The Week 2 pilot
 # (catalog import, monitoring and Bring into Kuinn for the Staff test brand, owner via chat
@@ -3530,6 +3532,8 @@ def test_v2_pilot_values_reach_both_roles(toolkit: Path, tmp_path: Path, name: s
         ({"MONITORING_ENABLED": "on"}, "MONITORING_ENABLED must be true, false or pilot"),
         ({"AI_SPEND_VIEW_ENABLED": "off"}, "AI_SPEND_VIEW_ENABLED must be true, false or pilot"),
         ({"COMPETITORS_ENABLED": "on"}, "COMPETITORS_ENABLED must be true, false or pilot"),
+        ({"PROFIT_ENABLED": "on"}, "PROFIT_ENABLED must be true, false or pilot"),
+        ({"PROFIT_ENABLED": "off"}, "PROFIT_ENABLED must be true, false or pilot"),
         ({"CATALOG_IMPORT_ENABLED": "yes"}, "CATALOG_IMPORT_ENABLED must be true, false or pilot"),
         (
             {"LISTING_HEALTH_FIXES_ENABLED": "on"},

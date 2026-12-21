@@ -235,6 +235,13 @@ FROZEN: tuple[tuple[str, str, str], ...] = (
     ("analytics_ai_spend", "GET", "/analytics/ai-spend"),
     # W3C-38 (163 + 1): the seller's words for a missing category
     ("catalog_category_requests_create", "POST", "/catalog/category-requests"),
+    # W3CA-29 (164 + 2): competitors
+    ("competitors_listing_get", "GET", "/competitors/listings/{listing_id}"),
+    ("competitors_listing_refresh", "POST", "/competitors/listings/{listing_id}/refresh"),
+    # W4-P1 (166 + 3): profit (v2-6), 501 stubs until W4-P3
+    ("profit_calculate", "POST", "/profit/calculate"),
+    ("profit_fee_tables_list", "GET", "/profit/fee-tables"),
+    ("profit_fee_tables_update", "PATCH", "/profit/fee-tables/{fee_table_id}"),
 )
 
 E = ErrorCode
@@ -377,6 +384,7 @@ D9_IDEMPOTENT = {
     "products_size_run_create",  # V1.1
     "catalog_category_suggest",  # client feedback 11 Nov
     "catalog_category_requests_create",  # W3C-38
+    "competitors_listing_refresh",  # W3CA-29
     "skus_suggest",  # client feedback 11 Nov
     "images_photo_match_keep",  # V1.1
     "image_candidates_accept",  # SI7
@@ -407,6 +415,7 @@ def test_idempotency_set_is_d9() -> None:
         "tenants_me_update",
         "products_update",
         "brand_profile_update",
+        "profit_fee_tables_update",  # W4-P1: If-Match is the table's etag (v2-6 B10)
     }
 
 
@@ -598,7 +607,8 @@ def test_operation_count() -> None:
     # v2-1 (Week 2) adds the catalog import
     # v2-4 PR-3 adds 4 monitoring ops; v2-5 W2-C the bulk fix
     # W3 SPEND-06 adds the brand's AI spend view; W3C-38 the category request
-    assert len(OPS) == 164
+    # W3CA-29 adds the competitor read and refresh; W4-P1 the 3 profit stubs
+    assert len(OPS) == 169
 
 
 def test_error_codes_per_d2() -> None:
@@ -606,6 +616,7 @@ def test_error_codes_per_d2() -> None:
         "products_create": (E.SKU_CONFLICT,),
         "products_update": (E.STALE_VERSION,),
         "brand_profile_update": (E.STALE_VERSION,),
+        "profit_fee_tables_update": (E.STALE_VERSION,),  # W4-P1
         "listings_content_patch": (E.STALE_VERSION,),
         "tenants_me_update": (E.STALE_VERSION,),
         "jobs_cancel": (E.IDEMPOTENCY_KEY_REUSED, E.INVALID_STATUS_TRANSITION),
@@ -705,6 +716,8 @@ def test_error_codes_per_d2() -> None:
         "listing_health_fixes_create": (E.IDEMPOTENCY_KEY_REUSED, E.NOT_IMPLEMENTED),
         # v2-1 Week 2: an account that must reconnect
         "listing_health_catalog_imports_create": (E.IDEMPOTENCY_KEY_REUSED, E.AUTH_EXPIRED),
+        # W3CA-29: no active Amazon account
+        "competitors_listing_refresh": (E.IDEMPOTENCY_KEY_REUSED, E.AUTH_EXPIRED),
         # v2-5 W2-B: a newer different read of the SKU, or the SKU on another product
         "listing_health_snapshots_adopt": (
             E.IDEMPOTENCY_KEY_REUSED,

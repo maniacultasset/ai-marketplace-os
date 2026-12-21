@@ -22,7 +22,7 @@ def _v1_routes() -> list[Any]:
 
 def test_v1_surface_has_no_stubs(auth_db: Any) -> None:
     stubs = sorted(str(route.operation_id) for route in _v1_routes() if is_stub(route.endpoint))
-    # v2-0: only the Listing Health stubs, until their owner steps build them
+    # only the V2 stubs (W4-P3: the profit fee-table update), until their owner steps build them
     assert stubs == sorted(V2_STUB_OPS), f"stub handlers left on the surface: {stubs}"
     mounted = {route.operation_id for route in _v1_routes()}
     assert set(OPS) <= mounted

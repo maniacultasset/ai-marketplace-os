@@ -17,9 +17,10 @@ PREFIX = "/api/v1"
 # v2-0 (M1-02): the Listing Health ops that still answer 501 NOT_IMPLEMENTED, whatever the flag,
 # until their owner step builds them. Suites that treat a 5xx as a failure skip exactly these;
 # each owner step removes its op here when it lands.
-# v2-5 W2-B built the snapshot adopt, the last one: none is left.
-V2_STUB_OPS: frozenset[str] = frozenset()
-_V2_PATH_IDS = ("scan_id", "snapshot_id", "fix_id")
+# v2-5 W2-B built the snapshot adopt, the last Listing Health one. W4-P1 added the 3 profit stubs
+# (v2-6); W4-P3 built the list and the calculate, PROFIT-B5 builds the fee-table update.
+V2_STUB_OPS: frozenset[str] = frozenset({"profit_fee_tables_update"})
+_V2_PATH_IDS = ("scan_id", "snapshot_id", "fix_id", "fee_table_id")
 BEARER = {"Authorization": "Bearer test"}
 ID = str(uuid.UUID("0b1c2d3e-0000-4000-8000-00000000abcd"))
 VERSION_ID = str(uuid.UUID("0b1c2d3e-0000-4000-8000-00000000abce"))
@@ -131,6 +132,25 @@ _JSON_BODIES: dict[str, dict[str, Any]] = {
         "terms": ["summer shirt"],
     },
     "listing_health_fixes_create": {"items": [{"scan_id": ID}]},  # v2-5 W2-C
+    # W4-P1 (v2-6 profit): synthetic values that pass the provisional models, not real fees
+    "profit_calculate": {
+        "listing_id": ID,
+        "price_paise": 49_950,
+        "cost_paise": 20_000,
+        "gst_bps": 500,
+        "shipping_paise": 0,
+        "packaging_paise": 0,
+        "return_bps": 0,
+        "ad_bps": 0,
+    },
+    "profit_fee_tables_update": {
+        "rules": {
+            "referral": [{"bps": 1}],
+            "closing": [{"paise": 1}],
+            "fixed_paise": 0,
+            "gst_on_fees_bps": 0,
+        }
+    },
     # v2-2: bulk draft
     "imports_draft": {"marketplaces": ["amazon"]},
     "listings_generate_batch": {"product_ids": [ID], "marketplaces": ["amazon"]},

@@ -358,6 +358,8 @@ class Settings(BaseSettings):
     listing_health_fixes_enabled: V2SwitchValue = "off"
     # v2-6 (W3CA-15): the competitor reads (refresh job and the `/competitors/*` routes).
     competitors_enabled: V2SwitchValue = "off"
+    # v2-6 (W4-P1): profit and the fee tables (the `/profit/*` routes), alone (Q46).
+    profit_enabled: V2SwitchValue = "off"
     # V2: the pilot tenants of every `pilot` switch, comma-separated tenant UUIDs (default none);
     # a malformed id refuses boot.
     v2_pilot_tenant_ids: Annotated[frozenset[UUID], NoDecode] = frozenset()

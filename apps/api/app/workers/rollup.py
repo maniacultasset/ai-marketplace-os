@@ -16,6 +16,9 @@ Cost (spec L12705; BACKEND-ARCHITECTURE.md:2761):
   switch refuses on (`app/repositories/budget.py`), for the budget alerts. A tenant's `budgets`
   entry is its drafting day (`DRAFTING_KINDS`, scans left out, as `tenant_state`); the global
   totals and `per_tenant` count every kind (as `global_state`).
+- `scan_spend_today(s, now)` (W4-M03): today's scan spend and live scan reservations per tenant
+  and in total, with each tenant's scan cap: the numbers the scan budget refuses on
+  (`health_scan_spend`, `scan_cap`, `global_health_scan_spend`), for the scan-budget alert.
 - `cost_per_listing(s, now, days=30, limit=50)`: the top listings by 30-day cost (cost desc, id asc).
 - `listing_cost(s, listing_id)`: one listing's all-time cost, or None for an unknown listing.
 - `cost_by_model(s, day)`, `cost_by_trigger(s, day)`: one UTC day's spend per model and trigger.
@@ -33,6 +36,8 @@ Jobs (R12661a; the alert checks):
 - `oldest_queued(s, now)`: per queue, the age of the oldest `queued` job on the queue (None when
   empty; B19: a waiting generation, with no queue entry yet, is left out).
 - `processing_time(s, now, window)`: per job kind, `finished_at - started_at` count, mean and max.
+- `monitor_passes(s)` (W4-M04): per `(tenant, account)`, when its last real monitor pass finished
+  and when its first and newest passes were queued, for the missed-pass alert.
 """
 
 from __future__ import annotations
@@ -57,14 +62,16 @@ from app.db.models.ops import JobRun
 from app.db.models.runs import AgentRun
 from app.db.models.tenancy import Tenant
 from app.db.session import platform_scope
-from app.repositories.budget import DRAFTING_KINDS, RESERVING_KINDS, not_a_scan_run
+from app.repositories.budget import DRAFTING_KINDS, RESERVING_KINDS, SCAN_KIND, not_a_scan_run
+from app.repositories.jobs import MONITOR_ENTITY, MONITOR_WATERMARK
 
 COST_WINDOW: Final = timedelta(days=30)
 MONEY: Final = Decimal("0.000001")
 ZERO: Final = Decimal("0")
 TOP_LISTINGS: Final = 50
 JOB_WINDOW: Final = timedelta(minutes=15)
-QUEUES: Final[tuple[str, ...]] = ("default", "publish")
+# W4-M02: every business queue (`app.db.queue.QUEUES`), so an empty `scan` queue is listed too
+QUEUES: Final[tuple[str, ...]] = ("default", "publish", "scan")
 TERMINAL: Final = ("succeeded", "partial", "failed", "cancelled", "dead_letter")
 FAILED: Final = ("failed", "dead_letter")
 
@@ -141,6 +148,21 @@ class SpendToday:
     @property
     def global_used(self) -> Decimal:
         return self.global_usd + self.global_reserved
+
+
+@dataclass(frozen=True)
+class ScanToday:
+    """W4-M03: today's scan day. `budgets` is per tenant (its scan cap); the totals sum them."""
+
+    budgets: dict[UUID, TenantBudget] = field(default_factory=dict)
+
+    @property
+    def global_spent(self) -> Decimal:
+        return sum((b.spent for b in self.budgets.values()), ZERO).quantize(MONEY)
+
+    @property
+    def global_used(self) -> Decimal:
+        return sum((b.used for b in self.budgets.values()), ZERO).quantize(MONEY)
 
 
 @dataclass(frozen=True)
@@ -273,6 +295,56 @@ async def spend_today(
         per,
         sum(reserved.values(), ZERO).quantize(MONEY),
         budgets,
+    )
+
+
+async def scan_spend_today(
+    session: AsyncSession, now: datetime, *, tenant_cap: Decimal | None = None
+) -> ScanToday:
+    """W4-M03: per tenant, today's (UTC day of `started_at`) spend of its `health_scan` jobs'
+    runs and the open reservations of those jobs, with its scan cap: `tenant_cap` (default: the
+    `HEALTH_SCAN_TENANT_DAILY_BUDGET_USD` setting), or the tenant's own `llm_daily_budget_usd`
+    when that is lower (`BudgetRepository.scan_cap`). The same sums `health_scan_spend` and
+    `global_health_scan_spend` refuse on: a creation-gate run inside a generation never counts."""
+    if tenant_cap is None:
+        tenant_cap = Decimal(str(get_settings().health_scan_tenant_daily_budget_usd))
+    start, end = _day_bounds(aware_utc(now).date())
+    scan_jobs = select(JobRun.id).where(JobRun.kind == SCAN_KIND)
+    spent_stmt = (
+        select(AgentRun.tenant_id, func.sum(AgentRun.cost_usd))
+        .where(
+            AgentRun.started_at >= start,
+            AgentRun.started_at < end,
+            AgentRun.job_id.in_(scan_jobs),
+        )
+        .group_by(AgentRun.tenant_id)
+    )
+    reserved_stmt = (
+        select(JobRun.tenant_id, func.sum(JobRun.cost_reserved_usd))
+        .where(
+            JobRun.kind == SCAN_KIND,
+            JobRun.started_at >= start,
+            JobRun.started_at < end,
+        )
+        .group_by(JobRun.tenant_id)
+    )
+    spent = {t: _money(v) for t, v in (await session.execute(spent_stmt)).all()}
+    reserved = {t: _money(v) for t, v in (await session.execute(reserved_stmt)).all()}
+    active = set(spent) | set(reserved)
+    caps: dict[UUID, Decimal] = {}
+    if active:
+        cap_stmt = select(Tenant.id, Tenant.llm_daily_budget_usd).where(Tenant.id.in_(active))
+        caps = {
+            tenant: tenant_cap if own is None else min(tenant_cap, Decimal(own))
+            for tenant, own in (await session.execute(cap_stmt)).all()
+        }
+    return ScanToday(
+        {
+            tenant: TenantBudget(
+                spent.get(tenant, ZERO), reserved.get(tenant, ZERO), caps.get(tenant, tenant_cap)
+            )
+            for tenant in active
+        }
     )
 
 
@@ -613,3 +685,34 @@ async def processing_time(
         KindTiming(k, int(n), round(float(avg), 3), round(float(mx), 3))
         for k, n, avg, mx in (await session.execute(stmt)).all()
     ]
+
+
+@dataclass(frozen=True)
+class PassSeen:
+    """W4-M04: one account's monitor passes. `last_ok`: when its newest real pass finished (a
+    `succeeded` pass that stored a watermark; a stopped pass stores none), None when none has.
+    `first_queued` / `last_queued`: when its first / newest pass of any status was queued."""
+
+    last_ok: datetime | None
+    first_queued: datetime
+    last_queued: datetime
+
+
+async def monitor_passes(session: AsyncSession) -> dict[tuple[UUID, UUID], PassSeen]:
+    """W4-M04: `PassSeen` per `(tenant_id, account_id)` that has any `monitor_pass` job."""
+    real = and_(JobRun.status == "succeeded", JobRun.result_json.has_key(MONITOR_WATERMARK))
+    stmt = (
+        select(
+            JobRun.tenant_id,
+            JobRun.entity_id,
+            func.max(JobRun.finished_at).filter(real),
+            func.min(JobRun.queued_at),
+            func.max(JobRun.queued_at),
+        )
+        .where(JobRun.kind == JobKind.MONITOR_PASS.value, JobRun.entity_type == MONITOR_ENTITY)
+        .group_by(JobRun.tenant_id, JobRun.entity_id)
+    )
+    return {
+        (tenant, account): PassSeen(last_ok, first, last)
+        for tenant, account, last_ok, first, last in (await session.execute(stmt)).all()
+    }

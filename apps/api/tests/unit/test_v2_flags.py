@@ -173,8 +173,8 @@ def test_switch_set_equals_the_switch_settings() -> None:
         "CATEGORY_REQUESTS_ENABLED",
         "AI_SPEND_VIEW_ENABLED",
     } <= set(V2_SWITCHES)
-    # Week 3 (W3CA-15): competitors, appended last
-    assert V2_SWITCHES[-1] == "COMPETITORS_ENABLED"
+    # Week 3 (W3CA-15): competitors; Week 4 (W4-P1): profit, appended last
+    assert V2_SWITCHES[-2:] == ("COMPETITORS_ENABLED", "PROFIT_ENABLED")
 
 
 def test_unknown_switch_is_refused(clean_env: Path, monkeypatch: pytest.MonkeyPatch) -> None:

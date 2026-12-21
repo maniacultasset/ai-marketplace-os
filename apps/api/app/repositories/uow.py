@@ -46,7 +46,11 @@ from app.repositories.listing_health import (
 )
 from app.repositories.listing_issues import ListingIssueRepository
 from app.repositories.listings import ListingRepository, ListingVersionRepository
-from app.repositories.market import ComparableRepository, ListingKeywordSetRepository
+from app.repositories.market import (
+    ComparableRepository,
+    FeeTableRepository,
+    ListingKeywordSetRepository,
+)
 from app.repositories.marketplace_accounts import MarketplaceAccountRepository
 from app.repositories.members import MembersRepository
 from app.repositories.oauth_states import OAuthStateRepository
@@ -144,6 +148,8 @@ class TenantUnitOfWork:
     comparables: ComparableRepository
     # V2 (0048, v2-7 P4): the seller's words for a missing category
     category_requests: CategoryRequestRepository
+    # V2 (0051, v2-6 PROFIT-07): a brand's own fee tables
+    fee_tables: FeeTableRepository
 
 
 def repositories_on(session: AsyncSession, tenant_id: UUID) -> TenantUnitOfWork:
@@ -202,6 +208,7 @@ def repositories_on(session: AsyncSession, tenant_id: UUID) -> TenantUnitOfWork:
         keyword_sets=ListingKeywordSetRepository(session, tenant_id),
         comparables=ComparableRepository(session, tenant_id),
         category_requests=CategoryRequestRepository(session, tenant_id),
+        fee_tables=FeeTableRepository(session, tenant_id),
     )
 
 

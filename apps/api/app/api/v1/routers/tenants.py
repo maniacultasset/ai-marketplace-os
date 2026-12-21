@@ -69,6 +69,9 @@ def capabilities_out(tenant_id: UUID, *, fix_engine: bool = False) -> TenantCapa
         category_requests_enabled=v2_feature_on("CATEGORY_REQUESTS_ENABLED", tenant_id, s),
         ai_spend_view_enabled=v2_feature_on("AI_SPEND_VIEW_ENABLED", tenant_id, s),
         competitors_enabled=listing_health and v2_feature_on("COMPETITORS_ENABLED", tenant_id, s),
+        # Profit stands alone (Q46), like new categories, category requests and the spend view:
+        # it reads no scan, so it never waits on Listing Health.
+        profit_enabled=v2_feature_on("PROFIT_ENABLED", tenant_id, s),
     )
 
 

@@ -90,7 +90,8 @@ def test_chained_on_0048_single_head() -> None:
     from app.db.migrations import alembic_config
 
     script = ScriptDirectory.from_config(alembic_config())
-    # 0052_v2_fix_not_applied sits on top (`test_0052_v2_fix_not_applied.py`)
+    # 0052_v2_fix_not_applied sits on top, then the Week 4 0051_v2_fee_tables
+    # (`test_0052_v2_fix_not_applied.py`, `test_0051_v2_fee_tables.py`)
     assert len(script.get_heads()) == 1
     assert REVISION in {r.revision for r in script.walk_revisions()}
     rev = script.get_revision(REVISION)
@@ -115,6 +116,7 @@ def test_a_second_head_is_seen(tmp_path: Path) -> None:
     cfg = Config()
     cfg.set_main_option("script_location", str(copy))
     heads = set(ScriptDirectory.from_config(cfg).get_heads())
+    # 0048 loses its child; the head (0051, on 0052, on 0050) stays
     assert heads == {ScriptDirectory.from_config(alembic_config()).get_current_head(), PREVIOUS}
 
 
@@ -145,7 +147,8 @@ def test_upgrade_downgrade_upgrade(alembic_env: MakeConfig, scratch_db: ScratchD
     command.upgrade(cfg, REVISION)
     with psycopg.connect(scratch_db.libpq, autocommit=True) as conn:
         assert _shape(conn) == after
-    # `alembic check` compares at head; 0052 sits on top and the ORM mirrors both
+    # `alembic check` compares at head; 0052 and then the Week 4 0051 sit on top and the ORM
+    # mirrors all three
     command.upgrade(cfg, "head")
     command.check(cfg)  # the ORM mirrors the table, its keys, its FKs and its indexes
 

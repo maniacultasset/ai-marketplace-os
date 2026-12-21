@@ -9,7 +9,10 @@ needs the marketplace's `write` capability in the capability seed. The current c
 registry's seed categories. The capability page's table is the 45-cell seed.
 
 W3C-17: the app's runtime copy (`app/core/data/support_levels.json`) holds the same 16x5 values,
-so the evidence rules above hold for what the app reads."""
+so the evidence rules above hold for what the app reads.
+
+W4-D04: the matrix page's dated evidence check names each cell that could move and what would
+move it, at the level the JSON holds, so a cell cannot move without that table moving too."""
 
 from __future__ import annotations
 
@@ -239,3 +242,113 @@ def test_amazon_competitor_read_cells_cite_public_urls() -> None:
     for op in named:
         cited = [key for key, body in sources.items() if f"`{op}`" in body]
         assert cited, f"{op} has no source"
+
+
+EVIDENCE_CHECK = "## Evidence check (W4-D04, 19 Dec 2026)"
+WIDE_ROWS = {
+    "Flipkart, every cell": ("flipkart",),
+    "Myntra, Meesho, Nykaa, every cell": ("myntra", "meesho", "nykaa"),
+}
+WIDE_LEVEL = "unsupported; the 2 unnamed rows unknown"
+
+
+def _evidence_problems(text: str, data: dict[str, Any]) -> list[str]:
+    """W4-D04: where the evidence-check table differs from the matrix (empty: equal)."""
+    section = text.split(EVIDENCE_CHECK, 1)[1].split("\n## ", 1)[0]
+    rows = [[c.replace("`", "") for c in row] for row in _table(section, "Cell")]
+    cats = {c["id"]: c for c in data["categories"]}
+    found: list[str] = []
+    for cell, level, why in rows:
+        if not why.strip():
+            found.append(f"{cell}: no evidence named")
+        if cell in WIDE_ROWS:
+            for marketplace in WIDE_ROWS[cell]:
+                for cat in data["categories"]:
+                    want = UNKNOWN if cat["group"] == UNKNOWN else "unsupported"
+                    if cat["support"][marketplace] != want:
+                        found.append(f"{cell}: {cat['id']} on {marketplace}")
+            if level != WIDE_LEVEL:
+                found.append(f"{cell}: {level}")
+        elif cell.startswith("Amazon "):
+            got = cats[cell.removeprefix("Amazon ")]["support"]["amazon"]
+            if got != level:
+                found.append(f"{cell}: doc {level} != matrix {got}")
+        else:
+            got = cats[cell.removesuffix(" availability")]["availability"]
+            if got != level:
+                found.append(f"{cell}: doc {level} != matrix {got}")
+    named = {r[0] for r in rows}
+    above = {
+        f"Amazon {c['id']}"
+        for c in data["categories"]
+        if c["support"]["amazon"] != "unsupported" and c["group"] != UNKNOWN
+    }
+    if not above <= named:
+        found.append(f"Amazon cells above unsupported not in the check: {sorted(above - named)}")
+    return found
+
+
+def test_the_evidence_check_states_the_matrix() -> None:
+    """W4-D04: the dated evidence check names every Amazon cell above `unsupported` and every
+    staged marketplace, each with what would move it, at the level the JSON holds. A cell moved
+    without editing this table fails here."""
+    text = (DOCS / "LAUNCH-MATRIX.md").read_text(encoding="utf-8")
+    assert EVIDENCE_CHECK in text
+    data = _matrix()
+    assert _evidence_problems(text, data) == []
+    staged = {m.value for m in Marketplace} - {"amazon", "flipkart"}
+    assert {m for ms in WIDE_ROWS.values() for m in ms} == staged | {"flipkart"}
+
+
+@pytest.mark.parametrize(
+    "mutate",
+    [
+        lambda d: d["categories"][0]["support"].update(amazon="live_tested"),
+        lambda d: d["categories"][2]["support"].update(amazon="limited"),
+        lambda d: d["categories"][7].update(availability="draft"),
+        lambda d: d["categories"][10]["support"].update(nykaa="limited"),
+        lambda d: d["categories"][14]["support"].update(flipkart="unsupported"),
+        lambda d: d["categories"][13]["support"].update(amazon="limited"),
+    ],
+)
+def test_guard_must_fail_a_matrix_cell_moved_without_the_evidence_check(mutate: Any) -> None:
+    data = _matrix()
+    mutate(data)
+    text = (DOCS / "LAUNCH-MATRIX.md").read_text(encoding="utf-8")
+    assert _evidence_problems(text, data)
+
+
+REGISTRY = REPO / "apps/api/app/core/data/category_registry.json"
+
+
+def _offered_too_early(data: dict[str, Any], registry: dict[str, Any]) -> list[str]:
+    """W4-D1: matrix categories that are not yet available but sit in the category registry
+    without the per-tenant `new_categories_enabled` switch, so the picker could offer them
+    (empty: none). A V1 switch such as `category_lamps_enabled` does not count: it is one
+    setting for every tenant, so the row would be offered to all once that switch is on."""
+    rows = {r["slug"]: r for r in registry["categories"]}
+    return [
+        c["id"]
+        for c in data["categories"]
+        if c["availability"] in ("not_available", UNKNOWN)
+        and c["id"] in rows
+        and rows[c["id"]].get("switch") != "new_categories_enabled"
+    ]
+
+
+def test_a_category_not_yet_available_is_never_an_open_registry_row() -> None:
+    """W4-D1: shirts, tops, kurtis and the candidates stay `not_available` without a record. A
+    registry row for one must carry a switch (`new_categories_enabled`), so it is listed off, not
+    offered, until its data and pack land."""
+    registry = json.loads(REGISTRY.read_text(encoding="utf-8"))
+    assert _offered_too_early(_matrix(), registry) == []
+
+
+def test_guard_must_fail_an_open_registry_row_for_a_not_available_category() -> None:
+    registry = json.loads(REGISTRY.read_text(encoding="utf-8"))
+    registry["categories"].append({"slug": "shirts", "label": "Shirts"})
+    assert _offered_too_early(_matrix(), registry) == ["shirts"]
+    registry["categories"][-1]["switch"] = "category_lamps_enabled"
+    assert _offered_too_early(_matrix(), registry) == ["shirts"]
+    registry["categories"][-1]["switch"] = "new_categories_enabled"
+    assert _offered_too_early(_matrix(), registry) == []

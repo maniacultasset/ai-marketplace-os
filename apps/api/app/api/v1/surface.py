@@ -85,6 +85,7 @@ from app.api.v1.schemas.catalog import (
 )
 from app.api.v1.schemas.category_suggestion import CategorySuggestionAccepted
 from app.api.v1.schemas.column_maps import ColumnMapOut
+from app.api.v1.schemas.competitors import CompetitorsOut
 from app.api.v1.schemas.field_requirements import ListingRequirementsOut
 from app.api.v1.schemas.google import GoogleCompleteOut, GoogleConfigOut
 from app.api.v1.schemas.home import HomeBrandsOut, HomeSummaryOut
@@ -147,6 +148,7 @@ from app.api.v1.schemas.monitoring import (
 from app.api.v1.schemas.photo_links import PhotoLinksRetryOut
 from app.api.v1.schemas.product_delete import ProductBulkDeleteResult
 from app.api.v1.schemas.products import ProductOut, ProductPage
+from app.api.v1.schemas.profit import FeeTableListOut, FeeTableOut, ProfitOut
 from app.api.v1.schemas.resolution import FixesAppliedOut, ResolutionOut
 from app.api.v1.schemas.rules import RulePage
 from app.api.v1.schemas.signup import (
@@ -566,6 +568,11 @@ _SCAN_CREATE: Final = MappingProxyType({**_501, **_AI_ADMISSION, 422: (E.BATCH_T
 # account (409 AUTH_EXPIRED) and the per-account cooldown (429); a Flipkart account is the
 # default 422 VALIDATION_FAILED
 _CATALOG_IMPORT: Final = MappingProxyType({**_501, 409: (E.AUTH_EXPIRED,), 429: (E.RATE_LIMITED,)})
+# W3CA-29 (v2-6): a competitor refresh (a listing not on Amazon 422; no active Amazon account 409;
+# the cooldowns and the tenant's live-refresh cap 429 with Retry-After)
+_COMPETITOR_REFRESH: Final = MappingProxyType(
+    {**_501, 409: (E.AUTH_EXPIRED,), 429: (E.RATE_LIMITED,)}
+)
 # v2-5: a fix request (the scan's listing must be in Kuinn, current and free of another fix);
 # 409 NOT_IMPLEMENTED when the installed pipeline has no propose_fix or LISTING_HEALTH_FIXES_ENABLED
 # is off for the tenant (501 stays the Listing Health switch-off)
@@ -1321,6 +1328,34 @@ _ROWS: Final[tuple[Operation, ...]] = (
               has_body=True, body_ids=("product_id",), idempotency=True,
               action=A.PRODUCT_IMPORT,
               extra_codes=MappingProxyType({**_501, 429: (E.RATE_LIMITED,)})),
+    # W3CA-29 (v2-6, cut B to Week 4): competitors; 501 unless COMPETITORS_ENABLED and
+    # LISTING_HEALTH_ENABLED are both on for the caller's tenant
+    Operation("competitors_listing_get", "GET", "/competitors/listings/{listing_id}", 200,
+              CompetitorsOut, "competitors",
+              "The listing's latest comparable products and where its price sits among them",
+              "v2-6", path_id="listing_id", action=A.TENANT_READ, extra_codes=_501),
+    # W3CA-28: one live refresh per listing (returned as it is), 6 h after a success, 15 min
+    # after a failure, 3 live refreshes per tenant (Q13 defaults)
+    Operation("competitors_listing_refresh", "POST", "/competitors/listings/{listing_id}/refresh",
+              202, JobAccepted, "competitors",
+              "Read the listing's comparable products and their prices from Amazon again",
+              "v2-6", path_id="listing_id", idempotency=True, action=A.PRODUCT_IMPORT,
+              extra_codes=_COMPETITOR_REFRESH),
+    # W4-P1/P3 (v2-6 profit): the calculate and the list are 501 unless PROFIT_ENABLED is on for
+    # the caller's tenant (alone); the update stays a 501 stub until PROFIT-B5. The shapes are
+    # provisional (Q47). No fee or rate is seeded: an unset table reads not_set.
+    Operation("profit_calculate", "POST", "/profit/calculate", 200, ProfitOut, "profit",
+              "Fees, payout and profit for a price (nothing is stored)", "v2-6",
+              has_body=True, body_ids=("listing_id",), action=A.TENANT_READ, extra_codes=_501),
+    Operation("profit_fee_tables_list", "GET", "/profit/fee-tables", 200, FeeTableListOut,
+              "profit", "The brand's fee tables, one per marketplace and category", "v2-6",
+              action=A.TENANT_READ, extra_codes=_501),
+    # the fee table id names no stored row until 0051 and W4-P3 (no `path_id` yet). PATCH, not
+    # v2-6's PUT: the edge allows no PUT (test_gcp_edge_attacks); the body is the whole rules.
+    Operation("profit_fee_tables_update", "PATCH", "/profit/fee-tables/{fee_table_id}", 200,
+              FeeTableOut, "profit", "Replace the brand's own rules for one fee table "
+              "(If-Match: its etag)", "v2-6", has_body=True, if_match=True,
+              conflict_code=E.STALE_VERSION, action=A.SETTINGS_MANAGE, extra_codes=_501),
 )  # fmt: skip
 
 OPS: Final[Mapping[str, Operation]] = MappingProxyType({op.op_id: op for op in _ROWS})

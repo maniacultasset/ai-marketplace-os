@@ -166,6 +166,8 @@ def _tenant_rows(conn: Conn, world: World) -> None:
     put("category_requests", f.category_request(conn, t, side.user_id, side.product_id))
     # 0050 (V2 Week 3): a stored competitor refresh of the listing, read through its account
     put("comparables", f.comparable(conn, t, side.listing_id, side.account_id))
+    # 0051 (V2 Week 4): a brand's own fee table (opaque rules, no fee value)
+    put("fee_tables", f.fee_table(conn, t, side.user_id))
     ops.idempotency_key(conn, side)
     put("idempotency_keys", None)
     put("refresh_tokens", ops.refresh_token(conn, side))

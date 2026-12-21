@@ -10,6 +10,9 @@ listing reads as missing (404), exactly as an unknown id.
 - both carry the display state (`listing_display`): a stale reviewable listing is validated again
   first (detail; every row of a product; at most `LIST_RECHECK_CAP` rows of a list's first page),
   and each row's open blocking issues are counted in one query.
+- both carry `latest_health` (W4 FE-06) when the caller says listing health is on: each listing's
+  newest finished scan, one query for the whole page (`HealthScanRepository.latest_for_listings`),
+  mapped by the pure `latest_health`; null when off, with no scan, or when that scan has no score.
 - `history`: the listing's `audit_log` rows, newest first; no actor email, no IP. A person's row
   carries `actor_name` (item 17): a member's display name, else email, read in this tenant only.
 - `versions`: the listing's versions, newest first, each with who asked Kuinn for it (or imported
@@ -25,6 +28,7 @@ from typing import Any, Final
 
 from app.core.errors import NotFoundError
 from app.core.rbac import Principal
+from app.repositories.listing_health import LatestScan
 from app.repositories.listings import QUEUE_STATUSES, ListingFilter
 from app.repositories.uow import tenant_uow
 from app.services import listing_display
@@ -65,6 +69,42 @@ class HistoryPage:
     next_key: Keyset | None
 
 
+def latest_health(scan: LatestScan | None) -> dict[str, Any] | None:
+    """The `ListingHealthOut` fields of a listing's newest finished scan, or None when there is
+    none or it has no score (failed, unavailable or too little data; no older scan stands in)."""
+    if scan is None or scan.score is None:
+        return None
+    return {
+        "scan_id": scan.scan_id,
+        "score": scan.score,
+        "band": scan.band,
+        "confidence": scan.confidence,
+        "finished_at": scan.finished_at,
+    }
+
+
+async def health_by_listing(
+    uow: Any, listing_ids: list[uuid.UUID], *, enabled: bool
+) -> dict[uuid.UUID, dict[str, Any] | None]:
+    """`latest_health` of each listing, one query; nothing is read while health is off."""
+    if not enabled or not listing_ids:
+        return {}
+    found = await uow.health_scans.latest_for_listings(listing_ids)
+    return {i: latest_health(found.get(i)) for i in listing_ids}
+
+
+async def health_of(
+    principal: Principal, listing_id: uuid.UUID, *, enabled: bool
+) -> dict[str, Any] | None:
+    """`latest_health` of one listing in its own read (the content edit's response); None, and
+    no read, while health is off."""
+    if not enabled:
+        return None
+    async with tenant_uow(principal.tenant_id, user_id=principal.user_id) as uow:
+        found = await health_by_listing(uow, [listing_id], enabled=True)
+    return found.get(listing_id)
+
+
 async def list_listings(
     principal: Principal,
     *,
@@ -74,6 +114,7 @@ async def list_listings(
     after: Keyset | None,
     limit: int,
     bucket: str | None = None,
+    health: bool = False,
 ) -> ListingsPage:
     filters = ListingFilter(
         status=status, marketplace=marketplace, product_id=product_id, bucket=bucket
@@ -89,16 +130,23 @@ async def list_listings(
             cap = None if product_id is not None else listing_display.LIST_RECHECK_CAP
             rows = await recheck_page(uow, principal, rows, cap=cap)
         counts = await needs_you_counts(uow, rows)
+        scores = await health_by_listing(uow, [r.id for r in rows], enabled=health)
     return ListingsPage(
-        items=[listing_fields(r, counts.get(r.id, 0)) for r in rows],
+        items=[
+            {**listing_fields(r, counts.get(r.id, 0)), "latest_health": scores.get(r.id)}
+            for r in rows
+        ],
         has_more=more,
         next_key=next_key,
         tag=order_tag(status),
     )
 
 
-async def detail(principal: Principal, listing_id: uuid.UUID) -> tuple[dict[str, Any], str | None]:
-    """The `ListingDetail` fields and the `ETag` value (`"<current_version_id>"` or None)."""
+async def detail(
+    principal: Principal, listing_id: uuid.UUID, *, health: bool = False
+) -> tuple[dict[str, Any], str | None]:
+    """The `ListingDetail` fields and the `ETag` value (`"<current_version_id>"` or None);
+    `health`: listing health is on for the brand (`latest_health` read, else null)."""
     async with tenant_uow(principal.tenant_id, user_id=principal.user_id) as uow:
         listing = await uow.listings.get(listing_id)
         if listing is None:
@@ -114,6 +162,8 @@ async def detail(principal: Principal, listing_id: uuid.UUID) -> tuple[dict[str,
         body = to_detail(listing, content, summary, counts.get(listing.id, 0))
         body.update(await approve_fields(uow, principal, listing, version))
         body["affected_sections"] = await affected(uow, listing, version)
+        scores = await health_by_listing(uow, [listing.id], enabled=health)
+        body["latest_health"] = scores.get(listing.id)
     return body, etag_of(body.get("current_version_id"))
 
 

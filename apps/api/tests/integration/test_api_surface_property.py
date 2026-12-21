@@ -42,10 +42,10 @@ pytestmark = pytest.mark.allow_hosts(LOCAL_HOSTS)
 
 BASE_URL: Final = "http://testserver"
 # Ops left out of the run, each with its reason; the list shrinks as later steps land.
-# v2-0: the Listing Health stubs answer 501 NOT_IMPLEMENTED until their owner steps build them
-# (tests/api_requests.py `V2_STUB_OPS`); nothing else is excluded.
+# The V2 stubs (W4-P3: the profit fee-table update) answer 501 NOT_IMPLEMENTED until their owner steps
+# build them (tests/api_requests.py `V2_STUB_OPS`); nothing else is excluded.
 EXCLUDED_OPS: Final[dict[str, str]] = dict.fromkeys(
-    sorted(V2_STUB_OPS), "a 501 Listing Health stub until its owner step"
+    sorted(V2_STUB_OPS), "a 501 V2 stub until its owner step"
 )
 CHECKS: Final = [
     not_a_server_error,
@@ -144,6 +144,10 @@ def surface(
     monkeypatch.setenv("AI_SPEND_VIEW_ENABLED", "on")
     # W3C-38: category requests are on too, so the create answers instead of the 501
     monkeypatch.setenv("CATEGORY_REQUESTS_ENABLED", "on")
+    # W3CA-29: competitors are on too, so the read and the refresh answer instead of the 501
+    monkeypatch.setenv("COMPETITORS_ENABLED", "on")
+    # W4-P1/P3: profit is on too (alone); the calculate and the list run, the update is a stub
+    monkeypatch.setenv("PROFIT_ENABLED", "on")
     monkeypatch.chdir(tmp_path)
     get_settings.cache_clear()
     get_sessionmaker.cache_clear()

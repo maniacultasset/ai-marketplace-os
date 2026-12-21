@@ -373,6 +373,7 @@ e2e:
 	  [ -e "$$script" ] || { echo "make e2e: no scripts in $(E2E_DIR)" >&2; exit 1; }; \
 	  [ "$$(basename "$$script")" != onboarding.sh ] || continue; \
 	  [ "$$(basename "$$script")" != acceptance.sh ] || continue; \
+	  [ "$$(basename "$$script")" != v2_acceptance.sh ] || continue; \
 	  $(RESET_LIMITS) "$$base" || exit $$?; \
 	  "$$script" "$$base" || exit $$?; \
 	done
@@ -410,6 +411,21 @@ e2e-fresh:
 .PHONY: acceptance
 acceptance:
 	scripts/e2e/lib/acceptance_run.sh
+
+# The V2 acceptance run on a fresh stack (W4-V1; v2-8 AC14, T21): the Weeks 1-4 seller flows over
+# HTTP on the stub pipeline and the stack's own fake marketplace, the V2 switches pilot for acme
+# only (scripts/e2e/lib/v2_switches.sh), then every switch off on a flag-off API. Docker; `make
+# e2e` skips the script.
+.PHONY: v2-acceptance
+v2-acceptance:
+	scripts/e2e/lib/v2_acceptance_run.sh
+
+# The joint check of a pipeline commit against the backend seam (W4-V04; v2-8 AC13, T20): a
+# throwaway venv from uv.lock, the stub swapped for the local checkout FROM at commit SHA as the
+# Dockerfile does, then `pytest -m pipeline_joint` offline. No network, no deploy key.
+.PHONY: pipeline-joint
+pipeline-joint:
+	scripts/ci/pipeline_joint.sh "$(SHA)" --from "$(FROM)"
 
 # The restore drill (S26 T19; AC 8): the acceptance run on a fresh stack, pg_dump -Fc, a
 # throwaway container (0000 + the password file, then pg_restore), then every check; <= 900 s.
