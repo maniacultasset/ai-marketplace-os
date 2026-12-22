@@ -140,7 +140,7 @@
       "name": "Shirts",
       "group": "agreed",
       "availability": "not_available",
-      "availability_note": "Agreed for V2 (V2-DECISIONS 33(d)); built locally, not released.",
+      "availability_note": "Agreed for V2 (V2-DECISIONS 33(d)); no registry row yet, waits on the category data (Q8).",
       "support": {
         "amazon": "unsupported",
         "flipkart": "unsupported",
@@ -155,7 +155,7 @@
       "name": "Tops",
       "group": "agreed",
       "availability": "not_available",
-      "availability_note": "Agreed for V2 (V2-DECISIONS 33(d)); built locally, not released.",
+      "availability_note": "Agreed for V2 (V2-DECISIONS 33(d)); no registry row yet, waits on the category data (Q8).",
       "support": {
         "amazon": "unsupported",
         "flipkart": "unsupported",
@@ -170,7 +170,7 @@
       "name": "Kurtis",
       "group": "agreed",
       "availability": "not_available",
-      "availability_note": "Agreed for V2 (V2-DECISIONS 33(d)); built locally, not released.",
+      "availability_note": "Agreed for V2 (V2-DECISIONS 33(d)); no registry row yet, waits on the category data (Q8).",
       "support": {
         "amazon": "unsupported",
         "flipkart": "unsupported",

@@ -46,6 +46,21 @@ def test_r_w3_row_records_the_release(repo_root: Path) -> None:
     row = next(line for line in text.splitlines() if line.startswith("| R-W3 |"))
     assert "Not released" not in row
     assert "#267" in row and "`e2fd5147`" in row
+    assert "`docs/v2/RELEASE-W3.md`" in row
+
+
+def test_r_w4_row_records_the_release(repo_root: Path) -> None:
+    text = (repo_root / DOC).read_text(encoding="utf-8")
+    row = next(line for line in text.splitlines() if line.startswith("| R-W4 |"))
+    assert "Not released" not in row
+    assert "#270" in row and "`48231a0f`" in row
+    assert "`docs/v2/RELEASE-W4.md`" in row
+
+
+@pytest.mark.parametrize("week", [1, 2, 3, 4])
+def test_release_records_exist_and_hold_no_id(repo_root: Path, week: int) -> None:
+    record = (repo_root / f"docs/v2/RELEASE-W{week}.md").read_text(encoding="utf-8")
+    assert not re.search(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}", record)
 
 
 # ---- W4-R2: S10 hazards ----
@@ -604,9 +619,10 @@ def test_s12_profit_rules_match_the_code(repo_root: Path) -> None:
     # no money value: no rupee or percent figure in the section
     assert not re.search(r"(?:₹|Rs\.?|INR)\s*\d|\d+(?:\.\d+)?\s*%", s12)
     assert "`0052_v2_fix_not_applied`" in s12
-    # R-W4 moves no engine pin, and the 0051 proof is named as not run
+    # R-W4 moved no engine pin, and the 0051 proof is recorded with its result
     assert f"`PIPELINE_REF` stays v0.11.0 (`{_env(repo_root, 'PIPELINE_REF')[:8]}`" in s12
-    assert "Expand-only proof of 0051 (S9).** Not run yet" in s12
+    proof = s12[s12.index("Expand-only proof of 0051 (S9).**") :].split(" - **", 1)[0]
+    assert "Not run yet" not in proof and "0 real" in proof
 
 
 def _ga(repo_root: Path) -> str:

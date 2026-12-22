@@ -39,8 +39,8 @@ It must print only the noreply identity. Any other line stops the push: rebuild 
 |---|---|---|
 | R-W1 | 0042, 0045, 0046, 0049; `LISTING_HEALTH_ENABLED`; engine v0.9.0 then v0.10.0 | Released 7-11 Dec 2026. Record: `docs/v2/RELEASE-W1.md` |
 | R-W2 | 0047; catalog import, monitoring, Bring into Kuinn, keywords, the retention prune | Released 16 Dec 2026 as #259 (`423928aa`) with every Week 2 switch `false`. The fixes switch came next in #260 (`58484cb8`, released with it `false`). Flips after that: S4. Record: `docs/v2/RELEASE-W2.md` |
-| R-W3 | 0048, 0050; the category requests, new categories, AI spend view and competitors switches | Released 18 Dec 2026 as #267 (`e2fd5147`): 0048, 0050; category requests and AI spend view `true` for every brand, competitors `false`. Record: the PR and the release log |
-| R-W4 | 0051; `PROFIT_ENABLED`; the competitor routes; profit tier A | Not released. 0051 needs 0052 in prod (met since #268) and was re-parented onto it at the merge of `main` (S2, S12) |
+| R-W3 | 0048, 0050; the category requests, new categories, AI spend view and competitors switches | Released 18 Dec 2026 as #267 (`e2fd5147`): 0048, 0050; category requests and AI spend view `true` for every brand, competitors `false`. Record: `docs/v2/RELEASE-W3.md` |
+| R-W4 | 0051; `PROFIT_ENABLED`; the competitor routes; profit tier A | Released 21 Dec 2026 as #270 (`48231a0f`): 0051, chained on 0052 (S2, S12); profit and competitors `false`. Record: `docs/v2/RELEASE-W4.md` |
 
 A step that slips moves to the next release; the release is not held for it.
 
@@ -66,8 +66,9 @@ first, so 0047 chains on 0049.
 - **0047 ships in R-W2, before any W3 migration.** `0048_v2_category_registry` has
   `down_revision = "0047_v2_market_data"`, so no W3 migration can apply on a database without 0047.
   0047 reached prod with R-W2 (#259).
-- 0048 and 0050 reached prod with R-W3 (#267, S11). 0051 is R-W4 (S12).
-- **0051 sits on 0052.** Prod is at `0052_v2_fix_not_applied` since #268 (`a2fe6a60`, 18 Dec),
+- 0048 and 0050 reached prod with R-W3 (#267, S11), and 0051 with R-W4 (#270, S12). Prod is at
+  `0051_v2_fee_tables` since 21 Dec.
+- **0051 sits on 0052.** `0052_v2_fix_not_applied` reached prod with #268 (`a2fe6a60`, 18 Dec),
   chained on 0050. 0051 was chained on 0050 too; it was re-parented onto 0052 at the merge of
   `main` (d3b49394) because 0052 shipped first. The meta test
   (`tests/meta/test_v2_release_runbook.py`) walks the real chain against this table.
@@ -202,7 +203,7 @@ A person runs prod reads and records them; the record holds no tenant id.
 
 ## S8 Final gate list
 
-To be added before R-W4.
+Not written yet (W4-V07). R-W4 was released without it.
 
 ## S9 Proof method
 
@@ -623,11 +624,9 @@ Anything new or rising against the hour before the flip means the rollback in S6
 
 ## S11 R-W3
 
-Released 18 Dec 2026 as #267 (`e2fd5147`), on prod `main` at #266. The PR is the record; no
-`RELEASE-W3.md` exists yet (W4-D02). Its message lists the tests run: the DB batch, tenant
-isolation, e2e-fresh twice, a pilot e2e with the Week 3 switches on, and the expand-only proof of
-0048 and 0050 against the prod code (S9) with "0 real failures". The per-class counts of that
-proof are not in the repo.
+Released 18 Dec 2026 as #267 (`e2fd5147`), on prod `main` at #266. The record, with the tests run
+and the expand-only proof of 0048 and 0050 against the prod code (S9, "0 real"), is
+`docs/v2/RELEASE-W3.md`. The per-class counts of that proof are not in the repo.
 
 **Migrations.** Both add one tenant table and restate DB functions only (H02). An older image never
 reads the new tables.
@@ -726,13 +725,14 @@ the switch is `false`) and nothing in H02.
 
 ## S12 R-W4
 
-Not released. It carries 0051, `PROFIT_ENABLED` (`false`), the competitor routes (W3CA-28,
-W3CA-29) and profit tier A. Before the release: the merge of prod `main` (#268 onward) into the
-week branch, then one `alembic heads`.
+Released 21 Dec 2026 as #270 (`48231a0f`), on prod `main` at #269. It carries 0051,
+`PROFIT_ENABLED` (`false`), the competitor routes (W3CA-28, W3CA-29) and profit tier A. No switch
+changed state. The record, with the follow-ups to 22 Dec, is `docs/v2/RELEASE-W4.md`.
 
-- **Engine pin.** R-W4 moves no pin: `PIPELINE_REF` stays v0.11.0 (`d63f8388`, S3).
-- **Expand-only proof of 0051 (S9).** Not run yet: it needs Docker and a person (W4-E08..E10).
-  The release waits for it, with "0 real" recorded.
+- **Engine pin.** R-W4 moved no pin: `PIPELINE_REF` stays v0.11.0 (`d63f8388`, S3).
+- **Expand-only proof of 0051 (S9).** Run on 21 Dec, prod code `d3b49394` on 0051: 9,968 passed,
+  54 failed, all in the expected classes, 0 real. The counted run ended after the release, not
+  before it. A code rollback to `d3b49394` is safe with 0051 in place.
 
 **Migration.**
 
@@ -740,7 +740,7 @@ week branch, then one `alembic heads`.
 |---|---|---|---|
 | `0051_v2_fee_tables` | `fee_tables` (a brand's own fee table per marketplace and category). No row is seeded and no fee value lives in the schema | refused (GRD01) while a fee table exists | `purge_tenant_order` has it last. Not in the account purge: it has no account or listing FK (only its tenant and membership FKs) and stays when an account goes |
 
-- **The re-parent onto 0052.** Prod is at `0052_v2_fix_not_applied` (#268), chained on 0050. 0051
+- **The re-parent onto 0052.** `0052_v2_fix_not_applied` (#268) shipped first, chained on 0050. 0051
   was chained on 0050 too, so the merge of `main` re-parented 0051 onto 0052 and added the 0052
   row to S2. 0052 adds no table and does not touch the purge functions or the audit allow-list, so
   0051 restates 0050's purge order and 0046's allow-list unchanged.
@@ -792,8 +792,8 @@ week branch, then one `alembic heads`.
 - **Competitor reads.** They are GETs, so the publish kill switch does not stop them (H07). Their
   only gate is `COMPETITORS_ENABLED`.
 
-**Check.** After the release, `SELECT count(*) FROM fee_tables;` reads 0 (no tenant column is
-read). Above 0 means a write path exists that this file does not know: stop and look.
+**Check.** `SELECT count(*) FROM fee_tables;` must read 0 (no tenant column is read). Above 0 means
+a write path exists that this file does not know: stop and look. No prod result is recorded yet.
 
 **Rollback.** `PROFIT_ENABLED` and `COMPETITORS_ENABLED` are already `false`. A code rollback below
 R-W4 leaves the empty `fee_tables` table, which no older image reads. The schema never goes down.
