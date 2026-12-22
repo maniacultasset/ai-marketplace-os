@@ -51,6 +51,28 @@ def test_seller_and_confirmed_values_are_sent_and_an_unconfirmed_ai_read_is_not(
     assert truth.brand_profile["brand_voice"]["words_to_avoid"] == ["cheap"]
 
 
+def test_gender_and_origin_columns_are_sent_under_the_names_the_engine_reads() -> None:
+    facts = _facts(fabric=_fact("fabric", "Cotton"))
+    facts = facts.model_copy(
+        update={
+            "identity": facts.identity.model_copy(update={"gender": "women"}),
+            "compliance": facts.compliance.model_copy(update={"country_of_origin": "IN"}),
+        }
+    )
+    assert seller_truth_of(facts, None).facts == {
+        "country_of_origin": "IN",
+        "fabric": "Cotton",
+        "gender": "women",
+    }
+
+
+def test_a_marketplace_value_is_sent_only_once_the_seller_confirms_it() -> None:
+    color = _fact("color", "Navy", source="marketplace")
+    fabric = _fact("fabric", "Cotton", source="marketplace", confirmed_at="2026-12-20T00:00:00Z")
+    assert seller_truth_of(_facts(color=color, fabric=fabric), None).facts == {"fabric": "Cotton"}
+    assert seller_truth_of(_facts(color=color), None) == NO_TRUTH
+
+
 def test_nothing_stored_is_no_truth_and_leaves_the_listing_alone() -> None:
     assert seller_truth_of(None, None) == NO_TRUTH
     assert seller_truth_of(_facts(), None) == NO_TRUTH

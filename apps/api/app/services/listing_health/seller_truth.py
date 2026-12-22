@@ -4,8 +4,11 @@ The engine's accuracy checks (T06, S07, A04, A05) compare the copy with the sell
 T06 also reads the brand voice. Both ride on `HealthListing` (`facts`, `brand_profile`).
 
 - `facts`: the product's attribute values the seller gave or confirmed (`for_rules`: a value the AI
-  read from a photo stays out until the seller confirms it), under the contract's `AttrKey`. No
-  price, barcode, package or party detail is sent.
+  read from a photo stays out until the seller confirms it), under the contract's `AttrKey`. A
+  value read from the marketplace's own listing also stays out until confirmed: the copy would be
+  checked against itself. `gender` and `country_of_origin` are product columns, not attributes, and
+  the engine reads them by these names, so they are added. No price, barcode, package or party
+  detail is sent.
 - `brand_profile`: only `brand_voice`, cleaned as a generation cleans it.
 
 They are extra evidence, never a reason to fail: a value the contract would refuse (its key, its
@@ -27,7 +30,7 @@ from mkos_schemas.health import (
 from pydantic import ValidationError
 
 from app.core.logging import get_logger
-from app.core.resolved_facts import ProductFacts, for_rules
+from app.core.resolved_facts import ProductFacts, ResolvedFact, for_rules
 from app.services.brand_voice import voice_for_prompt
 from app.services.listing_health.builder import KEY_RE, json_value
 
@@ -51,12 +54,27 @@ class SellerTruth:
 NO_TRUTH: Final = SellerTruth()
 
 
+def _unconfirmed_marketplace(fact: ResolvedFact | None) -> bool:
+    return fact is not None and fact.source == "marketplace" and fact.confirmed_at is None
+
+
 def _facts(facts: ProductFacts | None) -> dict[str, Any] | None:
     if facts is None:
         return None
+    values: dict[str, Any] = {
+        key: value
+        for key, value in for_rules(facts)["attributes"].items()
+        if not _unconfirmed_marketplace(facts.attributes.get(key))
+    }
+    for key, column in (
+        ("gender", facts.identity.gender),
+        ("country_of_origin", facts.compliance.country_of_origin),
+    ):
+        if column:
+            values[key] = column
     out: dict[str, Any] = {}
     room = FACTS_BUDGET
-    for key, raw in sorted(for_rules(facts)["attributes"].items()):
+    for key, raw in sorted(values.items()):
         if not KEY_RE.fullmatch(key):
             continue
         value = json_value(raw)
