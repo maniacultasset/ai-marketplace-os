@@ -1,3 +1,4 @@
 # pip-audit advisories to ignore, each until a date (scripts/ci/run_pip_audit.py).
 # Line format: <ID> <YYYY-MM-DD> <reason>
 # The entry stops applying after its date: an expired or malformed line fails api-lint.
+GHSA-rr9w-vmjp-9cg9 2027-01-21 pillow 13.0.0 ImageMath divide crash; no fixed release yet; no code we ship calls ImageMath
