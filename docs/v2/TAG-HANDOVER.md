@@ -25,8 +25,8 @@ A meta test (`apps/api/tests/meta/test_tag_handover.py`) keeps the pipeline shas
 | Tag | Sha | State | Who | Waits on |
 |---|---|---|---|---|
 | `v0.8.4` | `3ed2bf6a6226b62d6e544f6abfadfd8d1657643e` | On the remote as of 11 Dec (`docs/v2/RELEASE-W1.md`, Known issues) | done | none |
-| `v0.9.0` | `79fc22e77a069c2d4647a2b1ed84e20e65ffe0e7` | Not on the remote as of 11 Dec. Prod ran it 9-11 Dec | Yash (W4-T02) | The owner's OK to push (Q36) |
-| `v0.10.0` | `66db10cb0402e9f1d6ce154a15510596e7af8d77` | Not on the remote as of 11 Dec. The engine rollback pin, only with `LISTING_HEALTH_FIXES_ENABLED=false` | Yash (W4-T02) | The owner's OK to push (Q36) |
+| `v0.9.0` | `79fc22e77a069c2d4647a2b1ed84e20e65ffe0e7` | Tagged 22 Dec with the owner's OK (Q36). Prod ran it 9-11 Dec | done | none |
+| `v0.10.0` | `66db10cb0402e9f1d6ce154a15510596e7af8d77` | Tagged 22 Dec with the owner's OK (Q36). The engine rollback pin, only with `LISTING_HEALTH_FIXES_ENABLED=false` | done | none |
 | `v0.11.0` | `d63f8388ad7b27b01e8c23e794ce112c85176a8d` | Tagged with mkos-pipeline #30 (`prod.env` comment). Prod `PIPELINE_REF` | done | none |
 
 Check after a push: `git ls-remote --tags <pipeline remote>` lists both tags at these shas.
@@ -68,7 +68,7 @@ first holds the gate's work.
 
 | Tag | Candidate sha | Why this commit | What is not recorded | Who |
 |---|---|---|---|---|
-| `v2-w1-m1` | `b7210f40` (#238) | Check registry, launch matrix and capability matrix land on `main` | SEC-01 sign-off; the M1 gate itself | Ashish |
+| `v2-w1-m1` | `b7210f40` (#238) | Check registry, launch matrix and capability matrix land on `main` | SEC-01 was signed off on 22 Dec. Still open: the judge design note and the AI pair's contract sign-off | Ashish |
 | `v2-w1-m2` | `7719aed8` (#239) | Engine v0.9.0 pinned, the migrate job loads the check registry | The M2 gate (a live listing to a HealthReport) | Ashish |
 | `v2-w1-m3` | none | No G-keywords result is recorded, and `KEYWORDS_ENABLED` stays `false` until the engine sends KeywordIntel | The whole gate | Ashish |
 | `v2-w1-m4` | none | The 100-listing load run (M4-01) is not recorded | The whole gate | Ashish |
