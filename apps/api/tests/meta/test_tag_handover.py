@@ -43,7 +43,7 @@ def test_pipeline_shas_are_the_prod_env_shas() -> None:
         assert sha in env, tag
     assert _sha(rows["v0.11.0"][1]) == pinned.group(1)  # the prod pin
     for tag in ("v0.9.0", "v0.10.0"):
-        assert "Q36" in rows[tag][4], tag  # the push waits for the owner
+        assert "Q36" in rows[tag][2] and rows[tag][3] == "done", tag  # pushed with the owner's OK
 
 
 def test_pipeline_rows_name_each_version_next_to_its_sha_in_prod_env() -> None:
