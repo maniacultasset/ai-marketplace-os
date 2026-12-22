@@ -789,10 +789,22 @@ async def _round(
     if rescored.outcome == "passed":
         checks.append(
             fc.regression_check(
-                loaded.report, score.report, issue_keys, paths, list(request.target_fields)
+                loaded.report,
+                score.report,
+                issue_keys,
+                paths,
+                list(request.target_fields),
+                judges=_judge_inputs(loaded.defs),
             )
         )
     return _Round(fc.validation_of(checks), version_id, cost, score=score, **made)
+
+
+def _judge_inputs(defs: Any) -> dict[str, tuple[str, ...]]:
+    """The declared inputs of each check only a model scores (`fix_checks._judge_noise`)."""
+    if defs is None:
+        return {}
+    return {c.check_id: tuple(c.required_inputs) for c in defs.checks if c.check_type == "judge"}
 
 
 def _json_or_none(value: Any) -> Any:

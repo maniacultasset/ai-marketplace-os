@@ -177,7 +177,7 @@ def harness(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
     monkeypatch.setattr(fix_market, "marketplace_validate", market)
     monkeypatch.setattr(job, "_rescore", rescore)
     monkeypatch.setattr(fc, "rescore_check", rescore_check)
-    monkeypatch.setattr(fc, "regression_check", lambda *_a: fc.passed("regression"))
+    monkeypatch.setattr(fc, "regression_check", lambda *_a, **_k: fc.passed("regression"))
     monkeypatch.setattr(job, "_record_failed", record)
     monkeypatch.setattr(job, "make_persist", lambda _plan: nothing)
     monkeypatch.setattr(job, "PersistPlan", lambda **kw: types.SimpleNamespace(**kw))

@@ -285,3 +285,73 @@ def test_reasons_are_capped_and_deduplicated() -> None:
 
 def test_the_round_cap_is_the_first_try_and_two_retries() -> None:
     assert fc.MAX_FIX_ROUNDS == 3 and fc.REGRESSION_DROP_POINTS == 5
+
+
+# ---- 4. regression: a judge's score noise on copy the fix left alone ----
+
+JUDGES = {
+    "T05": ("title",),
+    "S01": ("description", "bullets"),
+    "T04": ("title", "keyword_clusters"),
+}
+
+
+def _judged(
+    check_id: str, found: tuple[tuple[str | None, bool], ...], severity: str | None = None
+) -> tuple[Any, Any]:
+    """Before and after reports where only `check_id` fell, 100 to 80, with these findings."""
+    before = _report({"T03": 40, check_id: 100}, (("t:1", ("T03",), "medium"),))
+    issues = () if severity is None else ((f"{check_id}:new", (check_id,), severity),)
+    after = _report({"T03": 90, check_id: 80}, issues)
+    for check in after.dimensions[0].checks:
+        check.evidence = [
+            types.SimpleNamespace(field_path=f, penalised=p)
+            for f, p in (found if check.id == check_id else ())
+        ]
+    return before, after
+
+
+def _description_fix(before: Any, after: Any, *paths: str, judges: Any = JUDGES) -> Any:
+    changed = list(paths or ("content.description",))
+    return fc.regression_check(before, after, ["t:1"], changed, changed, judges=judges)
+
+
+@pytest.mark.parametrize("severity", [None, "high"])
+def test_a_title_judge_falling_on_an_unchanged_title_is_not_a_regression(
+    severity: str | None,
+) -> None:
+    before, after = _judged("T05", (("content.title", True),), severity)
+    assert _description_fix(before, after).outcome == "passed"
+    assert _description_fix(before, after, judges=None).outcome == "failed"  # the guard
+
+
+@pytest.mark.parametrize(
+    ("check_id", "found", "paths"),
+    [
+        # the title check faults the new description
+        ("T05", (("content.description", True),), ("content.description",)),
+        ("T05", (("content.title", True), ("content.description", True)), ("content.description",)),
+        ("T05", ((None, True),), ("content.description",)),  # no field named
+        ("T05", (), ("content.description",)),  # no finding to explain the drop
+        ("T05", (("content.description", False),), ("content.description",)),  # none penalised
+        ("T05", (("content.title", True),), ("content.title",)),  # the title is what changed
+        ("T05", (("content.title", True),), ("content.description", "attributes.fit")),
+        ("S01", (("content.bullets[1]", True),), ("content.description",)),  # an input changed
+        ("S01", (("content.description", True),), ("content.bullets[0]",)),
+        ("T04", (("content.title", True),), ("content.description",)),  # reads the keywords too
+        ("T01", (("content.title", True),), ("content.description",)),  # not declared a judge
+    ],
+)
+def test_a_drop_the_fix_may_have_caused_still_fails(
+    check_id: str, found: tuple[tuple[str | None, bool], ...], paths: tuple[str, ...]
+) -> None:
+    before, after = _judged(check_id, found, "medium")
+    check = _description_fix(before, after, *paths)
+    assert check.outcome == "failed"
+    assert check.reasons[0] == f"{check_id} dropped by 20 points."
+
+
+def test_a_new_hard_gate_is_never_noise() -> None:
+    before, after = _judged("T05", (("content.title", True),))
+    after.hard_gates = ["T05"]
+    assert _description_fix(before, after).reasons == ["T05: a new hard gate."]
