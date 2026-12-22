@@ -26,6 +26,7 @@ from app.workers.payloads import HealthFixPayload
 from app.workers.registry import JobContext
 from mkos_schemas.codes import ErrorCode
 from mkos_schemas.enums import JobKind
+from mkos_schemas.health import MAX_FIX_FAILED_ROUNDS
 
 TENANT = uuid.uuid4()
 CREDS = types.SimpleNamespace(timeout_seconds=1)
@@ -108,6 +109,7 @@ def harness(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
     async def propose(_ctx: Any, _loaded: Any, request: Any, _creds: Any) -> Any:
         state["proposals"] += 1
         state.setdefault("request_ids", []).append(request.request_id)
+        state.setdefault("failed_rounds", []).append(getattr(request, "failed_rounds", []))
         if state["untrusted"]:
             return job._Proposal(None, Decimal("0.01"), "off_target")
         if state.get("empty"):  # the engine proposed nothing
@@ -200,6 +202,22 @@ async def test_three_failed_rounds_drop_the_fix_with_why(harness: dict[str, Any]
     assert failed.persist is None and failed.report.error_code == ErrorCode.GENERATION_FAILED
     [message] = [e.message for e in failed.report.errors]
     assert message == "Kuinn couldn't fix this safely: content.title: Too long."
+
+
+async def test_each_retry_carries_the_verdicts_of_the_rounds_before_it(
+    harness: dict[str, Any],
+) -> None:
+    """The first try carries none; a retry carries every earlier verdict, oldest first."""
+    harness["det"] = ["failed", "passed"]
+    harness["rescore"] = ["failed"]
+    with pytest.raises(JobFailed):
+        await job.run_health_fix(_ctx())
+    first, second, third = harness["failed_rounds"]
+    recorded = [r.validation for _n, r in harness["recorded"]]
+    assert first == [] and second == recorded[:1] and third == recorded[:2]
+    assert fc.failure_reasons(third[0]) == ["content.title: Too long."]
+    assert fc.failure_reasons(third[1]) == ["t: no"]
+    assert fc.MAX_FIX_ROUNDS - 1 == MAX_FIX_FAILED_ROUNDS
 
 
 async def test_each_retry_takes_its_reservation_again(harness: dict[str, Any]) -> None:

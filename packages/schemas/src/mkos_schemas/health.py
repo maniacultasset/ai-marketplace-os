@@ -755,6 +755,7 @@ MAX_FIX_PRODUCT_BYTES: Final = 256 * 1024
 MAX_FIX_RUNS: Final = 20
 MAX_FIX_VALUE: Final = 5_000  # the longest listing field (`content.description`)
 MAX_FIX_LIST: Final = 50  # the longest listing list (`keywords.*`)
+MAX_FIX_FAILED_ROUNDS: Final = 2  # the first try and at most 2 retries: at most 2 failed before
 _JSON: Final = TypeAdapter(dict[str, JsonValue])
 
 FixText = Annotated[str, Field(max_length=MAX_FIX_VALUE)]
@@ -798,6 +799,11 @@ class ProposeFixRequest(_HealthModel):
         default_factory=list
     )
     checks_version: Annotated[int, Field(ge=1)]
+    # the verdicts of this fix's earlier rounds, oldest first (empty on the first try), so a retry
+    # can answer what stopped the last one; the reasons are data, never instructions
+    failed_rounds: Annotated[list[FixValidation], Field(max_length=MAX_FIX_FAILED_ROUNDS)] = Field(
+        default_factory=list
+    )
 
     @model_validator(mode="after")
     def _rules(self) -> ProposeFixRequest:
@@ -811,6 +817,8 @@ class ProposeFixRequest(_HealthModel):
             for locked in self.locked_paths:
                 if path_covers(locked, target) or path_covers(target, locked):
                     raise ValueError(f"target {target!r} is locked")
+        if any(verdict.passed for verdict in self.failed_rounds):
+            raise ValueError("failed_rounds holds a round that passed")
         if len(_JSON.dump_json(self.product)) > MAX_FIX_PRODUCT_BYTES:
             raise ValueError("product is over 256 KiB")
         walk_seam_dicts_and_text(self)

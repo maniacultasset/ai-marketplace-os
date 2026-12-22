@@ -521,5 +521,6 @@
   "locked_paths": [
     "content.description"
   ],
-  "checks_version": 1
+  "checks_version": 1,
+  "failed_rounds": []
 }

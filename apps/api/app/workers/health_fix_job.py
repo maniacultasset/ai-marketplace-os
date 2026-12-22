@@ -860,12 +860,15 @@ async def _checked(
     """Rounds until one passes (`fix_checks.MAX_FIX_ROUNDS`); the passing round and its number.
     A retry takes its reservation again first; a retry that repeats an earlier failed round's
     changes ends the rounds with that round's reasons, and an answer with no changes ends them
-    with `NO_CHANGE` (module docstring, step 3)."""
+    with `NO_CHANGE` (module docstring, step 3). Each retry's request carries the verdicts of the
+    rounds before it (`failed_rounds`), so the engine knows what stopped them."""
     rnd: _Round | None = None
+    verdicts: list[FixValidation] = []
     failed: dict[bytes, FixValidation] = {}
     for number in range(1, fc.MAX_FIX_ROUNDS + 1):
         if number > 1:
             await _extend_reservation(ctx)
+            request = request.model_copy(update={"failed_rounds": list(verdicts)})
         rnd = await _round(ctx, loaded, request, credentials, number, seen=frozenset(failed))
         if rnd.validation.passed:
             return rnd, number
@@ -882,6 +885,7 @@ async def _checked(
             raise _fail(ctx, ErrorCode.GENERATION_FAILED, unsafe_message(failed[digest]))
         if digest is not None:
             failed.setdefault(digest, rnd.validation)
+        verdicts.append(rnd.validation)
     if rnd is None:  # MAX_FIX_ROUNDS >= 1: never
         raise _unscored(ctx)
     log.info("health_fix.dropped", job_run_id=str(ctx.job_run_id), fix_id=str(payload.fix_id))
