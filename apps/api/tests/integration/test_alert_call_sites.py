@@ -145,16 +145,21 @@ async def test_alert_failure_never_fails_job(
 
 async def test_alert_dead_letter_cap(jobs_db: JobWorld, override_body: Any, sentry: Any) -> None:
     """100 dead letters of one job kind in one window, through the wrapper: at most 20 Sentry
-    events, one fingerprint; no pool connection is left checked out."""
+    events, one fingerprint; no pool connection is left checked out. A run that crosses into the
+    next window may send that window's 20 too."""
+    from app.core.alerts import DEAD_LETTER_CAP_WINDOW, floor_window
     from app.db.session import get_engine
 
     override_body(JobKind.BULK_IMPORT, _retryable)
     acme = jobs_db.tenant("acme")
+    first = floor_window(datetime.now(UTC), DEAD_LETTER_CAP_WINDOW)
     for _ in range(100):
         job = insert_job(jobs_db.conn, acme, max_attempts=1)
         await wrapper.run_job(str(job))
     events = _alerts(sentry)
-    assert 1 <= len(events) <= 20
+    last = floor_window(datetime.now(UTC), DEAD_LETTER_CAP_WINDOW)
+    windows = (last - first) // DEAD_LETTER_CAP_WINDOW + 1
+    assert 1 <= len(events) <= 20 * windows
     assert {tuple(e["fingerprint"]) for e in events} == {
         ("alert", "job_dead_lettered", "bulk_import", "RETRY_EXHAUSTED")
     }
