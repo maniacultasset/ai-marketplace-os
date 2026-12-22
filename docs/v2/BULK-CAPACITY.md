@@ -190,6 +190,20 @@ scans ran on the `scan` queue, and generation wait and run time matched the forc
 and the 9 Dec run. Neither is a clean baseline (no same-day 200-row run without scans), so this
 is a stub reading only.
 
+**22 Dec, three runs with a same-run baseline** (`make load-scan-vs-draft`, stub model, one laptop,
+engine v0.11.0). The limit is a ratio of at least 0.75.
+
+| Run | Drafting alone (rows/min) | Drafting during 100 scans | Ratio | Result |
+|---|---|---|---|---|
+| 1 | 489.8 | 358.2 | 0.731 | Failed |
+| 2 | 655.7 | 495.9 | 0.756 | Passed |
+| 3 | 655.7 | 493.8 | 0.753 | Passed |
+
+The median is 0.753, a pass with almost no margin. In every run all 400 drafts and all 100 scans
+succeeded, and the other brand's draft started in 3.1 s. The API, the worker, the database and the
+stub share one machine here, so scans compete with drafts for its CPU. A run with the real model is
+still to do.
+
 **M4-01 load (`make load-scan-vs-draft`, 21 Dec 2026, `48231a0f`, stub).** The command runs
 `load-bulk-draft` as the baseline, with the checks loaded. It then imports a second 200-row XLSX
 and asks for one bulk scan of the 100 newest drafts. Right after that, it drafts the second
