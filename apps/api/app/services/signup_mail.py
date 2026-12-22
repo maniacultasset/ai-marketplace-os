@@ -21,6 +21,7 @@ and at most 60 characters. No images, no tracking.
 
 from __future__ import annotations
 
+import asyncio
 import html
 import unicodedata
 from collections.abc import Sequence
@@ -39,6 +40,7 @@ ApplicantKind = Literal["approved", "info_requested", "rejected"]
 SUBJECT_BRAND_MAX: Final = 60
 DIGEST_MAX_BRANDS: Final = 20
 UNSENT_ALERT_EVERY: Final = timedelta(hours=1)
+UNSENT_ALERT_TIMEOUT: Final = 3.0  # seconds
 LOGIN_PATH: Final = "/login"
 STATUS_PATH: Final = "/signup/status"
 ADMIN_QUEUE_PATH: Final = "/admin/signups"
@@ -160,18 +162,23 @@ def applicant_message(
 
 
 async def alert_unsent(kind: str, error_code: str) -> None:
-    """The `email_failed` alert (module docstring). Never raises: `alert` logs its own failure."""
+    """The `email_failed` alert (module docstring). Never raises: `alert` logs its own failure, and
+    one that takes longer than `UNSENT_ALERT_TIMEOUT` is dropped, so it never holds a decision."""
     from app.workers.alerting import alert
 
     now = datetime.now(UTC)
-    await alert(
-        "email_failed",
-        key=f"{kind}:{error_code}",
-        window_start=floor_window(now, UNSENT_ALERT_EVERY),
-        now=now,
-        scope=kind,
-        error_code=error_code,
-    )
+    try:
+        async with asyncio.timeout(UNSENT_ALERT_TIMEOUT):
+            await alert(
+                "email_failed",
+                key=f"{kind}:{error_code}",
+                window_start=floor_window(now, UNSENT_ALERT_EVERY),
+                now=now,
+                scope=kind,
+                error_code=error_code,
+            )
+    except TimeoutError:
+        log.warning("email.alert_timeout", kind=kind, error_code=error_code)
 
 
 async def notify_applicant(

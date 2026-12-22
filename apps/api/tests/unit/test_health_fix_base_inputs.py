@@ -402,6 +402,7 @@ async def test_an_adopted_listings_blanked_text_is_scored_as_it_is_saved(
     merged = job._merged(loaded, [BLANKED, LONGER])
     assert merged.keywords.hidden_terms == ["ethnic", "tunic"]
     assert merged.content.description == LONGER.after
+    assert job._restored(loaded, merged) == ["content.description"]
     assert (await world.load()).truth == loaded.truth
 
 
@@ -424,6 +425,7 @@ async def test_a_kuinn_listing_may_drop_its_own_text(world: World) -> None:
     await world.scanned(**DRAFT)
     loaded = await world.load()
     assert loaded.published is None
+    assert job._restored(loaded, job._merged(loaded, [LONGER])) == []
     assert job._merged(loaded, [BLANKED]).keywords.hidden_terms == []
 
 

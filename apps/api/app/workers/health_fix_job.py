@@ -179,7 +179,7 @@ from app.services.listings import rules_report as run_rules
 from app.services.publish_rules import keep_published_text
 from app.services.rules_loader import RuleLoadError, load_rules
 from app.services.run_tagging import product_sku
-from app.services.sections import covered
+from app.services.sections import covered, edited_paths
 from app.workers import budget, fix_market, fix_seam, health_seam
 from app.workers.errors import JobFailed
 from app.workers.payloads import HealthFixPayload, dump
@@ -882,9 +882,18 @@ async def _round(
                 paths,
                 list(request.target_fields),
                 judges=_judge_inputs(loaded.defs),
+                restored=_restored(loaded, merged),
             )
         )
     return _Round(fc.validation_of(checks), version_id, cost, score=score, **made)
+
+
+def _restored(loaded: _Loaded, merged: CanonicalListing) -> list[str]:
+    """On an adopted listing, every field of the merged draft that differs from the base, the
+    published text `_merged` put back included. A Kuinn listing has none."""
+    if loaded.published is None:
+        return []
+    return sorted(edited_paths(loaded.base, merged))
 
 
 def _judge_inputs(defs: Any) -> dict[str, tuple[str, ...]]:

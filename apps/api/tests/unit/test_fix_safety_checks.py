@@ -290,6 +290,7 @@ def test_the_round_cap_is_the_first_try_and_two_retries() -> None:
 # ---- 4. regression: a judge's score noise on copy the fix left alone ----
 
 JUDGES = {
+    "K03": ("title",),  # as if only the title were declared: the search terms never are
     "T05": ("title",),
     "S01": ("description", "bullets"),
     "T04": ("title", "keyword_clusters"),
@@ -297,12 +298,15 @@ JUDGES = {
 
 
 def _judged(
-    check_id: str, found: tuple[tuple[str | None, bool], ...], severity: str | None = None
+    check_id: str,
+    found: tuple[tuple[str | None, bool], ...],
+    severity: str | None = None,
+    score: int = 80,
 ) -> tuple[Any, Any]:
-    """Before and after reports where only `check_id` fell, 100 to 80, with these findings."""
+    """Before and after reports where only `check_id` fell, 100 to `score`, with these findings."""
     before = _report({"T03": 40, check_id: 100}, (("t:1", ("T03",), "medium"),))
     issues = () if severity is None else ((f"{check_id}:new", (check_id,), severity),)
-    after = _report({"T03": 90, check_id: 80}, issues)
+    after = _report({"T03": 90, check_id: score}, issues)
     for check in after.dimensions[0].checks:
         check.evidence = [
             types.SimpleNamespace(field_path=f, penalised=p)
@@ -340,6 +344,9 @@ def test_a_title_judge_falling_on_an_unchanged_title_is_not_a_regression(
         ("S01", (("content.description", True),), ("content.bullets[0]",)),
         ("T04", (("content.title", True),), ("content.description",)),  # reads the keywords too
         ("T01", (("content.title", True),), ("content.description",)),  # not declared a judge
+        # K03 judges the search terms too, though its row does not declare them
+        ("K03", (("content.title", True),), ("keywords.search_terms",)),
+        ("K03", (("content.title", True),), ("keywords.hidden_terms",)),
     ],
 )
 def test_a_drop_the_fix_may_have_caused_still_fails(
@@ -355,3 +362,30 @@ def test_a_new_hard_gate_is_never_noise() -> None:
     before, after = _judged("T05", (("content.title", True),))
     after.hard_gates = ["T05"]
     assert _description_fix(before, after).reasons == ["T05: a new hard gate."]
+
+
+def test_a_fall_of_more_than_one_finding_is_never_noise() -> None:
+    """The new description contradicts the title and the judge blames the unchanged title."""
+    before, after = _judged("T05", (("content.title", True),), "high", score=79)
+    assert _description_fix(before, after).reasons == [
+        "T05 dropped by 21 points.",
+        "T05:new: a new high issue.",
+    ]
+
+
+def test_a_check_with_no_score_before_is_never_noise() -> None:
+    before, after = _judged("T05", (("content.title", True),), "medium")
+    del before.dimensions[0].checks[1]
+    assert _description_fix(before, after).reasons == ["T05:new: a new medium issue."]
+
+
+@pytest.mark.parametrize(
+    "restored", ["attributes.sleeve", "content.title", "keywords.hidden_terms"]
+)
+def test_published_text_put_back_counts_as_changed(restored: str) -> None:
+    before, after = _judged("T05", (("content.title", True),))
+    paths = ["content.description"]
+    check = fc.regression_check(
+        before, after, ["t:1"], paths, paths, judges=JUDGES, restored=[restored]
+    )
+    assert check.reasons == ["T05 dropped by 20 points."]  # and the path itself is no complaint

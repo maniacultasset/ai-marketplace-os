@@ -4,6 +4,7 @@ status handle."""
 
 from __future__ import annotations
 
+import asyncio
 import uuid
 from datetime import UTC, datetime
 from typing import Any
@@ -250,6 +251,19 @@ async def test_an_alert_that_cannot_be_sent_changes_nothing(
     monkeypatch.setattr(rate_limits, "claim_alert", down)
     sender = _answers(lambda _r: httpx.Response(403))
     assert await signup_mail.notify_applicant("approved", _row(), sender=sender) is False
+
+
+async def test_a_slow_alert_never_holds_the_decision(monkeypatch: pytest.MonkeyPatch) -> None:
+    from app.services import signup_mail
+    from app.workers import alerting
+
+    async def stuck(*_a: object, **_k: object) -> None:
+        await asyncio.sleep(30)
+
+    monkeypatch.setattr(alerting, "alert", stuck)
+    monkeypatch.setattr(signup_mail, "UNSENT_ALERT_TIMEOUT", 0.01)
+    async with asyncio.timeout(5):
+        await signup_mail.alert_unsent("signup_approved", "HTTP_403")
 
 
 async def test_notify_applicant_never_raises(
