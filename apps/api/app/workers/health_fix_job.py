@@ -156,6 +156,12 @@ from app.services.listing_health.fix_apply import apply_changes, changed_paths, 
 from app.services.listing_health.fix_routes import backed_keys, unbacked_claims
 from app.services.listing_health.fix_trust import check_fix, touches, value_at
 from app.services.listing_health.inputs import draft_market_report
+from app.services.listing_health.seller_truth import (
+    NO_TRUTH,
+    SellerTruth,
+    seller_truth_of,
+    with_seller_truth,
+)
 from app.services.listing_health.store import ScanTarget, input_digest, store_report
 from app.services.listing_health.trust import check_report, stamp_health_record
 from app.services.rules_loader import RuleLoadError, load_rules
@@ -217,6 +223,8 @@ class _Loaded:
     critical: frozenset[str] = frozenset()
     vocabulary: Mapping[str, tuple[str, ...]] = field(default_factory=dict)
     backed: frozenset[str] = frozenset()
+    # what the first scan sent, so the re-score reads the same facts and brand voice
+    truth: SellerTruth = NO_TRUTH
 
 
 async def _base_ok(uow: TenantUnitOfWork, listing: Any, base_id: uuid.UUID) -> bool:
@@ -312,6 +320,7 @@ async def _load(ctx: JobContext, payload: HealthFixPayload) -> _Loaded:
         if family is None:
             raise _fail(ctx, ErrorCode.NOT_FOUND, "The product is gone.")
         critical, vocabulary, backed = await _claim_parts(uow, listing)
+        brand = await uow.brand_profile.for_prompt()
         return _Loaded(
             listing=listing,
             base_version_id=payload.base_version_id,
@@ -330,6 +339,7 @@ async def _load(ctx: JobContext, payload: HealthFixPayload) -> _Loaded:
             critical=critical,
             vocabulary=vocabulary,
             backed=backed,
+            truth=seller_truth_of(family[0], brand.get("brand_voice")),
         )
 
 
@@ -609,7 +619,7 @@ async def _rescore(
         request_id=request_id or ctx.request_id,
         tenant_id=ctx.tenant_id,
         as_of=now,
-        listing=health,
+        listing=with_seller_truth(health, loaded.truth),
         ref=ref,
         checks_version=defs.checks_version,
         dimensions=list(defs.dimensions),

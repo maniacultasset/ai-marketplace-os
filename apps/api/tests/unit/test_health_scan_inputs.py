@@ -17,6 +17,7 @@ from app.adapters import registry
 from app.repositories.evaluation_defs import CurrentDefinitions
 from app.services.listing_health import inputs as inputs_module
 from app.services.listing_health.inputs import rules_view, snapshot_scan_inputs
+from app.services.listing_health.seller_truth import SellerTruth
 from app.services.rules_loader import LoadedRules, RuleLoadError
 from mkos_schemas.codes import ErrorCode
 from mkos_schemas.enums import ErrorSource
@@ -85,7 +86,7 @@ class _Uow:
         class Listings:
             async def get(self, listing_id: uuid.UUID) -> Any:
                 counter.hit("listing")
-                return type("L", (), {"category": KURTA})()
+                return type("L", (), {"category": KURTA, "product_id": None})()
 
         class Templates:
             async def categories_for_product_type(self, marketplace: str, pt: str) -> list[str]:
@@ -416,3 +417,28 @@ async def test_w3c14_a_released_pack_of_the_category_is_recorded(
     released(monkeypatch, "tshirts")
     other = await _scan(_Uow(_Row()), SNAPSHOT)
     assert other is not None and other.listing.category_pack_version is None
+
+
+async def test_a_live_snapshot_sends_its_products_facts(
+    patched: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The Kuinn listing behind the snapshot names the product whose facts are sent; an imported
+    snapshot names none."""
+    product = uuid.uuid4()
+    asked: list[Any] = []
+
+    async def truth(uow: Any, product_id: Any) -> SellerTruth:
+        asked.append(product_id)
+        return SellerTruth({"color": "Navy"} if product_id else None, None)
+
+    class Listings:
+        async def get(self, listing_id: uuid.UUID) -> Any:
+            return type("L", (), {"category": KURTA, "product_id": product})()
+
+    monkeypatch.setattr(inputs_module, "load_seller_truth", truth)
+    live, imported = _Uow(_Row()), _Uow(_Row(listing_id=None))
+    live.listings = imported.listings = Listings()  # type: ignore[assignment]
+    got = await _scan(live, SNAPSHOT)
+    assert got.listing.facts == {"color": "Navy"}
+    assert (await _scan(imported, SNAPSHOT)).listing.facts is None
+    assert asked == [product, None]

@@ -1273,6 +1273,9 @@ export interface CheckDef {
  * This interface was referenced by `undefined`'s JSON-Schema definition
  * via the `patternProperty` "^[a-z0-9_]{1,64}$".
  *
+ * This interface was referenced by `undefined`'s JSON-Schema definition
+ * via the `patternProperty` "^[a-z0-9_]{1,64}$".
+ *
  * This interface was referenced by `MkosContracts`'s JSON-Schema
  * via the `definition` "JsonValue".
  */
@@ -2307,6 +2310,9 @@ export interface HealthListing {
   };
   backend_terms?: string[] | null;
   brand?: string | null;
+  brand_profile?: {
+    [k: string]: JsonValue;
+  } | null;
   bullets?:
     | []
     | [string]
@@ -2322,6 +2328,9 @@ export interface HealthListing {
     | null;
   category_pack_version?: number | null;
   description?: string | null;
+  facts?: {
+    [k: string]: JsonValue;
+  } | null;
   marketplace: Marketplace;
   price?: string | null;
   product_type?: string | null;

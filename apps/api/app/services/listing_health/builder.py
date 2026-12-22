@@ -49,7 +49,13 @@ from mkos_schemas.listing import CanonicalListing
 
 from app.adapters.snapshots import SnapshotRow
 
-__all__ = ["SKIPPED_PATHS", "build_draft_health_listing", "build_health_listing"]
+__all__ = [
+    "KEY_RE",
+    "SKIPPED_PATHS",
+    "build_draft_health_listing",
+    "build_health_listing",
+    "json_value",
+]
 
 MAX_TITLE: Final = 500
 MAX_BULLET: Final = 1_000
@@ -176,16 +182,16 @@ def _price(value: Any) -> Decimal | None:
 # ---- attributes ----
 
 
-def _json(value: Any) -> Any:
+def json_value(value: Any) -> Any:
     """A value as the contract's `JsonValue` takes it: string keys, finite numbers."""
     if value is None or isinstance(value, bool | int | str):
         return value
     if isinstance(value, float):
         return value if math.isfinite(value) else None
     if isinstance(value, Mapping):
-        return {str(k): _json(v) for k, v in value.items()}
+        return {str(k): json_value(v) for k, v in value.items()}
     if isinstance(value, list | tuple):
-        return [_json(v) for v in value]
+        return [json_value(v) for v in value]
     return None
 
 
@@ -197,9 +203,9 @@ def _first_value(raw: Any) -> Any:
             kept = {k: v for k, v in entry.items() if k not in ENTRY_TAGS}
             if not kept:
                 continue
-            return _json(kept["value"] if set(kept) == {"value"} else kept)
+            return json_value(kept["value"] if set(kept) == {"value"} else kept)
         if entry is not None:
-            return _json(entry)
+            return json_value(entry)
     return None
 
 
