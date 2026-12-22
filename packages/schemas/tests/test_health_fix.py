@@ -163,6 +163,31 @@ def test_an_oversized_product_is_refused() -> None:
         ProposeFixRequest.model_validate(_request(product={"notes": "a" * (256 * 1024)}))
 
 
+def _verdict(*, passed: bool = False) -> dict[str, Any]:
+    first = {"check": "deterministic", "outcome": "passed" if passed else "failed"}
+    rest = "passed" if passed else "not_run"
+    others = [{"check": name, "outcome": rest} for name in ("marketplace", "rescore", "regression")]
+    return {"checks": [first, *others], "passed": passed}
+
+
+def test_failed_rounds_default_empty_and_hold_the_earlier_verdicts() -> None:
+    raw = _request()
+    raw.pop("failed_rounds")
+    assert ProposeFixRequest.model_validate(raw).failed_rounds == []
+    req = ProposeFixRequest.model_validate(_request(failed_rounds=[_verdict(), _verdict()]))
+    assert [v.checks[0].outcome for v in req.failed_rounds] == ["failed", "failed"]
+
+
+@pytest.mark.parametrize(
+    "rounds",
+    [[_verdict(), _verdict(), _verdict()], [_verdict(passed=True)]],
+    ids=["over_cap", "passed_round"],
+)
+def test_failed_rounds_bounds(rounds: list[dict[str, Any]]) -> None:
+    with pytest.raises(ValidationError):
+        ProposeFixRequest.model_validate(_request(failed_rounds=rounds))
+
+
 def test_protocol_signature() -> None:
     sig = inspect.signature(ProposeFixFn.__call__)
     assert list(sig.parameters) == ["self", "request", "credentials"]

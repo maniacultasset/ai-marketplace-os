@@ -5163,6 +5163,10 @@ export interface PhotoFactsReadResult {
 export interface ProposeFixRequest {
   checks_version: number;
   /**
+   * @maxItems 2
+   */
+  failed_rounds?: [] | [FixValidation] | [FixValidation, FixValidation];
+  /**
    * @minItems 1
    * @maxItems 50
    */
