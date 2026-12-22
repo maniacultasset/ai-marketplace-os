@@ -157,16 +157,14 @@ from app.services.health_fix_requests import DEFERRED_STATUSES
 from app.services.listing_health import fix_checks as fc
 from app.services.listing_health import report_fields as rf
 from app.services.listing_health.adopt import is_adopted
+from app.services.listing_health.base_scan import StaleScanError, base_truth
 from app.services.listing_health.builder import build_draft_health_listing
 from app.services.listing_health.findings import FindingSet, draft_findings
 from app.services.listing_health.fix_apply import apply_changes, changed_paths, content_digest
 from app.services.listing_health.fix_routes import backed_keys, unbacked_claims
 from app.services.listing_health.fix_trust import check_fix, touches, value_at
 from app.services.listing_health.inputs import (
-    UnreadableDraftError,
     draft_market_report,
-    evaluate_request,
-    stored_scan_inputs,
 )
 from app.services.listing_health.seller_truth import (
     NO_TRUTH,
@@ -299,44 +297,21 @@ async def _claim_parts(
     return critical, vocabulary, backed
 
 
-def _stale(ctx: JobContext, cause: str) -> JobFailed:
-    log.info("health_fix.stale_scan", job_run_id=str(ctx.job_run_id), cause=cause)
-    return _fail(ctx, ErrorCode.GENERATION_FAILED, STALE_SCAN)
-
-
 async def _scan_truth(
     ctx: JobContext, uow: TenantUnitOfWork, scan: Any, engine: str | None
 ) -> SellerTruth:
-    """The seller facts and brand voice the base scan was judged on, proved by its input digest;
-    raises `STALE_SCAN` when the scan was scored by another engine (or either version is
-    unknown) or its request can no longer be built the same.
-
-    A fix's own after-scan (`fix_verify`) of a fix on an imported listing's scan carries no
-    truth, as its base had none, while its draft now reads its product's. So a `fix_verify` scan
-    of a draft may also match without the truth, and this fix is then judged without it too."""
-    if engine is None or scan.engine_version != engine:
-        raise _stale(ctx, "engine_version")
-    if scan.input_digest is None:
-        raise _stale(ctx, "no_digest")
+    """What the base scan was judged on (`base_scan.base_truth`); a scan that no longer holds
+    fails the job with `STALE_SCAN`. The request asked the same (`health_fix_requests`), so this
+    catches what changed while the job waited."""
     try:
-        inputs = await stored_scan_inputs(uow, scan)
-        if inputs is None or inputs.defs is None:
-            raise _stale(ctx, "target")
-        request = evaluate_request(
-            inputs, request_id=ctx.request_id, tenant_id=ctx.tenant_id, as_of=datetime.now(UTC)
+        return await base_truth(
+            uow, scan, engine, request_id=ctx.request_id, tenant_id=ctx.tenant_id
         )
-    except (UnreadableDraftError, ValidationError):
-        raise _stale(ctx, "unreadable") from None
+    except StaleScanError as stale:
+        log.info("health_fix.stale_scan", job_run_id=str(ctx.job_run_id), cause=stale.cause)
+        raise _fail(ctx, ErrorCode.GENERATION_FAILED, STALE_SCAN) from None
     except RuleLoadError:
         raise _fail(ctx, ErrorCode.INTERNAL_ERROR, "The rules could not be loaded.") from None
-    stored = bytes(scan.input_digest)
-    if input_digest(request) == stored:
-        return SellerTruth(request.listing.facts, request.listing.brand_profile)
-    if scan.reason == "fix_verify" and scan.snapshot_id is None:
-        bare = request.listing.model_copy(update={"facts": None, "brand_profile": None})
-        if input_digest(request.model_copy(update={"listing": bare})) == stored:
-            return NO_TRUTH
-    raise _stale(ctx, "input_digest")
 
 
 async def _load(ctx: JobContext, payload: HealthFixPayload) -> _Loaded:

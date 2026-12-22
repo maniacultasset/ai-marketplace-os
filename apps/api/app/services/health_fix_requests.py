@@ -29,8 +29,10 @@ under `lock_generate_enqueue` (the V1 regenerate lock):
 6. named issue keys not in the report -> 422 `VALIDATION_FAILED` (`issue_keys`);
 7. `plan_fix`; nothing to write and nothing to ask -> 422 `VALIDATION_FAILED` (`issue_keys`)
    with the message "Nothing in this report can be fixed." (`NothingToFixError`);
-8. the asks open or reuse their questions; no target -> the 202 names the asks, no job;
-9. else the `proposed` fix row, a `listing_generate` job (`HealthFixPayload`, waiting for the
+8. a fix to write, and the scan no longer matches what a scan would read now (`stale_scans`: a
+   fact, the brand voice, the rules or the engine changed) -> 409 `STALE_VERSION`: scan again;
+9. the asks open or reuse their questions; no target -> the 202 names the asks, no job;
+10. else the `proposed` fix row, a `listing_generate` job (`HealthFixPayload`, waiting for the
    generate slot) and the fix's `request` event (`record_request`: the listing's status, reason
    and approval pointer as they are now, the issue keys, the targets and the job). A listing in
    `DEFERRED_STATUSES` stays exactly as it is: the job checks the fix first and moves the listing
@@ -52,6 +54,11 @@ generation reservation (the worker claim's rule, no connection held), then runs 
 one `lock_generate_enqueue` and gives each written job the generate slot (`take_slot`, one per
 job). The answer is in request order.
 
+`stale_scans` asks what the fix job asks before it spends (`base_scan.base_truth`), so the seller
+reads "scan again" at once and not a fix that stops later. It reads on its own connection before
+the lock, for at most `STALE_CHECK_S`; a scan it did not reach, or a change after it, is the job's
+to refuse.
+
 The Listing Health switch is read by the router through `v2_feature_on`; the fixes switch here
 (`fixes_switch_on`), and again by the fix check job for the job's tenant. AI never approves or
 publishes: the version the job drafts waits for a person's approval (maker-checker; an owner of
@@ -63,8 +70,9 @@ from __future__ import annotations
 import asyncio
 import json
 import re
+import time
 import uuid
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Collection, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Any, Final
@@ -76,6 +84,7 @@ from pydantic import ValidationError
 from app.core.config import get_settings
 from app.core.errors import ConflictError, DomainError, InputError, NotFoundError
 from app.core.flags import v2_feature_on
+from app.core.logging import get_logger
 from app.core.rbac import Principal
 from app.repositories.listings import UserActor
 from app.repositories.uow import TenantUnitOfWork, repositories_on, tenant_uow
@@ -85,6 +94,8 @@ from app.services.listing_health.fix_apply import content_digest
 from app.services.listing_health.fix_routes import backed_keys, plan_fix, unbacked_claims
 from app.services.listing_health.fixes import deliver_asks, fix_view, list_fixes, reconcile
 from app.workers.payloads import HealthFixPayload, dump
+
+log = get_logger(__name__)
 
 __all__ = [
     "DEFERRED_STATUSES",
@@ -106,9 +117,11 @@ __all__ = [
     "record_request",
     "request_fix",
     "request_fixes",
+    "stale_scans",
 ]
 
 MAX_FIX_ITEMS: Final = 200
+STALE_CHECK_S: Final = 5.0  # the time one request may spend on `stale_scans`
 GENERATING: Final = "generating"
 CREATED: Final = "created"
 METHOD: Final = "POST"
@@ -248,6 +261,36 @@ async def _visible_scan(uow: TenantUnitOfWork, scan_id: uuid.UUID) -> Any:
     return scan
 
 
+async def stale_scans(tenant_id: uuid.UUID, scan_ids: Sequence[uuid.UUID]) -> frozenset[uuid.UUID]:
+    """The scans that no longer match their target (module docstring). An unknown engine version,
+    a missing scan or rules that do not load name none: the request or the job answers those."""
+    from app.services.listing_health.base_scan import StaleScanError, base_truth
+    from app.services.rules_loader import RuleLoadError
+    from app.workers.health_seam import engine_version
+
+    engine = await asyncio.to_thread(engine_version)
+    if engine is None:
+        return frozenset()
+    stale: set[uuid.UUID] = set()
+    until = time.monotonic() + STALE_CHECK_S
+    async with tenant_uow(tenant_id) as uow:
+        for checked, scan_id in enumerate(dict.fromkeys(scan_ids)):
+            if checked and time.monotonic() >= until:
+                log.info("health_fix.stale_check_cut", checked=checked, asked=len(scan_ids))
+                break
+            scan = await uow.health_scans.get(scan_id)
+            if scan is None or scan.status != "succeeded":
+                continue
+            try:
+                await base_truth(uow, scan, engine, request_id="fix-request", tenant_id=tenant_id)
+            except StaleScanError as exc:
+                log.info("health_fix.stale_request", scan_id=str(scan_id), cause=exc.cause)
+                stale.add(scan_id)
+            except RuleLoadError:
+                continue
+    return frozenset(stale)
+
+
 async def request_fix(
     uow: TenantUnitOfWork,
     principal: Principal,
@@ -256,9 +299,11 @@ async def request_fix(
     issue_keys: Sequence[str] | None,
     *,
     available: bool,
+    stale: Collection[uuid.UUID] = (),
 ) -> tuple[dict[str, Any], ItemAccepted | None]:
     """The 202 body and the accepted job (None when only questions were asked). `available`:
-    the installed pipeline has `propose_fix` (`accept_fix` looks it up)."""
+    the installed pipeline has `propose_fix` (`accept_fix` looks it up). `stale`: what
+    `stale_scans` found."""
     scan = await _visible_scan(uow, scan_id)
     if not available:  # before the listing is read, locked or written
         raise FixesUnavailableError
@@ -295,6 +340,8 @@ async def request_fix(
     )
     if not plan.targets and not plan.asks:
         raise NothingToFixError
+    if plan.targets and scan.id in stale:  # the job would refuse it: say so before any write
+        raise _stale()
     asks = await deliver_asks(uow, listing, plan.asks)
     skipped = [{"issue_key": s.issue_key, "reason": s.reason} for s in plan.skipped]
     if not plan.targets:
@@ -408,6 +455,9 @@ async def accept_fix(
     now = datetime.now(UTC)
     available = await fixes_available(principal.tenant_id)
     refusal = await admit(principal.tenant_id, now) if available else None
+    stale: frozenset[uuid.UUID] = frozenset()
+    if available and refusal is None:
+        stale = await stale_scans(principal.tenant_id, [scan_id])
 
     async def handler(session: Any) -> tuple[int, dict[str, Any]]:
         uow = repositories_on(session, principal.tenant_id)
@@ -417,7 +467,7 @@ async def accept_fix(
         refuse(refusal, now)
         await uow.job_runs.lock_generate_enqueue()
         body, accepted = await request_fix(
-            uow, principal, key, scan_id, issue_keys, available=available
+            uow, principal, key, scan_id, issue_keys, available=available, stale=stale
         )
         if accepted is not None:
             await take_slot(uow, accepted)
@@ -460,9 +510,10 @@ async def request_fixes(
     items: Sequence[FixItemIn],
     *,
     available: bool,
+    stale: Collection[uuid.UUID] = (),
 ) -> tuple[dict[str, Any], list[ItemAccepted]]:
     """The 202 body (one answer per item, request order) and the jobs written (module docstring).
-    Runs inside the caller's transaction, under its generate lock. `available` as for
+    Runs inside the caller's transaction, under its generate lock. `stale` and `available` as for
     `request_fix`: False refuses the whole request before any item is read."""
     if len(items) > MAX_FIX_ITEMS:
         raise InputError(ErrorCode.BATCH_TOO_LARGE, "items")
@@ -489,7 +540,13 @@ async def request_fixes(
         try:
             async with uow.session.begin_nested():
                 body, job = await request_fix(
-                    uow, principal, http_key, item.scan_id, item.issue_keys, available=available
+                    uow,
+                    principal,
+                    http_key,
+                    item.scan_id,
+                    item.issue_keys,
+                    available=available,
+                    stale=stale,
                 )
         except DomainError as exc:
             code = _item_code(exc)
@@ -593,11 +650,14 @@ async def accept_fixes(
     refuse(
         await admit(principal.tenant_id, now, amount=GENERATION_RESERVATION_USD * len(items)), now
     )
+    stale = await stale_scans(principal.tenant_id, [i.scan_id for i in items])
 
     async def handler(session: Any) -> tuple[int, dict[str, Any]]:
         uow = repositories_on(session, principal.tenant_id)
         await uow.job_runs.lock_generate_enqueue()
-        body, accepted = await request_fixes(uow, principal, key, items, available=available)
+        body, accepted = await request_fixes(
+            uow, principal, key, items, available=available, stale=stale
+        )
         for job in accepted:
             await take_slot(uow, job)
         return 202, json.loads(json.dumps(body, default=_json))

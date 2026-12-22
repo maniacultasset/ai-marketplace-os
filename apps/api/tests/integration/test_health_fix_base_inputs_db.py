@@ -7,6 +7,8 @@ database as app_rw on the pipeline stub.
 - A seller fact edited between the scan and the fix job refuses the fix before any reservation or
   model call, with a sentence that asks for a new scan; a `blocked` listing the request moved to
   `generating` gets its status and reason back, and a fix on a new scan runs.
+- The same edit before the request answers 409 `STALE_VERSION`, alone or as one item of a bulk
+  request, with nothing written.
 """
 
 from __future__ import annotations
@@ -21,7 +23,8 @@ from .conftest import LOCAL_HOSTS
 from .generation_support import GenWorld, gen_world, set_status
 from .health_support import assert_scan_builds_again, enqueue_scan, run_fix, switch
 from .review_support import run_job
-from .test_health_fix_api import _fix, _fix_row, _one, _scanned, demo_defs
+from .test_health_fix_api import _fix, _fix_row, _fixes, _one, _scanned, demo_defs
+from .test_health_fix_bulk_api import _bulk
 
 __all__ = ["demo_defs", "gen_world"]
 pytestmark = [pytest.mark.allow_hosts(LOCAL_HOSTS), pytest.mark.stub_only]
@@ -31,6 +34,18 @@ pytestmark = [pytest.mark.allow_hosts(LOCAL_HOSTS), pytest.mark.stub_only]
 def _on(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
     switch(monkeypatch)
     yield
+
+
+def _edit_a_fact(world: GenWorld, listing_id: uuid.UUID) -> None:
+    """A new seller value that is no critical fact the copy states, so a fix keeps its target."""
+    with world.conn.transaction():
+        world.conn.execute("SET LOCAL session_replication_role = replica")
+        world.conn.execute(
+            "UPDATE products SET attributes = jsonb_set(attributes, '{neckline}',"
+            " (attributes->'fabric_type') || '{\"value\": \"V-Neck\"}')"
+            " WHERE id = (SELECT product_id FROM listings WHERE id = %s)",
+            [listing_id],
+        )
 
 
 async def test_a_draft_scan_and_its_fixs_after_scan_build_again(
@@ -59,15 +74,7 @@ async def test_an_edited_fact_refuses_the_fix_and_puts_the_listing_back(
     response = await _fix(api, gen_world, scan_id)
     assert response.status_code == 202, response.text
     assert gen_world.listing(made.listing_id)["status"] == "generating"
-    product = gen_world.scalar("SELECT product_id FROM listings WHERE id = %s", [made.listing_id])
-    with gen_world.conn.transaction():
-        gen_world.conn.execute("SET LOCAL session_replication_role = replica")
-        gen_world.conn.execute(
-            # not a critical fact the copy states: the fix on the new scan still has its target
-            "UPDATE products SET attributes = jsonb_set(attributes, '{neckline}',"
-            " (attributes->'fabric_type') || '{\"value\": \"V-Neck\"}') WHERE id = %s",
-            [product],
-        )
+    _edit_a_fact(gen_world, made.listing_id)
     job = uuid.UUID(response.json()["fix"]["job_id"])
     assert await run_fix(gen_world, job) is None
     status, code, reserved, message = _one(
@@ -92,3 +99,24 @@ async def test_an_edited_fact_refuses_the_fix_and_puts_the_listing_back(
     second = uuid.UUID(again.json()["fix"]["job_id"])
     await run_fix(gen_world, second)
     assert gen_world.count("agent_runs", "job_id = %s", [second]) > 0
+
+
+async def test_a_stale_scan_is_refused_at_the_request_with_nothing_written(
+    api: httpx.AsyncClient, gen_world: GenWorld, demo_defs: str
+) -> None:
+    made, scan_id = await _scanned(gen_world)
+    other, other_scan = await _scanned(gen_world)
+    set_status(gen_world, made.listing_id, "blocked", "validation_errors")
+    _edit_a_fact(gen_world, made.listing_id)
+    response = await _fix(api, gen_world, scan_id)
+    assert response.status_code == 409, response.text
+    assert response.json()["error"]["type"] == "STALE_VERSION"
+    bulk = await _bulk(api, gen_world, [{"scan_id": str(scan_id)}, {"scan_id": str(other_scan)}])
+    assert bulk.status_code == 202, bulk.text
+    first, second = bulk.json()["data"]
+    assert (first["error_code"], first["fix_id"]) == ("STALE_VERSION", None)
+    assert second["error_code"] is None and second["fix_id"]
+    assert _fixes(gen_world, made.listing_id) == 0
+    assert _fixes(gen_world, other.listing_id) == 1
+    listing = gen_world.listing(made.listing_id)
+    assert (listing["status"], listing["status_reason"]) == ("blocked", "validation_errors")

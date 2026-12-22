@@ -27,7 +27,7 @@ import pytest
 
 from .conftest import LOCAL_HOSTS
 from .generation_support import CATEGORY, GenWorld, gen_world
-from .health_support import enqueue_scan, fix_events, run_fix, seed_defs, switch
+from .health_support import enqueue_scan, fix_events, restamp, run_fix, seed_defs, switch
 from .jobs_support import bad_token
 from .review_support import Made, generated, item, only_item, post_approve, run_job
 
@@ -1036,6 +1036,7 @@ async def test_a_field_label_or_a_short_word_in_a_bullet_is_not_a_claim(
             "UPDATE health_scans SET report = %s::jsonb WHERE id = %s",
             [json.dumps(report), scan_id],
         )
+    await restamp(gen_world, gen_world.tenant("acme"), scan_id)
     response = await _fix(api, gen_world, scan_id, {"issue_keys": ["s02:bullets_thin"]})
     assert response.status_code == 202, response.text
     body = response.json()

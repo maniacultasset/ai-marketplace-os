@@ -247,6 +247,27 @@ async def assert_scan_builds_again(tenant: uuid.UUID, scan_id: Any) -> None:
         assert input_digest(request) == bytes(scan.input_digest)
 
 
+async def restamp(world: Any, tenant: uuid.UUID, scan_id: Any) -> None:
+    """Make `scan_id` a scan of its target as stored now, for a test that edits the draft or the
+    product by hand after the scan (a real edit asks for a new scan)."""
+    from app.services.listing_health.inputs import evaluate_request, stored_scan_inputs
+    from app.services.listing_health.store import input_digest
+
+    async with tenant_uow(tenant) as uow:
+        inputs = await stored_scan_inputs(uow, await uow.health_scans.get(uuid.UUID(str(scan_id))))
+        assert inputs is not None
+        digest = input_digest(
+            evaluate_request(
+                inputs, request_id="req-restamp", tenant_id=tenant, as_of=datetime.now(UTC)
+            )
+        )
+    with world.conn.transaction():
+        world.conn.execute("SET LOCAL session_replication_role = replica")
+        world.conn.execute(
+            "UPDATE health_scans SET input_digest = %s WHERE id = %s", [digest, scan_id]
+        )
+
+
 def fix_events(world: Any, fix_id: Any) -> list[dict[str, Any]]:
     """The fix's `fix_events` rows, oldest first (the columns the tests read)."""
     cur = world.conn.execute(

@@ -54,7 +54,14 @@ def _install(monkeypatch: pytest.MonkeyPatch, refuse: dict[uuid.UUID, Exception]
         return scan.listing, None
 
     async def request_fix(
-        uow: Any, principal: Any, key: str, scan_id: uuid.UUID, keys: Any, *, available: bool
+        uow: Any,
+        principal: Any,
+        key: str,
+        scan_id: uuid.UUID,
+        keys: Any,
+        *,
+        available: bool,
+        stale: Any,
     ) -> tuple[dict[str, Any], ItemAccepted | None]:
         assert available is True
         calls.append((scan_id, keys))
