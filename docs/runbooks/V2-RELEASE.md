@@ -553,8 +553,10 @@ checks it.
   prod until a person sets `ALERT_EMAIL` and runs `deploy.sh prod edge alerts` (W4-M06).
 - **Worker alert kinds** (`AlertKind`, `apps/api/app/core/alerts.py`): `token_refresh_failed`,
   `job_dead_lettered`, `job_error_rate`, `llm_budget`, `queue_latency`, `llm_credit`,
-  `llm_provider_refused`, `scan_budget` (W4-M03) and `monitor_pass_missed` (W4-M04). Each logs
-  `alert.<kind>` and goes to Sentry. Eight of them also post to Slack when the `ALERT_SLACK_WEBHOOK` secret has a value; the repo
+  `llm_provider_refused`, `scan_budget` (W4-M03), `monitor_pass_missed` (W4-M04) and
+  `email_failed` (a sign-up mail that was not sent). Each logs
+  `alert.<kind>` and goes to Sentry. All but `job_error_rate` are in the Sentry rule
+  `kuinn: ops alert repeats` (after the next `deploy.sh prod sentry-alerts`) and also post to Slack when the `ALERT_SLACK_WEBHOOK` secret has a value; the repo
   cannot show whether it has one.
 - **The 5-minute check** (`check_alerts`, `apps/api/app/workers/periodic.py`): the job error rate
   per kind (20 or more finished jobs in 15 min and 25 % or more failed; `health_scan` and

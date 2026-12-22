@@ -5,10 +5,14 @@
   status page, or to the sign-in for a Google applicant, who has no password; never a status handle: a new handle would replace the applicant's live one, and
   a handle in a mail is a bearer token) or `rejected` (the reason). Sent to the applicant's own
   email (`SignupRow.email`), with `Idempotency-Key` `signup-<kind>-<request id>`. It never
-  raises: a failed render or send is logged (kind and request id only) and the decision stands.
+  raises: a failed render or send is logged (kind and request id only), raises the
+  `email_failed` ops alert (`alert_unsent`) and the decision stands.
 - `admin_digest(...)`: the platform admin's "new brand signed up" mail, built by the worker's
   periodic `signup_admin_digest` (app/workers/periodic.py): brand names and the link to the admin
   queue, nothing about the applicant's account.
+- `alert_unsent(kind, error_code)`: the ops alert for a mail that did not go out: the mail's kind
+  and the failure's code only, never a recipient, a request id or any text of the mail; one per
+  kind and code an hour. Not raised while mail is off.
 
 Every user value (brand, owner name, question, reason) is HTML-escaped in the HTML part; the
 text part carries it as typed. A subject takes the brand name with control characters removed
@@ -20,8 +24,10 @@ from __future__ import annotations
 import html
 import unicodedata
 from collections.abc import Sequence
+from datetime import UTC, datetime, timedelta
 from typing import Final, Literal
 
+from app.core.alerts import floor_window
 from app.core.config import get_settings
 from app.core.email import EmailMessage, EmailSender, sender_from_settings
 from app.core.logging import get_logger
@@ -32,6 +38,7 @@ log = get_logger(__name__)
 ApplicantKind = Literal["approved", "info_requested", "rejected"]
 SUBJECT_BRAND_MAX: Final = 60
 DIGEST_MAX_BRANDS: Final = 20
+UNSENT_ALERT_EVERY: Final = timedelta(hours=1)
 LOGIN_PATH: Final = "/login"
 STATUS_PATH: Final = "/signup/status"
 ADMIN_QUEUE_PATH: Final = "/admin/signups"
@@ -152,6 +159,21 @@ def applicant_message(
     )
 
 
+async def alert_unsent(kind: str, error_code: str) -> None:
+    """The `email_failed` alert (module docstring). Never raises: `alert` logs its own failure."""
+    from app.workers.alerting import alert
+
+    now = datetime.now(UTC)
+    await alert(
+        "email_failed",
+        key=f"{kind}:{error_code}",
+        window_start=floor_window(now, UNSENT_ALERT_EVERY),
+        now=now,
+        scope=kind,
+        error_code=error_code,
+    )
+
+
 async def notify_applicant(
     kind: ApplicantKind, row: SignupRow, *, sender: EmailSender | None = None
 ) -> bool:
@@ -166,12 +188,15 @@ async def notify_applicant(
             base_url=_base_url(),
             can_reply=bool(get_settings().email_reply_to),
         )
-        return await mailer.send(message)
+        failure = await mailer.deliver(message)
     except Exception as exc:  # a mail never fails a committed decision
         log.warning(
             "email.failed", kind=f"signup_{kind}", ref=str(row.id), error_class=type(exc).__name__
         )
-        return False
+        failure = type(exc).__name__
+    if failure is not None:
+        await alert_unsent(f"signup_{kind}", failure)
+    return failure is None
 
 
 def admin_digest(

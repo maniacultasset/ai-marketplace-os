@@ -34,6 +34,11 @@ when the rules cannot load) and the marketplace check exactly as V1 runs it befo
 also when the version pinned no template, so a draft V1 blocks on a missing barcode fails A08 and
 C05 here too; None when there is no product family or the check cannot run). A version whose content is not a
 listing raises `UnreadableDraftError`.
+
+`evaluate_request(inputs, ...)` is the one request a scan sends for its inputs, and
+`stored_scan_inputs(uow, scan)` builds the inputs of a stored scan's target again, as they are now:
+`store.input_digest` of that request equals the scan's `input_digest` while nothing the scan read
+has changed (the health fix asks this before it spends anything).
 """
 
 from __future__ import annotations
@@ -46,7 +51,7 @@ from typing import TYPE_CHECKING, Any, Final
 
 from mkos_schemas.codes import ErrorCode
 from mkos_schemas.errors import ErrorReport
-from mkos_schemas.health import HealthListing, HealthListingRef
+from mkos_schemas.health import EvaluateRequest, HealthListing, HealthListingRef
 from mkos_schemas.listing import CanonicalListing, ListingContent, ListingKeywords
 
 from app.adapters.capabilities import CapabilitySource, read_capabilities, unsupported_checks
@@ -82,10 +87,12 @@ __all__ = [
     "UnreadableDraftError",
     "draft_market_report",
     "draft_scan_inputs",
+    "evaluate_request",
     "health_inputs",
     "rules_view",
     "snapshot_category",
     "snapshot_scan_inputs",
+    "stored_scan_inputs",
 ]
 
 log = get_logger(__name__)
@@ -316,6 +323,37 @@ async def draft_scan_inputs(
         schema_stored=schema_stored,
     )
     return ScanInputs(health, ref, listing.category, defs, found)
+
+
+def evaluate_request(
+    inputs: ScanInputs, *, request_id: str, tenant_id: uuid.UUID, as_of: datetime
+) -> EvaluateRequest:
+    """The request a scan of `inputs` sends (`ValueError` when it has no definitions or the
+    contract refuses it)."""
+    if inputs.defs is None:
+        raise ValueError("a scan needs its definitions")
+    return EvaluateRequest(
+        request_id=request_id,
+        tenant_id=tenant_id,
+        as_of=as_of,
+        listing=inputs.listing,
+        ref=inputs.ref,
+        checks_version=inputs.defs.checks_version,
+        dimensions=list(inputs.defs.dimensions),
+        checks=list(inputs.defs.checks),
+        deterministic_findings=list(inputs.finding_set.findings),
+    )
+
+
+async def stored_scan_inputs(uow: TenantUnitOfWork, scan: Any) -> ScanInputs | None:
+    """What a scan of `scan`'s own target would send now: the snapshot its row names (the one it
+    scored, after any fresh read) or its draft version. None when the target is gone; raises as
+    `draft_scan_inputs` does."""
+    if scan.snapshot_id is not None:
+        return await snapshot_scan_inputs(uow, scan.snapshot_id)
+    if scan.listing_id is None or scan.listing_version_id is None:
+        return None
+    return await draft_scan_inputs(uow, scan.listing_id, scan.listing_version_id)
 
 
 async def draft_market_report(

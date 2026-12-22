@@ -69,6 +69,7 @@ def _loaded(deferred: bool, listing: Any = None) -> Any:
         base=types.SimpleNamespace(version=1, model_dump=lambda **_k: {}),
         base_version_id=uuid.uuid4(),
         locked=(),
+        published=None,
         product={},
         report=object(),
         rules=types.SimpleNamespace(template_id=None),
@@ -171,8 +172,7 @@ def harness(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
     monkeypatch.setattr(job, "_propose", propose)
     monkeypatch.setattr(job, "apply_changes", lambda *_a: types.SimpleNamespace(model_dump=dict))
     monkeypatch.setattr(job, "changed_paths", lambda *_a: ("content.title",))
-    monkeypatch.setattr(job, "for_rules", lambda _p: {})
-    monkeypatch.setattr(job, "recheck", lambda *_a, **_k: types.SimpleNamespace(blocking=[]))
+    monkeypatch.setattr(job, "_rules", lambda *_a, **_k: types.SimpleNamespace(blocking=[]))
     monkeypatch.setattr(job, "deterministic", deterministic)
     monkeypatch.setattr(fix_market, "marketplace_validate", market)
     monkeypatch.setattr(job, "_rescore", rescore)

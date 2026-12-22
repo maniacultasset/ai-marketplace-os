@@ -30,7 +30,7 @@ from app.services.review import ReviewItem, approve_batch
 
 from .conftest import LOCAL_HOSTS
 from .generation_support import CATEGORY
-from .health_support import fix_events, run_fix, seed_defs, switch
+from .health_support import assert_scan_builds_again, fix_events, run_fix, seed_defs, switch
 from .publish_support import PubWorld, pub, publish_and_run
 from .review_support import REVIEWER, Made, run_job
 from .test_status_sync_issues import _published
@@ -209,6 +209,19 @@ async def test_kuinn_fix_goes_proposed_approved_published_verified_live(
     before = [i["issue_key"] for i in pub.scalar(keys, [fix["before_scan_id"]])]
     after = [i["issue_key"] for i in pub.scalar(keys, [fix["verify_scan_id"]])]
     assert "t03:title_missing_fit" in before and "t03:title_missing_fit" not in after
+
+
+async def test_a_snapshot_scan_and_its_fixs_after_scan_build_again(
+    api: httpx.AsyncClient, pub: PubWorld, world: SnapshotReads
+) -> None:
+    """Both bases a next fix can have: the request built again has the scan's stored digest."""
+    _made, _, fix_id, _title = await _published_fix(api, pub, world)
+    fix = _fix(pub, fix_id)
+    before = "SELECT snapshot_id FROM health_scans WHERE id = %s"
+    assert pub.scalar(before, [fix["before_scan_id"]]) is not None
+    tenant = pub.world.tenant("acme")
+    await assert_scan_builds_again(tenant, fix["before_scan_id"])
+    await assert_scan_builds_again(tenant, fix["after_scan_id"])
 
 
 async def test_a_fix_the_marketplace_never_shows_is_verify_failed_after_the_window(

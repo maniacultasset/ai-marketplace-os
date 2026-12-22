@@ -9,6 +9,8 @@ write and read together), one attempt, no redirects, no proxy from the environme
 `email.failed` with the status or the exception class and is never raised. The key is a secret:
 `repr()` hides it and no log line names it, and no log line carries a recipient, a subject or a
 body either (only the kind and the reference the caller gives, such as a request id).
+`deliver(message)` is the same send, answering why it failed (a short code: `HTTP_403`, the
+exception class, `NOT_HTTPS`, `NO_RECIPIENT`) or None when it was sent, for the caller's alert.
 
 `sender_from_settings()` builds the one sender the app uses: off (no key) unless
 `EMAIL_ENABLED=true` and `RESEND_API_KEY` is set.
@@ -69,15 +71,19 @@ class EmailSender:
 
     async def send(self, message: EmailMessage) -> bool:
         """True only for a 2xx answer; never raises."""
+        return await self.deliver(message) is None
+
+    async def deliver(self, message: EmailMessage) -> str | None:
+        """None for a 2xx answer, else the failure's code (module docstring); never raises."""
         if self._key is None:
-            return False
+            return "OFF"
         if not self._base_url.startswith("https://"):
             log.warning("email.refused", kind=message.kind, ref=message.ref, reason="not_https")
-            return False
+            return "NOT_HTTPS"
         recipients = [address for address in message.to if address]
         if not recipients:
             log.warning("email.refused", kind=message.kind, ref=message.ref, reason="no_recipient")
-            return False
+            return "NO_RECIPIENT"
         body: dict[str, object] = {
             "from": self._sender,
             "to": recipients,
@@ -109,15 +115,15 @@ class EmailSender:
             log.warning(
                 "email.failed", kind=message.kind, ref=message.ref, error_class=type(exc).__name__
             )
-            return False
+            return type(exc).__name__
         if not 200 <= response.status_code < 300:
             # the answer's body is never logged: it may echo the recipient
             log.warning(
                 "email.failed", kind=message.kind, ref=message.ref, status=response.status_code
             )
-            return False
+            return f"HTTP_{response.status_code}"
         log.info("email.sent", kind=message.kind, ref=message.ref)
-        return True
+        return None
 
 
 def sender_from_settings(*, transport: httpx.AsyncBaseTransport | None = None) -> EmailSender:

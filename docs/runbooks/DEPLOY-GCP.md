@@ -288,7 +288,8 @@ worker only once it has an enabled version, so an empty secret never fails a dep
 posts the kinds in `SLACK_KINDS` (`app/core/alerts.py`): `llm_budget`, `llm_credit` (the OpenRouter
 credit at 50/80/95 %), `llm_provider_refused` (AI paused), `queue_latency`, `scan_budget` (scan
 spend at 80/100 % of a scan cap), `monitor_pass_missed` (no monitor pass in 26 h),
-`token_refresh_failed` and `job_dead_lettered` (each dead letter or failed publish, deduped per
+`token_refresh_failed`, `email_failed` (a sign-up mail not sent; the worker's own mail only, as the
+api has no webhook) and `job_dead_lettered` (each dead letter or failed publish, deduped per
 job per day, at most 20 per job kind per 15 minutes, then one summary). To turn it on: make an
 incoming webhook in the team's Slack, add it with the `read -rsp` command `setup` prints, then
 `deploy.sh prod deploy` (or the next `release`). Every alert kind also reaches Sentry.
@@ -308,7 +309,7 @@ when there are none, every active member of the project:
 | `kuinn: new issue` | an issue is seen for the first time (at most one mail per issue per 30 min) |
 | `kuinn: regression` | a resolved issue comes back |
 | `kuinn: issue spike` | one issue is seen more than 100 times in an hour |
-| `kuinn: ops alert repeats` | an app alert (`alert_kind` tag) `llm_provider_refused`, `llm_credit`, `token_refresh_failed` or `job_dead_lettered` is new, regressed or seen again within the hour (at most one mail per issue per hour) |
+| `kuinn: ops alert repeats` | an app alert (`alert_kind` tag) `llm_provider_refused`, `llm_credit`, `token_refresh_failed`, `job_dead_lettered`, `llm_budget`, `scan_budget`, `queue_latency`, `monitor_pass_missed` or `email_failed` is new, regressed or seen again within the hour (at most one mail per issue per hour) |
 
 Each rule is described before it changes: absent, it is created; present but different in a
 field the helper sets, it is updated in place; the same, it is kept. Rules with any other name

@@ -18,7 +18,11 @@ The check job, in order:
 1. **Load** (one read transaction): the job, the listing, the fix row (`proposed`, not drafted,
    of this listing, built on `base_version_id`), the base still valid, the scan's stored report,
    the locks, the rules, the product projection (`for_prompt`, invariant 6), the health
-   definitions and the claim vocabulary of the critical facts. The listing is either
+   definitions and the claim vocabulary of the critical facts. The base scan must still hold
+   (`_scan_truth`): the installed engine is the one that scored it, and the request built again
+   from its target has the stored `input_digest`, so the re-score is judged on the same seller
+   facts, brand voice, rules findings, definitions and pack version. Otherwise ->
+   `GENERATION_FAILED` "Scan it again, then fix." (`STALE_SCAN`). The listing is either
    `generating` on this job (a `blocked` or `failed` listing: the V1 regenerate move at request)
    or, for a **deferred** fix (`health_fix_requests.DEFERRED_STATUSES`), still exactly as the
    fix's `request` row recorded it (status, reason, approval pointer; not paused or archived),
@@ -84,6 +88,8 @@ moved the listing to `generating`, and there is no edge back to its old status (
 only the request-time move of a blocked or failed listing; an approved listing would need its
 approval back), so the apply job refuses as little as it can:
 
+- it does not compare the base scan's inputs again (the re-score it stores was judged on them in
+  the check job);
 - it does not re-read the Listing Health or fixes switch (the check job passed them; a person
   still decides);
 - it re-runs the deterministic check on today's rules and facts. A check that no longer passes
@@ -146,24 +152,31 @@ from app.services.ai_credit import REASON_CODE
 from app.services.budget import CREDIT_MESSAGES
 from app.services.generation_context import previous_listing
 from app.services.generation_persist import PersistPlan, Pins, make_persist
-from app.services.generation_result import BLOCKED, NEEDS_REVIEW, recheck
+from app.services.generation_result import BLOCKED, NEEDS_REVIEW
 from app.services.health_fix_requests import DEFERRED_STATUSES
 from app.services.listing_health import fix_checks as fc
 from app.services.listing_health import report_fields as rf
+from app.services.listing_health.adopt import is_adopted
 from app.services.listing_health.builder import build_draft_health_listing
 from app.services.listing_health.findings import FindingSet, draft_findings
 from app.services.listing_health.fix_apply import apply_changes, changed_paths, content_digest
 from app.services.listing_health.fix_routes import backed_keys, unbacked_claims
 from app.services.listing_health.fix_trust import check_fix, touches, value_at
-from app.services.listing_health.inputs import draft_market_report
+from app.services.listing_health.inputs import (
+    UnreadableDraftError,
+    draft_market_report,
+    evaluate_request,
+    stored_scan_inputs,
+)
 from app.services.listing_health.seller_truth import (
     NO_TRUTH,
     SellerTruth,
-    seller_truth_of,
     with_seller_truth,
 )
 from app.services.listing_health.store import ScanTarget, input_digest, store_report
 from app.services.listing_health.trust import check_report, stamp_health_record
+from app.services.listings import rules_report as run_rules
+from app.services.publish_rules import keep_published_text
 from app.services.rules_loader import RuleLoadError, load_rules
 from app.services.run_tagging import product_sku
 from app.services.sections import covered
@@ -181,6 +194,8 @@ MAX_SALVAGED_RUNS: Final = 20  # run records taken from an untrusted answer or a
 FLAG: Final = "LISTING_HEALTH_ENABLED"
 FIXES_FLAG: Final = "LISTING_HEALTH_FIXES_ENABLED"
 CHANGED: Final = "The listing changed. Try again."
+# the scan the fix answers no longer matches the listing, its product, the rules or the engine
+STALE_SCAN: Final = "Something changed since this health check. Scan it again, then fix."
 UNAVAILABLE: Final = "Fixes are not available yet."
 NO_CHANGE: Final = "Kuinn found nothing to change."
 UNTRUSTED: Final = "Kuinn could not fix it."
@@ -223,8 +238,17 @@ class _Loaded:
     critical: frozenset[str] = frozenset()
     vocabulary: Mapping[str, tuple[str, ...]] = field(default_factory=dict)
     backed: frozenset[str] = frozenset()
-    # what the first scan sent, so the re-score reads the same facts and brand voice
+    # the facts and brand voice the base scan sent (`_scan_truth`), so the re-score reads the same
     truth: SellerTruth = NO_TRUTH
+    # the published version of an adopted listing (`_merged`), else None
+    published: CanonicalListing | None = None
+
+
+async def _published(uow: TenantUnitOfWork, listing: Any) -> CanonicalListing | None:
+    if listing.published_version_id is None or not await is_adopted(uow, listing.id):
+        return None
+    row = await uow.listing_versions.get(listing.id, listing.published_version_id)
+    return previous_listing(listing, row)
 
 
 async def _base_ok(uow: TenantUnitOfWork, listing: Any, base_id: uuid.UUID) -> bool:
@@ -275,8 +299,52 @@ async def _claim_parts(
     return critical, vocabulary, backed
 
 
+def _stale(ctx: JobContext, cause: str) -> JobFailed:
+    log.info("health_fix.stale_scan", job_run_id=str(ctx.job_run_id), cause=cause)
+    return _fail(ctx, ErrorCode.GENERATION_FAILED, STALE_SCAN)
+
+
+async def _scan_truth(
+    ctx: JobContext, uow: TenantUnitOfWork, scan: Any, engine: str | None
+) -> SellerTruth:
+    """The seller facts and brand voice the base scan was judged on, proved by its input digest;
+    raises `STALE_SCAN` when the scan was scored by another engine (or either version is
+    unknown) or its request can no longer be built the same.
+
+    A fix's own after-scan (`fix_verify`) of a fix on an imported listing's scan carries no
+    truth, as its base had none, while its draft now reads its product's. So a `fix_verify` scan
+    of a draft may also match without the truth, and this fix is then judged without it too."""
+    if engine is None or scan.engine_version != engine:
+        raise _stale(ctx, "engine_version")
+    if scan.input_digest is None:
+        raise _stale(ctx, "no_digest")
+    try:
+        inputs = await stored_scan_inputs(uow, scan)
+        if inputs is None or inputs.defs is None:
+            raise _stale(ctx, "target")
+        request = evaluate_request(
+            inputs, request_id=ctx.request_id, tenant_id=ctx.tenant_id, as_of=datetime.now(UTC)
+        )
+    except (UnreadableDraftError, ValidationError):
+        raise _stale(ctx, "unreadable") from None
+    except RuleLoadError:
+        raise _fail(ctx, ErrorCode.INTERNAL_ERROR, "The rules could not be loaded.") from None
+    stored = bytes(scan.input_digest)
+    if input_digest(request) == stored:
+        return SellerTruth(request.listing.facts, request.listing.brand_profile)
+    if scan.reason == "fix_verify" and scan.snapshot_id is None:
+        bare = request.listing.model_copy(update={"facts": None, "brand_profile": None})
+        if input_digest(request.model_copy(update={"listing": bare})) == stored:
+            return NO_TRUTH
+    raise _stale(ctx, "input_digest")
+
+
 async def _load(ctx: JobContext, payload: HealthFixPayload) -> _Loaded:
     tenant, job_id = ctx.tenant_id, ctx.job_run_id
+    # the apply job re-scores nothing, so it never compares the base scan (module docstring); the
+    # version is read before the transaction (the first import of the real pipeline is heavy)
+    checking = payload.checked_event_id is None
+    engine = health_seam.engine_version() if checking else None
     async with tenant_uow(tenant) as uow:
         job = await uow.job_runs.get_by_id(job_id)
         listing = await uow.listings.get(payload.listing_id)
@@ -320,7 +388,11 @@ async def _load(ctx: JobContext, payload: HealthFixPayload) -> _Loaded:
         if family is None:
             raise _fail(ctx, ErrorCode.NOT_FOUND, "The product is gone.")
         critical, vocabulary, backed = await _claim_parts(uow, listing)
-        brand = await uow.brand_profile.for_prompt()
+        defs = await uow.evaluation_defs.current(listing.marketplace, listing.category)
+        # no definitions: the job ends "could not check" before it reads the truth
+        truth = NO_TRUTH
+        if checking and defs is not None:
+            truth = await _scan_truth(ctx, uow, scan, engine)
         return _Loaded(
             listing=listing,
             base_version_id=payload.base_version_id,
@@ -331,7 +403,7 @@ async def _load(ctx: JobContext, payload: HealthFixPayload) -> _Loaded:
             family=family,
             rejections=await uow.products.photo_rejections(listing.product_id),
             product=for_prompt(family[0]),
-            defs=await uow.evaluation_defs.current(listing.marketplace, listing.category),
+            defs=defs,
             created_by=job.created_by,
             started=job.started_at or datetime.now(UTC),
             tags=RunTags.of(FIX, listing.marketplace, await product_sku(uow, listing.product_id)),
@@ -339,7 +411,8 @@ async def _load(ctx: JobContext, payload: HealthFixPayload) -> _Loaded:
             critical=critical,
             vocabulary=vocabulary,
             backed=backed,
-            truth=seller_truth_of(family[0], brand.get("brand_voice")),
+            truth=truth,
+            published=await _published(uow, listing),
         )
 
 
@@ -700,6 +773,21 @@ def _claims(loaded: _Loaded, listing: CanonicalListing) -> Callable[[str], str |
     )
 
 
+def _merged(loaded: _Loaded, changes: Sequence[FixChange]) -> CanonicalListing:
+    """The base with the changes, as the persist will store it: on an adopted listing the text a
+    change blanked keeps its published value (`adopted_generated`). So the text that is checked and
+    scored is the text that is saved, and the after-scan can be built again from it."""
+    merged = apply_changes(loaded.base, list(changes), loaded.locked)
+    if loaded.published is None:
+        return merged
+    return keep_published_text(loaded.published, merged)
+
+
+def _rules(loaded: _Loaded, merged: CanonicalListing) -> Any:
+    """The Rules Engine on the merged draft exactly as a draft scan of it runs it."""
+    return run_rules(merged, loaded.family[0], loaded.rules, rejections=loaded.rejections)
+
+
 def deterministic(
     loaded: _Loaded, merged: CanonicalListing, rules_report: Any, paths: Any
 ) -> FixCheck:
@@ -744,7 +832,7 @@ async def _round(
         log.info("health_fix.repeated", job_run_id=str(ctx.job_run_id), round=number)
         return stop(fc.failed("deterministic", [REPEATED]), changes=changes, repeated=True)
     try:
-        merged = apply_changes(loaded.base, list(changes), loaded.locked)
+        merged = _merged(loaded, changes)
     except (ValidationError, ValueError):
         log.info("health_fix.untrusted", job_run_id=str(ctx.job_run_id), check="caps")
         return stop(fc.failed("deterministic", [OVER_CAP]), changes=changes)
@@ -752,8 +840,7 @@ async def _round(
     if not paths:
         log.info("health_fix.no_change", job_run_id=str(ctx.job_run_id))
         return stop(fc.failed("deterministic", [NO_CHANGE]), changes=changes)
-    family = loaded.family
-    rules_report = recheck(merged, loaded.rules, for_rules(family[0]), rejections=loaded.rejections)
+    rules_report = _rules(loaded, merged)
     made: dict[str, Any] = {
         "changes": changes,
         "merged": merged,
@@ -1160,12 +1247,11 @@ async def _run_apply(ctx: JobContext, payload: HealthFixPayload) -> Outcome:
         validation = FixValidation.model_validate(event.validation)
         changes = tuple(FixChange.model_validate(c) for c in event.changes or ())
         report = HealthReport.model_validate(event.report)
-        merged = apply_changes(loaded.base, list(changes), loaded.locked)
+        merged = _merged(loaded, changes)
     except (ValidationError, ValueError, TypeError):
         raise _fail(ctx, ErrorCode.GENERATION_FAILED, CHANGED) from None
     paths = tuple(changed_paths(loaded.base, merged, [c.field_path for c in changes]))
-    family = loaded.family
-    rules_report = recheck(merged, loaded.rules, for_rules(family[0]), rejections=loaded.rejections)
+    rules_report = _rules(loaded, merged)
     if not validation.passed or not paths:
         raise _fail(ctx, ErrorCode.GENERATION_FAILED, CHANGED)
     det = deterministic(loaded, merged, rules_report, paths)

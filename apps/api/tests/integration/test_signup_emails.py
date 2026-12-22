@@ -182,6 +182,12 @@ async def test_a_failed_mail_leaves_the_decision_committed(
     assert response.status_code == 200 and response.json()["status"] == "approved"
     assert _status(auth_db, request_id) == "approved"
     assert len(outbox.requests) == 1
+    # the operators' alert was claimed, on the mail's kind and the code alone
+    code = "ConnectError" if failure == "error" else "HTTP_500"
+    keys = auth_db.execute(
+        "SELECT bucket_key FROM rate_limit_counters WHERE bucket_key LIKE 'alert:email_failed:%'"
+    ).fetchall()
+    assert (f"alert:email_failed:signup_approved:{code}",) in [tuple(k) for k in keys]
 
 
 # ---- the worker's new sign-up mail ----
