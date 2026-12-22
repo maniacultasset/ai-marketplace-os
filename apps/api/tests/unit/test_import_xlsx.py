@@ -31,7 +31,7 @@ from app.services.imports.csv_file import (
     iter_rows,
     parse_upload,
 )
-from app.services.imports.xlsx_cells import cell_text
+from app.services.imports.xlsx_cells import ERROR_CODES, cell_text
 from app.services.imports.xlsx_reader import NOT_XLSX, xlsx_to_csv
 from hypothesis import given, settings
 from hypothesis import strategies as st
@@ -641,6 +641,8 @@ def test_csv_over_ten_mib_refused() -> None:
 
 # ---- 7: CSV parity [property] ----
 
+# openpyxl writes text that starts with `=` as a formula and an error code (`#VALUE!`) as an error
+# cell, which our reader blanks (D10): neither is the text a seller typed, so neither is drawn.
 _TEXT = st.text(
     alphabet=st.characters(
         blacklist_categories=("Cs", "Cc"),
@@ -648,7 +650,7 @@ _TEXT = st.text(
         min_codepoint=32,
     ),
     max_size=20,
-).filter(lambda s: not s.startswith("="))
+).filter(lambda s: not s.startswith("=") and s not in ERROR_CODES)
 _CELL = st.one_of(
     _TEXT,
     st.integers(min_value=-(10**15), max_value=10**15),

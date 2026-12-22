@@ -202,12 +202,13 @@ async def test_create_foreign_target_is_404_with_no_job(
 
 
 async def test_create_spent_scan_budget_is_429(api: httpx.AsyncClient, gen_world: GenWorld) -> None:
+    now = datetime.now(UTC)  # the budget is per UTC day: `NOW` may be yesterday by this test
     tenant = gen_world.tenant("acme")
     spent = insert_job(gen_world.conn, tenant, kind="health_scan", entity_type="health_scan",
-                       status="succeeded", started_at=NOW, finished_at=NOW,
+                       status="succeeded", started_at=now, finished_at=now,
                        payload_json={"scan_id": str(uuid.uuid4()), "reason": "manual"})  # fmt: skip
     f.agent_run(gen_world.conn, tenant, job_id=spent, agent_name="health", trigger="evaluate",
-                cost_usd=Decimal("0.5"), started_at=NOW)  # fmt: skip
+                cost_usd=Decimal("0.5"), started_at=now)  # fmt: skip
     response = await _create(
         api, gen_world, {"targets": [{"snapshot_id": str(_snapshot(gen_world))}]}
     )
