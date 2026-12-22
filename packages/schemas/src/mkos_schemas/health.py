@@ -274,6 +274,13 @@ class HealthListing(_HealthModel):
     product_type: Annotated[NonBlankStr, Field(max_length=64)] | None = None
     brand: Annotated[NonBlankStr, Field(max_length=200)] | None = None
     price: Annotated[Decimal, Field(ge=0, max_digits=12, decimal_places=2)] | None = None
+    # the product facts the seller gave or confirmed: the truth the copy is checked against,
+    # never what the listing itself claims (that is `attributes`)
+    facts: Annotated[dict[AttrKey, JsonValue], Field(max_length=MAX_HEALTH_ATTRIBUTES)] | None = (
+        None
+    )
+    # `GenerationContext.brand_profile`'s shape; only `brand_voice` is sent
+    brand_profile: dict[str, JsonValue] | None = None
 
     @model_validator(mode="after")
     def _json_cap(self) -> HealthListing:

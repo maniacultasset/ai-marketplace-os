@@ -1,0 +1,126 @@
+"""The seller's facts and brand voice on the health engine's input (`seller_truth`)."""
+
+from __future__ import annotations
+
+import json
+import uuid
+from types import SimpleNamespace
+from typing import Any
+
+import pytest
+from app.core.resolved_facts import ResolvedFact
+from app.services.listing_health import seller_truth as truth_module
+from app.services.listing_health.seller_truth import (
+    NO_TRUTH,
+    SellerTruth,
+    load_seller_truth,
+    seller_truth_of,
+    with_seller_truth,
+)
+from app.services.listing_health.store import input_digest
+from mkos_schemas.health import MAX_HEALTH_ATTRIBUTES, EvaluateRequest, HealthListing
+from tests.unit.test_health_digest_pin import BASE, PINNED
+from tests.unit.test_photo_targets import _facts
+
+VOICE = {"audience": "Working women", "words_to_avoid": ["cheap"]}
+
+
+def _fact(key: str, value: Any, **over: Any) -> ResolvedFact:
+    return ResolvedFact(key=key, value=value, normalized=value, **{"source": "seller", **over})
+
+
+def _listing(**over: Any) -> HealthListing:
+    return HealthListing(source="kuinn_draft", marketplace="amazon", title="Navy Kurta", **over)
+
+
+def _request(listing: HealthListing) -> EvaluateRequest:
+    data = json.loads(json.dumps(BASE))
+    data["listing"] = {**data["listing"], **listing.model_dump(mode="json", include={"facts"})}
+    return EvaluateRequest.model_validate(data)
+
+
+def test_seller_and_confirmed_values_are_sent_and_an_unconfirmed_ai_read_is_not() -> None:
+    facts = _facts(
+        fabric=_fact("fabric", "Cotton"),
+        neckline=_fact("neckline", "V-neck", source="ai"),
+        color=_fact("color", "Navy", source="ai", confirmed_at="2026-12-20T00:00:00Z"),
+    )
+    truth = seller_truth_of(facts, VOICE)
+    assert truth.facts == {"color": "Navy", "fabric": "Cotton"}
+    assert truth.brand_profile is not None and set(truth.brand_profile) == {"brand_voice"}
+    assert truth.brand_profile["brand_voice"]["words_to_avoid"] == ["cheap"]
+
+
+def test_nothing_stored_is_no_truth_and_leaves_the_listing_alone() -> None:
+    assert seller_truth_of(None, None) == NO_TRUTH
+    assert seller_truth_of(_facts(), None) == NO_TRUTH
+    listing = _listing()
+    assert with_seller_truth(listing, NO_TRUTH) is listing
+
+
+def test_a_value_the_contract_would_refuse_is_left_out_and_the_rest_is_sent() -> None:
+    facts = _facts(
+        **{
+            "Bad Key": _fact("Bad Key", "x"),
+            "blank": _fact("blank", ""),
+            "care": _fact("care", '{"password": "x"}'),
+            "fabric": _fact("fabric", "Cotton"),
+            "huge": _fact("huge", "x" * (truth_module.FACTS_BUDGET + 1)),
+        }
+    )
+    assert seller_truth_of(facts, None).facts == {"fabric": "Cotton"}
+
+
+def test_too_many_facts_are_cut_to_the_contract_cap() -> None:
+    many = {f"k{i:03}": _fact(f"k{i:03}", "x") for i in range(MAX_HEALTH_ATTRIBUTES + 5)}
+    truth = seller_truth_of(_facts(**many), None)
+    assert truth.facts is not None and len(truth.facts) == MAX_HEALTH_ATTRIBUTES
+    assert with_seller_truth(_listing(), truth).facts == truth.facts
+
+
+def test_a_voice_with_a_secret_named_key_is_left_out() -> None:
+    voice = {**VOICE, "audience": '{"password": "x"}'}
+    assert seller_truth_of(None, voice).brand_profile is None
+
+
+def test_the_listing_keeps_every_other_field() -> None:
+    listing = _listing(attributes={"color": "Red"}, backend_terms=["kurta"])
+    got = with_seller_truth(listing, SellerTruth({"color": "Navy"}, {"brand_voice": VOICE}))
+    assert got.facts == {"color": "Navy"} and got.attributes == {"color": "Red"}
+    assert got.model_dump(exclude={"facts", "brand_profile"}) == listing.model_dump(
+        exclude={"facts", "brand_profile"}
+    )
+
+
+def test_a_refused_truth_never_fails_the_scan() -> None:
+    listing = _listing()
+    assert with_seller_truth(listing, SellerTruth({"Bad Key": "x"})) is listing
+
+
+def test_facts_move_the_digest_and_their_absence_does_not() -> None:
+    bare = input_digest(_request(_listing()))
+    assert bare.hex() == PINNED["golden"]
+    assert input_digest(_request(_listing(facts={"color": "Navy"}))) != bare
+
+
+@pytest.mark.parametrize("product", [None, uuid.uuid4()])
+async def test_an_imported_listing_reads_nothing(product: uuid.UUID | None) -> None:
+    reads: list[str] = []
+
+    async def resolve(product_id: uuid.UUID) -> Any:
+        reads.append("facts")
+        return _facts(fabric=_fact("fabric", "Cotton"))
+
+    async def for_prompt() -> dict[str, Any]:
+        reads.append("brand")
+        return {"brand_voice": None, "brand_names": ["Acme"]}
+
+    uow: Any = SimpleNamespace(
+        product_facts=SimpleNamespace(resolve=resolve),
+        brand_profile=SimpleNamespace(for_prompt=for_prompt),
+    )
+    truth = await load_seller_truth(uow, product)
+    if product is None:
+        assert truth == NO_TRUTH and reads == []
+    else:
+        assert truth == SellerTruth({"fabric": "Cotton"}, None) and reads == ["brand", "facts"]

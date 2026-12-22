@@ -1,0 +1,107 @@
+"""What the seller told Kuinn, for the health engine: the verified facts and the brand voice.
+
+The engine's accuracy checks (T06, S07, A04, A05) compare the copy with the seller's own facts, and
+T06 also reads the brand voice. Both ride on `HealthListing` (`facts`, `brand_profile`).
+
+- `facts`: the product's attribute values the seller gave or confirmed (`for_rules`: a value the AI
+  read from a photo stays out until the seller confirms it), under the contract's `AttrKey`. No
+  price, barcode, package or party detail is sent.
+- `brand_profile`: only `brand_voice`, cleaned as a generation cleans it.
+
+They are extra evidence, never a reason to fail: a value the contract would refuse (its key, its
+size, a secret-named key) is left out, and the scan runs as it did without it."""
+
+from __future__ import annotations
+
+import json
+import uuid
+from collections.abc import Mapping
+from dataclasses import dataclass
+from typing import TYPE_CHECKING, Any, Final
+
+from mkos_schemas.base import find_seam_secret_key
+from mkos_schemas.health import (
+    MAX_HEALTH_ATTRIBUTES,
+    HealthListing,
+)
+from pydantic import ValidationError
+
+from app.core.logging import get_logger
+from app.core.resolved_facts import ProductFacts, for_rules
+from app.services.brand_voice import voice_for_prompt
+from app.services.listing_health.builder import KEY_RE, json_value
+
+if TYPE_CHECKING:
+    from app.repositories.uow import TenantUnitOfWork
+
+__all__ = ["NO_TRUTH", "SellerTruth", "load_seller_truth", "seller_truth_of", "with_seller_truth"]
+
+log = get_logger(__name__)
+
+# far above a real product's facts (a few KiB), far below the 1 MiB listing cap
+FACTS_BUDGET: Final = 64 * 1024
+
+
+@dataclass(frozen=True, slots=True)
+class SellerTruth:
+    facts: Mapping[str, Any] | None = None
+    brand_profile: Mapping[str, Any] | None = None
+
+
+NO_TRUTH: Final = SellerTruth()
+
+
+def _facts(facts: ProductFacts | None) -> dict[str, Any] | None:
+    if facts is None:
+        return None
+    out: dict[str, Any] = {}
+    room = FACTS_BUDGET
+    for key, raw in sorted(for_rules(facts)["attributes"].items()):
+        if not KEY_RE.fullmatch(key):
+            continue
+        value = json_value(raw)
+        if value is None or value in ("", [], {}) or find_seam_secret_key({key: value}):
+            continue
+        size = len(json.dumps({key: value}, ensure_ascii=False).encode("utf-8"))
+        if size > room:
+            continue
+        out[key] = value
+        room -= size
+        if len(out) == MAX_HEALTH_ATTRIBUTES:
+            break
+    return out or None
+
+
+def seller_truth_of(facts: ProductFacts | None, raw_voice: Any) -> SellerTruth:
+    """Pure: the product's resolved facts and the stored brand voice as the engine reads them."""
+    voice = voice_for_prompt(raw_voice)
+    if voice and find_seam_secret_key(voice):
+        log.warning("health_scan.brand_voice_left_out")
+        voice = None
+    return SellerTruth(_facts(facts), {"brand_voice": voice} if voice else None)
+
+
+async def load_seller_truth(uow: TenantUnitOfWork, product_id: uuid.UUID | None) -> SellerTruth:
+    """The truth for one Kuinn product; `NO_TRUTH` for an imported listing with no product."""
+    if product_id is None:
+        return NO_TRUTH
+    brand = await uow.brand_profile.for_prompt()
+    return seller_truth_of(await uow.product_facts.resolve(product_id), brand.get("brand_voice"))
+
+
+def with_seller_truth(listing: HealthListing, truth: SellerTruth) -> HealthListing:
+    """`listing` with the truth attached, or `listing` itself when there is none or the contract
+    refuses it (only the error's class is logged: its text may quote the seller)."""
+    if truth.facts is None and truth.brand_profile is None:
+        return listing
+    try:
+        return HealthListing.model_validate(
+            {
+                **listing.model_dump(),
+                "facts": None if truth.facts is None else dict(truth.facts),
+                "brand_profile": None if truth.brand_profile is None else dict(truth.brand_profile),
+            }
+        )
+    except ValidationError as error:
+        log.warning("health_scan.seller_truth_refused", error=type(error).__name__)
+        return listing

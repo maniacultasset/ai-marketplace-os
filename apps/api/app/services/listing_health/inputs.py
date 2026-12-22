@@ -68,6 +68,7 @@ from app.services.listing_health.findings import (
     normalised_issues,
     snapshot_findings,
 )
+from app.services.listing_health.seller_truth import load_seller_truth, with_seller_truth
 from app.services.listings import rules_check
 from app.services.product_type_schema import current_schemas
 from app.services.rules_engine.evaluators import evaluate
@@ -136,7 +137,12 @@ async def snapshot_category(uow: TenantUnitOfWork, row: Any) -> str | None:
 async def _built(
     uow: TenantUnitOfWork, row: Any
 ) -> tuple[HealthListing, HealthListingRef, str | None, Mapping[str, tuple[str, ...]]]:
-    category = await snapshot_category(uow, row)
+    # `snapshot_category`'s rule, with the Kuinn listing read once for its category and product
+    kuinn = None if row.listing_id is None else await uow.listings.get(row.listing_id)
+    if row.listing_id is None:
+        category = await snapshot_category(uow, row)
+    else:
+        category = None if kuinn is None else kuinn.category
     current = await uow.templates.current(row.marketplace, category) if category else None
     index = snapshot_index(row.marketplace, current.template if current is not None else None)
     snapshot = SnapshotRow(
@@ -155,7 +161,8 @@ async def _built(
         category=category,
         pack_version=packs.pack_version(category, datetime.now(UTC)),
     )
-    return health, ref, category, index
+    truth = await load_seller_truth(uow, None if kuinn is None else kuinn.product_id)
+    return with_seller_truth(health, truth), ref, category, index
 
 
 def rules_view(
@@ -291,6 +298,7 @@ async def draft_scan_inputs(
         category=listing.category,
         pack_version=packs.pack_version(listing.category, datetime.now(UTC)),
     )
+    health = with_seller_truth(health, await load_seller_truth(uow, listing.product_id))
     defs = await uow.evaluation_defs.current(listing.marketplace, listing.category)
     if defs is None:
         return ScanInputs(health, ref, listing.category, None, FindingSet(findings=()))

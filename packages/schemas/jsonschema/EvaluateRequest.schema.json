@@ -477,6 +477,21 @@
           "default": null,
           "title": "Brand"
         },
+        "brand_profile": {
+          "anyOf": [
+            {
+              "additionalProperties": {
+                "$ref": "#/$defs/JsonValue"
+              },
+              "type": "object"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Brand Profile"
+        },
         "bullets": {
           "anyOf": [
             {
@@ -521,6 +536,24 @@
           ],
           "default": null,
           "title": "Description"
+        },
+        "facts": {
+          "anyOf": [
+            {
+              "maxProperties": 128,
+              "patternProperties": {
+                "^[a-z0-9_]{1,64}$": {
+                  "$ref": "#/$defs/JsonValue"
+                }
+              },
+              "type": "object"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Facts"
         },
         "marketplace": {
           "$ref": "#/$defs/Marketplace"

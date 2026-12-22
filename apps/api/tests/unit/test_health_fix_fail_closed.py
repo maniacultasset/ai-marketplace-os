@@ -22,6 +22,7 @@ import pytest
 from app.services import pipeline_deps
 from app.services.listing_health import fix_checks as fc
 from app.services.listing_health import report_fields as rf
+from app.services.listing_health.seller_truth import NO_TRUTH, SellerTruth
 from app.workers import fix_market, health_seam
 from app.workers import health_fix_job as job
 from app.workers.errors import JobFailed
@@ -55,7 +56,7 @@ def _loaded(defs: Any = "default") -> Any:
     listing = types.SimpleNamespace(
         id=uuid.uuid4(), category="kurta", marketplace="amazon", locked_paths=[]
     )
-    return types.SimpleNamespace(listing=listing, defs=defs)
+    return types.SimpleNamespace(listing=listing, defs=defs, truth=NO_TRUTH)
 
 
 CREDS = types.SimpleNamespace(timeout_seconds=1)
@@ -203,6 +204,23 @@ async def test_a_trusted_score_keeps_the_request_pack_version(
     seams["answer"] = seams["report"]
     score = await _rescore(_loaded())
     assert score.pack_version == 4
+
+
+async def test_the_rescore_reads_the_facts_the_first_scan_read(
+    seams: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    truth, sent = SellerTruth({"color": "Navy"}, None), []
+    monkeypatch.setattr(job, "with_seller_truth", lambda _health, given: given)
+
+    async def evaluate(request: Any, *_a: Any) -> Any:
+        sent.append(request.listing)
+        return seams["report"]
+
+    monkeypatch.setattr(health_seam, "call_evaluate_listing", evaluate)
+    loaded = _loaded()
+    loaded.truth = truth
+    await _rescore(loaded)
+    assert sent == [truth]
 
 
 @pytest.mark.parametrize(("answer", "zero"), [(None, True), (TimeoutError(), False)])

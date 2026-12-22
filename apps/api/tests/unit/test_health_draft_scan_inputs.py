@@ -129,10 +129,20 @@ class _Uow:
                 hit("family")
                 return family
 
+            async def resolve(self, product_id: uuid.UUID) -> Any:
+                hit("facts")
+                return None
+
+        class Brand:
+            async def for_prompt(self) -> dict[str, Any]:
+                hit("brand")
+                return {"brand_voice": None}
+
         self.listings = Listings()
         self.listing_versions = Versions()
         self.evaluation_defs = Defs()
         self.product_facts = Facts()
+        self.brand_profile = Brand()
 
 
 def _item(code: ErrorCode, path: str = "attributes.color") -> ErrorItem:
@@ -195,7 +205,8 @@ async def test_draft_inputs(patched: dict[str, Any]) -> None:
     }  # fmt: skip
     # each read once; the rules ran on the stored version with the listing's own ids
     assert uow.calls == {
-        "listing": 1, "version": 1, "preview_source": 1, "defs": 1, "family": 1
+        "listing": 1, "version": 1, "preview_source": 1, "defs": 1, "family": 1,
+        "facts": 1, "brand": 1
     }  # fmt: skip
     [canonical] = patched["canonicals"]
     assert (canonical.listing_id, canonical.product_id) == (LISTING, PRODUCT)

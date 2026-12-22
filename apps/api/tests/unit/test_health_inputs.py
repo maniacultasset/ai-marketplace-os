@@ -53,7 +53,7 @@ class _Listings:
         self.category = category
 
     async def get(self, listing_id: uuid.UUID) -> Any:
-        return type("L", (), {"id": listing_id, "category": self.category})()
+        return type("L", (), {"id": listing_id, "category": self.category, "product_id": None})()
 
 
 class _Templates:
