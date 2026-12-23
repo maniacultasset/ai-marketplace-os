@@ -7,11 +7,14 @@ from __future__ import annotations
 import copy
 import json
 import re
+import uuid
 from pathlib import Path
 from typing import Any
 
 import pytest
 from app.adapters import base as adapter
+from app.adapters.amazon import constants, schema_check
+from app.adapters.base import ProductTypeSchema
 from app.services.listing_health import fix_checks as fc
 from app.services.listing_health.fix_reasons import (
     _FIXED,
@@ -33,7 +36,7 @@ REPORT = {
     ]
 }
 RAW = re.compile(
-    r"\b[TSAKC]\d\d\b|\b[a-z]\d\d:|\w_\w|\b(content|attributes|keywords|facts|variants)[.\[]"
+    r"(?i:\bschemas?\b)|oneOf|\b[TSAKC]\d\d\b|\b[a-z]\d\d:|\w_\w|\b(content|attributes|keywords|facts|variants)[.\[]"
 )
 
 
@@ -61,7 +64,7 @@ def test_an_issue_that_stays_reads_its_recommendation() -> None:
 def test_a_recommendation_with_a_code_in_it_reads_as_the_check() -> None:
     before = _report({"T06": 40}, (("t06:claim", ("T06",), "medium"),))
     assert say(fc.rescore_check(before, before, ["t06:claim"])) == [
-        "The fix did not solve this: Claims in the title."
+        "The fix did not solve this: Title claims."
     ]
 
 
@@ -82,10 +85,10 @@ def test_every_regression_reads_plainly() -> None:
     )
     check = fc.regression_check(before, after, [], ["content.bullets[1]"], ["content.title"])
     assert say(check) == [
-        "Answers to buyer questions: the score went down by 8 points.",
+        "Uses and buying questions: the score went down by 8 points.",
         "This got worse after the fix: Add the fit to the title.",
         "A new problem showed up after the fix: Use an allowed material value.",
-        "A must-pass check now fails: Claims in the title.",
+        "A must-pass check now fails: Title claims.",
         "Bullet point 2: the fix had to keep this as it was, but it changed.",
     ]
 
@@ -126,12 +129,76 @@ def test_the_rules_and_facts_check_names_the_field() -> None:
             "The title is too long.",
         ),
         ("content.title: bad value_code", "Title: this did not pass the check."),
+        ("attributes.fabric: Off the Schema", "Fabric: this did not pass the check."),
+        (
+            "listing: The stored Amazon schema is for SHIRT, not KURTA; the listing was not checked"
+            " against it.",
+            "This listing: this did not pass the check.",
+        ),
+        ("The product type schema link was refused.", _GENERAL["marketplace"]),
         ("Error 90220", _GENERAL["marketplace"]),
         ("INVALID_VALUE", _GENERAL["marketplace"]),
     ],
 )
 def test_a_marketplace_message_keeps_its_plain_part(reason: str, worded: str) -> None:
     assert say(raw_check("marketplace", reason)) == [worded]
+
+
+def _schema_says(schema: dict[str, Any] | None, attributes: dict[str, Any]) -> list[str]:
+    """The real schema check's errors of an item, as `fix_market` stores them, in the seller's
+    words. `schema` None: the stored definition was not prepared."""
+    ref = ProductTypeSchema(
+        definition_id=uuid.uuid4(),
+        product_type="SHIRT",
+        product_type_version="LA_x=",
+        requirements="LISTING",
+        enforced=True,
+        digest=b"d" * 32,
+        validator=None if schema is None else schema_check.compile_schema(schema),
+    )
+    index = {"fabric_type": ("attributes.fabric",)}
+    found = schema_check.check_item(attributes, ref, index)
+    assert found
+    return say(raw_check("marketplace", *(f"{e.field}: {e.message}" for e in found)))
+
+
+def test_a_schema_rule_the_check_has_no_words_for_reads_plainly() -> None:
+    one_of = {"oneOf": [{"type": "string"}, {"type": "string", "minLength": 1}]}
+    for title, name in (({"title": "Fabric Type"}, "Fabric Type"), ({}, "Fabric type")):
+        schema = {"properties": {"fabric_type": {**title, **one_of}}}
+        said = _schema_says(schema, {"fabric_type": "Cotton"})
+        assert said == [f"{name}: Amazon does not accept this value."]
+    # a rule over the whole item names no attribute
+    whole = {"not": {"required": ["fabric_type"]}}
+    assert _schema_says(whole, {"fabric_type": "Cotton"}) == [
+        "This listing: Amazon does not accept these details."
+    ]
+
+
+def test_a_schema_that_cannot_be_used_says_nothing_was_checked() -> None:
+    said = "Kuinn did not have the marketplace's format rules, so it could not check them."
+    assert _schema_says(None, {}) == [said]  # not prepared
+    assert _schema_says({"type": 7}, {}) == [said]  # did not compile
+    before = f"{fix_market.PRE_EXISTING}: listing: The stored Amazon schema for SHIRT could not"
+    reason = f"{before} be used (not prepared). Schema SHIRT version LA_x=."
+    assert say(raw_check("marketplace", reason, outcome="not_validated")) == [
+        f"Already there before this fix. {said}"
+    ]
+
+
+@pytest.mark.parametrize(
+    ("extra", "said"),
+    [
+        (1, "1 more problem with Amazon's format."),
+        (3, "3 more problems with Amazon's format."),
+    ],
+)
+def test_the_errors_over_the_limit_read_as_a_count(
+    monkeypatch: pytest.MonkeyPatch, extra: int, said: str
+) -> None:
+    monkeypatch.setattr(constants, "MAX_SCHEMA_ERRORS", 2)
+    schema = {"required": [f"detail{n}" for n in range(2 + extra)]}
+    assert _schema_says(schema, {})[-1] == said
 
 
 def test_a_long_message_is_cut_with_a_mark() -> None:

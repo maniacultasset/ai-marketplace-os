@@ -251,7 +251,7 @@ async def test_a_fix_that_fails_its_checks_three_times_is_dropped_and_moves_noth
         [job],
     )
     assert (status, code) == ("failed", "GENERATION_FAILED")
-    assert message.startswith(f"{UNSAFE}: content.title")
+    assert message.startswith(f"{UNSAFE}: Title: ")
     assert _fix_row(gen_world, fix_id)["state"] == "rejected"
     after = gen_world.listing(made.listing_id)
     for column in ("status", "status_reason", "approved_version_id", "current_version_id"):
@@ -312,7 +312,7 @@ async def test_a_retry_that_repeats_a_failed_round_ends_the_rounds(
         [job],
     )
     assert (status, code) == ("failed", "GENERATION_FAILED")
-    assert message.startswith(f"{UNSAFE}: content.title")
+    assert message.startswith(f"{UNSAFE}: Title: ")
     rounds = [e for e in fix_events(gen_world, fix_id) if e["kind"] == "validation"]
     assert [e["round"] for e in rounds] == [1, 2]
     assert rounds[1]["validation"]["checks"][0]["reasons"] == [REPEATED]

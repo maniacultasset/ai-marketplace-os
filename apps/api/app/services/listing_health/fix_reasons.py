@@ -3,12 +3,13 @@ safely" and why). Pure: no I/O.
 
 The stored reasons (`fix_events.validation`) name check ids, issue keys and field paths, and the
 engine reads them in a retry (`failed_rounds`), so they never change. `seller_reasons` words them
-when the fix history is read:
+when the fix history is read, and for the message of the job that drops the fix:
 
 - a check id by its topic (`CHECK_NAMES`; the definitions' names state a pass or name other ids);
 - an issue key by its recommendation in the round's stored report, else by its check's topic;
 - a field path by its label (`field_name`);
-- a rule's or the marketplace's own message as it is, when it holds no code.
+- a rule's or the marketplace's own message as it is, when it holds no code; the Amazon format
+  check's messages (`schema_check`) without the word "schema" or a rule's keyword.
 
 A shape this module does not know, or a message with a code in it, reads as one general sentence
 (`_GENERAL`), never as the raw text.
@@ -26,36 +27,37 @@ from app.services.auto_fix.text import field_label
 
 __all__ = ["CHECK_NAMES", "field_name", "seller_reasons"]
 
-# topics, not outcomes: "No stuffing" beside a failed check would read as a pass
+# topics, not outcomes: "No stuffing" beside a failed check would read as a pass. The same words as
+# the Health page's own list (the web's `HEALTH_CHECK_NAME`), so the seller finds the check there.
 CHECK_NAMES: Final[Mapping[str, str]] = {
     "T01": "Product type in the title",
     "T02": "Main keyword in the title",
     "T03": "Key details in the title",
     "T04": "Shopper search words in the title",
-    "T05": "Natural wording in the title",
-    "T06": "Claims in the title",
+    "T05": "How the title reads",
+    "T06": "Title claims",
     "T07": "Title length",
-    "T08": "Repeated words in the title",
-    "S01": "Product explanation in the description",
+    "T08": "Repeated words and selling point in the title",
+    "S01": "What the product is and who it is for",
     "S02": "Key details in the description",
     "S03": "Benefits in the description",
-    "S04": "Answers to buyer questions",
-    "S05": "Description layout",
-    "S06": "Keywords in the description",
-    "S07": "Claims in the description",
+    "S04": "Uses and buying questions",
+    "S05": "How the description reads",
+    "S06": "Keyword use in the description",
+    "S07": "Description accuracy",
     "A01": "Required attributes",
     "A02": "Recommended attributes",
     "A03": "Attribute values and format",
-    "A04": "Attributes and your product facts",
-    "A05": "Match between title, description and attributes",
+    "A04": "Attributes against your product facts",
+    "A05": "Title, description and attributes compared",
     "A06": "Category and product type",
     "A07": "Size and colour variants",
-    "A08": "Product identifiers",
-    "K01": "Main search words",
-    "K02": "Other search words",
-    "K03": "Shopper wording",
+    "A08": "Barcode or exemption",
+    "K01": "Main keywords in the title and bullets",
+    "K02": "Material, fit and style keywords",
+    "K03": "Words shoppers search with",
     "K04": "Keywords for the wrong product",
-    "K05": "Keyword overuse",
+    "K05": "Keyword repetition",
     "K06": "Backend search terms",
     "C01": "Live and buyable",
     "C02": "Marketplace errors",
@@ -64,6 +66,9 @@ CHECK_NAMES: Final[Mapping[str, str]] = {
     "C05": "Marketplace format",
 }
 
+_NO_FORMAT_RULES: Final = (
+    "Kuinn did not have the marketplace's format rules, so it could not check them."
+)
 _NOT_TESTED: Final = "The marketplace did not test this fix."
 _TEST_FAILED: Final = "The marketplace test could not run."
 # the fixed sentences the checks store (`health_fix_job`, `fix_checks`, `fix_market`,
@@ -98,7 +103,7 @@ _FIXED: Final[Mapping[str, str]] = {
             "The marketplace gave an unexpected answer, so this account is paused for review."
         ),
         "No stored product schema was loaded, so the version was not checked against it.": (
-            "Kuinn did not have the marketplace's format rules, so it could not check them."
+            _NO_FORMAT_RULES
         ),
         "The version could not be mapped for this marketplace.": (
             "Kuinn could not prepare this listing for the marketplace."
@@ -153,6 +158,11 @@ _RAW: Final = re.compile(
 )
 _SCHEMA_TAIL: Final = re.compile(r"\s*Schema \S+ version \S+$")
 _AMAZON: Final = re.compile(r"Amazon (?P<key>\w+)(?: \((?P<title>[^()]+)\))?: (?P<rule>.+)")
+# the `schema_check` messages that name the schema itself
+_SCHEMA_RULE: Final = "breaks the Amazon schema rule "
+_SCHEMA_UNUSABLE: Final = re.compile(r"The stored Amazon schema for \S+ could not be used \(.*")
+_SCHEMA_MORE: Final = re.compile(r"(?P<n>\d+) more schema errors\.")
+_SCHEMA_WORD: Final = re.compile(r"\bschemas?\b", re.IGNORECASE)
 _MARKETPLACE_TEXT: Final = " Marketplace message: "
 _MAX: Final = 300
 
@@ -198,12 +208,25 @@ def _sentence(text: str) -> str | None:
 def _message(text: str, path: str = "", name: str | None = None) -> str | None:
     """A rule's or the marketplace's own message in plain words, after its field's `name`, or
     None. The marketplace's raw text after Kuinn's summary and the schema version are left out;
-    the field's own key is worded. A schema message names its own field."""
+    the field's own key is worded. A schema message names its own field; any other text about a
+    schema is None."""
     text = _SCHEMA_TAIL.sub("", text.partition(_MARKETPLACE_TEXT)[0])
+    if _SCHEMA_UNUSABLE.fullmatch(text):
+        return _NO_FORMAT_RULES
+    more = _SCHEMA_MORE.fullmatch(text)
+    if more is not None:  # errors, not fields: one field can have several
+        return f"{more['n']} more problem{'' if more['n'] == '1' else 's'} with Amazon's format."
     schema = _AMAZON.fullmatch(text)
     if schema is not None:
-        subject, rule = schema["title"] or schema["key"].replace("_", " "), schema["rule"]
+        whole = schema["key"] == "listing"  # an error on no one attribute
+        key = "this listing" if whole else schema["key"].replace("_", " ")
+        subject, rule = schema["title"] or key, schema["rule"]
+        if rule.startswith(_SCHEMA_RULE):
+            what = "these details" if whole else "this value"
+            return _sentence(f"{subject}: Amazon does not accept {what}")
         return _sentence(f"{subject}: {rule}" if rule.startswith("the ") else f"{subject} {rule}")
+    if _SCHEMA_WORD.search(text):
+        return None
     key = path.rsplit(".", 1)[-1]
     if "_" in key:
         text = re.sub(rf"\b{re.escape(key)}\b", key.replace("_", " "), text)
