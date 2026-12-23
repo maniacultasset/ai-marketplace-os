@@ -117,6 +117,14 @@ class HealthScanSummaryOut(WireModel):
             "`insufficient_data` when the scan had too little data to rate."
         ),
     )
+    score_change: int | None = Field(
+        default=None,
+        description=(
+            "How many points `score` moved since the listing's previous scored scan (both scores"
+            " as whole numbers). Null when there is no such scan, either scan had too little data"
+            " to rate, or the two were scored with other checks or another engine version."
+        ),
+    )
     coverage: Fraction | None = None
     confidence: HealthConfidence | None = None
     hard_gates: list[CheckId] = Field(default_factory=list)

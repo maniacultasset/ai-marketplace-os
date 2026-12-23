@@ -961,6 +961,16 @@ class LatestScan:
     band: str | None
     confidence: str | None
     finished_at: datetime
+    coverage: Decimal | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class PreviousScore:
+    """The score of a listing's scan before another one, and its rubric (`previous_scored`)."""
+
+    score: Decimal
+    checks_version: int | None
+    engine_version: str | None
 
 
 class HealthScanRepository(TenantScopedRepository[HealthScan]):
@@ -1062,17 +1072,85 @@ class HealthScanRepository(TenantScopedRepository[HealthScan]):
             self._select()
             .where(or_(scan.listing_id.in_(wanted), scan.snapshot_id.in_(of_listings)))
             .with_only_columns(
-                key, scan.id, scan.status, scan.score, scan.band, scan.confidence, scan.created_at
+                key,
+                scan.id,
+                scan.status,
+                scan.score,
+                scan.band,
+                scan.confidence,
+                scan.created_at,
+                scan.coverage,
             )
             .order_by(literal_column("owner_listing_id"), scan.created_at.desc(), scan.id.desc())
             .distinct(literal_column("owner_listing_id"))
         )
         found: dict[UUID, LatestScan] = {}
         for row in (await self.db.execute(stmt)).all():
-            listing_id, scan_id, status, score, band, confidence, at = row
+            listing_id, scan_id, status, score, band, confidence, at, coverage = row
             if listing_id is not None:
-                found[listing_id] = LatestScan(scan_id, status, score, band, confidence, at)
+                found[listing_id] = LatestScan(
+                    scan_id, status, score, band, confidence, at, coverage
+                )
         return found
+
+    async def previous_scored(self, scan_ids: Sequence[UUID]) -> dict[UUID, PreviousScore]:
+        """For each of these scans that rated its content (succeeded, a score, not
+        `insufficient_data`), the listing's scan before it that did too, whatever its rubric: one
+        `lag` query over the scans of their Kuinn listings, a listing's scans as
+        `latest_for_listings` reads them. A listing's first such scan, a scan that rated nothing
+        and a scan of an imported listing are absent; empty `scan_ids`: no query."""
+        wanted = sorted({_uuid("scan_id", i) for i in scan_ids})
+        if not wanted:
+            return {}
+        scan, snap, asked = HealthScan, ListingSnapshot, aliased(HealthScan)
+        snapshots = ListingSnapshotRepository(self.db, self.tenant_id)
+
+        def owner(of: Any) -> Any:
+            return func.coalesce(
+                of.listing_id,
+                snapshots._select()
+                .where(snap.id == of.snapshot_id)
+                .with_only_columns(snap.listing_id)
+                .scalar_subquery(),
+            )
+
+        listings = select(owner(asked)).where(
+            asked.tenant_id == self.tenant_id, asked.id.in_(wanted)
+        )
+        of_listings = (
+            snapshots._select().where(snap.listing_id.in_(listings)).with_only_columns(snap.id)
+        )
+
+        def before(column: Any) -> Any:
+            return func.lag(column).over(
+                partition_by=owner(scan), order_by=(scan.created_at, scan.id)
+            )
+
+        scored = (
+            self._select()
+            .where(
+                or_(scan.listing_id.in_(listings), scan.snapshot_id.in_(of_listings)),
+                scan.status == "succeeded",
+                scan.score.is_not(None),
+                scan.band.is_distinct_from(INSUFFICIENT_DATA),
+            )
+            .with_only_columns(
+                scan.id.label("id"),
+                before(scan.score).label("score"),
+                before(scan.checks_version).label("checks_version"),
+                before(scan.engine_version).label("engine_version"),
+            )
+            .subquery()
+        )
+        stmt = (
+            self._select()
+            .join(scored, scored.c.id == scan.id)
+            .where(scan.id.in_(wanted), scored.c.score.is_not(None))
+            .with_only_columns(
+                scan.id, scored.c.score, scored.c.checks_version, scored.c.engine_version
+            )
+        )
+        return {row[0]: PreviousScore(*row[1:]) for row in (await self.db.execute(stmt)).all()}
 
     def _jobs(self) -> Any:
         return _Jobs(self.db, self.tenant_id)._select()

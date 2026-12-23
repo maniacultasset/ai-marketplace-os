@@ -39,6 +39,7 @@ def _scan(score: Decimal | None = Decimal("74.50"), **kw: Any) -> LatestScan:
         "band": "needs_work",
         "confidence": "high",
         "finished_at": AT,
+        "coverage": Decimal("0.8800"),
     }
     return LatestScan(**{**values, **kw})
 
@@ -66,10 +67,12 @@ def test_a_scored_scan_maps_to_the_summary_fields() -> None:
         "scan_id": uuid.UUID(int=0x5C),
         "score": Decimal("74.50"),
         "band": "needs_work",
+        "coverage": Decimal("0.8800"),
         "confidence": "high",
         "finished_at": AT,
     }
     out = ListingHealthOut.model_validate(got).model_dump(mode="json")
+    assert out["coverage"] == "0.8800"
     assert out["score"] == "74.50" and out["finished_at"] == "2026-12-21T09:30:00Z"
 
 
@@ -148,8 +151,17 @@ async def test_an_empty_page_reads_nothing() -> None:
 class _Result:
     def all(self) -> list[Any]:
         return [
-            (LISTING_A, uuid.UUID(int=1), "succeeded", Decimal("80"), "healthy", "high", AT),
-            (None, uuid.UUID(int=2), "failed", None, None, None, AT),
+            (
+                LISTING_A,
+                uuid.UUID(int=1),
+                "succeeded",
+                Decimal("80"),
+                "healthy",
+                "high",
+                AT,
+                Decimal("0.9"),
+            ),
+            (None, uuid.UUID(int=2), "failed", None, None, None, AT, None),
         ]
 
 
@@ -179,6 +191,7 @@ async def test_latest_for_listings_is_one_tenant_scoped_distinct_on_read() -> No
     # a row whose snapshot is no longer the listing's (key NULL) is dropped
     assert list(found) == [LISTING_A]
     assert found[LISTING_A].score == Decimal("80") and found[LISTING_A].band == "healthy"
+    assert found[LISTING_A].coverage == Decimal("0.9")
 
 
 async def test_latest_for_listings_with_no_ids_sends_no_query() -> None:

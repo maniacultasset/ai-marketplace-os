@@ -940,9 +940,9 @@ Show each one only while its capability is `true` (section 14). Every endpoint's
 
 | Screen (web path) | Need | Endpoint |
 |---|---|---|
-| Products, Health column (`/products`) | The newest scan's score, band and confidence | `latest_health` on each item of `GET /listings`. Null means no score to show: say "Not scanned" or "Not enough data", never 0 |
+| Products, Health column (`/products`) | The newest scan's score, band, coverage and confidence | `latest_health` on each item of `GET /listings`. Null means no score to show: say "Not scanned" or "Not enough data", never 0 |
 | Listing health (`/listings/{id}/health`) | Scan one listing or up to 200 | `POST /listing-health/scans` `{targets}` (key), 202, then poll `GET /listing-health/scans/{scan_id}` |
-| Listing health | Scan history | `GET /listing-health/scans?listing_id=...` |
+| Listing health | Scan history | `GET /listing-health/scans?listing_id=...`. `score_change` is the change since the listing's previous scored scan (`8` is up 8, `0` is no change); null means there is nothing to compare, so show nothing |
 | Listing health | Fix one scan's issues | `POST /listing-health/scans/{scan_id}/fix` `{issue_keys?}` (key), 202, then poll `GET /listing-health/fixes/{fix_id}`. The new version waits for a person's approval; nothing is published by a fix. 409 `STALE_VERSION`: the listing, its facts, the rules or the engine changed since the scan, so run a new scan and fix that one; sending the same scan again is refused again |
 | Listing health | The old and new text of a fix | `GET /listing-health/fixes/{fix_id}`: `changes` `[{path, before, after}]`, also after the listing moved on (the fix list does not carry it) |
 | Listing health | Fix history | `GET /listing-health/listings/{listing_id}/fix-history`; a check's `reasons` are plain sentences, so show them as they are |

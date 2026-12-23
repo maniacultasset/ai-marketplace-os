@@ -78,6 +78,7 @@ def latest_health(scan: LatestScan | None) -> dict[str, Any] | None:
         "scan_id": scan.scan_id,
         "score": scan.score,
         "band": scan.band,
+        "coverage": scan.coverage,
         "confidence": scan.confidence,
         "finished_at": scan.finished_at,
     }

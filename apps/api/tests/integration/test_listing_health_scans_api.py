@@ -17,7 +17,7 @@ import json
 import types
 import uuid
 from collections.abc import Iterator
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from pathlib import Path
 from typing import Any
@@ -350,6 +350,62 @@ async def test_get_finished_scan_with_its_report(
     assert body["status"] == "succeeded" and body["band"] == GOLDEN["overall"]
     assert "agent_runs" not in body["report"] and body["error_code"] is None
     assert body["report"]["content_quality"] == GOLDEN["content_quality"]
+
+
+async def test_score_change_is_against_the_listings_previous_scored_scan(
+    api: httpx.AsyncClient, gen_world: GenWorld
+) -> None:
+    """Across the listing's drafts and its snapshots, past a failed and an unrated scan; null for
+    the first scan, for one that rated nothing, after a rubric change, and never read from another
+    listing. The list and the single read agree."""
+    tenant, conn = gen_world.tenant("acme"), gen_world.conn
+    owner = gen_world.user(OWNER)
+    account = f.marketplace_account(conn, tenant, connected_by_user_id=owner)
+    listing, other = (f.listing(conn, tenant, marketplace_account_id=account) for _ in "ab")
+    version = f.version(conn, tenant, listing, generated_by_user_id=owner)
+    snapshot = f.listing_snapshot(conn, tenant, account, listing_id=listing)
+    elsewhere = f.listing_snapshot(conn, tenant, account, listing_id=other)
+    draft = {"listing_id": listing, "listing_version_id": version}
+    live = {"snapshot_id": snapshot}
+
+    def scan(minute: int, score: str | None, target: dict[str, Any], **columns: Any) -> str:
+        values: dict[str, Any] = {
+            "status": "failed",
+            "created_at": NOW - timedelta(hours=1) + timedelta(minutes=minute),
+            **target,
+        }
+        if score:
+            values |= {
+                "status": "succeeded",
+                "score": Decimal(score),
+                "band": "needs_work",
+                "coverage": Decimal("0.9"),
+                "confidence": "high",
+                "checks_version": 3,
+                "engine_version": "e1",
+                "report": Jsonb({}),
+                **columns,
+            }
+        return str(f.health_scan(conn, tenant, **values))
+
+    expected = {
+        scan(0, "64.00", draft): None,
+        scan(1, "10.00", {"snapshot_id": elsewhere}): None,
+        scan(2, "72.00", live): 8,
+        scan(3, None, live): None,
+        scan(4, "20.00", live, band="insufficient_data"): None,
+        scan(5, "70.00", draft): -2,
+        scan(6, "90.00", live, checks_version=4): None,
+        scan(7, "91.00", live, checks_version=4, engine_version="e2"): None,
+        scan(8, "91.00", live, checks_version=4, engine_version="e2"): 0,
+    }
+    headers = _read_headers(gen_world, OWNER)
+    response = await api.get(URL, params={"limit": 50}, headers=headers)
+    assert response.status_code == 200, response.text
+    assert {d["id"]: d["score_change"] for d in response.json()["data"]} == expected
+    for scan_id, change in expected.items():
+        body = (await api.get(f"{URL}/{scan_id}", headers=headers)).json()
+        assert body["score_change"] == change
 
 
 async def test_get_scan_stored_before_v11_has_its_summary_and_no_report(

@@ -7829,6 +7829,18 @@
             "description": "The report's Content Quality score (T S A K only).",
             "title": "Score"
           },
+          "score_change": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "How many points `score` moved since the listing's previous scored scan (both scores as whole numbers). Null when there is no such scan, either scan had too little data to rate, or the two were scored with other checks or another engine version.",
+            "title": "Score Change"
+          },
           "snapshot_id": {
             "anyOf": [
               {
@@ -8042,6 +8054,18 @@
             ],
             "description": "The report's Content Quality score (T S A K only).",
             "title": "Score"
+          },
+          "score_change": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "How many points `score` moved since the listing's previous scored scan (both scores as whole numbers). Null when there is no such scan, either scan had too little data to rate, or the two were scored with other checks or another engine version.",
+            "title": "Score Change"
           },
           "snapshot_id": {
             "anyOf": [
@@ -11972,6 +11996,23 @@
               }
             ],
             "title": "Confidence"
+          },
+          "coverage": {
+            "anyOf": [
+              {
+                "maximum": 1.0,
+                "minimum": 0.0,
+                "type": "number"
+              },
+              {
+                "pattern": "^(?!^[-+.]*$)[+-]?0*\\d*\\.?\\d*$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Coverage"
           },
           "finished_at": {
             "format": "date-time",
@@ -59562,6 +59603,7 @@
                       "latest_health": {
                         "band": "needs_work",
                         "confidence": "high",
+                        "coverage": "0.88",
                         "finished_at": "2026-10-05T09:31:00Z",
                         "scan_id": "0b1c2d3e-0000-4000-8000-000000001801",
                         "score": "74.50"

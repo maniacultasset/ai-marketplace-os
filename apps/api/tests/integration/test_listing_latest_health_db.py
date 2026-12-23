@@ -74,7 +74,7 @@ async def test_newest_scan_wins_across_draft_and_snapshot_scans(jobs_db: JobWorl
         found = await uow.health_scans.latest_for_listings([listing, other, unscanned])
     assert set(found) == {listing, other}
     assert found[listing].scan_id == newest and found[listing].score == Decimal("82.50")
-    assert found[listing].band == "healthy"
+    assert found[listing].band == "healthy" and found[listing].coverage == Decimal("0.9000")
     assert found[other].band == "at_risk"
 
 

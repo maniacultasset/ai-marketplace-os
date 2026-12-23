@@ -6495,6 +6495,11 @@ export interface components {
              * @description The report's Content Quality score (T S A K only).
              */
             score?: number | string | null;
+            /**
+             * Score Change
+             * @description How many points `score` moved since the listing's previous scored scan (both scores as whole numbers). Null when there is no such scan, either scan had too little data to rate, or the two were scored with other checks or another engine version.
+             */
+            score_change?: number | null;
             /** Snapshot Id */
             snapshot_id?: string | null;
             /**
@@ -6552,6 +6557,11 @@ export interface components {
              * @description The report's Content Quality score (T S A K only).
              */
             score?: number | string | null;
+            /**
+             * Score Change
+             * @description How many points `score` moved since the listing's previous scored scan (both scores as whole numbers). Null when there is no such scan, either scan had too little data to rate, or the two were scored with other checks or another engine version.
+             */
+            score_change?: number | null;
             /** Snapshot Id */
             snapshot_id?: string | null;
             /**
@@ -8066,6 +8076,8 @@ export interface components {
             band?: ("healthy" | "needs_work" | "at_risk" | "critical" | "insufficient_data") | null;
             /** Confidence */
             confidence?: ("high" | "medium" | "low") | null;
+            /** Coverage */
+            coverage?: number | string | null;
             /**
              * Finished At
              * Format: date-time
@@ -48022,6 +48034,7 @@ export interface operations {
                      *           "latest_health": {
                      *             "band": "needs_work",
                      *             "confidence": "high",
+                     *             "coverage": "0.88",
                      *             "finished_at": "2026-10-05T09:31:00Z",
                      *             "scan_id": "0b1c2d3e-0000-4000-8000-000000001801",
                      *             "score": "74.50"
