@@ -20,7 +20,8 @@ makes sellers scan again twice. The change is not merged to `main` ahead of the 
 The automatic text fix's re-check against the seller's facts is not a scan input. It may be released
 on its own.
 
-The first three are not neutral on engine v0.11.0: its list judge already reads `brand`.
+The first three move digests on any engine. The brand name also changes what engine v0.11.0 judges: its
+list judge reads `brand`. It reads neither the facts nor the pack version.
 
 ## Before the pin PR
 
@@ -33,7 +34,7 @@ The first three are not neutral on engine v0.11.0: its list judge already reads 
 
    It must differ from the pinned engine's (`health-0.11.0` for `d63f8388`). It decides which scores
    compare. With the old string, old and new scores are compared, and a score that fell only because
-   the checks changed raises "score drop" alerts across brands. Stop the pin until it moves
+   the checks changed raises "score drop" alerts across brands. No test in this repo can see it. Stop the pin until it moves
    (`docs/v2/RELEASE-W1.md` records one release that kept a wrong string).
 2. **The packs are final.** The lock is add-only: after the merge a released version is never edited
    or removed, only followed by a new version. `effective_from` is at or before the release day, so
@@ -67,7 +68,9 @@ The first three are not neutral on engine v0.11.0: its list judge already reads 
 3. **Pin.** In the same PR set `PIPELINE_REF=<sha>` in `scripts/deploy/gcp/prod.env` with its comment
    (S3), and update the tests that state today's facts (found by vendoring the packs of 23 Dec and
    running the health, category and pack unit tests; the database tests were not part of that run):
-   - `tests/unit/test_category_pack_lock.py`: the shipped folder releases nothing;
+   - `tests/unit/test_category_pack_lock.py`: the shipped folder releases nothing. Keep its
+     `load_index(cpi.PACKS_DIR)`: it is the test that fails when a shipped file and the lock differ,
+     and in prod that mismatch stops every scan;
    - `tests/unit/test_health_pack_version.py`: zero shipped packs give none;
    - `tests/unit/test_registry_meta.py`: the released set is empty (two tests);
    - `tests/unit/test_health_scan_inputs.py` and `test_health_draft_scan_inputs.py`:
