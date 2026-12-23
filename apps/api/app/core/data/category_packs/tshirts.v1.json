@@ -1,0 +1,314 @@
+{
+  "category": "tshirts",
+  "name": "T-shirts",
+  "group": "topwear",
+  "version": 1,
+  "effective_from": "2026-12-20T00:00:00Z",
+  "sources": [
+    "v1_template",
+    "hand"
+  ],
+  "status": "released",
+  "mandatory": [
+    {
+      "key": "color"
+    },
+    {
+      "key": "fabric_type"
+    }
+  ],
+  "recommended": [
+    {
+      "key": "fit"
+    },
+    {
+      "key": "neckline"
+    },
+    {
+      "key": "pattern"
+    },
+    {
+      "key": "sleeve_length"
+    }
+  ],
+  "valid_values": [
+    {
+      "key": "color",
+      "values": [
+        "Beige",
+        "Black",
+        "Blue",
+        "Brown",
+        "Charcoal",
+        "Coral",
+        "Cream",
+        "Gold",
+        "Green",
+        "Grey",
+        "Indigo",
+        "Lavender",
+        "Maroon",
+        "Mint",
+        "Multicolor",
+        "Mustard",
+        "Navy",
+        "Off White",
+        "Olive",
+        "Orange",
+        "Peach",
+        "Pink",
+        "Purple",
+        "Red",
+        "Rust",
+        "Silver",
+        "Teal",
+        "White",
+        "Yellow"
+      ]
+    },
+    {
+      "key": "fabric_type",
+      "values": [
+        "Chanderi",
+        "Chiffon",
+        "Cotton",
+        "Cotton Blend",
+        "Cotton Lycra",
+        "Crepe",
+        "Denim",
+        "Georgette",
+        "Khadi",
+        "Linen",
+        "Modal",
+        "Muslin",
+        "Net",
+        "Organic Cotton",
+        "Polyester",
+        "Rayon",
+        "Satin",
+        "Silk",
+        "Velvet",
+        "Viscose",
+        "Wool"
+      ]
+    },
+    {
+      "key": "fit",
+      "values": [
+        "Regular",
+        "Relaxed",
+        "Slim"
+      ]
+    },
+    {
+      "key": "neckline",
+      "values": [
+        "Crew Neck",
+        "Mandarin Collar",
+        "Polo Collar",
+        "Round Neck",
+        "V-Neck"
+      ]
+    },
+    {
+      "key": "sleeve_length",
+      "values": [
+        "Long Sleeve",
+        "Short Sleeve",
+        "Sleeveless",
+        "Three-Quarter Sleeve"
+      ]
+    }
+  ],
+  "keyword_clusters": [
+    {
+      "kind": "primary",
+      "terms": [
+        {
+          "term": "t-shirt",
+          "source": "category_seed"
+        },
+        {
+          "term": "tee",
+          "source": "category_seed"
+        }
+      ]
+    },
+    {
+      "kind": "material",
+      "terms": [
+        {
+          "term": "cotton t-shirt",
+          "source": "category_seed"
+        },
+        {
+          "term": "cotton tee",
+          "source": "category_seed"
+        },
+        {
+          "term": "polyester t-shirt",
+          "source": "category_seed"
+        }
+      ]
+    },
+    {
+      "kind": "fit",
+      "terms": [
+        {
+          "term": "oversized t-shirt",
+          "source": "category_seed"
+        },
+        {
+          "term": "regular fit t-shirt",
+          "source": "category_seed"
+        },
+        {
+          "term": "slim fit t-shirt",
+          "source": "category_seed"
+        }
+      ]
+    },
+    {
+      "kind": "style",
+      "terms": [
+        {
+          "term": "round neck t-shirt",
+          "source": "category_seed"
+        },
+        {
+          "term": "v-neck t-shirt",
+          "source": "category_seed"
+        },
+        {
+          "term": "polo t-shirt",
+          "source": "category_seed"
+        },
+        {
+          "term": "half sleeve t-shirt",
+          "source": "category_seed"
+        },
+        {
+          "term": "full sleeve t-shirt",
+          "source": "category_seed"
+        },
+        {
+          "term": "printed t-shirt",
+          "source": "category_seed"
+        },
+        {
+          "term": "graphic t-shirt",
+          "source": "category_seed"
+        }
+      ]
+    },
+    {
+      "kind": "wrong_intent",
+      "terms": [
+        {
+          "term": "formal shirt",
+          "source": "category_seed"
+        },
+        {
+          "term": "sweatshirt",
+          "source": "category_seed"
+        },
+        {
+          "term": "hoodie",
+          "source": "category_seed"
+        },
+        {
+          "term": "kurta",
+          "source": "category_seed"
+        },
+        {
+          "term": "sports jersey",
+          "source": "category_seed"
+        }
+      ]
+    }
+  ],
+  "title_attributes": [
+    "color",
+    "fabric_type",
+    "fit"
+  ],
+  "description_attributes": [
+    "color",
+    "fabric_type",
+    "fit",
+    "neckline",
+    "sleeve_length"
+  ],
+  "benefits": [
+    {
+      "fact": "fabric_type",
+      "wording": [
+        "breathable"
+      ],
+      "benefit": "Natural, breathable fabric"
+    },
+    {
+      "fact": "fit",
+      "wording": [
+        "relaxed silhouette",
+        "room to move"
+      ],
+      "benefit": "A relaxed silhouette"
+    },
+    {
+      "fact": "stretch",
+      "wording": [
+        "stretch",
+        "stretchable"
+      ],
+      "benefit": "Moves with you"
+    },
+    {
+      "fact": "performance_claims",
+      "wording": [
+        "moisture wicking",
+        "wicks moisture",
+        "quick dry"
+      ],
+      "benefit": "Stays dry through a workout"
+    }
+  ],
+  "marketplace_mappings": [
+    {
+      "marketplace": "amazon",
+      "product_type": "SHIRT",
+      "attribute_names": {
+        "color": "color",
+        "country_of_origin": "country_of_origin",
+        "fabric_type": "material",
+        "fiber_composition": "fabric_type",
+        "fit": "fit_type",
+        "manufacturer": "manufacturer",
+        "neckline": "neck_style",
+        "number_of_pieces": "number_of_items",
+        "pattern": "pattern",
+        "product_weight": "item_weight",
+        "size": "size",
+        "sleeve_length": "sleeve_length_description",
+        "style": "style"
+      }
+    },
+    {
+      "marketplace": "flipkart",
+      "product_type": "t_shirt",
+      "attribute_names": {
+        "color": "Colour",
+        "country_of_origin": "Country of Origin",
+        "fabric_type": "Fabric",
+        "fiber_composition": "Fabric Composition",
+        "fit": "Fit",
+        "manufacturer": "Manufacturer Details",
+        "neckline": "Neck",
+        "number_of_pieces": "Number of Contents in Sales Package",
+        "pattern": "Pattern",
+        "size": "Size",
+        "sleeve_length": "Sleeve"
+      }
+    }
+  ]
+}

@@ -1,6 +1,6 @@
 # Pinning a new health engine with its category packs
 
-The steps for the engine 0.12.0 pin, and for any later engine that brings new packs. The general
+The steps for the engine 0.13.0 pin (0.12.0 was never released alone), and for any later engine that brings new packs. The general
 release rules stay in `V2-RELEASE.md` (S3 the pin, S7 the owner's OK, S10 H06 the contract rule).
 Only a person runs a prod command.
 

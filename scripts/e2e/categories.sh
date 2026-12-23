@@ -357,6 +357,6 @@ step publish_guard_refusal
 echo "e2e: SKIP publish_guard_refusal (ENFORCE_SUPPORT_LEVEL is a constant pinned False; no HTTP path turns it on)"
 
 step pack_version_recorded
-echo "e2e: SKIP pack_version_recorded (no released pack in category_packs.lock.json; the scan column is not on the wire)"
+echo "e2e: SKIP pack_version_recorded (the scan column is not on the wire; the unit tests of the pack version cover it)"
 
 echo "e2e: categories OK (sku $sku, gated: ${gated:-none})"

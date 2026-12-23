@@ -19,6 +19,17 @@ from app.services.category_packs import EMPTY, current_version
 
 FIXTURE = Path(__file__).resolve().parents[4] / "packages/schemas/fixtures/CategoryPack.json"
 NOW = datetime(2026, 12, 14, tzinfo=UTC)
+SHIPPED = frozenset(
+    {
+        "ethnic_wear_kurta_sets",
+        "jeans",
+        "shorts",
+        "skirts",
+        "track_pants",
+        "trousers",
+        "tshirts",
+    }
+)
 
 
 def pack(category: str = "tshirts", version: int = 1, status: str = "released") -> bytes:
@@ -43,13 +54,18 @@ def write(folder: Path, files: dict[str, bytes], lock: dict[str, str] | None = N
     return folder
 
 
-def test_the_shipped_folder_is_valid_and_releases_nothing_today() -> None:
+def test_the_shipped_folder_is_valid_and_releases_the_seven_packs_of_engine_0_13() -> None:
     assert cpi.PACKS_DIR.is_dir() and (cpi.PACKS_DIR / LOCK_NAME).is_file()
-    assert load_index(cpi.PACKS_DIR) == EMPTY
+    shipped = load_index(cpi.PACKS_DIR)  # raises when a shipped file and the lock differ
+    assert {(p.category, p.version, p.status) for p in shipped.packs} == {
+        (category, 1, "released") for category in SHIPPED
+    }
     cpi.pack_index.cache_clear()
-    assert cpi.pack_index() == EMPTY
-    assert cpi.pack_version("tshirts", NOW) is None
-    assert cpi.released_slugs(NOW) == frozenset()
+    assert cpi.pack_index() == shipped
+    now = datetime.now(UTC)
+    assert cpi.pack_version("tshirts", now) == 1
+    assert cpi.pack_version("sarees", now) is None
+    assert cpi.released_slugs(now) == SHIPPED
 
 
 def test_an_empty_folder_is_valid(tmp_path: Path) -> None:

@@ -1,4 +1,12 @@
 {
   "version": 1,
-  "packs": {}
+  "packs": {
+    "ethnic_wear_kurta_sets.v1.json": "bf8ca1ec87682beef0350a9edca2c64bc6039647dcce2a8b6144e11a68a22098",
+    "jeans.v1.json": "f0db9d6f49b57c2dcc18dd4b4be5b0f0e18c9a3d221d6358d4b06f0eee1479ec",
+    "shorts.v1.json": "319033c10e90aa4d019610c25b36afe5174c5b36bfd30e48ca67587aa7da5ac7",
+    "skirts.v1.json": "85db3d581014941f1da02bd4fafb02d3b2434606168ee9e4f7bd2ee3c6324b18",
+    "track_pants.v1.json": "e7703497f8afd26fcec669bf5c77a345f19605ae4f91b770044a5e5132a50a91",
+    "trousers.v1.json": "423eb04aade28882912328c50e7525e760b167107371ca1c1543cfb4c396223f",
+    "tshirts.v1.json": "3e552fd76bd20b5de5e0b09b1bc30250b8874b2562fc00b67dd9bb8b06185729"
+  }
 }
