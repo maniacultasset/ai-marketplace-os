@@ -490,9 +490,21 @@ async def test_a_manual_fresh_read_row_keeps_the_older_baseline(jobs_db: JobWorl
         assert [(r.scan.id, r.baseline) for r in rows] == [(monitor, Decimal("92.00"))]
 
 
-async def test_a_baseline_on_another_rubric_is_never_used(jobs_db: JobWorld) -> None:
-    """A pin move (another `checks_version` or `engine_version`): the old score is no baseline,
-    so the first scan on the new rubric opens nothing (no drop storm)."""
+@pytest.mark.parametrize(
+    ("old", "new"),
+    [
+        ({}, {"checks_version": 4}),
+        ({}, {"engine_version": "stub-2"}),
+        ({}, {"category_pack_version": 1}),  # the engine pin that brings the first packs
+        ({"category_pack_version": 1}, {"category_pack_version": 2}),  # a pack takes effect later
+        ({"category_pack_version": 1}, {}),
+    ],
+)
+async def test_a_baseline_on_another_rubric_is_never_used(
+    jobs_db: JobWorld, old: dict[str, Any], new: dict[str, Any]
+) -> None:
+    """A pin move (another `checks_version`, `engine_version` or category pack version): the old
+    score is no baseline, so the first scan on the new rubric opens nothing (no drop storm)."""
     tenant, account = _account(jobs_db)
     s1 = _snap(jobs_db, tenant, account, "A", NOW - timedelta(days=2))
     s2 = _snap(jobs_db, tenant, account, "A", NOW - timedelta(days=1))
@@ -502,7 +514,7 @@ async def test_a_baseline_on_another_rubric_is_never_used(jobs_db: JobWorld) -> 
         snapshot_id=s1,
         status="succeeded",
         score=Decimal("90"),
-        **STORED,
+        **{**STORED, **old},
         created_at=NOW - timedelta(days=2),
     )
     new_rubric = f.health_scan(
@@ -512,7 +524,7 @@ async def test_a_baseline_on_another_rubric_is_never_used(jobs_db: JobWorld) -> 
         reason="monitor",
         status="succeeded",
         score=Decimal("60"),
-        **{**STORED, "checks_version": 4},
+        **{**STORED, **new},
         created_at=NOW - timedelta(days=1),
     )
     async with tenant_uow(tenant) as uow:

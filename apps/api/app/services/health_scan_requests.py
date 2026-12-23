@@ -137,10 +137,13 @@ def payload_bytes(targets: list[ScanTargetIn]) -> bytes:
 
 def score_change(row: Any, before: PreviousScore | None) -> int | None:
     """The points a scan's score moved since `before`, or None when the two do not compare
-    (another `checks_version` or `engine_version`, or an unknown one)."""
+    (another `checks_version`, `engine_version` or category pack, or an unknown checks or engine
+    version)."""
     if before is None or None in (row.score, before.checks_version, before.engine_version):
         return None
     if (row.checks_version, row.engine_version) != (before.checks_version, before.engine_version):
+        return None
+    if row.category_pack_version != before.category_pack_version:
         return None
     return _whole(row.score) - _whole(before.score)
 

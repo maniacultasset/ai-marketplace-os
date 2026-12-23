@@ -13,11 +13,14 @@ from app.repositories.listing_health import PreviousScore
 from app.services.health_scan_requests import score_change
 
 
-def _row(score: str | None, checks: int | None = 3, engine: str | None = "e1") -> Any:
+def _row(
+    score: str | None, checks: int | None = 3, engine: str | None = "e1", pack: int | None = None
+) -> Any:
     return SimpleNamespace(
         score=None if score is None else Decimal(score),
         checks_version=checks,
         engine_version=engine,
+        category_pack_version=pack,
     )
 
 
@@ -48,6 +51,7 @@ def test_the_change_matches_the_two_scores_as_shown(now: str, then: str, change:
         (_row("70", engine="e2"), _before("60")),
         (_row("70", checks=None), _before("60", checks=None)),
         (_row("70", engine=None), _before("60", engine=None)),
+        (_row("70", pack=1), _before("60")),
     ],
 )
 def test_scores_that_do_not_compare_give_no_change(row: Any, before: PreviousScore | None) -> None:
