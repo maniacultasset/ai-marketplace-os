@@ -3238,10 +3238,10 @@ def test_copy_v5_switch_reaches_the_worker_only(toolkit: Path, tmp_path: Path) -
     assert "MKOS_CONTENT_V5 must be true or false" in result.stderr
 
 
-@pytest.mark.parametrize("env_name", ["staging", "prod"])
-def test_creation_gate_mode_is_committed_off(repo_root: Path, env_name: str) -> None:
-    """M4-03: `score` goes on by its own release change; `fix` waits for its own proof."""
-    assert _env_values(repo_root, env_name)["CREATION_GATE_MODE"] == "off"
+@pytest.mark.parametrize(("env_name", "mode"), [("staging", "off"), ("prod", "score")])
+def test_creation_gate_mode_is_committed(repo_root: Path, env_name: str, mode: str) -> None:
+    """M4-03: `score` went on in prod with the 0.13.0 engine pin; `fix` waits for its own proof."""
+    assert _env_values(repo_root, env_name)["CREATION_GATE_MODE"] == mode
 
 
 def test_creation_gate_mode_reaches_the_worker_only(toolkit: Path, tmp_path: Path) -> None:
