@@ -9,9 +9,11 @@ refusals of one base version with no model call:
    marketplace's limit) on the base version's content; nothing fixed -> `JobFailed
    GENERATION_FAILED` ("Kuinn could not fix it"); the generate terminal hook moves the listing
    to `failed/generation_failed` (the live version stays);
-3. the full Rules Engine re-check of the fixed content; a blocking item -> `blocked` (the
-   seeded `corrections_exhausted` move), else `needs_review`: a Kuinn-made change always waits
-   for a person;
+3. the full Rules Engine re-check of the fixed content with the seller's own values over it
+   (`listings.rules_report`, as a draft scan and the health fix judge a version, so a fact the
+   seller changed or removed since is judged as it is now; the version itself is not rewritten);
+   a blocking item -> `blocked` (the seeded `corrections_exhausted` move), else `needs_review`:
+   a Kuinn-made change always waits for a person;
 4. the persist (`make_persist`): a `regeneration` version whose parent is the base and whose
    `changed_paths` are the fixed paths only (so `lv_guard`'s contributor chain refuses the base
    generator, who is this version's maker, as approver), the refusals closed `deterministic_fix`
@@ -34,11 +36,12 @@ from mkos_schemas.codes import ErrorCode
 from mkos_schemas.enums import Marketplace
 
 from app.core.logging import get_logger
-from app.core.resolved_facts import for_rules, listing_facts_digest
+from app.core.resolved_facts import listing_facts_digest
 from app.repositories.uow import tenant_uow
 from app.services.generation_context import previous_listing
 from app.services.generation_persist import PersistPlan, Pins, make_persist
-from app.services.generation_result import BLOCKED, NEEDS_REVIEW, recheck
+from app.services.generation_result import BLOCKED, NEEDS_REVIEW
+from app.services.listings import rules_report
 from app.services.resolution.content import prepare
 from app.services.rules_loader import RuleLoadError, load_rules
 from app.services.sections import covered, keep_locked
@@ -97,7 +100,7 @@ async def run_auto_fix(ctx: JobContext) -> Outcome:
         if not fixes or before is None:
             raise _fail(ctx, ErrorCode.GENERATION_FAILED, NOT_FIXED)
         fixed = keep_locked(fixed, before, locked)
-    report = recheck(fixed, rules, for_rules(family[0]), rejections=rejections)
+    report = rules_report(fixed, family[0], rules, rejections=rejections)
     move = BLOCKED if report.blocking else NEEDS_REVIEW
     version_id = uuid.uuid4()
     paths = tuple(sorted({f.record.field for f in fixes}))

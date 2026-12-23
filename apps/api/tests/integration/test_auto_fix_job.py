@@ -153,6 +153,35 @@ async def test_a_title_refusal_makes_a_fix_version_only_another_person_approves(
     assert other.json()["items"][0]["http_status"] == 200, other.text
 
 
+async def test_the_recheck_reads_the_sellers_facts_not_the_stored_versions(
+    prev: PubWorld,
+) -> None:
+    """The seller removed a required fact after the base version was written: the version still
+    holds the old value, so a re-check of the version alone finds nothing missing."""
+    made, _limit = await _refused(prev)
+    (job,) = _jobs(prev, made.listing_id)
+    base = _content(prev, made.version_id)
+    assert base["attributes"]["fabric_type"]
+    prev.conn.execute(
+        "UPDATE products SET attributes = attributes - 'fabric_type' WHERE id = "
+        "(SELECT product_id FROM listings WHERE id = %s)",
+        [made.listing_id],
+    )
+    prev.fake.preview_errors = []
+    await run_job(job["id"])
+    row = prev.listing(made.listing_id)
+    assert row["current_version_id"] != made.version_id
+    assert row["status"] == "blocked"
+    found = prev.rows(
+        "SELECT field_path, error_code FROM listing_issues WHERE listing_id = %s "
+        "AND status = 'open' AND source = 'rules_engine'",
+        [made.listing_id],
+    )
+    assert found == [("attributes.fabric_type", "MISSING_ATTRIBUTE")]
+    # the overlay judges the fix, it does not rewrite it: only the title differs from the base
+    assert _content(prev, row["current_version_id"])["attributes"] == base["attributes"]
+
+
 async def test_a_refusal_the_trim_cannot_meet_opens_a_staff_review(prev: PubWorld) -> None:
     made, _limit = await _refused(prev, cut=10_000)  # a limit below zero: no fix
     assert _jobs(prev, made.listing_id) == []
