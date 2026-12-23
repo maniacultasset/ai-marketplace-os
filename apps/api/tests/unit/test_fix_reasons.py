@@ -249,6 +249,7 @@ def test_every_fixed_sentence_the_checks_store_is_known() -> None:
         health_fix_job.REPEATED,
         *fc.unavailable_rescore().reasons,
         fix_market.NO_DRY_RUN,
+        fix_market.NO_ACCOUNT,
         fix_market.COULD_NOT_RUN,
         adapter.NO_DRY_RUN,
         adapter.DRY_RUN_OFF,

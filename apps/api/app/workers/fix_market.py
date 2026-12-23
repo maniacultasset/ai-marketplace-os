@@ -23,7 +23,8 @@ an unsaved fix version:
    one marked `could_not_run` (an outage, a throttle) fails it with `COULD_NOT_RUN`, which ends
    the fix's rounds (`could_not_run`) instead of paying for another proposal;
 3. otherwise the version is `not_validated` ("not marketplace-validated"): the fix may go on,
-   labelled so.
+   labelled so. Its reason is `NO_ACCOUNT` when the marketplace has a dry run and only the
+   listing's seller account is missing (it is set at the first publish), else `NO_DRY_RUN`.
 
 Sends nothing that stores a listing (invariant 1): the previewer is pure and `validate()` is a
 dry run.
@@ -50,6 +51,7 @@ log = get_logger(__name__)
 
 __all__ = [
     "COULD_NOT_RUN",
+    "NO_ACCOUNT",
     "NO_DRY_RUN",
     "PRE_EXISTING",
     "could_not_run",
@@ -60,6 +62,7 @@ __all__ = [
 NO_DRY_RUN: Final = (
     "This marketplace has no validation dry run; the version is not marketplace-validated."
 )
+NO_ACCOUNT: Final = "This listing is not linked to a seller account yet."
 COULD_NOT_RUN: Final = "The marketplace check could not run."
 PRE_EXISTING: Final = "Already on the listing, not changed by this fix"
 MAX_REASONS: Final = 20
@@ -69,6 +72,17 @@ REASON_MAX: Final = 300
 def has_dry_run() -> bool:
     """Whether the adapter contract has `validate()` (it lands with lane `v2-w1-adapter`)."""
     return callable(getattr(MarketplaceAdapter, "validate", None))
+
+
+async def _not_asked(uow: TenantUnitOfWork, listing: Any) -> str:
+    """Why the marketplace's dry run was not asked (module docstring, step 3)."""
+    from app.adapters.capabilities import read_capabilities
+    from app.repositories.capabilities import CapabilityRepository
+
+    if not has_dry_run() or getattr(listing, "marketplace_account_id", None) is not None:
+        return NO_DRY_RUN
+    matrix = await read_capabilities(CapabilityRepository(uow.session), listing.marketplace)
+    return NO_ACCOUNT if matrix.usable("validate_dry_run") else NO_DRY_RUN
 
 
 def _check(outcome: Any, reasons: list[str]) -> FixCheck:
@@ -162,6 +176,7 @@ async def marketplace_validate(
             before = await adapter_check(uow, listing.id, version=base)
             dry = has_dry_run() and getattr(listing, "marketplace_account_id", None) is not None
             item = await _item(uow, listing.id, version) if dry else None
+            not_asked = NO_DRY_RUN if dry else await _not_asked(uow, listing)
     except Exception as exc:  # a read failed: nothing was checked
         log.info("health_fix.market_failed", listing_id=str(listing.id), error=type(exc).__name__)
         return _check("failed", [COULD_NOT_RUN])
@@ -176,7 +191,7 @@ async def marketplace_validate(
         notes = [f"{PRE_EXISTING}: {e.field}: {e.message}" for e in local.blocking]
         return _check("not_validated", notes)
     if item is None:
-        return _check("not_validated", [NO_DRY_RUN])
+        return _check("not_validated", [not_asked])
     try:
         return await _dry_run(tenant_id, listing, item)
     except Exception as exc:  # fail closed: an adapter that could not open or answer

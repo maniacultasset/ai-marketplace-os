@@ -446,6 +446,42 @@ async def test_no_dry_run_is_not_marketplace_validated(market: dict[str, Any]) -
     assert (check.outcome, check.reasons) == ("not_validated", [fix_market.NO_DRY_RUN])
 
 
+@pytest.mark.parametrize(
+    ("has_validate", "cell", "reason"),
+    [
+        (True, "api_validated", fix_market.NO_ACCOUNT),
+        (True, "unsupported", fix_market.NO_DRY_RUN),  # an account would not help
+        (True, None, fix_market.NO_DRY_RUN),
+        (False, "api_validated", fix_market.NO_DRY_RUN),
+    ],
+)
+async def test_a_listing_on_no_account_says_so_only_where_a_dry_run_exists(
+    market: dict[str, Any],
+    monkeypatch: pytest.MonkeyPatch,
+    has_validate: bool,
+    cell: str | None,
+    reason: str,
+) -> None:
+    import app.repositories.capabilities as capabilities
+    from mkos_schemas.marketplace_config import CapabilityRow
+
+    async def current(marketplace: str) -> dict[str, CapabilityRow]:
+        assert marketplace == "amazon"
+        if cell is None:
+            return {}
+        row = {"capability": "validate_dry_run", "access": "yes", "status": cell, "fields": []}
+        return {"validate_dry_run": CapabilityRow.model_validate(row)}
+
+    source = types.SimpleNamespace(current=current)
+    monkeypatch.setattr(capabilities, "CapabilityRepository", lambda _s: source)
+    market["dry"] = has_validate
+    listing = types.SimpleNamespace(
+        id=uuid.uuid4(), marketplace="amazon", marketplace_account_id=None
+    )
+    check = await fix_market.marketplace_validate(TENANT, listing, VERSION)
+    assert (check.outcome, check.reasons) == ("not_validated", [reason])
+
+
 def _adapter(monkeypatch: pytest.MonkeyPatch, result: Any) -> list[Any]:
     import app.repositories.capabilities as capabilities
     import app.services.remote_preview as remote_preview

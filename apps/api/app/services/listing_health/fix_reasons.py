@@ -88,6 +88,7 @@ _FIXED: Final[Mapping[str, str]] = {
         ),
         "Kuinn could not score the fixed listing.": None,
         "The marketplace check could not run.": None,
+        "This listing is not linked to a seller account yet.": None,
         "This marketplace has no validation dry run; the version is not marketplace-validated.": (
             _NOT_TESTED
         ),
