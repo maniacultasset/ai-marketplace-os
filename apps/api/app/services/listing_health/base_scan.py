@@ -45,7 +45,10 @@ async def base_truth(
 
     A fix's own after-scan (`fix_verify`) of a fix on an imported listing's scan carries no
     truth, as its base had none, while its draft now reads its product's. So a `fix_verify` scan
-    of a draft may also match without the truth, and the next fix is then judged without it too."""
+    of a draft may also match without the truth, and the next fix is then judged without it too.
+
+    A snapshot scan whose live read found no listing says so in C01, which its stored row does not
+    know: it may also match as `gone`, so a new scan is not asked for again and again."""
     if engine is None or scan.engine_version != engine:
         raise StaleScanError("engine_version")
     if scan.input_digest is None:
@@ -66,4 +69,11 @@ async def base_truth(
         bare = request.listing.model_copy(update={"facts": None, "brand_profile": None})
         if input_digest(request.model_copy(update={"listing": bare})) == stored:
             return NO_TRUTH
+    if scan.snapshot_id is not None:
+        again = await stored_scan_inputs(uow, scan, gone=True)
+        if again is not None and again.defs is not None:
+            findings = list(again.finding_set.findings)
+            told = request.model_copy(update={"deterministic_findings": findings})
+            if input_digest(told) == stored:
+                return SellerTruth(request.listing.facts, request.listing.brand_profile)
     raise StaleScanError("input_digest")

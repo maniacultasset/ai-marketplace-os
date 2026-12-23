@@ -208,9 +208,13 @@ def _capability_source(uow: TenantUnitOfWork) -> CapabilitySource:
     return CapabilityRepository(uow.session)
 
 
-async def snapshot_scan_inputs(uow: TenantUnitOfWork, snapshot_id: uuid.UUID) -> ScanInputs | None:
+async def snapshot_scan_inputs(
+    uow: TenantUnitOfWork, snapshot_id: uuid.UUID, *, gone: bool = False
+) -> ScanInputs | None:
     """Everything a scan of `snapshot_id` sends (module docstring), or None when this tenant has
-    no such row. With no category or no loaded definitions, `defs` is None and no finding is
+    no such row. `gone`: the live read before the scan answered not found, so C01 never reads the
+    stored row as live; the row keeps its own time, so a repeat of the scan is still the same
+    request. With no category or no loaded definitions, `defs` is None and no finding is
     computed (the scan fails `CATEGORY_NOT_MAPPED`)."""
     row = await uow.listing_snapshots.get(snapshot_id)
     if row is None:
@@ -255,6 +259,7 @@ async def snapshot_scan_inputs(uow: TenantUnitOfWork, snapshot_id: uuid.UUID) ->
         fetched_at=row.fetched_at,
         # Week 1 item 6 (DOC:120): C02 reads the normalised errors when the row has them
         normalised=normalised_issues(getattr(row, "normalised_errors", None)),
+        gone=gone,
     )
     check_ids = {c.check_id for c in defs.checks}
     # Week 1 item 6 (DOC:335): a capability the marketplace lacks makes its checks no_data
@@ -345,12 +350,14 @@ def evaluate_request(
     )
 
 
-async def stored_scan_inputs(uow: TenantUnitOfWork, scan: Any) -> ScanInputs | None:
+async def stored_scan_inputs(
+    uow: TenantUnitOfWork, scan: Any, *, gone: bool = False
+) -> ScanInputs | None:
     """What a scan of `scan`'s own target would send now: the snapshot its row names (the one it
-    scored, after any fresh read) or its draft version. None when the target is gone; raises as
+    scored, after any fresh read; `gone` as `snapshot_scan_inputs`) or its draft version. None when the target is gone; raises as
     `draft_scan_inputs` does."""
     if scan.snapshot_id is not None:
-        return await snapshot_scan_inputs(uow, scan.snapshot_id)
+        return await snapshot_scan_inputs(uow, scan.snapshot_id, gone=gone)
     if scan.listing_id is None or scan.listing_version_id is None:
         return None
     return await draft_scan_inputs(uow, scan.listing_id, scan.listing_version_id)

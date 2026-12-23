@@ -128,13 +128,15 @@ class NormalisedIssue:
 @dataclass(frozen=True, slots=True)
 class SnapshotSignals:
     """What the marketplace said about a stored snapshot (the row's own columns). `normalised`
-    is the row's `normalised_errors` read by `normalised_issues` (None: not recorded)."""
+    is the row's `normalised_errors` read by `normalised_issues` (None: not recorded). `gone`: the
+    scan's own live read just answered that the marketplace has no such listing."""
 
     statuses: tuple[str, ...]
     suppressed: bool
     issue_severities: tuple[str, ...]
     fetched_at: datetime
     normalised: tuple[NormalisedIssue, ...] | None = None
+    gone: bool = False
 
 
 def normalised_issues(value: object) -> tuple[NormalisedIssue, ...] | None:
@@ -340,6 +342,9 @@ def _status_finding(signals: SnapshotSignals) -> DeterministicFinding:
             if signals.suppressed
             else "The marketplace does not show this listing as buyable"
         )
+        score, status = FAIL_SCORE, "fail"
+    elif signals.gone:  # the row shows it was live, so this is no new listing still in process
+        text = "The marketplace no longer has this listing"
         score, status = FAIL_SCORE, "fail"
     else:
         text, score, status = "The listing is buyable on the marketplace", PASS_SCORE, "pass"

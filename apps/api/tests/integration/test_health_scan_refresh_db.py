@@ -50,6 +50,7 @@ class LiveReads:
     def __init__(self) -> None:
         self.title = "Cotton kurta, navy blue, straight fit"
         self.unavailable = False
+        self.gone = False
         self.statuses = ["BUYABLE", "DISCOVERABLE"]
         self.issues: list[dict[str, Any]] = []
         self.reads: list[str] = []
@@ -80,6 +81,8 @@ class LiveReads:
         self, seller_sku: str, *, listing_id: uuid.UUID | None = None
     ) -> SnapshotResult:
         self.reads.append(seller_sku)
+        if self.gone:
+            return SnapshotResult("not_found")
         if self.unavailable:
             return SnapshotResult("unavailable", error_code=ErrorCode.RATE_LIMITED)
         snapshot = normalise_item(self.body(seller_sku), marketplace_id=IN, secrets=())
@@ -260,6 +263,42 @@ async def test_a_failed_read_scans_the_stored_row(
         "none",
         "RATE_LIMITED",
     )
+
+
+async def test_a_listing_the_marketplace_no_longer_has_never_reads_as_live(
+    jobs_db: JobWorld, monkeypatch: pytest.MonkeyPatch, live: LiveReads
+) -> None:
+    """C01 fails on the stored row; the same answer again costs nothing; and a fix request still
+    finds the scan current, so it is not told to scan again for ever."""
+    from app.repositories.uow import tenant_uow
+    from app.services.listing_health.base_scan import base_truth
+    from app.workers import health_seam
+
+    switch(monkeypatch)
+    _listing, stored = _published_snapshot(jobs_db)
+    before, _ = await _scan_once(jobs_db, stored)
+    assert _checks(jobs_db, before)["C01"] == ("score", "pass")
+    live.gone = True
+    scan_id, (line,) = await _scan_once(jobs_db, stored)
+    assert (line["outcome"], line["write"]) == ("not_found", "none")
+    assert _checks(jobs_db, scan_id)["C01"] == ("score", "fail")
+    said = jobs_db.conn.execute(
+        "SELECT evidence->0->>'text' FROM health_check_results"
+        " WHERE scan_id = %s AND check_id = 'C01'",
+        [scan_id],
+    ).fetchone()
+    assert said == ("The marketplace no longer has this listing",)
+    again, _ = await _scan_once(jobs_db, stored)
+    assert _scan(jobs_db, again)[3] == scan_id  # copied from the last one: no second paid scan
+    tenant = jobs_db.tenant("acme")
+    async with tenant_uow(tenant) as uow:
+        scan = await uow.health_scans.get(scan_id)
+        await base_truth(
+            uow, scan, health_seam.engine_version(), request_id="req-gone", tenant_id=tenant
+        )
+    live.gone = False  # it is back
+    back, _ = await _scan_once(jobs_db, stored)
+    assert _checks(jobs_db, back)["C01"] == ("score", "pass")
 
 
 async def test_a_listing_not_published_is_not_read(

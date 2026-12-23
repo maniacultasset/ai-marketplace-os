@@ -15,7 +15,7 @@
      Kuinn listing (no `fix_id`) reads the live listing through `read_snapshot` outside any
      transaction, records it (origin `scan_refresh`, the D5 write rule) and scans the row with
      the newest observation (`scan_refresh` module docstring); a failed read keeps the stored row (one
-     `health_scan.snapshot_read` line). So the finished scan may name a newer snapshot than
+     `health_scan.snapshot_read` line), and one that found no listing is told to step 3 (C01). So the finished scan may name a newer snapshot than
      the one its request named, and a second request for that newer snapshot made while this
      scan runs is not matched to it and may start its own scan. Off with
      `health_scan_fresh_read_enabled`;
@@ -357,8 +357,10 @@ async def _run_health_scan(ctx: JobContext) -> Outcome:
             or not settings.health_scan_fresh_read_enabled
             else await plan_refresh(uow, snapshot, reason=reason)
         )
+    gone = False
     if plan is not None:  # the read runs outside any transaction, then writes in its own
         refreshed = await refresh_snapshot(ctx.tenant_id, scan_id, plan)
+        gone = refreshed.outcome == "not_found"
         if refreshed.snapshot_id != snapshot:
             snapshot = refreshed.snapshot_id
             target = dataclasses.replace(target, snapshot_id=snapshot)
@@ -369,7 +371,7 @@ async def _run_health_scan(ctx: JobContext) -> Outcome:
         # 3. the target
         inputs: ScanInputs | None
         if snapshot is not None:
-            inputs = await snapshot_scan_inputs(uow, snapshot)
+            inputs = await snapshot_scan_inputs(uow, snapshot, gone=gone)
         elif listing_id is not None and version is not None:
             try:
                 inputs = await draft_scan_inputs(uow, listing_id, version)
