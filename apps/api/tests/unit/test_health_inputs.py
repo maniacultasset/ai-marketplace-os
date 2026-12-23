@@ -11,6 +11,7 @@ import uuid
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from decimal import Decimal
+from types import SimpleNamespace
 from typing import Any
 
 from app.adapters.amazon.mapping import reverse_index
@@ -53,7 +54,9 @@ class _Listings:
         self.category = category
 
     async def get(self, listing_id: uuid.UUID) -> Any:
-        return type("L", (), {"id": listing_id, "category": self.category, "product_id": None})()
+        return SimpleNamespace(
+            id=listing_id, category=self.category, product_id=None, marketplace_state="live"
+        )
 
 
 class _Templates:

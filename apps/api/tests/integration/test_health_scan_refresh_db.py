@@ -9,7 +9,8 @@ through the real normaliser (`normalise_item`), so the row written is the one a 
 2. the same live listing again within the window: no new row; the scan names the stored row and
    copies the first scan at no cost (the job's digest reuse); the line says `skipped`, content unchanged;
 3. a read that fails (`unavailable`): no new row, the scan evaluates the stored row;
-4. a listing that is not published keeps today's path: no read at all;
+4. a listing that is not published keeps today's path: no read at all, and one the status sync
+   found removed never reads as live;
 5. a fix's verify reason never reads;
 6. another tenant's scan job naming this tenant's snapshot reads nothing and writes nothing;
 7. an unchanged listing whose newest row is over 24 h old: the scan evaluates the fresh row, so a
@@ -299,6 +300,41 @@ async def test_a_listing_the_marketplace_no_longer_has_never_reads_as_live(
     live.gone = False  # it is back
     back, _ = await _scan_once(jobs_db, stored)
     assert _checks(jobs_db, back)["C01"] == ("score", "pass")
+
+
+async def test_a_listing_the_sync_found_removed_still_never_reads_as_live(
+    jobs_db: JobWorld, monkeypatch: pytest.MonkeyPatch, live: LiveReads
+) -> None:
+    """The status sync marked it removed and blocked it, so a scan makes no live read: C01 fails
+    on the stored row all the same. The scan from before is no base for a fix any more; the new
+    one is."""
+    from app.repositories.uow import tenant_uow
+    from app.services.listing_health.base_scan import StaleScanError, base_truth
+    from app.workers import health_seam
+
+    switch(monkeypatch)
+    listing, stored = _published_snapshot(jobs_db)
+    before, _ = await _scan_once(jobs_db, stored)
+    scanned = _scan(jobs_db, before)[1]
+    assert _checks(jobs_db, before)["C01"] == ("score", "pass")
+    with jobs_db.conn.transaction():  # as `status_sync.sync_decision` settles a removed listing
+        jobs_db.conn.execute("SET LOCAL session_replication_role = replica")
+        jobs_db.conn.execute(
+            "UPDATE listings SET status = 'blocked', status_reason = 'marketplace_action_required',"
+            " marketplace_state = 'removed', marketplace_state_changed_at = now() WHERE id = %s",
+            [listing],
+        )
+    live.reads.clear()
+    scan_id, lines = await _scan_once(jobs_db, scanned)
+    assert live.reads == [] and lines == []
+    assert _checks(jobs_db, scan_id)["C01"] == ("score", "fail")
+    tenant, engine = jobs_db.tenant("acme"), health_seam.engine_version()
+    async with tenant_uow(tenant) as uow:
+        scan = await uow.health_scans.get(scan_id)
+        await base_truth(uow, scan, engine, request_id="req-removed", tenant_id=tenant)
+        old = await uow.health_scans.get(before)
+        with pytest.raises(StaleScanError):
+            await base_truth(uow, old, engine, request_id="req-old", tenant_id=tenant)
 
 
 async def test_a_listing_not_published_is_not_read(

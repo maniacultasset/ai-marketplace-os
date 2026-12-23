@@ -129,7 +129,8 @@ class NormalisedIssue:
 class SnapshotSignals:
     """What the marketplace said about a stored snapshot (the row's own columns). `normalised`
     is the row's `normalised_errors` read by `normalised_issues` (None: not recorded). `gone`: the
-    scan's own live read just answered that the marketplace has no such listing."""
+    scan's own live read, or the status sync after this row was read, found that the marketplace
+    has no such listing."""
 
     statuses: tuple[str, ...]
     suppressed: bool

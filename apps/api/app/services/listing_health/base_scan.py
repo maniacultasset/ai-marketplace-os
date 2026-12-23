@@ -48,7 +48,9 @@ async def base_truth(
     of a draft may also match without the truth, and the next fix is then judged without it too.
 
     A snapshot scan whose live read found no listing says so in C01, which its stored row does not
-    know: it may also match as `gone`, so a new scan is not asked for again and again."""
+    know: it may also match as `gone`, so a new scan is not asked for again and again. A scan that
+    read the listing as live before the status sync marked it removed no longer holds: a new scan
+    says it is gone, and that one holds."""
     if engine is None or scan.engine_version != engine:
         raise StaleScanError("engine_version")
     if scan.input_digest is None:

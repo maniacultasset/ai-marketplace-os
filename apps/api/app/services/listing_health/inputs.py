@@ -99,6 +99,7 @@ log = get_logger(__name__)
 
 # the placeholder product of the rules view: never stored, never sent
 VIEW_PRODUCT_ID: Final = uuid.UUID(int=0)
+REMOVED: Final = "removed"  # the `listings.marketplace_state` the status sync sets
 
 
 class UnreadableDraftError(Exception):
@@ -124,7 +125,7 @@ async def health_inputs(
     row = await uow.listing_snapshots.get(snapshot_id)
     if row is None:
         return None
-    listing, ref, _, _ = await _built(uow, row)
+    listing, ref, *_ = await _built(uow, row)
     return listing, ref
 
 
@@ -141,9 +142,20 @@ async def snapshot_category(uow: TenantUnitOfWork, row: Any) -> str | None:
     return None
 
 
+def _removed(kuinn: Any | None, row: Any) -> bool:
+    """The status sync found the listing gone after this row was read: the row's own statuses are
+    from before that. A row read later is a newer word (the listing is back), so it stands."""
+    if kuinn is None or kuinn.marketplace_state != REMOVED:
+        return False
+    since = kuinn.marketplace_state_changed_at
+    return since is None or bool(row.fetched_at <= since)
+
+
 async def _built(
     uow: TenantUnitOfWork, row: Any
-) -> tuple[HealthListing, HealthListingRef, str | None, Mapping[str, tuple[str, ...]]]:
+) -> tuple[HealthListing, HealthListingRef, str | None, Mapping[str, tuple[str, ...]], bool]:
+    """The built listing, its ref, category and attribute index, and whether the marketplace
+    removed it since the row was read (`_removed`)."""
     # `snapshot_category`'s rule, with the Kuinn listing read once for its category and product
     kuinn = None if row.listing_id is None else await uow.listings.get(row.listing_id)
     if row.listing_id is None:
@@ -169,7 +181,7 @@ async def _built(
         pack_version=packs.pack_version(category, datetime.now(UTC)),
     )
     truth = await load_seller_truth(uow, None if kuinn is None else kuinn.product_id)
-    return with_seller_truth(health, truth), ref, category, index
+    return with_seller_truth(health, truth), ref, category, index, _removed(kuinn, row)
 
 
 def rules_view(
@@ -213,13 +225,14 @@ async def snapshot_scan_inputs(
 ) -> ScanInputs | None:
     """Everything a scan of `snapshot_id` sends (module docstring), or None when this tenant has
     no such row. `gone`: the live read before the scan answered not found, so C01 never reads the
-    stored row as live; the row keeps its own time, so a repeat of the scan is still the same
-    request. With no category or no loaded definitions, `defs` is None and no finding is
+    stored row as live. A listing the status sync marked `removed` after the row was read is gone
+    too: it is no longer published, so no scan reads it live again. The row keeps its own time,
+    so a repeat of the scan is still the same request. With no category or no loaded definitions, `defs` is None and no finding is
     computed (the scan fails `CATEGORY_NOT_MAPPED`)."""
     row = await uow.listing_snapshots.get(snapshot_id)
     if row is None:
         return None
-    listing, ref, category, index = await _built(uow, row)
+    listing, ref, category, index, removed = await _built(uow, row)
     defs = (
         None if category is None else await uow.evaluation_defs.current(row.marketplace, category)
     )
@@ -259,7 +272,7 @@ async def snapshot_scan_inputs(
         fetched_at=row.fetched_at,
         # Week 1 item 6 (DOC:120): C02 reads the normalised errors when the row has them
         normalised=normalised_issues(getattr(row, "normalised_errors", None)),
-        gone=gone,
+        gone=gone or removed,
     )
     check_ids = {c.check_id for c in defs.checks}
     # Week 1 item 6 (DOC:335): a capability the marketplace lacks makes its checks no_data
@@ -354,8 +367,8 @@ async def stored_scan_inputs(
     uow: TenantUnitOfWork, scan: Any, *, gone: bool = False
 ) -> ScanInputs | None:
     """What a scan of `scan`'s own target would send now: the snapshot its row names (the one it
-    scored, after any fresh read; `gone` as `snapshot_scan_inputs`) or its draft version. None when the target is gone; raises as
-    `draft_scan_inputs` does."""
+    scored, after any fresh read; `gone` as `snapshot_scan_inputs`) or its draft version. None
+    when the target is gone; raises as `draft_scan_inputs` does."""
     if scan.snapshot_id is not None:
         return await snapshot_scan_inputs(uow, scan.snapshot_id, gone=gone)
     if scan.listing_id is None or scan.listing_version_id is None:

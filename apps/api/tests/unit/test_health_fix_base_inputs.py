@@ -111,6 +111,7 @@ class World:
             approved_version_id=None,
             paused_at=None,
             archived_at=None,
+            marketplace_state="live",
             locked_paths=[],
         )
         self.job_id, self.fix_id = uuid.uuid4(), uuid.uuid4()
