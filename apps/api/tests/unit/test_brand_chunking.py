@@ -235,7 +235,9 @@ def test_chunk_document_worst_case_10mib_bounded(case: str) -> None:
         timings.append(_best_of(functools.partial(_chunk_bounded, text)))
     small, large = timings
     assert large <= budget(5.0), (case, large)  # machine-scaled (tests/timing.py)
-    assert large <= 15 * max(small, 0.01), (case, small, large)
+    # 10x the text: linear is about 10x, quadratic 100x. 30 tells them apart on a shared runner too
+    # (CI, 23 Dec: 16.1x on a slow one).
+    assert large <= 30 * max(small, 0.01), (case, small, large)
 
 
 def test_chunk_document_mostly_repeats_refused() -> None:

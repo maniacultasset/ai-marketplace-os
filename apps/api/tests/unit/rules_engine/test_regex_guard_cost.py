@@ -40,7 +40,7 @@ def _cjk_optional_term(i: int, atoms: int) -> str:
 @pytest.mark.parametrize("depth", [18, 22])
 def test_guard_linear_on_nested_optional_groups(depth: int, group: str) -> None:
     # tester and code review: 2.3 s at depth 18, 36 s at depth 22 before the fix
-    assert _elapsed_compile(_nested_optional(depth, group)) < 0.05
+    assert _elapsed_compile(_nested_optional(depth, group)) < budget(0.05)
 
 
 @pytest.mark.parametrize(
@@ -50,7 +50,7 @@ def test_guard_linear_on_nested_optional_groups(depth: int, group: str) -> None:
 def test_guard_deep_nested_optional_under_50ms(depth: int, group: str) -> None:
     regex = _nested_optional(depth, group)
     assert len(regex) <= 256
-    assert _elapsed_compile(regex) < 0.05
+    assert _elapsed_compile(regex) < budget(0.05)
     compile_rule_regex(regex, ignore_case=False)  # still accepted: nothing overlaps
 
 
@@ -77,7 +77,11 @@ def test_regex_banned_terms_guard_cost_bounded() -> None:
 
 def test_wide_open_set_refused_fast_and_refusal_memoised() -> None:
     term = _cjk_optional_term(7, 128)  # 128 open atoms, above the cap: fail closed
-    assert _elapsed_compile(term) < 0.05  # 0.109 s per term before the fix
+    # 0.109 s per term before the fix. The best of three distinct terms (a refusal is memoised, so
+    # each is timed once), against a limit scaled to this machine and to the coverage tracer: 0.05 s
+    # flat failed on slow runners with nothing wrong (23 Dec: 0.054 s and 0.057 s).
+    fresh = [term, _cjk_optional_term(8, 128), _cjk_optional_term(9, 128)]
+    assert min(_elapsed_compile(t) for t in fresh) < budget(0.05)
     with pytest.raises(UnsafeRuleRegexError, match="too complex"):
         compiled_rule_regex(term, ignore_case=False)
     start = time.perf_counter()

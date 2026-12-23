@@ -13,7 +13,8 @@ name rides on its `brand`.
   detail is sent.
 - `color` and `size` of a variant live on its variant row, not in its attributes, so they are added
   too (`_variant_values`): a variant's own colour and size, or for a style the lists its available
-  variants are sold in. Only an import or the size form writes them, so they are the seller's.
+  variants are sold in. Only an import or the size form writes them, so they are the seller's. A
+  value the seller gave on the product itself is kept.
 - `brand_profile`: only `brand_voice`, cleaned as a generation cleans it.
 - `brand`: the name the product is listed under (`ProductFacts.identity.brand_name`), on a Kuinn
   draft only. A snapshot keeps the brand the marketplace shows.
@@ -57,6 +58,8 @@ log = get_logger(__name__)
 
 # far above a real product's facts (a few KiB), far below the 1 MiB listing cap
 FACTS_BUDGET: Final = 64 * 1024
+# no value at all: a product edit can store an empty text
+_BLANK: Final[tuple[Any, ...]] = (None, "", [], {})
 
 
 @dataclass(frozen=True, slots=True)
@@ -80,9 +83,9 @@ def _sold(ordered: list[str], keys: set[str | None]) -> list[str]:
 
 
 def _variant_values(facts: ProductFacts, held: Mapping[str, Any]) -> dict[str, Any]:
-    """The colour and size the variant rows hold (module docstring). They replace a value of `held`
-    (the attributes sent) only where it is not this product's own: a colour a variant inherits from
-    its style, or one the style of a family split by colour holds."""
+    """The colour and size the variant rows hold (module docstring). They never replace the
+    product's own value in `held` (the attributes sent): a style whose seller says "Multicolor"
+    keeps it. Only a value a variant inherits from its style gives way to the variant's own."""
     if facts.level == "variant":
         own = {"color": facts.colour_key, "size": facts.size_key}
         return {
@@ -98,7 +101,9 @@ def _variant_values(facts: ProductFacts, held: Mapping[str, Any]) -> dict[str, A
         "color": _sold(family.colours, {cell.colour_key for cell in family.cells}),
         "size": _sold(family.size_run, {cell.size_key for cell in family.cells}),
     }
-    return {key: values for key, values in sold.items() if key in axes and values}
+    return {
+        key: values for key, values in sold.items() if key in axes and values and key not in held
+    }
 
 
 def brand_name_of(facts: ProductFacts | None) -> str | None:
@@ -114,7 +119,7 @@ def _facts(facts: ProductFacts | None) -> dict[str, Any] | None:
     values: dict[str, Any] = {
         key: value
         for key, value in for_rules(facts)["attributes"].items()
-        if not _unconfirmed_marketplace(facts.attributes.get(key))
+        if value not in _BLANK and not _unconfirmed_marketplace(facts.attributes.get(key))
     }
     values |= _variant_values(facts, values)
     for key, column in (
@@ -129,7 +134,7 @@ def _facts(facts: ProductFacts | None) -> dict[str, Any] | None:
         if not KEY_RE.fullmatch(key):
             continue
         value = json_value(raw)
-        if value is None or value in ("", [], {}) or find_seam_secret_key({key: value}):
+        if value in _BLANK or find_seam_secret_key({key: value}):
             continue
         size = len(json.dumps({key: value}, ensure_ascii=False).encode("utf-8"))
         if size > room:
