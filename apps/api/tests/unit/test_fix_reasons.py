@@ -134,6 +134,16 @@ def test_a_marketplace_message_keeps_its_plain_part(reason: str, worded: str) ->
     assert say(raw_check("marketplace", reason)) == [worded]
 
 
+def test_a_long_message_is_cut_with_a_mark() -> None:
+    [said] = say(raw_check("marketplace", "Too long " * 60))
+    assert len(said) == 300 and said.endswith("…")
+
+
+def test_an_unmeasured_check_with_no_name_reads_generally() -> None:
+    reason = f"{KEY}: Z09 could not be measured again, so the fix is not verified."
+    assert say(raw_check("rescore", reason)) == [_GENERAL["rescore"]]
+
+
 def test_a_problem_the_listing_already_had_says_so() -> None:
     reason = f"{fix_market.PRE_EXISTING}: variants[SKU-1].facts.identifier: No barcode."
     assert say(raw_check("marketplace", reason, outcome="not_validated")) == [
@@ -202,6 +212,8 @@ def test_every_seeded_check_has_a_name() -> None:
         ("attributes.fit_type", "Fit type"),
         ("images[0]", "Image 1"),
         ("facts.brand_name", "Brand name"),
+        ("brand.voice", "Voice"),
+        ("attributes", "Product attributes"),
         ("variants[SKU-1]", "Product variants"),
         ("listing", "This listing"),
         ("request", None),
