@@ -42,6 +42,7 @@ from sqlalchemy.dialects.postgresql import insert as pg_insert
 from app.db.guard import TENANT_INFO_KEY, CrossTenantQueryError
 from app.db.models.catalog import Product
 from app.db.models.catalog_assets import BatchItem
+from app.db.models.listings import Listing
 from app.db.models.ops import JobRun
 from app.db.models.runs import AgentRun
 from app.repositories.base import TenantScopedRepository
@@ -369,6 +370,27 @@ class BatchItemRepository(TenantScopedRepository[BatchItem]):
             if state == "queued":
                 waiting = int(retries)
         return ItemCounts(by_state=by_state, cost_usd=cost, retry_waiting=waiting)
+
+    async def drafted_blocked(self, batch_id: UUID) -> int:
+        """The batch's `drafted` rows whose listing is `blocked` now (archived ones left out: they
+        wait for nobody)."""
+        stmt = self._scoped_read(
+            select(func.count())
+            .select_from(BatchItem)
+            .join(
+                Listing,
+                (Listing.id == BatchItem.listing_id) & (Listing.tenant_id == BatchItem.tenant_id),
+            )
+            .where(
+                self._criterion_for(BatchItem),
+                self._criterion_for(Listing),
+                BatchItem.batch_id == batch_id,
+                BatchItem.state == "drafted",
+                Listing.status == "blocked",
+                Listing.archived_at.is_(None),
+            )
+        )
+        return int((await self.db.execute(stmt)).scalar_one())
 
     async def position_of(self, batch_id: UUID, item_id: UUID) -> int | None:
         """The position of one row of the batch (a failed-rows page's cursor), or None."""

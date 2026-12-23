@@ -15187,10 +15187,11 @@ Every error status above answers with the [error envelope](#the-error-envelope).
 | `driver.stopped_reason` | string (enum) or null | no |  | one of: `budget`, `ai_paused` |
 | `import_id` | string (uuid) or null | no |  |  |
 | `item_count` | integer | yes |  | min 1; max 20000 |
-| `items` | BatchItemsOut or null | no | A bulk draft run's rows (runs accepted since Week 1 v1.1; null for an older batch). `counts` holds every row state: `queued` (not sent yet, or waiting for its retry), `drafting`, `drafted`, `failed` and `skipped` (an archived style, a listing that needs no draft, and so on: the driver's `skipped` says why). `needs_attention` is the failed rows, the ones `failed_items_url` lists. `outcome` is the run's status, read from its rows (the driver job tracks sending only): `running`, `stopped` (rows the daily budget or the AI pause left unsent, in `counts.queued`; retry sends them), `succeeded`, `partial` (some rows failed) or `failed` (every row failed). `cost_usd` is the AI cost of every try of every row (from `agent_runs`), `cost_usd_per_drafted` that cost over the drafted rows (null with none). |  |
+| `items` | BatchItemsOut or null | no | A bulk draft run's rows (runs accepted since Week 1 v1.1; null for an older batch). `counts` holds every row state: `queued` (not sent yet, or waiting for its retry), `drafting`, `drafted`, `failed` and `skipped` (an archived style, a listing that needs no draft, and so on: the driver's `skipped` says why). `needs_attention` is the failed rows, the ones `failed_items_url` lists. `drafted_blocked` is how many of the `drafted` rows have a listing that is blocked right now, so a person must act on it before it can be approved; `drafted` still counts them. `outcome` is the run's status, read from its rows (the driver job tracks sending only): `running`, `stopped` (rows the daily budget or the AI pause left unsent, in `counts.queued`; retry sends them), `succeeded`, `partial` (some rows failed) or `failed` (every row failed). `cost_usd` is the AI cost of every try of every row (from `agent_runs`), `cost_usd_per_drafted` that cost over the drafted rows (null with none). |  |
 | `items.cost_usd` | number or string | yes |  |  |
 | `items.cost_usd_per_drafted` | number or string or null | no |  |  |
 | `items.counts` | map of string to integer | yes |  |  |
+| `items.drafted_blocked` | integer | no |  | min 0; default `0` |
 | `items.failed_items_csv_url` | string | yes |  | min length 1 |
 | `items.failed_items_url` | string | yes |  | min length 1 |
 | `items.needs_attention` | integer | yes |  | min 0 |
@@ -15235,6 +15236,7 @@ Every error status above answers with the [error envelope](#the-error-envelope).
       "queued": 0,
       "skipped": 3
     },
+    "drafted_blocked": 33,
     "failed_items_csv_url": "/api/v1/batches/0b1c2d3e-0000-4000-8000-0000000000b1/failed-items.csv",
     "failed_items_url": "/api/v1/batches/0b1c2d3e-0000-4000-8000-0000000000b1/failed-items",
     "needs_attention": 20,
@@ -18185,7 +18187,7 @@ Every error status above answers with the [error envelope](#the-error-envelope).
 
 **One fix and its before, after and verify scores.**
 
-One fix: its state (`proposed`, `approved`, `rejected`, `published`, `verified_live` or `verify_failed`), its versions, and its before, after and verify scores (v2-5).
+One fix: its state (`proposed`, `approved`, `rejected`, `published`, `verified_live` or `verify_failed`), its versions, its before, after and verify scores (v2-5), and the old and new text of each changed field (`changes`).
 
 | | |
 |---|---|
@@ -18193,7 +18195,7 @@ One fix: its state (`proposed`, `approved`, `rejected`, `published`, `verified_l
 | Auth | Bearer access token |
 | Permission (roles that hold it) | `tenant:read`: owner, admin, operator, reviewer |
 | Idempotent | yes (read-only) |
-| Success | 200 `HealthFixOut` |
+| Success | 200 `HealthFixDetailOut` |
 
 #### Parameters
 
@@ -18216,7 +18218,7 @@ curl -X GET "http://localhost:8000/api/v1/listing-health/fixes/<fix_id>" \
 
 | Status | Meaning | Body | Headers | Error codes |
 |---|---|---|---|---|
-| 200 | Success. | `HealthFixOut` |  |  |
+| 200 | Success. | `HealthFixDetailOut` |  |  |
 | 400 | The request could not be parsed. | `ErrorEnvelope` |  | `VALIDATION_FAILED` |
 | 401 | Authentication required. | `ErrorEnvelope` |  | `UNAUTHENTICATED` |
 | 404 | Not found. | `ErrorEnvelope` |  | `NOT_FOUND` |
@@ -18240,6 +18242,10 @@ Every error status above answers with the [error envelope](#the-error-envelope).
 | `before_score` | number or string or null | no |  |  |
 | `before_version_id` | string (uuid) | yes |  |  |
 | `changed_paths` | array of string | no |  |  |
+| `changes` | array of HealthFixChangeOut | no | The changed fields' text in the version the fix started from and in the version it wrote, also after the listing moved on. Empty while the fix has no version. |  |
+| `changes[].after` | string or null | no |  |  |
+| `changes[].before` | string or null | no |  |  |
+| `changes[].path` | string | yes |  |  |
 | `id` | string (uuid) | yes |  |  |
 | `job_id` | string (uuid) or null | no |  |  |
 | `listing_id` | string (uuid) | yes |  |  |
@@ -18255,17 +18261,25 @@ Every error status above answers with the [error envelope](#the-error-envelope).
 
 ```json
 {
+  "after_version_id": "0b1c2d3e-0000-4000-8000-000000001806",
   "before_scan_id": "0b1c2d3e-0000-4000-8000-000000001801",
   "before_score": "78.8",
   "before_version_id": "0b1c2d3e-0000-4000-8000-000000000202",
   "changed_paths": [
     "content.title"
   ],
+  "changes": [
+    {
+      "after": "Women's Straight Fit Cotton Kurta",
+      "before": "Women's Cotton Kurta",
+      "path": "content.title"
+    }
+  ],
   "id": "0b1c2d3e-0000-4000-8000-000000001802",
   "job_id": "0b1c2d3e-0000-4000-8000-000000000301",
   "listing_id": "0b1c2d3e-0000-4000-8000-000000000201",
   "proposed_at": "2026-10-05T09:30:00Z",
-  "state": "proposed"
+  "state": "validated"
 }
 ```
 
@@ -18328,7 +18342,7 @@ Every error status above answers with the [error envelope](#the-error-envelope).
 | `events[].checks` | array of HealthFixCheckOut | no |  |  |
 | `events[].checks[].check` | string (enum) | yes |  | one of: `deterministic`, `marketplace`, `rescore`, `regression` |
 | `events[].checks[].outcome` | string (enum) | yes |  | one of: `passed`, `failed`, `not_validated`, `unavailable`, `not_run` |
-| `events[].checks[].reasons` | array of string | no |  |  |
+| `events[].checks[].reasons` | array of string | no | Why, as plain sentences to show to the seller. |  |
 | `events[].cost_usd` | number or string | no |  | default `"0"` |
 | `events[].created_at` | string (date-time) | yes |  |  |
 | `events[].fix_id` | string (uuid) | yes |  |  |
@@ -18407,14 +18421,14 @@ Every error status above answers with the [error envelope](#the-error-envelope).
           "check": "marketplace",
           "outcome": "not_validated",
           "reasons": [
-            "This marketplace has no validation dry run; the version is not marketplace-validated."
+            "The marketplace did not test this fix."
           ]
         },
         {
           "check": "rescore",
           "outcome": "failed",
           "reasons": [
-            "t03:title_missing_fit: the fix did not resolve or improve the issue."
+            "The fix did not solve this: Include the straight fit in the title."
           ]
         },
         {
@@ -18502,7 +18516,7 @@ Every error status above answers with the [error envelope](#the-error-envelope).
 | `events[].checks` | array of HealthFixCheckOut | no |  |  |
 | `events[].checks[].check` | string (enum) | yes |  | one of: `deterministic`, `marketplace`, `rescore`, `regression` |
 | `events[].checks[].outcome` | string (enum) | yes |  | one of: `passed`, `failed`, `not_validated`, `unavailable`, `not_run` |
-| `events[].checks[].reasons` | array of string | no |  |  |
+| `events[].checks[].reasons` | array of string | no | Why, as plain sentences to show to the seller. |  |
 | `events[].cost_usd` | number or string | no |  | default `"0"` |
 | `events[].created_at` | string (date-time) | yes |  |  |
 | `events[].fix_id` | string (uuid) | yes |  |  |
@@ -18581,14 +18595,14 @@ Every error status above answers with the [error envelope](#the-error-envelope).
           "check": "marketplace",
           "outcome": "not_validated",
           "reasons": [
-            "This marketplace has no validation dry run; the version is not marketplace-validated."
+            "The marketplace did not test this fix."
           ]
         },
         {
           "check": "rescore",
           "outcome": "failed",
           "reasons": [
-            "t03:title_missing_fit: the fix did not resolve or improve the issue."
+            "The fix did not solve this: Include the straight fit in the title."
           ]
         },
         {

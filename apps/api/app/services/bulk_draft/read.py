@@ -9,7 +9,9 @@ reads; `driver` is None for a batch without one.
 Week 1 item 5 (DOC:302-305): `items` is the run's per-row state from `batch_items` (counts by
 state, the outcome `rows.outcome` reads from them, the summed cost and the cost per drafted
 row), None for a batch with no rows (made before per-row state: its job counts stand alone).
-`items.outcome` is the run's status; the driver job tracks sending only. The read writes one
+`items.outcome` is the run's status; the driver job tracks sending only. `items.drafted_blocked`
+counts the drafted rows whose listing is blocked at the time of the read (a generation that ends
+`blocked` still saved a draft, so its row is `drafted`). The read writes one
 thing: when rows are `drafting` while nothing of the batch is live (no driver, no generation
 queued, waiting or running), those rows' hooks did not settle them (a failed hook, an older
 image), so it settles them from `job_runs` first (`ledger.reconcile`, one capped pass in its own
@@ -99,9 +101,10 @@ def driver_view(job: Any) -> dict[str, Any]:
 
 
 def items_view(
-    batch_id: uuid.UUID, counts: ItemCounts, *, driver_live: bool
+    batch_id: uuid.UUID, counts: ItemCounts, *, driver_live: bool, drafted_blocked: int = 0
 ) -> dict[str, Any] | None:
-    """The run's per-row summary, or None for a batch with no rows."""
+    """The run's per-row summary, or None for a batch with no rows. `drafted_blocked`: the
+    drafted rows whose listing is blocked now."""
     if counts.total == 0:
         return None
     drafted = counts.by_state.get("drafted", 0)
@@ -114,6 +117,7 @@ def items_view(
     return {
         "counts": {state: counts.by_state.get(state, 0) for state in rows.ROW_STATES},
         "needs_attention": counts.by_state.get("failed", 0),
+        "drafted_blocked": drafted_blocked,
         "outcome": rows.outcome(
             counts.by_state, driver_live=driver_live, retry_pending=counts.retry_pending
         ),
@@ -161,9 +165,12 @@ async def _read_batch(principal: Principal, batch_id: uuid.UUID) -> tuple[dict[s
         counts = await uow.job_runs.batch_state_counts(batch_id)
         job = await uow.job_runs.latest_for_entity(DRAFT_ENTITY, batch_id)
         driver = None if job is None else driver_view(job)
-        item_counts = await BatchItemRepository(uow.session, principal.tenant_id).counts(batch_id)
+        rows_repo = BatchItemRepository(uow.session, principal.tenant_id)
+        item_counts = await rows_repo.counts(batch_id)
+        drafted = item_counts.by_state.get("drafted", 0)
+        blocked = await rows_repo.drafted_blocked(batch_id) if drafted else 0
         driver_live = job is not None and job.status in LIVE_DRIVER
-        items = items_view(batch_id, item_counts, driver_live=driver_live)
+        items = items_view(batch_id, item_counts, driver_live=driver_live, drafted_blocked=blocked)
     stale = stale_rows(item_counts, counts, driver_live)
     return {
         "batch_id": batch.id,

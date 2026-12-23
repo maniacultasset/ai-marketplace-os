@@ -24,7 +24,7 @@ import pytest
 
 from . import factories as f
 from .auth_support import PREFIX
-from .bulk_draft_support import draft_on, switch
+from .bulk_draft_support import draft_on, forced, switch
 from .conftest import LOCAL_HOSTS
 from .imports_support import headers, imports_db
 from .jobs_support import JobWorld, bad_token, count, insert_job
@@ -130,6 +130,38 @@ async def test_batches_get_reads_the_rows_outcome_and_cost(
     assert (items["outcome"], items["needs_attention"]) == ("partial", 2)
     assert items["cost_usd"] == "0.013200" and items["cost_usd_per_drafted"] == "0.013200"
     assert items["failed_items_url"] == f"/api/v1/batches/{batch_id}/failed-items"
+
+
+async def test_batches_get_counts_the_drafted_rows_blocked_now(
+    imports_db: JobWorld, api: httpx.AsyncClient, draft_on: None
+) -> None:
+    """A generation that ends `blocked` still drafted its row. The count reads the listing as it
+    is now, leaves out an archived one, and a failed row with a blocked listing is not drafted."""
+    conn, tenant = imports_db.conn, imports_db.tenant("acme")
+    batch_id = run_with_rows(imports_db, failed=0, drafted=1)
+    blocked = {"status": "blocked", "status_reason": "validation_errors"}
+    made: list[uuid.UUID] = []
+    cases: list[tuple[str, dict[str, Any]]] = [
+        ("drafted", blocked), ("drafted", blocked), ("drafted", {"status": "needs_review"}),
+        ("drafted", {**blocked, "archived_at": T}), ("failed", blocked),
+    ]  # fmt: skip
+    for position, (state, columns) in enumerate(cases, start=1):
+        product = f.product(conn, tenant)
+        made.append(f.listing(conn, tenant, product, **columns))
+        error = {"error_code": "GENERATION_FAILED", "retryable": False} if state == "failed" else {}
+        f.batch_item(
+            conn, tenant, batch_id, product, position=position, state=state, attempts=1,
+            listing_id=made[-1], finished_at=T, **error,
+        )  # fmt: skip
+    response = await api.get(base(batch_id), headers=read_headers(imports_db))
+    assert response.status_code == 200, response.text
+    items = response.json()["items"]
+    assert (items["drafted_blocked"], items["counts"]["drafted"]) == (2, 5)
+    assert items["needs_attention"] == 1  # the failed row only
+    forced(imports_db, "UPDATE listings SET status = 'needs_review', status_reason = NULL"
+           " WHERE id = %s", [made[0]])  # fmt: skip
+    again = await api.get(base(batch_id), headers=read_headers(imports_db))
+    assert again.json()["items"]["drafted_blocked"] == 1
 
 
 def generate_job(jw: JobWorld, batch_id: uuid.UUID, listing: uuid.UUID, *, ended: bool) -> Any:
