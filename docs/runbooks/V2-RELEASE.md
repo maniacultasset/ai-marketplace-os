@@ -234,13 +234,15 @@ passed.
   and `pack_version_recorded` (no released pack, and the scan column is not on the wire).
 - **Competitors are off in G9.** Its leg `competitors_off_501` checks only that both routes answer
   501, while prod has `COMPETITORS_ENABLED=true` since `e2101cac`. So G9 does not test the live
-  switch set. The proof with the switch on is `scripts/e2e/competitors.sh`, run by itself for one
-  test brand on the fake Amazon: green 23 Dec on the branch of #282; no later run is recorded.
+  switch set. The nearest proof is `scripts/e2e/competitors.sh`, run by itself on the fake Amazon
+  with the switch at `pilot` for one test brand (prod has `true` for every brand): green 23 Dec on
+  the branch of #282; no later run is recorded.
 - **The nightly.** The run on `ddd4d91f` also had the fuzz, mutation, migration-replay and
   restore-drill legs green. One random-order seed was red on a timing test, which #285 fixes. No
   nightly has run since.
-- **Open before anyone calls the list done.** G8 and G9 on the released tree, G7 on the release, and
-  G10 on the engine sha to be pinned. The sign-off of the list is open (tech lead or owner).
+- **Open before anyone calls the list done.** G8 and G9 on the released tree, competitors on that
+  tree with the switch as prod has it, G7 on the release, and G10 on the engine sha to be
+  pinned. The sign-off of the list is open (tech lead or owner).
 
 ## S9 Proof method
 
