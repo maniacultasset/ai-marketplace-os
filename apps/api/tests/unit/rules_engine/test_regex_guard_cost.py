@@ -77,7 +77,11 @@ def test_regex_banned_terms_guard_cost_bounded() -> None:
 
 def test_wide_open_set_refused_fast_and_refusal_memoised() -> None:
     term = _cjk_optional_term(7, 128)  # 128 open atoms, above the cap: fail closed
-    assert _elapsed_compile(term) < 0.05  # 0.109 s per term before the fix
+    # 0.109 s per term before the fix. The best of three distinct terms (a refusal is memoised, so
+    # each is timed once): the margin is 2x, and one slow moment on a shared runner is not a
+    # regression (nightly random-order, 23 Dec: 0.054 s).
+    fresh = [term, _cjk_optional_term(8, 128), _cjk_optional_term(9, 128)]
+    assert min(_elapsed_compile(t) for t in fresh) < 0.05
     with pytest.raises(UnsafeRuleRegexError, match="too complex"):
         compiled_rule_regex(term, ignore_case=False)
     start = time.perf_counter()
