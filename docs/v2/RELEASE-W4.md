@@ -78,8 +78,8 @@ smallest step:
 1. **Switch off.** Profit is already `false`. Competitors: set `COMPETITORS_ENABLED=false` and
    release. The stored results stay and the routes answer 501. Any other switch goes off alone, as
    in `docs/runbooks/V2-RELEASE.md` S6.
-2. **Code, one step.** From `fc3e2afc` back to `6480c178`. It drops only #284. The live web reads
-   the older backend.
+2. **Code, one step.** From `fc3e2afc` back to `6480c178`. It drops only #284. Web #127 and
+   #128 ran in prod on that backend. Web #129 went live after #284 and has not run on it.
 3. **Code, further.** One release at a time, each the rollback of the one after it: `e2101cac`,
    `fcc2db3f` (competitors off again), `ddd4d91f`, `baa8cfab` (image `sha256:af4b53ff...`), then
    `3a77e046` (image `sha256:2c7f5b40...`).
@@ -156,8 +156,6 @@ Not proven:
 - Engine v0.11.0 does not read the failed rounds (#274) or the seller's facts and brand voice (#276).
   They start to matter with the next engine pin.
 - #278, which an engine that reads these facts needs, is in prod since `ddd4d91f`.
-- A brand that connected Amazon before the Pricing role was added (5 Nov) may have to authorise it
-  again before the competitor prices can be read. The page says when the role is missing.
 - Profit needs fee numbers, keywords an engine that sends them, and new categories the owner's data
   (Q8).
 - The final gate list is `docs/runbooks/V2-RELEASE.md` S8. It names what was last proven where.

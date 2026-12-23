@@ -223,7 +223,7 @@ passed.
 | G5 Bootstrap | `make bootstrap` | CI (`bootstrap`): green 23 Dec, `626cea0c` |
 | G6 Contract | `make schemas-drift`, `make contracts` | CI (`schemas-drift`, `contracts`): green 23 Dec, `626cea0c` |
 | G7 Bulk draft, 200 rows | `make load-bulk-draft` | Passed 21 Dec on the stub engine, also as the baseline of `make load-scan-vs-draft` on `48231a0f` (`docs/v2/BULK-CAPACITY.md`). Not run on a later release, or with the real model |
-| G8 V1 acceptance | `make acceptance` | Nightly of 23 Dec on `ddd4d91f`: green. Not run on #281 or later |
+| G8 V1 acceptance | `make acceptance` | The acceptance leg of the forced nightly of 23 Dec on `ddd4d91f`: green (the nightly itself was red, see below). Not run on #281 or later |
 | G9 V2 acceptance | `make v2-acceptance` | All 16 legs green 23 Dec on the tree of `6480c178`, stub engine, through a local copy of the script. Not run on `fc3e2afc`: only on an earlier commit of #284 |
 | G10 Real engine joined to this backend | `make pipeline-joint SHA=<sha> FROM=<checkout>` | Not run: no run is recorded for any engine sha. Run it before the next engine pin (S3) |
 | G11 One migration head, S2 and the purge | `test_s2_is_the_real_chain_down_from_the_head`, `test_v2_purge_coverage.py` | CI (`api-tests`, `api-tests-integration`): green 23 Dec, `626cea0c` |
