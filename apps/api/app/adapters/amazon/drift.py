@@ -348,7 +348,9 @@ def _align_class(name: str, template: CategoryTemplate, product_type: str) -> Al
     ):
         return "seller_field"
     node = (template.external_category_id or "").strip()
-    if name in believed_names() or (name == c.BROWSE_NODE_ATTRIBUTE and node):
+    if name in believed_names() or (
+        name == c.BROWSE_NODE_ATTRIBUTE and re.fullmatch(c.BROWSE_NODE_PATTERN, node)
+    ):
         return "derived"
     if (
         name in sellable_names()

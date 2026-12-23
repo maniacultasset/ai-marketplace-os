@@ -92,7 +92,7 @@ Open before the first run:
 | The email of an active platform admin, for `--staff-email` (Q20) | owner | open |
 | Creating the job and identity `aimos-ptd-read` in production (Q21); the first `align`, `check` or `diff` run creates both | owner | open |
 | A value for the `AMAZON_PLATFORM_REFRESH_TOKEN` secret: `deploy.sh` asks for it on every `promote-definition`, so while it is empty a staged version cannot be promoted that way | owner | open |
-| Whether PANTS, SHORTS and SKIRT may open for every brand at the promote, before a dry run (step 5) | owner | open |
+| The go for each `promote-definition` of PANTS, SHORTS and SKIRT, as it opens Amazon for every brand | owner | open |
 
 Run every command in your own terminal, from the repo root.
 
@@ -148,7 +148,8 @@ Run every command in your own terminal, from the repo root.
    field required), and release it. Align again with the released image until what is left is
    understood.
 4. **Promote**, only after step 3 is live. For PANTS, SHORTS and SKIRT this opens Amazon for every
-   brand, so it waits for the owner's answer above:
+   brand (recorded in `category_support.py`: no bottomwear publish guard), so it waits for the
+   owner's go:
 
    ```
    scripts/deploy/gcp/deploy.sh prod templates promote-definition --product-type SHIRT --version <v> --digest <prefix> --staff-email <platform admin> --reason "aligned"
@@ -160,10 +161,8 @@ Run every command in your own terminal, from the repo root.
 5. **Dry run** one `KTEST-` listing of the type with `amazon-preview`, run by the owner as
    `AMAZON-PREVIEW-ONEOFF.md` says. It saves nothing on Amazon. Use test SKUs only, never a real
    listing, and never publish as part of this runbook. A `cleared` type is refused here until its
-   definition is current, so the dry run cannot come before the promote. To keep a type closed to
-   brands until its dry run passes, set its `send` to `guarded` and release that before step 4
-   (a `guarded` type is dry run only), then set it back to `cleared` and release again. Whether to
-   do that is the owner's answer above.
+   definition is current, so the dry run comes right after the promote, not before it. No
+   registry change follows.
 6. **Update the support cells** when a bottomwear definition is current: the step is in
    `V2-RELEASE.md` ("Not in R-W4").
 

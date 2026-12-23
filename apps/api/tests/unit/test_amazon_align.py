@@ -85,7 +85,9 @@ def test_audience_is_unfed_for_a_type_that_does_not_send_it() -> None:
     assert _kind("target_gender", _template("home_decor_lamps"), "LAMP") == "unfed"
 
 
-@pytest.mark.parametrize(("node", "kind"), [(None, "unfed"), ("  ", "unfed"), ("123", "derived")])
+@pytest.mark.parametrize(
+    ("node", "kind"), [(None, "unfed"), ("  ", "unfed"), ("abc", "unfed"), ("123", "derived")]
+)
 def test_browse_node_needs_a_node_id(node: str | None, kind: str) -> None:
     template = _template("tshirts").model_copy(update={"external_category_id": node})
     assert _kind("recommended_browse_nodes", template) == kind
