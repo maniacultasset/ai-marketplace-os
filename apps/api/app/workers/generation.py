@@ -49,7 +49,9 @@ the editor of a kept path can still never approve it (lv_guard's contributor cha
 
 The creation gate (M4-03, `app.workers.creation_gate`, `CREATION_GATE_MODE`): a whole generation
 that saves a version is scored just before the save, and its scan is stored with it. It never
-changes the draft's status, and without a score the draft is saved as it is. In mode `fix` the gate
+changes the draft's status, and without a score the draft is saved as it is. A worker stopped
+during the score loses the draft (the job runs again) but not the pipeline's runs: they are stored
+before the cancel goes on (`_store_paid_runs`). In mode `fix` the gate
 may hand back a rewrite of the fields that failed, which is then the version that is saved. A
 section, a field rewrite and the two fix modes are not scored.
 
@@ -90,7 +92,7 @@ from app.services.auto_fix.fixers import FixContext, FixRecord
 from app.services.budget import CREDIT_MESSAGES
 from app.services.generation_context import GenerationContextError, build_context
 from app.services.generation_images import load_context_images, order_for_listing, pick_context
-from app.services.generation_persist import PersistPlan, Pins, make_persist
+from app.services.generation_persist import PersistPlan, Pins, insert_records, make_persist
 from app.services.generation_result import (
     NEEDS_REVIEW,
     Move,
@@ -255,6 +257,18 @@ async def _refusal_failure(ctx: JobContext, refusal: EmbedRefusal, **kw: Any) ->
         report = _refused_not_retryable(ctx)
     log.info("generation.failed", job_run_id=str(job_id), code=str(report.error_code))
     return JobFailed(report, zero_reservation=True, **kw)
+
+
+async def _store_paid_runs(plan: PersistPlan) -> None:
+    """The plan's records alone, in their own transaction (invariant 7). Never raises: the cancel
+    it runs under must reach the wrapper, which puts the job back in the queue."""
+    try:
+        async with tenant_uow(plan.tenant_id) as uow:
+            await insert_records(uow, plan, None)
+    except Exception as error:
+        log.error(
+            "generation.runs_not_stored", job_run_id=str(plan.job_id), error=type(error).__name__
+        )
 
 
 async def run_listing_generate(ctx: JobContext) -> Outcome:
@@ -658,29 +672,31 @@ async def run_listing_generate(ctx: JobContext) -> Outcome:
             return done, found, map_outcome(terminal, done, found, result_blocks)
 
         # M4-03: a whole draft is scored as it will be saved; the score never changes `move`
-        gate = await creation_gate.run_gate(
-            ctx,
-            creation_gate.Draft(
-                listing_id=listing.id,
-                content=trusted.listing,
-                version_id=version_id,
-                template_id=pins.template_id,
-                claim_started_at=claim_started_at,
-                tags=run_tags,
-                run_reason=reason,
-                spent=sum((r.cost_usd for r in trusted.records), Decimal("0")),
-                photo=photo.get("photo"),
-                rewrite=Rewrite(
-                    locked=locked,
-                    critical=frozenset(critical),
-                    facts=final_facts,
-                    template=rules.template,
-                    move=move,
-                    settle=settle,
-                ),
+        draft = creation_gate.Draft(
+            listing_id=listing.id,
+            content=trusted.listing,
+            version_id=version_id,
+            template_id=pins.template_id,
+            claim_started_at=claim_started_at,
+            tags=run_tags,
+            run_reason=reason,
+            spent=sum((r.cost_usd for r in trusted.records), Decimal("0")),
+            photo=photo.get("photo"),
+            rewrite=Rewrite(
+                locked=locked,
+                critical=frozenset(critical),
+                facts=final_facts,
+                template=rules.template,
+                move=move,
+                settle=settle,
             ),
-            started=started,
         )
+        try:
+            gate = await creation_gate.run_gate(ctx, draft, started=started)
+        except asyncio.CancelledError:
+            plan = PersistPlan(**plan_base, move=None, records=trusted.records)
+            await asyncio.shield(_store_paid_runs(plan))
+            raise
         made = None if gate is None else gate.rewritten
         if made is not None:
             trusted = dataclasses.replace(trusted, listing=made.listing)

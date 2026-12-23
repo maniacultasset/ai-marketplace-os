@@ -6,7 +6,8 @@ and the real schema, as app_rw.
 - A scan of the same draft is a free copy of it; the score of a later draft compares with it.
 - It writes no Inbox row, no keyword set and no alert, whatever the switches. With keywords on, the
   first scan by hand is a new one, so the draft gets its keyword set.
-- Whatever goes wrong, the draft is the one the gate-less job saves, and paid runs stay recorded.
+- Whatever goes wrong, the draft is the one the gate-less job saves, and paid runs stay recorded,
+  the pipeline's own too when the worker stops during the score.
 - A replayed terminal write, a discarded version and the jobs that are not whole generations
   store no scan.
 - A bulk run near the brand's cap drafts every row and drops scores.
@@ -15,6 +16,7 @@ and the real schema, as app_rw.
 
 from __future__ import annotations
 
+import asyncio
 import uuid
 from collections import Counter
 from collections.abc import Iterator
@@ -414,6 +416,90 @@ async def test_runs_the_gate_could_not_store_are_stored_with_the_draft(
     made = await generated(gen_world)
     assert len(_scans(gen_world, made.listing_id)) == 1
     assert [r[:2] for r in _runs(gen_world, made.job_id)] == [(CALL, "creation")] * 2
+
+
+def _all_runs(world: GenWorld, job_id: uuid.UUID) -> list[tuple[Any, ...]]:
+    """Every paid run of a job, without its id and version."""
+    return world.conn.execute(
+        "SELECT agent_name, trigger, cost_usd, feature, marketplace, sku, run_reason, run_scope"
+        " FROM agent_runs WHERE job_id = %s ORDER BY 1, 2, 3",
+        [job_id],
+    ).fetchall()
+
+
+async def test_a_worker_stopped_during_the_score_keeps_the_pipelines_runs(
+    gen_world: GenWorld, monkeypatch: pytest.MonkeyPatch, demo_defs: str, engine: list[Any]
+) -> None:
+    """The draft is written again by the next run; what the first one paid for stays recorded."""
+    from app.workers import generation
+    from mkos_pipeline import run_listing_pipeline as real
+
+    async def paid(gctx: Any, deps: Any) -> Any:
+        """The stub's runs as a real engine gives them: a cost, and new ids on every call."""
+        result = await real(gctx, deps)
+        runs = [
+            r.model_copy(update={"id": uuid.uuid4(), "cost_usd": CALL}) for r in result.agent_runs
+        ]
+        return result.model_copy(update={"agent_runs": runs})
+
+    monkeypatch.setattr(generation, "run_listing_pipeline", paid)
+    _mode(monkeypatch, "off")
+    sku = await new_product(gen_world)
+    plain = await make_generating(gen_world, sku=sku, marketplace="flipkart")
+    await run_job(plain.job_id)
+    drafted = [(*r[:4], *r[5:]) for r in _all_runs(gen_world, plain.job_id)]
+    assert sum(r[2] for r in drafted) > 0
+
+    _mode(monkeypatch, "score")
+    accepted = await make_generating(gen_world, sku=sku)
+    entered = asyncio.Event()
+
+    async def hangs(*_: Any) -> Any:
+        entered.set()
+        await asyncio.sleep(3600)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(health_seam, "call_evaluate_listing", hangs)
+        task = asyncio.create_task(run_job(accepted.job_id))
+        await asyncio.wait_for(entered.wait(), 30)
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+    assert _job(gen_world, accepted.job_id)[0] == "queued"
+    assert gen_world.listing(accepted.listing_id)["current_version_id"] is None
+
+    def pipeline_runs() -> list[tuple[Any, ...]]:
+        runs = _all_runs(gen_world, accepted.job_id)
+        return [(*r[:4], *r[5:]) for r in runs if r[0] != "health"]
+
+    assert pipeline_runs() == drafted
+    assert [r[0] for r in _runs(gen_world, accepted.job_id)] == [creation_gate.SCORE_USD]
+
+    await run_job(accepted.job_id)
+    assert _job(gen_world, accepted.job_id)[0] == "succeeded"
+    assert gen_world.count("listing_versions", "listing_id = %s", [accepted.listing_id]) == 1
+    [scan] = _scans(gen_world, accepted.listing_id)
+    assert scan[3] == gen_world.listing(accepted.listing_id)["current_version_id"]
+    assert Counter(pipeline_runs()) == Counter(drafted * 2)
+    assert len(_runs(gen_world, accepted.job_id)) == 3
+
+
+async def test_a_stopped_worker_whose_runs_cannot_be_stored_still_requeues_the_draft(
+    gen_world: GenWorld, monkeypatch: pytest.MonkeyPatch, demo_defs: str, engine: list[Any]
+) -> None:
+    from app.workers import generation
+
+    async def stopped(*_: Any, **__: Any) -> Any:
+        raise asyncio.CancelledError
+
+    _mode(monkeypatch, "score")
+    accepted = await make_generating(gen_world, sku=await new_product(gen_world))
+    with monkeypatch.context() as patch:
+        patch.setattr(creation_gate, "run_gate", stopped)
+        patch.setattr(generation, "insert_records", _boom)
+        with pytest.raises(asyncio.CancelledError):
+            await run_job(accepted.job_id)
+    assert _job(gen_world, accepted.job_id)[0] == "queued"
 
 
 # ---- once, and only for a saved whole draft ----

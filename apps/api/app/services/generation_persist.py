@@ -200,7 +200,7 @@ async def _insert_runs(
     )
 
 
-async def _insert_records(
+async def insert_records(
     uow: TenantUnitOfWork, plan: PersistPlan, version_id: uuid.UUID | None
 ) -> None:
     for record in plan.records:
@@ -301,7 +301,7 @@ def make_persist(plan: PersistPlan) -> Any:
         digest = await _apply_photo(uow, plan, listing)
         if not saves or plan.listing is None or plan.move is None:
             await _insert_runs(uow, plan, None)
-            await _insert_records(uow, plan, None)
+            await insert_records(uow, plan, None)
             return  # the job's terminal hook moves the listing to failed/generation_failed
         if plan.created_by is None:
             raise ValueError("a generation job needs the human who triggered it")
@@ -427,7 +427,7 @@ def make_persist(plan: PersistPlan) -> Any:
                 critical_keys=critical,
             )
         move = await _ask(uow, listing, plan, move, generated, critical)
-        await _insert_records(uow, plan, version.id)
+        await insert_records(uow, plan, version.id)
         moved = await uow.listings.move(
             listing,
             to=move.to,
