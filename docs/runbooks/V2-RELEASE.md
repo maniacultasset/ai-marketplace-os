@@ -442,7 +442,8 @@ report. Every GET still goes out.
   status sync, the scan's fresh read of a published listing and the fix verify read still read
   Amazon. In R-W4 the competitor reads (getCatalogItem,
   getCompetitivePricing) are GETs too, so they pass the kill switch. Their only gate is
-  `COMPETITORS_ENABLED`, which stays `false` until the owner's policy OK (Q4, still open).
+  `COMPETITORS_ENABLED`, which is `true` for every brand since 23 Dec 2026 (the owner's policy OK,
+  Q4). A refresh runs only when a person asks for one; nothing schedules it.
 - **The allow-list stays `report_create` alone.** A new POST read (the pricing summary, the fees
   estimate) needs its own owner OK and its own entry. Neither exists in the code.
 - **Where the tests are.** Nothing under `tests/security` covers the allow-list. The tests are
@@ -458,8 +459,8 @@ tests above.
 
 **Rollback step.** To stop publishes: `AMAZON_PUBLISH_ENABLED=false` and redeploy (S6 step 1).
 `CATALOG_IMPORT_ENABLED=false` stops only the import's reads. The status sync, the scan fresh
-read and the fix verify keep reading by GET; no one switch stops every read. Keep
-`COMPETITORS_ENABLED` `false`. Never add a route to `POST_READ_ROUTES` to get past a refusal.
+read and the fix verify keep reading by GET; no one switch stops every read.
+`COMPETITORS_ENABLED=false` stops the competitor reads. Never add a route to `POST_READ_ROUTES` to get past a refusal.
 
 ### H08 One scan slot, the scan lock and the SP-API quota
 
@@ -646,7 +647,7 @@ Purge coverage over the whole V2 chain: `tests/unit/test_v2_purge_coverage.py` a
 | `CATEGORY_REQUESTS_ENABLED` | "My category isn't here" (`POST /catalog/category-requests`). The words are kept for staff only, never sent to a model or a marketplace | `true` for every brand since #267 (18 Dec) | `false` alone: no new request; stored requests stay |
 | `AI_SPEND_VIEW_ENABLED` | The AI spend view (`GET /analytics/ai-spend`), read from stored run costs only | `true` for every brand since #267 | `false` alone |
 | `NEW_CATEGORIES_ENABLED` | The gated rows of the category registry | `false`: no gated row exists, the owner's category data (Q8) is not in | Stays `false` until gated rows land |
-| `COMPETITORS_ENABLED` | The competitor reads and refresh jobs (Amazon GETs only, H07), AND-ed with `LISTING_HEALTH_ENABLED`; the routes come in R-W4 | `false` | Stays `false` until the owner's policy OK (Q4) is recorded. No flip in R-W3 or R-W4 |
+| `COMPETITORS_ENABLED` | The competitor reads and refresh jobs (Amazon GETs only, H07), AND-ed with `LISTING_HEALTH_ENABLED`; the routes came in R-W4 | `true` for every brand (owner OK 23 Dec, after R-W4) | `false` alone: the routes answer 501, a queued refresh reads nothing, stored sets stay |
 
 **Flip order (Q58).** Category requests first. #267 put category requests and the AI spend view on
 for every brand at once, with no pilot (the owner's rule, S4).
@@ -663,10 +664,10 @@ for every brand at once, with no pilot (the owner's rule, S4).
   person runs it and records the list, assume a listing of another type can no longer be sent.
 - The identity rule (S1): #267 is authored with the noreply address.
 - The merge order (competitors, then marketplaces) was done in the Week 3 merge, before #267.
-- Q4 must be recorded before `COMPETITORS_ENABLED` leaves `false`: still open.
-- The Pricing v0 deprecation check (a person): last read 4 Dec 2026. The competitor price read
-  is `getCompetitivePricing` (Pricing v0, `docs/v2/SP-API-ROLES.md`). A fresh read is needed
-  before `COMPETITORS_ENABLED` leaves `false`.
+- Q4 (the policy OK for the competitor reads): given by the owner on 23 Dec 2026, for every brand.
+- The Pricing v0 deprecation check: read again 23 Dec 2026 on Amazon's SP-API Deprecations Schedule
+  (page updated 9 Sep 2026). It lists neither `getCompetitivePricing` (Pricing v0, the competitor
+  price read, `docs/v2/SP-API-ROLES.md`) nor Catalog Items 2022-04-01.
 
 ### R-W3 hazards (W4-R09)
 
@@ -692,7 +693,8 @@ Staged marketplaces (Myntra, Meesho, Nykaa):
 
 Area hazards:
 
-- **Comparables (W3CA-33).** `COMPETITORS_ENABLED` is `false`, the 0050 downgrade is refused, and
+- **Comparables (W3CA-33).** `COMPETITORS_ENABLED` was `false` in this release (on since 23 Dec),
+  the 0050 downgrade is refused, and
   the account purge deletes comparables (above).
 - **The publish guard is unreachable (W3C-21, W3C-46).** `ENFORCE_SUPPORT_LEVEL` is a constant
   pinned `False` (`test_enforcement_is_off_and_pinned_off`), so no request reaches the refusal.
@@ -747,14 +749,16 @@ changed state. The record, with the follow-ups to 22 Dec, is `docs/v2/RELEASE-W4
 - `fee_estimates` is not written (Q42 is the owner's). The number 0052 is taken on `main`, so a
   later `fee_estimates` revision claims a new number in the ledger.
 
-**Switches.** No `deploy.sh` rollback guard for `PROFIT_ENABLED` or `COMPETITORS_ENABLED`: both stay
-`false` (proposed, owner to confirm).
+**Switches.** No `deploy.sh` rollback guard for `PROFIT_ENABLED` or `COMPETITORS_ENABLED`. Both
+were `false` in R-W4. `COMPETITORS_ENABLED` is `true` since 23 Dec and needs no guard: an image from
+before the routes has nothing to serve, and a refresh it does not know is never queued by it.
 
 | Switch | Gates | Committed in `prod.env` on this branch | Off effect and rollback |
 |---|---|---|---|
 | `PROFIT_ENABLED` | The profit routes `POST /profit/calculate` and `GET /profit/fee-tables`. It stands alone, not AND-ed with Listing Health (Q46) | `false` | Stays `false` until the fee numbers exist and the owner OKs it. No flip in R-W4 |
 
-`COMPETITORS_ENABLED` (row in S11) gates the new competitor routes. It stays `false` in R-W4 (Q4).
+`COMPETITORS_ENABLED` (row in S11) gates the new competitor routes. It was `false` in R-W4 and is on
+since 23 Dec (Q4).
 
 **What ships.**
 
@@ -795,7 +799,8 @@ changed state. The record, with the follow-ups to 22 Dec, is `docs/v2/RELEASE-W4
 **Check.** `SELECT count(*) FROM fee_tables;` must read 0 (no tenant column is read). Above 0 means
 a write path exists that this file does not know: stop and look. No prod result is recorded yet.
 
-**Rollback.** `PROFIT_ENABLED` and `COMPETITORS_ENABLED` are already `false`. A code rollback below
+**Rollback.** `PROFIT_ENABLED` is already `false`; `COMPETITORS_ENABLED=false` turns the competitor
+view off alone. A code rollback below
 R-W4 leaves the empty `fee_tables` table, which no older image reads. The schema never goes down.
 
 ### GA per switch (R11)
@@ -816,7 +821,7 @@ owner's; this table records the state and decides nothing. No switch is `pilot` 
 | `AI_SPEND_VIEW_ENABLED` | `true` | Every brand since #267 | Done |
 | `KEYWORDS_ENABLED` | `false` | Off | An engine that sends keyword data (AI team) |
 | `NEW_CATEGORIES_ENABLED` | `false` | Off | The owner's category data (Q8) |
-| `COMPETITORS_ENABLED` | `false` | Off | The owner's policy OK (Q4) |
+| `COMPETITORS_ENABLED` | `true` | Every brand since 23 Dec (Q4) | Done |
 | `PROFIT_ENABLED` | `false` | Off | The fee numbers and the owner's OK |
 
 **A move to every brand** is one S5 flip with `true`. From `pilot`: take the switch out of

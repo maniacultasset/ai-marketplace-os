@@ -2952,8 +2952,8 @@ transaction: a transaction advisory lock on `market_jobs:<tenant>`, then on
 out; `last_unsuccessful_at`, 15 min after a `failed` or `dead_letter` job or one of those stops);
 else at 3 live refreshes in the tenant (`count_live_entity_type`) the request is 429; else the
 job and one `competitor_refresh.requested` audit row (entity `listing`). The values are the Q13
-defaults (`services/market_data/competitors.py`), pending sign-off before `COMPETITORS_ENABLED`
-leaves false.
+defaults (`services/market_data/competitors.py`), decided 18 Dec 2026 under the owner's
+delegation.
 
 **Rollback (redeploy the older image).** Nothing to do: the older image never names the table.
 
