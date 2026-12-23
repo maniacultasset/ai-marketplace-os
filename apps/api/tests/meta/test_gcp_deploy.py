@@ -3291,7 +3291,7 @@ V2_OFF = {
     "AI_SPEND_VIEW_ENABLED": ("api", "worker"),
     # the Listing Health fixes (the fix requests and the fix check job)
     "LISTING_HEALTH_FIXES_ENABLED": ("api", "worker"),
-    # Week 3 (W3CA-15): competitors (v2-6); its pricing GETs need the owner's policy OK first
+    # Week 3 (W3CA-15): competitors (v2-6); on in prod with the owner's policy OK (V2_PROD_WEEK4)
     "COMPETITORS_ENABLED": ("api", "worker"),
     # Week 4 (W4-P1): profit and the fee tables (v2-6); false until the fee numbers exist
     "PROFIT_ENABLED": ("api", "worker"),
@@ -3310,10 +3310,13 @@ V2_PROD_WEEK2: frozenset[str] = frozenset(
 )
 # Week 3, owner via chat 2026-12-18 (V2-DECISIONS 45): category requests and the AI spend view.
 V2_PROD_WEEK3: frozenset[str] = frozenset({"CATEGORY_REQUESTS_ENABLED", "AI_SPEND_VIEW_ENABLED"})
+# Week 4, owner via chat 2026-12-23 (the policy OK of Q4, "every brand"): the competitor reads.
+V2_PROD_WEEK4: frozenset[str] = frozenset({"COMPETITORS_ENABLED"})
 V2_PROD_ON: frozenset[str] = (
     frozenset({"LISTING_HEALTH_ENABLED", "LISTING_HEALTH_FIXES_ENABLED"})
     | V2_PROD_WEEK2
     | V2_PROD_WEEK3
+    | V2_PROD_WEEK4
 )
 # The allow-list of prod pilot tenants: tenant id -> the V2 switches the owner OKed for that
 # tenant. One V2_PILOT_TENANT_IDS list turns every `pilot` switch on for every listed id, so each id
@@ -3420,9 +3423,8 @@ def test_v2_switch_check_refuses_prod_pilot_moved(repo_root: Path, name: str, va
 def test_v2_prod_week2_on_for_every_brand(repo_root: Path) -> None:
     """Week 2 and the fixes are on for every brand (owner via chat 2026-12-17; the fixes with
     engine v0.11.0, V2-DECISIONS 44) with no pilot list, and beside them keywords (v0.11.0 sends no
-    keyword part), new categories and competitors stay false; Week 3 category requests and the AI
-    spend view and the prune are on since 2026-12-18
-    (V2-DECISIONS 45)."""
+    keyword part) and new categories stay false; Week 3 category requests and the AI spend view
+    and the prune are on since 2026-12-18 (V2-DECISIONS 45), competitors since 2026-12-23."""
     prod = _env_values(repo_root, "prod")
     assert _pilot_ids(prod["V2_PILOT_TENANT_IDS"]) == []
     assert all(prod[name] == "true" for name in V2_PROD_WEEK2)
@@ -3431,10 +3433,10 @@ def test_v2_prod_week2_on_for_every_brand(repo_root: Path) -> None:
     for name in (
         "KEYWORDS_ENABLED",
         "NEW_CATEGORIES_ENABLED",
-        "COMPETITORS_ENABLED",
     ):
         assert prod[name] == "false", name
     assert all(prod[name] == "true" for name in V2_PROD_WEEK3)
+    assert all(prod[name] == "true" for name in V2_PROD_WEEK4)
 
 
 @pytest.mark.parametrize("name", list(V2_OFF))

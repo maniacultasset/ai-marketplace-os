@@ -29,8 +29,8 @@ with `cannot_measure: [marketplace_unsupported]`. The price position is never st
 recomputed here from the stored `own` and `items`, as the refresh did (none when the pricing role
 is missing).
 
-The values are the Q13 defaults (owner delegation 18 Dec), held as named constants. Q13 must be
-signed off before `COMPETITORS_ENABLED` leaves false. The switches (`LISTING_HEALTH_ENABLED` and
+The values are the Q13 defaults, decided 18 Dec 2026 under the owner's delegation and held as
+named constants. The switches (`LISTING_HEALTH_ENABLED` and
 `COMPETITORS_ENABLED` for the caller's tenant) are checked by the router through `v2_feature_on`
 before this runs: off is 501 with no job and no audit. Nothing here reads a marketplace.
 """
@@ -75,8 +75,7 @@ FIELD: Final = "listing_id"
 COMPETITOR_REFRESH_ENTITY: Final = "competitor_refresh"
 OP: Final = "competitor_refresh"
 
-# Q13 defaults (owner delegation 18 Dec; old v2-6 drafts). Pending Q13 sign-off before
-# COMPETITORS_ENABLED leaves false.
+# Q13 defaults, decided 18 Dec 2026 under the owner's delegation.
 COMPETITOR_REFRESH_COOLDOWN_S: Final = 6 * 3600  # after a refresh that succeeded
 COMPETITOR_REFRESH_FAIL_COOLDOWN_S: Final = 15 * 60  # after one that failed or stopped
 MARKET_JOBS_LIVE_PER_TENANT: Final = 3  # live refreshes across one tenant's listings

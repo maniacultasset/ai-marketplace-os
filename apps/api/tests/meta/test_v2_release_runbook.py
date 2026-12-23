@@ -200,7 +200,7 @@ def test_h07_allow_list_and_publish_switch_match_the_code(repo_root: Path) -> No
     assert ops == {"report_create"}, ops
     assert "allow-list stays `report_create` alone" in h07
     assert f"`AMAZON_PUBLISH_ENABLED` is `{_env(repo_root, 'AMAZON_PUBLISH_ENABLED')}`" in h07
-    assert f"`COMPETITORS_ENABLED`, which stays `{_env(repo_root, 'COMPETITORS_ENABLED')}`" in h07
+    assert f"`COMPETITORS_ENABLED`, which is `{_env(repo_root, 'COMPETITORS_ENABLED')}`" in h07
 
 
 def test_h08_numbers_match_the_code(repo_root: Path) -> None:

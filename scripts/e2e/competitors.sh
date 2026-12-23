@@ -20,7 +20,8 @@
 #
 # Needs a stack with COMPETITORS_ENABLED=pilot and LISTING_HEALTH_ENABLED=pilot with acme only in
 # V2_PILOT_TENANT_IDS (FRESH_ENV_FILE sets them for the API and the worker), the Amazon
-# `catalog_search` and `read_offer` capabilities usable, and the stub pipeline. With Listing
+# `catalog_search` and `read_offer` capabilities usable (`capabilities load`, which the prod migrate
+# job runs and a fresh stack does not), and the stub pipeline. With Listing
 # Health off for acme it prints a SKIP and exits 0; with competitors on for bharat too, the 501
 # leg is skipped.
 #
@@ -237,6 +238,8 @@ def item(asin, rank, brand):
     return {
         "summaries": [{"marketplaceId": market, "itemName": f"Cotton kurta {asin}", "brand": brand}],
         "productTypes": [{"marketplaceId": market, "productType": "KURTA"}],
+        "classifications": [{"marketplaceId": market, "classifications": [
+            {"classificationId": "1968255031", "displayName": "Kurtas"}]}],
         "salesRanks": [{"marketplaceId": market, "classificationRanks": [
             {"classificationId": "1968255031", "title": "Kurtas", "rank": rank}]}],
     }
@@ -350,6 +353,8 @@ json 'not any(r in ("marketplace_unsupported", "marketplace_access_pending") for
 json '1 <= len(b["comparables"]["items"]) <= 10' >/dev/null || fail "want 1 to 10 comparables"
 json 'all(i["asin"] != "'"$first_asin"'" for i in b["comparables"]["items"])' >/dev/null \
   || fail "the own ASIN is among the comparables"
+json 'all(i["sales_rank"] >= 1 for i in [b["comparables"]["own"], *b["comparables"]["items"]])' >/dev/null \
+  || fail "a sales rank of the same category is missing"
 json 'b["comparables"]["pricing"] == "ok" and b["comparables"]["price_position"] is not None' >/dev/null \
   || fail "no price position"
 json 'D(b["comparables"]["price_position"]["min"]["amount"]) <= D(b["comparables"]["price_position"]["median"]["amount"]) <= D(b["comparables"]["price_position"]["max"]["amount"]) and b["comparables"]["price_position"]["own"] in ("below", "within", "above")' >/dev/null \
