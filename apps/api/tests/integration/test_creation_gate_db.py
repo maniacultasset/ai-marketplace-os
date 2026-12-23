@@ -4,7 +4,8 @@ and the real schema, as app_rw.
 - `score`: a new draft has exactly one `health_scans` row, of its version and its job, on the
   existing scan and listing reads; its run records are committed with the job's cost tags.
 - A scan of the same draft is a free copy of it; the score of a later draft compares with it.
-- It writes no Inbox row, no keyword set and no alert, whatever the switches.
+- It writes no Inbox row, no keyword set and no alert, whatever the switches. With keywords on, the
+  first scan by hand is a new one, so the draft gets its keyword set.
 - Whatever goes wrong, the draft is the one the gate-less job saves, and paid runs stay recorded.
 - A replayed terminal write, a discarded version and the jobs that are not whole generations
   store no scan.
@@ -197,7 +198,7 @@ async def test_a_scan_of_the_same_draft_is_a_free_copy_and_a_later_draft_compare
     engine: list[Any],
 ) -> None:
     """The gate scored exactly what a scan of the saved draft sends: the same digest."""
-    _mode(monkeypatch, "score")
+    _mode(monkeypatch, "score", KEYWORDS_ENABLED="off")
     made = await generated(gen_world)
     [gate] = _scans(gen_world, made.listing_id)
     again = await _scan_by_hand(api, gen_world, made)
@@ -244,6 +245,32 @@ async def test_a_creation_scan_writes_no_inbox_row_keyword_set_or_alert(
     assert gen_world.count("listing_issues", "source IN ('health', %s)", [MONITOR_SOURCE]) == 0
     assert gen_world.count("listing_keyword_sets") == 0
     assert gen_world.count("job_runs", "kind <> 'listing_generate'") == 0
+
+
+async def test_with_keywords_on_the_first_scan_by_hand_makes_the_set_and_the_next_copies_it(
+    api: httpx.AsyncClient,
+    gen_world: GenWorld,
+    monkeypatch: pytest.MonkeyPatch,
+    demo_defs: str,
+    engine: list[Any],
+) -> None:
+    from .test_keyword_set_store import _sending
+
+    _mode(monkeypatch, "score")
+    _sending(monkeypatch)
+    made = await generated(gen_world)
+    assert gen_world.count("listing_keyword_sets") == 0
+    first = await _scan_by_hand(api, gen_world, made)
+    assert first["score_change"] == 0 and len(engine) == 2
+    second = await _scan_by_hand(api, gen_world, made)
+    assert second["score_change"] == 0 and len(engine) == 2
+    sets = gen_world.conn.execute(
+        "SELECT scan_id, listing_version_id FROM listing_keyword_sets ORDER BY created_at, id"
+    ).fetchall()
+    assert [(str(s), v) for s, v in sets] == [
+        (first["id"], made.version_id),
+        (second["id"], made.version_id),
+    ]
 
 
 # ---- never in the draft's way ----

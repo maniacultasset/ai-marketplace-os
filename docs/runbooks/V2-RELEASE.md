@@ -539,6 +539,10 @@ brand, by a scan whose engine sends a keyword part.
 - **What the switch hides.** With `KEYWORDS_ENABLED=false`, every keyword route answers 501 and
   no set is shown or applied; the rows stay. One reader ignores that switch: the competitor
   refresh (R-W4, `COMPETITORS_ENABLED`) reads the newest set's clusters as search input.
+- **Drafts scored by the creation gate.** A creation scan never stores a set. While the switch is
+  on, the first scan after it is a new, paid one that stores the set, and later scans copy it. A
+  listing scanned by hand in the day before the flip has a scan without a set: it is reused until
+  the listing's text changes or a day passes without a scan.
 - **Today.** `KEYWORDS_ENABLED` is `false` in prod and no pinned engine sends keyword data, so the
   count below should be 0.
 

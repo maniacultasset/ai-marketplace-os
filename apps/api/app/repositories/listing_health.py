@@ -43,7 +43,7 @@ and nothing here issues an UPDATE or DELETE on them.
 from __future__ import annotations
 
 import builtins
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Collection, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 from decimal import Decimal
@@ -1303,10 +1303,16 @@ class HealthScanRepository(TenantScopedRepository[HealthScan]):
         return {row[0]: row[1] for row in (await self.db.execute(stmt)).all()}
 
     async def reusable(
-        self, input_digest: bytes, checks_version: int, engine_version: str, since: datetime
+        self,
+        input_digest: bytes,
+        checks_version: int,
+        engine_version: str,
+        since: datetime,
+        except_reasons: Collection[str] = (),
     ) -> HealthScan | None:
         """The newest `succeeded` scan of the same input digest, definitions and engine version
-        since `since` (a scan scored by another engine is never reused)."""
+        since `since` (a scan scored by another engine is never reused), whose reason is none of
+        `except_reasons`."""
         stmt = (
             self._select()
             .where(
@@ -1315,6 +1321,7 @@ class HealthScanRepository(TenantScopedRepository[HealthScan]):
                 HealthScan.engine_version == engine_version,
                 HealthScan.status == "succeeded",
                 HealthScan.created_at >= since,
+                HealthScan.reason.not_in(except_reasons),
             )
             .order_by(HealthScan.created_at.desc(), HealthScan.id.desc())
             .limit(1)

@@ -16,7 +16,9 @@
   scan's set under its own `scan_id`, `listing_version_id` and `snapshot_id` (never the
   source's); nothing when the source has no set. A reused scan is never refused for lack of a
   set (v2-6 B4 is not taken: with an engine that sends no keywords it would end digest reuse
-  and pay for every scan).
+  and pay for every scan). The one exception is a `creation_gate` scan: it never has a set, so
+  while keywords are on the first scan after it is a new one, which later scans reuse. A scan
+  stored before the switch went on has no set either, and is reused as any other.
 
 Both run inside the scan's fenced terminal transaction, after the scan row (the set's FK), in a
 SAVEPOINT: a database or value error is logged (`keyword_set.write_failed`) and swallowed, so a
