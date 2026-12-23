@@ -3,7 +3,8 @@
 Q16 (proposed): the backend learns that a pack is released from a vendored copy of the released
 pack files, `app/core/data/category_packs/<category>.v<version>.json`, each a
 `mkos_schemas.marketplace_config.CategoryPack`. Nothing writes them at runtime; a new version is
-a reviewed file added next to the old ones.
+a reviewed file added next to the old ones. `scripts/ci/vendor_category_packs.py` makes the files and
+the lock from the engine commit `PIPELINE_REF` pins (docs/runbooks/ENGINE-PIN.md).
 
 `category_packs.lock.json` (in the same folder) holds the sha256 of every released file:
 `{"version": 1, "packs": {"<file name>": "<sha256 hex>"}}`. A released version never changes
