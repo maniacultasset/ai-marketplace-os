@@ -23,7 +23,6 @@ version through the real job wrapper, the real rules and the stub pipeline, as a
 from __future__ import annotations
 
 import uuid
-from collections.abc import Iterator
 from datetime import UTC, datetime
 from typing import Any
 
@@ -33,30 +32,14 @@ import pytest
 from . import factories as f
 from .conftest import LOCAL_HOSTS
 from .generation_support import CATEGORY, GenWorld, gen_world
-from .health_support import enqueue_scan, seed_defs, switch
+from .health_support import demo_defs, enqueue_scan, seed_defs, switch
 from .photo_support import PhotoWorld, generate, photo_world
 from .review_support import Made, generated, run_job
 
-__all__ = ["gen_world", "photo_world"]
+__all__ = ["demo_defs", "gen_world", "photo_world"]
 pytestmark = pytest.mark.allow_hosts(LOCAL_HOSTS)
 
 URL = "/api/v1/listing-health/scans"
-
-
-@pytest.fixture
-def demo_defs(auth_db: Any) -> Iterator[str]:
-    """The seed definitions for the demo kurta category, removed afterwards (the definitions
-    guard refuses a delete, so the teardown is a test arrangement with triggers off), so no other
-    test of the shared database sees the demo category mapped."""
-    seed_defs(auth_db, CATEGORY)
-    yield CATEGORY
-    with auth_db.transaction():
-        auth_db.execute("SET LOCAL session_replication_role = replica")
-        for table in ("evaluation_checks", "evaluation_dimensions"):
-            auth_db.execute(
-                f"DELETE FROM {table} WHERE marketplace = 'amazon' AND category = %s",  # noqa: S608
-                [CATEGORY],
-            )
 
 
 def _job(world: GenWorld, job: uuid.UUID) -> tuple[Any, ...]:
