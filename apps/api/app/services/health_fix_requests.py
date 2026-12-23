@@ -50,7 +50,7 @@ under `lock_generate_enqueue` (the V1 regenerate lock):
 one request. More -> 422 `BATCH_TOO_LARGE` before any read or admission. Each scan is resolved
 tenant-scoped (missing or foreign -> that item `NOT_FOUND`), the items run in listing-id order,
 each in its own SAVEPOINT around `request_fix` (a refusal rolls back that item alone and answers
-its code), and a second item on a listing an earlier item of this request already took (a fix
+its code, with the message of an `EditNotPublishedError`), and a second item on a listing an earlier item of this request already took (a fix
 written, or questions only; a refused item takes nothing) -> that item `LISTING_BUSY`. Bulk fix is off whenever the single fix is: the same router switch (501), and
 with no `propose_fix` the whole request is 409 `NOT_IMPLEMENTED` before admission, nothing
 written (the switch off for the tenant answers the same). `accept_fixes` peeks the Idempotency-Key replay first, then admits n x the
@@ -178,9 +178,12 @@ class NothingToFixError(InputError):
 
 class EditNotPublishedError(ConflictError):
     """A brought-in listing with an edit that is not published (step 5): 409
-    `INVALID_STATUS_TRANSITION` with `message`. Scanning again would not help."""
+    `INVALID_STATUS_TRANSITION` with `message`. Scanning again would not help. The code has other
+    causes, so the 409 also names this one in its details (`loc`), and a bulk item carries the
+    message (`_refused`)."""
 
     message: Final = EDIT_NOT_PUBLISHED
+    loc: Final = ("listing", "unpublished_edit")
 
     def __init__(self) -> None:
         super().__init__(ErrorCode.INVALID_STATUS_TRANSITION, "adopted_edit_not_published")
@@ -542,6 +545,16 @@ def _item_code(exc: DomainError) -> ErrorCode | None:
     return None
 
 
+def _refused(scan_id: uuid.UUID, exc: DomainError) -> dict[str, Any]:
+    """A refused bulk item: its code, and the seller's sentence where the code alone would send
+    them the wrong way. Any other error is raised again."""
+    code = _item_code(exc)
+    if code is None:
+        raise exc
+    message = exc.message if isinstance(exc, EditNotPublishedError) else None
+    return {"scan_id": scan_id, "error_code": code, "message": message}
+
+
 async def _listing_for(uow: TenantUnitOfWork, scan_id: uuid.UUID) -> uuid.UUID:
     """The scan's Kuinn listing (tenant-scoped, no lock) for the run order; raises as
     `request_fix` would (missing -> NOT_FOUND, no Kuinn listing -> LISTING_NOT_IN_KUINN)."""
@@ -575,10 +588,7 @@ async def request_fixes(
             async with uow.session.begin_nested():
                 order.append((await _listing_for(uow, item.scan_id), index))
         except DomainError as exc:
-            code = _item_code(exc)
-            if code is None:
-                raise
-            answers[index] = {"scan_id": item.scan_id, "error_code": code}
+            answers[index] = _refused(item.scan_id, exc)
     taken: set[uuid.UUID] = set()
     accepted: list[ItemAccepted] = []
     for listing_id, index in sorted(order):
@@ -598,10 +608,7 @@ async def request_fixes(
                     stale=stale,
                 )
         except DomainError as exc:
-            code = _item_code(exc)
-            if code is None:
-                raise
-            answers[index] = {"scan_id": item.scan_id, "error_code": code}
+            answers[index] = _refused(item.scan_id, exc)
             continue
         # only an item that went through claims the listing (a fix, or questions only): a refused
         # one wrote nothing, so a later scan of the same listing is still tried
@@ -615,7 +622,7 @@ async def request_fixes(
         if job is not None:
             accepted.append(job)
     data = [
-        {"fix_id": None, "job_id": None, "error_code": None, **answers[i]}
+        {"fix_id": None, "job_id": None, "error_code": None, "message": None, **answers[i]}
         for i in range(len(items))
     ]
     return {"data": data}, accepted

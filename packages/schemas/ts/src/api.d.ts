@@ -6029,7 +6029,7 @@ export interface components {
         /**
          * HealthFixBatchItemOut
          * @description One item's answer: the fix and its job, or the code that refused it (`NOT_FOUND`,
-         *     `LISTING_BUSY`, `STALE_VERSION`, ...). All three null: only seller questions were opened.
+         *     `LISTING_BUSY`, `STALE_VERSION`, ...). Fix, job and code all null: only seller questions were opened.
          */
         HealthFixBatchItemOut: {
             error_code?: components["schemas"]["ErrorCode"] | null;
@@ -6037,6 +6037,11 @@ export interface components {
             fix_id?: string | null;
             /** Job Id */
             job_id?: string | null;
+            /**
+             * Message
+             * @description What the seller has to do, when `error_code` alone does not say it: show it instead of the code's own text. Set today for `INVALID_STATUS_TRANSITION` of a listing brought in from the marketplace whose edit is not published yet.
+             */
+            message?: string | null;
             /**
              * Scan Id
              * Format: uuid

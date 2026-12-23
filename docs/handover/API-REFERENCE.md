@@ -18165,6 +18165,7 @@ Every error status above answers with the [error envelope](#the-error-envelope).
 | `data[].error_code` | ErrorCode (enum) or null | no |  | one of the [error codes](#error-codes) |
 | `data[].fix_id` | string (uuid) or null | no |  |  |
 | `data[].job_id` | string (uuid) or null | no |  |  |
+| `data[].message` | string or null | no | What the seller has to do, when `error_code` alone does not say it: show it instead of the code's own text. Set today for `INVALID_STATUS_TRANSITION` of a listing brought in from the marketplace whose edit is not published yet. | max length 300 |
 | `data[].scan_id` | string (uuid) | yes |  |  |
 
 202 example:

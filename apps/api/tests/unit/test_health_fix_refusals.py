@@ -266,14 +266,20 @@ async def test_an_edited_brought_in_listing_is_told_to_publish_first(digest: byt
     with pytest.raises(fixes.EditNotPublishedError) as caught:
         await fixes._base(uow, _edited(), object(), LIVE_READ)
     assert "Publish the edit first" in caught.value.message
-    # a bulk request answers the item's code and goes on
-    assert fixes._item_code(caught.value) is ErrorCode.INVALID_STATUS_TRANSITION
+    # a bulk request answers the item's code with the same sentence and goes on
+    scan_id = uuid.uuid4()
+    assert fixes._refused(scan_id, caught.value) == {
+        "scan_id": scan_id,
+        "error_code": ErrorCode.INVALID_STATUS_TRANSITION,
+        "message": fixes.EDIT_NOT_PUBLISHED,
+    }
 
 
 async def test_any_other_edited_listing_is_told_to_scan_again() -> None:
     with pytest.raises(ConflictError) as caught:
         await fixes._base(_base_uow(adopted=False), _edited(), object(), LIVE_READ)
     assert caught.value.code is ErrorCode.STALE_VERSION
+    assert fixes._refused(uuid.uuid4(), caught.value)["message"] is None  # the code says it all
 
 
 async def test_a_brought_in_listing_with_no_edit_is_fixed_from_the_live_version() -> None:
@@ -331,6 +337,9 @@ def test_an_unpublished_edit_is_409_with_its_message(
     error = response.json()["error"]
     assert error["type"] == "INVALID_STATUS_TRANSITION"
     assert error["message"] == fixes.EDIT_NOT_PUBLISHED
+    # the code has other causes: the details tell this one apart
+    [detail] = error["details"]
+    assert detail == {"loc": ["listing", "unpublished_edit"], "msg": fixes.EDIT_NOT_PUBLISHED}
 
 
 def test_nothing_to_fix_is_422_with_its_message(

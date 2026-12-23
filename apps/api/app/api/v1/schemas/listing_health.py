@@ -347,12 +347,21 @@ class HealthFixBatchIn(StrictModel):
 
 class HealthFixBatchItemOut(WireModel):
     """One item's answer: the fix and its job, or the code that refused it (`NOT_FOUND`,
-    `LISTING_BUSY`, `STALE_VERSION`, ...). All three null: only seller questions were opened."""
+    `LISTING_BUSY`, `STALE_VERSION`, ...). Fix, job and code all null: only seller questions were opened.
+    """
 
     scan_id: UUID
     fix_id: UUID | None = None
     job_id: UUID | None = None
     error_code: ErrorCode | None = None
+    message: Annotated[str, Field(max_length=300)] | None = Field(
+        default=None,
+        description=(
+            "What the seller has to do, when `error_code` alone does not say it: show it instead"
+            " of the code's own text. Set today for `INVALID_STATUS_TRANSITION` of a listing"
+            " brought in from the marketplace whose edit is not published yet."
+        ),
+    )
 
 
 class HealthFixBatchOut(WireModel):
