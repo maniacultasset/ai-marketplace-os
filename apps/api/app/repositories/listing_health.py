@@ -11,7 +11,8 @@ issues, v2-5 fixes).
 - `OptimizationVersionRepository.get`; v2-5 (T10) adds the fix writes: `add_proposed`,
   `set_after`, `move`, `set_verify_scan` (each one guarded `UPDATE ... RETURNING id` that answers
   whether it wrote; the `optimization_versions_guard` trigger is the second line), and the reads
-  `open_for_listing`, `by_after_version`, `page`. Only this class issues an UPDATE here.
+  `open_for_listing`, `by_after_version`, `page`. Only this class and
+  `HealthIssueRepository.dismiss_for_row` (`status`) issue an UPDATE here.
 
 v2-3 (T10) adds the scan service's reads. A scan has no row while it is queued or running (the
 row is inserted once, when its job ends), so its live state is read from `job_runs` (kind
@@ -961,6 +962,17 @@ class LatestScan:
     band: str | None
     confidence: str | None
     finished_at: datetime
+    coverage: Decimal | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class PreviousScore:
+    """The score of a listing's scan before another of its kind, and its rubric
+    (`previous_scored`)."""
+
+    score: Decimal
+    checks_version: int | None
+    engine_version: str | None
 
 
 class HealthScanRepository(TenantScopedRepository[HealthScan]):
@@ -1062,17 +1074,105 @@ class HealthScanRepository(TenantScopedRepository[HealthScan]):
             self._select()
             .where(or_(scan.listing_id.in_(wanted), scan.snapshot_id.in_(of_listings)))
             .with_only_columns(
-                key, scan.id, scan.status, scan.score, scan.band, scan.confidence, scan.created_at
+                key,
+                scan.id,
+                scan.status,
+                scan.score,
+                scan.band,
+                scan.confidence,
+                scan.created_at,
+                scan.coverage,
             )
             .order_by(literal_column("owner_listing_id"), scan.created_at.desc(), scan.id.desc())
             .distinct(literal_column("owner_listing_id"))
         )
         found: dict[UUID, LatestScan] = {}
         for row in (await self.db.execute(stmt)).all():
-            listing_id, scan_id, status, score, band, confidence, at = row
+            listing_id, scan_id, status, score, band, confidence, at, coverage = row
             if listing_id is not None:
-                found[listing_id] = LatestScan(scan_id, status, score, band, confidence, at)
+                found[listing_id] = LatestScan(
+                    scan_id, status, score, band, confidence, at, coverage
+                )
         return found
+
+    async def previous_scored(self, scan_ids: Sequence[UUID]) -> dict[UUID, PreviousScore]:
+        """For each of these scans that rated its content (succeeded, a score, not
+        `insufficient_data`), the listing's scan of the same kind before it that did too, whatever
+        its rubric: a scan of the live listing (a snapshot) against the live scan before it, a
+        draft scan against the draft scan before it. A fix's after-scan is of its draft, so it
+        never stands for the live listing. A live scan is compared only when the live scan before
+        it read the same seller SKU: a listing with sizes has one stored row per SKU, the scores
+        of two SKUs are not one listing's movement, and the scan before is the one the history
+        shows as the last. One `lag` query over the scans of their Kuinn listings,
+        a listing's scans as `latest_for_listings` reads them. A listing's first such scan of its
+        kind, a scan that rated nothing and a scan of an imported listing are absent; empty
+        `scan_ids`: no query."""
+        wanted = sorted({_uuid("scan_id", i) for i in scan_ids})
+        if not wanted:
+            return {}
+        scan, snap, asked = HealthScan, ListingSnapshot, aliased(HealthScan)
+        snapshots = ListingSnapshotRepository(self.db, self.tenant_id)
+
+        def owner(of: Any) -> Any:
+            return func.coalesce(
+                of.listing_id,
+                snapshots._select()
+                .where(snap.id == of.snapshot_id)
+                .with_only_columns(snap.listing_id)
+                .scalar_subquery(),
+            )
+
+        listings = select(owner(asked)).where(
+            asked.tenant_id == self.tenant_id, asked.id.in_(wanted)
+        )
+        of_listings = (
+            snapshots._select().where(snap.listing_id.in_(listings)).with_only_columns(snap.id)
+        )
+
+        sku = (
+            snapshots._select()
+            .where(snap.id == scan.snapshot_id)
+            .with_only_columns(snap.seller_sku)
+            .scalar_subquery()
+        )
+
+        def before(column: Any) -> Any:
+            return func.lag(column).over(
+                partition_by=(owner(scan), scan.snapshot_id.is_(None)),
+                order_by=(scan.created_at, scan.id),
+            )
+
+        scored = (
+            self._select()
+            .where(
+                or_(scan.listing_id.in_(listings), scan.snapshot_id.in_(of_listings)),
+                scan.status == "succeeded",
+                scan.score.is_not(None),
+                scan.band.is_distinct_from(INSUFFICIENT_DATA),
+            )
+            .with_only_columns(
+                scan.id.label("id"),
+                before(scan.score).label("score"),
+                before(scan.checks_version).label("checks_version"),
+                before(scan.engine_version).label("engine_version"),
+                sku.label("sku"),
+                before(sku).label("sku_before"),
+            )
+            .subquery()
+        )
+        stmt = (
+            self._select()
+            .join(scored, scored.c.id == scan.id)
+            .where(
+                scan.id.in_(wanted),
+                scored.c.score.is_not(None),
+                scored.c.sku.is_not_distinct_from(scored.c.sku_before),
+            )
+            .with_only_columns(
+                scan.id, scored.c.score, scored.c.checks_version, scored.c.engine_version
+            )
+        )
+        return {row[0]: PreviousScore(*row[1:]) for row in (await self.db.execute(stmt)).all()}
 
     def _jobs(self) -> Any:
         return _Jobs(self.db, self.tenant_id)._select()
@@ -1460,6 +1560,38 @@ class HealthIssueRepository(TenantScopedRepository[HealthIssue]):
             .order_by(HealthIssue.issue_key)
         )
         return builtins.list((await self.db.execute(stmt)).scalars())
+
+    async def dismiss_for_row(self, listing_issue_id: UUID) -> int:
+        """A person dismissed the Inbox row these open issues are mirrored into: `dismissed`, so
+        the answer stays with the check and its scan. `status` is one of the two columns app_rw may
+        update here."""
+        criterion = self._tenant_criterion(include_platform=False)
+        stmt = self._scoped_write(
+            update(HealthIssue)
+            .where(
+                criterion,
+                HealthIssue.listing_issue_id == _uuid("listing_issue_id", listing_issue_id),
+                HealthIssue.status == "open",
+            )
+            .values(status="dismissed")
+        ).returning(HealthIssue.id)
+        return len((await self.db.execute(stmt)).all())
+
+    async def checks_of_rows(self, listing_issue_ids: Sequence[UUID]) -> dict[UUID, set[str]]:
+        """Every check behind each of these Inbox rows: the check ids of the scan issues mirrored
+        into it. A row no stored issue names is absent."""
+        wanted = sorted({_uuid("listing_issue_id", i) for i in listing_issue_ids})
+        if not wanted:
+            return {}
+        stmt = (
+            self._select()
+            .where(HealthIssue.listing_issue_id.in_(wanted))
+            .with_only_columns(HealthIssue.listing_issue_id, HealthIssue.check_ids)
+        )
+        found: dict[UUID, set[str]] = {}
+        for row_id, checks in (await self.db.execute(stmt)).all():
+            found[row_id] = found.get(row_id, set()) | set(checks)
+        return found
 
 
 class OptimizationVersionRepository(TenantScopedRepository[OptimizationVersion]):

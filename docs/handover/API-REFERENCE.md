@@ -8926,6 +8926,7 @@ Every error status above answers with the [error envelope](#the-error-envelope).
 | `data[].latest_health` | ListingHealthOut or null | no | The newest finished health scan of this listing (a scan of a draft version or of its marketplace snapshot, whatever its status). Null while listing health is off for the brand, when the listing has no finished scan, or when that newest scan has no score (a failed or unavailable scan, or one with too little data to rate): an older scan never stands in. Filled on the list, the detail and the content edit. |  |
 | `data[].latest_health.band` | string (enum) or null | no | The scan's `overall` band: the worse of Content Quality and compliance, or `insufficient_data` when the scan had too little data to rate. | one of: `healthy`, `needs_work`, `at_risk`, `critical`, `insufficient_data` |
 | `data[].latest_health.confidence` | string (enum) or null | no |  | one of: `high`, `medium`, `low` |
+| `data[].latest_health.coverage` | number or string or null | no |  |  |
 | `data[].latest_health.finished_at` | string (date-time) | yes |  |  |
 | `data[].latest_health.scan_id` | string (uuid) | yes |  |  |
 | `data[].latest_health.score` | number or string | yes | The scan's Content Quality score (T S A K only). |  |
@@ -8974,6 +8975,7 @@ Every error status above answers with the [error envelope](#the-error-envelope).
       "latest_health": {
         "band": "needs_work",
         "confidence": "high",
+        "coverage": "0.88",
         "finished_at": "2026-10-05T09:31:00Z",
         "scan_id": "0b1c2d3e-0000-4000-8000-000000001801",
         "score": "74.50"
@@ -9650,6 +9652,7 @@ Header `ETag` on 200: The current version (of the profile or the listing), a quo
 | `latest_health` | ListingHealthOut or null | no | The newest finished health scan of this listing (a scan of a draft version or of its marketplace snapshot, whatever its status). Null while listing health is off for the brand, when the listing has no finished scan, or when that newest scan has no score (a failed or unavailable scan, or one with too little data to rate): an older scan never stands in. Filled on the list, the detail and the content edit. |  |
 | `latest_health.band` | string (enum) or null | no | The scan's `overall` band: the worse of Content Quality and compliance, or `insufficient_data` when the scan had too little data to rate. | one of: `healthy`, `needs_work`, `at_risk`, `critical`, `insufficient_data` |
 | `latest_health.confidence` | string (enum) or null | no |  | one of: `high`, `medium`, `low` |
+| `latest_health.coverage` | number or string or null | no |  |  |
 | `latest_health.finished_at` | string (date-time) | yes |  |  |
 | `latest_health.scan_id` | string (uuid) | yes |  |  |
 | `latest_health.score` | number or string | yes | The scan's Content Quality score (T S A K only). |  |
@@ -9945,6 +9948,7 @@ Header `ETag` on 200: The current version (of the profile or the listing), a quo
 | `latest_health` | ListingHealthOut or null | no | The newest finished health scan of this listing (a scan of a draft version or of its marketplace snapshot, whatever its status). Null while listing health is off for the brand, when the listing has no finished scan, or when that newest scan has no score (a failed or unavailable scan, or one with too little data to rate): an older scan never stands in. Filled on the list, the detail and the content edit. |  |
 | `latest_health.band` | string (enum) or null | no | The scan's `overall` band: the worse of Content Quality and compliance, or `insufficient_data` when the scan had too little data to rate. | one of: `healthy`, `needs_work`, `at_risk`, `critical`, `insufficient_data` |
 | `latest_health.confidence` | string (enum) or null | no |  | one of: `high`, `medium`, `low` |
+| `latest_health.coverage` | number or string or null | no |  |  |
 | `latest_health.finished_at` | string (date-time) | yes |  |  |
 | `latest_health.scan_id` | string (uuid) | yes |  |  |
 | `latest_health.score` | number or string | yes | The scan's Content Quality score (T S A K only). |  |
@@ -18161,6 +18165,7 @@ Every error status above answers with the [error envelope](#the-error-envelope).
 | `data[].error_code` | ErrorCode (enum) or null | no |  | one of the [error codes](#error-codes) |
 | `data[].fix_id` | string (uuid) or null | no |  |  |
 | `data[].job_id` | string (uuid) or null | no |  |  |
+| `data[].message` | string or null | no | What the seller has to do, when `error_code` alone does not say it: show it instead of the code's own text. Set today for `INVALID_STATUS_TRANSITION` of a listing brought in from the marketplace whose edit is not published yet. | max length 300 |
 | `data[].scan_id` | string (uuid) | yes |  |  |
 
 202 example:
@@ -18702,6 +18707,7 @@ Every error status above answers with the [error envelope](#the-error-envelope).
 | `listing_version_id` | string (uuid) or null | no |  |  |
 | `reason` | string (enum) | yes |  | one of: `creation_gate`, `manual`, `bulk`, `monitor`, `fix_verify` |
 | `score` | number or string or null | no | The report's Content Quality score (T S A K only). |  |
+| `score_change` | integer or null | no | How many points `score` moved since the listing's previous scored scan of the same kind: a scan of the live listing is compared with the live scan before it, a draft scan with the draft scan before it (both scores as whole numbers). Null when there is no such scan, either scan had too little data to rate, or the two were scored with other checks or another engine version. |  |
 | `snapshot_id` | string (uuid) or null | no |  |  |
 | `status` | string (enum) | yes |  | one of: `queued`, `running`, `succeeded`, `unavailable`, `failed` |
 
@@ -18788,6 +18794,7 @@ Every error status above answers with the [error envelope](#the-error-envelope).
 | `data[].listing_version_id` | string (uuid) or null | no |  |  |
 | `data[].reason` | string (enum) | yes |  | one of: `creation_gate`, `manual`, `bulk`, `monitor`, `fix_verify` |
 | `data[].score` | number or string or null | no | The report's Content Quality score (T S A K only). |  |
+| `data[].score_change` | integer or null | no | How many points `score` moved since the listing's previous scored scan of the same kind: a scan of the live listing is compared with the live scan before it, a draft scan with the draft scan before it (both scores as whole numbers). Null when there is no such scan, either scan had too little data to rate, or the two were scored with other checks or another engine version. |  |
 | `data[].snapshot_id` | string (uuid) or null | no |  |  |
 | `data[].status` | string (enum) | yes |  | one of: `queued`, `running`, `succeeded`, `unavailable`, `failed` |
 | `page` | PageInfo | yes |  |  |
@@ -18931,6 +18938,7 @@ Every error status above answers with the [error envelope](#the-error-envelope).
 | `data[].listing_version_id` | string (uuid) or null | no |  |  |
 | `data[].reason` | string (enum) | yes |  | one of: `creation_gate`, `manual`, `bulk`, `monitor`, `fix_verify` |
 | `data[].score` | number or string or null | no | The report's Content Quality score (T S A K only). |  |
+| `data[].score_change` | integer or null | no | How many points `score` moved since the listing's previous scored scan of the same kind: a scan of the live listing is compared with the live scan before it, a draft scan with the draft scan before it (both scores as whole numbers). Null when there is no such scan, either scan had too little data to rate, or the two were scored with other checks or another engine version. |  |
 | `data[].snapshot_id` | string (uuid) or null | no |  |  |
 | `data[].status` | string (enum) | yes |  | one of: `queued`, `running`, `succeeded`, `unavailable`, `failed` |
 
@@ -19085,6 +19093,7 @@ Every error status above answers with the [error envelope](#the-error-envelope).
 | `report.overall` | string (enum) | yes |  | one of: `healthy`, `needs_work`, `at_risk`, `critical`, `insufficient_data` |
 | `report.schema_version` | string | no |  | default `"3.0.0"` |
 | `score` | number or string or null | no | The report's Content Quality score (T S A K only). |  |
+| `score_change` | integer or null | no | How many points `score` moved since the listing's previous scored scan of the same kind: a scan of the live listing is compared with the live scan before it, a draft scan with the draft scan before it (both scores as whole numbers). Null when there is no such scan, either scan had too little data to rate, or the two were scored with other checks or another engine version. |  |
 | `snapshot_id` | string (uuid) or null | no |  |  |
 | `status` | string (enum) | yes |  | one of: `queued`, `running`, `succeeded`, `unavailable`, `failed` |
 

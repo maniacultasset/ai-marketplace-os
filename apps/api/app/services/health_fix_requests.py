@@ -26,13 +26,16 @@ under `lock_generate_enqueue` (the V1 regenerate lock):
 5. the scan is still current (CD11): a draft scan of the current version; a snapshot scan of the
    SKU's latest read while the current version is the published one, or a rejected fix's
    version built on it (D23: the base is then the published version) -> else 409
-   `STALE_VERSION`;
+   `STALE_VERSION`. A listing brought in from the marketplace is always scanned live, so while an
+   edit of it waits to be published a new scan would be refused too: 409
+   `INVALID_STATUS_TRANSITION` with the message `EDIT_NOT_PUBLISHED` (`EditNotPublishedError`);
 6. named issue keys not in the report -> 422 `VALIDATION_FAILED` (`issue_keys`);
 7. `plan_fix`; nothing to write and nothing to ask -> 422 `VALIDATION_FAILED` (`issue_keys`)
    with the message "Nothing in this report can be fixed." (`NothingToFixError`);
 8. a fix to write, and the scan no longer matches what a scan would read now (`stale_scans`: a
    fact, the brand voice, the rules or the engine changed) -> 409 `STALE_VERSION`: scan again;
-9. the asks open or reuse their questions; no target -> the 202 names the asks, no job;
+9. the asks open or reuse their questions, each with a `product.health_question_asked` audit row
+   naming its task, scan, issue and checks (an answer can be tied to its check); no target -> the 202 names the asks, no job;
 10. else the `proposed` fix row, a `listing_generate` job (`HealthFixPayload`, waiting for the
    generate slot) and the fix's `request` event (`record_request`: the listing's status, reason
    and approval pointer as they are now, the issue keys, the targets and the job). A listing in
@@ -47,7 +50,7 @@ under `lock_generate_enqueue` (the V1 regenerate lock):
 one request. More -> 422 `BATCH_TOO_LARGE` before any read or admission. Each scan is resolved
 tenant-scoped (missing or foreign -> that item `NOT_FOUND`), the items run in listing-id order,
 each in its own SAVEPOINT around `request_fix` (a refusal rolls back that item alone and answers
-its code), and a second item on a listing an earlier item of this request already took (a fix
+its code, with the message of an `EditNotPublishedError`), and a second item on a listing an earlier item of this request already took (a fix
 written, or questions only; a refused item takes nothing) -> that item `LISTING_BUSY`. Bulk fix is off whenever the single fix is: the same router switch (501), and
 with no `propose_fix` the whole request is 409 `NOT_IMPLEMENTED` before admission, nothing
 written (the switch off for the tenant answers the same). `accept_fixes` peeks the Idempotency-Key replay first, then admits n x the
@@ -91,6 +94,7 @@ from app.repositories.listings import UserActor
 from app.repositories.uow import TenantUnitOfWork, repositories_on, tenant_uow
 from app.services.generation import ItemAccepted, enqueue_generate, take_slot
 from app.services.listing_health import report_fields as rf
+from app.services.listing_health.adopt import is_adopted
 from app.services.listing_health.fix_apply import content_digest
 from app.services.listing_health.fix_routes import backed_keys, plan_fix, unbacked_claims
 from app.services.listing_health.fixes import (
@@ -107,9 +111,11 @@ log = get_logger(__name__)
 
 __all__ = [
     "DEFERRED_STATUSES",
+    "EDIT_NOT_PUBLISHED",
     "FIXES_UNAVAILABLE",
     "MAX_FIX_ITEMS",
     "NOTHING_TO_FIX",
+    "EditNotPublishedError",
     "FixItemIn",
     "FixesUnavailableError",
     "NothingToFixError",
@@ -143,6 +149,12 @@ _STATUS: Final = re.compile(r"[a-z][a-z_]{0,31}")
 _REASON: Final = re.compile(r"[a-z][a-z0-9_]{0,63}")
 FIXES_UNAVAILABLE: Final = "Fixes are not available yet."  # the fix job's own text
 NOTHING_TO_FIX: Final = "Nothing in this report can be fixed."
+# true for an edit that waits, for one a reviewer sent back, and for any other newest version
+# that is not what the marketplace shows
+EDIT_NOT_PUBLISHED: Final = (
+    "The newest version of this listing is not published yet. Publish it, or edit it again and"
+    " publish that. Then scan and fix."
+)
 
 
 class FixesUnavailableError(DomainError):
@@ -165,6 +177,19 @@ class NothingToFixError(InputError):
 
     def __init__(self) -> None:
         super().__init__(ErrorCode.VALIDATION_FAILED, "issue_keys", NOTHING_TO_FIX)
+
+
+class EditNotPublishedError(ConflictError):
+    """A brought-in listing with an edit that is not published (step 5): 409
+    `INVALID_STATUS_TRANSITION` with `message`. Scanning again would not help. The code has other
+    causes, so the 409 also names this one in its details (`loc`), and a bulk item carries the
+    message (`_refused`)."""
+
+    message: Final = EDIT_NOT_PUBLISHED
+    loc: Final = ("listing", "unpublished_edit")
+
+    def __init__(self) -> None:
+        super().__init__(ErrorCode.INVALID_STATUS_TRANSITION, "adopted_edit_not_published")
 
 
 def _json(value: object) -> str:
@@ -220,10 +245,10 @@ async def _base(uow: TenantUnitOfWork, listing: Any, scan: Any, snapshot: Any | 
         if scan.listing_version_id != listing.current_version_id:
             raise _stale()
         return listing.current_version_id  # type: ignore[no-any-return]
+    if not await live_is_base(uow, listing):
+        raise EditNotPublishedError if await is_adopted(uow, listing.id) else _stale()
     latest = await uow.listing_snapshots.latest_for_listing(listing.id)
     if latest is None or latest.content_digest != snapshot.content_digest:
-        raise _stale()
-    if not await live_is_base(uow, listing):
         raise _stale()
     return listing.published_version_id  # type: ignore[no-any-return]
 
@@ -345,6 +370,7 @@ async def request_fix(
     if plan.targets and scan.id in stale:  # the job would refuse it: say so before any write
         raise _stale()
     asks = await deliver_asks(uow, listing, plan.asks)
+    await _record_asks(uow, principal, listing.product_id, scan.id, asks)
     skipped = [{"issue_key": s.issue_key, "reason": s.reason} for s in plan.skipped]
     if not plan.targets:
         return {"fix": None, "asks": asks, "skipped": skipped}, None
@@ -391,6 +417,33 @@ async def request_fix(
     return {"fix": view, "asks": asks, "skipped": skipped}, ItemAccepted(
         job_id=job_id, listing_id=listing.id
     )
+
+
+async def _record_asks(
+    uow: TenantUnitOfWork,
+    principal: Principal,
+    product_id: uuid.UUID,
+    scan_id: uuid.UUID,
+    asks: Sequence[dict[str, Any]],
+) -> None:
+    """One audit row per question asked, naming its scan, issue and checks: the question itself is
+    shared by every lane that needs the fact, so it cannot say why Listing Health asked. On the
+    product (the fact is its own), never the listing, whose audit rows the seller reads as its
+    history. The ids ride in `reason`: the product audit keeps fact columns only."""
+    for ask in asks:
+        if ask["task_id"] is None:
+            continue
+        [key] = _keys([ask["issue_key"]]) or ["unknown"]
+        checks = ",".join(ask["check_ids"])
+        await uow.audit.write(
+            tenant_id=principal.tenant_id,
+            actor_type="user",
+            actor_user_id=principal.user_id,
+            action="product.health_question_asked",
+            entity_type="product",
+            entity_id=product_id,
+            reason=f"task={ask['task_id']} scan={scan_id} issue={key} checks={checks}"[:1000],
+        )
 
 
 def _keys(values: Sequence[str]) -> list[str] | None:
@@ -495,6 +548,16 @@ def _item_code(exc: DomainError) -> ErrorCode | None:
     return None
 
 
+def _refused(scan_id: uuid.UUID, exc: DomainError) -> dict[str, Any]:
+    """A refused bulk item: its code, and the seller's sentence where the code alone would send
+    them the wrong way. Any other error is raised again."""
+    code = _item_code(exc)
+    if code is None:
+        raise exc
+    message = exc.message if isinstance(exc, EditNotPublishedError) else None
+    return {"scan_id": scan_id, "error_code": code, "message": message}
+
+
 async def _listing_for(uow: TenantUnitOfWork, scan_id: uuid.UUID) -> uuid.UUID:
     """The scan's Kuinn listing (tenant-scoped, no lock) for the run order; raises as
     `request_fix` would (missing -> NOT_FOUND, no Kuinn listing -> LISTING_NOT_IN_KUINN)."""
@@ -528,10 +591,7 @@ async def request_fixes(
             async with uow.session.begin_nested():
                 order.append((await _listing_for(uow, item.scan_id), index))
         except DomainError as exc:
-            code = _item_code(exc)
-            if code is None:
-                raise
-            answers[index] = {"scan_id": item.scan_id, "error_code": code}
+            answers[index] = _refused(item.scan_id, exc)
     taken: set[uuid.UUID] = set()
     accepted: list[ItemAccepted] = []
     for listing_id, index in sorted(order):
@@ -551,10 +611,7 @@ async def request_fixes(
                     stale=stale,
                 )
         except DomainError as exc:
-            code = _item_code(exc)
-            if code is None:
-                raise
-            answers[index] = {"scan_id": item.scan_id, "error_code": code}
+            answers[index] = _refused(item.scan_id, exc)
             continue
         # only an item that went through claims the listing (a fix, or questions only): a refused
         # one wrote nothing, so a later scan of the same listing is still tried
@@ -568,7 +625,7 @@ async def request_fixes(
         if job is not None:
             accepted.append(job)
     data = [
-        {"fix_id": None, "job_id": None, "error_code": None, **answers[i]}
+        {"fix_id": None, "job_id": None, "error_code": None, "message": None, **answers[i]}
         for i in range(len(items))
     ]
     return {"data": data}, accepted

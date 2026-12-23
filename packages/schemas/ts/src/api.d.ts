@@ -6029,7 +6029,7 @@ export interface components {
         /**
          * HealthFixBatchItemOut
          * @description One item's answer: the fix and its job, or the code that refused it (`NOT_FOUND`,
-         *     `LISTING_BUSY`, `STALE_VERSION`, ...). All three null: only seller questions were opened.
+         *     `LISTING_BUSY`, `STALE_VERSION`, ...). Fix, job and code all null: only seller questions were opened.
          */
         HealthFixBatchItemOut: {
             error_code?: components["schemas"]["ErrorCode"] | null;
@@ -6037,6 +6037,11 @@ export interface components {
             fix_id?: string | null;
             /** Job Id */
             job_id?: string | null;
+            /**
+             * Message
+             * @description What the seller has to do, when `error_code` alone does not say it: show it instead of the code's own text. Set today for `INVALID_STATUS_TRANSITION` of a listing brought in from the marketplace whose edit is not published yet.
+             */
+            message?: string | null;
             /**
              * Scan Id
              * Format: uuid
@@ -6495,6 +6500,11 @@ export interface components {
              * @description The report's Content Quality score (T S A K only).
              */
             score?: number | string | null;
+            /**
+             * Score Change
+             * @description How many points `score` moved since the listing's previous scored scan of the same kind: a scan of the live listing is compared with the live scan before it, a draft scan with the draft scan before it (both scores as whole numbers). Null when there is no such scan, either scan had too little data to rate, or the two were scored with other checks or another engine version.
+             */
+            score_change?: number | null;
             /** Snapshot Id */
             snapshot_id?: string | null;
             /**
@@ -6552,6 +6562,11 @@ export interface components {
              * @description The report's Content Quality score (T S A K only).
              */
             score?: number | string | null;
+            /**
+             * Score Change
+             * @description How many points `score` moved since the listing's previous scored scan of the same kind: a scan of the live listing is compared with the live scan before it, a draft scan with the draft scan before it (both scores as whole numbers). Null when there is no such scan, either scan had too little data to rate, or the two were scored with other checks or another engine version.
+             */
+            score_change?: number | null;
             /** Snapshot Id */
             snapshot_id?: string | null;
             /**
@@ -8066,6 +8081,8 @@ export interface components {
             band?: ("healthy" | "needs_work" | "at_risk" | "critical" | "insufficient_data") | null;
             /** Confidence */
             confidence?: ("high" | "medium" | "low") | null;
+            /** Coverage */
+            coverage?: number | string | null;
             /**
              * Finished At
              * Format: date-time
@@ -48022,6 +48039,7 @@ export interface operations {
                      *           "latest_health": {
                      *             "band": "needs_work",
                      *             "confidence": "high",
+                     *             "coverage": "0.88",
                      *             "finished_at": "2026-10-05T09:31:00Z",
                      *             "scan_id": "0b1c2d3e-0000-4000-8000-000000001801",
                      *             "score": "74.50"

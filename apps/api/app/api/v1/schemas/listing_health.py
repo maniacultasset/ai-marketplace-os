@@ -117,6 +117,16 @@ class HealthScanSummaryOut(WireModel):
             "`insufficient_data` when the scan had too little data to rate."
         ),
     )
+    score_change: int | None = Field(
+        default=None,
+        description=(
+            "How many points `score` moved since the listing's previous scored scan of the same"
+            " kind: a scan of the live listing is compared with the live scan before it, a draft"
+            " scan with the draft scan before it (both scores as whole numbers). Null when there"
+            " is no such scan, either scan had too little data to rate, or the two were scored"
+            " with other checks or another engine version."
+        ),
+    )
     coverage: Fraction | None = None
     confidence: HealthConfidence | None = None
     hard_gates: list[CheckId] = Field(default_factory=list)
@@ -337,12 +347,21 @@ class HealthFixBatchIn(StrictModel):
 
 class HealthFixBatchItemOut(WireModel):
     """One item's answer: the fix and its job, or the code that refused it (`NOT_FOUND`,
-    `LISTING_BUSY`, `STALE_VERSION`, ...). All three null: only seller questions were opened."""
+    `LISTING_BUSY`, `STALE_VERSION`, ...). Fix, job and code all null: only seller questions were opened.
+    """
 
     scan_id: UUID
     fix_id: UUID | None = None
     job_id: UUID | None = None
     error_code: ErrorCode | None = None
+    message: Annotated[str, Field(max_length=300)] | None = Field(
+        default=None,
+        description=(
+            "What the seller has to do, when `error_code` alone does not say it: show it instead"
+            " of the code's own text. Set today for `INVALID_STATUS_TRANSITION` of a listing"
+            " brought in from the marketplace whose edit is not published yet."
+        ),
+    )
 
 
 class HealthFixBatchOut(WireModel):

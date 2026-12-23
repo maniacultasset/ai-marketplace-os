@@ -1484,6 +1484,7 @@ SUCCESS_EXAMPLES: Final[Mapping[str, Any]] = MappingProxyType(
                         "scan_id": SCAN,
                         "score": "74.50",
                         "band": "needs_work",
+                        "coverage": "0.88",
                         "confidence": "high",
                         "finished_at": T1,
                     },

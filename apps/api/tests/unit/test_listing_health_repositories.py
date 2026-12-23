@@ -129,7 +129,8 @@ async def test_append_only_repositories_refuse_update_one(repo: type[Any]) -> No
 def test_module_issues_no_update_or_delete() -> None:
     """Nothing in the listing-health repositories builds an UPDATE or DELETE (the scans and their
     results are append-only), except v2-5's fix writes inside `OptimizationVersionRepository`
-    (T10), and nothing anywhere builds a DELETE."""
+    (T10) and a dismissal's `status` on `HealthIssueRepository` (0042 grants app_rw that column),
+    and nothing anywhere builds a DELETE."""
     source = Path(inspect.getfile(listing_health)).read_text(encoding="utf-8")
     module = ast.parse(source)
     imported = {
@@ -139,12 +140,9 @@ def test_module_issues_no_update_or_delete() -> None:
         for alias in node.names
     }
     assert "delete" not in imported
+    writers = ("OptimizationVersionRepository", "HealthIssueRepository")
     tree = ast.Module(
-        body=[
-            n
-            for n in module.body
-            if not (isinstance(n, ast.ClassDef) and n.name == "OptimizationVersionRepository")
-        ],
+        body=[n for n in module.body if not (isinstance(n, ast.ClassDef) and n.name in writers)],
         type_ignores=[],
     )
     called = {

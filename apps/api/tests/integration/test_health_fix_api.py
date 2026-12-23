@@ -1021,6 +1021,13 @@ async def test_a_bullet_stating_an_unbacked_critical_fact_is_asked_first(
     assert [(a["issue_key"], a["task_id"] is not None) for a in body["asks"]] == [
         ("s02:bullets_thin", True)
     ]
+    # the question keeps its scan, issue and checks, so its answer can be tied to the check
+    [task] = [a["task_id"] for a in body["asks"]]
+    assert gen_world.scalar(
+        "SELECT reason FROM audit_log WHERE entity_type = 'product' AND entity_id = %s"
+        " AND action = 'product.health_question_asked'",
+        [product],
+    ) == (f"task={task} scan={scan_id} issue=s02:bullets_thin checks=S02")
     assert _fixes(gen_world, made.listing_id) == 0
     assert gen_world.listing(made.listing_id)["status"] == before["status"]
 

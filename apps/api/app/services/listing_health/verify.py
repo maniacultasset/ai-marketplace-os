@@ -19,6 +19,8 @@ When that scan's job ends, `run_health_scan` calls `on_verify_scan_terminal`: th
 `verify_scan_id` is set (the append-only row exists only now), then a `succeeded` scan whose
 targeted checks no longer fail at medium or worse, with no new hard gate, is `verified_live`, else
 `verify_failed`; a `failed|unavailable` scan leaves the fix `published` (the next sync retries).
+`verified_live` also closes the listing's Inbox rows whose checks pass in that scan
+(`mirror.close_passed_rows`), while its snapshot is still the listing's latest (CD8).
 
 `verify_failed` writes one Inbox warning (`write_verify_failed`): source `health`, code
 `FIX_VERIFY_FAILED`, key `health|<path>|FIX_VERIFY_FAILED|fix:<fix id>`, never closed by a later
@@ -45,7 +47,7 @@ from app.repositories.listing_issues import NewIssue
 from app.repositories.uow import TenantUnitOfWork
 from app.services.listing_health import report_fields as rf
 from app.services.listing_health.fix_trust import touches
-from app.services.listing_health.mirror import MIRROR_SOURCE
+from app.services.listing_health.mirror import MIRROR_SOURCE, close_passed_rows
 
 log = get_logger(__name__)
 
@@ -298,10 +300,15 @@ async def on_verify_scan_terminal(
     gates = list(before.hard_gates or ()) if before is not None else []
     targets = await _target_checks(uow, fix, changed)
     if verify_outcome(report, targets, gates):
-        await uow.optimization_versions.move(
+        moved = await uow.optimization_versions.move(
             fix_id, from_states=["published"], to="verified_live", at=now
         )
-        log.info("health_fix.verified_live", fix_id=str(fix_id))
+        if moved:
+            latest = await uow.listing_snapshots.latest_for_listing(fix.listing_id)
+            closed = 0
+            if latest is not None and latest.id == scan.snapshot_id:
+                closed = await close_passed_rows(uow, fix.listing_id, report)
+            log.info("health_fix.verified_live", fix_id=str(fix_id), inbox_closed=closed)
         return
     listing = await uow.listings.get(fix.listing_id)
     if listing is not None:

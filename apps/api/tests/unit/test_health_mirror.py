@@ -300,3 +300,47 @@ def test_only_critical_and_high_count_among_many() -> None:
     issues.append(issue("t02:x", ["T02"], "high"))
     got = plan(report(*issues))
     assert len(got.rows) == 1 and got.link == {"t02:x": next(iter(got.rows))}
+
+
+async def test_a_passed_check_an_issue_still_names_keeps_its_row() -> None:
+    """A fix verified live closes a warning only when its checks pass and no issue of the verify
+    report still names one of them."""
+    from app.services.listing_health import mirror
+
+    listing = uuid.uuid4()
+    rows = [
+        types.SimpleNamespace(id=uuid.uuid4(), dedupe_key=f"health|content.title|X|check:{c}")
+        for c in ("T01", "T02")
+    ]
+    closed: list[uuid.UUID] = []
+
+    async def open_for_source(ids: Any, source: str) -> list[Any]:
+        assert ids == [listing] and source == "health"
+        return rows
+
+    async def checks_of_rows(ids: Any) -> dict[uuid.UUID, set[str]]:
+        return {}
+
+    async def close_open(row_id: uuid.UUID, resolution: str) -> bool:
+        assert resolution == "revalidated_clean"
+        closed.append(row_id)
+        return True
+
+    uow: Any = types.SimpleNamespace(
+        listing_issues=types.SimpleNamespace(
+            open_for_source=open_for_source, close_open=close_open
+        ),
+        health_issues=types.SimpleNamespace(checks_of_rows=checks_of_rows),
+    )
+    passed = [
+        types.SimpleNamespace(id="T01", status="pass"),
+        types.SimpleNamespace(id="T02", status="pass"),
+    ]
+    report: Any = types.SimpleNamespace(
+        dimensions=[types.SimpleNamespace(checks=passed)],
+        issues=[
+            types.SimpleNamespace(check_ids=["T02"])
+        ],  # still reported, although its check passes
+    )
+    assert await mirror.close_passed_rows(uow, listing, report) == 1
+    assert closed == [rows[0].id]

@@ -19,6 +19,11 @@ Rules for every step below:
 the backend, then the web that renders the new values, then the pipeline merge, then the backend
 `PIPELINE_REF` bump (S3). The web merges only after its backend release is live in prod.
 
+**Exception, the V2 gaps release: the web goes first, or together with the backend.** A fix Kuinn
+stopped itself now has a `feedback` event (`superseded` or `job_failed`). An older web reads every
+`feedback` event as "A reviewer rejected this fix.". The web that reads `reason_code` first ("say why
+a scan failed, why a fix stopped ...") must be live, and it is safe on the older backend.
+
 **Trains.** Week work is built on local week branches. A release is never a push of a week
 branch: it is a train branch cut from `main` with fresh commits, merged as one PR per repo, then
 released with `scripts/deploy/gcp/deploy.sh prod release` (a person), then smoke.

@@ -177,6 +177,9 @@ async def _refused(
     assert any(reason(r) for r in kept), kept
     assert stored[1][0]["reasons"] == [REPEATED]
 
+    [stopped] = [e for e in events if e["kind"] == "feedback"]
+    assert (stopped["reason_code"], stopped["note"]) == ("job_failed", message)
+
     # the history reads it back over HTTP
     got = await api.get(_history(fix_id), headers=_read(world))
     assert got.status_code == 200, got.text

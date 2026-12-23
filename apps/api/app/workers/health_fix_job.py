@@ -164,6 +164,7 @@ from app.services.listing_health.fix_apply import apply_changes, changed_paths, 
 from app.services.listing_health.fix_reasons import seller_reasons
 from app.services.listing_health.fix_routes import backed_keys, unbacked_claims
 from app.services.listing_health.fix_trust import check_fix, touches, value_at
+from app.services.listing_health.fixes import reject_superseded
 from app.services.listing_health.inputs import (
     draft_market_report,
 )
@@ -1068,9 +1069,7 @@ def _draft(ctx: JobContext, loaded: _Loaded, payload: HealthFixPayload, draft: _
     async def persist(uow: TenantUnitOfWork) -> None:
         await base_persist(uow)
         if out.get("listing_version_id") is None:  # not the owner any more: no version
-            await uow.optimization_versions.move(
-                fix_id, from_states=["proposed"], to="rejected", at=datetime.now(UTC)
-            )
+            await reject_superseded(uow, fix_id, listing.id, ["proposed"], datetime.now(UTC))
             return
         version = await uow.listing_versions.get(listing.id, version_id)
         if version is None:
@@ -1161,9 +1160,7 @@ def _hand_over(
                 await uow.fix_events.add_event(
                     fix_id, listing_id, "validation", id=uuid.uuid4(), **event
                 )
-                await uow.optimization_versions.move(
-                    fix_id, from_states=["proposed"], to="rejected", at=datetime.now(UTC)
-                )
+                await reject_superseded(uow, fix_id, listing_id, ["proposed"], datetime.now(UTC))
             out.update({"status": None, "discarded": True})
             log.info("health_fix.listing_changed", job_run_id=str(ctx.job_run_id))
             return

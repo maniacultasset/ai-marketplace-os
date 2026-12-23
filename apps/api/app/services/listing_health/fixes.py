@@ -10,14 +10,16 @@ row along with the version (the guard trigger refuses any other move):
 - `on_rejected` (reject and reject-regenerate): `proposed|validated|approved -> rejected`, with
   a `feedback` event holding the reviewer's reason code and words (DOC 2.15);
 - `on_seller_edit` (the edit path, before `reconcile`): a `seller_edit` event when the edited
-  version is a fix's version in review (DOC 2.15);
+  version is a fix's version in review, or approved and not sent yet (DOC 2.15);
 - `on_published` (in `publish_outcome.apply_decision`, an `accepted` outcome of the fix's
   version only, CD6): `approved -> published`;
 - `on_fix_job_failed` (the generate job's terminal hook): a fix whose job ended without a
-  version is `rejected`, which frees the listing for the next fix;
+  version is `rejected`, which frees the listing for the next fix, with a `feedback` event
+  `job_failed` that keeps what the job told the seller;
 - `reconcile` (lazily before a fix request, a fix read and a sync; eagerly after a new current
   version, CD9): an open drafted fix whose version is no longer current is `rejected`
-  (superseded, D14); a `published` fix whose version is no longer the listing's published version
+  (superseded, D14) with a `feedback` event `superseded` (`reject_superseded`, also the fix
+  job's when the listing moved under it); a `published` fix whose version is no longer the listing's published version
   (a later edit was approved and published over it) is closed at once with no Inbox row and no
   live match (`health_fix.superseded_after_publish`; its read says `superseded`); a `published`
   fix past its window is `verify_failed` (B8).
@@ -57,6 +59,7 @@ __all__ = [
     "on_rejected",
     "on_seller_edit",
     "reconcile",
+    "reject_superseded",
 ]
 
 HEALTH_FIX_MODE: Final = "health_fix"
@@ -118,6 +121,13 @@ _REASON_CODE: Final = re.compile(r"[a-z][a-z0-9_.]{0,63}")
 FEEDBACK_FALLBACK: Final = "review_rejected"
 MAX_NOTE: Final = 1000
 MAX_EDIT_PATHS: Final = 50
+# the codes of a fix Kuinn stopped itself; any other `feedback` code is a reviewer's reason
+SUPERSEDED: Final = "superseded"
+JOB_FAILED: Final = "job_failed"
+SUPERSEDED_NOTE: Final = "The listing changed before this fix went out."
+JOB_FAILED_NOTE: Final = "Kuinn could not finish this fix. You can ask for it again."
+# job errors whose message is not written for a seller
+INTERNAL_CODES: Final = frozenset({"INTERNAL_ERROR", "JOB_TIMEOUT"})
 
 
 def feedback_code(value: str | None) -> str:
@@ -140,10 +150,12 @@ async def on_seller_edit(
     changed: Sequence[str],
     user_id: uuid.UUID | None,
 ) -> bool:
-    """The seller edited a fix's version in review (DOC 2.15): one `seller_edit` event naming the
+    """The seller edited a fix's version before it was sent (DOC 2.15): one `seller_edit` event naming the
     edit version and its changed paths, before `reconcile` supersedes the fix."""
     fix = await uow.optimization_versions.by_after_version(parent_version_id)
-    if fix is None or fix.listing_id != listing_id or fix.state not in ("proposed", "validated"):
+    if fix is None or fix.listing_id != listing_id:
+        return False
+    if fix.state not in ("proposed", "validated", "approved"):
         return False
     paths = [p for p in changed if p][:MAX_EDIT_PATHS]
     while paths and len("".join(paths)) > 10_000:
@@ -193,6 +205,41 @@ async def on_fix_job_failed(uow: TenantUnitOfWork, job: Any, now: datetime | Non
     )
     if moved:
         log.info("health_fix.job_failed", fix_id=str(fix_id), job_run_id=str(job.id))
+        await uow.fix_events.add_event(
+            fix_id,
+            fix.listing_id,
+            "feedback",
+            reason_code=JOB_FAILED,
+            note=_job_note(job),
+            job_run_id=job.id,
+        )
+    return moved
+
+
+def _job_note(job: Any) -> str:
+    """What a failed job told the seller, or a plain sentence when its message is not theirs."""
+    report = getattr(job, "error_report_json", None) or {}
+    errors = report.get("errors") or [{}]
+    if job.status != "failed" or report.get("error_code") in (None, *INTERNAL_CODES):
+        return JOB_FAILED_NOTE
+    return _note(errors[0].get("message")) or JOB_FAILED_NOTE
+
+
+async def reject_superseded(
+    uow: TenantUnitOfWork,
+    fix_id: uuid.UUID,
+    listing_id: uuid.UUID,
+    from_states: Sequence[str],
+    at: datetime,
+) -> bool:
+    """The listing changed under a fix that was not sent: `rejected`, and its history says so."""
+    moved = await uow.optimization_versions.move(
+        fix_id, from_states=list(from_states), to="rejected", at=at
+    )
+    if moved:
+        await uow.fix_events.add_event(
+            fix_id, listing_id, "feedback", reason_code=SUPERSEDED, note=SUPERSEDED_NOTE
+        )
     return moved
 
 
@@ -207,8 +254,8 @@ async def reconcile(uow: TenantUnitOfWork, listing: Any, *, now: datetime | None
     drafted = fix.after_version_id
     if fix.state in ("proposed", "validated", "approved"):
         superseded = drafted is not None and drafted != listing.current_version_id
-        if superseded and await uow.optimization_versions.move(
-            fix.id, from_states=["proposed", "validated", "approved"], to="rejected", at=at
+        if superseded and await reject_superseded(
+            uow, fix.id, listing.id, ["proposed", "validated", "approved"], at
         ):
             log.info("health_fix.superseded", fix_id=str(fix.id))
         return

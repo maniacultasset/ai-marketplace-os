@@ -10,7 +10,8 @@ in-process fake marketplace:
   PATCH of exactly the published -> approved text diff;
 - D8 (A4): a version with no photos at all approves and publishes the text diff;
 - review finding 1: with its images unchecked (compliance `pending`), the approve and the publish
-  still go through, as one text PATCH, with no image hosted.
+  still go through, as one text PATCH, with no image hosted;
+- a fix asked for over an edit that is not published is refused with the reason, alone or in bulk.
 """
 
 from __future__ import annotations
@@ -21,6 +22,7 @@ from typing import Any
 import httpx
 import pytest
 from app.repositories.uow import tenant_uow
+from app.services.health_fix_requests import EDIT_NOT_PUBLISHED
 from app.services.review import ReviewItem, approve_batch
 
 from .conftest import LOCAL_HOSTS
@@ -129,6 +131,33 @@ async def test_an_adopted_fix_is_one_title_patch_and_reaches_published(
     listing = pub.listing(made.listing_id)
     assert listing["status"] == "published" and listing["published_version_id"] == drafted
     assert _fix(pub, fix_id)["state"] == "published"
+
+
+async def test_a_fix_over_an_unpublished_edit_says_to_publish_it_first(
+    api: httpx.AsyncClient, pub: PubWorld, world: SnapshotReads
+) -> None:
+    """One scan and "fix selected" answer the same sentence, never "scan again": a brought-in
+    listing is scanned live, so a new scan would be refused too. Nothing is written."""
+    made = await _published(api, pub)
+    _make_import_rooted(pub, made.listing_id)
+    await _sync(pub, made.listing_id)
+    scan_id = await _scan_listing(api, pub, made.listing_id)
+    await edited(api, pub.world, made)
+    one = await api.post(f"{SCANS}/{scan_id}/fix", headers=pub.world.headers(OWNER))
+    assert one.status_code == 409, one.text
+    error = one.json()["error"]
+    assert (error["type"], error["message"]) == ("INVALID_STATUS_TRANSITION", EDIT_NOT_PUBLISHED)
+    assert error["details"][0]["loc"] == ["listing", "unpublished_edit"]
+    bulk = await api.post(
+        "/api/v1/listing-health/fixes",
+        json={"items": [{"scan_id": str(scan_id)}]},
+        headers=pub.world.headers(OWNER),
+    )
+    assert bulk.status_code == 202, bulk.text
+    [item] = bulk.json()["data"]
+    assert item["error_code"] == "INVALID_STATUS_TRANSITION" and item["fix_id"] is None
+    assert item["message"] == EDIT_NOT_PUBLISHED
+    assert pub.scalar("SELECT count(*) FROM optimization_versions") == 0
 
 
 async def test_a_whole_regenerate_of_an_adopted_listing_patches_the_diff_only(

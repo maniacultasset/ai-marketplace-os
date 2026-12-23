@@ -41,7 +41,12 @@ def _uow(fix: Any, moved: bool = True) -> Any:
         return moved
 
     return types.SimpleNamespace(
-        optimization_versions=types.SimpleNamespace(by_after_version=by_after_version, move=move),
+        optimization_versions=types.SimpleNamespace(
+            by_after_version=by_after_version,
+            open_for_listing=by_after_version,
+            get=by_after_version,
+            move=move,
+        ),
         fix_events=_Events(),
     )
 
@@ -101,11 +106,75 @@ async def test_a_reject_without_a_reason_or_a_move_writes_no_feedback() -> None:
     assert unmoved.fix_events.added == []
 
 
-# ---- 2.15: the seller's edit of a fix in review ----
+# ---- a fix Kuinn stopped itself says why ----
 
 
-@pytest.mark.parametrize("state", ["proposed", "validated"])
-async def test_an_edit_of_a_fix_in_review_is_recorded(state: str) -> None:
+def _shaped(event: dict[str, Any]) -> bool:
+    """The 0046 CHECKs of a `feedback` row."""
+    note = event["note"]
+    return bool(REASON_CODE.fullmatch(event["reason_code"])) and 1 <= len(note) <= fixes.MAX_NOTE
+
+
+@pytest.mark.parametrize("state", ["proposed", "validated", "approved"])
+@pytest.mark.parametrize("moved", [True, False])
+async def test_a_superseded_fix_says_the_listing_changed_once(state: str, moved: bool) -> None:
+    fix = _fix(state)
+    fix.after_version_id = uuid.uuid4()
+    uow = _uow(fix, moved=moved)
+    listing = types.SimpleNamespace(
+        id=LISTING, current_version_id=uuid.uuid4(), published_version_id=None
+    )
+    await fixes.reconcile(uow, listing)
+    if not moved:  # another reader moved it: its event is written there
+        assert uow.fix_events.added == []
+        return
+    [(kind, event)] = uow.fix_events.added
+    assert (kind, event["reason_code"]) == ("feedback", "superseded") and _shaped(event)
+    assert event["note"] == "The listing changed before this fix went out."
+
+
+def _job(status: str = "failed", code: str | None = "GENERATION_FAILED", **over: Any) -> Any:
+    report = {"error_code": code, "errors": [{"message": "Kuinn found nothing to change."}]}
+    values = {
+        "id": uuid.uuid4(),
+        "status": status,
+        "payload_json": {"mode": "health_fix", "fix_id": str(uuid.uuid4())},
+        "error_report_json": report,
+    }
+    return types.SimpleNamespace(**{**values, **over})
+
+
+@pytest.mark.parametrize(
+    ("job", "note"),
+    [
+        (_job(), "Kuinn found nothing to change."),
+        (_job(code="BUDGET_EXCEEDED"), "Kuinn found nothing to change."),
+        # an internal message is not for the seller
+        (_job(code="INTERNAL_ERROR"), fixes.JOB_FAILED_NOTE),
+        (_job(code="JOB_TIMEOUT"), fixes.JOB_FAILED_NOTE),
+        (_job("dead_letter"), fixes.JOB_FAILED_NOTE),
+        (_job("cancelled", error_report_json=None), fixes.JOB_FAILED_NOTE),
+        (_job(error_report_json={"error_code": "NOT_FOUND"}), fixes.JOB_FAILED_NOTE),
+    ],
+)
+async def test_a_fix_whose_job_failed_keeps_what_the_job_said(job: Any, note: str) -> None:
+    fix = _fix("proposed")
+    fix.after_version_id = None
+    uow = _uow(fix)
+    assert await fixes.on_fix_job_failed(uow, job)
+    [(kind, event)] = uow.fix_events.added
+    assert (kind, event["reason_code"]) == ("feedback", "job_failed") and _shaped(event)
+    assert event["note"] == note and event["job_run_id"] == job.id
+    unmoved = _uow(fix, moved=False)
+    assert not await fixes.on_fix_job_failed(unmoved, job)
+    assert unmoved.fix_events.added == []
+
+
+# ---- 2.15: the seller's edit of a fix before it is sent ----
+
+
+@pytest.mark.parametrize("state", ["proposed", "validated", "approved"])
+async def test_an_edit_of_a_fix_not_sent_yet_is_recorded(state: str) -> None:
     uow = _uow(_fix(state))
     edit = uuid.uuid4()
     paths = ["content.title", "", *[f"content.bullets[{i}]" for i in range(60)]]
@@ -118,7 +187,7 @@ async def test_an_edit_of_a_fix_in_review_is_recorded(state: str) -> None:
 
 
 @pytest.mark.parametrize(
-    "fix", [None, _fix("approved"), _fix("rejected"), _fix(listing=uuid.uuid4())]
+    "fix", [None, _fix("published"), _fix("rejected"), _fix(listing=uuid.uuid4())]
 )
 async def test_an_edit_of_anything_else_is_not_a_fix_edit(fix: Any) -> None:
     uow = _uow(fix)

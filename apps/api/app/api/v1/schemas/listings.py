@@ -15,7 +15,7 @@ from pydantic_core import PydanticCustomError
 
 from app.api.pagination import Page
 from app.api.v1.schemas.batches import Instructions
-from app.api.v1.schemas.listing_health import Score
+from app.api.v1.schemas.listing_health import Fraction, Score
 from app.api.v1.schemas.resolution import RemoteCheckOut
 from app.core.text import CONTROL_CHAR_MESSAGE, has_control_char
 from app.services.listing_display import DisplayState
@@ -36,6 +36,7 @@ class ListingHealthOut(WireModel):
             "`insufficient_data` when the scan had too little data to rate."
         ),
     )
+    coverage: Fraction | None = None
     confidence: HealthConfidence | None = None
     finished_at: AwareDatetime
 

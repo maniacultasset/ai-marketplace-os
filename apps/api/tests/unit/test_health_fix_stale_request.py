@@ -80,7 +80,11 @@ async def test_a_stale_scan_refuses_a_fix_before_any_write(
 ) -> None:
     """Only a fix is refused: questions alone need no judged base, so they are still asked."""
     listing = SimpleNamespace(
-        id=uuid.uuid4(), marketplace_account_id=uuid.uuid4(), locked_paths=(), status="validated"
+        id=uuid.uuid4(),
+        product_id=uuid.uuid4(),
+        marketplace_account_id=uuid.uuid4(),
+        locked_paths=(),
+        status="validated",
     )
     scan = SimpleNamespace(id=STALE, status="succeeded", report={})
     written: list[str] = []

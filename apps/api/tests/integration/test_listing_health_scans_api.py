@@ -17,7 +17,7 @@ import json
 import types
 import uuid
 from collections.abc import Iterator
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from pathlib import Path
 from typing import Any
@@ -350,6 +350,139 @@ async def test_get_finished_scan_with_its_report(
     assert body["status"] == "succeeded" and body["band"] == GOLDEN["overall"]
     assert "agent_runs" not in body["report"] and body["error_code"] is None
     assert body["report"]["content_quality"] == GOLDEN["content_quality"]
+
+
+class _Scores:
+    """One listing of `acme` with scored scans at set minutes, and the changes the API answers."""
+
+    def __init__(self, world: GenWorld) -> None:
+        self.world, self.conn, self.tenant = world, world.conn, world.tenant("acme")
+        self.owner = world.user(OWNER)
+        self.account = f.marketplace_account(
+            self.conn, self.tenant, connected_by_user_id=self.owner
+        )
+        self.listing = f.listing(self.conn, self.tenant, marketplace_account_id=self.account)
+        self.draft, self.live = self.new_draft(), self.new_live(self.listing)
+
+    def new_draft(self) -> dict[str, Any]:
+        version = f.version(self.conn, self.tenant, self.listing, generated_by_user_id=self.owner)
+        return {"listing_id": self.listing, "listing_version_id": version}
+
+    def new_live(self, listing: uuid.UUID, sku: str | None = None) -> dict[str, Any]:
+        """A stored row of the listing: its one SKU unless `sku` names another (a size)."""
+        snapshot = f.listing_snapshot(
+            self.conn,
+            self.tenant,
+            self.account,
+            listing_id=listing,
+            seller_sku=sku or f"SKU-OF-{listing}",
+        )
+        return {"snapshot_id": snapshot}
+
+    def scan(self, minute: int, score: str | None, target: dict[str, Any], **columns: Any) -> str:
+        values: dict[str, Any] = {
+            "status": "failed",
+            "created_at": NOW - timedelta(hours=1) + timedelta(minutes=minute),
+            **target,
+        }
+        if score:
+            values |= {
+                "status": "succeeded",
+                "score": Decimal(score),
+                "band": "needs_work",
+                "coverage": Decimal("0.9"),
+                "confidence": "high",
+                "checks_version": 3,
+                "engine_version": "e1",
+                "report": Jsonb({}),
+                **columns,
+            }
+        return str(f.health_scan(self.conn, self.tenant, **values))
+
+    async def answered(self, api: httpx.AsyncClient, expected: dict[str, int | None]) -> None:
+        """The list and the single read both answer `expected`."""
+        headers = _read_headers(self.world, OWNER)
+        response = await api.get(URL, params={"limit": 50}, headers=headers)
+        assert response.status_code == 200, response.text
+        assert {d["id"]: d["score_change"] for d in response.json()["data"]} == expected
+        for scan_id, change in expected.items():
+            body = (await api.get(f"{URL}/{scan_id}", headers=headers)).json()
+            assert body["score_change"] == change
+
+
+async def test_score_change_is_against_the_previous_scored_scan_of_the_same_kind(
+    api: httpx.AsyncClient, gen_world: GenWorld
+) -> None:
+    """Live with live and draft with draft, past a failed and an unrated scan; null for the first
+    scan of a kind, for one that rated nothing, after a rubric change, and never read from another
+    listing."""
+    w = _Scores(gen_world)
+    other = f.listing(w.conn, w.tenant, marketplace_account_id=w.account)
+    e2 = {"checks_version": 4, "engine_version": "e2"}
+    await w.answered(
+        api,
+        {
+            w.scan(0, "64.00", w.draft): None,
+            w.scan(1, "10.00", w.new_live(other)): None,
+            w.scan(2, "72.00", w.live): None,
+            w.scan(3, None, w.live): None,
+            w.scan(4, "20.00", w.live, band="insufficient_data"): None,
+            w.scan(5, "70.00", w.draft): 6,
+            w.scan(6, "75.00", w.live): 3,
+            w.scan(7, "90.00", w.live, checks_version=4): None,
+            w.scan(8, "91.00", w.live, **e2): None,
+            w.scan(9, "91.00", w.live, **e2): 0,
+        },
+    )
+
+
+async def test_a_published_fix_shows_the_live_listings_own_rise(
+    api: httpx.AsyncClient, gen_world: GenWorld
+) -> None:
+    """The fix draft's after-scan already scored 90: the verify scan of the live copy still says
+    the live listing rose 20, not that nothing changed."""
+    w = _Scores(gen_world)
+    await w.answered(
+        api,
+        {
+            w.scan(0, "70.00", w.live): None,
+            w.scan(1, "90.00", w.new_draft(), reason="fix_verify"): None,
+            w.scan(2, "90.00", w.new_live(w.listing), reason="fix_verify"): 20,
+        },
+    )
+
+
+async def test_two_sizes_of_one_listing_are_never_compared(
+    api: httpx.AsyncClient, gen_world: GenWorld
+) -> None:
+    """A listing with sizes has a stored row per SKU, and a scan lands on any of them: the score
+    of one size against another is not the listing getting better or worse. The change is against
+    the scan the history shows as the last, so after another size's scan there is none."""
+    w = _Scores(gen_world)
+    await w.answered(
+        api,
+        {
+            w.scan(0, "78.00", w.live): None,
+            w.scan(1, "66.00", w.new_live(w.listing, "SIZE-S")): None,
+            w.scan(2, "80.00", w.new_live(w.listing)): None,
+            w.scan(3, "83.00", w.new_live(w.listing)): 3,
+            w.scan(4, "70.00", w.new_live(w.listing, "SIZE-S")): None,
+        },
+    )
+
+
+async def test_a_rejected_fix_never_reads_as_a_drop_of_the_live_listing(
+    api: httpx.AsyncClient, gen_world: GenWorld
+) -> None:
+    w = _Scores(gen_world)
+    await w.answered(
+        api,
+        {
+            w.scan(0, "70.00", w.live): None,
+            w.scan(1, "90.00", w.new_draft(), reason="fix_verify"): None,
+            w.scan(2, "70.00", w.live): 0,
+        },
+    )
 
 
 async def test_get_scan_stored_before_v11_has_its_summary_and_no_report(

@@ -230,6 +230,9 @@ async def listing_health_scans_fix(
         raise ApiError(503, exc.code, exc.message) from None
     except fixes.FixesUnavailableError as exc:
         raise ApiError(409, exc.code, exc.message) from None
+    except fixes.EditNotPublishedError as exc:
+        details = [{"loc": list(exc.loc), "msg": exc.message}]
+        raise ApiError(409, exc.code, exc.message, details=details) from None
     except fixes.NothingToFixError as exc:
         details = [{"loc": ["body", exc.field], "msg": exc.message}]
         raise ApiError(422, exc.code, exc.message, details=details) from None

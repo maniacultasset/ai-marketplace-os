@@ -16,6 +16,10 @@
 - `get(principal, scan_id)`: one scan from `HealthScanRepository.get_view` (its row once
   written, else its job); `report` only when `succeeded`, `error_code` only when `failed`.
 - `page(principal, ...)`: finished scans, newest first.
+- `score_change` of both reads: against the listing's previous scored scan of the same kind, live
+  with live and draft with draft (`HealthScanRepository.previous_scored`), never
+  `previous_scan_id`, which names only the source of a reused report. The two scores are rounded first, as a screen shows them, so the change
+  always matches the two numbers the seller sees.
 
 The Listing Health switch is checked by the router, through `v2_feature_on`, for the caller's
 tenant. A scan scope refusal is a 429 daily cap (`BudgetExceededError`, scope `scan` for the
@@ -27,13 +31,14 @@ from __future__ import annotations
 import json
 import uuid
 from datetime import UTC, datetime
+from decimal import ROUND_HALF_UP, Decimal
 from typing import Any, Final
 
 from app.core.config import get_settings
 from app.core.errors import NotFoundError
 from app.core.rbac import Principal
 from app.repositories.idempotency import IdempotencyKeyRepository, Mismatch, Replay
-from app.repositories.listing_health import ScanView
+from app.repositories.listing_health import PreviousScore, ScanView
 from app.repositories.uow import repositories_on, tenant_uow
 from app.services.budget import admit_scan, refuse
 from app.services.idempotency import idempotent, key_reused, request_hash
@@ -41,7 +46,7 @@ from app.services.listing_health import report_fields as rf
 from app.services.listing_health.scans import ScanTargetIn, refresh_target, request_scans
 from app.workers.budget import HEALTH_SCAN_RESERVATION_USD
 
-__all__ = ["get", "page", "refresh", "request"]
+__all__ = ["get", "page", "refresh", "request", "score_change"]
 
 METHOD: Final = "POST"
 
@@ -130,7 +135,21 @@ def payload_bytes(targets: list[ScanTargetIn]) -> bytes:
     return json.dumps({"targets": body}, sort_keys=True).encode()
 
 
-def _summary(view: ScanView) -> dict[str, Any]:
+def score_change(row: Any, before: PreviousScore | None) -> int | None:
+    """The points a scan's score moved since `before`, or None when the two do not compare
+    (another `checks_version` or `engine_version`, or an unknown one)."""
+    if before is None or None in (row.score, before.checks_version, before.engine_version):
+        return None
+    if (row.checks_version, row.engine_version) != (before.checks_version, before.engine_version):
+        return None
+    return _whole(row.score) - _whole(before.score)
+
+
+def _whole(score: Decimal) -> int:
+    return int(score.quantize(Decimal(1), rounding=ROUND_HALF_UP))
+
+
+def _summary(view: ScanView, before: PreviousScore | None = None) -> dict[str, Any]:
     row = view.row
     out: dict[str, Any] = {
         "id": str(view.id),
@@ -148,6 +167,7 @@ def _summary(view: ScanView) -> dict[str, Any]:
     if row is not None and row.status == "succeeded":
         out.update(
             score=None if row.score is None else str(row.score),
+            score_change=score_change(row, before),
             band=row.band,
             coverage=None if row.coverage is None else str(row.coverage),
             confidence=row.confidence,
@@ -177,9 +197,10 @@ async def get(principal: Principal, scan_id: uuid.UUID) -> dict[str, Any]:
     """One scan and, when `succeeded`, its report (less `agent_runs`)."""
     async with tenant_uow(principal.tenant_id, user_id=principal.user_id) as uow:
         view = await uow.health_scans.get_view(scan_id)
+        before = await uow.health_scans.previous_scored([] if view is None else [view.id])
     if view is None:
         raise NotFoundError("scan_id")
-    body = _summary(view)
+    body = _summary(view, before.get(view.id))
     if (
         view.row is not None
         and view.row.status == "succeeded"
@@ -206,5 +227,6 @@ async def page(
             listing_id=listing_id, snapshot_id=snapshot_id, after=after, limit=limit
         )
         asked = await uow.health_scans.queued_at([r.job_run_id for r in rows if r.job_run_id])
+        before = await uow.health_scans.previous_scored([r.id for r in rows])
     views = [_row_view(row, asked.get(row.job_run_id) if row.job_run_id else None) for row in rows]
-    return [_summary(view) for view in views], more
+    return [_summary(view, before.get(view.id)) for view in views], more

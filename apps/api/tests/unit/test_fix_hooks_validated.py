@@ -14,6 +14,7 @@ from app.services.listing_health import fixes
 class _Fixes:
     def __init__(self, fix: Any) -> None:
         self.fix = fix
+        self.events: list[str] = []
         self.moves: list[dict[str, Any]] = []
 
     async def by_after_version(self, version_id: uuid.UUID) -> Any:
@@ -21,6 +22,9 @@ class _Fixes:
 
     async def open_for_listing(self, listing_id: uuid.UUID, **_: Any) -> Any:
         return self.fix if listing_id == self.fix.listing_id else None
+
+    async def add_event(self, *_a: Any, reason_code: str, **_k: Any) -> None:
+        self.events.append(reason_code)
 
     async def move(self, fix_id: uuid.UUID, *, from_states: list[str], to: str, at: Any) -> bool:
         self.moves.append({"from_states": from_states, "to": to})
@@ -32,7 +36,7 @@ def _world() -> tuple[Any, _Fixes]:
         id=uuid.uuid4(), listing_id=uuid.uuid4(), after_version_id=uuid.uuid4(), state="validated"
     )
     store = _Fixes(fix)
-    return SimpleNamespace(optimization_versions=store), store
+    return SimpleNamespace(optimization_versions=store, fix_events=store), store
 
 
 async def test_a_validated_fix_is_approved() -> None:
@@ -54,3 +58,4 @@ async def test_a_newer_current_version_supersedes_a_validated_fix() -> None:
     )
     await fixes.reconcile(uow, listing)
     assert store.moves == [{"from_states": ["proposed", "validated", "approved"], "to": "rejected"}]
+    assert store.events == ["superseded"]
