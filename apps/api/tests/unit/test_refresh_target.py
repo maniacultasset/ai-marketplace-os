@@ -91,6 +91,45 @@ async def test_a_published_listing_never_read_is_a_conflict() -> None:
 
 
 LIVE, DRAFT, EDIT = uuid.uuid4(), uuid.uuid4(), uuid.uuid4()
+FIXED = [uuid.uuid4() for _ in range(scans.MAX_REJECTED_FIXES)]
+
+
+def _fixes(chain: dict[uuid.UUID, tuple[str, uuid.UUID]]) -> Any:
+    """The fix rows by the version each one wrote; any other version is no fix's."""
+
+    async def by_after_version(version_id: uuid.UUID) -> Any:
+        found = chain.get(version_id)
+        if found is None:
+            return None
+        return types.SimpleNamespace(state=found[0], before_version_id=found[1])
+
+    return types.SimpleNamespace(by_after_version=by_after_version)
+
+
+def _rejected(count: int, base: uuid.UUID) -> dict[uuid.UUID, tuple[str, uuid.UUID]]:
+    """`count` rejected fixes in a row on `base`; the newest wrote `DRAFT`."""
+    versions = [base, *FIXED[: count - 1], DRAFT]
+    return {v: ("rejected", versions[n]) for n, v in enumerate(versions[1:])}
+
+
+@pytest.mark.parametrize(
+    ("chain", "live"),
+    [
+        (_rejected(2, LIVE), True),
+        (_rejected(scans.MAX_REJECTED_FIXES, LIVE), True),
+        (_rejected(scans.MAX_REJECTED_FIXES + 1, LIVE), False),  # the bound
+        (_rejected(2, EDIT), False),  # a seller's edit under them is kept
+        ({**_rejected(2, LIVE), FIXED[0]: ("verify_failed", LIVE)}, False),
+        ({DRAFT: ("rejected", FIXED[0]), FIXED[0]: ("rejected", DRAFT)}, False),  # never loops
+    ],
+)
+async def test_rejected_fixes_in_a_row_lead_back_to_what_is_live(
+    chain: dict[uuid.UUID, tuple[str, uuid.UUID]], live: bool
+) -> None:
+    listing = _listing(current_version_id=DRAFT, published_version_id=LIVE)
+    uow = types.SimpleNamespace(optimization_versions=_fixes(chain))
+    assert await scans.live_is_base(uow, listing) is live  # type: ignore[arg-type]
+    assert await _base_ok(uow, listing, LIVE) is live  # type: ignore[arg-type]
 
 
 @pytest.mark.parametrize(
@@ -116,16 +155,10 @@ async def test_a_scan_reads_what_a_fix_is_built_on(
     snapshot = types.SimpleNamespace(id=uuid.uuid4())
     uow = _uow(listing, snapshot)
 
-    async def by_after_version(version_id: uuid.UUID) -> Any:
-        assert version_id == current
-        if fix is None:
-            return None
-        return types.SimpleNamespace(state=fix[0], before_version_id=fix[1])
-
     async def import_rooted(_listing_id: uuid.UUID) -> bool:
         return False
 
-    uow.optimization_versions = types.SimpleNamespace(by_after_version=by_after_version)
+    uow.optimization_versions = _fixes({} if fix is None or current is None else {current: fix})
     uow.listings.import_rooted = import_rooted
     got = await scans._resolve(uow, 0, ScanTargetIn(listing_id=listing.id))
     if live:

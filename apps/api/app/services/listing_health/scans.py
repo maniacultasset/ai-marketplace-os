@@ -67,6 +67,7 @@ MAX_SCAN_TARGETS: Final = 200
 PUBLISHED: Final = "published"
 QUOTA_LOCK: Final = "health_scan_quota:"
 TARGET_LOCK: Final = "health_scan:"
+MAX_REJECTED_FIXES: Final = 10  # rejected fixes in a row `live_is_base` follows
 
 
 @dataclass(frozen=True, slots=True)
@@ -88,20 +89,22 @@ class _Resolved:
 
 async def live_is_base(uow: TenantUnitOfWork, listing: Any) -> bool:
     """Whether a fix of `listing` starts from what is live (CD11): its current version is the
-    published one, or a rejected fix's version built on it (D23). A rejected fix of an edit made
-    after publishing is not: starting from the live copy would drop the seller's edit, so its own
+    published one, or a rejected fix's version built on it (D23), also through more rejected fixes
+    in a row (at most `MAX_REJECTED_FIXES`). A rejected fix of an edit made after publishing is not: starting from the live copy would drop the seller's edit, so its own
     version is scanned and fixed, as for a listing never published. The scan target, the fix
     request (`health_fix_requests._base`) and the fix job (`_base_ok`) read this one rule."""
     if listing.published_version_id is None or listing.current_version_id is None:
         return False
-    if listing.current_version_id == listing.published_version_id:
-        return True
-    fix = await uow.optimization_versions.by_after_version(listing.current_version_id)
-    return (
-        fix is not None
-        and fix.state == "rejected"
-        and fix.before_version_id == listing.published_version_id
-    )
+    version_id = listing.current_version_id
+    for _ in range(MAX_REJECTED_FIXES):
+        if version_id == listing.published_version_id:
+            return True
+        # an edit, or any other version a fix did not write, has no fix row: the chain ends there
+        fix = await uow.optimization_versions.by_after_version(version_id)
+        if fix is None or fix.state != "rejected":
+            return False
+        version_id = fix.before_version_id
+    return bool(version_id == listing.published_version_id)
 
 
 async def _resolve(uow: TenantUnitOfWork, index: int, target: ScanTargetIn) -> _Resolved:
