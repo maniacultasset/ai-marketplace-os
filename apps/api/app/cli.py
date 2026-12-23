@@ -270,11 +270,12 @@ current definition (read-only on `DATABASE_URL`) or a saved schema file. Value-f
 | `--from-file` missing, bad arguments | stderr | 2    |
 | could not compare (no stored definition, unreadable file, a failure) | stderr | 3 |
 
-`ops health-export --tenant-slug S --listing ID [--listing ID ...] --out FILE` writes 1 to 40 of a
-brand's listings, each as the request its newest scan sends the engine, one JSON object per line,
-for the engine's benchmark set. Read-only; no model or marketplace call. The brand's id, the price
+`ops health-export --tenant-slug S --listing ID [--listing ID ...] --staff-email E --reason R
+--out FILE` writes 1 to 40 of a brand's listings, each as the request its newest scan sends the engine, one JSON object per line,
+for the engine's benchmark set. No model or marketplace call; the only write is one `audit_log` row
+per listing (`listing.health_export`), which names the staff member and the reason. The brand's id, the price
 fields and the maker, marketer, packer, importer and contact fields are left out. A listing whose
-text holds a money amount, an email, a phone or an order number in a common form refuses the whole
+text holds a money amount, an email, a phone, an order, tax or PIN number in a common form refuses the whole
 file (`app.services.listing_health.eval_export`). That check does not catch every form: a person must
 read the file before it leaves the machine. It holds the brand's copy: keep it private and delete it
 after use.
@@ -1014,14 +1015,29 @@ def _listing_uuid(value: str) -> uuid.UUID:
         raise argparse.ArgumentTypeError("--listing must be a listing UUID") from None
 
 
-async def _health_export(tenant_id: uuid.UUID, listing_ids: Sequence[uuid.UUID]) -> list[str]:
+async def _health_export(
+    tenant_id: uuid.UUID, listing_ids: Sequence[uuid.UUID], *, staff_email: str, reason: str
+) -> list[str]:
+    """The lines, and one `audit_log` row per listing that names who took them and why."""
     from app.db.session import dispose_engine
     from app.repositories.uow import tenant_uow
     from app.services.listing_health.eval_export import export
 
     try:
         async with tenant_uow(tenant_id) as uow:
-            return await export(uow, listing_ids)
+            lines = await export(uow, listing_ids)
+            for listing_id in listing_ids:
+                await uow.audit.write(
+                    tenant_id=tenant_id,
+                    actor_type="staff",
+                    actor_user_id=None,
+                    actor_email=staff_email,
+                    action="listing.health_export",
+                    entity_type="listing",
+                    entity_id=listing_id,
+                    reason=reason,
+                )
+            return lines
     finally:
         await dispose_engine()
 
@@ -1040,11 +1056,16 @@ def run_health_export(args: argparse.Namespace) -> int:
     from app.services.listing_health.eval_export import ExportRefusedError
 
     label = "ops health-export"
+    if args.out.exists():
+        sys.stderr.write(f"{label}: the file exists, nothing written\n")
+        return EXIT_FAILED
     tenant = resolve_tenant(label, args.tenant_slug, None)
     if isinstance(tenant, int):
         return tenant
     try:
-        lines = asyncio.run(_health_export(tenant, args.listing))
+        lines = asyncio.run(
+            _health_export(tenant, args.listing, staff_email=args.staff_email, reason=args.reason)
+        )
     except ExportRefusedError as refused:
         sys.stderr.write(f"{label}: refused, nothing written: {refused}\n")
         return EXIT_FAILED
@@ -2824,6 +2845,8 @@ def build_parser() -> argparse.ArgumentParser:
     health_export.add_argument(
         "--listing", type=_listing_uuid, action="append", required=True, metavar="ID"
     )
+    health_export.add_argument("--staff-email", type=_staff_email, required=True)
+    health_export.add_argument("--reason", type=_reason, required=True)
     health_export.add_argument("--out", type=Path, required=True, help="a file that does not exist")
     check = ops_commands.add_parser(
         "amazon-check", help="the read-only Amazon connection check of one tenant (GET only)"

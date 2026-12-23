@@ -104,6 +104,12 @@ def test_the_line_is_a_valid_request_without_the_brand_a_price_or_a_person() -> 
         ("Call +91 22 2812 3456", "phone"),
         ("Toll free 1800 123 4567", "phone"),
         ("Toll free 1800-11-4000", "phone"),
+        ("Call 98765.43210", "phone"),
+        ("Call 98 7654 3210", "phone"),
+        ("कॉल ९८७६५४३२१०", "phone"),
+        ("GSTIN 27ABCDE1234F1Z5", "tax"),
+        ("PAN ABCDE1234F", "tax"),
+        ("12 Hill Road, PIN code 400 050", "address"),
         ("As in order 402-1234567-7654321", "order"),
         (f"Made for {TENANT}", "brand's id"),
         (f"photos/{TENANT.hex}/a.jpg", "brand's id"),
@@ -130,6 +136,7 @@ def test_the_listings_own_price_in_evidence_is_refused() -> None:
 
 def test_every_party_and_its_contact_is_dropped() -> None:
     keys = [*PARTY_ROLES, "marketed_by", "customer_care", "helpline"]
+    keys += ["gst_number", "gstin", "pan", "upi_id", "fssai_license", "brand_owner", "seller_name"]
     line = ex.clean(
         _request(
             attributes=dict.fromkeys(keys, "Asha Rao, 12 Hill Road"),

@@ -7,12 +7,12 @@ database. What leaves the brand is less than what the engine gets:
 
 - the tenant id is `TENANT_PLACEHOLDER` (the engine tool's own) and the request id is a number;
 - `price` is left out, and so is every attribute or fact whose key is about a price or a person
-  (`DROPPED_KEYS`: the name and address of a maker, marketer, packer or importer, a contact);
+  (`DROPPED_KEYS`: the name and address of a maker, marketer, packer or importer, a contact, a tax or licence number);
 - the text of evidence about a price field is replaced by `PRICE_NOTE`.
 
 Free text (the copy, the facts, the brand voice, the evidence) is not edited: a request whose text
-holds a money amount, an email, a phone or an order number in one of the common forms of `_REFUSED`
-is refused, and so is one that names the tenant id anywhere. One refusal refuses the whole export,
+holds a money amount, an email, a phone, an order number, a tax number (GSTIN, PAN) or a PIN code in
+one of the common forms of `_REFUSED` is refused, and so is one that names the tenant id anywhere. One refusal refuses the whole export,
 so a file is never written with some listings quietly missing. The forms are not every form ("yours
 for 499", a person's name in the copy), so a person reads the file before it leaves the machine.
 The ids of the listing and its version stay: the engine tool refuses a duplicate by them."""
@@ -21,6 +21,7 @@ from __future__ import annotations
 
 import json
 import re
+import unicodedata
 import uuid
 from collections.abc import Iterator, Sequence
 from typing import TYPE_CHECKING, Any, Final
@@ -48,6 +49,7 @@ DROPPED_KEYS: Final = re.compile(
     r"price|mrp|cost|manufacturer|marketer|packer|importer"
     r"|(?:manufactured|marketed|packed|imported)_by"
     r"|(?:consumer|customer)_?care|helpline|address|contact|e_?mail|phone|mobile"
+    r"|gst|fssai|aadhaar|licen[cs]e|owner|seller_name|(?:^|_)(?:pan|upi)(?:_|$)"
 )
 _CURRENCY: Final = r"rs|inr|usd|rupees?"
 # what may stand between "MRP" or "price" and its amount: "MRP (incl. of all taxes): 1999"
@@ -66,11 +68,18 @@ _REFUSED: Final[tuple[tuple[str, re.Pattern[str]], ...]] = tuple(
         ),
         ("an email", r"[\w.+-]+@[\w-]+\.\w"),
         ("an order number", r"(?<!\d)\d{3}-\d{7}-\d{7}(?!\d)"),
-        # a mobile number: 5-5, 3-3-4 or 4-3-3
+        # a GSTIN holds its owner's PAN: 27 ABCDE1234F 1Z5
+        (
+            "a tax number",
+            r"(?<![a-z0-9])(?:\d\d)?[a-z]{5}\d{4}[a-z](?:[a-z\d]z[a-z\d])?(?![a-z0-9])",
+        ),
+        ("an address", r"\bpin(?:\s*-?\s*code)?(?![a-z])[\s:.-]*[1-9]\d{2}\s?\d{3}(?!\d)"),
+        # a mobile number: 5-5, 3-3-4, 4-3-3 or 2-4-4
         (
             "a phone number",
-            r"(?<!\d)(?:(?:\+|00)?91[\s-]?|0[\s-]?)?[6-9]"
-            r"(?:\d{4}[\s-]?\d{5}|\d\d[\s-]\d{3}[\s-]\d{4}|\d{3}[\s-]\d{3}[\s-]\d{3})(?!\d)",
+            r"(?<!\d)(?:(?:\+|00)?91[\s.-]?|0[\s-]?)?[6-9]"
+            r"(?:\d{4}[\s.-]?\d{5}|\d\d[\s.-]\d{3}[\s.-]\d{4}|\d{3}[\s.-]\d{3}[\s.-]\d{3}"
+            r"|\d[\s.-]\d{4}[\s.-]\d{4})(?!\d)",
         ),
         # a landline: the area code after 0 or +91, ten digits in all
         (
@@ -103,6 +112,11 @@ def _kept(values: dict[str, Any] | None) -> dict[str, Any] | None:
     return None if values is None else walk(values)
 
 
+def _plain_digits(text: str) -> str:
+    """`text` with the digits of every script as 0 to 9, so a phone in Hindi digits is seen."""
+    return "".join(str(unicodedata.decimal(c, c)) for c in text)
+
+
 def _texts(value: Any) -> Iterator[str]:
     """Every string in `value`, and every number as its digits (a phone stored as a number)."""
     if isinstance(value, str):
@@ -132,7 +146,8 @@ def clean(request: EvaluateRequest, number: int) -> str:
     for item in evidence:
         if (item["field_path"] or "").endswith(tuple(SKIPPED_PATHS)):
             item["text"] = PRICE_NOTE
-    for text in _texts([listing, [e["text"] for e in evidence]]):
+    for raw in _texts([listing, [e["text"] for e in evidence]]):
+        text = _plain_digits(raw)
         for what, pattern in _REFUSED:
             if pattern.search(text):
                 raise ExportRefusedError(f"its text holds {what}")
