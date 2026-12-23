@@ -1,0 +1,121 @@
+# Pinning a new health engine with its category packs
+
+The steps for the engine 0.12.0 pin, and for any later engine that brings new packs. The general
+release rules stay in `V2-RELEASE.md` (S3 the pin, S7 the owner's OK, S10 H06 the contract rule).
+Only a person runs a prod command.
+
+## What ships in one deploy
+
+All of this goes live in one image. Each part makes stored scans out of date, so a split release
+makes sellers scan again twice. The change is not merged to `main` ahead of the pin PR: any deploy of
+`main` would release it alone.
+
+| Part | Scans whose input digest moves |
+|---|---|
+| Vendored category packs | Every scan of a category with a released pack: drafts, live snapshots, imported ones |
+| Brand name on drafts | Nearly every Kuinn draft scan and fix re-score. A product with no brand of its own lists under the brand profile's name or the tenant's |
+| Variant colour and size as seller facts | Every scan of a Kuinn listing whose product is a variant, or a style with available variants. Imported scans do not move |
+| The pin (`PIPELINE_REF`) | None by itself. The new `ENGINE_VERSION` alone makes every older scan out of date for a fix |
+
+The automatic text fix's re-check against the seller's facts is not a scan input. It may be released
+on its own.
+
+The first three are not neutral on engine v0.11.0: its list judge already reads `brand`.
+
+## Before the pin PR
+
+1. **The engine's version string moved.** In a checkout of the engine, with `<sha>` the full commit to
+   pin:
+
+   ```bash
+   git show <sha>:src/mkos_pipeline/health/config.py | grep '^ENGINE_VERSION'
+   ```
+
+   It must differ from the pinned engine's (`health-0.11.0` for `d63f8388`). It decides which scores
+   compare. With the old string, old and new scores are compared, and a score that fell only because
+   the checks changed raises "score drop" alerts across brands. Stop the pin until it moves
+   (`docs/v2/RELEASE-W1.md` records one release that kept a wrong string).
+2. **The packs are final.** The lock is add-only: after the merge a released version is never edited
+   or removed, only followed by a new version. `effective_from` is at or before the release day, so
+   the packs start with the engine.
+3. **Published fixes that wait for proof.** Count them (read-only, a person):
+
+   ```sql
+   SELECT count(*) FROM optimization_versions WHERE state = 'published';
+   ```
+
+   Their proof scan runs on the new engine and is held against the gates of a scan by the old one. A
+   gate that only the new engine has ends such a fix as "not proven live" with one Inbox warning. If
+   the count is not small, wait for them to settle.
+
+## Order
+
+1. **Backend contract.** The contract the engine needs is live in prod first (H06). `facts` and
+   `brand_profile` are live since `baa8cfab`; the brand name, colour and size use fields that exist.
+   A new field in the engine's report needs its own earlier backend release.
+2. **Packs.** On the pin branch, from the repo root, with `<engine>` a checkout that has `<sha>`:
+
+   ```bash
+   .venv/bin/python scripts/ci/vendor_category_packs.py --engine <engine> --ref <sha>
+   .venv/bin/python scripts/ci/vendor_category_packs.py --engine <engine> --ref <sha> --check
+   ```
+
+   The first writes `apps/api/app/core/data/category_packs/<category>.v<n>.json` and
+   `category_packs.lock.json`. It reads the commit, never the working files, and refuses a released
+   version that changed or is gone. The second must exit 0. If `<sha>` changes before the merge, run
+   both again. For an unmerged pack that changed, first restore the folder from `main`.
+3. **Pin.** In the same PR set `PIPELINE_REF=<sha>` in `scripts/deploy/gcp/prod.env` with its comment
+   (S3), and update the tests that state today's facts (found by vendoring the packs of 23 Dec and
+   running the health, category and pack unit tests; the database tests were not part of that run):
+   - `tests/unit/test_category_pack_lock.py`: the shipped folder releases nothing;
+   - `tests/unit/test_health_pack_version.py`: zero shipped packs give none;
+   - `tests/unit/test_registry_meta.py`: the released set is empty (two tests);
+   - `tests/unit/test_health_scan_inputs.py` and `test_health_draft_scan_inputs.py`:
+     `test_w3c14_a_released_pack_of_the_category_is_recorded` starts from no pack;
+   - `tests/meta/test_gcp_deploy.py`: the pinned sha, in three places;
+   - `scripts/e2e/categories.sh`: the reason of the `pack_version_recorded` skip;
+   - `docs/v2/LAUNCH-MATRIX.md`: "no pack is released yet". The matrix rows may stay `draft`. A released
+     pack alone changes no category's availability.
+4. **Release and watch** 1 h (S5 step 9, the queries of S10), and once more after the first daily
+   monitor pass:
+
+   ```text
+   Scans that worked:     <WORKER> AND jsonPayload.message="health_scan.stored"
+   Scans that broke:      <WORKER> AND jsonPayload.message=("health_scan.seam_failed" OR "health_scan.untrusted")
+   Fixes on old scans:    <API> AND jsonPayload.message="health_fix.stale_request"
+   Queued fixes stopped:  <WORKER> AND jsonPayload.message="health_fix.stale_scan"
+   Score-drop rows:       <WORKER> AND jsonPayload.message="monitor.score_drop"
+   ```
+
+   Then on the Staff test brand: scan one draft with variants and one live listing, check that T02
+   has a score (it is `no_data` when no pack version reaches the engine), and run one fix.
+
+## What sellers see when the engine version moves
+
+- Old scores and reports stay on the screen. Nothing is scanned again on its own: the monitor scans
+  only a listing whose live content changed.
+- **Fix** on an older scan answers "Scan again first" (409 `STALE_VERSION`) and spends nothing. After
+  one new scan it works. A fix that was queued during the deploy stops with "Something changed since
+  this health check. Scan it again, then fix."
+- The new scan can score higher or lower with the same content. No "+8" or "-8" is shown beside it,
+  because the two scores do not compare (`score_change` is null once).
+- A new scan is paid for: no report of the older engine is reused.
+
+## Score-drop alerts
+
+`app/services/monitoring/score_drop.py` compares a monitor scan only with an earlier scan on the same
+rubric: equal `checks_version`, `engine_version` and `category_pack_version`. So neither a pin nor a
+pack that takes effect later can raise an alert. The first scan on the new rubric is a baseline only.
+
+- For one content change after the pin, a real drop on a listing raises nothing.
+- An alert that was open at the pin closes on the next scan of a fresh live read, since its old baseline
+  no longer compares.
+- The rubric does not hold what the backend sends. A later change to the seller facts, without a new
+  engine or checks version, can move scores that do compare. Ship such a change with a pin.
+
+## Rollback
+
+- **Engine only:** move `PIPELINE_REF` back (S6 step 2). Leave the packs and the lock. v0.11.0 does not
+  read a pack. Sellers scan again once more.
+- **Code:** the older image carries its own engine and no packs. Stored scans keep their pack version.
+- Never delete a vendored pack to roll back: `make contracts` refuses it.

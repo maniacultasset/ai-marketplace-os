@@ -98,6 +98,8 @@ first, so 0047 chains on 0049.
   names `d63f8388`.
 - Bump order: backend contract and migration released, then the web, then the pipeline merge (a
   merge commit, so the pinned sha is on the pipeline's `main`), then the `PIPELINE_REF` PR.
+- An engine that brings category packs follows `ENGINE-PIN.md`: the packs and their lock go in the
+  pin PR, with what sellers see when the engine version moves.
 
 ## S4 Switch table
 
