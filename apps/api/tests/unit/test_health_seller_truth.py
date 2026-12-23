@@ -8,7 +8,7 @@ from types import SimpleNamespace
 from typing import Any
 
 import pytest
-from app.core.resolved_facts import ProductFacts, ResolvedFact
+from app.core.resolved_facts import CellFacts, FamilySummary, ProductFacts, ResolvedFact
 from app.services.listing_health import seller_truth as truth_module
 from app.services.listing_health.seller_truth import (
     NO_TRUTH,
@@ -147,6 +147,53 @@ async def test_an_imported_listing_reads_nothing(product: uuid.UUID | None) -> N
         assert truth == NO_TRUTH and reads == []
     else:
         assert truth == SellerTruth({"fabric": "Cotton"}, None) and reads == ["brand", "facts"]
+
+
+# ---- the colour and size of a variant ----
+
+
+def _variant(**attrs: ResolvedFact) -> ProductFacts:
+    return _facts("variant", **attrs).model_copy(update={"colour_key": "navy", "size_key": "m"})
+
+
+def _style(theme: str, cells: list[tuple[str | None, str | None]], **attrs: Any) -> ProductFacts:
+    family = FamilySummary(
+        theme=theme,
+        colours=["red", "navy", "green"],
+        size_run=["s", "m", "xl"],
+        cells=[CellFacts(colour_key=colour, size_key=size) for colour, size in cells],
+    )
+    return _facts("style", **attrs).model_copy(update={"family": family})
+
+
+def test_a_variants_own_colour_and_size_are_sent() -> None:
+    assert seller_truth_of(_variant(), None).facts == {"color": "navy", "size": "m"}
+    # its own attribute keeps the seller's value; one inherited from the style is not its colour
+    held = _variant(
+        color=_fact("color", "Red", inherited_from="style"), size=_fact("size", "Medium")
+    )
+    assert seller_truth_of(held, None).facts == {"color": "navy", "size": "Medium"}
+
+
+def test_a_style_sends_what_its_available_variants_are_sold_in() -> None:
+    cells: list[tuple[str | None, str | None]] = [("navy", "m"), ("navy", "s"), ("red", "m")]
+    held = _fact("color", "Navy")
+    both = seller_truth_of(_style("size_color", cells, color=held), None).facts
+    assert both == {"color": ["red", "navy"], "size": ["s", "m"]}  # green and xl are not sold
+    one = seller_truth_of(_style("size", [(None, "m"), (None, "s")], color=held), None).facts
+    assert one == {"color": "Navy", "size": ["s", "m"]}  # one colour: the style's own attribute
+
+
+@pytest.mark.parametrize("facts", [_facts(), _style("size", []), _facts("style")])
+def test_a_product_with_no_variant_sends_no_colour_or_size(facts: ProductFacts) -> None:
+    assert seller_truth_of(facts, None) == NO_TRUTH
+
+
+def test_a_variants_size_moves_the_digest() -> None:
+    before = seller_truth_of(_style("size", [(None, "s")]), None)
+    after = seller_truth_of(_style("size", [(None, "s"), (None, "m")]), None)
+    digests = [input_digest(_request(with_seller_truth(_listing(), t))) for t in (before, after)]
+    assert digests[0] != digests[1]
 
 
 # ---- the brand name ----

@@ -11,6 +11,9 @@ name rides on its `brand`.
   checked against itself. `gender` and `country_of_origin` are product columns, not attributes, and
   the engine reads them by these names, so they are added. No price, barcode, package or party
   detail is sent.
+- `color` and `size` of a variant live on its variant row, not in its attributes, so they are added
+  too (`_variant_values`): a variant's own colour and size, or for a style the lists its available
+  variants are sold in. Only an import or the size form writes them, so they are the seller's.
 - `brand_profile`: only `brand_voice`, cleaned as a generation cleans it.
 - `brand`: the name the product is listed under (`ProductFacts.identity.brand_name`), on a Kuinn
   draft only. A snapshot keeps the brand the marketplace shows.
@@ -70,6 +73,34 @@ def _unconfirmed_marketplace(fact: ResolvedFact | None) -> bool:
     return fact is not None and fact.source == "marketplace" and fact.confirmed_at is None
 
 
+def _sold(ordered: list[str], keys: set[str | None]) -> list[str]:
+    """`keys` in the family's own order; one the family does not list goes last."""
+    known = [key for key in ordered if key in keys]
+    return [*known, *sorted(key for key in keys if key and key not in known)]
+
+
+def _variant_values(facts: ProductFacts, held: Mapping[str, Any]) -> dict[str, Any]:
+    """The colour and size the variant rows hold (module docstring). They replace a value of `held`
+    (the attributes sent) only where it is not this product's own: a colour a variant inherits from
+    its style, or one the style of a family split by colour holds."""
+    if facts.level == "variant":
+        own = {"color": facts.colour_key, "size": facts.size_key}
+        return {
+            key: value
+            for key, value in own.items()
+            if value and (key not in held or facts.attributes[key].inherited_from)
+        }
+    family = facts.family
+    if facts.level != "style" or family is None:
+        return {}
+    axes = family.theme or ""  # size, color or size_color
+    sold = {
+        "color": _sold(family.colours, {cell.colour_key for cell in family.cells}),
+        "size": _sold(family.size_run, {cell.size_key for cell in family.cells}),
+    }
+    return {key: values for key, values in sold.items() if key in axes and values}
+
+
 def brand_name_of(facts: ProductFacts | None) -> str | None:
     """The brand the product is listed under, as the contract takes it."""
     name = None if facts is None else facts.identity.brand_name
@@ -85,6 +116,7 @@ def _facts(facts: ProductFacts | None) -> dict[str, Any] | None:
         for key, value in for_rules(facts)["attributes"].items()
         if not _unconfirmed_marketplace(facts.attributes.get(key))
     }
+    values |= _variant_values(facts, values)
     for key, column in (
         ("gender", facts.identity.gender),
         ("country_of_origin", facts.compliance.country_of_origin),
