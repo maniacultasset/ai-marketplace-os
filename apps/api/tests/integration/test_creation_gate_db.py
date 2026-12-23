@@ -8,7 +8,9 @@ and the real schema, as app_rw.
 - Whatever goes wrong, the draft is the one the gate-less job saves, and paid runs stay recorded.
 - A replayed terminal write, a discarded version and the jobs that are not whole generations
   store no scan.
-- A bulk run near the brand's cap drafts every row and drops scores."""
+- A bulk run near the brand's cap drafts every row and drops scores.
+- `fix`: a title that fails the gate is rewritten once and scored again; the saved draft differs on
+  that field only, and a rewrite that is not kept leaves the first draft with its own scan."""
 
 from __future__ import annotations
 
@@ -530,3 +532,183 @@ async def test_a_bulk_run_is_scored_as_bulk_and_near_a_cap_drafts_every_row(
     assert Counter(r["state"] for r in rows(jw, batch)) == {"skipped": 3, "drafted": 4}
     causes = [_job(jw, job)[2]["health_gate"]["cause"] for job, *_ in generations(jw, batch)]
     assert causes == ["no_room"] * 4 and len(engine) == 3
+
+
+# ---- the rewrite (mode `fix`) ----
+
+
+@pytest.fixture
+def marked(monkeypatch: pytest.MonkeyPatch) -> dict[str, str]:
+    """The pipeline's drafts with `marked["title"]` put at the end of the title."""
+    from app.workers import generation
+    from mkos_pipeline import run_listing_pipeline as real
+
+    marker = {"title": ""}
+
+    async def pipeline(gctx: Any, deps: Any) -> Any:
+        result = await real(gctx, deps)
+        assert result.listing is not None
+        content = result.listing.content
+        titled = content.model_copy(update={"title": f"{content.title}{marker['title']}"})
+        listing = result.listing.model_copy(update={"content": titled})
+        return result.model_copy(update={"listing": listing})
+
+    monkeypatch.setattr(generation, "run_listing_pipeline", pipeline)
+    return marker
+
+
+@pytest.fixture
+def fixes(monkeypatch: pytest.MonkeyPatch) -> list[Any]:
+    """The requests `propose_fix` was sent; each answer carries one paid run."""
+    from app.workers import fix_seam
+
+    seen: list[Any] = []
+    real = fix_seam.call_propose_fix
+
+    async def call(request: Any, credentials: Any) -> Any:
+        seen.append(request)
+        answer = await real(request, credentials)
+        assert answer is not None
+        runs = [
+            r.model_copy(update={"id": uuid.uuid4(), "cost_usd": CALL}) for r in answer.agent_runs
+        ]
+        return answer.model_copy(update={"agent_runs": runs})
+
+    monkeypatch.setattr(fix_seam, "call_propose_fix", call)
+    return seen
+
+
+FIX = {"LISTING_HEALTH_FIXES_ENABLED": "on"}
+
+
+def _title(world: GenWorld, made: Made) -> str:
+    return str(
+        world.scalar(
+            "SELECT content_json->'content'->>'title' FROM listing_versions WHERE id = %s",
+            [made.version_id],
+        )
+    )
+
+
+@pytest.mark.stub_only
+async def test_a_failing_title_is_rewritten_and_the_scan_is_of_the_saved_text(
+    gen_world: GenWorld,
+    monkeypatch: pytest.MonkeyPatch,
+    demo_defs: str,
+    engine: list[Any],
+    marked: dict[str, str],
+    fixes: list[Any],
+) -> None:
+    _mode(monkeypatch, "off")
+    wanted = _saved(gen_world, await generated(gen_world))
+    marked["title"] = " [weak-title]"
+    _mode(monkeypatch, "fix", **FIX)
+    made = await generated(gen_world)
+    # the stub's rewrite drops the marker: the draft is the one an unmarked title gives
+    assert _saved(gen_world, made) == wanted
+    [request] = fixes
+    assert request.target_fields == ["content.title"]
+    assert "[weak-title]" in request.listing.content.title
+    assert len(engine) == 2
+    [scan] = _scans(gen_world, made.listing_id)
+    assert (scan[3], scan[6]) == (made.version_id, 2 * CALL)
+    assert gen_world.count("health_issues", "issue_key LIKE '%%weak_title'") == 0
+    await assert_scan_builds_again(gen_world.tenant("acme"), scan[0])
+    runs = _runs(gen_world, made.job_id)
+    assert [r[:2] for r in runs] == [(CALL, "creation")] * 5
+    gate = _job(gen_world, made.job_id)[2]["health_gate"]
+    assert gate["mode"] == "fix" and Decimal(gate["cost_usd"]) == 5 * CALL
+    assert gate["rewrite"] == {"cause": None, "before": gate["score"], "paths": ["content.title"]}
+
+
+@pytest.mark.stub_only
+async def test_a_rewrite_that_is_not_kept_leaves_the_first_draft_and_its_scan(
+    gen_world: GenWorld,
+    monkeypatch: pytest.MonkeyPatch,
+    demo_defs: str,
+    engine: list[Any],
+    marked: dict[str, str],
+    fixes: list[Any],
+) -> None:
+    from app.workers import fix_seam
+
+    _mode(monkeypatch, "fix", **FIX)
+
+    def retitled(title: str) -> Any:
+        real = fix_seam.call_propose_fix
+
+        async def call(request: Any, credentials: Any) -> Any:
+            answer = await real(request, credentials)
+            assert answer is not None
+            changes = [c.model_copy(update={"after": title}) for c in answer.changes]
+            return answer.model_copy(update={"changes": changes})
+
+        return call
+
+    scored, refused = 2 * CALL, 3 * CALL
+    cases: list[tuple[str, str, str | None, Decimal, int]] = [
+        ("no_change", " [fix-noop]", None, refused, 1),
+        ("raised", " [fix-raise]", None, scored + creation_gate.REWRITE_USD, 1),
+        ("untrusted", " [fix-off-target]", None, refused, 1),
+        ("status", "", "Kurta " * 60, refused, 1),  # over the title rule: it would be blocked
+        ("regressed", "", "Another Cotton Kurta Set [weak-title]", 5 * CALL, 2),
+    ]
+    for cause, extra, answer, cost, scores in cases:
+        engine.clear()
+        marked["title"] = f" [weak-title]{extra}"
+        with monkeypatch.context() as patch:
+            if answer is not None:
+                patch.setattr(fix_seam, "call_propose_fix", retitled(answer))
+            made = await generated(gen_world)
+        assert gen_world.listing(made.listing_id)["status"] == "validated", cause
+        assert _title(gen_world, made).endswith(marked["title"]), cause
+        gate = _job(gen_world, made.job_id)[2]["health_gate"]
+        assert (gate["cause"], gate["rewrite"]["cause"]) == (None, cause)
+        assert gate["rewrite"]["paths"] == [] and len(engine) == scores, cause
+        [scan] = _scans(gen_world, made.listing_id)
+        await assert_scan_builds_again(gen_world.tenant("acme"), scan[0])
+        spent = sum((r[0] for r in _runs(gen_world, made.job_id)), Decimal(0))
+        assert spent == cost, cause
+
+
+@pytest.mark.stub_only
+async def test_a_locked_title_is_never_sent_to_a_rewrite(
+    api: httpx.AsyncClient,
+    gen_world: GenWorld,
+    monkeypatch: pytest.MonkeyPatch,
+    demo_defs: str,
+    engine: list[Any],
+    marked: dict[str, str],
+    fixes: list[Any],
+) -> None:
+    _mode(monkeypatch, "fix", **FIX)
+    made = await generated(gen_world)
+    assert fixes == [] and "rewrite" not in _job(gen_world, made.job_id)[2]["health_gate"]
+    gen_world.conn.execute(
+        "UPDATE listings SET locked_paths = ARRAY['content.title'] WHERE id = %s",
+        [made.listing_id],
+    )
+    marked["title"] = " [weak-title]"
+    real = creation_gate._prepare
+
+    async def weak(ctx: Any, draft: Any) -> Any:
+        """The locked title itself fails the gate."""
+        prepared = await real(ctx, draft)
+        title = f"{prepared.request.listing.title} [weak-title]"
+        listing = prepared.request.listing.model_copy(update={"title": title})
+        request = prepared.request.model_copy(update={"listing": listing})
+        return creation_gate._Prepared(request, prepared.found)
+
+    monkeypatch.setattr(creation_gate, "_prepare", weak)
+    response = await api.post(
+        f"/api/v1/listings/{made.listing_id}/regenerate",
+        headers=gen_world.headers("operator@acme.test"),
+        json={"instructions": "Say more about the fabric."},
+    )
+    assert response.status_code == 202, response.text
+    job = uuid.UUID(response.json()["job_id"])
+    await run_job(job)
+    state, _reserved, result = _job(gen_world, job)
+    assert state == "succeeded" and fixes == []
+    assert result["health_gate"]["rewrite"]["cause"] == "no_target"
+    assert len(_scans(gen_world, made.listing_id)) == 2

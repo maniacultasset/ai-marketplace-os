@@ -9,6 +9,9 @@ of the modules that reach `mkos_pipeline` (`tests/unit/test_si7_seam_imports.py`
 stamps on every report's `engine_version`), or None when the pipeline does not import or names
 no version. The scan's 24 h reuse matches on it, so a report scored by another engine is never
 copied as this engine's; None means no reuse.
+
+`gate_issue_keys(report)` (M5-01) is the engine's `creation_gate_plan`: the issues of a new draft's
+first score that are worth a rewrite.
 """
 
 from __future__ import annotations
@@ -26,6 +29,7 @@ log = get_logger(__name__)
 PIPELINE_MODULE: Final = "mkos_pipeline"
 ENTRY_POINT: Final = "evaluate_listing"
 HEALTH_MODULE: Final = "mkos_pipeline.health"
+GATE_ENTRY_POINT: Final = "creation_gate_plan"
 VERSION_NAME: Final = "ENGINE_VERSION"
 MAX_ENGINE_VERSION: Final = 120  # `HealthScanOut.engine_version`'s cap
 
@@ -55,3 +59,13 @@ async def call_evaluate_listing(
         return None
     result: HealthReport = await entry(request, credentials)
     return result
+
+
+def gate_issue_keys(report: HealthReport) -> tuple[str, ...]:
+    """The keys of the issues that fail the creation gate, on the first attempt; none when the
+    draft passes or the installed pipeline has no `creation_gate_plan`."""
+    entry = getattr(importlib.import_module(PIPELINE_MODULE), GATE_ENTRY_POINT, None)
+    if entry is None or not callable(entry):
+        return ()
+    plan = entry(report, attempt=0)
+    return tuple(plan.issue_keys) if plan.should_regenerate else ()

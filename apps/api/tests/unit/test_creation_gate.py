@@ -6,7 +6,8 @@ work and the stub engine, the draft's inputs patched to the contract's golden re
 - An engine call starts only while its whole budget fits before the job's save time.
 - The job's planned spend never passes its reservation.
 - A paid call is recorded once, whatever becomes of its report; one that brought no record back is
-  one record of the estimate, also when the worker is stopped."""
+  one record of the estimate, also when the worker is stopped.
+- Mode `fix` starts its one rewrite only while it and a second score fit the time and the money."""
 
 from __future__ import annotations
 
@@ -27,7 +28,7 @@ from app.core.run_tags import RunTags
 from app.services.listing_health.findings import FindingSet
 from app.services.pipeline_deps import SeamPortError
 from app.workers import creation_gate as gate
-from app.workers import health_seam
+from app.workers import creation_gate_rewrite, fix_seam, health_seam
 from app.workers.registry import JobContext
 from mkos_pipeline.health import evaluate_listing as stub
 from mkos_schemas.agent import AgentRunRecord
@@ -375,3 +376,67 @@ async def test_the_jobs_planned_spend_stays_inside_its_reservation(
     assert (found.scan is not None) is scored
     assert found.summary["cause"] == (None if scored else "job_budget")
     assert world.calls == int(scored)
+
+
+# ---- the rewrite's time and money (what it keeps: `test_creation_gate_db`) ----
+
+
+@pytest.fixture
+def rewrites(world: World, monkeypatch: pytest.MonkeyPatch) -> list[Any]:
+    """Mode `fix` with a draft that fails its gate; the credentials of each `propose_fix` call,
+    which then fails."""
+    sent: list[Any] = []
+
+    async def propose(_request: Any, credentials: Any) -> Any:
+        sent.append(credentials)
+        raise TimeoutError
+
+    async def room(*_: Any) -> bool:
+        return world.room
+
+    monkeypatch.setenv("CREATION_GATE_MODE", "fix")
+    monkeypatch.setenv("LISTING_HEALTH_FIXES_ENABLED", "on")
+    get_settings.cache_clear()
+    monkeypatch.setattr(health_seam, "gate_issue_keys", lambda _report: ("t02:weak_title",))
+    monkeypatch.setattr(creation_gate_rewrite, "fix_request", lambda *_a, **_k: object())
+    monkeypatch.setattr(fix_seam, "call_propose_fix", propose)
+    monkeypatch.setattr(gate, "gate_has_room", room)
+    return sent
+
+
+FAILING: Any = object()  # the rewrite's rules: `fix_request` is patched, nothing reads them
+
+
+async def test_no_rewrite_starts_after_125_s(world: World, rewrites: list[Any]) -> None:
+    late = await run(at=125, rewrite=FAILING)
+    assert late.scan is not None and late.summary["rewrite"]["cause"] == "no_time"
+    assert rewrites == []
+    cut = await run(at=124, rewrite=FAILING)
+    assert cut.scan is not None and cut.rewritten is None
+    assert cut.summary["rewrite"]["cause"] == "timeout"
+    assert [c.timeout_seconds for c in rewrites] == [gate.REWRITE_S]
+    estimate = world.stored[-1]
+    assert (estimate.trigger, estimate.cost_usd) == ("correct", gate.REWRITE_USD)
+
+
+async def test_a_rewrite_needs_room_for_itself_and_the_second_score(
+    world: World, rewrites: list[Any]
+) -> None:
+    # the first score costs 0.0006, the round is planned at 0.002, the job holds 0.02
+    spent = await run(spent=Decimal("0.0175"), rewrite=FAILING)
+    assert spent.scan is not None and spent.summary["rewrite"]["cause"] == "job_budget"
+    world.room = False
+    full = await run(rewrite=FAILING)
+    assert full.scan is not None and full.summary["rewrite"]["cause"] == "no_room"
+    assert rewrites == []
+
+
+@pytest.mark.parametrize("fixes", ["off", "pilot"])
+async def test_fix_only_scores_while_the_fixes_switch_is_off(
+    world: World, rewrites: list[Any], monkeypatch: pytest.MonkeyPatch, fixes: str
+) -> None:
+    monkeypatch.setenv("LISTING_HEALTH_FIXES_ENABLED", fixes)
+    get_settings.cache_clear()
+    found = await run(rewrite=FAILING)
+    assert found.scan is not None and found.summary["mode"] == "score"
+    assert "rewrite" not in found.summary and rewrites == []

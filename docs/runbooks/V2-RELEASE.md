@@ -835,19 +835,26 @@ owner's; this table records the state and decides nothing. No switch is `pilot` 
 | `LISTING_HEALTH_FIXES_ENABLED` | `true` | Every brand since #264 | Done |
 | `CATEGORY_REQUESTS_ENABLED` | `true` | Every brand since #267 | Done |
 | `AI_SPEND_VIEW_ENABLED` | `true` | Every brand since #267 | Done |
-| `CREATION_GATE_MODE` | `off` | Off | `score`: its release (below). `fix`: its own proof, not built yet |
 | `KEYWORDS_ENABLED` | `false` | Off | An engine that sends keyword data (AI team) |
 | `NEW_CATEGORIES_ENABLED` | `false` | Off | The owner's category data (Q8) |
 | `COMPETITORS_ENABLED` | `true` | Every brand since 23 Dec (Q4) | Done |
 | `PROFIT_ENABLED` | `false` | Off | The fee numbers and the owner's OK |
 
-**The creation gate** goes on with one change: `CREATION_GATE_MODE=score` in `prod.env` and the
-expected value in `test_creation_gate_mode_is_committed_off` (`test_gcp_deploy.py`). It needs no
-migration, no engine pin and no web change. One score costs USD 0.0006 on average and 0.0009 at
-most (37 listings on the prod model, 23 Dec), about 0.12 to 0.17 for 200 rows. After the flip, draft one
-listing on the Staff test brand and read its score on Review, then watch the share of
+**The creation gate** (`CREATION_GATE_MODE`, not a V2 switch) is `off` today. It goes on with one
+change: `score` in `prod.env` and the expected value in
+`test_creation_gate_mode_is_committed_off` (`test_gcp_deploy.py`). It needs no migration, no engine
+pin and no web change. One score costs USD 0.0006 on average and 0.0009 at most (37 listings on the
+prod model, 23 Dec), about 0.12 to 0.17 for 200 rows. After the flip, draft one listing on the Staff test brand and read its score on Review, then watch the share of
 `creation_gate.finished` lines with a `cause`, the 429s and the drafting time (S10). Rollback:
 `CREATION_GATE_MODE=off` and redeploy.
+
+`fix` is built and stays unused until a real-model run shows that kept rewrites raise the score.
+It also waits for engine v0.11.1: the gate rule of v0.11.0 names every medium issue, so it would
+rewrite far more drafts than the plan asks (a dimension under 70 or a hard gate). `PIPELINE_REF`
+moves to v0.11.1 in the change that first sets `fix`, not before. `health_gate.rewrite` in
+the job's `result_json`, and the same field of `creation_gate.finished`, holds the score before,
+the changed fields and the `cause` of a rewrite that was not kept. Going back to `score`, or
+turning `LISTING_HEALTH_FIXES_ENABLED` off, stops the rewrites alone.
 
 **A move to every brand** is one S5 flip with `true`. From `pilot`: take the switch out of
 `V2_PROD_PILOT` and put it in its week set; when no switch is `pilot` any more, clear

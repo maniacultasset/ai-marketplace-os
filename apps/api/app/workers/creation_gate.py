@@ -1,17 +1,25 @@
 """The creation gate of a whole generation (M4-03, M5-01; DOC 2.8): the finished draft is scored
-by the health engine before it is saved, and the scan is stored with it.
+by the health engine before it is saved, and the scan is stored with it. In mode `fix` what fails
+is rewritten once first.
 
 `run_gate(ctx, draft, started=...)` runs in the `listing_generate` body once the draft and its
 status are final, with no transaction open. `CREATION_GATE_MODE` turns it on, for a tenant with
-Listing Health (`fix` is `score` until the rewrite is built). It never blocks a draft and never changes its status: whatever goes wrong here
-gives a result with no scan and its `cause`, and the job saves the draft it already had.
+Listing Health; `fix` also needs `LISTING_HEALTH_FIXES_ENABLED`, else it is `score`. It never
+blocks a draft and never changes its status: whatever goes wrong here gives a result with no scan
+and its `cause`, and the job saves the draft it already had.
 
 - **What is scored**: exactly what a scan of the saved version would send
   (`inputs.unsaved_draft_inputs`, with the facts the save itself writes from the photos), so the
   stored scan has the digest of a later scan of the same draft. A listing brought into Kuinn is
   skipped: its save changes the text.
+- **The rewrite** (`fix`; `creation_gate_rewrite`): when the engine says the score fails its gate,
+  one `propose_fix` call rewrites the failing fields and the new text is scored again. It is kept
+  only when every check of a fix passes and the draft's status stays the same; the result then
+  carries the new listing and its own scan. Otherwise the first draft and its first scan stand, and
+  `result_json.health_gate.rewrite` says why.
 - **Time**: the gate ends `SAVE_RESERVE_S` before the job's own limit, so the engine call starts
-  only while its whole budget (`HEALTH_SCAN_TIMEOUT_SECONDS` plus the seam's grace) still fits.
+  only while its whole budget (`HEALTH_SCAN_TIMEOUT_SECONDS` plus the seam's grace) still fits. A
+  rewrite starts only while it and the second score both fit.
 - **Money**: the gate spends inside the `GENERATION_RESERVATION_USD` its job holds, and only
   while every queued draft of the brand and the platform still fits its cap
   (`bulk_draft.budget.gate_has_room`): a bulk run near a cap loses scores, not drafts. It never
@@ -33,7 +41,7 @@ import asyncio
 import time
 import uuid
 from collections.abc import Awaitable, Callable, Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
 from decimal import Decimal
 from typing import Any, Final, Literal
@@ -44,8 +52,11 @@ from mkos_schemas.enums import JobKind
 from mkos_schemas.health import (
     INSUFFICIENT_DATA,
     MAX_AGENT_RUNS,
+    CheckDef,
     EvaluateRequest,
     HealthReport,
+    ProposeFixRequest,
+    ProposeFixResult,
 )
 from mkos_schemas.jobs import ModelCredentials
 from mkos_schemas.listing import CanonicalListing
@@ -61,12 +72,18 @@ from app.services.bulk_draft.budget import gate_has_room
 from app.services.listing_health import report_fields as rf
 from app.services.listing_health.adopt import is_adopted
 from app.services.listing_health.findings import FindingSet
+from app.services.listing_health.fix_trust import check_fix
 from app.services.listing_health.inputs import evaluate_request, unsaved_draft_inputs
 from app.services.listing_health.store import ScanTarget, input_digest, store_report
 from app.services.listing_health.trust import check_report, stamp_health_record
 from app.services.photo_facts import PhotoDecision, family_with_photo_writes
-from app.services.pipeline_deps import SeamPortError, health_scan_credentials
-from app.workers import health_seam
+from app.services.pipeline_deps import (
+    SeamPortError,
+    health_credentials,
+    health_scan_credentials,
+)
+from app.workers import creation_gate_rewrite as rw
+from app.workers import fix_seam, health_seam
 from app.workers.budget import GENERATION_RESERVATION_USD
 from app.workers.errors import system_report
 from app.workers.policy import POLICIES
@@ -77,11 +94,15 @@ log = get_logger(__name__)
 GATE_REASON: Final = "creation_gate"
 RESULT_KEY: Final = "health_gate"
 FLAG: Final = "LISTING_HEALTH_ENABLED"
+FIXES_FLAG: Final = "LISTING_HEALTH_FIXES_ENABLED"
 SEAM_GRACE_S: Final = 15
 # what the terminal transaction keeps of the job's own limit
 SAVE_RESERVE_S: Final = 30
 # one score, rounded up from the dearest of 37 prod-model listings (23 Dec 2026: USD 0.00087)
 SCORE_USD: Final = Decimal("0.001")
+# one rewrite: one call with at most two tries, and its own time (an estimate, not measured yet)
+REWRITE_USD: Final = Decimal("0.001")
+REWRITE_S: Final = 40
 # the `prompt_version` of a record that stands for a call that brought none back
 ESTIMATE: Final = "creation_gate/estimate"
 
@@ -116,6 +137,7 @@ class Draft:
     run_reason: str
     spent: Decimal
     photo: PhotoDecision | None = None
+    rewrite: rw.Rewrite | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -128,32 +150,48 @@ class GateScan:
     cost: Decimal
     found: FindingSet
     pack_version: int | None
+    checks: tuple[CheckDef, ...]
 
 
 @dataclass(frozen=True, slots=True)
 class GateResult:
     """`scan` None: the draft is saved unscored. `unsaved`: paid runs still to be stored (with
-    `run_reason`). `summary`: the job's internal `result_json` part."""
+    `run_reason`). `summary`: the job's internal `result_json` part. `rewritten`: the listing to
+    save in place of the draft (`scan` is its own), None when the draft stands."""
 
     scan: GateScan | None
     unsaved: tuple[AgentRunRecord, ...]
     summary: dict[str, Any]
     run_reason: str
+    rewritten: rw.Settled | None = None
 
 
 class _Skipped(Exception):  # noqa: N818 - a signal, not an error
-    def __init__(self, cause: Cause) -> None:
+    def __init__(self, cause: Cause | rw.Refusal) -> None:
         super().__init__(cause)
-        self.cause: Cause = cause
+        self.cause: Cause | rw.Refusal = cause
 
 
-def gate_mode(tenant_id: uuid.UUID, settings: Settings) -> Literal["off", "score"]:
-    if settings.creation_gate_mode == "off" or not v2_feature_on(FLAG, tenant_id, settings):
+def gate_mode(tenant_id: uuid.UUID, settings: Settings) -> Literal["off", "score", "fix"]:
+    mode = settings.creation_gate_mode
+    if mode == "off" or not v2_feature_on(FLAG, tenant_id, settings):
         return "off"
+    if mode == "fix" and v2_feature_on(FIXES_FLAG, tenant_id, settings):
+        return "fix"
     return "score"
 
 
 # ---- metering ----
+
+
+@dataclass(frozen=True, slots=True)
+class _Call:
+    """One paid engine call: its record's trigger and model, its estimate and its time."""
+
+    trigger: Literal["evaluate", "correct"]
+    model: str
+    usd: Decimal
+    timeout_s: float
 
 
 @dataclass(slots=True)
@@ -204,9 +242,9 @@ class _Meter:
             self.unsaved.extend(stamped)
 
     async def cut_off(
-        self, amount: Decimal, model: str, began: datetime, status: Literal["failed", "timeout"]
+        self, call: _Call, began: datetime, status: Literal["failed", "timeout"]
     ) -> None:
-        """One record of `amount` for a call to `model` that brought no record back."""
+        """One record of the call's estimate, when it brought no record back."""
         ctx, now = self.ctx, datetime.now(UTC)
         code = ErrorCode.TIMEOUT if status == "timeout" else ErrorCode.INTERNAL_ERROR
         record = AgentRunRecord(
@@ -214,10 +252,10 @@ class _Meter:
             tenant_id=ctx.tenant_id,
             request_id=ctx.request_id,
             agent_name="health",
-            trigger="evaluate",
-            model_used=model,
+            trigger=call.trigger,
+            model_used=call.model,
             prompt_version=ESTIMATE,
-            cost_usd=amount,
+            cost_usd=call.usd,
             duration_ms=max(0, int((now - began).total_seconds() * 1000)),
             status=status,
             error_report=system_report(
@@ -294,51 +332,61 @@ async def _prepare(ctx: JobContext, draft: Draft) -> _Prepared:
     return _Prepared(request, inputs.finding_set)
 
 
-async def _evaluate(
-    meter: _Meter, request: EvaluateRequest, credentials: ModelCredentials
-) -> tuple[HealthReport, Decimal]:
-    """The engine's trusted report and its recorded cost; every way out has metered the call."""
+async def _paid[T](meter: _Meter, call: _Call, entry: Awaitable[T | None]) -> tuple[T, datetime]:
+    """The engine's answer and when the call began. Every way out but the answer has metered the
+    call; the caller meters the answer's records."""
     began = datetime.now(UTC)
     try:
-        report = await asyncio.wait_for(
-            health_seam.call_evaluate_listing(request, credentials),
-            timeout=credentials.timeout_seconds + SEAM_GRACE_S,
-        )
+        answer = await asyncio.wait_for(entry, timeout=call.timeout_s)
     except asyncio.CancelledError:  # the worker is stopping: the job runs again, the calls are paid
-        await asyncio.shield(meter.cut_off(SCORE_USD, credentials.model, began, "timeout"))
+        await asyncio.shield(meter.cut_off(call, began, "timeout"))
         raise
     except TimeoutError:
-        await meter.cut_off(SCORE_USD, credentials.model, began, "timeout")
+        await meter.cut_off(call, began, "timeout")
         raise _Skipped("timeout") from None
     except Exception as error:
         log.info(
             "creation_gate.seam_failed",
             job_run_id=str(meter.ctx.job_run_id),
+            trigger=call.trigger,
             error=type(error).__name__,
         )
-        await _salvage(meter, error, credentials.model, began)
+        await _salvage(meter, error, call, began)
         raise _Skipped("raised") from None
-    if report is None:
+    if answer is None:
         raise _Skipped("no_engine")
+    return answer, began
+
+
+async def _evaluate(
+    meter: _Meter, request: EvaluateRequest, credentials: ModelCredentials
+) -> tuple[HealthReport, Decimal]:
+    """The engine's trusted report and its recorded cost; every way out has metered the call."""
+    timeout = credentials.timeout_seconds + SEAM_GRACE_S
+    call = _Call("evaluate", credentials.model, SCORE_USD, timeout)
+    entry = health_seam.call_evaluate_listing(request, credentials)
+    report, began = await _paid(meter, call, entry)
     hard_gates = frozenset(c.check_id for c in request.checks if c.hard_gate)
     checked = check_report(report, request, defs_hard_gates=hard_gates)
     if isinstance(checked, str):
         log.info("creation_gate.untrusted", job_run_id=str(meter.ctx.job_run_id), check=checked)
-        await _salvage(meter, report, credentials.model, began)
+        await _salvage(meter, report, call, began)
         raise _Skipped("untrusted")
     return checked, await meter.store(rf.agent_runs(checked))
 
 
-async def _salvage(meter: _Meter, source: object, model: str, began: datetime) -> None:
+async def _salvage(meter: _Meter, source: object, call: _Call, began: datetime) -> None:
     records = _records(source)
     if records is None:
-        await meter.cut_off(SCORE_USD, model, began, "failed")
+        await meter.cut_off(call, began, "failed")
     else:
         await meter.store(records)
 
 
-async def _score(meter: _Meter, settings: Settings, left: Callable[[], float]) -> GateScan:
-    ctx, draft = meter.ctx, meter.draft
+async def _score(
+    meter: _Meter, draft: Draft, settings: Settings, left: Callable[[], float]
+) -> GateScan:
+    ctx = meter.ctx
     try:
         credentials = health_scan_credentials(settings)
     except SeamPortError:
@@ -368,7 +416,77 @@ async def _score(meter: _Meter, settings: Settings, left: Callable[[], float]) -
         cost=cost,
         found=prepared.found,
         pack_version=prepared.request.listing.category_pack_version,
+        checks=tuple(prepared.request.checks),
     )
+
+
+# ---- the rewrite (mode `fix`) ----
+
+
+async def _propose(
+    meter: _Meter, request: ProposeFixRequest, settings: Settings
+) -> ProposeFixResult:
+    credentials = health_credentials(settings).model_copy(
+        update={"timeout_seconds": float(REWRITE_S)}
+    )
+    call = _Call("correct", credentials.model, REWRITE_USD, REWRITE_S + SEAM_GRACE_S)
+    entry = fix_seam.call_propose_fix(request, credentials)
+    raw, began = await _paid(meter, call, entry)
+    try:
+        answer = ProposeFixResult.model_validate(raw.model_dump(mode="json"))
+    except (ValidationError, AttributeError):
+        await _salvage(meter, raw, call, began)
+        raise _Skipped("untrusted") from None
+    await meter.store(answer.agent_runs)
+    verdict = check_fix(answer, request)
+    if not verdict.ok:
+        log.info(
+            "creation_gate.untrusted", job_run_id=str(meter.ctx.job_run_id), check=verdict.reason
+        )
+        raise _Skipped("untrusted")
+    return answer
+
+
+async def _rewrite(
+    meter: _Meter, first: GateScan, settings: Settings, left: Callable[[], float]
+) -> tuple[rw.Settled, GateScan] | None:
+    """One round: the rewritten draft with its own scan, or None when nothing needs a rewrite. A
+    round that is not kept raises `_Skipped`."""
+    draft, rules = meter.draft, meter.draft.rewrite
+    keys = () if rules is None else health_seam.gate_issue_keys(first.report)
+    if rules is None or not keys:
+        return None
+    request = rw.fix_request(
+        rules,
+        draft.content,
+        first.report,
+        keys,
+        request_id=f"{meter.ctx.job_run_id}:rewrite",
+        tenant_id=meter.ctx.tenant_id,
+    )
+    if request is None:
+        raise _Skipped("no_target")
+    meter.fits(REWRITE_USD + SCORE_USD)
+    score_s = settings.health_scan_timeout_seconds + SEAM_GRACE_S
+    if left() <= REWRITE_S + SEAM_GRACE_S + score_s:
+        raise _Skipped("no_time")
+    if not await gate_has_room(meter.ctx.tenant_id, datetime.now(UTC), REWRITE_USD + SCORE_USD):
+        raise _Skipped("no_room")
+    answer = await _propose(meter, request, settings)
+    made = rw.settled(rules, draft.content, answer)
+    if isinstance(made, str):
+        raise _Skipped(made)
+    second = await _score(meter, replace(draft, content=made.listing), settings, left)
+    refusal = rw.proved(
+        request,
+        made.paths,
+        second.checks,
+        before=(first.report, first.found),
+        after=(second.report, second.found),
+    )
+    if refusal is not None:
+        raise _Skipped(refusal)
+    return made, second
 
 
 async def run_gate(
@@ -387,31 +505,52 @@ async def run_gate(
     began = clock()
     end = started + POLICIES[JobKind.LISTING_GENERATE].timeout_s - SAVE_RESERVE_S
     meter = _Meter(ctx, draft)
-    scan: GateScan | None = None
-    cause: Cause | None = None
-    try:
-        scan = await _score(meter, settings, lambda: end - clock())
-    except _Skipped as skipped:
-        cause = skipped.cause
-    except Exception as error:  # a draft is never lost to its score
-        cause = "error"
-        log.warning(
-            "creation_gate.failed", job_run_id=str(ctx.job_run_id), error=type(error).__name__
-        )
-    score = None if scan is None else scan.report.content_quality.score
-    summary: dict[str, Any] = {
-        "mode": mode,
-        "cause": cause,
-        "score": None if score is None else str(score),
-        "cost_usd": str(meter.cost),
-    }
+
+    def left() -> float:
+        return end - clock()
+
+    scan, cause = await _guard(ctx, _score(meter, draft, settings, left))
+    summary: dict[str, Any] = {"mode": mode, "cause": cause, "score": _shown(scan)}
+    rewritten: rw.Settled | None = None
+    if mode == "fix" and scan is not None:
+        kept, refusal = await _guard(ctx, _rewrite(meter, scan, settings, left))
+        if kept is not None:
+            rewritten, scan = kept
+        if kept is not None or refusal is not None:
+            summary["rewrite"] = {
+                "cause": refusal,
+                "before": summary["score"],
+                "paths": [] if rewritten is None else list(rewritten.paths),
+            }
+            summary["score"] = _shown(scan)
+    summary["cost_usd"] = str(meter.cost)
     log.info(
         "creation_gate.finished",
         job_run_id=str(ctx.job_run_id),
         **summary,
         seconds=round(clock() - began, 1),
     )
-    return GateResult(scan, tuple(meter.unsaved), summary, draft.run_reason)
+    return GateResult(scan, tuple(meter.unsaved), summary, draft.run_reason, rewritten)
+
+
+async def _guard[T](
+    ctx: JobContext, step: Awaitable[T]
+) -> tuple[T | None, Cause | rw.Refusal | None]:
+    """The step's result, or the cause it gave none: a draft is never lost to its gate."""
+    try:
+        return await step, None
+    except _Skipped as skipped:
+        return None, skipped.cause
+    except Exception as error:
+        log.warning(
+            "creation_gate.failed", job_run_id=str(ctx.job_run_id), error=type(error).__name__
+        )
+        return None, "error"
+
+
+def _shown(scan: GateScan | None) -> str | None:
+    score = None if scan is None else scan.report.content_quality.score
+    return None if score is None else str(score)
 
 
 def with_scan(persist: Persist, gate: GateResult | None, result: dict[str, Any]) -> Persist:
