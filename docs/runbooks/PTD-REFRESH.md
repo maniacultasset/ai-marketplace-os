@@ -12,7 +12,8 @@ prefix only.
    <you> --reason "<why>"`. Needs `AMAZON_CLIENT_ID`, `AMAZON_CLIENT_SECRET`,
    `AMAZON_PLATFORM_REFRESH_TOKEN` and `ALEMBIC_DATABASE_URL`. The first version of a product
    type goes in current (`stored_current`); the same schema again is `unchanged`; a changed one is
-   `stored`, not current.
+   `stored`, not current. `--stage` stores even a first version as not current; use it for every
+   first load (see "First load of a product type").
 2. Check the believed wire names: `python -m app.cli templates diff --product-type KURTA` (the
    stored current definition, read-only on `DATABASE_URL`). Exit 0 no drift, 1 drift (one line
    each), 2 missing `--from-file`, 3 could not compare.
@@ -51,24 +52,9 @@ Locally (needs `DATABASE_URL`, `ALEMBIC_DATABASE_URL`, the Amazon app and the to
 "<why>" --via-tenant test [--dry-run [--save-schema shirt.json]]`. `--dry-run` stores nothing but
 still checks the platform admin, so it needs `ALEMBIC_DATABASE_URL` too.
 
-In production, one job run per product type (job and identity `aimos-ptd-tenant`; it never gets the platform token, and `aimos-ptd` never
-gets the token key):
-
-```
-scripts/deploy/gcp/deploy.sh prod templates refresh --product-type SHIRT  --staff-email <platform admin> --reason "first load, beta style rejection" --via-tenant test
-scripts/deploy/gcp/deploy.sh prod templates refresh --product-type KURTA  --staff-email <platform admin> --reason "first load, beta style rejection" --via-tenant test
-scripts/deploy/gcp/deploy.sh prod templates refresh --product-type PANTS  --staff-email <platform admin> --reason "first load, beta style rejection" --via-tenant test
-scripts/deploy/gcp/deploy.sh prod templates refresh --product-type SHORTS --staff-email <platform admin> --reason "first load, beta style rejection" --via-tenant test
-scripts/deploy/gcp/deploy.sh prod templates refresh --product-type SKIRT  --staff-email <platform admin> --reason "first load, beta style rejection" --via-tenant test
-```
-
-Each prints `templates refresh: stored_current <TYPE> version <v> digest <prefix> ... (via tenant
-test)` in the job log; a rerun with the same schema prints `unchanged`. The first version of a
-type goes in current, so no `promote-definition` is needed on a first load. To confirm in
-production, `scripts/deploy/gcp/deploy.sh prod amazon-check --slug test --staff-email <platform
-admin>` should show `4 ptd KURTA` and `4 ptd SHIRT` as `in sync with the stored definition`
-(read-only). `templates check` and `templates diff` (above) compare every template's believed
-names with the stored definitions; run them where `DATABASE_URL` reaches that database.
+In production it runs as `scripts/deploy/gcp/deploy.sh prod templates refresh ... --via-tenant test`,
+one job run per product type (job and identity `aimos-ptd-tenant`; it never gets the platform token,
+and `aimos-ptd` never gets the token key). The steps are in "First load of a product type".
 
 The first run creates the identity `aimos-ptd-tenant` and its grants seconds before the job
 starts. If that first run fails with `the stored Amazon token did not open` or a secret-mount
@@ -85,6 +71,106 @@ locally.
 | 1 | a missing setting, the token did not open or refresh, an Amazon or database failure |
 | 3 | refused: SLUG not on `AMAZON_PTD_TENANT_SLUGS`, not an active platform admin, the tenant suspended or offboarded, or not exactly one active Amazon account with a stored token |
 | 4 | no such tenant |
+
+## First load of a product type (stage, align, fix, promote)
+
+A current definition takes effect at once, for every brand:
+
+- SHIRT, KURTA and LAMP (`send: unguarded` in `category_registry.json`): previews and first
+  publishes start to be checked against it, so a required name we do not feed can block listings
+  that go out today.
+- PANTS, SHORTS and SKIRT (`send: cleared`): check and publish to Amazon open. No registry change
+  is needed after that, and none stands in between.
+
+So store it staged, align it, fix the templates, and only then promote it. None of these steps
+publishes anything.
+
+Open before the first run:
+
+| what | who | state |
+|---|---|---|
+| The email of an active platform admin, for `--staff-email` (Q20) | owner | open |
+| Creating the job and identity `aimos-ptd-read` in production (Q21); the first `align`, `check` or `diff` run creates both | owner | open |
+| A value for the `AMAZON_PLATFORM_REFRESH_TOKEN` secret: `deploy.sh` asks for it on every `promote-definition`, so while it is empty a staged version cannot be promoted that way | owner | open |
+| Whether PANTS, SHORTS and SKIRT may open for every brand at the promote, before a dry run (step 5) | owner | open |
+
+Run every command in your own terminal, from the repo root.
+
+1. **Stage**, once per type (SHIRT, KURTA, PANTS, SHORTS, SKIRT):
+
+   ```
+   scripts/deploy/gcp/deploy.sh prod templates refresh --product-type SHIRT --staff-email <platform admin> --reason "first load" --via-tenant test --stage
+   ```
+
+   The job log prints `templates refresh: stored <TYPE> version <v> digest <prefix> ...`. Note both
+   values. If it prints `stored_current`, `--stage` was left out and the definition is already in
+   effect. Until a type is promoted, keep `--stage` on every refresh of it: without it, a changed
+   definition goes in current.
+2. **Align** that version:
+
+   ```
+   scripts/deploy/gcp/deploy.sh prod templates align --product-type SHIRT --version <v> --digest <prefix>
+   ```
+
+   Without `--version` it reads the current definition, and a staged first version is not current
+   (exit 3). The templates compared are the ones in the image: `HEAD`'s, or `--sha`'s. The job log
+   has one line per category template, with its drift under it:
+
+   ```
+   jeans -> PANTS: 4 required, 2 drift(s)
+     seller_optional finish_type
+     unfed item_type_keyword (only under a condition)
+   ```
+
+   | class | meaning | drift |
+   |---|---|---|
+   | `seller_field` | a field the template requires | no |
+   | `derived` | sent whatever the template, or its browse node | no |
+   | `seller_fixable` | a seller fact the check asks for before anything is sent | no |
+   | `seller_optional` | only an optional or conditional field feeds it, so it can be blank | yes |
+   | `unfed` | nothing here sends it | yes |
+
+   Only drift is listed. A name marked `(only under a condition)` is required by one branch of the
+   definition: read the condition first, as it may never apply to our listings. `align` looks at
+   required names only, so also run the promoted type through `templates check` (step 4) for names
+   and allowed values.
+
+   | exit | meaning |
+   |---|---|
+   | 0 | every required name is fed |
+   | 1 | drift |
+   | 3 | could not compare: nothing stored, no template of the type, no required name, a failure |
+   | 4 | the version is stored with more than one digest: add `--digest` |
+
+   Any exit but 0 ends the job as failed and `deploy.sh` prints `job aimos-ptd-read failed`. That is
+   expected on drift: read the job log with the command it prints.
+3. **Fix** each drift that applies, in a new template version (feed the name, or make the optional
+   field required), and release it. Align again with the released image until what is left is
+   understood.
+4. **Promote**, only after step 3 is live. For PANTS, SHORTS and SKIRT this opens Amazon for every
+   brand, so it waits for the owner's answer above:
+
+   ```
+   scripts/deploy/gcp/deploy.sh prod templates promote-definition --product-type SHIRT --version <v> --digest <prefix> --staff-email <platform admin> --reason "aligned"
+   ```
+
+   Then run `scripts/deploy/gcp/deploy.sh prod templates check --product-type SHIRT`: it checks
+   names and allowed values against the version now in effect. `amazon-check` (read-only) should
+   show the type as `in sync with the stored definition`.
+5. **Dry run** one `KTEST-` listing of the type with `amazon-preview`, run by the owner as
+   `AMAZON-PREVIEW-ONEOFF.md` says. It saves nothing on Amazon. Use test SKUs only, never a real
+   listing, and never publish as part of this runbook. A `cleared` type is refused here until its
+   definition is current, so the dry run cannot come before the promote. To keep a type closed to
+   brands until its dry run passes, set its `send` to `guarded` and release that before step 4
+   (a `guarded` type is dry run only), then set it back to `cleared` and release again. Whether to
+   do that is the owner's answer above.
+6. **Update the support cells** when a bottomwear definition is current: the step is in
+   `V2-RELEASE.md` ("Not in R-W4").
+
+`deploy.sh prod templates align | check | diff` run in the job `aimos-ptd-read` under its own
+identity, which reads `DATABASE_URL` and nothing else: no Amazon secret, no token key and no
+migrator URL. They send nothing to Amazon and change no row. If the very first run fails on a secret
+mount, wait 1-2 minutes for the new access to take effect and run it again.
 
 ## DW2-S (sandbox) and DW2-P (production)
 

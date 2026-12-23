@@ -16,7 +16,7 @@
 #   restore-drill  [--pitr YYYY-MM-DDTHH:MM:SSZ] [--keep]: the latest backup (or a point in time) into a
 #               throwaway <SQL_INSTANCE>-drill-<stamp>; alembic, row count and smoke checks, timed, deleted
 #   tenant      create | add-member | set-password | make-admin | unlock | reset-mfa (staff CLI job)
-#   templates   refresh | promote-definition: Amazon product type definitions (DW2; PTD job);
+#   templates   refresh | promote-definition | align | check | diff: Amazon product type definitions (DW2; the last three read only);
 #               refresh ... --via-tenant SLUG: through an allow-listed tenant's connection (ADR-0033)
 #   amazon-check  (--slug S | --seller-id ID) --staff-email E [--ean EAN] [--asin ASIN]: the read-only
 #               Amazon connection check of one tenant (GET only, worker identity, one-off job)
@@ -173,6 +173,11 @@ PTD_TOKEN_SECRET="AMAZON_PLATFORM_REFRESH_TOKEN"
 # never gets the token key or DATABASE_URL, and SA_PTD_TENANT never gets the platform token.
 PTD_TENANT_JOB="${PTD_TENANT_JOB:-aimos-ptd-tenant}"
 SA_PTD_TENANT="${SA_PTD_TENANT:-aimos-ptd-tenant}"
+# W3C-31: `templates align | check | diff` read stored definitions and nothing else, so they run in
+# their own job under their own identity with DATABASE_URL only: no Amazon secret, no token key, no
+# migrator URL.
+PTD_READ_JOB="${PTD_READ_JOB:-aimos-ptd-read}"
+SA_PTD_READ="${SA_PTD_READ:-aimos-ptd-read}"
 # The read-only Amazon connection check (app.workers.amazon_check): a one-off job under the worker
 # identity, which already opens the tenant tokens (KMS) and reads DATABASE_URL and the LWA secret.
 AMZCHECK_JOB="${AMZCHECK_JOB:-aimos-amazon-check}"
@@ -1941,11 +1946,12 @@ cmd_tenant() {
 # and the platform refresh token (a self-authorization of the Kuinn app, added by the owner), and
 # the migrator URL the CLI writes with, under its own identity SA_PTD. Only while AMAZON_APP_ID is set.
 cmd_templates() {
-  [ ${#REST[@]} -ge 1 ] || die "usage: templates refresh --product-type T --staff-email E --reason R [--via-tenant SLUG] | promote-definition --product-type T --version V [--digest D] --staff-email E --reason R"
+  [ ${#REST[@]} -ge 1 ] || die "usage: templates refresh --product-type T --staff-email E --reason R [--via-tenant SLUG] | promote-definition --product-type T --version V [--digest D] --staff-email E --reason R | align --product-type T [--version V [--digest D]] | check [--product-type T] | diff --product-type T"
   local action="${REST[0]}" image args arg secrets env name missing=0 via=""
   case "$action" in
     refresh | promote-definition) ;;
-    *) die "unknown templates action '$action' (refresh | promote-definition)" ;;
+    align | check | diff) templates_read; return ;;
+    *) die "unknown templates action '$action' (refresh | promote-definition | align | check | diff)" ;;
   esac
   [ -n "$AMAZON_APP_ID" ] || die "templates needs the Amazon app: set AMAZON_APP_ID in $ENV_NAME.env"
   via="$(via_tenant_slug ${REST[@]+"${REST[@]}"})" || exit 1
@@ -2002,6 +2008,53 @@ cmd_templates() {
     --labels="$LABELS"
   run_job "$PTD_JOB"
   say "templates $action done: the job log names the product type, version and digest prefix only"
+}
+
+# `templates align | check | diff` (W3C-31): the CLI's read-only reports on the stored definitions,
+# in PTD_READ_JOB under its own identity SA_PTD_READ, which reads DATABASE_URL and nothing else.
+# They send nothing to Amazon, so AMAZON_APP_ID is not needed. The templates compared are the ones
+# in the image (--sha). Drift and "could not compare" are non-zero exits of the CLI, so the job
+# then ends as failed; its log says which.
+templates_read() {
+  local action="${REST[0]}" image args flag value
+  local usage_line="usage: templates align --product-type T [--requirements R] [--version V [--digest D]] | check [--product-type T] [--requirements R] [--list-browse-nodes] | diff --product-type T [--requirements R]"
+  args="-m|app.cli|templates|$action"
+  set -- "${REST[@]}"
+  shift
+  while [ $# -gt 0 ]; do
+    case "$1" in
+      --list-browse-nodes)
+        [ "$action" = check ] || die "templates $action: unknown flag $1 ($usage_line)"
+        args="$args|$1"; shift; continue ;;
+      --*=*) flag="${1%%=*}" value="${1#*=}"; shift ;;
+      --*) [ $# -ge 2 ] || die "$usage_line"; flag="$1" value="$2"; shift 2 ;;
+      *) die "$usage_line" ;;
+    esac
+    case "$value" in *"|"* | "") die "templates $action: $flag needs a value without '|'" ;; esac
+    case "$action$flag" in
+      *--product-type | *--requirements | align--version | align--digest) args="$args|$flag=$value" ;;
+      *) die "templates $action: unknown flag $flag ($usage_line)" ;;
+    esac
+  done
+  case "$action$args" in
+    check* | *"|--product-type="*) ;;
+    *) die "templates $action needs --product-type ($usage_line)" ;;
+  esac
+  image="$(image_ref)"
+  gq iam service-accounts describe "$(sa_email "$SA_PTD_READ")" --format='value(email)' >/dev/null ||
+    gc iam service-accounts create "$SA_PTD_READ" --display-name="aimos PTD read-only job"
+  retry gc projects add-iam-policy-binding "$PROJECT" --member="serviceAccount:$(sa_email "$SA_PTD_READ")" \
+    --role=roles/cloudsql.client --condition=None --format=none
+  grant_secret DATABASE_URL "$SA_PTD_READ"
+  gc run jobs deploy "$PTD_READ_JOB" --image="$image" --region="$REGION" \
+    --service-account="$(sa_email "$SA_PTD_READ")" --set-cloudsql-instances="$CONN" \
+    --set-env-vars="APP_ENV=$APP_ENV,APP_ROLE=shell,LOG_FORMAT=json" \
+    --set-secrets="$(secret_refs "DATABASE_URL")" \
+    --args="^|^$args" --tasks=1 --max-retries=0 --task-timeout=300s --cpu=1 --memory=1Gi \
+    --labels="$LABELS"
+  say "templates $action: the report is in the job log; drift or nothing to compare ends the job as failed"
+  run_job "$PTD_READ_JOB"
+  job_logs_hint "$PTD_READ_JOB"
 }
 
 # ARGS...: the value of `--via-tenant` (either form), or nothing; dies on an empty or repeated one.
