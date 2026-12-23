@@ -775,8 +775,9 @@ How to read it:
 
 **Alerts.** `check_alerts` (every 5 minutes), the worker and the API emit ten alert kinds. Each is
 deduplicated per time window, logged (at WARNING, or at ERROR for `llm_provider_refused`) and sent to
-Sentry. All but `job_error_rate` also post to Slack (`ALERT_SLACK_WEBHOOK`, https only). Alert
-fields are ids, codes and numbers only, never listing text or tokens.
+Sentry. All but `job_error_rate` also post to Slack (`ALERT_SLACK_WEBHOOK`, https only). In prod only
+the worker holds that webhook, so an alert the API raises reaches Sentry only. Alert fields are ids,
+codes and numbers only, never listing text or tokens.
 
 | Alert | Fires when | Slack |
 |---|---|---|
@@ -789,7 +790,7 @@ fields are ids, codes and numbers only, never listing text or tokens.
 | `llm_provider_refused` | AI is paused (credit or key refused), or the credit is below its floor | yes |
 | `scan_budget` | Today's scan spend reaches 80 or 100 percent of a tenant's or the global scan budget | yes |
 | `monitor_pass_missed` | Monitoring is on and an account has had no real pass for 26 hours | yes |
-| `email_failed` | A sign-up mail was refused or not sent (its kind and a code only) | yes |
+| `email_failed` | A sign-up mail was refused or not sent (its kind and a code only) | yes, for the worker's admin digest; a decision mail sent by the API reaches Sentry only |
 
 Source: `apps/api/app/core/middleware.py`, `apps/api/app/core/logging.py`,
 `apps/api/app/core/redaction.py`, `apps/api/app/core/observability.py`,

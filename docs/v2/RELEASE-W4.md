@@ -117,6 +117,8 @@ Before the releases of 23 Dec:
   each merge commit is the tree that was checked.
 - `v2_acceptance.sh`, 16 legs on the stub engine: green on `e2101cac` and on the tree of
   `6480c178`. For #284 it was green on an earlier commit of the branch, not on the released tree.
+  Every one of these runs had competitors off (only the two 501s are checked), unlike prod since
+  `e2101cac`.
 - `competitors.sh` with the switch on: green on the branch of #282.
 - Playwright: 26 passed, 0 failed, 12 skipped with web #127 on the backend that was live then, before
   web #127 was merged. 51 passed, 0 failed, 2 skipped for web #129.

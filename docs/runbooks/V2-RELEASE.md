@@ -222,15 +222,20 @@ passed.
 | G4 Tenant isolation | `make tenant-isolation` | CI (`tenant-isolation`): green 23 Dec, `626cea0c` |
 | G5 Bootstrap | `make bootstrap` | CI (`bootstrap`): green 23 Dec, `626cea0c` |
 | G6 Contract | `make schemas-drift`, `make contracts` | CI (`schemas-drift`, `contracts`): green 23 Dec, `626cea0c` |
-| G7 Bulk draft, 200 rows | `make load-bulk-draft` | Passed 21 Dec on the stub engine, also as the baseline of `make load-scan-vs-draft` on `48231a0f` (`docs/v2/BULK-CAPACITY.md`). Not run on a later release, or with the real model |
+| G7 Bulk draft, 200 rows | `make load-bulk-draft` | Last 200-row runs 22 Dec on the stub engine, as the baseline of three `make load-scan-vs-draft` runs: all drafts succeeded in each, but drafting during the scan was 0.731 of the baseline in one (failed, the limit is 0.75) and 0.756 and 0.753 in the others (passed). Backend commit not recorded. Last run with a named commit: 21 Dec, `48231a0f`, passed (`docs/v2/BULK-CAPACITY.md`). Not run on `fc3e2afc`, or with the real model |
 | G8 V1 acceptance | `make acceptance` | The acceptance leg of the forced nightly of 23 Dec on `ddd4d91f`: green (the nightly itself was red, see below). Not run on #281 or later |
-| G9 V2 acceptance | `make v2-acceptance` | All 16 legs green 23 Dec on the tree of `6480c178`, stub engine, through a local copy of the script. Not run on `fc3e2afc`: only on an earlier commit of #284 |
+| G9 V2 acceptance | `make v2-acceptance` | All 16 legs green 23 Dec on the tree of `6480c178`, stub engine, through a local copy of the script, with competitors off (prod has them on). Not run on `fc3e2afc`: only on an earlier commit of #284 |
 | G10 Real engine joined to this backend | `make pipeline-joint SHA=<sha> FROM=<checkout>` | Not run: no run is recorded for any engine sha. Run it before the next engine pin (S3) |
 | G11 One migration head, S2 and the purge | `test_s2_is_the_real_chain_down_from_the_head`, `test_v2_purge_coverage.py` | CI (`api-tests`, `api-tests-integration`): green 23 Dec, `626cea0c` |
 
 - **What G9 skips.** The run names its own skips: the refused fix with no engine (the stub is
   always there), the AI-spend lines of a scan run, the gated-category legs (no registry row is
-  gated) and the 501 of a switch that is on.
+  gated), the 501 of a switch that is on, `publish_guard_refusal` (no HTTP path turns that guard on)
+  and `pack_version_recorded` (no released pack, and the scan column is not on the wire).
+- **Competitors are off in G9.** Its leg `competitors_off_501` checks only that both routes answer
+  501, while prod has `COMPETITORS_ENABLED=true` since `e2101cac`. So G9 does not test the live
+  switch set. The proof with the switch on is `scripts/e2e/competitors.sh`, run by itself for one
+  test brand on the fake Amazon: green 23 Dec on the branch of #282; no later run is recorded.
 - **The nightly.** The run on `ddd4d91f` also had the fuzz, mutation, migration-replay and
   restore-drill legs green. One random-order seed was red on a timing test, which #285 fixes. No
   nightly has run since.
