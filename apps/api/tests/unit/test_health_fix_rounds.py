@@ -540,7 +540,7 @@ class _Fake:
 
         async def add_event(_fix: Any, _listing: Any, kind: str, **kw: Any) -> Any:
             outer.events.append((kind, kw))
-            return types.SimpleNamespace(id=kw["id"])
+            return types.SimpleNamespace(id=kw.get("id"))
 
         async def get(_id: Any) -> Any:
             return fix
@@ -637,13 +637,16 @@ async def test_a_listing_changed_under_the_check_is_left_alone(change: dict[str,
     fake, outcome = await _hand_over(moved)
     assert fake.moves == [] and fake.enqueued == []
     assert fake.fix_moves == ["rejected"] and outcome.result["discarded"] is True
-    [(kind, event)] = fake.events  # the verdict is kept in the history
+    # the history keeps the verdict, then why Kuinn dropped the fix (no reviewer did)
+    [(kind, event), (why, said)] = fake.events
     assert kind == "validation" and event["passed"] is True
+    assert why == "feedback" and said["reason_code"] == "superseded"
 
 
 async def test_a_newer_generation_takes_the_listing_and_the_fix_is_dropped() -> None:
     fake, _outcome = await _hand_over(lambda listing: listing, latest_is_job=False)
     assert fake.moves == [] and fake.enqueued == [] and fake.fix_moves == ["rejected"]
+    assert [kind for kind, _event in fake.events] == ["validation", "feedback"]
 
 
 def test_drifted_reads_every_recorded_field() -> None:
