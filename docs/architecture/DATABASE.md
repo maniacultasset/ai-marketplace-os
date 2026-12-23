@@ -2710,7 +2710,8 @@ as the writer, with `app.user_id` and `app.job_id`), `request` (`prior_status`,
 it, recorded only; `issue_keys`, `target_fields`, `job_run_id`), `validation` (`round` >= 1 with no
 upper bound, `validation` = one `FixValidation`, `passed` = its verdict, `changes`, `report`,
 `version_id`, `cost_usd`), `seller_edit` (`version_id`, `changed_paths`), `feedback`
-(`reason_code`, open vocabulary, `note`). FKs: tenant (CASCADE), the fix through
+(`reason_code`, open vocabulary, `note`; a reviewer's reject, or Kuinn's own stop:
+`superseded`, `job_failed`). FKs: tenant (CASCADE), the fix through
 `(tenant_id, fix_id, listing_id)` (NO ACTION; so an event names its fix's own listing), the
 listing, and each version through `(listing_id, version_id)`. `actor_user_id` and `job_run_id` are soft
 references. The 0042/07 append-only guard (DELETE only for the migrator's purge or prune), RLS on
