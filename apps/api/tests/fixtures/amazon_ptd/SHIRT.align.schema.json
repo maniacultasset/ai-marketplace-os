@@ -1,0 +1,161 @@
+{
+  "$comment": "Hand-written for templates align (W3C-29); never a copied Amazon schema.",
+  "type": "object",
+  "properties": {
+    "brand": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "value": {
+            "type": "string",
+            "enum": [
+              "SECRET-ENUM-VALUE"
+            ]
+          }
+        }
+      }
+    },
+    "color": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "value": {
+            "type": "string",
+            "enum": [
+              "SECRET-ENUM-VALUE"
+            ]
+          }
+        }
+      }
+    },
+    "item_name": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "value": {
+            "type": "string",
+            "enum": [
+              "SECRET-ENUM-VALUE"
+            ]
+          }
+        }
+      }
+    },
+    "manufacturer": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "value": {
+            "type": "string",
+            "enum": [
+              "SECRET-ENUM-VALUE"
+            ]
+          }
+        }
+      }
+    },
+    "material": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "value": {
+            "type": "string",
+            "enum": [
+              "SECRET-ENUM-VALUE"
+            ]
+          }
+        }
+      }
+    },
+    "purchasable_offer": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "value": {
+            "type": "string",
+            "enum": [
+              "SECRET-ENUM-VALUE"
+            ]
+          }
+        }
+      }
+    },
+    "style": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "value": {
+            "type": "string",
+            "enum": [
+              "SECRET-ENUM-VALUE"
+            ]
+          }
+        }
+      }
+    },
+    "target_gender": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "value": {
+            "type": "string",
+            "enum": [
+              "SECRET-ENUM-VALUE"
+            ]
+          }
+        }
+      }
+    },
+    "main_product_image_locator": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "value": {
+            "type": "string",
+            "enum": [
+              "SECRET-ENUM-VALUE"
+            ]
+          }
+        }
+      }
+    }
+  },
+  "required": [
+    "brand",
+    "color",
+    "item_name",
+    "manufacturer",
+    "material",
+    "purchasable_offer",
+    "style",
+    "target_gender"
+  ],
+  "allOf": [
+    {
+      "if": {
+        "required": [
+          "parentage_level"
+        ]
+      },
+      "then": {
+        "required": [
+          "color"
+        ]
+      },
+      "else": {
+        "required": [
+          "main_product_image_locator"
+        ]
+      }
+    }
+  ]
+}

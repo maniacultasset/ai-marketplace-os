@@ -1,0 +1,82 @@
+{
+  "$comment": "Hand-written for templates align (W3C-29); never a copied Amazon schema.",
+  "type": "object",
+  "properties": {
+    "color": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "value": {
+            "type": "string",
+            "enum": [
+              "SECRET-ENUM-VALUE"
+            ]
+          }
+        }
+      }
+    },
+    "finish_type": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "value": {
+            "type": "string",
+            "enum": [
+              "SECRET-ENUM-VALUE"
+            ]
+          }
+        }
+      }
+    },
+    "recommended_browse_nodes": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "value": {
+            "type": "string",
+            "enum": [
+              "SECRET-ENUM-VALUE"
+            ]
+          }
+        }
+      }
+    },
+    "item_type_keyword": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "value": {
+            "type": "string",
+            "enum": [
+              "SECRET-ENUM-VALUE"
+            ]
+          }
+        }
+      }
+    }
+  },
+  "required": [
+    "color",
+    "finish_type",
+    "recommended_browse_nodes"
+  ],
+  "allOf": [
+    {
+      "if": {
+        "required": [
+          "condition_type"
+        ]
+      },
+      "then": {
+        "required": [
+          "color",
+          "item_type_keyword"
+        ]
+      }
+    }
+  ]
+}

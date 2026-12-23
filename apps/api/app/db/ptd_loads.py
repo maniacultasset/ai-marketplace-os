@@ -7,7 +7,8 @@ SQL of `app.cli templates refresh` and `templates promote-definition` lives here
 - `store_definition`: the same key and digest already stored -> `unchanged`, nothing written (an
   idempotent refresh). Otherwise one INSERT, current only when no row of the key is current yet,
   audited `product_type_definition.stored` (staff, NULL tenant, the allow-listed keys only), and
-  `product_type_definition.promoted` when it went in current.
+  `product_type_definition.promoted` when it went in current. With `stage` (W3C-30) it never goes
+  in current, even as the first version of its key.
 - `promote_definition`: the two ordered UPDATEs (the old current off, the new one on), audited.
   False when it is already current; `LookupError` when no row (or more than one) matches.
 
@@ -100,7 +101,9 @@ async def _audit(
     )
 
 
-async def store_rows(connection: AsyncConnection, row: DefinitionRow, actor: Actor) -> StoreResult:
+async def store_rows(
+    connection: AsyncConnection, row: DefinitionRow, actor: Actor, *, stage: bool = False
+) -> StoreResult:
     """The store on an open transaction (`store_definition` opens one)."""
     await connection.run_sync(_assume_migrator)
     await _hold_migration_lock(connection)
@@ -131,7 +134,7 @@ async def store_rows(connection: AsyncConnection, row: DefinitionRow, actor: Act
             )
         )
     ).scalar_one_or_none()
-    make_current = current is None
+    make_current = current is None and not stage
     inserted = (
         await connection.execute(
             insert(ProductTypeDefinition)
@@ -159,9 +162,11 @@ async def store_rows(connection: AsyncConnection, row: DefinitionRow, actor: Act
     return StoreResult("stored", inserted, row.product_type_version)
 
 
-async def store_definition(engine: AsyncEngine, row: DefinitionRow, actor: Actor) -> StoreResult:
+async def store_definition(
+    engine: AsyncEngine, row: DefinitionRow, actor: Actor, *, stage: bool = False
+) -> StoreResult:
     async with engine.begin() as connection:
-        return await store_rows(connection, row, actor)
+        return await store_rows(connection, row, actor, stage=stage)
 
 
 async def promote_rows(
