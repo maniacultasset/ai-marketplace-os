@@ -5,8 +5,10 @@ transaction (the idempotent handler's) and returns one summary per target, in re
 
 - more than `MAX_SCAN_TARGETS` targets -> 422 `BATCH_TOO_LARGE`, before any read;
 - every target is resolved first, tenant-scoped (any miss -> 404 `NOT_FOUND`, nothing written):
-  a snapshot as itself; a Kuinn listing as its latest snapshot when it has one, else its current
-  version (a draft; no version -> 404);
+  a snapshot as itself; a Kuinn listing as what a fix of it is built on (`live_is_base`): its
+  latest snapshot while the live copy is the current one (or it has no version yet), else its
+  current version, so a listing edited after publishing or never accepted can be scanned and
+  fixed again (neither a snapshot nor a version -> 404);
 - abuse controls, before any write (D25): the tenant's quota lock, then (a) the tenant's scan
   spend today plus one reservation past its scan cap -> 429 `BUDGET_EXCEEDED`; then each
   target's lock (sorted, one order) and its live scan (a live scan's id is returned, no new job);
@@ -51,7 +53,14 @@ from app.services.budget import BudgetExceededError, seconds_to_utc_midnight
 if TYPE_CHECKING:
     from app.repositories.uow import TenantUnitOfWork
 
-__all__ = ["MAX_SCAN_TARGETS", "ScanTargetIn", "refresh_target", "refreshable", "request_scans"]
+__all__ = [
+    "MAX_SCAN_TARGETS",
+    "ScanTargetIn",
+    "live_is_base",
+    "refresh_target",
+    "refreshable",
+    "request_scans",
+]
 
 MAX_SCAN_TARGETS: Final = 200
 PUBLISHED: Final = "published"
@@ -76,6 +85,18 @@ class _Resolved:
     snapshot_id: uuid.UUID | None
 
 
+async def live_is_base(uow: TenantUnitOfWork, listing: Any) -> bool:
+    """Whether a fix of `listing` starts from what is live (CD11): its current version is the
+    published one, or a rejected fix's version over it (D23). The scan target and the fix request
+    (`health_fix_requests._base`) read this one rule, so a new scan can always be fixed."""
+    if listing.published_version_id is None:
+        return False
+    if listing.current_version_id == listing.published_version_id:
+        return True
+    fix = await uow.optimization_versions.by_after_version(listing.current_version_id)
+    return fix is not None and fix.state == "rejected"
+
+
 async def _resolve(uow: TenantUnitOfWork, index: int, target: ScanTargetIn) -> _Resolved:
     if target.snapshot_id is not None:
         snapshot = await uow.listing_snapshots.get(target.snapshot_id)
@@ -88,7 +109,9 @@ async def _resolve(uow: TenantUnitOfWork, index: int, target: ScanTargetIn) -> _
     if listing is None:
         raise NotFoundError("listing_id")
     latest = await uow.listing_snapshots.latest_for_listing(listing.id)
-    if latest is not None:
+    if latest is not None and (
+        listing.current_version_id is None or await live_is_base(uow, listing)
+    ):
         return _Resolved(index, latest.id, None, None, latest.id)
     if listing.current_version_id is None:
         raise NotFoundError("listing_id")

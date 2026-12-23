@@ -1,5 +1,6 @@
 """W1 audit P0-3: the staff snapshot refresh's target (`scans.refresh_target`) and the one
-`refreshable` rule it shares with the scan job's fresh read (`scan_refresh.plan_refresh`)."""
+`refreshable` rule it shares with the scan job's fresh read (`scan_refresh.plan_refresh`); and what
+a scan of a listing reads (`_resolve`), by the rule the fix request shares (`live_is_base`)."""
 
 from __future__ import annotations
 
@@ -10,6 +11,7 @@ from typing import Any
 
 import pytest
 from app.core.errors import ConflictError, NotFoundError
+from app.services.listing_health import scans
 from app.services.listing_health.scans import ScanTargetIn, refresh_target, refreshable
 from mkos_schemas.codes import ErrorCode
 
@@ -84,3 +86,37 @@ async def test_a_published_listing_never_read_is_a_conflict() -> None:
     with pytest.raises(ConflictError) as raised:
         await refresh_target(_uow(listing, None), listing.id)
     assert raised.value.code is ErrorCode.INVALID_STATUS_TRANSITION
+
+
+LIVE, DRAFT = uuid.uuid4(), uuid.uuid4()
+
+
+@pytest.mark.parametrize(
+    ("current", "published", "fix_state", "live"),
+    [
+        (LIVE, LIVE, None, True),  # what is live is what is reviewed
+        (None, None, None, True),  # an imported SKU with nothing drafted
+        (DRAFT, LIVE, "rejected", True),  # D23: a rejected fix over the published version
+        (DRAFT, LIVE, None, False),  # edited after publishing
+        (DRAFT, LIVE, "validated", False),
+        (DRAFT, None, None, False),  # sent, never accepted
+    ],
+)
+async def test_a_scan_reads_what_a_fix_is_built_on(
+    current: uuid.UUID | None, published: uuid.UUID | None, fix_state: str | None, live: bool
+) -> None:
+    listing = _listing(current_version_id=current, published_version_id=published)
+    snapshot = types.SimpleNamespace(id=uuid.uuid4())
+    uow = _uow(listing, snapshot)
+
+    async def by_after_version(version_id: uuid.UUID) -> Any:
+        assert version_id == current
+        return None if fix_state is None else types.SimpleNamespace(state=fix_state)
+
+    uow.optimization_versions = types.SimpleNamespace(by_after_version=by_after_version)
+    got = await scans._resolve(uow, 0, ScanTargetIn(listing_id=listing.id))
+    if live:
+        assert (got.snapshot_id, got.version_id) == (snapshot.id, None)
+    else:
+        assert (got.snapshot_id, got.version_id) == (None, current)
+    assert got.lock_key == (snapshot.id if live else listing.id)

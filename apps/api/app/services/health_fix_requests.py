@@ -93,6 +93,7 @@ from app.services.listing_health import report_fields as rf
 from app.services.listing_health.fix_apply import content_digest
 from app.services.listing_health.fix_routes import backed_keys, plan_fix, unbacked_claims
 from app.services.listing_health.fixes import deliver_asks, fix_view, list_fixes, reconcile
+from app.services.listing_health.scans import live_is_base
 from app.workers.payloads import HealthFixPayload, dump
 
 log = get_logger(__name__)
@@ -215,15 +216,9 @@ async def _base(uow: TenantUnitOfWork, listing: Any, scan: Any, snapshot: Any | 
     latest = await uow.listing_snapshots.latest_for_listing(listing.id)
     if latest is None or latest.content_digest != snapshot.content_digest:
         raise _stale()
-    published = listing.published_version_id
-    if published is None:
+    if not await live_is_base(uow, listing):
         raise _stale()
-    if listing.current_version_id == published:
-        return published  # type: ignore[no-any-return]
-    rejected = await uow.optimization_versions.by_after_version(listing.current_version_id)
-    if rejected is not None and rejected.state == "rejected":  # D23
-        return published  # type: ignore[no-any-return]
-    raise _stale()
+    return listing.published_version_id  # type: ignore[no-any-return]
 
 
 async def _claims(
