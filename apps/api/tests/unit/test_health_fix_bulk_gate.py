@@ -166,6 +166,7 @@ def test_bulk_and_single_fix_share_the_router_gate() -> None:
     """One switch helper for both: bulk can never be opened by a switch the single fix lacks."""
     assert _gate_calls(router.listing_health_scans_fix) == ["listing_health_scans_fix"]
     assert _gate_calls(router.listing_health_fixes_create) == ["listing_health_fixes_create"]
+    assert _gate_calls(router.listing_health_fixes_rollback) == ["listing_health_fixes_rollback"]
 
 
 @pytest.fixture

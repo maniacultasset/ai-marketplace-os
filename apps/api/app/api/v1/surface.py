@@ -591,6 +591,13 @@ _FIX_CREATE: Final = MappingProxyType(
         ),
     }
 )
+# v2-5: a rollback starts from a sent fix of a Kuinn listing, never from a marketplace listing
+_FIX_ROLLBACK: Final = MappingProxyType(
+    {
+        **_FIX_CREATE,
+        409: tuple(c for c in _FIX_CREATE[409] if c is not E.LISTING_NOT_IN_KUINN),
+    }
+)
 # v2-6: a keyword apply (the V1 edit refusals and an older keyword set), 501 while switched off
 _KEYWORD_APPLY: Final = MappingProxyType(
     {
@@ -1232,6 +1239,11 @@ _ROWS: Final[tuple[Operation, ...]] = (
               HealthFixBatchOut, "listing_health",
               "Fix many scans at once (a human approves each)", "v2-5", has_body=True,
               idempotency=True, extra_codes=_FIX_BATCH, action=A.LISTING_REGENERATE),
+    # v2-5 (DOC 2.13): a new fix that puts back the text a sent fix replaced
+    Operation("listing_health_fixes_rollback", "POST", "/listing-health/fixes/{fix_id}/rollback",
+              202, HealthFixAcceptedOut, "listing_health",
+              "Put back the text a fix replaced (a human approves)", "v2-5", idempotency=True,
+              path_id="fix_id", extra_codes=_FIX_ROLLBACK, action=A.LISTING_REGENERATE),
     # ---- V2 (v2-4 PR-3): continuous monitoring; 501 while monitoring is off for the caller's
     # tenant (MONITORING_ENABLED and LISTING_HEALTH_ENABLED); 3.x MINOR, new paths only ----
     Operation("monitoring_alerts_list", "GET", "/monitoring/alerts", 200, MonitoringAlertPage,

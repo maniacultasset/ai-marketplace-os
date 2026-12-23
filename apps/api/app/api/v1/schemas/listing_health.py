@@ -205,7 +205,20 @@ class HealthFixOut(WireModel):
         description=(
             "Set only when `state` is `verify_failed`: `not_live` when the marketplace did not"
             " show the fix in its window (an Inbox warning is open for it); `superseded` when a"
-            " later edit was approved and published over it (not a marketplace failure)."
+            " later edit was approved and published over it, or the seller asked for its earlier"
+            " text back while Kuinn was still checking it (`rolled_back_by`): not a marketplace"
+            " failure."
+        ),
+    )
+    rollback_of: UUID | None = Field(
+        default=None,
+        description="Set on a rollback: the fix whose replaced text this one puts back.",
+    )
+    rolled_back_by: UUID | None = Field(
+        default=None,
+        description=(
+            "The newest fix that asked to put back the text this one replaced, whatever its"
+            " state (a dropped or rejected one changed nothing)."
         ),
     )
 
@@ -280,6 +293,10 @@ class HealthFixEventOut(WireModel):
     cost_usd: Annotated[Decimal, Field(max_digits=12, decimal_places=6, ge=0)] = Decimal("0")
     actor_user_id: UUID | None = None
     job_run_id: UUID | None = None
+    rollback_of: UUID | None = Field(
+        default=None,
+        description="On the request of a rollback: the fix whose replaced text it puts back.",
+    )
     created_at: AwareDatetime
 
 

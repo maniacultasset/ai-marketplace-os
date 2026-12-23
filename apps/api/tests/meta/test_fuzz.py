@@ -125,6 +125,7 @@ V2_SWITCH_OPS: dict[str, frozenset[str]] = {
             "listing_health_scans_fix",
             "listing_health_snapshots_list",
             "listing_health_fixes_create",
+            "listing_health_fixes_rollback",
             "listing_health_fixes_get",
             "listing_health_fixes_list",
             "listing_health_fix_history",

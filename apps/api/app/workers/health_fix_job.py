@@ -107,6 +107,11 @@ metered. The second passing `validation` event (bound to the version, cost 0, re
 `APPLIED`) repeats the check job's verdict of the same round: the guard needs a passing event of
 the after-version.
 
+A rollback (`payload.rollback_of`: a person asked for the text an earlier fix replaced) runs the
+same two jobs with no proposal: `_load` reads its changes from the stored versions
+(`fix_rollback.earlier_text`), and one round checks them. Only the re-score is paid. Its last two
+checks are `fix_checks.rollback_checks`: the earlier text may score lower.
+
 Every failure ends the job; its terminal hook rejects the fix (`on_fix_job_failed`). AI never
 approves or publishes: the version waits for a person under maker-checker, and the database lets
 a checked fix reach `approved` only from `validated`.
@@ -162,6 +167,12 @@ from app.services.listing_health.builder import build_draft_health_listing
 from app.services.listing_health.findings import FindingSet, draft_findings
 from app.services.listing_health.fix_apply import apply_changes, changed_paths, content_digest
 from app.services.listing_health.fix_reasons import seller_reasons
+from app.services.listing_health.fix_rollback import (
+    RollbackRefusedError,
+    earlier_report,
+    earlier_text,
+    undone_fix,
+)
 from app.services.listing_health.fix_routes import backed_keys, unbacked_claims
 from app.services.listing_health.fix_trust import check_fix, touches, value_at
 from app.services.listing_health.fixes import reject_superseded
@@ -221,6 +232,14 @@ def _fail(
 
 
 @dataclass(frozen=True)
+class _Undone:
+    """What a rollback puts back: the changes to the earlier text and that text's own report."""
+
+    changes: tuple[FixChange, ...]
+    report: HealthReport
+
+
+@dataclass(frozen=True)
 class _Loaded:
     listing: Any
     base_version_id: uuid.UUID
@@ -245,6 +264,7 @@ class _Loaded:
     truth: SellerTruth = NO_TRUTH
     # the published version of an adopted listing (`_merged`), else None
     published: CanonicalListing | None = None
+    undone: _Undone | None = None  # a rollback's check job: what it puts back
 
 
 async def _published(uow: TenantUnitOfWork, listing: Any) -> CanonicalListing | None:
@@ -393,7 +413,33 @@ async def _load(ctx: JobContext, payload: HealthFixPayload) -> _Loaded:
             backed=backed,
             truth=truth,
             published=await _published(uow, listing),
+            undone=await _undone(ctx, uow, payload, listing, base),
         )
+
+
+async def _undone(
+    ctx: JobContext,
+    uow: TenantUnitOfWork,
+    payload: HealthFixPayload,
+    listing: Any,
+    base: CanonicalListing,
+) -> _Undone | None:
+    """A rollback's changes, read again from the stored versions: what the request refused and
+    changed since fails the job with the same sentence. None for any other fix, and for the
+    apply job (it drafts the changes that were checked)."""
+    if payload.rollback_of is None or payload.checked_event_id is not None:
+        return None
+    undone = await undone_fix(uow, payload.fix_id)
+    if undone is None or undone.id != payload.rollback_of or undone.listing_id != listing.id:
+        raise _fail(ctx, ErrorCode.GENERATION_FAILED, CHANGED)
+    try:
+        return _Undone(
+            await earlier_text(uow, listing, undone, base),
+            await earlier_report(uow, undone),
+        )
+    except RollbackRefusedError as refused:
+        log.info("health_fix.rollback_stale", job_run_id=str(ctx.job_run_id), cause=refused.cause)
+        raise _fail(ctx, ErrorCode.GENERATION_FAILED, refused.message) from None
 
 
 async def _reserve(ctx: JobContext) -> None:
@@ -811,6 +857,47 @@ async def _round(
     if seen and changes_digest(changes) in seen:
         log.info("health_fix.repeated", job_run_id=str(ctx.job_run_id), round=number)
         return stop(fc.failed("deterministic", [REPEATED]), changes=changes, repeated=True)
+    issue_keys = list(request.issue_keys)
+
+    def compare(
+        score: HealthReport, merged: CanonicalListing, paths: Sequence[str]
+    ) -> list[FixCheck]:
+        rescored = fc.rescore_check(loaded.report, score, issue_keys)
+        if rescored.outcome != "passed":
+            return [rescored]
+        regression = fc.regression_check(
+            loaded.report,
+            score,
+            issue_keys,
+            paths,
+            list(request.target_fields),
+            judges=_judge_inputs(loaded.defs),
+            restored=_restored(loaded, merged),
+        )
+        return [rescored, regression]
+
+    return await _check_changes(ctx, loaded, changes, credentials, version_id, rid, cost, compare)
+
+
+# steps 3 and 4 on the re-score: (its report, the merged draft, the changed paths) -> the checks
+_Compare = Callable[[HealthReport, CanonicalListing, Sequence[str]], list[FixCheck]]
+
+
+async def _check_changes(
+    ctx: JobContext,
+    loaded: _Loaded,
+    changes: tuple[FixChange, ...],
+    credentials: Any,
+    version_id: uuid.UUID,
+    rid: str,
+    cost: Decimal,
+    compare: _Compare,
+) -> _Round:
+    """The four checks on `changes`, in order; `cost`: what the round spent before them."""
+
+    def stop(check: FixCheck, **kw: Any) -> _Round:
+        return _Round(fc.validation_of([check]), version_id, cost, **kw)
+
     try:
         merged = _merged(loaded, changes)
     except (ValidationError, ValueError):
@@ -850,21 +937,7 @@ async def _round(
             fc.validation_of(checks), version_id, cost, final=True, keep_reservation=keep, **made
         )
     cost += score.cost
-    issue_keys = list(request.issue_keys)
-    rescored = fc.rescore_check(loaded.report, score.report, issue_keys)
-    checks = [det, market, rescored]
-    if rescored.outcome == "passed":
-        checks.append(
-            fc.regression_check(
-                loaded.report,
-                score.report,
-                issue_keys,
-                paths,
-                list(request.target_fields),
-                judges=_judge_inputs(loaded.defs),
-                restored=_restored(loaded, merged),
-            )
-        )
+    checks = [det, market, *compare(score.report, merged, paths)]
     return _Round(fc.validation_of(checks), version_id, cost, score=score, **made)
 
 
@@ -942,7 +1015,7 @@ async def _record_failed(
     )
 
 
-def unsafe_message(rnd: _Round) -> str:
+def unsafe_message(rnd: _Round, head: str = fc.UNSAFE) -> str:
     """What the seller reads when the fix is dropped (DOC 2.13): the first reason of the check that
     stopped `rnd`, in the words the fix history uses (`fix_reasons`). `rnd.validation` keeps the
     reasons the engine reads."""
@@ -957,8 +1030,8 @@ def unsafe_message(rnd: _Round) -> str:
         reasons = fc.failure_reasons(rnd.validation.model_copy(update={"checks": worded}))
     except Exception as exc:  # the wording must never turn a clean drop into a crashed job
         log.warning("health_fix.reason_unworded", error_class=type(exc).__name__)
-        return f"{fc.UNSAFE}."
-    return f"{fc.UNSAFE}: {reasons[0]}" if reasons else f"{fc.UNSAFE}."
+        return f"{head}."
+    return f"{head}: {reasons[0]}" if reasons else f"{head}."
 
 
 async def _checked(
@@ -1001,6 +1074,48 @@ async def _checked(
         raise _unscored(ctx)
     log.info("health_fix.dropped", job_run_id=str(ctx.job_run_id), fix_id=str(payload.fix_id))
     raise _fail(ctx, ErrorCode.GENERATION_FAILED, unsafe_message(rnd))
+
+
+async def _checked_rollback(
+    ctx: JobContext,
+    loaded: _Loaded,
+    undone: _Undone,
+    payload: HealthFixPayload,
+    credentials: Any,
+) -> _Round:
+    """A rollback's only round: its changes are known, so there is nothing to propose or to try
+    again. The first two checks are any fix's; the last two are `fix_checks.rollback_checks`."""
+
+    def compare(
+        score: HealthReport, merged: CanonicalListing, paths: Sequence[str]
+    ) -> list[FixCheck]:
+        return fc.rollback_checks(
+            undone.report,
+            loaded.report,
+            score,
+            paths,
+            payload.target_fields,
+            judges=_judge_inputs(loaded.defs),
+            restored=_restored(loaded, merged),
+        )
+
+    rnd = await _check_changes(
+        ctx,
+        loaded,
+        undone.changes,
+        credentials,
+        uuid.uuid4(),
+        ctx.request_id,
+        Decimal("0"),
+        compare,
+    )
+    if rnd.validation.passed:
+        return rnd
+    await _record_failed(ctx, loaded, payload.fix_id, rnd, 1)
+    if rnd.final:
+        raise _unscored(ctx, zero_reservation=not rnd.keep_reservation)
+    log.info("health_fix.dropped", job_run_id=str(ctx.job_run_id), fix_id=str(payload.fix_id))
+    raise _fail(ctx, ErrorCode.GENERATION_FAILED, unsafe_message(rnd, fc.UNSAFE_ROLLBACK))
 
 
 # ---- passed: draft the version, or hand a deferred fix to its apply job ----
@@ -1179,6 +1294,7 @@ def _hand_over(
             scan_id=payload.scan_id,
             issue_keys=payload.issue_keys,
             target_fields=payload.target_fields,
+            rollback_of=payload.rollback_of,
             checked_event_id=checked.id,
             version_id=rnd.version_id,
             after_scan_id=score.target.scan_id,
@@ -1317,6 +1433,10 @@ async def run_health_fix(ctx: JobContext) -> Outcome:
         credentials = health_credentials(settings)
     except SeamPortError:
         raise _fail(ctx, ErrorCode.GENERATION_FAILED, UNAVAILABLE) from None
+    if loaded.undone is not None:  # a rollback: no proposal, one round
+        await _reserve(ctx)
+        rnd = await _checked_rollback(ctx, loaded, loaded.undone, payload, credentials)
+        return _passed(ctx, loaded, payload, rnd, 1)
     targets = [t for t in payload.target_fields if not covered(t, loaded.locked)]
     try:
         request = ProposeFixRequest(
@@ -1335,7 +1455,13 @@ async def run_health_fix(ctx: JobContext) -> Outcome:
     # 2. reserve, 3. the rounds of proposal and checks
     await _reserve(ctx)
     rnd, number = await _checked(ctx, loaded, payload, request, credentials)
-    # 4. passed
+    return _passed(ctx, loaded, payload, rnd, number)
+
+
+def _passed(
+    ctx: JobContext, loaded: _Loaded, payload: HealthFixPayload, rnd: _Round, number: int
+) -> Outcome:
+    """Step 4: hand a deferred fix to its apply job, else draft it here."""
     if loaded.deferred:
         return _hand_over(ctx, loaded, payload, rnd, number)
     if rnd.score is None or rnd.merged is None:

@@ -1722,6 +1722,19 @@ class OptimizationVersionRepository(TenantScopedRepository[OptimizationVersion])
         )
         return (await self.db.execute(stmt)).scalar_one_or_none()
 
+    async def ids_by_after_version(self, version_ids: Sequence[UUID]) -> dict[UUID, UUID]:
+        """drafted version -> its fix, in one query (`by_after_version` for many)."""
+        wanted = sorted(set(version_ids))
+        if not wanted:
+            return {}
+        stmt = (
+            self._select()
+            .where(OptimizationVersion.after_version_id.in_(wanted))
+            .order_by(OptimizationVersion.proposed_at, OptimizationVersion.id)
+            .with_only_columns(OptimizationVersion.after_version_id, OptimizationVersion.id)
+        )
+        return {row[0]: row[1] for row in (await self.db.execute(stmt)).all()}
+
     async def page(
         self,
         *,

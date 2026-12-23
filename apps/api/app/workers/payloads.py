@@ -17,7 +17,7 @@ from typing import Any, Literal
 from uuid import UUID
 
 from mkos_schemas.jobs import MAX_TARGET_FIELDS
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 PublishMode = Literal["publish", "retry_fields", "resume"]
 SyncReason = Literal["scheduled", "refresh", "daily"]
@@ -78,8 +78,13 @@ class HealthFixPayload(_Payload):
     base_version_id: UUID
     fix_id: UUID
     scan_id: UUID
-    issue_keys: tuple[str, ...] = Field(min_length=1, max_length=50)
+    # empty only for a rollback, which has no issue to fix
+    issue_keys: tuple[str, ...] = Field(default=(), max_length=50)
     target_fields: tuple[str, ...] = Field(min_length=1, max_length=MAX_TARGET_FIELDS)
+    # a rollback: the fix whose earlier text this one puts back, with no model writing text. An
+    # older worker does not know the key and refuses the empty `issue_keys`, so it never runs a
+    # model on it.
+    rollback_of: UUID | None = None
     # DOC 2.13 (fix safety): set only on the apply job of a deferred fix, which drafts the
     # changes of this passing `validation` event with no model call, as version `version_id`
     # with the after-scan `after_scan_id` (its input digest `after_digest`, hex, and the
@@ -91,6 +96,12 @@ class HealthFixPayload(_Payload):
     after_scan_id: UUID | None = None
     after_digest: str | None = Field(default=None, pattern=r"^[0-9a-f]{64}$")
     after_pack_version: int | None = None
+
+    @model_validator(mode="after")
+    def _issues_or_rollback(self) -> HealthFixPayload:
+        if bool(self.issue_keys) == (self.rollback_of is not None):
+            raise ValueError("a fix names its issues, a rollback names its fix")
+        return self
 
 
 # V2 (0042, v2-5 CR2): `health_fix`, a proposed listing-health fix's model call
@@ -127,6 +138,7 @@ _OMIT_AT_DEFAULT = frozenset(
         "after_scan_id",
         "after_digest",
         "after_pack_version",
+        "rollback_of",
     }
 )
 

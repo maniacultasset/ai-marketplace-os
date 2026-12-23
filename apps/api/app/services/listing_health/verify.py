@@ -18,7 +18,8 @@ the sync's own `with_snapshot` check) runs `on_sync`:
 When that scan's job ends, `run_health_scan` calls `on_verify_scan_terminal`: the fix's
 `verify_scan_id` is set (the append-only row exists only now), then a `succeeded` scan whose
 targeted checks no longer fail at medium or worse, with no new hard gate, is `verified_live`, else
-`verify_failed`; a `failed|unavailable` scan leaves the fix `published` (the next sync retries).
+`verify_failed` (a rollback targets no check, and may fail the hard gates its text failed before);
+a `failed|unavailable` scan leaves the fix `published` (the next sync retries).
 `verified_live` also closes the listing's Inbox rows whose checks pass in that scan
 (`mirror.close_passed_rows`), while its snapshot is still the listing's latest (CD8).
 
@@ -46,6 +47,7 @@ from app.repositories.jobs import EnqueueSpec
 from app.repositories.listing_issues import NewIssue
 from app.repositories.uow import TenantUnitOfWork
 from app.services.listing_health import report_fields as rf
+from app.services.listing_health.fix_rollback import undone_fix
 from app.services.listing_health.fix_trust import touches
 from app.services.listing_health.mirror import MIRROR_SOURCE, close_passed_rows
 
@@ -299,6 +301,11 @@ async def on_verify_scan_terminal(
     before = await uow.health_scans.get(fix.before_scan_id)
     gates = list(before.hard_gates or ()) if before is not None else []
     targets = await _target_checks(uow, fix, changed)
+    undone = await undone_fix(uow, fix_id)
+    if undone is not None:  # a rollback solves no issue, and its text may fail what it failed then
+        targets = set()
+        first = await uow.health_scans.get(undone.before_scan_id)
+        gates += [] if first is None else list(first.hard_gates or ())
     if verify_outcome(report, targets, gates):
         moved = await uow.optimization_versions.move(
             fix_id, from_states=["published"], to="verified_live", at=now

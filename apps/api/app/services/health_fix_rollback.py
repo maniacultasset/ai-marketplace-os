@@ -1,0 +1,204 @@
+"""`POST /listing-health/fixes/{fix_id}/rollback`: put back the text a sent fix replaced (DOC
+2.13). It writes a new fix, a rollback (`listing_health.fix_rollback`), that passes the four
+safety checks in its job and then waits for a person's approval; nothing is sent by itself.
+
+`accept_rollback` has the shape of `health_fix_requests.accept_fix`: the fixes switch, admission
+(the re-score is paid) and the newest health check that still holds, before the lock; then
+`request_rollback` in the idempotency transaction, under the generate lock. No model writes text,
+so it never asks for the engine's `propose_fix`. In order:
+
+1. the fix, tenant-scoped (missing or foreign -> 404); the fixes switch off -> 409
+   `NOT_IMPLEMENTED`; the fix not sent -> refused (`not_sent`);
+2. the listing locked; paused, archived, `generating` or `created` -> the V1 codes;
+3. another open fix of the listing -> 409 `LISTING_BUSY`. The fix itself still holds the listing
+   while Kuinn waits to see it live: it is closed (`fixes.close_for_rollback`), as nobody waits
+   for a text the seller takes back;
+4. the changes, from the stored versions (`fix_rollback.earlier_text`): already back, changed
+   since, nothing there before, or locked -> refused, each with its own sentence;
+5. a health check of the text it starts from that still holds -> else 409 `STALE_VERSION` ("scan
+   again"): the re-score is compared with it. `find_scan` looks at the newest `MAX_SCANS`;
+6. the rows and the job of any fix (`health_fix_requests.start_fix`)."""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import time
+import uuid
+from datetime import UTC, datetime
+from typing import Any, Final
+
+from mkos_schemas.codes import ErrorCode
+
+from app.core.errors import ConflictError, NotFoundError
+from app.core.logging import get_logger
+from app.core.rbac import Principal
+from app.repositories.uow import TenantUnitOfWork, repositories_on, tenant_uow
+from app.services.generation import ItemAccepted, take_slot
+from app.services.health_fix_requests import (
+    METHOD,
+    STALE_CHECK_S,
+    FixesUnavailableError,
+    _base,
+    _gate,
+    _json,
+    _listing_of,
+    fixes_switch_on,
+    start_fix,
+)
+from app.services.listing_health import report_fields as rf
+from app.services.listing_health.fix_rollback import (
+    ROLLBACK_STATES,
+    RollbackRefusedError,
+    earlier_report,
+    earlier_text,
+    unreadable,
+)
+from app.services.listing_health.fixes import close_for_rollback, reconcile
+from app.services.listing_health.scans import live_is_base
+
+log = get_logger(__name__)
+
+__all__ = ["MAX_SCANS", "accept_rollback", "find_scan", "request_rollback"]
+
+MAX_SCANS: Final = 20
+
+
+async def _fits(uow: TenantUnitOfWork, listing: Any, scan: Any) -> uuid.UUID | None:
+    """The version a fix from `scan` starts from, or None when the scan is not of that text."""
+    if scan.status != "succeeded" or not rf.readable_stored(scan.report):
+        return None
+    try:
+        _listing_id, snapshot = await _listing_of(uow, scan)
+        return await _base(uow, listing, scan, snapshot)
+    except ConflictError:
+        return None
+
+
+async def find_scan(tenant_id: uuid.UUID, fix_id: uuid.UUID) -> uuid.UUID | None:
+    """The listing's newest health check a rollback can start from (`base_scan.base_truth`, as
+    the job asks again). An unknown engine version, or rules that do not load, leave the check to
+    the job."""
+    from app.services.listing_health.base_scan import StaleScanError, base_truth
+    from app.services.rules_loader import RuleLoadError
+    from app.workers.health_seam import engine_version
+
+    engine = await asyncio.to_thread(engine_version)
+    until = time.monotonic() + STALE_CHECK_S
+    async with tenant_uow(tenant_id) as uow:
+        fix = await uow.optimization_versions.get(fix_id)
+        listing = None if fix is None else await uow.listings.get(fix.listing_id)
+        if listing is None:
+            return None
+        scans, _more = await uow.health_scans.page(listing_id=listing.id, limit=MAX_SCANS)
+        for scan in scans:
+            if await _fits(uow, listing, scan) is None:
+                continue
+            if engine is None:
+                return scan.id
+            try:
+                await base_truth(uow, scan, engine, request_id="fix-rollback", tenant_id=tenant_id)
+            except StaleScanError as exc:
+                log.info("health_fix.rollback_stale_scan", scan_id=str(scan.id), cause=exc.cause)
+            except RuleLoadError:
+                return scan.id
+            else:
+                return scan.id
+            if time.monotonic() >= until:
+                break
+    return None
+
+
+async def _start(
+    uow: TenantUnitOfWork, listing: Any, scan_id: uuid.UUID | None
+) -> tuple[uuid.UUID, uuid.UUID | None]:
+    """(the version the rollback starts from, its health check or None)."""
+    scan = None if scan_id is None else await uow.health_scans.get(scan_id)
+    base_id = None if scan is None else await _fits(uow, listing, scan)
+    if base_id is not None:
+        return base_id, scan_id
+    live = await live_is_base(uow, listing)
+    return (listing.published_version_id if live else listing.current_version_id), None
+
+
+async def request_rollback(
+    uow: TenantUnitOfWork,
+    principal: Principal,
+    http_key: str,
+    fix_id: uuid.UUID,
+    scan_id: uuid.UUID | None,
+    *,
+    available: bool,
+) -> tuple[dict[str, Any], ItemAccepted]:
+    """The 202 body and the accepted job (module docstring). `scan_id`: what `find_scan` found."""
+    from app.services.generation_context import previous_listing
+
+    fix = await uow.optimization_versions.get(fix_id)
+    if fix is None:
+        raise NotFoundError("fix_id")
+    if not available:
+        raise FixesUnavailableError
+    if fix.state not in ROLLBACK_STATES:
+        raise RollbackRefusedError(
+            "not_sent", "This fix was not sent, so there is no earlier text to put back."
+        )
+    listing = await uow.listings.get_for_update(fix.listing_id)
+    if listing is None:
+        raise NotFoundError("fix_id")
+    _gate(listing)
+    await reconcile(uow, listing)
+    held = await uow.optimization_versions.open_for_listing(listing.id, for_update=True)
+    if held is not None and held.id != fix.id:
+        raise ConflictError(ErrorCode.LISTING_BUSY, "listings")
+    base_id, scan_id = await _start(uow, listing, scan_id)
+    base = await uow.listing_versions.get(listing.id, base_id)
+    canonical = previous_listing(listing, base)
+    if base is None or canonical is None:
+        raise unreadable()
+    changes = await earlier_text(uow, listing, fix, canonical)
+    await earlier_report(uow, fix)
+    if scan_id is None:
+        raise ConflictError(ErrorCode.STALE_VERSION, "fix_id")
+    if held is not None and not await close_for_rollback(uow, held):
+        raise ConflictError(ErrorCode.LISTING_BUSY, "listings")
+    view, accepted = await start_fix(
+        uow,
+        principal,
+        http_key,
+        listing,
+        base,
+        scan_id,
+        targets=[c.field_path for c in changes],
+        undone=fix,
+    )
+    log.info("health_fix.rollback_requested", fix_id=str(view["id"]), undone_fix_id=str(fix.id))
+    return {"fix": view, "asks": [], "skipped": []}, accepted
+
+
+async def accept_rollback(
+    principal: Principal, key: str, path: str, fix_id: uuid.UUID
+) -> dict[str, Any]:
+    """Idempotent 202 (module docstring)."""
+    from app.services.budget import admit, refuse
+    from app.services.idempotency import idempotent
+
+    now = datetime.now(UTC)
+    available = fixes_switch_on(principal.tenant_id)
+    refusal = await admit(principal.tenant_id, now) if available else None
+    scan_id = None
+    if available and refusal is None:
+        scan_id = await find_scan(principal.tenant_id, fix_id)
+
+    async def handler(session: Any) -> tuple[int, dict[str, Any]]:
+        uow = repositories_on(session, principal.tenant_id)
+        if available:
+            refuse(refusal, now)
+            await uow.job_runs.lock_generate_enqueue()
+        body, accepted = await request_rollback(
+            uow, principal, key, fix_id, scan_id, available=available
+        )
+        await take_slot(uow, accepted)
+        return 202, json.loads(json.dumps(body, default=_json))
+
+    _status, stored = await idempotent(principal, key, METHOD, path, b"", handler)
+    return stored
