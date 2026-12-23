@@ -173,6 +173,8 @@ def test_a_variants_own_colour_and_size_are_sent() -> None:
         color=_fact("color", "Red", inherited_from="style"), size=_fact("size", "Medium")
     )
     assert seller_truth_of(held, None).facts == {"color": "navy", "size": "Medium"}
+    blank = _variant(size=_fact("size", ""))
+    assert seller_truth_of(blank, None).facts == {"color": "navy", "size": "m"}
 
 
 def test_a_style_sends_what_its_available_variants_are_sold_in() -> None:
@@ -182,6 +184,8 @@ def test_a_style_sends_what_its_available_variants_are_sold_in() -> None:
     # an attribute that is not sent (nobody confirmed it) does not hold the list back
     read = _fact("color", "Maroon", source="ai")
     assert seller_truth_of(_style("size_color", cells, color=read), None).facts == both
+    blank = _fact("color", "")  # nor does an empty one
+    assert seller_truth_of(_style("size_color", cells, color=blank), None).facts == both
     held = _fact("color", "Navy")
     one = seller_truth_of(_style("size", [(None, "m"), (None, "s")], color=held), None).facts
     assert one == {"color": "Navy", "size": ["s", "m"]}  # one colour: the style's own attribute

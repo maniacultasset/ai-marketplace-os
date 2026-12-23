@@ -58,6 +58,8 @@ log = get_logger(__name__)
 
 # far above a real product's facts (a few KiB), far below the 1 MiB listing cap
 FACTS_BUDGET: Final = 64 * 1024
+# no value at all: a product edit can store an empty text
+_BLANK: Final[tuple[Any, ...]] = (None, "", [], {})
 
 
 @dataclass(frozen=True, slots=True)
@@ -117,7 +119,7 @@ def _facts(facts: ProductFacts | None) -> dict[str, Any] | None:
     values: dict[str, Any] = {
         key: value
         for key, value in for_rules(facts)["attributes"].items()
-        if not _unconfirmed_marketplace(facts.attributes.get(key))
+        if value not in _BLANK and not _unconfirmed_marketplace(facts.attributes.get(key))
     }
     values |= _variant_values(facts, values)
     for key, column in (
@@ -132,7 +134,7 @@ def _facts(facts: ProductFacts | None) -> dict[str, Any] | None:
         if not KEY_RE.fullmatch(key):
             continue
         value = json_value(raw)
-        if value is None or value in ("", [], {}) or find_seam_secret_key({key: value}):
+        if value in _BLANK or find_seam_secret_key({key: value}):
             continue
         size = len(json.dumps({key: value}, ensure_ascii=False).encode("utf-8"))
         if size > room:
