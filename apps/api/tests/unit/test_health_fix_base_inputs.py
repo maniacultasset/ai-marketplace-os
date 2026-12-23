@@ -30,6 +30,7 @@ from app.services.generation_result import recheck
 from app.services.listing_health import inputs as inputs_module
 from app.services.listing_health.fix_apply import apply_changes
 from app.services.listing_health.seller_truth import NO_TRUTH
+from app.services.listing_health.store import input_digest
 from app.services.publish_rules import keep_published_text
 from app.services.rules_loader import LoadedRules
 from app.workers import health_fix_job as job
@@ -456,6 +457,33 @@ async def test_an_imported_listings_after_scan_keeps_building_without_the_truth(
     second = await _rescored(world, monkeypatch)
     assert second.truth == NO_TRUTH
     assert (await world.load()).truth == NO_TRUTH
+
+
+@pytest.mark.parametrize("base", ["draft", "linked", "imported"])
+async def test_an_after_scan_with_a_brand_name_builds_again(
+    world: World, monkeypatch: pytest.MonkeyPatch, base: str
+) -> None:
+    """The re-score sends the product's brand name, as a draft scan does, whatever brand its base
+    carried (a snapshot has the marketplace's own spelling)."""
+    identity = world.facts.identity.model_copy(update={"brand_name": "Pure Threads"})
+    world.facts = world.facts.model_copy(update={"identity": identity})
+    if base == "draft":
+        await world.scanned(**DRAFT)
+    else:
+        linked = LISTING if base == "linked" else None
+        await world.scanned(snapshot_id=_snapshot(world, listing_id=linked))
+    sent: list[Any] = []
+    digest = input_digest
+
+    def spy(request: Any) -> bytes:
+        sent.append(request.listing.brand)
+        return digest(request)
+
+    monkeypatch.setattr(job, "input_digest", spy)
+    await _rescored(world, monkeypatch)
+    await _rescored(world, monkeypatch)
+    await world.load()
+    assert sent == ["Pure Threads", "Pure Threads"]
 
 
 async def test_only_a_fixs_after_scan_may_match_without_the_truth(world: World) -> None:

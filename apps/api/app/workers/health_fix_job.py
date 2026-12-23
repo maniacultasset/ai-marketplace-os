@@ -119,7 +119,7 @@ import hashlib
 import json
 import uuid
 from collections.abc import Callable, Collection, Mapping, Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
 from decimal import Decimal
 from typing import Any, Final
@@ -172,6 +172,7 @@ from app.services.listing_health.scans import live_is_base
 from app.services.listing_health.seller_truth import (
     NO_TRUTH,
     SellerTruth,
+    brand_name_of,
     with_seller_truth,
 )
 from app.services.listing_health.store import ScanTarget, input_digest, store_report
@@ -663,11 +664,14 @@ async def _rescore(
         category=listing.category,
         pack_version=packs.pack_version(listing.category, now),
     )
+    # the product's brand name, whatever the base was: the after-scan is a draft's, and the next fix
+    # builds it again as a draft scan does (`base_scan.base_truth`)
+    truth = replace(loaded.truth, brand_name=brand_name_of(loaded.family[0]))
     request = EvaluateRequest(
         request_id=request_id or ctx.request_id,
         tenant_id=ctx.tenant_id,
         as_of=now,
-        listing=with_seller_truth(health, loaded.truth),
+        listing=with_seller_truth(health, truth),
         ref=ref,
         checks_version=defs.checks_version,
         dimensions=list(defs.dimensions),

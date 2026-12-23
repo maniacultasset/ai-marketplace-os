@@ -8,11 +8,12 @@ from types import SimpleNamespace
 from typing import Any
 
 import pytest
-from app.core.resolved_facts import ResolvedFact
+from app.core.resolved_facts import ProductFacts, ResolvedFact
 from app.services.listing_health import seller_truth as truth_module
 from app.services.listing_health.seller_truth import (
     NO_TRUTH,
     SellerTruth,
+    brand_name_of,
     load_seller_truth,
     seller_truth_of,
     with_seller_truth,
@@ -146,3 +147,31 @@ async def test_an_imported_listing_reads_nothing(product: uuid.UUID | None) -> N
         assert truth == NO_TRUTH and reads == []
     else:
         assert truth == SellerTruth({"fabric": "Cotton"}, None) and reads == ["brand", "facts"]
+
+
+# ---- the brand name ----
+
+
+def _branded(name: str | None) -> ProductFacts:
+    facts = _facts()
+    identity = facts.identity.model_copy(update={"brand_name": name})
+    return facts.model_copy(update={"identity": identity})
+
+
+def test_a_draft_carries_the_brand_and_a_snapshot_keeps_the_marketplaces() -> None:
+    truth = seller_truth_of(_branded(" Pure Threads "), None)
+    assert with_seller_truth(_listing(), truth).brand == "Pure Threads"
+    live = HealthListing(source="live_snapshot", marketplace="amazon", brand="PURE THREADS")
+    assert with_seller_truth(live, truth) is live
+    with_facts = SellerTruth({"color": "Navy"}, None, "Pure Threads")
+    assert with_seller_truth(live, with_facts).brand == "PURE THREADS"
+
+
+@pytest.mark.parametrize(
+    ("name", "sent"),
+    [(None, None), ("  ", None), ("x" * 250, "x" * 200), ('{"password": "x"}', None)],
+)
+def test_a_brand_the_contract_would_refuse_is_cut_or_left_out(
+    name: str | None, sent: str | None
+) -> None:
+    assert brand_name_of(_branded(name)) == sent
