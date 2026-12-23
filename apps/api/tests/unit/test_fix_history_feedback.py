@@ -17,6 +17,7 @@ import pytest
 from app.api.v1.schemas.listing_health import HealthFixHistoryOut
 from app.services import health_fix_requests as requests
 from app.services.listing_health import fixes
+from app.workers.fix_market import NO_DRY_RUN
 
 # the 0046/05 CHECK patterns the app's values must meet
 ISSUE_KEY = re.compile(r"[a-z0-9_.:-]{1,120}")
@@ -192,7 +193,15 @@ def _event(kind: str, **kw: Any) -> Any:
         "passed": None,
         "validation": None,
         "changes": [{"field_path": "content.title", "after": "secret text"}],
-        "report": {"overall": "fair"},
+        "report": {
+            "overall": "fair",
+            "issues": [
+                {
+                    "issue_key": "t03:title_missing_fit",
+                    "recommendation": "Add the fit to the title.",
+                }
+            ],
+        },
         "changed_paths": None,
         "reason_code": None,
         "note": None,
@@ -205,10 +214,11 @@ def _event(kind: str, **kw: Any) -> Any:
 
 
 def test_the_history_view_reads_the_checks_and_leaves_the_content_out() -> None:
+    still = "t03:title_missing_fit: the fix did not resolve or improve the issue."
     checks = [
         {"check": "deterministic", "outcome": "passed", "reasons": []},
-        {"check": "marketplace", "outcome": "not_validated", "reasons": ["No dry run."]},
-        {"check": "rescore", "outcome": "failed", "reasons": ["t: no"]},
+        {"check": "marketplace", "outcome": "not_validated", "reasons": [NO_DRY_RUN]},
+        {"check": "rescore", "outcome": "failed", "reasons": [still]},
         {"check": "regression", "outcome": "not_run", "reasons": []},
     ]
     rows = [
@@ -232,10 +242,86 @@ def test_the_history_view_reads_the_checks_and_leaves_the_content_out() -> None:
     views = [requests._event_view(r) for r in rows]
     assert all("changes" not in v and "report" not in v for v in views)
     assert views[0]["checks"] == [] and views[0]["issue_keys"] == []
-    assert views[1]["checks"] == checks and views[1]["passed"] is False
+    # the reasons are worded for the seller on the way out; the stored row keeps its own
+    assert [c["reasons"] for c in views[1]["checks"]] == [
+        [],
+        ["The marketplace did not test this fix."],
+        ["The fix did not solve this: Add the fit to the title."],
+        [],
+    ]
+    assert [(c["check"], c["outcome"]) for c in views[1]["checks"]] == [
+        (c["check"], c["outcome"]) for c in checks
+    ]
+    assert rows[1].validation["checks"][2]["reasons"] == [still] and views[1]["passed"] is False
     assert views[2]["checks"] == []  # only a validation row has checks
     out = HealthFixHistoryOut.model_validate(
         {"listing_id": LISTING, "fix_id": rows[0].fix_id, "events": views}
     )
     assert [e.kind for e in out.events] == ["state", "validation", "feedback"]
     assert out.events[1].checks[1].outcome == "not_validated"
+
+
+# ---- the old and new text of a fix (`fixes.fix_changes`) ----
+
+
+def _content(title: str, **attributes: Any) -> dict[str, Any]:
+    body = {"title": title, "bullets": ["One", "Two"], "description": "A shirt."}
+    return {"content": body, "attributes": attributes}
+
+
+def _changes_uow(versions: dict[uuid.UUID, Any], owner: uuid.UUID = LISTING) -> Any:
+    listing = types.SimpleNamespace(
+        id=LISTING, product_id=uuid.uuid4(), marketplace="amazon", category="t_shirts"
+    )
+
+    async def get_listing(_id: Any) -> Any:
+        return listing
+
+    async def get_many(ids: Any) -> dict[uuid.UUID, Any]:
+        return {
+            i: types.SimpleNamespace(
+                id=i, listing_id=owner, content_json=versions[i], version=1, locale="en-IN"
+            )
+            for i in ids
+            if i in versions
+        }
+
+    return types.SimpleNamespace(
+        listings=types.SimpleNamespace(get=get_listing),
+        listing_versions=types.SimpleNamespace(get_many=get_many),
+    )
+
+
+OLD, NEW = uuid.uuid4(), uuid.uuid4()
+
+
+def _drafted(after: uuid.UUID | None = NEW) -> Any:
+    return types.SimpleNamespace(listing_id=LISTING, before_version_id=OLD, after_version_id=after)
+
+
+async def test_a_fix_reads_the_old_and_new_text_of_its_changed_fields() -> None:
+    uow = _changes_uow({OLD: _content("Old"), NEW: _content("New", fit_type="Slim", lined=True)})
+    paths = ["content.title", "content.bullets", "attributes.fit_type", "attributes.lined", "x"]
+    assert await fixes.fix_changes(uow, _drafted(), paths) == [
+        {"path": "content.title", "before": "Old", "after": "New"},
+        {"path": "content.bullets", "before": "One\nTwo", "after": "One\nTwo"},
+        {"path": "attributes.fit_type", "before": None, "after": "Slim"},
+        {"path": "attributes.lined", "before": None, "after": "Yes"},
+    ]
+
+
+async def test_a_fix_with_a_side_missing_shows_no_text() -> None:
+    title = ["content.title"]
+    both = _changes_uow({OLD: _content("Old"), NEW: _content("New")})
+    assert await fixes.fix_changes(both, _drafted(None), title) == []
+    assert await fixes.fix_changes(both, _drafted(), []) == []
+    other = _changes_uow({OLD: _content("Old"), NEW: _content("New")}, owner=uuid.uuid4())
+    assert await fixes.fix_changes(other, _drafted(), title) == []
+    # an unreadable or missing version never reads as an empty field
+    for broken in ({NEW: _content("New")}, {OLD: {"title": ""}, NEW: _content("New")}):
+        assert await fixes.fix_changes(_changes_uow(broken), _drafted(), title) == []
+
+
+def test_a_long_value_is_capped() -> None:
+    assert fixes._value_text("x" * 20_000) == "x" * (fixes.MAX_CHANGE_TEXT - 1) + "…"
+    assert fixes._value_text([]) is None and fixes._value_text(3) == "3"

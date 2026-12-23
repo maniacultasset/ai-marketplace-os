@@ -17,9 +17,10 @@ the attempt fence all apply as on the first run.
   After the SI10 admission, in the `idempotent` transaction under the tenant import lock: the
   batch (404 when missing or foreign); 409 `INVALID_STATUS_TRANSITION` unless it is a `generate`
   batch with rows (a batch made before per-row state has none) and a per-row driver; 429 while a
-  bulk draft run of the tenant is live; then one capped pass of `ledger.reconcile_in` (a stale
-  `drafting` row, its hook failed or an older image ran it, is settled so it can be retried
-  now); every `failed` row back to `queued`; 409 when nothing is left to send (no failed row
+  bulk draft run of the tenant is live; 429 `BUDGET_EXCEEDED` when today's allowance has no room
+  for one more draft (the failed rows keep their reasons); then one capped pass of
+  `ledger.reconcile_in` (a stale `drafting` row, its hook failed or an older image ran it, is
+  settled so it can be retried now); every `failed` row back to `queued`; 409 when nothing is left to send (no failed row
   and no unsent one), raised so the key rolls back; then the driver. A drafted row is never
   touched.
 """
@@ -27,6 +28,7 @@ the attempt fence all apply as on the first run.
 from __future__ import annotations
 
 import uuid
+from datetime import UTC, datetime
 from typing import Any, Final
 
 from mkos_schemas.codes import ErrorCode
@@ -42,6 +44,7 @@ from app.repositories.batch_items import BatchItemRepository
 from app.repositories.imports import ImportRepository
 from app.repositories.jobs import DRAFT_ENTITY, EnqueueSpec
 from app.repositories.uow import TenantUnitOfWork, tenant_uow
+from app.services.bulk_draft import budget as draft_budget
 from app.services.bulk_draft.request import DRAFT_OP, _accept, _no_live_run, accepted_body
 from app.services.bulk_draft.rows import (
     CARRIED_STOP,
@@ -135,7 +138,12 @@ async def accept_retry_failed(
     principal: Principal, key: str, path: str, batch_id: uuid.UUID, payload: bytes
 ) -> dict[str, Any]:
     """`batches_retry_failed` (module docstring)."""
+    from app.services.budget import refuse
     from app.services.bulk_draft.ledger import reconcile_in
+
+    now = datetime.now(UTC)
+    # read before the transaction, as `admit` is (it opens its own unit of work)
+    _items, stop = await draft_budget.chunk_allowance(principal.tenant_id, now)
 
     async def build(uow: TenantUnitOfWork, session: Any) -> dict[str, Any]:
         items = BatchItemRepository(session, principal.tenant_id)
@@ -148,6 +156,8 @@ async def accept_retry_failed(
         if not await items.has_items(batch_id):
             raise _nothing_to_retry()
         await _no_live_run(uow)
+        if stop == "budget":  # the run would stop at once, with the failed rows' reasons gone
+            refuse("tenant", now)
         await reconcile_in(uow, principal.tenant_id, batch_id)
         requeued = await items.requeue_failed(batch_id)
         await items.park(batch_id)  # this run sends every queued row now, retry times or not

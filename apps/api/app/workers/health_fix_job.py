@@ -161,6 +161,7 @@ from app.services.listing_health.base_scan import StaleScanError, base_truth
 from app.services.listing_health.builder import build_draft_health_listing
 from app.services.listing_health.findings import FindingSet, draft_findings
 from app.services.listing_health.fix_apply import apply_changes, changed_paths, content_digest
+from app.services.listing_health.fix_reasons import seller_reasons
 from app.services.listing_health.fix_routes import backed_keys, unbacked_claims
 from app.services.listing_health.fix_trust import check_fix, touches, value_at
 from app.services.listing_health.inputs import (
@@ -935,9 +936,22 @@ async def _record_failed(
     )
 
 
-def unsafe_message(validation: FixValidation) -> str:
-    """What the seller reads when the fix is dropped (DOC 2.13)."""
-    reasons = fc.failure_reasons(validation)
+def unsafe_message(rnd: _Round) -> str:
+    """What the seller reads when the fix is dropped (DOC 2.13): the first reason of the check that
+    stopped `rnd`, in the words the fix history uses (`fix_reasons`). `rnd.validation` keeps the
+    reasons the engine reads."""
+    try:
+        report = rf.stored_report(rnd.score.report) if rnd.score else None
+        checks = rnd.validation.checks
+        said = seller_reasons([c.model_dump(mode="json") for c in checks], report)
+        worded = [
+            check.model_copy(update={"reasons": one["reasons"]})
+            for check, one in zip(checks, said, strict=True)
+        ]
+        reasons = fc.failure_reasons(rnd.validation.model_copy(update={"checks": worded}))
+    except Exception as exc:  # the wording must never turn a clean drop into a crashed job
+        log.warning("health_fix.reason_unworded", error_class=type(exc).__name__)
+        return f"{fc.UNSAFE}."
     return f"{fc.UNSAFE}: {reasons[0]}" if reasons else f"{fc.UNSAFE}."
 
 
@@ -955,7 +969,7 @@ async def _checked(
     rounds before it (`failed_rounds`), so the engine knows what stopped them."""
     rnd: _Round | None = None
     verdicts: list[FixValidation] = []
-    failed: dict[bytes, FixValidation] = {}
+    failed: dict[bytes, _Round] = {}
     for number in range(1, fc.MAX_FIX_ROUNDS + 1):
         if number > 1:
             await _extend_reservation(ctx)
@@ -975,12 +989,12 @@ async def _checked(
             )
             raise _fail(ctx, ErrorCode.GENERATION_FAILED, unsafe_message(failed[digest]))
         if digest is not None:
-            failed.setdefault(digest, rnd.validation)
+            failed.setdefault(digest, rnd)
         verdicts.append(rnd.validation)
     if rnd is None:  # MAX_FIX_ROUNDS >= 1: never
         raise _unscored(ctx)
     log.info("health_fix.dropped", job_run_id=str(ctx.job_run_id), fix_id=str(payload.fix_id))
-    raise _fail(ctx, ErrorCode.GENERATION_FAILED, unsafe_message(rnd.validation))
+    raise _fail(ctx, ErrorCode.GENERATION_FAILED, unsafe_message(rnd))
 
 
 # ---- passed: draft the version, or hand a deferred fix to its apply job ----

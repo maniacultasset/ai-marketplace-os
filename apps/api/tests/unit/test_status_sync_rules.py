@@ -14,6 +14,7 @@ from app.services.status_sync import (
     next_slot,
     sync_decision,
 )
+from app.services.status_sync_outcome import _shows_no_error
 from hypothesis import given
 from hypothesis import strategies as st
 from mkos_schemas.codes import ErrorCode
@@ -321,3 +322,10 @@ def test_daily_slot_is_spread_over_an_hour() -> None:
         assert DAILY <= spread(DAILY) < DAILY + SYNC_JITTER
     with pytest.raises(ValueError):
         spread(DAILY, 1.0)
+
+
+def test_only_a_full_read_without_an_error_clears_a_marketplace_problem() -> None:
+    found = ItemRead("A", "live")
+    assert _shows_no_error([found])
+    assert not _shows_no_error([])  # nothing was read
+    assert not _shows_no_error([found, ItemRead("B", None)])  # one SKU is unknown there

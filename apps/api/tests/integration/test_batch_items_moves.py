@@ -125,6 +125,27 @@ async def test_failed_rows_carry_the_sku_and_page_by_position(jobs_db: JobWorld)
         assert await items.requeue_failed(batch) == 0
 
 
+async def test_drafted_blocked_counts_this_tenants_rows_only(jobs_db: JobWorld) -> None:
+    tenant, batch, products = setup(jobs_db)
+    for n, (product, columns) in enumerate(
+        zip(
+            products, ({"status": "blocked", "status_reason": "validation_errors"}, {}), strict=True
+        )
+    ):
+        listing = f.listing(jobs_db.conn, tenant, product, **columns)
+        f.batch_item(
+            jobs_db.conn, tenant, batch, product, position=n, state="drafted", attempts=1,
+            listing_id=listing, finished_at=NOW,
+        )  # fmt: skip
+    async with tenant_uow(tenant) as uow:
+        items = BatchItemRepository(uow.session, tenant)
+        assert await items.drafted_blocked(batch) == 1
+        assert await items.drafted_blocked(uuid.uuid4()) == 0
+    other = jobs_db.tenant("bharat")
+    async with tenant_uow(other) as uow:
+        assert await BatchItemRepository(uow.session, other).drafted_blocked(batch) == 0
+
+
 async def test_a_large_insert_is_chunked_and_idempotent(jobs_db: JobWorld) -> None:
     tenant = jobs_db.tenant("acme")
     n = INSERT_CHUNK + 5

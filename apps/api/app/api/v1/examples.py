@@ -248,6 +248,18 @@ _FIX: Final[dict[str, Any]] = {
     "published_at": None,
     "verified_at": None,
 }
+_FIX_DETAIL: Final[dict[str, Any]] = {
+    **_FIX,
+    "state": "validated",
+    "after_version_id": "0b1c2d3e-0000-4000-8000-000000001806",
+    "changes": [
+        {
+            "path": "content.title",
+            "before": "Women's Cotton Kurta",
+            "after": "Women's Straight Fit Cotton Kurta",
+        }
+    ],
+}
 _FIX_EVENT: Final[dict[str, Any]] = {
     "fix_id": FIX,
     "listing_id": LISTING,
@@ -305,16 +317,13 @@ _FIX_HISTORY: Final[dict[str, Any]] = {
                 {
                     "check": "marketplace",
                     "outcome": "not_validated",
-                    "reasons": [
-                        "This marketplace has no validation dry run; the version is not"
-                        " marketplace-validated."
-                    ],
+                    "reasons": ["The marketplace did not test this fix."],
                 },
                 {
                     "check": "rescore",
                     "outcome": "failed",
                     "reasons": [
-                        "t03:title_missing_fit: the fix did not resolve or improve the issue."
+                        "The fix did not solve this: Include the straight fit in the title."
                     ],
                 },
                 {"check": "regression", "outcome": "not_run", "reasons": []},
@@ -2283,7 +2292,7 @@ SUCCESS_EXAMPLES: Final[Mapping[str, Any]] = MappingProxyType(
             "listing_version_id": VERSION,
             "created": True,
         },
-        "listing_health_fixes_get": _FIX,
+        "listing_health_fixes_get": _FIX_DETAIL,
         "listing_health_fixes_list": {"data": [_FIX], "page": _PAGE_END},
         # v2-6 (Week 2): keywords
         "keywords_listing_get": {
@@ -2353,6 +2362,7 @@ SUCCESS_EXAMPLES: Final[Mapping[str, Any]] = MappingProxyType(
                     "skipped": 3,
                 },
                 "needs_attention": 20,
+                "drafted_blocked": 33,
                 "outcome": "partial",
                 "cost_usd": "0.912000",
                 "cost_usd_per_drafted": "0.005153",

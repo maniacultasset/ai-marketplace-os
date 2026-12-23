@@ -2,7 +2,9 @@
 warning, Medium/Low none; only manual and bulk scans of a Kuinn listing that is the mirror target;
 never C01; a (field, code) already open under another source is skipped, matched on the V1
 item's own field for a backend-owned check; rows are advisory (never auto-fixable); a dismissed
-High stays dismissed unless it turns Critical."""
+High stays dismissed unless it turns Critical. The message is a fixed action sentence, never the
+check's name (it reads as a pass) and never the model's words; C02 is a marketplace problem the
+seller acts on, skipped while the marketplace's own row is open."""
 
 from __future__ import annotations
 
@@ -11,11 +13,14 @@ import json
 import types
 import uuid
 from pathlib import Path
-from typing import Any
+from typing import Any, get_args
 
 import pytest
 from app.services.listing_health.findings import FindingSet
 from app.services.listing_health.mirror import (
+    CAUSE_ACTION,
+    CHECK_ACTION,
+    DEFAULT_ACTION,
     DIMENSION_FIELD,
     MIRROR_CODE,
     MirrorPlan,
@@ -24,18 +29,22 @@ from app.services.listing_health.mirror import (
 from mkos_schemas.codes import ErrorCode
 from mkos_schemas.enums import ErrorSource, Severity
 from mkos_schemas.errors import ErrorItem
-from mkos_schemas.health import HealthReport
+from mkos_schemas.health import HealthReport, RootCause
 from mkos_schemas.paths import is_valid_field_path
 
 FIXTURE = Path(__file__).resolve().parents[4] / "packages/schemas/fixtures/HealthReport.json"
 BASE: dict[str, Any] = json.loads(FIXTURE.read_text(encoding="utf-8"))
 LISTING = types.SimpleNamespace(id=uuid.uuid4(), marketplace="amazon")
 VERSION = uuid.uuid4()
-NAMES = {"A01": "Required attributes are filled", "T02": "Title reads well", "C03": "Rules pass"}
+SEED = Path(__file__).resolve().parents[2] / "app/db/seed_data/evaluation_checks.json"
 
 
 def issue(
-    key: str, checks: list[str], severity: str = "critical", fix_target: str | None = None
+    key: str,
+    checks: list[str],
+    severity: str = "critical",
+    fix_target: str | None = None,
+    root_cause: str | None = None,
 ) -> dict[str, Any]:
     body: dict[str, Any] = {
         "issue_key": key,
@@ -50,6 +59,8 @@ def issue(
     }
     if fix_target is not None:
         body["fix"] = {"target": fix_target}
+    if root_cause is not None:
+        body["root_cause"] = root_cause
     return body
 
 
@@ -81,7 +92,6 @@ def plan(rep: HealthReport, found: FindingSet | None = None, **over: Any) -> Mir
         "dismissed": set(),
         "listing": LISTING,
         "version_id": VERSION,
-        "check_names": NAMES,
     }
     values.update(over)
     return plan_mirror(rep, found or FindingSet(findings=()), **values)
@@ -137,8 +147,90 @@ def test_row_is_advisory_and_keyed_on_the_check() -> None:
     # guard-must-fail (B3): never auto-fixable, never `classify`d
     assert row.retry_class == "ai_correct" and row.auto_fixable is False and row.fix_action is None
     assert row.rule_id is None and row.marketplace_code is None
-    assert row.message == NAMES["A01"]  # never the model's recommendation (L11)
+    assert row.message == CHECK_ACTION["A01"]  # never the model's recommendation (L11)
     assert row.listing_version_id == VERSION
+
+
+def test_every_seeded_check_has_an_action_and_none_is_its_name() -> None:
+    names = {
+        check["check_id"]: check["name"]
+        for one in json.loads(SEED.read_text(encoding="utf-8"))["sets"]
+        for check in one["checks"]
+    }
+    assert set(CHECK_ACTION) == set(names) - {"C01"}  # C01 is never mirrored
+    assert not set(CHECK_ACTION.values()) & set(names.values())
+    for text in (*CHECK_ACTION.values(), *CAUSE_ACTION.values(), DEFAULT_ACTION):
+        assert text.endswith(".") and len(text) <= 120, text
+
+
+@pytest.mark.parametrize(
+    ("checks", "severity", "cause", "parts"),
+    [
+        # the High is T02's (the title), though K03 sorts first
+        (["K03", "T02"], "high", "keyword_mapping_incomplete", ("title", "bullets", "description")),
+        # the title's unsupported claim is named, not only S07's description
+        (["S07", "T06"], "critical", "wrong_fact", ("title", "description", "product facts")),
+        (["A01", "C02"], "critical", "required_attribute_missing", ("details", "marketplace")),
+        (["A02", "S02", "T03"], "high", "facts_incomplete", ("title", "description", "details")),
+    ],
+)
+def test_a_merged_issue_names_every_part_it_covers(
+    checks: list[str], severity: str, cause: str, parts: tuple[str, ...]
+) -> None:
+    (row,) = plan(report(issue(cause, checks, severity, root_cause=cause))).rows.values()
+    assert row.message == CAUSE_ACTION[cause]
+    assert all(part in row.message for part in parts), row.message
+    assert row.dedupe_key.endswith(f"|check:{checks[0]}")  # the key stays the first check's
+
+
+def test_a_single_check_keeps_its_own_line_whatever_the_root_cause() -> None:
+    """The engine's anchor rules name a cause for one check alone (A01, A05, A06)."""
+    rep = report(
+        issue("required_attribute_missing", ["A01"], root_cause="required_attribute_missing")
+    )
+    (row,) = plan(rep).rows.values()
+    assert row.message == CHECK_ACTION["A01"]
+
+
+def test_every_root_cause_that_merges_checks_has_a_line() -> None:
+    assert set(CAUSE_ACTION) == set(get_args(RootCause)) - {"wrong_product_type"}  # A06 alone
+    (row,) = plan(report(issue("x:y", ["T02", "T03"]))).rows.values()  # merged, no cause named
+    assert row.message == DEFAULT_ACTION
+
+
+def test_a_check_without_a_line_gets_the_plain_default() -> None:
+    (row,) = plan(report(issue("t99:a", ["T99"]))).rows.values()
+    assert row.message == DEFAULT_ACTION
+
+
+def test_c02_is_a_marketplace_problem_the_seller_acts_on() -> None:
+    (row,) = plan(report(issue("c02:hard_gate", ["C02"]))).rows.values()
+    assert (row.error_code, row.retry_class) == ("MARKETPLACE_UNKNOWN_ERROR", "user_action")
+    assert row.message == CHECK_ACTION["C02"]
+    assert row.dedupe_key == "health|listing|MARKETPLACE_UNKNOWN_ERROR|check:C02"
+    assert row.auto_fixable is False and row.fix_action is None and row.marketplace_code is None
+
+
+@pytest.mark.parametrize(
+    ("severity", "marketplace_open", "mirrored"),
+    [
+        ("critical", {"error"}, False),
+        ("critical", {"warning"}, True),  # a warning never hides a Critical
+        ("critical", set(), True),
+        ("high", {"error"}, False),
+        ("high", {"warning"}, False),
+        ("high", set(), True),
+    ],
+)
+def test_c02_is_skipped_while_the_marketplaces_own_row_is_open(
+    severity: str, marketplace_open: set[str], mirrored: bool
+) -> None:
+    rep = report(issue("c02:a", ["C02"], severity), issue("t02:a", ["T02"], "high"))
+    # an unmapped marketplace warning has C02's own field and code: still only a warning
+    other = {("listing", "MARKETPLACE_UNKNOWN_ERROR")} if marketplace_open else set()
+    keys = set(plan(rep, marketplace_open=marketplace_open, open_other=other).rows)
+    assert ("health|listing|MARKETPLACE_UNKNOWN_ERROR|check:C02" in keys) is mirrored
+    assert "health|content.title|HEALTH_CONTENT_WEAK|check:T02" in keys  # only C02 is skipped
 
 
 def test_open_under_another_source_is_skipped() -> None:

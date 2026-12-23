@@ -50,6 +50,17 @@ def test_the_summary_reads_partial_and_cost_per_drafted() -> None:
     assert dumped["retry_url"] == f"/api/v1/batches/{BATCH}/retry-failed"
 
 
+def test_the_summary_counts_the_drafted_rows_that_are_blocked() -> None:
+    view = read.items_view(BATCH, counts(drafted=200), driver_live=False, drafted_blocked=33)
+    assert view is not None
+    # `drafted`, `needs_attention` and the outcome keep their meaning
+    assert (view["drafted_blocked"], view["counts"]["drafted"]) == (33, 200)
+    assert (view["needs_attention"], view["outcome"]) == (0, "succeeded")
+    assert BatchItemsOut.model_validate(view).drafted_blocked == 33
+    del view["drafted_blocked"]
+    assert BatchItemsOut.model_validate(view).drafted_blocked == 0
+
+
 def test_no_drafted_row_has_no_cost_per_drafted() -> None:
     view = read.items_view(BATCH, counts("0.01", failed=2), driver_live=False)
     assert view is not None and view["cost_usd_per_drafted"] is None

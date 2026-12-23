@@ -13,7 +13,9 @@ same question 34 times). No I/O, no clock: `app.services.inbox_groups` reads the
     `missing_fact` opened by a refusal that asks the seller to confirm or correct a value
     (`FACT_NEEDS_CONFIRMATION`, `FACT_MISMATCH`, `VALUE_NOT_ALLOWED`, told by its templated
     reason) gets `|<code>` appended: it never joins the plain missing-value questions;
-  - an issue: `i|<error_code>|<field family of field_path>|<marketplace>|<severity>`.
+  - an issue: `i|<error_code>|<field family of field_path>|<marketplace>|<severity>`, with
+    `|<source>` appended for an advisory row (`health`, `monitor`): it never blocks, so it never
+    joins, or is counted in, a group of blocking marketplace or rules issues.
   A key past 200 characters is replaced by `h|<sha256>` of itself (still derived from the row).
 - **Scope.** What one answer for the group may do: `brand` (the brand manufacturer, marketer,
   packer or importer, set once through `PATCH /brand-profile`), `product_fact` (one value
@@ -162,8 +164,17 @@ def task_key(kind: str, target_path: str | None, expected: Any, code: str | None
     return _bounded(key)
 
 
-def issue_key(error_code: str, field_path: str, marketplace: str, severity: str) -> str:
-    return _bounded(f"i|{error_code}|{field_family(field_path)}|{marketplace}|{severity}")
+def issue_key(
+    error_code: str,
+    field_path: str,
+    marketplace: str,
+    severity: str,
+    advisory_source: str | None = None,
+) -> str:
+    key = f"i|{error_code}|{field_family(field_path)}|{marketplace}|{severity}"
+    if advisory_source is not None:
+        key += f"|{advisory_source}"
+    return _bounded(key)
 
 
 def task_scope(kind: str, target_path: str | None, expected: Any, code: str | None = None) -> Scope:

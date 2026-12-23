@@ -21,7 +21,8 @@ Each test then proves the same end: the check job fails `GENERATION_FAILED` "Kui
 this safely: <why>", no apply job is queued, the fix is `rejected` with no after version or
 after scan, no version is drafted, the deferred listing keeps its status, reason, approval and
 current version, the fix's state moves are `proposed -> rejected` only, and the fix history
-(both reads, over HTTP) shows round 1's four checks with the failing check's reasons.
+(both reads, over HTTP) shows round 1's four checks with the failing check's reasons in the
+seller's words.
 """
 
 from __future__ import annotations
@@ -130,10 +131,11 @@ async def _refused(
     outcomes: list[str],
     failing: str,
     reason: Callable[[str], bool],
+    told: str,
 ) -> None:
     """Request a fix of the T03 issue, run its check job and prove the fix was dropped with
-    round 1's `outcomes` (the four checks, in order) and a `failing` check whose reasons hold
-    one `reason` accepts."""
+    round 1's `outcomes` (the four checks, in order) and a `failing` check whose stored reasons
+    hold one `reason` accepts; the job's message and the history say it as `told`."""
     from app.services.listing_health.fix_checks import UNSAFE
     from app.workers.health_fix_job import REPEATED
 
@@ -153,7 +155,7 @@ async def _refused(
         [job],
     )
     assert (status, code) == ("failed", "GENERATION_FAILED")
-    assert message.startswith(f"{UNSAFE}: ") and reason(message.removeprefix(f"{UNSAFE}: "))
+    assert message == f"{UNSAFE}: {told}"
 
     # never reaches approval: nothing drafted, nothing a person could approve
     assert _fix_row(world, fix_id) == {
@@ -168,7 +170,12 @@ async def _refused(
         assert after[column] == before[column], column
     events = fix_events(world, fix_id)
     assert [e["to_state"] for e in events if e["kind"] == "state"] == ["proposed", "rejected"]
+    stored = [e["validation"]["checks"] for e in events if e["kind"] == "validation"]
     assert not any(e["passed"] for e in events if e["kind"] == "validation")
+    # the stored reasons keep the codes the engine reads
+    kept = next(c["reasons"] for c in stored[0] if c["check"] == failing)
+    assert any(reason(r) for r in kept), kept
+    assert stored[1][0]["reasons"] == [REPEATED]
 
     # the history reads it back over HTTP
     got = await api.get(_history(fix_id), headers=_read(world))
@@ -185,8 +192,10 @@ async def _refused(
         "regression",
     ]
     assert [c["outcome"] for c in rounds[0]["checks"]] == outcomes
-    assert any(reason(r) for r in first[failing]["reasons"]), first[failing]
-    assert rounds[1]["checks"][0]["reasons"] == [REPEATED]
+    assert told in first[failing]["reasons"], first[failing]
+    assert rounds[1]["checks"][0]["reasons"] == [
+        "Kuinn wrote the same change as an earlier try that did not pass."
+    ]
     listing = await api.get(_listing_history(made.listing_id), headers=_read(world))
     assert listing.status_code == 200, listing.text
     assert [e["id"] for e in listing.json()["events"]] == [e["id"] for e in history]
@@ -202,6 +211,7 @@ async def test_a_failed_marketplace_dry_run_drops_the_fix(
         outcomes=["passed", "failed", "not_run", "not_run"],
         failing="marketplace",
         reason=lambda r: r == DRY_RUN_REASON,
+        told="The new text did not pass the marketplace check.",
     )
     from app.adapters.base import AdapterListing
     from mkos_pipeline.fix import SUFFIX
@@ -223,6 +233,7 @@ async def test_a_rescore_that_does_not_improve_the_issue_drops_the_fix(
         outcomes=["passed", "not_validated", "failed", "not_run"],
         failing="rescore",
         reason=lambda r: r == f"{FIX_KEY}: the fix did not resolve or improve the issue.",
+        told="The fix did not solve this: Include the straight fit in the title.",
     )
 
 
@@ -238,4 +249,6 @@ async def test_a_regression_drops_the_fix(
         outcomes=["passed", "not_validated", "passed", "failed"],
         failing="regression",
         reason=lambda r: r.endswith(":weak_title: a new high issue."),
+        told="A new problem showed up after the fix: Say what the product is and who it is for in"
+        " the title.",
     )

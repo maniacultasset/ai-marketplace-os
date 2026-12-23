@@ -37,7 +37,7 @@ import hashlib
 import json
 import uuid
 from collections.abc import Awaitable, Callable, Mapping
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from decimal import Decimal
 from typing import TYPE_CHECKING, Any, Final
 
@@ -53,6 +53,7 @@ from app.services.listing_health.keyword_store import (
     store_keyword_set,
 )
 from app.services.listing_health.mirror import MIRROR_SOURCE, apply_mirror, plan_mirror
+from app.services.resolution.plan import ADAPTER_SOURCES
 
 if TYPE_CHECKING:
     from app.db.models.listing_health import HealthScan
@@ -115,11 +116,10 @@ class ScanTarget:
 class MirrorTarget:
     """The Kuinn listing whose Inbox this scan may write (None: not mirrored). `listing` is the
     listing row (its id and marketplace); `version_id` the scanned version (None for a
-    snapshot); `check_names` the definitions' check names (the rows' message)."""
+    snapshot)."""
 
     listing: Any
     version_id: uuid.UUID | None
-    check_names: Mapping[str, str] = field(default_factory=dict)
 
 
 async def mirror_target(
@@ -128,7 +128,6 @@ async def mirror_target(
     *,
     version_id: uuid.UUID | None,
     snapshot_id: uuid.UUID | None,
-    check_names: Mapping[str, str],
 ) -> MirrorTarget | None:
     """CD8: a snapshot scan mirrors when its snapshot is still its Kuinn listing's latest; a
     draft scan when its version is still the listing's current one and the listing has no
@@ -141,10 +140,10 @@ async def mirror_target(
     if snapshot_id is not None:
         if latest is None or latest.id != snapshot_id:
             return None
-        return MirrorTarget(listing=listing, version_id=None, check_names=check_names)
+        return MirrorTarget(listing=listing, version_id=None)
     if version_id is None or latest is not None or listing.current_version_id != version_id:
         return None
-    return MirrorTarget(listing=listing, version_id=version_id, check_names=check_names)
+    return MirrorTarget(listing=listing, version_id=version_id)
 
 
 async def _mirror(
@@ -163,7 +162,6 @@ async def _mirror(
         mirror.listing.id,
         version_id=mirror.version_id,
         snapshot_id=target.snapshot_id,
-        check_names=mirror.check_names,
     )
     if mirror is None:
         return {}
@@ -175,7 +173,9 @@ async def _mirror(
         "open_other": await uow.listing_issues.open_field_codes(listing.id, (MIRROR_SOURCE,)),
         "listing": listing,
         "version_id": mirror.version_id,
-        "check_names": mirror.check_names,
+        "marketplace_open": await uow.listing_issues.open_live_severities(
+            listing.id, ADAPTER_SOURCES
+        ),
     }
     first = plan_mirror(report, found, dismissed=set(), **plan_args)
     if not first.applies:

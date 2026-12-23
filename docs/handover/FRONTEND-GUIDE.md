@@ -944,14 +944,15 @@ Show each one only while its capability is `true` (section 14). Every endpoint's
 | Listing health (`/listings/{id}/health`) | Scan one listing or up to 200 | `POST /listing-health/scans` `{targets}` (key), 202, then poll `GET /listing-health/scans/{scan_id}` |
 | Listing health | Scan history | `GET /listing-health/scans?listing_id=...` |
 | Listing health | Fix one scan's issues | `POST /listing-health/scans/{scan_id}/fix` `{issue_keys?}` (key), 202, then poll `GET /listing-health/fixes/{fix_id}`. The new version waits for a person's approval; nothing is published by a fix. 409 `STALE_VERSION`: the listing, its facts, the rules or the engine changed since the scan, so run a new scan and fix that one; sending the same scan again is refused again |
-| Listing health | Fix history | `GET /listing-health/listings/{listing_id}/fix-history` |
+| Listing health | The old and new text of a fix | `GET /listing-health/fixes/{fix_id}`: `changes` `[{path, before, after}]`, also after the listing moved on (the fix list does not carry it) |
+| Listing health | Fix history | `GET /listing-health/listings/{listing_id}/fix-history`; a check's `reasons` are plain sentences, so show them as they are |
 | Bulk review (`/listings/bulk`) | Fix many scans, up to 200 | `POST /listing-health/fixes` `{items}` (key). One answer per item: `error_code` `STALE_VERSION` means scan that listing again |
 | Marketplace listings (`/marketplace-listings`) | Read the account's Amazon listings | `POST /listing-health/catalog-imports` `{marketplace_account_id}` (key), 202, then poll the job |
 | Marketplace listings | The list | `GET /listing-health/snapshots` |
 | Marketplace listings | Bring into Kuinn | `POST /listing-health/snapshots/{snapshot_id}/adopt` (key): 201, or 200 when the SKU is already a Kuinn listing |
 | Monitoring (`/monitoring`) | Alerts, one alert, acknowledge | `GET /monitoring/alerts`, `GET /monitoring/alerts/{alert_id}`, `POST /monitoring/alerts/{alert_id}/acknowledge` |
 | Monitoring | A listing's changes | `GET /monitoring/listings/{listing_id}/timeline` |
-| Bulk drafting | Draft every product of an import | `POST /imports/{import_id}/draft` (key), then `GET /batches/{batch_id}`; failed rows: `GET /batches/{batch_id}/failed-items` and `POST /batches/{batch_id}/retry-failed` (key) |
+| Bulk drafting | Draft every product of an import | `POST /imports/{import_id}/draft` (key), then `GET /batches/{batch_id}` (`items.drafted_blocked`: drafts whose listing is blocked now and needs a person); failed rows: `GET /batches/{batch_id}/failed-items` and `POST /batches/{batch_id}/retry-failed` (key) |
 | Add products (`/add`) | "My category isn't here" | `POST /catalog/category-requests` `{words, product_id?}` (key), 201 |
 | AI spend (`/ai-spend`) | Today against the caps, and per day | `GET /analytics/ai-spend?from=&to=`: default the last 7 days, at most 31, starting fewer than 90 days back |
 | Keywords (`/listings/{id}/keywords`) | Read, then add to the search terms | `GET /keywords/listings/{listing_id}`, `POST /keywords/listings/{listing_id}/apply` (key) |

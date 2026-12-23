@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import types
 import uuid
 from datetime import UTC, datetime, timedelta
 from typing import Any
@@ -9,6 +10,7 @@ from typing import Any
 import pytest
 from app.services import inbox_groups_model as m
 from app.services.auto_fix.text import question_for
+from app.services.inbox_groups import _issue_members
 from app.services.tasks import FACT_TARGET
 from mkos_schemas.codes import ErrorCode
 
@@ -135,6 +137,36 @@ def test_issue_key_drops_the_index_and_keeps_marketplace_and_severity() -> None:
     assert a == m.issue_key("IMAGE_NON_COMPLIANT", "images[4]", "amazon", "error")
     assert a != m.issue_key("IMAGE_NON_COMPLIANT", "images[0]", "flipkart", "error")
     assert a != m.issue_key("IMAGE_NON_COMPLIANT", "images[0]", "amazon", "warning")
+
+
+def test_an_advisory_row_never_joins_a_marketplace_group() -> None:
+    """A C02 health row has the code, field and severity of an unmapped marketplace error: in one
+    group the card would read "Blocks 2 listings", and a health row never blocks."""
+
+    def row(source: str) -> Any:
+        issue = types.SimpleNamespace(
+            id=uuid.uuid4(),
+            listing_id=uuid.uuid4(),
+            source=source,
+            error_code="MARKETPLACE_UNKNOWN_ERROR",
+            field_path="listing",
+            marketplace="amazon",
+            severity="error",
+            created_at=T0,
+        )
+        return types.SimpleNamespace(
+            issue=issue, product_id=uuid.uuid4(), sku="S", title="T", category="kurta"
+        )
+
+    sources = ("amazon_adapter", "health", "health", "monitor")
+    groups = m.build_groups(_issue_members([row(s) for s in sources]))
+    assert sorted((g.count, g.listings, g.blocking) for g in groups) == [
+        (1, 1, False),
+        (1, 1, True),
+        (2, 2, False),
+    ]
+    (blocking,) = [g for g in groups if g.blocking]
+    assert blocking.key == "i|MARKETPLACE_UNKNOWN_ERROR|listing|amazon|error"  # as before
 
 
 def test_a_long_key_is_hashed_within_bounds() -> None:

@@ -278,7 +278,6 @@ async def _mirror_target(uow: TenantUnitOfWork, inputs: ScanInputs) -> MirrorTar
         ref.listing_id,
         version_id=ref.listing_version_id,
         snapshot_id=ref.snapshot_id,
-        check_names={c.check_id: c.name for c in inputs.defs.checks},
     )
 
 

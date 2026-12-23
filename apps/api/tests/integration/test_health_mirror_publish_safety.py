@@ -9,8 +9,8 @@ as a hard gate, so the same test runs on the stub and on the real engine.
   `listing_version_id = approved_version_id` shape), but `ai_correct`, never `user_action`. The
   listing keeps its status and versions, and the publish route queues and runs the publish.
 - Published: a published listing whose synced snapshot carries a blocking marketplace issue; a
-  manual scan of it mirrors an open `error` row (no version: a snapshot row never matches the gate)
-  and leaves the status and every version id as they were; an edit, approve and publish of the
+  manual scan of it mirrors an open `error` row (C02 is the seller's, so `user_action`; the gate
+  still never matches it, as a snapshot row has no version) and leaves the status and every version id as they were; an edit, approve and publish of the
   next version still goes through.
 """
 
@@ -217,7 +217,7 @@ async def test_a_critical_snapshot_scan_leaves_the_published_listing_alone(
     assert scan["status"] == "succeeded" and scan["snapshot_id"] == snapshot, scan
     assert scan["band"] == "critical" and "C02" in scan["hard_gates"], scan
     rows = _health_rows(pub, made.listing_id)
-    assert [r[:3] for r in rows] == [("error", "ai_correct", None)], rows
+    assert [r[:3] for r in rows] == [("error", "user_action", None)], rows
     assert _gate_rows(pub, made.listing_id) == 0
     assert _state(pub, made.listing_id) == before
     # the next version still goes through review and the publish gate
