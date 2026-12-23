@@ -22,12 +22,15 @@ keeps today's path.
    - an unchanged listing read within `REFRESH_AFTER` (24 h) of the SKU's newest row inserts
      nothing, and the scan evaluates that newest row;
    - an unchanged listing whose newest row is older than `REFRESH_AFTER` still gets a row (the
-     D5 24 h heartbeat), but the scan keeps evaluating the earlier row, whose observation is
-     identical. The scan's input digest covers the row's id and `fetched_at`, so scanning the
-     heartbeat row would change the digest and pay for a scan of unchanged content.
-   In both unchanged cases the scan's input digest stays the same as the last scan's, so the
+     D5 24 h heartbeat), and the scan evaluates that row. The earlier row says the same, but its
+     status data is over 24 h old, so the engine would call C01 and C02 stale (`no_data`, no hard
+     gate) seconds after a good read, and the Inbox mirror would skip a row that is no longer
+     the listing's latest.
+   When nothing was inserted the scan's input digest stays the same as the last scan's, so the
    job's 24 h digest reuse (`store.DIGEST_REUSE_S`) copies that scan at no cost when it is
-   recent enough.
+   recent enough. The digest covers the row's id and `fetched_at`, so a heartbeat row is scored
+   again: at most one more paid scan per listing per day, as a listing gets at most one such row
+   in 24 h.
 3. It never fails the scan: a read that is `not_found`, `unsupported` or `unavailable`, an
    account that will not open, an unexpected error inside the read (an unseal, say), or a write
    that fails, leaves the scan on the stored row it was asked for (today's behaviour) and only
@@ -187,10 +190,6 @@ async def _read_and_record(tenant_id: uuid.UUID, plan: RefreshPlan) -> Refreshed
                 if prior is None
                 else listing_snapshots.content_digest(snapshot) == prior.content_digest
             )
-            # only the D5 age rule would insert: the observation equals the prior row's
-            heartbeat = prior is not None and not listing_snapshots.should_insert(
-                snapshot, prior, prior.fetched_at
-            )
             counts = await listing_snapshots.record(
                 uow,
                 account_id=plan.account_id,
@@ -211,10 +210,6 @@ async def _read_and_record(tenant_id: uuid.UUID, plan: RefreshPlan) -> Refreshed
         return Refreshed(kept, "read", "failed", content_unchanged=unchanged)
     newest = after.get(snapshot.seller_sku)
     write: Write = "inserted" if counts.inserted else "skipped"
-    if heartbeat and prior is not None and prior.id is not None:
-        # a heartbeat row (or a skip): scan the earlier, identical row so digest reuse holds
-        target = prior.id
-    else:
-        # the SKU's newest row: the one just written, or (skipped) the stored row the read matched
-        target = kept if newest is None or newest.id is None else newest.id
+    # the SKU's newest row: the one just written, or (skipped) the stored row the read matched
+    target = kept if newest is None or newest.id is None else newest.id
     return Refreshed(target, "read", write, content_unchanged=unchanged)

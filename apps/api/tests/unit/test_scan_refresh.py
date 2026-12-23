@@ -312,11 +312,12 @@ async def test_an_unchanged_listing_is_skipped_and_reuses_the_stored_row(
     )
 
 
-async def test_an_unchanged_listing_past_the_heartbeat_scans_the_earlier_row(
+async def test_an_unchanged_listing_past_the_heartbeat_scans_the_fresh_row(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """D5 writes a heartbeat row once the newest row is older than 24 h; the scan keeps the
-    earlier, identical row, so its input digest (row id, fetched_at) and digest reuse hold."""
+    """D5 writes a heartbeat row once the newest row is older than 24 h; the scan evaluates it.
+    The earlier, identical row is over 24 h old, so its C01 and C02 would read as stale right
+    after a good read."""
     sku, adapter = await _live_amazon()
     live = await adapter.read_snapshot(sku)
     assert live.snapshot is not None
@@ -335,9 +336,9 @@ async def test_an_unchanged_listing_past_the_heartbeat_scans_the_earlier_row(
     _install(monkeypatch, _Snapshots(old, heartbeat), RecordCounts(inserted=1))
     with capture_logs() as logs:
         got = await scan_refresh.refresh_snapshot(TENANT, SCAN, _plan(sku))
-    assert got == scan_refresh.Refreshed(STORED, "read", "inserted", content_unchanged=True)
+    assert got == scan_refresh.Refreshed(NEW_ROW, "read", "inserted", content_unchanged=True)
     line = _line(logs)
-    assert (line["write"], line["snapshot_id"]) == ("inserted", str(STORED))
+    assert (line["write"], line["snapshot_id"]) == ("inserted", str(NEW_ROW))
 
 
 async def test_first_row_of_a_sku_has_no_digest_to_reuse(monkeypatch: pytest.MonkeyPatch) -> None:
