@@ -177,11 +177,24 @@ def test_a_variants_own_colour_and_size_are_sent() -> None:
 
 def test_a_style_sends_what_its_available_variants_are_sold_in() -> None:
     cells: list[tuple[str | None, str | None]] = [("navy", "m"), ("navy", "s"), ("red", "m")]
-    held = _fact("color", "Navy")
-    both = seller_truth_of(_style("size_color", cells, color=held), None).facts
+    both = seller_truth_of(_style("size_color", cells), None).facts
     assert both == {"color": ["red", "navy"], "size": ["s", "m"]}  # green and xl are not sold
+    # an attribute that is not sent (nobody confirmed it) does not hold the list back
+    read = _fact("color", "Maroon", source="ai")
+    assert seller_truth_of(_style("size_color", cells, color=read), None).facts == both
+    held = _fact("color", "Navy")
     one = seller_truth_of(_style("size", [(None, "m"), (None, "s")], color=held), None).facts
     assert one == {"color": "Navy", "size": ["s", "m"]}  # one colour: the style's own attribute
+
+
+@pytest.mark.parametrize("own", ["Navy", "Multicolor"])
+def test_a_styles_own_colour_is_never_replaced_by_the_colours_it_is_sold_in(own: str) -> None:
+    cells: list[tuple[str | None, str | None]] = [("navy", "m"), ("red", "m")]
+    held = _fact("color", own)
+    both = seller_truth_of(_style("size_color", cells, color=held), None).facts
+    assert both == {"color": own, "size": ["m"]}
+    colours: list[tuple[str | None, str | None]] = [("navy", None), ("red", None)]
+    assert seller_truth_of(_style("color", colours, color=held), None).facts == {"color": own}
 
 
 @pytest.mark.parametrize("facts", [_facts(), _style("size", []), _facts("style")])

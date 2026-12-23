@@ -14,7 +14,7 @@ makes sellers scan again twice. The change is not merged to `main` ahead of the 
 |---|---|
 | Vendored category packs | Every scan of a category with a released pack: drafts, live snapshots, imported ones |
 | Brand name on drafts | Nearly every Kuinn draft scan and fix re-score. A product with no brand of its own lists under the brand profile's name or the tenant's |
-| Variant colour and size as seller facts | Every scan of a Kuinn listing whose product is a variant, or a style with available variants. Imported scans do not move |
+| Variant colour and size as seller facts | Every scan of a Kuinn listing whose product is a variant, or a style with available variants. A colour the seller gave on the style itself is kept, so the colour list is not added there. Imported scans do not move |
 | The pin (`PIPELINE_REF`) | None by itself. The new `ENGINE_VERSION` alone makes every older scan out of date for a fix |
 
 The automatic text fix's re-check against the seller's facts is not a scan input. It may be released
