@@ -166,6 +166,7 @@ from app.services.listing_health.fix_trust import check_fix, touches, value_at
 from app.services.listing_health.inputs import (
     draft_market_report,
 )
+from app.services.listing_health.scans import live_is_base
 from app.services.listing_health.seller_truth import (
     NO_TRUTH,
     SellerTruth,
@@ -250,14 +251,11 @@ async def _published(uow: TenantUnitOfWork, listing: Any) -> CanonicalListing | 
 
 
 async def _base_ok(uow: TenantUnitOfWork, listing: Any, base_id: uuid.UUID) -> bool:
-    """CD11 at load: the base is the current version, or (D23) the published version while the
-    current one is a rejected fix's version."""
+    """CD11 at load: the base is the current version, or the published one while a fix still
+    starts from what is live (`live_is_base`, the rule of the scan and the request)."""
     if listing.current_version_id == base_id:
         return True
-    if listing.published_version_id != base_id or listing.current_version_id is None:
-        return False
-    fix = await uow.optimization_versions.by_after_version(listing.current_version_id)
-    return fix is not None and fix.state == "rejected"
+    return listing.published_version_id == base_id and await live_is_base(uow, listing)
 
 
 def move_for(blocking_fields: Sequence[str], paths: Sequence[str]) -> Any:
