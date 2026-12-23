@@ -940,15 +940,18 @@ def unsafe_message(rnd: _Round) -> str:
     """What the seller reads when the fix is dropped (DOC 2.13): the first reason of the check that
     stopped `rnd`, in the words the fix history uses (`fix_reasons`). `rnd.validation` keeps the
     reasons the engine reads."""
-    report = rf.stored_report(rnd.score.report) if rnd.score else None
-    checks = rnd.validation.checks
-    worded = [
-        check.model_copy(update={"reasons": said["reasons"]})
-        for check, said in zip(
-            checks, seller_reasons([c.model_dump(mode="json") for c in checks], report), strict=True
-        )
-    ]
-    reasons = fc.failure_reasons(rnd.validation.model_copy(update={"checks": worded}))
+    try:
+        report = rf.stored_report(rnd.score.report) if rnd.score else None
+        checks = rnd.validation.checks
+        said = seller_reasons([c.model_dump(mode="json") for c in checks], report)
+        worded = [
+            check.model_copy(update={"reasons": one["reasons"]})
+            for check, one in zip(checks, said, strict=True)
+        ]
+        reasons = fc.failure_reasons(rnd.validation.model_copy(update={"checks": worded}))
+    except Exception as exc:  # the wording must never turn a clean drop into a crashed job
+        log.warning("health_fix.reason_unworded", error_class=type(exc).__name__)
+        return f"{fc.UNSAFE}."
     return f"{fc.UNSAFE}: {reasons[0]}" if reasons else f"{fc.UNSAFE}."
 
 

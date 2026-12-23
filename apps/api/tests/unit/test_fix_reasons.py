@@ -24,6 +24,8 @@ from app.services.listing_health.fix_reasons import (
     seller_reasons,
 )
 from app.workers import fix_market, health_fix_job
+from hypothesis import given
+from hypothesis import strategies as st
 from mkos_schemas.enums import Severity
 from tests.unit.test_fix_safety_checks import _none, _report, _rules
 
@@ -297,6 +299,61 @@ def test_a_missing_or_odd_report_never_fails_the_read(report: Any) -> None:
     assert say(raw_check("rescore", reason), report) == [
         "The fix did not solve this: Key details in the title."
     ]
+
+
+_JSON = st.recursive(
+    st.none() | st.booleans() | st.integers() | st.text(max_size=40),
+    lambda inner: st.lists(inner, max_size=4) | st.dictionaries(st.text(max_size=8), inner),
+    max_leaves=12,
+)
+_ODD_PATHS = ["images[0].url", "images[x]", "variants[0]", "variants[1].", "content.bullets[9]"]
+_ODD_PATHS += ["attributes.", "keywords.x[", "facts.", "brand.", "listing", "t03:", "T99"]
+_REASON = st.one_of(
+    st.text(max_size=120),
+    st.builds(
+        "{}{}: {}".format,
+        st.sampled_from(["", "Already on the listing, not changed by this fix: "]),
+        st.sampled_from(_ODD_PATHS),
+        st.text(max_size=60),
+    ),
+)
+
+
+@given(
+    checks=st.lists(
+        st.one_of(
+            _JSON,
+            st.fixed_dictionaries(
+                {
+                    "check": st.sampled_from(
+                        ["deterministic", "marketplace", "rescore", "regression", "new", None]
+                    ),
+                    "outcome": st.sampled_from(["passed", "failed", "unavailable", "odd", None]),
+                    "reasons": st.one_of(_JSON, st.lists(_REASON, max_size=4)),
+                }
+            ),
+        ),
+        max_size=5,
+    ),
+    report=_JSON,
+)
+def test_any_stored_value_reads_as_sentences_and_never_fails(checks: Any, report: Any) -> None:
+    out = seller_reasons(checks, report)
+    assert len(out) == len(checks)
+    for one in out:
+        assert all(isinstance(r, str) and r for r in one["reasons"])
+
+
+def test_a_reason_the_wording_cannot_read_gets_the_general_sentence(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from app.services.listing_health import fix_reasons
+
+    def boom(*_a: Any) -> str:
+        raise ValueError("odd")
+
+    monkeypatch.setattr(fix_reasons, "_worded", boom)
+    assert say(raw_check("rescore", "anything")) == ["Kuinn could not confirm that the fix helped."]
 
 
 def test_the_stored_checks_are_not_changed() -> None:

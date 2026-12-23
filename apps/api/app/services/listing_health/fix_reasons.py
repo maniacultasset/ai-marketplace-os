@@ -12,7 +12,9 @@ when the fix history is read, and for the message of the job that drops the fix:
   check's messages (`schema_check`) without the word "schema" or a rule's keyword.
 
 A shape this module does not know, or a message with a code in it, reads as one general sentence
-(`_GENERAL`), never as the raw text.
+(`_GENERAL`), never as the raw text. `seller_reasons` is total: a stored value of any shape gives
+sentences, never an exception, so an odd round cannot break the history read or the job that drops
+a fix.
 """
 
 from __future__ import annotations
@@ -319,10 +321,21 @@ def seller_reasons(checks: Sequence[Any], report: object = None) -> list[Any]:
     recommendations = _recommendations(report)
     out: list[Any] = []
     for item in checks:
-        check, outcome = str(item.get("check")), str(item.get("outcome"))
+        one = item if isinstance(item, Mapping) else {}
+        check, outcome = str(one.get("check")), str(one.get("outcome"))
+        stored = one.get("reasons")
         reasons = [
-            _worded(check, str(r), recommendations) or _general(check, outcome)
-            for r in item.get("reasons") or ()
+            _safely_worded(check, str(r), recommendations) or _general(check, outcome)
+            for r in (stored if isinstance(stored, list | tuple) else ())
         ]
-        out.append({**item, "reasons": list(dict.fromkeys(reasons))})
+        out.append({**one, "reasons": list(dict.fromkeys(reasons))})
     return out
+
+
+def _safely_worded(check: str, reason: str, recommendations: Mapping[str, str]) -> str | None:
+    """`_worded`, or None when a reason of an unexpected shape makes it raise: the caller then
+    says the general sentence."""
+    try:
+        return _worded(check, reason, recommendations)
+    except Exception:  # total by contract (module docstring)
+        return None

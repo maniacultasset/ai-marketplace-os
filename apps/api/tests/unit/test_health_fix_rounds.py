@@ -205,6 +205,24 @@ async def test_three_failed_rounds_drop_the_fix_with_why(harness: dict[str, Any]
     assert message == "Kuinn couldn't fix this safely: Title: Too long."
 
 
+async def test_wording_that_breaks_still_drops_the_fix_cleanly(
+    harness: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The seller's words are a courtesy: when they cannot be made, the fix is still dropped
+    with the fixed sentence, never as a crashed job."""
+
+    def boom(*_a: Any, **_k: Any) -> Any:
+        raise ValueError("an odd stored shape")
+
+    monkeypatch.setattr(job, "seller_reasons", boom)
+    harness["det"] = ["failed"]
+    with pytest.raises(JobFailed) as caught:
+        await job.run_health_fix(_ctx())
+    assert caught.value.report.error_code == ErrorCode.GENERATION_FAILED
+    [message] = [e.message for e in caught.value.report.errors]
+    assert message == "Kuinn couldn't fix this safely."
+
+
 @pytest.mark.parametrize("same", [False, True])  # the last round, or the round a repeat names
 async def test_the_dropped_fix_says_why_in_the_seller_s_words(
     harness: dict[str, Any], same: bool
