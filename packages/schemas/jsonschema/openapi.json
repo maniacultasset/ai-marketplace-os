@@ -2027,7 +2027,7 @@
         "type": "object"
       },
       "BatchItemsOut": {
-        "description": "A bulk draft run's rows (runs accepted since Week 1 v1.1; null for an older batch).\n\n`counts` holds every row state: `queued` (not sent yet, or waiting for its retry), `drafting`,\n`drafted`, `failed` and `skipped` (an archived style, a listing that needs no draft, and so\non: the driver's `skipped` says why). `needs_attention` is the failed rows, the ones\n`failed_items_url` lists. `outcome` is the run's status, read from its rows (the driver job\ntracks sending only): `running`, `stopped` (rows the daily budget or the AI pause left\nunsent, in `counts.queued`; retry sends them), `succeeded`, `partial` (some rows failed) or\n`failed` (every row failed). `cost_usd` is the AI cost of every try of every row (from\n`agent_runs`), `cost_usd_per_drafted` that cost over the drafted rows (null with none).",
+        "description": "A bulk draft run's rows (runs accepted since Week 1 v1.1; null for an older batch).\n\n`counts` holds every row state: `queued` (not sent yet, or waiting for its retry), `drafting`,\n`drafted`, `failed` and `skipped` (an archived style, a listing that needs no draft, and so\non: the driver's `skipped` says why). `needs_attention` is the failed rows, the ones\n`failed_items_url` lists. `drafted_blocked` is how many of the `drafted` rows have a listing\nthat is blocked right now, so a person must act on it before it can be approved; `drafted`\nstill counts them. `outcome` is the run's status, read from its rows (the driver job\ntracks sending only): `running`, `stopped` (rows the daily budget or the AI pause left\nunsent, in `counts.queued`; retry sends them), `succeeded`, `partial` (some rows failed) or\n`failed` (every row failed). `cost_usd` is the AI cost of every try of every row (from\n`agent_runs`), `cost_usd_per_drafted` that cost over the drafted rows (null with none).",
         "properties": {
           "cost_usd": {
             "anyOf": [
@@ -2064,6 +2064,12 @@
             },
             "title": "Counts",
             "type": "object"
+          },
+          "drafted_blocked": {
+            "default": 0,
+            "minimum": 0.0,
+            "title": "Drafted Blocked",
+            "type": "integer"
           },
           "failed_items_csv_url": {
             "minLength": 1,
@@ -6400,6 +6406,42 @@
         "title": "HealthFixBatchOut",
         "type": "object"
       },
+      "HealthFixChangeOut": {
+        "description": "One changed field: its text before and after the fix (null when the field was empty; a\nlist has one item per line).",
+        "properties": {
+          "after": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "After"
+          },
+          "before": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Before"
+          },
+          "path": {
+            "title": "Path",
+            "type": "string"
+          }
+        },
+        "required": [
+          "path"
+        ],
+        "title": "HealthFixChangeOut",
+        "type": "object"
+      },
       "HealthFixCheckOut": {
         "description": "One of the four safety checks of a round (`FixValidation.checks`).",
         "properties": {
@@ -6425,6 +6467,7 @@
             "type": "string"
           },
           "reasons": {
+            "description": "Why, as plain sentences to show to the seller.",
             "items": {
               "type": "string"
             },
@@ -6437,6 +6480,225 @@
           "outcome"
         ],
         "title": "HealthFixCheckOut",
+        "type": "object"
+      },
+      "HealthFixDetailOut": {
+        "description": "One fix, with the old and new text of its changed fields.",
+        "properties": {
+          "after_scan_id": {
+            "anyOf": [
+              {
+                "format": "uuid",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "After Scan Id"
+          },
+          "after_score": {
+            "anyOf": [
+              {
+                "maximum": 100.0,
+                "minimum": 0.0,
+                "type": "number"
+              },
+              {
+                "pattern": "^(?!^[-+.]*$)[+-]?0*\\d*\\.?\\d*$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "After Score"
+          },
+          "after_version_id": {
+            "anyOf": [
+              {
+                "format": "uuid",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "After Version Id"
+          },
+          "approved_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Approved At"
+          },
+          "before_scan_id": {
+            "format": "uuid",
+            "title": "Before Scan Id",
+            "type": "string"
+          },
+          "before_score": {
+            "anyOf": [
+              {
+                "maximum": 100.0,
+                "minimum": 0.0,
+                "type": "number"
+              },
+              {
+                "pattern": "^(?!^[-+.]*$)[+-]?0*\\d*\\.?\\d*$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Before Score"
+          },
+          "before_version_id": {
+            "format": "uuid",
+            "title": "Before Version Id",
+            "type": "string"
+          },
+          "changed_paths": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Changed Paths",
+            "type": "array"
+          },
+          "changes": {
+            "description": "The changed fields' text in the version the fix started from and in the version it wrote, also after the listing moved on. Empty while the fix has no version.",
+            "items": {
+              "$ref": "#/components/schemas/HealthFixChangeOut"
+            },
+            "title": "Changes",
+            "type": "array"
+          },
+          "id": {
+            "format": "uuid",
+            "title": "Id",
+            "type": "string"
+          },
+          "job_id": {
+            "anyOf": [
+              {
+                "format": "uuid",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Job Id"
+          },
+          "listing_id": {
+            "format": "uuid",
+            "title": "Listing Id",
+            "type": "string"
+          },
+          "proposed_at": {
+            "format": "date-time",
+            "title": "Proposed At",
+            "type": "string"
+          },
+          "published_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Published At"
+          },
+          "state": {
+            "enum": [
+              "proposed",
+              "validated",
+              "approved",
+              "rejected",
+              "published",
+              "verified_live",
+              "verify_failed"
+            ],
+            "title": "State",
+            "type": "string"
+          },
+          "verified_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Verified At"
+          },
+          "verify_failed_reason": {
+            "anyOf": [
+              {
+                "enum": [
+                  "not_live",
+                  "superseded"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Set only when `state` is `verify_failed`: `not_live` when the marketplace did not show the fix in its window (an Inbox warning is open for it); `superseded` when a later edit was approved and published over it (not a marketplace failure).",
+            "title": "Verify Failed Reason"
+          },
+          "verify_scan_id": {
+            "anyOf": [
+              {
+                "format": "uuid",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Verify Scan Id"
+          },
+          "verify_score": {
+            "anyOf": [
+              {
+                "maximum": 100.0,
+                "minimum": 0.0,
+                "type": "number"
+              },
+              {
+                "pattern": "^(?!^[-+.]*$)[+-]?0*\\d*\\.?\\d*$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Verify Score"
+          }
+        },
+        "required": [
+          "id",
+          "listing_id",
+          "state",
+          "before_version_id",
+          "before_scan_id",
+          "proposed_at"
+        ],
+        "title": "HealthFixDetailOut",
         "type": "object"
       },
       "HealthFixEventOut": {
@@ -33615,6 +33877,7 @@
                       "queued": 0,
                       "skipped": 3
                     },
+                    "drafted_blocked": 33,
                     "failed_items_csv_url": "/api/v1/batches/0b1c2d3e-0000-4000-8000-0000000000b1/failed-items.csv",
                     "failed_items_url": "/api/v1/batches/0b1c2d3e-0000-4000-8000-0000000000b1/failed-items",
                     "needs_attention": 20,
@@ -54263,7 +54526,7 @@
     },
     "/api/v1/listing-health/fixes/{fix_id}": {
       "get": {
-        "description": "One fix: its state (`proposed`, `approved`, `rejected`, `published`, `verified_live` or\n`verify_failed`), its versions, and its before, after and verify scores (v2-5).",
+        "description": "One fix: its state (`proposed`, `approved`, `rejected`, `published`, `verified_live` or\n`verify_failed`), its versions, its before, after and verify scores (v2-5), and the old and\nnew text of each changed field (`changes`).",
         "operationId": "listing_health_fixes_get",
         "parameters": [
           {
@@ -54282,20 +54545,28 @@
             "content": {
               "application/json": {
                 "example": {
+                  "after_version_id": "0b1c2d3e-0000-4000-8000-000000001806",
                   "before_scan_id": "0b1c2d3e-0000-4000-8000-000000001801",
                   "before_score": "78.8",
                   "before_version_id": "0b1c2d3e-0000-4000-8000-000000000202",
                   "changed_paths": [
                     "content.title"
                   ],
+                  "changes": [
+                    {
+                      "after": "Women's Straight Fit Cotton Kurta",
+                      "before": "Women's Cotton Kurta",
+                      "path": "content.title"
+                    }
+                  ],
                   "id": "0b1c2d3e-0000-4000-8000-000000001802",
                   "job_id": "0b1c2d3e-0000-4000-8000-000000000301",
                   "listing_id": "0b1c2d3e-0000-4000-8000-000000000201",
                   "proposed_at": "2026-10-05T09:30:00Z",
-                  "state": "proposed"
+                  "state": "validated"
                 },
                 "schema": {
-                  "$ref": "#/components/schemas/HealthFixOut"
+                  "$ref": "#/components/schemas/HealthFixDetailOut"
                 }
               }
             },
@@ -54708,14 +54979,14 @@
                           "check": "marketplace",
                           "outcome": "not_validated",
                           "reasons": [
-                            "This marketplace has no validation dry run; the version is not marketplace-validated."
+                            "The marketplace did not test this fix."
                           ]
                         },
                         {
                           "check": "rescore",
                           "outcome": "failed",
                           "reasons": [
-                            "t03:title_missing_fit: the fix did not resolve or improve the issue."
+                            "The fix did not solve this: Include the straight fit in the title."
                           ]
                         },
                         {
@@ -55156,14 +55427,14 @@
                           "check": "marketplace",
                           "outcome": "not_validated",
                           "reasons": [
-                            "This marketplace has no validation dry run; the version is not marketplace-validated."
+                            "The marketplace did not test this fix."
                           ]
                         },
                         {
                           "check": "rescore",
                           "outcome": "failed",
                           "reasons": [
-                            "t03:title_missing_fit: the fix did not resolve or improve the issue."
+                            "The fix did not solve this: Include the straight fit in the title."
                           ]
                         },
                         {

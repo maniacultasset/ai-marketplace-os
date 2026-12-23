@@ -241,6 +241,7 @@ async def test_a_fix_that_fails_its_checks_three_times_is_dropped_and_moves_noth
     response = await _fix(api, gen_world, scan_id)
     assert response.status_code == 202, response.text
     fix_id = response.json()["fix"]["id"]
+    assert "changes" not in response.json()["fix"]
     job = _job_of(gen_world, made.listing_id)
     assert await run_fix(gen_world, job) is None  # no hand-over
     status, code, message = _one(
@@ -250,7 +251,7 @@ async def test_a_fix_that_fails_its_checks_three_times_is_dropped_and_moves_noth
         [job],
     )
     assert (status, code) == ("failed", "GENERATION_FAILED")
-    assert message.startswith(f"{UNSAFE}: content.title")
+    assert message.startswith(f"{UNSAFE}: Title: ")
     assert _fix_row(gen_world, fix_id)["state"] == "rejected"
     after = gen_world.listing(made.listing_id)
     for column in ("status", "status_reason", "approved_version_id", "current_version_id"):
@@ -264,6 +265,16 @@ async def test_a_fix_that_fails_its_checks_three_times_is_dropped_and_moves_noth
         "SELECT count(*) FROM agent_runs WHERE job_id = %s AND run_reason = 'health_fix'", [job]
     )
     assert runs >= MAX_FIX_ROUNDS  # a dropped fix's spend stays metered
+    # the stored reasons keep the paths the engine reads; the history words them for the seller
+    assert all(
+        e["validation"]["checks"][0]["reasons"][0].startswith("content.title: ") for e in rounds
+    )
+    told = (await api.get(_history(fix_id), headers=_read(gen_world))).json()["events"]
+    reasons = [e["checks"][0]["reasons"] for e in told if e["kind"] == "validation"]
+    assert len(reasons) == MAX_FIX_ROUNDS
+    assert all(r and all(t.startswith("Title: ") for t in r) for r in reasons), reasons
+    one = await api.get(f"/api/v1/listing-health/fixes/{fix_id}", headers=_read(gen_world))
+    assert one.json()["changes"] == []  # no version was written
 
 
 @pytest.mark.stub_only
@@ -301,7 +312,7 @@ async def test_a_retry_that_repeats_a_failed_round_ends_the_rounds(
         [job],
     )
     assert (status, code) == ("failed", "GENERATION_FAILED")
-    assert message.startswith(f"{UNSAFE}: content.title")
+    assert message.startswith(f"{UNSAFE}: Title: ")
     rounds = [e for e in fix_events(gen_world, fix_id) if e["kind"] == "validation"]
     assert [e["round"] for e in rounds] == [1, 2]
     assert rounds[1]["validation"]["checks"][0]["reasons"] == [REPEATED]
@@ -376,6 +387,16 @@ async def test_fix_drafts_a_version_a_second_member_approves(
         row["after"]
     )
     assert view["before_score"] is not None
+    old, new = (
+        _one(
+            gen_world,
+            "SELECT content_json->'content'->>'title' FROM listing_versions WHERE id = %s",
+            [version],
+        )[0]
+        for version in (made.version_id, row["after"])
+    )
+    assert old != new
+    assert view["changes"] == [{"path": "content.title", "before": old, "after": new}]
     issues = gen_world.conn.execute(
         "SELECT source, field_path, error_code, severity FROM listing_issues"
         " WHERE listing_id = %s AND status = 'open'",
@@ -916,6 +937,17 @@ async def test_an_edit_supersedes_a_drafted_fix(
     [edit] = [e for e in fix_events(gen_world, fix["id"]) if e["kind"] == "seller_edit"]
     current = gen_world.listing(made.listing_id)["current_version_id"]
     assert edit["version_id"] == current and edit["changed_paths"]
+    # the listing moved on; the fix still reads its own old and new text
+    got = await api.get(f"/api/v1/listing-health/fixes/{fix['id']}", headers=_read(gen_world))
+    assert got.json()["after_version_id"] == str(drafted) != str(current)
+    [change] = got.json()["changes"]
+    assert change["path"] == "content.title" and change["before"] != change["after"]
+    assert change["after"] == gen_world.scalar(
+        "SELECT content_json->'content'->>'title' FROM listing_versions WHERE id = %s", [drafted]
+    )
+    listed = await api.get("/api/v1/listing-health/fixes", headers=_read(gen_world))
+    assert [f["id"] for f in listed.json()["data"]] == [fix["id"]]
+    assert "changes" not in listed.json()["data"][0]  # the single read only
 
 
 @pytest.mark.stub_only

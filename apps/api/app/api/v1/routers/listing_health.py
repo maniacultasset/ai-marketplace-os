@@ -90,6 +90,7 @@ from app.api.v1.schemas.listing_health import (
     HealthFixAcceptedOut,
     HealthFixBatchIn,
     HealthFixBatchOut,
+    HealthFixDetailOut,
     HealthFixHistoryOut,
     HealthFixIn,
     HealthFixOut,
@@ -360,11 +361,12 @@ async def listing_health_snapshots_adopt(
 
 
 @route(router, OPS["listing_health_fixes_get"])
-async def listing_health_fixes_get(fix_id: UUID, principal: CurrentPrincipal) -> HealthFixOut:
+async def listing_health_fixes_get(fix_id: UUID, principal: CurrentPrincipal) -> HealthFixDetailOut:
     """One fix: its state (`proposed`, `approved`, `rejected`, `published`, `verified_live` or
-    `verify_failed`), its versions, and its before, after and verify scores (v2-5)."""
+    `verify_failed`), its versions, its before, after and verify scores (v2-5), and the old and
+    new text of each changed field (`changes`)."""
     _gate(principal, "listing_health_fixes_get")
-    return HealthFixOut.model_validate(await fixes.get_fix(principal, fix_id))
+    return HealthFixDetailOut.model_validate(await fixes.get_fix(principal, fix_id))
 
 
 @route(router, OPS["listing_health_fixes_list"])

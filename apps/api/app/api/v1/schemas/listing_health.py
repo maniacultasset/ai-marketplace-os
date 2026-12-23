@@ -200,6 +200,27 @@ class HealthFixOut(WireModel):
     )
 
 
+class HealthFixChangeOut(WireModel):
+    """One changed field: its text before and after the fix (null when the field was empty; a
+    list has one item per line)."""
+
+    path: str
+    before: str | None = None
+    after: str | None = None
+
+
+class HealthFixDetailOut(HealthFixOut):
+    """One fix, with the old and new text of its changed fields."""
+
+    changes: list[HealthFixChangeOut] = Field(
+        default_factory=list,
+        description=(
+            "The changed fields' text in the version the fix started from and in the version it"
+            " wrote, also after the listing moved on. Empty while the fix has no version."
+        ),
+    )
+
+
 class HealthFixPage(Page[HealthFixOut]):
     pass
 
@@ -216,7 +237,9 @@ class HealthFixCheckOut(WireModel):
 
     check: HealthFixCheckName
     outcome: HealthFixCheckOutcome
-    reasons: list[str] = Field(default_factory=list)
+    reasons: list[str] = Field(
+        default_factory=list, description="Why, as plain sentences to show to the seller."
+    )
 
 
 class HealthFixEventOut(WireModel):

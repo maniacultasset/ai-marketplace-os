@@ -171,6 +171,11 @@ as `"@mkos/schemas": "npm:@maniacultasset/schemas@<version>"`) share one version
   - **Behaviour.** One query per page (`DISTINCT ON` over `health_scans`, the snapshot scans keyed through `listing_snapshots`), none while the switch is off.
   - **FE notice.** Read a null `latest_health` as "not scanned" (or no score); sort and filter by score or band on the client. Show `score` as the text given.
   - **AI notice.** None.
+- The words and text of a fix, and blocked drafts in a bulk run. **Additive** under the open 3.0.0 heading: two optional response fields and two new models, no new operation, no version bump, error code, enum member of an existing type or migration.
+  - **Contract (API).** `GET /listing-health/fixes/{fix_id}` answers `HealthFixDetailOut`: `HealthFixOut` plus `changes [{path, before | null, after | null}]` (`HealthFixChangeOut`, default empty). The fix list and the 202 keep `HealthFixOut`. `BatchItemsOut.drafted_blocked` (integer, default 0) on `GET /batches/{batch_id}`, beside `needs_attention`.
+  - **Behaviour.** `changes` is read from the fix's two stored versions, so it stays readable after the listing moves on; it is empty while the fix has no version. A list has one item per line; null means the field was empty. The `reasons` of a fix's safety checks (`GET /listing-health/fixes/{fix_id}/history` and `GET /listing-health/listings/{listing_id}/fix-history`) are now plain sentences with check names, issue recommendations and field labels instead of check ids, issue keys and paths. `drafted_blocked` is how many `drafted` rows have a listing that is blocked at the time of the read (archived ones left out); `drafted`, `needs_attention` and `outcome` keep their meaning.
+  - **FE notice.** Show `reasons` as they are; never match on their text. `counts.drafted - drafted_blocked` drafts are not blocked.
+  - **AI notice.** None: `ProposeFixRequest.failed_rounds` still carries the stored reasons unchanged.
 
 ## 2.1.0 (unreleased)
 

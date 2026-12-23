@@ -241,7 +241,9 @@ class BatchItemsOut(WireModel):
     `counts` holds every row state: `queued` (not sent yet, or waiting for its retry), `drafting`,
     `drafted`, `failed` and `skipped` (an archived style, a listing that needs no draft, and so
     on: the driver's `skipped` says why). `needs_attention` is the failed rows, the ones
-    `failed_items_url` lists. `outcome` is the run's status, read from its rows (the driver job
+    `failed_items_url` lists. `drafted_blocked` is how many of the `drafted` rows have a listing
+    that is blocked right now, so a person must act on it before it can be approved; `drafted`
+    still counts them. `outcome` is the run's status, read from its rows (the driver job
     tracks sending only): `running`, `stopped` (rows the daily budget or the AI pause left
     unsent, in `counts.queued`; retry sends them), `succeeded`, `partial` (some rows failed) or
     `failed` (every row failed). `cost_usd` is the AI cost of every try of every row (from
@@ -249,6 +251,7 @@ class BatchItemsOut(WireModel):
 
     counts: dict[str, int]
     needs_attention: Annotated[int, Field(ge=0)]
+    drafted_blocked: Annotated[int, Field(ge=0)] = 0
     outcome: BatchOutcome
     cost_usd: Usd
     cost_usd_per_drafted: Usd | None = None

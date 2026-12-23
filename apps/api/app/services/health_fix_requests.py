@@ -93,7 +93,13 @@ from app.services.generation import ItemAccepted, enqueue_generate, take_slot
 from app.services.listing_health import report_fields as rf
 from app.services.listing_health.fix_apply import content_digest
 from app.services.listing_health.fix_routes import backed_keys, plan_fix, unbacked_claims
-from app.services.listing_health.fixes import deliver_asks, fix_view, list_fixes, reconcile
+from app.services.listing_health.fixes import (
+    deliver_asks,
+    fix_changes,
+    fix_view,
+    list_fixes,
+    reconcile,
+)
 from app.services.listing_health.scans import live_is_base
 from app.workers.payloads import HealthFixPayload, dump
 
@@ -663,11 +669,13 @@ async def accept_fixes(
 
 
 async def get_fix(principal: Principal, fix_id: uuid.UUID) -> dict[str, Any]:
+    """One fix with the old and new text of its changed fields (`fixes.fix_changes`)."""
     async with tenant_uow(principal.tenant_id, user_id=principal.user_id) as uow:
         fix = await uow.optimization_versions.get(fix_id)
         if fix is None:
             raise NotFoundError("fix_id")
-        return await fix_view(uow, fix)
+        view = await fix_view(uow, fix)
+        return {**view, "changes": await fix_changes(uow, fix, view["changed_paths"])}
 
 
 async def page_fixes(
@@ -684,7 +692,10 @@ async def page_fixes(
 
 def _event_view(event: Any) -> dict[str, Any]:
     """One `fix_events` row as `HealthFixEventOut` reads it (the round's checks from its
-    `FixValidation`; its changes and report stay out of the read)."""
+    `FixValidation`, their reasons in the seller's words, `fix_reasons`; its changes and report
+    stay out of the read)."""
+    from app.services.listing_health.fix_reasons import seller_reasons
+
     checks = (event.validation or {}).get("checks") if event.kind == "validation" else None
     return {
         "id": event.id,
@@ -702,7 +713,7 @@ def _event_view(event: Any) -> dict[str, Any]:
         "target_fields": list(event.target_fields or ()),
         "version_id": event.version_id,
         "passed": event.passed,
-        "checks": list(checks or ()),
+        "checks": seller_reasons(checks or (), event.report),
         "changed_paths": list(event.changed_paths or ()),
         "reason_code": event.reason_code,
         "note": event.note,

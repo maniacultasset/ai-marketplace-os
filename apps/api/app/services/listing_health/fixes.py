@@ -47,6 +47,7 @@ log = get_logger(__name__)
 
 __all__ = [
     "deliver_asks",
+    "fix_changes",
     "fix_view",
     "fix_views",
     "list_fixes",
@@ -348,6 +349,51 @@ async def fix_views(uow: TenantUnitOfWork, fixes: Sequence[Any]) -> list[dict[st
 async def fix_view(uow: TenantUnitOfWork, fix: Any) -> dict[str, Any]:
     """One fix (`fix_views`)."""
     return (await fix_views(uow, [fix]))[0]
+
+
+# above a full description (5,000 characters) and ten full bullets (1,000 each), so neither is cut
+MAX_CHANGE_TEXT: Final = 12_000
+
+
+def _value_text(value: object) -> str | None:
+    """A listing value as text: a list one item per line, nothing there as None."""
+    if value is None:
+        return None
+    if isinstance(value, bool):
+        return "Yes" if value else "No"
+    text = "\n".join(str(v) for v in value) if isinstance(value, list | tuple) else str(value)
+    if len(text) > MAX_CHANGE_TEXT:
+        text = text[: MAX_CHANGE_TEXT - 1] + "…"
+    return text or None
+
+
+async def fix_changes(
+    uow: TenantUnitOfWork, fix: Any, paths: Sequence[str]
+) -> list[dict[str, Any]]:
+    """The old and new text of each changed field, from the fix's two stored versions, whatever
+    the listing's current version is. Empty before the fix has a version, and when either version
+    cannot be read: a missing side must not read as an empty field."""
+    from app.services.generation_context import previous_listing
+    from app.services.listing_health.fix_trust import value_at
+
+    if fix.after_version_id is None or not paths:
+        return []
+    listing = await uow.listings.get(fix.listing_id)
+    if listing is None:
+        return []
+    versions = await uow.listing_versions.get_many([fix.before_version_id, fix.after_version_id])
+    if any(v.listing_id != listing.id for v in versions.values()):
+        return []
+    before = previous_listing(listing, versions.get(fix.before_version_id))
+    after = previous_listing(listing, versions.get(fix.after_version_id))
+    if before is None or after is None:
+        return []
+    out: list[dict[str, Any]] = []
+    for path in paths[:MAX_EDIT_PATHS]:
+        old, new = _value_text(value_at(before, path)), _value_text(value_at(after, path))
+        if old is not None or new is not None:
+            out.append({"path": path, "before": old, "after": new})
+    return out
 
 
 async def list_fixes(

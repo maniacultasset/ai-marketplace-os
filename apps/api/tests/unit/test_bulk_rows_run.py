@@ -649,6 +649,26 @@ async def test_retry_failed_while_a_run_is_live_is_429(retry: RowWorld) -> None:
     assert retry.s.rows[row.id].state == "failed"
 
 
+async def test_retry_failed_with_no_allowance_left_keeps_the_failed_rows(
+    retry: RowWorld, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from app.services.budget import BudgetExceededError
+
+    retry.expanded = products(1)
+    await run(retry)
+    [row] = retry.rows()
+    await end(retry, row.job_run_id, "failed", "GENERATION_FAILED")  # type: ignore[arg-type]
+    await _with_driver(retry)
+
+    async def none_left(*_a: Any) -> tuple[int, str]:
+        return 0, "budget"
+
+    monkeypatch.setattr("app.services.bulk_draft.budget.chunk_allowance", none_left)
+    with pytest.raises(BudgetExceededError):
+        await resume.accept_retry_failed(OPERATOR, "k", "/p", BATCH, b"")
+    assert retry.s.rows[row.id].state == "failed"
+
+
 # ---- the reaper's retry sweep ----
 
 

@@ -143,7 +143,7 @@ def harness(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
 
     async def rescore(*_a: Any) -> Any:
         return types.SimpleNamespace(
-            report=object(),
+            report=types.SimpleNamespace(model_dump=lambda **_k: state.get("report", {})),
             cost=Decimal("0.02"),
             target=types.SimpleNamespace(scan_id=uuid.uuid4()),
             digest=b"d" * 32,
@@ -151,7 +151,8 @@ def harness(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
 
     def rescore_check(*_a: Any) -> Any:
         outcome = pick("rescore")
-        return fc.passed("rescore") if outcome == "passed" else fc.failed("rescore", ["t: no"])
+        why = state.get("rescore_why", "t: no")
+        return fc.passed("rescore") if outcome == "passed" else fc.failed("rescore", [why])
 
     async def record(ctx: Any, loaded: Any, fix_id: Any, rnd: Any, number: int) -> None:
         state["recorded"].append((number, rnd))
@@ -201,7 +202,25 @@ async def test_three_failed_rounds_drop_the_fix_with_why(harness: dict[str, Any]
     assert all(not r.validation.passed for _n, r in harness["recorded"])
     assert failed.persist is None and failed.report.error_code == ErrorCode.GENERATION_FAILED
     [message] = [e.message for e in failed.report.errors]
-    assert message == "Kuinn couldn't fix this safely: content.title: Too long."
+    assert message == "Kuinn couldn't fix this safely: Title: Too long."
+
+
+@pytest.mark.parametrize("same", [False, True])  # the last round, or the round a repeat names
+async def test_the_dropped_fix_says_why_in_the_seller_s_words(
+    harness: dict[str, Any], same: bool
+) -> None:
+    """The job's message is worded with the round's own report; the round and the engine's
+    `failed_rounds` keep the stored reason."""
+    key = "t03:title_missing_fit"
+    why = f"{key}: the fix did not resolve or improve the issue."
+    harness.update(rescore=["failed"], rescore_why=why, same=same)
+    harness["report"] = {"issues": [{"issue_key": key, "recommendation": "Add the fit"}]}
+    with pytest.raises(JobFailed) as caught:
+        await job.run_health_fix(_ctx())
+    [message] = [e.message for e in caught.value.report.errors]
+    assert message == "Kuinn couldn't fix this safely: The fix did not solve this: Add the fit."
+    assert fc.failure_reasons(harness["recorded"][0][1].validation) == [why]
+    assert fc.failure_reasons(harness["failed_rounds"][1][0]) == [why]
 
 
 async def test_each_retry_carries_the_verdicts_of_the_rounds_before_it(
@@ -264,7 +283,7 @@ async def test_a_repeated_proposal_ends_the_rounds_without_its_checks(
     assert (first_n, second_n) == (1, 2)
     assert second.repeated and second.validation.checks[0].reasons == [job.REPEATED]
     [message] = [e.message for e in caught.value.report.errors]
-    assert message == "Kuinn couldn't fix this safely: content.title: Too long."
+    assert message == "Kuinn couldn't fix this safely: Title: Too long."
     assert caught.value.report.error_code == ErrorCode.GENERATION_FAILED
 
 
@@ -663,7 +682,10 @@ async def test_a_failed_marketplace_check_is_a_failed_round(harness: dict[str, A
     assert harness["proposals"] == 3 and len(harness["recorded"]) == 3
     checks = harness["recorded"][0][1].validation.checks
     assert [c.outcome for c in checks] == ["passed", "failed", "not_run", "not_run"]
-    assert caught.value.report.errors[0].message.endswith("product_type: Unknown.")
+    assert checks[1].reasons == ["product_type: Unknown."]  # stored as it came
+    assert caught.value.report.errors[0].message == (
+        "Kuinn couldn't fix this safely: The new text did not pass the marketplace check."
+    )
 
 
 async def test_the_marketplace_check_compares_with_the_fixs_base(harness: dict[str, Any]) -> None:
