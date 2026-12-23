@@ -391,6 +391,7 @@ async def test_previous_for_sku_scopes_both_tables_and_needs_a_snapshot() -> Non
         created_at=T0,
         checks_version=3,
         engine_version="health-1.0",
+        category_pack_version=2,
         snapshot_id=uuid.uuid4(),
     )
     session = _Session([before], [])
@@ -411,6 +412,7 @@ async def test_previous_for_sku_scopes_both_tables_and_needs_a_snapshot() -> Non
     # the same rubric only: a pin move is never a drop
     assert "health_scans.checks_version = 3" in sql
     assert "health_scans.engine_version = 'health-1.0'" in sql
+    assert "health_scans.category_pack_version IS NOT DISTINCT FROM 2" in sql
 
 
 async def test_monitor_scans_since_maps_baseline() -> None:
@@ -430,6 +432,8 @@ async def test_monitor_scans_since_maps_baseline() -> None:
     assert "LIMIT 5" in sql
     assert "health_scans_1.checks_version = health_scans.checks_version" in sql
     assert "health_scans_1.engine_version = health_scans.engine_version" in sql
+    same_pack = "category_pack_version IS NOT DISTINCT FROM health_scans.category_pack_version"
+    assert f"health_scans_1.{same_pack}" in sql
 
 
 # ---- T9: issue reads ----
