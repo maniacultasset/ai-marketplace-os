@@ -8,6 +8,7 @@ and the real schema, as app_rw.
   first scan by hand is a new one, so the draft gets its keyword set.
 - Whatever goes wrong, the draft is the one the gate-less job saves, and paid runs stay recorded,
   the pipeline's own too when the worker stops during the score.
+- A score that counted on photo facts the save did not write is not stored.
 - A replayed terminal write, a discarded version and the jobs that are not whole generations
   store no scan.
 - A bulk run near the brand's cap drafts every row and drops scores.
@@ -38,11 +39,12 @@ from .generation_support import GenWorld, gen_world, make_generating
 from .health_support import assert_scan_builds_again, demo_defs
 from .imports_support import imports_db
 from .jobs_support import JobWorld
+from .photo_support import PhotoWorld, generate, photo_world
 from .review_support import Made, edited, generated, new_product, run_job
 from .test_bulk_rows_driver import generations, rows, run, run_until_idle, start
 from .test_health_draft_scan_db import _no_barcode_product
 
-__all__ = ["demo_defs", "gen_world", "imports_db"]
+__all__ = ["demo_defs", "gen_world", "imports_db", "photo_world"]
 pytestmark = pytest.mark.allow_hosts(LOCAL_HOSTS)
 URL = "/api/v1/listing-health/scans"
 OWNER = "owner@acme.test"
@@ -500,6 +502,58 @@ async def test_a_stopped_worker_whose_runs_cannot_be_stored_still_requeues_the_d
         with pytest.raises(asyncio.CancelledError):
             await run_job(accepted.job_id)
     assert _job(gen_world, accepted.job_id)[0] == "queued"
+
+
+# ---- the photo facts it counted on ----
+
+
+@pytest.mark.parametrize("newer", [None, "the same", "nothing"])
+async def test_a_photo_draft_keeps_its_scan_only_when_it_holds_for_what_was_saved(
+    photo_world: PhotoWorld,
+    monkeypatch: pytest.MonkeyPatch,
+    demo_defs: str,
+    engine: list[Any],
+    newer: str | None,
+) -> None:
+    """`newer`: what the product's Flipkart run read from the same photos and saved during the
+    score. This draft's own photo values are then never written."""
+    from app.workers import generation
+    from mkos_pipeline import run_listing_pipeline as pipeline
+
+    pw, world = photo_world, photo_world.world
+    _mode(monkeypatch, "score")
+    pw.conn.execute(
+        "UPDATE products SET attributes = attributes - 'color' WHERE id = %s", [pw.product_id]
+    )
+    score = health_seam.call_evaluate_listing
+
+    async def reads(gctx: Any, deps: Any) -> Any:
+        result = await pipeline(gctx, deps)
+        if gctx.marketplace.value == "flipkart" and newer == "nothing":
+            return result.model_copy(update={"photo_observations": []})
+        return result
+
+    async def meanwhile(request: Any, credentials: Any) -> Any:
+        if newer is not None:
+            await generate(pw, "photo_ok", marketplace="flipkart")
+        return await score(request, credentials)
+
+    monkeypatch.setattr(generation, "run_listing_pipeline", reads)
+    monkeypatch.setattr(health_seam, "call_evaluate_listing", meanwhile)
+    accepted = await generate(pw, "photo_ok")
+
+    status, _reserved, result = _job(world, accepted.job_id)
+    assert status == "succeeded" and result["listing_version_id"]
+    assert (result["photo_read"]["written"] > 0) is (newer is None)
+    assert ("color" in pw.attributes()) is (newer != "nothing")
+    assert len(engine) == 1 and len(_runs(world, accepted.job_id)) == 2
+    scans = _scans(world, accepted.listing_id)
+    if newer == "nothing":
+        assert scans == [] and result["health_gate"]["cause"] == "stale"
+    else:
+        assert result["health_gate"]["cause"] is None
+        [scan] = scans
+        await assert_scan_builds_again(world.tenant("acme"), scan[0])
 
 
 # ---- once, and only for a saved whole draft ----

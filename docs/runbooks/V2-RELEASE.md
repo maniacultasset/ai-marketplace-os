@@ -630,7 +630,7 @@ Per switch, on the worker:
 | `CATALOG_IMPORT_ENABLED` | `jsonPayload.message="catalog_import.stopped"`, `jsonPayload.message="catalog_import.report_slow"` |
 | `MONITORING_ENABLED` | `jsonPayload.message="monitor.pass_done"` (one a day per account), `jsonPayload.message="monitor.score_drop_failed"` |
 | `LISTING_HEALTH_FIXES_ENABLED` | `jsonPayload.message="health_fix.failed"`, `jsonPayload.message="health_fix.propose_fix_missing"` |
-| `CREATION_GATE_MODE` | `jsonPayload.message="creation_gate.finished"` (one a draft: `cause` is null when it was scored, else why not; `seconds` and `cost_usd`), `jsonPayload.message="creation_gate.not_stored"` (a scan or paid runs the database refused), `jsonPayload.message="generation.runs_not_stored"` (a worker stopped during a score and the draft's paid runs were not recorded) |
+| `CREATION_GATE_MODE` | `jsonPayload.message="creation_gate.finished"` (one a draft: `cause` is null when it was scored, else why not; `seconds` and `cost_usd`), `jsonPayload.message="creation_gate.not_stored"` (a scan or paid runs the database refused), `jsonPayload.message="creation_gate.stale"` (the score counted on photo facts the save did not write, so it was left out), `jsonPayload.message="generation.runs_not_stored"` (a worker stopped during a score and the draft's paid runs were not recorded) |
 | `KEYWORDS_ENABLED` | `jsonPayload.message="health_scan.keywords_dropped"`, `jsonPayload.message="keyword_set.skipped"` |
 | `AMAZON_PUBLISH_ENABLED` (a stop) | `jsonPayload.message="marketplace.write_refused"` |
 | Any Amazon read | `jsonPayload.message="marketplace.call" AND jsonPayload.status=429` (throttled) |

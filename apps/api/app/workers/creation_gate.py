@@ -31,8 +31,11 @@ and its `cause`, and the job saves the draft it already had.
 - **Store** (`with_scan`): the scan is written in the job's terminal transaction, after the
   version, in a savepoint, so a failed write never loses the draft. Its id is derived from the
   job's and `health_scans` holds one row per job, so a repeated job stores no second scan. It
-  writes no Inbox row, no keyword set and no score-drop alert. A report without enough data for
-  a score is not stored: it would be reused for a day in place of a real scan.
+  writes no Inbox row, no keyword set and no score-drop alert. A score that counted on photo facts
+  is stored only when a scan of the saved version would send the same request (`stale` otherwise):
+  the save writes none of them after a newer photo read, and skips one the seller changed. A
+  report without enough data for a score is not stored: it would be reused for a day in place of a
+  real scan.
 """
 
 from __future__ import annotations
@@ -73,7 +76,11 @@ from app.services.listing_health import report_fields as rf
 from app.services.listing_health.adopt import is_adopted
 from app.services.listing_health.findings import FindingSet
 from app.services.listing_health.fix_trust import check_fix
-from app.services.listing_health.inputs import evaluate_request, unsaved_draft_inputs
+from app.services.listing_health.inputs import (
+    draft_scan_inputs,
+    evaluate_request,
+    unsaved_draft_inputs,
+)
 from app.services.listing_health.store import ScanTarget, input_digest, store_report
 from app.services.listing_health.trust import check_report, stamp_health_record
 from app.services.photo_facts import PhotoDecision, family_with_photo_writes
@@ -119,6 +126,7 @@ Cause = Literal[
     "no_time",
     "not_enough_data",
     "raised",
+    "stale",
     "timeout",
     "untrusted",
 ]
@@ -151,6 +159,7 @@ class GateScan:
     found: FindingSet
     pack_version: int | None
     checks: tuple[CheckDef, ...]
+    photo_facts: bool  # it counted on photo facts that only the save writes
 
 
 @dataclass(frozen=True, slots=True)
@@ -417,6 +426,7 @@ async def _score(
         found=prepared.found,
         pack_version=prepared.request.listing.category_pack_version,
         checks=tuple(prepared.request.checks),
+        photo_facts=draft.photo is not None and bool(draft.photo.writes),
     )
 
 
@@ -567,20 +577,22 @@ def with_scan(persist: Persist, gate: GateResult | None, result: dict[str, Any])
     async def persisted(uow: TenantUnitOfWork) -> None:
         await persist(uow)
         if gate.unsaved:
-            await _guarded(uow, "runs", _insert(uow, gate.unsaved, gate.run_reason))
+            await _guarded(uow, "runs", _insert(uow, gate.unsaved, gate.run_reason), None)
         if gate.scan is None:
             return
-        cause: Cause | None = None
-        if result.get("listing_version_id") is None:
-            cause = "discarded"
-        elif not await _guarded(uow, "scan", _store(uow, gate.scan)):
-            cause = "error"
+        cause: Cause | None = "discarded"
+        if result.get("listing_version_id") is not None:
+            cause = await _guarded(uow, "scan", _store(uow, gate.scan), "error")
         result[RESULT_KEY] = {**gate.summary, "cause": cause}
 
     return persisted
 
 
-async def _store(uow: TenantUnitOfWork, scan: GateScan) -> None:
+async def _store(uow: TenantUnitOfWork, scan: GateScan) -> Cause | None:
+    """None, or why the scan is not stored."""
+    if scan.photo_facts and not await _holds(uow, scan):
+        log.info("creation_gate.stale", job_run_id=str(scan.target.job_id))
+        return "stale"
     await store_report(
         uow,
         scan.target,
@@ -591,14 +603,31 @@ async def _store(uow: TenantUnitOfWork, scan: GateScan) -> None:
         mirror=None,
         category_pack_version=scan.pack_version,
     )
+    return None
 
 
-async def _guarded(uow: TenantUnitOfWork, what: str, write: Awaitable[None]) -> bool:
-    """`write` in a savepoint; False, with nothing of it written, when it failed."""
+async def _holds(uow: TenantUnitOfWork, scan: GateScan) -> bool:
+    """Whether a scan of the version just saved would send the request this one was scored on."""
+    listing_id, version_id = scan.target.listing_id, scan.target.listing_version_id
+    if listing_id is None or version_id is None:
+        return False
+    inputs = await draft_scan_inputs(uow, listing_id, version_id)
+    if inputs is None or inputs.defs is None:
+        return False
+    request = evaluate_request(
+        inputs,
+        request_id=str(scan.target.job_id),  # not part of the digest
+        tenant_id=uow.listings.tenant_id,
+        as_of=datetime.now(UTC),
+    )
+    return input_digest(request) == scan.digest
+
+
+async def _guarded[T](uow: TenantUnitOfWork, what: str, write: Awaitable[T], failed: T) -> T:
+    """`write`'s answer, in a savepoint; `failed`, with nothing of it written, when it raised."""
     try:
         async with uow.session.begin_nested():
-            await write
+            return await write
     except Exception as error:
         log.error("creation_gate.not_stored", what=what, error=type(error).__name__)
-        return False
-    return True
+        return failed
