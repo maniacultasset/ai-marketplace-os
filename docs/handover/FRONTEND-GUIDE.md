@@ -943,9 +943,9 @@ Show each one only while its capability is `true` (section 14). Every endpoint's
 | Products, Health column (`/products`) | The newest scan's score, band and confidence | `latest_health` on each item of `GET /listings`. Null means no score to show: say "Not scanned" or "Not enough data", never 0 |
 | Listing health (`/listings/{id}/health`) | Scan one listing or up to 200 | `POST /listing-health/scans` `{targets}` (key), 202, then poll `GET /listing-health/scans/{scan_id}` |
 | Listing health | Scan history | `GET /listing-health/scans?listing_id=...` |
-| Listing health | Fix one scan's issues | `POST /listing-health/scans/{scan_id}/fix` `{issue_keys?}` (key), 202, then poll `GET /listing-health/fixes/{fix_id}`. The new version waits for a person's approval; nothing is published by a fix |
+| Listing health | Fix one scan's issues | `POST /listing-health/scans/{scan_id}/fix` `{issue_keys?}` (key), 202, then poll `GET /listing-health/fixes/{fix_id}`. The new version waits for a person's approval; nothing is published by a fix. 409 `STALE_VERSION`: the listing, its facts, the rules or the engine changed since the scan, so run a new scan and fix that one; sending the same scan again is refused again |
 | Listing health | Fix history | `GET /listing-health/listings/{listing_id}/fix-history` |
-| Bulk review (`/listings/bulk`) | Fix many scans, up to 200 | `POST /listing-health/fixes` `{items}` (key) |
+| Bulk review (`/listings/bulk`) | Fix many scans, up to 200 | `POST /listing-health/fixes` `{items}` (key). One answer per item: `error_code` `STALE_VERSION` means scan that listing again |
 | Marketplace listings (`/marketplace-listings`) | Read the account's Amazon listings | `POST /listing-health/catalog-imports` `{marketplace_account_id}` (key), 202, then poll the job |
 | Marketplace listings | The list | `GET /listing-health/snapshots` |
 | Marketplace listings | Bring into Kuinn | `POST /listing-health/snapshots/{snapshot_id}/adopt` (key): 201, or 200 when the SKU is already a Kuinn listing |
@@ -955,7 +955,7 @@ Show each one only while its capability is `true` (section 14). Every endpoint's
 | Add products (`/add`) | "My category isn't here" | `POST /catalog/category-requests` `{words, product_id?}` (key), 201 |
 | AI spend (`/ai-spend`) | Today against the caps, and per day | `GET /analytics/ai-spend?from=&to=`: default the last 7 days, at most 31, starting fewer than 90 days back |
 | Keywords (`/listings/{id}/keywords`) | Read, then add to the search terms | `GET /keywords/listings/{listing_id}`, `POST /keywords/listings/{listing_id}/apply` (key) |
-| Competitors (`/listings/{id}/competitors`) | Read, then refresh from Amazon | `GET /competitors/listings/{listing_id}`, `POST /competitors/listings/{listing_id}/refresh` (key), 202. At most one every 6 hours: a 429 carries `Retry-After` |
+| Competitors (`/listings/{id}/competitors`) | Read, then refresh from Amazon | `GET /competitors/listings/{listing_id}`, `POST /competitors/listings/{listing_id}/refresh` (key), 202. One live refresh per listing (asking again returns it) and 3 per brand; the next one 6 hours after a success or 15 minutes after a failure. A 429 carries `Retry-After` |
 | Profit check (`/listings/{id}/profit`) | Fees, payout and profit for a price | `POST /profit/calculate`. Money is integer paise and rates are basis points. With `fee_source` `none` every amount that needs a fee is null: show "fees not set", never 0 |
 | Fee tables (`/settings/fees`) | The brand's fee tables | `GET /profit/fee-tables`. Saving is not built: `PATCH /profit/fee-tables/{fee_table_id}` answers 501 whatever the switch |
 

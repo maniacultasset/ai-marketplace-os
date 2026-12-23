@@ -1,5 +1,5 @@
 """v2-3 T19 (AC7; D8, D10, D25, CD5): asking for scans, as app_rw. Targets resolve tenant-scoped
-(a listing to its latest snapshot, else its current version); a live scan is returned, not queued
+(a listing to its latest snapshot while that is what a fix starts from, else its current version); a live scan is returned, not queued
 again; a listing and its own snapshot in one request share one job; a foreign id is 404 with
 nothing written; more than 200 targets is 422 before any read; the tenant's scan spend at its cap
 and a live backlog past 200 are 429 with no job; no scan row is ever written at request time;
@@ -17,6 +17,7 @@ import pytest
 from app.core.errors import InputError, NotFoundError
 from app.repositories.uow import tenant_uow
 from app.services.budget import BudgetExceededError
+from app.services.listing_health.fixes import on_rejected
 from app.services.listing_health.scans import ScanTargetIn, request_scans
 from mkos_schemas.codes import ErrorCode
 
@@ -89,6 +90,48 @@ async def test_listing_with_a_snapshot_scans_the_snapshot(jobs_db: JobWorld) -> 
                                 fetched_at="2026-12-05T00:00:00Z")  # fmt: skip
     (got,) = await _ask(tenant, ScanTargetIn(listing_id=listing))
     assert got["snapshot_id"] == str(newest) and got["reason"] == "manual"
+
+
+async def test_a_draft_that_is_not_what_is_live_is_scanned_itself(jobs_db: JobWorld) -> None:
+    """Edited after publishing, or never accepted: the live copy is not what a fix would change."""
+    tenant, account = _world(jobs_db)
+    listing = f.listing(jobs_db.conn, tenant, marketplace_account_id=account)
+    f.listing_snapshot(jobs_db.conn, tenant, account, listing_id=listing)
+    draft = f.version(jobs_db.conn, tenant, listing, generated_by_user_id=jobs_db.owner("acme"))
+    jobs_db.conn.execute(
+        "UPDATE listings SET current_version_id = %s WHERE id = %s", [draft, listing]
+    )
+    (got,) = await _ask(tenant, ScanTargetIn(listing_id=listing))
+    assert (got["listing_version_id"], got["snapshot_id"]) == (str(draft), None)
+
+
+@pytest.mark.parametrize("base", ["live", "edit"])
+async def test_a_rejected_fix_goes_back_to_live_only_when_built_on_it(
+    jobs_db: JobWorld, base: str
+) -> None:
+    """Published v1, edited to v2, a fix of v2 rejected: a scan of the live copy would lead to a
+    fix without the seller's edit, so the current version is scanned."""
+    conn, owner = jobs_db.conn, jobs_db.owner("acme")
+    tenant, account = _world(jobs_db)
+    listing = f.listing(conn, tenant, marketplace_account_id=account)
+    snapshot = f.listing_snapshot(conn, tenant, account, listing_id=listing)
+    live, edit, fixed = (
+        f.version(conn, tenant, listing, generated_by_user_id=owner) for _ in range(3)
+    )
+    before = live if base == "live" else edit
+    scan = f.health_scan(conn, tenant, listing_id=listing, listing_version_id=before)
+    async with tenant_uow(tenant) as uow:
+        fixes = uow.optimization_versions
+        fix = await fixes.add_proposed(listing, before, bytes(32), scan)
+        assert await fixes.set_after(fix, fixed, bytes([8]) * 32, None)
+        assert await on_rejected(uow, listing, fixed)
+    conn.execute(
+        "UPDATE listings SET current_version_id = %s, published_version_id = %s WHERE id = %s",
+        [fixed, live, listing],
+    )
+    (got,) = await _ask(tenant, ScanTargetIn(listing_id=listing))
+    want = (None, str(snapshot)) if base == "live" else (str(fixed), None)
+    assert (got["listing_version_id"], got["snapshot_id"]) == want
 
 
 async def test_live_scan_is_returned_not_queued_again(jobs_db: JobWorld) -> None:

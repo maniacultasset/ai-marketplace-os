@@ -558,8 +558,9 @@ checks it.
   `llm_provider_refused`, `scan_budget` (W4-M03), `monitor_pass_missed` (W4-M04) and
   `email_failed` (a sign-up mail that was not sent). Each logs
   `alert.<kind>` and goes to Sentry. All but `job_error_rate` are in the Sentry rule
-  `kuinn: ops alert repeats` (after the next `deploy.sh prod sentry-alerts`) and also post to Slack when the `ALERT_SLACK_WEBHOOK` secret has a value; the repo
-  cannot show whether it has one.
+  `kuinn: ops alert repeats` (applied with `deploy.sh prod sentry-alerts`, run again after a change
+  to `sentry_rules.py`), and they also post to Slack when the `ALERT_SLACK_WEBHOOK` secret has a
+  value.
 - **The 5-minute check** (`check_alerts`, `apps/api/app/workers/periodic.py`): the job error rate
   per kind (20 or more finished jobs in 15 min and 25 % or more failed; `health_scan` and
   `monitor_pass` count like any kind), the drafting spend per brand and the total spend at 80 %
@@ -773,7 +774,10 @@ since 23 Dec (Q4).
 **Not in R-W4.**
 
 - The PTD rows (W3C-31): they wait on the platform-admin email (the owner's). The V1 PTD job
-  (`deploy.sh prod templates refresh`, `docs/runbooks/PTD-REFRESH.md`) is unchanged.
+  (`deploy.sh prod templates refresh`, `docs/runbooks/PTD-REFRESH.md`) is unchanged. When a
+  bottomwear definition is stored, move that category's Amazon cell up from `unknown` in
+  `docs/v2/launch-matrix.json` and `apps/api/app/core/data/support_levels.json` in the same change:
+  the web says "Draft and score only on Amazon" while it reads `unsupported`.
 - The W3C-39 prod job. The staff CLI `python -m app.cli categories requests` is built and
   read-only; no `deploy.sh` prod job runs it yet.
 - `fee_estimates` (Q42), the fee-table update (PROFIT-B5), and the Amazon fee estimate (PROFIT-B9).
