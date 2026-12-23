@@ -42,6 +42,10 @@ Its thresholds (`SCAN_THRESHOLDS`): the second draft meets the drafting threshol
 drafted rows per minute are at least `ROWS_PER_MIN_RATIO_MIN` of the baseline's, every scan
 finished and none failed, and at least one scan was still live when the second draft started
 (else the run proves nothing and fails as inconclusive).
+
+`--rows N` runs a smaller import (the thresholds follow it; not with `--scan-listings`).
+`--creation-gate score` (the wrapper starts the worker in that mode and loads the checks) then
+reads the scan list once: every drafted row must have its creation scan (`counts.creation_scans`).
 """
 
 from __future__ import annotations
@@ -167,14 +171,20 @@ def plan_polls(phase: str) -> PollPlan:
     raise ValueError(f"unknown phase {phase!r}")
 
 
-def draft_failures(c: dict[str, Any], label: str = "") -> list[str]:
+def thresholds(rows: int = PRODUCTS) -> dict[str, int]:
+    """AC14 for an import of `rows` rows."""
+    sized = ("import_rows", "drafts", "drafts_succeeded_min", "rows_drafted_min")
+    return {**THRESHOLDS, **dict.fromkeys(sized, rows)}
+
+
+def draft_failures(c: dict[str, Any], label: str = "", rows_sent: int = PRODUCTS) -> list[str]:
     """The drafting thresholds one import and draft miss (`label` names the second draft)."""
-    t = THRESHOLDS
+    t = thresholds(rows_sent)
     out: list[str] = []
     if c["import_imported"] != t["import_rows"] or c["import_failed"] > t["import_failed_rows_max"]:
         out.append(f"{label}import: not every row imported")
     if c["drafts_succeeded"] < t["drafts_succeeded_min"]:
-        out.append(f"{label}draft: fewer than 200 drafts succeeded")
+        out.append(f"{label}draft: fewer than {rows_sent} drafts succeeded")
     if c["dead_letters"] > t["dead_letters_max"]:
         out.append(f"{label}jobs: dead letters")
     start = c["bharat_generation_start_s"]
@@ -231,7 +241,11 @@ def failures(report: dict[str, Any]) -> list[str]:
     M4-01 ones."""
     c = report["counts"]
     t = THRESHOLDS
-    out = draft_failures(c)
+    rows_sent = report.get("thresholds", t)["import_rows"]
+    out = draft_failures(c, rows_sent=rows_sent)
+    scored = c.get("creation_scans")
+    if scored is not None and scored < rows_sent:
+        out.append(f"creation gate: {scored} of {rows_sent} drafts have their scan")
     if c["server_errors"] > t["server_errors_max"]:
         out.append("http: 5xx answers")
     if c["rate_limited"] > t["rate_limited_max"]:
@@ -245,7 +259,9 @@ def failures(report: dict[str, Any]) -> list[str]:
     return out
 
 
-async def import_phase(api: Api, operator: str, run: str, phase: str = "import") -> dict[str, Any]:
+async def import_phase(
+    api: Api, operator: str, run: str, phase: str = "import", rows: int = PRODUCTS
+) -> dict[str, Any]:
     t0 = time.monotonic()
     accepted = await api.expect(
         202,
@@ -255,7 +271,7 @@ async def import_phase(api: Api, operator: str, run: str, phase: str = "import")
         "/products/bulk",
         token=operator,
         key=f"load-bulk-import-{run}",
-        files={"file": (f"load-{run}.xlsx", make_xlsx(PRODUCTS, run), XLSX_TYPE)},
+        files={"file": (f"load-{run}.xlsx", make_xlsx(rows, run), XLSX_TYPE)},
     )
     job = await api.wait_job("acme", phase, operator, accepted["job_id"], IMPORT_DEADLINE_S)
     report = await api.expect(
@@ -479,17 +495,28 @@ async def scan_vs_draft(api: Api, operator: str, run: str, n: int) -> dict[str, 
     }
 
 
-async def run_load(base: str, run: str, scan_listings: int = 0) -> dict[str, Any]:
+async def creation_scans(api: Api, operator: str) -> int:
+    """How many of the newest scans (one page) the creation gate stored."""
+    page = await api.expect(
+        200, "acme", "scan", "GET", f"/listing-health/scans?limit={SCAN_LIST_LIMIT}", token=operator
+    )
+    return sum(x["reason"] == "creation_gate" and x["status"] == "succeeded" for x in page["data"])
+
+
+async def run_load(
+    base: str, run: str, scan_listings: int = 0, rows: int = PRODUCTS, gate: bool = False
+) -> dict[str, Any]:
     meter = Meter()
     async with httpx.AsyncClient(timeout=httpx.Timeout(60.0), follow_redirects=False) as client:
         api = Api(client, base, meter)
         operator = await api.login("acme", "operator")
-        imported = await import_phase(api, operator, run)
+        imported = await import_phase(api, operator, run, rows=rows)
         draft_task = asyncio.create_task(draft_phase(api, operator, run, imported["import_id"]))
         await asyncio.sleep(1)  # the run is live before bharat starts
         bharat_start = await bharat_probe(api, run)
         drafted = await draft_task
         baseline_rpm = rows_per_min(drafted["items"], drafted["all_drafted_s"])
+        scored = await creation_scans(api, operator) if gate else None
         block = None
         if scan_listings:
             block = await scan_vs_draft(api, operator, f"{run}S", scan_listings)
@@ -502,7 +529,7 @@ async def run_load(base: str, run: str, scan_listings: int = 0) -> dict[str, Any
         "schema": "load-bulk-draft/2",
         "run": run,
         "category": CATEGORY,
-        "thresholds": THRESHOLDS,
+        "thresholds": thresholds(rows),
         "phases": phases,
         "counts": {
             "import_imported": imported["imported"],
@@ -526,6 +553,8 @@ async def run_load(base: str, run: str, scan_listings: int = 0) -> dict[str, Any
             "statuses": {str(k): v for k, v in sorted(meter.statuses.items())},
         },
     }
+    if scored is not None:
+        report["counts"]["creation_scans"] = scored
     if block is not None:
         block["rows_per_min_ratio"] = rows_ratio(
             block["draft"]["rows_drafted_per_min"], baseline_rpm
@@ -545,14 +574,28 @@ def main(argv: Sequence[str] | None = None) -> int:
         default=0,
         help="M4-01: then scan this many drafted listings during a second 200-row draft (1..200)",
     )
+    parser.add_argument("--rows", type=int, default=PRODUCTS, help=f"import rows (1..{PRODUCTS})")
+    parser.add_argument("--creation-gate", choices=("off", "score"), default="off")
     args = parser.parse_args(argv)
+    if not 1 <= args.rows <= PRODUCTS:
+        parser.error(f"--rows must be 1..{PRODUCTS}")
+    if args.scan_listings and args.rows != PRODUCTS:
+        parser.error("--rows does not go with --scan-listings")
     if not 0 <= args.scan_listings <= SCAN_LIST_LIMIT:
         parser.error(f"--scan-listings must be 0..{SCAN_LIST_LIMIT}")
     if not is_local(args.base_url):
         print("load-bulk-draft: refused: the URL must be http://127.0.0.1 or http://localhost")
         return 2
     try:
-        report = asyncio.run(run_load(args.base_url, args.run, args.scan_listings))
+        report = asyncio.run(
+            run_load(
+                args.base_url,
+                args.run,
+                args.scan_listings,
+                rows=args.rows,
+                gate=args.creation_gate != "off",
+            )
+        )
     except SmokeError as exc:
         print(f"load-bulk-draft: FAILED: {exc}")
         return 1

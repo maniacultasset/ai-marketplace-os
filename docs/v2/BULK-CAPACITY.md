@@ -29,6 +29,9 @@ make load-bulk-draft            # scripts/load/bulk_draft.sh: a fresh stack, the
 # the JSON report: .e2e/load-bulk-draft.json (schema load-bulk-draft/2)
 ```
 
+`scripts/load/bulk_draft.sh --rows 40 --creation-gate score` is a shorter run with the creation
+gate on; every drafted row must then have its creation scan (`counts.creation_scans`).
+
 The report fields this page uses:
 
 - `counts.all_sent_s`: the driver is done, and every row is sent.
@@ -167,6 +170,28 @@ At the kill no generation was running, so the "generation killed mid-run" path w
 on 10 Dec; the 9 Dec run covers it. Load rows note: kurta-set rows cannot carry `style` through
 the importer (the kurta `style` comes from a `kurta_type` fact, which is not an import column), so
 this run used T-shirt rows.
+
+## With the creation gate (M4-03)
+
+`CREATION_GATE_MODE=score` scores each draft inside its own generation, so the score holds that
+draft's slot and spends the drafting caps. Before each score the gate asks whether every queued
+draft still fits the brand and platform caps at USD 0.005, plus the USD 0.20 headroom; if not, the
+draft is saved unscored. A run near a cap loses scores, never rows
+(`test_a_bulk_run_is_scored_as_bulk_and_near_a_cap_drafts_every_row`).
+
+Two 40-row runs on 23 Dec 2026, fresh local stack, stub pipeline and stub engine, on a machine with
+other work running. The stub answers at once and costs nothing, so they prove the path and not
+its speed.
+
+| Mode | Drafted | All drafted | Creation scans | Dead letters, 5xx, 429 |
+|---|---|---|---|---|
+| `off` | 40 of 40 | 15.7 s | not read | 0, 0, 0 |
+| `score` | 40 of 40 | 15.7 s | 40 | 0, 0, 0 |
+
+On the prod model one score cost USD 0.00058 on average and 0.00087 at most, with a p95 of 4.5 s
+(37 listings, 23 Dec 2026). For 200 rows that is about USD 0.12, at most 0.17, and at 4.5 s each
+on 4 slots at most 4 minutes more. The seconds a real 200-row run gains, and whether 24 judge
+calls at once meet a rate limit, are not measured yet.
 
 ## Worker-capacity decision
 

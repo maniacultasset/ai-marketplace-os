@@ -29,7 +29,7 @@ from mkos_schemas.agent import AgentRunRecord
 from .bulk_draft_support import imported
 from .conftest import LOCAL_HOSTS
 from .generation_support import GenWorld, gen_world, make_generating
-from .health_support import demo_defs
+from .health_support import assert_scan_builds_again, demo_defs
 from .imports_support import imports_db
 from .jobs_support import JobWorld
 from .review_support import Made, edited, generated, new_product, run_job
@@ -160,6 +160,7 @@ async def test_a_new_draft_has_one_scan_on_the_reads(
         made.job_id,
     )
     assert tenant == gen_world.tenant("acme") and cost == 2 * CALL
+    await assert_scan_builds_again(tenant, scan_id)  # so Fix with Kuinn accepts it as its base
     sku = gen_world.scalar(
         "SELECT p.sku FROM products p JOIN listings l ON l.product_id = p.id WHERE l.id = %s",
         [made.listing_id],
