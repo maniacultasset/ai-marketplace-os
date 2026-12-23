@@ -208,7 +208,34 @@ A person runs prod reads and records them; the record holds no tenant id.
 
 ## S8 Final gate list
 
-Not written yet (W4-V07). R-W4 was released without it.
+The gates a V2 release should have behind it, and the last recorded run of each (W4-V07, 23 Dec
+2026). Prod runs `fc3e2afc` (#284); `main` is at `1ff786f9` (#285), which differs from it in two
+test files only. "CI" means the required checks on `626cea0c`, the last commit of #284, whose tree
+is the released one. No single commit has a run of every gate, so this list does not say that V2
+passed.
+
+| Gate | Command | Last proven |
+|---|---|---|
+| G1 Database roles and SCRAM | `make test-db` | Not run as this command. CI builds its database from the same bootstrap SQL: green 23 Dec, `626cea0c` |
+| G2 Unit, database and migration tests | `make api-tests` | CI (`api-tests`): green 23 Dec, `626cea0c` |
+| G3 Integration tests | `make api-tests-integration` | CI (`api-tests-integration`): green 23 Dec, `626cea0c` |
+| G4 Tenant isolation | `make tenant-isolation` | CI (`tenant-isolation`): green 23 Dec, `626cea0c` |
+| G5 Bootstrap | `make bootstrap` | CI (`bootstrap`): green 23 Dec, `626cea0c` |
+| G6 Contract | `make schemas-drift`, `make contracts` | CI (`schemas-drift`, `contracts`): green 23 Dec, `626cea0c` |
+| G7 Bulk draft, 200 rows | `make load-bulk-draft` | Passed 21 Dec on the stub engine, also as the baseline of `make load-scan-vs-draft` on `48231a0f` (`docs/v2/BULK-CAPACITY.md`). Not run on a later release, or with the real model |
+| G8 V1 acceptance | `make acceptance` | Nightly of 23 Dec on `ddd4d91f`: green. Not run on #281 or later |
+| G9 V2 acceptance | `make v2-acceptance` | All 16 legs green 23 Dec on the tree of `6480c178`, stub engine, through a local copy of the script. Not run on `fc3e2afc`: only on an earlier commit of #284 |
+| G10 Real engine joined to this backend | `make pipeline-joint SHA=<sha> FROM=<checkout>` | Not run: no run is recorded for any engine sha. Run it before the next engine pin (S3) |
+| G11 One migration head, S2 and the purge | `test_s2_is_the_real_chain_down_from_the_head`, `test_v2_purge_coverage.py` | CI (`api-tests`, `api-tests-integration`): green 23 Dec, `626cea0c` |
+
+- **What G9 skips.** The run names its own skips: the refused fix with no engine (the stub is
+  always there), the AI-spend lines of a scan run, the gated-category legs (no registry row is
+  gated) and the 501 of a switch that is on.
+- **The nightly.** The run on `ddd4d91f` also had the fuzz, mutation, migration-replay and
+  restore-drill legs green. One random-order seed was red on a timing test, which #285 fixes. No
+  nightly has run since.
+- **Open before anyone calls the list done.** G8 and G9 on the released tree, G7 on the release, and
+  G10 on the engine sha to be pinned. The sign-off of the list is open (tech lead or owner).
 
 ## S9 Proof method
 
@@ -735,7 +762,7 @@ the switch is `false`) and nothing in H02.
 
 Released 21 Dec 2026 as #270 (`48231a0f`), on prod `main` at #269. It carries 0051,
 `PROFIT_ENABLED` (`false`), the competitor routes (W3CA-28, W3CA-29) and profit tier A. No switch
-changed state. The record, with the follow-ups to 22 Dec, is `docs/v2/RELEASE-W4.md`.
+changed state. The record, with the follow-ups to 23 Dec, is `docs/v2/RELEASE-W4.md`.
 
 - **Engine pin.** R-W4 moved no pin: `PIPELINE_REF` stays v0.11.0 (`d63f8388`, S3).
 - **Expand-only proof of 0051 (S9).** Run on 21 Dec, prod code `d3b49394` on 0051: 9,968 passed,
@@ -787,7 +814,8 @@ since 23 Dec (Q4).
   read-only; no `deploy.sh` prod job runs it yet.
 - `fee_estimates` (Q42), the fee-table update (PROFIT-B5), and the Amazon fee estimate (PROFIT-B9).
 - The Amazon error codes for the competitor reads (W3CA-17b, owner data).
-- The final gate list (S8) comes with W4-V07.
+- The final gate list (S8) was written after the release. It names the gates with no run on the
+  released tree.
 
 ### R-W4 hazards (PROFIT-15)
 
