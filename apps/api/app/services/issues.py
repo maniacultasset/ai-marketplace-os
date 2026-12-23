@@ -466,6 +466,8 @@ async def dismiss_issue(
     done = await uow.listing_issues.dismiss(issue.id, principal.user_id)
     if done is None:  # unreachable under the row lock
         raise ConflictError(ErrorCode.INVALID_STATUS_TRANSITION, "listing_issues")
+    if done.source == "health":  # the scan's own issue keeps the answer, with its check
+        await uow.health_issues.dismiss_for_row(done.id)
     await uow.audit.write(
         tenant_id=principal.tenant_id,
         actor_type="user",

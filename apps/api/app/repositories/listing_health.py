@@ -11,7 +11,8 @@ issues, v2-5 fixes).
 - `OptimizationVersionRepository.get`; v2-5 (T10) adds the fix writes: `add_proposed`,
   `set_after`, `move`, `set_verify_scan` (each one guarded `UPDATE ... RETURNING id` that answers
   whether it wrote; the `optimization_versions_guard` trigger is the second line), and the reads
-  `open_for_listing`, `by_after_version`, `page`. Only this class issues an UPDATE here.
+  `open_for_listing`, `by_after_version`, `page`. Only this class and
+  `HealthIssueRepository.dismiss_for_row` (`status`) issue an UPDATE here.
 
 v2-3 (T10) adds the scan service's reads. A scan has no row while it is queued or running (the
 row is inserted once, when its job ends), so its live state is read from `job_runs` (kind
@@ -1538,6 +1539,22 @@ class HealthIssueRepository(TenantScopedRepository[HealthIssue]):
             .order_by(HealthIssue.issue_key)
         )
         return builtins.list((await self.db.execute(stmt)).scalars())
+
+    async def dismiss_for_row(self, listing_issue_id: UUID) -> int:
+        """A person dismissed the Inbox row these open issues are mirrored into: `dismissed`, so
+        the answer stays with the check and its scan. `status` is one of the two columns app_rw may
+        update here."""
+        criterion = self._tenant_criterion(include_platform=False)
+        stmt = self._scoped_write(
+            update(HealthIssue)
+            .where(
+                criterion,
+                HealthIssue.listing_issue_id == _uuid("listing_issue_id", listing_issue_id),
+                HealthIssue.status == "open",
+            )
+            .values(status="dismissed")
+        ).returning(HealthIssue.id)
+        return len((await self.db.execute(stmt)).all())
 
     async def checks_of_rows(self, listing_issue_ids: Sequence[UUID]) -> dict[UUID, set[str]]:
         """Every check behind each of these Inbox rows: the check ids of the scan issues mirrored

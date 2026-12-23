@@ -9,6 +9,7 @@ import uuid
 import httpx
 import pytest
 
+from . import factories as f
 from .conftest import LOCAL_HOSTS
 from .generation_support import GenWorld, gen_world
 from .products_support import bad_bearer, bearer_for, statements
@@ -56,6 +57,34 @@ async def test_issue_dismiss_warning_200_audited(
         {"status": "open"},
         {"status": "dismissed", "resolution": "accepted_warning"},
     )
+
+
+async def test_a_dismissed_health_warning_marks_its_scan_issues_dismissed(
+    api: httpx.AsyncClient, gen_world: GenWorld
+) -> None:
+    """Every open scan issue mirrored into the row, and no other; the scan stays as it was."""
+    made = await generated(gen_world)
+    tenant, conn = gen_world.tenant("acme"), gen_world.conn
+    row = f.listing_issue(
+        conn,
+        tenant,
+        made.listing_id,
+        source="health",
+        severity="warning",
+        error_code="HEALTH_CONTENT_WEAK",
+        dedupe_key="health|content.title|HEALTH_CONTENT_WEAK|check:T01",
+    )
+    scans = [f.health_scan(conn, tenant) for _ in range(2)]
+    mirrored = [f.health_issue(conn, tenant, s, listing_issue_id=row) for s in scans]
+    solved = f.health_issue(conn, tenant, scans[0], listing_issue_id=row, status="resolved")
+    other = f.health_issue(conn, tenant, scans[0], check_ids=["T02"])
+    assert (await _dismiss(api, gen_world, row)).status_code == 200
+    found: dict[uuid.UUID, str] = dict(
+        conn.execute(
+            "SELECT id, status FROM health_issues WHERE scan_id = ANY(%s)", [scans]
+        ).fetchall()
+    )
+    assert found == {**dict.fromkeys(mirrored, "dismissed"), solved: "resolved", other: "open"}
 
 
 async def test_issue_dismiss_owner_200(api: httpx.AsyncClient, gen_world: GenWorld) -> None:

@@ -2522,7 +2522,8 @@ scan_id, issue_key)`), `check_ids text[]` (1..20 check ids), `severity`
 (1..1000), `approval_required` (always true: `CHECK (approval_required)`, TL:475), `status`
 (`open|resolved|dismissed`, DEFAULT `open`), `fix jsonb?` (≤ 64 KiB), `listing_issue_id?` (the
 Inbox mirror, v2-3; `SET NULL (listing_issue_id)` when that row goes), `created_at`, `updated_at`.
-`app_rw` may change `status` and `listing_issue_id` only. The read roles never see
+`app_rw` may change `status` and `listing_issue_id` only; dismissing the Inbox row an open issue is
+mirrored into sets it `dismissed`. The read roles never see
 `recommendation` or `fix`.
 
 **How v2-3 writes them (the scan service, M4-02).**
