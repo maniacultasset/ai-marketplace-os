@@ -149,8 +149,11 @@ _STATUS: Final = re.compile(r"[a-z][a-z_]{0,31}")
 _REASON: Final = re.compile(r"[a-z][a-z0-9_]{0,63}")
 FIXES_UNAVAILABLE: Final = "Fixes are not available yet."  # the fix job's own text
 NOTHING_TO_FIX: Final = "Nothing in this report can be fixed."
+# true for an edit that waits, for one a reviewer sent back, and for any other newest version
+# that is not what the marketplace shows
 EDIT_NOT_PUBLISHED: Final = (
-    "This listing has an edit that is not published yet. Publish the edit first, then scan and fix."
+    "The newest version of this listing is not published yet. Publish it, or edit it again and"
+    " publish that. Then scan and fix."
 )
 
 

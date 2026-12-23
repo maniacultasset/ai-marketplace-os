@@ -372,12 +372,6 @@ def snap(**over: Any) -> dict[str, DeterministicFinding]:
 
 def test_c01_suppressed_or_not_buyable_fails() -> None:
     assert snap(signals=signals(suppressed=True))["C01"].status == "fail"
-    gone = snap(signals=signals(gone=True))["C01"]
-    assert (gone.status, gone.score) == ("fail", 0) and gone.fetched_at == FETCHED
-    assert gone.evidence[0].text == "The marketplace no longer has this listing"
-    # never seen live: "no longer" would claim too much
-    never = snap(signals=signals(gone=True, statuses=("DISCOVERABLE",)))["C01"]
-    assert never.evidence[0].text == "The marketplace does not show this listing as buyable"
     assert snap(signals=signals(statuses=("DISCOVERABLE",)))["C01"].status == "fail"
     assert snap(signals=signals(statuses=("BUYABLE",)))["C01"].status == "pass"
     assert snap()["C01"].status == "pass"

@@ -265,7 +265,7 @@ async def test_an_edited_brought_in_listing_is_told_to_publish_first(digest: byt
     uow = _base_uow(adopted=True, digest=digest)
     with pytest.raises(fixes.EditNotPublishedError) as caught:
         await fixes._base(uow, _edited(), object(), LIVE_READ)
-    assert "Publish the edit first" in caught.value.message
+    assert "is not published yet. Publish it" in caught.value.message
     # a bulk request answers the item's code with the same sentence and goes on
     scan_id = uuid.uuid4()
     assert fixes._refused(scan_id, caught.value) == {

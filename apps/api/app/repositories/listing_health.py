@@ -1100,7 +1100,9 @@ class HealthScanRepository(TenantScopedRepository[HealthScan]):
         `insufficient_data`), the listing's scan of the same kind before it that did too, whatever
         its rubric: a scan of the live listing (a snapshot) against the live scan before it, a
         draft scan against the draft scan before it. A fix's after-scan is of its draft, so it
-        never stands for the live listing. One `lag` query over the scans of their Kuinn listings,
+        never stands for the live listing. A live scan is compared with a live scan of the same
+        seller SKU only: a listing with sizes has one stored row per SKU, and the scores of two
+        SKUs are not one listing's movement. One `lag` query over the scans of their Kuinn listings,
         a listing's scans as `latest_for_listings` reads them. A listing's first such scan of its
         kind, a scan that rated nothing and a scan of an imported listing are absent; empty
         `scan_ids`: no query."""
@@ -1126,9 +1128,16 @@ class HealthScanRepository(TenantScopedRepository[HealthScan]):
             snapshots._select().where(snap.listing_id.in_(listings)).with_only_columns(snap.id)
         )
 
+        sku = (
+            snapshots._select()
+            .where(snap.id == scan.snapshot_id)
+            .with_only_columns(snap.seller_sku)
+            .scalar_subquery()
+        )
+
         def before(column: Any) -> Any:
             return func.lag(column).over(
-                partition_by=(owner(scan), scan.snapshot_id.is_(None)),
+                partition_by=(owner(scan), scan.snapshot_id.is_(None), sku),
                 order_by=(scan.created_at, scan.id),
             )
 

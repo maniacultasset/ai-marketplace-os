@@ -368,8 +368,15 @@ class _Scores:
         version = f.version(self.conn, self.tenant, self.listing, generated_by_user_id=self.owner)
         return {"listing_id": self.listing, "listing_version_id": version}
 
-    def new_live(self, listing: uuid.UUID) -> dict[str, Any]:
-        snapshot = f.listing_snapshot(self.conn, self.tenant, self.account, listing_id=listing)
+    def new_live(self, listing: uuid.UUID, sku: str | None = None) -> dict[str, Any]:
+        """A stored row of the listing: its one SKU unless `sku` names another (a size)."""
+        snapshot = f.listing_snapshot(
+            self.conn,
+            self.tenant,
+            self.account,
+            listing_id=listing,
+            seller_sku=sku or f"SKU-OF-{listing}",
+        )
         return {"snapshot_id": snapshot}
 
     def scan(self, minute: int, score: str | None, target: dict[str, Any], **columns: Any) -> str:
@@ -441,6 +448,24 @@ async def test_a_published_fix_shows_the_live_listings_own_rise(
             w.scan(0, "70.00", w.live): None,
             w.scan(1, "90.00", w.new_draft(), reason="fix_verify"): None,
             w.scan(2, "90.00", w.new_live(w.listing), reason="fix_verify"): 20,
+        },
+    )
+
+
+async def test_two_sizes_of_one_listing_are_never_compared(
+    api: httpx.AsyncClient, gen_world: GenWorld
+) -> None:
+    """A listing with sizes has a stored row per SKU, and a scan lands on any of them: the score
+    of one size against another is not the listing getting better or worse."""
+    w = _Scores(gen_world)
+    small = w.new_live(w.listing, "SIZE-S")
+    await w.answered(
+        api,
+        {
+            w.scan(0, "78.00", w.live): None,
+            w.scan(1, "66.00", small): None,
+            w.scan(2, "80.00", w.new_live(w.listing)): 2,
+            w.scan(3, "70.00", w.new_live(w.listing, "SIZE-S")): 4,
         },
     )
 

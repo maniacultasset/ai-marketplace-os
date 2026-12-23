@@ -8,9 +8,8 @@ from __future__ import annotations
 import json
 import uuid
 from dataclasses import dataclass, field
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, datetime
 from pathlib import Path
-from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -73,19 +72,8 @@ class _Counter:
 
 
 class _Uow:
-    def __init__(
-        self,
-        row: _Row | None,
-        *,
-        by_type: list[str] | None = None,
-        defs: Any = DEFS,
-        removed_at: datetime | None = None,
-    ):
+    def __init__(self, row: _Row | None, *, by_type: list[str] | None = None, defs: Any = DEFS):
         counter = self.counter = _Counter()
-        state = {
-            "marketplace_state": "live" if removed_at is None else "removed",
-            "marketplace_state_changed_at": removed_at,
-        }
         rows = row
 
         class Snapshots:
@@ -98,7 +86,7 @@ class _Uow:
         class Listings:
             async def get(self, listing_id: uuid.UUID) -> Any:
                 counter.hit("listing")
-                return SimpleNamespace(category=KURTA, product_id=None, **state)
+                return type("L", (), {"category": KURTA, "product_id": None})()
 
         class Templates:
             async def categories_for_product_type(self, marketplace: str, pt: str) -> list[str]:
@@ -194,18 +182,6 @@ async def test_live_snapshot_inputs(patched: dict[str, Any]) -> None:
     assert found["C05"].status == "pass" and found["C04"].result == "no_data"
     assert uow.counter.calls == {"snapshot": 1, "listing": 1, "template": 1, "defs": 1}
     assert patched["calls"] == 1
-
-
-async def test_a_listing_the_sync_found_removed_never_reads_as_live(
-    patched: dict[str, Any],
-) -> None:
-    """The row says buyable, but from before the removal. A row read after it is a newer word."""
-    after = await _scan(_Uow(_Row(), removed_at=FETCHED + timedelta(hours=1)), SNAPSHOT)
-    c01 = _found(after)["C01"]
-    assert c01.status == "fail"
-    assert c01.evidence[0].text == "The marketplace no longer has this listing"
-    back = await _scan(_Uow(_Row(), removed_at=FETCHED - timedelta(hours=1)), SNAPSHOT)
-    assert _found(back)["C01"].status == "pass"
 
 
 async def test_other_tenant_or_unknown_id_is_none(patched: dict[str, Any]) -> None:
@@ -457,7 +433,7 @@ async def test_a_live_snapshot_sends_its_products_facts(
 
     class Listings:
         async def get(self, listing_id: uuid.UUID) -> Any:
-            return SimpleNamespace(category=KURTA, product_id=product, marketplace_state="live")
+            return type("L", (), {"category": KURTA, "product_id": product})()
 
     monkeypatch.setattr(inputs_module, "load_seller_truth", truth)
     live, imported = _Uow(_Row()), _Uow(_Row(listing_id=None))

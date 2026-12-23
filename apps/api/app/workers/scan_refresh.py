@@ -34,9 +34,7 @@ keeps today's path.
 3. It never fails the scan: a read that is `not_found`, `unsupported` or `unavailable`, an
    account that will not open, an unexpected error inside the read (an unseal, say), or a write
    that fails, leaves the scan on the stored row it was asked for (today's behaviour) and only
-   says so in the log line. After a `not_found` the scan does not read that row as live: C01 fails
-   with "The marketplace no longer has this listing" (`inputs.snapshot_scan_inputs`, `gone`), when
-   the row shows the listing was buyable before.
+   says so in the log line.
 
 One structured log line per refresh, `health_scan.snapshot_read`, so prod can prove the path:
 `scan_id`, `listing_id`, `requested_snapshot_id`, `snapshot_id` (the row the scan evaluates),
