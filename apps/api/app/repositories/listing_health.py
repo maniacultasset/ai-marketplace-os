@@ -967,7 +967,8 @@ class LatestScan:
 
 @dataclass(frozen=True, slots=True)
 class PreviousScore:
-    """The score of a listing's scan before another one, and its rubric (`previous_scored`)."""
+    """The score of a listing's scan before another of its kind, and its rubric
+    (`previous_scored`)."""
 
     score: Decimal
     checks_version: int | None
@@ -1096,10 +1097,13 @@ class HealthScanRepository(TenantScopedRepository[HealthScan]):
 
     async def previous_scored(self, scan_ids: Sequence[UUID]) -> dict[UUID, PreviousScore]:
         """For each of these scans that rated its content (succeeded, a score, not
-        `insufficient_data`), the listing's scan before it that did too, whatever its rubric: one
-        `lag` query over the scans of their Kuinn listings, a listing's scans as
-        `latest_for_listings` reads them. A listing's first such scan, a scan that rated nothing
-        and a scan of an imported listing are absent; empty `scan_ids`: no query."""
+        `insufficient_data`), the listing's scan of the same kind before it that did too, whatever
+        its rubric: a scan of the live listing (a snapshot) against the live scan before it, a
+        draft scan against the draft scan before it. A fix's after-scan is of its draft, so it
+        never stands for the live listing. One `lag` query over the scans of their Kuinn listings,
+        a listing's scans as `latest_for_listings` reads them. A listing's first such scan of its
+        kind, a scan that rated nothing and a scan of an imported listing are absent; empty
+        `scan_ids`: no query."""
         wanted = sorted({_uuid("scan_id", i) for i in scan_ids})
         if not wanted:
             return {}
@@ -1124,7 +1128,8 @@ class HealthScanRepository(TenantScopedRepository[HealthScan]):
 
         def before(column: Any) -> Any:
             return func.lag(column).over(
-                partition_by=owner(scan), order_by=(scan.created_at, scan.id)
+                partition_by=(owner(scan), scan.snapshot_id.is_(None)),
+                order_by=(scan.created_at, scan.id),
             )
 
         scored = (

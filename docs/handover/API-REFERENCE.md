@@ -18706,7 +18706,7 @@ Every error status above answers with the [error envelope](#the-error-envelope).
 | `listing_version_id` | string (uuid) or null | no |  |  |
 | `reason` | string (enum) | yes |  | one of: `creation_gate`, `manual`, `bulk`, `monitor`, `fix_verify` |
 | `score` | number or string or null | no | The report's Content Quality score (T S A K only). |  |
-| `score_change` | integer or null | no | How many points `score` moved since the listing's previous scored scan (both scores as whole numbers). Null when there is no such scan, either scan had too little data to rate, or the two were scored with other checks or another engine version. |  |
+| `score_change` | integer or null | no | How many points `score` moved since the listing's previous scored scan of the same kind: a scan of the live listing is compared with the live scan before it, a draft scan with the draft scan before it (both scores as whole numbers). Null when there is no such scan, either scan had too little data to rate, or the two were scored with other checks or another engine version. |  |
 | `snapshot_id` | string (uuid) or null | no |  |  |
 | `status` | string (enum) | yes |  | one of: `queued`, `running`, `succeeded`, `unavailable`, `failed` |
 
@@ -18793,7 +18793,7 @@ Every error status above answers with the [error envelope](#the-error-envelope).
 | `data[].listing_version_id` | string (uuid) or null | no |  |  |
 | `data[].reason` | string (enum) | yes |  | one of: `creation_gate`, `manual`, `bulk`, `monitor`, `fix_verify` |
 | `data[].score` | number or string or null | no | The report's Content Quality score (T S A K only). |  |
-| `data[].score_change` | integer or null | no | How many points `score` moved since the listing's previous scored scan (both scores as whole numbers). Null when there is no such scan, either scan had too little data to rate, or the two were scored with other checks or another engine version. |  |
+| `data[].score_change` | integer or null | no | How many points `score` moved since the listing's previous scored scan of the same kind: a scan of the live listing is compared with the live scan before it, a draft scan with the draft scan before it (both scores as whole numbers). Null when there is no such scan, either scan had too little data to rate, or the two were scored with other checks or another engine version. |  |
 | `data[].snapshot_id` | string (uuid) or null | no |  |  |
 | `data[].status` | string (enum) | yes |  | one of: `queued`, `running`, `succeeded`, `unavailable`, `failed` |
 | `page` | PageInfo | yes |  |  |
@@ -18937,7 +18937,7 @@ Every error status above answers with the [error envelope](#the-error-envelope).
 | `data[].listing_version_id` | string (uuid) or null | no |  |  |
 | `data[].reason` | string (enum) | yes |  | one of: `creation_gate`, `manual`, `bulk`, `monitor`, `fix_verify` |
 | `data[].score` | number or string or null | no | The report's Content Quality score (T S A K only). |  |
-| `data[].score_change` | integer or null | no | How many points `score` moved since the listing's previous scored scan (both scores as whole numbers). Null when there is no such scan, either scan had too little data to rate, or the two were scored with other checks or another engine version. |  |
+| `data[].score_change` | integer or null | no | How many points `score` moved since the listing's previous scored scan of the same kind: a scan of the live listing is compared with the live scan before it, a draft scan with the draft scan before it (both scores as whole numbers). Null when there is no such scan, either scan had too little data to rate, or the two were scored with other checks or another engine version. |  |
 | `data[].snapshot_id` | string (uuid) or null | no |  |  |
 | `data[].status` | string (enum) | yes |  | one of: `queued`, `running`, `succeeded`, `unavailable`, `failed` |
 
@@ -19092,7 +19092,7 @@ Every error status above answers with the [error envelope](#the-error-envelope).
 | `report.overall` | string (enum) | yes |  | one of: `healthy`, `needs_work`, `at_risk`, `critical`, `insufficient_data` |
 | `report.schema_version` | string | no |  | default `"3.0.0"` |
 | `score` | number or string or null | no | The report's Content Quality score (T S A K only). |  |
-| `score_change` | integer or null | no | How many points `score` moved since the listing's previous scored scan (both scores as whole numbers). Null when there is no such scan, either scan had too little data to rate, or the two were scored with other checks or another engine version. |  |
+| `score_change` | integer or null | no | How many points `score` moved since the listing's previous scored scan of the same kind: a scan of the live listing is compared with the live scan before it, a draft scan with the draft scan before it (both scores as whole numbers). Null when there is no such scan, either scan had too little data to rate, or the two were scored with other checks or another engine version. |  |
 | `snapshot_id` | string (uuid) or null | no |  |  |
 | `status` | string (enum) | yes |  | one of: `queued`, `running`, `succeeded`, `unavailable`, `failed` |
 

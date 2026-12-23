@@ -120,9 +120,11 @@ class HealthScanSummaryOut(WireModel):
     score_change: int | None = Field(
         default=None,
         description=(
-            "How many points `score` moved since the listing's previous scored scan (both scores"
-            " as whole numbers). Null when there is no such scan, either scan had too little data"
-            " to rate, or the two were scored with other checks or another engine version."
+            "How many points `score` moved since the listing's previous scored scan of the same"
+            " kind: a scan of the live listing is compared with the live scan before it, a draft"
+            " scan with the draft scan before it (both scores as whole numbers). Null when there"
+            " is no such scan, either scan had too little data to rate, or the two were scored"
+            " with other checks or another engine version."
         ),
     )
     coverage: Fraction | None = None

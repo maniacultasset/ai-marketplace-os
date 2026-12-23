@@ -16,9 +16,9 @@
 - `get(principal, scan_id)`: one scan from `HealthScanRepository.get_view` (its row once
   written, else its job); `report` only when `succeeded`, `error_code` only when `failed`.
 - `page(principal, ...)`: finished scans, newest first.
-- `score_change` of both reads: against the listing's previous scored scan
-  (`HealthScanRepository.previous_scored`), never `previous_scan_id`, which names only the source
-  of a reused report. The two scores are rounded first, as a screen shows them, so the change
+- `score_change` of both reads: against the listing's previous scored scan of the same kind, live
+  with live and draft with draft (`HealthScanRepository.previous_scored`), never
+  `previous_scan_id`, which names only the source of a reused report. The two scores are rounded first, as a screen shows them, so the change
   always matches the two numbers the seller sees.
 
 The Listing Health switch is checked by the router, through `v2_feature_on`, for the caller's
