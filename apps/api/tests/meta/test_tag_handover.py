@@ -14,7 +14,7 @@ import pytest
 REPO = Path(__file__).resolve().parents[4]
 DOC = REPO / "docs/v2/TAG-HANDOVER.md"
 PROD_ENV = REPO / "scripts/deploy/gcp/prod.env"
-PIPELINE_TAGS = ("v0.8.4", "v0.9.0", "v0.10.0", "v0.11.0")
+PIPELINE_TAGS = ("v0.8.4", "v0.9.0", "v0.10.0", "v0.11.0", "v0.13.0")
 SCHEMA_TAGS = ("schemas-v1.0.0", "schemas-v1.1.0", "schemas-v1.2.0")
 
 
@@ -41,7 +41,7 @@ def test_pipeline_shas_are_the_prod_env_shas() -> None:
         sha = _sha(rows[tag][1])
         assert sha, tag
         assert sha in env, tag
-    assert _sha(rows["v0.11.0"][1]) == pinned.group(1)  # the prod pin
+    assert _sha(rows["v0.13.0"][1]) == pinned.group(1)  # the prod pin
     for tag in ("v0.9.0", "v0.10.0"):
         assert "Q36" in rows[tag][2] and rows[tag][3] == "done", tag  # pushed with the owner's OK
 
@@ -49,7 +49,7 @@ def test_pipeline_shas_are_the_prod_env_shas() -> None:
 def test_pipeline_rows_name_each_version_next_to_its_sha_in_prod_env() -> None:
     rows = _rows(DOC.read_text(encoding="utf-8"))
     env = PROD_ENV.read_text(encoding="utf-8")
-    for tag in ("v0.8.4", "v0.9.0", "v0.10.0"):
+    for tag in ("v0.8.4", "v0.9.0", "v0.10.0", "v0.11.0"):
         sha = _sha(rows[tag][1])
         assert f"{tag} = {sha}" in env, tag  # each rollback line names the pair
 

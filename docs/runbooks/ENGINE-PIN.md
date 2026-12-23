@@ -32,7 +32,7 @@ list judge reads `brand`. It reads neither the facts nor the pack version.
    git show <sha>:src/mkos_pipeline/health/config.py | grep '^ENGINE_VERSION'
    ```
 
-   It must differ from the pinned engine's (`health-0.11.0` for `d63f8388`). It decides which scores
+   It must differ from the pinned engine's (`health-0.13.0` for v0.13.0). It decides which scores
    compare. With the old string, old and new scores are compared, and a score that fell only because
    the checks changed raises "score drop" alerts across brands. No test in this repo can see it. Stop the pin until it moves
    (`docs/v2/RELEASE-W1.md` records one release that kept a wrong string).
@@ -118,7 +118,7 @@ pack that takes effect later can raise an alert. The first scan on the new rubri
 
 ## Rollback
 
-- **Engine only:** move `PIPELINE_REF` back (S6 step 2). Leave the packs and the lock. v0.11.0 does not
+- **Engine only:** move `PIPELINE_REF` back and set `CREATION_GATE_MODE=off` in the same change (S6 step 2). Leave the packs and the lock. v0.11.0 does not
   read a pack. Sellers scan again once more.
 - **Code:** the older image carries its own engine and no packs. Stored scans keep their pack version.
 - Never delete a vendored pack to roll back: `make contracts` refuses it.

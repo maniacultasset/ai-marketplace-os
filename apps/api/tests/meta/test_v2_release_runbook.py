@@ -636,7 +636,7 @@ def test_s12_profit_rules_match_the_code(repo_root: Path) -> None:
     assert not re.search(r"(?:₹|Rs\.?|INR)\s*\d|\d+(?:\.\d+)?\s*%", s12)
     assert "`0052_v2_fix_not_applied`" in s12
     # R-W4 moved no engine pin, and the 0051 proof is recorded with its result
-    assert f"`PIPELINE_REF` stays v0.11.0 (`{_env(repo_root, 'PIPELINE_REF')[:8]}`" in s12
+    assert "`PIPELINE_REF` stayed v0.11.0 (`d63f8388`)" in s12
     proof = s12[s12.index("Expand-only proof of 0051 (S9).**") :].split(" - **", 1)[0]
     assert "Not run yet" not in proof and "0 real" in proof
 

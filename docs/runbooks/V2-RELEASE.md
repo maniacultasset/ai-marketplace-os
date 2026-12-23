@@ -90,12 +90,13 @@ first, so 0047 chains on 0049.
 - `apps/api/tests/meta/test_gcp_deploy.py` refuses a pin that is not in its lists. While
   `V2_ENGINE_GATE_PASSED` is False the pin must be in `V2_PRE_ENGINE_PIPELINE_REFS` or
   `V2_ENGINE_NO_FIX_PIPELINE_REFS`. It has been True since the v0.11.0 pin (#264, 17 Dec).
-- Prod pin at this file's commit: v0.11.0 (`d63f8388`, `propose_fix`, so fixes run). Rollback:
-  v0.10.0 (`66db10cb`, in `V2_ENGINE_NO_FIX_PIPELINE_REFS`), only together with
-  `LISTING_HEALTH_FIXES_ENABLED=false` in the same change. That PR also moves the fixes switch out
-  of the literal set in `V2_PROD_ON` and updates
-  `test_v2_engine_with_propose_fix_pinned_only_past_the_gate`, which
-  names `d63f8388`.
+- Prod pin at this file's commit: v0.13.0 (`772c1773`, `propose_fix`, so fixes run). Rollback: v0.11.0
+  (`d63f8388`), only together with `CREATION_GATE_MODE=off` in the same change; the category packs
+  and their lock stay (`ENGINE-PIN.md`). That PR also updates the three asserts in
+  `test_gcp_deploy.py` that name `772c1773` and the one that holds the creation gate mode.
+- One step further back is v0.10.0 (`66db10cb`, in `V2_ENGINE_NO_FIX_PIPELINE_REFS`), only together
+  with `LISTING_HEALTH_FIXES_ENABLED=false`. That PR also moves the fixes switch out of the literal
+  set in `V2_PROD_ON`.
 - Bump order: backend contract and migration released, then the web, then the pipeline merge (a
   merge commit, so the pinned sha is on the pipeline's `main`), then the `PIPELINE_REF` PR.
 - An engine that brings category packs follows `ENGINE-PIN.md`: the packs and their lock go in the
@@ -443,7 +444,7 @@ keys (`_HealthModel`, `extra="forbid"`, in `packages/schemas/src/mkos_schemas/he
 - **Backend first.** An engine that sends a new report field needs a backend that already knows
   it, released first. Otherwise the report cannot be built or does not validate, and every scan
   ends `failed` (`health_scan.seam_failed` or `health_scan.untrusted`). `HealthReport.keywords`
-  is in the contract released with R-W2 (#259). v0.11.0 sends no keyword part. So a pin PR merges only after the
+  is in the contract released with R-W2 (#259). v0.13.0 is the first engine that sends it. So a pin PR merges only after the
   backend contract it needs is live in prod (S3 bump order).
 - **The fix gate.** `V2_ENGINE_GATE_PASSED` is True since the v0.11.0 pin (#264, 17 Dec). The
   owner waived Ashish's gate and gave the OK (V2-DECISIONS 44). It lets an engine with
@@ -466,8 +467,8 @@ contract the engine needs. A person checks that it is in the prod sha (S9 step 1
 `test_v2_engine_pin_check_allows_the_documented_v0_10_rollback`.
 
 **Rollback step.** Engine only: move `PIPELINE_REF` to the "Rollback:" sha in the pin's comment
-(S3, S6 step 2). From v0.11.0 that is v0.10.0, only with `LISTING_HEALTH_FIXES_ENABLED=false` in
-the same change. An older engine on a newer backend is the safe direction while the contract only
+(S3, S6 step 2). From v0.13.0 that is v0.11.0, only with `CREATION_GATE_MODE=off` in the same
+change; from v0.11.0 it is v0.10.0, only with `LISTING_HEALTH_FIXES_ENABLED=false`. An older engine on a newer backend is the safe direction while the contract only
 adds optional fields, as `keywords` is. Never pin an engine newer than the backend's contract. A
 code rollback to an image built before #264: set `LISTING_HEALTH_FIXES_ENABLED=false` in the same
 change, so the switch matches the engine in that image.
@@ -782,7 +783,7 @@ Released 21 Dec 2026 as #270 (`48231a0f`), on prod `main` at #269. It carries 00
 `PROFIT_ENABLED` (`false`), the competitor routes (W3CA-28, W3CA-29) and profit tier A. No switch
 changed state. The record, with the follow-ups to 23 Dec, is `docs/v2/RELEASE-W4.md`.
 
-- **Engine pin.** R-W4 moved no pin: `PIPELINE_REF` stays v0.11.0 (`d63f8388`, S3).
+- **Engine pin.** R-W4 moved no pin: `PIPELINE_REF` stayed v0.11.0 (`d63f8388`).
 - **Expand-only proof of 0051 (S9).** Run on 21 Dec, prod code `d3b49394` on 0051: 9,968 passed,
   54 failed, all in the expected classes, 0 real. The counted run ended after the release, not
   before it. A code rollback to `d3b49394` is safe with 0051 in place.
@@ -889,9 +890,7 @@ prod model, 23 Dec), about 0.12 to 0.17 for 200 rows. After the flip, draft one 
 `CREATION_GATE_MODE=off` and redeploy.
 
 `fix` is built and stays unused until a real-model run shows that kept rewrites raise the score.
-It also waits for engine v0.11.1: the gate rule of v0.11.0 names every medium issue, so it would
-rewrite far more drafts than the plan asks (a dimension under 70 or a hard gate). `PIPELINE_REF`
-moves to v0.11.1 in the change that first sets `fix`, not before. `health_gate.rewrite` in
+It also waits for its own proof on the pinned engine. `health_gate.rewrite` in
 the job's `result_json`, and the same field of `creation_gate.finished`, holds the score before,
 the changed fields and the `cause` of a rewrite that was not kept. Going back to `score`, or
 turning `LISTING_HEALTH_FIXES_ENABLED` off, stops the rewrites alone.
