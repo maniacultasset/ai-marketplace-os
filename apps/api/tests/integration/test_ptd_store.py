@@ -97,6 +97,29 @@ async def test_first_store_is_current_and_audited(
         assert "link" not in after and "schema" not in after
 
 
+async def test_a_staged_first_version_is_not_current(
+    engine: AsyncEngine, superuser_conn: Conn
+) -> None:
+    staged = await store_definition(engine, row(), ACTOR, stage=True)
+    assert staged.outcome == "stored"
+    assert _rows(superuser_conn) == [(staged.id, "UFAKE0001", False)]
+    assert [a[0] for a in _audits(superuser_conn)] == ["product_type_definition.stored"]
+    async with AsyncSession(engine) as session:
+        repo = ProductTypeDefinitionRepository(session)
+        assert await repo.current(**KEY) is None
+        (found,) = await repo.by_version(**KEY, version="UFAKE0001")
+        assert found.definition_id == staged.id
+        assert await repo.by_version(**KEY, version="UFAKE0001", digest_prefix="ffff" * 4) == []
+        assert await repo.by_version(**KEY, version="NOPE") == []
+    assert _rows(superuser_conn) == [(staged.id, "UFAKE0001", False)]
+    again = await store_definition(engine, row(), ACTOR)  # the same digest stays staged
+    assert again.outcome == "unchanged"
+    assert await promote_definition(
+        engine, key=KEY, version="UFAKE0001", digest_prefix=None, actor=ACTOR
+    )
+    assert _rows(superuser_conn) == [(staged.id, "UFAKE0001", True)]
+
+
 async def test_same_digest_is_unchanged(engine: AsyncEngine, superuser_conn: Conn) -> None:
     await store_definition(engine, row(), ACTOR)
     before = (_rows(superuser_conn), _audits(superuser_conn))

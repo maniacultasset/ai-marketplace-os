@@ -62,6 +62,15 @@ def test_listing_fixtures_have_no_drift() -> None:
         assert diff(schema, _templates(product_type), product_type) == []
 
 
+def test_a_required_sizing_name_is_fed_and_never_expected() -> None:
+    schema = _schema("SHIRT.schema.json")
+    assert "apparel_size" not in schema["properties"]
+    assert diff(schema, _templates("SHIRT"), "SHIRT") == []
+    schema["properties"]["apparel_size"] = {}
+    schema["required"] = [*schema["required"], "apparel_size"]
+    assert diff(schema, _templates("SHIRT"), "SHIRT") == []
+
+
 def test_audience_value_outside_the_enum() -> None:
     schema = _schema()
     enum = schema["properties"]["target_gender"]["items"]["properties"]["value"]["enum"]
