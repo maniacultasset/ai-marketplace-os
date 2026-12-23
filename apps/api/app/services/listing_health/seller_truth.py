@@ -164,7 +164,9 @@ async def load_seller_truth(uow: TenantUnitOfWork, product_id: uuid.UUID | None)
 def with_seller_truth(listing: HealthListing, truth: SellerTruth) -> HealthListing:
     """`listing` with the truth attached, or `listing` itself when there is none or the contract
     refuses it (only the error's class is logged: its text may quote the seller)."""
-    brand = truth.brand_name if listing.source == "kuinn_draft" else None
+    brand = truth.brand_name
+    if brand is not None and listing.source != "kuinn_draft":
+        brand = None
     if truth.facts is None and truth.brand_profile is None and brand is None:
         return listing
     try:

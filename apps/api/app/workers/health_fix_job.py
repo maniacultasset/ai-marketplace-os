@@ -240,7 +240,8 @@ class _Loaded:
     critical: frozenset[str] = frozenset()
     vocabulary: Mapping[str, tuple[str, ...]] = field(default_factory=dict)
     backed: frozenset[str] = frozenset()
-    # the facts and brand voice the base scan sent (`_scan_truth`), so the re-score reads the same
+    # the facts and brand voice the base scan sent (`_scan_truth`), so the re-score reads the same,
+    # and the product's brand name
     truth: SellerTruth = NO_TRUTH
     # the published version of an adopted listing (`_merged`), else None
     published: CanonicalListing | None = None
@@ -369,6 +370,9 @@ async def _load(ctx: JobContext, payload: HealthFixPayload) -> _Loaded:
         truth = NO_TRUTH
         if checking and defs is not None:
             truth = await _scan_truth(ctx, uow, scan, engine)
+            # the product's brand name, whatever the base was: the after-scan is a draft's, and the
+            # next fix builds it again as a draft scan does (`base_scan.base_truth`)
+            truth = replace(truth, brand_name=brand_name_of(family[0]))
         return _Loaded(
             listing=listing,
             base_version_id=payload.base_version_id,
@@ -664,14 +668,11 @@ async def _rescore(
         category=listing.category,
         pack_version=packs.pack_version(listing.category, now),
     )
-    # the product's brand name, whatever the base was: the after-scan is a draft's, and the next fix
-    # builds it again as a draft scan does (`base_scan.base_truth`)
-    truth = replace(loaded.truth, brand_name=brand_name_of(loaded.family[0]))
     request = EvaluateRequest(
         request_id=request_id or ctx.request_id,
         tenant_id=ctx.tenant_id,
         as_of=now,
-        listing=with_seller_truth(health, truth),
+        listing=with_seller_truth(health, loaded.truth),
         ref=ref,
         checks_version=defs.checks_version,
         dimensions=list(defs.dimensions),
