@@ -204,7 +204,11 @@ def _issue_members(issues: Sequence[Any]) -> list[model.Member]:
         out.append(
             model.Member(
                 key=model.issue_key(
-                    issue.error_code, issue.field_path, issue.marketplace, issue.severity
+                    issue.error_code,
+                    issue.field_path,
+                    issue.marketplace,
+                    issue.severity,
+                    issue.source if issue.source in INERT_ISSUE_SOURCES else None,
                 ),
                 item_kind="issue",
                 scope="per_item",
