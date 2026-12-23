@@ -11,7 +11,11 @@ through the real normaliser (`normalise_item`), so the row written is the one a 
 3. a read that fails (`unavailable`): no new row, the scan evaluates the stored row;
 4. a listing that is not published keeps today's path: no read at all;
 5. a fix's verify reason never reads;
-6. another tenant's scan job naming this tenant's snapshot reads nothing and writes nothing.
+6. another tenant's scan job naming this tenant's snapshot reads nothing and writes nothing;
+7. an unchanged listing whose newest row is over 24 h old: the scan evaluates the fresh row, so a
+   listing the marketplace still suppresses stays critical (C01 and C02 are measured) and its
+   Inbox row opens; with the marketplace's own live error row already open, C02 opens no second
+   one (a row of the dry run before publishing does not count).
 """
 
 from __future__ import annotations
@@ -46,6 +50,8 @@ class LiveReads:
     def __init__(self) -> None:
         self.title = "Cotton kurta, navy blue, straight fit"
         self.unavailable = False
+        self.statuses = ["BUYABLE", "DISCOVERABLE"]
+        self.issues: list[dict[str, Any]] = []
         self.reads: list[str] = []
 
     def body(self, sku: str) -> dict[str, Any]:
@@ -56,11 +62,11 @@ class LiveReads:
                     "marketplaceId": IN,
                     "asin": "B0SCANREF1",
                     "productType": "KURTA",
-                    "status": ["BUYABLE", "DISCOVERABLE"],
+                    "status": self.statuses,
                 }
             ],
             "attributes": {"item_name": [{"value": self.title}]},
-            "issues": [],
+            "issues": self.issues,
             "offers": [
                 {
                     "marketplaceId": IN,
@@ -171,6 +177,72 @@ async def test_changed_then_unchanged_live_listing(
     (line,) = lines
     assert (line["write"], line["content_unchanged"]) == ("skipped", True)
     assert len(live.reads) == 2
+
+
+def _checks(jw: JobWorld, scan_id: uuid.UUID) -> dict[str, tuple[str, str | None]]:
+    rows = jw.conn.execute(
+        "SELECT check_id, result, status FROM health_check_results WHERE scan_id = %s"
+        " AND check_id IN ('C01', 'C02')",
+        [scan_id],
+    ).fetchall()
+    return {r[0]: (r[1], r[2]) for r in rows}
+
+
+def _inbox(jw: JobWorld, listing: uuid.UUID) -> list[tuple[Any, ...]]:
+    return jw.conn.execute(
+        "SELECT error_code, retry_class, severity, message FROM listing_issues"
+        " WHERE listing_id = %s AND source = 'health' AND status = 'open'",
+        [listing],
+    ).fetchall()
+
+
+@pytest.mark.parametrize("own_row", [None, "live", "preview"])
+async def test_a_day_old_suppressed_listing_stays_critical(
+    jobs_db: JobWorld, monkeypatch: pytest.MonkeyPatch, live: LiveReads, own_row: str | None
+) -> None:
+    switch(monkeypatch)
+    live.statuses = []
+    live.issues = [{"code": "18027", "message": "The offer is suppressed", "severity": "ERROR"}]
+    listing, stored = _published_snapshot(jobs_db)
+    await _scan_once(jobs_db, stored)
+    old = _rows(jobs_db, listing)[-1][0]
+    with jobs_db.conn.transaction():  # a day passes: the rows are append-only, so no triggers
+        jobs_db.conn.execute("SET LOCAL session_replication_role = replica")
+        jobs_db.conn.execute(
+            "UPDATE listing_snapshots SET fetched_at = fetched_at - interval '25 hours'"
+            " WHERE listing_id = %s",
+            [listing],
+        )
+        jobs_db.conn.execute("DELETE FROM listing_issues WHERE listing_id = %s", [listing])
+    if own_row:  # the marketplace's own error: the status sync's, or an old dry run's
+        f.insert(
+            jobs_db.conn,
+            "listing_issues",
+            tenant_id=jobs_db.tenant("acme"),
+            listing_id=listing,
+            marketplace="amazon",
+            source="amazon_adapter",
+            field_path="content.title",
+            error_code="FIELD_TOO_LONG",
+            error_class="content_error",
+            retry_class="ai_correct",
+            severity="error",
+            message="The offer is suppressed",
+            dedupe_key="amazon_adapter|content.title|FIELD_TOO_LONG|18027"
+            + ("|preview" if own_row == "preview" else ""),
+        )
+    scan_id, (line,) = await _scan_once(jobs_db, old)
+    fresh = _rows(jobs_db, listing)[-1][0]
+    assert fresh != old
+    assert (line["write"], line["content_unchanged"]) == ("inserted", True)
+    assert _scan(jobs_db, scan_id)[:2] == ("succeeded", fresh)
+    assert _checks(jobs_db, scan_id) == {"C01": ("score", "fail"), "C02": ("score", "fail")}
+    band = jobs_db.conn.execute("SELECT band FROM health_scans WHERE id = %s", [scan_id]).fetchone()
+    assert band is not None and band[0] == "critical"
+    c02 = [r for r in _inbox(jobs_db, listing) if r[0] == "MARKETPLACE_UNKNOWN_ERROR"]
+    text = "The marketplace reports a problem with this listing. Check it and fix it."
+    want = [("MARKETPLACE_UNKNOWN_ERROR", "user_action", "error", text)]
+    assert c02 == ([] if own_row == "live" else want)
 
 
 async def test_a_failed_read_scans_the_stored_row(

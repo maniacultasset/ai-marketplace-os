@@ -2,7 +2,9 @@
 warning, Medium/Low none; only manual and bulk scans of a Kuinn listing that is the mirror target;
 never C01; a (field, code) already open under another source is skipped, matched on the V1
 item's own field for a backend-owned check; rows are advisory (never auto-fixable); a dismissed
-High stays dismissed unless it turns Critical."""
+High stays dismissed unless it turns Critical. The message is a fixed action sentence, never the
+check's name (it reads as a pass) and never the model's words; C02 is a marketplace problem the
+seller acts on, skipped while the marketplace's own row is open."""
 
 from __future__ import annotations
 
@@ -16,6 +18,8 @@ from typing import Any
 import pytest
 from app.services.listing_health.findings import FindingSet
 from app.services.listing_health.mirror import (
+    CHECK_ACTION,
+    DEFAULT_ACTION,
     DIMENSION_FIELD,
     MIRROR_CODE,
     MirrorPlan,
@@ -31,7 +35,7 @@ FIXTURE = Path(__file__).resolve().parents[4] / "packages/schemas/fixtures/Healt
 BASE: dict[str, Any] = json.loads(FIXTURE.read_text(encoding="utf-8"))
 LISTING = types.SimpleNamespace(id=uuid.uuid4(), marketplace="amazon")
 VERSION = uuid.uuid4()
-NAMES = {"A01": "Required attributes are filled", "T02": "Title reads well", "C03": "Rules pass"}
+SEED = Path(__file__).resolve().parents[2] / "app/db/seed_data/evaluation_checks.json"
 
 
 def issue(
@@ -81,7 +85,6 @@ def plan(rep: HealthReport, found: FindingSet | None = None, **over: Any) -> Mir
         "dismissed": set(),
         "listing": LISTING,
         "version_id": VERSION,
-        "check_names": NAMES,
     }
     values.update(over)
     return plan_mirror(rep, found or FindingSet(findings=()), **values)
@@ -137,8 +140,55 @@ def test_row_is_advisory_and_keyed_on_the_check() -> None:
     # guard-must-fail (B3): never auto-fixable, never `classify`d
     assert row.retry_class == "ai_correct" and row.auto_fixable is False and row.fix_action is None
     assert row.rule_id is None and row.marketplace_code is None
-    assert row.message == NAMES["A01"]  # never the model's recommendation (L11)
+    assert row.message == CHECK_ACTION["A01"]  # never the model's recommendation (L11)
     assert row.listing_version_id == VERSION
+
+
+def test_every_seeded_check_has_an_action_and_none_is_its_name() -> None:
+    names = {
+        check["check_id"]: check["name"]
+        for one in json.loads(SEED.read_text(encoding="utf-8"))["sets"]
+        for check in one["checks"]
+    }
+    assert set(CHECK_ACTION) == set(names) - {"C01"}  # C01 is never mirrored
+    assert not set(CHECK_ACTION.values()) & set(names.values())
+    for text in (*CHECK_ACTION.values(), DEFAULT_ACTION):
+        assert text.endswith(".") and len(text) <= 120, text
+
+
+def test_a_check_without_a_line_gets_the_plain_default() -> None:
+    (row,) = plan(report(issue("t99:a", ["T99"]))).rows.values()
+    assert row.message == DEFAULT_ACTION
+
+
+def test_c02_is_a_marketplace_problem_the_seller_acts_on() -> None:
+    (row,) = plan(report(issue("c02:hard_gate", ["C02"]))).rows.values()
+    assert (row.error_code, row.retry_class) == ("MARKETPLACE_UNKNOWN_ERROR", "user_action")
+    assert row.message == CHECK_ACTION["C02"]
+    assert row.dedupe_key == "health|listing|MARKETPLACE_UNKNOWN_ERROR|check:C02"
+    assert row.auto_fixable is False and row.fix_action is None and row.marketplace_code is None
+
+
+@pytest.mark.parametrize(
+    ("severity", "marketplace_open", "mirrored"),
+    [
+        ("critical", {"error"}, False),
+        ("critical", {"warning"}, True),  # a warning never hides a Critical
+        ("critical", set(), True),
+        ("high", {"error"}, False),
+        ("high", {"warning"}, False),
+        ("high", set(), True),
+    ],
+)
+def test_c02_is_skipped_while_the_marketplaces_own_row_is_open(
+    severity: str, marketplace_open: set[str], mirrored: bool
+) -> None:
+    rep = report(issue("c02:a", ["C02"], severity), issue("t02:a", ["T02"], "high"))
+    # an unmapped marketplace warning has C02's own field and code: still only a warning
+    other = {("listing", "MARKETPLACE_UNKNOWN_ERROR")} if marketplace_open else set()
+    keys = set(plan(rep, marketplace_open=marketplace_open, open_other=other).rows)
+    assert ("health|listing|MARKETPLACE_UNKNOWN_ERROR|check:C02" in keys) is mirrored
+    assert "health|content.title|HEALTH_CONTENT_WEAK|check:T02" in keys  # only C02 is skipped
 
 
 def test_open_under_another_source_is_skipped() -> None:

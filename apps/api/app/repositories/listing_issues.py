@@ -24,7 +24,7 @@ from __future__ import annotations
 
 import builtins
 import uuid
-from collections.abc import Sequence
+from collections.abc import Collection, Sequence
 from dataclasses import dataclass
 from datetime import datetime
 from typing import Any, Final, Literal
@@ -566,6 +566,25 @@ class ListingIssueRepository(TenantScopedRepository[ListingIssue]):
             .with_only_columns(ListingIssue.field_path, ListingIssue.error_code)
         )
         return {(str(f), str(c)) for f, c in (await self.db.execute(stmt)).all()}
+
+    async def open_live_severities(
+        self, listing_id: uuid.UUID, sources: Collection[str]
+    ) -> set[str]:
+        """The severities of this listing's open rows of `sources`, the marketplace dry run's
+        rows (`preview`) left out: whether the marketplace's own live issues are already in the
+        Inbox (the health mirror's C02 skip)."""
+        stmt = (
+            self._select()
+            .where(
+                ListingIssue.listing_id == listing_id,
+                ListingIssue.status == OPEN,
+                ListingIssue.source.in_(tuple(sources)),
+                not_(ListingIssue.dedupe_key.like(PREVIEW_KEY_LIKE)),
+            )
+            .with_only_columns(ListingIssue.severity)
+            .distinct()
+        )
+        return {str(s) for s in (await self.db.execute(stmt)).scalars()}
 
     async def keys_with_code(
         self, listing_ids: Sequence[uuid.UUID], code: str

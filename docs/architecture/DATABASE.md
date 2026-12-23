@@ -2548,10 +2548,12 @@ Inbox mirror, v2-3; `SET NULL (listing_issue_id)` when that row goes), `created_
   listing's latest snapshot (a draft scan: its current version). Never C01, never an imported
   listing, never the creation gate, monitor or fix-verify. Key
   `health|<field>|<code>|check:<id>`; a `(field, code)` already open under another source is
-  skipped; a dismissed High stays dismissed until it turns Critical. The row is advisory:
-  `retry_class` `ai_correct`, no `fix_action`, never auto-fixable, no `rule_id` or
-  `marketplace_code`, and its message is the check's name (the model's recommendation stays on
-  the health page). `health_issues.listing_issue_id` links each mirrored issue.
+  skipped, and so is C02 (the marketplace's own issues) when a live adapter row at least as
+  severe is already open; a dismissed High stays dismissed until it turns Critical. The row is
+  advisory: `retry_class` `ai_correct` (C02: `user_action`), no `fix_action`, never auto-fixable,
+  no `rule_id` or `marketplace_code`, and its message is a fixed action sentence for the check
+  (`mirror.CHECK_ACTION`; the model's recommendation stays on the health page).
+  `health_issues.listing_issue_id` links each mirrored issue.
 - *Inert source.* `listing_issues` rows with source `health` (`INERT_ISSUE_SOURCES`) are left out
   of the display state's open-error count, Home's open-error predicate and its newest-error read;
   the Inbox list and its count show them.

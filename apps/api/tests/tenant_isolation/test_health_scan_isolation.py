@@ -55,6 +55,7 @@ async def test_iso_scan_reads_never_cross_tenants(
         assert (await uow.health_scans.page(listing_id=a.listing_id, limit=10))[0]
         assert await uow.listing_snapshots.latest_for_listing(a.listing_id) is not None
         assert await uow.listing_issues.open_field_codes(a.listing_id, ("health",))
+        assert await uow.listing_issues.open_live_severities(a.listing_id, ("rules_engine",))
     async with tenant_uow(b.tenant_id) as uow:
         assert await uow.health_scans.get(rows["scan"]) is None
         assert await uow.health_scans.get_view(rows["scan"]) is None
@@ -67,6 +68,8 @@ async def test_iso_scan_reads_never_cross_tenants(
         assert await uow.health_issues.for_scan(rows["scan"]) == []
         assert await uow.listing_snapshots.latest_for_listings([a.listing_id]) == {}
         assert await uow.listing_issues.open_field_codes(a.listing_id, ("health",)) == set()
+        live = await uow.listing_issues.open_live_severities(a.listing_id, ("rules_engine",))
+        assert live == set()
         assert await uow.budget.health_scan_spend(datetime.now(UTC).date()) == Decimal("0")
 
 

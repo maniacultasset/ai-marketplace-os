@@ -60,7 +60,6 @@ async def _mirror(tenant: uuid.UUID, listing: Any, report: HealthReport) -> dict
             dismissed=set(),
             listing=listing,
             version_id=None,
-            check_names={},
         )
         return await apply_mirror(uow, listing, plan)
 

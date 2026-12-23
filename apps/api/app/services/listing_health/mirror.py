@@ -9,15 +9,23 @@ already shown by the status sync).
 `plan_mirror` (pure) builds the rows:
 - the check is the issue's first check id (sorted; trust guarantees one);
 - the code: a backend-owned check's source item code (`FindingSet.items`), else `MIRROR_CODE`,
-  else `HEALTH_CONTENT_WEAK`;
+  else `HEALTH_CONTENT_WEAK`. C02 (the marketplace's own issues) has no source item: it is
+  `MARKETPLACE_UNKNOWN_ERROR` with `retry_class` `user_action`;
 - the field (CD9): a backend-owned check's source item field, then the fix target, then the
   dimension's field; an engine-only check: the fix target, then the source item field, then the
   dimension's field;
 - skipped when another source already has that `(field, code)` open (no Inbox double), or when
   the seller dismissed that key and it did not rise to Critical (CD7);
-- the row is advisory: `retry_class` `ai_correct`, no `fix_action`, never auto-fixable, no
-  `rule_id` or `marketplace_code` (B2, B3: never `classify`, so no auto-fix picks it up); its
-  message is the check's name (the model's own words stay on the health page, L11);
+- C02 has its own skip instead: when the marketplace's own rows are already open
+  (`marketplace_open`, the severities of the live adapter rows). They carry their own field and
+  code, so the `(field, code)` skip would miss them. An open warning does not hide a Critical
+  C02. The order matters, as for that skip: when the status sync opens its row after the scan,
+  both rows stay open until the next scan;
+- the row is advisory: `retry_class` `ai_correct` (C02: `user_action`), no `fix_action`, never
+  auto-fixable, no `rule_id` or `marketplace_code` (B2, B3: never `classify`, so no auto-fix
+  picks it up); its message is the check's fixed action sentence (`CHECK_ACTION`): never the
+  check's name, which reads as a pass, and never the model's own words, which stay on the health
+  page (L11, DV8);
 - key `health|<field>|<code>|check:<id>`, the `source|field|code|` prefix `li_key_prefix` reads.
 
 `apply_mirror` syncs the rows through `issues.sync_rows` (source `health`): a repeat opens
@@ -45,6 +53,8 @@ if TYPE_CHECKING:
     from app.repositories.uow import TenantUnitOfWork
 
 __all__ = [
+    "CHECK_ACTION",
+    "DEFAULT_ACTION",
     "DIMENSION_FIELD",
     "MIRROR_CODE",
     "MIRROR_REASONS",
@@ -58,7 +68,6 @@ MIRROR_SOURCE: Final = "health"
 MIRROR_REASONS: Final = frozenset({"manual", "bulk"})
 SEVERITY: Final = MappingProxyType({"critical": "error", "high": "warning"})
 NOT_MIRRORED_CHECKS: Final = frozenset({"C01"})
-MESSAGE_MAX: Final = 200
 # the keys a scan's mirror owns (`mirror_key`); a fix's verify row is `...|fix:<id>` (v2-5)
 CHECK_KEYS_LIKE: Final = f"{MIRROR_SOURCE}|%|check:%"
 MIRROR_CODE: Final[Mapping[str, ErrorCode]] = MappingProxyType(
@@ -68,8 +77,50 @@ MIRROR_CODE: Final[Mapping[str, ErrorCode]] = MappingProxyType(
         "A06": ErrorCode.CATEGORY_MISMATCH,
         "A05": ErrorCode.CROSS_FIELD_MISMATCH,
         "A04": ErrorCode.FACT_MISMATCH,
+        "C02": ErrorCode.MARKETPLACE_UNKNOWN_ERROR,
     }
 )
+# what the seller does about the check, true for a failed check and for a weak one. Every check of
+# `evaluation_checks.json` that can be mirrored has a line (a unit test pins it).
+CHECK_ACTION: Final[Mapping[str, str]] = MappingProxyType(
+    {
+        "T01": "Say clearly in the title what the product is.",
+        "T02": "Put the main search word near the start of the title.",
+        "T03": "Add key product details to the title, such as material, fit and colour.",
+        "T04": "Use the words shoppers search for in the title.",
+        "T05": "Rewrite the title so it is easy to read.",
+        "T06": "Check the title. Remove anything your product facts do not support.",
+        "T07": "Check the length of the title. Keep it within the recommended length.",
+        "T08": "Remove repeated words from the title. Say what makes this product different.",
+        "S01": "Say in the description what the product is and who it is for.",
+        "S02": "Add the product details that matter for this category to the description.",
+        "S03": "Explain in the description how the features help the buyer.",
+        "S04": "Answer common buyer questions in the description, such as when to use the product.",
+        "S05": "Make the description easier to read, with short and clear points.",
+        "S06": "Use search words naturally in the description. Do not repeat them too often.",
+        "S07": "Make the description match your product facts, the title and the product details.",
+        "A01": "Fill in the required product details.",
+        "A02": "Fill in the recommended product details.",
+        "A03": "Check the product details. Use only values and formats the marketplace allows.",
+        "A04": "Correct the product details that do not match your product facts.",
+        "A05": "Make the title, the description and the product details agree with each other.",
+        "A06": "Check the category and product type. Change them if they are wrong.",
+        "A07": "Check the size and colour options. Fix any that are wrong or repeated.",
+        "A08": "Check the product barcode. Add a valid barcode or a barcode exemption.",
+        "K01": "Add the main search words for this product to the title and bullets.",
+        "K02": "Add more search words to the listing, such as material, fit and style.",
+        "K03": "Describe the product with the words shoppers use on the marketplace.",
+        "K04": "Remove search words that belong to a different product.",
+        "K05": "Remove search words that are repeated too often.",
+        "K06": "Improve the backend search terms with useful words the listing does not use yet.",
+        "C02": "The marketplace reports a problem with this listing. Check it and fix it.",
+        "C03": "Fix the part of the listing that breaks a rule, such as its length or a banned word.",
+        "C04": "Check that you have approval to sell this category and brand.",
+        "C05": "Fix the product details that do not meet the marketplace's requirements.",
+    }
+)
+# a check a later definition set adds before it has a line here
+DEFAULT_ACTION: Final = "Open the health page of this listing to see what to fix."
 DIMENSION_FIELD: Final[Mapping[str, str]] = MappingProxyType(
     {
         "T": "content.title",
@@ -80,6 +131,7 @@ DIMENSION_FIELD: Final[Mapping[str, str]] = MappingProxyType(
     }
 )
 FALLBACK_CODE: Final = ErrorCode.HEALTH_CONTENT_WEAK
+MARKETPLACE_ISSUES_CHECK: Final = "C02"
 
 
 @dataclass(frozen=True, slots=True)
@@ -131,7 +183,7 @@ def plan_mirror(
     dismissed: Collection[str],
     listing: Any,
     version_id: uuid.UUID | None,
-    check_names: Mapping[str, str],
+    marketplace_open: Collection[str] = (),
 ) -> MirrorPlan:
     """The Inbox rows of one trusted report (module docstring)."""
     if reason not in MIRROR_REASONS or not kuinn or not mirror_target:
@@ -147,12 +199,15 @@ def plan_mirror(
             continue
         code = _code(check_id, found)
         path = _field(check_id, rf.fix_field(issue), found)
-        if (path, code.value) in open_other:
+        if check_id == MARKETPLACE_ISSUES_CHECK:  # said already, at least as severely
+            held_elsewhere = "error" in marketplace_open or level in marketplace_open
+        else:
+            held_elsewhere = (path, code.value) in open_other
+        if held_elsewhere:
             continue
         key = mirror_key(path, code, check_id)
         if key in dismissed and rf.severity(issue) != "critical":
             continue
-        name = check_names.get(check_id) or f"Listing health check {check_id}"
         new = NewIssue(
             listing_id=listing.id,
             marketplace=listing.marketplace,
@@ -160,9 +215,9 @@ def plan_mirror(
             field_path=path,
             error_code=code.value,
             error_class=_error_class(code),
-            retry_class="ai_correct",
+            retry_class="user_action" if check_id == MARKETPLACE_ISSUES_CHECK else "ai_correct",
             severity=level,
-            message=name[:MESSAGE_MAX],
+            message=CHECK_ACTION.get(check_id, DEFAULT_ACTION),
             dedupe_key=key,
             listing_version_id=version_id,
             auto_fixable=False,

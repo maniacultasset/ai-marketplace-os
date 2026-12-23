@@ -10,6 +10,7 @@ from typing import Any
 
 import httpx
 import pytest
+from app.services.listing_health.mirror import CHECK_ACTION
 
 from .conftest import LOCAL_HOSTS
 from .generation_support import GenWorld, gen_world
@@ -40,8 +41,22 @@ def _jobs_and_tasks(world: GenWorld) -> tuple[int, int]:
     )
 
 
+@pytest.mark.parametrize(
+    ("field_path", "error_code", "retry_class", "error_class", "check_id"),
+    [
+        ("content.title", "UNSUPPORTED_CLAIM", "ai_correct", "content_error", "T06"),
+        # C02: the one mirrored check the seller acts on (`user_action`)
+        ("listing", "MARKETPLACE_UNKNOWN_ERROR", "user_action", "unknown", "C02"),
+    ],
+)
 async def test_open_health_error_changes_nothing_a_v1_seller_sees(
-    api: httpx.AsyncClient, gen_world: GenWorld
+    api: httpx.AsyncClient,
+    gen_world: GenWorld,
+    field_path: str,
+    error_code: str,
+    retry_class: str,
+    error_class: str,
+    check_id: str,
 ) -> None:
     made = await generated(gen_world)
     before_listing, before_home = await _views(api, gen_world, made.listing_id)
@@ -50,13 +65,13 @@ async def test_open_health_error_changes_nothing_a_v1_seller_sees(
         gen_world,
         made,
         source="health",
-        field_path="content.title",
-        error_code="UNSUPPORTED_CLAIM",
+        field_path=field_path,
+        error_code=error_code,
         severity="error",
-        retry_class="ai_correct",
-        error_class="content_error",
-        message="Title claims are backed by facts",
-        dedupe_key="health|content.title|UNSUPPORTED_CLAIM|check:T06",
+        retry_class=retry_class,
+        error_class=error_class,
+        message=CHECK_ACTION[check_id],
+        dedupe_key=f"health|{field_path}|{error_code}|check:{check_id}",
     )
     after_listing, after_home = await _views(api, gen_world, made.listing_id)
     assert after_listing == before_listing
