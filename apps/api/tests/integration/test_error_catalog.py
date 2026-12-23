@@ -9,6 +9,7 @@ from typing import Any
 
 import pytest
 from app import cli
+from psycopg.types.json import Jsonb
 
 from . import factories as f
 from .admin_support import ADMIN, AdminClient
@@ -70,6 +71,83 @@ async def test_the_ops_page_lists_it_for_staff(
     assert SECRET not in response.text
     for slug in ("acme", "bharat"):
         assert str(gen_world.tenant(slug)) not in response.text
+
+
+# ---- ERR-01: the codes only the import, the monitor or a scan refresh read (0053) ----
+
+
+def _item(code: str, **columns: Any) -> dict[str, Any]:
+    return {
+        "marketplace": "amazon", "raw_code": code, "raw_text": SECRET, "text": SECRET,
+        "error_code": "MARKETPLACE_UNKNOWN_ERROR", "error_class": "unknown", **columns,
+    }  # fmt: skip
+
+
+def _snapshots(world: GenWorld, code: str) -> None:
+    """The code on two brands' listings that are not in Kuinn: one of them read twice."""
+    for slug, times in (("acme", 2), ("bharat", 1)):
+        tenant = world.tenant(slug)
+        account = f.marketplace_account(world.conn, tenant)
+        for _ in range(times):
+            f.listing_snapshot(
+                world.conn, tenant, account,
+                seller_sku=f"PRIVATE-{slug}", origin="catalog_import",
+                normalised_errors=Jsonb([_item(c) for c in (code, code, SECRET, "none")]),
+            )  # fmt: skip
+
+
+async def test_an_import_only_code_reaches_the_cli_and_the_ops_page(
+    gen_world: GenWorld, admin_client: AdminClient, capsys: pytest.CaptureFixture[str]
+) -> None:
+    _snapshots(gen_world, "880011")
+    assert await cli.run_errors_catalog(unmapped=True, limit=500) == 0
+    out = capsys.readouterr().out
+    lines = [json.loads(line) for line in out.splitlines() if line.startswith('{"')]
+    (row,) = [r for r in lines if r["from_snapshot"]]
+    assert row["marketplace_code"] == "880011"
+    assert (row["mapped"], row["lane"], row["resolutions"]) == (False, "staff", {})
+    assert (row["tenants"], row["issues"], row["occurrences"]) == (2, 2, 3)
+    assert row["suggested_row"]["raw_value"] == "880011"
+    async with admin_client() as client:
+        response = await client.get(f"{ADMIN}/ops/errors")
+    assert response.status_code == 200, response.text
+    assert "880011" in response.text and "import or monitor" in response.text
+    for text in (out, response.text):
+        assert SECRET not in text and "PRIVATE-" not in text
+        for slug in ("acme", "bharat"):
+            assert str(gen_world.tenant(slug)) not in text
+
+
+async def test_a_code_a_kuinn_listing_showed_keeps_its_one_row(
+    gen_world: GenWorld, capsys: pytest.CaptureFixture[str]
+) -> None:
+    await _unknown_on_two_tenants(gen_world)
+    _snapshots(gen_world, "77777")
+    assert await cli.run_errors_catalog(unmapped=True, limit=500) == 0
+    out = capsys.readouterr().out
+    lines = [json.loads(line) for line in out.splitlines() if line.startswith('{"')]
+    (row,) = [r for r in lines if r["marketplace_code"] == "77777"]
+    assert row["from_snapshot"] is False and row["issues"] == 2
+
+
+async def test_a_snapshot_code_never_starts_a_paid_diagnosis(
+    gen_world: GenWorld, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from app.core.config import get_settings
+    from app.db.session import platform_scope
+    from app.repositories.error_catalog import unmapped_codes
+    from app.workers.periodic import schedule_error_diagnosis
+
+    _snapshots(gen_world, "880022")
+    async with platform_scope() as session:
+        assert ("amazon", "880022") not in await unmapped_codes(session, limit=500)
+    monkeypatch.setenv("MARKETPLACE_ERROR_DIAGNOSIS_ENABLED", "true")
+    get_settings.cache_clear()
+    try:
+        assert await schedule_error_diagnosis() == 0
+    finally:
+        monkeypatch.undo()
+        get_settings.cache_clear()
 
 
 async def test_the_ops_page_is_refused_outside_local(admin_client: AdminClient) -> None:

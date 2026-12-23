@@ -309,7 +309,7 @@ def test_watch_queries_use_the_deployed_names_and_no_tenant_id(repo_root: Path) 
 # ---- W4-R05 (W4-R3), extended in W4-R4 to the W3 and W4 names ----
 
 VERSIONS = "apps/api/alembic/versions"
-S2_HEAD = "0051_v2_fee_tables"
+S2_HEAD = "0053_v2_unknown_codes"
 """The head of this branch. S2 names the chain from here down to the V1 base: 0051 sits on the
 0052 from `main` (`0052_v2_fix_not_applied`), re-parented at the merge because 0052 shipped first."""
 S2_BASE = "0040_sheet_photo_links"

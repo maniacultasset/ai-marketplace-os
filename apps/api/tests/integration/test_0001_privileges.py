@@ -204,6 +204,7 @@ DEFINERS = frozenset(
         "app_set_signup_status_handle(uuid,bytea)",  # 0030 (ADR-0019 amendment)
         "app_reply_signup_info(bytea,text)",  # 0033 (client item 2)
         "category_request_counts(timestamp with time zone)",  # 0048 (v2-7 B7, the staff read)
+        "snapshot_unknown_codes()",  # 0053 (ERR-01, the staff read)
     }
 )
 

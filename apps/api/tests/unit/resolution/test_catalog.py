@@ -26,6 +26,7 @@ class Stat:
     preview: bool = True
     resolutions: dict[str, int] = field(default_factory=lambda: {"open": 2, "regenerated": 1})
     recurrence_rate: Decimal = Decimal("0.333")
+    from_snapshot: bool = False
 
 
 def test_an_unmapped_code_gets_a_reviewable_row() -> None:

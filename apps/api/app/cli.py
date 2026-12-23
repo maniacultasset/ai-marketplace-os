@@ -92,7 +92,7 @@ not been run on Cloud Run yet.
 `errors catalog [--unmapped] [--limit 1..500]` (SI11 T19) prints the marketplace errors seen, one
 JSON line per (marketplace, code, error code, class): mapped or not, the lane, counts, tenants,
 first and last seen, the resolutions and, for an unmapped code, a suggested map row to review in a
-PR. It reads the `marketplace_error_catalog` view through `platform_scope()`; no tenant id or
+PR. `from_snapshot` is true for a code only the catalog import, the monitor or a scan refresh read. It reads the `marketplace_error_catalog` view through `platform_scope()`; no tenant id or
 message text is printed (the view holds neither).
 
 `platform load [--error-map PATH]` (S20 T5b) loads every platform row a fresh database needs and

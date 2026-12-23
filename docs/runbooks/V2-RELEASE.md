@@ -66,6 +66,7 @@ first, so 0047 chains on 0049.
 | 8 | `0050_v2_competitor_snapshots` | `0048_v2_category_registry` | R-W3 |
 | 9 | `0052_v2_fix_not_applied` | `0050_v2_competitor_snapshots` | #268 (prod fix) |
 | 10 | `0051_v2_fee_tables` | `0052_v2_fix_not_applied` | R-W4 |
+| 11 | `0053_v2_unknown_codes` | `0051_v2_fee_tables` | after R-W4 (not in prod yet) |
 
 - 0043 and 0044 were never claimed and never appear (`docs/canon/CANON.md`, migration ledger).
 - **0047 ships in R-W2, before any W3 migration.** `0048_v2_category_registry` has
@@ -77,6 +78,9 @@ first, so 0047 chains on 0049.
   chained on 0050. 0051 was chained on 0050 too; it was re-parented onto 0052 at the merge of
   `main` (d3b49394) because 0052 shipped first. The meta test
   (`tests/meta/test_v2_release_runbook.py`) walks the real chain against this table.
+- **0053 changes one view.** It adds the unknown codes of the import and the monitor to the staff
+  error catalogue (ERR-01), with one read-only function behind it, and no table, column or row.
+  Older code runs on it unchanged, so a code rollback needs no schema step.
 - Before every release: `alembic heads` prints one head, and `alembic history` matches this table.
 - Every migrate run is idempotent. Each 0047 phase starts with `lock_timeout = '5s'`; on a lock
   timeout, rerun `migrate`. An index built `CONCURRENTLY` that stops is repaired by the rerun:

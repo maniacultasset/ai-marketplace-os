@@ -60,7 +60,9 @@ def test_single_head_chained_on_0052() -> None:
     from app.db.migrations import alembic_config
 
     script = ScriptDirectory.from_config(alembic_config())
-    assert script.get_heads() == [REVISION]
+    # 0053_v2_unknown_codes sits on top (`test_0053_v2_unknown_codes.py`)
+    assert len(script.get_heads()) == 1
+    assert REVISION in {r.revision for r in script.walk_revisions()}
     module = _module()
     assert module.revision == REVISION
     assert module.down_revision == "0052_v2_fix_not_applied"  # re-parented: 0052 shipped first

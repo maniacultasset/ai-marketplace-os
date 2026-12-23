@@ -73,5 +73,6 @@ def catalog_line(stat: Any) -> dict[str, Any]:
         "preview": stat.preview,
         "recurrence_rate": str(stat.recurrence_rate),
         "resolutions": dict(sorted(stat.resolutions.items())),
+        "from_snapshot": stat.from_snapshot,
         "suggested_row": suggested_row(stat),
     }

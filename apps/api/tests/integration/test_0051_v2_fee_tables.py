@@ -84,7 +84,8 @@ def test_chained_on_0052_single_head() -> None:
     from app.db.migrations import alembic_config
 
     script = ScriptDirectory.from_config(alembic_config())
-    assert script.get_heads() == [REVISION]
+    # 0053_v2_unknown_codes sits on top (`test_0053_v2_unknown_codes.py`)
+    assert len(script.get_heads()) == 1
     rev = script.get_revision(REVISION)
     assert rev is not None and rev.down_revision == PREVIOUS
 
@@ -106,7 +107,10 @@ def test_a_second_head_is_seen(tmp_path: Path) -> None:
     )
     cfg = Config()
     cfg.set_main_option("script_location", str(copy))
-    assert set(ScriptDirectory.from_config(cfg).get_heads()) == {REVISION, PREVIOUS}
+    assert set(ScriptDirectory.from_config(cfg).get_heads()) == {
+        "0053_v2_unknown_codes",
+        PREVIOUS,
+    }
 
 
 def test_upgrade_downgrade_upgrade(alembic_env: MakeConfig, scratch_db: ScratchDb) -> None:
@@ -117,7 +121,10 @@ def test_upgrade_downgrade_upgrade(alembic_env: MakeConfig, scratch_db: ScratchD
         order_before = list(scalar(conn, "SELECT purge_tenant_order()"))
     assert TABLE not in before["tables"]
     command.upgrade(cfg, REVISION)
-    command.check(cfg)  # the ORM mirrors the table, its keys, its FKs and its index
+    # `alembic check` runs at head: the ORM mirrors the table, its keys, its FKs and its index
+    command.upgrade(cfg, "head")
+    command.check(cfg)
+    command.downgrade(cfg, REVISION)
     with psycopg.connect(scratch_db.libpq, autocommit=True) as conn:
         after = _shape(conn)
         assert after["tables"] == before["tables"] | {TABLE}

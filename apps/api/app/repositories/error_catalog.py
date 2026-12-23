@@ -1,7 +1,9 @@
 """The marketplace error catalogue (SI11 T19; ADR-0028 proposed; P:A5, D12-D13): one row per
 (marketplace, code, error code, class) the marketplaces answered, from the
-`marketplace_error_catalog` view (revision 0022, `app_platform_ro` only). Counts and dates only:
-the view holds no tenant id and no message text. Cross-tenant: run it only in `platform_scope()`
+`marketplace_error_catalog` view (revisions 0022 and 0053, `app_platform_ro` only). Counts and
+dates only: the view holds no tenant id and no message text. A `from_snapshot` row is an unknown
+code only the catalog import, the monitor or a scan refresh has read (ERR-01): its `issues` are the
+marketplace listings that showed it, and no `listing_issues` row stands behind it. Cross-tenant: run it only in `platform_scope()`
 (the staff CLI) or the admin's platform session (the ops page); this module opens neither."""
 
 from __future__ import annotations
@@ -16,7 +18,7 @@ from sqlalchemy import text
 MAX_ROWS: Final = 500
 _COLUMNS: Final = (
     "marketplace, marketplace_code, error_code, error_class, mapped, issues, occurrences, "
-    "tenants, first_seen, last_seen, preview, resolutions, recurrence_rate"
+    "tenants, first_seen, last_seen, preview, resolutions, recurrence_rate, from_snapshot"
 )
 
 
@@ -35,6 +37,7 @@ class CatalogStat:
     preview: bool
     resolutions: dict[str, int]
     recurrence_rate: Decimal
+    from_snapshot: bool
 
 
 async def catalog_rows(
@@ -65,6 +68,7 @@ async def catalog_rows(
             preview=bool(r.preview),
             resolutions={str(k): int(v) for k, v in (r.resolutions or {}).items()},
             recurrence_rate=Decimal(str(r.recurrence_rate or 0)),
+            from_snapshot=bool(r.from_snapshot),
         )
         for r in rows
     ]
@@ -76,6 +80,7 @@ _UNMAPPED: Final = text("""
     SELECT c.marketplace, c.marketplace_code
     FROM public.marketplace_error_catalog c
     WHERE NOT c.mapped
+      AND NOT c.from_snapshot
       AND c.error_class = 'unknown'
       AND c.marketplace_code IS NOT NULL
       AND c.marketplace_code ~ '^[0-9A-Za-z_.:-]{1,128}$'
@@ -98,7 +103,8 @@ _NEWEST: Final = text(
 
 async def unmapped_codes(session: Any, *, limit: int) -> list[tuple[str, str]]:
     """(marketplace, code) of the unmapped `unknown` codes that have no proposal, or only a
-    retryable failed one, newest first. Synthetic pre-check codes never qualify (their class is
+    retryable failed one, newest first. A code only a snapshot has shown is left out: a diagnosis
+    is a paid call about one stored issue, and there is none. Synthetic pre-check codes never qualify (their class is
     not `unknown`)."""
     if isinstance(limit, bool) or not 1 <= limit <= MAX_ROWS:
         raise ValueError(f"limit must be in 1..{MAX_ROWS}")

@@ -473,6 +473,7 @@ CATALOG_COLUMNS = {
     "preview",
     "resolutions",
     "recurrence_rate",
+    "from_snapshot",  # 0053
 }
 
 

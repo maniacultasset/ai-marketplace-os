@@ -109,6 +109,7 @@ def test_catalog_definer_search_path(db: Conn) -> None:
         "expire_trials()",
         "extend_tenant_trial(uuid,integer,text,text)",  # 0017 (ADR-0029)
         "set_tenant_lifecycle(uuid,text,text)",
+        "snapshot_unknown_codes()",  # 0053 (ERR-01)
     ]
     for name, config in rows:
         expected = ["search_path=pg_catalog, public, pg_temp"]

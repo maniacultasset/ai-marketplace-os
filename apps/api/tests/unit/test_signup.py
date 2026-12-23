@@ -869,8 +869,8 @@ def test_0021_is_the_single_head() -> None:
     # (0048, the reserved name, chained on 0047), then the Week 3 comparables (0050, the reserved
     # name, chained on 0048), then a rejected fix puts its listing back (0052, chained on 0050),
     # then the Week 4 fee tables (0051, the reserved name, re-parented onto 0052, which shipped
-    # first)
-    assert revisions - parents == {"0051_v2_fee_tables"}
+    # first), then the staff error catalogue's snapshot codes (0053, ERR-01)
+    assert revisions - parents == {"0053_v2_unknown_codes"}
 
 
 @pytest.mark.parametrize(
