@@ -4,6 +4,7 @@ status handle."""
 
 from __future__ import annotations
 
+import asyncio
 import uuid
 from datetime import UTC, datetime
 from typing import Any
@@ -130,13 +131,146 @@ def test_admin_recipients() -> None:
     assert admin_recipients("a@x.test, b@x.test,") == ["a@x.test", "b@x.test"]
 
 
-async def test_notify_applicant_never_raises(monkeypatch: pytest.MonkeyPatch) -> None:
+class Alerts:
+    """`app.workers.alerting.alert` over the real `emit_alert` and its once-per-window claim."""
+
+    def __init__(self) -> None:
+        self.events: list[dict[str, Any]] = []
+        self.claims: set[tuple[Any, ...]] = set()
+
+    async def __call__(self, kind: Any, *, key: str, window_start: Any, now: Any, **f: Any) -> bool:
+        from app.core.alerts import emit_alert
+
+        async def claim(*mark: Any) -> bool:
+            first = mark not in self.claims
+            self.claims.add(mark)
+            return first
+
+        sent = await emit_alert(kind, key=key, window_start=window_start, now=now, claim=claim, **f)
+        if sent:
+            self.events.append({"kind": kind, "key": key, **f})
+        return sent
+
+
+@pytest.fixture
+def alerts(monkeypatch: pytest.MonkeyPatch) -> Alerts:
     from app.core.config import Settings
-    from app.core.email import EmailSender
     from app.services import signup_mail
+    from app.workers import alerting
 
     local = Settings(_env_file=None, app_env="local")
     monkeypatch.setattr(signup_mail, "get_settings", lambda: local)
+    made = Alerts()
+    monkeypatch.setattr(alerting, "alert", made)
+    return made
+
+
+def _answers(handler: Any) -> Any:
+    from app.core.email import EmailSender
+
+    return EmailSender(
+        "re_" + "x" * 20, sender="K <k@x.test>", transport=httpx.MockTransport(handler)
+    )
+
+
+async def test_a_refused_mail_is_one_alert_without_the_applicant(alerts: Alerts) -> None:
+    """The provider's answer echoes the address; the alert carries the mail's kind and the code
+    only, once an hour however many applicants it hits."""
+    from app.services import signup_mail
+
+    def refuse(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(403, json={"message": "founder@kalakar.test is not allowed"})
+
+    sender = _answers(refuse)
+    assert await signup_mail.notify_applicant("approved", _row(), sender=sender) is False
+    second = _row(id=uuid.uuid4(), email="second@kalakar.test")
+    assert await signup_mail.notify_applicant("approved", second, sender=sender) is False
+    assert alerts.events == [
+        {
+            "kind": "email_failed",
+            "key": "signup_approved:HTTP_403",
+            "scope": "signup_approved",
+            "error_code": "HTTP_403",
+        }
+    ]
+
+
+async def test_a_sent_mail_raises_no_alert(alerts: Alerts) -> None:
+    from app.services import signup_mail
+
+    sender = _answers(lambda _r: httpx.Response(200))
+    assert await signup_mail.notify_applicant("approved", _row(), sender=sender) is True
+    assert alerts.events == []
+
+
+async def test_a_refused_admin_digest_is_an_alert(
+    alerts: Alerts, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from contextlib import asynccontextmanager
+
+    from app.core import email
+    from app.core.config import Settings
+    from app.workers import periodic
+
+    @asynccontextmanager
+    async def scope() -> Any:
+        yield object()
+
+    async def brands(*_a: Any, **_k: Any) -> list[str]:
+        return ["Kalakar Weaves"]
+
+    on = Settings(_env_file=None, app_env="local", email_admin_notify_to="admin@kuinn.test")
+    monkeypatch.setattr(periodic, "get_settings", lambda: on)
+    monkeypatch.setattr(periodic, "platform_scope", scope)
+    monkeypatch.setattr(periodic, "new_pending_signups", brands)
+    sender = _answers(lambda _r: httpx.Response(403))
+    monkeypatch.setattr(email, "sender_from_settings", lambda **_k: sender)
+    assert await periodic.signup_admin_digest(1_766_400_000) == 1
+    assert alerts.events == [
+        {
+            "kind": "email_failed",
+            "key": "signup_admin_digest:HTTP_403",
+            "scope": "signup_admin_digest",
+            "error_code": "HTTP_403",
+        }
+    ]
+
+
+async def test_an_alert_that_cannot_be_sent_changes_nothing(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from app.core.config import Settings
+    from app.repositories import rate_limits
+    from app.services import signup_mail
+
+    async def down(*_a: Any) -> bool:
+        raise ConnectionError("no database")
+
+    local = Settings(_env_file=None, app_env="local")
+    monkeypatch.setattr(signup_mail, "get_settings", lambda: local)
+    monkeypatch.setattr(rate_limits, "claim_alert", down)
+    sender = _answers(lambda _r: httpx.Response(403))
+    assert await signup_mail.notify_applicant("approved", _row(), sender=sender) is False
+
+
+async def test_a_slow_alert_never_holds_the_decision(monkeypatch: pytest.MonkeyPatch) -> None:
+    from app.services import signup_mail
+    from app.workers import alerting
+
+    async def stuck(*_a: object, **_k: object) -> None:
+        await asyncio.sleep(30)
+
+    monkeypatch.setattr(alerting, "alert", stuck)
+    monkeypatch.setattr(signup_mail, "UNSENT_ALERT_TIMEOUT", 0.01)
+    async with asyncio.timeout(5):
+        await signup_mail.alert_unsent("signup_approved", "HTTP_403")
+
+
+async def test_notify_applicant_never_raises(
+    alerts: Alerts, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from app.core.email import EmailSender
+    from app.services import signup_mail
 
     def boom(request: httpx.Request) -> httpx.Response:
         raise httpx.ConnectError("down")
@@ -151,9 +285,10 @@ async def test_notify_applicant_never_raises(monkeypatch: pytest.MonkeyPatch) ->
 
     monkeypatch.setattr(signup_mail, "applicant_message", broken)
     assert await signup_mail.notify_applicant("approved", _row(), sender=sender) is False
+    assert [e["error_code"] for e in alerts.events] == ["ConnectError", "RuntimeError"]
 
 
-async def test_notify_applicant_off_makes_no_call() -> None:
+async def test_notify_applicant_off_makes_no_call(alerts: Alerts) -> None:
     from app.core.email import EmailSender
     from app.services import signup_mail
 
@@ -162,3 +297,4 @@ async def test_notify_applicant_off_makes_no_call() -> None:
 
     sender = EmailSender(None, sender="K <k@x.test>", transport=httpx.MockTransport(never))
     assert await signup_mail.notify_applicant("approved", _row(), sender=sender) is False
+    assert alerts.events == []

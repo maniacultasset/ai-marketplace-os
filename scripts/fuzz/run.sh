@@ -12,13 +12,14 @@
 # which `not_a_server_error` would count; the flag-off 501 is the acceptance run's leg) and Google
 # sign-in on against the stack's fake Google, as `make dev` runs it (ADR-0020; DASHBOARD_BASE_URL
 # is the API itself, so the callback's 303 lands on a loopback 404 instead of a closed port).
-# Listing Health (LISTING_HEALTH_ENABLED=on) and sheet photo links (SHEET_PHOTOS_ENABLED=true) run
-# on, as prod runs them (scripts/deploy/gcp/prod.env): with either off its routes answer a
-# by-design 501 (9 Dec nightly: the scan, fix, batch, sheet-read, import draft, bulk generate and
-# photo-link retry 501s were the run's 13 "server errors"). MFA stays off, the committed default.
-# scripts/fuzz/schemathesis.toml accepts a 501 only where it is documented: the eight MFA routes
-# (G4, 10 Nov nightly) and the Listing Health snapshot adopt, whose own switch stays off as in
-# prod (LISTING_HEALTH_ADOPT_ENABLED). Seeds the
+# The V2 switches and sheet photo links (SHEET_PHOTOS_ENABLED) run as prod runs them
+# (scripts/deploy/gcp/prod.env; the tables in docs/runbooks/V2-RELEASE.md): a route that is live in
+# prod is fuzzed, one that is off there answers its by-design 501. Every V2 switch is written out,
+# off ones too, and tests/meta/test_fuzz.py fails when one no longer agrees with prod. MFA does
+# not follow prod: prod enforces it, this stack keeps the committed default (off), because the seed
+# users sign in below with a password alone. scripts/fuzz/schemathesis.toml accepts a 501 only
+# where it is documented: the eight MFA routes (G4, 10 Nov nightly), the routes of the V2 switches
+# that are off in prod, and the fee-table update, which is not built yet. Seeds the
 # local demo tenants, logs in one user per role over HTTP and runs `schemathesis run` once per
 # token: every check but the two below, every phase (stateful included), the given seed.
 # Excluded (S26 DEVIATIONS): `positive_data_acceptance` (the API's validators are stricter than
@@ -59,7 +60,16 @@ RATE_LIMIT_PER_IP_PER_MIN=100000
 AUTH_LOGIN_RATE_LIMIT_PER_MIN=100000
 FLIPKART_ENABLED=true
 LISTING_HEALTH_ENABLED=on
+CATALOG_IMPORT_ENABLED=on
+MONITORING_ENABLED=on
+LISTING_HEALTH_ADOPT_ENABLED=on
+KEYWORDS_ENABLED=off
+NEW_CATEGORIES_ENABLED=off
+CATEGORY_REQUESTS_ENABLED=on
+AI_SPEND_VIEW_ENABLED=on
 LISTING_HEALTH_FIXES_ENABLED=on
+COMPETITORS_ENABLED=off
+PROFIT_ENABLED=off
 SHEET_PHOTOS_ENABLED=true
 AUTH_GOOGLE_RATE_LIMIT_PER_MIN=100000
 DASHBOARD_BASE_URL=@BASE_URL@

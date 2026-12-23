@@ -36,6 +36,11 @@ OPS_KINDS: Final = (
     "llm_credit",
     "token_refresh_failed",
     "job_dead_lettered",
+    "llm_budget",
+    "scan_budget",
+    "queue_latency",
+    "monitor_pass_missed",
+    "email_failed",
 )
 FIRST_SEEN: Final = "sentry.rules.conditions.first_seen_event.FirstSeenEventCondition"
 REGRESSION: Final = "sentry.rules.conditions.regression_event.RegressionEventCondition"

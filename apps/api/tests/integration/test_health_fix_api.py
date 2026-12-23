@@ -27,7 +27,7 @@ import pytest
 
 from .conftest import LOCAL_HOSTS
 from .generation_support import CATEGORY, GenWorld, gen_world
-from .health_support import enqueue_scan, fix_events, run_fix, seed_defs, switch
+from .health_support import enqueue_scan, fix_events, restamp, run_fix, seed_defs, switch
 from .jobs_support import bad_token
 from .review_support import Made, generated, item, only_item, post_approve, run_job
 
@@ -396,13 +396,14 @@ async def test_fix_drafts_a_version_a_second_member_approves(
 async def test_w3c14_a_fix_rescore_records_the_released_fixture_pack(
     api: httpx.AsyncClient, gen_world: GenWorld, demo_defs: str, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """W3C-14: the re-score builds through the shipped pack index; with a fixture index that
-    releases v3 of the listing's category (after the first scan), its scan row stores 3."""
+    """W3C-14: the scan and the re-score build through the shipped pack index; with a fixture
+    index that releases v3 of the listing's category, both scan rows store 3. (A pack released
+    after the scan refuses the fix: `test_health_fix_base_inputs.py`.)"""
     from tests.unit.test_health_pack_version import released
 
+    released(monkeypatch, CATEGORY)
     made, scan_id = await _scanned(gen_world)
-    assert _rescore_summary(gen_world, scan_id)["category_pack_version"] is None
-    released(monkeypatch, gen_world.listing(made.listing_id)["category"])
+    assert _rescore_summary(gen_world, scan_id)["category_pack_version"] == 3
     response = await _fix(api, gen_world, scan_id)
     assert response.status_code == 202, response.text
     job = _job_of(gen_world, made.listing_id)
@@ -1035,6 +1036,7 @@ async def test_a_field_label_or_a_short_word_in_a_bullet_is_not_a_claim(
             "UPDATE health_scans SET report = %s::jsonb WHERE id = %s",
             [json.dumps(report), scan_id],
         )
+    await restamp(gen_world, gen_world.tenant("acme"), scan_id)
     response = await _fix(api, gen_world, scan_id, {"issue_keys": ["s02:bullets_thin"]})
     assert response.status_code == 202, response.text
     body = response.json()

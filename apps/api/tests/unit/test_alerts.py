@@ -35,6 +35,7 @@ FIELDS: dict[str, dict[str, Any]] = {
         "limit_usd": Decimal("2.50"),
     },
     "queue_latency": {"queue": "default", "oldest_s": 600},
+    "email_failed": {"scope": "signup_admin_digest", "error_code": "HTTP_403"},
     # SI10: the OpenRouter key's credit (warning) and a provider refusal or low credit (error)
     "llm_credit": {"threshold_pct": 80, "spend_usd": Decimal("8.0"), "limit_usd": Decimal("10")},
     "llm_provider_refused": {"error_code": "AI_CREDIT_EXHAUSTED", "remaining_usd": Decimal("0.4")},
@@ -237,6 +238,7 @@ async def test_alert_slack_only_for_routed_kinds(sentry: Any) -> None:
     for kind in sorted(FIELDS):
         await _emit(kind, Claims(), slack=slack)
     assert sorted(kind for kind, _ in slack.posts) == [
+        "email_failed",  # a sign-up mail that did not go out
         "job_dead_lettered",  # V1 hardening #2
         "llm_budget",
         "llm_credit",  # V1 hardening #2

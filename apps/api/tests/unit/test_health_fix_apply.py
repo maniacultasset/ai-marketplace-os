@@ -82,6 +82,7 @@ def _loaded() -> Any:
         base=object(),
         base_version_id=uuid.uuid4(),
         locked=(),
+        published=None,
         rules=rules,
         family=(object(), object()),
         rejections=(),
@@ -149,8 +150,7 @@ def apply(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
     monkeypatch.setattr(job, "HealthReport", types.SimpleNamespace(model_validate=lambda _r: {}))
     monkeypatch.setattr(job, "apply_changes", lambda *_a: object())
     monkeypatch.setattr(job, "changed_paths", lambda *_a: ("content.title",))
-    monkeypatch.setattr(job, "for_rules", lambda _p: {})
-    monkeypatch.setattr(job, "recheck", lambda *_a, **_k: types.SimpleNamespace(blocking=[]))
+    monkeypatch.setattr(job, "_rules", lambda *_a, **_k: types.SimpleNamespace(blocking=[]))
     monkeypatch.setattr(job, "deterministic", deterministic)
     found = object()
     state["found"] = found

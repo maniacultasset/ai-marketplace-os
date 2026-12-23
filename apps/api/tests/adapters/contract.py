@@ -32,11 +32,12 @@ from app.adapters.base import (
 )
 from mkos_schemas.listing import CanonicalListing
 from mkos_schemas.publish import ListingResult
+from tests.support.paths import repo_root
 
 Factory = Callable[[Mapping[str, tuple[str, str]]], MarketplaceAdapter]
 Prepare = Callable[[AdapterListing], AdapterListing]
 FAMILY_CHILDREN = (("S", "navy blue"), ("M", "navy blue"))
-FIXTURE = Path(__file__).resolve().parents[4] / "packages/schemas/fixtures/CanonicalListing.json"
+FIXTURE = repo_root(Path(__file__)) / "packages/schemas/fixtures/CanonicalListing.json"
 
 
 def sample_listing(**over: Any) -> CanonicalListing:

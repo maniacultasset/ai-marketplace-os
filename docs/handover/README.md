@@ -55,9 +55,9 @@ All routes are under `/api/v1`, except the health checks `/healthz` and `/readyz
 
 ## Contract version
 
-The API contract is `packages/schemas` version **1.1.0** (additive over 1.0.0; see
-`packages/schemas/CHANGELOG.md`). Its CHANGELOG heading is closed (2026-10-22), and the
-`schemas-v1.1.0` tag goes on its release commit.
+The API contract is `packages/schemas` version **3.0.0** (see `packages/schemas/CHANGELOG.md`). It is
+still open and has no tag; the newest tag is `schemas-v1.2.0`. `docs/v2/TAG-HANDOVER.md` lists the
+tags still to make.
 
 ## Keeping these pages true
 

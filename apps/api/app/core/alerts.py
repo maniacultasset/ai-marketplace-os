@@ -50,6 +50,7 @@ AlertKind = Literal[
     "llm_provider_refused",  # SI10: AI paused (credit or key) or the credit below the floor
     "scan_budget",  # W4-M03: the scan spend per brand and in total at 80/100 % of its cap
     "monitor_pass_missed",  # W4-M04: monitoring on, no real pass for an account in 26 h
+    "email_failed",  # a sign-up mail was refused or not sent: its kind and the code only
 ]
 AlertLevel = Literal["warning", "error"]
 ALERT_LEVELS: Final[frozenset[str]] = frozenset(get_args(AlertLevel))
@@ -80,6 +81,7 @@ ALERT_FIELDS: Final = frozenset(
 # never only a Sentry event nobody watches.
 SLACK_KINDS: Final[frozenset[str]] = frozenset(
     {
+        "email_failed",
         "job_dead_lettered",
         "llm_budget",
         "llm_credit",

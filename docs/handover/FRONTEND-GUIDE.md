@@ -4,10 +4,13 @@ This guide is for the web team. It explains how the dashboard talks to the AI Ma
 backend: where the API lives, how to sign in, how errors and retries work, and which endpoints each
 screen uses. You do not need to read the backend code to follow it.
 
-The contract is the OpenAPI file `packages/schemas/jsonschema/openapi.json` (version **1.1.0**, 50
+The contract is the OpenAPI file `packages/schemas/jsonschema/openapi.json` (version **3.0.0**, 169
 operations under `/api/v1`, plus `/healthz` and `/readyz`). When this guide and that file disagree,
 the file wins. Outside production, the running API also serves it at `/openapi.json` with an
 interactive Swagger page at `/docs`.
+
+The V2 screens are in section 16, "V2 screens". Most other sections still describe v1, so check
+them against the file.
 
 Related handover docs in this folder: [API-REFERENCE.md](API-REFERENCE.md) (every endpoint), [ARCHITECTURE.md](ARCHITECTURE.md), [DATABASE.md](DATABASE.md), [FLOWS.md](FLOWS.md) and [AI-TEAM-GUIDE.md](AI-TEAM-GUIDE.md).
 
@@ -671,6 +674,27 @@ the boundary.
 | Marketplace not configured | n/a | A marketplace whose consent URL is not set answers 501 on connect. |
 | Swagger docs | on outside production | `/docs` and `/openapi.json` exist locally and on staging, never on production. |
 
+The V2 features have a capability each, in `capabilities` of `GET /tenants/me`. Read it for the
+signed-in brand and hide the feature while it is `false`; its routes then answer 501
+`NOT_IMPLEMENTED`. Production is as of 22 Dec 2026.
+
+| Capability | Feature | Production |
+|---|---|---|
+| `listing_health_enabled` | Listing Health scans, and drafting a whole import | on |
+| `listing_health_fixes_enabled` | Fix with Kuinn. While it is off but Listing Health is on, the fix routes answer 409 `NOT_IMPLEMENTED`, not 501 | on |
+| `catalog_import_enabled` | Read the seller's existing Amazon listings | on |
+| `listing_health_adopt_enabled` | Bring into Kuinn | on |
+| `monitoring_enabled` | Monitoring alerts and the change timeline | on |
+| `category_requests_enabled` | "My category isn't here" | on |
+| `ai_spend_view_enabled` | The AI spend page | on |
+| `keywords_enabled` | Keywords | off |
+| `new_categories_enabled` | The new categories (they have no route of their own) | off |
+| `competitors_enabled` | Competitors | off |
+| `profit_enabled` | The profit check and the fee tables | off |
+
+The fixes, catalog import, Bring into Kuinn, monitoring, keywords and competitors are `true` only
+while `listing_health_enabled` is `true` too.
+
 ## 15. The listing lifecycle
 
 Most screens show a listing's `status`. These are the main paths (the full table is in
@@ -908,6 +932,32 @@ There is no invite endpoint in v1; staff add members with the CLI.
 | Read profile and `ETag` | `GET /tenants/me` |
 | Save tone, guidelines, glossary, name | `PATCH /tenants/me` with `If-Match` |
 | Brand documents | `GET /brand/documents`, `POST /brand/documents` (key), `DELETE /brand/documents/{document_id}` |
+
+### V2 screens
+
+Show each one only while its capability is `true` (section 14). Every endpoint's fields are in
+[API-REFERENCE.md](API-REFERENCE.md).
+
+| Screen (web path) | Need | Endpoint |
+|---|---|---|
+| Products, Health column (`/products`) | The newest scan's score, band and confidence | `latest_health` on each item of `GET /listings`. Null means no score to show: say "Not scanned" or "Not enough data", never 0 |
+| Listing health (`/listings/{id}/health`) | Scan one listing or up to 200 | `POST /listing-health/scans` `{targets}` (key), 202, then poll `GET /listing-health/scans/{scan_id}` |
+| Listing health | Scan history | `GET /listing-health/scans?listing_id=...` |
+| Listing health | Fix one scan's issues | `POST /listing-health/scans/{scan_id}/fix` `{issue_keys?}` (key), 202, then poll `GET /listing-health/fixes/{fix_id}`. The new version waits for a person's approval; nothing is published by a fix |
+| Listing health | Fix history | `GET /listing-health/listings/{listing_id}/fix-history` |
+| Bulk review (`/listings/bulk`) | Fix many scans, up to 200 | `POST /listing-health/fixes` `{items}` (key) |
+| Marketplace listings (`/marketplace-listings`) | Read the account's Amazon listings | `POST /listing-health/catalog-imports` `{marketplace_account_id}` (key), 202, then poll the job |
+| Marketplace listings | The list | `GET /listing-health/snapshots` |
+| Marketplace listings | Bring into Kuinn | `POST /listing-health/snapshots/{snapshot_id}/adopt` (key): 201, or 200 when the SKU is already a Kuinn listing |
+| Monitoring (`/monitoring`) | Alerts, one alert, acknowledge | `GET /monitoring/alerts`, `GET /monitoring/alerts/{alert_id}`, `POST /monitoring/alerts/{alert_id}/acknowledge` |
+| Monitoring | A listing's changes | `GET /monitoring/listings/{listing_id}/timeline` |
+| Bulk drafting | Draft every product of an import | `POST /imports/{import_id}/draft` (key), then `GET /batches/{batch_id}`; failed rows: `GET /batches/{batch_id}/failed-items` and `POST /batches/{batch_id}/retry-failed` (key) |
+| Add products (`/add`) | "My category isn't here" | `POST /catalog/category-requests` `{words, product_id?}` (key), 201 |
+| AI spend (`/ai-spend`) | Today against the caps, and per day | `GET /analytics/ai-spend?from=&to=`: default the last 7 days, at most 31, starting fewer than 90 days back |
+| Keywords (`/listings/{id}/keywords`) | Read, then add to the search terms | `GET /keywords/listings/{listing_id}`, `POST /keywords/listings/{listing_id}/apply` (key) |
+| Competitors (`/listings/{id}/competitors`) | Read, then refresh from Amazon | `GET /competitors/listings/{listing_id}`, `POST /competitors/listings/{listing_id}/refresh` (key), 202. At most one every 6 hours: a 429 carries `Retry-After` |
+| Profit check (`/listings/{id}/profit`) | Fees, payout and profit for a price | `POST /profit/calculate`. Money is integer paise and rates are basis points. With `fee_source` `none` every amount that needs a fee is null: show "fees not set", never 0 |
+| Fee tables (`/settings/fees`) | The brand's fee tables | `GET /profit/fee-tables`. Saving is not built: `PATCH /profit/fee-tables/{fee_table_id}` answers 501 whatever the switch |
 
 ## 17. Going live checklist for FE
 

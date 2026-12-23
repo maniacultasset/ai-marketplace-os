@@ -81,6 +81,7 @@ from app.services.listing_health.inputs import (
     ScanInputs,
     UnreadableDraftError,
     draft_scan_inputs,
+    evaluate_request,
     snapshot_scan_inputs,
 )
 from app.services.listing_health.keyword_store import (
@@ -396,16 +397,8 @@ async def _run_health_scan(ctx: JobContext) -> Outcome:
         )
         defs = inputs.defs
         now = datetime.now(UTC)
-        request = EvaluateRequest(
-            request_id=ctx.request_id,
-            tenant_id=ctx.tenant_id,
-            as_of=now,
-            listing=inputs.listing,
-            ref=inputs.ref,
-            checks_version=defs.checks_version,
-            dimensions=list(defs.dimensions),
-            checks=list(defs.checks),
-            deterministic_findings=list(inputs.finding_set.findings),
+        request = evaluate_request(
+            inputs, request_id=ctx.request_id, tenant_id=ctx.tenant_id, as_of=now
         )
         digest = input_digest(request)
         # 4. reuse, only of a scan the installed engine scored (an unknown version: none)

@@ -28,7 +28,8 @@ The prod worker is meant to be on (`WORKER_ENABLED=true` in `prod.env`, worker p
   alert kind of `app/core/alerts.py`.
 - **Slack** (once `ALERT_SLACK_WEBHOOK` has a value): `llm_budget`, `llm_credit`,
   `llm_provider_refused`, `queue_latency`, `scan_budget`, `monitor_pass_missed`,
-  `token_refresh_failed`, `job_dead_lettered`.
+  `token_refresh_failed`, `job_dead_lettered`, `email_failed` (the worker's own mail only: the
+  api has no webhook, so a decision mail's alert reaches Sentry).
 - **State**: `scripts/deploy/gcp/deploy.sh prod status` (revisions, worker pool, recent job runs);
   `scripts/deploy/gcp/deploy.sh prod smoke`.
 
@@ -99,6 +100,19 @@ after that if its pass did not succeed. One case still alerts at once: when no p
 anywhere for 26 h (for example the only pilot brand is turned back on after a pause), the check
 reads it as a stopped scheduler. Expect that one alert on the day monitoring comes back; it
 clears when the 21:00 UTC pass succeeds.
+
+### Sign-up mail not sent (`email_failed`)
+
+A sign-up mail was refused or did not go out. `scope` is the mail (`signup_approved`,
+`signup_info_requested`, `signup_rejected` to the applicant, `signup_admin_digest` to the admin),
+`error_code` is why (`HTTP_403` and other answers of the mail provider, or an error class). At most
+one alert per mail kind and code an hour, so count the `email.failed` log lines for the total. The
+sign-up decision itself is saved, and nothing is sent again by itself.
+
+1. `HTTP_401` or `HTTP_403`: check the API key and that the sending domain is verified at the mail
+   provider. `HTTP_429`: the sending limit. A 5xx or an error class: the provider's status page.
+2. Find the request ids in the `email.failed` lines (`ref`) and tell those applicants by hand from
+   the admin queue. Never copy an address into a ticket or a log.
 
 ### Maintenance job errors (`aimos-maintenance errors`)
 

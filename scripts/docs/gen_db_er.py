@@ -129,6 +129,11 @@ DOMAINS: dict[str, tuple[str, str]] = {
         "capabilities, the listing snapshots a scan reads, the scans with their per-check results "
         "and issues, and the optimization versions and fix events of the fix flow.",
     ),
+    "market": (
+        "Market data (V2): keywords, comparable products and fee tables",
+        "The keyword sets a scan stored, the stored competitor refreshes of a listing, and a "
+        "brand's own marketplace fee tables. Each feature has its own switch.",
+    ),
     "platform": (
         "Platform-global reference data",
         "Data shared by every tenant and changed only by migrations or operator commands: "
@@ -437,7 +442,9 @@ def parse_sql(sql: str) -> SqlFacts:
             f.triggers[m.group(2)].pop(m.group(1), None)
             continue
         m = re.match(
-            r"INSERT INTO (?:public\.)?listing_status_transitions \(([^)]*)\) VALUES (.*)$", s
+            r"INSERT INTO (?:public\.)?listing_status_transitions \(([^)]*)\) VALUES (.*?)"
+            r"(?: ON CONFLICT .*)?$",
+            s,
         )
         if m:
             cols = [c.strip() for c in m.group(1).split(",")]
@@ -1274,7 +1281,7 @@ def table_section(t: Table, sql: SqlFacts, col_notes, con_notes, docs) -> list[s
 
 DOMAIN_ORDER = (
     "tenancy", "catalog", "catalog_assets", "facts", "listings", "rules", "runs",
-    "issues", "resolution", "listing_health", "ops", "audit_brand", "platform",
+    "issues", "resolution", "listing_health", "market", "ops", "audit_brand", "platform",
 )  # fmt: skip
 
 HEAD = ""

@@ -5,12 +5,15 @@
 - `rules_check(uow, listing, canonical)`: the Rules Engine on a listing with the current rules,
   template and product facts (inv 2), returning the report and the pins a `validation_runs` row
   carries (D7).
+- `rules_report(canonical, facts, rules, rejections=)`: that engine run alone, on inputs the caller
+  loaded: the seller's facts over the content (`seller_overlay`), then `recheck`.
 - `human_move(report)`: a report's status for a human-triggered check: a blocking item →
   `blocked/validation_errors`, any other item → `needs_review`, none → `validated`.
 """
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Any, Final
@@ -22,13 +25,13 @@ from mkos_schemas.listing import CanonicalListing
 from mkos_schemas.validation import ValidationResult, ValidationSummary
 
 from app.core.errors import NotFoundError
-from app.core.resolved_facts import for_rules, listing_facts_digest
+from app.core.resolved_facts import ProductFacts, for_rules, listing_facts_digest
 from app.repositories.uow import TenantUnitOfWork
 from app.services.generation_persist import Pins
 from app.services.generation_result import recheck
 from app.services.listing_display import display_fields
 from app.services.rules_engine import is_recommendation, warning_count
-from app.services.rules_loader import load_rules
+from app.services.rules_loader import LoadedRules, load_rules
 from app.services.seller_facts import seller_overlay
 
 BLOCKED_REASON: Final = "validation_errors"
@@ -109,6 +112,24 @@ async def current_pins(uow: TenantUnitOfWork, listing: Any) -> Pins:
     )
 
 
+def rules_report(
+    canonical: CanonicalListing,
+    facts: ProductFacts,
+    rules: LoadedRules,
+    *,
+    rejections: Mapping[str, str],
+) -> ErrorReport:
+    """The Rules Engine on `canonical` as a check point reads it: SI2 T16 (D5), the engine judges
+    the seller's factual values, never the AI's. A draft scan (`rules_check`) and a health fix's
+    re-score (`health_fix_job`) both call it, so a fix is judged as its base scan was."""
+    return recheck(
+        seller_overlay(canonical, facts, rules.template),
+        rules,
+        for_rules(facts),
+        rejections=rejections,
+    )
+
+
 async def rules_check(uow: TenantUnitOfWork, listing: Any, canonical: CanonicalListing) -> Check:
     # a RuleLoadError is a server fault (a stored rule broke): it surfaces as 500, never a pass
     rules = await load_rules(
@@ -117,15 +138,8 @@ async def rules_check(uow: TenantUnitOfWork, listing: Any, canonical: CanonicalL
     family = await uow.product_facts.resolve_family(listing.product_id)
     if family is None:
         raise NotFoundError("product_id")
-    facts = family[0]
     rejections = await uow.products.photo_rejections(listing.product_id)  # SI9 B5
-    # SI2 T16 (D5): the engine judges the seller's factual values, never the AI's
-    report = recheck(
-        seller_overlay(canonical, facts, rules.template),
-        rules,
-        for_rules(facts),
-        rejections=rejections,
-    )
+    report = rules_report(canonical, family[0], rules, rejections=rejections)
     return Check(
         template=rules.template,
         report=report,

@@ -102,6 +102,11 @@ def world(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
     async def no_replay(*_a: Any, **_k: Any) -> None:
         return None
 
+    async def stale(*_a: Any) -> frozenset[uuid.UUID]:
+        used.append("stale")
+        return frozenset()
+
+    monkeypatch.setattr(fixes, "stale_scans", stale)
     monkeypatch.setattr(fixes, "fix_engine_available", lookup)
     monkeypatch.setattr(budget, "admit", admit)
     monkeypatch.setattr(budget, "refuse", refuse)
@@ -121,7 +126,7 @@ async def test_the_single_fix_follows_the_switch(
     _settings(world["monkeypatch"], fixes, value)
     if is_open:
         await fixes.accept_fix(_principal(tenant), "k", "/p", uuid.uuid4(), None)
-        assert world["used"] == ["lookup", "admit", "refuse", "lock", "request_fix:True"]
+        assert world["used"] == ["lookup", "admit", "stale", "refuse", "lock", "request_fix:True"]
         return
     with pytest.raises(fixes.FixesUnavailableError) as caught:
         await fixes.accept_fix(_principal(tenant), "k", "/p", uuid.uuid4(), None)
@@ -139,7 +144,7 @@ async def test_the_bulk_fix_follows_the_switch(
     items = [fixes.FixItemIn(uuid.uuid4())]
     if is_open:
         await fixes.accept_fixes(_principal(tenant), "k", "/p", items)
-        assert world["used"] == ["lookup", "admit", "refuse", "lock", "request_fixes:True"]
+        assert world["used"] == ["lookup", "admit", "refuse", "stale", "lock", "request_fixes:True"]
         return
     with pytest.raises(fixes.FixesUnavailableError):
         await fixes.accept_fixes(_principal(tenant), "k", "/p", items)

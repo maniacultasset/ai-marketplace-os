@@ -447,7 +447,8 @@ async def signup_admin_digest(
     """One mail to `EMAIL_ADMIN_NOTIFY_TO` naming the brands that signed up in this slot's
     window and still wait (module docstring); the count named. Off (no read, no mail) unless
     `EMAIL_ENABLED`, a key and a recipient. Brand names only: never an email, phone or password
-    detail. A failed send is logged by the sender and the slot is not retried."""
+    detail. A failed send is logged by the sender, raises the `email_failed` alert, and the slot
+    is not retried."""
     from app.core.email import sender_from_settings
     from app.services import signup_mail
 
@@ -473,8 +474,10 @@ async def signup_admin_digest(
         to=recipients,
         base_url=settings.dashboard_base_url.rstrip("/"),
     )
-    sent = await sender.send(message)
-    log.info("periodic.signup_admin_digest", count=len(brands), sent=sent)
+    failure = await sender.deliver(message)
+    log.info("periodic.signup_admin_digest", count=len(brands), sent=failure is None)
+    if failure is not None:
+        await signup_mail.alert_unsent(message.kind, failure)
     return len(brands)
 
 

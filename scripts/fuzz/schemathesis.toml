@@ -1,19 +1,29 @@
 # `make fuzz` (scripts/fuzz/run.sh --config-file). The fuzz stack keeps MFA_ENFORCEMENT=off, the
-# committed default and the production mode (ADR-0021 D6): every MFA route then answers its
-# documented 501 NOT_IMPLEMENTED "MFA is not enabled" (surface.py `_MFA_PUBLIC`/`_MFA_BEARER`),
-# which `not_a_server_error` would count. Only that 501 is accepted, and only on these eight
-# routes; a 500 (or any other 5xx) still fails the run. Google sign-in runs on (run.sh env).
+# committed default, because its seed users sign in with a password alone. Prod enforces MFA
+# (`all`), so this entry is an exception, to be removed once run.sh can sign in with a code; until
+# then tests/integration/test_api_surface_property.py runs these routes with MFA on. Under `off`
+# (ADR-0021 D6) every MFA route answers its documented 501 NOT_IMPLEMENTED "MFA is not enabled"
+# (surface.py `_MFA_PUBLIC`/`_MFA_BEARER`), which `not_a_server_error` would count. Only that 501
+# is accepted, and only on these eight routes; a 500 (or any other 5xx) still fails the run. Google sign-in runs on (run.sh env).
 [[operations]]
 include-path-regex = '^/api/v1/auth/(login/mfa|login/mfa/enroll|login/mfa/confirm|password/expired|mfa/totp/enroll|mfa/totp/confirm|mfa/recovery-codes|mfa/step-up)$'
 checks.not_a_server_error.expected-statuses = ["2xx", "3xx", "4xx", "501"]
 
-# Listing Health runs on in the fuzz stack (run.sh env), as in prod. The snapshot adopt also
-# needs LISTING_HEALTH_ADOPT_ENABLED, which stays off in prod and so in the fuzz stack: its route
-# answers the documented switch-off 501 NOT_IMPLEMENTED (routers/listing_health.py) after the role
-# check. Only that 501 is accepted, and
-# only on this operation, named by operation id so a new method on its path is not covered by
-# accident; every other 501 (a switch left off, `batches_get` included) and any 500 still fails
-# the run.
+# The V2 switches run in the fuzz stack as in prod (run.sh env). Accepted here is only the documented
+# 501 NOT_IMPLEMENTED of the operations that are off in prod: keywords (KEYWORDS_ENABLED),
+# competitors (COMPETITORS_ENABLED) and the profit check and fee-table list (PROFIT_ENABLED), and of
+# the fee-table update, which is not built yet and answers 501 whatever the switch says. Named by
+# operation id, so a new method on one of these paths is not covered by accident; a 501 anywhere
+# else and any 500 still fail the run. tests/meta/test_fuzz.py keeps this list equal to what is off
+# in prod: when a switch goes on there, take its operations out here and turn it on in run.sh.
 [[operations]]
-include-operation-id = ["listing_health_snapshots_adopt"]
+include-operation-id = [
+  "keywords_listing_get",
+  "keywords_listing_apply",
+  "competitors_listing_get",
+  "competitors_listing_refresh",
+  "profit_calculate",
+  "profit_fee_tables_list",
+  "profit_fee_tables_update",
+]
 checks.not_a_server_error.expected-statuses = ["2xx", "3xx", "4xx", "501"]

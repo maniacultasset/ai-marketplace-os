@@ -1,11 +1,10 @@
 # V2: tag handover list (W4-T01)
 
 Which tags V2 still needs, the commit each one would point at, and who makes it. Checked on
-19 Dec 2026: this repo's tags with `git ls-remote --tags origin` (only `schemas-v1.0.0` to
-`schemas-v1.2.0` exist), the pipeline shas from `scripts/deploy/gcp/prod.env`. The pipeline
-remote was not read: its rows are as of `docs/v2/RELEASE-W1.md` (11 Dec) and the `prod.env`
-comments. Prod runs
-backend `a2fe6a60` (#268) and engine v0.11.0. This list creates no tag: it only says what to tag.
+22 Dec 2026: this repo's tags with `git ls-remote --tags origin` (only `schemas-v1.0.0` to
+`schemas-v1.2.0` exist), the pipeline shas from `scripts/deploy/gcp/prod.env`, and the four
+pipeline tags on their remote, which point at those shas. Prod runs backend `baa8cfab` (#276) and
+engine v0.11.0. This list creates no tag: it only says what to tag.
 
 Rules:
 
@@ -24,12 +23,12 @@ A meta test (`apps/api/tests/meta/test_tag_handover.py`) keeps the pipeline shas
 
 | Tag | Sha | State | Who | Waits on |
 |---|---|---|---|---|
-| `v0.8.4` | `3ed2bf6a6226b62d6e544f6abfadfd8d1657643e` | On the remote as of 11 Dec (`docs/v2/RELEASE-W1.md`, Known issues) | done | none |
+| `v0.8.4` | `3ed2bf6a6226b62d6e544f6abfadfd8d1657643e` | On the remote | done | none |
 | `v0.9.0` | `79fc22e77a069c2d4647a2b1ed84e20e65ffe0e7` | Tagged 22 Dec with the owner's OK (Q36). Prod ran it 9-11 Dec | done | none |
 | `v0.10.0` | `66db10cb0402e9f1d6ce154a15510596e7af8d77` | Tagged 22 Dec with the owner's OK (Q36). The engine rollback pin, only with `LISTING_HEALTH_FIXES_ENABLED=false` | done | none |
 | `v0.11.0` | `d63f8388ad7b27b01e8c23e794ce112c85176a8d` | Tagged with mkos-pipeline #30 (`prod.env` comment). Prod `PIPELINE_REF` | done | none |
 
-Check after a push: `git ls-remote --tags <pipeline remote>` lists both tags at these shas.
+Check after a push: `git ls-remote --tags <pipeline remote>` lists every tag at these shas.
 
 ## 2. Contract tags (this repo, `packages/schemas`)
 
@@ -52,8 +51,8 @@ Things Ashish needs to know first:
 - **The CHANGELOG and the tags do not match.** The CHANGELOG says 3.0.0 "Opened after
   `schemas-v2.1.0`", but no `schemas-v2.0.0` or `schemas-v2.1.0` tag exists. Either tag them at
   the shas above, or reword the CHANGELOG. This list does not edit the CHANGELOG.
-- **3.0.0 is still open.** Week 4 adds to it (the competitor routes and profit tier A, regenerated
-  in W4-L3). Before the 3.0.0 tag: MKT-10 (the staged marketplaces' `ErrorSource` members) must
+- **3.0.0 is still open.** Week 4 added to it (the competitor routes and profit tier A in #270,
+  then #274 and #276). Before the 3.0.0 tag: MKT-10 (the staged marketplaces' `ErrorSource` members) must
   land (`docs/runbooks/V2-RELEASE.md`, R-W3 section). The profit shapes are provisional and the
   tag comes after the fee rules are approved (Q47; `apps/api/app/api/v1/schemas/profit.py`).
   Prod has run 3.0.0 content untagged since Week 1 (`docs/v2/RELEASE-W1.md`, Known issues).
@@ -71,8 +70,8 @@ first holds the gate's work.
 | `v2-w1-m1` | `b7210f40` (#238) | Check registry, launch matrix and capability matrix land on `main` | SEC-01 was signed off on 22 Dec. Still open: the judge design note and the AI pair's contract sign-off | Ashish |
 | `v2-w1-m2` | `7719aed8` (#239) | Engine v0.9.0 pinned, the migrate job loads the check registry | The M2 gate (a live listing to a HealthReport) | Ashish |
 | `v2-w1-m3` | none | No G-keywords result is recorded, and `KEYWORDS_ENABLED` stays `false` until the engine sends KeywordIntel | The whole gate | Ashish |
-| `v2-w1-m4` | none | The 100-listing load run (M4-01) is not recorded | The whole gate | Ashish |
+| `v2-w1-m4` | none | The 100-listing load run (M4-01) is recorded with the stub model only, with a thin margin (`docs/v2/BULK-CAPACITY.md`) | The run with the real model, and the gate | Ashish |
 | `v2-w1` | `51772704` (#249) | The Week 1 release head (`docs/v2/RELEASE-W1.md`) | m1 to m4 green | Ashish |
 | Week 2 | `423928aa` (#259) | The Week 2 release | No tag name in the plan; the gate | Ashish |
 | Week 3 | `e2fd5147` (#267) | The Week 3 release | No tag name in the plan; the gate | Ashish |
-| Week 4 | none | Not released | Everything | Ashish |
+| Week 4 | `48231a0f` (#270) | The Week 4 release | No tag name in the plan; the gate | Ashish |

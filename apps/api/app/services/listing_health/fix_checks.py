@@ -15,7 +15,9 @@ the round and the rest are `not_run` (`FixValidation`'s own rules):
 4. `regression_check`: before against after, check by check. Fails when a check the fix did not
    target drops by more than `REGRESSION_DROP_POINTS`, a new Medium-or-worse issue or a new hard
    gate appears, an issue the fix did not target worsens to Medium or worse, or a changed path is
-   outside the fix's targets (a preserved field changed).
+   outside the fix's targets (a preserved field changed). A judge scores the same copy a little
+   differently from call to call, so a judge check that reads only fields the fix left as they
+   were, with no finding on a changed field, may fall by one finding (`_judge_noise`).
 
 A round that fails is retried until `MAX_FIX_ROUNDS` (the first try and at most 2 retry rounds,
 DOC 2.13 "at most 2 rounds"); then the fix is dropped and the seller reads `UNSAFE` and the
@@ -24,7 +26,7 @@ first reasons (`failure_reasons`).
 
 from __future__ import annotations
 
-from collections.abc import Callable, Collection, Iterable, Sequence
+from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
 from typing import Final
 
 from mkos_schemas.errors import ErrorReport
@@ -42,6 +44,7 @@ from app.services.listing_health import report_fields as rf
 from app.services.listing_health.fix_trust import touches
 
 __all__ = [
+    "JUDGE_NOISE_POINTS",
     "MAX_FIX_ROUNDS",
     "MAX_REASONS",
     "REGRESSION_DROP_POINTS",
@@ -62,11 +65,21 @@ __all__ = [
 MAX_FIX_ROUNDS: Final = 3
 # DOC 2.13 step 4: another check dropping by more than this many points is a regression
 REGRESSION_DROP_POINTS: Final = 5
+# one finding of a model-scored check (the engine takes 20 points for each): the most a check may
+# fall and still be read as noise (`_judge_noise`)
+JUDGE_NOISE_POINTS: Final = 20
 # DOC 2.13 step 4: a new issue of these severities is a regression
 REGRESSION_SEVERITIES: Final = frozenset({"medium", "high", "critical"})
 UNSAFE: Final = "Kuinn couldn't fix this safely"
 MAX_REASONS: Final = 20
 REASON_MAX: Final = 300
+# a check's declared inputs (`CheckDef.required_inputs`) that are listing copy, by their path. A
+# check that reads anything else (facts, keyword clusters, attributes) is never called noise.
+_COPY_INPUTS: Final = {
+    "title": "content.title",
+    "bullets": "content.bullets",
+    "description": "content.description",
+}
 _SEVERITY_RANK: Final = {"low": 0, "medium": 1, "high": 2, "critical": 3}
 
 
@@ -191,14 +204,56 @@ def rescore_check(before: HealthReport, after: HealthReport, issue_keys: Sequenc
     return failed("rescore", reasons) if reasons else passed("rescore")
 
 
+def _judge_noise(
+    before: HealthReport,
+    after: HealthReport,
+    paths: Sequence[str],
+    judges: Mapping[str, Collection[str]],
+) -> frozenset[str]:
+    """The judge checks whose new score the fix cannot have caused. `judges` holds the declared
+    inputs of each judge check. All of these must hold, else the drop counts:
+
+    - every declared input is listing copy, and the fix changed none of it;
+    - the check names at least one finding, and none is on a changed field or without a field
+      (the judge sees the whole listing, so a title check can fault the new description);
+    - it fell by no more than one finding (`JUDGE_NOISE_POINTS`): a larger fall is a real one, as
+      when the new description contradicts the title and the judge blames the title;
+    - the fix changed no attribute and no keyword (the engine reports a finding on the attributes as
+      a title one, and K03 judges the search terms without declaring them).
+    """
+    if touches("attributes", paths) or touches("keywords", paths):
+        return frozenset()
+    old, new = _scores(before), _scores(after)
+    out: set[str] = set()
+    for check_id, result in rf.check_results(after).items():
+        inputs = judges.get(check_id)
+        if check_id not in old or check_id not in new:
+            continue
+        if old[check_id] - new[check_id] > JUDGE_NOISE_POINTS:
+            continue
+        if not inputs or any(i not in _COPY_INPUTS for i in inputs):
+            continue
+        if any(touches(_COPY_INPUTS[i], paths) for i in inputs):
+            continue
+        found = [item.field_path for item in result.evidence if item.penalised]
+        if found and all(f is not None and not touches(f, paths) for f in found):
+            out.add(check_id)
+    return frozenset(out)
+
+
 def regression_check(
     before: HealthReport,
     after: HealthReport,
     issue_keys: Sequence[str],
     paths: Sequence[str],
     targets: Sequence[str],
+    judges: Mapping[str, Collection[str]] | None = None,
+    restored: Sequence[str] = (),
 ) -> FixCheck:
-    """Step 4: before against after, check by check (module docstring)."""
+    """Step 4: before against after, check by check (module docstring). `judges`: the judge
+    checks' declared inputs; without them every drop counts. `restored`: fields that differ from
+    the base though the fix did not ask for it (an adopted listing's published text kept)."""
+    noise = _judge_noise(before, after, [*paths, *restored], judges) if judges else frozenset()
     old_issues = _issues(before)
     targeted: set[str] = set()
     for key in issue_keys:
@@ -207,13 +262,16 @@ def regression_check(
             targeted.update(rf.check_ids(issue))
     reasons: list[str] = []
     old_scores, new_scores = _scores(before), _scores(after)
-    for check_id in sorted(set(old_scores) & set(new_scores) - targeted):
+    for check_id in sorted((set(old_scores) & set(new_scores)) - targeted - noise):
         drop = old_scores[check_id] - new_scores[check_id]
         if drop > REGRESSION_DROP_POINTS:
             reasons.append(f"{check_id} dropped by {drop} points.")
     for key, issue in _issues(after).items():
         severity = rf.severity(issue)
         if severity not in REGRESSION_SEVERITIES:
+            continue
+        ids = rf.check_ids(issue)
+        if ids and noise.issuperset(ids):
             continue
         was = old_issues.get(key)
         if was is None:

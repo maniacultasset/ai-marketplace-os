@@ -236,6 +236,7 @@ async def test_an_unscored_fix_never_reaches_persist(
         base=types.SimpleNamespace(version=1, model_dump=lambda **_k: {}),
         base_version_id=uuid.uuid4(),
         locked=(),
+        published=None,
         product={},
         report=object(),
         rules=types.SimpleNamespace(template_id=None),
@@ -273,8 +274,7 @@ async def test_an_unscored_fix_never_reaches_persist(
     monkeypatch.setattr(job, "_propose", propose)
     monkeypatch.setattr(job, "apply_changes", lambda *_a: types.SimpleNamespace(model_dump=dict))
     monkeypatch.setattr(job, "changed_paths", lambda *_a: ("content.title",))
-    monkeypatch.setattr(job, "for_rules", lambda _p: {})
-    monkeypatch.setattr(job, "recheck", lambda *_a, **_k: types.SimpleNamespace(blocking=[]))
+    monkeypatch.setattr(job, "_rules", lambda *_a, **_k: types.SimpleNamespace(blocking=[]))
     monkeypatch.setattr(job, "make_persist", no_persist)
     monkeypatch.setattr(job, "deterministic", lambda *_a: fc.passed("deterministic"))
     monkeypatch.setattr(fix_market, "marketplace_validate", market)

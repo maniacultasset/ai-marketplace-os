@@ -102,7 +102,18 @@ def test_rules_cover_new_regression_spike_and_ops_repeats(sr: ModuleType) -> Non
     # every kind is a real alert kind of app/core/alerts.py, the tag emit_alert sets
     from app.core.alerts import ALERT_KINDS
 
-    assert kinds <= ALERT_KINDS and {"llm_provider_refused", "llm_credit"} <= kinds
+    assert kinds <= ALERT_KINDS
+    assert kinds == {
+        "llm_provider_refused",
+        "llm_credit",
+        "token_refresh_failed",
+        "job_dead_lettered",
+        "llm_budget",
+        "scan_budget",
+        "queue_latency",
+        "monitor_pass_missed",
+        "email_failed",
+    }
     assert {f["key"] for f in ops["filters"]} == {"alert_kind"}
     assert ops["filterMatch"] == "any" and ops["actionMatch"] == "any"
 

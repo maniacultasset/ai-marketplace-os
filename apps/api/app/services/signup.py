@@ -42,7 +42,8 @@
   reply's text). The admin may still approve or reject at any time.
 - Mails (ADR-0019 amendment, 16 Dec 2026): a real approve, reject or ask (never the "same"
   answer of a repeat, which returns inside the transaction) mails the applicant once the
-  transaction has committed (`signup_mail.notify_applicant`, awaited, 5 s at most, never raises,
+  transaction has committed (`signup_mail.notify_applicant`, awaited, 5 s at most and 3 s more
+  for the alert of a mail that was not sent; never raises,
   so a failed mail never undoes or fails the decision). The public form sends nothing: the admin's
   new sign-up mail comes from the worker (`signup_admin_digest`), so the form's timing and
   answers stay the same for every email.

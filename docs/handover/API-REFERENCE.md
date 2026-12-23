@@ -2,7 +2,7 @@
 
 > Generated from `packages/schemas/jsonschema/openapi.json` by `scripts/docs/gen_api_reference.py`. Do not edit by hand: change the code, export the contract, then run `make docs-handover`.
 
-This is the complete reference of the backend's HTTP API for the frontend and AI teams. It lists all 164 operations: what each one does, who may call it, what to send and what comes back. The same contract ships as generated TypeScript types in the npm package `@maniacultasset/schemas` (GitHub Packages), which the frontend installs under the alias `@mkos/schemas`, so never hand-write a request or response type.
+This is the complete reference of the backend's HTTP API for the frontend and AI teams. It lists all 171 operations: what each one does, who may call it, what to send and what comes back. The same contract ships as generated TypeScript types in the npm package `@maniacultasset/schemas` (GitHub Packages), which the frontend installs under the alias `@mkos/schemas`, so never hand-write a request or response type.
 
 - Read **Conventions** first: auth, tenants, idempotency, concurrency, paging, errors and jobs work the same everywhere.
 - Then use the **summary table** to find an operation, and its section for the details.
@@ -96,17 +96,17 @@ Each operation requires one **action** (shown as "Permission" in every operation
 
 | Action | owner | admin | operator | reviewer | Operations |
 |---|---|---|---|---|---|
-| `analytics:read` | yes | yes | yes | yes | 3 |
+| `analytics:read` | yes | yes | yes | yes | 4 |
 | `listing:approve` | yes | - | - | yes | 2 |
 | `listing:edit` | yes | - | yes | - | 5 |
 | `listing:generate` | yes | - | yes | - | 5 |
 | `listing:publish` | yes | - | yes | - | 3 |
 | `listing:regenerate` | yes | - | yes | yes | 3 |
 | `marketplace:connect` | yes | yes | - | - | 4 |
-| `product:import` | yes | - | yes | - | 29 |
-| `settings:manage` | yes | yes | - | - | 9 |
+| `product:import` | yes | - | yes | - | 31 |
+| `settings:manage` | yes | yes | - | - | 10 |
 | `team:manage` | yes | yes | - | - | 6 |
-| `tenant:read` | yes | yes | yes | yes | 61 |
+| `tenant:read` | yes | yes | yes | yes | 64 |
 
 Public operations (`x-mkos-action: public`) need no token. `/healthz` and `/readyz` carry no action at all. A role not in the table holds nothing. The sign-up queue (`x-mkos-action: platform:admin`, ADR-0019) is not in the table: it needs the caller's own `users.is_platform_admin` flag, whatever their role.
 
@@ -164,7 +164,9 @@ These operations require it:
 - [`POST /api/v1/tasks/{task_id}/answer`](#post-apiv1taskstask_idanswer) (`tasks_answer`)
 - [`POST /api/v1/tasks/{task_id}/close`](#post-apiv1taskstask_idclose) (`tasks_close`)
 - [`POST /api/v1/batches/{batch_id}/retry-failed`](#post-apiv1batchesbatch_idretry-failed) (`batches_retry_failed`)
+- [`POST /api/v1/catalog/category-requests`](#post-apiv1catalogcategory-requests) (`catalog_category_requests_create`)
 - [`POST /api/v1/catalog/category-suggestions`](#post-apiv1catalogcategory-suggestions) (`catalog_category_suggest`)
+- [`POST /api/v1/competitors/listings/{listing_id}/refresh`](#post-apiv1competitorslistingslisting_idrefresh) (`competitors_listing_refresh`)
 - [`POST /api/v1/inbox/groups/answer`](#post-apiv1inboxgroupsanswer) (`inbox_groups_answer`)
 - [`POST /api/v1/keywords/listings/{listing_id}/apply`](#post-apiv1keywordslistingslisting_idapply) (`keywords_listing_apply`)
 - [`POST /api/v1/listing-health/catalog-imports`](#post-apiv1listing-healthcatalog-imports) (`listing_health_catalog_imports_create`)
@@ -191,6 +193,7 @@ These operations require `If-Match`:
 - [`PATCH /api/v1/brand-profile`](#patch-apiv1brand-profile) (`brand_profile_update`)
 - [`PATCH /api/v1/products/{product_id}`](#patch-apiv1productsproduct_id) (`products_update`)
 - [`PATCH /api/v1/listings/{listing_id}/content`](#patch-apiv1listingslisting_idcontent) (`listings_content_patch`)
+- [`PATCH /api/v1/profit/fee-tables/{fee_table_id}`](#patch-apiv1profitfee-tablesfee_table_id) (`profit_fee_tables_update`)
 
 <sub>Source: apps/api/app/api/v1/deps.py (IfMatch, IF_MATCH_PATTERN), apps/api/app/api/v1/routers/listings.py, apps/api/app/api/v1/routers/tenants.py</sub>
 
@@ -523,62 +526,69 @@ Auth: `yes` means a Bearer access token is required. Permission: the action the 
 | 106 | GET | [`/api/v1/rules`](#get-apiv1rules) | List rules | yes | `tenant:read`: owner, admin, operator, reviewer | yes (read-only) |
 | 107 | POST | [`/api/v1/rules/dry-run`](#post-apiv1rulesdry-run) | Run the Rules Engine on a draft listing; saves nothing | yes | `listing:edit`: owner, operator | yes (saves nothing) |
 | 108 | GET | [`/api/v1/analytics`](#get-apiv1analytics) | Operational metrics (alias of /analytics/summary) | yes | `analytics:read`: owner, admin, operator, reviewer | yes (read-only) |
-| 109 | GET | [`/api/v1/analytics/quality`](#get-apiv1analyticsquality) | First-pass, blocked and edit rates and cost per listing | yes | `analytics:read`: owner, admin, operator, reviewer | yes (read-only) |
-| 110 | GET | [`/api/v1/analytics/summary`](#get-apiv1analyticssummary) | Operational metrics for a date range | yes | `analytics:read`: owner, admin, operator, reviewer | yes (read-only) |
-| 111 | POST | [`/api/v1/signup`](#post-apiv1signup) | Sign up a brand: a pending request a platform admin approves | no | none (public) | no |
-| 112 | POST | [`/api/v1/signup/google`](#post-apiv1signupgoogle) | Sign up with the Google identity: a pending request a platform admin approves | no | none (public) | no |
-| 113 | POST | [`/api/v1/signup/status`](#post-apiv1signupstatus) | The caller's latest sign-up request (email and password) | no | none (public) | no |
-| 114 | POST | [`/api/v1/signup/status/poll`](#post-apiv1signupstatuspoll) | A sign-up request's status by its status handle (no password; read only) | no | none (public) | no |
-| 115 | POST | [`/api/v1/signup/status/reply`](#post-apiv1signupstatusreply) | Reply once to the admin's question, by the status handle (no password) | no | none (public) | no |
-| 116 | GET | [`/api/v1/admin/ai-credit`](#get-apiv1adminai-credit) | The AI credit: pause, last key check, floor and today's platform spend | yes | `platform:admin`: platform admins only (`users.is_platform_admin`), any role | yes (read-only) |
-| 117 | POST | [`/api/v1/admin/ai-credit/resume`](#post-apiv1adminai-creditresume) | Resume AI after a top-up or a key fix (repeatable) | yes | `platform:admin`: platform admins only (`users.is_platform_admin`), any role | no |
-| 118 | GET | [`/api/v1/admin/quality`](#get-apiv1adminquality) | The quality dashboard across tenants | yes | `platform:admin`: platform admins only (`users.is_platform_admin`), any role | yes (read-only) |
-| 119 | GET | [`/api/v1/admin/signup-requests`](#get-apiv1adminsignup-requests) | List sign-up requests, oldest first (platform admins) | yes | `platform:admin`: platform admins only (`users.is_platform_admin`), any role | yes (read-only) |
-| 120 | POST | [`/api/v1/admin/signup-requests/{request_id}/approve`](#post-apiv1adminsignup-requestsrequest_idapprove) | Approve a sign-up: create the trial tenant and its owner (idempotent) | yes | `platform:admin`: platform admins only (`users.is_platform_admin`), any role | no |
-| 121 | POST | [`/api/v1/admin/signup-requests/{request_id}/ask`](#post-apiv1adminsignup-requestsrequest_idask) | Ask the applicant one question; the request stays pending (idempotent) | yes | `platform:admin`: platform admins only (`users.is_platform_admin`), any role | no |
-| 122 | POST | [`/api/v1/admin/signup-requests/{request_id}/reject`](#post-apiv1adminsignup-requestsrequest_idreject) | Reject a sign-up with a reason (idempotent) | yes | `platform:admin`: platform admins only (`users.is_platform_admin`), any role | no |
-| 123 | GET | [`/api/v1/admin/tenants`](#get-apiv1admintenants) | List every tenant with its status and trial end, newest first (platform admins) | yes | `platform:admin`: platform admins only (`users.is_platform_admin`), any role | yes (read-only) |
-| 124 | POST | [`/api/v1/admin/tenants/{target_tenant_id}/activate`](#post-apiv1admintenantstarget_tenant_idactivate) | Activate a trial or suspended tenant, with a reason (idempotent) | yes | `platform:admin`: platform admins only (`users.is_platform_admin`), any role | no |
-| 125 | POST | [`/api/v1/admin/tenants/{target_tenant_id}/extend-trial`](#post-apiv1admintenantstarget_tenant_idextend-trial) | Extend a trial by 1-90 days, or reopen a trial that expired, with a reason | yes | `platform:admin`: platform admins only (`users.is_platform_admin`), any role | no |
-| 126 | GET | [`/healthz`](#get-healthz) | Liveness probe: always 200, never touches the database | no | none (public probe) | yes (read-only) |
-| 127 | GET | [`/readyz`](#get-readyz) | Readiness probe: 200 when the database answers, else 503 | no | none (public probe) | yes (read-only) |
-| 128 | GET | [`/api/v1/batches/{batch_id}`](#get-apiv1batchesbatch_id) | A batch and its jobs by state | yes | `tenant:read`: owner, admin, operator, reviewer | yes (read-only) |
-| 129 | GET | [`/api/v1/batches/{batch_id}/failed-items`](#get-apiv1batchesbatch_idfailed-items) | A bulk draft run's failed rows, each with its reason and next step | yes | `tenant:read`: owner, admin, operator, reviewer | yes (read-only) |
-| 130 | GET | [`/api/v1/batches/{batch_id}/failed-items.csv`](#get-apiv1batchesbatch_idfailed-itemscsv) | A bulk draft run's failed rows as a CSV download | yes | `tenant:read`: owner, admin, operator, reviewer | yes (read-only) |
-| 131 | POST | [`/api/v1/batches/{batch_id}/retry-failed`](#post-apiv1batchesbatch_idretry-failed) | Send a bulk draft run's failed rows again, and only those | yes | `listing:generate`: owner, operator | yes (Idempotency-Key) |
-| 132 | GET | [`/api/v1/catalog/categories`](#get-apiv1catalogcategories) | The categories you can pick, and what each marketplace is sent | yes | `tenant:read`: owner, admin, operator, reviewer | yes (read-only) |
-| 133 | POST | [`/api/v1/catalog/category-suggestions`](#post-apiv1catalogcategory-suggestions) | Suggest a category for a product before it is saved | yes | `product:import`: owner, operator | yes (Idempotency-Key) |
-| 134 | GET | [`/api/v1/catalog/category-suggestions/{suggestion_id}`](#get-apiv1catalogcategory-suggestionssuggestion_id) | Read a category suggestion | yes | `tenant:read`: owner, admin, operator, reviewer | yes (read-only) |
-| 135 | GET | [`/api/v1/catalog/requirements`](#get-apiv1catalogrequirements) | What each marketplace needs for a category | yes | `tenant:read`: owner, admin, operator, reviewer | yes (read-only) |
-| 136 | GET | [`/api/v1/home/brands`](#get-apiv1homebrands) | Each of the caller's own brands with its counts, each counted inside that brand | yes | `tenant:read`: owner, admin, operator, reviewer | yes (read-only) |
-| 137 | GET | [`/api/v1/home/summary`](#get-apiv1homesummary) | Exact listing counts, what needs you, recent agent work and marketplace status | yes | `tenant:read`: owner, admin, operator, reviewer | yes (read-only) |
-| 138 | GET | [`/api/v1/inbox/groups`](#get-apiv1inboxgroups) | The open Inbox grouped: identical questions and issues across products | yes | `tenant:read`: owner, admin, operator, reviewer | yes (read-only) |
-| 139 | POST | [`/api/v1/inbox/groups/answer`](#post-apiv1inboxgroupsanswer) | Answer one question for many products (never overwrites a value) | yes | `product:import`: owner, operator | yes (Idempotency-Key) |
-| 140 | GET | [`/api/v1/invites`](#get-apiv1invites) | List the tenant's invites, newest first | yes | `team:manage`: owner, admin | yes (read-only) |
-| 141 | POST | [`/api/v1/invites`](#post-apiv1invites) | Invite a teammate: a copied link for 7 days (a new invite for the email replaces the old one) | yes | `team:manage`: owner, admin | no |
-| 142 | POST | [`/api/v1/invites/accept`](#post-apiv1invitesaccept) | Accept an invite with a new account (a password, or the matching Google identity) | no | none (public) | no |
-| 143 | POST | [`/api/v1/invites/join`](#post-apiv1invitesjoin) | Join the inviting brand with the signed-in account whose email matches | yes | `tenant:read`: owner, admin, operator, reviewer | no |
-| 144 | POST | [`/api/v1/invites/lookup`](#post-apiv1inviteslookup) | What an invite link is for: the brand, the role and whether the email has an account | no | none (public) | no |
-| 145 | POST | [`/api/v1/invites/{invite_id}/revoke`](#post-apiv1invitesinvite_idrevoke) | Revoke an invite (idempotent; an accepted invite is 409) | yes | `team:manage`: owner, admin | no |
-| 146 | GET | [`/api/v1/keywords/listings/{listing_id}`](#get-apiv1keywordslistingslisting_id) | The listing's latest keyword clusters, their coverage and whether they are stale | yes | `tenant:read`: owner, admin, operator, reviewer | yes (read-only) |
-| 147 | POST | [`/api/v1/keywords/listings/{listing_id}/apply`](#post-apiv1keywordslistingslisting_idapply) | Add chosen keywords to the listing's search terms (a new version that another member approves) | yes | `listing:edit`: owner, operator | yes (Idempotency-Key) |
-| 148 | POST | [`/api/v1/listing-health/catalog-imports`](#post-apiv1listing-healthcatalog-imports) | Read the account's existing Amazon listings into Listing Health | yes | `product:import`: owner, operator | yes (Idempotency-Key) |
-| 149 | GET | [`/api/v1/listing-health/fixes`](#get-apiv1listing-healthfixes) | Fixes, newest first | yes | `tenant:read`: owner, admin, operator, reviewer | yes (read-only) |
-| 150 | POST | [`/api/v1/listing-health/fixes`](#post-apiv1listing-healthfixes) | Fix many scans at once (a human approves each) | yes | `listing:regenerate`: owner, operator, reviewer | yes (Idempotency-Key) |
-| 151 | GET | [`/api/v1/listing-health/fixes/{fix_id}`](#get-apiv1listing-healthfixesfix_id) | One fix and its before, after and verify scores | yes | `tenant:read`: owner, admin, operator, reviewer | yes (read-only) |
-| 152 | GET | [`/api/v1/listing-health/fixes/{fix_id}/history`](#get-apiv1listing-healthfixesfix_idhistory) | One fix's history, oldest first | yes | `tenant:read`: owner, admin, operator, reviewer | yes (read-only) |
-| 153 | GET | [`/api/v1/listing-health/listings/{listing_id}/fix-history`](#get-apiv1listing-healthlistingslisting_idfix-history) | A listing's fix history, oldest first | yes | `tenant:read`: owner, admin, operator, reviewer | yes (read-only) |
-| 154 | POST | [`/api/v1/listing-health/listings/{listing_id}/refresh-snapshot`](#post-apiv1listing-healthlistingslisting_idrefresh-snapshot) | Staff: read a published listing again from the marketplace now | yes | `platform:admin`: platform admins only (`users.is_platform_admin`), any role | yes (Idempotency-Key) |
-| 155 | GET | [`/api/v1/listing-health/scans`](#get-apiv1listing-healthscans) | Scan history, newest first | yes | `tenant:read`: owner, admin, operator, reviewer | yes (read-only) |
-| 156 | POST | [`/api/v1/listing-health/scans`](#post-apiv1listing-healthscans) | Scan one listing or a selection | yes | `product:import`: owner, operator | yes (Idempotency-Key) |
-| 157 | GET | [`/api/v1/listing-health/scans/{scan_id}`](#get-apiv1listing-healthscansscan_id) | One scan and its health report | yes | `tenant:read`: owner, admin, operator, reviewer | yes (read-only) |
-| 158 | POST | [`/api/v1/listing-health/scans/{scan_id}/fix`](#post-apiv1listing-healthscansscan_idfix) | Fix a scan's issues (a human approves) | yes | `listing:regenerate`: owner, operator, reviewer | yes (Idempotency-Key) |
-| 159 | GET | [`/api/v1/listing-health/snapshots`](#get-apiv1listing-healthsnapshots) | Live and imported marketplace listings | yes | `tenant:read`: owner, admin, operator, reviewer | yes (read-only) |
-| 160 | POST | [`/api/v1/listing-health/snapshots/{snapshot_id}/adopt`](#post-apiv1listing-healthsnapshotssnapshot_idadopt) | Bring a marketplace listing into Kuinn | yes | `product:import`: owner, operator | yes (Idempotency-Key) |
-| 161 | GET | [`/api/v1/monitoring/alerts`](#get-apiv1monitoringalerts) | Monitoring alerts, newest first | yes | `tenant:read`: owner, admin, operator, reviewer | yes (read-only) |
-| 162 | GET | [`/api/v1/monitoring/alerts/{alert_id}`](#get-apiv1monitoringalertsalert_id) | One monitoring alert and its lifecycle | yes | `tenant:read`: owner, admin, operator, reviewer | yes (read-only) |
-| 163 | POST | [`/api/v1/monitoring/alerts/{alert_id}/acknowledge`](#post-apiv1monitoringalertsalert_idacknowledge) | Acknowledge a monitoring alert | yes | `tenant:read`: owner, admin, operator, reviewer | no |
-| 164 | GET | [`/api/v1/monitoring/listings/{listing_id}/timeline`](#get-apiv1monitoringlistingslisting_idtimeline) | A listing's change events, newest first | yes | `tenant:read`: owner, admin, operator, reviewer | yes (read-only) |
+| 109 | GET | [`/api/v1/analytics/ai-spend`](#get-apiv1analyticsai-spend) | The brand's AI spend today against its caps, and per day over a range | yes | `analytics:read`: owner, admin, operator, reviewer | yes (read-only) |
+| 110 | GET | [`/api/v1/analytics/quality`](#get-apiv1analyticsquality) | First-pass, blocked and edit rates and cost per listing | yes | `analytics:read`: owner, admin, operator, reviewer | yes (read-only) |
+| 111 | GET | [`/api/v1/analytics/summary`](#get-apiv1analyticssummary) | Operational metrics for a date range | yes | `analytics:read`: owner, admin, operator, reviewer | yes (read-only) |
+| 112 | POST | [`/api/v1/signup`](#post-apiv1signup) | Sign up a brand: a pending request a platform admin approves | no | none (public) | no |
+| 113 | POST | [`/api/v1/signup/google`](#post-apiv1signupgoogle) | Sign up with the Google identity: a pending request a platform admin approves | no | none (public) | no |
+| 114 | POST | [`/api/v1/signup/status`](#post-apiv1signupstatus) | The caller's latest sign-up request (email and password) | no | none (public) | no |
+| 115 | POST | [`/api/v1/signup/status/poll`](#post-apiv1signupstatuspoll) | A sign-up request's status by its status handle (no password; read only) | no | none (public) | no |
+| 116 | POST | [`/api/v1/signup/status/reply`](#post-apiv1signupstatusreply) | Reply once to the admin's question, by the status handle (no password) | no | none (public) | no |
+| 117 | GET | [`/api/v1/admin/ai-credit`](#get-apiv1adminai-credit) | The AI credit: pause, last key check, floor and today's platform spend | yes | `platform:admin`: platform admins only (`users.is_platform_admin`), any role | yes (read-only) |
+| 118 | POST | [`/api/v1/admin/ai-credit/resume`](#post-apiv1adminai-creditresume) | Resume AI after a top-up or a key fix (repeatable) | yes | `platform:admin`: platform admins only (`users.is_platform_admin`), any role | no |
+| 119 | GET | [`/api/v1/admin/quality`](#get-apiv1adminquality) | The quality dashboard across tenants | yes | `platform:admin`: platform admins only (`users.is_platform_admin`), any role | yes (read-only) |
+| 120 | GET | [`/api/v1/admin/signup-requests`](#get-apiv1adminsignup-requests) | List sign-up requests, oldest first (platform admins) | yes | `platform:admin`: platform admins only (`users.is_platform_admin`), any role | yes (read-only) |
+| 121 | POST | [`/api/v1/admin/signup-requests/{request_id}/approve`](#post-apiv1adminsignup-requestsrequest_idapprove) | Approve a sign-up: create the trial tenant and its owner (idempotent) | yes | `platform:admin`: platform admins only (`users.is_platform_admin`), any role | no |
+| 122 | POST | [`/api/v1/admin/signup-requests/{request_id}/ask`](#post-apiv1adminsignup-requestsrequest_idask) | Ask the applicant one question; the request stays pending (idempotent) | yes | `platform:admin`: platform admins only (`users.is_platform_admin`), any role | no |
+| 123 | POST | [`/api/v1/admin/signup-requests/{request_id}/reject`](#post-apiv1adminsignup-requestsrequest_idreject) | Reject a sign-up with a reason (idempotent) | yes | `platform:admin`: platform admins only (`users.is_platform_admin`), any role | no |
+| 124 | GET | [`/api/v1/admin/tenants`](#get-apiv1admintenants) | List every tenant with its status and trial end, newest first (platform admins) | yes | `platform:admin`: platform admins only (`users.is_platform_admin`), any role | yes (read-only) |
+| 125 | POST | [`/api/v1/admin/tenants/{target_tenant_id}/activate`](#post-apiv1admintenantstarget_tenant_idactivate) | Activate a trial or suspended tenant, with a reason (idempotent) | yes | `platform:admin`: platform admins only (`users.is_platform_admin`), any role | no |
+| 126 | POST | [`/api/v1/admin/tenants/{target_tenant_id}/extend-trial`](#post-apiv1admintenantstarget_tenant_idextend-trial) | Extend a trial by 1-90 days, or reopen a trial that expired, with a reason | yes | `platform:admin`: platform admins only (`users.is_platform_admin`), any role | no |
+| 127 | GET | [`/healthz`](#get-healthz) | Liveness probe: always 200, never touches the database | no | none (public probe) | yes (read-only) |
+| 128 | GET | [`/readyz`](#get-readyz) | Readiness probe: 200 when the database answers, else 503 | no | none (public probe) | yes (read-only) |
+| 129 | GET | [`/api/v1/batches/{batch_id}`](#get-apiv1batchesbatch_id) | A batch and its jobs by state | yes | `tenant:read`: owner, admin, operator, reviewer | yes (read-only) |
+| 130 | GET | [`/api/v1/batches/{batch_id}/failed-items`](#get-apiv1batchesbatch_idfailed-items) | A bulk draft run's failed rows, each with its reason and next step | yes | `tenant:read`: owner, admin, operator, reviewer | yes (read-only) |
+| 131 | GET | [`/api/v1/batches/{batch_id}/failed-items.csv`](#get-apiv1batchesbatch_idfailed-itemscsv) | A bulk draft run's failed rows as a CSV download | yes | `tenant:read`: owner, admin, operator, reviewer | yes (read-only) |
+| 132 | POST | [`/api/v1/batches/{batch_id}/retry-failed`](#post-apiv1batchesbatch_idretry-failed) | Send a bulk draft run's failed rows again, and only those | yes | `listing:generate`: owner, operator | yes (Idempotency-Key) |
+| 133 | GET | [`/api/v1/catalog/categories`](#get-apiv1catalogcategories) | The categories you can pick, and what each marketplace is sent | yes | `tenant:read`: owner, admin, operator, reviewer | yes (read-only) |
+| 134 | POST | [`/api/v1/catalog/category-requests`](#post-apiv1catalogcategory-requests) | Save the category a seller says is missing | yes | `product:import`: owner, operator | yes (Idempotency-Key) |
+| 135 | POST | [`/api/v1/catalog/category-suggestions`](#post-apiv1catalogcategory-suggestions) | Suggest a category for a product before it is saved | yes | `product:import`: owner, operator | yes (Idempotency-Key) |
+| 136 | GET | [`/api/v1/catalog/category-suggestions/{suggestion_id}`](#get-apiv1catalogcategory-suggestionssuggestion_id) | Read a category suggestion | yes | `tenant:read`: owner, admin, operator, reviewer | yes (read-only) |
+| 137 | GET | [`/api/v1/catalog/requirements`](#get-apiv1catalogrequirements) | What each marketplace needs for a category | yes | `tenant:read`: owner, admin, operator, reviewer | yes (read-only) |
+| 138 | GET | [`/api/v1/competitors/listings/{listing_id}`](#get-apiv1competitorslistingslisting_id) | The listing's latest comparable products and where its price sits among them | yes | `tenant:read`: owner, admin, operator, reviewer | yes (read-only) |
+| 139 | POST | [`/api/v1/competitors/listings/{listing_id}/refresh`](#post-apiv1competitorslistingslisting_idrefresh) | Read the listing's comparable products and their prices from Amazon again | yes | `product:import`: owner, operator | yes (Idempotency-Key) |
+| 140 | GET | [`/api/v1/home/brands`](#get-apiv1homebrands) | Each of the caller's own brands with its counts, each counted inside that brand | yes | `tenant:read`: owner, admin, operator, reviewer | yes (read-only) |
+| 141 | GET | [`/api/v1/home/summary`](#get-apiv1homesummary) | Exact listing counts, what needs you, recent agent work and marketplace status | yes | `tenant:read`: owner, admin, operator, reviewer | yes (read-only) |
+| 142 | GET | [`/api/v1/inbox/groups`](#get-apiv1inboxgroups) | The open Inbox grouped: identical questions and issues across products | yes | `tenant:read`: owner, admin, operator, reviewer | yes (read-only) |
+| 143 | POST | [`/api/v1/inbox/groups/answer`](#post-apiv1inboxgroupsanswer) | Answer one question for many products (never overwrites a value) | yes | `product:import`: owner, operator | yes (Idempotency-Key) |
+| 144 | GET | [`/api/v1/invites`](#get-apiv1invites) | List the tenant's invites, newest first | yes | `team:manage`: owner, admin | yes (read-only) |
+| 145 | POST | [`/api/v1/invites`](#post-apiv1invites) | Invite a teammate: a copied link for 7 days (a new invite for the email replaces the old one) | yes | `team:manage`: owner, admin | no |
+| 146 | POST | [`/api/v1/invites/accept`](#post-apiv1invitesaccept) | Accept an invite with a new account (a password, or the matching Google identity) | no | none (public) | no |
+| 147 | POST | [`/api/v1/invites/join`](#post-apiv1invitesjoin) | Join the inviting brand with the signed-in account whose email matches | yes | `tenant:read`: owner, admin, operator, reviewer | no |
+| 148 | POST | [`/api/v1/invites/lookup`](#post-apiv1inviteslookup) | What an invite link is for: the brand, the role and whether the email has an account | no | none (public) | no |
+| 149 | POST | [`/api/v1/invites/{invite_id}/revoke`](#post-apiv1invitesinvite_idrevoke) | Revoke an invite (idempotent; an accepted invite is 409) | yes | `team:manage`: owner, admin | no |
+| 150 | GET | [`/api/v1/keywords/listings/{listing_id}`](#get-apiv1keywordslistingslisting_id) | The listing's latest keyword clusters, their coverage and whether they are stale | yes | `tenant:read`: owner, admin, operator, reviewer | yes (read-only) |
+| 151 | POST | [`/api/v1/keywords/listings/{listing_id}/apply`](#post-apiv1keywordslistingslisting_idapply) | Add chosen keywords to the listing's search terms (a new version that another member approves) | yes | `listing:edit`: owner, operator | yes (Idempotency-Key) |
+| 152 | POST | [`/api/v1/listing-health/catalog-imports`](#post-apiv1listing-healthcatalog-imports) | Read the account's existing Amazon listings into Listing Health | yes | `product:import`: owner, operator | yes (Idempotency-Key) |
+| 153 | GET | [`/api/v1/listing-health/fixes`](#get-apiv1listing-healthfixes) | Fixes, newest first | yes | `tenant:read`: owner, admin, operator, reviewer | yes (read-only) |
+| 154 | POST | [`/api/v1/listing-health/fixes`](#post-apiv1listing-healthfixes) | Fix many scans at once (a human approves each) | yes | `listing:regenerate`: owner, operator, reviewer | yes (Idempotency-Key) |
+| 155 | GET | [`/api/v1/listing-health/fixes/{fix_id}`](#get-apiv1listing-healthfixesfix_id) | One fix and its before, after and verify scores | yes | `tenant:read`: owner, admin, operator, reviewer | yes (read-only) |
+| 156 | GET | [`/api/v1/listing-health/fixes/{fix_id}/history`](#get-apiv1listing-healthfixesfix_idhistory) | One fix's history, oldest first | yes | `tenant:read`: owner, admin, operator, reviewer | yes (read-only) |
+| 157 | GET | [`/api/v1/listing-health/listings/{listing_id}/fix-history`](#get-apiv1listing-healthlistingslisting_idfix-history) | A listing's fix history, oldest first | yes | `tenant:read`: owner, admin, operator, reviewer | yes (read-only) |
+| 158 | POST | [`/api/v1/listing-health/listings/{listing_id}/refresh-snapshot`](#post-apiv1listing-healthlistingslisting_idrefresh-snapshot) | Staff: read a published listing again from the marketplace now | yes | `platform:admin`: platform admins only (`users.is_platform_admin`), any role | yes (Idempotency-Key) |
+| 159 | GET | [`/api/v1/listing-health/scans`](#get-apiv1listing-healthscans) | Scan history, newest first | yes | `tenant:read`: owner, admin, operator, reviewer | yes (read-only) |
+| 160 | POST | [`/api/v1/listing-health/scans`](#post-apiv1listing-healthscans) | Scan one listing or a selection | yes | `product:import`: owner, operator | yes (Idempotency-Key) |
+| 161 | GET | [`/api/v1/listing-health/scans/{scan_id}`](#get-apiv1listing-healthscansscan_id) | One scan and its health report | yes | `tenant:read`: owner, admin, operator, reviewer | yes (read-only) |
+| 162 | POST | [`/api/v1/listing-health/scans/{scan_id}/fix`](#post-apiv1listing-healthscansscan_idfix) | Fix a scan's issues (a human approves) | yes | `listing:regenerate`: owner, operator, reviewer | yes (Idempotency-Key) |
+| 163 | GET | [`/api/v1/listing-health/snapshots`](#get-apiv1listing-healthsnapshots) | Live and imported marketplace listings | yes | `tenant:read`: owner, admin, operator, reviewer | yes (read-only) |
+| 164 | POST | [`/api/v1/listing-health/snapshots/{snapshot_id}/adopt`](#post-apiv1listing-healthsnapshotssnapshot_idadopt) | Bring a marketplace listing into Kuinn | yes | `product:import`: owner, operator | yes (Idempotency-Key) |
+| 165 | GET | [`/api/v1/monitoring/alerts`](#get-apiv1monitoringalerts) | Monitoring alerts, newest first | yes | `tenant:read`: owner, admin, operator, reviewer | yes (read-only) |
+| 166 | GET | [`/api/v1/monitoring/alerts/{alert_id}`](#get-apiv1monitoringalertsalert_id) | One monitoring alert and its lifecycle | yes | `tenant:read`: owner, admin, operator, reviewer | yes (read-only) |
+| 167 | POST | [`/api/v1/monitoring/alerts/{alert_id}/acknowledge`](#post-apiv1monitoringalertsalert_idacknowledge) | Acknowledge a monitoring alert | yes | `tenant:read`: owner, admin, operator, reviewer | no |
+| 168 | GET | [`/api/v1/monitoring/listings/{listing_id}/timeline`](#get-apiv1monitoringlistingslisting_idtimeline) | A listing's change events, newest first | yes | `tenant:read`: owner, admin, operator, reviewer | yes (read-only) |
+| 169 | POST | [`/api/v1/profit/calculate`](#post-apiv1profitcalculate) | Fees, payout and profit for a price (nothing is stored) | yes | `tenant:read`: owner, admin, operator, reviewer | no |
+| 170 | GET | [`/api/v1/profit/fee-tables`](#get-apiv1profitfee-tables) | The brand's fee tables, one per marketplace and category | yes | `tenant:read`: owner, admin, operator, reviewer | yes (read-only) |
+| 171 | PATCH | [`/api/v1/profit/fee-tables/{fee_table_id}`](#patch-apiv1profitfee-tablesfee_table_id) | Replace the brand's own rules for one fee table (If-Match: its etag) | yes | `settings:manage`: owner, admin | no (guarded by If-Match) |
 
 ## Auth
 
@@ -2679,6 +2689,7 @@ Header `ETag` on 200: The current version (of the profile or the listing), a quo
 | `capabilities.category_requests_enabled` | boolean | no | `CATEGORY_REQUESTS_ENABLED` (V2, v2-7): this tenant can ask for a new category. The same `off\|pilot\|on` rule as `listing_health_enabled`; false: hide the feature. | default `false` |
 | `capabilities.category_suggest_enabled` | boolean | no | `CATEGORY_SUGGEST_ENABLED`: the AI category suggestion. | default `false` |
 | `capabilities.column_map_ai_enabled` | boolean | no | `COLUMN_MAP_AI_ENABLED`: the AI column mapping for imports. | default `false` |
+| `capabilities.competitors_enabled` | boolean | no | `COMPETITORS_ENABLED` (V2, v2-6): the competitor view (comparable products and the price position) is on for this tenant. True only when `listing_health_enabled` is true too (competitors run on top of Listing Health). The same `off\|pilot\|on` rule as `listing_health_enabled`; false: hide the feature. | default `false` |
 | `capabilities.image_edit_enabled` | boolean | no | `IMAGE_EDIT_ENABLED`: the AI white-background edit. | default `false` |
 | `capabilities.keywords_enabled` | boolean | no | `KEYWORDS_ENABLED` (V2, v2-6): the keyword sets and their apply are on for this tenant. True only when `listing_health_enabled` is true too (keyword sets come from Listing Health scans). The same `off\|pilot\|on` rule as `listing_health_enabled`; false: hide the feature. | default `false` |
 | `capabilities.listing_health_adopt_enabled` | boolean | no | `LISTING_HEALTH_ADOPT_ENABLED` (V2, v2-5): adopting an imported listing into Kuinn is on for this tenant. True only when `listing_health_enabled` is true too (adopt runs on top of Listing Health). The same `off\|pilot\|on` rule as `listing_health_enabled`; false: hide the feature. | default `false` |
@@ -2687,6 +2698,7 @@ Header `ETag` on 200: The current version (of the profile or the listing), a quo
 | `capabilities.monitoring_enabled` | boolean | no | `MONITORING_ENABLED` (V2, v2-4): listing monitoring is on for this tenant. True only when `listing_health_enabled` is true too (monitoring runs on top of Listing Health). The same `off\|pilot\|on` rule as `listing_health_enabled`; false: hide the feature. | default `false` |
 | `capabilities.new_categories_enabled` | boolean | no | `NEW_CATEGORIES_ENABLED` (V2, v2-7): the new categories are offered to this tenant. The same `off\|pilot\|on` rule as `listing_health_enabled`; false: hide the feature. | default `false` |
 | `capabilities.photo_qa_enabled` | boolean | no | `PHOTO_QA_ENABLED`: the photo QA warnings. | default `false` |
+| `capabilities.profit_enabled` | boolean | no | `PROFIT_ENABLED` (V2, v2-6): the profit calculator and the fee tables are on for this tenant. Alone: it does not need `listing_health_enabled`. The same `off\|pilot\|on` rule as `listing_health_enabled`; false: hide the feature. | default `false` |
 | `capabilities.sheet_photos_enabled` | boolean | no | `SHEET_PHOTOS_ENABLED` (G2): a bulk import downloads the `main_image` and `additional_images` links as product photos. False: links are kept, not downloaded. | default `false` |
 | `capabilities.size_chart_read_enabled` | boolean | no | `SIZE_CHART_READ_ENABLED`: the size-chart read. | default `false` |
 | `capabilities.tenant_create_enabled` | boolean | no | `TENANT_CREATE_ENABLED`: an owner can add another brand (ADR-0032). | default `false` |
@@ -2810,6 +2822,7 @@ Header `ETag` on 200: The current version (of the profile or the listing), a quo
 | `capabilities.category_requests_enabled` | boolean | no | `CATEGORY_REQUESTS_ENABLED` (V2, v2-7): this tenant can ask for a new category. The same `off\|pilot\|on` rule as `listing_health_enabled`; false: hide the feature. | default `false` |
 | `capabilities.category_suggest_enabled` | boolean | no | `CATEGORY_SUGGEST_ENABLED`: the AI category suggestion. | default `false` |
 | `capabilities.column_map_ai_enabled` | boolean | no | `COLUMN_MAP_AI_ENABLED`: the AI column mapping for imports. | default `false` |
+| `capabilities.competitors_enabled` | boolean | no | `COMPETITORS_ENABLED` (V2, v2-6): the competitor view (comparable products and the price position) is on for this tenant. True only when `listing_health_enabled` is true too (competitors run on top of Listing Health). The same `off\|pilot\|on` rule as `listing_health_enabled`; false: hide the feature. | default `false` |
 | `capabilities.image_edit_enabled` | boolean | no | `IMAGE_EDIT_ENABLED`: the AI white-background edit. | default `false` |
 | `capabilities.keywords_enabled` | boolean | no | `KEYWORDS_ENABLED` (V2, v2-6): the keyword sets and their apply are on for this tenant. True only when `listing_health_enabled` is true too (keyword sets come from Listing Health scans). The same `off\|pilot\|on` rule as `listing_health_enabled`; false: hide the feature. | default `false` |
 | `capabilities.listing_health_adopt_enabled` | boolean | no | `LISTING_HEALTH_ADOPT_ENABLED` (V2, v2-5): adopting an imported listing into Kuinn is on for this tenant. True only when `listing_health_enabled` is true too (adopt runs on top of Listing Health). The same `off\|pilot\|on` rule as `listing_health_enabled`; false: hide the feature. | default `false` |
@@ -2818,6 +2831,7 @@ Header `ETag` on 200: The current version (of the profile or the listing), a quo
 | `capabilities.monitoring_enabled` | boolean | no | `MONITORING_ENABLED` (V2, v2-4): listing monitoring is on for this tenant. True only when `listing_health_enabled` is true too (monitoring runs on top of Listing Health). The same `off\|pilot\|on` rule as `listing_health_enabled`; false: hide the feature. | default `false` |
 | `capabilities.new_categories_enabled` | boolean | no | `NEW_CATEGORIES_ENABLED` (V2, v2-7): the new categories are offered to this tenant. The same `off\|pilot\|on` rule as `listing_health_enabled`; false: hide the feature. | default `false` |
 | `capabilities.photo_qa_enabled` | boolean | no | `PHOTO_QA_ENABLED`: the photo QA warnings. | default `false` |
+| `capabilities.profit_enabled` | boolean | no | `PROFIT_ENABLED` (V2, v2-6): the profit calculator and the fee tables are on for this tenant. Alone: it does not need `listing_health_enabled`. The same `off\|pilot\|on` rule as `listing_health_enabled`; false: hide the feature. | default `false` |
 | `capabilities.sheet_photos_enabled` | boolean | no | `SHEET_PHOTOS_ENABLED` (G2): a bulk import downloads the `main_image` and `additional_images` links as product photos. False: links are kept, not downloaded. | default `false` |
 | `capabilities.size_chart_read_enabled` | boolean | no | `SIZE_CHART_READ_ENABLED`: the size-chart read. | default `false` |
 | `capabilities.tenant_create_enabled` | boolean | no | `TENANT_CREATE_ENABLED`: an owner can add another brand (ADR-0032). | default `false` |
@@ -8851,7 +8865,7 @@ The core flow: generate a listing with AI, validate it, edit it (each edit is a 
 
 **List listings (the review queue).**
 
-List the brand's listings, filtered by status, marketplace, product or Home bucket. `status=validated` or `needs_review` is the review queue, oldest first; any other filter is newest first.
+List the brand's listings, filtered by status, marketplace, product or Home bucket. `status=validated` or `needs_review` is the review queue, oldest first; any other filter is newest first. Each row's `latest_health` is its newest finished health scan (null while listing health is off); sort or filter by it on the client.
 
 | | |
 |---|---|
@@ -8909,6 +8923,12 @@ Every error status above answers with the [error envelope](#the-error-envelope).
 | `data[].display_state` | string (enum) | no | The state every screen shows, computed by the server. `needs_you`: open blocking issues on the current version (`needs_you_count` of them) keep a person from approving it, whatever `status` says. The other values follow `status` (validated is ready_to_approve, approved is ready_to_list, publishing is submitting, failed is error). A stale reviewable listing is checked again with today's rules on read. Always sent; an older payload without it reads as its status's value. | one of: `draft`, `working`, `needs_you`, `needs_review`, `ready_to_approve`, `ready_to_list`, `submitting`, `published`, `blocked`, `error`; default `"draft"` |
 | `data[].external_id` | string or null | no | The marketplace's id for the product (the Amazon ASIN), set once the marketplace reads it. With status published and marketplace_state inactive the product is on the marketplace but not buyable yet. | max length 128 |
 | `data[].id` | string (uuid) | yes |  |  |
+| `data[].latest_health` | ListingHealthOut or null | no | The newest finished health scan of this listing (a scan of a draft version or of its marketplace snapshot, whatever its status). Null while listing health is off for the brand, when the listing has no finished scan, or when that newest scan has no score (a failed or unavailable scan, or one with too little data to rate): an older scan never stands in. Filled on the list, the detail and the content edit. |  |
+| `data[].latest_health.band` | string (enum) or null | no | The scan's `overall` band: the worse of Content Quality and compliance, or `insufficient_data` when the scan had too little data to rate. | one of: `healthy`, `needs_work`, `at_risk`, `critical`, `insufficient_data` |
+| `data[].latest_health.confidence` | string (enum) or null | no |  | one of: `high`, `medium`, `low` |
+| `data[].latest_health.finished_at` | string (date-time) | yes |  |  |
+| `data[].latest_health.scan_id` | string (uuid) | yes |  |  |
+| `data[].latest_health.score` | number or string | yes | The scan's Content Quality score (T S A K only). |  |
 | `data[].live_url` | string or null | no |  |  |
 | `data[].marketplace` | Marketplace (enum) | yes |  | one of: `amazon`, `flipkart`, `myntra`, `meesho`, `nykaa` |
 | `data[].marketplace_state` | MarketplaceState (enum) | yes |  | one of: `not_submitted`, `processing`, `pending_review`, `live`, `partially_live`, `inactive`, `rejected`, `removed` |
@@ -8951,6 +8971,13 @@ Every error status above answers with the [error envelope](#the-error-envelope).
       "current_version_id": "0b1c2d3e-0000-4000-8000-000000000202",
       "external_id": "B0EXAMPLE1",
       "id": "0b1c2d3e-0000-4000-8000-000000000203",
+      "latest_health": {
+        "band": "needs_work",
+        "confidence": "high",
+        "finished_at": "2026-10-05T09:31:00Z",
+        "scan_id": "0b1c2d3e-0000-4000-8000-000000001801",
+        "score": "74.50"
+      },
       "live_url": "https://www.amazon.in/dp/B0EXAMPLE1",
       "marketplace": "amazon",
       "marketplace_state": "inactive",
@@ -9620,6 +9647,12 @@ Header `ETag` on 200: The current version (of the profile or the listing), a quo
 | `display_state` | string (enum) | no | The state every screen shows, computed by the server. `needs_you`: open blocking issues on the current version (`needs_you_count` of them) keep a person from approving it, whatever `status` says. The other values follow `status` (validated is ready_to_approve, approved is ready_to_list, publishing is submitting, failed is error). A stale reviewable listing is checked again with today's rules on read. Always sent; an older payload without it reads as its status's value. | one of: `draft`, `working`, `needs_you`, `needs_review`, `ready_to_approve`, `ready_to_list`, `submitting`, `published`, `blocked`, `error`; default `"draft"` |
 | `external_id` | string or null | no | The marketplace's id for the product (the Amazon ASIN), set once the marketplace reads it. With status published and marketplace_state inactive the product is on the marketplace but not buyable yet. | max length 128 |
 | `id` | string (uuid) | yes |  |  |
+| `latest_health` | ListingHealthOut or null | no | The newest finished health scan of this listing (a scan of a draft version or of its marketplace snapshot, whatever its status). Null while listing health is off for the brand, when the listing has no finished scan, or when that newest scan has no score (a failed or unavailable scan, or one with too little data to rate): an older scan never stands in. Filled on the list, the detail and the content edit. |  |
+| `latest_health.band` | string (enum) or null | no | The scan's `overall` band: the worse of Content Quality and compliance, or `insufficient_data` when the scan had too little data to rate. | one of: `healthy`, `needs_work`, `at_risk`, `critical`, `insufficient_data` |
+| `latest_health.confidence` | string (enum) or null | no |  | one of: `high`, `medium`, `low` |
+| `latest_health.finished_at` | string (date-time) | yes |  |  |
+| `latest_health.scan_id` | string (uuid) | yes |  |  |
+| `latest_health.score` | number or string | yes | The scan's Content Quality score (T S A K only). |  |
 | `live_url` | string or null | no |  |  |
 | `locked_paths` | array of string | no | The paths the seller edited (`content.title`, `content.bullets`, `content.description`, `keywords.search_terms`, `keywords.hidden_terms`, `attributes.<key>`). No regenerate changes them; `unlock` on the content PATCH releases one. Sorted. |  |
 | `marketplace` | Marketplace (enum) | yes |  | one of: `amazon`, `flipkart`, `myntra`, `meesho`, `nykaa` |
@@ -9909,6 +9942,12 @@ Header `ETag` on 200: The current version (of the profile or the listing), a quo
 | `display_state` | string (enum) | no | The state every screen shows, computed by the server. `needs_you`: open blocking issues on the current version (`needs_you_count` of them) keep a person from approving it, whatever `status` says. The other values follow `status` (validated is ready_to_approve, approved is ready_to_list, publishing is submitting, failed is error). A stale reviewable listing is checked again with today's rules on read. Always sent; an older payload without it reads as its status's value. | one of: `draft`, `working`, `needs_you`, `needs_review`, `ready_to_approve`, `ready_to_list`, `submitting`, `published`, `blocked`, `error`; default `"draft"` |
 | `external_id` | string or null | no | The marketplace's id for the product (the Amazon ASIN), set once the marketplace reads it. With status published and marketplace_state inactive the product is on the marketplace but not buyable yet. | max length 128 |
 | `id` | string (uuid) | yes |  |  |
+| `latest_health` | ListingHealthOut or null | no | The newest finished health scan of this listing (a scan of a draft version or of its marketplace snapshot, whatever its status). Null while listing health is off for the brand, when the listing has no finished scan, or when that newest scan has no score (a failed or unavailable scan, or one with too little data to rate): an older scan never stands in. Filled on the list, the detail and the content edit. |  |
+| `latest_health.band` | string (enum) or null | no | The scan's `overall` band: the worse of Content Quality and compliance, or `insufficient_data` when the scan had too little data to rate. | one of: `healthy`, `needs_work`, `at_risk`, `critical`, `insufficient_data` |
+| `latest_health.confidence` | string (enum) or null | no |  | one of: `high`, `medium`, `low` |
+| `latest_health.finished_at` | string (date-time) | yes |  |  |
+| `latest_health.scan_id` | string (uuid) | yes |  |  |
+| `latest_health.score` | number or string | yes | The scan's Content Quality score (T S A K only). |  |
 | `live_url` | string or null | no |  |  |
 | `locked_paths` | array of string | no | The paths the seller edited (`content.title`, `content.bullets`, `content.description`, `keywords.search_terms`, `keywords.hidden_terms`, `attributes.<key>`). No regenerate changes them; `unlock` on the content PATCH releases one. Sorted. |  |
 | `marketplace` | Marketplace (enum) | yes |  | one of: `amazon`, `flipkart`, `myntra`, `meesho`, `nykaa` |
@@ -12899,6 +12938,7 @@ Operational counts for a date range.
 | Operation | Purpose |
 |---|---|
 | [`GET /api/v1/analytics`](#get-apiv1analytics) | Operational metrics (alias of /analytics/summary) |
+| [`GET /api/v1/analytics/ai-spend`](#get-apiv1analyticsai-spend) | The brand's AI spend today against its caps, and per day over a range |
 | [`GET /api/v1/analytics/quality`](#get-apiv1analyticsquality) | First-pass, blocked and edit rates and cost per listing |
 | [`GET /api/v1/analytics/summary`](#get-apiv1analyticssummary) | Operational metrics for a date range |
 
@@ -13023,6 +13063,196 @@ Every error status above answers with the [error envelope](#the-error-envelope).
 
 [Back to the summary](#all-operations)
 
+### GET /api/v1/analytics/ai-spend
+
+**The brand's AI spend today against its caps, and per day over a range.**
+
+W3 SPEND-06: the brand's own AI spend today against its drafting cap and its scan cap, whether one more generation would start now, and the range (default the 7 days ending today, at most 31, starting fewer than 90 days back) per UTC day and broken down by agent, feature, marketplace and SKU. 501 while the spend view is off for the brand.
+
+| | |
+|---|---|
+| Operation id | `analytics_ai_spend` |
+| Auth | Bearer access token |
+| Permission (roles that hold it) | `analytics:read`: owner, admin, operator, reviewer |
+| Idempotent | yes (read-only) |
+| Success | 200 `AiSpendOut` |
+
+#### Parameters
+
+| Name | In | Type | Required | Description | Constraints |
+|---|---|---|---|---|---|
+| `from` | query | string (date) or null | no |  |  |
+| `to` | query | string (date) or null | no |  |  |
+
+#### Request body
+
+None.
+
+#### Example call
+
+```bash
+curl -X GET "http://localhost:8000/api/v1/analytics/ai-spend" \
+  -H "Authorization: Bearer <ACCESS_TOKEN>"
+```
+
+#### Responses
+
+| Status | Meaning | Body | Headers | Error codes |
+|---|---|---|---|---|
+| 200 | Success. | `AiSpendOut` |  |  |
+| 400 | The request could not be parsed. | `ErrorEnvelope` |  | `VALIDATION_FAILED` |
+| 401 | Authentication required. | `ErrorEnvelope` |  | `UNAUTHENTICATED` |
+| 413 | Request body too large. | `ErrorEnvelope` |  | `PAYLOAD_TOO_LARGE` |
+| 422 | Request validation failed. | `ErrorEnvelope` |  | `VALIDATION_FAILED` |
+| 429 | Too many requests. | `ErrorEnvelope` | `Retry-After` | `RATE_LIMITED` |
+| 501 | Not implemented yet. | `ErrorEnvelope` |  | `NOT_IMPLEMENTED` |
+| default | Any other failure, in the same envelope: 405 `METHOD_NOT_ALLOWED`, 500 `INTERNAL_ERROR`. | `ErrorEnvelope` |  |  |
+
+Every error status above answers with the [error envelope](#the-error-envelope).
+
+**200 body fields** (`application/json`):
+
+| Field | Type | Required | Description | Constraints |
+|---|---|---|---|---|
+| `brand` | AiSpendCap | yes | The brand's drafting spend against its daily cap. Listing-health scan spend is not in it. |  |
+| `brand.cap_usd` | string | yes | USD as a decimal string with 6 places. | pattern `^\d{1,6}\.\d{6}$` |
+| `brand.reached` | boolean | yes | `used_usd` is at or above the cap. |  |
+| `brand.remaining_usd` | string | yes | The cap minus `used_usd`, never below 0. | pattern `^\d{1,6}\.\d{6}$` |
+| `brand.reserved_usd` | string or null | no | Held by running jobs; null when only the total with reservations is known. | pattern `^\d{1,6}\.\d{6}$` |
+| `brand.spent_usd` | string or null | no | Recorded spend; null when only the total with reservations is known. | pattern `^\d{1,6}\.\d{6}$` |
+| `brand.used_usd` | string | yes | Spend plus the open reservations of running jobs, the figure the cap is checked against. It can fall when a job finishes and gives back what it did not spend. | pattern `^\d{1,6}\.\d{6}$` |
+| `by_agent` | array of AiSpendAgent | yes | The range's spend per agent, highest first. | max items 8 |
+| `by_agent[].agent_name` | string (enum) | yes |  | one of: `content`, `keyword`, `attribute`, `image`, `correction`, `embedding`, `quality`, `health` |
+| `by_agent[].calls` | integer | yes |  | min 0 |
+| `by_agent[].drafting_spent_usd` | string | yes | USD as a decimal string with 6 places. | pattern `^\d{1,6}\.\d{6}$` |
+| `by_agent[].scan_spent_usd` | string | yes | USD as a decimal string with 6 places. | pattern `^\d{1,6}\.\d{6}$` |
+| `by_feature` | array of AiSpendFeature | yes | The range's spend per feature, highest first. | max items 5 |
+| `by_feature[].calls` | integer | yes |  | min 0 |
+| `by_feature[].feature` | string (enum) or null | yes | Null: calls recorded with no feature. | one of: `creation`, `health_scan`, `fix`, `bulk` |
+| `by_feature[].spent_usd` | string | yes | USD as a decimal string with 6 places. | pattern `^\d{1,6}\.\d{6}$` |
+| `by_marketplace` | array of AiSpendMarketplace | yes | The range's spend per marketplace, highest first. | max items 6 |
+| `by_marketplace[].calls` | integer | yes |  | min 0 |
+| `by_marketplace[].marketplace` | Marketplace (enum) or null | yes | Null: calls recorded with no marketplace. | one of: `amazon`, `flipkart`, `myntra`, `meesho`, `nykaa` |
+| `by_marketplace[].spent_usd` | string | yes | USD as a decimal string with 6 places. | pattern `^\d{1,6}\.\d{6}$` |
+| `by_sku` | AiSpendSkus | yes | The range's spend per SKU. |  |
+| `by_sku.other` | AiSpendSkuOther or null | no | Every further SKU in one line; null when none is left over. |  |
+| `by_sku.other.calls` | integer | yes |  | min 0 |
+| `by_sku.other.skus` | integer | yes | How many SKUs are folded in. | min 1 |
+| `by_sku.other.spent_usd` | string | yes | USD as a decimal string with 6 places. | pattern `^\d{1,6}\.\d{6}$` |
+| `by_sku.rows` | array of AiSpendSku | yes | The 50 SKUs with the highest spend, highest first, plus the line with no SKU when there is one. | max items 51 |
+| `by_sku.rows[].calls` | integer | yes |  | min 0 |
+| `by_sku.rows[].sku` | string or null | yes | Null: calls recorded with no SKU. | min length 1; max length 200 |
+| `by_sku.rows[].spent_usd` | string | yes | USD as a decimal string with 6 places. | pattern `^\d{1,6}\.\d{6}$` |
+| `day` | string (date) | yes | Today (UTC), the day `brand`, `scans` and `total` cover. |  |
+| `days` | array of AiSpendDay | yes | Each UTC day of the range, oldest first, zero when nothing was spent. | max items 31 |
+| `days[].day` | string (date) | yes |  |  |
+| `days[].drafting_spent_usd` | string | yes | Spend outside listing-health scans. | pattern `^\d{1,6}\.\d{6}$` |
+| `days[].scan_spent_usd` | string | yes | Spend of the brand's listing-health scans. | pattern `^\d{1,6}\.\d{6}$` |
+| `from` | string (date) | yes |  |  |
+| `next_generation` | string (enum) | yes | Whether one more listing generation would start now: `brand_cap` or `platform_cap` when a daily cap would be passed, `paused` while AI is paused. It can be `brand_cap` while `brand.reached` is false: less than one generation's hold is left. | one of: `allowed`, `brand_cap`, `platform_cap`, `paused` |
+| `resets_at` | string (date-time) | yes | The next UTC midnight (05:30 IST), when caps reset. |  |
+| `scan_enabled` | boolean | yes | Listing Health is on for the brand. |  |
+| `scans` | AiSpendCap | yes | Listing-health scan spend against the brand's own daily scan cap, apart from the drafting cap. Shown even while Listing Health is off for the brand. |  |
+| `scans.cap_usd` | string | yes | USD as a decimal string with 6 places. | pattern `^\d{1,6}\.\d{6}$` |
+| `scans.reached` | boolean | yes | `used_usd` is at or above the cap. |  |
+| `scans.remaining_usd` | string | yes | The cap minus `used_usd`, never below 0. | pattern `^\d{1,6}\.\d{6}$` |
+| `scans.reserved_usd` | string or null | no | Held by running jobs; null when only the total with reservations is known. | pattern `^\d{1,6}\.\d{6}$` |
+| `scans.spent_usd` | string or null | no | Recorded spend; null when only the total with reservations is known. | pattern `^\d{1,6}\.\d{6}$` |
+| `scans.used_usd` | string | yes | Spend plus the open reservations of running jobs, the figure the cap is checked against. It can fall when a job finishes and gives back what it did not spend. | pattern `^\d{1,6}\.\d{6}$` |
+| `to` | string (date) | yes |  |  |
+| `total` | AiSpendTotal | yes | `brand` plus `scans`: the brand's whole AI spend today, with no cap of its own. |  |
+| `total.used_usd` | string | yes | `brand.used_usd` + `scans.used_usd`. There is no cap on the sum itself. | pattern `^\d{1,6}\.\d{6}$` |
+
+200 example:
+
+```json
+{
+  "brand": {
+    "cap_usd": "1.800000",
+    "reached": false,
+    "remaining_usd": "1.330000",
+    "reserved_usd": "0.050000",
+    "spent_usd": "0.420000",
+    "used_usd": "0.470000"
+  },
+  "by_agent": [
+    {
+      "agent_name": "content",
+      "calls": 30,
+      "drafting_spent_usd": "1.330000",
+      "scan_spent_usd": "0.000000"
+    },
+    {
+      "agent_name": "health",
+      "calls": 9,
+      "drafting_spent_usd": "0.000000",
+      "scan_spent_usd": "0.070000"
+    }
+  ],
+  "by_feature": [
+    {
+      "calls": 30,
+      "feature": "creation",
+      "spent_usd": "1.330000"
+    },
+    {
+      "calls": 9,
+      "feature": "health_scan",
+      "spent_usd": "0.070000"
+    }
+  ],
+  "by_marketplace": [
+    {
+      "calls": 39,
+      "marketplace": "amazon",
+      "spent_usd": "1.400000"
+    }
+  ],
+  "by_sku": {
+    "rows": [
+      {
+        "calls": 20,
+        "sku": "KUR-001",
+        "spent_usd": "0.900000"
+      },
+      {
+        "calls": 19,
+        "spent_usd": "0.500000"
+      }
+    ]
+  },
+  "day": "2026-10-05",
+  "days": [
+    {
+      "day": "2026-10-04",
+      "drafting_spent_usd": "0.910000",
+      "scan_spent_usd": "0.040000"
+    },
+    {
+      "day": "2026-10-05",
+      "drafting_spent_usd": "0.420000",
+      "scan_spent_usd": "0.030000"
+    }
+  ],
+  "from": "2026-10-04",
+  "next_generation": "allowed",
+  "resets_at": "2026-10-06T00:00:00Z",
+  "scan_enabled": true,
+  "scans": {
+    "cap_usd": "0.400000",
+    "reached": false,
+    "remaining_usd": "0.370000",
+    "used_usd": "0.030000"
+  },
+  "to": "2026-10-05",
+  "total": {
+    "used_usd": "0.500000"
+  }
+}
+```
+
+[Back to the summary](#all-operations)
+
 ### GET /api/v1/analytics/quality
 
 **First-pass, blocked and edit rates and cost per listing.**
@@ -13097,6 +13327,31 @@ Every error status above answers with the [error envelope](#the-error-envelope).
 | `first_pass_rate` | number or null | no |  | min 0; max 1 |
 | `from` | string (date) | yes |  |  |
 | `listings_generated` | integer | yes |  | min 0 |
+| `scan_cost` | ScanCostOut or null | no | Platform admins only (`/admin/quality`): the AI cost per listing-health scan of every tenant over the range, even when one tenant is asked for. Null on `/analytics/quality`, and null when the range starts 90 or more days back (scan jobs are purged then, so the figures would read low). |  |
+| `scan_cost.gate` | ScanCostRowOut or null | no | One scan reason's cost over the range: counts and money only, never a tenant or any text. `scans` counts succeeded scans (reused ones included), `reused` the succeeded scans that reused an earlier result, `failed` the failed ones. `per_scan_usd` = spend / scans, `per_engine_scan_usd` = spend / (scans - reused); null when the divisor is 0. |  |
+| `scan_cost.gate.failed` | integer | yes |  | min 0 |
+| `scan_cost.gate.per_engine_scan_usd` | string or null | no | USD as a decimal string with 6 places. | pattern `^\d{1,6}\.\d{6}$` |
+| `scan_cost.gate.per_scan_usd` | string or null | no | USD as a decimal string with 6 places. | pattern `^\d{1,6}\.\d{6}$` |
+| `scan_cost.gate.reason` | string (enum) or null | no | The scan reason; null on the total row. | one of: `manual`, `bulk`, `monitor`, `fix_verify`, `creation_gate` |
+| `scan_cost.gate.reused` | integer | yes |  | min 0 |
+| `scan_cost.gate.scans` | integer | yes |  | min 0 |
+| `scan_cost.gate.spend_usd` | string | yes | USD as a decimal string with 6 places. | pattern `^\d{1,6}\.\d{6}$` |
+| `scan_cost.rows` | array of ScanCostRowOut | yes |  | max items 4 |
+| `scan_cost.rows[].failed` | integer | yes |  | min 0 |
+| `scan_cost.rows[].per_engine_scan_usd` | string or null | no | USD as a decimal string with 6 places. | pattern `^\d{1,6}\.\d{6}$` |
+| `scan_cost.rows[].per_scan_usd` | string or null | no | USD as a decimal string with 6 places. | pattern `^\d{1,6}\.\d{6}$` |
+| `scan_cost.rows[].reason` | string (enum) or null | no | The scan reason; null on the total row. | one of: `manual`, `bulk`, `monitor`, `fix_verify`, `creation_gate` |
+| `scan_cost.rows[].reused` | integer | yes |  | min 0 |
+| `scan_cost.rows[].scans` | integer | yes |  | min 0 |
+| `scan_cost.rows[].spend_usd` | string | yes | USD as a decimal string with 6 places. | pattern `^\d{1,6}\.\d{6}$` |
+| `scan_cost.total` | ScanCostRowOut | yes | One scan reason's cost over the range: counts and money only, never a tenant or any text. `scans` counts succeeded scans (reused ones included), `reused` the succeeded scans that reused an earlier result, `failed` the failed ones. `per_scan_usd` = spend / scans, `per_engine_scan_usd` = spend / (scans - reused); null when the divisor is 0. |  |
+| `scan_cost.total.failed` | integer | yes |  | min 0 |
+| `scan_cost.total.per_engine_scan_usd` | string or null | no | USD as a decimal string with 6 places. | pattern `^\d{1,6}\.\d{6}$` |
+| `scan_cost.total.per_scan_usd` | string or null | no | USD as a decimal string with 6 places. | pattern `^\d{1,6}\.\d{6}$` |
+| `scan_cost.total.reason` | string (enum) or null | no | The scan reason; null on the total row. | one of: `manual`, `bulk`, `monitor`, `fix_verify`, `creation_gate` |
+| `scan_cost.total.reused` | integer | yes |  | min 0 |
+| `scan_cost.total.scans` | integer | yes |  | min 0 |
+| `scan_cost.total.spend_usd` | string | yes | USD as a decimal string with 6 places. | pattern `^\d{1,6}\.\d{6}$` |
 | `to` | string (date) | yes |  |  |
 
 200 example:
@@ -13947,6 +14202,31 @@ Every error status above answers with the [error envelope](#the-error-envelope).
 | `first_pass_rate` | number or null | no |  | min 0; max 1 |
 | `from` | string (date) | yes |  |  |
 | `listings_generated` | integer | yes |  | min 0 |
+| `scan_cost` | ScanCostOut or null | no | Platform admins only (`/admin/quality`): the AI cost per listing-health scan of every tenant over the range, even when one tenant is asked for. Null on `/analytics/quality`, and null when the range starts 90 or more days back (scan jobs are purged then, so the figures would read low). |  |
+| `scan_cost.gate` | ScanCostRowOut or null | no | One scan reason's cost over the range: counts and money only, never a tenant or any text. `scans` counts succeeded scans (reused ones included), `reused` the succeeded scans that reused an earlier result, `failed` the failed ones. `per_scan_usd` = spend / scans, `per_engine_scan_usd` = spend / (scans - reused); null when the divisor is 0. |  |
+| `scan_cost.gate.failed` | integer | yes |  | min 0 |
+| `scan_cost.gate.per_engine_scan_usd` | string or null | no | USD as a decimal string with 6 places. | pattern `^\d{1,6}\.\d{6}$` |
+| `scan_cost.gate.per_scan_usd` | string or null | no | USD as a decimal string with 6 places. | pattern `^\d{1,6}\.\d{6}$` |
+| `scan_cost.gate.reason` | string (enum) or null | no | The scan reason; null on the total row. | one of: `manual`, `bulk`, `monitor`, `fix_verify`, `creation_gate` |
+| `scan_cost.gate.reused` | integer | yes |  | min 0 |
+| `scan_cost.gate.scans` | integer | yes |  | min 0 |
+| `scan_cost.gate.spend_usd` | string | yes | USD as a decimal string with 6 places. | pattern `^\d{1,6}\.\d{6}$` |
+| `scan_cost.rows` | array of ScanCostRowOut | yes |  | max items 4 |
+| `scan_cost.rows[].failed` | integer | yes |  | min 0 |
+| `scan_cost.rows[].per_engine_scan_usd` | string or null | no | USD as a decimal string with 6 places. | pattern `^\d{1,6}\.\d{6}$` |
+| `scan_cost.rows[].per_scan_usd` | string or null | no | USD as a decimal string with 6 places. | pattern `^\d{1,6}\.\d{6}$` |
+| `scan_cost.rows[].reason` | string (enum) or null | no | The scan reason; null on the total row. | one of: `manual`, `bulk`, `monitor`, `fix_verify`, `creation_gate` |
+| `scan_cost.rows[].reused` | integer | yes |  | min 0 |
+| `scan_cost.rows[].scans` | integer | yes |  | min 0 |
+| `scan_cost.rows[].spend_usd` | string | yes | USD as a decimal string with 6 places. | pattern `^\d{1,6}\.\d{6}$` |
+| `scan_cost.total` | ScanCostRowOut | yes | One scan reason's cost over the range: counts and money only, never a tenant or any text. `scans` counts succeeded scans (reused ones included), `reused` the succeeded scans that reused an earlier result, `failed` the failed ones. `per_scan_usd` = spend / scans, `per_engine_scan_usd` = spend / (scans - reused); null when the divisor is 0. |  |
+| `scan_cost.total.failed` | integer | yes |  | min 0 |
+| `scan_cost.total.per_engine_scan_usd` | string or null | no | USD as a decimal string with 6 places. | pattern `^\d{1,6}\.\d{6}$` |
+| `scan_cost.total.per_scan_usd` | string or null | no | USD as a decimal string with 6 places. | pattern `^\d{1,6}\.\d{6}$` |
+| `scan_cost.total.reason` | string (enum) or null | no | The scan reason; null on the total row. | one of: `manual`, `bulk`, `monitor`, `fix_verify`, `creation_gate` |
+| `scan_cost.total.reused` | integer | yes |  | min 0 |
+| `scan_cost.total.scans` | integer | yes |  | min 0 |
+| `scan_cost.total.spend_usd` | string | yes | USD as a decimal string with 6 places. | pattern `^\d{1,6}\.\d{6}$` |
 | `to` | string (date) | yes |  |  |
 
 200 example:
@@ -13986,6 +14266,57 @@ Every error status above answers with the [error envelope](#the-error-envelope).
   "first_pass_rate": 0.6,
   "from": "2026-11-01",
   "listings_generated": 12,
+  "scan_cost": {
+    "gate": {
+      "failed": 0,
+      "per_engine_scan_usd": "0.004000",
+      "per_scan_usd": "0.004000",
+      "reason": "creation_gate",
+      "reused": 0,
+      "scans": 12,
+      "spend_usd": "0.048000"
+    },
+    "rows": [
+      {
+        "failed": 1,
+        "per_engine_scan_usd": "0.005000",
+        "per_scan_usd": "0.004000",
+        "reason": "manual",
+        "reused": 8,
+        "scans": 40,
+        "spend_usd": "0.160000"
+      },
+      {
+        "failed": 0,
+        "reason": "bulk",
+        "reused": 0,
+        "scans": 0,
+        "spend_usd": "0.000000"
+      },
+      {
+        "failed": 0,
+        "reason": "monitor",
+        "reused": 0,
+        "scans": 0,
+        "spend_usd": "0.000000"
+      },
+      {
+        "failed": 0,
+        "reason": "fix_verify",
+        "reused": 0,
+        "scans": 0,
+        "spend_usd": "0.000000"
+      }
+    ],
+    "total": {
+      "failed": 1,
+      "per_engine_scan_usd": "0.005000",
+      "per_scan_usd": "0.004000",
+      "reused": 8,
+      "scans": 40,
+      "spend_usd": "0.160000"
+    }
+  },
   "to": "2026-11-09"
 }
 ```
@@ -15175,6 +15506,7 @@ Every error status above answers with the [error envelope](#the-error-envelope).
 | Operation | Purpose |
 |---|---|
 | [`GET /api/v1/catalog/categories`](#get-apiv1catalogcategories) | The categories you can pick, and what each marketplace is sent |
+| [`POST /api/v1/catalog/category-requests`](#post-apiv1catalogcategory-requests) | Save the category a seller says is missing |
 | [`POST /api/v1/catalog/category-suggestions`](#post-apiv1catalogcategory-suggestions) | Suggest a category for a product before it is saved |
 | [`GET /api/v1/catalog/category-suggestions/{suggestion_id}`](#get-apiv1catalogcategory-suggestionssuggestion_id) | Read a category suggestion |
 | [`GET /api/v1/catalog/requirements`](#get-apiv1catalogrequirements) | What each marketplace needs for a category |
@@ -15183,7 +15515,7 @@ Every error status above answers with the [error envelope](#the-error-envelope).
 
 **The categories you can pick, and what each marketplace is sent.**
 
-Every category with a current template, sorted by its plain name: whether it can be picked for a new product (`enabled`; lamps only while `CATEGORY_LAMPS_ENABLED` is on), and per marketplace the product type the listing sends, its plain name and the external category id (null until mapped). `suggest_enabled` says whether the category suggestion is switched on. The same answer for every tenant.
+Every category with a current template, sorted by its plain name: whether it can be picked for a new product (`enabled`; lamps only while `CATEGORY_LAMPS_ENABLED` is on), and per marketplace the product type the listing sends, its plain name and the external category id (null until mapped). `suggest_enabled` says whether the category suggestion is switched on. W3C-22: the category's `availability` and, per marketplace, its `support_level` and `publishable` (`catalog_categories.support_of`). The same answer for every tenant, except W3C-23: a category gated by NEW_CATEGORIES_ENABLED is `enabled` only where that switch is on for the caller's tenant (`pilot`: the pilot tenants).
 
 | | |
 |---|---|
@@ -15226,6 +15558,7 @@ Every error status above answers with the [error envelope](#the-error-envelope).
 | Field | Type | Required | Description | Constraints |
 |---|---|---|---|---|
 | `items` | array of CategoryOut | no |  |  |
+| `items[].availability` | string (enum) | no | W3C-16: whether Kuinn takes the category: `not_available`, `draft` (drafted and scored from its V1 template) or `available` (against a released category pack). | one of: `not_available`, `draft`, `available`; default `"not_available"` |
 | `items[].category` | string | yes |  | pattern `^[a-z0-9_]{2,64}$` |
 | `items[].enabled` | boolean | yes |  |  |
 | `items[].group` | string (enum) | no | Feedback 17 Nov: the picker heading the category sits under. | one of: `topwear`, `bottomwear`, `ethnic`, `home`, `other`; default `"other"` |
@@ -15235,6 +15568,8 @@ Every error status above answers with the [error envelope](#the-error-envelope).
 | `items[].marketplaces[].marketplace` | Marketplace (enum) | yes |  | one of: `amazon`, `flipkart`, `myntra`, `meesho`, `nykaa` |
 | `items[].marketplaces[].product_type` | string | yes |  | max length 200 |
 | `items[].marketplaces[].product_type_name` | string | yes |  | max length 200 |
+| `items[].marketplaces[].publishable` | boolean | no | W3C-16: true only at `live_tested` on an offered category. False means "draft and score only" by the support level; it does not by itself stop a V1 publish. | default `false` |
+| `items[].marketplaces[].support_level` | string (enum) | no | W3C-16: how far Kuinn's listing of the category on this marketplace is proven (the launch matrix cell; an unknown cell reads as `unsupported`). Worst first: `unsupported`, `limited`, `api_validated`, `schema_validated`, `sandbox_tested`, `live_tested`. | one of: `unsupported`, `limited`, `api_validated`, `schema_validated`, `sandbox_tested`, `live_tested`; default `"unsupported"` |
 | `items[].marketplaces[].template_version` | integer | yes |  |  |
 | `suggest_enabled` | boolean | no |  | default `false` |
 
@@ -15265,6 +15600,96 @@ Every error status above answers with the [error envelope](#the-error-envelope).
     }
   ],
   "suggest_enabled": true
+}
+```
+
+[Back to the summary](#all-operations)
+
+### POST /api/v1/catalog/category-requests
+
+**Save the category a seller says is missing.**
+
+Save the category a seller says Kuinn does not offer ("My category isn't here"), in the seller's own words, optionally for the product being added. A later request for the same product replaces its words (still one request). The words are stored and counted for the team only; they are never sent to a model. At most 100 requests a day without a product (429). 501 while category requests are switched off for this workspace.
+
+| | |
+|---|---|
+| Operation id | `catalog_category_requests_create` |
+| Auth | Bearer access token |
+| Permission (roles that hold it) | `product:import`: owner, operator |
+| Idempotent | yes (Idempotency-Key) |
+| Success | 201 `CategoryRequestOut` |
+
+#### Parameters
+
+| Name | In | Type | Required | Description | Constraints |
+|---|---|---|---|---|---|
+| `Idempotency-Key` | header | string | yes | 1-255 visible ASCII characters. The same key with the same body replays the stored response; with a different body it is 409 IDEMPOTENCY_KEY_REUSED (24 h). | pattern `^[\x21-\x7E]{1,255}$` |
+
+#### Request body
+
+Content type `application/json`, required. Schema: `CategoryRequestIn`.
+
+| Field | Type | Required | Description | Constraints |
+|---|---|---|---|---|
+| `product_id` | string (uuid) or null | no |  |  |
+| `words` | string | yes | The category as the seller would name it, 1-120 characters after trimming (NFC). Stored as typed; never sent to a model. | max length 480 |
+
+Example (built from the schema; values are placeholders):
+
+```json
+{
+  "product_id": "00000000-0000-4000-8000-000000000000",
+  "words": "string"
+}
+```
+
+#### Example call
+
+```bash
+curl -X POST "http://localhost:8000/api/v1/catalog/category-requests" \
+  -H "Authorization: Bearer <ACCESS_TOKEN>" \
+  -H "Idempotency-Key: <UNIQUE_KEY>" \
+  -H "Content-Type: application/json" \
+  -d '{"product_id":"00000000-0000-4000-8000-000000000000","words":"string"}'
+```
+
+#### Responses
+
+| Status | Meaning | Body | Headers | Error codes |
+|---|---|---|---|---|
+| 201 | Success. | `CategoryRequestOut` |  |  |
+| 400 | The request could not be parsed. | `ErrorEnvelope` |  | `VALIDATION_FAILED` |
+| 401 | Authentication required. | `ErrorEnvelope` |  | `UNAUTHENTICATED` |
+| 403 | Permission denied. | `ErrorEnvelope` |  | `PERMISSION_DENIED` |
+| 404 | Not found. | `ErrorEnvelope` |  | `NOT_FOUND` |
+| 409 | The request conflicts with the current state. | `ErrorEnvelope` |  | `IDEMPOTENCY_KEY_REUSED` |
+| 413 | Request body too large. | `ErrorEnvelope` |  | `PAYLOAD_TOO_LARGE` |
+| 422 | Request validation failed. | `ErrorEnvelope` |  | `VALIDATION_FAILED` |
+| 429 | Too many requests. | `ErrorEnvelope` | `Retry-After` | `RATE_LIMITED` |
+| 501 | Not implemented yet. | `ErrorEnvelope` |  | `NOT_IMPLEMENTED` |
+| default | Any other failure, in the same envelope: 405 `METHOD_NOT_ALLOWED`, 500 `INTERNAL_ERROR`. | `ErrorEnvelope` |  |  |
+
+Every error status above answers with the [error envelope](#the-error-envelope).
+
+**201 body fields** (`application/json`):
+
+| Field | Type | Required | Description | Constraints |
+|---|---|---|---|---|
+| `created_at` | string (date-time) | yes |  |  |
+| `id` | string (uuid) | yes |  |  |
+| `product_id` | string (uuid) or null | no |  |  |
+| `updated_at` | string (date-time) | yes |  |  |
+| `words` | string | yes |  | min length 1; max length 120 |
+
+201 example:
+
+```json
+{
+  "created_at": "2026-12-14T10:00:00Z",
+  "id": "7d1b3c52-6a0e-4f43-9c5b-1f2e3d4c5b6a",
+  "product_id": "3f0c2a8e-5b7d-4e1f-8a9c-0d1e2f3a4b5c",
+  "updated_at": "2026-12-14T10:00:00Z",
+  "words": "Nehru jackets"
 }
 ```
 
@@ -15618,6 +16043,269 @@ Every error status above answers with the [error envelope](#the-error-envelope).
       "3XL"
     ]
   }
+}
+```
+
+[Back to the summary](#all-operations)
+
+## Competitors
+
+| Operation | Purpose |
+|---|---|
+| [`GET /api/v1/competitors/listings/{listing_id}`](#get-apiv1competitorslistingslisting_id) | The listing's latest comparable products and where its price sits among them |
+| [`POST /api/v1/competitors/listings/{listing_id}/refresh`](#post-apiv1competitorslistingslisting_idrefresh) | Read the listing's comparable products and their prices from Amazon again |
+
+### GET /api/v1/competitors/listings/{listing_id}
+
+**The listing's latest comparable products and where its price sits among them.**
+
+The listing's latest comparable products (at most 10 other sellers' products of the same type), the seller's own item, and where the own price sits among their prices (min, median, max). Prices are as Amazon gave them. `comparables` is null before the first refresh. Reviews and ratings are never read.
+
+| | |
+|---|---|
+| Operation id | `competitors_listing_get` |
+| Auth | Bearer access token |
+| Permission (roles that hold it) | `tenant:read`: owner, admin, operator, reviewer |
+| Idempotent | yes (read-only) |
+| Success | 200 `CompetitorsOut` |
+
+#### Parameters
+
+| Name | In | Type | Required | Description | Constraints |
+|---|---|---|---|---|---|
+| `listing_id` | path | string (uuid) | yes |  |  |
+
+#### Request body
+
+None.
+
+#### Example call
+
+```bash
+curl -X GET "http://localhost:8000/api/v1/competitors/listings/<listing_id>" \
+  -H "Authorization: Bearer <ACCESS_TOKEN>"
+```
+
+#### Responses
+
+| Status | Meaning | Body | Headers | Error codes |
+|---|---|---|---|---|
+| 200 | Success. | `CompetitorsOut` |  |  |
+| 400 | The request could not be parsed. | `ErrorEnvelope` |  | `VALIDATION_FAILED` |
+| 401 | Authentication required. | `ErrorEnvelope` |  | `UNAUTHENTICATED` |
+| 404 | Not found. | `ErrorEnvelope` |  | `NOT_FOUND` |
+| 413 | Request body too large. | `ErrorEnvelope` |  | `PAYLOAD_TOO_LARGE` |
+| 422 | Request validation failed. | `ErrorEnvelope` |  | `VALIDATION_FAILED` |
+| 429 | Too many requests. | `ErrorEnvelope` | `Retry-After` | `RATE_LIMITED` |
+| 501 | Not implemented yet. | `ErrorEnvelope` |  | `NOT_IMPLEMENTED` |
+| default | Any other failure, in the same envelope: 405 `METHOD_NOT_ALLOWED`, 500 `INTERNAL_ERROR`. | `ErrorEnvelope` |  |  |
+
+Every error status above answers with the [error envelope](#the-error-envelope).
+
+**200 body fields** (`application/json`):
+
+| Field | Type | Required | Description | Constraints |
+|---|---|---|---|---|
+| `cannot_measure` | array of string (enum) | no |  | max items 10 |
+| `comparables` | ComparableSetOut or null | no |  |  |
+| `comparables.anchor_asin` | string or null | no |  | pattern `^[A-Z0-9]{10}$` |
+| `comparables.cannot_measure` | array of string (enum) | no |  | max items 10 |
+| `comparables.fetched_at` | string (date-time) | yes |  |  |
+| `comparables.id` | string (uuid) | yes |  |  |
+| `comparables.items` | array of ComparableItem | no |  | max items 10 |
+| `comparables.items[].asin` | string | yes |  | pattern `^[A-Z0-9]{10}$` |
+| `comparables.items[].attributes` | array of ComparableAttribute | no |  | max items 20 |
+| `comparables.items[].attributes[].name` | string | yes |  | min length 1; max length 100 |
+| `comparables.items[].attributes[].value` | string | yes |  | min length 1; max length 200 |
+| `comparables.items[].brand` | string or null | no |  | min length 1; max length 200 |
+| `comparables.items[].browse_node` | string or null | no |  | min length 1; max length 200 |
+| `comparables.items[].cannot_measure` | array of string (enum) | no |  | max items 10 |
+| `comparables.items[].price` | MarketAmount or null | no |  |  |
+| `comparables.items[].price.amount` | string | yes |  | pattern `^(0\|[1-9][0-9]{0,11})(\.[0-9]{1,6})?$` |
+| `comparables.items[].price.currency` | string | yes |  | pattern `^[A-Z]{3}$` |
+| `comparables.items[].product_type` | string or null | no |  | min length 1; max length 64 |
+| `comparables.items[].sales_rank` | integer or null | no |  | min 1 |
+| `comparables.items[].title` | string | yes |  | min length 1; max length 500 |
+| `comparables.own` | ComparableItem or null | no |  |  |
+| `comparables.own.asin` | string | yes |  | pattern `^[A-Z0-9]{10}$` |
+| `comparables.own.attributes` | array of ComparableAttribute | no |  | max items 20 |
+| `comparables.own.attributes[].name` | string | yes |  | min length 1; max length 100 |
+| `comparables.own.attributes[].value` | string | yes |  | min length 1; max length 200 |
+| `comparables.own.brand` | string or null | no |  | min length 1; max length 200 |
+| `comparables.own.browse_node` | string or null | no |  | min length 1; max length 200 |
+| `comparables.own.cannot_measure` | array of string (enum) | no |  | max items 10 |
+| `comparables.own.price` | MarketAmount or null | no |  |  |
+| `comparables.own.price.amount` | string | yes |  | pattern `^(0\|[1-9][0-9]{0,11})(\.[0-9]{1,6})?$` |
+| `comparables.own.price.currency` | string | yes |  | pattern `^[A-Z]{3}$` |
+| `comparables.own.product_type` | string or null | no |  | min length 1; max length 64 |
+| `comparables.own.sales_rank` | integer or null | no |  | min 1 |
+| `comparables.own.title` | string | yes |  | min length 1; max length 500 |
+| `comparables.partial` | boolean | yes |  |  |
+| `comparables.price_position` | PricePositionOut or null | no |  |  |
+| `comparables.price_position.max` | MarketAmount | yes |  |  |
+| `comparables.price_position.max.amount` | string | yes |  | pattern `^(0\|[1-9][0-9]{0,11})(\.[0-9]{1,6})?$` |
+| `comparables.price_position.max.currency` | string | yes |  | pattern `^[A-Z]{3}$` |
+| `comparables.price_position.median` | MarketAmount | yes |  |  |
+| `comparables.price_position.median.amount` | string | yes |  | pattern `^(0\|[1-9][0-9]{0,11})(\.[0-9]{1,6})?$` |
+| `comparables.price_position.median.currency` | string | yes |  | pattern `^[A-Z]{3}$` |
+| `comparables.price_position.min` | MarketAmount | yes |  |  |
+| `comparables.price_position.min.amount` | string | yes |  | pattern `^(0\|[1-9][0-9]{0,11})(\.[0-9]{1,6})?$` |
+| `comparables.price_position.min.currency` | string | yes |  | pattern `^[A-Z]{3}$` |
+| `comparables.price_position.own` | string (enum) | yes |  | one of: `below`, `within`, `above` |
+| `comparables.pricing` | string (enum) | yes |  | one of: `ok`, `partial`, `role_missing` |
+| `comparables.query` | array of string | no |  | max items 3 |
+| `listing_id` | string (uuid) | yes |  |  |
+
+200 example:
+
+```json
+{
+  "cannot_measure": [],
+  "comparables": {
+    "anchor_asin": "B0OWNKURTA",
+    "cannot_measure": [
+      "reviews",
+      "ratings"
+    ],
+    "fetched_at": "2026-12-18T09:30:00Z",
+    "id": "9c8b7a6d-5e4f-4a3b-9c2d-1e0f9a8b7c6d",
+    "items": [
+      {
+        "asin": "B0KURTA001",
+        "attributes": [],
+        "brand": "Other Brand",
+        "cannot_measure": [],
+        "price": {
+          "amount": "799.00",
+          "currency": "INR"
+        },
+        "product_type": "KURTA",
+        "sales_rank": 120,
+        "title": "Printed cotton kurta"
+      },
+      {
+        "asin": "B0KURTA002",
+        "attributes": [],
+        "cannot_measure": [],
+        "price": {
+          "amount": "999.00",
+          "currency": "INR"
+        },
+        "product_type": "KURTA",
+        "sales_rank": 340,
+        "title": "Straight cotton kurta"
+      }
+    ],
+    "own": {
+      "asin": "B0OWNKURTA",
+      "attributes": [],
+      "brand": "Acme",
+      "cannot_measure": [],
+      "price": {
+        "amount": "899.00",
+        "currency": "INR"
+      },
+      "product_type": "KURTA",
+      "title": "Acme cotton kurta"
+    },
+    "partial": false,
+    "price_position": {
+      "max": {
+        "amount": "999.00",
+        "currency": "INR"
+      },
+      "median": {
+        "amount": "799.00",
+        "currency": "INR"
+      },
+      "min": {
+        "amount": "799.00",
+        "currency": "INR"
+      },
+      "own": "within"
+    },
+    "pricing": "ok",
+    "query": [
+      "cotton kurta"
+    ]
+  },
+  "listing_id": "5b2d7c1e-3f4a-4b6c-8d9e-0a1b2c3d4e5f"
+}
+```
+
+[Back to the summary](#all-operations)
+
+### POST /api/v1/competitors/listings/{listing_id}/refresh
+
+**Read the listing's comparable products and their prices from Amazon again.**
+
+Read the listing's comparable products and their prices from Amazon again. Nothing is changed on Amazon. 202 names the job (a refresh already queued or running is returned). At most one refresh every 6 hours after a success, 15 minutes after a failure, and 3 at a time per workspace (429 with Retry-After). Poll `GET /jobs/{job_id}`.
+
+| | |
+|---|---|
+| Operation id | `competitors_listing_refresh` |
+| Auth | Bearer access token |
+| Permission (roles that hold it) | `product:import`: owner, operator |
+| Idempotent | yes (Idempotency-Key) |
+| Success | 202 `JobAccepted` |
+
+#### Parameters
+
+| Name | In | Type | Required | Description | Constraints |
+|---|---|---|---|---|---|
+| `listing_id` | path | string (uuid) | yes |  |  |
+| `Idempotency-Key` | header | string | yes | 1-255 visible ASCII characters. The same key with the same body replays the stored response; with a different body it is 409 IDEMPOTENCY_KEY_REUSED (24 h). | pattern `^[\x21-\x7E]{1,255}$` |
+
+#### Request body
+
+None.
+
+#### Example call
+
+```bash
+curl -X POST "http://localhost:8000/api/v1/competitors/listings/<listing_id>/refresh" \
+  -H "Authorization: Bearer <ACCESS_TOKEN>" \
+  -H "Idempotency-Key: <UNIQUE_KEY>"
+```
+
+#### Responses
+
+| Status | Meaning | Body | Headers | Error codes |
+|---|---|---|---|---|
+| 202 | Success. | `JobAccepted` |  |  |
+| 400 | The request could not be parsed. | `ErrorEnvelope` |  | `VALIDATION_FAILED` |
+| 401 | Authentication required. | `ErrorEnvelope` |  | `UNAUTHENTICATED` |
+| 403 | Permission denied. | `ErrorEnvelope` |  | `PERMISSION_DENIED` |
+| 404 | Not found. | `ErrorEnvelope` |  | `NOT_FOUND` |
+| 409 | The request conflicts with the current state. | `ErrorEnvelope` |  | `IDEMPOTENCY_KEY_REUSED`, `AUTH_EXPIRED` |
+| 413 | Request body too large. | `ErrorEnvelope` |  | `PAYLOAD_TOO_LARGE` |
+| 422 | Request validation failed. | `ErrorEnvelope` |  | `VALIDATION_FAILED` |
+| 429 | Too many requests. | `ErrorEnvelope` | `Retry-After` | `RATE_LIMITED` |
+| 501 | Not implemented yet. | `ErrorEnvelope` |  | `NOT_IMPLEMENTED` |
+| default | Any other failure, in the same envelope: 405 `METHOD_NOT_ALLOWED`, 500 `INTERNAL_ERROR`. | `ErrorEnvelope` |  |  |
+
+Every error status above answers with the [error envelope](#the-error-envelope).
+
+**202 body fields** (`application/json`):
+
+| Field | Type | Required | Description | Constraints |
+|---|---|---|---|---|
+| `estimated_duration_seconds` | integer | no |  | min 0; default `30` |
+| `job_id` | string (uuid) | yes |  |  |
+| `listing_id` | string (uuid) or null | no |  |  |
+| `poll_url` | string | yes |  | min length 1 |
+| `status` | JobState (enum) | no |  | one of: `queued`, `running`, `succeeded`, `partial`, `failed`, `cancelled`, `dead_letter`; default `"queued"` |
+| `waiting_for_slot` | boolean | no | True while a `queued` generation waits for a free slot: its brand already has the most generations on the queue (GENERATION_LIVE_JOBS_PER_TENANT). It starts on its own, oldest first, as the brand's earlier ones finish; nothing to retry. | default `false` |
+
+202 example:
+
+```json
+{
+  "estimated_duration_seconds": 30,
+  "job_id": "0b1c2d3e-0000-4000-8000-000000000301",
+  "poll_url": "/api/v1/jobs/0b1c2d3e-0000-4000-8000-000000000301",
+  "status": "queued",
+  "waiting_for_slot": false
 }
 ```
 
@@ -19558,6 +20246,352 @@ Every error status above answers with the [error envelope](#the-error-envelope).
 
 [Back to the summary](#all-operations)
 
+## Profit
+
+| Operation | Purpose |
+|---|---|
+| [`POST /api/v1/profit/calculate`](#post-apiv1profitcalculate) | Fees, payout and profit for a price (nothing is stored) |
+| [`GET /api/v1/profit/fee-tables`](#get-apiv1profitfee-tables) | The brand's fee tables, one per marketplace and category |
+| [`PATCH /api/v1/profit/fee-tables/{fee_table_id}`](#patch-apiv1profitfee-tablesfee_table_id) | Replace the brand's own rules for one fee table (If-Match: its etag) |
+
+### POST /api/v1/profit/calculate
+
+**Fees, payout and profit for a price (nothing is stored).**
+
+Fees, payout, profit and margin for a price, for a listing or a marketplace and category (v2-6). Nothing is stored. Until a fee table is entered every fee reads unknown: `fee_source` `none`, warning `fees_not_set`, and every fee and amount that needs a fee is null.
+
+| | |
+|---|---|
+| Operation id | `profit_calculate` |
+| Auth | Bearer access token |
+| Permission (roles that hold it) | `tenant:read`: owner, admin, operator, reviewer |
+| Idempotent | no |
+| Success | 200 `ProfitOut` |
+
+#### Parameters
+
+None.
+
+#### Request body
+
+Content type `application/json`, required. Schema: `ProfitIn`.
+
+| Field | Type | Required | Description | Constraints |
+|---|---|---|---|---|
+| `ad_bps` | integer | yes |  | min 0; max 10000 |
+| `category` | string or null | no |  | pattern `^[a-z0-9_]{2,64}$` |
+| `cost_paise` | integer | yes |  | min 0; max 99999999999999 |
+| `gst_bps` | integer | yes | The GST rate on the price, in basis points. | min 0; max 10000 |
+| `listing_id` | string (uuid) or null | no |  |  |
+| `marketplace` | Marketplace (enum) or null | no |  | one of: `amazon`, `flipkart`, `myntra`, `meesho`, `nykaa` |
+| `mrp_paise` | integer or null | no |  | min 1; max 99999999999999 |
+| `packaging_paise` | integer | yes |  | min 0; max 99999999999999 |
+| `price_paise` | integer | yes | Selling price including GST, in paise. | min 1; max 99999999999999 |
+| `return_bps` | integer | yes |  | min 0; max 10000 |
+| `shipping_paise` | integer | yes |  | min 0; max 99999999999999 |
+| `target_margin_bps` | integer or null | no |  | min 0; less than 10000 |
+
+Example (built from the schema; values are placeholders):
+
+```json
+{
+  "ad_bps": 1,
+  "category": "string",
+  "cost_paise": 1,
+  "gst_bps": 1,
+  "listing_id": "00000000-0000-4000-8000-000000000000",
+  "marketplace": "amazon",
+  "mrp_paise": 1,
+  "packaging_paise": 1,
+  "price_paise": 1,
+  "return_bps": 1,
+  "shipping_paise": 1,
+  "target_margin_bps": 1
+}
+```
+
+#### Example call
+
+```bash
+curl -X POST "http://localhost:8000/api/v1/profit/calculate" \
+  -H "Authorization: Bearer <ACCESS_TOKEN>" \
+  -H "Content-Type: application/json" \
+  -d '{"ad_bps":1,"category":"string","cost_paise":1,"gst_bps":1,"listing_id":"00000000-0000-4000-8000-000000000000","marketplace":"amazon","mrp_paise":1,"packaging_paise":1,"price_paise":1,"return_bps":1,"shipping_paise":1,"target_margin_bps":1}'
+```
+
+#### Responses
+
+| Status | Meaning | Body | Headers | Error codes |
+|---|---|---|---|---|
+| 200 | Success. | `ProfitOut` |  |  |
+| 400 | The request could not be parsed. | `ErrorEnvelope` |  | `VALIDATION_FAILED` |
+| 401 | Authentication required. | `ErrorEnvelope` |  | `UNAUTHENTICATED` |
+| 404 | Not found. | `ErrorEnvelope` |  | `NOT_FOUND` |
+| 413 | Request body too large. | `ErrorEnvelope` |  | `PAYLOAD_TOO_LARGE` |
+| 422 | Request validation failed. | `ErrorEnvelope` |  | `VALIDATION_FAILED` |
+| 429 | Too many requests. | `ErrorEnvelope` | `Retry-After` | `RATE_LIMITED` |
+| 501 | Not implemented yet. | `ErrorEnvelope` |  | `NOT_IMPLEMENTED` |
+| default | Any other failure, in the same envelope: 405 `METHOD_NOT_ALLOWED`, 500 `INTERNAL_ERROR`. | `ErrorEnvelope` |  |  |
+
+Every error status above answers with the [error envelope](#the-error-envelope).
+
+**200 body fields** (`application/json`):
+
+| Field | Type | Required | Description | Constraints |
+|---|---|---|---|---|
+| `break_even_paise` | integer or null | no |  |  |
+| `fee_source` | string (enum) | yes |  | one of: `amazon_estimate`, `fee_table`, `none` |
+| `fee_table_version` | integer or null | no |  | min 1 |
+| `fees` | FeeBreakdownOut or null | no | The fees for the price. A line is null when the source gives only a total. |  |
+| `fees.closing_paise` | integer or null | no |  |  |
+| `fees.fee_gst_paise` | integer or null | no |  |  |
+| `fees.fixed_paise` | integer or null | no |  |  |
+| `fees.referral_paise` | integer or null | no |  |  |
+| `fees.total_paise` | integer | yes |  |  |
+| `margin_bps` | integer or null | no |  |  |
+| `payout_paise` | integer or null | no |  |  |
+| `profit_paise` | integer or null | no |  |  |
+| `reasons` | array of string (enum) | no |  | max items 2 |
+| `target_price_paise` | integer or null | no |  |  |
+| `warnings` | array of string (enum) | no |  | max items 3 |
+
+200 example:
+
+```json
+{
+  "fee_source": "none",
+  "reasons": [],
+  "warnings": [
+    "fees_not_set"
+  ]
+}
+```
+
+[Back to the summary](#all-operations)
+
+### GET /api/v1/profit/fee-tables
+
+**The brand's fee tables, one per marketplace and category.**
+
+The brand's fee tables (v2-6): one per marketplace and category, `not_set` (version 0, no rules) until the brand enters its own. Kuinn seeds no fee or rate.
+
+| | |
+|---|---|
+| Operation id | `profit_fee_tables_list` |
+| Auth | Bearer access token |
+| Permission (roles that hold it) | `tenant:read`: owner, admin, operator, reviewer |
+| Idempotent | yes (read-only) |
+| Success | 200 `FeeTableListOut` |
+
+#### Parameters
+
+None.
+
+#### Request body
+
+None.
+
+#### Example call
+
+```bash
+curl -X GET "http://localhost:8000/api/v1/profit/fee-tables" \
+  -H "Authorization: Bearer <ACCESS_TOKEN>"
+```
+
+#### Responses
+
+| Status | Meaning | Body | Headers | Error codes |
+|---|---|---|---|---|
+| 200 | Success. | `FeeTableListOut` |  |  |
+| 400 | The request could not be parsed. | `ErrorEnvelope` |  | `VALIDATION_FAILED` |
+| 401 | Authentication required. | `ErrorEnvelope` |  | `UNAUTHENTICATED` |
+| 413 | Request body too large. | `ErrorEnvelope` |  | `PAYLOAD_TOO_LARGE` |
+| 429 | Too many requests. | `ErrorEnvelope` | `Retry-After` | `RATE_LIMITED` |
+| 501 | Not implemented yet. | `ErrorEnvelope` |  | `NOT_IMPLEMENTED` |
+| default | Any other failure, in the same envelope: 405 `METHOD_NOT_ALLOWED`, 500 `INTERNAL_ERROR`. | `ErrorEnvelope` |  |  |
+
+Every error status above answers with the [error envelope](#the-error-envelope).
+
+**200 body fields** (`application/json`):
+
+| Field | Type | Required | Description | Constraints |
+|---|---|---|---|---|
+| `data` | array of FeeTableOut | no |  |  |
+| `data[].category` | string | yes |  | pattern `^[a-z0-9_]{2,64}$` |
+| `data[].etag` | string (uuid) | yes |  |  |
+| `data[].id` | string (uuid) | yes |  |  |
+| `data[].marketplace` | Marketplace (enum) | yes |  | one of: `amazon`, `flipkart`, `myntra`, `meesho`, `nykaa` |
+| `data[].rules` | FeeRules or null | no | One fee table's rules (provisional shape; PROFIT-B1 adds the named limits). |  |
+| `data[].rules.closing` | array of FixedSlab | yes |  | min items 1; max items 10 |
+| `data[].rules.closing[].paise` | integer | yes |  | min 0; max 99999999999999 |
+| `data[].rules.closing[].up_to_paise` | integer or null | no |  | min 1; max 99999999999999 |
+| `data[].rules.fixed_paise` | integer | yes |  | min 0; max 99999999999999 |
+| `data[].rules.gst_on_fees_bps` | integer | yes |  | min 0; max 10000 |
+| `data[].rules.referral` | array of PercentSlab | yes |  | min items 1; max items 10 |
+| `data[].rules.referral[].bps` | integer | yes |  | min 0; max 10000 |
+| `data[].rules.referral[].up_to_paise` | integer or null | no |  | min 1; max 99999999999999 |
+| `data[].source` | string (enum) | yes |  | one of: `seller`, `not_set` |
+| `data[].version` | integer | yes |  | min 0 |
+
+200 example:
+
+```json
+{
+  "data": [
+    {
+      "category": "ethnic_wear_kurta_sets",
+      "etag": "0b1c2d3e-0000-4000-8000-000000000a02",
+      "id": "0b1c2d3e-0000-4000-8000-000000000a01",
+      "marketplace": "amazon",
+      "source": "not_set",
+      "version": 0
+    }
+  ]
+}
+```
+
+[Back to the summary](#all-operations)
+
+### PATCH /api/v1/profit/fee-tables/{fee_table_id}
+
+**Replace the brand's own rules for one fee table (If-Match: its etag).**
+
+Replace the brand's own rules for one fee table (v2-6). `If-Match` is the table's `etag`.
+
+| | |
+|---|---|
+| Operation id | `profit_fee_tables_update` |
+| Auth | Bearer access token |
+| Permission (roles that hold it) | `settings:manage`: owner, admin |
+| Idempotent | no (guarded by If-Match) |
+| Success | 200 `FeeTableOut` |
+
+#### Parameters
+
+| Name | In | Type | Required | Description | Constraints |
+|---|---|---|---|---|---|
+| `fee_table_id` | path | string (uuid) | yes |  |  |
+| `If-Match` | header | string | yes | The quoted `current_version_id` the edit is based on, e.g. "<uuid>". A stale value is 409 STALE_VERSION. | pattern `^"[0-9a-f-]{36}"$` |
+
+#### Request body
+
+Content type `application/json`, required. Schema: `FeeTableIn`.
+
+| Field | Type | Required | Description | Constraints |
+|---|---|---|---|---|
+| `rules` | FeeRules | yes | One fee table's rules (provisional shape; PROFIT-B1 adds the named limits). |  |
+| `rules.closing` | array of FixedSlab | yes |  | min items 1; max items 10 |
+| `rules.closing[].paise` | integer | yes |  | min 0; max 99999999999999 |
+| `rules.closing[].up_to_paise` | integer or null | no |  | min 1; max 99999999999999 |
+| `rules.fixed_paise` | integer | yes |  | min 0; max 99999999999999 |
+| `rules.gst_on_fees_bps` | integer | yes |  | min 0; max 10000 |
+| `rules.referral` | array of PercentSlab | yes |  | min items 1; max items 10 |
+| `rules.referral[].bps` | integer | yes |  | min 0; max 10000 |
+| `rules.referral[].up_to_paise` | integer or null | no |  | min 1; max 99999999999999 |
+
+Example (built from the schema; values are placeholders):
+
+```json
+{
+  "rules": {
+    "closing": [
+      {
+        "paise": 1,
+        "up_to_paise": 1
+      }
+    ],
+    "fixed_paise": 1,
+    "gst_on_fees_bps": 1,
+    "referral": [
+      {
+        "bps": 1,
+        "up_to_paise": 1
+      }
+    ]
+  }
+}
+```
+
+#### Example call
+
+```bash
+curl -X PATCH "http://localhost:8000/api/v1/profit/fee-tables/<fee_table_id>" \
+  -H "Authorization: Bearer <ACCESS_TOKEN>" \
+  -H 'If-Match: "<ETAG>"' \
+  -H "Content-Type: application/json" \
+  -d '{"rules":{"closing":[{"paise":1,"up_to_paise":1}],"fixed_paise":1,"gst_on_fees_bps":1,"referral":[{"bps":1,"up_to_paise":1}]}}'
+```
+
+#### Responses
+
+| Status | Meaning | Body | Headers | Error codes |
+|---|---|---|---|---|
+| 200 | Success. | `FeeTableOut` |  |  |
+| 400 | The request could not be parsed. | `ErrorEnvelope` |  | `VALIDATION_FAILED` |
+| 401 | Authentication required. | `ErrorEnvelope` |  | `UNAUTHENTICATED` |
+| 403 | Permission denied. | `ErrorEnvelope` |  | `PERMISSION_DENIED` |
+| 409 | The request conflicts with the current state. | `ErrorEnvelope` |  | `STALE_VERSION` |
+| 413 | Request body too large. | `ErrorEnvelope` |  | `PAYLOAD_TOO_LARGE` |
+| 422 | Request validation failed. | `ErrorEnvelope` |  | `VALIDATION_FAILED` |
+| 429 | Too many requests. | `ErrorEnvelope` | `Retry-After` | `RATE_LIMITED` |
+| 501 | Not implemented yet. | `ErrorEnvelope` |  | `NOT_IMPLEMENTED` |
+| default | Any other failure, in the same envelope: 405 `METHOD_NOT_ALLOWED`, 500 `INTERNAL_ERROR`. | `ErrorEnvelope` |  |  |
+
+Every error status above answers with the [error envelope](#the-error-envelope).
+
+**200 body fields** (`application/json`):
+
+| Field | Type | Required | Description | Constraints |
+|---|---|---|---|---|
+| `category` | string | yes |  | pattern `^[a-z0-9_]{2,64}$` |
+| `etag` | string (uuid) | yes |  |  |
+| `id` | string (uuid) | yes |  |  |
+| `marketplace` | Marketplace (enum) | yes |  | one of: `amazon`, `flipkart`, `myntra`, `meesho`, `nykaa` |
+| `rules` | FeeRules or null | no | One fee table's rules (provisional shape; PROFIT-B1 adds the named limits). |  |
+| `rules.closing` | array of FixedSlab | yes |  | min items 1; max items 10 |
+| `rules.closing[].paise` | integer | yes |  | min 0; max 99999999999999 |
+| `rules.closing[].up_to_paise` | integer or null | no |  | min 1; max 99999999999999 |
+| `rules.fixed_paise` | integer | yes |  | min 0; max 99999999999999 |
+| `rules.gst_on_fees_bps` | integer | yes |  | min 0; max 10000 |
+| `rules.referral` | array of PercentSlab | yes |  | min items 1; max items 10 |
+| `rules.referral[].bps` | integer | yes |  | min 0; max 10000 |
+| `rules.referral[].up_to_paise` | integer or null | no |  | min 1; max 99999999999999 |
+| `source` | string (enum) | yes |  | one of: `seller`, `not_set` |
+| `version` | integer | yes |  | min 0 |
+
+200 example:
+
+```json
+{
+  "category": "ethnic_wear_kurta_sets",
+  "etag": "0b1c2d3e-0000-4000-8000-000000000a03",
+  "id": "0b1c2d3e-0000-4000-8000-000000000a01",
+  "marketplace": "amazon",
+  "rules": {
+    "closing": [
+      {
+        "paise": 1
+      }
+    ],
+    "fixed_paise": 1,
+    "gst_on_fees_bps": 1,
+    "referral": [
+      {
+        "bps": 1,
+        "up_to_paise": 100
+      },
+      {
+        "bps": 1
+      }
+    ]
+  },
+  "source": "seller",
+  "version": 1
+}
+```
+
+[Back to the summary](#all-operations)
+
 ## Shared objects
 
 Objects that appear inside many answers. Operation tables link here instead of repeating their fields.
@@ -19611,7 +20645,7 @@ How to act on the retry class:
 | `AI_CREDIT_EXHAUSTED` | ai (SI10) |  | system_failure |  | 13 operations |
 | `AI_PROVIDER_KEY_INVALID` | ai (SI10) |  | system_failure |  | 13 operations |
 | `API_REJECTED_PARTIAL` | adapter | unknown | user_action |  |  |
-| `AUTH_EXPIRED` | ai (SI10) | account_permission | user_action |  | `listing_health_catalog_imports_create`, `listings_retry_fields` |
+| `AUTH_EXPIRED` | ai (SI10) | account_permission | user_action |  | `competitors_listing_refresh`, `listing_health_catalog_imports_create`, `listings_retry_fields` |
 | `BANNED_TERM` | rules | content_error | ai_correct |  |  |
 | `BATCH_TOO_LARGE` | api |  | user_action |  | `listing_health_fixes_create`, `listing_health_scans_create` |
 | `BUDGET_EXCEEDED` | api |  | system_failure |  | `batches_retry_failed`, `catalog_category_suggest`, `imports_draft`, `listing_health_fixes_create`, `listing_health_listings_refresh_snapshot`, `listing_health_scans_create`, `listing_health_scans_fix`, `listings_generate`, `listings_generate_batch`, `listings_regenerate`, `products_category_suggest`, `size_chart_read_create` |
@@ -19639,13 +20673,13 @@ How to act on the retry class:
 | `HEADER_UNKNOWN_COLUMN` | schema | invalid_value | user_action |  |  |
 | `HEALTH_CONTENT_WEAK` | health (3.0.0, V2) | content_error | ai_correct |  |  |
 | `HEALTH_SCORE_DROP` | health (3.0.0, V2) | content_error | ai_correct |  |  |
-| `IDEMPOTENCY_KEY_REUSED` | api |  | user_action |  | 40 operations |
+| `IDEMPOTENCY_KEY_REUSED` | api |  | user_action |  | 42 operations |
 | `IDENTIFIER_DUPLICATE` | adapter | identifier_error | user_action |  |  |
 | `IDENTIFIER_INVALID` | adapter | identifier_error | user_action |  |  |
 | `IDENTIFIER_MISSING` | adapter | identifier_error | user_action |  |  |
 | `IMAGE_NON_COMPLIANT` | vision | media_error | user_action |  |  |
 | `IMPORT_FAILED` | summary |  | user_action |  | `imports_column_map_confirm`, `imports_sheet_read`, `products_bulk` |
-| `INTERNAL_ERROR` | system |  | system_failure |  | 162 operations |
+| `INTERNAL_ERROR` | system |  | system_failure |  | 169 operations |
 | `INVALID_STATUS_TRANSITION` | api |  | user_action |  | 38 operations |
 | `JOB_TIMEOUT` | system |  | system_failure |  |  |
 | `JSON_INVALID` | ai |  | auto_retry |  |  |
@@ -19662,36 +20696,36 @@ How to act on the retry class:
 | `MARKETPLACE_UNAVAILABLE` | adapter | marketplace_technical | auto_retry |  | `marketplaces_callback` |
 | `MARKETPLACE_UNCONFIRMED` | adapter | marketplace_technical | auto_retry |  |  |
 | `MARKETPLACE_UNKNOWN_ERROR` | adapter | unknown | user_action |  | `marketplaces_callback` |
-| `METHOD_NOT_ALLOWED` | api |  | user_action |  | 162 operations |
+| `METHOD_NOT_ALLOWED` | api |  | user_action |  | 169 operations |
 | `MFA_ENROLLMENT_REQUIRED` | api (2.0.0, DPP-1, ADR-0021) |  | user_action |  | `auth_google_unlink`, `auth_mfa_recovery_codes`, `invites_create`, `marketplaces_accounts_revoke`, `marketplaces_connect`, `members_password_reset`, `members_patch`, `tenants_create`, `tenants_me_update` |
 | `MFA_STEP_UP_REQUIRED` | api (2.0.0, DPP-1, ADR-0021) |  | user_action |  | `auth_google_unlink`, `auth_mfa_recovery_codes`, `auth_mfa_totp_confirm`, `auth_mfa_totp_enroll`, `invites_create`, `marketplaces_accounts_revoke`, `marketplaces_connect`, `members_password_reset`, `members_patch`, `tenants_create`, `tenants_me_update` |
 | `MISSING_ATTRIBUTE` | rules | missing_data | user_action |  |  |
 | `MODEL_UNAVAILABLE` | ai |  | auto_retry |  |  |
-| `NOT_FOUND` | api |  | user_action |  | 91 operations |
-| `NOT_IMPLEMENTED` | api |  | system_failure |  | 47 operations |
+| `NOT_FOUND` | api |  | user_action |  | 95 operations |
+| `NOT_IMPLEMENTED` | api |  | system_failure |  | 54 operations |
 | `OAUTH_STATE_INVALID` | api |  | user_action |  | `auth_google_complete`, `auth_google_link`, `invites_accept`, `marketplaces_callback`, `marketplaces_connect_confirm`, `signup_google` |
 | `PATTERN_MISMATCH` | rules | content_error | ai_correct |  |  |
-| `PAYLOAD_TOO_LARGE` | api |  | user_action |  | 162 operations |
-| `PERMISSION_DENIED` | api |  | user_action |  | 77 operations |
+| `PAYLOAD_TOO_LARGE` | api |  | user_action |  | 169 operations |
+| `PERMISSION_DENIED` | api |  | user_action |  | 80 operations |
 | `PRICE_ABOVE_MRP` | facts | invalid_value | user_action |  |  |
 | `PUBLISH_FAILED` | summary |  | user_action |  |  |
-| `RATE_LIMITED` | adapter | marketplace_technical | auto_retry |  | 162 operations |
+| `RATE_LIMITED` | adapter | marketplace_technical | auto_retry |  | 169 operations |
 | `REQUIRED_FIELD_MISSING` | schema | missing_data | user_action |  |  |
 | `RETRY_EXHAUSTED` | system |  | system_failure |  |  |
 | `SCHEMA_INVALID` | schema | content_error | ai_correct |  |  |
 | `SELLER_SKU_CONFLICT` | adapter | identifier_error | user_action |  |  |
 | `SKU_CONFLICT` | adapter | identifier_error | user_action |  | `listing_health_snapshots_adopt`, `products_create`, `products_size_run_create` |
-| `STALE_VERSION` | api |  | user_action |  | `brand_profile_update`, `keywords_listing_apply`, `listing_health_scans_fix`, `listing_health_snapshots_adopt`, `listings_content_patch`, `products_update`, `tenants_me_update` |
+| `STALE_VERSION` | api |  | user_action |  | `brand_profile_update`, `keywords_listing_apply`, `listing_health_scans_fix`, `listing_health_snapshots_adopt`, `listings_content_patch`, `products_update`, `profit_fee_tables_update`, `tenants_me_update` |
 | `SUBMISSION_ATTEMPTS_EXHAUSTED` | api |  | user_action |  | `listings_retry_fields` |
 | `SUBMISSION_IN_FLIGHT` | api |  | user_action |  | `products_archive`, `products_delete` |
 | `SUBMISSION_NOT_APPLIED` | adapter | marketplace_technical | auto_retry |  |  |
 | `TENANT_SUSPENDED` | api (SI10) |  | user_action |  | `auth_google_complete`, `auth_login` |
 | `TIMEOUT` | api (SI10) |  | auto_retry |  |  |
 | `TOKEN_LIMIT` | api (SI10) |  | auto_retry |  |  |
-| `UNAUTHENTICATED` | api |  | user_action |  | 152 operations |
+| `UNAUTHENTICATED` | api |  | user_action |  | 159 operations |
 | `UNKNOWN_FACT_KEY` | facts | invalid_value | user_action |  | `products_create`, `products_update`, `tasks_answer` |
 | `UNSUPPORTED_CLAIM` | rules | content_error | ai_correct |  |  |
-| `VALIDATION_FAILED` | summary |  | user_action |  | 162 operations |
+| `VALIDATION_FAILED` | summary |  | user_action |  | 169 operations |
 | `VALUE_NOT_ALLOWED` | rules | invalid_value | user_action |  |  |
 | `VARIANT_MATRIX_INCOMPLETE` | facts | variation_error | user_action |  |  |
 | `VARIATION_INVALID` | adapter | variation_error | user_action | rebuild_variation | `products_size_run_create` |
