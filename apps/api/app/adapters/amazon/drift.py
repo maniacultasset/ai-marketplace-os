@@ -22,6 +22,10 @@ them); for an apparel product type (`c.AUDIENCE_PRODUCT_TYPES`) the audience nam
 (`audience_names()`) are checked as declared and counted as fed, and every `c.AUDIENCE` target is
 checked against that attribute's enum. All of them stay believed until the real LISTING
 definitions are stored and this diff runs on them (SI8 DL-A).
+
+W3C-29: `align` classes every name a definition requires, conditional ones included, by where one
+template's listing gets it from; `diff` reads the top-level `required` only and calls an optional
+field fed.
 """
 
 from __future__ import annotations
@@ -29,7 +33,7 @@ from __future__ import annotations
 import re
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
-from typing import Any, Literal
+from typing import Any, Final, Literal
 
 from mkos_schemas.jobs import CategoryTemplate
 
@@ -284,4 +288,106 @@ def render_checks(checks: Sequence[TemplateCheck], *, list_nodes: bool = False) 
         f"{unchecked} without a stored definition, {drifts} drift(s), "
         f"{unset} without a browse node"
     )
+    return "\n".join(lines)
+
+
+# ---- W3C-29: `templates align`, where each required name of a definition comes from ----
+
+AlignClass = Literal["seller_field", "derived", "seller_fixable", "seller_optional", "unfed"]
+ALIGN_DRIFT: Final[frozenset[AlignClass]] = frozenset({"seller_optional", "unfed"})
+"""The classes a listing can go out without: a template fix is needed before the definition is
+made current."""
+
+
+@dataclass(frozen=True, order=True)
+class Alignment:
+    category: str
+    product_type: str
+    attribute: str
+    kind: AlignClass
+    conditional: bool
+    """Required only inside an `allOf` entry, not at the top level."""
+
+    @property
+    def drift(self) -> bool:
+        return self.kind in ALIGN_DRIFT
+
+
+def _names(schema: Any) -> set[str]:
+    required = schema.get("required") if isinstance(schema, dict) else None
+    return {n for n in required if isinstance(n, str)} if isinstance(required, list) else set()
+
+
+def required_names(schema: Mapping[str, Any]) -> dict[str, bool]:
+    """Every name the definition requires -> whether only under a condition: the top-level
+    `required`, and the `required` of each `allOf` entry, its `then` and its `else`. Sorted;
+    anything malformed is skipped."""
+    always = _names(schema)
+    entries = schema.get("allOf")
+    for entry in entries if isinstance(entries, list) else []:
+        always |= _names(entry)
+    found = dict.fromkeys(always, False)
+    for entry in entries if isinstance(entries, list) else []:
+        if isinstance(entry, dict):
+            for name in _names(entry.get("then")) | _names(entry.get("else")):
+                found.setdefault(name, True)
+    return dict(sorted(found.items()))
+
+
+def _align_class(name: str, template: CategoryTemplate, product_type: str) -> AlignClass:
+    keys = {
+        key
+        for key, spec in template.specs.items()
+        if spec.marketplace_field == name
+        and spec.requirement != "unsupported"
+        and key not in template.unsupported_attributes
+    }
+    if any(
+        key in template.required_attributes or template.specs[key].requirement == "required"
+        for key in keys
+    ):
+        return "seller_field"
+    node = (template.external_category_id or "").strip()
+    if name in believed_names() or (name == c.BROWSE_NODE_ATTRIBUTE and node):
+        return "derived"
+    if (
+        name in sellable_names()
+        or (name in audience_names() and product_type in c.AUDIENCE_PRODUCT_TYPES)
+        or keys & set(c.REQUIRED_FACTS)
+    ):
+        return "seller_fixable"
+    return "seller_optional" if keys else "unfed"
+
+
+def align(
+    schema: Mapping[str, Any], template: CategoryTemplate, product_type: str
+) -> list[Alignment]:
+    """Each required name of `schema`, classed for this one template (two categories of one
+    product type can differ). Value-free. Pure.
+
+    - `seller_field`: a field the template requires;
+    - `derived`: sent whatever the template (`believed_names`), or the template's browse node;
+    - `seller_fixable`: a seller fact the check asks for before anything is sent (the offer, the
+      package, the audience of an apparel type, a spec of a `REQUIRED_FACTS` key);
+    - `seller_optional`: only an optional or conditional field feeds it, so it can be blank;
+    - `unfed`: nothing here sends it."""
+    return [
+        Alignment(
+            template.category,
+            product_type,
+            name,
+            _align_class(name, template, product_type),
+            conditional,
+        )
+        for name, conditional in required_names(schema).items()
+    ]
+
+
+def render_align(category: str, product_type: str, rows: Sequence[Alignment]) -> str:
+    """One template's report: a count line, then one indented line per drift."""
+    drifts = [row for row in rows if row.drift]
+    lines = [f"{category} -> {product_type}: {len(rows)} required, {len(drifts)} drift(s)"]
+    for row in drifts:
+        when = " (only under a condition)" if row.conditional else ""
+        lines.append(f"  {row.kind} {row.attribute}{when}")
     return "\n".join(lines)

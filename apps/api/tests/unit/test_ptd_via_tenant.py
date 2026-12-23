@@ -25,7 +25,7 @@ from app.adapters.oauth.base import OAuthRejectedError, TokenGrant
 from app.core.config import Settings, get_settings, ptd_child_env, ptd_tenant_slugs
 from app.core.crypto import TokenPair
 from app.db import ptd_loads
-from app.db.ptd_loads import Actor, DefinitionRow, StoreResult
+from app.db.ptd_loads import Actor, DefinitionRow, Outcome, StoreResult
 from app.workers import ptd_tenant
 from app.workers.ptd_tenant import Deps, Refused, Request, TenantAccount
 from pydantic import SecretStr
@@ -402,9 +402,12 @@ def cli_env(clean_env: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[Cli]:
             ptd_tenant.run(request, settings=get_settings(), deps=state.child.deps())
         )
 
-    async def store(engine: Any, row: DefinitionRow, actor: Actor) -> StoreResult:
+    async def store(
+        engine: Any, row: DefinitionRow, actor: Actor, *, stage: bool = False
+    ) -> StoreResult:
         state.stored.append((row, actor))
-        return StoreResult("stored_current", uuid.uuid4(), row.product_type_version)
+        outcome: Outcome = "stored" if stage else "stored_current"
+        return StoreResult(outcome, uuid.uuid4(), row.product_type_version)
 
     monkeypatch.setattr(cli, "_ptd_admin", admin)
     monkeypatch.setattr(cli, "_tenant_by_slug", by_slug)
@@ -492,6 +495,15 @@ def test_cli_stores_what_the_child_fetched(
     (line,) = _result_lines(capsys.readouterr().out)
     assert line.startswith("templates refresh: stored_current KURTA version ")
     assert line.endswith("(via tenant test)")
+
+
+def test_cli_stages_a_first_version(cli_env: Cli, capsys: pytest.CaptureFixture[str]) -> None:
+    assert _cli("--stage") == cli.EXIT_OK
+    (line,) = _result_lines(capsys.readouterr().out)
+    assert line.startswith("templates refresh: stored KURTA version ")
+    # the fetch child does not store, so it is not told
+    (argv,) = cli_env.argvs
+    assert "--stage" not in argv
 
 
 def test_cli_dry_run_saves_the_schema_and_stores_nothing(

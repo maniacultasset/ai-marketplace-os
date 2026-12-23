@@ -21,3 +21,7 @@ Item 15 (2026-11-11): the `LISTING` fixtures also declare `item_package_dimensio
 `length`, `width`, `height`, each `{value, unit}`, unit `centimeters` among others) and
 `item_package_weight` (`{value, unit}`, unit `grams` among others), the packed box a sellable item
 sends. The shapes follow the LAMP fixture's `item_dimensions`; they are **believed** until DL-A.
+
+W3C-29: `SHIRT.align.schema.json` (every required name is fed) and `PANTS.align.schema.json` (an
+unfed conditional `item_type_keyword`, an unset browse node, and a `finish_type` only the jeans
+template has a field for) are for `templates align`.
