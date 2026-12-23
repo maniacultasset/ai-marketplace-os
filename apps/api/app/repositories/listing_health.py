@@ -1100,9 +1100,10 @@ class HealthScanRepository(TenantScopedRepository[HealthScan]):
         `insufficient_data`), the listing's scan of the same kind before it that did too, whatever
         its rubric: a scan of the live listing (a snapshot) against the live scan before it, a
         draft scan against the draft scan before it. A fix's after-scan is of its draft, so it
-        never stands for the live listing. A live scan is compared with a live scan of the same
-        seller SKU only: a listing with sizes has one stored row per SKU, and the scores of two
-        SKUs are not one listing's movement. One `lag` query over the scans of their Kuinn listings,
+        never stands for the live listing. A live scan is compared only when the live scan before
+        it read the same seller SKU: a listing with sizes has one stored row per SKU, the scores
+        of two SKUs are not one listing's movement, and the scan before is the one the history
+        shows as the last. One `lag` query over the scans of their Kuinn listings,
         a listing's scans as `latest_for_listings` reads them. A listing's first such scan of its
         kind, a scan that rated nothing and a scan of an imported listing are absent; empty
         `scan_ids`: no query."""
@@ -1137,7 +1138,7 @@ class HealthScanRepository(TenantScopedRepository[HealthScan]):
 
         def before(column: Any) -> Any:
             return func.lag(column).over(
-                partition_by=(owner(scan), scan.snapshot_id.is_(None), sku),
+                partition_by=(owner(scan), scan.snapshot_id.is_(None)),
                 order_by=(scan.created_at, scan.id),
             )
 
@@ -1154,13 +1155,19 @@ class HealthScanRepository(TenantScopedRepository[HealthScan]):
                 before(scan.score).label("score"),
                 before(scan.checks_version).label("checks_version"),
                 before(scan.engine_version).label("engine_version"),
+                sku.label("sku"),
+                before(sku).label("sku_before"),
             )
             .subquery()
         )
         stmt = (
             self._select()
             .join(scored, scored.c.id == scan.id)
-            .where(scan.id.in_(wanted), scored.c.score.is_not(None))
+            .where(
+                scan.id.in_(wanted),
+                scored.c.score.is_not(None),
+                scored.c.sku.is_not_distinct_from(scored.c.sku_before),
+            )
             .with_only_columns(
                 scan.id, scored.c.score, scored.c.checks_version, scored.c.engine_version
             )

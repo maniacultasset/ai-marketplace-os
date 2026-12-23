@@ -456,16 +456,17 @@ async def test_two_sizes_of_one_listing_are_never_compared(
     api: httpx.AsyncClient, gen_world: GenWorld
 ) -> None:
     """A listing with sizes has a stored row per SKU, and a scan lands on any of them: the score
-    of one size against another is not the listing getting better or worse."""
+    of one size against another is not the listing getting better or worse. The change is against
+    the scan the history shows as the last, so after another size's scan there is none."""
     w = _Scores(gen_world)
-    small = w.new_live(w.listing, "SIZE-S")
     await w.answered(
         api,
         {
             w.scan(0, "78.00", w.live): None,
-            w.scan(1, "66.00", small): None,
-            w.scan(2, "80.00", w.new_live(w.listing)): 2,
-            w.scan(3, "70.00", w.new_live(w.listing, "SIZE-S")): 4,
+            w.scan(1, "66.00", w.new_live(w.listing, "SIZE-S")): None,
+            w.scan(2, "80.00", w.new_live(w.listing)): None,
+            w.scan(3, "83.00", w.new_live(w.listing)): 3,
+            w.scan(4, "70.00", w.new_live(w.listing, "SIZE-S")): None,
         },
     )
 

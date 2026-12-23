@@ -293,7 +293,9 @@ async def apply_mirror(
 async def close_passed_rows(uow: TenantUnitOfWork, listing_id: uuid.UUID, report: Any) -> int:
     """Close the listing's open `check:` rows whose problem the report shows as solved: every
     check behind the row passes (a merged issue has several; a check that was not measured is not a
-    pass). Returns how many rows it closed."""
+    pass), and no issue of the report still names one of them (nothing in the contract ties an
+    issue to a failed check, so a passed check alone is not proof). Returns how many rows it
+    closed."""
     rows = [
         row
         for row in await uow.listing_issues.open_for_source([listing_id], MIRROR_SOURCE)
@@ -302,11 +304,12 @@ async def close_passed_rows(uow: TenantUnitOfWork, listing_id: uuid.UUID, report
     if not rows:
         return 0
     passed = {c for c, r in rf.check_results(report).items() if rf.result_status(r) == "pass"}
+    named = {c for issue in rf.issues(report) for c in rf.check_ids(issue)}
     behind = await uow.health_issues.checks_of_rows([row.id for row in rows])
     closed = 0
     for row in rows:
         checks = behind.get(row.id, set()) | {row.dedupe_key.rsplit(CHECK_KEY, 1)[1]}
-        if checks <= passed:
+        if checks <= passed and not checks & named:
             closed += int(await uow.listing_issues.close_open(row.id, "revalidated_clean"))
     return closed
 
