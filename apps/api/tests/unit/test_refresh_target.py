@@ -1,6 +1,7 @@
 """W1 audit P0-3: the staff snapshot refresh's target (`scans.refresh_target`) and the one
 `refreshable` rule it shares with the scan job's fresh read (`scan_refresh.plan_refresh`); and what
-a scan of a listing reads (`_resolve`), by the rule the fix request shares (`live_is_base`)."""
+a scan of a listing reads (`_resolve`), by the rule the fix request and the fix job share (`live_is_base`).
+"""
 
 from __future__ import annotations
 
@@ -13,6 +14,7 @@ import pytest
 from app.core.errors import ConflictError, NotFoundError
 from app.services.listing_health import scans
 from app.services.listing_health.scans import ScanTargetIn, refresh_target, refreshable
+from app.workers.health_fix_job import _base_ok
 from mkos_schemas.codes import ErrorCode
 
 NOW = datetime(2026, 12, 11, tzinfo=UTC)
@@ -88,22 +90,27 @@ async def test_a_published_listing_never_read_is_a_conflict() -> None:
     assert raised.value.code is ErrorCode.INVALID_STATUS_TRANSITION
 
 
-LIVE, DRAFT = uuid.uuid4(), uuid.uuid4()
+LIVE, DRAFT, EDIT = uuid.uuid4(), uuid.uuid4(), uuid.uuid4()
 
 
 @pytest.mark.parametrize(
-    ("current", "published", "fix_state", "live"),
+    ("current", "published", "fix", "live"),
     [
         (LIVE, LIVE, None, True),  # what is live is what is reviewed
         (None, None, None, True),  # an imported SKU with nothing drafted
-        (DRAFT, LIVE, "rejected", True),  # D23: a rejected fix over the published version
+        (DRAFT, LIVE, ("rejected", LIVE), True),  # D23: a rejected fix of the published version
+        (DRAFT, LIVE, ("rejected", EDIT), False),  # a rejected fix of an edit: the edit is kept
         (DRAFT, LIVE, None, False),  # edited after publishing
-        (DRAFT, LIVE, "validated", False),
+        (DRAFT, LIVE, ("validated", LIVE), False),
         (DRAFT, None, None, False),  # sent, never accepted
+        (DRAFT, None, ("rejected", EDIT), False),
     ],
 )
 async def test_a_scan_reads_what_a_fix_is_built_on(
-    current: uuid.UUID | None, published: uuid.UUID | None, fix_state: str | None, live: bool
+    current: uuid.UUID | None,
+    published: uuid.UUID | None,
+    fix: tuple[str, uuid.UUID] | None,
+    live: bool,
 ) -> None:
     listing = _listing(current_version_id=current, published_version_id=published)
     snapshot = types.SimpleNamespace(id=uuid.uuid4())
@@ -111,12 +118,43 @@ async def test_a_scan_reads_what_a_fix_is_built_on(
 
     async def by_after_version(version_id: uuid.UUID) -> Any:
         assert version_id == current
-        return None if fix_state is None else types.SimpleNamespace(state=fix_state)
+        if fix is None:
+            return None
+        return types.SimpleNamespace(state=fix[0], before_version_id=fix[1])
+
+    async def import_rooted(_listing_id: uuid.UUID) -> bool:
+        return False
 
     uow.optimization_versions = types.SimpleNamespace(by_after_version=by_after_version)
+    uow.listings.import_rooted = import_rooted
     got = await scans._resolve(uow, 0, ScanTargetIn(listing_id=listing.id))
     if live:
         assert (got.snapshot_id, got.version_id) == (snapshot.id, None)
     else:
         assert (got.snapshot_id, got.version_id) == (None, current)
     assert got.lock_key == (snapshot.id if live else listing.id)
+    # the fix job accepts the same base: the published version only while the scan reads it
+    if published is not None:
+        assert await _base_ok(uow, listing, published) is live
+    if current is not None:
+        assert await _base_ok(uow, listing, current)
+
+
+async def test_an_edited_adopted_listing_is_scanned_live() -> None:
+    """Its draft lacks the seller facts its PATCH never sends, so a draft scan would call a
+    missing MRP critical; and its live copy is not what a fix starts from while it is edited."""
+    listing = _listing(current_version_id=DRAFT, published_version_id=LIVE)
+    snapshot = types.SimpleNamespace(id=uuid.uuid4())
+    uow = _uow(listing, snapshot)
+
+    async def none(_version_id: uuid.UUID) -> None:
+        return None
+
+    async def import_rooted(listing_id: uuid.UUID) -> bool:
+        return bool(listing_id == listing.id)
+
+    uow.optimization_versions = types.SimpleNamespace(by_after_version=none)
+    uow.listings.import_rooted = import_rooted
+    got = await scans._resolve(uow, 0, ScanTargetIn(listing_id=listing.id))
+    assert (got.snapshot_id, got.version_id) == (snapshot.id, None)
+    assert not await scans.live_is_base(uow, listing)

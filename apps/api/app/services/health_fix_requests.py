@@ -25,7 +25,8 @@ under `lock_generate_enqueue` (the V1 regenerate lock):
 4. `reconcile`, then an open fix -> 409 `LISTING_BUSY` (D16, B11);
 5. the scan is still current (CD11): a draft scan of the current version; a snapshot scan of the
    SKU's latest read while the current version is the published one, or a rejected fix's
-   version (D23: the base is then the published version) -> else 409 `STALE_VERSION`;
+   version built on it (D23: the base is then the published version) -> else 409
+   `STALE_VERSION`;
 6. named issue keys not in the report -> 422 `VALIDATION_FAILED` (`issue_keys`);
 7. `plan_fix`; nothing to write and nothing to ask -> 422 `VALIDATION_FAILED` (`issue_keys`)
    with the message "Nothing in this report can be fixed." (`NothingToFixError`);
