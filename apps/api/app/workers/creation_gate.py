@@ -3,7 +3,7 @@ by the health engine before it is saved, and the scan is stored with it.
 
 `run_gate(ctx, draft, started=...)` runs in the `listing_generate` body once the draft and its
 status are final, with no transaction open. `CREATION_GATE_MODE` turns it on, for a tenant with
-Listing Health. It never blocks a draft and never changes its status: whatever goes wrong here
+Listing Health (`fix` is `score` until the rewrite is built). It never blocks a draft and never changes its status: whatever goes wrong here
 gives a result with no scan and its `cause`, and the job saves the draft it already had.
 
 - **What is scored**: exactly what a scan of the saved version would send
@@ -88,6 +88,7 @@ ESTIMATE: Final = "creation_gate/estimate"
 Cause = Literal[
     "adopted",
     "credentials",
+    "discarded",
     "error",
     "gone",
     "job_budget",
@@ -428,12 +429,14 @@ def with_scan(persist: Persist, gate: GateResult | None, result: dict[str, Any])
         await persist(uow)
         if gate.unsaved:
             await _guarded(uow, "runs", _insert(uow, gate.unsaved, gate.run_reason))
-        scan = gate.scan
-        if scan is None or result.get("listing_version_id") is None:
+        if gate.scan is None:
             return
-        stored = await _guarded(uow, "scan", _store(uow, scan))
-        if not stored:
-            result[RESULT_KEY] = {**gate.summary, "cause": "error"}
+        cause: Cause | None = None
+        if result.get("listing_version_id") is None:
+            cause = "discarded"
+        elif not await _guarded(uow, "scan", _store(uow, gate.scan)):
+            cause = "error"
+        result[RESULT_KEY] = {**gate.summary, "cause": cause}
 
     return persisted
 

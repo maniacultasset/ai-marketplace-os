@@ -415,8 +415,8 @@ class Settings(BaseSettings):
     )
     # M4-03, M5-01: the creation gate of a whole generation (`app.workers.creation_gate`), read by
     # the worker. `score`: the finished draft is scored and the scan stored with it. `fix`: the
-    # same, plus a rewrite of what failed. Never blocks a draft; needs Listing Health for the
-    # tenant.
+    # same until its rewrite of what failed is built. Never blocks a draft; needs Listing Health
+    # for the tenant.
     creation_gate_mode: Literal["off", "score", "fix"] = "off"
     # P0-3: a manual or bulk scan of a published Kuinn listing reads the live listing first
     # (`app.workers.scan_refresh`). Off: the scan evaluates the stored row, as before P0-3.

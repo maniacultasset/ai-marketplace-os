@@ -23,6 +23,7 @@ import httpx
 import pytest
 from app.core.config import get_settings
 from app.repositories.uow import tenant_uow
+from app.services.monitoring.inbox import MONITOR_SOURCE
 from app.workers import creation_gate, health_seam
 from mkos_schemas.agent import AgentRunRecord
 
@@ -34,6 +35,7 @@ from .imports_support import imports_db
 from .jobs_support import JobWorld
 from .review_support import Made, edited, generated, new_product, run_job
 from .test_bulk_rows_driver import generations, rows, run, run_until_idle, start
+from .test_health_draft_scan_db import _no_barcode_product
 
 __all__ = ["demo_defs", "gen_world", "imports_db"]
 pytestmark = pytest.mark.allow_hosts(LOCAL_HOSTS)
@@ -237,7 +239,7 @@ async def test_a_creation_scan_writes_no_inbox_row_keyword_set_or_alert(
     [scan] = _scans(gen_world, made.listing_id)
     assert gen_world.count("health_issues", "scan_id = %s", [scan[0]]) > 0
     assert gen_world.count("health_issues", "listing_issue_id IS NOT NULL") == 0
-    assert gen_world.count("listing_issues", "source = 'health'") == 0
+    assert gen_world.count("listing_issues", "source IN ('health', %s)", [MONITOR_SOURCE]) == 0
     assert gen_world.count("listing_keyword_sets") == 0
     assert gen_world.count("job_runs", "kind <> 'listing_generate'") == 0
 
@@ -431,6 +433,7 @@ async def test_a_discarded_version_stores_no_scan_but_its_runs(
     await run_job(accepted.job_id)
     result = _job(gen_world, accepted.job_id)[2]
     assert result["discarded"] is True and result["listing_version_id"] is None
+    assert result["health_gate"]["cause"] == "discarded"
     assert _scans(gen_world, accepted.listing_id) == []
     assert len(_runs(gen_world, accepted.job_id)) == 2
 
@@ -464,6 +467,24 @@ async def test_a_whole_regenerate_is_scored_and_a_section_is_not(
     scans = _scans(gen_world, made.listing_id)
     assert [s[4] for s in scans] == [made.job_id, whole]
     assert _runs(gen_world, whole)[0][5] == "regenerate"
+    await assert_scan_builds_again(gen_world.tenant("acme"), scans[1][0])
+
+
+async def test_a_draft_its_own_save_blocks_keeps_a_scan_of_what_was_saved(
+    gen_world: GenWorld, monkeypatch: pytest.MonkeyPatch, demo_defs: str, engine: list[Any]
+) -> None:
+    """The marketplace check blocks it inside the save (no barcode): the scan holds that finding
+    and still has the digest of a later scan."""
+    _mode(monkeypatch, "score")
+    made = await generated(gen_world, sku=await _no_barcode_product(gen_world))
+    assert gen_world.listing(made.listing_id)["status"] == "blocked"
+    [scan] = _scans(gen_world, made.listing_id)
+    failed = gen_world.conn.execute(
+        "SELECT check_id FROM health_check_results WHERE scan_id = %s AND status = 'fail'",
+        [scan[0]],
+    ).fetchall()
+    assert {("A08",), ("C05",)} <= set(failed)
+    await assert_scan_builds_again(gen_world.tenant("acme"), scan[0])
 
 
 # ---- a bulk run ----
