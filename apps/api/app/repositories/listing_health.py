@@ -1539,6 +1539,22 @@ class HealthIssueRepository(TenantScopedRepository[HealthIssue]):
         )
         return builtins.list((await self.db.execute(stmt)).scalars())
 
+    async def checks_of_rows(self, listing_issue_ids: Sequence[UUID]) -> dict[UUID, set[str]]:
+        """Every check behind each of these Inbox rows: the check ids of the scan issues mirrored
+        into it. A row no stored issue names is absent."""
+        wanted = sorted({_uuid("listing_issue_id", i) for i in listing_issue_ids})
+        if not wanted:
+            return {}
+        stmt = (
+            self._select()
+            .where(HealthIssue.listing_issue_id.in_(wanted))
+            .with_only_columns(HealthIssue.listing_issue_id, HealthIssue.check_ids)
+        )
+        found: dict[UUID, set[str]] = {}
+        for row_id, checks in (await self.db.execute(stmt)).all():
+            found[row_id] = found.get(row_id, set()) | set(checks)
+        return found
+
 
 class OptimizationVersionRepository(TenantScopedRepository[OptimizationVersion]):
     model = OptimizationVersion

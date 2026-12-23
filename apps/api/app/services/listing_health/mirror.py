@@ -4,7 +4,8 @@ Only Critical and High issues of a manual or bulk scan of a Kuinn listing reach 
 `listing_issues` rows with source `health`: Critical as `error`, High as `warning` (so the seller
 can dismiss a High). Medium and Low stay on the health page; an imported listing, the creation
 gate, a monitor or a fix-verify scan never mirrors, and neither does C01 (the marketplace status,
-already shown by the status sync).
+already shown by the status sync). A fix verified live opens nothing either, but it closes the
+rows its verify scan proves solved (`close_passed_rows`).
 
 `plan_mirror` (pure) builds the rows:
 - the check is the issue's first check id (sorted; trust guarantees one);
@@ -64,6 +65,7 @@ __all__ = [
     "MirrorPlan",
     "apply_mirror",
     "close_marketplace_row",
+    "close_passed_rows",
     "plan_mirror",
 ]
 
@@ -73,6 +75,7 @@ SEVERITY: Final = MappingProxyType({"critical": "error", "high": "warning"})
 NOT_MIRRORED_CHECKS: Final = frozenset({"C01"})
 # the keys a scan's mirror owns (`mirror_key`); a fix's verify row is `...|fix:<id>` (v2-5)
 CHECK_KEYS_LIKE: Final = f"{MIRROR_SOURCE}|%|check:%"
+CHECK_KEY: Final = "|check:"
 MIRROR_CODE: Final[Mapping[str, ErrorCode]] = MappingProxyType(
     {
         "T06": ErrorCode.UNSUPPORTED_CLAIM,
@@ -285,6 +288,27 @@ async def apply_mirror(
         uow, listing, MIRROR_SOURCE, plan.rows, cause="revalidated", close_like=CHECK_KEYS_LIKE
     )
     return {issue_key: ids[key] for issue_key, key in plan.link.items() if key in ids}
+
+
+async def close_passed_rows(uow: TenantUnitOfWork, listing_id: uuid.UUID, report: Any) -> int:
+    """Close the listing's open `check:` rows whose problem the report shows as solved: every
+    check behind the row passes (a merged issue has several; a check that was not measured is not a
+    pass). Returns how many rows it closed."""
+    rows = [
+        row
+        for row in await uow.listing_issues.open_for_source([listing_id], MIRROR_SOURCE)
+        if CHECK_KEY in row.dedupe_key
+    ]
+    if not rows:
+        return 0
+    passed = {c for c, r in rf.check_results(report).items() if rf.result_status(r) == "pass"}
+    behind = await uow.health_issues.checks_of_rows([row.id for row in rows])
+    closed = 0
+    for row in rows:
+        checks = behind.get(row.id, set()) | {row.dedupe_key.rsplit(CHECK_KEY, 1)[1]}
+        if checks <= passed:
+            closed += int(await uow.listing_issues.close_open(row.id, "revalidated_clean"))
+    return closed
 
 
 async def close_marketplace_row(
