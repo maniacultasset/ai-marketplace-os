@@ -4,10 +4,12 @@
 (the job's `persist`), under the listing lock. It writes nothing while the listing is publishing or
 no longer submitted (a later publish owns it), else applies `sync_decision`: the items' states
 (`live` with the job GUC, `li_guard`), the listing's `marketplace_state`, `live_*` and schedule
-columns, and either an event (`sync` only when a state changed, so the daily reconciliation stays
-off the last-activity index) or a status move, and the open submission's settlement, all in one
-transaction. `count_failed_poll` is the terminal hook's part: a dead-lettered sync job still
-counts its poll and reschedules (or exhausts; SI9: a not-buyable listing never exhausts).
+columns, the close of a health scan's row about the marketplace's errors (once this read's own rows
+say it, or the error is gone: `mirror.close_marketplace_row`), and either an event (`sync` only
+when a state changed, so the daily reconciliation stays off the last-activity index) or a status
+move, and the open submission's settlement, all in one transaction. `count_failed_poll` is the
+terminal hook's part: a dead-lettered sync job still counts its poll and reschedules (or exhausts;
+SI9: a not-buyable listing never exhausts).
 """
 
 from __future__ import annotations
@@ -26,6 +28,7 @@ from app.db.models.ops import JobRun
 from app.repositories.listings import DbNow, JobActor, ListingRepository
 from app.repositories.uow import TenantUnitOfWork, repositories_on
 from app.services.issues import adapter_source, dedupe_key, sync_issues
+from app.services.listing_health.mirror import close_marketplace_row
 from app.services.resolution import reassign
 from app.services.resolution.reassign import CATEGORY_PATH
 from app.services.status_sync import (
@@ -149,6 +152,14 @@ async def _sync_read_issues(
     )
 
 
+def _shows_no_error(reads: Sequence[ItemRead]) -> bool:
+    """Every SKU was found and none carries an ERROR issue (an unknown SKU proves nothing)."""
+    return all(
+        r.state is not None and not any(e.severity is Severity.ERROR for e in r.errors)
+        for r in reads
+    )
+
+
 async def _category_signal(
     uow: TenantUnitOfWork, listing: Any, reads: Sequence[ItemRead], merged: Sequence[ErrorItem]
 ) -> ErrorItem | None:
@@ -257,6 +268,13 @@ async def apply_sync(
         scope = sorted({*scope, CATEGORY_PATH})  # so a read without the signal closes the item
     await _settle(uow, listing, decision, merged)
     await _sync_read_issues(uow, job_id, listing, merged, item_ids, scope, close=published)
+    # a scan reads the marketplace live, so its C02 row can be older than this sync's rows
+    await close_marketplace_row(
+        uow,
+        listing.id,
+        sources=(adapter_source(listing.marketplace),),
+        cleared=published and _shows_no_error(reads),
+    )
     columns: dict[str, Any] = {
         "last_synced_at": DbNow(),
         "sync_poll_count": decision.poll_count,

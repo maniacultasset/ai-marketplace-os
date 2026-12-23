@@ -4,14 +4,22 @@ listing's rows; a `failed` listing's sync is open-only."""
 
 from __future__ import annotations
 
+import json
 import uuid
+from pathlib import Path
 from typing import Any
 
 import httpx
 import pytest
+from app.repositories.uow import tenant_uow
+from app.services.listing_health.findings import FindingSet
+from app.services.listing_health.mirror import apply_mirror, plan_mirror
+from app.services.status_sync import ItemRead
+from app.services.status_sync_outcome import apply_sync
 from mkos_schemas.codes import ErrorCode
 from mkos_schemas.enums import ErrorClass, ErrorSource, Marketplace, RetryClass, Severity
 from mkos_schemas.errors import ErrorItem
+from mkos_schemas.health import HealthReport
 from mkos_schemas.publish import FieldResult
 
 from .conftest import LOCAL_HOSTS
@@ -20,6 +28,7 @@ from .test_status_sync_job import _sku, _sync
 
 pytestmark = pytest.mark.allow_hosts(LOCAL_HOSTS)
 __all__ = ["pub"]
+REPORT = Path(__file__).resolve().parents[4] / "packages/schemas/fixtures/HealthReport.json"
 TOKEN = "live-session-token-7f3a9c"
 
 
@@ -194,10 +203,6 @@ async def test_a_read_repeats_the_publish_time_row(
 async def test_a_sync_while_publishing_writes_nothing(
     api: httpx.AsyncClient, pub: PubWorld, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from app.repositories.uow import tenant_uow
-    from app.services.status_sync import ItemRead
-    from app.services.status_sync_outcome import apply_sync
-
     made = await _published(api, pub)
     sku = _sku(pub, made.listing_id)
     pub.conn.execute(
@@ -212,3 +217,105 @@ async def test_a_sync_while_publishing_writes_nothing(
         )
     assert got is None
     assert _issues(pub, made.listing_id) == []
+
+
+# ---- the health scan's C02 row ("the marketplace reports a problem") ----
+
+
+async def _scan_mirror(pub: PubWorld, listing_id: uuid.UUID, *checks: str) -> None:
+    """The Inbox rows of a manual scan that found `checks` critical, by the real mirror."""
+    data = json.loads(REPORT.read_text(encoding="utf-8"))
+    one = {k: v for k, v in data["issues"][0].items() if k not in ("root_cause", "fix")}
+    data["issues"] = [
+        {**one, "issue_key": f"{c.lower()}:hard_gate", "check_ids": [c], "severity": "critical"}
+        for c in checks
+    ]
+    data["compliance_status"]["state"] = "issues"
+    async with tenant_uow(pub.world.tenant("acme")) as uow:
+        listing = await uow.listings.get(listing_id)
+        plan = plan_mirror(
+            HealthReport.model_validate(data),
+            FindingSet(findings=()),
+            reason="manual",
+            kuinn=True,
+            mirror_target=True,
+            open_other=set(),
+            dismissed=set(),
+            listing=listing,
+            version_id=None,
+        )
+        await apply_mirror(uow, listing, plan)
+
+
+def _health(pub: PubWorld, listing_id: uuid.UUID) -> dict[str, tuple[str, str | None]]:
+    return {
+        i["dedupe_key"].rsplit(":", 1)[1]: (i["status"], i["resolution"])
+        for i in _issues(pub, listing_id)
+        if i["source"] == "health"
+    }
+
+
+def _own(pub: PubWorld, listing_id: uuid.UUID) -> list[str]:
+    return [i["status"] for i in _issues(pub, listing_id) if i["source"] == "amazon_adapter"]
+
+
+async def test_the_sync_that_opens_the_marketplaces_row_closes_the_scans(
+    api: httpx.AsyncClient, pub: PubWorld, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A scan sees the error first, the sync later, then the marketplace clears it: one open row
+    at a time, and none at the end. The scan's other rows are not the sync's to close."""
+    reads = Reads(pub, monkeypatch)
+    made = await _published(api, pub)
+    await _scan_mirror(pub, made.listing_id, "C02", "T02")
+    assert _health(pub, made.listing_id) == {"C02": ("open", None), "T02": ("open", None)}
+    reads.errors[_sku(pub, made.listing_id)] = [_error("content.title")]
+    await _sync(pub, made.listing_id)
+    assert _own(pub, made.listing_id) == ["open"]
+    want = {"C02": ("resolved", "revalidated_clean"), "T02": ("open", None)}
+    assert _health(pub, made.listing_id) == want
+    reads.errors.clear()
+    await _sync(pub, made.listing_id)
+    assert _own(pub, made.listing_id) == ["resolved"]
+    assert _health(pub, made.listing_id) == want
+
+
+@pytest.mark.parametrize("warning", [False, True])
+async def test_an_error_gone_before_the_sync_closes_the_scans_row(
+    api: httpx.AsyncClient, pub: PubWorld, monkeypatch: pytest.MonkeyPatch, warning: bool
+) -> None:
+    reads = Reads(pub, monkeypatch)
+    made = await _published(api, pub)
+    await _scan_mirror(pub, made.listing_id, "C02")
+    if warning:  # a warning is left: its own row says so, and the error is gone
+        reads.errors[_sku(pub, made.listing_id)] = [_error("content.title", warning=True)]
+    await _sync(pub, made.listing_id)
+    assert pub.listing(made.listing_id)["status"] == "published"
+    assert _health(pub, made.listing_id) == {"C02": ("resolved", "marketplace_cleared")}
+    assert _own(pub, made.listing_id) == (["open"] if warning else [])
+
+
+@pytest.mark.parametrize("why", ["sku_not_found", "listing_failed"])
+async def test_a_read_that_proves_nothing_keeps_the_scans_row(
+    api: httpx.AsyncClient, pub: PubWorld, why: str
+) -> None:
+    if why == "listing_failed":  # its read may show an older live version (CP-D16)
+        made = await approved(pub)
+        pub.fake.set_fail_fields(
+            {"content.title": ("90220", "Bad title.", ErrorCode.VALUE_NOT_ALLOWED)}
+        )
+        await publish_and_run(api, pub, made)
+        assert pub.listing(made.listing_id)["status"] == "failed"
+        pub.conn.execute(  # only the scan's row is left to say it
+            "UPDATE listing_issues SET status = 'resolved', resolution = 'revalidated_clean',"
+            " resolved_at = now() WHERE listing_id = %s",
+            [made.listing_id],
+        )
+        state: str | None = "processing"
+    else:
+        made = await _published(api, pub)
+        state = None
+    await _scan_mirror(pub, made.listing_id, "C02")
+    read = ItemRead(seller_sku=_sku(pub, made.listing_id), state=state)
+    async with tenant_uow(pub.world.tenant("acme")) as uow:
+        assert await apply_sync(uow, uuid.uuid4(), made.listing_id, [read]) is not None
+    assert _health(pub, made.listing_id) == {"C02": ("open", None)}

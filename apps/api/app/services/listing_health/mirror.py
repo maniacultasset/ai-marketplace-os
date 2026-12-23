@@ -19,13 +19,14 @@ already shown by the status sync).
 - C02 has its own skip instead: when the marketplace's own rows are already open
   (`marketplace_open`, the severities of the live adapter rows). They carry their own field and
   code, so the `(field, code)` skip would miss them. An open warning does not hide a Critical
-  C02. The order matters, as for that skip: when the status sync opens its row after the scan,
-  both rows stay open until the next scan;
+  C02. When the status sync opens its row after the scan, that sync closes the C02 row
+  (`close_marketplace_row`), and so does one whose read shows no error any more;
 - the row is advisory: `retry_class` `ai_correct` (C02: `user_action`), no `fix_action`, never
   auto-fixable, no `rule_id` or `marketplace_code` (B2, B3: never `classify`, so no auto-fix
-  picks it up); its message is the check's fixed action sentence (`CHECK_ACTION`): never the
-  check's name, which reads as a pass, and never the model's own words, which stay on the health
-  page (L11, DV8);
+  picks it up); its message is the check's fixed action sentence (`CHECK_ACTION`), or for an issue
+  that merges several checks its root cause's (`CAUSE_ACTION`), since the first check id says
+  nothing about the others: never the check's name, which reads as a pass, and never the model's
+  own words, which stay on the health page (L11, DV8);
 - key `health|<field>|<code>|check:<id>`, the `source|field|code|` prefix `li_key_prefix` reads.
 
 `apply_mirror` syncs the rows through `issues.sync_rows` (source `health`): a repeat opens
@@ -53,6 +54,7 @@ if TYPE_CHECKING:
     from app.repositories.uow import TenantUnitOfWork
 
 __all__ = [
+    "CAUSE_ACTION",
     "CHECK_ACTION",
     "DEFAULT_ACTION",
     "DIMENSION_FIELD",
@@ -61,6 +63,7 @@ __all__ = [
     "MIRROR_SOURCE",
     "MirrorPlan",
     "apply_mirror",
+    "close_marketplace_row",
     "plan_mirror",
 ]
 
@@ -119,7 +122,28 @@ CHECK_ACTION: Final[Mapping[str, str]] = MappingProxyType(
         "C05": "Fix the product details that do not meet the marketplace's requirements.",
     }
 )
-# a check a later definition set adds before it has a line here
+# what the seller does about an issue that merges several checks, by the engine's root cause. Each
+# line names every part the cause can cover and holds for any two of its checks; an
+# instruction, never a claim about one check. `wrong_product_type` has one check (A06).
+CAUSE_ACTION: Final[Mapping[str, str]] = MappingProxyType(
+    {
+        "keyword_mapping_incomplete": (  # T02, S06, K01, K02, K03
+            "Use the words shoppers search for in the title, the bullets and the description."
+        ),
+        "facts_incomplete": (  # A02, T03, S02
+            "Add key details, such as material and fit, to the title, the description and the "
+            "product details."
+        ),
+        "wrong_fact": (  # A05, S07, T06
+            "Make the title, the description and the product details match your product facts."
+        ),
+        "required_attribute_missing": (  # A01, C02
+            "Fill in the required product details, and fix any problem the marketplace reports."
+        ),
+    }
+)
+# a check a later definition set adds before it has a line here, or a merged issue with no known
+# root cause
 DEFAULT_ACTION: Final = "Open the health page of this listing to see what to fix."
 DIMENSION_FIELD: Final[Mapping[str, str]] = MappingProxyType(
     {
@@ -132,6 +156,9 @@ DIMENSION_FIELD: Final[Mapping[str, str]] = MappingProxyType(
 )
 FALLBACK_CODE: Final = ErrorCode.HEALTH_CONTENT_WEAK
 MARKETPLACE_ISSUES_CHECK: Final = "C02"
+# the end of the C02 row's key, whatever its field and code (a row written before C02 had its own
+# code still carries `HEALTH_CONTENT_WEAK`)
+MARKETPLACE_ISSUES_KEY_END: Final = f"|check:{MARKETPLACE_ISSUES_CHECK}"
 
 
 @dataclass(frozen=True, slots=True)
@@ -172,6 +199,18 @@ def mirror_key(field_path: str, code: ErrorCode, check_id: str) -> str:
     return f"{MIRROR_SOURCE}|{field_path}|{code.value}|check:{check_id}"
 
 
+def _message(check_ids: Collection[str], root_cause: str | None) -> str:
+    """The fixed action sentence of an issue (module docstring)."""
+    if len(check_ids) == 1:
+        return CHECK_ACTION.get(next(iter(check_ids)), DEFAULT_ACTION)
+    return CAUSE_ACTION.get(root_cause or "", DEFAULT_ACTION)
+
+
+def _said_by_marketplace(level: str, marketplace_open: Collection[str]) -> bool:
+    """The marketplace's own open rows already say it, at least as severely as a C02 row."""
+    return "error" in marketplace_open or level in marketplace_open
+
+
 def plan_mirror(
     report: HealthReport,
     found: FindingSet,
@@ -194,13 +233,14 @@ def plan_mirror(
         level = SEVERITY.get(rf.severity(issue))
         if level is None:
             continue
-        check_id = sorted(rf.check_ids(issue))[0]
+        check_ids = sorted(set(rf.check_ids(issue)))
+        check_id = check_ids[0]
         if check_id in NOT_MIRRORED_CHECKS:
             continue
         code = _code(check_id, found)
         path = _field(check_id, rf.fix_field(issue), found)
-        if check_id == MARKETPLACE_ISSUES_CHECK:  # said already, at least as severely
-            held_elsewhere = "error" in marketplace_open or level in marketplace_open
+        if check_id == MARKETPLACE_ISSUES_CHECK:
+            held_elsewhere = _said_by_marketplace(level, marketplace_open)
         else:
             held_elsewhere = (path, code.value) in open_other
         if held_elsewhere:
@@ -217,7 +257,7 @@ def plan_mirror(
             error_class=_error_class(code),
             retry_class="user_action" if check_id == MARKETPLACE_ISSUES_CHECK else "ai_correct",
             severity=level,
-            message=CHECK_ACTION.get(check_id, DEFAULT_ACTION),
+            message=_message(check_ids, rf.root_cause(issue)),
             dedupe_key=key,
             listing_version_id=version_id,
             auto_fixable=False,
@@ -245,3 +285,30 @@ async def apply_mirror(
         uow, listing, MIRROR_SOURCE, plan.rows, cause="revalidated", close_like=CHECK_KEYS_LIKE
     )
     return {issue_key: ids[key] for issue_key, key in plan.link.items() if key in ids}
+
+
+async def close_marketplace_row(
+    uow: TenantUnitOfWork, listing_id: uuid.UUID, *, sources: Collection[str], cleared: bool
+) -> int:
+    """Close the listing's open C02 row once the marketplace's own live rows (`sources`) say it,
+    or when a good read shows no error any more (`cleared`). The status sync calls it after it
+    wrote those rows, so the Inbox holds no double and no problem that is gone. Returns how many
+    rows it closed."""
+    rows = [
+        row
+        for row in await uow.listing_issues.open_for_source([listing_id], MIRROR_SOURCE)
+        if row.dedupe_key.endswith(MARKETPLACE_ISSUES_KEY_END)
+    ]
+    if not rows:
+        return 0
+    held = await uow.listing_issues.open_live_severities(listing_id, sources)
+    closed = 0
+    for row in rows:
+        if _said_by_marketplace(row.severity, held):
+            resolution = "revalidated_clean"  # as when a scan skips C02 for the same reason
+        elif cleared:
+            resolution = "marketplace_cleared"
+        else:
+            continue
+        closed += int(await uow.listing_issues.close_open(row.id, resolution))
+    return closed

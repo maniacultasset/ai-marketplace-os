@@ -47,6 +47,7 @@ __all__ = [
     "result_kind",
     "result_score",
     "result_status",
+    "root_cause",
     "severity",
     "stored_fix_field",
     "stored_report",
@@ -106,6 +107,10 @@ def issues(report: HealthReport) -> list[HealthIssue]:
 
 def issue_key(issue: HealthIssue) -> str:
     return issue.issue_key
+
+
+def root_cause(issue: HealthIssue) -> str | None:
+    return issue.root_cause
 
 
 def check_ids(issue: HealthIssue) -> list[str]:

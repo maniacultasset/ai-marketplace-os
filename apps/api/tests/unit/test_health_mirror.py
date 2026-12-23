@@ -13,11 +13,12 @@ import json
 import types
 import uuid
 from pathlib import Path
-from typing import Any
+from typing import Any, get_args
 
 import pytest
 from app.services.listing_health.findings import FindingSet
 from app.services.listing_health.mirror import (
+    CAUSE_ACTION,
     CHECK_ACTION,
     DEFAULT_ACTION,
     DIMENSION_FIELD,
@@ -28,7 +29,7 @@ from app.services.listing_health.mirror import (
 from mkos_schemas.codes import ErrorCode
 from mkos_schemas.enums import ErrorSource, Severity
 from mkos_schemas.errors import ErrorItem
-from mkos_schemas.health import HealthReport
+from mkos_schemas.health import HealthReport, RootCause
 from mkos_schemas.paths import is_valid_field_path
 
 FIXTURE = Path(__file__).resolve().parents[4] / "packages/schemas/fixtures/HealthReport.json"
@@ -39,7 +40,11 @@ SEED = Path(__file__).resolve().parents[2] / "app/db/seed_data/evaluation_checks
 
 
 def issue(
-    key: str, checks: list[str], severity: str = "critical", fix_target: str | None = None
+    key: str,
+    checks: list[str],
+    severity: str = "critical",
+    fix_target: str | None = None,
+    root_cause: str | None = None,
 ) -> dict[str, Any]:
     body: dict[str, Any] = {
         "issue_key": key,
@@ -54,6 +59,8 @@ def issue(
     }
     if fix_target is not None:
         body["fix"] = {"target": fix_target}
+    if root_cause is not None:
+        body["root_cause"] = root_cause
     return body
 
 
@@ -152,8 +159,43 @@ def test_every_seeded_check_has_an_action_and_none_is_its_name() -> None:
     }
     assert set(CHECK_ACTION) == set(names) - {"C01"}  # C01 is never mirrored
     assert not set(CHECK_ACTION.values()) & set(names.values())
-    for text in (*CHECK_ACTION.values(), DEFAULT_ACTION):
+    for text in (*CHECK_ACTION.values(), *CAUSE_ACTION.values(), DEFAULT_ACTION):
         assert text.endswith(".") and len(text) <= 120, text
+
+
+@pytest.mark.parametrize(
+    ("checks", "severity", "cause", "parts"),
+    [
+        # the High is T02's (the title), though K03 sorts first
+        (["K03", "T02"], "high", "keyword_mapping_incomplete", ("title", "bullets", "description")),
+        # the title's unsupported claim is named, not only S07's description
+        (["S07", "T06"], "critical", "wrong_fact", ("title", "description", "product facts")),
+        (["A01", "C02"], "critical", "required_attribute_missing", ("details", "marketplace")),
+        (["A02", "S02", "T03"], "high", "facts_incomplete", ("title", "description", "details")),
+    ],
+)
+def test_a_merged_issue_names_every_part_it_covers(
+    checks: list[str], severity: str, cause: str, parts: tuple[str, ...]
+) -> None:
+    (row,) = plan(report(issue(cause, checks, severity, root_cause=cause))).rows.values()
+    assert row.message == CAUSE_ACTION[cause]
+    assert all(part in row.message for part in parts), row.message
+    assert row.dedupe_key.endswith(f"|check:{checks[0]}")  # the key stays the first check's
+
+
+def test_a_single_check_keeps_its_own_line_whatever_the_root_cause() -> None:
+    """The engine's anchor rules name a cause for one check alone (A01, A05, A06)."""
+    rep = report(
+        issue("required_attribute_missing", ["A01"], root_cause="required_attribute_missing")
+    )
+    (row,) = plan(rep).rows.values()
+    assert row.message == CHECK_ACTION["A01"]
+
+
+def test_every_root_cause_that_merges_checks_has_a_line() -> None:
+    assert set(CAUSE_ACTION) == set(get_args(RootCause)) - {"wrong_product_type"}  # A06 alone
+    (row,) = plan(report(issue("x:y", ["T02", "T03"]))).rows.values()  # merged, no cause named
+    assert row.message == DEFAULT_ACTION
 
 
 def test_a_check_without_a_line_gets_the_plain_default() -> None:
