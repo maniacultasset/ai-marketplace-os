@@ -89,7 +89,7 @@ flowchart LR
   worker -->|"token refresh"| oauth
   api -->|"errors"| sentry["Sentry"]
   worker -->|"errors and alerts"| sentry
-  worker -->|"3 alert kinds"| slack["Slack webhook"]
+  worker -->|"9 of 10 alert kinds"| slack["Slack webhook"]
 ```
 
 How to read it:
@@ -773,18 +773,24 @@ How to read it:
 | `/readyz` | Readiness: one shared `SELECT 1` (2 s timeout, result cached 1 s). 200 `{"status": "ok", "checks": {"postgres": "ok"}}` when ready, 503 `{"status": "unavailable", "checks": {"postgres": "unavailable"}}` when not. Never rate limited. | Built |
 | Worker liveness | No port and no health server. Liveness is the worker heartbeat (every 10 s) and the reaper. | Built |
 
-**Alerts.** `check_alerts` (every 5 minutes) and the worker emit five alert kinds. Each is
-deduplicated per time window, logged at WARNING and sent to Sentry. Three also post to Slack
-(`ALERT_SLACK_WEBHOOK`, https only). Alert fields are ids and numbers only, never listing text or
-tokens.
+**Alerts.** `check_alerts` (every 5 minutes), the worker and the API emit ten alert kinds. Each is
+deduplicated per time window, logged (at WARNING, or at ERROR for `llm_provider_refused`) and sent to
+Sentry. All but `job_error_rate` also post to Slack (`ALERT_SLACK_WEBHOOK`, https only). In prod only
+the worker holds that webhook, so an alert the API raises reaches Sentry only. Alert fields are ids,
+codes and numbers only, never listing text or tokens.
 
 | Alert | Fires when | Slack |
 |---|---|---|
-| `job_dead_lettered` | A job reaches `dead_letter` (capped per window, then one summary) | no |
+| `job_dead_lettered` | A job reaches `dead_letter` (capped per window, then one summary) | yes |
 | `job_error_rate` | At least 20 terminal jobs of a kind in 15 min and 25 percent or more failed | no |
 | `llm_budget` | Today's model spend reaches 80 or 100 percent of a tenant's or the global daily budget | yes |
 | `queue_latency` | The oldest queued job in a queue has waited 10 minutes or more | yes |
 | `token_refresh_failed` | A marketplace refused a token refresh and the account needs reconnecting | yes |
+| `llm_credit` | The model provider key has used 50, 80 or 95 percent of its limit | yes |
+| `llm_provider_refused` | AI is paused (credit or key refused), or the credit is below its floor | yes |
+| `scan_budget` | Today's scan spend reaches 80 or 100 percent of a tenant's or the global scan budget | yes |
+| `monitor_pass_missed` | Monitoring is on and an account has had no real pass for 26 hours | yes |
+| `email_failed` | A sign-up mail was refused or not sent (its kind and a code only) | yes, for the worker's admin digest; a decision mail sent by the API reaches Sentry only |
 
 Source: `apps/api/app/core/middleware.py`, `apps/api/app/core/logging.py`,
 `apps/api/app/core/redaction.py`, `apps/api/app/core/observability.py`,

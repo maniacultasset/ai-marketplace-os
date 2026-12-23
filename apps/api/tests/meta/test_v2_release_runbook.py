@@ -490,6 +490,22 @@ def test_runbook_sections_are_s1_to_s12_in_order(repo_root: Path) -> None:
     assert found == [f"S{n}" for n in range(1, 13)]
 
 
+# ---- W4-V07: the S8 final gate list ----
+
+
+def test_s8_lists_every_gate_with_a_real_command_and_its_last_proof(repo_root: Path) -> None:
+    s8 = _section(_read(repo_root, DOC), "S8 ")
+    rows = re.findall(r"^\| (G\d+) [^|]+ \| ([^|]+) \| ([^|]+) \|$", s8, re.M)
+    assert [gate for gate, _, _ in rows] == [f"G{n}" for n in range(1, 12)]
+    targets = set(re.findall(r"^([a-z0-9-]+):", _read(repo_root, "Makefile"), re.M))
+    for gate, command, proof in rows:
+        made = re.findall(r"`make ([a-z0-9-]+)", command)
+        assert made or "`test_" in command, gate
+        assert set(made) <= targets, (gate, made)
+        # a commit it was last proven on, or the plain words that it was not
+        assert re.search(r"`[0-9a-f]{8}`", proof) or "Not run" in proof, gate
+
+
 # ---- W4-R4: S11 R-W3, S12 R-W4 and the GA table (W4-R09, R10, R11) ----
 
 REGISTRY = f"{APP}/core/data/category_registry.json"

@@ -50,13 +50,14 @@ def test_staff_and_reason_required(argv: list[str]) -> None:
 
 
 @pytest.mark.parametrize("product_type", ["kurta", "A/B", "A" * 65, "", " ", "KURTA?x", "KÜRTA"])
-@pytest.mark.parametrize("command", ["refresh", "promote-definition", "diff", "check"])
+@pytest.mark.parametrize("command", ["refresh", "promote-definition", "diff", "check", "align"])
 def test_bad_product_type(command: str, product_type: str) -> None:
     extra = {
         "refresh": STAFF,
         "promote-definition": ["--version", "U1", *STAFF],
         "diff": [],
         "check": [],
+        "align": [],
     }
     assert _exit(["templates", command, "--product-type", product_type, *extra[command]]) == 2
 
@@ -67,6 +68,11 @@ def test_save_schema_needs_dry_run(tmp_path: Path) -> None:
     assert not (tmp_path / "k.json").exists()
 
 
+def test_stage_and_dry_run_exclude_each_other() -> None:
+    argv = ["templates", "refresh", "--product-type", "KURTA", *STAFF]
+    assert _exit([*argv, "--stage", "--dry-run"]) == 2
+
+
 def test_diff_missing_file(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
     code = main(
         ["templates", "diff", "--product-type", "KURTA", "--from-file", str(tmp_path / "x")]
@@ -74,13 +80,14 @@ def test_diff_missing_file(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -
     assert code == 2 and "no such file" in capsys.readouterr().err
 
 
-@pytest.mark.parametrize("command", ["refresh", "promote-definition", "diff", "check"])
+@pytest.mark.parametrize("command", ["refresh", "promote-definition", "diff", "check", "align"])
 def test_requirements_choices(command: str) -> None:
     extra = {
         "refresh": STAFF,
         "promote-definition": ["--version", "U1", *STAFF],
         "diff": [],
         "check": [],
+        "align": [],
     }
     argv = ["templates", command, "--product-type", "KURTA", "--requirements", "OFFER"]
     assert _exit([*argv, *extra[command]]) == 2

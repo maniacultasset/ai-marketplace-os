@@ -20,6 +20,8 @@ the repos are private (or the owner records otherwise), no Critical is open, and
   were fixed and released (#266, #270). The code merged after that, up to #274, was reviewed on
   22 Dec with no finding. #276 is not part of these reviews.
 - Both reviews read the code with automated help. Neither is a penetration test.
+- 23 Dec 2026: the backend code merged from #276 to #285 (`1fe79982..1ff786f9`) was read with
+  automated help; not a penetration test. The owner's restated sign-off is open.
 - The repositories are public by the owner's decision.
 
 ## Sign-off

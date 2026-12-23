@@ -1,16 +1,17 @@
 # V2: tag handover list (W4-T01)
 
 Which tags V2 still needs, the commit each one would point at, and who makes it. Checked on
-22 Dec 2026: this repo's tags with `git ls-remote --tags origin` (only `schemas-v1.0.0` to
-`schemas-v1.2.0` exist), the pipeline shas from `scripts/deploy/gcp/prod.env`, and the four
-pipeline tags on their remote, which point at those shas. Prod runs backend `baa8cfab` (#276) and
-engine v0.11.0. This list creates no tag: it only says what to tag.
+23 Dec 2026: this repo's tags with `git ls-remote --tags origin` (only `schemas-v1.0.0` to
+`schemas-v1.2.0` exist) and the pipeline shas from `scripts/deploy/gcp/prod.env`. The four pipeline
+tags were read on their remote on 22 Dec and point at those shas. Prod runs backend `fc3e2afc`
+(#284) and engine v0.11.0. This list creates no tag: it only says what to tag.
 
 Rules:
 
-- In this repo, `v*` and `schemas-v*` tags are made only by the tech lead (the `release-tags`
-  ruleset, `docs/EXECUTION-PLAN.md` section 4.2). The pipeline tags live in the mkos-pipeline
-  repo, under its own rules.
+- In this repo, `v*` and `schemas-v*` tags are made only by the tech lead (the rule of
+  `docs/EXECUTION-PLAN.md` section 4.2). A `schemas-v*` tag also starts the publish workflow, and
+  the release gate is in `scripts/ci/publish_schemas.sh`. The pipeline tags live in the
+  mkos-pipeline repo, under its own rules.
 - The pipeline is tagged by Yash, the contract and the week gates by Ashish (tech-lead plan, "Yash
   tags the pipeline and bumps PIPELINE_REF ...; Ashish tags v2-w1-mN").
 - A sha marked "candidate" is read from git or from a release record. The person who tags it
@@ -51,10 +52,16 @@ Things Ashish needs to know first:
 - **The CHANGELOG and the tags do not match.** The CHANGELOG says 3.0.0 "Opened after
   `schemas-v2.1.0`", but no `schemas-v2.0.0` or `schemas-v2.1.0` tag exists. Either tag them at
   the shas above, or reword the CHANGELOG. This list does not edit the CHANGELOG.
+- **A tag at either candidate publishes nothing.** The push starts `publish-schemas.yml` at the
+  tagged commit, and `publish_schemas.sh` refuses a heading that still reads "(unreleased)". Both
+  candidates have one. A later commit cannot close it for them, because `main` is at 3.0.0 and the
+  tag, the package and the heading must agree. So a 2.0.0 or 2.1.0 tag only marks the baseline, with
+  a failed publish run beside it. Rewording the CHANGELOG avoids that.
 - **3.0.0 is still open.** Week 4 added to it (the competitor routes and profit tier A in #270,
-  then #274 and #276). Before the 3.0.0 tag: MKT-10 (the staged marketplaces' `ErrorSource` members) must
-  land (`docs/runbooks/V2-RELEASE.md`, R-W3 section). The profit shapes are provisional and the
-  tag comes after the fee rules are approved (Q47; `apps/api/app/api/v1/schemas/profit.py`).
+  then #274, #276, #283 and #284). Before the 3.0.0 tag: MKT-10 (the staged marketplaces'
+  `ErrorSource` members) must be decided; a proposal is under the open CHANGELOG heading. The
+  profit shapes are provisional and the tag comes after the fee rules are approved (Q47;
+  `apps/api/app/api/v1/schemas/profit.py`).
   Prod has run 3.0.0 content untagged since Week 1 (`docs/v2/RELEASE-W1.md`, Known issues).
 - Every version pin (`pyproject.toml`, `ts/package.json`, `SCHEMA_VERSION`, each fixture's
   `schema_version`) already reads 3.0.0. The tag only dates it.

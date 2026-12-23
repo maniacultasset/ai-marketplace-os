@@ -2228,7 +2228,7 @@ def test_templates_refuses_when_the_amazon_app_is_off(toolkit: Path, tmp_path: P
     assert "aimos-ptd" not in result.stdout
 
 
-@pytest.mark.parametrize("action", ["diff", "load", "drop"])
+@pytest.mark.parametrize("action", ["load", "drop"])
 def test_templates_refuses_other_actions(toolkit: Path, tmp_path: Path, action: str) -> None:
     _amazon_on(toolkit, "prod")
     result = _run_fail(toolkit, tmp_path, "prod", "templates", action, "--dry-run", "--sha", SHA)
@@ -2251,6 +2251,105 @@ def test_templates_keeps_a_comma_in_a_reason(toolkit: Path, tmp_path: Path) -> N
         "--staff-email", "s@b.test", "--reason", "first load, KURTA", "--dry-run", "--sha", SHA,
     ).stdout  # fmt: skip
     assert "|--reason=first load, KURTA" in _ptd_deploy(out).replace("\\", "")
+
+
+def test_templates_refresh_keeps_the_stage_flag(toolkit: Path, tmp_path: Path) -> None:
+    _amazon_on(toolkit, "prod")
+    flags = ("--product-type", "SHIRT", "--staff-email", "s@b.test", "--reason", "r", "--stage")
+    for extra, job in (((), "aimos-ptd "), (("--via-tenant", "test"), "aimos-ptd-tenant ")):
+        out = _run(
+            toolkit, tmp_path, "prod", "templates", "refresh", *flags, *extra,
+            "--dry-run", "--sha", SHA,
+        ).stdout  # fmt: skip
+        line = next(x for x in out.splitlines() if f"run jobs deploy {job}" in x)
+        assert re.search(r"\|--reason=r\|--stage(\||\s|')", line.replace("\\", "")), line
+
+
+# ---- W3C-31: the read-only reports on stored definitions ----
+
+
+@pytest.mark.parametrize(
+    ("args", "cli"),
+    [
+        (
+            ("align", "--product-type", "SHIRT", "--version=U1a2", "--digest", "abcd12"),
+            "align|--product-type=SHIRT|--version=U1a2|--digest=abcd12",
+        ),
+        (("check", "--list-browse-nodes"), "check|--list-browse-nodes"),
+        (
+            ("check", "--product-type=SHIRT", "--version", "U1a2", "--digest=abcd12"),
+            "check|--product-type=SHIRT|--version=U1a2|--digest=abcd12",
+        ),
+        (
+            ("diff", "--product-type", "KURTA", "--requirements", "LISTING"),
+            "diff|--product-type=KURTA|--requirements=LISTING",
+        ),
+    ],
+)
+def test_templates_reads_mount_the_app_url_only(
+    toolkit: Path,
+    tmp_path: Path,
+    clean_env: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    args: tuple[str, ...],
+    cli: str,
+) -> None:
+    # the Amazon app is off in the copy: nothing is sent to Amazon, so it is not needed
+    out = _run(toolkit, tmp_path, "prod", "templates", *args, "--dry-run", "--sha", SHA).stdout
+    (job,) = [line for line in out.splitlines() if "run jobs deploy " in line]
+    assert "run jobs deploy aimos-ptd-read " in job and "--max-retries=0" in job
+    assert "--service-account=aimos-ptd-read@" in job
+    assert _secret_names(job) == ["DATABASE_URL"]
+    assert f"--args=^|^-m|app.cli|templates|{cli} " in job.replace("\\", "")
+    # the whole run grants its own identity that one secret and the Cloud SQL client role
+    grants = [line for line in out.splitlines() if "add-iam-policy-binding" in line]
+    assert all("aimos-ptd-read@" in line for line in grants)
+    assert _secret_grants(out, "aimos-ptd-read") == {"DATABASE_URL"}
+    assert re.findall(r"--role=(\S+)", "\n".join(grants)) == [
+        "roles/cloudsql.client",
+        "roles/secretmanager.secretAccessor",
+    ]
+    for name in ("AMAZON_", "ALEMBIC_DATABASE_URL", "KMS"):
+        assert name not in out, name
+    # those settings are enough to boot, and hold no way to write
+    match = re.search(r"--set-env-vars=(\S+)", job.replace("\\", ""))
+    assert match is not None
+    env = dict(pair.split("=", 1) for pair in match.group(1).split(","))
+    assert env == {"APP_ENV": "production", "APP_ROLE": "shell", "LOG_FORMAT": "json"}
+    for key, value in env.items():
+        monkeypatch.setenv(key, value)
+    monkeypatch.setenv("DATABASE_URL", SECRET_VALUES["DATABASE_URL"])
+    from app.cli import build_parser
+    from app.core.config import get_settings
+
+    get_settings.cache_clear()
+    try:
+        settings = get_settings()
+        assert settings.database_url and settings.alembic_database_url is None
+    finally:
+        get_settings.cache_clear()
+    build_parser().parse_args(["templates", *cli.split("|")])
+
+
+@pytest.mark.parametrize(
+    ("args", "problem"),
+    [
+        (("align",), "needs --product-type"),
+        (("diff",), "needs --product-type"),
+        (("align", "--product-type", "SHIRT", "--from-file", "x"), "unknown flag --from-file"),
+        (("align", "--product-type", "SHIRT", "--via-tenant", "test"), "unknown flag --via-tenant"),
+        (("diff", "--product-type", "SHIRT", "--version", "U1"), "unknown flag --version"),
+        (("diff", "--list-browse-nodes"), "unknown flag --list-browse-nodes"),
+        (("align", "--product-type", "A|B"), "needs a value without '|'"),
+        (("align", "--product-type"), "usage: templates align"),
+    ],
+)
+def test_templates_reads_refuse_bad_flags(
+    toolkit: Path, tmp_path: Path, args: tuple[str, ...], problem: str
+) -> None:
+    result = _run_fail(toolkit, tmp_path, "prod", "templates", *args, "--dry-run", "--sha", SHA)
+    assert problem in result.stderr
+    assert "aimos-ptd-read" not in result.stdout
 
 
 # ---- ADR-0033: the PTD fetch through an allow-listed tenant's connection ----
