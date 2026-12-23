@@ -16,12 +16,15 @@ version through the real job wrapper, the real rules and the stub pipeline, as a
   in a category with no definitions fails `CATEGORY_NOT_MAPPED`.
 - P0-1: a draft V1 blocks on a missing barcode, with no PTD stored, scans A08 and C05 failed,
   Compliance not clear and `overall` not healthy (the marketplace check runs as V1 runs it).
+- M5-01: the request built for a draft before its save has the `input_digest` a scan of the saved
+  version has, also when the save itself writes the facts a photo read found.
 """
 
 from __future__ import annotations
 
 import uuid
 from collections.abc import Iterator
+from datetime import UTC, datetime
 from typing import Any
 
 import httpx
@@ -31,25 +34,26 @@ from . import factories as f
 from .conftest import LOCAL_HOSTS
 from .generation_support import CATEGORY, GenWorld, gen_world
 from .health_support import enqueue_scan, seed_defs, switch
+from .photo_support import PhotoWorld, generate, photo_world
 from .review_support import Made, generated, run_job
 
-__all__ = ["gen_world"]
+__all__ = ["gen_world", "photo_world"]
 pytestmark = pytest.mark.allow_hosts(LOCAL_HOSTS)
 
 URL = "/api/v1/listing-health/scans"
 
 
 @pytest.fixture
-def demo_defs(gen_world: GenWorld) -> Iterator[str]:
+def demo_defs(auth_db: Any) -> Iterator[str]:
     """The seed definitions for the demo kurta category, removed afterwards (the definitions
     guard refuses a delete, so the teardown is a test arrangement with triggers off), so no other
     test of the shared database sees the demo category mapped."""
-    seed_defs(gen_world.conn, CATEGORY)
+    seed_defs(auth_db, CATEGORY)
     yield CATEGORY
-    with gen_world.conn.transaction():
-        gen_world.conn.execute("SET LOCAL session_replication_role = replica")
+    with auth_db.transaction():
+        auth_db.execute("SET LOCAL session_replication_role = replica")
         for table in ("evaluation_checks", "evaluation_dimensions"):
-            gen_world.conn.execute(
+            auth_db.execute(
                 f"DELETE FROM {table} WHERE marketplace = 'amazon' AND category = %s",  # noqa: S608
                 [CATEGORY],
             )
@@ -378,3 +382,111 @@ async def test_barcode_blocked_draft_scans_a08_failed_and_not_healthy(
     a08 = next(c for d in report["dimensions"] for c in d["checks"] if c["id"] == "A08")
     paths = [e.get("field_path") or "" for e in a08["evidence"]]
     assert any(p.endswith("facts.identifier") for p in paths), a08
+
+
+# ---- M5-01: the same request before and after the save ----
+
+
+def _digest(inputs: Any, tenant: uuid.UUID) -> bytes:
+    from app.services.listing_health.inputs import evaluate_request
+    from app.services.listing_health.store import input_digest
+
+    assert inputs is not None
+    now = datetime.now(UTC)
+    return input_digest(evaluate_request(inputs, request_id="r", tenant_id=tenant, as_of=now))
+
+
+def _before_save(monkeypatch: pytest.MonkeyPatch) -> list[bytes]:
+    """The digest of each draft a generation job is about to save, read just before its save."""
+    from app.repositories.listings import SourceVersion
+    from app.repositories.uow import tenant_uow
+    from app.services.generation_persist import make_persist as real
+    from app.services.listing_health.inputs import unsaved_draft_inputs
+    from app.services.photo_facts import family_with_photo_writes
+    from app.workers import generation
+
+    seen: list[bytes] = []
+
+    def spy(plan: Any) -> Any:
+        async def persist(uow: Any) -> None:
+            async with tenant_uow(plan.tenant_id) as read:
+                listing = await read.listings.get(plan.listing_id)
+                family = None
+                if plan.photo is not None:
+                    stored = (plan.pre_facts, tuple(plan.pre_children))
+                    family = family_with_photo_writes(stored, plan.photo)
+                version = SourceVersion(
+                    plan.version_id, 1, plan.listing.model_dump(mode="json"), plan.pins.template_id
+                )
+                seen.append(
+                    _digest(
+                        await unsaved_draft_inputs(read, listing, version, family=family),
+                        plan.tenant_id,
+                    )
+                )
+            await real(plan)(uow)
+
+        return persist
+
+    monkeypatch.setattr(generation, "make_persist", spy)
+    return seen
+
+
+async def _after_save(world: GenWorld, tenant: uuid.UUID, listing_id: uuid.UUID) -> bytes:
+    from app.repositories.uow import tenant_uow
+    from app.services.listing_health.inputs import draft_scan_inputs
+
+    version = world.listing(listing_id)["current_version_id"]
+    async with tenant_uow(tenant) as uow:
+        return _digest(await draft_scan_inputs(uow, listing_id, version), tenant)
+
+
+async def test_an_unsaved_draft_sends_what_its_saved_version_sends(
+    gen_world: GenWorld, monkeypatch: pytest.MonkeyPatch, demo_defs: str
+) -> None:
+    seen = _before_save(monkeypatch)
+    made = await generated(gen_world)
+    assert seen == [await _after_save(gen_world, gen_world.tenant("acme"), made.listing_id)]
+
+
+@pytest.mark.parametrize("family", [False, True], ids=["standalone", "style_with_sizes"])
+async def test_an_unsaved_draft_with_a_photo_colour_sends_the_same(
+    photo_world: PhotoWorld, demo_defs: str, monkeypatch: pytest.MonkeyPatch, family: bool
+) -> None:
+    """The colour (and the other photo facts) reach the product only in the save."""
+    pw = photo_world
+    pw.conn.execute(
+        "UPDATE products SET attributes = attributes - 'color' WHERE id = %s", [pw.product_id]
+    )
+    if family:  # the child reads the style's facts, so it gains them in the save too
+        pw.conn.execute(
+            "UPDATE products SET variation_theme = 'size', size_run = '{m}',"
+            " provenance = provenance - 'identifier',"
+            " identifier_type = NULL, identifier_value = NULL, identifier_status = NULL"
+            " WHERE id = %s",
+            [pw.product_id],
+        )
+        with pw.conn.transaction():
+            size = f.product(
+                pw.conn,
+                pw.tenant,
+                "child",
+                parent=pw.product_id,
+                category=CATEGORY,
+                variant_attributes={"size": "m"},
+                attributes={"size": f.fact(value="M", normalized="m")},
+            )
+            f.cell(
+                pw.conn,
+                pw.tenant,
+                pw.product_id,
+                size_key="m",
+                availability="available",
+                unavailable_reason=None,
+                variant_product_id=size,
+            )
+    seen = _before_save(monkeypatch)
+    accepted = await generate(pw, "photo_ok")
+    read = pw.attributes()["neckline" if family else "color"]  # a style's photos name no colour
+    assert read["source"] == "ai"
+    assert seen == [await _after_save(pw.world, pw.world.tenant("acme"), accepted.listing_id)]

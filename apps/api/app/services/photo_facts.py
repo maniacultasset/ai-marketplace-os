@@ -611,6 +611,27 @@ def with_photo_writes(facts: ProductFacts, decision: PhotoDecision) -> ProductFa
     return facts.model_copy(update={"attributes": attributes})
 
 
+def family_with_photo_writes(
+    family: tuple[ProductFacts, tuple[ProductFacts, ...]], decision: PhotoDecision
+) -> tuple[ProductFacts, tuple[ProductFacts, ...]]:
+    """`with_photo_writes` for the product and its children: a child reads a key its style's row
+    gains unless it holds its own (`ProductFactsRepository.resolve`)."""
+    main = with_photo_writes(family[0], decision)
+    if main is family[0]:
+        return family
+    gained = {
+        write.key: main.attributes[write.key].model_copy(update={"inherited_from": "style"})
+        for write in decision.writes
+    }
+    children = []
+    for child in family[1]:
+        own = {k: f for k, f in child.attributes.items() if f.inherited_from is None}
+        children.append(
+            child.model_copy(update={"attributes": {**child.attributes, **gained, **own}})
+        )
+    return main, tuple(children)
+
+
 def _photo_run(records: Sequence[AgentRunRecord]) -> UUID | None:
     for rec in reversed(records):
         if (

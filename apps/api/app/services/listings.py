@@ -130,12 +130,20 @@ def rules_report(
     )
 
 
-async def rules_check(uow: TenantUnitOfWork, listing: Any, canonical: CanonicalListing) -> Check:
+async def rules_check(
+    uow: TenantUnitOfWork,
+    listing: Any,
+    canonical: CanonicalListing,
+    *,
+    family: tuple[ProductFacts, tuple[ProductFacts, ...]] | None = None,
+) -> Check:
+    """`family`: the product's facts when the caller holds newer ones than the stored."""
     # a RuleLoadError is a server fault (a stored rule broke): it surfaces as 500, never a pass
     rules = await load_rules(
         uow, tenant_id=listing.tenant_id, marketplace=listing.marketplace, category=listing.category
     )
-    family = await uow.product_facts.resolve_family(listing.product_id)
+    if family is None:
+        family = await uow.product_facts.resolve_family(listing.product_id)
     if family is None:
         raise NotFoundError("product_id")
     rejections = await uow.products.photo_rejections(listing.product_id)  # SI9 B5

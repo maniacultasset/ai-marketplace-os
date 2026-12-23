@@ -153,12 +153,17 @@ def seller_truth_of(facts: ProductFacts | None, raw_voice: Any) -> SellerTruth:
     )
 
 
-async def load_seller_truth(uow: TenantUnitOfWork, product_id: uuid.UUID | None) -> SellerTruth:
-    """The truth for one Kuinn product; `NO_TRUTH` for an imported listing with no product."""
+async def load_seller_truth(
+    uow: TenantUnitOfWork, product_id: uuid.UUID | None, *, facts: ProductFacts | None = None
+) -> SellerTruth:
+    """The truth for one Kuinn product; `NO_TRUTH` for an imported listing with no product.
+    `facts`: the product's, when the caller holds newer ones than the stored."""
     if product_id is None:
         return NO_TRUTH
     brand = await uow.brand_profile.for_prompt()
-    return seller_truth_of(await uow.product_facts.resolve(product_id), brand.get("brand_voice"))
+    if facts is None:
+        facts = await uow.product_facts.resolve(product_id)
+    return seller_truth_of(facts, brand.get("brand_voice"))
 
 
 def with_seller_truth(listing: HealthListing, truth: SellerTruth) -> HealthListing:
