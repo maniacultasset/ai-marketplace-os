@@ -113,7 +113,45 @@ def _replace_finding(raw: dict[str, Any], finding: dict[str, Any]) -> None:
 
 
 def test_fixture_request_gives_the_fixture_report() -> None:
-    assert _run(_raw_request()) == _fixture("HealthReport.json")
+    report = _run(_raw_request())
+    assert report.keywords is not None  # the golden report has no keyword part
+    assert report.model_copy(update={"keywords": None}) == _fixture("HealthReport.json")
+
+
+def test_keyword_part_comes_from_the_product_and_the_sent_facts() -> None:
+    raw = _raw_request()
+    raw["listing"]["backend_terms"] = ["Kurta online"]
+    part = _run(raw).keywords
+    assert part is not None
+    assert [c.kind for c in part.clusters] == ["primary", "wrong_intent"]
+    online, daily = part.clusters[0].terms
+    assert (online.term, online.relevance, online.covered) == ("kurta online", "high", True)
+    assert (daily.term, daily.relevance, daily.covered) == ("kurta for daily wear", "medium", False)
+    assert part.clusters[1].terms[0].relevance == "wrong"
+    assert part.coverage[0].covered_in == ["backend"]
+
+    raw["listing"]["facts"] = {"fabric": "Pure Linen", "fit_type": "Straight", "mrp": 999}
+    told = _run(raw).keywords
+    assert told is not None
+    assert {c.kind: [(t.term, t.source) for t in c.terms] for c in told.clusters[1:3]} == {
+        "material": [("pure linen kurta", "facts")],
+        "fit": [("straight kurta", "facts")],
+    }
+    terms = [t for c in told.clusters for t in c.terms]
+    assert all((t.volume, t.trend, t.provider, t.fetched_at) == (None,) * 4 for t in terms)
+
+
+def test_no_keyword_part_without_content() -> None:
+    assert _run(_titled("[no-data]")).keywords is None
+
+
+def test_the_category_pack_version_is_named_and_changes_no_score() -> None:
+    raw = _raw_request()
+    raw["listing"]["category_pack_version"] = 3
+    report, plain = _run(raw), _run(_raw_request())
+    assert report.model_versions["category_pack"] == f"{raw['ref']['category']}/v3"
+    assert "category_pack" not in plain.model_versions
+    assert report.content_quality == plain.content_quality
 
 
 def test_deterministic() -> None:

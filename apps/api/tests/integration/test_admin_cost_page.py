@@ -234,6 +234,30 @@ async def test_cost_page_tag_and_brand_tables(
     assert "Acme" not in brand  # the name never shows, only the id and slug
 
 
+async def test_cost_page_sku_table_splits_brands(
+    admin_client: AdminClient, tagged: dict[str, Any], ops_world: OpsWorld
+) -> None:
+    """The same SKU text in two brands is two rows; runs with no SKU are `untagged` per brand."""
+    from datetime import datetime
+
+    from .ai_spend_support import run
+
+    at = datetime.fromisoformat("2026-10-05T08:00:00+00:00")
+    for tenant, cost in ((tagged["acme"], "0.010000"), (tagged["acme"], "0.020000"),
+                         (tagged["bharat"], "0.005000")):  # fmt: skip
+        run(ops_world.conn, tenant, cost, at, sku="<i>S-1</i>")
+    async with admin_client() as client:
+        response = await client.get(COST, params={"day": "2026-10-05"})
+        other = await client.get(COST, params={"day": "2026-10-04"})
+    assert _cells(response.text, "by-sku") == [
+        ["bharat", "untagged", "0.400000", "1"],
+        ["acme", "untagged", "0.370003", "5"],
+        ["acme", "&lt;i&gt;S-1&lt;/i&gt;", "0.030000", "2"],
+        ["bharat", "&lt;i&gt;S-1&lt;/i&gt;", "0.005000", "1"],
+    ]
+    assert "S-1" not in other.text
+
+
 async def test_cost_page_scan_cost_table(admin_client: AdminClient, tagged: dict[str, Any]) -> None:
     async with admin_client() as client:
         response = await client.get(COST, params={"day": "2026-10-05"})

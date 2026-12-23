@@ -21,6 +21,8 @@ from .competitors_support import (
     amazon_account,
     amazon_listing,
     competitors_on,
+    finished,
+    live,
     read_headers,
 )
 from .conftest import LOCAL_HOSTS
@@ -87,6 +89,7 @@ async def test_no_set_then_the_newest(
         "listing_id": str(listing_id),
         "comparables": None,
         "cannot_measure": [],
+        "last_refresh": None,
     }
     tenant = gen_world.tenant("acme")
     now = datetime.now(UTC)
@@ -119,6 +122,7 @@ async def test_a_flipkart_listing_reads_unsupported(
         "listing_id": str(listing_id),
         "comparables": None,
         "cannot_measure": ["marketplace_unsupported"],
+        "last_refresh": None,
     }
 
 
@@ -183,3 +187,46 @@ async def test_switch_off_is_501(
     get_settings.cache_clear()
     assert response.status_code == 501
     assert response.json()["error"]["type"] == "NOT_IMPLEMENTED"
+
+
+# ---- the last refresh ----
+
+
+@pytest.mark.parametrize(
+    ("status", "stopped"),
+    [
+        ("succeeded", None),
+        ("succeeded", "no_item"),
+        ("succeeded", "switch_off"),
+        ("failed", None),
+        ("cancelled", None),
+    ],
+)
+async def test_the_last_refresh_says_how_it_ended(
+    api: httpx.AsyncClient,
+    gen_world: GenWorld,
+    competitors_on: None,
+    status: str,
+    stopped: str | None,
+) -> None:
+    listing_id, set_id = stored(gen_world)
+    finished(gen_world, listing_id, "succeeded", timedelta(hours=9))
+    job = finished(gen_world, listing_id, status, timedelta(minutes=5), stopped=stopped)
+    out = (await api.get(url(listing_id), headers=read_headers(gen_world))).json()
+    assert out["comparables"]["id"] == str(set_id)  # the earlier set stays
+    last = out["last_refresh"]
+    assert (last["job_id"], last["status"], last["stopped"]) == (str(job), status, stopped)
+    assert last["finished_at"] is not None
+
+
+async def test_the_last_refresh_is_null_before_one_and_this_listings_only(
+    api: httpx.AsyncClient, gen_world: GenWorld, competitors_on: None
+) -> None:
+    listing_id, _ = stored(gen_world)
+    live(gen_world)  # another listing's
+    out = (await api.get(url(listing_id), headers=read_headers(gen_world))).json()
+    assert out["last_refresh"] is None
+    job = live(gen_world, listing_id=listing_id)
+    out = (await api.get(url(listing_id), headers=read_headers(gen_world))).json()
+    assert (out["last_refresh"]["job_id"], out["last_refresh"]["status"]) == (str(job), "queued")
+    assert out["last_refresh"]["finished_at"] is None

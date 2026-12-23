@@ -229,7 +229,8 @@ SNAPSHOT_PAIRS = [p for p in PAIRS if p.category == "tshirts"]
 
 def _snapshot_inputs(pair: PairDefs, snapshot_id: UUID) -> ScanInputs:
     """A live snapshot of a Kuinn listing, its findings gated by the real capability seed (the
-    `capabilities load` file prod holds): Amazon measures C01/C02/C04/C05/K06, Flipkart none."""
+    `capabilities load` file prod holds): Amazon measures C01/C02/C05/K06
+    (C04 is never measured), Flipkart none."""
     import json
     from datetime import UTC, datetime
 

@@ -11,7 +11,10 @@
   scan reads `stale`).
 - `store_keyword_set(uow, scan_id, target, keywords, engine_version)`: one row for a trusted
   report that carries a keyword part; nothing when the part is absent or was dropped
-  (engine-neutral).
+  (engine-neutral). A scan with too little data to rate (`rated` False: a live read that came back
+  without its copy) never takes the place of an earlier set: its coverage would say that no
+  keyword is used. With no earlier set it is stored. The kept set then reads `stale` once the
+  version moves, which is true.
 - `copy_keyword_set(uow, scan_id, target, source_scan_id)`: a reused scan copies the source
   scan's set under its own `scan_id`, `listing_version_id` and `snapshot_id` (never the
   source's); nothing when the source has no set. A reused scan is never refused for lack of a
@@ -114,6 +117,14 @@ async def _insert(uow: TenantUnitOfWork, row: ListingKeywordSet) -> bool:
     return True
 
 
+async def _kept(uow: TenantUnitOfWork, target: KeywordTarget, *, rated: bool) -> bool:
+    """True when an earlier set stays because this scan could not be rated (module docstring)."""
+    if rated or await uow.keyword_sets.latest(target.listing_id) is None:
+        return False
+    log.info("keyword_set.kept", listing_id=str(target.listing_id), cause="insufficient_data")
+    return True
+
+
 async def store_keyword_set(
     uow: TenantUnitOfWork,
     scan_id: uuid.UUID,
@@ -121,9 +132,10 @@ async def store_keyword_set(
     keywords: KeywordIntel | None,
     *,
     engine_version: str,
+    rated: bool = True,
 ) -> bool:
     """One set for a trusted keyword part; False when nothing was written."""
-    if target is None or keywords is None:
+    if target is None or keywords is None or await _kept(uow, target, rated=rated):
         return False
     clusters, coverage = stored_part(keywords)
     return await _insert(
@@ -145,9 +157,11 @@ async def copy_keyword_set(
     scan_id: uuid.UUID,
     target: KeywordTarget | None,
     source_scan_id: uuid.UUID,
+    *,
+    rated: bool = True,
 ) -> bool:
     """The source scan's set again, as this scan's; False when nothing was written."""
-    if target is None:
+    if target is None or await _kept(uow, target, rated=rated):
         return False
     source = await uow.keyword_sets.for_scan(source_scan_id)
     if source is None or source.listing_id != target.listing_id:

@@ -101,7 +101,7 @@ from app.api.v1.schemas.images import (
     PhotoMatchKeptOut,
     UploadUrlOut,
 )
-from app.api.v1.schemas.imports import ImportAccepted, ImportRowPage, SheetRead
+from app.api.v1.schemas.imports import ImportAccepted, ImportPage, ImportRowPage, SheetRead
 from app.api.v1.schemas.inbox_groups import InboxGroupAnswerOut, InboxGroupsOut
 from app.api.v1.schemas.invites import (
     InviteAccepted,
@@ -845,6 +845,9 @@ _ROWS: Final[tuple[Operation, ...]] = (
               "Delete up to 100 products, each answered on its own", "PD1", has_body=True,
               body_ids=("product_ids[]",), idempotency=True, action=A.SETTINGS_MANAGE),
     # ---- imports (S13) ----
+    Operation("imports_list", "GET", "/imports", 200, ImportPage, "imports",
+              "The brand's spreadsheet imports, newest first", "v2-2",
+              query=("limit", "cursor"), action=A.TENANT_READ),
     Operation("imports_get", "GET", "/imports/{import_id}", 200, ImportReport, "imports",
               "The import report (counts; rows via /rows)", "S13", path_id="import_id", action=A.TENANT_READ),
     Operation("imports_rows", "GET", "/imports/{import_id}/rows", 200, ImportRowPage, "imports",
@@ -1334,8 +1337,8 @@ _ROWS: Final[tuple[Operation, ...]] = (
               CompetitorsOut, "competitors",
               "The listing's latest comparable products and where its price sits among them",
               "v2-6", path_id="listing_id", action=A.TENANT_READ, extra_codes=_501),
-    # W3CA-28: one live refresh per listing (returned as it is), 6 h after a success, 15 min
-    # after a failure, 3 live refreshes per tenant (Q13 defaults)
+    # W3CA-28: one live refresh per listing (returned as it is); the waits and the cap per tenant
+    # are the Q13 constants of services/market_data/competitors.py, never named in the contract
     Operation("competitors_listing_refresh", "POST", "/competitors/listings/{listing_id}/refresh",
               202, JobAccepted, "competitors",
               "Read the listing's comparable products and their prices from Amazon again",

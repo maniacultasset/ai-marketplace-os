@@ -79,6 +79,7 @@ class OpsView(BaseView):
             by_feature = await rollup.cost_by_feature(session, day)
             by_marketplace = await rollup.cost_by_marketplace(session, day)
             by_brand = await rollup.cost_by_brand(session, day)
+            by_sku = await rollup.cost_by_sku(session, day)
             scans = await rollup.scan_cost(session, day, day, today=now.astimezone(UTC).date())
             top = await rollup.cost_per_listing(session, now)
         return await self._render(
@@ -92,6 +93,7 @@ class OpsView(BaseView):
             by_feature=by_feature,
             by_marketplace=by_marketplace,
             by_brand=by_brand,
+            by_sku=by_sku,
             scans=scans,
             scan_days=rollup.SCAN_COST_DAYS,
             top=top,

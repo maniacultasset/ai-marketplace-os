@@ -116,6 +116,11 @@ def test_rules_cover_new_regression_spike_and_ops_repeats(sr: ModuleType) -> Non
     }
     assert {f["key"] for f in ops["filters"]} == {"alert_kind"}
     assert ops["filterMatch"] == "any" and ops["actionMatch"] == "any"
+    # an alert deduped to one event an hour (or a day) still counts more than 1 on its repeat, and
+    # the mail interval is under that hour
+    repeat = ops["conditions"][2]
+    assert (repeat["value"], repeat["interval"]) == (1, "30d")
+    assert ops["frequency"] < 60
 
 
 def test_alert_kind_is_the_tag_emit_alert_sets(repo_root: Path) -> None:

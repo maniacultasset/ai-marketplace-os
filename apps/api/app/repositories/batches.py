@@ -7,6 +7,9 @@ whether an approve came in a batch of more than one.
 from __future__ import annotations
 
 import uuid
+from collections.abc import Collection
+
+from sqlalchemy import select
 
 from app.core.errors import NotFoundError
 from app.db.models.catalog_assets import Batch
@@ -48,3 +51,22 @@ class BatchRepository(TenantScopedRepository[Batch]):
                 import_id=import_id,
             )
         )
+
+    async def newest_draft_of(
+        self, import_ids: Collection[uuid.UUID]
+    ) -> dict[uuid.UUID, uuid.UUID]:
+        """import id -> its newest bulk draft (`generate`) batch, in one SELECT; an import never
+        drafted is absent."""
+        if not import_ids:
+            return {}
+        stmt = self._scoped_read(
+            select(Batch.import_id, Batch.id)
+            .where(
+                self._criterion_for(Batch),
+                Batch.kind == "generate",
+                Batch.import_id.in_(import_ids),
+            )
+            .distinct(Batch.import_id)
+            .order_by(Batch.import_id, Batch.created_at.desc(), Batch.id.desc())
+        )
+        return {row[0]: row[1] for row in (await self.db.execute(stmt)).all()}

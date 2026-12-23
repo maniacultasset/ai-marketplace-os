@@ -66,6 +66,15 @@
   {% endfor %}
   </tbody>
 </table>
+<h3>Spend on {{ day.isoformat() }} (UTC) per SKU (top 50)</h3>
+<table class="table table-vcenter card-table" data-ops="by-sku">
+  <thead><tr><th>Slug</th><th>SKU</th><th>USD</th><th>Runs</th></tr></thead>
+  <tbody>
+  {% for row in by_sku %}
+    <tr><td>{{ row.slug }}</td><td>{{ row.sku }}</td><td>{{ row.cost_usd }}</td><td>{{ row.runs }}</td></tr>
+  {% endfor %}
+  </tbody>
+</table>
 <h3>Cost per listing-health scan on {{ day.isoformat() }} (UTC)</h3>
 {% if scans is none %}
 <p class="text-muted" data-ops="scan-cost-expired">Scan costs are not kept past {{ scan_days }} days.</p>

@@ -11,6 +11,10 @@ For each of the request's `target_fields` it rewrites the listing's value and re
 - `keywords.search_terms`, `keywords.hidden_terms`: repeats dropped (case-blind), order kept;
 - `attributes.<key>`: the targeted issue's suggested value when one names the key, else as is.
 
+A retry (`failed_rounds` is set) never repeats the refused text: each earlier round adds one
+" again" to a rewritten title, bullet or description, before the fixed suffix when there is one.
+Keywords and attributes have one answer and stay the same.
+
 Title markers drive the backend's edge cases:
 
 - `[fix-raise]`: raises `RuntimeError`;
@@ -42,6 +46,7 @@ from mkos_schemas.listing import CanonicalListing
 
 PROMPT_VERSION: Final = "health/fix-stub"
 SUFFIX: Final = " - stub fix"
+RETRY: Final = " again"  # once per failed round; a word, so no number the facts do not back
 TITLE_MARKERS: Final = ("[weak-title]", "[hard-gate]")
 OFF_TARGET: Final = "content.description"
 NAMESPACE: Final = uuid.UUID("5f0b6a52-6f7e-4f39-9d55-0d1f7c2b9a10")
@@ -108,6 +113,16 @@ def _text(value: str, cap: int, *, drop_claim: bool) -> str:
     return text[:cap]
 
 
+def _retried(text: str, cap: int, rounds: int) -> str:
+    """`text` with one RETRY per failed round, still ending with SUFFIX when it did."""
+    if rounds == 0:
+        return text
+    tail = SUFFIX if text.endswith(SUFFIX) else ""
+    body = text[: len(text) - len(tail)]
+    tail = RETRY * rounds + tail
+    return body[: cap - len(tail)] + tail
+
+
 def _title(value: str) -> str:
     text = value
     for marker in TITLE_MARKERS:
@@ -127,6 +142,13 @@ def _dedupe(terms: list[str]) -> list[str]:
             seen.add(key)
             out.append(term)
     return out
+
+
+def _retry(path: str, after: object, rounds: int) -> object:
+    if path == "content.bullets" and isinstance(after, list):
+        return [_retried(str(b), CAPS[path], rounds) for b in after]
+    cap = CAPS["content.bullets"] if _bullet_index(path) is not None else CAPS.get(path)
+    return _retried(after, cap, rounds) if cap is not None and isinstance(after, str) else after
 
 
 def _rewrite(path: str, before: object, issues: list[HealthIssue], drop_claim: bool) -> object:
@@ -187,6 +209,8 @@ async def propose_fix(
     for path in request.target_fields:
         before = _value(request.listing, path)
         after = before if noop else _rewrite(path, before, issues, drop_claim)
+        if not noop:
+            after = _retry(path, after, len(request.failed_rounds))
         if after is None:
             continue
         changes.append(

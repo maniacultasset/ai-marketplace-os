@@ -15,7 +15,7 @@ One test per check after the deterministic one, each driven through the real rou
 - **regression**: the proposal resolves the target issue (suffix kept) and adds the stub's
   `[weak-title]` marker, so the re-score shows a new High issue the fix did not target.
 
-The stub proposes the same changes every round, so round 2 repeats round 1 and the fix is
+Each test's title change is the same every round (the plain stub's differs on a retry), so round 2 repeats round 1 and the fix is
 dropped at once with round 1's reasons (`test_health_fix_api.py` covers the three-round path).
 Each test then proves the same end: the check job fails `GENERATION_FAILED` "Kuinn couldn't fix
 this safely: <why>", no apply job is queued, the fix is `rejected` with no after version or
@@ -207,7 +207,10 @@ async def _refused(
 async def test_a_failed_marketplace_dry_run_drops_the_fix(
     api: httpx.AsyncClient, gen_world: GenWorld, demo_defs: str, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    from mkos_pipeline.fix import SUFFIX
+
     calls = _failing_dry_run(monkeypatch)
+    _retitle(monkeypatch, lambda before: f"{before}{SUFFIX}")
     await _refused(
         api,
         gen_world,
@@ -217,7 +220,6 @@ async def test_a_failed_marketplace_dry_run_drops_the_fix(
         told="The new text did not pass the marketplace check.",
     )
     from app.adapters.base import AdapterListing
-    from mkos_pipeline.fix import SUFFIX
 
     assert len(calls) == 1  # round 1 asked the marketplace; round 2 repeated and ran no check
     sent = calls[0]  # the real adapter input, built from the unsaved fix version

@@ -246,3 +246,13 @@ async def test_nothing_is_copied_without_a_source_set_or_a_target(
     sets = _Sets(source=source)
     assert not await ks.copy_keyword_set(_uow(sets), SCAN, target, SOURCE_SCAN)
     assert sets.rows == []
+
+
+@pytest.mark.parametrize(
+    ("overall", "rated"), [("critical", True), ("healthy", True), ("insufficient_data", False)]
+)
+def test_only_a_scan_with_too_little_data_is_not_rated(overall: str, rated: bool) -> None:
+    from app.services.listing_health.store import _rated
+
+    report: Any = SimpleNamespace(overall=overall)
+    assert _rated(report) is rated

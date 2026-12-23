@@ -205,6 +205,27 @@ async def test_the_success_read_leaves_out_the_stops(audit: AsyncMock) -> None:
     assert uow.job_runs.last_unsuccessful_at.await_args.kwargs["stops"] == svc.REFRESH_STOPS
 
 
+async def test_an_incomplete_refresh_starts_only_the_short_wait(audit: AsyncMock) -> None:
+    uow = _uow()
+    await _admit(uow)
+    kwargs = uow.job_runs.last_succeeded_at.await_args.kwargs
+    assert kwargs["free_results"] == svc.INCOMPLETE_RESULTS
+    assert uow.job_runs.last_unsuccessful_at.await_args.kwargs["results"] == svc.INCOMPLETE_RESULTS
+
+
+async def test_the_sql_of_an_incomplete_refresh() -> None:
+    session = _Session()
+    repo = JobRunRepository(session, TENANT)  # type: ignore[arg-type]
+    args = (JobKind.BULK_IMPORT, COMPETITOR_REFRESH_ENTITY, LISTING)
+    await repo.last_succeeded_at(*args, free_results=svc.INCOMPLETE_RESULTS)
+    await repo.last_unsuccessful_at(*args, results=svc.INCOMPLETE_RESULTS)
+    whole, short = (_sql(s) for s in session.statements)
+    assert "coalesce((job_runs.result_json ->> 'partial'), '') NOT IN ('true')" in whole
+    assert "coalesce((job_runs.result_json ->> 'pricing'), '') NOT IN ('role_missing')" in whole
+    assert "(job_runs.result_json ->> 'partial') IN ('true')" in short
+    assert "(job_runs.result_json ->> 'pricing') IN ('role_missing')" in short
+
+
 async def test_a_failure_ten_minutes_ago_is_429(audit: AsyncMock) -> None:
     uow = _uow(ended=NOW - timedelta(minutes=10))
     with pytest.raises(LimitError) as caught:

@@ -43,6 +43,8 @@ FLOWS: dict[str, tuple[str, ...]] = {
     "categories": ("categories.sh",),
     # W3CA-32: the competitor view (refresh, poll, read with position, 429, role_missing, 501 off)
     "competitors": ("competitors.sh",),
+    # KW-BE-E2E: the keyword set of a scan, two terms applied, a second member approves, 501 off
+    "keywords": ("keywords.sh",),
     # W4-P4 PROFIT-14: the profit check, tier A (not_set tables, fees_not_set, 3x 501 off)
     "profit": ("profit.sh",),
 }
@@ -234,6 +236,22 @@ def test_every_flow_has_e2e_script(repo_root: Path) -> None:
         "bharat_not_in_pilot_501",
     ):
         assert step in competitors, step
+    _, keywords = _split(scripts["keywords.sh"])
+    for step in (
+        "switches_on_for_acme",
+        "no_token_401",
+        "read_before_scan_null",
+        "scan_draft",
+        "read_the_set",
+        "apply_two_terms_200",
+        "apply_replay_same_version",
+        "new_version_waits_for_approval",
+        "older_version_409",
+        "who_applied_may_not_approve",
+        "reviewer_approves_200",
+        "bharat_not_in_pilot_501",
+    ):
+        assert step in keywords, step
     _, profit = _split(scripts["profit.sh"])
     for step in (
         "switches_on_for_acme",

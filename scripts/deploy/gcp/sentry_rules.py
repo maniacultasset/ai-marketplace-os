@@ -94,9 +94,11 @@ def rules(
             [
                 {"id": FIRST_SEEN},
                 {"id": REGRESSION},
-                {"id": FREQUENCY, "value": 1, "interval": "1h", "comparisonType": "count"},
+                # "more than 1 in 30 days": every repeat. Over 1 h an alert deduped to one event an
+                # hour (or a day) never counts more than 1, so its repeats were missed.
+                {"id": FREQUENCY, "value": 1, "interval": "30d", "comparisonType": "count"},
             ],
-            60,
+            30,  # under the hourly dedupe, so an alert that fires each hour mails each hour
             [{"id": TAGGED, "key": "alert_kind", "match": "eq", "value": k} for k in OPS_KINDS],
         ),
     ]

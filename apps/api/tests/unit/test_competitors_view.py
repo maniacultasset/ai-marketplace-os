@@ -68,7 +68,14 @@ def _uow(row: Any, marketplace: str | None = "amazon") -> Any:
     async def get(listing_id: uuid.UUID) -> Any:
         return listing
 
-    return SimpleNamespace(listings=SimpleNamespace(get=get), comparables=_Sets(row))
+    async def newest(*_a: Any) -> Any:
+        return None
+
+    return SimpleNamespace(
+        listings=SimpleNamespace(get=get),
+        comparables=_Sets(row),
+        job_runs=SimpleNamespace(newest_for_entity=newest),
+    )
 
 
 async def _view(uow: Any) -> dict[str, Any]:

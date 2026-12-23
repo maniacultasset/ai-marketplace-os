@@ -24,6 +24,9 @@ Cost (spec L12705; BACKEND-ARCHITECTURE.md:2761):
 - `cost_by_model(s, day)`, `cost_by_trigger(s, day)`: one UTC day's spend per model and trigger.
 - `cost_by_feature(s, day)`, `cost_by_marketplace(s, day)` (W3 SPEND-10): one UTC day's spend per
   0046 cost tag (`agent_runs.feature`, `.marketplace`; a run with no tag is `untagged`).
+- `cost_by_sku(s, day, limit=50)` (M5-05): one UTC day's top spend per brand and SKU
+  (`agent_runs.sku`; a run with no tag is `untagged`). A SKU is the brand's own, so the same SKU
+  text in two brands is two rows.
 - `cost_by_brand(s, day)` (W3 SPEND-10): one UTC day's spend per brand, as the tenant id and slug
   only (no name or other text).
 - `scan_cost(s, start, end, today=)` (W3 SPEND-09): the AI cost per listing-health scan over the
@@ -429,6 +432,36 @@ async def cost_by_feature(session: AsyncSession, day: date) -> list[GroupCost]:
 
 async def cost_by_marketplace(session: AsyncSession, day: date) -> list[GroupCost]:
     return await _by(session, AgentRun.marketplace, day, UNTAGGED)  # type: ignore[arg-type]
+
+
+@dataclass(frozen=True)
+class SkuCost:
+    """One brand's spend on one SKU on a UTC day; the brand by its slug only."""
+
+    slug: str
+    sku: str
+    cost_usd: Decimal
+    runs: int
+
+
+async def cost_by_sku(session: AsyncSession, day: date, limit: int = 50) -> list[SkuCost]:
+    """One UTC day's spend per brand and SKU, highest first, at most `limit` rows."""
+    start, end = _day_bounds(day)
+    cost = func.sum(AgentRun.cost_usd)
+    sku = func.coalesce(AgentRun.sku, UNTAGGED)
+    stmt = (
+        select(Tenant.slug, sku, cost, func.count())
+        .select_from(AgentRun)
+        .join(Tenant, Tenant.id == AgentRun.tenant_id)
+        .where(AgentRun.started_at >= start, AgentRun.started_at < end)
+        .group_by(Tenant.id, Tenant.slug, sku)
+        .order_by(cost.desc(), Tenant.slug, sku)
+        .limit(limit)
+    )
+    return [
+        SkuCost(str(slug), str(key), _money(c), int(n))
+        for slug, key, c, n in (await session.execute(stmt)).all()
+    ]
 
 
 @dataclass(frozen=True)

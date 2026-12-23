@@ -2,7 +2,7 @@
 
 > Generated from `packages/schemas/jsonschema/openapi.json` by `scripts/docs/gen_api_reference.py`. Do not edit by hand: change the code, export the contract, then run `make docs-handover`.
 
-This is the complete reference of the backend's HTTP API for the frontend and AI teams. It lists all 171 operations: what each one does, who may call it, what to send and what comes back. The same contract ships as generated TypeScript types in the npm package `@maniacultasset/schemas` (GitHub Packages), which the frontend installs under the alias `@mkos/schemas`, so never hand-write a request or response type.
+This is the complete reference of the backend's HTTP API for the frontend and AI teams. It lists all 172 operations: what each one does, who may call it, what to send and what comes back. The same contract ships as generated TypeScript types in the npm package `@maniacultasset/schemas` (GitHub Packages), which the frontend installs under the alias `@mkos/schemas`, so never hand-write a request or response type.
 
 - Read **Conventions** first: auth, tenants, idempotency, concurrency, paging, errors and jobs work the same everywhere.
 - Then use the **summary table** to find an operation, and its section for the details.
@@ -106,7 +106,7 @@ Each operation requires one **action** (shown as "Permission" in every operation
 | `product:import` | yes | - | yes | - | 31 |
 | `settings:manage` | yes | yes | - | - | 10 |
 | `team:manage` | yes | yes | - | - | 6 |
-| `tenant:read` | yes | yes | yes | yes | 64 |
+| `tenant:read` | yes | yes | yes | yes | 65 |
 
 Public operations (`x-mkos-action: public`) need no token. `/healthz` and `/readyz` carry no action at all. A role not in the table holds nothing. The sign-up queue (`x-mkos-action: platform:admin`, ADR-0019) is not in the table: it needs the caller's own `users.is_platform_admin` flag, whatever their role.
 
@@ -217,6 +217,7 @@ These operations are paginated:
 - [`GET /api/v1/members`](#get-apiv1members) (`members_list`)
 - [`GET /api/v1/brand/documents`](#get-apiv1branddocuments) (`brand_documents_list`)
 - [`GET /api/v1/products`](#get-apiv1products) (`products_list`)
+- [`GET /api/v1/imports`](#get-apiv1imports) (`imports_list`)
 - [`GET /api/v1/imports/{import_id}/rows`](#get-apiv1importsimport_idrows) (`imports_rows`)
 - [`GET /api/v1/listings`](#get-apiv1listings) (`listings_list`)
 - [`GET /api/v1/listings/{listing_id}/history`](#get-apiv1listingslisting_idhistory) (`listings_history`)
@@ -470,125 +471,126 @@ Auth: `yes` means a Bearer access token is required. Permission: the action the 
 | 50 | GET | [`/api/v1/skus/availability`](#get-apiv1skusavailability) | Whether a SKU is free in this brand | yes | `tenant:read`: owner, admin, operator, reviewer | yes (read-only) |
 | 51 | POST | [`/api/v1/skus/availability-check`](#post-apiv1skusavailability-check) | Which of many SKUs are already used in this brand | yes | `tenant:read`: owner, admin, operator, reviewer | no |
 | 52 | POST | [`/api/v1/skus/suggestion`](#post-apiv1skussuggestion) | Make a new SKU for this brand | yes | `product:import`: owner, operator | yes (Idempotency-Key) |
-| 53 | POST | [`/api/v1/imports/column-maps`](#post-apiv1importscolumn-maps) | Map a spreadsheet header row onto the import columns | yes | `product:import`: owner, operator | yes (Idempotency-Key) |
-| 54 | GET | [`/api/v1/imports/column-maps/{map_id}`](#get-apiv1importscolumn-mapsmap_id) | One column map | yes | `tenant:read`: owner, admin, operator, reviewer | yes (read-only) |
-| 55 | POST | [`/api/v1/imports/column-maps/{map_id}/confirm`](#post-apiv1importscolumn-mapsmap_idconfirm) | Confirm a column map with your answers | yes | `product:import`: owner, operator | yes (Idempotency-Key) |
-| 56 | POST | [`/api/v1/imports/sheet-read`](#post-apiv1importssheet-read) | Read one sheet of an XLSX file as CSV (nothing is stored) | yes | `product:import`: owner, operator | no |
-| 57 | GET | [`/api/v1/imports/{import_id}`](#get-apiv1importsimport_id) | The import report (counts; rows via /rows) | yes | `tenant:read`: owner, admin, operator, reviewer | yes (read-only) |
-| 58 | POST | [`/api/v1/imports/{import_id}/draft`](#post-apiv1importsimport_iddraft) | Draft every product of an import; it keeps going after the page closes | yes | `listing:generate`: owner, operator | yes (Idempotency-Key) |
-| 59 | POST | [`/api/v1/imports/{import_id}/photo-links/retry`](#post-apiv1importsimport_idphoto-linksretry) | Download again every spreadsheet photo link of the import that failed | yes | `product:import`: owner, operator | yes (Idempotency-Key) |
-| 60 | GET | [`/api/v1/imports/{import_id}/rows`](#get-apiv1importsimport_idrows) | Import rows, optionally only failed ones | yes | `tenant:read`: owner, admin, operator, reviewer | yes (read-only) |
-| 61 | POST | [`/api/v1/imports/{import_id}/rows/retry`](#post-apiv1importsimport_idrowsretry) | Re-run the failed rows only | yes | `product:import`: owner, operator | yes (Idempotency-Key) |
-| 62 | POST | [`/api/v1/image-candidates/{candidate_id}/accept`](#post-apiv1image-candidatescandidate_idaccept) | Use a candidate as a product image | yes | `product:import`: owner, operator | yes (Idempotency-Key) |
-| 63 | POST | [`/api/v1/image-candidates/{candidate_id}/reject`](#post-apiv1image-candidatescandidate_idreject) | Discard a candidate | yes | `product:import`: owner, operator | yes (Idempotency-Key) |
-| 64 | POST | [`/api/v1/images/upload`](#post-apiv1imagesupload) | Upload an image (or name an uploaded key) and start the checks | yes | `product:import`: owner, operator | yes (Idempotency-Key) |
-| 65 | POST | [`/api/v1/images/upload-url`](#post-apiv1imagesupload-url) | A signed upload URL for one image | yes | `product:import`: owner, operator | no |
-| 66 | PATCH | [`/api/v1/images/{image_id}`](#patch-apiv1imagesimage_id) | Move a photo to another view (a taken Front, Back or Close-up swaps) | yes | `product:import`: owner, operator | no |
-| 67 | DELETE | [`/api/v1/images/{image_id}`](#delete-apiv1imagesimage_id) | Delete an image (and its prepared and public copies) | yes | `product:import`: owner, operator | yes (HTTP method) |
-| 68 | POST | [`/api/v1/images/{image_id}/photo-match/keep`](#post-apiv1imagesimage_idphoto-matchkeep) | Keep a photo the photo match questioned | yes | `product:import`: owner, operator | yes (Idempotency-Key) |
-| 69 | GET | [`/api/v1/images/{image_id}/report`](#get-apiv1imagesimage_idreport) | The image compliance reports | yes | `tenant:read`: owner, admin, operator, reviewer | yes (read-only) |
-| 70 | DELETE | [`/api/v1/photo-links/{link_id}`](#delete-apiv1photo-linkslink_id) | Hide a failed or skipped spreadsheet photo link | yes | `product:import`: owner, operator | yes (HTTP method) |
-| 71 | GET | [`/api/v1/products/{product_id}/image-candidates`](#get-apiv1productsproduct_idimage-candidates) | The product's image candidates | yes | `tenant:read`: owner, admin, operator, reviewer | yes (read-only) |
-| 72 | POST | [`/api/v1/products/{product_id}/image-candidates`](#post-apiv1productsproduct_idimage-candidates) | Make an image candidate from a photo or the size chart | yes | `product:import`: owner, operator | yes (Idempotency-Key) |
-| 73 | POST | [`/api/v1/products/{product_id}/photo-links/retry`](#post-apiv1productsproduct_idphoto-linksretry) | Download again the product's spreadsheet photo links that failed | yes | `product:import`: owner, operator | yes (Idempotency-Key) |
-| 74 | GET | [`/api/v1/listings`](#get-apiv1listings) | List listings (the review queue) | yes | `tenant:read`: owner, admin, operator, reviewer | yes (read-only) |
-| 75 | POST | [`/api/v1/listings/approve`](#post-apiv1listingsapprove) | Approve or reject a batch (maker-checker enforced) | yes | `listing:approve`: owner, reviewer | yes (Idempotency-Key) |
-| 76 | POST | [`/api/v1/listings/generate`](#post-apiv1listingsgenerate) | Start AI generation | yes | `listing:generate`: owner, operator | yes (Idempotency-Key) |
-| 77 | POST | [`/api/v1/listings/generate/batch`](#post-apiv1listingsgeneratebatch) | Draft many products in one call; it keeps going after the page closes | yes | `listing:generate`: owner, operator | yes (Idempotency-Key) |
-| 78 | POST | [`/api/v1/listings/publish`](#post-apiv1listingspublish) | Publish approved listings | yes | `listing:publish`: owner, operator | yes (Idempotency-Key) |
-| 79 | POST | [`/api/v1/listings/validate`](#post-apiv1listingsvalidate) | Run schema, rules and vision checks (200 with passed=false on a rules failure) | yes | `listing:edit`: owner, operator | yes (a repeat with unchanged rules returns the stored result) |
-| 80 | GET | [`/api/v1/listings/{listing_id}`](#get-apiv1listingslisting_id) | Read one listing with its content and validation | yes | `tenant:read`: owner, admin, operator, reviewer | yes (read-only) |
-| 81 | PATCH | [`/api/v1/listings/{listing_id}/content`](#patch-apiv1listingslisting_idcontent) | Edit content (creates a new version) | yes | `listing:edit`: owner, operator | no (guarded by If-Match) |
-| 82 | POST | [`/api/v1/listings/{listing_id}/fixes/apply`](#post-apiv1listingslisting_idfixesapply) | Apply the fixes Kuinn suggested for this listing (auto-fix off), then re-check or send it again | yes | `listing:edit`: owner, operator | no |
-| 83 | GET | [`/api/v1/listings/{listing_id}/history`](#get-apiv1listingslisting_idhistory) | The listing's audit history, newest first | yes | `tenant:read`: owner, admin, operator, reviewer | yes (read-only) |
-| 84 | GET | [`/api/v1/listings/{listing_id}/issue-history`](#get-apiv1listingslisting_idissue-history) | Every marketplace issue of this listing, who handles it, and each fix Kuinn made (before, after, reason, outcome) | yes | `tenant:read`: owner, admin, operator, reviewer | yes (read-only) |
-| 85 | GET | [`/api/v1/listings/{listing_id}/preview`](#get-apiv1listingslisting_idpreview) | Preview the marketplace payload of the current version (sends nothing) | yes | `tenant:read`: owner, admin, operator, reviewer | yes (read-only) |
-| 86 | POST | [`/api/v1/listings/{listing_id}/publish/retry-fields`](#post-apiv1listingslisting_idpublishretry-fields) | Retry only the fields that failed to publish | yes | `listing:publish`: owner, operator | yes (Idempotency-Key) |
-| 87 | POST | [`/api/v1/listings/{listing_id}/refresh-status`](#post-apiv1listingslisting_idrefresh-status) | Check the marketplace status now (at most once per 5 minutes per listing) | yes | `listing:publish`: owner, operator | yes (Idempotency-Key) |
-| 88 | POST | [`/api/v1/listings/{listing_id}/regenerate`](#post-apiv1listingslisting_idregenerate) | Regenerate an existing listing | yes | `listing:regenerate`: owner, operator, reviewer | yes (Idempotency-Key) |
-| 89 | GET | [`/api/v1/listings/{listing_id}/requirements`](#get-apiv1listingslisting_idrequirements) | The marketplace's limits and rules for each field of this listing | yes | `tenant:read`: owner, admin, operator, reviewer | yes (read-only) |
-| 90 | GET | [`/api/v1/listings/{listing_id}/resolution`](#get-apiv1listingslisting_idresolution) | What Kuinn tried, changed and needs for this listing | yes | `tenant:read`: owner, admin, operator, reviewer | yes (read-only) |
-| 91 | GET | [`/api/v1/listings/{listing_id}/status`](#get-apiv1listingslisting_idstatus) | Listing status (a convenience alias; poll jobs instead) | yes | `tenant:read`: owner, admin, operator, reviewer | yes (read-only) |
-| 92 | GET | [`/api/v1/listings/{listing_id}/submissions`](#get-apiv1listingslisting_idsubmissions) | The listing's publish attempts with their per-field results, newest first | yes | `tenant:read`: owner, admin, operator, reviewer | yes (read-only) |
-| 93 | GET | [`/api/v1/listings/{listing_id}/versions`](#get-apiv1listingslisting_idversions) | The listing's versions with who made, edited and approved each, newest first | yes | `tenant:read`: owner, admin, operator, reviewer | yes (read-only) |
-| 94 | GET | [`/api/v1/jobs/{job_id}`](#get-apiv1jobsjob_id) | The job envelope, read from job_runs | yes | `tenant:read`: owner, admin, operator, reviewer | yes (read-only) |
-| 95 | POST | [`/api/v1/jobs/{job_id}/cancel`](#post-apiv1jobsjob_idcancel) | Cancel a queued job | yes | `listing:generate`: owner, operator | yes (Idempotency-Key) |
-| 96 | GET | [`/api/v1/issues`](#get-apiv1issues) | The issue inbox (open issues by default) | yes | `tenant:read`: owner, admin, operator, reviewer | yes (read-only) |
-| 97 | POST | [`/api/v1/issues/{issue_id}/dismiss`](#post-apiv1issuesissue_iddismiss) | Dismiss an open warning (errors cannot be dismissed) | yes | `listing:approve`: owner, reviewer | yes (Idempotency-Key) |
-| 98 | GET | [`/api/v1/tasks`](#get-apiv1tasks) | The human task inbox (open tasks by default) | yes | `tenant:read`: owner, admin, operator, reviewer | yes (read-only) |
-| 99 | POST | [`/api/v1/tasks/{task_id}/answer`](#post-apiv1taskstask_idanswer) | Answer a fact question | yes | `product:import`: owner, operator | yes (Idempotency-Key) |
-| 100 | POST | [`/api/v1/tasks/{task_id}/close`](#post-apiv1taskstask_idclose) | Close an account task (marketplace_error_review, permission_decision) as done or dismissed | yes | `marketplace:connect`: owner, admin | yes (Idempotency-Key) |
-| 101 | GET | [`/api/v1/marketplaces/accounts`](#get-apiv1marketplacesaccounts) | Connected accounts and their health | yes | `tenant:read`: owner, admin, operator, reviewer | yes (read-only) |
-| 102 | POST | [`/api/v1/marketplaces/accounts/{account_id}/revoke`](#post-apiv1marketplacesaccountsaccount_idrevoke) | Revoke a connection: delete the stored tokens | yes | `marketplace:connect`: owner, admin | yes (a repeat returns the account unchanged) |
-| 103 | POST | [`/api/v1/marketplaces/connect`](#post-apiv1marketplacesconnect) | Start OAuth; returns the consent URL | yes | `marketplace:connect`: owner, admin | no |
-| 104 | POST | [`/api/v1/marketplaces/connect/confirm`](#post-apiv1marketplacesconnectconfirm) | Confirm a pending connection: the account joins the caller's tenant | yes | `marketplace:connect`: owner, admin | no (the pending handle is single-use; a repeat is 409) |
-| 105 | GET | [`/api/v1/marketplaces/{marketplace}/callback`](#get-apiv1marketplacesmarketplacecallback) | OAuth return: 303 to the app with an opaque pending handle | no | none (public) | no (the OAuth state is single-use; a replay is 409) |
-| 106 | GET | [`/api/v1/rules`](#get-apiv1rules) | List rules | yes | `tenant:read`: owner, admin, operator, reviewer | yes (read-only) |
-| 107 | POST | [`/api/v1/rules/dry-run`](#post-apiv1rulesdry-run) | Run the Rules Engine on a draft listing; saves nothing | yes | `listing:edit`: owner, operator | yes (saves nothing) |
-| 108 | GET | [`/api/v1/analytics`](#get-apiv1analytics) | Operational metrics (alias of /analytics/summary) | yes | `analytics:read`: owner, admin, operator, reviewer | yes (read-only) |
-| 109 | GET | [`/api/v1/analytics/ai-spend`](#get-apiv1analyticsai-spend) | The brand's AI spend today against its caps, and per day over a range | yes | `analytics:read`: owner, admin, operator, reviewer | yes (read-only) |
-| 110 | GET | [`/api/v1/analytics/quality`](#get-apiv1analyticsquality) | First-pass, blocked and edit rates and cost per listing | yes | `analytics:read`: owner, admin, operator, reviewer | yes (read-only) |
-| 111 | GET | [`/api/v1/analytics/summary`](#get-apiv1analyticssummary) | Operational metrics for a date range | yes | `analytics:read`: owner, admin, operator, reviewer | yes (read-only) |
-| 112 | POST | [`/api/v1/signup`](#post-apiv1signup) | Sign up a brand: a pending request a platform admin approves | no | none (public) | no |
-| 113 | POST | [`/api/v1/signup/google`](#post-apiv1signupgoogle) | Sign up with the Google identity: a pending request a platform admin approves | no | none (public) | no |
-| 114 | POST | [`/api/v1/signup/status`](#post-apiv1signupstatus) | The caller's latest sign-up request (email and password) | no | none (public) | no |
-| 115 | POST | [`/api/v1/signup/status/poll`](#post-apiv1signupstatuspoll) | A sign-up request's status by its status handle (no password; read only) | no | none (public) | no |
-| 116 | POST | [`/api/v1/signup/status/reply`](#post-apiv1signupstatusreply) | Reply once to the admin's question, by the status handle (no password) | no | none (public) | no |
-| 117 | GET | [`/api/v1/admin/ai-credit`](#get-apiv1adminai-credit) | The AI credit: pause, last key check, floor and today's platform spend | yes | `platform:admin`: platform admins only (`users.is_platform_admin`), any role | yes (read-only) |
-| 118 | POST | [`/api/v1/admin/ai-credit/resume`](#post-apiv1adminai-creditresume) | Resume AI after a top-up or a key fix (repeatable) | yes | `platform:admin`: platform admins only (`users.is_platform_admin`), any role | no |
-| 119 | GET | [`/api/v1/admin/quality`](#get-apiv1adminquality) | The quality dashboard across tenants | yes | `platform:admin`: platform admins only (`users.is_platform_admin`), any role | yes (read-only) |
-| 120 | GET | [`/api/v1/admin/signup-requests`](#get-apiv1adminsignup-requests) | List sign-up requests, oldest first (platform admins) | yes | `platform:admin`: platform admins only (`users.is_platform_admin`), any role | yes (read-only) |
-| 121 | POST | [`/api/v1/admin/signup-requests/{request_id}/approve`](#post-apiv1adminsignup-requestsrequest_idapprove) | Approve a sign-up: create the trial tenant and its owner (idempotent) | yes | `platform:admin`: platform admins only (`users.is_platform_admin`), any role | no |
-| 122 | POST | [`/api/v1/admin/signup-requests/{request_id}/ask`](#post-apiv1adminsignup-requestsrequest_idask) | Ask the applicant one question; the request stays pending (idempotent) | yes | `platform:admin`: platform admins only (`users.is_platform_admin`), any role | no |
-| 123 | POST | [`/api/v1/admin/signup-requests/{request_id}/reject`](#post-apiv1adminsignup-requestsrequest_idreject) | Reject a sign-up with a reason (idempotent) | yes | `platform:admin`: platform admins only (`users.is_platform_admin`), any role | no |
-| 124 | GET | [`/api/v1/admin/tenants`](#get-apiv1admintenants) | List every tenant with its status and trial end, newest first (platform admins) | yes | `platform:admin`: platform admins only (`users.is_platform_admin`), any role | yes (read-only) |
-| 125 | POST | [`/api/v1/admin/tenants/{target_tenant_id}/activate`](#post-apiv1admintenantstarget_tenant_idactivate) | Activate a trial or suspended tenant, with a reason (idempotent) | yes | `platform:admin`: platform admins only (`users.is_platform_admin`), any role | no |
-| 126 | POST | [`/api/v1/admin/tenants/{target_tenant_id}/extend-trial`](#post-apiv1admintenantstarget_tenant_idextend-trial) | Extend a trial by 1-90 days, or reopen a trial that expired, with a reason | yes | `platform:admin`: platform admins only (`users.is_platform_admin`), any role | no |
-| 127 | GET | [`/healthz`](#get-healthz) | Liveness probe: always 200, never touches the database | no | none (public probe) | yes (read-only) |
-| 128 | GET | [`/readyz`](#get-readyz) | Readiness probe: 200 when the database answers, else 503 | no | none (public probe) | yes (read-only) |
-| 129 | GET | [`/api/v1/batches/{batch_id}`](#get-apiv1batchesbatch_id) | A batch and its jobs by state | yes | `tenant:read`: owner, admin, operator, reviewer | yes (read-only) |
-| 130 | GET | [`/api/v1/batches/{batch_id}/failed-items`](#get-apiv1batchesbatch_idfailed-items) | A bulk draft run's failed rows, each with its reason and next step | yes | `tenant:read`: owner, admin, operator, reviewer | yes (read-only) |
-| 131 | GET | [`/api/v1/batches/{batch_id}/failed-items.csv`](#get-apiv1batchesbatch_idfailed-itemscsv) | A bulk draft run's failed rows as a CSV download | yes | `tenant:read`: owner, admin, operator, reviewer | yes (read-only) |
-| 132 | POST | [`/api/v1/batches/{batch_id}/retry-failed`](#post-apiv1batchesbatch_idretry-failed) | Send a bulk draft run's failed rows again, and only those | yes | `listing:generate`: owner, operator | yes (Idempotency-Key) |
-| 133 | GET | [`/api/v1/catalog/categories`](#get-apiv1catalogcategories) | The categories you can pick, and what each marketplace is sent | yes | `tenant:read`: owner, admin, operator, reviewer | yes (read-only) |
-| 134 | POST | [`/api/v1/catalog/category-requests`](#post-apiv1catalogcategory-requests) | Save the category a seller says is missing | yes | `product:import`: owner, operator | yes (Idempotency-Key) |
-| 135 | POST | [`/api/v1/catalog/category-suggestions`](#post-apiv1catalogcategory-suggestions) | Suggest a category for a product before it is saved | yes | `product:import`: owner, operator | yes (Idempotency-Key) |
-| 136 | GET | [`/api/v1/catalog/category-suggestions/{suggestion_id}`](#get-apiv1catalogcategory-suggestionssuggestion_id) | Read a category suggestion | yes | `tenant:read`: owner, admin, operator, reviewer | yes (read-only) |
-| 137 | GET | [`/api/v1/catalog/requirements`](#get-apiv1catalogrequirements) | What each marketplace needs for a category | yes | `tenant:read`: owner, admin, operator, reviewer | yes (read-only) |
-| 138 | GET | [`/api/v1/competitors/listings/{listing_id}`](#get-apiv1competitorslistingslisting_id) | The listing's latest comparable products and where its price sits among them | yes | `tenant:read`: owner, admin, operator, reviewer | yes (read-only) |
-| 139 | POST | [`/api/v1/competitors/listings/{listing_id}/refresh`](#post-apiv1competitorslistingslisting_idrefresh) | Read the listing's comparable products and their prices from Amazon again | yes | `product:import`: owner, operator | yes (Idempotency-Key) |
-| 140 | GET | [`/api/v1/home/brands`](#get-apiv1homebrands) | Each of the caller's own brands with its counts, each counted inside that brand | yes | `tenant:read`: owner, admin, operator, reviewer | yes (read-only) |
-| 141 | GET | [`/api/v1/home/summary`](#get-apiv1homesummary) | Exact listing counts, what needs you, recent agent work and marketplace status | yes | `tenant:read`: owner, admin, operator, reviewer | yes (read-only) |
-| 142 | GET | [`/api/v1/inbox/groups`](#get-apiv1inboxgroups) | The open Inbox grouped: identical questions and issues across products | yes | `tenant:read`: owner, admin, operator, reviewer | yes (read-only) |
-| 143 | POST | [`/api/v1/inbox/groups/answer`](#post-apiv1inboxgroupsanswer) | Answer one question for many products (never overwrites a value) | yes | `product:import`: owner, operator | yes (Idempotency-Key) |
-| 144 | GET | [`/api/v1/invites`](#get-apiv1invites) | List the tenant's invites, newest first | yes | `team:manage`: owner, admin | yes (read-only) |
-| 145 | POST | [`/api/v1/invites`](#post-apiv1invites) | Invite a teammate: a copied link for 7 days (a new invite for the email replaces the old one) | yes | `team:manage`: owner, admin | no |
-| 146 | POST | [`/api/v1/invites/accept`](#post-apiv1invitesaccept) | Accept an invite with a new account (a password, or the matching Google identity) | no | none (public) | no |
-| 147 | POST | [`/api/v1/invites/join`](#post-apiv1invitesjoin) | Join the inviting brand with the signed-in account whose email matches | yes | `tenant:read`: owner, admin, operator, reviewer | no |
-| 148 | POST | [`/api/v1/invites/lookup`](#post-apiv1inviteslookup) | What an invite link is for: the brand, the role and whether the email has an account | no | none (public) | no |
-| 149 | POST | [`/api/v1/invites/{invite_id}/revoke`](#post-apiv1invitesinvite_idrevoke) | Revoke an invite (idempotent; an accepted invite is 409) | yes | `team:manage`: owner, admin | no |
-| 150 | GET | [`/api/v1/keywords/listings/{listing_id}`](#get-apiv1keywordslistingslisting_id) | The listing's latest keyword clusters, their coverage and whether they are stale | yes | `tenant:read`: owner, admin, operator, reviewer | yes (read-only) |
-| 151 | POST | [`/api/v1/keywords/listings/{listing_id}/apply`](#post-apiv1keywordslistingslisting_idapply) | Add chosen keywords to the listing's search terms (a new version that another member approves) | yes | `listing:edit`: owner, operator | yes (Idempotency-Key) |
-| 152 | POST | [`/api/v1/listing-health/catalog-imports`](#post-apiv1listing-healthcatalog-imports) | Read the account's existing Amazon listings into Listing Health | yes | `product:import`: owner, operator | yes (Idempotency-Key) |
-| 153 | GET | [`/api/v1/listing-health/fixes`](#get-apiv1listing-healthfixes) | Fixes, newest first | yes | `tenant:read`: owner, admin, operator, reviewer | yes (read-only) |
-| 154 | POST | [`/api/v1/listing-health/fixes`](#post-apiv1listing-healthfixes) | Fix many scans at once (a human approves each) | yes | `listing:regenerate`: owner, operator, reviewer | yes (Idempotency-Key) |
-| 155 | GET | [`/api/v1/listing-health/fixes/{fix_id}`](#get-apiv1listing-healthfixesfix_id) | One fix and its before, after and verify scores | yes | `tenant:read`: owner, admin, operator, reviewer | yes (read-only) |
-| 156 | GET | [`/api/v1/listing-health/fixes/{fix_id}/history`](#get-apiv1listing-healthfixesfix_idhistory) | One fix's history, oldest first | yes | `tenant:read`: owner, admin, operator, reviewer | yes (read-only) |
-| 157 | GET | [`/api/v1/listing-health/listings/{listing_id}/fix-history`](#get-apiv1listing-healthlistingslisting_idfix-history) | A listing's fix history, oldest first | yes | `tenant:read`: owner, admin, operator, reviewer | yes (read-only) |
-| 158 | POST | [`/api/v1/listing-health/listings/{listing_id}/refresh-snapshot`](#post-apiv1listing-healthlistingslisting_idrefresh-snapshot) | Staff: read a published listing again from the marketplace now | yes | `platform:admin`: platform admins only (`users.is_platform_admin`), any role | yes (Idempotency-Key) |
-| 159 | GET | [`/api/v1/listing-health/scans`](#get-apiv1listing-healthscans) | Scan history, newest first | yes | `tenant:read`: owner, admin, operator, reviewer | yes (read-only) |
-| 160 | POST | [`/api/v1/listing-health/scans`](#post-apiv1listing-healthscans) | Scan one listing or a selection | yes | `product:import`: owner, operator | yes (Idempotency-Key) |
-| 161 | GET | [`/api/v1/listing-health/scans/{scan_id}`](#get-apiv1listing-healthscansscan_id) | One scan and its health report | yes | `tenant:read`: owner, admin, operator, reviewer | yes (read-only) |
-| 162 | POST | [`/api/v1/listing-health/scans/{scan_id}/fix`](#post-apiv1listing-healthscansscan_idfix) | Fix a scan's issues (a human approves) | yes | `listing:regenerate`: owner, operator, reviewer | yes (Idempotency-Key) |
-| 163 | GET | [`/api/v1/listing-health/snapshots`](#get-apiv1listing-healthsnapshots) | Live and imported marketplace listings | yes | `tenant:read`: owner, admin, operator, reviewer | yes (read-only) |
-| 164 | POST | [`/api/v1/listing-health/snapshots/{snapshot_id}/adopt`](#post-apiv1listing-healthsnapshotssnapshot_idadopt) | Bring a marketplace listing into Kuinn | yes | `product:import`: owner, operator | yes (Idempotency-Key) |
-| 165 | GET | [`/api/v1/monitoring/alerts`](#get-apiv1monitoringalerts) | Monitoring alerts, newest first | yes | `tenant:read`: owner, admin, operator, reviewer | yes (read-only) |
-| 166 | GET | [`/api/v1/monitoring/alerts/{alert_id}`](#get-apiv1monitoringalertsalert_id) | One monitoring alert and its lifecycle | yes | `tenant:read`: owner, admin, operator, reviewer | yes (read-only) |
-| 167 | POST | [`/api/v1/monitoring/alerts/{alert_id}/acknowledge`](#post-apiv1monitoringalertsalert_idacknowledge) | Acknowledge a monitoring alert | yes | `tenant:read`: owner, admin, operator, reviewer | no |
-| 168 | GET | [`/api/v1/monitoring/listings/{listing_id}/timeline`](#get-apiv1monitoringlistingslisting_idtimeline) | A listing's change events, newest first | yes | `tenant:read`: owner, admin, operator, reviewer | yes (read-only) |
-| 169 | POST | [`/api/v1/profit/calculate`](#post-apiv1profitcalculate) | Fees, payout and profit for a price (nothing is stored) | yes | `tenant:read`: owner, admin, operator, reviewer | no |
-| 170 | GET | [`/api/v1/profit/fee-tables`](#get-apiv1profitfee-tables) | The brand's fee tables, one per marketplace and category | yes | `tenant:read`: owner, admin, operator, reviewer | yes (read-only) |
-| 171 | PATCH | [`/api/v1/profit/fee-tables/{fee_table_id}`](#patch-apiv1profitfee-tablesfee_table_id) | Replace the brand's own rules for one fee table (If-Match: its etag) | yes | `settings:manage`: owner, admin | no (guarded by If-Match) |
+| 53 | GET | [`/api/v1/imports`](#get-apiv1imports) | The brand's spreadsheet imports, newest first | yes | `tenant:read`: owner, admin, operator, reviewer | yes (read-only) |
+| 54 | POST | [`/api/v1/imports/column-maps`](#post-apiv1importscolumn-maps) | Map a spreadsheet header row onto the import columns | yes | `product:import`: owner, operator | yes (Idempotency-Key) |
+| 55 | GET | [`/api/v1/imports/column-maps/{map_id}`](#get-apiv1importscolumn-mapsmap_id) | One column map | yes | `tenant:read`: owner, admin, operator, reviewer | yes (read-only) |
+| 56 | POST | [`/api/v1/imports/column-maps/{map_id}/confirm`](#post-apiv1importscolumn-mapsmap_idconfirm) | Confirm a column map with your answers | yes | `product:import`: owner, operator | yes (Idempotency-Key) |
+| 57 | POST | [`/api/v1/imports/sheet-read`](#post-apiv1importssheet-read) | Read one sheet of an XLSX file as CSV (nothing is stored) | yes | `product:import`: owner, operator | no |
+| 58 | GET | [`/api/v1/imports/{import_id}`](#get-apiv1importsimport_id) | The import report (counts; rows via /rows) | yes | `tenant:read`: owner, admin, operator, reviewer | yes (read-only) |
+| 59 | POST | [`/api/v1/imports/{import_id}/draft`](#post-apiv1importsimport_iddraft) | Draft every product of an import; it keeps going after the page closes | yes | `listing:generate`: owner, operator | yes (Idempotency-Key) |
+| 60 | POST | [`/api/v1/imports/{import_id}/photo-links/retry`](#post-apiv1importsimport_idphoto-linksretry) | Download again every spreadsheet photo link of the import that failed | yes | `product:import`: owner, operator | yes (Idempotency-Key) |
+| 61 | GET | [`/api/v1/imports/{import_id}/rows`](#get-apiv1importsimport_idrows) | Import rows, optionally only failed ones | yes | `tenant:read`: owner, admin, operator, reviewer | yes (read-only) |
+| 62 | POST | [`/api/v1/imports/{import_id}/rows/retry`](#post-apiv1importsimport_idrowsretry) | Re-run the failed rows only | yes | `product:import`: owner, operator | yes (Idempotency-Key) |
+| 63 | POST | [`/api/v1/image-candidates/{candidate_id}/accept`](#post-apiv1image-candidatescandidate_idaccept) | Use a candidate as a product image | yes | `product:import`: owner, operator | yes (Idempotency-Key) |
+| 64 | POST | [`/api/v1/image-candidates/{candidate_id}/reject`](#post-apiv1image-candidatescandidate_idreject) | Discard a candidate | yes | `product:import`: owner, operator | yes (Idempotency-Key) |
+| 65 | POST | [`/api/v1/images/upload`](#post-apiv1imagesupload) | Upload an image (or name an uploaded key) and start the checks | yes | `product:import`: owner, operator | yes (Idempotency-Key) |
+| 66 | POST | [`/api/v1/images/upload-url`](#post-apiv1imagesupload-url) | A signed upload URL for one image | yes | `product:import`: owner, operator | no |
+| 67 | PATCH | [`/api/v1/images/{image_id}`](#patch-apiv1imagesimage_id) | Move a photo to another view (a taken Front, Back or Close-up swaps) | yes | `product:import`: owner, operator | no |
+| 68 | DELETE | [`/api/v1/images/{image_id}`](#delete-apiv1imagesimage_id) | Delete an image (and its prepared and public copies) | yes | `product:import`: owner, operator | yes (HTTP method) |
+| 69 | POST | [`/api/v1/images/{image_id}/photo-match/keep`](#post-apiv1imagesimage_idphoto-matchkeep) | Keep a photo the photo match questioned | yes | `product:import`: owner, operator | yes (Idempotency-Key) |
+| 70 | GET | [`/api/v1/images/{image_id}/report`](#get-apiv1imagesimage_idreport) | The image compliance reports | yes | `tenant:read`: owner, admin, operator, reviewer | yes (read-only) |
+| 71 | DELETE | [`/api/v1/photo-links/{link_id}`](#delete-apiv1photo-linkslink_id) | Hide a failed or skipped spreadsheet photo link | yes | `product:import`: owner, operator | yes (HTTP method) |
+| 72 | GET | [`/api/v1/products/{product_id}/image-candidates`](#get-apiv1productsproduct_idimage-candidates) | The product's image candidates | yes | `tenant:read`: owner, admin, operator, reviewer | yes (read-only) |
+| 73 | POST | [`/api/v1/products/{product_id}/image-candidates`](#post-apiv1productsproduct_idimage-candidates) | Make an image candidate from a photo or the size chart | yes | `product:import`: owner, operator | yes (Idempotency-Key) |
+| 74 | POST | [`/api/v1/products/{product_id}/photo-links/retry`](#post-apiv1productsproduct_idphoto-linksretry) | Download again the product's spreadsheet photo links that failed | yes | `product:import`: owner, operator | yes (Idempotency-Key) |
+| 75 | GET | [`/api/v1/listings`](#get-apiv1listings) | List listings (the review queue) | yes | `tenant:read`: owner, admin, operator, reviewer | yes (read-only) |
+| 76 | POST | [`/api/v1/listings/approve`](#post-apiv1listingsapprove) | Approve or reject a batch (maker-checker enforced) | yes | `listing:approve`: owner, reviewer | yes (Idempotency-Key) |
+| 77 | POST | [`/api/v1/listings/generate`](#post-apiv1listingsgenerate) | Start AI generation | yes | `listing:generate`: owner, operator | yes (Idempotency-Key) |
+| 78 | POST | [`/api/v1/listings/generate/batch`](#post-apiv1listingsgeneratebatch) | Draft many products in one call; it keeps going after the page closes | yes | `listing:generate`: owner, operator | yes (Idempotency-Key) |
+| 79 | POST | [`/api/v1/listings/publish`](#post-apiv1listingspublish) | Publish approved listings | yes | `listing:publish`: owner, operator | yes (Idempotency-Key) |
+| 80 | POST | [`/api/v1/listings/validate`](#post-apiv1listingsvalidate) | Run schema, rules and vision checks (200 with passed=false on a rules failure) | yes | `listing:edit`: owner, operator | yes (a repeat with unchanged rules returns the stored result) |
+| 81 | GET | [`/api/v1/listings/{listing_id}`](#get-apiv1listingslisting_id) | Read one listing with its content and validation | yes | `tenant:read`: owner, admin, operator, reviewer | yes (read-only) |
+| 82 | PATCH | [`/api/v1/listings/{listing_id}/content`](#patch-apiv1listingslisting_idcontent) | Edit content (creates a new version) | yes | `listing:edit`: owner, operator | no (guarded by If-Match) |
+| 83 | POST | [`/api/v1/listings/{listing_id}/fixes/apply`](#post-apiv1listingslisting_idfixesapply) | Apply the fixes Kuinn suggested for this listing (auto-fix off), then re-check or send it again | yes | `listing:edit`: owner, operator | no |
+| 84 | GET | [`/api/v1/listings/{listing_id}/history`](#get-apiv1listingslisting_idhistory) | The listing's audit history, newest first | yes | `tenant:read`: owner, admin, operator, reviewer | yes (read-only) |
+| 85 | GET | [`/api/v1/listings/{listing_id}/issue-history`](#get-apiv1listingslisting_idissue-history) | Every marketplace issue of this listing, who handles it, and each fix Kuinn made (before, after, reason, outcome) | yes | `tenant:read`: owner, admin, operator, reviewer | yes (read-only) |
+| 86 | GET | [`/api/v1/listings/{listing_id}/preview`](#get-apiv1listingslisting_idpreview) | Preview the marketplace payload of the current version (sends nothing) | yes | `tenant:read`: owner, admin, operator, reviewer | yes (read-only) |
+| 87 | POST | [`/api/v1/listings/{listing_id}/publish/retry-fields`](#post-apiv1listingslisting_idpublishretry-fields) | Retry only the fields that failed to publish | yes | `listing:publish`: owner, operator | yes (Idempotency-Key) |
+| 88 | POST | [`/api/v1/listings/{listing_id}/refresh-status`](#post-apiv1listingslisting_idrefresh-status) | Check the marketplace status now (at most once per 5 minutes per listing) | yes | `listing:publish`: owner, operator | yes (Idempotency-Key) |
+| 89 | POST | [`/api/v1/listings/{listing_id}/regenerate`](#post-apiv1listingslisting_idregenerate) | Regenerate an existing listing | yes | `listing:regenerate`: owner, operator, reviewer | yes (Idempotency-Key) |
+| 90 | GET | [`/api/v1/listings/{listing_id}/requirements`](#get-apiv1listingslisting_idrequirements) | The marketplace's limits and rules for each field of this listing | yes | `tenant:read`: owner, admin, operator, reviewer | yes (read-only) |
+| 91 | GET | [`/api/v1/listings/{listing_id}/resolution`](#get-apiv1listingslisting_idresolution) | What Kuinn tried, changed and needs for this listing | yes | `tenant:read`: owner, admin, operator, reviewer | yes (read-only) |
+| 92 | GET | [`/api/v1/listings/{listing_id}/status`](#get-apiv1listingslisting_idstatus) | Listing status (a convenience alias; poll jobs instead) | yes | `tenant:read`: owner, admin, operator, reviewer | yes (read-only) |
+| 93 | GET | [`/api/v1/listings/{listing_id}/submissions`](#get-apiv1listingslisting_idsubmissions) | The listing's publish attempts with their per-field results, newest first | yes | `tenant:read`: owner, admin, operator, reviewer | yes (read-only) |
+| 94 | GET | [`/api/v1/listings/{listing_id}/versions`](#get-apiv1listingslisting_idversions) | The listing's versions with who made, edited and approved each, newest first | yes | `tenant:read`: owner, admin, operator, reviewer | yes (read-only) |
+| 95 | GET | [`/api/v1/jobs/{job_id}`](#get-apiv1jobsjob_id) | The job envelope, read from job_runs | yes | `tenant:read`: owner, admin, operator, reviewer | yes (read-only) |
+| 96 | POST | [`/api/v1/jobs/{job_id}/cancel`](#post-apiv1jobsjob_idcancel) | Cancel a queued job | yes | `listing:generate`: owner, operator | yes (Idempotency-Key) |
+| 97 | GET | [`/api/v1/issues`](#get-apiv1issues) | The issue inbox (open issues by default) | yes | `tenant:read`: owner, admin, operator, reviewer | yes (read-only) |
+| 98 | POST | [`/api/v1/issues/{issue_id}/dismiss`](#post-apiv1issuesissue_iddismiss) | Dismiss an open warning (errors cannot be dismissed) | yes | `listing:approve`: owner, reviewer | yes (Idempotency-Key) |
+| 99 | GET | [`/api/v1/tasks`](#get-apiv1tasks) | The human task inbox (open tasks by default) | yes | `tenant:read`: owner, admin, operator, reviewer | yes (read-only) |
+| 100 | POST | [`/api/v1/tasks/{task_id}/answer`](#post-apiv1taskstask_idanswer) | Answer a fact question | yes | `product:import`: owner, operator | yes (Idempotency-Key) |
+| 101 | POST | [`/api/v1/tasks/{task_id}/close`](#post-apiv1taskstask_idclose) | Close an account task (marketplace_error_review, permission_decision) as done or dismissed | yes | `marketplace:connect`: owner, admin | yes (Idempotency-Key) |
+| 102 | GET | [`/api/v1/marketplaces/accounts`](#get-apiv1marketplacesaccounts) | Connected accounts and their health | yes | `tenant:read`: owner, admin, operator, reviewer | yes (read-only) |
+| 103 | POST | [`/api/v1/marketplaces/accounts/{account_id}/revoke`](#post-apiv1marketplacesaccountsaccount_idrevoke) | Revoke a connection: delete the stored tokens | yes | `marketplace:connect`: owner, admin | yes (a repeat returns the account unchanged) |
+| 104 | POST | [`/api/v1/marketplaces/connect`](#post-apiv1marketplacesconnect) | Start OAuth; returns the consent URL | yes | `marketplace:connect`: owner, admin | no |
+| 105 | POST | [`/api/v1/marketplaces/connect/confirm`](#post-apiv1marketplacesconnectconfirm) | Confirm a pending connection: the account joins the caller's tenant | yes | `marketplace:connect`: owner, admin | no (the pending handle is single-use; a repeat is 409) |
+| 106 | GET | [`/api/v1/marketplaces/{marketplace}/callback`](#get-apiv1marketplacesmarketplacecallback) | OAuth return: 303 to the app with an opaque pending handle | no | none (public) | no (the OAuth state is single-use; a replay is 409) |
+| 107 | GET | [`/api/v1/rules`](#get-apiv1rules) | List rules | yes | `tenant:read`: owner, admin, operator, reviewer | yes (read-only) |
+| 108 | POST | [`/api/v1/rules/dry-run`](#post-apiv1rulesdry-run) | Run the Rules Engine on a draft listing; saves nothing | yes | `listing:edit`: owner, operator | yes (saves nothing) |
+| 109 | GET | [`/api/v1/analytics`](#get-apiv1analytics) | Operational metrics (alias of /analytics/summary) | yes | `analytics:read`: owner, admin, operator, reviewer | yes (read-only) |
+| 110 | GET | [`/api/v1/analytics/ai-spend`](#get-apiv1analyticsai-spend) | The brand's AI spend today against its caps, and per day over a range | yes | `analytics:read`: owner, admin, operator, reviewer | yes (read-only) |
+| 111 | GET | [`/api/v1/analytics/quality`](#get-apiv1analyticsquality) | First-pass, blocked and edit rates and cost per listing | yes | `analytics:read`: owner, admin, operator, reviewer | yes (read-only) |
+| 112 | GET | [`/api/v1/analytics/summary`](#get-apiv1analyticssummary) | Operational metrics for a date range | yes | `analytics:read`: owner, admin, operator, reviewer | yes (read-only) |
+| 113 | POST | [`/api/v1/signup`](#post-apiv1signup) | Sign up a brand: a pending request a platform admin approves | no | none (public) | no |
+| 114 | POST | [`/api/v1/signup/google`](#post-apiv1signupgoogle) | Sign up with the Google identity: a pending request a platform admin approves | no | none (public) | no |
+| 115 | POST | [`/api/v1/signup/status`](#post-apiv1signupstatus) | The caller's latest sign-up request (email and password) | no | none (public) | no |
+| 116 | POST | [`/api/v1/signup/status/poll`](#post-apiv1signupstatuspoll) | A sign-up request's status by its status handle (no password; read only) | no | none (public) | no |
+| 117 | POST | [`/api/v1/signup/status/reply`](#post-apiv1signupstatusreply) | Reply once to the admin's question, by the status handle (no password) | no | none (public) | no |
+| 118 | GET | [`/api/v1/admin/ai-credit`](#get-apiv1adminai-credit) | The AI credit: pause, last key check, floor and today's platform spend | yes | `platform:admin`: platform admins only (`users.is_platform_admin`), any role | yes (read-only) |
+| 119 | POST | [`/api/v1/admin/ai-credit/resume`](#post-apiv1adminai-creditresume) | Resume AI after a top-up or a key fix (repeatable) | yes | `platform:admin`: platform admins only (`users.is_platform_admin`), any role | no |
+| 120 | GET | [`/api/v1/admin/quality`](#get-apiv1adminquality) | The quality dashboard across tenants | yes | `platform:admin`: platform admins only (`users.is_platform_admin`), any role | yes (read-only) |
+| 121 | GET | [`/api/v1/admin/signup-requests`](#get-apiv1adminsignup-requests) | List sign-up requests, oldest first (platform admins) | yes | `platform:admin`: platform admins only (`users.is_platform_admin`), any role | yes (read-only) |
+| 122 | POST | [`/api/v1/admin/signup-requests/{request_id}/approve`](#post-apiv1adminsignup-requestsrequest_idapprove) | Approve a sign-up: create the trial tenant and its owner (idempotent) | yes | `platform:admin`: platform admins only (`users.is_platform_admin`), any role | no |
+| 123 | POST | [`/api/v1/admin/signup-requests/{request_id}/ask`](#post-apiv1adminsignup-requestsrequest_idask) | Ask the applicant one question; the request stays pending (idempotent) | yes | `platform:admin`: platform admins only (`users.is_platform_admin`), any role | no |
+| 124 | POST | [`/api/v1/admin/signup-requests/{request_id}/reject`](#post-apiv1adminsignup-requestsrequest_idreject) | Reject a sign-up with a reason (idempotent) | yes | `platform:admin`: platform admins only (`users.is_platform_admin`), any role | no |
+| 125 | GET | [`/api/v1/admin/tenants`](#get-apiv1admintenants) | List every tenant with its status and trial end, newest first (platform admins) | yes | `platform:admin`: platform admins only (`users.is_platform_admin`), any role | yes (read-only) |
+| 126 | POST | [`/api/v1/admin/tenants/{target_tenant_id}/activate`](#post-apiv1admintenantstarget_tenant_idactivate) | Activate a trial or suspended tenant, with a reason (idempotent) | yes | `platform:admin`: platform admins only (`users.is_platform_admin`), any role | no |
+| 127 | POST | [`/api/v1/admin/tenants/{target_tenant_id}/extend-trial`](#post-apiv1admintenantstarget_tenant_idextend-trial) | Extend a trial by 1-90 days, or reopen a trial that expired, with a reason | yes | `platform:admin`: platform admins only (`users.is_platform_admin`), any role | no |
+| 128 | GET | [`/healthz`](#get-healthz) | Liveness probe: always 200, never touches the database | no | none (public probe) | yes (read-only) |
+| 129 | GET | [`/readyz`](#get-readyz) | Readiness probe: 200 when the database answers, else 503 | no | none (public probe) | yes (read-only) |
+| 130 | GET | [`/api/v1/batches/{batch_id}`](#get-apiv1batchesbatch_id) | A batch and its jobs by state | yes | `tenant:read`: owner, admin, operator, reviewer | yes (read-only) |
+| 131 | GET | [`/api/v1/batches/{batch_id}/failed-items`](#get-apiv1batchesbatch_idfailed-items) | A bulk draft run's failed rows, each with its reason and next step | yes | `tenant:read`: owner, admin, operator, reviewer | yes (read-only) |
+| 132 | GET | [`/api/v1/batches/{batch_id}/failed-items.csv`](#get-apiv1batchesbatch_idfailed-itemscsv) | A bulk draft run's failed rows as a CSV download | yes | `tenant:read`: owner, admin, operator, reviewer | yes (read-only) |
+| 133 | POST | [`/api/v1/batches/{batch_id}/retry-failed`](#post-apiv1batchesbatch_idretry-failed) | Send a bulk draft run's failed rows again, and only those | yes | `listing:generate`: owner, operator | yes (Idempotency-Key) |
+| 134 | GET | [`/api/v1/catalog/categories`](#get-apiv1catalogcategories) | The categories you can pick, and what each marketplace is sent | yes | `tenant:read`: owner, admin, operator, reviewer | yes (read-only) |
+| 135 | POST | [`/api/v1/catalog/category-requests`](#post-apiv1catalogcategory-requests) | Save the category a seller says is missing | yes | `product:import`: owner, operator | yes (Idempotency-Key) |
+| 136 | POST | [`/api/v1/catalog/category-suggestions`](#post-apiv1catalogcategory-suggestions) | Suggest a category for a product before it is saved | yes | `product:import`: owner, operator | yes (Idempotency-Key) |
+| 137 | GET | [`/api/v1/catalog/category-suggestions/{suggestion_id}`](#get-apiv1catalogcategory-suggestionssuggestion_id) | Read a category suggestion | yes | `tenant:read`: owner, admin, operator, reviewer | yes (read-only) |
+| 138 | GET | [`/api/v1/catalog/requirements`](#get-apiv1catalogrequirements) | What each marketplace needs for a category | yes | `tenant:read`: owner, admin, operator, reviewer | yes (read-only) |
+| 139 | GET | [`/api/v1/competitors/listings/{listing_id}`](#get-apiv1competitorslistingslisting_id) | The listing's latest comparable products and where its price sits among them | yes | `tenant:read`: owner, admin, operator, reviewer | yes (read-only) |
+| 140 | POST | [`/api/v1/competitors/listings/{listing_id}/refresh`](#post-apiv1competitorslistingslisting_idrefresh) | Read the listing's comparable products and their prices from Amazon again | yes | `product:import`: owner, operator | yes (Idempotency-Key) |
+| 141 | GET | [`/api/v1/home/brands`](#get-apiv1homebrands) | Each of the caller's own brands with its counts, each counted inside that brand | yes | `tenant:read`: owner, admin, operator, reviewer | yes (read-only) |
+| 142 | GET | [`/api/v1/home/summary`](#get-apiv1homesummary) | Exact listing counts, what needs you, recent agent work and marketplace status | yes | `tenant:read`: owner, admin, operator, reviewer | yes (read-only) |
+| 143 | GET | [`/api/v1/inbox/groups`](#get-apiv1inboxgroups) | The open Inbox grouped: identical questions and issues across products | yes | `tenant:read`: owner, admin, operator, reviewer | yes (read-only) |
+| 144 | POST | [`/api/v1/inbox/groups/answer`](#post-apiv1inboxgroupsanswer) | Answer one question for many products (never overwrites a value) | yes | `product:import`: owner, operator | yes (Idempotency-Key) |
+| 145 | GET | [`/api/v1/invites`](#get-apiv1invites) | List the tenant's invites, newest first | yes | `team:manage`: owner, admin | yes (read-only) |
+| 146 | POST | [`/api/v1/invites`](#post-apiv1invites) | Invite a teammate: a copied link for 7 days (a new invite for the email replaces the old one) | yes | `team:manage`: owner, admin | no |
+| 147 | POST | [`/api/v1/invites/accept`](#post-apiv1invitesaccept) | Accept an invite with a new account (a password, or the matching Google identity) | no | none (public) | no |
+| 148 | POST | [`/api/v1/invites/join`](#post-apiv1invitesjoin) | Join the inviting brand with the signed-in account whose email matches | yes | `tenant:read`: owner, admin, operator, reviewer | no |
+| 149 | POST | [`/api/v1/invites/lookup`](#post-apiv1inviteslookup) | What an invite link is for: the brand, the role and whether the email has an account | no | none (public) | no |
+| 150 | POST | [`/api/v1/invites/{invite_id}/revoke`](#post-apiv1invitesinvite_idrevoke) | Revoke an invite (idempotent; an accepted invite is 409) | yes | `team:manage`: owner, admin | no |
+| 151 | GET | [`/api/v1/keywords/listings/{listing_id}`](#get-apiv1keywordslistingslisting_id) | The listing's latest keyword clusters, their coverage and whether they are stale | yes | `tenant:read`: owner, admin, operator, reviewer | yes (read-only) |
+| 152 | POST | [`/api/v1/keywords/listings/{listing_id}/apply`](#post-apiv1keywordslistingslisting_idapply) | Add chosen keywords to the listing's search terms (a new version that another member approves) | yes | `listing:edit`: owner, operator | yes (Idempotency-Key) |
+| 153 | POST | [`/api/v1/listing-health/catalog-imports`](#post-apiv1listing-healthcatalog-imports) | Read the account's existing Amazon listings into Listing Health | yes | `product:import`: owner, operator | yes (Idempotency-Key) |
+| 154 | GET | [`/api/v1/listing-health/fixes`](#get-apiv1listing-healthfixes) | Fixes, newest first | yes | `tenant:read`: owner, admin, operator, reviewer | yes (read-only) |
+| 155 | POST | [`/api/v1/listing-health/fixes`](#post-apiv1listing-healthfixes) | Fix many scans at once (a human approves each) | yes | `listing:regenerate`: owner, operator, reviewer | yes (Idempotency-Key) |
+| 156 | GET | [`/api/v1/listing-health/fixes/{fix_id}`](#get-apiv1listing-healthfixesfix_id) | One fix and its before, after and verify scores | yes | `tenant:read`: owner, admin, operator, reviewer | yes (read-only) |
+| 157 | GET | [`/api/v1/listing-health/fixes/{fix_id}/history`](#get-apiv1listing-healthfixesfix_idhistory) | One fix's history, oldest first | yes | `tenant:read`: owner, admin, operator, reviewer | yes (read-only) |
+| 158 | GET | [`/api/v1/listing-health/listings/{listing_id}/fix-history`](#get-apiv1listing-healthlistingslisting_idfix-history) | A listing's fix history, oldest first | yes | `tenant:read`: owner, admin, operator, reviewer | yes (read-only) |
+| 159 | POST | [`/api/v1/listing-health/listings/{listing_id}/refresh-snapshot`](#post-apiv1listing-healthlistingslisting_idrefresh-snapshot) | Staff: read a published listing again from the marketplace now | yes | `platform:admin`: platform admins only (`users.is_platform_admin`), any role | yes (Idempotency-Key) |
+| 160 | GET | [`/api/v1/listing-health/scans`](#get-apiv1listing-healthscans) | Scan history, newest first | yes | `tenant:read`: owner, admin, operator, reviewer | yes (read-only) |
+| 161 | POST | [`/api/v1/listing-health/scans`](#post-apiv1listing-healthscans) | Scan one listing or a selection | yes | `product:import`: owner, operator | yes (Idempotency-Key) |
+| 162 | GET | [`/api/v1/listing-health/scans/{scan_id}`](#get-apiv1listing-healthscansscan_id) | One scan and its health report | yes | `tenant:read`: owner, admin, operator, reviewer | yes (read-only) |
+| 163 | POST | [`/api/v1/listing-health/scans/{scan_id}/fix`](#post-apiv1listing-healthscansscan_idfix) | Fix a scan's issues (a human approves) | yes | `listing:regenerate`: owner, operator, reviewer | yes (Idempotency-Key) |
+| 164 | GET | [`/api/v1/listing-health/snapshots`](#get-apiv1listing-healthsnapshots) | Live and imported marketplace listings | yes | `tenant:read`: owner, admin, operator, reviewer | yes (read-only) |
+| 165 | POST | [`/api/v1/listing-health/snapshots/{snapshot_id}/adopt`](#post-apiv1listing-healthsnapshotssnapshot_idadopt) | Bring a marketplace listing into Kuinn | yes | `product:import`: owner, operator | yes (Idempotency-Key) |
+| 166 | GET | [`/api/v1/monitoring/alerts`](#get-apiv1monitoringalerts) | Monitoring alerts, newest first | yes | `tenant:read`: owner, admin, operator, reviewer | yes (read-only) |
+| 167 | GET | [`/api/v1/monitoring/alerts/{alert_id}`](#get-apiv1monitoringalertsalert_id) | One monitoring alert and its lifecycle | yes | `tenant:read`: owner, admin, operator, reviewer | yes (read-only) |
+| 168 | POST | [`/api/v1/monitoring/alerts/{alert_id}/acknowledge`](#post-apiv1monitoringalertsalert_idacknowledge) | Acknowledge a monitoring alert | yes | `tenant:read`: owner, admin, operator, reviewer | no |
+| 169 | GET | [`/api/v1/monitoring/listings/{listing_id}/timeline`](#get-apiv1monitoringlistingslisting_idtimeline) | A listing's change events, newest first | yes | `tenant:read`: owner, admin, operator, reviewer | yes (read-only) |
+| 170 | POST | [`/api/v1/profit/calculate`](#post-apiv1profitcalculate) | Fees, payout and profit for a price (nothing is stored) | yes | `tenant:read`: owner, admin, operator, reviewer | no |
+| 171 | GET | [`/api/v1/profit/fee-tables`](#get-apiv1profitfee-tables) | The brand's fee tables, one per marketplace and category | yes | `tenant:read`: owner, admin, operator, reviewer | yes (read-only) |
+| 172 | PATCH | [`/api/v1/profit/fee-tables/{fee_table_id}`](#patch-apiv1profitfee-tablesfee_table_id) | Replace the brand's own rules for one fee table (If-Match: its etag) | yes | `settings:manage`: owner, admin | no (guarded by If-Match) |
 
 ## Auth
 
@@ -6772,6 +6774,7 @@ The report and the rows of a CSV import, and a retry of only the failed rows.
 
 | Operation | Purpose |
 |---|---|
+| [`GET /api/v1/imports`](#get-apiv1imports) | The brand's spreadsheet imports, newest first |
 | [`POST /api/v1/imports/column-maps`](#post-apiv1importscolumn-maps) | Map a spreadsheet header row onto the import columns |
 | [`GET /api/v1/imports/column-maps/{map_id}`](#get-apiv1importscolumn-mapsmap_id) | One column map |
 | [`POST /api/v1/imports/column-maps/{map_id}/confirm`](#post-apiv1importscolumn-mapsmap_idconfirm) | Confirm a column map with your answers |
@@ -6781,6 +6784,99 @@ The report and the rows of a CSV import, and a retry of only the failed rows.
 | [`POST /api/v1/imports/{import_id}/photo-links/retry`](#post-apiv1importsimport_idphoto-linksretry) | Download again every spreadsheet photo link of the import that failed |
 | [`GET /api/v1/imports/{import_id}/rows`](#get-apiv1importsimport_idrows) | Import rows, optionally only failed ones |
 | [`POST /api/v1/imports/{import_id}/rows/retry`](#post-apiv1importsimport_idrowsretry) | Re-run the failed rows only |
+
+### GET /api/v1/imports
+
+**The brand's spreadsheet imports, newest first.**
+
+Every spreadsheet import of the brand, whoever uploaded it and from any device, newest first, each with its newest bulk draft run.
+
+| | |
+|---|---|
+| Operation id | `imports_list` |
+| Auth | Bearer access token |
+| Permission (roles that hold it) | `tenant:read`: owner, admin, operator, reviewer |
+| Idempotent | yes (read-only) |
+| Success | 200 `ImportPage` |
+
+#### Parameters
+
+| Name | In | Type | Required | Description | Constraints |
+|---|---|---|---|---|---|
+| `cursor` | query | string or null | no | Opaque `page.next_cursor` from the previous page. | min length 1; max length 512 |
+| `limit` | query | integer | no | Page size, 1..200 (default 50). | min 1; max 200; default `50` |
+
+#### Request body
+
+None.
+
+#### Example call
+
+```bash
+curl -X GET "http://localhost:8000/api/v1/imports" \
+  -H "Authorization: Bearer <ACCESS_TOKEN>"
+```
+
+#### Responses
+
+| Status | Meaning | Body | Headers | Error codes |
+|---|---|---|---|---|
+| 200 | Success. | `ImportPage` |  |  |
+| 400 | The request could not be parsed. | `ErrorEnvelope` |  | `VALIDATION_FAILED` |
+| 401 | Authentication required. | `ErrorEnvelope` |  | `UNAUTHENTICATED` |
+| 413 | Request body too large. | `ErrorEnvelope` |  | `PAYLOAD_TOO_LARGE` |
+| 422 | Request validation failed. | `ErrorEnvelope` |  | `VALIDATION_FAILED` |
+| 429 | Too many requests. | `ErrorEnvelope` | `Retry-After` | `RATE_LIMITED` |
+| default | Any other failure, in the same envelope: 405 `METHOD_NOT_ALLOWED`, 500 `INTERNAL_ERROR`. | `ErrorEnvelope` |  |  |
+
+Every error status above answers with the [error envelope](#the-error-envelope).
+
+**200 body fields** (`application/json`):
+
+| Field | Type | Required | Description | Constraints |
+|---|---|---|---|---|
+| `data` | array of ImportListItem | yes |  |  |
+| `data[].created_at` | string (date-time) | yes |  |  |
+| `data[].draft_batch_id` | string (uuid) or null | no | The newest bulk draft run of this import (`GET /batches/{batch_id}`); null when its products were never drafted together. |  |
+| `data[].failed` | integer | yes |  | min 0 |
+| `data[].filename` | string | yes |  |  |
+| `data[].finished_at` | string (date-time) or null | no |  |  |
+| `data[].import_id` | string (uuid) | yes |  |  |
+| `data[].imported` | integer | yes |  | min 0 |
+| `data[].job_id` | string (uuid) | yes | The job that owns the import now (`GET /jobs/{job_id}`). |  |
+| `data[].status` | string (enum) | yes |  | one of: `queued`, `running`, `succeeded`, `partial`, `failed`, `cancelled` |
+| `data[].total_rows` | integer or null | no |  |  |
+| `page` | PageInfo | yes |  |  |
+| `page.has_more` | boolean | yes |  |  |
+| `page.limit` | integer | yes |  | min 1; max 200 |
+| `page.next_cursor` | string or null | no |  | max length 512 |
+
+200 example:
+
+```json
+{
+  "data": [
+    {
+      "created_at": "2026-10-05T09:30:00Z",
+      "draft_batch_id": "0b1c2d3e-0000-4000-8000-000000000801",
+      "failed": 1,
+      "filename": "kurtas-december.csv",
+      "finished_at": "2026-10-05T09:31:00Z",
+      "import_id": "0b1c2d3e-0000-4000-8000-000000000401",
+      "imported": 2,
+      "job_id": "0b1c2d3e-0000-4000-8000-000000000301",
+      "status": "partial",
+      "total_rows": 3
+    }
+  ],
+  "page": {
+    "has_more": false,
+    "limit": 50
+  }
+}
+```
+
+[Back to the summary](#all-operations)
 
 ### POST /api/v1/imports/column-maps
 
@@ -7338,6 +7434,7 @@ Every error status above answers with the [error envelope](#the-error-envelope).
 
 | Field | Type | Required | Description | Constraints |
 |---|---|---|---|---|
+| `draft_batch_id` | string (uuid) or null | no | The newest bulk draft run of this import (`GET /batches/{batch_id}`), whoever started it and on whatever device; null when its products were never drafted together. |  |
 | `error` | ErrorReport or null | no | Fields: see [ErrorReport](#errorreport). |  |
 | `failed` | integer | yes |  | min 0 |
 | `import_id` | string (uuid) | yes |  |  |
@@ -7390,6 +7487,7 @@ Every error status above answers with the [error envelope](#the-error-envelope).
 
 ```json
 {
+  "draft_batch_id": "0b1c2d3e-0000-4000-8000-000000000801",
   "failed": 1,
   "import_id": "0b1c2d3e-0000-4000-8000-000000000401",
   "imported": 2,
@@ -16158,8 +16256,13 @@ Every error status above answers with the [error envelope](#the-error-envelope).
 | `comparables.price_position.min.amount` | string | yes |  | pattern `^(0\|[1-9][0-9]{0,11})(\.[0-9]{1,6})?$` |
 | `comparables.price_position.min.currency` | string | yes |  | pattern `^[A-Z]{3}$` |
 | `comparables.price_position.own` | string (enum) | yes |  | one of: `below`, `within`, `above` |
-| `comparables.pricing` | string (enum) | yes |  | one of: `ok`, `partial`, `role_missing` |
+| `comparables.pricing` | string (enum) | yes | `role_missing`: Amazon refused the price read for this account, so no prices are shown. Connecting the same Amazon account again may help: it can be done while the account is still active, and a new refresh is not held for the long wait. `partial`: some prices could not be read. | one of: `ok`, `partial`, `role_missing` |
 | `comparables.query` | array of string | no |  | max items 3 |
+| `last_refresh` | CompetitorRefreshOut or null | no | The newest refresh of this listing; null when there was none. After a `cancelled`, `failed` or `dead_letter` refresh, or one with `stopped` set, `comparables` is still the earlier set. |  |
+| `last_refresh.finished_at` | string (date-time) or null | no |  |  |
+| `last_refresh.job_id` | string (uuid) | yes |  |  |
+| `last_refresh.status` | JobState (enum) | yes |  | one of: `queued`, `running`, `succeeded`, `partial`, `failed`, `cancelled`, `dead_letter` |
+| `last_refresh.stopped` | string (enum) or null | no | Set on a `succeeded` refresh that read nothing, so `comparables` is an earlier set or null. `no_item`: the listing has no item on Amazon yet. `switch_off`: competitor reads were turned off. | one of: `no_item`, `switch_off` |
 | `listing_id` | string (uuid) | yes |  |  |
 
 200 example:
@@ -16235,6 +16338,11 @@ Every error status above answers with the [error envelope](#the-error-envelope).
       "cotton kurta"
     ]
   },
+  "last_refresh": {
+    "finished_at": "2026-12-18T09:30:00Z",
+    "job_id": "4e1a9c7b-2d3f-4a5b-8c6d-7e8f9a0b1c2d",
+    "status": "succeeded"
+  },
   "listing_id": "5b2d7c1e-3f4a-4b6c-8d9e-0a1b2c3d4e5f"
 }
 ```
@@ -16245,7 +16353,7 @@ Every error status above answers with the [error envelope](#the-error-envelope).
 
 **Read the listing's comparable products and their prices from Amazon again.**
 
-Read the listing's comparable products and their prices from Amazon again. Nothing is changed on Amazon. 202 names the job (a refresh already queued or running is returned). At most one refresh every 6 hours after a success, 15 minutes after a failure, and 3 at a time per workspace (429 with Retry-After). Poll `GET /jobs/{job_id}`.
+Read the listing's comparable products and their prices from Amazon again. Nothing is changed on Amazon. 202 names the job (a refresh already queued or running is returned). Soon after the last refresh, or with too many running in the workspace, it is 429 with Retry-After; the wait is shorter after a refresh that failed, stopped or came back incomplete. Poll `GET /jobs/{job_id}`, then read `last_refresh` on the listing's competitors.
 
 | | |
 |---|---|
@@ -20702,7 +20810,7 @@ How to act on the retry class:
 | `IDENTIFIER_MISSING` | adapter | identifier_error | user_action |  |  |
 | `IMAGE_NON_COMPLIANT` | vision | media_error | user_action |  |  |
 | `IMPORT_FAILED` | summary |  | user_action |  | `imports_column_map_confirm`, `imports_sheet_read`, `products_bulk` |
-| `INTERNAL_ERROR` | system |  | system_failure |  | 169 operations |
+| `INTERNAL_ERROR` | system |  | system_failure |  | 170 operations |
 | `INVALID_STATUS_TRANSITION` | api |  | user_action |  | 38 operations |
 | `JOB_TIMEOUT` | system |  | system_failure |  |  |
 | `JSON_INVALID` | ai |  | auto_retry |  |  |
@@ -20719,7 +20827,7 @@ How to act on the retry class:
 | `MARKETPLACE_UNAVAILABLE` | adapter | marketplace_technical | auto_retry |  | `marketplaces_callback` |
 | `MARKETPLACE_UNCONFIRMED` | adapter | marketplace_technical | auto_retry |  |  |
 | `MARKETPLACE_UNKNOWN_ERROR` | adapter | unknown | user_action |  | `marketplaces_callback` |
-| `METHOD_NOT_ALLOWED` | api |  | user_action |  | 169 operations |
+| `METHOD_NOT_ALLOWED` | api |  | user_action |  | 170 operations |
 | `MFA_ENROLLMENT_REQUIRED` | api (2.0.0, DPP-1, ADR-0021) |  | user_action |  | `auth_google_unlink`, `auth_mfa_recovery_codes`, `invites_create`, `marketplaces_accounts_revoke`, `marketplaces_connect`, `members_password_reset`, `members_patch`, `tenants_create`, `tenants_me_update` |
 | `MFA_STEP_UP_REQUIRED` | api (2.0.0, DPP-1, ADR-0021) |  | user_action |  | `auth_google_unlink`, `auth_mfa_recovery_codes`, `auth_mfa_totp_confirm`, `auth_mfa_totp_enroll`, `invites_create`, `marketplaces_accounts_revoke`, `marketplaces_connect`, `members_password_reset`, `members_patch`, `tenants_create`, `tenants_me_update` |
 | `MISSING_ATTRIBUTE` | rules | missing_data | user_action |  |  |
@@ -20728,11 +20836,11 @@ How to act on the retry class:
 | `NOT_IMPLEMENTED` | api |  | system_failure |  | 54 operations |
 | `OAUTH_STATE_INVALID` | api |  | user_action |  | `auth_google_complete`, `auth_google_link`, `invites_accept`, `marketplaces_callback`, `marketplaces_connect_confirm`, `signup_google` |
 | `PATTERN_MISMATCH` | rules | content_error | ai_correct |  |  |
-| `PAYLOAD_TOO_LARGE` | api |  | user_action |  | 169 operations |
+| `PAYLOAD_TOO_LARGE` | api |  | user_action |  | 170 operations |
 | `PERMISSION_DENIED` | api |  | user_action |  | 80 operations |
 | `PRICE_ABOVE_MRP` | facts | invalid_value | user_action |  |  |
 | `PUBLISH_FAILED` | summary |  | user_action |  |  |
-| `RATE_LIMITED` | adapter | marketplace_technical | auto_retry |  | 169 operations |
+| `RATE_LIMITED` | adapter | marketplace_technical | auto_retry |  | 170 operations |
 | `REQUIRED_FIELD_MISSING` | schema | missing_data | user_action |  |  |
 | `RETRY_EXHAUSTED` | system |  | system_failure |  |  |
 | `SCHEMA_INVALID` | schema | content_error | ai_correct |  |  |
@@ -20745,10 +20853,10 @@ How to act on the retry class:
 | `TENANT_SUSPENDED` | api (SI10) |  | user_action |  | `auth_google_complete`, `auth_login` |
 | `TIMEOUT` | api (SI10) |  | auto_retry |  |  |
 | `TOKEN_LIMIT` | api (SI10) |  | auto_retry |  |  |
-| `UNAUTHENTICATED` | api |  | user_action |  | 159 operations |
+| `UNAUTHENTICATED` | api |  | user_action |  | 160 operations |
 | `UNKNOWN_FACT_KEY` | facts | invalid_value | user_action |  | `products_create`, `products_update`, `tasks_answer` |
 | `UNSUPPORTED_CLAIM` | rules | content_error | ai_correct |  |  |
-| `VALIDATION_FAILED` | summary |  | user_action |  | 169 operations |
+| `VALIDATION_FAILED` | summary |  | user_action |  | 170 operations |
 | `VALUE_NOT_ALLOWED` | rules | invalid_value | user_action |  |  |
 | `VARIANT_MATRIX_INCOMPLETE` | facts | variation_error | user_action |  |  |
 | `VARIATION_INVALID` | adapter | variation_error | user_action | rebuild_variation | `products_size_run_create` |

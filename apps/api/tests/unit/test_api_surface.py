@@ -243,6 +243,7 @@ def test_list_envelope_shape(spec: dict[str, Any], op: Operation) -> None:
 def test_list_ops_are_the_page_models() -> None:
     assert {o.op_id for o in LIST_OPS} == {
         "products_list",
+        "imports_list",
         "imports_rows",
         "listings_list",
         "marketplaces_accounts",

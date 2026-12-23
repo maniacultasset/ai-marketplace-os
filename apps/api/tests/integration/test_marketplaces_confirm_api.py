@@ -129,6 +129,20 @@ async def test_confirm_same_seller_reconnects_same_id(
     assert (audit[6], audit[7]) == ({"status": "needs_reconnect"}, {"status": "active"})
 
 
+async def test_confirm_same_seller_renews_an_active_account(
+    mkt: MktWorld, mapi: httpx.AsyncClient
+) -> None:
+    """A brand that connected before a role was added to the app connects again while its account
+    is still active: the same account, with the new tokens."""
+    first = await connected_account(mapi, mkt, seller="A6SAME")
+    query = "SELECT token_enc FROM marketplace_accounts WHERE id = %s"
+    [before] = mkt.conn.execute(query, [first["id"]]).fetchone() or [None]
+    again = await connected_account(mapi, mkt, seller="A6SAME")
+    assert again["id"] == first["id"] and again["status"] == "active"
+    [after] = mkt.conn.execute(query, [first["id"]]).fetchone() or [None]
+    assert before and after and after != before
+
+
 @pytest.mark.endpoint("marketplaces_connect_confirm", case="validation")
 @pytest.mark.parametrize(
     "body", [{"pending": "short"}, {"pending": "A" * 42 + "="}, {}, {"pending": "A" * 43, "x": 1}]

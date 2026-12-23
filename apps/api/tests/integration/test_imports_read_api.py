@@ -1,10 +1,11 @@
-"""S13 B13 (AC 21; Q8): `GET /api/v1/imports/{import_id}` and `/rows`, as app_rw: counts that
+"""S13 B13 (AC 21; Q8): `GET /api/v1/imports`, `/imports/{import_id}` and `/rows`, as app_rw: counts that
 match the rows, the in-flight mapping, keyset pages on the row number, the status filter, no
 `raw_row`, and the case matrix."""
 
 from __future__ import annotations
 
 import uuid
+from datetime import UTC, datetime, timedelta
 from typing import Any
 
 import httpx
@@ -12,6 +13,7 @@ import pytest
 from app.services.imports import runner
 from mkos_schemas.imports import ImportReport, ImportRowResult
 
+from . import factories as f
 from .auth_support import PREFIX
 from .conftest import LOCAL_HOSTS
 from .imports_support import fixture_bytes, import_fixture, imports_db, run_job
@@ -20,6 +22,7 @@ from .jobs_support import JobWorld, as_member, bad_token
 pytestmark = pytest.mark.allow_hosts(LOCAL_HOSTS)
 __all__ = ["imports_db"]
 FIXTURE = "products_50_5_bad.csv"
+LIST = f"{PREFIX}/imports"
 
 
 def url(import_id: uuid.UUID | str, rows: bool = False) -> str:
@@ -36,6 +39,103 @@ async def done_import(jw: JobWorld, api: httpx.AsyncClient, slug: str = "acme") 
 
 def me(jw: JobWorld, role: str = "reviewer", slug: str = "acme") -> dict[str, str]:
     return as_member(jw, f"{role}@{slug}.test")
+
+
+def drafted(jw: JobWorld, import_id: uuid.UUID, slug: str = "acme", **columns: Any) -> uuid.UUID:
+    return f.batch(jw.conn, jw.tenant(slug), kind="generate", import_id=import_id, **columns)
+
+
+# ---- imports_list ----
+
+
+@pytest.mark.endpoint("imports_list", case="success")
+@pytest.mark.parametrize("role", ["owner", "operator", "reviewer", "admin"])
+async def test_imports_list_success(
+    imports_db: JobWorld, api: httpx.AsyncClient, role: str
+) -> None:
+    done = await done_import(imports_db, api)
+    waiting, job = await import_fixture(imports_db, api, fixture_bytes(FIXTURE))
+    batch = drafted(imports_db, done)
+    response = await api.get(LIST, headers=me(imports_db, role))
+    assert response.status_code == 200, response.text
+    first, second = response.json()["data"]
+    assert (first["import_id"], first["status"], first["job_id"]) == (
+        str(waiting), "queued", str(job),
+    )  # fmt: skip
+    assert (first["total_rows"], first["imported"], first["failed"]) == (None, 0, 0)
+    assert first["draft_batch_id"] is None and first["finished_at"] is None
+    assert second["import_id"] == str(done) and second["draft_batch_id"] == str(batch)
+    assert (second["total_rows"], second["imported"], second["failed"]) == (50, 45, 5)
+    assert second["filename"] and second["finished_at"] is not None
+    assert "storage_key" not in response.text
+
+
+async def test_imports_list_pages(imports_db: JobWorld, api: httpx.AsyncClient) -> None:
+    made = [str(await done_import(imports_db, api)) for _ in range(3)]
+    first = (await api.get(LIST, params={"limit": "2"}, headers=me(imports_db))).json()
+    assert [i["import_id"] for i in first["data"]] == [made[2], made[1]]
+    assert first["page"]["has_more"] is True
+    cursor = first["page"]["next_cursor"]
+    rest = (await api.get(LIST, params={"cursor": cursor}, headers=me(imports_db))).json()
+    assert [i["import_id"] for i in rest["data"]] == [made[0]]
+    assert rest["page"]["has_more"] is False and rest["page"]["next_cursor"] is None
+
+
+@pytest.mark.endpoint("imports_list", case="validation")
+@pytest.mark.parametrize("params", [{"limit": "0"}, {"limit": "201"}, {"cursor": "!!bad!!"}])
+async def test_imports_list_validation(
+    imports_db: JobWorld, api: httpx.AsyncClient, params: dict[str, str]
+) -> None:
+    response = await api.get(LIST, params=params, headers=me(imports_db))
+    assert response.status_code == 422
+
+
+@pytest.mark.endpoint("imports_list", case="missing_auth")
+async def test_imports_list_missing_auth(imports_db: JobWorld, api: httpx.AsyncClient) -> None:
+    assert (await api.get(LIST)).status_code == 401
+
+
+@pytest.mark.endpoint("imports_list", case="invalid_token", variant="expired")
+@pytest.mark.endpoint("imports_list", case="invalid_token", variant="bad_signature")
+@pytest.mark.endpoint("imports_list", case="invalid_token", variant="wrong_typ")
+@pytest.mark.parametrize("variant", ["expired", "bad_signature", "wrong_typ"])
+async def test_imports_list_invalid_token(
+    imports_db: JobWorld, api: httpx.AsyncClient, variant: str
+) -> None:
+    response = await api.get(LIST, headers=bad_token(imports_db, variant))
+    assert response.status_code == 401
+
+
+@pytest.mark.endpoint("imports_list", case="wrong_tenant")
+async def test_imports_list_holds_the_callers_imports_only(
+    imports_db: JobWorld, api: httpx.AsyncClient
+) -> None:
+    theirs = await import_fixture(
+        imports_db, api, fixture_bytes(FIXTURE), email="operator@bharat.test"
+    )
+    mine = await import_fixture(imports_db, api, fixture_bytes(FIXTURE))
+    response = await api.get(LIST, headers=me(imports_db))
+    assert [i["import_id"] for i in response.json()["data"]] == [str(mine[0])]
+    assert str(theirs[0]) not in response.text
+
+
+async def test_the_report_names_the_newest_draft_run(
+    imports_db: JobWorld, api: httpx.AsyncClient
+) -> None:
+    """Any member finds the run from the import, on any device. Another kind of batch, an older
+    run and another brand's batch that names the same import id are never it."""
+    import_id = await done_import(imports_db, api)
+    before = (await api.get(url(import_id), headers=me(imports_db))).json()
+    assert before["draft_batch_id"] is None
+    now = datetime.now(UTC)
+    drafted(imports_db, import_id, created_at=now - timedelta(hours=2))
+    newest = drafted(imports_db, import_id, created_at=now - timedelta(hours=1))
+    drafted(imports_db, import_id, "bharat", created_at=now)
+    f.batch(imports_db.conn, imports_db.tenant("acme"), created_at=now)
+    after = (await api.get(url(import_id), headers=me(imports_db))).json()
+    assert after["draft_batch_id"] == str(newest)
+    listed = (await api.get(LIST, headers=me(imports_db))).json()
+    assert [i["draft_batch_id"] for i in listed["data"]] == [str(newest)]
 
 
 # ---- imports_get ----

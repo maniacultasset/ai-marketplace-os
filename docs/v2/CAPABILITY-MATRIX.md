@@ -22,7 +22,8 @@ marketplace_capabilities.json` (contract type `MarketplaceCapabilities`,
   (`CapabilityMatrix.usable`, `apps/api/app/adapters/capabilities.py`). A missing row reads as
   `unsupported` (fail closed).
 - **What it gates**: V2 Listing Health only. A check whose capability is not usable is sent as
-  `no_data` with the reason "Not measured: ..." (C01, C02, C04, C05, K06 below). It never gates a
+  `no_data` with the reason "Not measured: ..." (C01, C02, C04, C05, K06 below). A usable cell is
+  not yet a measured check: C04 is `no_data` on every marketplace (see "C04" below). It never gates a
   V1 path (publish, create, update, status sync), and no cell decides whether Kuinn may publish.
 - **Changing a cell**: edit the JSON in a PR; the next `capabilities load` inserts the changed cell
   as its next version and promotes it (audited, no deploy needed for the data itself). Unchanged
@@ -40,7 +41,7 @@ marketplace_capabilities.json` (contract type `MarketplaceCapabilities`,
 | `validate_dry_run` | Validate a listing without publishing (Amazon validation preview). Fix check 2. | - |
 | `schema_source` | A product schema to check against (Amazon PTDs). Feeds C05. | C05 |
 | `search_terms_field` | A backend search terms field. Feeds K06. | K06 |
-| `catalog_search` | Search the catalog; carries the restrictions precheck. Feeds C04. | C04 |
+| `catalog_search` | Search the catalog (the competitor reads). C04 needs a restrictions read, which no scan makes. | C04 (not measured yet) |
 | `reports` | Bulk listing reports (catalog import, Week 2). | - |
 
 ## The matrix (access / status)
@@ -66,7 +67,7 @@ marketplace_capabilities.json` (contract type `MarketplaceCapabilities`,
   roles and rates of the competitor reads in `restrictions`, and the included data in `fields`
   (W3CA-06; public SP-API URLs, quotes and the date checked in `docs/v2/STAGED-MARKETPLACES.md`
   section 5, "Amazon competitor reads"; roles held in `docs/v2/SP-API-ROLES.md`). So an Amazon
-  snapshot scan measures C01, C02, C04, C05 and K06.
+  snapshot scan measures C01, C02, C05 and K06, and not C04.
 - **Flipkart**: the V1 adapter exists behind a flag, but there are no seller API credentials yet,
   so 7 capabilities are `role_pending / unsupported` and 2 are `no / unsupported`
   (`validate_dry_run`: Flipkart has no dry run, so a Flipkart fix is "not marketplace-validated";
@@ -77,6 +78,15 @@ marketplace_capabilities.json` (contract type `MarketplaceCapabilities`,
   all 27 cells are `no / unsupported`. No adapter, account or listing takes them yet. Each cell's
   `restrictions` says no official public API reference was found (checked 2026-12-14) and that
   Kuinn holds no API access (evidence in `docs/v2/STAGED-MARKETPLACES.md` section 5).
+
+## C04 (category and brand approval)
+
+Not measured on any marketplace. No health scan makes a restrictions read, so a scan of a live
+listing sends C04 as `no_data` with "Kuinn does not check category and brand approval yet", and a
+draft as `not_applicable`. (Amazon `getListingsRestrictions` is called only inside the dry run of a
+draft, behind `AMAZON_CATALOG_PRECHECK_ENABLED`, off by default, and its answer never reaches a scan.)
+A `BUYABLE` status is not used as a pass: C01 already scores that status, and it does not say that
+an approval was checked.
 
 ## Competitor reads (Week 3)
 

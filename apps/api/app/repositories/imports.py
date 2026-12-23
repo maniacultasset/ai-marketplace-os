@@ -17,9 +17,10 @@ import builtins
 import uuid
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
+from datetime import datetime
 from typing import Any, Final
 
-from sqlalchemy import func, or_, select, text, update
+from sqlalchemy import func, literal, or_, select, text, tuple_, update
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.orm import defer, undefer
 
@@ -91,6 +92,23 @@ class ImportRepository(TenantScopedRepository[Import]):
 
     async def get(self, import_id: uuid.UUID) -> Import | None:
         return await self.get_by_id(import_id)
+
+    async def page(
+        self, *, limit: int, after: tuple[datetime, uuid.UUID] | None
+    ) -> tuple[builtins.list[Import], bool]:
+        """The tenant's imports, every status, newest first (keyset on `(created_at, id)`)."""
+        if isinstance(limit, bool) or not 1 <= limit <= ROWS_PAGE_MAX:
+            raise ValueError(f"limit must be in 1..{ROWS_PAGE_MAX}")
+        stmt = self._select()
+        if after is not None:
+            created_at, row_id = after
+            bound = tuple_(
+                literal(created_at, Import.created_at.type), literal(row_id, Import.id.type)
+            )
+            stmt = stmt.where(tuple_(Import.created_at, Import.id) < bound)
+        stmt = stmt.order_by(Import.created_at.desc(), Import.id.desc()).limit(limit + 1)
+        rows = builtins.list((await self.db.execute(stmt)).scalars())
+        return rows[:limit], len(rows) > limit
 
     async def get_for_job(self, import_id: uuid.UUID, job_id: uuid.UUID) -> Import | None:
         """The import while `job_id` still owns it (the fence of every job-side write)."""

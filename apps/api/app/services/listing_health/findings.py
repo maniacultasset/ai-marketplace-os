@@ -32,8 +32,9 @@ the rules engine's pure helpers and the neutral `app.adapters.snapshots` (`.impo
   raw issues; a row without them, written before 0046, scores from the raw severities alone),
   C05 from the PTD schema items, A01/A03/A08/C03 from the rules
   view of the stored content (`no_data` when the content cannot be checked, never a pass), C04
-  `no_data`. An imported listing has no product facts, so its `UNSUPPORTED_CLAIM` items are
-  dropped. A check the marketplace's capability matrix cannot measure (Week 1 item 6, DOC:335:
+  `no_data` on every marketplace: no scan makes a restrictions read, and a `BUYABLE` status is not
+  taken as proof of approval (C01 already scores it). An imported listing has no product facts,
+  so its `UNSUPPORTED_CLAIM` items are dropped. A check the marketplace's capability matrix cannot measure (Week 1 item 6, DOC:335:
   C01 without `read_listing`, C02 without `read_issues`, C04 without `catalog_search`, C05
   without `schema_source`) is `no_data` with the matrix's reason. Every snapshot finding is
   evidence observed on the marketplace at the row's `fetched_at`.
@@ -85,7 +86,7 @@ RULES_CHECK: Final = "C03"
 SCHEMA_CHECK: Final = "C05"
 STATUS_CHECK: Final = "C01"
 ISSUES_CHECK: Final = "C02"
-MARKET_DATA_CHECK: Final = "C04"
+APPROVAL_CHECK: Final = "C04"
 CONTENT_CHECKS: Final = frozenset({"A01", "A03", "A08", RULES_CHECK})
 FACT_ROOTS: Final = ("attributes.", "facts.")
 BUYABLE: Final = "BUYABLE"
@@ -95,6 +96,7 @@ PASS_SCORE: Final = 100
 NO_SCHEMA_STORED: Final = "No product type schema is stored"
 MARKET_NOT_RUN: Final = "The marketplace check could not run"
 CATEGORY_NOT_CHECKED: Final = "Kuinn does not check this category against the marketplace yet"
+APPROVAL_NOT_CHECKED: Final = "Kuinn does not check category and brand approval yet"
 
 # D14 exactly: the A-checks the backend owns, by error code
 FINDING_MAP: Final[Mapping[ErrorCode, str]] = MappingProxyType(
@@ -435,8 +437,8 @@ def snapshot_findings(
         findings.append(_unmeasured(check_id, "no_data", "The stored content could not be checked"))
     if SCHEMA_CHECK in wanted and SCHEMA_CHECK not in scored:
         findings.append(_unmeasured(SCHEMA_CHECK, "no_data", "No product type schema is stored"))
-    if MARKET_DATA_CHECK in wanted:
-        findings.append(_unmeasured(MARKET_DATA_CHECK, "no_data", "No market data is stored"))
+    if APPROVAL_CHECK in wanted:
+        findings.append(_unmeasured(APPROVAL_CHECK, "no_data", APPROVAL_NOT_CHECKED))
     for check_id in sorted(gated):
         findings.append(_unmeasured(check_id, "no_data", unsupported[check_id]))
     findings.sort(key=lambda f: f.check_id)

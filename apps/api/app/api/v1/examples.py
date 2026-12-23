@@ -1383,6 +1383,22 @@ SUCCESS_EXAMPLES: Final[Mapping[str, Any]] = MappingProxyType(
             "status": "queued",
             "poll_url": f"/api/v1/imports/{IMPORT}",
         },
+        "imports_list": _page(
+            [
+                {
+                    "import_id": IMPORT,
+                    "job_id": JOB,
+                    "filename": "kurtas-december.csv",
+                    "status": "partial",
+                    "total_rows": 3,
+                    "imported": 2,
+                    "failed": 1,
+                    "draft_batch_id": BATCH,
+                    "created_at": T0,
+                    "finished_at": T1,
+                }
+            ]
+        ),
         "imports_get": {
             "schema_version": "2.0.0",
             "import_id": IMPORT,
@@ -1392,6 +1408,7 @@ SUCCESS_EXAMPLES: Final[Mapping[str, Any]] = MappingProxyType(
             "rows": [],
             "error": None,
             "photos": {"total": 2, "waiting": 0, "saved": 1, "failed": 1},
+            "draft_batch_id": BATCH,
         },
         "imports_rows": _page(
             [
@@ -2490,6 +2507,12 @@ SUCCESS_EXAMPLES: Final[Mapping[str, Any]] = MappingProxyType(
                 "cannot_measure": ["reviews", "ratings"],
             },
             "cannot_measure": [],
+            "last_refresh": {
+                "job_id": "4e1a9c7b-2d3f-4a5b-8c6d-7e8f9a0b1c2d",
+                "status": "succeeded",
+                "stopped": None,
+                "finished_at": "2026-12-18T09:30:00Z",
+            },
         },
         "competitors_listing_refresh": _JOB_ACCEPTED,
         # W4-P1 (v2-6 profit, provisional): no fee table entered, so every fee reads unknown

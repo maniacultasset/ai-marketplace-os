@@ -21,7 +21,7 @@
 # Needs a stack with COMPETITORS_ENABLED=pilot and LISTING_HEALTH_ENABLED=pilot with acme only in
 # V2_PILOT_TENANT_IDS (FRESH_ENV_FILE sets them for the API and the worker), the Amazon
 # `catalog_search` and `read_offer` capabilities usable (`capabilities load`, which the prod migrate
-# job runs and a fresh stack does not), and the stub pipeline. With Listing
+# job runs and a fresh stack does not), and the stub pipeline: `make v2-competitors` sets up all of it. With Listing
 # Health off for acme it prints a SKIP and exits 0; with competitors on for bharat too, the 501
 # leg is skipped.
 #

@@ -62,9 +62,10 @@ async def competitors_listing_refresh(
     response: Response,
 ) -> JobAccepted:
     """Read the listing's comparable products and their prices from Amazon again. Nothing is
-    changed on Amazon. 202 names the job (a refresh already queued or running is returned). At
-    most one refresh every 6 hours after a success, 15 minutes after a failure, and 3 at a time
-    per workspace (429 with Retry-After). Poll `GET /jobs/{job_id}`."""
+    changed on Amazon. 202 names the job (a refresh already queued or running is returned). Soon
+    after the last refresh, or with too many running in the workspace, it is 429 with Retry-After;
+    the wait is shorter after a refresh that failed, stopped or came back incomplete. Poll
+    `GET /jobs/{job_id}`, then read `last_refresh` on the listing's competitors."""
     _gate(principal, "competitors_listing_refresh")
     payload = json.dumps({"listing_id": str(listing_id)}, sort_keys=True).encode()
     status, out = await competitors.request_refresh(

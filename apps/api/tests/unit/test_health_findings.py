@@ -390,6 +390,14 @@ def test_no_ptd_is_c05_no_data_and_c04_no_data() -> None:
     assert got["C04"].result == "no_data"
 
 
+def test_c04_says_approval_is_not_checked_even_when_buyable() -> None:
+    got = snap(signals=signals(statuses=("BUYABLE",)))["C04"]
+    assert got.result == "no_data" and got.score is None
+    assert [e.text for e in got.evidence] == [
+        "Kuinn does not check category and brand approval yet"
+    ]
+
+
 def test_imported_drops_unsupported_claims() -> None:
     claim = item(ErrorCode.UNSUPPORTED_CLAIM, "content.title", rule_id=uuid.uuid4())
     assert snap(rules_view=report(claim), imported=True)["C03"].status == "pass"

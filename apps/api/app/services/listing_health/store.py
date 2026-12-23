@@ -248,11 +248,20 @@ async def store_report(
     await uow.health_check_results.add_many(_results(target.scan_id, report))
     await uow.health_issues.add_many(_issues(target.scan_id, report, links))
     await store_keyword_set(
-        uow, target.scan_id, keywords, report.keywords, engine_version=report.engine_version
+        uow,
+        target.scan_id,
+        keywords,
+        report.keywords,
+        engine_version=report.engine_version,
+        rated=_rated(report),
     )
     if on_stored is not None:
         await on_stored(uow, target.scan_id)
     return True
+
+
+def _rated(report: HealthReport) -> bool:
+    return report.overall != "insufficient_data"
 
 
 def _pack_version(value: object) -> int | None:
@@ -289,5 +298,5 @@ async def copy_reused(
         on_stored=on_stored,
     )
     if stored:
-        await copy_keyword_set(uow, target.scan_id, keywords, source.id)
+        await copy_keyword_set(uow, target.scan_id, keywords, source.id, rated=_rated(report))
     return stored
