@@ -19,16 +19,10 @@ Rules for every step below:
 the backend, then the web that renders the new values, then the pipeline merge, then the backend
 `PIPELINE_REF` bump (S3). The web merges only after its backend release is live in prod.
 
-**Exception, the V2 gaps release: the web goes first, or together with the backend.** Two backend
-changes make a line in an older web build untrue, and both web changes are safe on the older backend:
-
-- A fix Kuinn stopped itself now has a `feedback` event (`superseded` or `job_failed`). An older web
-  reads every `feedback` event as "A reviewer rejected this fix.". The web that reads `reason_code`
-  first ("say why a scan failed, why a fix stopped ...") must be live.
-- The catalog import opens a review for a marketplace code on a listing that is not in Kuinn
-  (`target_path` `account.error_review.<code>`). The web's pane for that task kind tells the seller to
-  generate the listing again, which is not possible there. The web that shows only the task's own
-  question and reason, with Close, must be live. Without it, leave that backend change out.
+**Exception, the V2 gaps release: the web goes first, or together with the backend.** A fix Kuinn
+stopped itself now has a `feedback` event (`superseded` or `job_failed`). An older web reads every
+`feedback` event as "A reviewer rejected this fix.". The web that reads `reason_code` first ("say why
+a scan failed, why a fix stopped ...") must be live, and it is safe on the older backend.
 
 **Trains.** Week work is built on local week branches. A release is never a push of a week
 branch: it is a train branch cut from `main` with fresh commits, merged as one PR per repo, then
