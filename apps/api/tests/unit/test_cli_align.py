@@ -1,4 +1,5 @@
-"""W3C-30: `templates align` over fixtures and a faked reader (no database)."""
+"""W3C-30: `templates align`, and `templates check --version`, over fixtures and a faked reader (no
+database)."""
 
 from __future__ import annotations
 
@@ -179,4 +180,41 @@ def test_a_version_stored_twice_needs_the_digest(
 def test_flag_pairs_refused(extra: list[str]) -> None:
     with pytest.raises(SystemExit) as caught:
         main([*ALIGN, "SHIRT", *extra])
+    assert caught.value.code == 2
+
+
+# ---- `templates check --version`: names, values and browse nodes before the promote ----
+
+CHECK = ["templates", "check", "--product-type", "SHIRT"]
+
+
+def test_check_reads_a_staged_version(store: Store, capsys: pytest.CaptureFixture[str]) -> None:
+    clean = json.loads(ptd_fixture("SHIRT.schema.json"))
+    node = {"items": {"properties": {"value": {"enum": ["123"], "enumNames": ["Shirts"]}}}}
+    properties = {**clean["properties"], "recommended_browse_nodes": node}
+    good = store.add("SHIRT.schema.json", "V1", current=False, properties=properties)
+    assert main(CHECK) == 3  # nothing current
+    capsys.readouterr()
+    assert main([*CHECK, "--version", "V1", "--list-browse-nodes"]) == 0
+    out = capsys.readouterr().out
+    assert f"tshirts -> SHIRT: definition version V1 digest {good[:12]}, 0 drift(s)" in out
+    assert "  browse node 123 Shirts" in out.splitlines()
+
+    del properties["color"]
+    drift = store.add("SHIRT.schema.json", "V1", current=False, properties=properties)
+    assert main([*CHECK, "--version", "V1"]) == 4
+    assert "add --digest" in capsys.readouterr().err
+    assert main([*CHECK, "--version", "V1", "--digest", drift[:12]]) == 1
+    assert "  unknown_attribute color" in capsys.readouterr().out
+    assert main([*CHECK, "--version", "V2"]) == 3
+    assert "no such stored version of SHIRT" in capsys.readouterr().err
+    assert [current for _, current, _ in store.rows] == [False, False]
+
+
+@pytest.mark.parametrize(
+    "argv", [["--version", "V1"], ["--product-type", "SHIRT", "--digest", "abcd"]]
+)
+def test_check_flag_pairs_refused(argv: list[str]) -> None:
+    with pytest.raises(SystemExit) as caught:
+        main(["templates", "check", *argv])
     assert caught.value.code == 2

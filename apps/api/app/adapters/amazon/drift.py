@@ -24,8 +24,8 @@ checked against that attribute's enum. All of them stay believed until the real 
 definitions are stored and this diff runs on them (SI8 DL-A).
 
 W3C-29: `align` classes every name a definition requires, conditional ones included, by where one
-template's listing gets it from; `diff` reads the top-level `required` only and calls an optional
-field fed.
+template's listing gets it from; `diff` reads the top-level `required` only and calls a name fed
+even when a listing can leave it blank.
 """
 
 from __future__ import annotations
@@ -38,6 +38,7 @@ from typing import Any, Final, Literal
 from mkos_schemas.jobs import CategoryTemplate
 
 from app.adapters.amazon import constants as c
+from app.adapters.amazon import sizing
 
 DriftKind = Literal["unknown_attribute", "unknown_value", "unfed_required", "shape"]
 
@@ -84,6 +85,34 @@ def sellable_names() -> tuple[str, ...]:
     )
 
 
+def sizing_names() -> tuple[str, ...]:
+    """The size and measurement names `sizing` sends from the seller's facts, each only where the
+    stored definition declares it. Their absence is not drift."""
+    return (
+        sizing.APPAREL_SIZE,
+        sizing.ITEM_DIMENSIONS,
+        sizing.ITEM_WEIGHT,
+        *sizing.CHART_ATTRIBUTES.values(),
+    )
+
+
+def blankable_names() -> tuple[str, ...]:
+    """The names sent only when the listing has something for them, with no error of our own when
+    it has not: keywords, extra photos, a family's attributes, the package (a warning only), the
+    sizing names, and the barcode or its exemption (one of the two, so either can be missing).
+    Bullets are not here: a listing always has at least one."""
+    return (
+        c.KEYWORD_ATTRIBUTE,
+        *c.OTHER_IMAGES,
+        *c.VARIATION_ATTRIBUTES,
+        c.PACKAGE_DIMENSIONS,
+        c.PACKAGE_WEIGHT,
+        c.EXTERNAL_ID_ATTRIBUTE,
+        c.EXEMPTION_ATTRIBUTE,
+        *sizing_names(),
+    )
+
+
 def _item_properties(spec: Any) -> Mapping[str, Any] | None:
     items = spec.get("items") if isinstance(spec, dict) else None
     props = items.get("properties") if isinstance(items, dict) else None
@@ -103,7 +132,7 @@ def diff(
     raw = schema.get("properties")
     properties: Mapping[str, Any] = raw if isinstance(raw, dict) else {}
     found: set[Drift] = set()
-    fed: set[str] = set(believed_names()) | set(sellable_names())
+    fed: set[str] = {*believed_names(), *sellable_names(), *sizing_names()}
     for name in believed_names():
         if name not in properties:
             found.add(Drift("unknown_attribute", name, f"not declared by {product_type}"))
@@ -295,8 +324,8 @@ def render_checks(checks: Sequence[TemplateCheck], *, list_nodes: bool = False) 
 
 AlignClass = Literal["seller_field", "derived", "seller_fixable", "seller_optional", "unfed"]
 ALIGN_DRIFT: Final[frozenset[AlignClass]] = frozenset({"seller_optional", "unfed"})
-"""The classes a listing can go out without: a template fix is needed before the definition is
-made current."""
+"""The classes a listing can go out without today: once the definition is current, a listing that
+leaves the name blank is blocked."""
 
 
 @dataclass(frozen=True, order=True)
@@ -335,18 +364,23 @@ def required_names(schema: Mapping[str, Any]) -> dict[str, bool]:
 
 
 def _align_class(name: str, template: CategoryTemplate, product_type: str) -> AlignClass:
-    keys = {
-        key
+    mapped = {
+        key: spec.marketplace_field
         for key, spec in template.specs.items()
-        if spec.marketplace_field == name
+        if spec.marketplace_field
         and spec.requirement != "unsupported"
         and key not in template.unsupported_attributes
     }
+    keys = {key for key, field in mapped.items() if field == name}
     if any(
         key in template.required_attributes or template.specs[key].requirement == "required"
         for key in keys
     ):
         return "seller_field"
+    if name in blankable_names():
+        return "seller_optional"
+    if name == c.MANUFACTURER_CONTACT and "manufacturer" not in mapped:
+        return "unfed"  # sent only along with the template's manufacturer field
     node = (template.external_category_id or "").strip()
     if name in believed_names() or (
         name == c.BROWSE_NODE_ATTRIBUTE and re.fullmatch(c.BROWSE_NODE_PATTERN, node)
@@ -368,10 +402,12 @@ def align(
     product type can differ). Value-free. Pure.
 
     - `seller_field`: a field the template requires;
-    - `derived`: sent whatever the template (`believed_names`), or the template's browse node;
+    - `derived`: on every listing whatever the template (title, bullets, description, main photo,
+      brand, model and part number), or the template's browse node;
     - `seller_fixable`: a seller fact the check asks for before anything is sent (the offer, the
-      package, the audience of an apparel type, a spec of a `REQUIRED_FACTS` key);
-    - `seller_optional`: only an optional or conditional field feeds it, so it can be blank;
+      manufacturer contact, the audience of an apparel type, a spec of a `REQUIRED_FACTS` key);
+    - `seller_optional`: sent only when the listing has it, so it can be blank (an optional or
+      conditional field, or one of `blankable_names`);
     - `unfed`: nothing here sends it."""
     return [
         Alignment(

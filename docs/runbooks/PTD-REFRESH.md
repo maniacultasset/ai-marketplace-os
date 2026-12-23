@@ -34,8 +34,9 @@ current definition; an update publish is not blocked by it.
    `AMAZON_PLATFORM_REFRESH_TOKEN` with the `read -s` command `templates` prints. Never paste it
    in a chat or a file.
 2. `scripts/deploy/gcp/deploy.sh prod templates refresh --product-type KURTA --staff-email <you>
-   --reason "<why>"`, then `templates promote-definition ...` as in step 3 above. The job
-   `aimos-ptd` is the only place the platform token is mounted.
+   --reason "<why>" --stage`, then steps 2 to 6 of "First load of a product type". Without
+   `--stage` a first version takes effect at once. The job `aimos-ptd` is the only place the
+   platform token is mounted.
 
 ## Through the owner's seller connection (ADR-0033)
 
@@ -82,8 +83,8 @@ A current definition takes effect at once, for every brand:
 - PANTS, SHORTS and SKIRT (`send: cleared`): check and publish to Amazon open. No registry change
   is needed after that, and none stands in between.
 
-So store it staged, align it, fix the templates, and only then promote it. None of these steps
-publishes anything.
+So store it staged, align and check it, fix the templates, and only then promote it. None of these
+steps publishes anything.
 
 Open before the first run:
 
@@ -106,15 +107,17 @@ Run every command in your own terminal, from the repo root.
    values. If it prints `stored_current`, `--stage` was left out and the definition is already in
    effect. Until a type is promoted, keep `--stage` on every refresh of it: without it, a changed
    definition goes in current.
-2. **Align** that version:
+2. **Align and check** that version. `align` looks at the names the definition requires, `check` at
+   the names and allowed values we send and at the browse nodes the definition lists:
 
    ```
    scripts/deploy/gcp/deploy.sh prod templates align --product-type SHIRT --version <v> --digest <prefix>
+   scripts/deploy/gcp/deploy.sh prod templates check --product-type SHIRT --version <v> --digest <prefix> --list-browse-nodes
    ```
 
-   Without `--version` it reads the current definition, and a staged first version is not current
+   Without `--version` both read the current definition, and a staged first version is not current
    (exit 3). The templates compared are the ones in the image: `HEAD`'s, or `--sha`'s. The job log
-   has one line per category template, with its drift under it:
+   of `align` has one line per category template, with its drift under it:
 
    ```
    jeans -> PANTS: 4 required, 2 drift(s)
@@ -125,28 +128,30 @@ Run every command in your own terminal, from the repo root.
    | class | meaning | drift |
    |---|---|---|
    | `seller_field` | a field the template requires | no |
-   | `derived` | sent whatever the template, or its browse node | no |
-   | `seller_fixable` | a seller fact the check asks for before anything is sent | no |
-   | `seller_optional` | only an optional or conditional field feeds it, so it can be blank | yes |
+   | `derived` | on every listing whatever the template (title, bullets, description, main photo, brand, model and part number), or the template's browse node | no |
+   | `seller_fixable` | a seller fact the check asks for before anything is sent (price, manufacturer, country, gender for apparel) | no |
+   | `seller_optional` | sent only when the listing has it, so it can be blank: an optional or conditional field, the package size and weight, the sizes and measurements, keywords, extra photos, the variation names, and the barcode or its exemption (one of the two is sent) | yes |
    | `unfed` | nothing here sends it | yes |
 
    Only drift is listed. A name marked `(only under a condition)` is required by one branch of the
-   definition: read the condition first, as it may never apply to our listings. `align` looks at
-   required names only, so also run the promoted type through `templates check` (step 4) for names
-   and allowed values.
+   definition: read the condition first, as it may never apply to our listings. The drift lines of
+   `check` name an attribute the definition does not declare or a value it does not allow.
 
    | exit | meaning |
    |---|---|
-   | 0 | every required name is fed |
+   | 0 | no drift |
    | 1 | drift |
-   | 3 | could not compare: nothing stored, no template of the type, no required name, a failure |
+   | 3 | could not compare: nothing stored, no template of the type, no required name (`align`), a failure |
    | 4 | the version is stored with more than one digest: add `--digest` |
 
    Any exit but 0 ends the job as failed and `deploy.sh` prints `job aimos-ptd-read failed`. That is
    expected on drift: read the job log with the command it prints.
-3. **Fix** each drift that applies, in a new template version (feed the name, or make the optional
-   field required), and release it. Align again with the released image until what is left is
-   understood.
+3. **Fix** each drift that applies and release it. `unfed`, and a template field that is optional:
+   a new template version (feed the name, or make the field required). Any other `seller_optional`
+   name is already sent when the seller gives it, so do not add a template field: decide whether
+   every listing of the type must have it, and if so ask for it before the promote. A name or
+   value from `check`: correct the template, or the name in `app/adapters/amazon/constants.py`.
+   Align and check again with the released image until what is left is understood.
 4. **Promote**, only after step 3 is live. For PANTS, SHORTS and SKIRT this opens Amazon for every
    brand (recorded in `category_support.py`: no bottomwear publish guard), so it waits for the
    owner's go:
@@ -155,8 +160,8 @@ Run every command in your own terminal, from the repo root.
    scripts/deploy/gcp/deploy.sh prod templates promote-definition --product-type SHIRT --version <v> --digest <prefix> --staff-email <platform admin> --reason "aligned"
    ```
 
-   Then run `scripts/deploy/gcp/deploy.sh prod templates check --product-type SHIRT`: it checks
-   names and allowed values against the version now in effect. `amazon-check` (read-only) should
+   Then run `scripts/deploy/gcp/deploy.sh prod templates check --product-type SHIRT`: it should give
+   the result of step 2 for the version now in effect. `amazon-check` (read-only) should
    show the type as `in sync with the stored definition`.
 5. **Dry run** one `KTEST-` listing of the type with `amazon-preview`, run by the owner as
    `AMAZON-PREVIEW-ONEOFF.md` says. It saves nothing on Amazon. Use test SKUs only, never a real
@@ -176,15 +181,17 @@ mount, wait 1-2 minutes for the new access to take effect and run it again.
 - DW2-S: `scripts/smoke/amazon_ptd_sandbox.sh` (manual, never CI) fetches KURTA from the sandbox
   as a dry run, diffs it and scans the output for secrets. Afterwards narrow
   `AMAZON_PTD_LINK_HOSTS` from `.amazonaws.com` to the exact schema host it used.
-- DW2-P (trigger: SP-API production app approval): run steps 1-3 in production for KURTA, SHIRT
-  and LAMP, then correct the believed names in `app/adapters/amazon/constants.py` and the seed
-  templates through a new template version, and confirm the shape of `item_dimensions`.
+- DW2-P (trigger: SP-API production app approval): follow "First load of a product type" in
+  production for KURTA, SHIRT and LAMP. Its step 3 corrects the believed names in
+  `app/adapters/amazon/constants.py` and the seed templates (through a new template version)
+  before the promote; confirm the shape of `item_dimensions` there too.
 
 ## Check every category template (client feedback item 5)
 
-`python -m app.cli templates check [--product-type T] [--list-browse-nodes]` (read-only, on
-`DATABASE_URL`) checks each Amazon category template against the stored current definition of
-its own product type, and prints one line per template:
+`python -m app.cli templates check [--product-type T [--version V [--digest PREFIX]]]
+[--list-browse-nodes]` (read-only, on `DATABASE_URL`) checks each Amazon category template against
+the stored current definition of its own product type (or the stored version `V`, current or not),
+and prints one line per template:
 
 ```
 ethnic_wear_kurta_sets -> KURTA: definition <version>, 0 drift(s); browse node not set
@@ -194,9 +201,11 @@ templates check: 3 template(s), 1 checked, 2 without a stored definition, 0 drif
 ```
 
 Exit 0: all checked, no drift. Exit 1: drift (the drift lines are indented under the template).
-Exit 3: a template was not checked because no definition is stored (run `templates refresh` for
-that product type first), or the check could not run. Without a stored definition a preview or
-publish is not checked against Amazon's schema either (AC10, the `ptd.missing` log line).
+Exit 3: a template was not checked because no definition is stored (follow "First load of a product
+type"; a plain `templates refresh` would put it in effect at once), or the check could not run.
+Exit 4: `V` is stored with more than one digest, add `--digest`. Without a stored
+definition a preview or publish is not checked against Amazon's schema either (AC10, the
+`ptd.missing` log line).
 
 ## Browse nodes
 
@@ -216,9 +225,9 @@ stored yet. Every seeded template keeps NULL, and none is guessed:
 | `tshirts` | `SHIRT` | needed |
 | `home_decor_lamps` | `LAMP` | needed |
 
-To fill them: store the real definitions (`templates refresh`, then `promote-definition`), run
-`templates check --list-browse-nodes` to see the nodes each definition lists (or read them in
-Seller Central's browse tree guide for amazon.in), then set `external_category_id` in
+To fill them: store the real definitions staged ("First load of a product type"), run
+`templates check --product-type T --version V --list-browse-nodes` to see the nodes each lists (or
+read them in Seller Central's browse tree guide for amazon.in), then set `external_category_id` in
 `app/db/seed_templates.py` as a new template version, regenerate
 `app/db/seed_data/platform_templates.json`, and load it (`templates load`). `templates check`
 should then print `browse node set` with 0 drift.

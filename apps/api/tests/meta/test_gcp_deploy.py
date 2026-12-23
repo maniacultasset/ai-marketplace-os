@@ -2277,6 +2277,10 @@ def test_templates_refresh_keeps_the_stage_flag(toolkit: Path, tmp_path: Path) -
         ),
         (("check", "--list-browse-nodes"), "check|--list-browse-nodes"),
         (
+            ("check", "--product-type=SHIRT", "--version", "U1a2", "--digest=abcd12"),
+            "check|--product-type=SHIRT|--version=U1a2|--digest=abcd12",
+        ),
+        (
             ("diff", "--product-type", "KURTA", "--requirements", "LISTING"),
             "diff|--product-type=KURTA|--requirements=LISTING",
         ),

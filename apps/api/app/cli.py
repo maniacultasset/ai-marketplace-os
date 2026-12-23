@@ -242,11 +242,13 @@ Without `--apply` it only counts. A rerun finds nothing left (`DATABASE_URL`, te
 | bad arguments (argparse)             | stderr | 2    |
 | no such tenant, or a seller id that matches no tenant or more than one | stderr | 4 |
 
-`templates check [--product-type T] [--requirements R] [--list-browse-nodes]` (client item 5)
+`templates check [--product-type T [--version V [--digest PREFIX]]] [--requirements R]
+[--list-browse-nodes]` (client item 5)
 checks every Amazon category template of `PLATFORM_TEMPLATES_PATH` against the stored current
 definition of its own product type (read-only on `DATABASE_URL`): per template, the stored
 version and its drift lines, or "no stored definition ..., not checked", and whether its browse
-node is set. `--list-browse-nodes` also prints the nodes a definition lists.
+node is set. `--list-browse-nodes` also prints the nodes a definition lists. With `--version` it
+reads that stored version of T whether or not it is current, so a staged one can be checked first.
 
 | outcome                              | stream | exit |
 |--------------------------------------|--------|------|
@@ -254,7 +256,8 @@ node is set. `--list-browse-nodes` also prints the nodes a definition lists.
 | drift in any template                | stdout | 1    |
 | bad arguments (argparse)             | stderr | 2    |
 | a template not checked (no stored definition), no drift | stdout | 3 |
-| could not compare (no database, no template, a failure) | stderr | 3 |
+| could not compare (no database, no template, no such version, a failure) | stderr | 3 |
+| V is stored with more than one digest: add `--digest` | stderr | 4 |
 
 `templates diff --product-type T [--requirements R] [--from-file PATH]` reports the believed
 Amazon wire names (the adapter's constants and `PLATFORM_TEMPLATES_PATH`) against the stored
@@ -270,13 +273,13 @@ current definition (read-only on `DATABASE_URL`) or a saved schema file. Value-f
 `templates align --product-type T [--requirements R] [--version V [--digest PREFIX]]
 [--from-file PATH]` (W3C-30) says, per Amazon category template of the type, which names the
 definition requires (conditional ones included) that a listing could go out without: `unfed`
-(nothing sends it) or `seller_optional` (only an optional field feeds it). It reads the stored
+(nothing sends it) or `seller_optional` (sent only when the listing has it). It reads the stored
 current definition, the stored version V whether or not it is current, or a saved schema file.
 Read-only on `DATABASE_URL`, and value-free.
 
 | outcome                              | stream | exit |
 |--------------------------------------|--------|------|
-| every required name is fed           | stdout | 0    |
+| every required name is on every listing | stdout | 0 |
 | drift (one line per template and name) | stdout | 1  |
 | `--from-file` missing, bad arguments | stderr | 2    |
 | could not compare (nothing stored, no template, no required name, a failure) | stderr | 3 |
@@ -2257,7 +2260,7 @@ class _AmbiguousVersionError(Exception):
     """A stored version named by more than one row."""
 
 
-async def _align_definition(settings: Settings, args: argparse.Namespace) -> tuple[str, Any] | None:
+async def _one_definition(settings: Settings, args: argparse.Namespace) -> tuple[str, Any] | None:
     """(what was read, its schema): the current definition, or `--version` whether or not it is
     current; None when nothing is stored."""
     from app.adapters.amazon import constants as amazon
@@ -2314,7 +2317,7 @@ async def run_templates_align(args: argparse.Namespace) -> int:
             settings = get_settings()
             if settings.database_url is None:
                 return no_compare("DATABASE_URL is required")
-            read = await _align_definition(settings, args)
+            read = await _one_definition(settings, args)
     except SchemaInvalid:
         return no_compare("the file is not a JSON schema")
     except _AmbiguousVersionError:
@@ -2339,8 +2342,7 @@ async def run_templates_align(args: argparse.Namespace) -> int:
         sys.stdout.write(render_align(category, product_type, rows) + "\n")
     drifts = sum(row.drift for _, rows in reports for row in rows)
     sys.stdout.write(
-        f"templates align: {product_type} {label}: {len(reports)} template(s), "
-        f"{drifts} drift(s)\n"
+        f"templates align: {product_type} {label}: {len(reports)} template(s), {drifts} drift(s)\n"
     )
     return EXIT_DRIFT if drifts else EXIT_OK
 
@@ -2399,7 +2401,7 @@ async def _stored_definitions(
 async def run_templates_check(args: argparse.Namespace) -> int:
     """Client item 5: every Amazon category template against the stored definition of its own
     product type; a template whose product type has none stored is reported as not checked."""
-    from app.adapters.amazon.drift import check_templates, render_checks
+    from app.adapters.amazon.drift import StoredDefinition, check_templates, render_checks
     from app.core.config import get_settings
 
     try:
@@ -2411,9 +2413,24 @@ async def run_templates_check(args: argparse.Namespace) -> int:
         if settings.database_url is None:
             sys.stderr.write("templates check: could not compare (DATABASE_URL is required)\n")
             return EXIT_NO_COMPARE
-        stored = await _stored_definitions(
-            settings, [product_type for product_type, _ in templates], args.requirements
+        if args.version is None:
+            stored = await _stored_definitions(
+                settings, [product_type for product_type, _ in templates], args.requirements
+            )
+        else:
+            read = await _one_definition(settings, args)
+            if read is None:
+                sys.stderr.write(
+                    "templates check: could not compare (no such stored version of "
+                    f"{args.product_type})\n"
+                )
+                return EXIT_NO_COMPARE
+            stored = {args.product_type: StoredDefinition(*read)}
+    except _AmbiguousVersionError:
+        sys.stderr.write(
+            f"templates check: version {args.version} is stored more than once; add --digest\n"
         )
+        return EXIT_NOT_ELIGIBLE
     except Exception as exc:  # class and SQLSTATE only, never the message
         sys.stderr.write(f"templates check: could not compare ({_describe(exc)})\n")
         return EXIT_NO_COMPARE
@@ -2474,6 +2491,10 @@ def _add_ptd(templates_commands: Any) -> None:
     )
     check.add_argument("--product-type", type=_product_type, default=None)
     requirements(check)
+    check.add_argument(
+        "--version", type=_ptd_version, default=None, help="with --product-type; current or not"
+    )
+    check.add_argument("--digest", type=_digest_prefix, default=None, help="with --version only")
     check.add_argument(
         "--list-browse-nodes", action="store_true", help="print the nodes each definition lists"
     )
@@ -2727,13 +2748,14 @@ def _run_ptd(parser: argparse.ArgumentParser, args: argparse.Namespace) -> int:
         return asyncio.run(run_ptd_refresh(args))
     if args.command == "promote-definition":
         return asyncio.run(run_ptd_promote(args))
+    if args.command in ("check", "align") and args.digest is not None and args.version is None:
+        parser.error("--digest needs --version")
     if args.command == "check":
+        if args.version is not None and args.product_type is None:
+            parser.error("--version needs --product-type")
         return asyncio.run(run_templates_check(args))
-    if args.command == "align":
-        if args.digest is not None and args.version is None:
-            parser.error("--digest needs --version")
-        if args.from_file is not None and args.version is not None:
-            parser.error("--from-file and --version exclude each other")
+    if args.command == "align" and args.from_file is not None and args.version is not None:
+        parser.error("--from-file and --version exclude each other")
     if args.from_file is not None and not args.from_file.is_file():
         sys.stderr.write(f"templates {args.command}: no such file\n")
         return EXIT_NO_FILE

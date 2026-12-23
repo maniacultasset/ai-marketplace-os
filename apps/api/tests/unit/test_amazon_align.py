@@ -38,7 +38,17 @@ def _with_spec(template: Any, key: str, **update: Any) -> Any:
         ("item_name", "derived"),
         ("main_product_image_locator", "derived"),
         ("purchasable_offer", "seller_fixable"),
-        ("item_package_weight", "seller_fixable"),
+        ("bullet_point", "derived"),  # a listing always has one
+        ("manufacturer_contact_information", "seller_fixable"),
+        # sent only when the listing has it, and nothing of ours asks for it first
+        ("item_package_dimensions", "seller_optional"),
+        ("item_package_weight", "seller_optional"),
+        ("generic_keyword", "seller_optional"),
+        ("other_product_image_locator_3", "seller_optional"),
+        ("parentage_level", "seller_optional"),
+        ("externally_assigned_product_identifier", "seller_optional"),
+        ("apparel_size", "seller_optional"),
+        ("chest_size", "seller_optional"),
         ("target_gender", "seller_fixable"),
         ("manufacturer", "seller_fixable"),  # an optional spec, but the check asks for the fact
         ("country_of_origin", "seller_fixable"),
@@ -79,6 +89,12 @@ def test_conditional_names_are_read_once() -> None:
 )
 def test_nothing_required_or_malformed_gives_no_row(schema: dict[str, Any]) -> None:
     assert align(schema, _template("tshirts"), "SHIRT") == []
+
+
+def test_manufacturer_contact_needs_the_manufacturer_field() -> None:
+    assert "manufacturer" not in _template("home_decor_lamps").specs
+    contact = "manufacturer_contact_information"
+    assert _kind(contact, _template("home_decor_lamps"), "LAMP") == "unfed"
 
 
 def test_audience_is_unfed_for_a_type_that_does_not_send_it() -> None:

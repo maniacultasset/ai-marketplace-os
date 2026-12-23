@@ -1946,7 +1946,7 @@ cmd_tenant() {
 # and the platform refresh token (a self-authorization of the Kuinn app, added by the owner), and
 # the migrator URL the CLI writes with, under its own identity SA_PTD. Only while AMAZON_APP_ID is set.
 cmd_templates() {
-  [ ${#REST[@]} -ge 1 ] || die "usage: templates refresh --product-type T --staff-email E --reason R [--via-tenant SLUG] | promote-definition --product-type T --version V [--digest D] --staff-email E --reason R | align --product-type T [--version V [--digest D]] | check [--product-type T] | diff --product-type T"
+  [ ${#REST[@]} -ge 1 ] || die "usage: templates refresh --product-type T --staff-email E --reason R [--via-tenant SLUG] | promote-definition --product-type T --version V [--digest D] --staff-email E --reason R | align --product-type T [--version V [--digest D]] | check [--product-type T [--version V [--digest D]]] | diff --product-type T"
   local action="${REST[0]}" image args arg secrets env name missing=0 via=""
   case "$action" in
     refresh | promote-definition) ;;
@@ -2017,7 +2017,7 @@ cmd_templates() {
 # then ends as failed; its log says which.
 templates_read() {
   local action="${REST[0]}" image args flag value
-  local usage_line="usage: templates align --product-type T [--requirements R] [--version V [--digest D]] | check [--product-type T] [--requirements R] [--list-browse-nodes] | diff --product-type T [--requirements R]"
+  local usage_line="usage: templates align --product-type T [--requirements R] [--version V [--digest D]] | check [--product-type T [--version V [--digest D]]] [--requirements R] [--list-browse-nodes] | diff --product-type T [--requirements R]"
   args="-m|app.cli|templates|$action"
   set -- "${REST[@]}"
   shift
@@ -2032,7 +2032,8 @@ templates_read() {
     esac
     case "$value" in *"|"* | "") die "templates $action: $flag needs a value without '|'" ;; esac
     case "$action$flag" in
-      *--product-type | *--requirements | align--version | align--digest) args="$args|$flag=$value" ;;
+      *--product-type | *--requirements | align--version | align--digest | check--version | check--digest)
+        args="$args|$flag=$value" ;;
       *) die "templates $action: unknown flag $flag ($usage_line)" ;;
     esac
   done
