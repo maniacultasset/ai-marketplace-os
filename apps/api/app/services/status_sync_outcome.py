@@ -153,8 +153,9 @@ async def _sync_read_issues(
 
 
 def _shows_no_error(reads: Sequence[ItemRead]) -> bool:
-    """Every SKU was found and none carries an ERROR issue (an unknown SKU proves nothing)."""
-    return all(
+    """Every SKU was found and none carries an ERROR issue (an unknown SKU, or no read at all,
+    proves nothing)."""
+    return bool(reads) and all(
         r.state is not None and not any(e.severity is Severity.ERROR for e in r.errors)
         for r in reads
     )

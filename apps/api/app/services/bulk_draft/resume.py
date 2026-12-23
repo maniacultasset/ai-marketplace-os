@@ -18,9 +18,9 @@ the attempt fence all apply as on the first run.
   batch (404 when missing or foreign); 409 `INVALID_STATUS_TRANSITION` unless it is a `generate`
   batch with rows (a batch made before per-row state has none) and a per-row driver; 429 while a
   bulk draft run of the tenant is live; 429 `BUDGET_EXCEEDED` when today's allowance has no room
-  for one more draft (the failed rows keep their reasons); then one capped pass of `ledger.reconcile_in` (a stale
-  `drafting` row, its hook failed or an older image ran it, is settled so it can be retried
-  now); every `failed` row back to `queued`; 409 when nothing is left to send (no failed row
+  for one more draft (the failed rows keep their reasons); then one capped pass of
+  `ledger.reconcile_in` (a stale `drafting` row, its hook failed or an older image ran it, is
+  settled so it can be retried now); every `failed` row back to `queued`; 409 when nothing is left to send (no failed row
   and no unsent one), raised so the key rolls back; then the driver. A drafted row is never
   touched.
 """
