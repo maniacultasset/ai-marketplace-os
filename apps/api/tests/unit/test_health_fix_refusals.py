@@ -1,4 +1,4 @@
-"""The fix request's two typed refusals (tech-lead doc v1.1 2.13: a refused fix never changes a
+"""The fix request's three typed refusals (tech-lead doc v1.1 2.13: a refused fix never changes a
 listing's status or approval).
 
 - No `propose_fix` in the installed pipeline (`fix_seam.propose_fix_available`, the fix job's
@@ -9,6 +9,9 @@ listing's status or approval).
   yet." (a routine answer, so a 4xx, never a 5xx or an unhandled error).
 - Nothing Kuinn can rewrite or ask about: `NothingToFixError`, 422 `VALIDATION_FAILED` at
   `issue_keys` with "Nothing in this report can be fixed." as the message.
+- A brought-in listing with an edit that is not published: `EditNotPublishedError`, 409
+  `INVALID_STATUS_TRANSITION` that says to publish the edit first. It is always scanned live, so
+  "scan again" would never help. Any other listing keeps `STALE_VERSION`.
 
 Proved over HTTP and the database in `tests/integration/test_health_fix_api.py`.
 """
@@ -25,7 +28,7 @@ import mkos_pipeline
 import pytest
 from app.api.v1.routers import listing_health as router
 from app.api.v1.surface import OPS
-from app.core.errors import InputError, NotFoundError
+from app.core.errors import ConflictError, InputError, NotFoundError
 from app.services import health_fix_requests as fixes
 from app.workers import fix_seam
 from fastapi import FastAPI
@@ -229,6 +232,61 @@ def test_nothing_to_fix_is_a_typed_validation_error() -> None:
     assert error.detail == error.message == "Nothing in this report can be fixed."
 
 
+def _base_uow(*, adopted: bool, digest: bytes = b"same") -> Any:
+    """The current version is an edit (no fix wrote it); the live read is unchanged by default."""
+
+    async def none(_version_id: uuid.UUID) -> None:
+        return None
+
+    async def rooted(_listing_id: uuid.UUID) -> bool:
+        return adopted
+
+    async def latest(_listing_id: uuid.UUID) -> Any:
+        return types.SimpleNamespace(content_digest=digest)
+
+    return types.SimpleNamespace(
+        optimization_versions=types.SimpleNamespace(by_after_version=none),
+        listings=types.SimpleNamespace(import_rooted=rooted),
+        listing_snapshots=types.SimpleNamespace(latest_for_listing=latest),
+    )
+
+
+LIVE_READ: Any = types.SimpleNamespace(content_digest=b"same")
+
+
+def _edited() -> Any:
+    return types.SimpleNamespace(
+        id=uuid.uuid4(), current_version_id=uuid.uuid4(), published_version_id=uuid.uuid4()
+    )
+
+
+@pytest.mark.parametrize("digest", [b"same", b"changed"])
+async def test_an_edited_brought_in_listing_is_told_to_publish_first(digest: bytes) -> None:
+    uow = _base_uow(adopted=True, digest=digest)
+    with pytest.raises(fixes.EditNotPublishedError) as caught:
+        await fixes._base(uow, _edited(), object(), LIVE_READ)
+    assert "Publish the edit first" in caught.value.message
+    # a bulk request answers the item's code and goes on
+    assert fixes._item_code(caught.value) is ErrorCode.INVALID_STATUS_TRANSITION
+
+
+async def test_any_other_edited_listing_is_told_to_scan_again() -> None:
+    with pytest.raises(ConflictError) as caught:
+        await fixes._base(_base_uow(adopted=False), _edited(), object(), LIVE_READ)
+    assert caught.value.code is ErrorCode.STALE_VERSION
+
+
+async def test_a_brought_in_listing_with_no_edit_is_fixed_from_the_live_version() -> None:
+    listing = _edited()
+    listing.current_version_id = listing.published_version_id
+    uow = _base_uow(adopted=True)
+    assert await fixes._base(uow, listing, object(), LIVE_READ) == listing.published_version_id
+    changed = _base_uow(adopted=True, digest=b"changed")
+    with pytest.raises(ConflictError) as caught:  # a new read: here a new scan does help
+        await fixes._base(changed, listing, object(), LIVE_READ)
+    assert caught.value.code is ErrorCode.STALE_VERSION
+
+
 def test_the_fix_op_declares_409_not_implemented() -> None:
     """The refusal is a declared 409 `NOT_IMPLEMENTED`; 501 stays the switch-off answer."""
     assert ErrorCode.NOT_IMPLEMENTED in FIX_OP.error_codes[409]
@@ -262,6 +320,17 @@ def test_unavailable_is_409_not_implemented(
     error = response.json()["error"]
     assert error["type"] == "NOT_IMPLEMENTED"
     assert error["message"] == "Fixes are not available yet."
+
+
+def test_an_unpublished_edit_is_409_with_its_message(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(fixes, "accept_fix", _raising(fixes.EditNotPublishedError()))
+    response = valid_request(FIX_OP).send(client)
+    assert response.status_code == 409, response.text
+    error = response.json()["error"]
+    assert error["type"] == "INVALID_STATUS_TRANSITION"
+    assert error["message"] == fixes.EDIT_NOT_PUBLISHED
 
 
 def test_nothing_to_fix_is_422_with_its_message(

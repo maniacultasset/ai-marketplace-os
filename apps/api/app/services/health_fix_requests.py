@@ -26,7 +26,9 @@ under `lock_generate_enqueue` (the V1 regenerate lock):
 5. the scan is still current (CD11): a draft scan of the current version; a snapshot scan of the
    SKU's latest read while the current version is the published one, or a rejected fix's
    version built on it (D23: the base is then the published version) -> else 409
-   `STALE_VERSION`;
+   `STALE_VERSION`. A listing brought in from the marketplace is always scanned live, so while an
+   edit of it waits to be published a new scan would be refused too: 409
+   `INVALID_STATUS_TRANSITION` with the message `EDIT_NOT_PUBLISHED` (`EditNotPublishedError`);
 6. named issue keys not in the report -> 422 `VALIDATION_FAILED` (`issue_keys`);
 7. `plan_fix`; nothing to write and nothing to ask -> 422 `VALIDATION_FAILED` (`issue_keys`)
    with the message "Nothing in this report can be fixed." (`NothingToFixError`);
@@ -91,6 +93,7 @@ from app.repositories.listings import UserActor
 from app.repositories.uow import TenantUnitOfWork, repositories_on, tenant_uow
 from app.services.generation import ItemAccepted, enqueue_generate, take_slot
 from app.services.listing_health import report_fields as rf
+from app.services.listing_health.adopt import is_adopted
 from app.services.listing_health.fix_apply import content_digest
 from app.services.listing_health.fix_routes import backed_keys, plan_fix, unbacked_claims
 from app.services.listing_health.fixes import (
@@ -107,9 +110,11 @@ log = get_logger(__name__)
 
 __all__ = [
     "DEFERRED_STATUSES",
+    "EDIT_NOT_PUBLISHED",
     "FIXES_UNAVAILABLE",
     "MAX_FIX_ITEMS",
     "NOTHING_TO_FIX",
+    "EditNotPublishedError",
     "FixItemIn",
     "FixesUnavailableError",
     "NothingToFixError",
@@ -143,6 +148,9 @@ _STATUS: Final = re.compile(r"[a-z][a-z_]{0,31}")
 _REASON: Final = re.compile(r"[a-z][a-z0-9_]{0,63}")
 FIXES_UNAVAILABLE: Final = "Fixes are not available yet."  # the fix job's own text
 NOTHING_TO_FIX: Final = "Nothing in this report can be fixed."
+EDIT_NOT_PUBLISHED: Final = (
+    "This listing has an edit that is not published yet. Publish the edit first, then scan and fix."
+)
 
 
 class FixesUnavailableError(DomainError):
@@ -165,6 +173,16 @@ class NothingToFixError(InputError):
 
     def __init__(self) -> None:
         super().__init__(ErrorCode.VALIDATION_FAILED, "issue_keys", NOTHING_TO_FIX)
+
+
+class EditNotPublishedError(ConflictError):
+    """A brought-in listing with an edit that is not published (step 5): 409
+    `INVALID_STATUS_TRANSITION` with `message`. Scanning again would not help."""
+
+    message: Final = EDIT_NOT_PUBLISHED
+
+    def __init__(self) -> None:
+        super().__init__(ErrorCode.INVALID_STATUS_TRANSITION, "adopted_edit_not_published")
 
 
 def _json(value: object) -> str:
@@ -220,10 +238,10 @@ async def _base(uow: TenantUnitOfWork, listing: Any, scan: Any, snapshot: Any | 
         if scan.listing_version_id != listing.current_version_id:
             raise _stale()
         return listing.current_version_id  # type: ignore[no-any-return]
+    if not await live_is_base(uow, listing):
+        raise EditNotPublishedError if await is_adopted(uow, listing.id) else _stale()
     latest = await uow.listing_snapshots.latest_for_listing(listing.id)
     if latest is None or latest.content_digest != snapshot.content_digest:
-        raise _stale()
-    if not await live_is_base(uow, listing):
         raise _stale()
     return listing.published_version_id  # type: ignore[no-any-return]
 
