@@ -89,6 +89,7 @@ async def test_two_fixes_and_a_foreign_scan_not_found(monkeypatch: pytest.Monkey
         "fix_id": None,
         "job_id": None,
         "error_code": "NOT_FOUND",
+        "message": None,
     }
     assert data[0]["fix_id"] == f"fix-{a}" and data[2]["fix_id"] == f"fix-{b}"
     assert len(accepted) == 2
@@ -164,7 +165,13 @@ async def test_asks_only_item_takes_the_listing_too(monkeypatch: pytest.MonkeyPa
     _install(monkeypatch, {})
     monkeypatch.setattr(hfr, "request_fix", asks_only)
     body, accepted = await _bulk(uow, PRINCIPAL, "k", [hfr.FixItemIn(a), hfr.FixItemIn(b)])
-    assert body["data"][0] == {"scan_id": a, "fix_id": None, "job_id": None, "error_code": None}
+    assert body["data"][0] == {
+        "scan_id": a,
+        "fix_id": None,
+        "job_id": None,
+        "error_code": None,
+        "message": None,
+    }
     assert body["data"][1]["error_code"] is ErrorCode.LISTING_BUSY
     assert accepted == []
 
@@ -239,8 +246,20 @@ def test_batch_out_round_trips() -> None:
     sid, fid, jid = uuid.uuid4(), uuid.uuid4(), uuid.uuid4()
     body = {
         "data": [
-            {"scan_id": str(sid), "fix_id": str(fid), "job_id": str(jid), "error_code": None},
-            {"scan_id": str(sid), "fix_id": None, "job_id": None, "error_code": "LISTING_BUSY"},
+            {
+                "scan_id": str(sid),
+                "fix_id": str(fid),
+                "job_id": str(jid),
+                "error_code": None,
+                "message": None,
+            },
+            {
+                "scan_id": str(sid),
+                "fix_id": None,
+                "job_id": None,
+                "error_code": "LISTING_BUSY",
+                "message": None,
+            },
         ]
     }
     out = HealthFixBatchOut.model_validate(body)
