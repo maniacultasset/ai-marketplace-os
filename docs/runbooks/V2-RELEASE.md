@@ -126,6 +126,7 @@ How a switch reads:
 | `LISTING_HEALTH_ADOPT_ENABLED` | Bring into Kuinn: Kuinn rows only, on a user's click; an adopted listing is only ever sent a PATCH of its approved text diff | `true` since #263 | `false` stops new adopts only. Adopted listings keep the patch-only rule, so code never goes below `ADOPT_ROLLBACK_SHA` |
 | `KEYWORDS_ENABLED` | The keyword sets on a scan and the Keywords screen | `false`: no pinned engine sends keyword data | Stays `false` until an engine sends it |
 | `LISTING_HEALTH_FIXES_ENABLED` | The fix requests and the fix check job. A fix drafts a version that waits for a person's approval; nothing is published by it | `true` since #264 (17 Dec, with engine v0.11.0) | `false` alone; required with an engine rollback to v0.10.0 (S3) |
+| `CREATION_GATE_MODE` (not a V2 switch: `off`, `score` or `fix`, worker only) | The creation gate: a whole draft gets a health score just before it is saved, for every brand with `LISTING_HEALTH_ENABLED` on. It never blocks a draft | `off` | `off` alone, no migration: the next draft is saved unscored, stored scans stay |
 | `LISTING_HEALTH_PRUNE_ENABLED` (not a V2 switch: `true` or `false` only, shell role only) | The retention prune, the last step of the daily maintenance job | `true` since #265 (18 Dec) | `false`: the step logs a skip and deletes nothing |
 
 **Flip order so far.** `LISTING_HEALTH_ENABLED` (R-W1, every brand), then R-W2 shipped with every
@@ -473,8 +474,8 @@ read and the fix verify keep reading by GET; no one switch stops every read.
 
 - **One scan slot for the whole platform.** Prod runs one worker process
   (`WORKER_INSTANCES=1` in `prod.env`), and its `scan` queue has one slot (`SCAN_CONCURRENCY` is
-  1, `apps/api/app/workers/settings.py`). Every `health_scan` (creation gate, manual, bulk,
-  monitor rescans, fix verify) and every `monitor_pass` share it. A scan can hold it for up to
+  1, `apps/api/app/workers/settings.py`). Every `health_scan` (manual, bulk, monitor rescans, fix
+  verify) and every `monitor_pass` share it. A scan can hold it for up to
   300 s, a monitor pass for up to 900 s (`apps/api/app/workers/policy.py`).
 - **The scan lock.** A brand's scans run one at a time (the `scan:<tenant>` lock). A monitor pass
   takes no lock. So a bulk scan of one brand queues behind itself, and every other brand waits
@@ -482,6 +483,9 @@ read and the fix verify keep reading by GET; no one switch stops every read.
 - **What adds scans on a flip.** Monitoring: the daily pass queues rescans of changed listings,
   within the monitor's share of the scan budget. Keywords: a keyword set is stored by a scan, so
   it adds no job. Manual and bulk scans come from users.
+- **The creation gate takes no scan slot.** It scores a draft inside its own generation job, so it
+  holds that draft's `default` slot for the length of the engine call (p95 4.5 s, cut at 90 s) and
+  spends the drafting and platform caps, never the scan budget.
 - **The `default` queue.** A catalog import and a competitor refresh (R-W4) are `bulk_import`
   jobs on `default` (4 slots, shared with drafting), each under one platform-wide lock
   (`catalog_import`, `market_read`). So at most one of each runs at a time across all brands. The
@@ -622,6 +626,7 @@ Per switch, on the worker:
 | `CATALOG_IMPORT_ENABLED` | `jsonPayload.message="catalog_import.stopped"`, `jsonPayload.message="catalog_import.report_slow"` |
 | `MONITORING_ENABLED` | `jsonPayload.message="monitor.pass_done"` (one a day per account), `jsonPayload.message="monitor.score_drop_failed"` |
 | `LISTING_HEALTH_FIXES_ENABLED` | `jsonPayload.message="health_fix.failed"`, `jsonPayload.message="health_fix.propose_fix_missing"` |
+| `CREATION_GATE_MODE` | `jsonPayload.message="creation_gate.finished"` (one a draft: `cause` is null when it was scored, else why not; `seconds` and `cost_usd`), `jsonPayload.message="creation_gate.not_stored"` (a scan or paid runs the database refused) |
 | `KEYWORDS_ENABLED` | `jsonPayload.message="health_scan.keywords_dropped"`, `jsonPayload.message="keyword_set.skipped"` |
 | `AMAZON_PUBLISH_ENABLED` (a stop) | `jsonPayload.message="marketplace.write_refused"` |
 | Any Amazon read | `jsonPayload.message="marketplace.call" AND jsonPayload.status=429` (throttled) |
@@ -830,10 +835,19 @@ owner's; this table records the state and decides nothing. No switch is `pilot` 
 | `LISTING_HEALTH_FIXES_ENABLED` | `true` | Every brand since #264 | Done |
 | `CATEGORY_REQUESTS_ENABLED` | `true` | Every brand since #267 | Done |
 | `AI_SPEND_VIEW_ENABLED` | `true` | Every brand since #267 | Done |
+| `CREATION_GATE_MODE` | `off` | Off | `score`: its release (below). `fix`: its own proof, not built yet |
 | `KEYWORDS_ENABLED` | `false` | Off | An engine that sends keyword data (AI team) |
 | `NEW_CATEGORIES_ENABLED` | `false` | Off | The owner's category data (Q8) |
 | `COMPETITORS_ENABLED` | `true` | Every brand since 23 Dec (Q4) | Done |
 | `PROFIT_ENABLED` | `false` | Off | The fee numbers and the owner's OK |
+
+**The creation gate** goes on with one change: `CREATION_GATE_MODE=score` in `prod.env` and the
+expected value in `test_creation_gate_mode_is_committed_off` (`test_gcp_deploy.py`). It needs no
+migration, no engine pin and no web change. One score costs USD 0.0006 on average and 0.0009 at
+most (37 listings on the prod model, 23 Dec), about 0.12 to 0.17 for 200 rows. After the flip, draft one
+listing on the Staff test brand and read its score on Review, then watch the share of
+`creation_gate.finished` lines with a `cause`, the 429s and the drafting time (S10). Rollback:
+`CREATION_GATE_MODE=off` and redeploy.
 
 **A move to every brand** is one S5 flip with `true`. From `pilot`: take the switch out of
 `V2_PROD_PILOT` and put it in its week set; when no switch is `pilot` any more, clear

@@ -3238,6 +3238,25 @@ def test_copy_v5_switch_reaches_the_worker_only(toolkit: Path, tmp_path: Path) -
     assert "MKOS_CONTENT_V5 must be true or false" in result.stderr
 
 
+@pytest.mark.parametrize("env_name", ["staging", "prod"])
+def test_creation_gate_mode_is_committed_off(repo_root: Path, env_name: str) -> None:
+    """M4-03: `score` goes on by its own release change; `fix` waits for its own proof."""
+    assert _env_values(repo_root, env_name)["CREATION_GATE_MODE"] == "off"
+
+
+def test_creation_gate_mode_reaches_the_worker_only(toolkit: Path, tmp_path: Path) -> None:
+    for mode in ("off", "score", "fix"):
+        _set_env(toolkit, "staging", CREATION_GATE_MODE=mode)
+        out = _run(toolkit, tmp_path, "staging", "deploy", "--dry-run", "--sha", SHA).stdout
+        assert _worker_container(out)[0]["CREATION_GATE_MODE"] == mode
+        assert "CREATION_GATE_MODE" not in _api_env(out)
+    for word in ("on", "true", "pilot"):
+        _set_env(toolkit, "staging", CREATION_GATE_MODE=word)
+        result = _run(toolkit, tmp_path, "staging", "deploy", "--dry-run", "--sha", SHA)
+        assert result.returncode != 0
+        assert "CREATION_GATE_MODE must be off, score or fix" in result.stderr
+
+
 # The B/C release (client feedback 7, 8, 9, 11, 18, 19), on together with mkos-pipeline v0.8.1.
 PROD_BC_ON = {
     "PHOTO_VIEWS_ENABLED": ("api", "worker"),
