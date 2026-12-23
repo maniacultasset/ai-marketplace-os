@@ -174,3 +174,76 @@ def test_monotone(spent: Decimal, more: Decimal, unstarted: int, extra: int) -> 
         ROOM,
     )
     assert worse_spend <= base and worse_queue <= base
+
+
+# ---- M5-01: the creation gate gives way to the queued drafts ----
+
+
+def gate_world(
+    monkeypatch: pytest.MonkeyPatch,
+    *,
+    own: BudgetState,
+    everyone: BudgetState,
+    queued: int = 0,
+    all_queued: int = 0,
+    refusal: str | None = None,
+) -> None:
+    fakes(monkeypatch, own=own)
+
+    async def admit(tenant: Any, now: Any, *, amount: Decimal) -> str | None:
+        return refusal
+
+    class _Jobs:
+        async def count_unstarted_reserving(self) -> dict[Any, int]:
+            return {("listing_generate", "listing"): queued}
+
+    @asynccontextmanager
+    async def uow(*_: Any, **__: Any) -> Any:
+        yield SimpleNamespace(job_runs=_Jobs())
+
+    async def room(now: Any) -> Any:
+        return everyone, {("listing_generate", "listing"): all_queued}
+
+    monkeypatch.setattr(service_budget, "admit", admit)
+    monkeypatch.setattr(budget, "tenant_uow", uow)
+    monkeypatch.setattr(budget, "global_room", room)
+
+
+STEP = Decimal("0.001")
+
+
+@pytest.mark.parametrize(
+    ("own", "queued", "everyone", "all_queued", "room"),
+    [
+        ("3", 199, "20", 199, True),
+        # 200 drafts at 0.005 and the 0.20 headroom are 1.20: the step needs 0.001 on top
+        ("1.201", 200, "20", 200, True),
+        ("1.2009", 200, "20", 200, False),
+        ("3", 200, "1.2009", 200, False),
+        ("3", 0, "20", 4000, False),
+    ],
+)
+async def test_the_gate_spends_only_what_the_queued_drafts_leave(
+    monkeypatch: pytest.MonkeyPatch,
+    own: str,
+    queued: int,
+    everyone: str,
+    all_queued: int,
+    room: bool,
+) -> None:
+    gate_world(
+        monkeypatch,
+        own=state(cap=own),
+        everyone=state(cap=everyone),
+        queued=queued,
+        all_queued=all_queued,
+    )
+    assert await budget.gate_has_room(TENANT, NOW, STEP) is room
+
+
+@pytest.mark.parametrize("refusal", ["tenant", "global", "credit_exhausted", "key_invalid"])
+async def test_a_refusal_leaves_the_gate_no_room(
+    monkeypatch: pytest.MonkeyPatch, refusal: str
+) -> None:
+    gate_world(monkeypatch, own=state(), everyone=state(cap="20"), refusal=refusal)
+    assert not await budget.gate_has_room(TENANT, NOW, STEP)

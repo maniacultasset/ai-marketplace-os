@@ -21,6 +21,10 @@ the headroom absorbs small gaps.
 `chunk_allowance` runs `admit` first, outside any unit of work (a refusal is `(0, "budget")` or
 `(0, "ai_paused")`); then one short read-only tenant unit of work, closed before the platform
 read (`app.workers.budget.global_room`), so no two pooled connections are held at once.
+
+`gate_has_room` (M5-01) asks the same for one paid step of a draft's creation gate, on the same
+reads: the step is refused unless every queued draft still fits at `EST`, plus the headroom. So a
+bulk run near a cap loses scores, never drafts.
 """
 
 from __future__ import annotations
@@ -77,20 +81,40 @@ def affordable(state: BudgetState, unstarted: Decimal, est: Decimal, room: Decim
     return max(0, math.floor(left / est))
 
 
+async def _states(
+    tenant_id: UUID, now: datetime, est: Decimal
+) -> tuple[tuple[BudgetState, Decimal], tuple[BudgetState, Decimal]]:
+    """The brand's and the platform's day, each with the price of its unstarted jobs."""
+    from app.services.budget import tenant_state
+
+    async with tenant_uow(tenant_id) as uow:
+        own = await tenant_state(uow, now)
+        own_unstarted = await uow.job_runs.count_unstarted_reserving()
+    everyone, all_unstarted = await global_room(now)
+    return (own, unstarted_usd(own_unstarted, est)), (everyone, unstarted_usd(all_unstarted, est))
+
+
 async def chunk_allowance(tenant_id: UUID, now: datetime) -> tuple[int, StopReason | None]:
     """The items the next chunk may send, and why the run stops when it may send none."""
-    from app.services.budget import admit, tenant_state
+    from app.services.budget import admit
 
     refusal = await admit(tenant_id, now)
     if refusal is not None:
         return 0, ("budget" if refusal in ("tenant", "global") else "ai_paused")
     est, room = BULK_DRAFT_COST_ESTIMATE_USD, headroom()
-    async with tenant_uow(tenant_id) as uow:
-        own = await tenant_state(uow, now)
-        own_unstarted = await uow.job_runs.count_unstarted_reserving()
-    everyone, all_unstarted = await global_room(now)
     allowance = min(
-        affordable(own, unstarted_usd(own_unstarted, est), est, room),
-        affordable(everyone, unstarted_usd(all_unstarted, est), est, room),
+        affordable(state, unstarted, est, room)
+        for state, unstarted in await _states(tenant_id, now, est)
     )
     return allowance, (None if allowance > 0 else "budget")
+
+
+async def gate_has_room(tenant_id: UUID, now: datetime, amount: Decimal) -> bool:
+    """May a running draft's creation gate spend `amount` more (module docstring)? False while AI
+    is paused too. Call it outside any unit of work."""
+    from app.services.budget import admit
+
+    if await admit(tenant_id, now, amount=amount) is not None:
+        return False
+    states = await _states(tenant_id, now, BULK_DRAFT_COST_ESTIMATE_USD)
+    return all(affordable(state, unstarted, amount, headroom()) > 0 for state, unstarted in states)
