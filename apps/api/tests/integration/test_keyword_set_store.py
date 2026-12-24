@@ -91,6 +91,10 @@ def _pack(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(category_pack_index, "pack_version", lambda category, as_of: 1)
 
 
+def _missing(logs: Any) -> list[Any]:
+    return [e for e in logs if e["event"] == "health_scan.keywords_missing"]
+
+
 async def _found_none(jw: JobWorld, listing: uuid.UUID, version: uuid.UUID) -> bool:
     async with tenant_uow(jw.tenant("acme")) as uow:
         return await uow.health_scans.found_no_keywords(listing, version)
@@ -283,7 +287,9 @@ async def test_a_scan_from_before_the_switch_is_not_reused_once(
     await _scan(jobs_db, snapshot)  # a free copy, as ever while keywords are off
     assert len(calls) == 1 and _sets(jobs_db, listing) == []
     _on(monkeypatch)
-    first = await _scan(jobs_db, snapshot)
+    with capture_logs() as logs:
+        first = await _scan(jobs_db, snapshot)
+    assert _missing(logs) == []  # the engine sent a part
     # guard-must-fail: a copy of the scan with no set left the Keywords screen empty
     assert len(calls) == 2
     assert [row["scan_id"] for row in _sets(jobs_db, listing)] == [first]
@@ -304,10 +310,14 @@ async def test_a_listing_the_engine_gives_no_keywords_never_pays_per_click(
     await _scan(jobs_db, snapshot)
     assert not await _found_none(jobs_db, listing, version)  # that scan never looked
     _on(monkeypatch)
-    for _ in range(4):
-        scan_id = await _scan(jobs_db, snapshot)
-        assert _status(jobs_db, scan_id)[0] == "succeeded"
-        assert len(calls) == 2  # the one new scan, then copies of it, and copies of a copy
+    scans = []
+    with capture_logs() as logs:
+        for _ in range(4):
+            scans.append(await _scan(jobs_db, snapshot))
+            assert _status(jobs_db, scans[-1])[0] == "succeeded"
+            assert len(calls) == 2  # the one new scan, then copies of it, and copies of a copy
+    (line,) = _missing(logs)  # the new scan's line; a copy logs none
+    assert (line["scan_id"], line["listing_id"]) == (str(scans[0]), str(listing))
     assert _sets(jobs_db, listing) == []
     assert await _found_none(jobs_db, listing, version)
     # an edit: the answer was for the older text
