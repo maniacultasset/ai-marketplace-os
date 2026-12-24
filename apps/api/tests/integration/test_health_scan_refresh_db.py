@@ -18,13 +18,15 @@ through the real normaliser (`normalise_item`), so the row written is the one a 
    one (a row of the dry run before publishing does not count);
 8. a listing the marketplace no longer has (G5): Critical on each scan while it is gone, also when
    the status sync has blocked it and when the stored row is over 24 h old; a failed read says
-   nothing; one missing size of a family is only named; a fix still finds the scan it starts from.
+   nothing; one missing size of a family is only named, and a missing parent changes nothing while a
+   size is there, whichever SKU's row is scanned; a fix still finds the scan it starts from.
 """
 
 from __future__ import annotations
 
 import uuid
 from collections.abc import Iterator, MutableMapping
+from datetime import UTC, datetime
 from decimal import Decimal
 from typing import Any
 
@@ -363,9 +365,14 @@ def _sku(conn: Any, product: uuid.UUID) -> str:
     return str(conn.execute("SELECT sku FROM products WHERE id = %s", [product]).fetchone()[0])
 
 
-@pytest.mark.parametrize("found", ["other_size", "parent_only", "nothing"])
-async def test_a_family_is_gone_only_with_its_parent_or_every_size(
-    jobs_db: JobWorld, monkeypatch: pytest.MonkeyPatch, live: LiveReads, found: str
+@pytest.mark.parametrize("scanned", ["size", "parent"])
+@pytest.mark.parametrize("found", ["other_size", "other_size_no_parent", "parent_only", "nothing"])
+async def test_a_family_is_gone_only_with_every_size(
+    jobs_db: JobWorld,
+    monkeypatch: pytest.MonkeyPatch,
+    live: LiveReads,
+    found: str,
+    scanned: str,
 ) -> None:
     switch(monkeypatch)
     conn, tenant = jobs_db.conn, jobs_db.tenant("acme")
@@ -376,20 +383,34 @@ async def test_a_family_is_gone_only_with_its_parent_or_every_size(
     skus = []
     for _ in range(2):
         child = f.product(conn, tenant, "child", parent=style)
-        f.listing_item(conn, tenant, listing, child, item_role="child")
+        f.listing_item(
+            conn, tenant, listing, child, item_role="child", live_confirmed_at=datetime.now(UTC)
+        )
         skus.append(_sku(conn, child))
     parent = _sku(conn, style)
+    own = parent if scanned == "parent" else skus[0]
     _listing, stored = live_snapshot(
-        conn, tenant, category=category, listing_id=listing, account=account, seller_sku=skus[0]
+        conn, tenant, category=category, listing_id=listing, account=account, seller_sku=own
     )
     _publish(conn, tenant, listing)
-    live.only = {"other_size": {parent, skus[1]}, "parent_only": {parent}, "nothing": set()}[found]
+    live.only = {
+        "other_size": {parent, skus[1]},
+        "other_size_no_parent": {skus[1]},
+        "parent_only": {parent},
+        "nothing": set(),
+    }[found]
     scan_id, (line,) = await _scan_once(jobs_db, stored)
     result, status, band, said = _c01(jobs_db, scan_id)
-    if found == "other_size":
-        assert (result, status, line["missing"]) == ("score", "pass", "size")
+    if own in live.only:  # its own SKU is found: nothing else is read
+        assert live.reads == [parent]
+        assert (line["outcome"], line["missing"]) == ("read", None)
+        assert GONE not in said
+    elif found.startswith("other_size"):
+        assert (result, status) == ("score", "pass")
         assert band != "critical"
-        assert said[1:] == [f"The marketplace no longer has this size: {skus[0]}"]
+        assert line["missing"] == ("size" if scanned == "size" else None)
+        named = [f"The marketplace no longer has this size: {own}"]
+        assert said[1:] == (named if scanned == "size" else [])
     else:
         assert (result, status, band, said) == ("score", "fail", "critical", [GONE])
         assert line["missing"] == "listing"

@@ -43,11 +43,12 @@ keeps today's path.
 - each new scan reads again, so it stays Critical for as long as the listing is gone. Such a scan has
   a new input digest, so it is scored, never copied;
 - a read that failed, or is switched off, never reads as gone: the 24-hour rule stands;
-- gone means the parent, or every size, is not found, and the listing was live before (a new listing
-  still in process is not "no longer" there). The other SKUs are read only when the row's own is not
-  found, up to the first one that is; one failed read among them leaves it undecided. One missing
-  size is named in C01's evidence and changes no verdict. A parent the marketplace never gave an id
-  proves nothing by its absence. A row whose own SKU is found is not gone, and its parent is not read.
+- gone means no size is found, and the listing was live before (a new listing still in process is not
+  "no longer" there). The sizes decide and the parent does not, as in the status sync
+  (`app.services.status_sync`), so a scan never says gone while the sync says live.
+  The other sizes are read only when the row's own SKU is not found, up to the first one that is; one
+  failed read among them leaves it undecided. One missing size is named in C01's evidence and changes
+  no verdict; a missing parent changes none either. A row whose own SKU is found is not gone.
 
 One structured log line per refresh, `health_scan.snapshot_read`, so prod can prove the path:
 `scan_id`, `listing_id`, `requested_snapshot_id`, `snapshot_id` (the row the scan evaluates),
@@ -115,10 +116,9 @@ Write = Literal["inserted", "skipped", "failed", "none"]
 class RefreshPlan:
     """What to read: the stored row the scan was asked for, and its SKU on its account.
 
-    The rest is for a SKU that is not found: `was_live` (the listing was live before), `whole` (the
-    SKU is the listing itself: its parent, or its only item), `size_was_live` (the SKU is one of
-    the listing's sizes and was live before), and the other SKUs to read: the parent, when the
-    marketplace has shown it before, and the other sizes."""
+    The rest is for a SKU that is not found: `was_live` (the listing was live before),
+    `size_was_live` (the SKU is one of the listing's sizes and was live before), and the listing's
+    other sizes to read (none: the SKU is the whole listing)."""
 
     snapshot_id: uuid.UUID
     listing_id: uuid.UUID
@@ -126,9 +126,7 @@ class RefreshPlan:
     marketplace: str
     seller_sku: str
     was_live: bool = False
-    whole: bool = False
     size_was_live: bool = False
-    parent_sku: str | None = None
     other_sizes: tuple[str, ...] = ()
 
 
@@ -160,7 +158,9 @@ async def plan_refresh(
         return None
     items = await uow.listing_items.for_listing(listing.id)
     own = next((i for i in items if i.seller_sku == row.seller_sku), None)
-    others = [i for i in items if i is not own]
+    # the items that decide, as in the status sync: the sizes, or all when there is no size
+    sizes = [i for i in items if i.item_role != PARENT] or items
+    own_is_parent = own is not None and own not in sizes
     row_live = BUYABLE in (row.statuses or ())
     return RefreshPlan(
         snapshot_id=row.id,
@@ -168,16 +168,13 @@ async def plan_refresh(
         account_id=row.marketplace_account_id,
         marketplace=str(row.marketplace),
         seller_sku=row.seller_sku,
-        was_live=row_live
+        was_live=(row_live and not own_is_parent)
         or listing.live_confirmed_at is not None
-        or any(i.live_confirmed_at is not None for i in items),
-        whole=not others or (own is not None and own.item_role == PARENT),
-        size_was_live=own is not None and (row_live or own.live_confirmed_at is not None),
-        parent_sku=next(
-            (i.seller_sku for i in others if i.item_role == PARENT and i.external_id is not None),
-            None,
-        ),
-        other_sizes=tuple(i.seller_sku for i in others if i.item_role != PARENT),
+        or any(i.live_confirmed_at is not None for i in sizes),
+        size_was_live=own is not None
+        and not own_is_parent
+        and (row_live or own.live_confirmed_at is not None),
+        other_sizes=tuple(i.seller_sku for i in sizes if i is not own),
     )
 
 
@@ -208,22 +205,16 @@ async def refresh_snapshot(
 
 async def _find_missing(reader: SnapshotReaderView, plan: RefreshPlan) -> Missing | None:
     """The plan's SKU was not found: is the whole listing gone, or that size alone (module
-    docstring)? None when the listing was never live, or a read failed."""
+    docstring)? None when the listing was never live, a read failed, or only the parent is
+    missing."""
     if not plan.was_live:
         return None
-    if plan.whole:
-        return Missing(datetime.now(UTC))
-    skus = plan.other_sizes if plan.parent_sku is None else (plan.parent_sku, *plan.other_sizes)
-    for sku in skus:
+    for sku in plan.other_sizes:
         got = await reader.read_snapshot(sku, listing_id=plan.listing_id)
-        if got.outcome == "not_found":
-            if sku == plan.parent_sku:
-                break
-        elif got.outcome != "read":
+        if got.outcome == "read":  # a size is there, so the listing is
+            return Missing(datetime.now(UTC), plan.seller_sku) if plan.size_was_live else None
+        if got.outcome != "not_found":
             return None
-        elif sku != plan.parent_sku:  # a size is there, so the listing is
-            size = plan.seller_sku if plan.size_was_live else None
-            return None if size is None else Missing(datetime.now(UTC), size)
     return Missing(datetime.now(UTC))
 
 
