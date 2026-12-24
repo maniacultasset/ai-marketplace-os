@@ -56,7 +56,7 @@ def _loaded(defs: Any = "default") -> Any:
     listing = types.SimpleNamespace(
         id=uuid.uuid4(), category="kurta", marketplace="amazon", locked_paths=[]
     )
-    return types.SimpleNamespace(listing=listing, defs=defs, truth=NO_TRUTH)
+    return types.SimpleNamespace(listing=listing, defs=defs, truth=NO_TRUTH, undone=None)
 
 
 CREDS = types.SimpleNamespace(timeout_seconds=1)

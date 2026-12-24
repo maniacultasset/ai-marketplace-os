@@ -196,6 +196,7 @@ IMPLEMENTED: frozenset[str] = frozenset(
         "listing_health_fix_history",  # Week 1 v1.1 (M5-02)
         "listing_health_listing_fix_history",
         "listing_health_fixes_create",  # v2-5 W2-C: bulk "fix selected"
+        "listing_health_fixes_rollback",  # DOC 2.13
         "listing_health_snapshots_adopt",  # v2-5 W2-B: Bring into Kuinn
         "imports_sheet_read",  # v2-2
         "imports_draft",  # v2-2

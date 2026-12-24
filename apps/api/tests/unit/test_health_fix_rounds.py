@@ -9,9 +9,11 @@ passing round, and never when it changed under the check. Proved over the DB in
 
 from __future__ import annotations
 
+import json
 import types
 import uuid
 from decimal import Decimal
+from pathlib import Path
 from typing import Any
 
 import pytest
@@ -28,6 +30,7 @@ from mkos_schemas.codes import ErrorCode
 from mkos_schemas.enums import JobKind
 from mkos_schemas.health import MAX_FIX_FAILED_ROUNDS
 
+FIXTURES = Path(__file__).resolve().parents[4] / "packages" / "schemas" / "fixtures"
 TENANT = uuid.uuid4()
 CREDS = types.SimpleNamespace(timeout_seconds=1)
 
@@ -77,6 +80,7 @@ def _loaded(deferred: bool, listing: Any = None) -> Any:
         rejections=(),
         created_by=uuid.uuid4(),
         deferred=deferred,
+        undone=None,  # not a rollback
     )
 
 
@@ -512,6 +516,150 @@ async def test_a_deferred_pass_hands_over_instead_of_drafting(harness: dict[str,
     outcome: Any = await job.run_health_fix(_ctx())
     assert outcome.result["status"] == "generating" and outcome.result["listing_version_id"] is None
     assert outcome.persist is not None and harness["recorded"] == []
+
+
+# ---- a rollback: the same job and checks, with no proposal and no second round ----
+
+
+@pytest.fixture
+def rollback(harness: dict[str, Any], monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
+    """`harness` for a rollback; `state["last"]`: the outcome of its last check."""
+
+    def checks(earlier: Any, current: Any, _after: Any, paths: Any, targets: Any, **_k: Any) -> Any:
+        assert earlier is harness["earlier"] and current is harness["loaded"].report
+        assert (tuple(paths), tuple(targets)) == (("content.title",), ("content.title",))
+        why = "s02:bullets_thin: a new medium issue."
+        ok = harness.get("last", "passed") == "passed"
+        last = fc.passed("regression") if ok else fc.failed("regression", [why])
+        return [fc.passed("rescore"), last]
+
+    body = {"field_path": "content.title", "after": "the earlier title"}
+    change = types.SimpleNamespace(field_path="content.title", model_dump=lambda **_k: body)
+    harness["earlier"] = object()
+    harness["loaded"] = _loaded(True)
+    harness["loaded"].undone = types.SimpleNamespace(
+        changes=(change,), report=harness["earlier"], drafted=None
+    )
+    monkeypatch.setattr(fc, "rollback_checks", checks)
+    return harness
+
+
+def _rollback_ctx() -> JobContext:
+    return _ctx(issue_keys=[], rollback_of=str(uuid.uuid4()))
+
+
+async def test_a_rollback_is_checked_once_and_writes_no_text(rollback: dict[str, Any]) -> None:
+    outcome: Any = await job.run_health_fix(_rollback_ctx())
+    assert rollback["proposals"] == 0 and len(rollback["market_args"]) == 1
+    # handed to its apply job, which drafts a version a person approves
+    assert outcome.result["listing_version_id"] is None and outcome.persist is not None
+    assert rollback["recorded"] == []
+
+
+@pytest.mark.parametrize("failing", ["det", "last"])
+async def test_a_rollback_that_fails_a_check_is_dropped_after_one_round(
+    rollback: dict[str, Any], failing: str
+) -> None:
+    rollback[failing] = ["failed"]
+    with pytest.raises(JobFailed) as caught:
+        await job.run_health_fix(_rollback_ctx())
+    assert rollback["proposals"] == rollback["extended"] == 0
+    assert [n for n, _r in rollback["recorded"]] == [1]
+    assert caught.value.report.error_code == ErrorCode.GENERATION_FAILED
+    [message] = [e.message for e in caught.value.report.errors]
+    assert message.startswith(f"{fc.UNSAFE_ROLLBACK}: ")
+
+
+def _scored(**scores: int | None) -> Any:
+    checks = [
+        types.SimpleNamespace(
+            id=k, score=v, result="no_data" if v is None else "score", evidence=[]
+        )
+        for k, v in scores.items()
+    ]
+    return types.SimpleNamespace(
+        dimensions=[types.SimpleNamespace(checks=checks)],
+        issues=[],
+        hard_gates=[],
+        content_quality=types.SimpleNamespace(score=None),
+        model_dump=lambda **_k: {},
+    )
+
+
+@pytest.mark.parametrize("drafted", [None, 100])
+async def test_a_rollback_of_a_live_fix_is_not_stopped_by_what_no_draft_carries(
+    harness: dict[str, Any], monkeypatch: pytest.MonkeyPatch, drafted: int | None
+) -> None:
+    """The real `rollback_checks` on the job's own inputs: A06 scores on the live scans and is
+    `no_data` on the re-score. The undone fix's draft tells the two causes apart."""
+    live = _scored(T03=90, A06=100)
+    change = types.SimpleNamespace(field_path="content.title", model_dump=lambda **_k: {})
+    loaded = harness["loaded"] = _loaded(True)
+    loaded.report = live
+    loaded.defs.checks = [
+        types.SimpleNamespace(check_id=c, check_type="code", required_inputs=[])
+        for c in ("T03", "A06")
+    ]
+    loaded.undone = types.SimpleNamespace(
+        changes=(change,), report=live, drafted=_scored(T03=90, A06=drafted)
+    )
+
+    async def rescore(*_a: Any) -> Any:
+        return types.SimpleNamespace(
+            report=_scored(T03=90, A06=None),
+            cost=Decimal("0.02"),
+            target=types.SimpleNamespace(scan_id=uuid.uuid4()),
+            digest=b"d" * 32,
+        )
+
+    monkeypatch.setattr(job, "_rescore", rescore)
+    if drafted is None:
+        outcome: Any = await job.run_health_fix(_rollback_ctx())
+        assert outcome.persist is not None and harness["recorded"] == []
+        return
+    with pytest.raises(JobFailed):
+        await job.run_health_fix(_rollback_ctx())
+    [(_number, rnd)] = harness["recorded"]
+    assert fc.failure_reasons(rnd.validation) == ["A06 could not be measured on the earlier text."]
+
+
+async def test_a_rollback_loads_the_drafted_report_of_the_fix_it_takes_back(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    raw = json.loads((FIXTURES / "HealthReport.json").read_text("utf-8"))
+    listing = types.SimpleNamespace(id=uuid.uuid4())
+    undone = types.SimpleNamespace(
+        id=uuid.uuid4(),
+        listing_id=listing.id,
+        before_scan_id=uuid.uuid4(),
+        after_scan_id=uuid.uuid4(),
+    )
+    scans = {
+        undone.before_scan_id: {**raw, "engine_version": "before"},
+        undone.after_scan_id: {**raw, "engine_version": "after"},
+    }
+
+    async def scan(scan_id: uuid.UUID) -> Any:
+        return types.SimpleNamespace(status="succeeded", report=scans[scan_id])
+
+    async def found(*_a: Any) -> Any:
+        return undone
+
+    async def text(*_a: Any) -> Any:
+        return ()
+
+    monkeypatch.setattr(job, "undone_fix", found)
+    monkeypatch.setattr(job, "earlier_text", text)
+    uow: Any = types.SimpleNamespace(health_scans=types.SimpleNamespace(get=scan))
+    ctx = _ctx(issue_keys=[], rollback_of=str(undone.id))
+    payload = HealthFixPayload.model_validate(ctx.payload)
+    base: Any = object()
+    got = await job._undone(ctx, uow, payload, listing, base)
+    assert got is not None and got.drafted is not None
+    assert (got.report.engine_version, got.drafted.engine_version) == ("before", "after")
+    undone.after_scan_id = None  # no such report: every check must be scored again
+    got = await job._undone(ctx, uow, payload, listing, base)
+    assert got is not None and got.drafted is None
 
 
 # ---- the deferred hand-over's persist, on a fake unit of work ----

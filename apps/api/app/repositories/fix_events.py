@@ -3,23 +3,26 @@
 The `state` events are written by the database's log triggers, never here. `add` writes the
 app's own kinds (`request`, `validation`, `seller_edit`, `feedback`); `for_fix` replays one fix's
 events in `seq` order, `request_of` reads its `request` row and `for_listing` reads a listing's
-whole history (newest fix first, each fix's events in `seq` order). app_rw has no UPDATE or DELETE
+whole history (newest fix first, each fix's events in `seq` order). A rollback's `request` row has the
+reason code `ROLLBACK` and names the version of the fix it undoes (`rollbacks_for`). app_rw has no UPDATE or DELETE
 on the table, so there is nothing else to write.
 """
 
 from __future__ import annotations
 
 import builtins
+from collections.abc import Sequence
 from typing import Any, Final
 from uuid import UUID
 
 from app.db.models.listing_health import FixEvent
 from app.repositories.base import TenantScopedRepository
 
-__all__ = ["APP_KINDS", "MAX_LISTING_EVENTS", "FixEventRepository"]
+__all__ = ["APP_KINDS", "MAX_LISTING_EVENTS", "ROLLBACK", "FixEventRepository"]
 
 APP_KINDS: Final = frozenset({"request", "validation", "seller_edit", "feedback"})
 MAX_LISTING_EVENTS: Final = 500
+ROLLBACK: Final = "rollback"  # the reason code of a rollback's `request` row
 
 
 class FixEventRepository(TenantScopedRepository[FixEvent]):
@@ -47,6 +50,25 @@ class FixEventRepository(TenantScopedRepository[FixEvent]):
             .limit(1)
         )
         return (await self.db.execute(stmt)).scalars().first()
+
+    async def rollbacks_for(self, listing_ids: Sequence[UUID]) -> builtins.list[tuple[UUID, UUID]]:
+        """(rollback fix, the version whose text it takes back) of every rollback asked for on
+        these listings, oldest first."""
+        wanted = sorted(set(listing_ids))
+        if not wanted:
+            return []
+        stmt = (
+            self._select()
+            .where(
+                FixEvent.listing_id.in_(wanted),
+                FixEvent.kind == "request",
+                FixEvent.reason_code == ROLLBACK,
+                FixEvent.version_id.is_not(None),
+            )
+            .order_by(FixEvent.seq)
+            .with_only_columns(FixEvent.fix_id, FixEvent.version_id)
+        )
+        return [(row[0], row[1]) for row in (await self.db.execute(stmt)).all()]
 
     async def for_listing(
         self, listing_id: UUID, *, limit: int = MAX_LISTING_EVENTS

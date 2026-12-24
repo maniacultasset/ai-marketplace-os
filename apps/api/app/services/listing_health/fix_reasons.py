@@ -143,7 +143,19 @@ _ISSUE: Final = (
         re.compile(_KEY + r": an issue the fix did not target got worse \([a-z]+\)\."),
         "This got worse after the fix: ",
     ),
+    # a rollback's (`fix_checks.rollback_checks`): recorded, not refused
+    (
+        re.compile(_KEY + r": the earlier text had this [a-z]+ issue\."),
+        "The earlier text has this problem: ",
+    ),
 )
+_LOWER: Final = re.compile(
+    r"The health score goes down from (?P<old>\d{1,3}(?:\.\d+)?) to (?P<new>\d{1,3}(?:\.\d+)?)\."
+)
+_NOT_AGAIN: Final = re.compile(
+    r"(?P<ids>[A-Z]\d\d(?:, [A-Z]\d\d)*) could not be measured on the earlier text\."
+)
+_HAD_GATE: Final = re.compile(r"(?P<id>[A-Z]\d\d): the earlier text failed this hard gate\.")
 _DROP: Final = re.compile(r"(?P<id>[A-Z]\d\d) dropped by (?P<n>\d{1,3}) points\.")
 _GATE: Final = re.compile(r"(?P<id>[A-Z]\d\d): a new hard gate\.")
 _CLAIM: Final = re.compile(
@@ -291,6 +303,17 @@ def _worded(check: str, reason: str, recommendations: Mapping[str, str]) -> str 
             if found is not None:
                 name = _issue_name(found["key"], recommendations)
                 return None if name is None else head + name
+        lower = _LOWER.fullmatch(reason)
+        if lower is not None:
+            return f"The health score goes down from {lower['old']} to {lower['new']}."
+        again = _NOT_AGAIN.fullmatch(reason)
+        if again is not None:
+            names = [CHECK_NAMES[i] for i in again["ids"].split(", ") if i in CHECK_NAMES]
+            head = "Kuinn could not check this on the earlier text: "
+            return f"{head}{'; '.join(names)}." if names else None
+        had = _HAD_GATE.fullmatch(reason)
+        if had is not None and had["id"] in CHECK_NAMES:
+            return f"The earlier text does not pass this must-pass check: {CHECK_NAMES[had['id']]}."
         drop, gate = _DROP.fullmatch(reason), _GATE.fullmatch(reason)
         if drop is not None and drop["id"] in CHECK_NAMES:
             return f"{CHECK_NAMES[drop['id']]}: the score went down by {drop['n']} points."

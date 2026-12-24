@@ -335,10 +335,10 @@ async def deliver_asks(
 
 async def fix_views(uow: TenantUnitOfWork, fixes: Sequence[Any]) -> list[dict[str, Any]]:
     """T32: fixes as `HealthFixOut` reads them, with a fixed number of reads for the page (the
-    drafted versions, the scores of every before, after and verify scan, and the Inbox warning
-    keys of their listings); only a `proposed` fix with no version yet reads its listing's live
-    generate job (at most one open fix per listing). `verify_failed_reason`: `not_live` when the
-    fix wrote its warning, else `superseded` (module docstring)."""
+    drafted versions, the scores of every before, after and verify scan, the Inbox warning keys
+    and the rollbacks of their listings); only a `proposed` fix with no version yet reads its
+    listing's live generate job (at most one open fix per listing). `verify_failed_reason`:
+    `not_live` when the fix wrote its warning, else `superseded` (module docstring)."""
     from mkos_schemas.codes import ErrorCode
 
     if not fixes:
@@ -356,6 +356,7 @@ async def fix_views(uow: TenantUnitOfWork, fixes: Sequence[Any]) -> list[dict[st
             [f.listing_id for f in failed], ErrorCode.FIX_VERIFY_FAILED.value
         )
         warned = {k.rsplit("|fix:", 1)[1] for k in keys if "|fix:" in k}
+    undone, taken_back = await _rollbacks(uow, fixes)
     out: list[dict[str, Any]] = []
     for fix in fixes:
         version = versions.get(fix.after_version_id) if fix.after_version_id else None
@@ -388,9 +389,26 @@ async def fix_views(uow: TenantUnitOfWork, fixes: Sequence[Any]) -> list[dict[st
                 "published_at": fix.published_at,
                 "verified_at": fix.verified_at,
                 "verify_failed_reason": reason,
+                "rollback_of": undone.get(fix.id),
+                "rolled_back_by": taken_back.get(fix.after_version_id),
             }
         )
     return out
+
+
+async def _rollbacks(
+    uow: TenantUnitOfWork, fixes: Sequence[Any]
+) -> tuple[dict[uuid.UUID, uuid.UUID], dict[uuid.UUID | None, uuid.UUID]]:
+    """(rollback -> the fix it takes back, a fix's version -> the newest rollback of it that was
+    sent) for the listings of `fixes`. A rollback that waits, was turned down or failed its
+    checks changed nothing, so the fix it names does not read as rolled back."""
+    asked = await uow.fix_events.rollbacks_for([f.listing_id for f in fixes])
+    if not asked:
+        return {}, {}
+    by_version = await uow.optimization_versions.ids_by_after_version([v for _, v in asked])
+    sent = await uow.optimization_versions.sent_ids([fix for fix, _ in asked])
+    undone = {fix: by_version[version] for fix, version in asked if version in by_version}
+    return undone, {version: fix for fix, version in asked if fix in sent}
 
 
 async def fix_view(uow: TenantUnitOfWork, fix: Any) -> dict[str, Any]:

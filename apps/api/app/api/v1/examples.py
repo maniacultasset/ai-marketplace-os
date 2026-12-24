@@ -225,6 +225,7 @@ SNAPSHOT: Final = "0b1c2d3e-0000-4000-8000-000000001803"
 # 3.0.0 (owner, 10 Dec): a thin scan reads `insufficient_data`; a scan's fresh read is `scan_refresh`
 THIN_SCAN: Final = "0b1c2d3e-0000-4000-8000-000000001804"
 REFRESHED_SNAPSHOT: Final = "0b1c2d3e-0000-4000-8000-000000001805"
+ROLLBACK_FIX: Final = "0b1c2d3e-0000-4000-8000-000000001807"
 _SCAN: Final[dict[str, Any]] = stub_scan(SCAN)
 _SCAN_SUMMARY: Final[dict[str, Any]] = {
     k: v for k, v in _SCAN.items() if k not in ("report", "error_code")
@@ -247,6 +248,8 @@ _FIX: Final[dict[str, Any]] = {
     "approved_at": None,
     "published_at": None,
     "verified_at": None,
+    "rollback_of": None,
+    "rolled_back_by": None,
 }
 _FIX_DETAIL: Final[dict[str, Any]] = {
     **_FIX,
@@ -280,6 +283,7 @@ _FIX_EVENT: Final[dict[str, Any]] = {
     "cost_usd": "0",
     "actor_user_id": None,
     "job_run_id": JOB,
+    "rollback_of": None,
     "created_at": T0,
 }
 _FIX_HISTORY: Final[dict[str, Any]] = {
@@ -2334,6 +2338,11 @@ SUCCESS_EXAMPLES: Final[Mapping[str, Any]] = MappingProxyType(
         "monitoring_alerts_acknowledge": _ALERT,
         "monitoring_listing_timeline": _TIMELINE,
         # v2-5 W2-C: bulk "fix selected", one answer per item in request order
+        "listing_health_fixes_rollback": {
+            "fix": {**_FIX, "id": ROLLBACK_FIX, "rollback_of": FIX},
+            "asks": [],
+            "skipped": [],
+        },
         "listing_health_fixes_create": {
             "data": [
                 {"scan_id": SCAN, "fix_id": FIX, "job_id": JOB, "error_code": None},

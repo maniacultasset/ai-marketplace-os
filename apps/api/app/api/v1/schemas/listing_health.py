@@ -208,6 +208,17 @@ class HealthFixOut(WireModel):
             " later edit was approved and published over it (not a marketplace failure)."
         ),
     )
+    rollback_of: UUID | None = Field(
+        default=None,
+        description="Set on a rollback: the fix whose replaced text this one puts back.",
+    )
+    rolled_back_by: UUID | None = Field(
+        default=None,
+        description=(
+            "The newest rollback of this fix that was sent to the marketplace. Null while a"
+            " rollback waits, and when it was dropped or rejected: this fix is then as it was."
+        ),
+    )
 
 
 class HealthFixChangeOut(WireModel):
@@ -280,6 +291,10 @@ class HealthFixEventOut(WireModel):
     cost_usd: Annotated[Decimal, Field(max_digits=12, decimal_places=6, ge=0)] = Decimal("0")
     actor_user_id: UUID | None = None
     job_run_id: UUID | None = None
+    rollback_of: UUID | None = Field(
+        default=None,
+        description="On the request of a rollback: the fix whose replaced text it puts back.",
+    )
     created_at: AwareDatetime
 
 

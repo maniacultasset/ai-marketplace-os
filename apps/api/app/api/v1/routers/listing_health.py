@@ -34,6 +34,12 @@ v2-5 Week 2 (W2-C) adds bulk "fix selected", behind the same switch:
   installed pipeline has no `propose_fix` (the single fix's refusal, before admission, nothing
   written); 429/503 the AI admission for every
   item.
+DOC 2.13 adds the rollback, behind the same switch:
+- `POST /listing-health/fixes/{fix_id}/rollback` (202, Idempotency-Key): a new fix that puts back
+  the text a sent fix replaced; 404 an unknown or foreign fix; 409 `INVALID_STATUS_TRANSITION`
+  with why it cannot start, `STALE_VERSION`, `LISTING_BUSY`, the V1 listing refusals, and
+  `NOT_IMPLEMENTED` while the fixes switch is off for the tenant (it needs no `propose_fix`);
+  429/503 the AI admission (the re-score is paid).
 Week 1 v1.1 (M5-02, DOC 2.13) adds the fix history, behind the same switch:
 - `GET /listing-health/fixes/{fix_id}/history`: one fix's events, oldest first (state moves,
   the request, each safety-check round with its reasons, seller edits, feedback); 404 an unknown
@@ -111,9 +117,11 @@ from app.core.rbac import Principal
 from app.services import catalog_imports
 from app.services import health_adopt as adopt
 from app.services import health_fix_requests as fixes
+from app.services import health_fix_rollback as rollback
 from app.services import health_scan_requests as scans
 from app.services.budget import BudgetExceededError, CreditPausedError
 from app.services.listing_health import snapshot_list
+from app.services.listing_health.fix_rollback import RollbackRefusedError
 from app.services.listing_health.scans import ScanTargetIn
 
 router = APIRouter()
@@ -236,6 +244,44 @@ async def listing_health_scans_fix(
     except fixes.NothingToFixError as exc:
         details = [{"loc": ["body", exc.field], "msg": exc.message}]
         raise ApiError(422, exc.code, exc.message, details=details) from None
+    return HealthFixAcceptedOut.model_validate(out)
+
+
+@route(router, OPS["listing_health_fixes_rollback"])
+async def listing_health_fixes_rollback(
+    fix_id: UUID,
+    idempotency_key: IdempotencyKey,
+    principal: CurrentPrincipal,
+    request: Request,
+) -> HealthFixAcceptedOut:
+    """Put back the text a sent fix replaced (`verified_live` or `verify_failed`; a `published`
+    one is refused until Kuinn's check that it is live ends, at most 72 hours after it was sent).
+    It writes a new fix from the stored earlier text, with no AI writing: the same four safety
+    checks run, then it waits for a person's approval before anything is published (an owner of
+    a self-approve brand may approve their own). A lower score, or a problem the earlier text
+    already had, is reported and does not stop it. 202 names the new fix (`rollback_of`); poll
+    `GET /listing-health/fixes/{fix_id}`. 409 `INVALID_STATUS_TRANSITION` says why it cannot
+    start (`details.loc`: `fix`, then `not_sent`, `still_checking`, `already_back`,
+    `text_changed`, `was_empty`, `locked` or `unreadable`; or `listing`, `unpublished_edit`: the
+    listing's newest version is not published yet, and a new scan does not help);
+    `STALE_VERSION`: scan the listing again first. The fix it names never changes state."""
+    _gate(principal, "listing_health_fixes_rollback")
+    try:
+        out = await rollback.accept_rollback(principal, idempotency_key, request.url.path, fix_id)
+    except BudgetExceededError as exc:
+        raise ApiError(
+            429,
+            ErrorCode.BUDGET_EXCEEDED,
+            exc.message,
+            headers={"Retry-After": str(exc.retry_after_s)},
+        ) from None
+    except CreditPausedError as exc:
+        raise ApiError(503, exc.code, exc.message) from None
+    except fixes.FixesUnavailableError as exc:
+        raise ApiError(409, exc.code, exc.message) from None
+    except (RollbackRefusedError, fixes.EditNotPublishedError) as exc:
+        details = [{"loc": list(exc.loc), "msg": exc.message}]
+        raise ApiError(409, exc.code, exc.message, details=details) from None
     return HealthFixAcceptedOut.model_validate(out)
 
 

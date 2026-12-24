@@ -72,6 +72,7 @@ GATED: frozenset[str] = frozenset(
         "listing_health_listing_fix_history",
         "listing_health_listings_refresh_snapshot",  # W1 audit P0-3 (staff)
         "listing_health_fixes_create",  # Week 2 bulk fix (v2-5 W2-C): the single fix's switch
+        "listing_health_fixes_rollback",  # DOC 2.13: the single fix's switch
         # Week 2 catalog import (v2-1): CATALOG_IMPORT_ENABLED and the health switch
         "listing_health_catalog_imports_create",
         # Week 2 snapshot list (v2-1): the health switch alone

@@ -90,6 +90,7 @@ from app.core.errors import ConflictError, DomainError, InputError, NotFoundErro
 from app.core.flags import v2_feature_on
 from app.core.logging import get_logger
 from app.core.rbac import Principal
+from app.repositories.fix_events import ROLLBACK
 from app.repositories.listings import UserActor
 from app.repositories.uow import TenantUnitOfWork, repositories_on, tenant_uow
 from app.services.generation import ItemAccepted, enqueue_generate, take_slot
@@ -132,6 +133,7 @@ __all__ = [
     "request_fix",
     "request_fixes",
     "stale_scans",
+    "start_fix",
 ]
 
 MAX_FIX_ITEMS: Final = 200
@@ -374,21 +376,50 @@ async def request_fix(
     skipped = [{"issue_key": s.issue_key, "reason": s.reason} for s in plan.skipped]
     if not plan.targets:
         return {"fix": None, "asks": asks, "skipped": skipped}, None
+    view, accepted = await start_fix(
+        uow,
+        principal,
+        http_key,
+        listing,
+        base,
+        scan.id,
+        issue_keys=plan.issue_keys,
+        targets=plan.targets,
+    )
+    return {"fix": view, "asks": asks, "skipped": skipped}, accepted
+
+
+async def start_fix(
+    uow: TenantUnitOfWork,
+    principal: Principal,
+    http_key: str,
+    listing: Any,
+    base: Any,
+    scan_id: uuid.UUID,
+    *,
+    issue_keys: Sequence[str] = (),
+    targets: Sequence[str],
+    undone: Any | None = None,
+) -> tuple[dict[str, Any], ItemAccepted]:
+    """Step 8: the fix row, its job, its `request` event, the move of a `blocked` or `failed`
+    listing and the audit row; the fix as the API reads it. `undone`: the fix a rollback takes
+    back (`health_fix_rollback`)."""
     fix_id = await uow.optimization_versions.add_proposed(
-        listing.id, base_id, content_digest(dict(base.content_json or {})), scan.id
+        listing.id, base.id, content_digest(dict(base.content_json or {})), scan_id
     )
     payload = HealthFixPayload(
         listing_id=listing.id,
-        base_version_id=base_id,
+        base_version_id=base.id,
         fix_id=fix_id,
-        scan_id=scan.id,
-        issue_keys=plan.issue_keys,
-        target_fields=plan.targets,
+        scan_id=scan_id,
+        issue_keys=tuple(issue_keys),
+        target_fields=tuple(targets),
+        rollback_of=None if undone is None else undone.id,
     )
     job_id = await enqueue_generate(
         uow, principal, http_key, listing.id, None, dump(payload), wait=True
     )
-    await record_request(uow, listing, fix_id, payload, job_id, principal.user_id)
+    await record_request(uow, listing, fix_id, payload, job_id, principal.user_id, undone=undone)
     from_status = listing.status
     if from_status not in DEFERRED_STATUSES:  # blocked or failed: the V1 regenerate move now
         await uow.review_decisions.insert_regenerate_requested(
@@ -414,9 +445,7 @@ async def request_fix(
     fix = await uow.optimization_versions.get(fix_id)
     view = await fix_view(uow, fix)
     view["job_id"] = job_id
-    return {"fix": view, "asks": asks, "skipped": skipped}, ItemAccepted(
-        job_id=job_id, listing_id=listing.id
-    )
+    return view, ItemAccepted(job_id=job_id, listing_id=listing.id)
 
 
 async def _record_asks(
@@ -469,12 +498,18 @@ async def record_request(
     payload: HealthFixPayload,
     job_id: uuid.UUID,
     user_id: uuid.UUID | None,
+    *,
+    undone: Any | None = None,
 ) -> None:
     """The fix's `request` row (DOC 2.13, 0046/05): the listing's status, reason and approval
     pointer as they were when the fix was asked for, before anything moves. The deferred job
     compares them to the listing to see that nothing moved under it (`health_fix_job`), and a
     rejected fix of a blocked or failed listing puts its status and reason back
-    (`fix_restore`, 0052). The approval pointer is never read back."""
+    (`fix_restore`, 0052). The approval pointer is never read back. A rollback's row also names
+    the version of the fix it takes back (`undone`), under the reason code `ROLLBACK`."""
+    link = (
+        {} if undone is None else {"reason_code": ROLLBACK, "version_id": undone.after_version_id}
+    )
     await uow.fix_events.add_event(
         fix_id,
         listing.id,
@@ -486,6 +521,7 @@ async def record_request(
         target_fields=_fields(payload.target_fields),
         actor_user_id=user_id,
         job_run_id=job_id,
+        **link,
     )
 
 
@@ -747,7 +783,18 @@ async def page_fixes(
         return await list_fixes(uow, listing_id=listing_id, state=state, after=after, limit=limit)
 
 
-def _event_view(event: Any) -> dict[str, Any]:
+async def _undone_by(uow: TenantUnitOfWork, events: Sequence[Any]) -> dict[uuid.UUID, uuid.UUID]:
+    """event id -> the fix it takes back, for the `request` rows of rollbacks."""
+    versions = {
+        e.id: e.version_id
+        for e in events
+        if e.kind == "request" and e.reason_code == ROLLBACK and e.version_id is not None
+    }
+    fixes = await uow.optimization_versions.ids_by_after_version(list(versions.values()))
+    return {event: fixes[v] for event, v in versions.items() if v in fixes}
+
+
+def _event_view(event: Any, rollback_of: uuid.UUID | None = None) -> dict[str, Any]:
     """One `fix_events` row as `HealthFixEventOut` reads it (the round's checks from its
     `FixValidation`, their reasons in the seller's words, `fix_reasons`; its changes and report
     stay out of the read)."""
@@ -777,6 +824,7 @@ def _event_view(event: Any) -> dict[str, Any]:
         "cost_usd": event.cost_usd,
         "actor_user_id": event.actor_user_id,
         "job_run_id": event.job_run_id,
+        "rollback_of": rollback_of,
         "created_at": event.created_at,
     }
 
@@ -789,10 +837,11 @@ async def fix_history(principal: Principal, fix_id: uuid.UUID) -> dict[str, Any]
         if fix is None:
             raise NotFoundError("fix_id")
         events = await uow.fix_events.for_fix(fix.id)
+        undone = await _undone_by(uow, events)
         return {
             "listing_id": fix.listing_id,
             "fix_id": fix.id,
-            "events": [_event_view(e) for e in events],
+            "events": [_event_view(e, undone.get(e.id)) for e in events],
             "truncated": False,
         }
 
@@ -809,9 +858,10 @@ async def listing_fix_history(principal: Principal, listing_id: uuid.UUID) -> di
         events = await uow.fix_events.for_listing(listing.id, limit=MAX_LISTING_EVENTS + 1)
         truncated = len(events) > MAX_LISTING_EVENTS
         kept = events[1:] if truncated else events
+        undone = await _undone_by(uow, kept)
         return {
             "listing_id": listing.id,
             "fix_id": None,
-            "events": [_event_view(e) for e in kept],
+            "events": [_event_view(e, undone.get(e.id)) for e in kept],
             "truncated": truncated,
         }

@@ -2,7 +2,7 @@
 
 > Generated from `packages/schemas/jsonschema/openapi.json` by `scripts/docs/gen_api_reference.py`. Do not edit by hand: change the code, export the contract, then run `make docs-handover`.
 
-This is the complete reference of the backend's HTTP API for the frontend and AI teams. It lists all 172 operations: what each one does, who may call it, what to send and what comes back. The same contract ships as generated TypeScript types in the npm package `@maniacultasset/schemas` (GitHub Packages), which the frontend installs under the alias `@mkos/schemas`, so never hand-write a request or response type.
+This is the complete reference of the backend's HTTP API for the frontend and AI teams. It lists all 173 operations: what each one does, who may call it, what to send and what comes back. The same contract ships as generated TypeScript types in the npm package `@maniacultasset/schemas` (GitHub Packages), which the frontend installs under the alias `@mkos/schemas`, so never hand-write a request or response type.
 
 - Read **Conventions** first: auth, tenants, idempotency, concurrency, paging, errors and jobs work the same everywhere.
 - Then use the **summary table** to find an operation, and its section for the details.
@@ -101,7 +101,7 @@ Each operation requires one **action** (shown as "Permission" in every operation
 | `listing:edit` | yes | - | yes | - | 5 |
 | `listing:generate` | yes | - | yes | - | 5 |
 | `listing:publish` | yes | - | yes | - | 3 |
-| `listing:regenerate` | yes | - | yes | yes | 3 |
+| `listing:regenerate` | yes | - | yes | yes | 4 |
 | `marketplace:connect` | yes | yes | - | - | 4 |
 | `product:import` | yes | - | yes | - | 31 |
 | `settings:manage` | yes | yes | - | - | 10 |
@@ -171,6 +171,7 @@ These operations require it:
 - [`POST /api/v1/keywords/listings/{listing_id}/apply`](#post-apiv1keywordslistingslisting_idapply) (`keywords_listing_apply`)
 - [`POST /api/v1/listing-health/catalog-imports`](#post-apiv1listing-healthcatalog-imports) (`listing_health_catalog_imports_create`)
 - [`POST /api/v1/listing-health/fixes`](#post-apiv1listing-healthfixes) (`listing_health_fixes_create`)
+- [`POST /api/v1/listing-health/fixes/{fix_id}/rollback`](#post-apiv1listing-healthfixesfix_idrollback) (`listing_health_fixes_rollback`)
 - [`POST /api/v1/listing-health/listings/{listing_id}/refresh-snapshot`](#post-apiv1listing-healthlistingslisting_idrefresh-snapshot) (`listing_health_listings_refresh_snapshot`)
 - [`POST /api/v1/listing-health/scans`](#post-apiv1listing-healthscans) (`listing_health_scans_create`)
 - [`POST /api/v1/listing-health/scans/{scan_id}/fix`](#post-apiv1listing-healthscansscan_idfix) (`listing_health_scans_fix`)
@@ -576,21 +577,22 @@ Auth: `yes` means a Bearer access token is required. Permission: the action the 
 | 155 | POST | [`/api/v1/listing-health/fixes`](#post-apiv1listing-healthfixes) | Fix many scans at once (a human approves each) | yes | `listing:regenerate`: owner, operator, reviewer | yes (Idempotency-Key) |
 | 156 | GET | [`/api/v1/listing-health/fixes/{fix_id}`](#get-apiv1listing-healthfixesfix_id) | One fix and its before, after and verify scores | yes | `tenant:read`: owner, admin, operator, reviewer | yes (read-only) |
 | 157 | GET | [`/api/v1/listing-health/fixes/{fix_id}/history`](#get-apiv1listing-healthfixesfix_idhistory) | One fix's history, oldest first | yes | `tenant:read`: owner, admin, operator, reviewer | yes (read-only) |
-| 158 | GET | [`/api/v1/listing-health/listings/{listing_id}/fix-history`](#get-apiv1listing-healthlistingslisting_idfix-history) | A listing's fix history, oldest first | yes | `tenant:read`: owner, admin, operator, reviewer | yes (read-only) |
-| 159 | POST | [`/api/v1/listing-health/listings/{listing_id}/refresh-snapshot`](#post-apiv1listing-healthlistingslisting_idrefresh-snapshot) | Staff: read a published listing again from the marketplace now | yes | `platform:admin`: platform admins only (`users.is_platform_admin`), any role | yes (Idempotency-Key) |
-| 160 | GET | [`/api/v1/listing-health/scans`](#get-apiv1listing-healthscans) | Scan history, newest first | yes | `tenant:read`: owner, admin, operator, reviewer | yes (read-only) |
-| 161 | POST | [`/api/v1/listing-health/scans`](#post-apiv1listing-healthscans) | Scan one listing or a selection | yes | `product:import`: owner, operator | yes (Idempotency-Key) |
-| 162 | GET | [`/api/v1/listing-health/scans/{scan_id}`](#get-apiv1listing-healthscansscan_id) | One scan and its health report | yes | `tenant:read`: owner, admin, operator, reviewer | yes (read-only) |
-| 163 | POST | [`/api/v1/listing-health/scans/{scan_id}/fix`](#post-apiv1listing-healthscansscan_idfix) | Fix a scan's issues (a human approves) | yes | `listing:regenerate`: owner, operator, reviewer | yes (Idempotency-Key) |
-| 164 | GET | [`/api/v1/listing-health/snapshots`](#get-apiv1listing-healthsnapshots) | Live and imported marketplace listings | yes | `tenant:read`: owner, admin, operator, reviewer | yes (read-only) |
-| 165 | POST | [`/api/v1/listing-health/snapshots/{snapshot_id}/adopt`](#post-apiv1listing-healthsnapshotssnapshot_idadopt) | Bring a marketplace listing into Kuinn | yes | `product:import`: owner, operator | yes (Idempotency-Key) |
-| 166 | GET | [`/api/v1/monitoring/alerts`](#get-apiv1monitoringalerts) | Monitoring alerts, newest first | yes | `tenant:read`: owner, admin, operator, reviewer | yes (read-only) |
-| 167 | GET | [`/api/v1/monitoring/alerts/{alert_id}`](#get-apiv1monitoringalertsalert_id) | One monitoring alert and its lifecycle | yes | `tenant:read`: owner, admin, operator, reviewer | yes (read-only) |
-| 168 | POST | [`/api/v1/monitoring/alerts/{alert_id}/acknowledge`](#post-apiv1monitoringalertsalert_idacknowledge) | Acknowledge a monitoring alert | yes | `tenant:read`: owner, admin, operator, reviewer | no |
-| 169 | GET | [`/api/v1/monitoring/listings/{listing_id}/timeline`](#get-apiv1monitoringlistingslisting_idtimeline) | A listing's change events, newest first | yes | `tenant:read`: owner, admin, operator, reviewer | yes (read-only) |
-| 170 | POST | [`/api/v1/profit/calculate`](#post-apiv1profitcalculate) | Fees, payout and profit for a price (nothing is stored) | yes | `tenant:read`: owner, admin, operator, reviewer | no |
-| 171 | GET | [`/api/v1/profit/fee-tables`](#get-apiv1profitfee-tables) | The brand's fee tables, one per marketplace and category | yes | `tenant:read`: owner, admin, operator, reviewer | yes (read-only) |
-| 172 | PATCH | [`/api/v1/profit/fee-tables/{fee_table_id}`](#patch-apiv1profitfee-tablesfee_table_id) | Replace the brand's own rules for one fee table (If-Match: its etag) | yes | `settings:manage`: owner, admin | no (guarded by If-Match) |
+| 158 | POST | [`/api/v1/listing-health/fixes/{fix_id}/rollback`](#post-apiv1listing-healthfixesfix_idrollback) | Put back the text a fix replaced (a human approves) | yes | `listing:regenerate`: owner, operator, reviewer | yes (Idempotency-Key) |
+| 159 | GET | [`/api/v1/listing-health/listings/{listing_id}/fix-history`](#get-apiv1listing-healthlistingslisting_idfix-history) | A listing's fix history, oldest first | yes | `tenant:read`: owner, admin, operator, reviewer | yes (read-only) |
+| 160 | POST | [`/api/v1/listing-health/listings/{listing_id}/refresh-snapshot`](#post-apiv1listing-healthlistingslisting_idrefresh-snapshot) | Staff: read a published listing again from the marketplace now | yes | `platform:admin`: platform admins only (`users.is_platform_admin`), any role | yes (Idempotency-Key) |
+| 161 | GET | [`/api/v1/listing-health/scans`](#get-apiv1listing-healthscans) | Scan history, newest first | yes | `tenant:read`: owner, admin, operator, reviewer | yes (read-only) |
+| 162 | POST | [`/api/v1/listing-health/scans`](#post-apiv1listing-healthscans) | Scan one listing or a selection | yes | `product:import`: owner, operator | yes (Idempotency-Key) |
+| 163 | GET | [`/api/v1/listing-health/scans/{scan_id}`](#get-apiv1listing-healthscansscan_id) | One scan and its health report | yes | `tenant:read`: owner, admin, operator, reviewer | yes (read-only) |
+| 164 | POST | [`/api/v1/listing-health/scans/{scan_id}/fix`](#post-apiv1listing-healthscansscan_idfix) | Fix a scan's issues (a human approves) | yes | `listing:regenerate`: owner, operator, reviewer | yes (Idempotency-Key) |
+| 165 | GET | [`/api/v1/listing-health/snapshots`](#get-apiv1listing-healthsnapshots) | Live and imported marketplace listings | yes | `tenant:read`: owner, admin, operator, reviewer | yes (read-only) |
+| 166 | POST | [`/api/v1/listing-health/snapshots/{snapshot_id}/adopt`](#post-apiv1listing-healthsnapshotssnapshot_idadopt) | Bring a marketplace listing into Kuinn | yes | `product:import`: owner, operator | yes (Idempotency-Key) |
+| 167 | GET | [`/api/v1/monitoring/alerts`](#get-apiv1monitoringalerts) | Monitoring alerts, newest first | yes | `tenant:read`: owner, admin, operator, reviewer | yes (read-only) |
+| 168 | GET | [`/api/v1/monitoring/alerts/{alert_id}`](#get-apiv1monitoringalertsalert_id) | One monitoring alert and its lifecycle | yes | `tenant:read`: owner, admin, operator, reviewer | yes (read-only) |
+| 169 | POST | [`/api/v1/monitoring/alerts/{alert_id}/acknowledge`](#post-apiv1monitoringalertsalert_idacknowledge) | Acknowledge a monitoring alert | yes | `tenant:read`: owner, admin, operator, reviewer | no |
+| 170 | GET | [`/api/v1/monitoring/listings/{listing_id}/timeline`](#get-apiv1monitoringlistingslisting_idtimeline) | A listing's change events, newest first | yes | `tenant:read`: owner, admin, operator, reviewer | yes (read-only) |
+| 171 | POST | [`/api/v1/profit/calculate`](#post-apiv1profitcalculate) | Fees, payout and profit for a price (nothing is stored) | yes | `tenant:read`: owner, admin, operator, reviewer | no |
+| 172 | GET | [`/api/v1/profit/fee-tables`](#get-apiv1profitfee-tables) | The brand's fee tables, one per marketplace and category | yes | `tenant:read`: owner, admin, operator, reviewer | yes (read-only) |
+| 173 | PATCH | [`/api/v1/profit/fee-tables/{fee_table_id}`](#patch-apiv1profitfee-tablesfee_table_id) | Replace the brand's own rules for one fee table (If-Match: its etag) | yes | `settings:manage`: owner, admin | no (guarded by If-Match) |
 
 ## Auth
 
@@ -17989,6 +17991,7 @@ Every error status above answers with the [error envelope](#the-error-envelope).
 | [`POST /api/v1/listing-health/fixes`](#post-apiv1listing-healthfixes) | Fix many scans at once (a human approves each) |
 | [`GET /api/v1/listing-health/fixes/{fix_id}`](#get-apiv1listing-healthfixesfix_id) | One fix and its before, after and verify scores |
 | [`GET /api/v1/listing-health/fixes/{fix_id}/history`](#get-apiv1listing-healthfixesfix_idhistory) | One fix's history, oldest first |
+| [`POST /api/v1/listing-health/fixes/{fix_id}/rollback`](#post-apiv1listing-healthfixesfix_idrollback) | Put back the text a fix replaced (a human approves) |
 | [`GET /api/v1/listing-health/listings/{listing_id}/fix-history`](#get-apiv1listing-healthlistingslisting_idfix-history) | A listing's fix history, oldest first |
 | [`POST /api/v1/listing-health/listings/{listing_id}/refresh-snapshot`](#post-apiv1listing-healthlistingslisting_idrefresh-snapshot) | Staff: read a published listing again from the marketplace now |
 | [`GET /api/v1/listing-health/scans`](#get-apiv1listing-healthscans) | Scan history, newest first |
@@ -18154,6 +18157,8 @@ Every error status above answers with the [error envelope](#the-error-envelope).
 | `data[].listing_id` | string (uuid) | yes |  |  |
 | `data[].proposed_at` | string (date-time) | yes |  |  |
 | `data[].published_at` | string (date-time) or null | no |  |  |
+| `data[].rollback_of` | string (uuid) or null | no | Set on a rollback: the fix whose replaced text this one puts back. |  |
+| `data[].rolled_back_by` | string (uuid) or null | no | The newest rollback of this fix that was sent to the marketplace. Null while a rollback waits, and when it was dropped or rejected: this fix is then as it was. |  |
 | `data[].state` | string (enum) | yes |  | one of: `proposed`, `validated`, `approved`, `rejected`, `published`, `verified_live`, `verify_failed` |
 | `data[].verified_at` | string (date-time) or null | no |  |  |
 | `data[].verify_failed_reason` | string (enum) or null | no | Set only when `state` is `verify_failed`: `not_live` when the marketplace did not show the fix in its window (an Inbox warning is open for it); `superseded` when a later edit was approved and published over it (not a marketplace failure). | one of: `not_live`, `superseded` |
@@ -18364,6 +18369,8 @@ Every error status above answers with the [error envelope](#the-error-envelope).
 | `listing_id` | string (uuid) | yes |  |  |
 | `proposed_at` | string (date-time) | yes |  |  |
 | `published_at` | string (date-time) or null | no |  |  |
+| `rollback_of` | string (uuid) or null | no | Set on a rollback: the fix whose replaced text this one puts back. |  |
+| `rolled_back_by` | string (uuid) or null | no | The newest rollback of this fix that was sent to the marketplace. Null while a rollback waits, and when it was dropped or rejected: this fix is then as it was. |  |
 | `state` | string (enum) | yes |  | one of: `proposed`, `validated`, `approved`, `rejected`, `published`, `verified_live`, `verify_failed` |
 | `verified_at` | string (date-time) or null | no |  |  |
 | `verify_failed_reason` | string (enum) or null | no | Set only when `state` is `verify_failed`: `not_live` when the marketplace did not show the fix in its window (an Inbox warning is open for it); `superseded` when a later edit was approved and published over it (not a marketplace failure). | one of: `not_live`, `superseded` |
@@ -18471,6 +18478,7 @@ Every error status above answers with the [error envelope](#the-error-envelope).
 | `events[].prior_status` | string or null | no |  |  |
 | `events[].prior_status_reason` | string or null | no |  |  |
 | `events[].reason_code` | string or null | no |  |  |
+| `events[].rollback_of` | string (uuid) or null | no | On the request of a rollback: the fix whose replaced text it puts back. |  |
 | `events[].round` | integer or null | no |  |  |
 | `events[].seq` | integer | yes |  |  |
 | `events[].target_fields` | array of string | no |  |  |
@@ -18572,6 +18580,116 @@ Every error status above answers with the [error envelope](#the-error-envelope).
 
 [Back to the summary](#all-operations)
 
+### POST /api/v1/listing-health/fixes/{fix_id}/rollback
+
+**Put back the text a fix replaced (a human approves).**
+
+Put back the text a sent fix replaced (`verified_live` or `verify_failed`; a `published` one is refused until Kuinn's check that it is live ends, at most 72 hours after it was sent). It writes a new fix from the stored earlier text, with no AI writing: the same four safety checks run, then it waits for a person's approval before anything is published (an owner of a self-approve brand may approve their own). A lower score, or a problem the earlier text already had, is reported and does not stop it. 202 names the new fix (`rollback_of`); poll `GET /listing-health/fixes/{fix_id}`. 409 `INVALID_STATUS_TRANSITION` says why it cannot start (`details.loc`: `fix`, then `not_sent`, `still_checking`, `already_back`, `text_changed`, `was_empty`, `locked` or `unreadable`; or `listing`, `unpublished_edit`: the listing's newest version is not published yet, and a new scan does not help); `STALE_VERSION`: scan the listing again first. The fix it names never changes state.
+
+| | |
+|---|---|
+| Operation id | `listing_health_fixes_rollback` |
+| Auth | Bearer access token |
+| Permission (roles that hold it) | `listing:regenerate`: owner, operator, reviewer |
+| Idempotent | yes (Idempotency-Key) |
+| Success | 202 `HealthFixAcceptedOut` |
+
+#### Parameters
+
+| Name | In | Type | Required | Description | Constraints |
+|---|---|---|---|---|---|
+| `fix_id` | path | string (uuid) | yes |  |  |
+| `Idempotency-Key` | header | string | yes | 1-255 visible ASCII characters. The same key with the same body replays the stored response; with a different body it is 409 IDEMPOTENCY_KEY_REUSED (24 h). | pattern `^[\x21-\x7E]{1,255}$` |
+
+#### Request body
+
+None.
+
+#### Example call
+
+```bash
+curl -X POST "http://localhost:8000/api/v1/listing-health/fixes/<fix_id>/rollback" \
+  -H "Authorization: Bearer <ACCESS_TOKEN>" \
+  -H "Idempotency-Key: <UNIQUE_KEY>"
+```
+
+#### Responses
+
+| Status | Meaning | Body | Headers | Error codes |
+|---|---|---|---|---|
+| 202 | Success. | `HealthFixAcceptedOut` |  |  |
+| 400 | The request could not be parsed. | `ErrorEnvelope` |  | `VALIDATION_FAILED` |
+| 401 | Authentication required. | `ErrorEnvelope` |  | `UNAUTHENTICATED` |
+| 403 | Permission denied. | `ErrorEnvelope` |  | `PERMISSION_DENIED` |
+| 404 | Not found. | `ErrorEnvelope` |  | `NOT_FOUND` |
+| 409 | The request conflicts with the current state. | `ErrorEnvelope` |  | `IDEMPOTENCY_KEY_REUSED`, `STALE_VERSION`, `LISTING_BUSY`, `LISTING_PAUSED`, `LISTING_ARCHIVED`, `INVALID_STATUS_TRANSITION`, `NOT_IMPLEMENTED` |
+| 413 | Request body too large. | `ErrorEnvelope` |  | `PAYLOAD_TOO_LARGE` |
+| 422 | Request validation failed. | `ErrorEnvelope` |  | `VALIDATION_FAILED` |
+| 429 | Too many requests. | `ErrorEnvelope` | `Retry-After` | `RATE_LIMITED`, `BUDGET_EXCEEDED` |
+| 501 | Not implemented yet. | `ErrorEnvelope` |  | `NOT_IMPLEMENTED` |
+| 503 | The marketplace is unavailable; try again. | `ErrorEnvelope` |  | `AI_CREDIT_EXHAUSTED`, `AI_PROVIDER_KEY_INVALID` |
+| default | Any other failure, in the same envelope: 405 `METHOD_NOT_ALLOWED`, 500 `INTERNAL_ERROR`. | `ErrorEnvelope` |  |  |
+
+Every error status above answers with the [error envelope](#the-error-envelope).
+
+**202 body fields** (`application/json`):
+
+| Field | Type | Required | Description | Constraints |
+|---|---|---|---|---|
+| `asks` | array of HealthFixAsk | no |  |  |
+| `asks[].check_ids` | array of string | yes |  |  |
+| `asks[].issue_key` | string | yes |  | min length 1; max length 120; pattern `^[a-z0-9_.:-]+$` |
+| `asks[].task_id` | string (uuid) or null | no |  |  |
+| `fix` | HealthFixOut or null | no | One `optimization_versions` row with its scores from the before, after and verify scans. |  |
+| `fix.after_scan_id` | string (uuid) or null | no |  |  |
+| `fix.after_score` | number or string or null | no |  |  |
+| `fix.after_version_id` | string (uuid) or null | no |  |  |
+| `fix.approved_at` | string (date-time) or null | no |  |  |
+| `fix.before_scan_id` | string (uuid) | yes |  |  |
+| `fix.before_score` | number or string or null | no |  |  |
+| `fix.before_version_id` | string (uuid) | yes |  |  |
+| `fix.changed_paths` | array of string | no |  |  |
+| `fix.id` | string (uuid) | yes |  |  |
+| `fix.job_id` | string (uuid) or null | no |  |  |
+| `fix.listing_id` | string (uuid) | yes |  |  |
+| `fix.proposed_at` | string (date-time) | yes |  |  |
+| `fix.published_at` | string (date-time) or null | no |  |  |
+| `fix.rollback_of` | string (uuid) or null | no | Set on a rollback: the fix whose replaced text this one puts back. |  |
+| `fix.rolled_back_by` | string (uuid) or null | no | The newest rollback of this fix that was sent to the marketplace. Null while a rollback waits, and when it was dropped or rejected: this fix is then as it was. |  |
+| `fix.state` | string (enum) | yes |  | one of: `proposed`, `validated`, `approved`, `rejected`, `published`, `verified_live`, `verify_failed` |
+| `fix.verified_at` | string (date-time) or null | no |  |  |
+| `fix.verify_failed_reason` | string (enum) or null | no | Set only when `state` is `verify_failed`: `not_live` when the marketplace did not show the fix in its window (an Inbox warning is open for it); `superseded` when a later edit was approved and published over it (not a marketplace failure). | one of: `not_live`, `superseded` |
+| `fix.verify_scan_id` | string (uuid) or null | no |  |  |
+| `fix.verify_score` | number or string or null | no |  |  |
+| `skipped` | array of HealthFixSkip | no |  |  |
+| `skipped[].issue_key` | string | yes |  | min length 1; max length 120; pattern `^[a-z0-9_.:-]+$` |
+| `skipped[].reason` | string (enum) | yes |  | one of: `locked`, `not_fixable`, `below_threshold`, `over_cap` |
+
+202 example:
+
+```json
+{
+  "asks": [],
+  "fix": {
+    "before_scan_id": "0b1c2d3e-0000-4000-8000-000000001801",
+    "before_score": "78.8",
+    "before_version_id": "0b1c2d3e-0000-4000-8000-000000000202",
+    "changed_paths": [
+      "content.title"
+    ],
+    "id": "0b1c2d3e-0000-4000-8000-000000001807",
+    "job_id": "0b1c2d3e-0000-4000-8000-000000000301",
+    "listing_id": "0b1c2d3e-0000-4000-8000-000000000201",
+    "proposed_at": "2026-10-05T09:30:00Z",
+    "rollback_of": "0b1c2d3e-0000-4000-8000-000000001802",
+    "state": "proposed"
+  },
+  "skipped": []
+}
+```
+
+[Back to the summary](#all-operations)
+
 ### GET /api/v1/listing-health/listings/{listing_id}/fix-history
 
 **A listing's fix history, oldest first.**
@@ -18645,6 +18763,7 @@ Every error status above answers with the [error envelope](#the-error-envelope).
 | `events[].prior_status` | string or null | no |  |  |
 | `events[].prior_status_reason` | string or null | no |  |  |
 | `events[].reason_code` | string or null | no |  |  |
+| `events[].rollback_of` | string (uuid) or null | no | On the request of a rollback: the fix whose replaced text it puts back. |  |
 | `events[].round` | integer or null | no |  |  |
 | `events[].seq` | integer | yes |  |  |
 | `events[].target_fields` | array of string | no |  |  |
@@ -19671,6 +19790,8 @@ Every error status above answers with the [error envelope](#the-error-envelope).
 | `fix.listing_id` | string (uuid) | yes |  |  |
 | `fix.proposed_at` | string (date-time) | yes |  |  |
 | `fix.published_at` | string (date-time) or null | no |  |  |
+| `fix.rollback_of` | string (uuid) or null | no | Set on a rollback: the fix whose replaced text this one puts back. |  |
+| `fix.rolled_back_by` | string (uuid) or null | no | The newest rollback of this fix that was sent to the marketplace. Null while a rollback waits, and when it was dropped or rejected: this fix is then as it was. |  |
 | `fix.state` | string (enum) | yes |  | one of: `proposed`, `validated`, `approved`, `rejected`, `published`, `verified_live`, `verify_failed` |
 | `fix.verified_at` | string (date-time) or null | no |  |  |
 | `fix.verify_failed_reason` | string (enum) or null | no | Set only when `state` is `verify_failed`: `not_live` when the marketplace did not show the fix in its window (an Inbox warning is open for it); `superseded` when a later edit was approved and published over it (not a marketplace failure). | one of: `not_live`, `superseded` |
@@ -20773,13 +20894,13 @@ How to act on the retry class:
 | Code | Area | Class | Retry class | Fix action | Returned directly by |
 |---|---|---|---|---|---|
 | `ACCOUNT_PERMISSION_DENIED` | adapter | account_permission | user_action |  |  |
-| `AI_CREDIT_EXHAUSTED` | ai (SI10) |  | system_failure |  | 13 operations |
-| `AI_PROVIDER_KEY_INVALID` | ai (SI10) |  | system_failure |  | 13 operations |
+| `AI_CREDIT_EXHAUSTED` | ai (SI10) |  | system_failure |  | 14 operations |
+| `AI_PROVIDER_KEY_INVALID` | ai (SI10) |  | system_failure |  | 14 operations |
 | `API_REJECTED_PARTIAL` | adapter | unknown | user_action |  |  |
 | `AUTH_EXPIRED` | ai (SI10) | account_permission | user_action |  | `competitors_listing_refresh`, `listing_health_catalog_imports_create`, `listings_retry_fields` |
 | `BANNED_TERM` | rules | content_error | ai_correct |  |  |
 | `BATCH_TOO_LARGE` | api |  | user_action |  | `listing_health_fixes_create`, `listing_health_scans_create` |
-| `BUDGET_EXCEEDED` | api |  | system_failure |  | `batches_retry_failed`, `catalog_category_suggest`, `imports_draft`, `listing_health_fixes_create`, `listing_health_listings_refresh_snapshot`, `listing_health_scans_create`, `listing_health_scans_fix`, `listings_generate`, `listings_generate_batch`, `listings_regenerate`, `products_category_suggest`, `size_chart_read_create` |
+| `BUDGET_EXCEEDED` | api |  | system_failure |  | 13 operations |
 | `BULK_APPROVE_REQUIRES_VALIDATED` | api |  | user_action |  |  |
 | `BYTE_BUDGET_EXCEEDED` | rules | content_error | ai_correct |  |  |
 | `CATEGORY_MISMATCH` | rules | category_mismatch | user_action |  |  |
@@ -20804,59 +20925,59 @@ How to act on the retry class:
 | `HEADER_UNKNOWN_COLUMN` | schema | invalid_value | user_action |  |  |
 | `HEALTH_CONTENT_WEAK` | health (3.0.0, V2) | content_error | ai_correct |  |  |
 | `HEALTH_SCORE_DROP` | health (3.0.0, V2) | content_error | ai_correct |  |  |
-| `IDEMPOTENCY_KEY_REUSED` | api |  | user_action |  | 42 operations |
+| `IDEMPOTENCY_KEY_REUSED` | api |  | user_action |  | 43 operations |
 | `IDENTIFIER_DUPLICATE` | adapter | identifier_error | user_action |  |  |
 | `IDENTIFIER_INVALID` | adapter | identifier_error | user_action |  |  |
 | `IDENTIFIER_MISSING` | adapter | identifier_error | user_action |  |  |
 | `IMAGE_NON_COMPLIANT` | vision | media_error | user_action |  |  |
 | `IMPORT_FAILED` | summary |  | user_action |  | `imports_column_map_confirm`, `imports_sheet_read`, `products_bulk` |
-| `INTERNAL_ERROR` | system |  | system_failure |  | 170 operations |
-| `INVALID_STATUS_TRANSITION` | api |  | user_action |  | 38 operations |
+| `INTERNAL_ERROR` | system |  | system_failure |  | 171 operations |
+| `INVALID_STATUS_TRANSITION` | api |  | user_action |  | 39 operations |
 | `JOB_TIMEOUT` | system |  | system_failure |  |  |
 | `JSON_INVALID` | ai |  | auto_retry |  |  |
 | `KEYWORD_DUPLICATE` | rules | content_error | ai_correct | reformat |  |
 | `LAST_OWNER_REQUIRED` | api |  | user_action |  | `members_patch` |
-| `LISTING_ARCHIVED` | api |  | user_action |  | `keywords_listing_apply`, `listing_health_scans_fix`, `listings_generate`, `listings_regenerate` |
-| `LISTING_BUSY` | api |  | user_action |  | `keywords_listing_apply`, `listing_health_scans_fix`, `listings_fixes_apply`, `listings_generate`, `listings_preview`, `listings_refresh_status`, `listings_regenerate`, `listings_retry_fields`, `products_archive`, `products_delete`, `products_recategorize`, `products_size_run_create` |
+| `LISTING_ARCHIVED` | api |  | user_action |  | `keywords_listing_apply`, `listing_health_fixes_rollback`, `listing_health_scans_fix`, `listings_generate`, `listings_regenerate` |
+| `LISTING_BUSY` | api |  | user_action |  | 13 operations |
 | `LISTING_NOT_BUYABLE` | health (3.0.0, V2) | compliance_error | ai_correct |  |  |
 | `LISTING_NOT_IN_KUINN` | health (3.0.0, V2) |  | user_action |  | `listing_health_scans_fix` |
-| `LISTING_PAUSED` | api |  | user_action |  | `keywords_listing_apply`, `listing_health_scans_fix`, `listings_generate`, `listings_regenerate` |
+| `LISTING_PAUSED` | api |  | user_action |  | `keywords_listing_apply`, `listing_health_fixes_rollback`, `listing_health_scans_fix`, `listings_generate`, `listings_regenerate` |
 | `LISTING_SUPPRESSED` | health (3.0.0, V2) | compliance_error | ai_correct |  |  |
 | `MAKER_CHECKER_VIOLATION` | api |  | user_action |  | `listings_approve` |
 | `MARKETPLACE_ACCOUNT_CONFLICT` | api |  | user_action |  | `marketplaces_connect_confirm` |
 | `MARKETPLACE_UNAVAILABLE` | adapter | marketplace_technical | auto_retry |  | `marketplaces_callback` |
 | `MARKETPLACE_UNCONFIRMED` | adapter | marketplace_technical | auto_retry |  |  |
 | `MARKETPLACE_UNKNOWN_ERROR` | adapter | unknown | user_action |  | `marketplaces_callback` |
-| `METHOD_NOT_ALLOWED` | api |  | user_action |  | 170 operations |
+| `METHOD_NOT_ALLOWED` | api |  | user_action |  | 171 operations |
 | `MFA_ENROLLMENT_REQUIRED` | api (2.0.0, DPP-1, ADR-0021) |  | user_action |  | `auth_google_unlink`, `auth_mfa_recovery_codes`, `invites_create`, `marketplaces_accounts_revoke`, `marketplaces_connect`, `members_password_reset`, `members_patch`, `tenants_create`, `tenants_me_update` |
 | `MFA_STEP_UP_REQUIRED` | api (2.0.0, DPP-1, ADR-0021) |  | user_action |  | `auth_google_unlink`, `auth_mfa_recovery_codes`, `auth_mfa_totp_confirm`, `auth_mfa_totp_enroll`, `invites_create`, `marketplaces_accounts_revoke`, `marketplaces_connect`, `members_password_reset`, `members_patch`, `tenants_create`, `tenants_me_update` |
 | `MISSING_ATTRIBUTE` | rules | missing_data | user_action |  |  |
 | `MODEL_UNAVAILABLE` | ai |  | auto_retry |  |  |
-| `NOT_FOUND` | api |  | user_action |  | 95 operations |
-| `NOT_IMPLEMENTED` | api |  | system_failure |  | 54 operations |
+| `NOT_FOUND` | api |  | user_action |  | 96 operations |
+| `NOT_IMPLEMENTED` | api |  | system_failure |  | 55 operations |
 | `OAUTH_STATE_INVALID` | api |  | user_action |  | `auth_google_complete`, `auth_google_link`, `invites_accept`, `marketplaces_callback`, `marketplaces_connect_confirm`, `signup_google` |
 | `PATTERN_MISMATCH` | rules | content_error | ai_correct |  |  |
-| `PAYLOAD_TOO_LARGE` | api |  | user_action |  | 170 operations |
-| `PERMISSION_DENIED` | api |  | user_action |  | 80 operations |
+| `PAYLOAD_TOO_LARGE` | api |  | user_action |  | 171 operations |
+| `PERMISSION_DENIED` | api |  | user_action |  | 81 operations |
 | `PRICE_ABOVE_MRP` | facts | invalid_value | user_action |  |  |
 | `PUBLISH_FAILED` | summary |  | user_action |  |  |
-| `RATE_LIMITED` | adapter | marketplace_technical | auto_retry |  | 170 operations |
+| `RATE_LIMITED` | adapter | marketplace_technical | auto_retry |  | 171 operations |
 | `REQUIRED_FIELD_MISSING` | schema | missing_data | user_action |  |  |
 | `RETRY_EXHAUSTED` | system |  | system_failure |  |  |
 | `SCHEMA_INVALID` | schema | content_error | ai_correct |  |  |
 | `SELLER_SKU_CONFLICT` | adapter | identifier_error | user_action |  |  |
 | `SKU_CONFLICT` | adapter | identifier_error | user_action |  | `listing_health_snapshots_adopt`, `products_create`, `products_size_run_create` |
-| `STALE_VERSION` | api |  | user_action |  | `brand_profile_update`, `keywords_listing_apply`, `listing_health_scans_fix`, `listing_health_snapshots_adopt`, `listings_content_patch`, `products_update`, `profit_fee_tables_update`, `tenants_me_update` |
+| `STALE_VERSION` | api |  | user_action |  | `brand_profile_update`, `keywords_listing_apply`, `listing_health_fixes_rollback`, `listing_health_scans_fix`, `listing_health_snapshots_adopt`, `listings_content_patch`, `products_update`, `profit_fee_tables_update`, `tenants_me_update` |
 | `SUBMISSION_ATTEMPTS_EXHAUSTED` | api |  | user_action |  | `listings_retry_fields` |
 | `SUBMISSION_IN_FLIGHT` | api |  | user_action |  | `products_archive`, `products_delete` |
 | `SUBMISSION_NOT_APPLIED` | adapter | marketplace_technical | auto_retry |  |  |
 | `TENANT_SUSPENDED` | api (SI10) |  | user_action |  | `auth_google_complete`, `auth_login` |
 | `TIMEOUT` | api (SI10) |  | auto_retry |  |  |
 | `TOKEN_LIMIT` | api (SI10) |  | auto_retry |  |  |
-| `UNAUTHENTICATED` | api |  | user_action |  | 160 operations |
+| `UNAUTHENTICATED` | api |  | user_action |  | 161 operations |
 | `UNKNOWN_FACT_KEY` | facts | invalid_value | user_action |  | `products_create`, `products_update`, `tasks_answer` |
 | `UNSUPPORTED_CLAIM` | rules | content_error | ai_correct |  |  |
-| `VALIDATION_FAILED` | summary |  | user_action |  | 170 operations |
+| `VALIDATION_FAILED` | summary |  | user_action |  | 171 operations |
 | `VALUE_NOT_ALLOWED` | rules | invalid_value | user_action |  |  |
 | `VARIANT_MATRIX_INCOMPLETE` | facts | variation_error | user_action |  |  |
 | `VARIATION_INVALID` | adapter | variation_error | user_action | rebuild_variation | `products_size_run_create` |

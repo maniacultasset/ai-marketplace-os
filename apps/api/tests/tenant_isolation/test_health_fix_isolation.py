@@ -2,7 +2,8 @@
 `tenant_uow` on `mos_iso`. Tenant B never reads, moves, drafts or verifies A's fix; a fix request
 naming A's scan under B is 404 with no row and no job; A's fix cannot be drafted onto B's version
 (the composite foreign keys). Bulk (W2-C): a bulk fix under B naming A's scan answers that item
-`NOT_FOUND` and writes nothing. The adopt clause is W2-B's."""
+`NOT_FOUND` and writes nothing. Rollback (DOC 2.13): a rollback under B naming A's fix is 404 and
+writes nothing, and B reads none of A's rollbacks. The adopt clause is W2-B's."""
 
 from __future__ import annotations
 
@@ -147,3 +148,73 @@ async def test_iso_bulk_fix_naming_as_scan_under_b_is_that_items_not_found(
             [b.tenant_id],
         ).fetchone()
         assert found == (0,), table
+
+
+def _sent(admin_conn: Conn, a: TenantSeed, rows: dict[str, Any]) -> uuid.UUID:
+    """A fix of A proved live, which `rows["fix"]` (still `proposed`) rolls back. The state guard
+    refuses a fix inserted past `proposed`, so this test row is written with triggers off."""
+    t = a.tenant_id
+    with admin_conn.transaction():
+        admin_conn.execute("SET LOCAL session_replication_role = replica")
+        fix = f.optimization_version(
+            admin_conn, t, a.listing_id, a.version_id, rows["scan"],
+            after_version_id=a.version_id, after_digest=bytes(32), state="verified_live",
+            approved_at=AT, published_at=AT, verified_at=AT,
+        )  # fmt: skip
+    f.fix_event(
+        admin_conn, t, rows["fix"], a.listing_id, kind="request", prior_status="published",
+        reason_code="rollback", version_id=a.version_id,
+    )  # fmt: skip
+    return fix
+
+
+async def test_iso_rollback_naming_as_fix_under_b_is_404_and_writes_nothing(
+    iso_settings: None, two: tuple[TenantSeed, TenantSeed, dict[str, Any]], admin_conn: Conn
+) -> None:
+    from app.core.errors import NotFoundError
+    from app.core.rbac import Principal
+    from app.repositories.uow import tenant_uow
+    from app.services.health_fix_rollback import find_scan, request_rollback
+
+    a, b, rows = two
+    fix = _sent(admin_conn, a, rows)
+    assert await find_scan(b.tenant_id, fix) is None
+    principal = Principal(b.user_id, b.tenant_id, "owner", "owner@b.example", "jti")
+    for available in (True, False):  # the same answer whatever the switch says
+        with pytest.raises(NotFoundError):
+            async with tenant_uow(b.tenant_id, user_id=b.user_id) as uow:
+                await request_rollback(
+                    uow, principal, f"k-{uuid.uuid4()}", fix, rows["scan"], available=available
+                )
+    for table in ("optimization_versions", "job_runs", "fix_events"):
+        found = admin_conn.execute(
+            f"SELECT count(*) FROM {table} WHERE tenant_id = %s",  # noqa: S608
+            [b.tenant_id],
+        ).fetchone()
+        assert found == (0,), table
+    state = admin_conn.execute(
+        "SELECT state FROM optimization_versions WHERE id = %s", [fix]
+    ).fetchone()
+    assert state == ("verified_live",)
+
+
+async def test_iso_rollback_reads_never_cross_tenants(
+    iso_settings: None, two: tuple[TenantSeed, TenantSeed, dict[str, Any]], admin_conn: Conn
+) -> None:
+    from app.repositories.uow import tenant_uow
+    from app.services.listing_health.fix_rollback import undone_fix
+
+    a, b, rows = two
+    fix = _sent(admin_conn, a, rows)
+    async with tenant_uow(a.tenant_id) as uow:
+        back, version = rows["fix"], a.version_id
+        assert await uow.fix_events.rollbacks_for([a.listing_id]) == [(back, version)]
+        assert await uow.optimization_versions.ids_by_after_version([version]) == {version: fix}
+        assert await uow.optimization_versions.sent_ids([fix, back]) == {fix}
+        undone = await undone_fix(uow, back)
+        assert undone is not None and undone.id == fix
+    async with tenant_uow(b.tenant_id) as uow:
+        assert await uow.fix_events.rollbacks_for([a.listing_id]) == []
+        assert await uow.optimization_versions.ids_by_after_version([a.version_id]) == {}
+        assert await uow.optimization_versions.sent_ids([fix, back]) == set()
+        assert await undone_fix(uow, back) is None
