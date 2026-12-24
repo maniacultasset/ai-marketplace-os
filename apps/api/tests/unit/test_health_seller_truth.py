@@ -322,19 +322,23 @@ def _sold_in(theme: str | None, colours: list[str], sizes: list[str]) -> Product
 @pytest.mark.parametrize(
     ("theme", "colours", "sizes", "axes"),
     [
-        ("size_color", ["navy"], ["m", "l"], ("color", "size")),  # one colour, and still the axis
-        ("size", ["navy"], ["m"], ("size",)),
-        (None, ["navy", "red"], ["m"], ("color",)),
-        ("size", [], [], None),
+        ("size_color", ["navy"], ["m", "l"], {"color", "size"}),  # one colour, and still the axis
+        ("size", ["navy"], ["m"], {"size"}),
+        ("color", ["navy"], ["m"], {"color"}),
+        (None, ["navy", "red"], ["m"], {"color"}),
+        (None, ["navy"], ["m"], set()),
+        ("size", ["navy", "red"], [], {"color"}),
+        ("size_color", [], [], set()),
     ],
 )
 def test_a_style_says_what_its_variants_differ_in(
-    theme: str | None, colours: list[str], sizes: list[str], axes: tuple[str, ...] | None
+    theme: str | None, colours: list[str], sizes: list[str], axes: set[str]
 ) -> None:
+    """The engine takes the same axes out of a main title (its `test_family_fix` holds this table)."""
     facts = _sold_in(theme, colours, sizes)
-    assert varies_by_of(facts) == axes
+    assert set(varies_by_of(facts) or ()) == axes
     sent = with_seller_truth(_listing(), seller_truth_of(facts, None))
-    assert sent.varies_by == (None if axes is None else list(axes))
+    assert set(sent.varies_by or ()) == axes and sent.varies_by != []
 
 
 def test_one_product_and_one_variant_differ_in_nothing() -> None:
