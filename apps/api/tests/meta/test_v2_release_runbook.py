@@ -247,7 +247,7 @@ def test_m01_lists_every_policy_and_alert_kind(repo_root: Path) -> None:
     ops = re.search(r"^ops_alerts\(\) \{(.*?)^\}", _read(repo_root, DEPLOY_SH), re.S | re.M)
     assert ops
     policies = re.findall(r'^  "\w+": \("(aimos-[^"]+)"', ops.group(1), re.M)
-    assert len(policies) == 11, policies
+    assert len(policies) == 12, policies
     for name in policies:
         assert f"`{name}" in m01, name
     alerts = _read(repo_root, f"{APP}/core/alerts.py")

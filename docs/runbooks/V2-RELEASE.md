@@ -605,7 +605,13 @@ brand, by a scan whose engine sends a keyword part.
   listing whose category has a pack, the next scan after the flip (by hand, bulk or monitor) does not
   reuse it: it is one new, paid scan per listing, inside the scan budget, and later scans copy it.
   A scan that looked and found none is copied too, so such a listing does not pay again and again. A
-  set the database refused (`keyword_set.write_failed`) is looked for again by the next scan.
+  set the database refused (`keyword_set.write_failed`) is looked for again by the next scan, which is
+  a new, paid one. A passing fault costs one more scan. If the same set is refused every time, every
+  scan of that listing pays, by hand or by the monitor, and the screen goes on saying "No keywords
+  yet". This is accepted: a set within the contract's limits (`KeywordIntel`) passes the table's checks,
+  so a lasting refusal means a defect to fix, and the scan budget caps the cost. The policy
+  `aimos-worker keyword set refused` mails the line once it is in place (M01). Until then read the
+  watch query for `KEYWORDS_ENABLED`, which should show none.
 - **Scans that never give a set.** Engine v0.13.0 sends no keyword part when the listing is filed under
   the wrong category (check A06 fails), when its category has no released pack, or when its keyword
   step fails inside the engine. The scan succeeds and the keyword read says
@@ -659,9 +665,10 @@ checks it.
 - **Cloud Monitoring policies** (`deploy.sh prod edge alerts`, `ops_alerts`): `aimos-edge uptime
   failing`, `aimos-worker heartbeat missing`, `aimos-worker restarting`, `aimos-worker job lag`
   (the worker logged `alert.queue_latency`), `aimos-worker scan budget`, `aimos-worker monitor
-  pass missed`, `aimos-maintenance errors`, `aimos-db cpu high`,
-  `aimos-db disk filling`, `aimos-db connections high` and `aimos-api 5xx`. The command dies while
-  `ALERT_EMAIL` is blank, and it is blank in `prod.env`. So these 11 policies are unverified in
+  pass missed`, `aimos-worker keyword set refused` (the worker logged `keyword_set.write_failed`),
+  `aimos-maintenance errors`, `aimos-db cpu high`, `aimos-db disk filling`, `aimos-db connections
+  high` and `aimos-api 5xx`. The command dies while
+  `ALERT_EMAIL` is blank, and it is blank in `prod.env`. So these 12 policies are unverified in
   prod until a person sets `ALERT_EMAIL` and runs `deploy.sh prod edge alerts` (W4-M06).
 - **Worker alert kinds** (`AlertKind`, `apps/api/app/core/alerts.py`): `token_refresh_failed`,
   `job_dead_lettered`, `job_error_rate`, `llm_budget`, `queue_latency`, `llm_credit`,
@@ -726,7 +733,7 @@ Per switch, on the worker:
 | `MONITORING_ENABLED` | `jsonPayload.message="monitor.pass_done"` (one a day per account), `jsonPayload.message="monitor.score_drop_failed"` |
 | `LISTING_HEALTH_FIXES_ENABLED` | `jsonPayload.message="health_fix.failed"`, `jsonPayload.message="health_fix.propose_fix_missing"` |
 | `CREATION_GATE_MODE` | `jsonPayload.message="creation_gate.finished"` (one a draft: `cause` is null when it was scored, else why not; `seconds` and `cost_usd`), `jsonPayload.message="creation_gate.not_stored"` (a scan or paid runs the database refused), `jsonPayload.message="creation_gate.stale"` (the score counted on photo facts the save did not write, so it was left out), `jsonPayload.message="generation.runs_not_stored"` (a worker stopped during a score and the draft's paid runs were not recorded) |
-| `KEYWORDS_ENABLED` | `jsonPayload.message="health_scan.keywords_dropped"` (the part broke the contract: the scan is kept, its keywords are not), `jsonPayload.message="keyword_set.skipped"` (the listing had no version to hold a set), `jsonPayload.message="keyword_set.write_failed"` (the database refused the set), `jsonPayload.message="health_scan.keywords_missing"` (a scan of a category with a pack came back without keywords; `category_check` `fail` means the listing is in the wrong category). The first and the third should read 0; a skip is the state of one listing, not a fault; many missing lines whose `category_check` is not `fail` mean the engine's keyword step is failing. None of them shows that sets are written: do the two checks of H09 too |
+| `KEYWORDS_ENABLED` | `jsonPayload.message="health_scan.keywords_dropped"` (the part broke the contract: the scan is kept, its keywords are not), `jsonPayload.message="keyword_set.skipped"` (the listing had no version to hold a set), `jsonPayload.message="keyword_set.write_failed"` (the database refused the set), `jsonPayload.message="health_scan.keywords_missing"` (a scan of a category with a pack came back without keywords; `category_check` `fail` means the listing is in the wrong category). The first and the third should read 0 (while the third repeats for one listing, each of its scans is paid: H09); a skip is the state of one listing, not a fault; many missing lines whose `category_check` is not `fail` mean the engine's keyword step is failing. None of them shows that sets are written: do the two checks of H09 too |
 | `AMAZON_PUBLISH_ENABLED` (a stop) | `jsonPayload.message="marketplace.write_refused"` |
 | Any Amazon read | `jsonPayload.message="marketplace.call" AND jsonPayload.status=429` (throttled) |
 

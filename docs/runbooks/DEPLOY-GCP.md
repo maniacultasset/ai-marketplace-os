@@ -259,6 +259,7 @@ runs none:
 | policy `aimos-worker job lag` | the worker logged `alert.queue_latency` (a queue's oldest job waited past its limit; at most one mail an hour), so job lag reaches email even with no Slack |
 | policy `aimos-worker scan budget` | the worker logged `alert.scan_budget` (the scan spend of a brand, or in total, at 80 % or 100 % of its cap) |
 | policy `aimos-worker monitor pass missed` | the worker logged `alert.monitor_pass_missed` (an account monitoring is on for had no real pass in 26 h) |
+| policy `aimos-worker keyword set refused` | the worker logged `keyword_set.write_failed` (the database refused a scan's keyword set, so that listing's next scan is a new, paid one; at most one mail an hour) |
 | policy `aimos-db cpu high` | Cloud SQL `aimos-db` CPU over 0.8 for 10 minutes (`SQL_CPU_ALERT`) |
 | policy `aimos-db disk filling` | Cloud SQL disk over 0.85 for 10 minutes (`SQL_DISK_ALERT`; storage auto-increase is on, so this means it is growing fast or hit its cap) |
 | policy `aimos-db connections high` | more than 80 % of `SQL_MAX_CONNECTIONS` Postgres connections for 5 minutes (`SQL_CONN_ALERT_PCT`) |
