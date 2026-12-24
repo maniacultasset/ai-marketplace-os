@@ -238,7 +238,7 @@ passed.
 | G6 Contract | `make schemas-drift`, `make contracts` | CI (`schemas-drift`, `contracts`): green 23 Dec, `626cea0c` |
 | G7 Bulk draft, 200 rows | `make load-bulk-draft` | Last 200-row runs 22 Dec on the stub engine, as the baseline of three `make load-scan-vs-draft` runs: all drafts succeeded in each, but drafting during the scan was 0.731 of the baseline in one (failed, the limit is 0.75) and 0.756 and 0.753 in the others (passed). Backend commit not recorded. Last run with a named commit: 21 Dec, `48231a0f`, passed (`docs/v2/BULK-CAPACITY.md`). Not run on `fc3e2afc`, or with the real model |
 | G8 V1 acceptance | `make acceptance` | The acceptance leg of the forced nightly of 23 Dec on `ddd4d91f`: green (the nightly itself was red, see below). Not run on #281 or later |
-| G9 V2 acceptance | `make v2-acceptance` | All 16 legs green 23 Dec on the tree of `6480c178`, stub engine, through a local copy of the script, with competitors off (prod has them on). Not run on `fc3e2afc`: only on an earlier commit of #284 |
+| G9 V2 acceptance | `make v2-acceptance` | All 16 legs green 24 Dec on `06d47506` (the branch that turns keywords on, before its merge), stub engine, keywords on, competitors off (prod has them on). Not run on a released tree since |
 | G10 Real engine joined to this backend | `make pipeline-joint SHA=<sha> FROM=<checkout>` | Not run: no run is recorded for any engine sha. Run it before the next engine pin (S3) |
 | G11 One migration head, S2 and the purge | `test_s2_is_the_real_chain_down_from_the_head`, `test_v2_purge_coverage.py` | CI (`api-tests`, `api-tests-integration`): green 23 Dec, `626cea0c` |
 
@@ -250,7 +250,9 @@ passed.
   501, while prod has `COMPETITORS_ENABLED=true` since `e2101cac`. So G9 does not test the live
   switch set. The nearest proof is `scripts/e2e/competitors.sh`, run by itself on the fake Amazon
   with the switch at `pilot` for one test brand (prod has `true` for every brand): green 23 Dec on
-  the branch of #282; no later run is recorded.
+  the branch of #282, and 24 Dec on `06d47506` with keywords on too (`make v2-competitors`). That
+  script never scans, so no listing in it has a keyword set: the search from a stored set (H09) is
+  not covered by it.
 - **Keywords are on in G9**, as in prod, from the change that turned them on: its leg `keywords` runs
   `scripts/e2e/keywords.sh` on the stub engine. The runs of 23 Dec had them off and checked the 501
   only.
