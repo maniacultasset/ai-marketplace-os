@@ -47,7 +47,7 @@ keeps today's path.
   "no longer" there). The sizes decide and the parent does not, as in the status sync
   (`app.services.status_sync`), so a scan never says gone while the sync says live.
   The other sizes are read only when the row's own SKU is not found, up to the first one that is; one
-  failed read among them leaves it undecided. One missing size is named in C01's evidence and changes
+  failed read among them, or no answer within `FAMILY_READ_BUDGET_S`, leaves it undecided. One missing size is named in C01's evidence and changes
   no verdict; a missing parent changes none either. A row whose own SKU is found is not gone.
 
 One structured log line per refresh, `health_scan.snapshot_read`, so prod can prove the path:
@@ -65,6 +65,7 @@ This module never imports a mutating adapter or `open_adapter` (`.importlinter`
 
 from __future__ import annotations
 
+import asyncio
 import uuid
 from dataclasses import dataclass
 from datetime import UTC, datetime
@@ -106,6 +107,9 @@ SCAN_REFRESH: Final = "scan_refresh"
 """The `listing_snapshots.origin` of a row a scan's fresh read wrote."""
 REFRESH_REASONS: Final = frozenset({"manual", "bulk"})
 PARENT: Final = "parent"
+FAMILY_READ_BUDGET_S: Final[float] = 120
+"""The most time the other sizes' reads may take: the scan lane reads one SKU a second, and the check
+itself still has to fit in the job's 300 s."""
 LOG_EVENT: Final = "health_scan.snapshot_read"
 
 Outcome = Literal["read", "not_found", "unsupported", "unavailable"]
@@ -205,16 +209,22 @@ async def refresh_snapshot(
 
 async def _find_missing(reader: SnapshotReaderView, plan: RefreshPlan) -> Missing | None:
     """The plan's SKU was not found: is the whole listing gone, or that size alone (module
-    docstring)? None when the listing was never live, a read failed, or only the parent is
-    missing."""
+    docstring)? None when the listing was never live, a read failed, the sizes are too many to read
+    in time, or only the parent is missing."""
     if not plan.was_live:
         return None
-    for sku in plan.other_sizes:
-        got = await reader.read_snapshot(sku, listing_id=plan.listing_id)
-        if got.outcome == "read":  # a size is there, so the listing is
-            return Missing(datetime.now(UTC), plan.seller_sku) if plan.size_was_live else None
-        if got.outcome != "not_found":
-            return None
+    try:
+        async with asyncio.timeout(FAMILY_READ_BUDGET_S):
+            for sku in plan.other_sizes:
+                got = await reader.read_snapshot(sku, listing_id=plan.listing_id)
+                if got.outcome == "read":  # a size is there, so the listing is
+                    return (
+                        Missing(datetime.now(UTC), plan.seller_sku) if plan.size_was_live else None
+                    )
+                if got.outcome != "not_found":
+                    return None
+    except TimeoutError:
+        return None
     return Missing(datetime.now(UTC))
 
 

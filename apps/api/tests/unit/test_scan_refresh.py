@@ -10,6 +10,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import dataclasses
 import uuid
 from collections.abc import AsyncIterator, MutableMapping, Sequence
@@ -29,11 +30,14 @@ from app.adapters.base import (
     SnapshotResult,
 )
 from app.adapters.fake import FakeAdapter
+from app.core.config import Settings
 from app.repositories.listing_health import LatestSnapshot
 from app.services import listing_snapshots
 from app.services.listing_snapshots import RecordCounts
 from app.services.status_sync import ItemRead, sync_decision
 from app.workers import scan_refresh, snapshot_reader
+from app.workers.health_jobs import SEAM_GRACE_S
+from app.workers.policy import POLICIES
 from app.workers.readers import AccountInactive, ReadFailed
 from app.workers.snapshot_reader import (
     SnapshotReaderView,
@@ -42,6 +46,7 @@ from app.workers.snapshot_reader import (
     set_snapshot_reader_factory,
 )
 from mkos_schemas.codes import ErrorCode
+from mkos_schemas.enums import JobKind
 from mkos_schemas.errors import ErrorReport
 from sqlalchemy.exc import IntegrityError
 from structlog.testing import capture_logs
@@ -500,6 +505,44 @@ async def test_what_a_not_found_read_means(
         assert got.missing is not None
         assert before <= got.missing.at <= datetime.now(UTC)
         assert got.missing.seller_sku == ("M" if missing == "size" else None)
+
+
+async def test_reading_a_big_family_that_is_gone_ends_undecided_not_as_a_failed_scan(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The scan lane reads one SKU a second, so a family of hundreds would outlast the job."""
+    asked: list[str] = []
+
+    class Reads:
+        async def read_snapshot(self, sku: str, *, listing_id: uuid.UUID | None = None) -> Any:
+            asked.append(sku)
+            if sku != "M":
+                await asyncio.sleep(0.02)
+            return SnapshotResult("not_found")
+
+        async def aclose(self) -> None:
+            asked.append("closed")
+
+    async def factory(_t: uuid.UUID, _a: uuid.UUID) -> Any:
+        return Reads()
+
+    set_snapshot_reader_factory(factory)
+    _install(monkeypatch, _Snapshots(None, None), RecordCounts())
+    monkeypatch.setattr(scan_refresh, "FAMILY_READ_BUDGET_S", 0.1)
+    sizes = tuple(f"S{n}" for n in range(200))
+    plan = dataclasses.replace(_plan("M"), was_live=True, size_was_live=True, other_sizes=sizes)
+    with capture_logs() as logs:
+        got = await scan_refresh.refresh_snapshot(TENANT, SCAN, plan)
+    assert (got.snapshot_id, got.outcome, got.missing) == (STORED, "not_found", None)
+    assert _line(logs)["missing"] is None
+    assert len(asked) < 50 and asked[-1] == "closed"
+
+
+def test_the_family_read_budget_leaves_room_for_the_check_itself() -> None:
+    longest = Settings.model_fields["health_scan_timeout_seconds"].metadata
+    slowest = max(m.le for m in longest if hasattr(m, "le"))
+    job = POLICIES[JobKind.HEALTH_SCAN].timeout_s
+    assert scan_refresh.FAMILY_READ_BUDGET_S + slowest + SEAM_GRACE_S < job
 
 
 @pytest.mark.parametrize(
