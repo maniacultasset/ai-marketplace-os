@@ -14,13 +14,15 @@ follow `fix_checks.rollback_checks`. Its `request` event keeps the link: the rea
 - `unreadable`: the stored versions, or the health check of the earlier text, no longer read;
 - `locked`: a field, or a part of it, is locked now. A rollback puts back all of it or nothing.
 
+`health_fix_rollback` adds two causes that need the fix itself: `not_sent` and `still_checking`.
+
 Reads the database, never a marketplace or a model."""
 
 from __future__ import annotations
 
 import uuid
 from collections.abc import Sequence
-from typing import TYPE_CHECKING, Any, Final
+from typing import TYPE_CHECKING, Any
 
 from mkos_schemas.codes import ErrorCode
 from mkos_schemas.health import FixChange, HealthReport
@@ -39,7 +41,6 @@ if TYPE_CHECKING:
     from app.repositories.uow import TenantUnitOfWork
 
 __all__ = [
-    "ROLLBACK_STATES",
     "RollbackRefusedError",
     "earlier_report",
     "earlier_text",
@@ -47,9 +48,6 @@ __all__ = [
     "undone_fix",
     "unreadable",
 ]
-
-# the states of a fix that was sent
-ROLLBACK_STATES: Final = frozenset({"published", "verified_live", "verify_failed"})
 
 
 class RollbackRefusedError(ConflictError):

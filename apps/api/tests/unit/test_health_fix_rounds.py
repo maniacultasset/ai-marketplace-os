@@ -77,6 +77,7 @@ def _loaded(deferred: bool, listing: Any = None) -> Any:
         rejections=(),
         created_by=uuid.uuid4(),
         deferred=deferred,
+        undone=None,  # not a rollback
     )
 
 
@@ -512,6 +513,56 @@ async def test_a_deferred_pass_hands_over_instead_of_drafting(harness: dict[str,
     outcome: Any = await job.run_health_fix(_ctx())
     assert outcome.result["status"] == "generating" and outcome.result["listing_version_id"] is None
     assert outcome.persist is not None and harness["recorded"] == []
+
+
+# ---- a rollback: the same job and checks, with no proposal and no second round ----
+
+
+@pytest.fixture
+def rollback(harness: dict[str, Any], monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
+    """`harness` for a rollback; `state["last"]`: the outcome of its last check."""
+
+    def checks(earlier: Any, current: Any, _after: Any, paths: Any, targets: Any, **_k: Any) -> Any:
+        assert earlier is harness["earlier"] and current is harness["loaded"].report
+        assert (tuple(paths), tuple(targets)) == (("content.title",), ("content.title",))
+        why = "s02:bullets_thin: a new medium issue."
+        ok = harness.get("last", "passed") == "passed"
+        last = fc.passed("regression") if ok else fc.failed("regression", [why])
+        return [fc.passed("rescore"), last]
+
+    body = {"field_path": "content.title", "after": "the earlier title"}
+    change = types.SimpleNamespace(field_path="content.title", model_dump=lambda **_k: body)
+    harness["earlier"] = object()
+    harness["loaded"] = _loaded(True)
+    harness["loaded"].undone = types.SimpleNamespace(changes=(change,), report=harness["earlier"])
+    monkeypatch.setattr(fc, "rollback_checks", checks)
+    return harness
+
+
+def _rollback_ctx() -> JobContext:
+    return _ctx(issue_keys=[], rollback_of=str(uuid.uuid4()))
+
+
+async def test_a_rollback_is_checked_once_and_writes_no_text(rollback: dict[str, Any]) -> None:
+    outcome: Any = await job.run_health_fix(_rollback_ctx())
+    assert rollback["proposals"] == 0 and len(rollback["market_args"]) == 1
+    # handed to its apply job, which drafts a version a person approves
+    assert outcome.result["listing_version_id"] is None and outcome.persist is not None
+    assert rollback["recorded"] == []
+
+
+@pytest.mark.parametrize("failing", ["det", "last"])
+async def test_a_rollback_that_fails_a_check_is_dropped_after_one_round(
+    rollback: dict[str, Any], failing: str
+) -> None:
+    rollback[failing] = ["failed"]
+    with pytest.raises(JobFailed) as caught:
+        await job.run_health_fix(_rollback_ctx())
+    assert rollback["proposals"] == rollback["extended"] == 0
+    assert [n for n, _r in rollback["recorded"]] == [1]
+    assert caught.value.report.error_code == ErrorCode.GENERATION_FAILED
+    [message] = [e.message for e in caught.value.report.errors]
+    assert message.startswith(f"{fc.UNSAFE_ROLLBACK}: ")
 
 
 # ---- the deferred hand-over's persist, on a fake unit of work ----

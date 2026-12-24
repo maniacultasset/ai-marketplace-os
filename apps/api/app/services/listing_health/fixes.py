@@ -48,7 +48,6 @@ from app.services.listing_health.fix_routes import PlannedAsk
 log = get_logger(__name__)
 
 __all__ = [
-    "close_for_rollback",
     "deliver_asks",
     "fix_changes",
     "fix_view",
@@ -217,19 +216,6 @@ async def on_fix_job_failed(uow: TenantUnitOfWork, job: Any, now: datetime | Non
     return moved
 
 
-async def close_for_rollback(uow: TenantUnitOfWork, fix: Any) -> bool:
-    """A `published` fix whose earlier text the seller asked for: closed at once, so the listing
-    is free for the rollback. `verify_failed` is the only end state for a fix nobody waits for (as
-    in `reconcile`); it has no Inbox row, so it reads `superseded`, and `rolled_back_by` says
-    why."""
-    moved = await uow.optimization_versions.move(
-        fix.id, from_states=["published"], to="verify_failed", at=datetime.now(UTC)
-    )
-    if moved:
-        log.info("health_fix.closed_for_rollback", fix_id=str(fix.id))
-    return moved
-
-
 def _job_note(job: Any) -> str:
     """What a failed job told the seller, or a plain sentence when its message is not theirs."""
     report = getattr(job, "error_report_json", None) or {}
@@ -349,10 +335,10 @@ async def deliver_asks(
 
 async def fix_views(uow: TenantUnitOfWork, fixes: Sequence[Any]) -> list[dict[str, Any]]:
     """T32: fixes as `HealthFixOut` reads them, with a fixed number of reads for the page (the
-    drafted versions, the scores of every before, after and verify scan, and the Inbox warning
-    keys and rollbacks of their listings); only a `proposed` fix with no version yet reads its listing's live
-    generate job (at most one open fix per listing). `verify_failed_reason`: `not_live` when the
-    fix wrote its warning, else `superseded` (module docstring)."""
+    drafted versions, the scores of every before, after and verify scan, the Inbox warning keys
+    and the rollbacks of their listings); only a `proposed` fix with no version yet reads its
+    listing's live generate job (at most one open fix per listing). `verify_failed_reason`:
+    `not_live` when the fix wrote its warning, else `superseded` (module docstring)."""
     from mkos_schemas.codes import ErrorCode
 
     if not fixes:
@@ -413,14 +399,16 @@ async def fix_views(uow: TenantUnitOfWork, fixes: Sequence[Any]) -> list[dict[st
 async def _rollbacks(
     uow: TenantUnitOfWork, fixes: Sequence[Any]
 ) -> tuple[dict[uuid.UUID, uuid.UUID], dict[uuid.UUID | None, uuid.UUID]]:
-    """(rollback -> the fix it takes back, a fix's version -> its newest rollback) for the
-    listings of `fixes`."""
+    """(rollback -> the fix it takes back, a fix's version -> the newest rollback of it that was
+    sent) for the listings of `fixes`. A rollback that waits, was turned down or failed its
+    checks changed nothing, so the fix it names does not read as rolled back."""
     asked = await uow.fix_events.rollbacks_for([f.listing_id for f in fixes])
     if not asked:
         return {}, {}
     by_version = await uow.optimization_versions.ids_by_after_version([v for _, v in asked])
+    sent = await uow.optimization_versions.sent_ids([fix for fix, _ in asked])
     undone = {fix: by_version[version] for fix, version in asked if version in by_version}
-    return undone, {version: fix for fix, version in asked}
+    return undone, {version: fix for fix, version in asked if fix in sent}
 
 
 async def fix_view(uow: TenantUnitOfWork, fix: Any) -> dict[str, Any]:

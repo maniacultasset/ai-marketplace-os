@@ -205,9 +205,7 @@ class HealthFixOut(WireModel):
         description=(
             "Set only when `state` is `verify_failed`: `not_live` when the marketplace did not"
             " show the fix in its window (an Inbox warning is open for it); `superseded` when a"
-            " later edit was approved and published over it, or the seller asked for its earlier"
-            " text back while Kuinn was still checking it (`rolled_back_by`): not a marketplace"
-            " failure."
+            " later edit was approved and published over it (not a marketplace failure)."
         ),
     )
     rollback_of: UUID | None = Field(
@@ -217,8 +215,8 @@ class HealthFixOut(WireModel):
     rolled_back_by: UUID | None = Field(
         default=None,
         description=(
-            "The newest fix that asked to put back the text this one replaced, whatever its"
-            " state (a dropped or rejected one changed nothing)."
+            "The newest rollback of this fix that was sent to the marketplace. Null while a"
+            " rollback waits, and when it was dropped or rejected: this fix is then as it was."
         ),
     )
 

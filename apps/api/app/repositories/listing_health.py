@@ -92,6 +92,7 @@ __all__ = [
     "SCAN_ENTITY",
     "SCAN_REASONS",
     "SCAN_STATUSES",
+    "SENT_FIX_STATES",
     "HealthCheckResultRepository",
     "HealthIssueRepository",
     "HealthScanRepository",
@@ -130,6 +131,8 @@ FIX_STATES: Final = frozenset(
     }
 )
 OPEN_FIX_STATES: Final = ("proposed", "validated", "approved", "published")
+# a fix whose version the marketplace accepted
+SENT_FIX_STATES: Final = frozenset({"published", "verified_live", "verify_failed"})
 FIX_STAMPS: Final = {
     "validated": "validated_at",
     "approved": "approved_at",
@@ -1734,6 +1737,21 @@ class OptimizationVersionRepository(TenantScopedRepository[OptimizationVersion])
             .with_only_columns(OptimizationVersion.after_version_id, OptimizationVersion.id)
         )
         return {row[0]: row[1] for row in (await self.db.execute(stmt)).all()}
+
+    async def sent_ids(self, fix_ids: Sequence[UUID]) -> set[UUID]:
+        """The fixes among `fix_ids` that were sent to the marketplace (`SENT_FIX_STATES`)."""
+        wanted = sorted(set(fix_ids))
+        if not wanted:
+            return set()
+        stmt = (
+            self._select()
+            .where(
+                OptimizationVersion.id.in_(wanted),
+                OptimizationVersion.state.in_(sorted(SENT_FIX_STATES)),
+            )
+            .with_only_columns(OptimizationVersion.id)
+        )
+        return {row[0] for row in (await self.db.execute(stmt)).all()}
 
     async def page(
         self,

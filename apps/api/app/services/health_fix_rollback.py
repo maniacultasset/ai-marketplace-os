@@ -10,9 +10,12 @@ so it never asks for the engine's `propose_fix`. In order:
 1. the fix, tenant-scoped (missing or foreign -> 404); the fixes switch off -> 409
    `NOT_IMPLEMENTED`; the fix not sent -> refused (`not_sent`);
 2. the listing locked; paused, archived, `generating` or `created` -> the V1 codes;
-3. another open fix of the listing -> 409 `LISTING_BUSY`. The fix itself still holds the listing
-   while Kuinn waits to see it live: it is closed (`fixes.close_for_rollback`), as nobody waits
-   for a text the seller takes back;
+3. another open fix of the listing, a rollback that waits included -> 409 `LISTING_BUSY`. The fix
+   itself still `published` -> refused (`still_checking`): Kuinn waits to see it live, at most
+   `verify.VERIFY_WINDOW_S` after it was sent. A listing holds one open fix
+   (`uq_optimization_versions_open` counts `published`), so a rollback beside it could only start
+   by ending that wait, and a rollback that is then turned down must leave the fix as it was. No
+   rollback ever moves the fix it names;
 4. the changes, from the stored versions (`fix_rollback.earlier_text`): already back, changed
    since, nothing there before, or locked -> refused, each with its own sentence;
 5. a health check of the text it starts from that still holds -> else 409 `STALE_VERSION` ("scan
@@ -33,6 +36,7 @@ from mkos_schemas.codes import ErrorCode
 from app.core.errors import ConflictError, NotFoundError
 from app.core.logging import get_logger
 from app.core.rbac import Principal
+from app.repositories.listing_health import SENT_FIX_STATES
 from app.repositories.uow import TenantUnitOfWork, repositories_on, tenant_uow
 from app.services.generation import ItemAccepted, take_slot
 from app.services.health_fix_requests import (
@@ -48,13 +52,12 @@ from app.services.health_fix_requests import (
 )
 from app.services.listing_health import report_fields as rf
 from app.services.listing_health.fix_rollback import (
-    ROLLBACK_STATES,
     RollbackRefusedError,
     earlier_report,
     earlier_text,
     unreadable,
 )
-from app.services.listing_health.fixes import close_for_rollback, reconcile
+from app.services.listing_health.fixes import reconcile
 from app.services.listing_health.scans import live_is_base
 
 log = get_logger(__name__)
@@ -62,6 +65,10 @@ log = get_logger(__name__)
 __all__ = ["MAX_SCANS", "accept_rollback", "find_scan", "request_rollback"]
 
 MAX_SCANS: Final = 20
+STILL_CHECKING: Final = (
+    "Kuinn is still checking that the marketplace shows this fix. You can put the earlier text"
+    " back once that check is done."
+)
 
 
 async def _fits(uow: TenantUnitOfWork, listing: Any, scan: Any) -> uuid.UUID | None:
@@ -138,7 +145,7 @@ async def request_rollback(
         raise NotFoundError("fix_id")
     if not available:
         raise FixesUnavailableError
-    if fix.state not in ROLLBACK_STATES:
+    if fix.state not in SENT_FIX_STATES:
         raise RollbackRefusedError(
             "not_sent", "This fix was not sent, so there is no earlier text to put back."
         )
@@ -148,7 +155,9 @@ async def request_rollback(
     _gate(listing)
     await reconcile(uow, listing)
     held = await uow.optimization_versions.open_for_listing(listing.id, for_update=True)
-    if held is not None and held.id != fix.id:
+    if held is not None and held.id == fix.id:  # read under the lock: `fix` may be older
+        raise RollbackRefusedError("still_checking", STILL_CHECKING)
+    if held is not None:
         raise ConflictError(ErrorCode.LISTING_BUSY, "listings")
     base_id, scan_id = await _start(uow, listing, scan_id)
     base = await uow.listing_versions.get(listing.id, base_id)
@@ -159,8 +168,6 @@ async def request_rollback(
     await earlier_report(uow, fix)
     if scan_id is None:
         raise ConflictError(ErrorCode.STALE_VERSION, "fix_id")
-    if held is not None and not await close_for_rollback(uow, held):
-        raise ConflictError(ErrorCode.LISTING_BUSY, "listings")
     view, accepted = await start_fix(
         uow,
         principal,

@@ -28,6 +28,9 @@ class _Result:
     def scalars(self) -> list[Any]:
         return []
 
+    def all(self) -> list[Any]:
+        return []
+
 
 class _Session:
     def __init__(self) -> None:
@@ -114,6 +117,23 @@ async def test_reads_name_the_tenant() -> None:
         assert "optimization_versions.tenant_id = " in text and TENANT in params.values()
     assert "FOR UPDATE" in _sql(session.executed[0])[0]
     assert "LIMIT" in _sql(session.executed[2])[0]
+
+
+async def test_the_rollback_reads_name_the_tenant_and_ask_nothing_for_nothing() -> None:
+    from app.repositories.fix_events import FixEventRepository
+
+    repo, session = _repo()
+    events = FixEventRepository(session, TENANT)  # type: ignore[arg-type]
+    assert await repo.sent_ids([]) == set() and await repo.ids_by_after_version([]) == {}
+    assert await events.rollbacks_for([]) == [] and session.executed == []
+    await repo.sent_ids([uuid4()])
+    await repo.ids_by_after_version([uuid4()])
+    await events.rollbacks_for([uuid4()])
+    for stmt in session.executed:
+        text, params = _sql(stmt)
+        assert ".tenant_id = " in text and TENANT in params.values()
+    sent = [v for v in _sql(session.executed[0])[1].values() if isinstance(v, list)]
+    assert ["published", "verified_live", "verify_failed"] in sent
 
 
 def test_one_open_fix_maps_to_listing_busy() -> None:
