@@ -311,8 +311,11 @@ async def test_a_rollback_that_does_not_go_out_changes_nothing(
     assert (await _get(api, pub, back))["rollback_of"] == fix_id
     for column in ("published_version_id", "live_version_id"):
         assert pub.listing(made.listing_id)[column] == listing[column], column
-    # and the listing is free for another try
-    assert (await _rollback(api, pub, fix_id)).status_code == 202
+    # and the listing is free for another try, from the text that is live: after a reject the
+    # listing's current version is the rejected one, which already holds the earlier text
+    again = await _rollback(api, pub, fix_id)
+    assert again.status_code == 202, again.text
+    assert again.json()["fix"]["before_version_id"] == str(was["after_version_id"])
 
 
 @pytest.mark.endpoint("listing_health_fixes_rollback", case="conflict")

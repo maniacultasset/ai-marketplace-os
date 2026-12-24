@@ -209,6 +209,53 @@ async def test_a_sent_rollback_can_be_rolled_back_itself(asked: list[dict[str, A
     assert store.moves == []
 
 
+@pytest.mark.parametrize("rejected", [True, False])
+async def test_asking_again_after_a_rejected_rollback_starts_from_the_live_text(
+    rejected: bool,
+) -> None:
+    """A rejected version stays the listing's current one, and its own after-scan is the newest
+    scan. Its text is the earlier text already, but the fix's text is what is live: that is what
+    the next rollback replaces. An edit that waits is no rejected fix, so it is the start."""
+    fix = _fix("verified_live")
+    back = _fix("rejected", before_version_id=fix.after_version_id)
+    current = back.after_version_id if rejected else uuid.uuid4()
+    listing = SimpleNamespace(
+        id=LISTING, current_version_id=current, published_version_id=fix.after_version_id
+    )
+    snapshot = SimpleNamespace(listing_id=LISTING, content_digest=b"live")
+    draft = SimpleNamespace(
+        id=uuid.uuid4(), status="succeeded", report=REPORT, listing_id=LISTING,
+        listing_version_id=current, snapshot_id=None,
+    )  # fmt: skip
+    live = SimpleNamespace(
+        **{**vars(draft), "id": uuid.uuid4(), "listing_version_id": None, "snapshot_id": 1}
+    )
+    scans = {s.id: s for s in (draft, live)}
+
+    async def scan(scan_id: uuid.UUID) -> Any:
+        return scans[scan_id]
+
+    async def read(*_a: Any) -> Any:
+        return snapshot
+
+    async def no(*_a: Any) -> bool:
+        return False
+
+    uow: Any = SimpleNamespace(
+        optimization_versions=_Store(fix, back, undoes={back.id: fix.after_version_id}),
+        health_scans=SimpleNamespace(get=scan),
+        listing_snapshots=SimpleNamespace(get=read, latest_for_listing=read),
+        listing_items=SimpleNamespace(),
+        listings=SimpleNamespace(import_rooted=no),
+    )
+    start = fix.after_version_id if rejected else current
+    right, wrong = (live, draft) if rejected else (draft, live)
+    assert await rollback._fits(uow, listing, right) == start
+    assert await rollback._fits(uow, listing, wrong) is None
+    assert await rollback._start(uow, listing, right.id) == (start, right.id)
+    assert await rollback._start(uow, listing, wrong.id) == (start, None)
+
+
 # ---- the fix as it reads while a rollback of it lives and ends ----
 
 

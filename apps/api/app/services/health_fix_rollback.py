@@ -71,15 +71,24 @@ STILL_CHECKING: Final = (
 )
 
 
+async def _starts_from(uow: TenantUnitOfWork, listing: Any) -> uuid.UUID:
+    """The version whose text a rollback replaces: what is live, or the current version while an
+    edit waits. A rejected fix's version stays the current one (`live_is_base`); after a rejected
+    rollback it holds the earlier text, which would read as already back."""
+    live = await live_is_base(uow, listing)
+    return listing.published_version_id if live else listing.current_version_id  # type: ignore[no-any-return]
+
+
 async def _fits(uow: TenantUnitOfWork, listing: Any, scan: Any) -> uuid.UUID | None:
-    """The version a fix from `scan` starts from, or None when the scan is not of that text."""
+    """The version a rollback starts from when `scan` is a finished check of its text, else None."""
     if scan.status != "succeeded" or not rf.readable_stored(scan.report):
         return None
     try:
         _listing_id, snapshot = await _listing_of(uow, scan)
-        return await _base(uow, listing, scan, snapshot)
+        base_id = await _base(uow, listing, scan, snapshot)
     except ConflictError:
         return None
+    return base_id if base_id == await _starts_from(uow, listing) else None
 
 
 async def find_scan(tenant_id: uuid.UUID, fix_id: uuid.UUID) -> uuid.UUID | None:
@@ -124,8 +133,7 @@ async def _start(
     base_id = None if scan is None else await _fits(uow, listing, scan)
     if base_id is not None:
         return base_id, scan_id
-    live = await live_is_base(uow, listing)
-    return (listing.published_version_id if live else listing.current_version_id), None
+    return await _starts_from(uow, listing), None
 
 
 async def request_rollback(
