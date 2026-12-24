@@ -132,6 +132,7 @@ pack that takes effect later can raise an alert. The first scan on the new rubri
 - **Everything the v0.14.0 release brought, fastest:** release the image before it (backend
   `ac2709d1`). The same release also lets a listing whose colour or size sits on its variants be
   approved and sent; moving `PIPELINE_REF` alone leaves that on.
+- **Engine only, from v0.14.1:** move `PIPELINE_REF` back to v0.14.0. Nothing else moves. Sellers scan again once more.
 - **Engine only, from v0.14.0:** move `PIPELINE_REF` back to v0.13.0. Leave the packs, the lock and the
   switches. Sellers scan again once more. Undo of a fix made on v0.14.0 for a product with colour or
   size variants is refused while v0.13.0 is pinned (it cannot score A07 there); the seller can still

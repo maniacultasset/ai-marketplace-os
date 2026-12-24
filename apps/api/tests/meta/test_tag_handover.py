@@ -14,7 +14,7 @@ import pytest
 REPO = Path(__file__).resolve().parents[4]
 DOC = REPO / "docs/v2/TAG-HANDOVER.md"
 PROD_ENV = REPO / "scripts/deploy/gcp/prod.env"
-PIPELINE_TAGS = ("v0.8.4", "v0.9.0", "v0.10.0", "v0.11.0", "v0.13.0", "v0.14.0")
+PIPELINE_TAGS = ("v0.8.4", "v0.9.0", "v0.10.0", "v0.11.0", "v0.13.0", "v0.14.0", "v0.14.1")
 SCHEMA_TAGS = ("schemas-v1.0.0", "schemas-v1.1.0", "schemas-v1.2.0")
 
 
@@ -41,7 +41,7 @@ def test_pipeline_shas_are_the_prod_env_shas() -> None:
         sha = _sha(rows[tag][1])
         assert sha, tag
         assert sha in env, tag
-    assert _sha(rows["v0.14.0"][1]) == pinned.group(1)  # the prod pin
+    assert _sha(rows["v0.14.1"][1]) == pinned.group(1)  # the prod pin
     for tag in ("v0.9.0", "v0.10.0"):
         assert "Q36" in rows[tag][2] and rows[tag][3] == "done", tag  # pushed with the owner's OK
 
