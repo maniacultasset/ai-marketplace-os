@@ -2384,6 +2384,9 @@ def _assert_read_only_job(out: str, cli: str) -> None:
         (("categories", "requests"), "categories|requests"),
         (("categories", "requests", "--since", "7"), "categories|requests|--since=7"),
         (("categories", "requests", "--since=365"), "categories|requests|--since=365"),
+        (("ops", "v2-reads"), "ops|v2-reads"),
+        (("ops", "v2-reads", "--days", "60"), "ops|v2-reads|--days=60"),
+        (("ops", "fix-checks", "--days=30"), "ops|fix-checks|--days=30"),
     ],
 )
 def test_read_only_reports_mount_the_app_url_only(
@@ -2406,6 +2409,12 @@ def test_read_only_reports_mount_the_app_url_only(
         (("categories", "requests", "--since", "7|x"), "--since must be 1..365"),
         (("categories", "requests", "--since=7", "--since=8"), "--since is given twice"),
         (("categories", "requests", "--tenant", "x"), "unknown flag --tenant"),
+        (("ops",), "usage: ops v2-reads"),
+        # only the reports: the staff commands that name a brand have their own jobs
+        (("ops", "health-export"), "usage: ops v2-reads"),
+        (("ops", "amazon-check"), "usage: ops v2-reads"),
+        (("ops", "v2-reads", "--days", "0"), "--days must be 1..365"),
+        (("ops", "fix-checks", "--since", "7"), "unknown flag --since"),
     ],
 )
 def test_read_only_reports_refuse_bad_flags(

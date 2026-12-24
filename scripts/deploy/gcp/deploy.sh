@@ -19,6 +19,7 @@
 #   templates   refresh | promote-definition | align | check | diff: Amazon product type definitions (DW2; the last three read only);
 #               refresh ... --via-tenant SLUG: through an allow-listed tenant's connection (ADR-0033)
 #   categories  requests [--since DAYS]: the words sellers typed for a missing category (read only)
+#   ops         v2-reads [--days N] | fix-checks [--days N]: staff reports over every brand (read only)
 #   amazon-check  (--slug S | --seller-id ID) --staff-email E [--ean EAN] [--asin ASIN]: the read-only
 #               Amazon connection check of one tenant (GET only, worker identity, one-off job)
 #   amazon-preview  --slug S --listing-id L --staff-email E [--precheck]: the owner's one-off Amazon
@@ -2074,7 +2075,7 @@ read_job() {
 }
 
 # LABEL ALLOWED USAGE ARGS...: ARGS as `|--flag=value...`, or dies. ALLOWED is ` --a --b `; a flag may
-# come once. `--since` takes 1..365.
+# come once. `--since` and `--days` take 1..365.
 read_flags() {
   local label="$1" allowed="$2" usage_line="$3" out="" flag value
   shift 3
@@ -2087,7 +2088,7 @@ read_flags() {
     case "$allowed" in *" $flag "*) ;; *) die "$label: unknown flag $flag ($usage_line)" ;; esac
     case "$out|" in *"|$flag="*) die "$label: $flag is given twice" ;; esac
     case "$flag" in
-      --since)
+      --since | --days)
         case "$value" in
           [1-9] | [1-9][0-9] | [12][0-9][0-9] | 3[0-5][0-9] | 36[0-5]) ;;
           *) die "$label: $flag must be 1..365" ;;
@@ -2104,6 +2105,18 @@ cmd_categories() {
   [ "${REST[0]-}" = requests ] || die "$usage_line"
   flags="$(read_flags "categories requests" " --since " "$usage_line" "${REST[@]:1}")" || exit 1
   read_job "-m|app.cli|categories|requests$flags" "categories requests: the list is in the job log"
+}
+
+# `ops v2-reads | fix-checks`: the staff CLI's read-only reports over every brand.
+cmd_ops() {
+  local action="${REST[0]-}" flags allowed
+  local usage_line="usage: ops v2-reads [--days N] | fix-checks [--days N]"
+  case "$action" in
+    v2-reads | fix-checks) allowed=" --days " ;;
+    *) die "$usage_line" ;;
+  esac
+  flags="$(read_flags "ops $action" "$allowed" "$usage_line" "${REST[@]:1}")" || exit 1
+  read_job "-m|app.cli|ops|$action$flags" "ops $action: the report is in the job log"
 }
 
 # ARGS...: the value of `--via-tenant` (either form), or nothing; dies on an empty or repeated one.
@@ -3489,6 +3502,7 @@ case "$CMD" in
   tenant) cmd_tenant ;;
   templates) cmd_templates ;;
   categories) cmd_categories ;;
+  ops) cmd_ops ;;
   amazon-check) cmd_amazon_check ;;
   amazon-preview) cmd_amazon_preview ;;
   images) cmd_images ;;

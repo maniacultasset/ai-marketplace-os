@@ -284,6 +284,12 @@ after use.
 N days (default 30, 1..365), all tenants summed, and how many of them had no passed check round (the
 target is zero). Read-only, three counts, no id.
 
+`ops v2-reads [--days N]` (PROD-READS) prints the counts the V2 runbooks ask for: the Amazon product
+types of the category templates, the fee tables, the three counts of `ops fix-checks` (default 60
+days) and the published fixes that wait for proof. Read-only, all tenants summed, no id. It exits 1
+when a product type is not in the category registry, a fee table exists or a fix was approved
+unchecked. In prod both run through `deploy.sh prod ops ...` (the read-only job `aimos-ptd-read`).
+
 `templates align --product-type T [--requirements R] [--version V [--digest PREFIX]]
 [--from-file PATH]` (W3C-30) says, per Amazon category template of the type, which names the
 definition requires (conditional ones included) that a listing could go out without: `unfed`
@@ -1007,6 +1013,42 @@ async def run_fix_checks(days: int, *, now: datetime | None = None) -> int:
     )
     sys.stderr.write(f"ops fix-checks: over {days} day(s)\n")
     return EXIT_OK
+
+
+async def run_v2_reads(days: int, *, now: datetime | None = None) -> int:
+    """`ops v2-reads [--days N]` (PROD-READS): the counts the V2 runbooks ask for, every tenant
+    summed (`app.repositories.v2_reads`), the approvals of the last `days` days. Read-only; product
+    types and counts, no id.
+
+    | outcome                                             | stream              | exit |
+    |-----------------------------------------------------|---------------------|------|
+    | read, all as the runbooks expect                    | stdout              | 0    |
+    | an unknown product type, a fee table, or a fix approved unchecked | stdout, and stderr says which | 1 |
+    | any failure                                         | stderr (class only) | 1    |
+    | bad arguments                                       | stderr (argparse)   | 2    |
+    """
+    from app.core.category_registry import registry
+    from app.core.request_context import new_request_id
+    from app.core.request_context import request_context as request_scope
+    from app.db.session import dispose_engine, platform_scope
+    from app.repositories.v2_reads import lines, problems, v2_reads
+
+    since = (now or datetime.now(UTC)) - timedelta(days=days)
+    try:
+        with request_scope(new_request_id()):
+            async with platform_scope() as session:
+                found = await v2_reads(session, since)
+    except Exception as exc:  # class and SQLSTATE only, never the message
+        sys.stderr.write(f"ops v2-reads: failed ({_describe(exc)})\n")
+        return EXIT_FAILED
+    finally:
+        await dispose_engine()
+    sys.stdout.write("".join(f"{line}\n" for line in lines(found)))
+    wrong = problems(found, registry().product_types.amazon)
+    for problem in wrong:
+        sys.stderr.write(f"ops v2-reads: {problem}\n")
+    sys.stderr.write(f"ops v2-reads: {len(wrong)} problem(s), approvals over {days} day(s)\n")
+    return EXIT_FAILED if wrong else EXIT_OK
 
 
 def _listing_uuid(value: str) -> uuid.UUID:
@@ -2837,6 +2879,10 @@ def build_parser() -> argparse.ArgumentParser:
         "fix-checks", help="approved Listing Health fixes, and those with no passed check round"
     )
     fix_checks.add_argument("--days", type=_days, default=30)
+    v2_reads = ops_commands.add_parser(
+        "v2-reads", help="the counts the V2 runbooks ask for: product types, fee tables, fixes"
+    )
+    v2_reads.add_argument("--days", type=_days, default=60)
     health_export = ops_commands.add_parser(
         "health-export",
         help="one brand's chosen listings as engine requests, for the benchmark; it refuses common "
@@ -2982,6 +3028,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         return run_health_export(args)
     if args.group == "ops" and args.command == "fix-checks":
         return asyncio.run(run_fix_checks(args.days))
+    if args.group == "ops" and args.command == "v2-reads":
+        return asyncio.run(run_v2_reads(args.days))
     if args.group == "ops" and args.command == "amazon-preview":
         return run_amazon_preview(args)
     if args.group == "ops":

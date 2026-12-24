@@ -91,7 +91,7 @@ Open before the first run:
 | what | who | state |
 |---|---|---|
 | The email of an active platform admin, for `--staff-email` (Q20) | owner | open |
-| Creating the job and identity `aimos-ptd-read` in production (Q21); the first `align`, `check` or `diff` run, or the first `categories requests`, creates both | owner | open |
+| Creating the job and identity `aimos-ptd-read` in production (Q21); the first `align`, `check` or `diff` run, or the first `categories requests` or `ops` report, creates both | owner | open |
 | A value for the `AMAZON_PLATFORM_REFRESH_TOKEN` secret: `deploy.sh` asks for it on every `promote-definition`, so while it is empty a staged version cannot be promoted that way | owner | open |
 | The go for each `promote-definition` of PANTS, SHORTS and SKIRT, as it opens Amazon for every brand | owner | open |
 

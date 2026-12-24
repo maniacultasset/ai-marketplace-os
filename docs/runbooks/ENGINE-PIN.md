@@ -45,6 +45,8 @@ list judge reads `brand`. It reads neither the facts nor the pack version.
    SELECT count(*) FROM optimization_versions WHERE state = 'published';
    ```
 
+   `scripts/deploy/gcp/deploy.sh prod ops v2-reads` prints it as "published fixes waiting for proof".
+
    Their proof scan runs on the new engine and is held against the gates of a scan by the old one. A
    gate that only the new engine has ends such a fix as "not proven live" with one Inbox warning. If
    the count is not small, wait for them to settle.

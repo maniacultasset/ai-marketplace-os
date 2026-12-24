@@ -712,7 +712,8 @@ for every brand at once, with no pilot (the owner's rule, S4).
 - **The product-type check.** Since W3C-20 the Amazon definition guard reads a product type the
   registry does not name as `guarded` and does not send it (only a dry run goes, with a stored
   definition); before, it was sent unchecked. A person runs this read-only query on prod:
-  `SELECT DISTINCT product_type FROM category_templates WHERE marketplace='amazon'`.
+  `SELECT DISTINCT product_type FROM category_templates WHERE marketplace='amazon'`
+  (`deploy.sh prod ops v2-reads` prints it, with the counts of S12 and of MET-14).
   It must return only KURTA, LAMP, PANTS, SHIRT, SHORTS, SKIRT (the Amazon types in
   `apps/api/app/core/data/category_registry.json`). No result is recorded in the repo. Until a
   person runs it and records the list, assume a listing of another type can no longer be sent.
@@ -859,6 +860,7 @@ since 23 Dec (Q4).
 
 **Check.** `SELECT count(*) FROM fee_tables;` must read 0 (no tenant column is read). Above 0 means
 a write path exists that this file does not know: stop and look. No prod result is recorded yet.
+`deploy.sh prod ops v2-reads` prints this count and exits 1 above 0.
 
 **Rollback.** `PROFIT_ENABLED` is already `false`; `COMPETITORS_ENABLED=false` turns the competitor
 view off alone. A code rollback below
