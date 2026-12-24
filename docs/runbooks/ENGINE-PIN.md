@@ -1,6 +1,6 @@
 # Pinning a new health engine with its category packs
 
-The steps for the engine 0.13.0 pin (0.12.0 was never released alone), used again for 0.14.0, and for any later engine that brings new packs. The general
+The steps for the engine 0.13.0 pin (0.12.0 was never released alone), used again for 0.14.0 and 0.15.0, and for any later engine that brings new packs. The general
 release rules stay in `V2-RELEASE.md` (S3 the pin, S7 the owner's OK, S10 H06 the contract rule).
 Only a person runs a prod command.
 
@@ -146,6 +146,8 @@ pack that takes effect later can raise an alert. The first scan on the new rubri
 - **Everything the v0.14.0 release brought, fastest:** release the image before it (backend
   `ac2709d1`). The same release also lets a listing whose colour or size sits on its variants be
   approved and sent; moving `PIPELINE_REF` alone leaves that on.
+- **Engine only, from v0.15.0:** move `PIPELINE_REF` back to v0.14.1. Nothing else moves: it ignores the two new fields of a
+  health request. Sellers scan again once more.
 - **Engine only, from v0.14.1:** move `PIPELINE_REF` back to v0.14.0. Nothing else moves. Sellers scan again once more.
 - **Engine only, from v0.14.0:** move `PIPELINE_REF` back to v0.13.0. Leave the packs, the lock and the
   switches. Sellers scan again once more. Undo of a fix made on v0.14.0 for a product with colour or
