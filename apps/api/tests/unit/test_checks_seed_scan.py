@@ -120,7 +120,7 @@ def world(monkeypatch: pytest.MonkeyPatch, frozen_pipeline: None) -> _World:
 
     w = _World(scans=_Scans(), job=None)
     monkeypatch.setattr(health_jobs, "tenant_uow", w.uow)
-    # prod: Listing Health on for all brands, every later V2 switch (KEYWORDS_ENABLED) off
+    # prod at that pin: Listing Health on for all brands, every later V2 switch off
     monkeypatch.setattr(
         health_jobs, "v2_feature_on", lambda flag, *_a: flag == "LISTING_HEALTH_ENABLED"
     )

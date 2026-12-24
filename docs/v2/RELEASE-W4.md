@@ -65,7 +65,7 @@ Before #270, prod was backend `d3b49394` (#269, `docs/v2/RELEASE-W3.md`).
 |---|---|
 | `PROFIT_ENABLED` | `false` (new in #270): waits on the fee numbers and the owner's OK |
 | `COMPETITORS_ENABLED` | `true` for every brand since `e2101cac` (23 Dec, the owner's OK of Q4). `false` before that |
-| `KEYWORDS_ENABLED` | `false`: engine v0.11.0 sends no keyword part |
+| `KEYWORDS_ENABLED` | `false`: engine v0.11.0 sends no keyword part. Turned on later for every brand, after the v0.13.0 pin (`docs/runbooks/V2-RELEASE.md` S4) |
 | `NEW_CATEGORIES_ENABLED` | `false`: the category data (Q8) is not in |
 | Every other V2 switch | `true` for every brand, unchanged (`docs/runbooks/V2-RELEASE.md`, "GA per switch") |
 | `V2_PILOT_TENANT_IDS` | blank |
@@ -159,7 +159,7 @@ Not proven:
 - Engine v0.11.0 does not read the failed rounds (#274) or the seller's facts and brand voice (#276).
   They start to matter with the next engine pin.
 - #278, which an engine that reads these facts needs, is in prod since `ddd4d91f`.
-- Profit needs fee numbers, keywords an engine that sends them, and new categories the owner's data
-  (Q8).
+- Profit needs fee numbers, and new categories the owner's data (Q8). Keywords needed an engine that
+  sends them: closed later by the v0.13.0 pin and the switch.
 - The final gate list is `docs/runbooks/V2-RELEASE.md` S8. It names what was last proven where.
 - No Week 4 gate and no V2 contract tag is recorded (`docs/v2/TAG-HANDOVER.md`).

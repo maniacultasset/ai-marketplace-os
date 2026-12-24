@@ -28,8 +28,8 @@ A meta test (`apps/api/tests/meta/test_tag_handover.py`) keeps the pipeline shas
 |---|---|---|---|---|
 | `v0.8.4` | `3ed2bf6a6226b62d6e544f6abfadfd8d1657643e` | On the remote | done | none |
 | `v0.9.0` | `79fc22e77a069c2d4647a2b1ed84e20e65ffe0e7` | Tagged 22 Dec with the owner's OK (Q36). Prod ran it 9-11 Dec | done | none |
-| `v0.10.0` | `66db10cb0402e9f1d6ce154a15510596e7af8d77` | Tagged 22 Dec with the owner's OK (Q36). The engine rollback pin, only with `LISTING_HEALTH_FIXES_ENABLED=false` | done | none |
-| `v0.11.0` | `d63f8388ad7b27b01e8c23e794ce112c85176a8d` | Tagged with mkos-pipeline #30 (`prod.env` comment). The engine rollback pin, only with `CREATION_GATE_MODE=off` | done | none |
+| `v0.10.0` | `66db10cb0402e9f1d6ce154a15510596e7af8d77` | Tagged 22 Dec with the owner's OK (Q36). An engine rollback pin, only with `LISTING_HEALTH_FIXES_ENABLED=false`, `CREATION_GATE_MODE=off` and `KEYWORDS_ENABLED=false` | done | none |
+| `v0.11.0` | `d63f8388ad7b27b01e8c23e794ce112c85176a8d` | Tagged with mkos-pipeline #30 (`prod.env` comment). The engine rollback pin, only with `CREATION_GATE_MODE=off` and `KEYWORDS_ENABLED=false` | done | none |
 | `v0.13.0` | `772c1773b9f93f059c7099d6ed7a91d4a94f2205` | Tagged 23 Dec with mkos-pipeline #36 (the merge commit; `prod.env` comment). The engine rollback pin, with no other switch | done | none |
 | `v0.14.0` | `862243880696dc6e9df07f3c0ed5961235b5cb0f` | Tagged 24 Dec with mkos-pipeline #38 (the merge commit; `prod.env` comment). The engine rollback pin, with no other switch | done | none |
 | `v0.14.1` | `91d5199fb77382fb4668c433a1dcfbd6f30f0e30` | Not tagged. The merge commit of mkos-pipeline #43. The engine rollback pin, with no other switch | Yash | his word |
@@ -85,7 +85,7 @@ Section corrected on 24 Dec 2026.
 |---|---|---|---|---|
 | `v2-w1-m1` | `b7210f40` (#238) | Check registry, launch matrix and capability matrix land on `main` | SEC-01 was signed off on 22 Dec. The judge design note is in the engine since v0.13.0 (`docs/v2/JUDGE-DESIGN.md` there); its review is open. The contract: one developer's dated check is in `packages/schemas/CHANGELOG.md` ("Contract check, 24 Dec 2026"), not a sign-off by a second person. Whether that is enough is the owner's word, still open | Ashish |
 | `v2-w1-m2` | `7719aed8` (#239) | Engine v0.9.0 pinned, the migrate job loads the check registry | The M2 gate (a live listing to a HealthReport) | Ashish |
-| `v2-w1-m3` | none | G-keywords reads 121 of 137 (88%, the bar is 85%) with engine v0.14.0, and 122 of 137 (89%) with v0.13.0. A model made the labels and a model read them again. No person has. `KEYWORDS_ENABLED` is still `false` in prod | The label review by a person, and the gate on the live screen | Ashish |
+| `v2-w1-m3` | none | G-keywords reads 121 of 137 (88%, the bar is 85%) with engine v0.14.0, and 122 of 137 (89%) with v0.13.0. A model made the labels and a model read them again. No person has. `KEYWORDS_ENABLED` is `true` for every brand in `prod.env` since 25 Dec, with engine v0.16.0 | The label review by a person, and the gate on the live screen | Ashish |
 | `v2-w1-m4` | none | The 100-listing load run (M4-01) is recorded with the stub model, with a thin margin (`docs/v2/BULK-CAPACITY.md`). With the real model: 200 of 200 products were drafted in each of four runs, and in three of them a 100-listing scan ran beside the drafting, which kept 0.98, 0.962 and 0.962 of its normal speed (the floor is 0.75), 24 Dec, joint run 51565889333. Scoring a draft adds 39% to its AI cost on 40 products, against a limit of 30% (joint run 51565860694) | The gate | Ashish |
 | `v2-w1` | `51772704` (#249) | The Week 1 release head (`docs/v2/RELEASE-W1.md`) | m1 to m4 green | Ashish |
 | Week 2 | `423928aa` (#259) | The Week 2 release | No tag name in the plan; the gate | Ashish |
