@@ -288,7 +288,15 @@ target is zero). Read-only, three counts, no id.
 types of the category templates, the fee tables, the three counts of `ops fix-checks` (default 60
 days) and the published fixes that wait for proof. Read-only, all tenants summed, no id. It exits 1
 when a product type is not in the category registry, a fee table exists or a fix was approved
-unchecked. In prod both run through `deploy.sh prod ops ...` (the read-only job `aimos-ptd-read`).
+unchecked.
+
+`ops cost-report --from YYYY-MM-DD --to YYYY-MM-DD` (M5-05) prints the AI spend of those UTC days,
+every brand: the cost of one draft, fix and scan (by reason), and the spend by feature, marketplace,
+brand and SKU, with the run counts and the untagged amount. Read-only; at most 366 days, not after
+today. It names brands by slug and SKUs by their text, so its output stays private. Exits 0, 1
+(class only), 2.
+
+In prod the last three run through `deploy.sh prod ops ...` (the read-only job `aimos-ptd-read`).
 
 `templates align --product-type T [--requirements R] [--version V [--digest PREFIX]]
 [--from-file PATH]` (W3C-30) says, per Amazon category template of the type, which names the
@@ -329,7 +337,7 @@ import sys
 import uuid
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Final, TextIO
 
@@ -700,6 +708,7 @@ async def run_errors_catalog(*, unmapped: bool, limit: int) -> int:
 
 
 PHOTO_DAYS_MAX = 365
+COST_REPORT_DAYS_MAX: Final = 366
 
 # ---- W3C-39 (v2-7 T26): the category request aggregate (read-only, staff) ----
 
@@ -1049,6 +1058,56 @@ async def run_v2_reads(days: int, *, now: datetime | None = None) -> int:
         sys.stderr.write(f"ops v2-reads: {problem}\n")
     sys.stderr.write(f"ops v2-reads: {len(wrong)} problem(s), approvals over {days} day(s)\n")
     return EXIT_FAILED if wrong else EXIT_OK
+
+
+def _utc_date(value: str) -> date:
+    try:
+        return datetime.strptime(value, "%Y-%m-%d").replace(tzinfo=UTC).date()
+    except ValueError:
+        raise argparse.ArgumentTypeError("a day is YYYY-MM-DD") from None
+
+
+def _bad_range(start: date, end: date, today: date) -> str | None:
+    """Why `ops cost-report` does not take the range, or None."""
+    if end < start:
+        return "--to is before --from"
+    if end > today:
+        return "--to is after today (UTC)"
+    if (end - start).days >= COST_REPORT_DAYS_MAX:
+        return f"the range is more than {COST_REPORT_DAYS_MAX} days"
+    return None
+
+
+async def run_cost_report(start: date, end: date, *, today: date) -> int:
+    """`ops cost-report --from D --to D` (M5-05): the AI spend of the UTC days, every brand: the cost
+    of one draft, fix and scan (by reason), and the spend by feature, marketplace, brand and SKU
+    (`app.workers.cost_report` says what each number counts). Read-only. It names brands by slug and
+    SKUs by their text: keep the output private.
+
+    | outcome         | stream               | exit |
+    |-----------------|----------------------|------|
+    | read            | stdout (+ a summary) | 0    |
+    | any failure     | stderr (class only)  | 1    |
+    | bad arguments   | stderr (argparse)    | 2    |
+    """
+    from app.core.request_context import new_request_id
+    from app.core.request_context import request_context as request_scope
+    from app.db.session import dispose_engine
+    from app.workers.cost_report import cost_report, report_lines
+    from app.workers.rollup import rollup_session
+
+    try:
+        with request_scope(new_request_id()):
+            async with rollup_session() as session:
+                found = await cost_report(session, start, end, today=today)
+    except Exception as exc:  # class and SQLSTATE only, never the message
+        sys.stderr.write(f"ops cost-report: failed ({_describe(exc)})\n")
+        return EXIT_FAILED
+    finally:
+        await dispose_engine()
+    sys.stdout.write("".join(f"{line}\n" for line in report_lines(found, today=today)))
+    sys.stderr.write(f"ops cost-report: {found.runs} run(s), {found.total} usd\n")
+    return EXIT_OK
 
 
 def _listing_uuid(value: str) -> uuid.UUID:
@@ -2883,6 +2942,12 @@ def build_parser() -> argparse.ArgumentParser:
         "v2-reads", help="the counts the V2 runbooks ask for: product types, fee tables, fixes"
     )
     v2_reads.add_argument("--days", type=_days, default=60)
+    cost = ops_commands.add_parser(
+        "cost-report",
+        help="the AI spend of a range of UTC days, every brand (names slugs and SKUs)",
+    )
+    cost.add_argument("--from", dest="start", type=_utc_date, required=True, metavar="YYYY-MM-DD")
+    cost.add_argument("--to", dest="end", type=_utc_date, required=True, metavar="YYYY-MM-DD")
     health_export = ops_commands.add_parser(
         "health-export",
         help="one brand's chosen listings as engine requests, for the benchmark; it refuses common "
@@ -3028,6 +3093,12 @@ def main(argv: Sequence[str] | None = None) -> int:
         return run_health_export(args)
     if args.group == "ops" and args.command == "fix-checks":
         return asyncio.run(run_fix_checks(args.days))
+    if args.group == "ops" and args.command == "cost-report":
+        today = datetime.now(UTC).date()
+        bad = _bad_range(args.start, args.end, today)
+        if bad is not None:
+            parser.error(f"ops cost-report: {bad}")
+        return asyncio.run(run_cost_report(args.start, args.end, today=today))
     if args.group == "ops" and args.command == "v2-reads":
         return asyncio.run(run_v2_reads(args.days))
     if args.group == "ops" and args.command == "amazon-preview":

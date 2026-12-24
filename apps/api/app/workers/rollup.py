@@ -27,6 +27,8 @@ Cost (spec L12705; BACKEND-ARCHITECTURE.md:2761):
 - `cost_by_sku(s, day, limit=50)` (M5-05): one UTC day's top spend per brand and SKU
   (`agent_runs.sku`; a run with no tag is `untagged`). A SKU is the brand's own, so the same SKU
   text in two brands is two rows.
+- those cuts and `cost_by_brand` take `until=` for the UTC days `day..until` (M5-05), and
+  `work_done(s, day, until=)` counts the drafts and fixes started in them, for the cost of one.
 - `cost_by_brand(s, day)` (W3 SPEND-10): one UTC day's spend per brand, as the tenant id and slug
   only (no name or other text).
 - `scan_cost(s, start, end, today=)` (W3 SPEND-09): the AI cost per listing-health scan over the
@@ -107,6 +109,13 @@ def _utc_day(column: ColumnElement[datetime]) -> ColumnElement[date]:
 def _day_bounds(day: date) -> tuple[datetime, datetime]:
     start = datetime(day.year, day.month, day.day, tzinfo=UTC)
     return start, start + timedelta(days=1)
+
+
+def _range_bounds(day: date, end: date | None) -> tuple[datetime, datetime]:
+    """The half-open bounds of the UTC days `day..end` (None: `day` alone)."""
+    if end is not None and end < day:
+        raise ValueError("end must not be before day")
+    return _day_bounds(day)[0], _day_bounds(end or day)[1]
 
 
 def _money(value: object) -> Decimal:
@@ -399,9 +408,13 @@ async def listing_cost(session: AsyncSession, listing_id: UUID) -> ListingCost |
 
 
 async def _by(
-    session: AsyncSession, column: ColumnElement[str | None], day: date, missing: str = "unknown"
+    session: AsyncSession,
+    column: ColumnElement[str | None],
+    day: date,
+    missing: str = "unknown",
+    until: date | None = None,
 ) -> list[GroupCost]:
-    start, end = _day_bounds(day)
+    start, end = _range_bounds(day, until)
     cost = func.sum(AgentRun.cost_usd)
     key = func.coalesce(column, missing)
     stmt = (
@@ -426,12 +439,16 @@ async def cost_by_trigger(session: AsyncSession, day: date) -> list[GroupCost]:
 UNTAGGED: Final = "untagged"
 
 
-async def cost_by_feature(session: AsyncSession, day: date) -> list[GroupCost]:
-    return await _by(session, AgentRun.feature, day, UNTAGGED)  # type: ignore[arg-type]
+async def cost_by_feature(
+    session: AsyncSession, day: date, *, until: date | None = None
+) -> list[GroupCost]:
+    return await _by(session, AgentRun.feature, day, UNTAGGED, until)  # type: ignore[arg-type]
 
 
-async def cost_by_marketplace(session: AsyncSession, day: date) -> list[GroupCost]:
-    return await _by(session, AgentRun.marketplace, day, UNTAGGED)  # type: ignore[arg-type]
+async def cost_by_marketplace(
+    session: AsyncSession, day: date, *, until: date | None = None
+) -> list[GroupCost]:
+    return await _by(session, AgentRun.marketplace, day, UNTAGGED, until)  # type: ignore[arg-type]
 
 
 @dataclass(frozen=True)
@@ -444,9 +461,12 @@ class SkuCost:
     runs: int
 
 
-async def cost_by_sku(session: AsyncSession, day: date, limit: int = 50) -> list[SkuCost]:
-    """One UTC day's spend per brand and SKU, highest first, at most `limit` rows."""
-    start, end = _day_bounds(day)
+async def cost_by_sku(
+    session: AsyncSession, day: date, limit: int = 50, *, until: date | None = None
+) -> list[SkuCost]:
+    """One UTC day's spend per brand and SKU, or that of the days `day..until`, highest first, at
+    most `limit` rows (so days cannot be added up: ask for the range)."""
+    start, end = _range_bounds(day, until)
     cost = func.sum(AgentRun.cost_usd)
     sku = func.coalesce(AgentRun.sku, UNTAGGED)
     stmt = (
@@ -474,9 +494,12 @@ class BrandCost:
     runs: int
 
 
-async def cost_by_brand(session: AsyncSession, day: date) -> list[BrandCost]:
-    """One UTC day's spend per brand (every kind of run), highest first, then by slug."""
-    start, end = _day_bounds(day)
+async def cost_by_brand(
+    session: AsyncSession, day: date, *, until: date | None = None
+) -> list[BrandCost]:
+    """One UTC day's spend per brand, or that of the days `day..until` (every kind of run),
+    highest first, then by slug."""
+    start, end = _range_bounds(day, until)
     cost = func.sum(AgentRun.cost_usd)
     stmt = (
         select(Tenant.id, Tenant.slug, cost, func.count())
@@ -490,6 +513,44 @@ async def cost_by_brand(session: AsyncSession, day: date) -> list[BrandCost]:
         BrandCost(tenant, str(slug), _money(c), int(n))
         for tenant, slug, c, n in (await session.execute(stmt)).all()
     ]
+
+
+# ---- M5-05: the work the creation and fix spend paid for ----
+
+
+@dataclass(frozen=True)
+class WorkDone:
+    """`listing_generate` jobs started in the UTC days of a range. `drafts` and `rewrites`: succeeded
+    ones that wrote a whole draft, or part of one. `fixes`: Listing Health fixes that ended, whatever
+    the result, as a refused fix is paid for too. An `auto_fix` job and the job that applies a
+    checked fix call no model, so they are in no count."""
+
+    drafts: int
+    rewrites: int
+    fixes: int
+
+
+async def work_done(session: AsyncSession, day: date, *, until: date | None = None) -> WorkDone:
+    """The counts of the days `day..until`. Succeeded jobs are purged after 90 days, so a caller
+    asks `scan_cost_kept` first."""
+    start, end = _range_bounds(day, until)
+    mode = func.coalesce(JobRun.payload_json["mode"].astext, "")
+    succeeded = JobRun.status == "succeeded"
+    stmt = select(
+        func.count().filter(succeeded, mode == ""),
+        func.count().filter(succeeded, mode.not_in(("", "auto_fix", "health_fix"))),
+        func.count().filter(
+            JobRun.status.in_(TERMINAL),
+            mode == "health_fix",
+            JobRun.payload_json["checked_event_id"].astext.is_(None),
+        ),
+    ).where(
+        JobRun.kind == JobKind.LISTING_GENERATE.value,
+        JobRun.started_at >= start,
+        JobRun.started_at < end,
+    )
+    drafts, rewrites, fixes = (await session.execute(stmt)).one()
+    return WorkDone(int(drafts), int(rewrites), int(fixes))
 
 
 # ---- W3 SPEND-09: the cost per listing-health scan ----

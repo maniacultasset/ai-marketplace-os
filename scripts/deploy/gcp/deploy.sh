@@ -19,7 +19,7 @@
 #   templates   refresh | promote-definition | align | check | diff: Amazon product type definitions (DW2; the last three read only);
 #               refresh ... --via-tenant SLUG: through an allow-listed tenant's connection (ADR-0033)
 #   categories  requests [--since DAYS]: the words sellers typed for a missing category (read only)
-#   ops         v2-reads [--days N] | fix-checks [--days N]: staff reports over every brand (read only)
+#   ops         v2-reads [--days N] | fix-checks [--days N] | cost-report --from DATE --to DATE: staff reports over every brand (read only)
 #   amazon-check  (--slug S | --seller-id ID) --staff-email E [--ean EAN] [--asin ASIN]: the read-only
 #               Amazon connection check of one tenant (GET only, worker identity, one-off job)
 #   amazon-preview  --slug S --listing-id L --staff-email E [--precheck]: the owner's one-off Amazon
@@ -2075,7 +2075,7 @@ read_job() {
 }
 
 # LABEL ALLOWED USAGE ARGS...: ARGS as `|--flag=value...`, or dies. ALLOWED is ` --a --b `; a flag may
-# come once. `--since` and `--days` take 1..365.
+# come once. `--since` and `--days` take 1..365, `--from` and `--to` a YYYY-MM-DD date.
 read_flags() {
   local label="$1" allowed="$2" usage_line="$3" out="" flag value
   shift 3
@@ -2093,6 +2093,11 @@ read_flags() {
           [1-9] | [1-9][0-9] | [12][0-9][0-9] | 3[0-5][0-9] | 36[0-5]) ;;
           *) die "$label: $flag must be 1..365" ;;
         esac ;;
+      *)
+        case "$value" in
+          [0-9][0-9][0-9][0-9]-[01][0-9]-[0-3][0-9]) ;;
+          *) die "$label: $flag must be a YYYY-MM-DD date" ;;
+        esac ;;
     esac
     out="$out|$flag=$value"
   done
@@ -2107,15 +2112,19 @@ cmd_categories() {
   read_job "-m|app.cli|categories|requests$flags" "categories requests: the list is in the job log"
 }
 
-# `ops v2-reads | fix-checks`: the staff CLI's read-only reports over every brand.
+# `ops v2-reads | fix-checks | cost-report`: the staff CLI's read-only reports over every brand.
 cmd_ops() {
   local action="${REST[0]-}" flags allowed
-  local usage_line="usage: ops v2-reads [--days N] | fix-checks [--days N]"
+  local usage_line="usage: ops v2-reads [--days N] | fix-checks [--days N] | cost-report --from YYYY-MM-DD --to YYYY-MM-DD"
   case "$action" in
     v2-reads | fix-checks) allowed=" --days " ;;
+    cost-report) allowed=" --from --to " ;;
     *) die "$usage_line" ;;
   esac
   flags="$(read_flags "ops $action" "$allowed" "$usage_line" "${REST[@]:1}")" || exit 1
+  if [ "$action" = cost-report ]; then
+    case "$flags" in *"|--from="*"|--to="* | *"|--to="*"|--from="*) ;; *) die "ops cost-report needs --from and --to ($usage_line)" ;; esac
+  fi
   read_job "-m|app.cli|ops|$action$flags" "ops $action: the report is in the job log"
 }
 

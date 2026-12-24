@@ -2387,6 +2387,10 @@ def _assert_read_only_job(out: str, cli: str) -> None:
         (("ops", "v2-reads"), "ops|v2-reads"),
         (("ops", "v2-reads", "--days", "60"), "ops|v2-reads|--days=60"),
         (("ops", "fix-checks", "--days=30"), "ops|fix-checks|--days=30"),
+        (
+            ("ops", "cost-report", "--from", "2026-12-01", "--to=2026-12-23"),
+            "ops|cost-report|--from=2026-12-01|--to=2026-12-23",
+        ),
     ],
 )
 def test_read_only_reports_mount_the_app_url_only(
@@ -2415,6 +2419,10 @@ def test_read_only_reports_mount_the_app_url_only(
         (("ops", "amazon-check"), "usage: ops v2-reads"),
         (("ops", "v2-reads", "--days", "0"), "--days must be 1..365"),
         (("ops", "fix-checks", "--since", "7"), "unknown flag --since"),
+        (("ops", "cost-report"), "needs --from and --to"),
+        (("ops", "cost-report", "--from", "2026-12-01"), "needs --from and --to"),
+        (("ops", "cost-report", "--from", "1 Dec", "--to", "2026-12-23"), "--from must be a"),
+        (("ops", "cost-report", "--days", "7"), "unknown flag --days"),
     ],
 )
 def test_read_only_reports_refuse_bad_flags(
