@@ -69,9 +69,35 @@ def test_variants_alone_name_the_ones_with_the_problem() -> None:
     assert _texts(shown) == [other["text"], f"{MAKER} (on 2 variants: K-1, K-3)"]
 
 
-def test_a_repeat_without_a_variant_is_counted() -> None:
+def test_the_same_sentence_about_other_fields_stays_apart() -> None:
+    """The page names each line's field: joined, the seller would correct one place of four."""
+    paths = ["content.bullets[1]", "content.bullets[3]", "content.description", "content.title"]
+    for text, places in (
+        ("Remove the word best.", paths),
+        ("Bad link.", ["images[0]", "images[1]"]),
+    ):
+        shown = one_line_each(_report(*(_item(text, path) for path in places)))
+        assert _texts(shown) == [text] * len(places)
+        lines = shown["dimensions"][0]["checks"][0]["evidence"]
+        assert [line["field_path"] for line in lines] == places
+
+
+def test_one_field_of_each_variant_is_one_line_per_field() -> None:
+    text = "A value is missing."
+    paths = [f"variants[K-{n}].facts.{key}" for n in (1, 2) for key in ("mrp", "gender")]
+    shown = one_line_each(_report(*(_item(text, path) for path in paths)))
+    assert _texts(shown) == [f"{text} (on 2 variants: K-1, K-2)"] * 2
+
+
+def test_a_problem_of_the_whole_listing_joins_its_variants() -> None:
+    """The mapping reports it at `listing` for the product and at `variants[<sku>]` for a child."""
+    shown = one_line_each(_report(_item("Off.", "listing"), _item("Off.", "variants[K-1]")))
+    assert _texts(shown) == ["Off. (on the product and 1 variant: K-1)"]
+
+
+def test_a_repeat_at_one_field_is_counted() -> None:
     text = "Each image must be a public https link."
-    shown = one_line_each(_report(_item(text, "images[0]"), _item(text, "images[1]")))
+    shown = one_line_each(_report(_item(text, "images[0]"), _item(text, "images[0]")))
     assert _texts(shown) == [f"{text} (2 times)"]
 
 
