@@ -8,8 +8,9 @@ until the founder approves the support levels (DOC 10.3, A3).**
 ## Two things, kept apart
 
 - **Category availability** (Kuinn side): `not_available` · `draft` · `available`. `available`
-  means a **released** category pack exists, so Kuinn can draft and score content for it. No pack
-  is released yet (the 7 current packs are M3-03), so no category is `available` today.
+  means a **released** category pack exists, so Kuinn can draft and score content for it. The 7
+  packs of the current categories (M3-03) are released with engine 0.13.0. A row stays `draft` until
+  a person has looked at that category's keywords and first scores.
 - **Marketplace listing support** (one per marketplace x category), the contract's `SupportLevel`
   (`mkos_schemas.marketplace_config`), worst first: `unsupported` · `limited` · `api_validated` ·
   `schema_validated` · `sandbox_tested` · `live_tested`. The V2 target rule is that only

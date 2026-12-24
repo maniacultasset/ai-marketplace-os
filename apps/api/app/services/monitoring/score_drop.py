@@ -9,8 +9,8 @@ and skipped, so a paid, trusted scan is never lost;
 
 - `opens_drop`: a stored `monitor` scan that `succeeded` on a Kuinn listing opens
   `HEALTH_SCORE_DROP` when its score is at least `MONITOR_SCORE_DROP` below its baseline (the
-  SKU's previous succeeded snapshot scan on the same rubric, equal `checks_version` and
-  `engine_version`, that rated other content: a score, not `insufficient_data`, another
+  SKU's previous succeeded snapshot scan on the same rubric, equal `checks_version`,
+  `engine_version` and `category_pack_version`, that rated other content: a score, not `insufficient_data`, another
   snapshot; `HealthScanRepository.previous_for_sku`: a pin move is never a drop). No baseline
   (the first scan after switch-on or a pin move is a baseline only), a `failed` / `unavailable`
   scan, an `insufficient_data` scan, another reason (a seller's manual scan returned to the
@@ -165,14 +165,19 @@ class _Rubric(Protocol):
     @property
     def engine_version(self) -> str | None: ...
 
+    @property
+    def category_pack_version(self) -> int | None: ...
+
 
 def same_rubric(a: _Rubric, b: _Rubric) -> bool:
-    """Two scores are comparable only on equal, known `checks_version` and `engine_version`."""
+    """Two scores are comparable only on equal, known `checks_version` and `engine_version`, and
+    on the same category pack (none on both is the same)."""
     return (
         a.checks_version is not None
         and a.engine_version is not None
         and a.checks_version == b.checks_version
         and a.engine_version == b.engine_version
+        and a.category_pack_version == b.category_pack_version
     )
 
 

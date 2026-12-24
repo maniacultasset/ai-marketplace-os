@@ -2,9 +2,9 @@
 
 Which tags V2 still needs, the commit each one would point at, and who makes it. Checked on
 23 Dec 2026: this repo's tags with `git ls-remote --tags origin` (only `schemas-v1.0.0` to
-`schemas-v1.2.0` exist) and the pipeline shas from `scripts/deploy/gcp/prod.env`. The four pipeline
-tags were read on their remote on 22 Dec and point at those shas. Prod runs backend `fc3e2afc`
-(#284) and engine v0.11.0. This list creates no tag: it only says what to tag.
+`schemas-v1.2.0` exist) and the pipeline shas from `scripts/deploy/gcp/prod.env`. The first four
+pipeline tags were read on their remote on 22 Dec, v0.13.0 on 23 Dec, and point at those shas. Prod runs backend `fc3e2afc`
+(#284) and engine v0.11.0; the pin of v0.13.0 goes out next. This list creates no tag: it only says what to tag.
 
 Rules:
 
@@ -27,7 +27,8 @@ A meta test (`apps/api/tests/meta/test_tag_handover.py`) keeps the pipeline shas
 | `v0.8.4` | `3ed2bf6a6226b62d6e544f6abfadfd8d1657643e` | On the remote | done | none |
 | `v0.9.0` | `79fc22e77a069c2d4647a2b1ed84e20e65ffe0e7` | Tagged 22 Dec with the owner's OK (Q36). Prod ran it 9-11 Dec | done | none |
 | `v0.10.0` | `66db10cb0402e9f1d6ce154a15510596e7af8d77` | Tagged 22 Dec with the owner's OK (Q36). The engine rollback pin, only with `LISTING_HEALTH_FIXES_ENABLED=false` | done | none |
-| `v0.11.0` | `d63f8388ad7b27b01e8c23e794ce112c85176a8d` | Tagged with mkos-pipeline #30 (`prod.env` comment). Prod `PIPELINE_REF` | done | none |
+| `v0.11.0` | `d63f8388ad7b27b01e8c23e794ce112c85176a8d` | Tagged with mkos-pipeline #30 (`prod.env` comment). The engine rollback pin, only with `CREATION_GATE_MODE=off` | done | none |
+| `v0.13.0` | `772c1773b9f93f059c7099d6ed7a91d4a94f2205` | Tagged 23 Dec with mkos-pipeline #36 (the merge commit; `prod.env` comment). Prod `PIPELINE_REF` | done | none |
 
 Check after a push: `git ls-remote --tags <pipeline remote>` lists every tag at these shas.
 

@@ -90,14 +90,17 @@ first, so 0047 chains on 0049.
 - `apps/api/tests/meta/test_gcp_deploy.py` refuses a pin that is not in its lists. While
   `V2_ENGINE_GATE_PASSED` is False the pin must be in `V2_PRE_ENGINE_PIPELINE_REFS` or
   `V2_ENGINE_NO_FIX_PIPELINE_REFS`. It has been True since the v0.11.0 pin (#264, 17 Dec).
-- Prod pin at this file's commit: v0.11.0 (`d63f8388`, `propose_fix`, so fixes run). Rollback:
-  v0.10.0 (`66db10cb`, in `V2_ENGINE_NO_FIX_PIPELINE_REFS`), only together with
-  `LISTING_HEALTH_FIXES_ENABLED=false` in the same change. That PR also moves the fixes switch out
-  of the literal set in `V2_PROD_ON` and updates
-  `test_v2_engine_with_propose_fix_pinned_only_past_the_gate`, which
-  names `d63f8388`.
+- Prod pin at this file's commit: v0.13.0 (`772c1773`, `propose_fix`, so fixes run). Rollback: v0.11.0
+  (`d63f8388`), only together with `CREATION_GATE_MODE=off` in the same change; the category packs
+  and their lock stay (`ENGINE-PIN.md`). That PR also updates the three asserts in
+  `test_gcp_deploy.py` that name `772c1773` and the one that holds the creation gate mode.
+- One step further back is v0.10.0 (`66db10cb`, in `V2_ENGINE_NO_FIX_PIPELINE_REFS`), only together
+  with `LISTING_HEALTH_FIXES_ENABLED=false`. That PR also moves the fixes switch out of the literal
+  set in `V2_PROD_ON`.
 - Bump order: backend contract and migration released, then the web, then the pipeline merge (a
   merge commit, so the pinned sha is on the pipeline's `main`), then the `PIPELINE_REF` PR.
+- An engine that brings category packs follows `ENGINE-PIN.md`: the packs and their lock go in the
+  pin PR, with what sellers see when the engine version moves.
 
 ## S4 Switch table
 
@@ -124,6 +127,7 @@ How a switch reads:
 | `LISTING_HEALTH_ADOPT_ENABLED` | Bring into Kuinn: Kuinn rows only, on a user's click; an adopted listing is only ever sent a PATCH of its approved text diff | `true` since #263 | `false` stops new adopts only. Adopted listings keep the patch-only rule, so code never goes below `ADOPT_ROLLBACK_SHA` |
 | `KEYWORDS_ENABLED` | The keyword sets on a scan and the Keywords screen | `false`: no pinned engine sends keyword data | Stays `false` until an engine sends it |
 | `LISTING_HEALTH_FIXES_ENABLED` | The fix requests and the fix check job. A fix drafts a version that waits for a person's approval; nothing is published by it | `true` since #264 (17 Dec, with engine v0.11.0) | `false` alone; required with an engine rollback to v0.10.0 (S3) |
+| `CREATION_GATE_MODE` (not a V2 switch: `off`, `score` or `fix`, worker only) | The creation gate: a whole draft gets a health score just before it is saved, for every brand with `LISTING_HEALTH_ENABLED` on. It never blocks a draft | `score` in prod with the 0.13.0 engine pin | `off` alone, no migration: the next draft is saved unscored, stored scans stay |
 | `LISTING_HEALTH_PRUNE_ENABLED` (not a V2 switch: `true` or `false` only, shell role only) | The retention prune, the last step of the daily maintenance job | `true` since #265 (18 Dec) | `false`: the step logs a skip and deletes nothing |
 
 **Flip order so far.** `LISTING_HEALTH_ENABLED` (R-W1, every brand), then R-W2 shipped with every
@@ -440,7 +444,7 @@ keys (`_HealthModel`, `extra="forbid"`, in `packages/schemas/src/mkos_schemas/he
 - **Backend first.** An engine that sends a new report field needs a backend that already knows
   it, released first. Otherwise the report cannot be built or does not validate, and every scan
   ends `failed` (`health_scan.seam_failed` or `health_scan.untrusted`). `HealthReport.keywords`
-  is in the contract released with R-W2 (#259). v0.11.0 sends no keyword part. So a pin PR merges only after the
+  is in the contract released with R-W2 (#259). v0.13.0 is the first engine that sends it. So a pin PR merges only after the
   backend contract it needs is live in prod (S3 bump order).
 - **The fix gate.** `V2_ENGINE_GATE_PASSED` is True since the v0.11.0 pin (#264, 17 Dec). The
   owner waived Ashish's gate and gave the OK (V2-DECISIONS 44). It lets an engine with
@@ -463,8 +467,8 @@ contract the engine needs. A person checks that it is in the prod sha (S9 step 1
 `test_v2_engine_pin_check_allows_the_documented_v0_10_rollback`.
 
 **Rollback step.** Engine only: move `PIPELINE_REF` to the "Rollback:" sha in the pin's comment
-(S3, S6 step 2). From v0.11.0 that is v0.10.0, only with `LISTING_HEALTH_FIXES_ENABLED=false` in
-the same change. An older engine on a newer backend is the safe direction while the contract only
+(S3, S6 step 2). From v0.13.0 that is v0.11.0, only with `CREATION_GATE_MODE=off` in the same
+change; from v0.11.0 it is v0.10.0, only with `LISTING_HEALTH_FIXES_ENABLED=false`. An older engine on a newer backend is the safe direction while the contract only
 adds optional fields, as `keywords` is. Never pin an engine newer than the backend's contract. A
 code rollback to an image built before #264: set `LISTING_HEALTH_FIXES_ENABLED=false` in the same
 change, so the switch matches the engine in that image.
@@ -505,8 +509,8 @@ read and the fix verify keep reading by GET; no one switch stops every read.
 
 - **One scan slot for the whole platform.** Prod runs one worker process
   (`WORKER_INSTANCES=1` in `prod.env`), and its `scan` queue has one slot (`SCAN_CONCURRENCY` is
-  1, `apps/api/app/workers/settings.py`). Every `health_scan` (creation gate, manual, bulk,
-  monitor rescans, fix verify) and every `monitor_pass` share it. A scan can hold it for up to
+  1, `apps/api/app/workers/settings.py`). Every `health_scan` (manual, bulk, monitor rescans, fix
+  verify) and every `monitor_pass` share it. A scan can hold it for up to
   300 s, a monitor pass for up to 900 s (`apps/api/app/workers/policy.py`).
 - **The scan lock.** A brand's scans run one at a time (the `scan:<tenant>` lock). A monitor pass
   takes no lock. So a bulk scan of one brand queues behind itself, and every other brand waits
@@ -514,6 +518,9 @@ read and the fix verify keep reading by GET; no one switch stops every read.
 - **What adds scans on a flip.** Monitoring: the daily pass queues rescans of changed listings,
   within the monitor's share of the scan budget. Keywords: a keyword set is stored by a scan, so
   it adds no job. Manual and bulk scans come from users.
+- **The creation gate takes no scan slot.** It scores a draft inside its own generation job, so it
+  holds that draft's `default` slot for the length of the engine call (p95 4.5 s, cut at 90 s) and
+  spends the drafting and platform caps, never the scan budget.
 - **The `default` queue.** A catalog import and a competitor refresh (R-W4) are `bulk_import`
   jobs on `default` (4 slots, shared with drafting), each under one platform-wide lock
   (`catalog_import`, `market_read`). So at most one of each runs at a time across all brands. The
@@ -567,6 +574,10 @@ brand, by a scan whose engine sends a keyword part.
 - **What the switch hides.** With `KEYWORDS_ENABLED=false`, every keyword route answers 501 and
   no set is shown or applied; the rows stay. One reader ignores that switch: the competitor
   refresh (R-W4, `COMPETITORS_ENABLED`) reads the newest set's clusters as search input.
+- **Drafts scored by the creation gate.** A creation scan never stores a set. While the switch is
+  on, the first scan after it is a new, paid one that stores the set, and later scans copy it. A
+  listing scanned by hand in the day before the flip has a scan without a set: it is reused until
+  the listing's text changes or a day passes without a scan.
 - **Today.** `KEYWORDS_ENABLED` is `false` in prod and no pinned engine sends keyword data, so the
   count below should be 0.
 
@@ -654,6 +665,7 @@ Per switch, on the worker:
 | `CATALOG_IMPORT_ENABLED` | `jsonPayload.message="catalog_import.stopped"`, `jsonPayload.message="catalog_import.report_slow"` |
 | `MONITORING_ENABLED` | `jsonPayload.message="monitor.pass_done"` (one a day per account), `jsonPayload.message="monitor.score_drop_failed"` |
 | `LISTING_HEALTH_FIXES_ENABLED` | `jsonPayload.message="health_fix.failed"`, `jsonPayload.message="health_fix.propose_fix_missing"` |
+| `CREATION_GATE_MODE` | `jsonPayload.message="creation_gate.finished"` (one a draft: `cause` is null when it was scored, else why not; `seconds` and `cost_usd`), `jsonPayload.message="creation_gate.not_stored"` (a scan or paid runs the database refused), `jsonPayload.message="creation_gate.stale"` (the score counted on photo facts the save did not write, so it was left out), `jsonPayload.message="generation.runs_not_stored"` (a worker stopped during a score and the draft's paid runs were not recorded) |
 | `KEYWORDS_ENABLED` | `jsonPayload.message="health_scan.keywords_dropped"`, `jsonPayload.message="keyword_set.skipped"` |
 | `AMAZON_PUBLISH_ENABLED` (a stop) | `jsonPayload.message="marketplace.write_refused"` |
 | Any Amazon read | `jsonPayload.message="marketplace.call" AND jsonPayload.status=429` (throttled) |
@@ -771,7 +783,7 @@ Released 21 Dec 2026 as #270 (`48231a0f`), on prod `main` at #269. It carries 00
 `PROFIT_ENABLED` (`false`), the competitor routes (W3CA-28, W3CA-29) and profit tier A. No switch
 changed state. The record, with the follow-ups to 23 Dec, is `docs/v2/RELEASE-W4.md`.
 
-- **Engine pin.** R-W4 moved no pin: `PIPELINE_REF` stays v0.11.0 (`d63f8388`, S3).
+- **Engine pin.** R-W4 moved no pin: `PIPELINE_REF` stayed v0.11.0 (`d63f8388`).
 - **Expand-only proof of 0051 (S9).** Run on 21 Dec, prod code `d3b49394` on 0051: 9,968 passed,
   54 failed, all in the expected classes, 0 real. The counted run ended after the release, not
   before it. A code rollback to `d3b49394` is safe with 0051 in place.
@@ -867,6 +879,21 @@ owner's; this table records the state and decides nothing. No switch is `pilot` 
 | `NEW_CATEGORIES_ENABLED` | `false` | Off | The owner's category data (Q8) |
 | `COMPETITORS_ENABLED` | `true` | Every brand since 23 Dec (Q4) | Done |
 | `PROFIT_ENABLED` | `false` | Off | The fee numbers and the owner's OK |
+
+**The creation gate** (`CREATION_GATE_MODE`, not a V2 switch) is `score` in `prod.env` and `off` in
+`staging.env`; `test_creation_gate_mode_is_committed` (`test_gcp_deploy.py`) holds both values. It
+goes out with the 0.13.0 engine pin, so a brand's first automatic scores come from the engine that
+gives one listing one score. It needs no migration. The web sentence on Review that a problem
+"blocks this listing" has to be live as corrected before it. One score costs USD 0.0006 on average and 0.0009 at most (37 listings on the
+prod model, 23 Dec), about 0.12 to 0.17 for 200 rows. After the flip, draft one listing on the Staff test brand and read its score on Review, then watch the share of
+`creation_gate.finished` lines with a `cause`, the 429s and the drafting time (S10). Rollback:
+`CREATION_GATE_MODE=off` and redeploy.
+
+`fix` is built and stays unused until a real-model run shows that kept rewrites raise the score.
+It also waits for its own proof on the pinned engine. `health_gate.rewrite` in
+the job's `result_json`, and the same field of `creation_gate.finished`, holds the score before,
+the changed fields and the `cause` of a rewrite that was not kept. Going back to `score`, or
+turning `LISTING_HEALTH_FIXES_ENABLED` off, stops the rewrites alone.
 
 **A move to every brand** is one S5 flip with `true`. From `pilot`: take the switch out of
 `V2_PROD_PILOT` and put it in its week set; when no switch is `pilot` any more, clear

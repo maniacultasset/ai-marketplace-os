@@ -378,8 +378,8 @@ async def test_fix_drafts_a_version_a_second_member_approves(
     )
     assert runs >= 1
     _assert_fix_tags(gen_world, made.listing_id, job)
-    # no category pack is released yet: the re-score's request carries none
-    assert _rescore_summary(gen_world, row["after_scan"])["category_pack_version"] is None
+    # the re-score's request carries the shipped pack of the category (engine 0.13.0)
+    assert _rescore_summary(gen_world, row["after_scan"])["category_pack_version"] == 1
     got = await api.get(f"/api/v1/listing-health/fixes/{fix['id']}", headers=_read(gen_world))
     assert got.status_code == 200, got.text
     view = got.json()

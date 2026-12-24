@@ -24,7 +24,7 @@ from tests.unit.registry_meta import (
 
 SHIPPED: dict[str, Any] = json.loads(cr.REGISTRY_PATH.read_text("utf-8"))
 # W3C-13: the slugs with a released pack in effect now, from the shipped pack index and its lock
-# (none today: the launch matrix says 0 released packs, so nothing may be marked `available`).
+# (the seven of engine 0.13.0).
 RELEASED: frozenset[str] = released_slugs(datetime.now(UTC))
 
 
@@ -98,7 +98,7 @@ def test_guard_must_fail_available_without_a_released_pack() -> None:
     launch = copy.deepcopy(matrix())
     tshirts = next(c for c in launch["categories"] if c["id"] == "tshirts")
     tshirts["availability"] = "available"
-    assert availability_problems(launch, cr.registry(), RELEASED) == [
+    assert availability_problems(launch, cr.registry(), frozenset()) == [
         "tshirts: available but no released pack"
     ]
     assert availability_problems(launch, cr.registry(), {"tshirts"}) == []
@@ -115,12 +115,16 @@ def test_guard_must_fail_draft_without_a_registry_row() -> None:
 
 
 def test_the_released_set_is_the_shipped_pack_index(monkeypatch: pytest.MonkeyPatch) -> None:
-    """W3C-13: a pack released in the shipped index backs `available`; none is released today."""
+    """W3C-13: a pack released in the shipped index backs `available`; the seven of engine 0.13.0 are."""
     from app.services import category_pack_index as cpi
     from app.services.category_packs import PackRef, build_index
 
     now = datetime.now(UTC)
-    assert released_slugs(now) == RELEASED == frozenset()
+    assert (
+        released_slugs(now)
+        == RELEASED
+        == {c.slug for c in cr.registry().categories if c.health_scored}
+    )
     fixture = build_index(
         [PackRef(category="tshirts", version=1, status="released", effective_from=now)]
     )

@@ -159,7 +159,7 @@ _KEPT_SCANS: Final = """
        WHERE h.tenant_id = :t
     ),
     drops AS (
-      SELECT h.id, h.created_at, h.checks_version, h.engine_version,
+      SELECT h.id, h.created_at, h.checks_version, h.engine_version, h.category_pack_version,
              s.marketplace_account_id AS account_id, s.seller_sku, s.content_digest
         FROM listing_issues l
         JOIN health_scans h ON h.tenant_id = l.tenant_id AND h.job_run_id = l.job_id
@@ -205,6 +205,7 @@ _KEPT_SCANS: Final = """
             AND bs.marketplace_account_id = d.account_id AND bs.seller_sku = d.seller_sku
             AND b.status = 'succeeded' AND b.id <> d.id
             AND b.checks_version = d.checks_version AND b.engine_version = d.engine_version
+            AND b.category_pack_version IS NOT DISTINCT FROM d.category_pack_version
             AND b.score IS NOT NULL AND b.band IS DISTINCT FROM 'insufficient_data'
             AND bs.content_digest IS DISTINCT FROM d.content_digest
             AND (b.created_at < d.created_at OR (b.created_at = d.created_at AND b.id < d.id))

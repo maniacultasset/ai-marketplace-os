@@ -277,10 +277,10 @@ def test_scan_listings_bounded(load: ModuleType) -> None:
         load.main(["--base-url", "http://127.0.0.1:1", "--scan-listings", "201"])
 
 
-def test_wrapper_loads_checks_only_for_a_scan_run(repo_root: Path) -> None:
+def test_wrapper_loads_checks_only_for_a_run_that_scans(repo_root: Path) -> None:
     wrapper = (repo_root / WRAPPER).read_text(encoding="utf-8")
     assert (
-        'if [ "$scan" -gt 0 ]; then\n  APP_ROLE=migrate uv run --frozen python -m app.cli checks '
+        'if [ "$scan" -gt 0 ] || [ "$gate" != off ]; then\n  APP_ROLE=migrate uv run --frozen python -m app.cli checks '
         "load >&2\nfi" in wrapper
     )
     assert '--scan-listings "$scan"' in wrapper
@@ -289,3 +289,36 @@ def test_wrapper_loads_checks_only_for_a_scan_run(repo_root: Path) -> None:
         ".PHONY: load-scan-vs-draft\nload-scan-vs-draft:\n\tscripts/load/bulk_draft.sh "
         "--scan-listings 100 --out $(LOAD_SCAN_VS_DRAFT_OUT)" in makefile
     )
+
+
+# ---- M4-03: the creation gate, and a smaller run ----
+
+
+def test_a_smaller_run_has_its_own_thresholds(load: ModuleType) -> None:
+    rows = {"outcome": "succeeded", "counts": {"drafted": 40, "failed": 0}}
+    report = _report(import_imported=40, drafts_succeeded=40, rows=rows)
+    assert load.failures(report) != []
+    report["thresholds"] = load.thresholds(40)
+    assert load.failures(report) == []
+    assert load.thresholds() == load.THRESHOLDS
+
+
+def test_every_draft_needs_its_creation_scan(load: ModuleType) -> None:
+    assert load.failures(_report(creation_scans=200)) == []
+    [missed] = load.failures(_report(creation_scans=199))
+    assert "199 of 200 drafts have their scan" in missed
+
+
+@pytest.mark.parametrize(
+    "args", [["--rows", "0"], ["--rows", "201"], ["--rows", "40", "--scan-listings", "5"]]
+)
+def test_rows_bounded(load: ModuleType, args: list[str]) -> None:
+    with pytest.raises(SystemExit):
+        load.main(["--base-url", "http://127.0.0.1:1", *args])
+
+
+def test_wrapper_sets_the_gate_only_when_asked(repo_root: Path) -> None:
+    wrapper = (repo_root / WRAPPER).read_text(encoding="utf-8")
+    assert "\ngate=off\n" in wrapper and "off|score) ;;" in wrapper
+    assert '[ "$gate" = off ] || echo "CREATION_GATE_MODE=$gate" >>"$env_file"' in wrapper
+    assert '--rows "$rows" --creation-gate "$gate"' in wrapper

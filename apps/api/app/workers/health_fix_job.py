@@ -119,7 +119,7 @@ import hashlib
 import json
 import uuid
 from collections.abc import Callable, Collection, Mapping, Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
 from decimal import Decimal
 from typing import Any, Final
@@ -172,6 +172,7 @@ from app.services.listing_health.scans import live_is_base
 from app.services.listing_health.seller_truth import (
     NO_TRUTH,
     SellerTruth,
+    brand_name_of,
     with_seller_truth,
 )
 from app.services.listing_health.store import ScanTarget, input_digest, store_report
@@ -239,7 +240,8 @@ class _Loaded:
     critical: frozenset[str] = frozenset()
     vocabulary: Mapping[str, tuple[str, ...]] = field(default_factory=dict)
     backed: frozenset[str] = frozenset()
-    # the facts and brand voice the base scan sent (`_scan_truth`), so the re-score reads the same
+    # the facts and brand voice the base scan sent (`_scan_truth`), so the re-score reads the same,
+    # and the product's brand name
     truth: SellerTruth = NO_TRUTH
     # the published version of an adopted listing (`_merged`), else None
     published: CanonicalListing | None = None
@@ -368,6 +370,9 @@ async def _load(ctx: JobContext, payload: HealthFixPayload) -> _Loaded:
         truth = NO_TRUTH
         if checking and defs is not None:
             truth = await _scan_truth(ctx, uow, scan, engine)
+            # the product's brand name, whatever the base was: the after-scan is a draft's, and the
+            # next fix builds it again as a draft scan does (`base_scan.base_truth`)
+            truth = replace(truth, brand_name=brand_name_of(family[0]))
         return _Loaded(
             listing=listing,
             base_version_id=payload.base_version_id,

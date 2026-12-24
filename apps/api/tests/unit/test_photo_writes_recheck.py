@@ -13,7 +13,12 @@ from __future__ import annotations
 import uuid
 from collections.abc import Sequence
 
-from app.services.photo_facts import PhotoDecision, PhotoWrite, with_photo_writes
+from app.services.photo_facts import (
+    PhotoDecision,
+    PhotoWrite,
+    family_with_photo_writes,
+    with_photo_writes,
+)
 from app.services.rules_engine import evaluate
 from app.services.seller_facts import seller_overlay
 from mkos_schemas.codes import ErrorCode
@@ -66,3 +71,17 @@ def test_an_unconfirmed_photo_value_is_replaced_and_a_failed_read_changes_nothin
     assert with_photo_writes(old, NAVY).attributes["color"].value == "Navy"
     assert with_photo_writes(old, PhotoDecision(None, writes=NAVY.writes)) is old
     assert with_photo_writes(old, PhotoDecision(RUN)) is old
+
+
+def test_a_child_gains_its_styles_photo_value_unless_it_holds_its_own() -> None:
+    """As the family reads once the save wrote the style's row (`resolve_family`)."""
+    plain, red = facts({"fit": "Slim"}), facts({"color": "Red"})
+    main, (first, second) = family_with_photo_writes((facts(), (plain, red)), NAVY)
+    assert main.attributes["color"].value == "Navy"
+    assert main.attributes["color"].inherited_from is None
+    assert first.attributes["color"].value == "Navy"
+    assert first.attributes["color"].inherited_from == "style"
+    assert first.attributes["fit"].value == "Slim"
+    assert second == red
+    family = (facts(), (plain,))
+    assert family_with_photo_writes(family, PhotoDecision(RUN)) is family

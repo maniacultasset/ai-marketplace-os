@@ -71,3 +71,14 @@ def test_stub_raise_marker_propagates() -> None:
     creds = ModelCredentials.model_validate(_load("ModelCredentials.json"))
     with pytest.raises(RuntimeError):
         asyncio.run(health_seam.call_evaluate_listing(request, creds))
+
+
+def test_the_gate_names_the_issues_to_rewrite(monkeypatch: pytest.MonkeyPatch) -> None:
+    """M5-01: the engine's `creation_gate_plan`, first attempt; nothing without the entry."""
+    report = HealthReport.model_validate(_load("HealthReport.json"))
+    assert health_seam.gate_issue_keys(report) == ()
+    weak = report.issues[0].model_copy(update={"issue_key": "t02:weak_title", "check_ids": ["T02"]})
+    failing = report.model_copy(update={"issues": [weak, *report.issues]})
+    assert health_seam.gate_issue_keys(failing) == ("t02:weak_title",)
+    _fake_pipeline(monkeypatch)
+    assert health_seam.gate_issue_keys(failing) == ()

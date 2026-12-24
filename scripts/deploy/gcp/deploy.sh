@@ -362,6 +362,13 @@ case "$MKOS_CONTENT_V5" in
   true | false) ;;
   *) die "MKOS_CONTENT_V5 must be true or false (in $ENV_NAME.env)" ;;
 esac
+# V2 (M4-03): the creation gate of a new draft. Off by default; off | score | fix here, sent to the
+# worker only (the one role that generates).
+CREATION_GATE_MODE="${CREATION_GATE_MODE:-off}"
+case "$CREATION_GATE_MODE" in
+  off | score | fix) ;;
+  *) die "CREATION_GATE_MODE must be off, score or fix (in $ENV_NAME.env)" ;;
+esac
 # V2 (v2-0 M1-02): the V2 switches, each true | false | pilot here. Prod and staging never take
 # `on` (a GA set needs the owner's OK); `pilot` opens a switch only for V2_PILOT_TENANT_IDS, a comma
 # list of lower-case tenant UUIDs (blank: none). All reach the api (routes) and the worker (jobs).
@@ -1279,6 +1286,7 @@ app_env() {
       printf 'IMAGE_CHECK_CONCURRENCY\t%s\n' "$IMAGE_CHECK_CONCURRENCY"
     # feedback 11 and 19: the pipeline's copy v5 switch (its own env name)
     printf 'MKOS_CONTENT_V5\t%s\n' "$MKOS_CONTENT_V5"
+    printf 'CREATION_GATE_MODE\t%s\n' "$CREATION_GATE_MODE"
   fi
   # The daily caps on the api and the worker alike: the api's generate precheck and the worker's
   # claim must refuse at the same cap.

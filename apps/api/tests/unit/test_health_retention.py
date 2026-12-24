@@ -166,6 +166,7 @@ def test_scan_keep_rule_keeps_an_open_score_drop_and_its_baseline() -> None:
         "bs.marketplace_account_id = d.account_id AND bs.seller_sku = d.seller_sku",
         "b.status = 'succeeded' AND b.id <> d.id",
         "b.checks_version = d.checks_version AND b.engine_version = d.engine_version",
+        "b.category_pack_version IS NOT DISTINCT FROM d.category_pack_version",
         "(b.created_at < d.created_at OR (b.created_at = d.created_at AND b.id < d.id))",
         "ORDER BY b.created_at DESC, b.id DESC LIMIT 1",
         # _rateable_baseline: a score, not insufficient data, other content

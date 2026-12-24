@@ -2805,7 +2805,8 @@ never the fix job's rescore of a proposed version, which passes no keyword targe
 `fix_verify` scan of a fresh snapshot does store one); a reused scan copies its
 source's set. **Growth:** no trim in Week 2 (design 2.3). Each succeeded scan writes one set, and
 a reused scan (no spend) copies its source's whole set: the reuse source is the newest succeeded
-scan of the digest, a reused one included, so a skipped copy would starve the next reuse. The
+scan of the digest, a reused one included, so a skipped copy would starve the next reuse. A
+creation scan has no set, so a scan with a keyword target never reuses one. The
 retention step keeps the newest set of each listing and every set younger than
 `LISTING_KEYWORD_SET_RETENTION_DAYS` (reuse looks back 24 h only). **Readers:** `keywords_listing_get` (the latest, on
 `ix_listing_keyword_sets_listing`) and the apply's latest-set check.

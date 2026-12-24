@@ -1,0 +1,286 @@
+{
+  "category": "skirts",
+  "name": "Skirts",
+  "group": "bottomwear",
+  "version": 1,
+  "effective_from": "2026-12-20T00:00:00Z",
+  "sources": [
+    "v1_template",
+    "hand"
+  ],
+  "status": "released",
+  "mandatory": [
+    {
+      "key": "color"
+    },
+    {
+      "key": "fabric_type"
+    }
+  ],
+  "recommended": [
+    {
+      "key": "fit"
+    },
+    {
+      "key": "pattern"
+    },
+    {
+      "key": "rise"
+    }
+  ],
+  "valid_values": [
+    {
+      "key": "color",
+      "values": [
+        "Beige",
+        "Black",
+        "Blue",
+        "Brown",
+        "Charcoal",
+        "Coral",
+        "Cream",
+        "Gold",
+        "Green",
+        "Grey",
+        "Indigo",
+        "Lavender",
+        "Maroon",
+        "Mint",
+        "Multicolor",
+        "Mustard",
+        "Navy",
+        "Off White",
+        "Olive",
+        "Orange",
+        "Peach",
+        "Pink",
+        "Purple",
+        "Red",
+        "Rust",
+        "Silver",
+        "Teal",
+        "White",
+        "Yellow"
+      ]
+    },
+    {
+      "key": "fabric_type",
+      "values": [
+        "Chanderi",
+        "Chiffon",
+        "Cotton",
+        "Cotton Blend",
+        "Cotton Lycra",
+        "Crepe",
+        "Denim",
+        "Georgette",
+        "Khadi",
+        "Linen",
+        "Modal",
+        "Muslin",
+        "Net",
+        "Organic Cotton",
+        "Polyester",
+        "Rayon",
+        "Satin",
+        "Silk",
+        "Velvet",
+        "Viscose",
+        "Wool"
+      ]
+    },
+    {
+      "key": "fit",
+      "values": [
+        "Loose",
+        "Regular",
+        "Relaxed",
+        "Slim"
+      ]
+    }
+  ],
+  "keyword_clusters": [
+    {
+      "kind": "primary",
+      "terms": [
+        {
+          "term": "skirt",
+          "source": "category_seed"
+        }
+      ]
+    },
+    {
+      "kind": "material",
+      "terms": [
+        {
+          "term": "cotton skirt",
+          "source": "category_seed"
+        },
+        {
+          "term": "denim skirt",
+          "source": "category_seed"
+        },
+        {
+          "term": "rayon skirt",
+          "source": "category_seed"
+        },
+        {
+          "term": "georgette skirt",
+          "source": "category_seed"
+        }
+      ]
+    },
+    {
+      "kind": "fit",
+      "terms": [
+        {
+          "term": "a-line skirt",
+          "source": "category_seed"
+        },
+        {
+          "term": "pencil skirt",
+          "source": "category_seed"
+        },
+        {
+          "term": "flared skirt",
+          "source": "category_seed"
+        },
+        {
+          "term": "bodycon skirt",
+          "source": "category_seed"
+        },
+        {
+          "term": "straight skirt",
+          "source": "category_seed"
+        }
+      ]
+    },
+    {
+      "kind": "style",
+      "terms": [
+        {
+          "term": "midi skirt",
+          "source": "category_seed"
+        },
+        {
+          "term": "mini skirt",
+          "source": "category_seed"
+        },
+        {
+          "term": "maxi skirt",
+          "source": "category_seed"
+        },
+        {
+          "term": "pleated skirt",
+          "source": "category_seed"
+        },
+        {
+          "term": "wrap skirt",
+          "source": "category_seed"
+        },
+        {
+          "term": "tiered skirt",
+          "source": "category_seed"
+        }
+      ]
+    },
+    {
+      "kind": "wrong_intent",
+      "terms": [
+        {
+          "term": "lehenga",
+          "source": "category_seed"
+        },
+        {
+          "term": "skort",
+          "source": "category_seed"
+        },
+        {
+          "term": "palazzo",
+          "source": "category_seed"
+        },
+        {
+          "term": "jeans",
+          "source": "category_seed"
+        }
+      ]
+    }
+  ],
+  "title_attributes": [
+    "color",
+    "fit"
+  ],
+  "description_attributes": [
+    "color",
+    "fabric_type",
+    "fit"
+  ],
+  "benefits": [
+    {
+      "fact": "fabric_type",
+      "wording": [
+        "breathable"
+      ],
+      "benefit": "Natural, breathable fabric"
+    },
+    {
+      "fact": "stretch",
+      "wording": [
+        "stretch",
+        "stretchable"
+      ],
+      "benefit": "Moves with you"
+    },
+    {
+      "fact": "fit",
+      "wording": [
+        "relaxed silhouette",
+        "room to move"
+      ],
+      "benefit": "A relaxed silhouette"
+    }
+  ],
+  "marketplace_mappings": [
+    {
+      "marketplace": "amazon",
+      "product_type": "SKIRT",
+      "attribute_names": {
+        "closure": "closure_type",
+        "color": "color",
+        "country_of_origin": "country_of_origin",
+        "fabric_type": "material",
+        "fiber_composition": "fabric_type",
+        "fit": "fit_type",
+        "leg_style": "leg_style",
+        "manufacturer": "manufacturer",
+        "number_of_pieces": "number_of_items",
+        "pattern": "pattern",
+        "rise": "rise_style",
+        "size": "size",
+        "stretch": "fabric_stretchability",
+        "style": "style",
+        "waist_style": "waist_style"
+      }
+    },
+    {
+      "marketplace": "flipkart",
+      "product_type": "skirt",
+      "attribute_names": {
+        "closure": "Closure",
+        "color": "Colour",
+        "country_of_origin": "Country of Origin",
+        "fabric_type": "Fabric",
+        "fiber_composition": "Fabric Composition",
+        "fit": "Fit",
+        "leg_style": "Leg Style",
+        "manufacturer": "Manufacturer Details",
+        "number_of_pieces": "Number of Contents in Sales Package",
+        "pattern": "Pattern",
+        "rise": "Rise",
+        "size": "Size",
+        "stretch": "Stretchable",
+        "waist_style": "Waistband"
+      }
+    }
+  ]
+}

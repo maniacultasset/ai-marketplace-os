@@ -47,6 +47,14 @@ regenerate that kept a lock records `changed_paths`, so the version is not a fre
 the editor of a kept path can still never approve it (lv_guard's contributor chain). Every
 `agent_runs` row carries the job's `run_reason` and `run_scope` (0033).
 
+The creation gate (M4-03, `app.workers.creation_gate`, `CREATION_GATE_MODE`): a whole generation
+that saves a version is scored just before the save, and its scan is stored with it. It never
+changes the draft's status, and without a score the draft is saved as it is. A worker stopped
+during the score loses the draft (the job runs again) but not the pipeline's runs: they are stored
+before the cancel goes on (`_store_paid_runs`). In mode `fix` the gate
+may hand back a rewrite of the fields that failed, which is then the version that is saved. A
+section, a field rewrite and the two fix modes are not scored.
+
 A transient failure is not retried inside the job: `listing_generate` keeps `max_attempts=1`
 (`policy.py`); the seller regenerates.
 
@@ -57,9 +65,11 @@ from __future__ import annotations
 
 import asyncio
 import dataclasses
+import time
 import uuid
 from collections.abc import Iterable
 from datetime import UTC, datetime
+from decimal import Decimal
 from typing import Any, Final
 
 from mkos_pipeline import run_listing_pipeline
@@ -68,6 +78,7 @@ from mkos_schemas.codes import ERROR_CODE_META, ErrorCode
 from mkos_schemas.enums import ErrorSource, JobKind, Marketplace, RetryClass
 from mkos_schemas.errors import ErrorItem, ErrorReport
 from mkos_schemas.jobs import AgentBlockStatus
+from mkos_schemas.listing import CanonicalListing
 
 from app.adapters.storage import get_storage
 from app.core.config import get_settings
@@ -81,9 +92,10 @@ from app.services.auto_fix.fixers import FixContext, FixRecord
 from app.services.budget import CREDIT_MESSAGES
 from app.services.generation_context import GenerationContextError, build_context
 from app.services.generation_images import load_context_images, order_for_listing, pick_context
-from app.services.generation_persist import PersistPlan, Pins, make_persist
+from app.services.generation_persist import PersistPlan, Pins, insert_records, make_persist
 from app.services.generation_result import (
     NEEDS_REVIEW,
+    Move,
     Untrusted,
     check_result,
     map_outcome,
@@ -106,7 +118,8 @@ from app.services.run_tagging import product_sku
 from app.services.sections import covered as lock_holds
 from app.services.sections import edited_paths, keep_locked
 from app.services.seller_facts import seller_overlay
-from app.workers import budget
+from app.workers import budget, creation_gate
+from app.workers.creation_gate_rewrite import Rewrite
 from app.workers.errors import JobFailed
 from app.workers.payloads import AutoFixPayload, RunReason, SectionPayload
 from app.workers.registry import JobContext, Outcome, register
@@ -246,7 +259,20 @@ async def _refusal_failure(ctx: JobContext, refusal: EmbedRefusal, **kw: Any) ->
     return JobFailed(report, zero_reservation=True, **kw)
 
 
+async def _store_paid_runs(plan: PersistPlan) -> None:
+    """The plan's records alone, in their own transaction (invariant 7). Never raises: the cancel
+    it runs under must reach the wrapper, which puts the job back in the queue."""
+    try:
+        async with tenant_uow(plan.tenant_id) as uow:
+            await insert_records(uow, plan, None)
+    except Exception as error:
+        log.error(
+            "generation.runs_not_stored", job_run_id=str(plan.job_id), error=type(error).__name__
+        )
+
+
 async def run_listing_generate(ctx: JobContext) -> Outcome:
+    started = time.monotonic()  # the creation gate's clock
     if ctx.payload.get("mode") == "auto_fix":  # SI11 T15: the deterministic content fix
         from app.workers.auto_fix_job import run_auto_fix
 
@@ -633,6 +659,53 @@ async def run_listing_generate(ctx: JobContext) -> Outcome:
         "status": move.to,
         "photo_read": photo_read,
     }
+    gate = None
+    if not scoped and trusted.listing is not None:
+        final_facts = with_photo_writes(facts, photo["photo"]) if photo else facts
+        result_blocks, terminal = trusted.result.blocks, trusted.result.terminal_state
+
+        def settle(candidate: CanonicalListing) -> tuple[CanonicalListing, ErrorReport, Move]:
+            """A gate rewrite, finished and judged as this draft was."""
+            done = seller_overlay(candidate, final_facts, rules.template)
+            done = refresh_keyword_reasons(done)
+            found = recheck(done, rules, product, rejections=rejections)
+            return done, found, map_outcome(terminal, done, found, result_blocks)
+
+        # M4-03: a whole draft is scored as it will be saved; the score never changes `move`
+        draft = creation_gate.Draft(
+            listing_id=listing.id,
+            content=trusted.listing,
+            version_id=version_id,
+            template_id=pins.template_id,
+            claim_started_at=claim_started_at,
+            tags=run_tags,
+            run_reason=reason,
+            spent=sum((r.cost_usd for r in trusted.records), Decimal("0")),
+            photo=photo.get("photo"),
+            rewrite=Rewrite(
+                locked=locked,
+                critical=frozenset(critical),
+                facts=final_facts,
+                template=rules.template,
+                move=move,
+                settle=settle,
+            ),
+        )
+        try:
+            gate = await creation_gate.run_gate(ctx, draft, started=started)
+        except asyncio.CancelledError:
+            plan = PersistPlan(**plan_base, move=None, records=trusted.records)
+            await asyncio.shield(_store_paid_runs(plan))
+            raise
+        made = None if gate is None else gate.rewritten
+        if made is not None:
+            trusted = dataclasses.replace(trusted, listing=made.listing)
+            report = made.report
+            fixes = tuple(f for f in fixes if not lock_holds(f.field, made.paths))
+            if previous is not None and "changed_paths" in plan_base:
+                plan_base.update(
+                    changed_paths=tuple(edited_paths(previous, made.listing)) or ("content",)
+                )
     plan = PersistPlan(
         **plan_base,
         move=move,
@@ -663,7 +736,7 @@ async def run_listing_generate(ctx: JobContext) -> Outcome:
     return Outcome(
         "succeeded",
         outcome_result,
-        persist=make_persist(plan),
+        persist=creation_gate.with_scan(make_persist(plan), gate, outcome_result),
         zero_reservation=True,
         error=error,
     )

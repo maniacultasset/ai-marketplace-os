@@ -45,7 +45,8 @@ async def base_truth(
 
     A fix's own after-scan (`fix_verify`) of a fix on an imported listing's scan carries no
     truth, as its base had none, while its draft now reads its product's. So a `fix_verify` scan
-    of a draft may also match without the truth, and the next fix is then judged without it too."""
+    of a draft may also match without the truth, and the next fix is then judged without it too. The
+    brand name is no part of this: every draft scan and re-score sends the product's."""
     if engine is None or scan.engine_version != engine:
         raise StaleScanError("engine_version")
     if scan.input_digest is None:

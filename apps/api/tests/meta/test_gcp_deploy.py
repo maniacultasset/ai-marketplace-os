@@ -1471,7 +1471,7 @@ def test_env_files_carry_the_pipeline_and_the_gateway(repo_root: Path) -> None:
         "false",
     )
     assert (prod["LLM_MODEL_VISION"], staging["LLM_MODEL_VISION"]) == ("gpt-4o", "")
-    assert prod["PIPELINE_REF"] == "d63f8388ad7b27b01e8c23e794ce112c85176a8d"
+    assert prod["PIPELINE_REF"] == "772c1773b9f93f059c7099d6ed7a91d4a94f2205"
     assert staging["WORKER_ENABLED"] == "true"
 
 
@@ -3337,6 +3337,25 @@ def test_copy_v5_switch_reaches_the_worker_only(toolkit: Path, tmp_path: Path) -
     assert "MKOS_CONTENT_V5 must be true or false" in result.stderr
 
 
+@pytest.mark.parametrize(("env_name", "mode"), [("staging", "off"), ("prod", "score")])
+def test_creation_gate_mode_is_committed(repo_root: Path, env_name: str, mode: str) -> None:
+    """M4-03: `score` went on in prod with the 0.13.0 engine pin; `fix` waits for its own proof."""
+    assert _env_values(repo_root, env_name)["CREATION_GATE_MODE"] == mode
+
+
+def test_creation_gate_mode_reaches_the_worker_only(toolkit: Path, tmp_path: Path) -> None:
+    for mode in ("off", "score", "fix"):
+        _set_env(toolkit, "staging", CREATION_GATE_MODE=mode)
+        out = _run(toolkit, tmp_path, "staging", "deploy", "--dry-run", "--sha", SHA).stdout
+        assert _worker_container(out)[0]["CREATION_GATE_MODE"] == mode
+        assert "CREATION_GATE_MODE" not in _api_env(out)
+    for word in ("on", "true", "pilot"):
+        _set_env(toolkit, "staging", CREATION_GATE_MODE=word)
+        result = _run(toolkit, tmp_path, "staging", "deploy", "--dry-run", "--sha", SHA)
+        assert result.returncode != 0
+        assert "CREATION_GATE_MODE must be off, score or fix" in result.stderr
+
+
 # The B/C release (client feedback 7, 8, 9, 11, 18, 19), on together with mkos-pipeline v0.8.1.
 PROD_BC_ON = {
     "PHOTO_VIEWS_ENABLED": ("api", "worker"),
@@ -3355,7 +3374,7 @@ def test_prod_bc_release_switches_as_committed(repo_root: Path) -> None:
     values = dict(re.findall(r"^([A-Z0-9_]+)=(.*)$", text, re.MULTILINE))
     for name in PROD_BC_ON:
         assert values[name] == "true", name
-    assert values["PIPELINE_REF"] == "d63f8388ad7b27b01e8c23e794ce112c85176a8d"
+    assert values["PIPELINE_REF"] == "772c1773b9f93f059c7099d6ed7a91d4a94f2205"
     assert values["CATEGORY_SUGGEST_ENABLED"] == "true"
     assert values["AMAZON_PUBLISH_ENABLED"] == "true"
 
@@ -3721,10 +3740,10 @@ def test_v2_engine_pin_frozen_as_committed(repo_root: Path) -> None:
 
 
 def test_v2_engine_with_propose_fix_pinned_only_past_the_gate(repo_root: Path) -> None:
-    """The v0.11.0 pin (propose_fix) is in neither known-ref set, so it stands on the gate marker
+    """The v0.13.0 pin (propose_fix) is in neither known-ref set, so it stands on the gate marker
     alone (V2-DECISIONS 44), and the fixes switch it opens is on."""
     prod = _env_values(repo_root, "prod")
-    assert prod["PIPELINE_REF"] == "d63f8388ad7b27b01e8c23e794ce112c85176a8d"
+    assert prod["PIPELINE_REF"] == "772c1773b9f93f059c7099d6ed7a91d4a94f2205"
     assert prod["PIPELINE_REF"] not in V2_PRE_ENGINE_PIPELINE_REFS | V2_ENGINE_NO_FIX_PIPELINE_REFS
     assert V2_ENGINE_GATE_PASSED
     assert _engine_pin_problems(prod, gate_passed=False) != []

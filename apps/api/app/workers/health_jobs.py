@@ -27,7 +27,8 @@
   4. reuse: a `succeeded` scan of the same input digest, definitions and engine version
      (`health_seam.engine_version`, the installed engine's `ENGINE_VERSION`) in the last 24 h is
      copied at no cost (`health_scan.reused`), no reservation, no seam call; an engine that names
-     no version reuses nothing;
+     no version reuses nothing, and a scan with a keyword target never reuses a creation scan
+     (`keyword_store`);
   5. reserve `HEALTH_SCAN_RESERVATION_USD` under the brand's scan cap (`HealthScanLimits`, lowered
      to the brand's own cap override when that is less), the platform scan cap and the platform
      cap, never the brand's drafting cap (Week 1 item 7); refused -> `failed` `BUDGET_EXCEEDED`
@@ -86,6 +87,7 @@ from app.services.listing_health.inputs import (
 )
 from app.services.listing_health.keyword_store import (
     KEYWORDS_FLAG,
+    NO_SET_REASONS,
     KeywordTarget,
     keyword_target,
 )
@@ -400,12 +402,17 @@ async def _run_health_scan(ctx: JobContext) -> Outcome:
             inputs, request_id=ctx.request_id, tenant_id=ctx.tenant_id, as_of=now
         )
         digest = input_digest(request)
-        # 4. reuse, only of a scan the installed engine scored (an unknown version: none)
+        # 4. reuse, only of a scan the installed engine scored (an unknown version: none), and
+        # with keywords on never of a creation scan, which stores no set to copy
         reused = (
             None
             if engine is None
             else await uow.health_scans.reusable(
-                digest, defs.checks_version, engine, now - timedelta(seconds=DIGEST_REUSE_S)
+                digest,
+                defs.checks_version,
+                engine,
+                now - timedelta(seconds=DIGEST_REUSE_S),
+                () if keywords is None else NO_SET_REASONS,
             )
         )
     found = inputs.finding_set

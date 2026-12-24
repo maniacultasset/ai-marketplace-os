@@ -40,6 +40,7 @@ class _Scan:
     job_run_id: uuid.UUID | None = field(default_factory=uuid.uuid4)
     checks_version: int | None = 3
     engine_version: str | None = "health-1.0"
+    category_pack_version: int | None = None
     band: str | None = "healthy"
 
 
@@ -235,6 +236,7 @@ def test_same_rubric() -> None:
     assert same_rubric(a, _Scan(uuid.uuid4(), Decimal("60")))
     assert not same_rubric(a, _Scan(uuid.uuid4(), Decimal("60"), checks_version=4))
     assert not same_rubric(a, _Scan(uuid.uuid4(), Decimal("60"), engine_version="health-2.0"))
+    assert not same_rubric(a, _Scan(uuid.uuid4(), Decimal("60"), category_pack_version=1))
     unknown = _Scan(uuid.uuid4(), Decimal("60"), checks_version=None)
     assert not same_rubric(unknown, unknown)
 

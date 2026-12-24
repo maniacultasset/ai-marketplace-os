@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import json
 import uuid
+from collections.abc import Iterator
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
@@ -20,6 +21,7 @@ from app.repositories.uow import tenant_uow
 from mkos_schemas.enums import JobKind
 
 from . import factories as f
+from .generation_support import CATEGORY
 
 FIXTURES = Path(__file__).resolve().parents[4] / "packages" / "schemas" / "fixtures"
 CAPABILITY_SEED = (
@@ -119,6 +121,22 @@ def seed_defs(conn: Any, category: str | None = None, *, marketplace: str = "ama
             is_current=True,
         )
     return category
+
+
+@pytest.fixture
+def demo_defs(auth_db: Any) -> Iterator[str]:
+    """The seed definitions for the demo kurta category, removed afterwards (the definitions
+    guard refuses a delete, so the teardown is a test arrangement with triggers off), so no other
+    test of the shared database sees the demo category mapped."""
+    seed_defs(auth_db, CATEGORY)
+    yield CATEGORY
+    with auth_db.transaction():
+        auth_db.execute("SET LOCAL session_replication_role = replica")
+        for table in ("evaluation_checks", "evaluation_dimensions"):
+            auth_db.execute(
+                f"DELETE FROM {table} WHERE marketplace = 'amazon' AND category = %s",  # noqa: S608
+                [CATEGORY],
+            )
 
 
 def live_snapshot(

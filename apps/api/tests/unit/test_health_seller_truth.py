@@ -8,11 +8,12 @@ from types import SimpleNamespace
 from typing import Any
 
 import pytest
-from app.core.resolved_facts import ResolvedFact
+from app.core.resolved_facts import CellFacts, FamilySummary, ProductFacts, ResolvedFact
 from app.services.listing_health import seller_truth as truth_module
 from app.services.listing_health.seller_truth import (
     NO_TRUTH,
     SellerTruth,
+    brand_name_of,
     load_seller_truth,
     seller_truth_of,
     with_seller_truth,
@@ -146,3 +147,95 @@ async def test_an_imported_listing_reads_nothing(product: uuid.UUID | None) -> N
         assert truth == NO_TRUTH and reads == []
     else:
         assert truth == SellerTruth({"fabric": "Cotton"}, None) and reads == ["brand", "facts"]
+
+
+# ---- the colour and size of a variant ----
+
+
+def _variant(**attrs: ResolvedFact) -> ProductFacts:
+    return _facts("variant", **attrs).model_copy(update={"colour_key": "navy", "size_key": "m"})
+
+
+def _style(theme: str, cells: list[tuple[str | None, str | None]], **attrs: Any) -> ProductFacts:
+    family = FamilySummary(
+        theme=theme,
+        colours=["red", "navy", "green"],
+        size_run=["s", "m", "xl"],
+        cells=[CellFacts(colour_key=colour, size_key=size) for colour, size in cells],
+    )
+    return _facts("style", **attrs).model_copy(update={"family": family})
+
+
+def test_a_variants_own_colour_and_size_are_sent() -> None:
+    assert seller_truth_of(_variant(), None).facts == {"color": "navy", "size": "m"}
+    # its own attribute keeps the seller's value; one inherited from the style is not its colour
+    held = _variant(
+        color=_fact("color", "Red", inherited_from="style"), size=_fact("size", "Medium")
+    )
+    assert seller_truth_of(held, None).facts == {"color": "navy", "size": "Medium"}
+    blank = _variant(size=_fact("size", ""))
+    assert seller_truth_of(blank, None).facts == {"color": "navy", "size": "m"}
+
+
+def test_a_style_sends_what_its_available_variants_are_sold_in() -> None:
+    cells: list[tuple[str | None, str | None]] = [("navy", "m"), ("navy", "s"), ("red", "m")]
+    both = seller_truth_of(_style("size_color", cells), None).facts
+    assert both == {"color": ["red", "navy"], "size": ["s", "m"]}  # green and xl are not sold
+    # an attribute that is not sent (nobody confirmed it) does not hold the list back
+    read = _fact("color", "Maroon", source="ai")
+    assert seller_truth_of(_style("size_color", cells, color=read), None).facts == both
+    blank = _fact("color", "")  # nor does an empty one
+    assert seller_truth_of(_style("size_color", cells, color=blank), None).facts == both
+    held = _fact("color", "Navy")
+    one = seller_truth_of(_style("size", [(None, "m"), (None, "s")], color=held), None).facts
+    assert one == {"color": "Navy", "size": ["s", "m"]}  # one colour: the style's own attribute
+
+
+@pytest.mark.parametrize("own", ["Navy", "Multicolor"])
+def test_a_styles_own_colour_is_never_replaced_by_the_colours_it_is_sold_in(own: str) -> None:
+    cells: list[tuple[str | None, str | None]] = [("navy", "m"), ("red", "m")]
+    held = _fact("color", own)
+    both = seller_truth_of(_style("size_color", cells, color=held), None).facts
+    assert both == {"color": own, "size": ["m"]}
+    colours: list[tuple[str | None, str | None]] = [("navy", None), ("red", None)]
+    assert seller_truth_of(_style("color", colours, color=held), None).facts == {"color": own}
+
+
+@pytest.mark.parametrize("facts", [_facts(), _style("size", []), _facts("style")])
+def test_a_product_with_no_variant_sends_no_colour_or_size(facts: ProductFacts) -> None:
+    assert seller_truth_of(facts, None) == NO_TRUTH
+
+
+def test_a_variants_size_moves_the_digest() -> None:
+    before = seller_truth_of(_style("size", [(None, "s")]), None)
+    after = seller_truth_of(_style("size", [(None, "s"), (None, "m")]), None)
+    digests = [input_digest(_request(with_seller_truth(_listing(), t))) for t in (before, after)]
+    assert digests[0] != digests[1]
+
+
+# ---- the brand name ----
+
+
+def _branded(name: str | None) -> ProductFacts:
+    facts = _facts()
+    identity = facts.identity.model_copy(update={"brand_name": name})
+    return facts.model_copy(update={"identity": identity})
+
+
+def test_a_draft_carries_the_brand_and_a_snapshot_keeps_the_marketplaces() -> None:
+    truth = seller_truth_of(_branded(" Pure Threads "), None)
+    assert with_seller_truth(_listing(), truth).brand == "Pure Threads"
+    live = HealthListing(source="live_snapshot", marketplace="amazon", brand="PURE THREADS")
+    assert with_seller_truth(live, truth) is live
+    with_facts = SellerTruth({"color": "Navy"}, None, "Pure Threads")
+    assert with_seller_truth(live, with_facts).brand == "PURE THREADS"
+
+
+@pytest.mark.parametrize(
+    ("name", "sent"),
+    [(None, None), ("  ", None), ("x" * 250, "x" * 200), ('{"password": "x"}', None)],
+)
+def test_a_brand_the_contract_would_refuse_is_cut_or_left_out(
+    name: str | None, sent: str | None
+) -> None:
+    assert brand_name_of(_branded(name)) == sent

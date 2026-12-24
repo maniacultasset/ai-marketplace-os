@@ -413,6 +413,11 @@ class Settings(BaseSettings):
     health_scan_tenant_daily_budget_usd: Decimal = Field(
         default=Decimal("0.50"), gt=0, le=1000, allow_inf_nan=False
     )
+    # M4-03, M5-01: the creation gate of a whole generation (`app.workers.creation_gate`), read by
+    # the worker. `score`: the finished draft is scored and the scan stored with it. `fix`: the
+    # fields that fail are also rewritten once first (needs LISTING_HEALTH_FIXES_ENABLED too, else
+    # it is `score`). Never blocks a draft; needs Listing Health for the tenant.
+    creation_gate_mode: Literal["off", "score", "fix"] = "off"
     # P0-3: a manual or bulk scan of a published Kuinn listing reads the live listing first
     # (`app.workers.scan_refresh`). Off: the scan evaluates the stored row, as before P0-3.
     health_scan_fresh_read_enabled: bool = True

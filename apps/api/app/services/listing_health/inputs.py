@@ -35,6 +35,11 @@ also when the version pinned no template, so a draft V1 blocks on a missing barc
 C05 here too; None when there is no product family or the check cannot run). A version whose content is not a
 listing raises `UnreadableDraftError`.
 
+`unsaved_draft_inputs(uow, listing, version)` (M5-01, the creation gate) is the same for a version
+that is not stored yet; `draft_scan_inputs` is it over the stored row, so a creation scan and a
+later scan of the saved draft send the same request (the same `input_digest`). `family` is the
+product's facts as the save will leave them, when a photo read found facts only the save writes.
+
 `evaluate_request(inputs, ...)` is the one request a scan sends for its inputs, and
 `stored_scan_inputs(uow, scan)` builds the inputs of a stored scan's target again, as they are now:
 `store.input_digest` of that request equals the scan's `input_digest` while nothing the scan read
@@ -64,7 +69,7 @@ from app.repositories.evaluation_defs import CurrentDefinitions
 from app.repositories.listings import PreviewSource, SourceVersion
 from app.services import category_pack_index as packs
 from app.services.adapter_check import check_source
-from app.services.adapter_input import canonical_listing
+from app.services.adapter_input import FamilyFacts, canonical_listing
 from app.services.listing_health.builder import build_draft_health_listing, build_health_listing
 from app.services.listing_health.findings import (
     FindingSet,
@@ -93,6 +98,7 @@ __all__ = [
     "snapshot_category",
     "snapshot_scan_inputs",
     "stored_scan_inputs",
+    "unsaved_draft_inputs",
 ]
 
 log = get_logger(__name__)
@@ -285,7 +291,19 @@ async def draft_scan_inputs(
     version = SourceVersion(
         row.id, row.version, dict(row.content_json or {}), row.category_template_id
     )
-    source = await uow.listings.preview_source(listing_id, version=version)
+    return await unsaved_draft_inputs(uow, listing, version)
+
+
+async def unsaved_draft_inputs(
+    uow: TenantUnitOfWork,
+    listing: Any,
+    version: SourceVersion,
+    *,
+    family: FamilyFacts | None = None,
+) -> ScanInputs | None:
+    """What a scan of `version` of `listing` sends, whether or not the version is stored (module
+    docstring), or None when its product is gone. `family` None: the facts as stored."""
+    source = await uow.listings.preview_source(listing.id, version=version)
     if source is None:
         return None
     try:
@@ -293,29 +311,37 @@ async def draft_scan_inputs(
     except ValueError as exc:  # a pydantic ValidationError is a ValueError
         log.info(
             "health_scan.draft_unreadable",
-            listing_id=str(listing_id),
-            listing_version_id=str(version_id),
+            listing_id=str(listing.id),
+            listing_version_id=str(version.id),
             error=type(exc).__name__,
         )
-        raise UnreadableDraftError(str(version_id)) from None
+        raise UnreadableDraftError(str(version.id)) from None
     health, ref = build_draft_health_listing(
         canonical,
         listing_id=listing.id,
-        listing_version_id=row.id,
+        listing_version_id=version.id,
         category=listing.category,
         pack_version=packs.pack_version(listing.category, datetime.now(UTC)),
     )
-    health = with_seller_truth(health, await load_seller_truth(uow, listing.product_id))
+    facts = None if family is None else family[0]
+    health = with_seller_truth(
+        health, await load_seller_truth(uow, listing.product_id, facts=facts)
+    )
     defs = await uow.evaluation_defs.current(listing.marketplace, listing.category)
     if defs is None:
         return ScanInputs(health, ref, listing.category, None, FindingSet(findings=()))
     report: ErrorReport | None
     try:
-        report = (await rules_check(uow, listing, canonical)).report
+        check = (
+            await rules_check(uow, listing, canonical)
+            if family is None
+            else await rules_check(uow, listing, canonical, family=family)
+        )
+        report = check.report
     except (RuleLoadError, NotFoundError) as exc:
-        log.info("health_scan.rules_unloaded", listing_id=str(listing_id), error=type(exc).__name__)
+        log.info("health_scan.rules_unloaded", listing_id=str(listing.id), error=type(exc).__name__)
         report = None
-    schema_report, schema_stored = await draft_market_report(uow, source)
+    schema_report, schema_stored = await draft_market_report(uow, source, family=family)
     found = draft_findings(
         report,
         schema_report,
@@ -357,7 +383,7 @@ async def stored_scan_inputs(uow: TenantUnitOfWork, scan: Any) -> ScanInputs | N
 
 
 async def draft_market_report(
-    uow: TenantUnitOfWork, source: PreviewSource
+    uow: TenantUnitOfWork, source: PreviewSource, *, family: FamilyFacts | None = None
 ) -> tuple[ErrorReport | None, bool]:
     """The marketplace check of a version exactly as V1's `adapter_check` runs it (the pinned
     template's stored PTD when there is one, else none) and whether a PTD was stored. The report
@@ -365,7 +391,8 @@ async def draft_market_report(
     report is never a C05 fail). No PTD, or no pinned template, does not skip the check: its
     mapping rules (barcode, price, required attributes) are what V1 blocks a draft on, and
     `draft_findings` counts only their blocking items then. The draft scan and the fix re-score
-    both use it, so a fix's before and after read the same check."""
+    both use it, so a fix's before and after read the same check. `family`: the product's facts
+    when the caller holds newer ones than the stored (the creation gate), else read here."""
     schema = parent_schema = None
     if source.template is not None:
         schema, parent_schema = await current_schemas(
@@ -375,7 +402,8 @@ async def draft_market_report(
             with_parent=source.product.variation_theme is not None,
         )
     stored = schema is not None
-    family = await uow.product_facts.resolve_family(source.product.id)
+    if family is None:
+        family = await uow.product_facts.resolve_family(source.product.id)
     if family is None:
         return None, stored
     report = check_source(source, family, schema, parent_schema)

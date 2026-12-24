@@ -43,7 +43,7 @@ and nothing here issues an UPDATE or DELETE on them.
 from __future__ import annotations
 
 import builtins
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Collection, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 from decimal import Decimal
@@ -973,6 +973,7 @@ class PreviousScore:
     score: Decimal
     checks_version: int | None
     engine_version: str | None
+    category_pack_version: int | None = None
 
 
 class HealthScanRepository(TenantScopedRepository[HealthScan]):
@@ -1155,6 +1156,7 @@ class HealthScanRepository(TenantScopedRepository[HealthScan]):
                 before(scan.score).label("score"),
                 before(scan.checks_version).label("checks_version"),
                 before(scan.engine_version).label("engine_version"),
+                before(scan.category_pack_version).label("category_pack_version"),
                 sku.label("sku"),
                 before(sku).label("sku_before"),
             )
@@ -1169,7 +1171,11 @@ class HealthScanRepository(TenantScopedRepository[HealthScan]):
                 scored.c.sku.is_not_distinct_from(scored.c.sku_before),
             )
             .with_only_columns(
-                scan.id, scored.c.score, scored.c.checks_version, scored.c.engine_version
+                scan.id,
+                scored.c.score,
+                scored.c.checks_version,
+                scored.c.engine_version,
+                scored.c.category_pack_version,
             )
         )
         return {row[0]: PreviousScore(*row[1:]) for row in (await self.db.execute(stmt)).all()}
@@ -1297,10 +1303,16 @@ class HealthScanRepository(TenantScopedRepository[HealthScan]):
         return {row[0]: row[1] for row in (await self.db.execute(stmt)).all()}
 
     async def reusable(
-        self, input_digest: bytes, checks_version: int, engine_version: str, since: datetime
+        self,
+        input_digest: bytes,
+        checks_version: int,
+        engine_version: str,
+        since: datetime,
+        except_reasons: Collection[str] = (),
     ) -> HealthScan | None:
         """The newest `succeeded` scan of the same input digest, definitions and engine version
-        since `since` (a scan scored by another engine is never reused)."""
+        since `since` (a scan scored by another engine is never reused), whose reason is none of
+        `except_reasons`."""
         stmt = (
             self._select()
             .where(
@@ -1309,6 +1321,7 @@ class HealthScanRepository(TenantScopedRepository[HealthScan]):
                 HealthScan.engine_version == engine_version,
                 HealthScan.status == "succeeded",
                 HealthScan.created_at >= since,
+                HealthScan.reason.not_in(except_reasons),
             )
             .order_by(HealthScan.created_at.desc(), HealthScan.id.desc())
             .limit(1)
@@ -1403,8 +1416,9 @@ class HealthScanRepository(TenantScopedRepository[HealthScan]):
     ) -> HealthScan | None:
         """D11 baseline: the newest `succeeded` snapshot scan of the SKU on the account created
         before the scan `before_scan_id` (by `(created_at, id)`), **on the same rubric**: equal
-        `checks_version` and `engine_version` (a score from other checks or another engine is
-        not comparable, so a pin move never reads as a drop). A draft or creation-gate scan has
+        `checks_version`, `engine_version` and `category_pack_version` (None on both counts as
+        equal). A score from other checks, another engine or another pack is not comparable, so
+        neither a pin move nor a pack that takes effect later reads as a drop. A draft or creation-gate scan has
         no snapshot, so it is never a baseline; None when the scan is unknown or no scan on its
         rubric precedes it. A baseline is rateable other content: a scan with a score, not
         `insufficient_data`, whose snapshot's `content_digest` differs (`_rateable_baseline`)."""
@@ -1430,6 +1444,7 @@ class HealthScanRepository(TenantScopedRepository[HealthScan]):
                 scan.status == "succeeded",
                 scan.checks_version == before.checks_version,
                 scan.engine_version == before.engine_version,
+                scan.category_pack_version.is_not_distinct_from(before.category_pack_version),
                 scan.id != before.id,
                 *_rateable_baseline(scan, snap, before_digest),
                 or_(
@@ -1454,8 +1469,8 @@ class HealthScanRepository(TenantScopedRepository[HealthScan]):
     ) -> builtins.list[MonitorScanRow]:
         """Succeeded `monitor` scans (newest first, keyset `(created_at, id)` below `after`), each
         with its SKU and its baseline score (the SKU's previous succeeded snapshot scan on the
-        same `checks_version` and `engine_version`, one correlated subquery; `previous_for_sku`). Filters: the account, `since` (`created_at >= since`), a listing,
-        a SKU."""
+        same rubric, one correlated subquery; `previous_for_sku`). Filters: the account, `since`
+        (`created_at >= since`), a listing, a SKU."""
         scan, snap = HealthScan, ListingSnapshot
         bs, bn = aliased(HealthScan), aliased(ListingSnapshot)
         baseline = (
@@ -1469,6 +1484,7 @@ class HealthScanRepository(TenantScopedRepository[HealthScan]):
                 bs.status == "succeeded",
                 bs.checks_version == scan.checks_version,
                 bs.engine_version == scan.engine_version,
+                bs.category_pack_version.is_not_distinct_from(scan.category_pack_version),
                 *_rateable_baseline(bs, bn, snap.content_digest),
                 or_(
                     bs.created_at < scan.created_at,

@@ -111,8 +111,8 @@ def test_guard_must_fail_a_bad_pack_version_is_refused(build: Any) -> None:
         build(0)
 
 
-def test_zero_shipped_packs_give_none() -> None:
-    cpi.pack_index.cache_clear()
+def test_zero_released_packs_give_none(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(cpi, "pack_index", lambda: build_index([]))
     assert cpi.pack_version(pin.CATEGORY, datetime.now(UTC)) is None
 
 

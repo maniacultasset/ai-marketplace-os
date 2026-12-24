@@ -322,9 +322,10 @@ async def test_content_that_is_not_a_listing_raises(patched: dict[str, Any]) -> 
 async def test_w3c14_a_released_pack_of_the_category_is_recorded(
     patched: dict[str, Any], monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """W3C-14: none today; a released fixture pack of the listing's category is sent."""
+    """W3C-14: none without a pack; a released fixture pack of the listing's category is sent."""
     from tests.unit.test_health_pack_version import released
 
+    released(monkeypatch, "tshirts")  # no pack of this category
     got = await draft_scan_inputs(_Uow(), LISTING, VERSION)  # type: ignore[arg-type]
     assert got is not None and got.listing.category_pack_version is None
     released(monkeypatch, KURTA)
