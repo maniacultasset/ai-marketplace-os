@@ -836,9 +836,12 @@ since 23 Dec (Q4).
   read-only list in the job `aimos-ptd-read`. It was built after R-W4 and has not been run in prod:
   its first run waits on the owner's yes to that job (Q21, `docs/runbooks/PTD-REFRESH.md`).
 - `fee_estimates` (Q42), the fee-table update (PROFIT-B5), and the Amazon fee estimate (PROFIT-B9).
-- Error-map rows for the competitor reads (W3CA-17b). Amazon's reference pages for `getCatalogItem`
-  and `getCompetitivePricing` (read 2026-12-23) publish HTTP statuses and no list of error codes, so
-  no row was added. The adapter answers these reads by HTTP status.
+- Error-map rows for the competitor reads (W3CA-17b): closed on 24 Dec 2026, nothing valid to add.
+  Amazon's reference pages and its public model files for `getCatalogItem` and
+  `getCompetitivePricing` publish HTTP statuses and no list of error codes; the one code string,
+  `InvalidInput`, is a sandbox example. These reads never ask the error map: the adapter answers
+  them by HTTP status. The map is shared with the publish path, so a row made up for a read could
+  change how a publish error is shown.
 - The final gate list (S8) was written after the release. It names the gates with no run on the
   released tree.
 

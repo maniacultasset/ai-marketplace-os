@@ -71,13 +71,15 @@ Things Ashish needs to know first:
 
 The tech-lead plan names `v2-w1-m1` to `v2-w1-m4` and `v2-w1`. It names no tag for Weeks 2-4.
 None of these exist. No gate is recorded green, so each sha is only the release commit that
-first holds the gate's work.
+first holds the gate's work: it is history, not a tag target. A gate tag goes on the commit where
+the gate's last open point was closed, never on one of these as if the gate had been green then.
+Section corrected on 24 Dec 2026.
 
-| Tag | Candidate sha | Why this commit | What is not recorded | Who |
+| Tag | Release sha (history) | Why this commit | What is not recorded | Who |
 |---|---|---|---|---|
-| `v2-w1-m1` | `b7210f40` (#238) | Check registry, launch matrix and capability matrix land on `main` | SEC-01 was signed off on 22 Dec. Still open: the judge design note and the AI pair's contract sign-off | Ashish |
+| `v2-w1-m1` | `b7210f40` (#238) | Check registry, launch matrix and capability matrix land on `main` | SEC-01 was signed off on 22 Dec. The judge design note is in the engine since v0.13.0 (`docs/v2/JUDGE-DESIGN.md` there); its review is open. The contract: one developer's dated check is in `packages/schemas/CHANGELOG.md` ("Contract check, 24 Dec 2026"), not a sign-off by a second person. Whether that is enough is the owner's word, still open | Ashish |
 | `v2-w1-m2` | `7719aed8` (#239) | Engine v0.9.0 pinned, the migrate job loads the check registry | The M2 gate (a live listing to a HealthReport) | Ashish |
-| `v2-w1-m3` | none | No G-keywords result is recorded, and `KEYWORDS_ENABLED` stays `false` until the engine sends KeywordIntel | The whole gate | Ashish |
+| `v2-w1-m3` | none | G-keywords reads 122 of 137 (89%, the bar is 85%) with engine v0.13.0, on first-pass labels that nobody has reviewed. That engine sends KeywordIntel; `KEYWORDS_ENABLED` is still `false` in prod | The label review, and the gate on the live screen | Ashish |
 | `v2-w1-m4` | none | The 100-listing load run (M4-01) is recorded with the stub model only, with a thin margin (`docs/v2/BULK-CAPACITY.md`) | The run with the real model, and the gate | Ashish |
 | `v2-w1` | `51772704` (#249) | The Week 1 release head (`docs/v2/RELEASE-W1.md`) | m1 to m4 green | Ashish |
 | Week 2 | `423928aa` (#259) | The Week 2 release | No tag name in the plan; the gate | Ashish |
