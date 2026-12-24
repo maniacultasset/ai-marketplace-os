@@ -8,7 +8,9 @@ marketplace: `POST /listing-health/fixes/{fix_id}/rollback` puts back the text a
   leaves it exactly as it was, and frees the listing for the next one;
 - one rollback at a time: the second is `LISTING_BUSY`, also when both are asked for at once, and
   a late proof scan of the first fix never touches the rollback;
-- a rollback can be rolled back.
+- a rollback can be rolled back;
+- an edit that is not published yet refuses it, and a check no draft can be scored on does not
+  drop it.
 
 The stub's fix ends the title with " - stub fix" and its evaluator then leaves out the T03 issue,
 so the earlier title brings T03 back: the problem that text always had, which a rollback allows.
@@ -30,6 +32,7 @@ from app.services.review import ReviewItem, approve_batch
 from .conftest import LOCAL_HOSTS
 from .health_support import enqueue_scan, fix_events, run_fix, switch
 from .jobs_support import bad_token
+from .products_support import bearer_for
 from .publish_support import PubWorld, pub, publish_and_run
 from .review_support import REVIEWER, Made, edited, run_job
 from .test_health_fix_e2e_stub import (
@@ -37,9 +40,11 @@ from .test_health_fix_e2e_stub import (
     _fix,
     _published_fix,
     _read,
+    _scan_listing,
     demo_defs,
     world,
 )
+from .test_health_fix_publish import _make_import_rooted
 from .test_status_sync_job import _sync
 from .test_status_sync_snapshots import SnapshotReads
 
@@ -375,6 +380,84 @@ async def test_text_changed_after_the_fix_is_never_replaced(
     refused = await _rollback(api, pub, fix_id)
     assert _refusal(refused) == ("INVALID_STATUS_TRANSITION", ["fix", "text_changed"])
     assert _fixes(pub, made.listing_id) == 1
+
+
+@pytest.mark.parametrize("adopted", [False, True])
+async def test_an_edit_of_another_field_must_be_published_first(
+    api: httpx.AsyncClient, pub: PubWorld, world: SnapshotReads, adopted: bool
+) -> None:
+    """A rollback on top of the edit would send it too. Scanning again changes nothing: a listing
+    made in Kuinn is then scanned as the edit, a brought-in one as its live copy."""
+    made, _sku, fix_id = await _live_fix(api, pub, world)
+    if adopted:
+        _make_import_rooted(pub, made.listing_id)
+    was = _fix(pub, fix_id)
+    content = pub.scalar(
+        "SELECT content_json->'content' FROM listing_versions WHERE id = %s",
+        [was["after_version_id"]],
+    )
+    response = await api.patch(
+        f"/api/v1/listings/{made.listing_id}/content",
+        headers={
+            **bearer_for(pub.world, OWNER),
+            "If-Match": f'"{was["after_version_id"]}"',
+        },
+        json={
+            "content": {
+                "title": content["title"],
+                "bullets": content["bullets"],
+                "description": f"{content['description']} It washes well.",
+            }
+        },
+    )
+    assert response.status_code == 200, response.text
+    listing = pub.listing(made.listing_id)
+    for _ in range(2):
+        refused = await _rollback(api, pub, fix_id)
+        assert _refusal(refused) == (
+            "INVALID_STATUS_TRANSITION",
+            ["listing", "unpublished_edit"],
+        )
+        await _scan_listing(api, pub, made.listing_id)
+    after = pub.listing(made.listing_id)
+    assert {c: after[c] for c in KEPT} == {c: listing[c] for c in KEPT}
+    assert _fix(pub, fix_id) == was and _fixes(pub, made.listing_id) == 1
+
+
+async def test_a_check_only_a_live_listing_can_be_scored_on_does_not_drop_it(
+    api: httpx.AsyncClient,
+    pub: PubWorld,
+    world: SnapshotReads,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The real engine scores A06 from the marketplace's product type, which no draft carries; the
+    stub gives it a fixed score everywhere. Here the stub reads the product type as well."""
+    from mkos_pipeline import health as stub
+
+    real = stub._result
+
+    def result(check: Any, request: Any, *args: Any, **kw: Any) -> Any:
+        if check.check_id == "A06" and request.listing.product_type is None:
+            return stub._unmeasured(check, "The listing names no product type")
+        return real(check, request, *args, **kw)
+
+    monkeypatch.setattr(stub, "_result", result)
+    made, _sku, fix_id = await _live_fix(api, pub, world)
+
+    def a06(scan_id: Any) -> Any:
+        return pub.scalar(
+            "SELECT result FROM health_check_results WHERE scan_id = %s AND check_id = 'A06'",
+            [scan_id],
+        )
+
+    row = _fix(pub, fix_id)
+    assert [a06(row[c]) for c in ("before_scan_id", "after_scan_id", "verify_scan_id")] == [
+        "score",
+        "no_data",
+        "score",
+    ]
+    await _drafted(api, pub, fix_id)
+    assert pub.listing(made.listing_id)["status"] == "needs_review"
 
 
 async def test_a_locked_field_and_a_switch_off_refuse_and_write_nothing(
