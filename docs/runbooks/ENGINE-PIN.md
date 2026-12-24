@@ -45,9 +45,18 @@ list judge reads `brand`. It reads neither the facts nor the pack version.
    SELECT count(*) FROM optimization_versions WHERE state = 'published';
    ```
 
+   `scripts/deploy/gcp/deploy.sh prod ops v2-reads` prints it as "published fixes waiting for proof".
+
    Their proof scan runs on the new engine and is held against the gates of a scan by the old one. A
    gate that only the new engine has ends such a fix as "not proven live" with one Inbox warning. If
    the count is not small, wait for them to settle.
+4. **Who settles a wrong fact.** While the engine gives a `wrong_fact` issue effort 2, as v0.13.0 does
+   for T06 with S07, Fix with Kuinn asks the seller and rewrites nothing
+   (`listing_health/fix_routes.py`). That is a stopgap for v0.13.0. An engine that gives T06 with S07
+   effort 1 (0.14.0 as built on 24 Dec does) has the issue rewritten, and paid for, again. Before
+   that pin, run one fix of only that issue on the new engine and see it pass all four checks: on
+   v0.13.0 its three rounds failed (prod, 24 Dec). If it cannot pass, do not pin until the rule is
+   agreed.
 
 ## Order
 

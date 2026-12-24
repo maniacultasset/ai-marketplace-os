@@ -8,7 +8,7 @@ from __future__ import annotations
 import json
 import uuid
 from dataclasses import dataclass, field
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
@@ -16,6 +16,7 @@ import pytest
 from app.adapters import registry
 from app.repositories.evaluation_defs import CurrentDefinitions
 from app.services.listing_health import inputs as inputs_module
+from app.services.listing_health.findings import Missing
 from app.services.listing_health.inputs import rules_view, snapshot_scan_inputs
 from app.services.listing_health.seller_truth import SellerTruth
 from app.services.rules_loader import LoadedRules, RuleLoadError
@@ -443,3 +444,17 @@ async def test_a_live_snapshot_sends_its_products_facts(
     assert got.listing.facts == {"color": "Navy"}
     assert (await _scan(imported, SNAPSHOT)).listing.facts is None
     assert asked == [product, None]
+
+
+@pytest.mark.parametrize(("hours", "named"), [(23, True), (25, False)])
+async def test_a_missing_size_is_named_only_while_the_row_is_in_date(
+    patched: dict[str, Any], hours: int, named: bool
+) -> None:
+    """Past 24 hours the engine drops C01 and its evidence, so a named size could not be read back
+    and the scan could never be built again; the whole listing gone has the read's own time."""
+    at = FETCHED + timedelta(hours=hours)
+    size = await snapshot_scan_inputs(_Uow(_Row()), SNAPSHOT, missing=Missing(at, "KURTA-M"))  # type: ignore[arg-type]
+    plain = await _scan(_Uow(_Row()), SNAPSHOT)
+    assert (_found(size)["C01"] != _found(plain)["C01"]) is named
+    gone = await snapshot_scan_inputs(_Uow(_Row()), SNAPSHOT, missing=Missing(at))  # type: ignore[arg-type]
+    assert (_found(gone)["C01"].status, _found(gone)["C01"].fetched_at) == ("fail", at)

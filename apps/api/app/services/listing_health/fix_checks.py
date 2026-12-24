@@ -15,9 +15,12 @@ the round and the rest are `not_run` (`FixValidation`'s own rules):
 4. `regression_check`: before against after, check by check. Fails when a check the fix did not
    target drops by more than `REGRESSION_DROP_POINTS`, a new Medium-or-worse issue or a new hard
    gate appears, an issue the fix did not target worsens to Medium or worse, or a changed path is
-   outside the fix's targets (a preserved field changed). A judge scores the same copy a little
-   differently from call to call, so a judge check that reads only fields the fix left as they
-   were, with no finding on a changed field, may fall by one finding (`_judge_noise`).
+   outside the fix's targets (a preserved field changed). An issue is new by its checks, not by
+   its key: the engine lists the rest of a half-solved group on another key (T06 with S07 is
+   `wrong_fact`; T06 left alone is `t06:fail`), and that is no new issue while none of its checks
+   fell (`_known_before`). A judge scores the same copy a little differently from call to call, so
+   a judge check that reads only fields the fix left as they were, with no finding on a changed
+   field, may fall by one finding (`_judge_noise`).
 
 A round that fails is retried until `MAX_FIX_ROUNDS` (the first try and at most 2 retry rounds,
 DOC 2.13 "at most 2 rounds"); then the fix is dropped and the seller reads `UNSAFE` and the
@@ -248,6 +251,21 @@ def _judge_noise(
     return frozenset(out)
 
 
+def _known_before(issue: HealthIssue, before: HealthReport, after: HealthReport) -> bool:
+    """Whether `issue`, on a key the old report does not have, is an old problem on a new key:
+    issues of the old report named every one of its checks, none of those checks scores lower
+    now (by any amount, targeted or not), and it is no more severe than those issues were."""
+    ids = rf.check_ids(issue)
+    held = [old for old in rf.issues(before) if set(rf.check_ids(old)) & set(ids)]
+    if not ids or not set(ids) <= {check for old in held for check in rf.check_ids(old)}:
+        return False
+    was, now = _scores(before), _scores(after)
+    if any(c not in was or c not in now or now[c] < was[c] for c in ids):
+        return False
+    worst = max(_SEVERITY_RANK[rf.severity(old)] for old in held)
+    return _SEVERITY_RANK[rf.severity(issue)] <= worst
+
+
 def regression_check(
     before: HealthReport,
     after: HealthReport,
@@ -282,7 +300,8 @@ def regression_check(
             continue
         was = old_issues.get(key)
         if was is None:
-            reasons.append(f"{key}: a new {severity} issue.")
+            if not _known_before(issue, before, after):
+                reasons.append(f"{key}: a new {severity} issue.")
         elif key not in issue_keys and _SEVERITY_RANK[severity] > _SEVERITY_RANK[rf.severity(was)]:
             reasons.append(f"{key}: an issue the fix did not target got worse ({severity}).")
     for gate in sorted(set(rf.hard_gates(after)) - set(rf.hard_gates(before))):

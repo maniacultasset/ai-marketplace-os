@@ -8,7 +8,8 @@ own tenant; Idempotency-Key):
    line, `read` and `inserted`);
 2. the same key replays the same body and queues nothing; the same key on another listing is
    409 `IDEMPOTENCY_KEY_REUSED`; a new key while that scan is still queued returns the same scan;
-3. a listing that is not published, or published with no snapshot, is 409
+3. a listing the marketplace removed (blocked by the status sync) is read again too; any other
+   listing that is not published, or published with no snapshot, is 409
    `INVALID_STATUS_TRANSITION` with no job;
 4. 401 without or with a bad token; 403 for a member who is not a platform admin (an owner);
    422 for a malformed id; 404 for a missing or another tenant's listing, with no job;
@@ -33,7 +34,7 @@ from .generation_support import GenWorld, gen_world
 from .health_support import live_snapshot, seed_defs, switch
 from .jobs_support import bad_token
 from .review_support import run_job
-from .test_health_scan_refresh_db import LiveReads, _publish
+from .test_health_scan_refresh_db import LiveReads, _publish, _remove
 
 __all__ = ["gen_world"]
 pytestmark = pytest.mark.allow_hosts(LOCAL_HOSTS)
@@ -137,6 +138,25 @@ async def test_refresh_queues_a_scan_that_reads_the_live_listing(
     )
     status = staff.scalar("SELECT status FROM health_scans WHERE id = %s", [body["id"]])
     assert status == "succeeded"
+
+
+async def test_refresh_of_a_listing_the_marketplace_removed_reads_it_again(
+    api: httpx.AsyncClient, staff: GenWorld, live: LiveReads
+) -> None:
+    """The status sync blocked it; staff can still ask, and the scan says that it is gone."""
+    listing, _ = _published(staff)
+    _remove(staff.conn, listing)
+    live.gone = True
+    response = await _post(api, staff, listing)
+    assert response.status_code == 202, response.text
+    scan = response.json()["id"]
+    await run_job(
+        staff.scalar(
+            "SELECT id FROM job_runs WHERE kind = 'health_scan' AND entity_id = %s", [scan]
+        )
+    )
+    assert len(live.reads) == 1
+    assert staff.scalar("SELECT band FROM health_scans WHERE id = %s", [scan]) == "critical"
 
 
 @pytest.mark.endpoint("listing_health_listings_refresh_snapshot", case="conflict")

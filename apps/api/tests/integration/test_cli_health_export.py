@@ -32,6 +32,7 @@ async def _run(slug: str, listing_id: uuid.UUID, out: Path) -> int:
     import asyncio
 
     argv = ["ops", "health-export", "--tenant-slug", slug, "--listing", str(listing_id)]
+    argv += ["--staff-email", "Ops@kuinn.test", "--reason", "benchmark set"]
     # `main` opens its own event loop, as on the command line
     return await asyncio.to_thread(cli.main, [*argv, "--out", str(out)])
 
@@ -53,10 +54,16 @@ async def test_a_scanned_listing_is_written_once(
     assert str(tenant) not in line and tenant.hex not in line
     mode = stat.S_IMODE(out.stat().st_mode)
     assert mode & 0o077 == 0
-    # the file is never written over, and nothing was written to the database
+    rows = (
+        "SELECT count(*) FROM audit_log WHERE action = 'listing.health_export' AND entity_id = %s "
+        "AND actor_type = 'staff' AND actor_email = 'ops@kuinn.test' AND reason = 'benchmark set'"
+    )
+    assert gen_world.scalar(rows, [str(made.listing_id)]) == 1
+    # the file is never written over, and a run that writes nothing leaves no row
     before = out.read_bytes()
     assert await _run("acme", made.listing_id, out) == cli.EXIT_FAILED
     assert out.read_bytes() == before
+    assert gen_world.scalar(rows, [str(made.listing_id)]) == 1
 
 
 async def test_another_brands_listing_is_refused_and_no_file_is_made(

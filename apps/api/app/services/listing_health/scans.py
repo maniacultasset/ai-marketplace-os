@@ -23,10 +23,11 @@ transaction (the idempotent handler's) and returns one summary per target, in re
 
 `refresh_target(uow, listing_id)` (W1 audit P0-3, the staff "refresh snapshot"): the one target
 that makes the scan job read the live listing first (`app.workers.scan_refresh`): the listing's
-latest snapshot, when the listing is `refreshable` (published, not paused, not archived). A
-missing or foreign listing is 404; a listing that is not refreshable, or has no stored snapshot
-to read again (no SKU on an account yet), is 409 `INVALID_STATUS_TRANSITION`. `refreshable` is
-the one rule both this check and the worker's `plan_refresh` apply.
+latest snapshot, when the listing is `refreshable` (published, or blocked because the marketplace
+removed it; not paused, not archived). A missing or foreign listing is 404; a listing that is not
+refreshable, or has no stored snapshot to read again (no SKU on an account yet), is 409
+`INVALID_STATUS_TRANSITION`. `refreshable` is the one rule both this check and the worker's
+`plan_refresh` apply.
 
 The caller passes the reservation and the tenant cap, so this module imports nothing from
 `app.workers` (`.importlinter` `listing-health-pure`); the procrastinate lock `scan:<tenant>`
@@ -65,6 +66,9 @@ __all__ = [
 
 MAX_SCAN_TARGETS: Final = 200
 PUBLISHED: Final = "published"
+# what the status sync writes when a live listing is no longer found (`status_sync.sync_decision`);
+# the state is what tells it from the other blocks with this reason (inactive, never confirmed)
+REMOVED: Final = ("blocked", "marketplace_action_required", "removed")
 QUOTA_LOCK: Final = "health_scan_quota:"
 TARGET_LOCK: Final = "health_scan:"
 MAX_REJECTED_FIXES: Final = 10  # rejected fixes in a row `live_is_base` follows
@@ -133,8 +137,14 @@ async def _resolve(uow: TenantUnitOfWork, index: int, target: ScanTargetIn) -> _
 
 
 def refreshable(listing: Any) -> bool:
-    """A listing whose live copy a scan reads again: published, not paused, not archived."""
-    return listing.status == PUBLISHED and listing.paused_at is None and listing.archived_at is None
+    """A listing whose live copy a scan reads again: published, or blocked because the marketplace
+    removed it (no status sync reads that one again, so only a scan can say it is still gone, or
+    back); not paused, not archived."""
+    if listing.paused_at is not None or listing.archived_at is not None:
+        return False
+    if listing.status == PUBLISHED:
+        return True
+    return (listing.status, listing.status_reason, listing.marketplace_state) == REMOVED
 
 
 async def refresh_target(uow: TenantUnitOfWork, listing_id: uuid.UUID) -> ScanTargetIn:

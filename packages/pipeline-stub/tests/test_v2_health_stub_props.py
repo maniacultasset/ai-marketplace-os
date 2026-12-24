@@ -108,14 +108,17 @@ def test_stub_reports_meet_the_trust_rules(
     assert _run(request) == report  # deterministic
     checks = {c.id: c for dim in report.dimensions for c in dim.checks}
     defs = {c.check_id: c for c in request.checks}
-    stale = any(
-        f.fetched_at is not None and request.as_of - f.fetched_at > STALE
+    # each finding by its own time: C01 of a listing just found gone is measured though C02 is old
+    stale = {
+        f.check_id
         for f in request.deterministic_findings
         if f.check_id in ("C01", "C02")
-    )
+        and f.fetched_at is not None
+        and request.as_of - f.fetched_at > STALE
+    }
     for finding in request.deterministic_findings:
         got = checks[finding.check_id]
-        if stale and finding.check_id in ("C01", "C02"):
+        if finding.check_id in stale:
             assert got.result == "no_data"
             assert finding.check_id not in report.hard_gates
             continue

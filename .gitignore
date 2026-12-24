@@ -48,3 +48,6 @@ mutants/
 
 # The contract types package (S3): installed from its lockfile, never committed
 packages/schemas/ts/node_modules/
+
+# A brand's listings written by `ops health-export`
+*.jsonl

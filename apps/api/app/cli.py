@@ -270,11 +270,12 @@ current definition (read-only on `DATABASE_URL`) or a saved schema file. Value-f
 | `--from-file` missing, bad arguments | stderr | 2    |
 | could not compare (no stored definition, unreadable file, a failure) | stderr | 3 |
 
-`ops health-export --tenant-slug S --listing ID [--listing ID ...] --out FILE` writes 1 to 40 of a
-brand's listings, each as the request its newest scan sends the engine, one JSON object per line,
-for the engine's benchmark set. Read-only; no model or marketplace call. The brand's id, the price
+`ops health-export --tenant-slug S --listing ID [--listing ID ...] --staff-email E --reason R
+--out FILE` writes 1 to 40 of a brand's listings, each as the request its newest scan sends the engine, one JSON object per line,
+for the engine's benchmark set. No model or marketplace call; the only write is one `audit_log` row
+per listing (`listing.health_export`), which names the staff member and the reason. The brand's id, the price
 fields and the maker, marketer, packer, importer and contact fields are left out. A listing whose
-text holds a money amount, an email, a phone or an order number in a common form refuses the whole
+text holds a money amount, an email, a phone, an order, tax or PIN number in a common form refuses the whole
 file (`app.services.listing_health.eval_export`). That check does not catch every form: a person must
 read the file before it leaves the machine. It holds the brand's copy: keep it private and delete it
 after use.
@@ -282,6 +283,20 @@ after use.
 `ops fix-checks [--days N]` (MET-14) prints how many Listing Health fixes were approved in the last
 N days (default 30, 1..365), all tenants summed, and how many of them had no passed check round (the
 target is zero). Read-only, three counts, no id.
+
+`ops v2-reads [--days N]` (PROD-READS) prints the counts the V2 runbooks ask for: the Amazon product
+types of the category templates, the fee tables, the three counts of `ops fix-checks` (default 60
+days) and the published fixes that wait for proof. Read-only, all tenants summed, no id. It exits 1
+when a product type is not in the category registry, a fee table exists or a fix was approved
+unchecked.
+
+`ops cost-report --from YYYY-MM-DD --to YYYY-MM-DD` (M5-05) prints the AI spend of those UTC days,
+every brand: the cost of one draft, fix and scan (by reason), and the spend by feature, marketplace,
+brand and SKU, with the run counts and the untagged amount. Read-only; at most 366 days, not after
+today. It names brands by slug and SKUs by their text, so its output stays private. Exits 0, 1
+(class only), 2.
+
+In prod the last three run through `deploy.sh prod ops ...` (the read-only job `aimos-ptd-read`).
 
 `templates align --product-type T [--requirements R] [--version V [--digest PREFIX]]
 [--from-file PATH]` (W3C-30) says, per Amazon category template of the type, which names the
@@ -301,7 +316,8 @@ Read-only on `DATABASE_URL`, and value-free.
 `categories requests [--since DAYS]` (W3C-39, v2-7 T26) prints the category request aggregate
 (`words_key<TAB>requests<TAB>tenants`, keys typed by two or more tenants, the rest folded into one
 line) read-only through `platform_scope()`; no tenant id leaves it. Exits 0, 1 (class only), 2.
-The prod job half (`deploy.sh prod categories requests` in `aimos-ptd-read`) is not built.
+In prod it runs as `deploy.sh prod categories requests [--since DAYS]` (the read-only job
+`aimos-ptd-read`).
 
 `v2 pilot-tenants [--ids ID,ID]` (W4-R06, v2-8 T15a) prints `id<TAB>slug` for each tenant in
 `V2_PILOT_TENANT_IDS` (or in `--ids`, to check a list before it goes in `prod.env`), read-only
@@ -321,7 +337,7 @@ import sys
 import uuid
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Final, TextIO
 
@@ -692,6 +708,7 @@ async def run_errors_catalog(*, unmapped: bool, limit: int) -> int:
 
 
 PHOTO_DAYS_MAX = 365
+COST_REPORT_DAYS_MAX: Final = 366
 
 # ---- W3C-39 (v2-7 T26): the category request aggregate (read-only, staff) ----
 
@@ -1007,6 +1024,92 @@ async def run_fix_checks(days: int, *, now: datetime | None = None) -> int:
     return EXIT_OK
 
 
+async def run_v2_reads(days: int, *, now: datetime | None = None) -> int:
+    """`ops v2-reads [--days N]` (PROD-READS): the counts the V2 runbooks ask for, every tenant
+    summed (`app.repositories.v2_reads`), the approvals of the last `days` days. Read-only; product
+    types and counts, no id.
+
+    | outcome                                             | stream              | exit |
+    |-----------------------------------------------------|---------------------|------|
+    | read, all as the runbooks expect                    | stdout              | 0    |
+    | an unknown product type, a fee table, or a fix approved unchecked | stdout, and stderr says which | 1 |
+    | any failure                                         | stderr (class only) | 1    |
+    | bad arguments                                       | stderr (argparse)   | 2    |
+    """
+    from app.core.category_registry import registry
+    from app.core.request_context import new_request_id
+    from app.core.request_context import request_context as request_scope
+    from app.db.session import dispose_engine, platform_scope
+    from app.repositories.v2_reads import lines, problems, v2_reads
+
+    since = (now or datetime.now(UTC)) - timedelta(days=days)
+    try:
+        with request_scope(new_request_id()):
+            async with platform_scope() as session:
+                found = await v2_reads(session, since)
+    except Exception as exc:  # class and SQLSTATE only, never the message
+        sys.stderr.write(f"ops v2-reads: failed ({_describe(exc)})\n")
+        return EXIT_FAILED
+    finally:
+        await dispose_engine()
+    sys.stdout.write("".join(f"{line}\n" for line in lines(found)))
+    wrong = problems(found, registry().product_types.amazon)
+    for problem in wrong:
+        sys.stderr.write(f"ops v2-reads: {problem}\n")
+    sys.stderr.write(f"ops v2-reads: {len(wrong)} problem(s), approvals over {days} day(s)\n")
+    return EXIT_FAILED if wrong else EXIT_OK
+
+
+def _utc_date(value: str) -> date:
+    try:
+        return datetime.strptime(value, "%Y-%m-%d").replace(tzinfo=UTC).date()
+    except ValueError:
+        raise argparse.ArgumentTypeError("a day is YYYY-MM-DD") from None
+
+
+def _bad_range(start: date, end: date, today: date) -> str | None:
+    """Why `ops cost-report` does not take the range, or None."""
+    if end < start:
+        return "--to is before --from"
+    if end > today:
+        return "--to is after today (UTC)"
+    if (end - start).days >= COST_REPORT_DAYS_MAX:
+        return f"the range is more than {COST_REPORT_DAYS_MAX} days"
+    return None
+
+
+async def run_cost_report(start: date, end: date, *, today: date) -> int:
+    """`ops cost-report --from D --to D` (M5-05): the AI spend of the UTC days, every brand: the cost
+    of one draft, fix and scan (by reason), and the spend by feature, marketplace, brand and SKU
+    (`app.workers.cost_report` says what each number counts). Read-only. It names brands by slug and
+    SKUs by their text: keep the output private.
+
+    | outcome         | stream               | exit |
+    |-----------------|----------------------|------|
+    | read            | stdout (+ a summary) | 0    |
+    | any failure     | stderr (class only)  | 1    |
+    | bad arguments   | stderr (argparse)    | 2    |
+    """
+    from app.core.request_context import new_request_id
+    from app.core.request_context import request_context as request_scope
+    from app.db.session import dispose_engine
+    from app.workers.cost_report import cost_report, report_lines
+    from app.workers.rollup import rollup_session
+
+    try:
+        with request_scope(new_request_id()):
+            async with rollup_session() as session:
+                found = await cost_report(session, start, end, today=today)
+    except Exception as exc:  # class and SQLSTATE only, never the message
+        sys.stderr.write(f"ops cost-report: failed ({_describe(exc)})\n")
+        return EXIT_FAILED
+    finally:
+        await dispose_engine()
+    sys.stdout.write("".join(f"{line}\n" for line in report_lines(found, today=today)))
+    sys.stderr.write(f"ops cost-report: {found.runs} run(s), {found.total} usd\n")
+    return EXIT_OK
+
+
 def _listing_uuid(value: str) -> uuid.UUID:
     try:
         return uuid.UUID(value)
@@ -1014,14 +1117,29 @@ def _listing_uuid(value: str) -> uuid.UUID:
         raise argparse.ArgumentTypeError("--listing must be a listing UUID") from None
 
 
-async def _health_export(tenant_id: uuid.UUID, listing_ids: Sequence[uuid.UUID]) -> list[str]:
+async def _health_export(
+    tenant_id: uuid.UUID, listing_ids: Sequence[uuid.UUID], *, staff_email: str, reason: str
+) -> list[str]:
+    """The lines, and one `audit_log` row per listing that names who took them and why."""
     from app.db.session import dispose_engine
     from app.repositories.uow import tenant_uow
     from app.services.listing_health.eval_export import export
 
     try:
         async with tenant_uow(tenant_id) as uow:
-            return await export(uow, listing_ids)
+            lines = await export(uow, listing_ids)
+            for listing_id in listing_ids:
+                await uow.audit.write(
+                    tenant_id=tenant_id,
+                    actor_type="staff",
+                    actor_user_id=None,
+                    actor_email=staff_email,
+                    action="listing.health_export",
+                    entity_type="listing",
+                    entity_id=listing_id,
+                    reason=reason,
+                )
+            return lines
     finally:
         await dispose_engine()
 
@@ -1040,11 +1158,16 @@ def run_health_export(args: argparse.Namespace) -> int:
     from app.services.listing_health.eval_export import ExportRefusedError
 
     label = "ops health-export"
+    if args.out.exists():
+        sys.stderr.write(f"{label}: the file exists, nothing written\n")
+        return EXIT_FAILED
     tenant = resolve_tenant(label, args.tenant_slug, None)
     if isinstance(tenant, int):
         return tenant
     try:
-        lines = asyncio.run(_health_export(tenant, args.listing))
+        lines = asyncio.run(
+            _health_export(tenant, args.listing, staff_email=args.staff_email, reason=args.reason)
+        )
     except ExportRefusedError as refused:
         sys.stderr.write(f"{label}: refused, nothing written: {refused}\n")
         return EXIT_FAILED
@@ -2815,6 +2938,16 @@ def build_parser() -> argparse.ArgumentParser:
         "fix-checks", help="approved Listing Health fixes, and those with no passed check round"
     )
     fix_checks.add_argument("--days", type=_days, default=30)
+    v2_reads = ops_commands.add_parser(
+        "v2-reads", help="the counts the V2 runbooks ask for: product types, fee tables, fixes"
+    )
+    v2_reads.add_argument("--days", type=_days, default=60)
+    cost = ops_commands.add_parser(
+        "cost-report",
+        help="the AI spend of a range of UTC days, every brand (names slugs and SKUs)",
+    )
+    cost.add_argument("--from", dest="start", type=_utc_date, required=True, metavar="YYYY-MM-DD")
+    cost.add_argument("--to", dest="end", type=_utc_date, required=True, metavar="YYYY-MM-DD")
     health_export = ops_commands.add_parser(
         "health-export",
         help="one brand's chosen listings as engine requests, for the benchmark; it refuses common "
@@ -2824,6 +2957,8 @@ def build_parser() -> argparse.ArgumentParser:
     health_export.add_argument(
         "--listing", type=_listing_uuid, action="append", required=True, metavar="ID"
     )
+    health_export.add_argument("--staff-email", type=_staff_email, required=True)
+    health_export.add_argument("--reason", type=_reason, required=True)
     health_export.add_argument("--out", type=Path, required=True, help="a file that does not exist")
     check = ops_commands.add_parser(
         "amazon-check", help="the read-only Amazon connection check of one tenant (GET only)"
@@ -2958,6 +3093,14 @@ def main(argv: Sequence[str] | None = None) -> int:
         return run_health_export(args)
     if args.group == "ops" and args.command == "fix-checks":
         return asyncio.run(run_fix_checks(args.days))
+    if args.group == "ops" and args.command == "cost-report":
+        today = datetime.now(UTC).date()
+        bad = _bad_range(args.start, args.end, today)
+        if bad is not None:
+            parser.error(f"ops cost-report: {bad}")
+        return asyncio.run(run_cost_report(args.start, args.end, today=today))
+    if args.group == "ops" and args.command == "v2-reads":
+        return asyncio.run(run_v2_reads(args.days))
     if args.group == "ops" and args.command == "amazon-preview":
         return run_amazon_preview(args)
     if args.group == "ops":

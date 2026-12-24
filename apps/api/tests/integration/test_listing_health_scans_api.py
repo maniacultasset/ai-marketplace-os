@@ -352,6 +352,30 @@ async def test_get_finished_scan_with_its_report(
     assert body["report"]["content_quality"] == GOLDEN["content_quality"]
 
 
+async def test_a_sentence_repeated_per_variant_reads_as_one_line(
+    api: httpx.AsyncClient, gen_world: GenWorld
+) -> None:
+    """Prod, 24 Dec: the manufacturer line five times. The stored report keeps all five."""
+    report = {k: v for k, v in json.loads(json.dumps(GOLDEN)).items() if k != "agent_runs"}
+    check = next(c for d in report["dimensions"] for c in d["checks"] if c["source"] == "code")
+    paths = ["facts.manufacturer", *(f"variants[K-{n}].facts.manufacturer" for n in range(1, 5))]
+    text = "manufacturer is required to list the item on Amazon."
+    check["evidence"] = [
+        {"text": text, "source_type": "kuinn_draft", "field_path": path} for path in paths
+    ]
+    scan = _finished(gen_world, _snapshot(gen_world), report=report)
+    response = await api.get(f"{URL}/{scan}", headers=_read_headers(gen_world, OWNER))
+    assert response.status_code == 200, response.text
+    checks = [c for d in response.json()["report"]["dimensions"] for c in d["checks"]]
+    [shown] = [c for c in checks if c["id"] == check["id"]]
+    assert [e["text"] for e in shown["evidence"]] == [
+        f"{text} (on the product and 4 variants: K-1, K-2, K-3, K-4)"
+    ]
+    kept = gen_world.scalar("SELECT report FROM health_scans WHERE id = %s", [scan])
+    [stored] = [c for d in kept["dimensions"] for c in d["checks"] if c["id"] == check["id"]]
+    assert len(stored["evidence"]) == 5
+
+
 class _Scores:
     """One listing of `acme` with scored scans at set minutes, and the changes the API answers."""
 

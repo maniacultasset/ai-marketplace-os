@@ -10,6 +10,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import dataclasses
 import uuid
 from collections.abc import AsyncIterator, MutableMapping, Sequence
@@ -29,10 +30,14 @@ from app.adapters.base import (
     SnapshotResult,
 )
 from app.adapters.fake import FakeAdapter
+from app.core.config import Settings
 from app.repositories.listing_health import LatestSnapshot
 from app.services import listing_snapshots
 from app.services.listing_snapshots import RecordCounts
+from app.services.status_sync import ItemRead, sync_decision
 from app.workers import scan_refresh, snapshot_reader
+from app.workers.health_jobs import SEAM_GRACE_S
+from app.workers.policy import POLICIES
 from app.workers.readers import AccountInactive, ReadFailed
 from app.workers.snapshot_reader import (
     SnapshotReaderView,
@@ -41,6 +46,7 @@ from app.workers.snapshot_reader import (
     set_snapshot_reader_factory,
 )
 from mkos_schemas.codes import ErrorCode
+from mkos_schemas.enums import JobKind
 from mkos_schemas.errors import ErrorReport
 from sqlalchemy.exc import IntegrityError
 from structlog.testing import capture_logs
@@ -65,6 +71,7 @@ LOG_KEYS = {
     "outcome",
     "write",
     "content_unchanged",
+    "missing",
     "error_code",
 }
 
@@ -151,16 +158,36 @@ def _plan_uow(*, status: str = "published", listing_id: Any = LISTING, **over: A
         listing_id=listing_id,
         marketplace_account_id=ACCOUNT,
         marketplace="amazon",
-        seller_sku="SKU-1",
+        seller_sku=over.get("sku", "SKU-1"),
+        statuses=over.get("statuses", []),
     )
     listing = SimpleNamespace(
         id=LISTING,
         status=status,
+        status_reason=over.get("status_reason"),
+        marketplace_state=over.get("marketplace_state", "live"),
+        live_confirmed_at=over.get("live_confirmed_at"),
         paused_at=over.get("paused_at"),
         archived_at=over.get("archived_at"),
     )
+    items: list[Any] = over.get("items", [_item("SKU-1", "standalone")])
+
+    async def for_listing(listing_id: uuid.UUID) -> list[Any]:
+        assert listing_id == LISTING
+        return items
+
     return SimpleNamespace(
-        listing_snapshots=_Repo({STORED: row}), listings=_Repo({LISTING: listing})
+        listing_snapshots=_Repo({STORED: row}),
+        listings=_Repo({LISTING: listing}),
+        listing_items=SimpleNamespace(for_listing=for_listing),
+    )
+
+
+def _item(sku: str, role: str = "child", *, live: bool = False) -> Any:
+    return SimpleNamespace(
+        seller_sku=sku,
+        item_role=role,
+        live_confirmed_at=datetime.now(UTC) if live else None,
     )
 
 
@@ -188,6 +215,59 @@ async def test_plan_keeps_todays_path_for_other_reasons(reason: str) -> None:
 )
 async def test_plan_keeps_todays_path_unless_published(uow: Any) -> None:
     assert await scan_refresh.plan_refresh(uow, STORED, reason="manual") is None
+
+
+REMOVED: dict[str, Any] = {
+    "status": "blocked",
+    "status_reason": "marketplace_action_required",
+    "marketplace_state": "removed",
+}
+
+
+async def test_plan_reads_a_listing_blocked_because_the_marketplace_removed_it() -> None:
+    plan = await scan_refresh.plan_refresh(_plan_uow(**REMOVED), STORED, reason="manual")
+    assert plan is not None and plan.seller_sku == "SKU-1"
+    for over in ({"marketplace_state": "inactive"}, {"paused_at": datetime.now(UTC)}):
+        uow = _plan_uow(**{**REMOVED, **over})
+        assert await scan_refresh.plan_refresh(uow, STORED, reason="manual") is None
+
+
+async def test_plan_knows_the_family_of_the_rows_sku() -> None:
+    family = [_item("P", "parent"), _item("M", live=True), _item("L"), _item("S")]
+    plan = await scan_refresh.plan_refresh(
+        _plan_uow(sku="M", items=family), STORED, reason="manual"
+    )
+    assert plan is not None
+    assert (plan.was_live, plan.size_was_live, plan.other_sizes) == (True, True, ("L", "S"))
+    # the parent's own row: the sizes decide, and the parent is never named as a size
+    plan = await scan_refresh.plan_refresh(
+        _plan_uow(sku="P", items=family, statuses=["BUYABLE"]), STORED, reason="manual"
+    )
+    assert plan is not None
+    assert (plan.was_live, plan.size_was_live, plan.other_sizes) == (True, False, ("M", "L", "S"))
+
+
+@pytest.mark.parametrize("sku", ["P", "M"])
+async def test_a_parent_alone_does_not_make_a_listing_live(sku: str) -> None:
+    """The sizes are still in process, as the status sync reads them: nothing is gone yet."""
+    family = [_item("P", "parent", live=True), _item("M"), _item("L")]
+    statuses = ["BUYABLE"] if sku == "P" else []
+    uow = _plan_uow(sku=sku, items=family, statuses=statuses)
+    plan = await scan_refresh.plan_refresh(uow, STORED, reason="manual")
+    assert plan is not None and not plan.was_live
+
+
+@pytest.mark.parametrize(
+    "over",
+    [
+        {"statuses": ["BUYABLE"]},
+        {"live_confirmed_at": datetime.now(UTC)},
+        {"items": [_item("SKU-1", "standalone", live=True)]},
+    ],
+)
+async def test_plan_knows_a_listing_that_was_live(over: dict[str, Any]) -> None:
+    plan = await scan_refresh.plan_refresh(_plan_uow(**over), STORED, reason="manual")
+    assert plan is not None and plan.was_live
 
 
 async def test_plan_of_a_missing_row_is_none() -> None:
@@ -359,6 +439,192 @@ async def test_a_sku_the_marketplace_lost_keeps_the_stored_row(
     assert got == scan_refresh.Refreshed(STORED, "not_found", "none")
     assert recorded == []
     assert _line(logs)["outcome"] == "not_found"
+
+
+SIZES: dict[str, Any] = {"other_sizes": ("L", "S")}
+PARENT_ROW: dict[str, Any] = {"other_sizes": ("L", "S"), "size_was_live": False}
+
+
+@pytest.mark.parametrize(
+    ("over", "found", "missing", "reads"),
+    [
+        # one item: not found is the listing gone
+        ({}, {}, "listing", ["M"]),
+        # no size is there
+        (SIZES, {}, "listing", ["M", "L", "S"]),
+        # one size is there: the listing is, and the missing size is named
+        (SIZES, {"L": "read"}, "size", ["M", "L"]),
+        (SIZES, {"S": "read"}, "size", ["M", "L", "S"]),
+        # ... unless it was never live itself, or is the parent or no longer one of the listing's
+        (PARENT_ROW, {"L": "read"}, None, ["M", "L"]),
+        (PARENT_ROW, {"S": "read"}, None, ["M", "L", "S"]),
+        (PARENT_ROW, {}, "listing", ["M", "L", "S"]),
+        # a failed read never reads as gone
+        (SIZES, {"L": "unavailable"}, None, ["M", "L"]),
+        (SIZES, {"S": "unsupported"}, None, ["M", "L", "S"]),
+        # never live: still in process, not gone
+        ({"was_live": False}, {}, None, ["M"]),
+        ({"was_live": False, **SIZES}, {}, None, ["M"]),
+    ],
+)
+async def test_what_a_not_found_read_means(
+    monkeypatch: pytest.MonkeyPatch,
+    over: dict[str, Any],
+    found: dict[str, Any],
+    missing: str | None,
+    reads: list[str],
+) -> None:
+    asked: list[str] = []
+
+    class Reads:
+        async def read_snapshot(self, sku: str, *, listing_id: uuid.UUID | None = None) -> Any:
+            assert listing_id == LISTING
+            asked.append(sku)
+            outcome = found.get(sku, "not_found")
+            snapshot: Any = object() if outcome == "read" else None
+            return SnapshotResult(outcome, snapshot=snapshot)
+
+        async def aclose(self) -> None:
+            asked.append("closed")
+
+    async def factory(_t: uuid.UUID, _a: uuid.UUID) -> Any:
+        return Reads()
+
+    set_snapshot_reader_factory(factory)
+    recorded = _install(monkeypatch, _Snapshots(None, None), RecordCounts())
+    plan = dataclasses.replace(_plan("M"), **{"was_live": True, "size_was_live": True, **over})
+    before = datetime.now(UTC)
+    with capture_logs() as logs:
+        got = await scan_refresh.refresh_snapshot(TENANT, SCAN, plan)
+    assert asked == [*reads, "closed"] and recorded == []
+    assert (got.snapshot_id, got.outcome, got.write) == (STORED, "not_found", "none")
+    assert _line(logs)["missing"] == missing
+    if missing is None:
+        assert got.missing is None
+    else:
+        assert got.missing is not None
+        assert before <= got.missing.at <= datetime.now(UTC)
+        assert got.missing.seller_sku == ("M" if missing == "size" else None)
+
+
+async def test_reading_a_big_family_that_is_gone_ends_undecided_not_as_a_failed_scan(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The scan lane reads one SKU a second, so a family of hundreds would outlast the job."""
+    asked: list[str] = []
+
+    class Reads:
+        async def read_snapshot(self, sku: str, *, listing_id: uuid.UUID | None = None) -> Any:
+            asked.append(sku)
+            if sku != "M":
+                await asyncio.sleep(0.02)
+            return SnapshotResult("not_found")
+
+        async def aclose(self) -> None:
+            asked.append("closed")
+
+    async def factory(_t: uuid.UUID, _a: uuid.UUID) -> Any:
+        return Reads()
+
+    set_snapshot_reader_factory(factory)
+    _install(monkeypatch, _Snapshots(None, None), RecordCounts())
+    monkeypatch.setattr(scan_refresh, "FAMILY_READ_BUDGET_S", 0.1)
+    sizes = tuple(f"S{n}" for n in range(200))
+    plan = dataclasses.replace(_plan("M"), was_live=True, size_was_live=True, other_sizes=sizes)
+    with capture_logs() as logs:
+        got = await scan_refresh.refresh_snapshot(TENANT, SCAN, plan)
+    assert (got.snapshot_id, got.outcome, got.missing) == (STORED, "not_found", None)
+    assert _line(logs)["missing"] is None
+    assert len(asked) < 50 and asked[-1] == "closed"
+
+
+def test_the_family_read_budget_leaves_room_for_the_check_itself() -> None:
+    longest = Settings.model_fields["health_scan_timeout_seconds"].metadata
+    slowest = max(m.le for m in longest if hasattr(m, "le"))
+    job = POLICIES[JobKind.HEALTH_SCAN].timeout_s
+    assert scan_refresh.FAMILY_READ_BUDGET_S + slowest + SEAM_GRACE_S < job
+
+
+@pytest.mark.parametrize(
+    ("scanned", "there"),
+    [
+        ("P", set()),
+        ("P", {"S"}),
+        ("P", {"M", "S"}),
+        ("M", set()),
+        ("M", {"P"}),
+        ("M", {"S"}),
+        ("M", {"P", "S"}),
+    ],
+)
+async def test_a_scan_and_the_status_sync_agree_on_a_gone_listing(
+    monkeypatch: pytest.MonkeyPatch, scanned: str, there: set[str]
+) -> None:
+    """From the same reads of a live family: whichever SKU's row is scanned, a SKU not found means
+    the listing is gone exactly when the sync says `removed`."""
+    roles = {"P": "parent", "M": "child", "S": "child"}
+
+    class Reads:
+        async def read_snapshot(self, sku: str, *, listing_id: uuid.UUID | None = None) -> Any:
+            snapshot: Any = object()
+            return (
+                SnapshotResult("read", snapshot=snapshot)
+                if sku in there
+                else SnapshotResult("not_found")
+            )
+
+        async def aclose(self) -> None:
+            return None
+
+    async def factory(_t: uuid.UUID, _a: uuid.UUID) -> Any:
+        return Reads()
+
+    set_snapshot_reader_factory(factory)
+    _install(monkeypatch, _Snapshots(None, None), RecordCounts())
+    items = [_item(sku, role, live=True) for sku, role in roles.items()]
+    uow = _plan_uow(sku=scanned, items=items, statuses=["BUYABLE"])
+    plan = await scan_refresh.plan_refresh(uow, STORED, reason="manual")
+    assert plan is not None
+    got = await scan_refresh.refresh_snapshot(TENANT, SCAN, plan)
+    synced = sync_decision(
+        status="published",
+        reason=None,
+        current_state="live",
+        poll_count=0,
+        reads=[
+            ItemRead(sku, "live" if sku in there else None, parent=role == "parent")
+            for sku, role in roles.items()
+        ],
+        previous=dict.fromkeys(roles, "live"),
+        submission_open=False,
+    )
+    gone = got.missing is not None and got.missing.seller_sku is None
+    assert gone == (synced.marketplace_state == "removed")
+    # a size is named as missing, a parent never is
+    if got.missing is not None and not gone:
+        assert got.missing.seller_sku == scanned != "P"
+
+
+async def test_a_read_that_breaks_among_the_sizes_never_reads_as_gone(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    class Reads:
+        async def read_snapshot(self, sku: str, *, listing_id: uuid.UUID | None = None) -> Any:
+            if sku == "M":
+                return SnapshotResult("not_found")
+            raise RuntimeError("unseal")
+
+        async def aclose(self) -> None:
+            return None
+
+    async def factory(_t: uuid.UUID, _a: uuid.UUID) -> Any:
+        return Reads()
+
+    set_snapshot_reader_factory(factory)
+    _install(monkeypatch, _Snapshots(None, None), RecordCounts())
+    plan = dataclasses.replace(_plan("M"), was_live=True, **SIZES)
+    got = await scan_refresh.refresh_snapshot(TENANT, SCAN, plan)
+    assert (got.outcome, got.missing) == ("unavailable", None)
 
 
 async def test_a_throttled_read_keeps_the_stored_row(monkeypatch: pytest.MonkeyPatch) -> None:
