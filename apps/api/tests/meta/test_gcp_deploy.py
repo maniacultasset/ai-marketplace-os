@@ -2352,6 +2352,70 @@ def test_templates_reads_refuse_bad_flags(
     assert "aimos-ptd-read" not in result.stdout
 
 
+# ---- the staff CLI's read-only reports, in the same job (W3C-39) ----
+
+
+def _assert_read_only_job(out: str, cli: str) -> None:
+    """One `aimos-ptd-read` job runs `cli` and can read the app URL, and nothing else."""
+    (job,) = [line for line in out.splitlines() if "run jobs deploy " in line]
+    assert "run jobs deploy aimos-ptd-read " in job and "--max-retries=0" in job
+    assert "--service-account=aimos-ptd-read@" in job
+    assert _secret_names(job) == ["DATABASE_URL"]
+    assert _secret_grants(out, "aimos-ptd-read") == {"DATABASE_URL"}
+    grants = [line for line in out.splitlines() if "add-iam-policy-binding" in line]
+    assert all("aimos-ptd-read@" in line for line in grants)
+    assert re.findall(r"--role=(\S+)", "\n".join(grants)) == [
+        "roles/cloudsql.client",
+        "roles/secretmanager.secretAccessor",
+    ]
+    for name in ("AMAZON_", "ALEMBIC_DATABASE_URL", "KMS"):
+        assert name not in out, name
+    plain = job.replace("\\", "")
+    assert "--set-env-vars=APP_ENV=production,APP_ROLE=shell,LOG_FORMAT=json " in plain
+    assert f"--args=^|^-m|app.cli|{cli} " in plain
+    from app.cli import build_parser
+
+    build_parser().parse_args(cli.split("|"))
+
+
+@pytest.mark.parametrize(
+    ("args", "cli"),
+    [
+        (("categories", "requests"), "categories|requests"),
+        (("categories", "requests", "--since", "7"), "categories|requests|--since=7"),
+        (("categories", "requests", "--since=365"), "categories|requests|--since=365"),
+    ],
+)
+def test_read_only_reports_mount_the_app_url_only(
+    toolkit: Path, tmp_path: Path, clean_env: Path, args: tuple[str, ...], cli: str
+) -> None:
+    out = _run(toolkit, tmp_path, "prod", *args, "--dry-run", "--sha", SHA).stdout
+    _assert_read_only_job(out, cli)
+
+
+@pytest.mark.parametrize(
+    ("args", "problem"),
+    [
+        (("categories",), "usage: categories requests"),
+        (("categories", "delete"), "usage: categories requests"),
+        (("categories", "requests", "7"), "unexpected argument"),
+        (("categories", "requests", "--since"), "--since needs a value"),
+        (("categories", "requests", "--since="), "--since must be 1..365"),
+        (("categories", "requests", "--since", "0"), "--since must be 1..365"),
+        (("categories", "requests", "--since", "366"), "--since must be 1..365"),
+        (("categories", "requests", "--since", "7|x"), "--since must be 1..365"),
+        (("categories", "requests", "--since=7", "--since=8"), "--since is given twice"),
+        (("categories", "requests", "--tenant", "x"), "unknown flag --tenant"),
+    ],
+)
+def test_read_only_reports_refuse_bad_flags(
+    toolkit: Path, tmp_path: Path, args: tuple[str, ...], problem: str
+) -> None:
+    result = _run_fail(toolkit, tmp_path, "prod", *args, "--dry-run", "--sha", SHA)
+    assert problem in result.stderr
+    assert "aimos-ptd-read" not in result.stdout
+
+
 # ---- ADR-0033: the PTD fetch through an allow-listed tenant's connection ----
 
 

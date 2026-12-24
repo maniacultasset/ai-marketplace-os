@@ -831,8 +831,9 @@ since 23 Dec (Q4).
   bottomwear definition is stored, move that category's Amazon cell up from `unknown` in
   `docs/v2/launch-matrix.json` and `apps/api/app/core/data/support_levels.json` in the same change:
   the web says "Draft and score only on Amazon" while it reads `unsupported`.
-- The W3C-39 prod job. The staff CLI `python -m app.cli categories requests` is built and
-  read-only; no `deploy.sh` prod job runs it yet.
+- The W3C-39 prod job. `deploy.sh prod categories requests [--since DAYS]` runs the staff CLI's
+  read-only list in the job `aimos-ptd-read`. It was built after R-W4 and has not been run in prod:
+  its first run waits on the owner's yes to that job (Q21, `docs/runbooks/PTD-REFRESH.md`).
 - `fee_estimates` (Q42), the fee-table update (PROFIT-B5), and the Amazon fee estimate (PROFIT-B9).
 - Error-map rows for the competitor reads (W3CA-17b). Amazon's reference pages for `getCatalogItem`
   and `getCompetitivePricing` (read 2026-12-23) publish HTTP statuses and no list of error codes, so

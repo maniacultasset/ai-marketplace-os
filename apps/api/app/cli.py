@@ -302,7 +302,8 @@ Read-only on `DATABASE_URL`, and value-free.
 `categories requests [--since DAYS]` (W3C-39, v2-7 T26) prints the category request aggregate
 (`words_key<TAB>requests<TAB>tenants`, keys typed by two or more tenants, the rest folded into one
 line) read-only through `platform_scope()`; no tenant id leaves it. Exits 0, 1 (class only), 2.
-The prod job half (`deploy.sh prod categories requests` in `aimos-ptd-read`) is not built.
+In prod it runs as `deploy.sh prod categories requests [--since DAYS]` (the read-only job
+`aimos-ptd-read`).
 
 `v2 pilot-tenants [--ids ID,ID]` (W4-R06, v2-8 T15a) prints `id<TAB>slug` for each tenant in
 `V2_PILOT_TENANT_IDS` (or in `--ids`, to check a list before it goes in `prod.env`), read-only

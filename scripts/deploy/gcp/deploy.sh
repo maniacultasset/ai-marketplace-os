@@ -18,15 +18,14 @@
 #   tenant      create | add-member | set-password | make-admin | unlock | reset-mfa (staff CLI job)
 #   templates   refresh | promote-definition | align | check | diff: Amazon product type definitions (DW2; the last three read only);
 #               refresh ... --via-tenant SLUG: through an allow-listed tenant's connection (ADR-0033)
+#   categories  requests [--since DAYS]: the words sellers typed for a missing category (read only)
 #   amazon-check  (--slug S | --seller-id ID) --staff-email E [--ean EAN] [--asin ASIN]: the read-only
 #               Amazon connection check of one tenant (GET only, worker identity, one-off job)
 #   amazon-preview  --slug S --listing-id L --staff-email E [--precheck]: the owner's one-off Amazon
 #               dry run (VALIDATION_PREVIEW, saves nothing) of one listing; a one-off job, deleted after
-#   images      recheck (--tenant ID | --slug S | --seller-id ID) --staff-email E: queue the photo checks
-#               again for photos the old photo rules judged (worker identity, one-off job; rerun to remaining=0)
+#   images      recheck (--tenant ID | --slug S | --seller-id ID) --staff-email E: queue the photo checks again (worker identity; rerun to remaining=0)
 #   checks      load --file PATH: a new checks_version with no new image (V2 M1-04; ops identity, one-off job)
-#   sentry-alerts  the Sentry issue alert rules of sentry_rules.py (new issue, regression, spike, ops alert
-#               repeats): SENTRY_ORG, SENTRY_PROJECT, SENTRY_API_URL and the SENTRY_ALERTS_TOKEN secret
+#   sentry-alerts  the Sentry issue alert rules of sentry_rules.py (needs SENTRY_ORG, SENTRY_PROJECT, SENTRY_API_URL, SENTRY_ALERTS_TOKEN)
 #   status      service URL, revisions, job runs, secret names
 #   edge        setup | rules | enforce | lock-ingress | unlock-ingress | alerts | cors | status (prod; needs EDGE_DOMAIN;
 #               EDGE_PROVIDER=cloudflare keeps alerts (uptime, worker, SQL, 5xx), cors and status, ADR-0025)
@@ -2019,12 +2018,12 @@ cmd_templates() {
 }
 
 # `templates align | check | diff` (W3C-31): the CLI's read-only reports on the stored definitions,
-# in PTD_READ_JOB under its own identity SA_PTD_READ, which reads DATABASE_URL and nothing else.
+# in `read_job`.
 # They send nothing to Amazon, so AMAZON_APP_ID is not needed. The templates compared are the ones
 # in the image (--sha). Drift and "could not compare" are non-zero exits of the CLI, so the job
 # then ends as failed; its log says which.
 templates_read() {
-  local action="${REST[0]}" image args flag value
+  local action="${REST[0]}" args flag value
   local usage_line="usage: templates align --product-type T [--requirements R] [--version V [--digest D]] | check [--product-type T [--version V [--digest D]]] [--requirements R] [--list-browse-nodes] | diff --product-type T [--requirements R]"
   args="-m|app.cli|templates|$action"
   set -- "${REST[@]}"
@@ -2049,6 +2048,14 @@ templates_read() {
     check* | *"|--product-type="*) ;;
     *) die "templates $action needs --product-type ($usage_line)" ;;
   esac
+  read_job "$args" "templates $action: the report is in the job log; drift or nothing to compare ends the job as failed"
+}
+
+# ARGS NOTE: run the read-only CLI command ARGS (`|`-separated) in PTD_READ_JOB and print NOTE. Every
+# read-only report uses this one job and identity: SA_PTD_READ reads DATABASE_URL and nothing else,
+# and the CLI takes the read-only role itself (`platform_scope`).
+read_job() {
+  local args="$1" note="$2" image
   image="$(image_ref)"
   gq iam service-accounts describe "$(sa_email "$SA_PTD_READ")" --format='value(email)' >/dev/null ||
     gc iam service-accounts create "$SA_PTD_READ" --display-name="aimos PTD read-only job"
@@ -2061,9 +2068,42 @@ templates_read() {
     --set-secrets="$(secret_refs "DATABASE_URL")" \
     --args="^|^$args" --tasks=1 --max-retries=0 --task-timeout=300s --cpu=1 --memory=1Gi \
     --labels="$LABELS"
-  say "templates $action: the report is in the job log; drift or nothing to compare ends the job as failed"
+  say "$note"
   run_job "$PTD_READ_JOB"
   job_logs_hint "$PTD_READ_JOB"
+}
+
+# LABEL ALLOWED USAGE ARGS...: ARGS as `|--flag=value...`, or dies. ALLOWED is ` --a --b `; a flag may
+# come once. `--since` takes 1..365.
+read_flags() {
+  local label="$1" allowed="$2" usage_line="$3" out="" flag value
+  shift 3
+  while [ $# -gt 0 ]; do
+    case "$1" in
+      --*=*) flag="${1%%=*}" value="${1#*=}"; shift ;;
+      --*) [ $# -ge 2 ] || die "$label: $1 needs a value ($usage_line)"; flag="$1" value="$2"; shift 2 ;;
+      *) die "$label: unexpected argument ($usage_line)" ;;
+    esac
+    case "$allowed" in *" $flag "*) ;; *) die "$label: unknown flag $flag ($usage_line)" ;; esac
+    case "$out|" in *"|$flag="*) die "$label: $flag is given twice" ;; esac
+    case "$flag" in
+      --since)
+        case "$value" in
+          [1-9] | [1-9][0-9] | [12][0-9][0-9] | 3[0-5][0-9] | 36[0-5]) ;;
+          *) die "$label: $flag must be 1..365" ;;
+        esac ;;
+    esac
+    out="$out|$flag=$value"
+  done
+  printf '%s' "$out"
+}
+
+# `categories requests` (W3C-39): the words sellers typed for a missing category, all brands summed.
+cmd_categories() {
+  local usage_line="usage: categories requests [--since DAYS]" flags
+  [ "${REST[0]-}" = requests ] || die "$usage_line"
+  flags="$(read_flags "categories requests" " --since " "$usage_line" "${REST[@]:1}")" || exit 1
+  read_job "-m|app.cli|categories|requests$flags" "categories requests: the list is in the job log"
 }
 
 # ARGS...: the value of `--via-tenant` (either form), or nothing; dies on an empty or repeated one.
@@ -3448,6 +3488,7 @@ case "$CMD" in
   restore-drill) cmd_restore_drill ;;
   tenant) cmd_tenant ;;
   templates) cmd_templates ;;
+  categories) cmd_categories ;;
   amazon-check) cmd_amazon_check ;;
   amazon-preview) cmd_amazon_preview ;;
   images) cmd_images ;;
