@@ -37,7 +37,7 @@ from mkos_schemas.rules import (
 )
 
 from .report import Draft, RuleSetMismatchError, build_report, submitted_text
-from .template import template_allowed, template_checks, template_shown
+from .template import held_by_variants, template_allowed, template_checks, template_shown
 from .text import (
     SlotValue,
     TextMemo,
@@ -249,6 +249,8 @@ def _required(rule: Rule, ctx: Ctx) -> list[Draft]:
     present, value = _attribute_value(ctx, rule_def.attribute)
     path = f"attributes.{rule_def.attribute}"
     if not present:
+        if held_by_variants(ctx, rule_def.attribute):
+            return []  # a family's main listing: each variant carries its own
         return [_draft(rule, path, None, attribute=rule_def.attribute)]
     allowed = rule_def.allowed_values
     if allowed is not None and not _value_in(value, allowed):

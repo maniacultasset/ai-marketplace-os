@@ -100,9 +100,25 @@ def _fact() -> str:
     return json.dumps(f.fact(value=STYLE_NUMBER))
 
 
+def _axes_on_variants_only(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The stub engine gives a style's main listing a colour and a size of its own; the real one
+    leaves them to the variants."""
+    from mkos_pipeline import graph
+
+    given = graph._required_attributes
+    monkeypatch.setattr(
+        graph,
+        "_required_attributes",
+        lambda ctx: {k: v for k, v in given(ctx).items() if k not in ("color", "size")},
+    )
+
+
+@pytest.mark.parametrize("own_axes", [True, False], ids=["main-has-colour", "variants-only"])
 async def test_si8_family_publishes_brand_audience_photos_and_titles(
-    api: httpx.AsyncClient, amz: AmzWorld
+    api: httpx.AsyncClient, amz: AmzWorld, monkeypatch: pytest.MonkeyPatch, own_axes: bool
 ) -> None:
+    if not own_axes:
+        _axes_on_variants_only(monkeypatch)
     style, photos = await _family(amz)
     world = amz.world
     url = f"/api/v1/products/{style}"
@@ -128,6 +144,11 @@ async def test_si8_family_publishes_brand_audience_photos_and_titles(
     listing_id = world.listing_of(style)
     assert listing_id is not None
     version_id = world.listing(listing_id)["current_version_id"]
+    if not own_axes:
+        held = world.scalar(
+            "SELECT content_json -> 'attributes' FROM listing_versions WHERE id = %s", [version_id]
+        )
+        assert not {"color", "size"} & set(held)
     approve = await post_approve(
         api,
         world,
@@ -164,6 +185,7 @@ async def test_si8_family_publishes_brand_audience_photos_and_titles(
     parent = sent[FAMILY]
     family_title = parent["item_name"][0]["value"]  # the parent keeps the family title
     assert not any("_image_locator" in n for n in parent)
+    assert not {"color", "size"} & set(parent)  # each variant is sent with its own
     public = {
         image: world.scalar("SELECT public_id FROM images WHERE id = %s", [image_id])
         for image, image_id in photos.items()
@@ -190,5 +212,6 @@ async def test_si8_family_publishes_brand_audience_photos_and_titles(
         expected = ["N1", "N2", "Z"] if colour == "navy blue" else ["M1", "Z"]
         assert shown(attrs) == expected, (sku, shown(attrs))
         mapped = "Navy" if colour == "navy blue" else "Maroon"
+        assert attrs["color"][0]["value"] == mapped
         title = attrs["item_name"][0]["value"]
         assert title == f"{family_title} - {mapped}, {axes['size'].upper()}", title

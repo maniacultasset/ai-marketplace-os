@@ -31,6 +31,7 @@ import pytest
 
 from . import factories as f
 from .conftest import LOCAL_HOSTS
+from .family_support import family
 from .generation_support import CATEGORY, GenWorld, gen_world
 from .health_support import demo_defs, enqueue_scan, seed_defs, switch
 from .photo_support import PhotoWorld, generate, photo_world
@@ -473,3 +474,29 @@ async def test_an_unsaved_draft_with_a_photo_colour_sends_the_same(
     read = pw.attributes()["neckline" if family else "color"]  # a style's photos name no colour
     assert read["source"] == "ai"
     assert seen == [await _after_save(pw.world, pw.world.tenant("acme"), accepted.listing_id)]
+
+
+async def test_a_family_whose_variants_hold_the_colour_passes_a01(
+    gen_world: GenWorld, demo_defs: str
+) -> None:
+    """Prod, 24 Dec: a family's main listing holds no colour of its own (each variant does), and
+    its report read "Required attribute color is missing" as Critical."""
+    from app.repositories.uow import tenant_uow
+    from app.services.listing_health.inputs import draft_scan_inputs
+
+    tenant = gen_world.tenant("acme")
+    sku = f"FAMC-{uuid.uuid4().hex[:6].upper()}"
+    family(gen_world.conn, tenant, sku, category=CATEGORY)
+    made = await generated(gen_world, sku=sku)
+    with gen_world.conn.transaction():
+        gen_world.conn.execute("SET LOCAL session_replication_role = replica")
+        gen_world.conn.execute(  # as the engine writes a family: no colour or size of its own
+            "UPDATE listing_versions SET content_json ="
+            " content_json #- '{attributes,color}' #- '{attributes,size}' WHERE id = %s",
+            [made.version_id],
+        )
+    async with tenant_uow(tenant) as uow:
+        inputs = await draft_scan_inputs(uow, made.listing_id, made.version_id)
+    assert inputs is not None and "color" not in inputs.listing.attributes
+    [a01] = [f for f in inputs.finding_set.findings if f.check_id == "A01"]
+    assert (a01.result, a01.score) == ("score", 100), a01.evidence

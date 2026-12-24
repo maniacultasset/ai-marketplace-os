@@ -241,9 +241,20 @@ def test_a_check_that_failed_without_a_reason_reads_plainly() -> None:
         assert say(fc.failed(name, [])) == [general]  # type: ignore[arg-type]
 
 
+OLD_NO_CHANGE = "Kuinn found nothing to change."  # stored by fixes before engine 0.14.0
+
+
+@pytest.mark.parametrize("stored", [OLD_NO_CHANGE, health_fix_job.NO_CHANGE])
+def test_no_change_says_what_to_do_next(stored: str) -> None:
+    """The engine also sends no change when it held its text back, so "nothing to change" is untrue."""
+    [said] = say(fc.failed("deterministic", [stored]))
+    assert said == health_fix_job.NO_CHANGE and "Review" in said and "scan again" in said
+
+
 def test_every_fixed_sentence_the_checks_store_is_known() -> None:
     stored = [
         health_fix_job.NO_CHANGE,
+        OLD_NO_CHANGE,
         health_fix_job.OFF_CONTRACT,
         health_fix_job.OVER_CAP,
         health_fix_job.REPEATED,

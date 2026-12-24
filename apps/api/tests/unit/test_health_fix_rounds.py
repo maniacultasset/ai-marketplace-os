@@ -425,7 +425,7 @@ async def test_a_seam_timeout_keeps_the_reservation_as_spend(
 
 async def test_an_empty_proposal_is_final_at_once(harness: dict[str, Any]) -> None:
     """No changes at all: one round (its event recorded), no retry reservation, no further
-    paid proposal, and the fix fails with "Kuinn found nothing to change."."""
+    paid proposal, and the fix fails with `NO_CHANGE`."""
     harness["empty"] = True
     with pytest.raises(JobFailed) as caught:
         await job.run_health_fix(_ctx())
