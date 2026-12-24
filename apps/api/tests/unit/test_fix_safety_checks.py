@@ -232,6 +232,17 @@ def test_an_old_problem_on_a_new_key_is_not_a_new_issue(now: int) -> None:
     assert _regrouped(now).reasons == []
 
 
+@pytest.mark.parametrize("targeted", [True, False])
+def test_a_check_lifted_from_fail_to_warn_is_not_a_new_issue(targeted: bool) -> None:
+    """A single check's key holds its status (`t01:fail`, then `t01:warn`), so an improvement
+    changes the key too. The re-score calls it improved; the regression check must agree."""
+    before = _report({"T01": 20, "T03": 40}, (("t01:fail", ("T01",), "high"),))
+    after = _report({"T01": 60, "T03": 90}, (("t01:warn", ("T01",), "medium"),))
+    keys, paths = ["t01:fail"] if targeted else [], ["content.title"]
+    assert fc.rescore_check(before, after, keys).outcome == "passed"
+    assert fc.regression_check(before, after, keys, paths, paths).reasons == []
+
+
 def test_an_old_problem_that_fell_at_all_is_a_new_issue() -> None:
     assert _regrouped(39).reasons == ["t06:fail: a new high issue."]  # within the 5 point limit
 
