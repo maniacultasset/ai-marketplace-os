@@ -15,24 +15,26 @@ makes sellers scan again twice. The change is not merged to `main` ahead of the 
 | Vendored category packs | Every scan of a category with a released pack: drafts, live snapshots, imported ones |
 | Brand name on drafts | Nearly every Kuinn draft scan and fix re-score. A product with no brand of its own lists under the brand profile's name or the tenant's |
 | Variant colour and size as seller facts | Every scan of a Kuinn listing whose product is a variant, or a style with available variants. A colour the seller gave on the style itself is kept, so the colour list is not added there. Imported scans do not move |
-| The live main listing of a product with variants reads those variants for its colour and size | Only a scan of the main listing's own marketplace row, and only when it was called missing a colour or size every variant holds. A variant's own row, a single product and an imported row do not move. **Not in the 0.14.0 release: it must go in the same image as the 0.14.1 pin** (below) |
+| The live main listing of a product with variants reads those variants for its colour and size | Only a scan of the main listing's own marketplace row, and only when it was called missing a colour or size every variant holds. A variant's own row, a single product and an imported row do not move. **It must go in the same image as the 0.15.0 pin** (below) |
+| A product's own name (`product_name`) and what its variants differ in (`varies_by`) | Every draft with a named product, and the live main listing of a product with variants. Engines before 0.15.0 ignore both fields but the digest still moves, so **it goes in the same image as the 0.15.0 pin** too |
 | The pin (`PIPELINE_REF`) | None by itself. The new `ENGINE_VERSION` alone makes every older scan out of date for a fix |
 
-**The live main listing row must go with the 0.14.1 pin.** The 0.14.0 release (backend `7c5581de`) does
-not have it. `ENGINE_VERSION` moves from `health-0.14.0` to `health-0.14.1`, so every older scan is out
-of date for a fix anyway, and one new paid scan covers both changes. Released alone, after either
-pin, it costs one more paid scan for each main listing it moves that is scanned again: Fix on the
-old scan answers "Scan again first". Tell the founder before releasing it alone. If the 0.14.1 pin is
-already out, hold this part for the next pin.
+**The two rows marked 0.15.0 must go with that pin.** The 0.14.0 and 0.14.1 releases do not have them.
+`ENGINE_VERSION` moves to `health-0.15.0` in that release, so every older scan is out of date for a fix
+anyway, and one new paid scan covers all of it. They are merged to main just
+before the pin PR, because the engine pins the contract by a commit on main. That alone releases nothing,
+but an image built from main without that pin costs one more paid scan for each listing they move that is
+scanned again: Fix on the old scan answers "Scan again first". Tell the founder before releasing them
+without it.
 
-It takes away one false finding, no more. The live scan still checks a main listing against Amazon's
+The main listing row takes away one false finding, no more. The live scan still checks a main listing against Amazon's
 definition for items on sale, not the one for a main listing, so A01 and C05 can still fail there on
 something a main listing never sends, such as a price.
 
 The automatic text fix's re-check against the seller's facts is not a scan input. It may be released
 on its own.
 
-The first four move digests on any engine. The brand name also changes what engine v0.11.0 judges: its
+The first five move digests on any engine. The brand name also changes what engine v0.11.0 judges: its
 list judge reads `brand`. It reads neither the facts nor the pack version.
 
 ## Before the pin PR
