@@ -72,7 +72,9 @@ async def _ask(monkeypatch: pytest.MonkeyPatch, *issues: dict[str, Any]) -> tupl
         optimization_versions=SimpleNamespace(
             open_for_listing=lambda *_a, **_k: answer(None), add_proposed=add_proposed
         ),
-        listing_versions=SimpleNamespace(get=lambda *_a: answer(SimpleNamespace(content_json={}))),
+        listing_versions=SimpleNamespace(
+            get=lambda *_a: answer(SimpleNamespace(id=uuid.uuid4(), content_json={}))
+        ),
         product_facts=SimpleNamespace(critical_keys=lambda: answer(())),
     )
     monkeypatch.setattr(fixes, "_listing_of", lambda *_a: answer((listing.id, None)))
