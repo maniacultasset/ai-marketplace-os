@@ -31,6 +31,7 @@ __all__ = [
     "check_results",
     "checks_version",
     "compliance_columns",
+    "effort",
     "evidence_items",
     "fix_field",
     "fix_request_issue_keys",
@@ -120,6 +121,11 @@ def check_ids(issue: HealthIssue) -> list[str]:
 
 def severity(issue: HealthIssue) -> str:
     return issue.severity
+
+
+def effort(issue: HealthIssue) -> int:
+    """Who can solve the issue (DOC 2.6): 1 Kuinn now, 2 the seller's answer, 3 new assets."""
+    return issue.effort
 
 
 def issue_priority(issue: HealthIssue) -> Decimal:

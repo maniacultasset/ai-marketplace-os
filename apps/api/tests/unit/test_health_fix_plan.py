@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from typing import Any
 
+from app.services.listing_health.fix_checks import regression_check, rescore_check
 from app.services.listing_health.fix_routes import FixPlan, PlannedAsk, PlannedSkip, plan_fix
 from app.services.resolution.merge import mergeable
 from app.services.sections import covered
@@ -13,7 +14,13 @@ from mkos_schemas.health import HealthReport
 
 
 def _issue(
-    key: str, *checks: str, severity: str = "medium", priority: str = "0.5", fix: str | None = None
+    key: str,
+    *checks: str,
+    severity: str = "medium",
+    priority: str = "0.5",
+    fix: str | None = None,
+    effort: int = 1,
+    cause: str | None = None,
 ) -> dict[str, Any]:
     body: dict[str, Any] = {
         "issue_key": key,
@@ -21,11 +28,13 @@ def _issue(
         "severity": severity,
         "impact": "0.5",
         "confidence": "0.8",
-        "effort": 1,
+        "effort": effort,
         "priority": priority,
         "label": "content_quality",
         "recommendation": f"Fix {key}",
     }
+    if cause is not None:
+        body["root_cause"] = cause
     if fix is not None:
         body["fix"] = {"target": fix}
     return body
@@ -141,6 +150,94 @@ def test_a_seller_only_identifier_issue_never_starts_a_rewrite() -> None:
         "c:5": "not_fixable",
         "a:8.c:5": "not_fixable",
     }
+
+
+def _wrong_fact(**over: Any) -> dict[str, Any]:
+    """T06 with S07 as engine 0.13.0 reports it: one issue, "Confirm the fact with the seller"."""
+    kw = {"severity": "high", "effort": 2, "cause": "wrong_fact", **over}
+    return _issue("wrong_fact", "S07", "T06", **kw)
+
+
+def test_an_issue_the_report_leaves_to_the_seller_is_asked_and_the_rest_is_fixed() -> None:
+    """Prod, 24 Dec: "Confirm the fact with the seller, then fix every field that states it" was
+    targeted, and its three paid rounds could not pass."""
+    wrong = _wrong_fact(severity="critical")
+    short = _issue("s01:fail", "S01", severity="high")
+    for keys in (None, ["wrong_fact", "s01:fail"]):
+        plan = _plan(_report(wrong, short), keys)
+        assert plan.issue_keys == ("s01:fail",)
+        assert plan.targets == ("content.description", "content.bullets")
+        assert plan.asks == (PlannedAsk("wrong_fact", ("S07", "T06"), None),)
+        assert plan.skipped == ()
+
+
+def test_only_seller_issues_leave_nothing_to_write() -> None:
+    plan = _plan(_report(_wrong_fact()))
+    assert plan.targets == () and plan.issue_keys == ()
+    assert [a.issue_key for a in plan.asks] == ["wrong_fact"]
+
+
+def test_facts_the_copy_leaves_out_are_still_written_in() -> None:
+    """S02 with T03: the product holds the facts and the copy does not use them. Engine 0.13.0
+    gives every such group effort 2, but there is nothing to ask the seller."""
+    plan = _plan(
+        _report(_issue("facts_incomplete", "S02", "T03", effort=2, cause="facts_incomplete"))
+    )
+    assert plan.issue_keys == ("facts_incomplete",)
+    assert plan.targets == ("content.description", "content.bullets", "content.title")
+    assert plan.asks == ()
+
+
+def _scored(*issues: dict[str, Any], **scores: int) -> HealthReport:
+    body = _report(*issues).model_dump(mode="json")
+    body["content_quality"]["score"] = "50"
+    body["dimensions"] = [
+        {
+            "dimension": dim,
+            "weight": "25",
+            "coverage": "1",
+            "checks": [
+                {
+                    "id": check,
+                    "result": "score",
+                    "score": score,
+                    "status": "pass" if score >= 80 else "warn" if score >= 50 else "fail",
+                    "source": "code",
+                }
+                for check, score in scores.items()
+                if check[0] == dim
+            ],
+        }
+        for dim in ("T", "S")
+    ]
+    return HealthReport.model_validate(body)
+
+
+def test_the_fixed_issues_pass_the_checks_while_the_asked_one_stays_open() -> None:
+    """The checks judge only what the plan targets: the open question neither fails the re-score
+    nor counts as a regression. Targeted, as before, it fails the same fix."""
+    short = _issue("s01:fail", "S01", severity="high")
+    before = _scored(_wrong_fact(), short, T06=0, S01=20, S07=0)
+    after = _scored(_wrong_fact(), T06=0, S01=90, S07=0)
+    plan = _plan(before)
+    paths = ["content.description"]
+    assert rescore_check(before, after, plan.issue_keys).outcome == "passed"
+    assert regression_check(before, after, plan.issue_keys, paths, plan.targets).outcome == "passed"
+    assert rescore_check(before, after, ["wrong_fact", "s01:fail"]).outcome == "failed"
+
+
+def test_a_rewrite_that_clears_half_of_the_asked_issue_is_kept() -> None:
+    """The new description fixes S01 and also drops the claim S07 faulted. The engine then lists
+    the title's claim (T06, untouched) on its own key: an old problem, not a new one."""
+    short = _issue("s01:fail", "S01", severity="high")
+    before = _scored(_wrong_fact(), short, T06=0, S01=20, S07=0)
+    after = _scored(_issue("t06:fail", "T06", severity="high"), T06=0, S01=90, S07=100)
+    plan = _plan(before)
+    paths = ["content.description"]
+    assert plan.issue_keys == ("s01:fail",)
+    assert rescore_check(before, after, plan.issue_keys).outcome == "passed"
+    check = regression_check(before, after, plan.issue_keys, paths, plan.targets)
+    assert (check.outcome, check.reasons) == ("passed", [])
 
 
 def test_a03_only_is_not_fixable() -> None:

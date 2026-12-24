@@ -14,7 +14,8 @@
   records what it read (origin `scan_refresh`). A scan already queued or running for that
   snapshot is returned, not queued again. Nothing is read from the marketplace here.
 - `get(principal, scan_id)`: one scan from `HealthScanRepository.get_view` (its row once
-  written, else its job); `report` only when `succeeded`, `error_code` only when `failed`.
+  written, else its job); `report` only when `succeeded` (a sentence repeated per variant on one
+  line, `report_lines`), `error_code` only when `failed`.
 - `page(principal, ...)`: finished scans, newest first.
 - `score_change` of both reads: against the listing's previous scored scan of the same kind, live
   with live and draft with draft (`HealthScanRepository.previous_scored`), never
@@ -43,6 +44,7 @@ from app.repositories.uow import repositories_on, tenant_uow
 from app.services.budget import admit_scan, refuse
 from app.services.idempotency import idempotent, key_reused, request_hash
 from app.services.listing_health import report_fields as rf
+from app.services.listing_health.report_lines import one_line_each
 from app.services.listing_health.scans import ScanTargetIn, refresh_target, request_scans
 from app.workers.budget import HEALTH_SCAN_RESERVATION_USD
 
@@ -210,7 +212,7 @@ async def get(principal: Principal, scan_id: uuid.UUID) -> dict[str, Any]:
         and view.row.report is not None
         and rf.readable_stored(view.row.report)
     ):
-        body["report"] = view.row.report
+        body["report"] = one_line_each(view.row.report)
     if view.status == "failed":
         body["error_code"] = view.error_code
     return body
