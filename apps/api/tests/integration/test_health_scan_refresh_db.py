@@ -39,6 +39,7 @@ from structlog.testing import capture_logs
 
 from . import factories as f
 from .conftest import LOCAL_HOSTS
+from .family_support import family
 from .health_support import enqueue_scan, live_snapshot, seed_defs, switch
 from .jobs_support import JobWorld, jobs_db
 from .review_support import run_job
@@ -377,16 +378,14 @@ async def test_a_family_is_gone_only_with_every_size(
     switch(monkeypatch)
     conn, tenant = jobs_db.conn, jobs_db.tenant("acme")
     category, account = seed_defs(conn), f.marketplace_account(conn, tenant)
-    style = f.product(conn, tenant, "style")
+    style, children = family(conn, tenant, "GONE", colours=("maroon",))
     listing = f.listing(conn, tenant, style, marketplace_account_id=account, category=category)
     f.listing_item(conn, tenant, listing, style, item_role="parent", external_id="B0PARENT01")
-    skus = []
-    for _ in range(2):
-        child = f.product(conn, tenant, "child", parent=style)
+    skus = list(children)
+    for child in children.values():
         f.listing_item(
             conn, tenant, listing, child, item_role="child", live_confirmed_at=datetime.now(UTC)
         )
-        skus.append(_sku(conn, child))
     parent = _sku(conn, style)
     own = parent if scanned == "parent" else skus[0]
     _listing, stored = live_snapshot(
