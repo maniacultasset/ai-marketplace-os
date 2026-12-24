@@ -210,6 +210,50 @@ def test_a_targeted_issue_that_stays_is_the_rescore_checks_call() -> None:
     assert _regression(before, after).outcome == "passed"
 
 
+# T06 with S07 is one issue; when one clears, the other is listed on its own key
+PAIR = ("wrong_fact", ("S07", "T06"), "high")
+
+
+def _regrouped(
+    now: int = 40, severity: str = "high", was: str = "high", checks: tuple[str, ...] = ("T06",)
+) -> Any:
+    before = _report(
+        {"T03": 40, "T06": 40, "S07": 0, "S01": 60},
+        (("t:1", ("T03",), "medium"), (PAIR[0], PAIR[1], was)),
+    )
+    after = _report(
+        {"T03": 90, "T06": now, "S07": 100, "S01": 60}, (("t06:fail", checks, severity),)
+    )
+    return _regression(before, after)
+
+
+@pytest.mark.parametrize("now", [40, 60])
+def test_an_old_problem_on_a_new_key_is_not_a_new_issue(now: int) -> None:
+    assert _regrouped(now).reasons == []
+
+
+def test_an_old_problem_that_fell_at_all_is_a_new_issue() -> None:
+    assert _regrouped(39).reasons == ["t06:fail: a new high issue."]  # within the 5 point limit
+
+
+def test_an_old_problem_now_more_severe_is_a_new_issue() -> None:
+    assert _regrouped(severity="high", was="medium").reasons == ["t06:fail: a new high issue."]
+
+
+def test_an_issue_with_a_check_no_issue_named_before_is_new() -> None:
+    assert _regrouped(checks=("S01", "T06")).reasons == ["t06:fail: a new high issue."]
+
+
+def test_a_targeted_group_whose_other_check_fell_is_still_refused() -> None:
+    """The re-score reads the group's key as gone, and the drop rule skips a targeted check."""
+    before = _report({"S07": 0, "T06": 40}, (PAIR,))
+    after = _report({"S07": 100, "T06": 30}, (("t06:fail", ("T06",), "high"),))
+    paths = ["content.title", "content.description"]
+    assert fc.rescore_check(before, after, ["wrong_fact"]).outcome == "passed"
+    check = fc.regression_check(before, after, ["wrong_fact"], paths, paths)
+    assert check.reasons == ["t06:fail: a new high issue."]
+
+
 def test_a_new_hard_gate_fails() -> None:
     check = _regression(BEFORE, _report({"T03": 90, "S01": 80}, gates=("C01",)))
     assert check.outcome == "failed" and "C01" in check.reasons[0]
