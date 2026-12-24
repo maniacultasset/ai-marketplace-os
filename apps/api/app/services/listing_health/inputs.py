@@ -27,8 +27,8 @@ key every variant holds is not missing there. A variant's own row is never helpe
 live listing does not show stays a finding), nor is a single product, an imported row or a row
 whose SKU is no item of its listing. This moves the scan's digest only on a main listing whose
 answer changes: a stored scan that called its colour missing keeps its report, is not reused, and
-a fix on it asks for a new scan. Nothing is scanned again on its own (the monitor picks a row by
-its events, never by its digest). Week 1
+a fix on it asks for a new scan, and that new scan is a paid one. Nothing is scanned again on its
+own (the monitor picks a row by its events, never by its digest). Week 1
 item 6: the marketplace's capability matrix (`marketplace_capabilities`, a missing cell
 unsupported) turns each check it cannot measure into `no_data` with that reason.
 
