@@ -261,6 +261,30 @@ async def test_asking_again_after_a_rejected_rollback_starts_from_the_live_text(
     assert await rollback._start(uow, listing, wrong.id) == (start, None)
 
 
+@pytest.mark.parametrize("read_live", [True, False])
+async def test_a_check_of_our_own_draft_does_not_stand_in_for_the_live_copy(
+    read_live: bool,
+) -> None:
+    """The live copy may have changed on the marketplace since the fix's draft was checked. Only a
+    listing whose live copy was never read starts from the check of its published version."""
+    fix = _fix("verified_live")
+    version = fix.after_version_id
+    listing = SimpleNamespace(id=LISTING, current_version_id=version, published_version_id=version)
+    draft = SimpleNamespace(
+        id=uuid.uuid4(), status="succeeded", report=REPORT, listing_id=LISTING,
+        listing_version_id=version, snapshot_id=None,
+    )  # fmt: skip
+
+    async def latest(*_a: Any) -> Any:
+        return SimpleNamespace(content_digest=b"changed") if read_live else None
+
+    uow: Any = SimpleNamespace(
+        optimization_versions=_Store(fix),
+        listing_snapshots=SimpleNamespace(latest_for_listing=latest),
+    )
+    assert await rollback._fits(uow, listing, draft) == (None if read_live else version)
+
+
 @pytest.mark.parametrize("adopted", [True, False])
 @pytest.mark.parametrize("scanned", ["edit", "live"])
 async def test_an_edit_that_is_not_published_refuses_with_its_cause(

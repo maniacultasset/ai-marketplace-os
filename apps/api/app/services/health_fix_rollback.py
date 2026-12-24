@@ -84,6 +84,14 @@ async def _starts_from(uow: TenantUnitOfWork, listing: Any) -> uuid.UUID:
     return listing.published_version_id if live else listing.current_version_id  # type: ignore[no-any-return]
 
 
+async def _live_copy_read(uow: TenantUnitOfWork, listing: Any) -> bool:
+    """Whether what is live is the start and Kuinn has read it: a check of our own draft then says
+    nothing about a change made on the marketplace since, so a new scan is asked for instead."""
+    if not await live_is_base(uow, listing):
+        return False
+    return await uow.listing_snapshots.latest_for_listing(listing.id) is not None
+
+
 async def _fits(uow: TenantUnitOfWork, listing: Any, scan: Any) -> uuid.UUID | None:
     """The version a rollback starts from when `scan` is a finished check of its text, else None."""
     if scan.status != "succeeded" or not rf.readable_stored(scan.report):
@@ -92,6 +100,8 @@ async def _fits(uow: TenantUnitOfWork, listing: Any, scan: Any) -> uuid.UUID | N
         _listing_id, snapshot = await _listing_of(uow, scan)
         base_id = await _base(uow, listing, scan, snapshot)
     except ConflictError:
+        return None
+    if snapshot is None and await _live_copy_read(uow, listing):
         return None
     return base_id if base_id == await _starts_from(uow, listing) else None
 

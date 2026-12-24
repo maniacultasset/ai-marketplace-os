@@ -472,11 +472,8 @@ async def test_a_check_only_a_live_listing_can_be_scored_on_does_not_drop_it(
         )
 
     row = _fix(pub, fix_id)
-    assert [a06(row[c]) for c in ("before_scan_id", "after_scan_id", "verify_scan_id")] == [
-        "score",
-        "no_data",
-        "score",
-    ]
+    # the fake's read before the first scan names no product type; the proof's read does
+    assert [a06(row[c]) for c in ("after_scan_id", "verify_scan_id")] == ["no_data", "score"]
     await _drafted(api, pub, fix_id)
     assert pub.listing(made.listing_id)["status"] == "needs_review"
 
