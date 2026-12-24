@@ -6,13 +6,16 @@ hook, on a faked job world (no database; the DB proof is
   the report's part is not checked and both writers get no target;
 - on, a fresh scan's target (the scanned draft version) reaches `store_report`, and
   `check_report` is told to check the part;
-- on, a digest-reusable scan is reused whatever its source's keyword set (v2-6 B4 is not taken):
-  no seam call, no reservation, and `copy_reused` gets the same target (a source with no set
-  then copies nothing: `test_health_keyword_store.py`).
+- on, for a category with a pack, only a scan that looked for keywords is asked for reuse
+  (`need_answer`); without a pack, or off, any scan is. A reused scan is no seam call, no
+  reservation, and `copy_reused` gets the same target;
+- the job's result says what the look found, a copy as its source, and a scan that should have
+  found keywords but got no part logs one line.
 """
 
 from __future__ import annotations
 
+import dataclasses
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
@@ -27,6 +30,7 @@ from app.workers import health_jobs, health_seam
 from app.workers.registry import JobContext
 from mkos_schemas.enums import JobKind
 from mkos_schemas.jobs import ModelCredentials
+from structlog.testing import capture_logs
 from tests.unit.test_checks_seed_scan import LISTING, TENANT, _inputs
 
 JOB = UUID("55555555-5555-5555-5555-555555555555")
@@ -46,6 +50,11 @@ class _World:
     stored: list[dict[str, Any]] = field(default_factory=list)
     copied: list[dict[str, Any]] = field(default_factory=list)
     job: Any = None
+    part: Any = None  # the engine's keyword part
+    source_set: Any = None  # the reused scan's keyword set
+    overall: str = "good"
+    category_check: str = "pass"
+    asked_reuse: list[tuple[Any, ...]] = field(default_factory=list)
 
     def on(self, flag: str, tenant_id: UUID, _settings: Any) -> bool:
         self.asked.append((flag, tenant_id))
@@ -61,8 +70,12 @@ class _World:
         async def nothing(*_a: Any) -> None:
             return None
 
-        async def reusable(*_a: Any) -> Any:
+        async def reusable(*a: Any) -> Any:
+            self.asked_reuse.append(a)
             return self.reuse
+
+        async def for_scan(_scan_id: UUID) -> Any:
+            return self.source_set
 
         async def listing(listing_id: UUID) -> Any:
             self.listing_reads.append(listing_id)
@@ -72,6 +85,7 @@ class _World:
             job_runs=SimpleNamespace(get_by_id=job),
             health_scans=SimpleNamespace(get=nothing, reusable=reusable),
             listings=SimpleNamespace(get=listing),
+            keyword_sets=SimpleNamespace(for_scan=for_scan),
         )
 
 
@@ -104,13 +118,21 @@ def make(monkeypatch: pytest.MonkeyPatch) -> Any:
 
         async def seam(*_a: Any) -> Any:
             w.seam_calls += 1
-            return SimpleNamespace()  # what check_report (faked) gets
+            return SimpleNamespace(keywords=w.part)  # what check_report (faked) gets
 
         monkeypatch.setattr(health_seam, "call_evaluate_listing", seam)
 
         def check(_report: Any, _request: Any, **kw: Any) -> Any:
             w.checked.append(kw)
-            return SimpleNamespace(agent_runs=[], overall="good")
+            return SimpleNamespace(
+                agent_runs=[],
+                overall=w.overall,
+                keywords=w.part,
+                engine_version="health-1",
+                dimensions=[
+                    SimpleNamespace(checks=[SimpleNamespace(id="A06", status=w.category_check)])
+                ],
+            )
 
         monkeypatch.setattr(health_jobs, "check_report", check)
 
@@ -133,14 +155,18 @@ def make(monkeypatch: pytest.MonkeyPatch) -> Any:
     return build
 
 
-async def _run(w: _World, monkeypatch: pytest.MonkeyPatch) -> Any:
+async def _run(w: _World, monkeypatch: pytest.MonkeyPatch, pack: int | None = 1) -> Any:
     scan_id, version = uuid4(), uuid4()
     w.job = SimpleNamespace(
         entity_type="health_scan", entity_id=scan_id, listing_id=LISTING, started_at=None
     )
 
     async def inputs(_uow: Any, _listing: UUID, version_id: UUID) -> Any:
-        return _inputs(PAIR, version_id)
+        inputs = _inputs(PAIR, version_id)
+        return dataclasses.replace(
+            inputs,
+            listing=inputs.listing.model_copy(update={"category_pack_version": pack}),
+        )
 
     monkeypatch.setattr(health_jobs, "draft_scan_inputs", inputs)
     payload = {"scan_id": str(scan_id), "listing_version_id": str(version), "reason": "manual"}
@@ -182,7 +208,7 @@ async def test_switch_on_the_scanned_version_reaches_the_store(
     assert w.seam_calls == 1 and w.reserved == 1
 
 
-async def test_a_reusable_scan_is_reused_whatever_its_keyword_set(
+async def test_a_reusable_scan_is_reused_at_no_cost(
     make: Any, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     source = SimpleNamespace(id=uuid4())
@@ -191,3 +217,80 @@ async def test_a_reusable_scan_is_reused_whatever_its_keyword_set(
     assert outcome.result["reused_scan_id"] == str(source.id)
     assert w.seam_calls == 0 and w.reserved == 0 and w.checked == [] and w.stored == []
     assert [c["keywords"] for c in w.copied] == [KeywordTarget(LISTING, version, None)]
+
+
+@pytest.mark.parametrize(
+    ("keywords", "pack", "need"), [(True, 1, True), (True, None, False), (False, 1, False)]
+)
+async def test_a_scan_that_never_looked_is_not_asked_for_with_a_pack(
+    make: Any, monkeypatch: pytest.MonkeyPatch, keywords: bool, pack: int | None, need: bool
+) -> None:
+    w = make(keywords=keywords)
+    await _run(w, monkeypatch, pack)
+    ((*_, need_answer),) = w.asked_reuse
+    assert need_answer is need
+
+
+@pytest.mark.parametrize(
+    ("part", "overall", "answer"),
+    [
+        ({"clusters": []}, "good", "found"),
+        (None, "good", "none"),
+        # too thin to rate: it never replaces a set, and a repeat of it would not either
+        ({"clusters": []}, "insufficient_data", "none"),
+    ],
+)
+async def test_the_job_says_what_the_look_found(
+    make: Any, monkeypatch: pytest.MonkeyPatch, part: Any, overall: str, answer: str
+) -> None:
+    w = make(keywords=True)
+    w.part, w.overall = part, overall
+    outcome, version = await _run(w, monkeypatch)
+    assert outcome.result["keywords"] == {"answer": answer, "listing_version_id": str(version)}
+
+
+@pytest.mark.parametrize(("source_set", "answer"), [(object(), "found"), (None, "none")])
+async def test_a_copy_says_what_its_source_found(
+    make: Any, monkeypatch: pytest.MonkeyPatch, source_set: Any, answer: str
+) -> None:
+    # guard-must-fail: a copy that said nothing would make the scan after it a paid one
+    w = make(keywords=True, reuse=SimpleNamespace(id=uuid4()))
+    w.source_set = source_set
+    outcome, version = await _run(w, monkeypatch)
+    assert outcome.result["keywords"] == {"answer": answer, "listing_version_id": str(version)}
+
+
+@pytest.mark.parametrize("reuse", [None, SimpleNamespace(id=uuid4())], ids=["fresh", "copy"])
+async def test_switch_off_the_job_says_nothing(
+    make: Any, monkeypatch: pytest.MonkeyPatch, reuse: Any
+) -> None:
+    outcome, _version = await _run(make(keywords=False, reuse=reuse), monkeypatch)
+    assert "keywords" not in outcome.result
+
+
+@pytest.mark.parametrize(
+    ("keywords", "pack", "part", "lines"),
+    [
+        (True, 1, None, 1),
+        (True, 1, {"clusters": []}, 0),
+        (True, None, None, 0),  # no pack: no keywords are expected
+        (False, 1, None, 0),
+    ],
+)
+async def test_a_scan_that_should_have_keywords_and_got_none_logs_one_line(
+    make: Any,
+    monkeypatch: pytest.MonkeyPatch,
+    keywords: bool,
+    pack: int | None,
+    part: Any,
+    lines: int,
+) -> None:
+    w = make(keywords=keywords)
+    w.part, w.category_check = part, "fail"
+    with capture_logs() as logs:
+        await _run(w, monkeypatch, pack)
+    found = [e for e in logs if e["event"] == "health_scan.keywords_missing"]
+    assert len(found) == lines
+    if lines:
+        assert found[0]["category_check"] == "fail"  # filed under the wrong category
+        assert found[0]["category_pack_version"] == 1 and found[0]["listing_id"] == str(LISTING)

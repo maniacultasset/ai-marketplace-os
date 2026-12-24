@@ -17,11 +17,19 @@
   version moves, which is true.
 - `copy_keyword_set(uow, scan_id, target, source_scan_id)`: a reused scan copies the source
   scan's set under its own `scan_id`, `listing_version_id` and `snapshot_id` (never the
-  source's); nothing when the source has no set. A reused scan is never refused for lack of a
-  set (v2-6 B4 is not taken: with an engine that sends no keywords it would end digest reuse
-  and pay for every scan). The one exception is a `creation_gate` scan: it never has a set, so
-  while keywords are on the first scan after it is a new one, which later scans reuse. A scan
-  stored before the switch went on has no set either, and is reused as any other.
+  source's); nothing when the source has no set.
+- `keyword_answer(target, found=...)`: what the scan's job keeps in its result (`KEYWORD_ANSWER`)
+  about its own look for keywords: `none` when the engine gave no keywords a repeat of the same
+  scan would give (no part, a dropped one, or a scan too thin to rate), else `found`; nothing for
+  a scan that did not look (no target).
+
+Which scan is reused while keywords are on (`HealthScanRepository.reusable`, `need_answer`): for a
+listing whose category has a pack, only a scan that has a set, or whose job says `none`. So a scan
+that never looked (made before the switch went on, or a fix's rescore) is not copied: the next
+scan is a new, paid one, once. A listing the engine gives no keywords for pays for that one scan
+too and then reuses it, as its copies carry the same answer; it never pays per click. A set the
+database refused (`keyword_set.write_failed`) leaves neither, so the next scan is a new one. A
+`creation_gate` scan never has a set and is never reused here, pack or not.
 
 Both run inside the scan's fenced terminal transaction, after the scan row (the set's FK), in a
 SAVEPOINT: a database or value error is logged (`keyword_set.write_failed`) and swallowed, so a
@@ -42,6 +50,7 @@ from app.core.errors import ConflictError
 from app.core.logging import get_logger
 from app.db.guard import CrossTenantQueryError
 from app.db.models.market import ListingKeywordSet
+from app.repositories.listing_health import KEYWORD_ANSWER, NO_KEYWORDS
 from app.services.listing_health.keyword_part import stored_part
 
 if TYPE_CHECKING:
@@ -52,6 +61,7 @@ __all__ = [
     "NO_SET_REASONS",
     "KeywordTarget",
     "copy_keyword_set",
+    "keyword_answer",
     "keyword_target",
     "store_keyword_set",
 ]
@@ -95,6 +105,19 @@ def keyword_target(
         log.info("keyword_set.skipped", listing_id=str(listing_id), cause="no_current_version")
         return None
     return KeywordTarget(listing_id, version, snapshot_id)
+
+
+def keyword_answer(target: KeywordTarget | None, *, found: bool) -> dict[str, dict[str, str]]:
+    """The part of the scan job's result that says whether this scan's look for keywords found
+    any, for the version its set would name; empty when it did not look (module docstring)."""
+    if target is None:
+        return {}
+    return {
+        KEYWORD_ANSWER: {
+            "answer": "found" if found else NO_KEYWORDS,
+            "listing_version_id": str(target.listing_version_id),
+        }
+    }
 
 
 async def _insert(uow: TenantUnitOfWork, row: ListingKeywordSet) -> bool:

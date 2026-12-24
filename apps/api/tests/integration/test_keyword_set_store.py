@@ -8,6 +8,9 @@ hook through the real job wrapper and the stub pipeline, as app_rw.
   no current version; the scan is stored in every case. (An imported SKU's snapshot, no Kuinn
   listing, is a unit case: `test_health_keyword_store.py`.)
 - A reused scan copies the source's set under its own scan and the listing's version now.
+- For a category with a pack, a scan that never looked for keywords (made with the switch off) is
+  not reused: one new scan, then copies again. A scan the engine gave no keywords is reused, copy
+  after copy, so such a listing never pays per click, and its version reads `found_no_keywords`.
 - A write the database refuses (a forced CHECK failure) in either writer leaves the scan stored
   and logs `keyword_set.write_failed`.
 """
@@ -20,8 +23,10 @@ from typing import Any
 
 import pytest
 from app.repositories.market import ListingKeywordSetRepository
+from app.repositories.uow import tenant_uow
+from app.services import category_pack_index
 from app.services.listing_health import keyword_store, store
-from app.workers import health_seam
+from app.workers import health_jobs, health_seam
 from pydantic import BaseModel, ConfigDict
 from structlog.testing import capture_logs
 
@@ -74,6 +79,21 @@ def _sending(monkeypatch: pytest.MonkeyPatch, part: Any = PART) -> list[Any]:
 
     monkeypatch.setattr(health_seam, "call_evaluate_listing", sending)
     return calls
+
+
+def _unrated(monkeypatch: pytest.MonkeyPatch) -> None:
+    for module in (store, health_jobs):
+        monkeypatch.setattr(module, "is_rated", lambda report: False)
+
+
+def _pack(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The scanned listing's category has a released pack (a test category has none)."""
+    monkeypatch.setattr(category_pack_index, "pack_version", lambda category, as_of: 1)
+
+
+async def _found_none(jw: JobWorld, listing: uuid.UUID, version: uuid.UUID) -> bool:
+    async with tenant_uow(jw.tenant("acme")) as uow:
+        return await uow.health_scans.found_no_keywords(listing, version)
 
 
 def _current(jw: JobWorld, listing: uuid.UUID) -> uuid.UUID:
@@ -176,7 +196,7 @@ async def test_a_scan_with_too_little_data_never_replaces_a_set(
     listing, snapshot = _world(jobs_db)
     _current(jobs_db, listing)
     first = await _scan(jobs_db, snapshot)
-    monkeypatch.setattr(store, "_rated", lambda report: False)
+    _unrated(monkeypatch)
     # another live read of the same listing, with other content
     row = jobs_db.conn.execute(
         "SELECT marketplace_account_id FROM listings WHERE id = %s", [listing]
@@ -202,7 +222,7 @@ async def test_the_first_set_is_stored_even_from_a_scan_with_too_little_data(
 ) -> None:
     _on(monkeypatch)
     _sending(monkeypatch)
-    monkeypatch.setattr(store, "_rated", lambda report: False)
+    _unrated(monkeypatch)
     listing, snapshot = _world(jobs_db)
     _current(jobs_db, listing)
     scan_id = await _scan(jobs_db, snapshot)
@@ -248,3 +268,111 @@ async def test_a_refused_copy_leaves_the_reused_scan_stored(
     assert _status(jobs_db, second)[0] == "succeeded"
     assert len(_sets(jobs_db, listing)) == 1
     assert any(e["event"] == "keyword_set.write_failed" for e in logs)
+
+
+async def test_a_scan_from_before_the_switch_is_not_reused_once(
+    jobs_db: JobWorld, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The seller who scanned the day before keywords went on, and scans again as the screen says."""
+    _pack(monkeypatch)
+    _on(monkeypatch, "off")
+    calls = _sending(monkeypatch)
+    listing, snapshot = _world(jobs_db)
+    version = _current(jobs_db, listing)
+    await _scan(jobs_db, snapshot)
+    await _scan(jobs_db, snapshot)  # a free copy, as ever while keywords are off
+    assert len(calls) == 1 and _sets(jobs_db, listing) == []
+    _on(monkeypatch)
+    first = await _scan(jobs_db, snapshot)
+    # guard-must-fail: a copy of the scan with no set left the Keywords screen empty
+    assert len(calls) == 2
+    assert [row["scan_id"] for row in _sets(jobs_db, listing)] == [first]
+    await _scan(jobs_db, snapshot)
+    await _scan(jobs_db, snapshot)
+    assert len(calls) == 2 and len(_sets(jobs_db, listing)) == 3  # copies again, with the set
+    assert not await _found_none(jobs_db, listing, version)
+
+
+async def test_a_listing_the_engine_gives_no_keywords_never_pays_per_click(
+    jobs_db: JobWorld, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _pack(monkeypatch)
+    _on(monkeypatch, "off")
+    calls = _sending(monkeypatch, None)
+    listing, snapshot = _world(jobs_db)
+    version = _current(jobs_db, listing)
+    await _scan(jobs_db, snapshot)
+    assert not await _found_none(jobs_db, listing, version)  # that scan never looked
+    _on(monkeypatch)
+    for _ in range(4):
+        scan_id = await _scan(jobs_db, snapshot)
+        assert _status(jobs_db, scan_id)[0] == "succeeded"
+        assert len(calls) == 2  # the one new scan, then copies of it, and copies of a copy
+    assert _sets(jobs_db, listing) == []
+    assert await _found_none(jobs_db, listing, version)
+    # an edit: the answer was for the older text
+    assert not await _found_none(jobs_db, listing, _current(jobs_db, listing))
+    # another brand never reads it
+    async with tenant_uow(jobs_db.tenant("bharat")) as uow:
+        assert not await uow.health_scans.found_no_keywords(listing, version)
+
+
+async def test_without_a_pack_a_scan_that_never_looked_is_reused(
+    jobs_db: JobWorld, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _on(monkeypatch, "off")
+    calls = _sending(monkeypatch, None)
+    listing, snapshot = _world(jobs_db)
+    _current(jobs_db, listing)
+    await _scan(jobs_db, snapshot)
+    _on(monkeypatch)
+    await _scan(jobs_db, snapshot)
+    assert len(calls) == 1
+
+
+async def test_a_thin_scan_with_a_pack_is_reused_too(
+    jobs_db: JobWorld, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A scan too thin to rate keeps the older set, so it has none of its own: still no new scan
+    per click."""
+    _pack(monkeypatch)
+    _on(monkeypatch)
+    calls = _sending(monkeypatch)
+    listing, snapshot = _world(jobs_db)
+    _current(jobs_db, listing)
+    first = await _scan(jobs_db, snapshot)
+    _unrated(monkeypatch)
+    row = jobs_db.conn.execute(
+        "SELECT marketplace_account_id FROM listings WHERE id = %s", [listing]
+    ).fetchone()
+    assert row is not None
+    _, later = live_snapshot(
+        jobs_db.conn,
+        jobs_db.tenant("acme"),
+        category=seed_defs(jobs_db.conn),
+        title="Another title",
+        listing_id=listing,
+        account=row[0],
+    )
+    for _ in range(3):
+        await _scan(jobs_db, later)
+        assert len(calls) == 2
+    assert [r["scan_id"] for r in _sets(jobs_db, listing)] == [first]
+
+
+async def test_a_set_the_database_refused_is_looked_for_again(
+    jobs_db: JobWorld, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _pack(monkeypatch)
+    _on(monkeypatch)
+    calls = _sending(monkeypatch)
+    listing, snapshot = _world(jobs_db)
+    _current(jobs_db, listing)
+    with monkeypatch.context() as broken:
+        six = [{"kind": "primary", "terms": []}] * 6
+        broken.setattr(keyword_store, "stored_part", lambda _intel: (six, []))
+        await _scan(jobs_db, snapshot)
+    assert _sets(jobs_db, listing) == []
+    second = await _scan(jobs_db, snapshot)
+    assert len(calls) == 2
+    assert [row["scan_id"] for row in _sets(jobs_db, listing)] == [second]

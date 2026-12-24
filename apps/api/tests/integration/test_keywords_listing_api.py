@@ -11,6 +11,8 @@ from __future__ import annotations
 import json
 import uuid
 from collections.abc import Iterator
+from datetime import UTC, datetime
+from decimal import Decimal
 from typing import Any
 
 import httpx
@@ -20,6 +22,7 @@ from psycopg.types.json import Jsonb
 from . import factories as f
 from .conftest import LOCAL_HOSTS
 from .generation_support import GenWorld, gen_world, pin_current_template, set_status
+from .ops_support import job_run
 from .products_support import bad_bearer
 
 pytestmark = pytest.mark.allow_hosts(LOCAL_HOSTS)
@@ -114,10 +117,61 @@ async def test_get_none_then_the_newest(
     listing_id, version = seeded(gen_world)
     response = await api.get(url(listing_id), headers=read_headers(gen_world))
     assert response.status_code == 200 and response.json()["keyword_set"] is None
+    assert response.json()["scanned_without_keywords"] is False  # no scan has looked yet
+    assert response.json()["search_terms_space"] is None  # no stored definition, so no limit
     keyword_set(gen_world, listing_id, version, created_at="2026-12-07T09:00:00Z")
     newest = keyword_set(gen_world, listing_id, version, created_at="2026-12-07T10:00:00Z")
     response = await api.get(url(listing_id), headers=read_headers(gen_world))
     assert response.json()["keyword_set"]["id"] == str(newest)
+
+
+async def test_get_tells_a_scan_that_found_none_from_no_scan(
+    api: httpx.AsyncClient, gen_world: GenWorld, keywords_on: None
+) -> None:
+    listing_id, version = seeded(gen_world)
+    tenant = gen_world.tenant("acme")
+
+    def scan(result: dict[str, Any]) -> None:
+        scan_id = uuid.uuid4()
+        when = datetime.now(UTC)
+        job = job_run(
+            gen_world.conn,
+            tenant,
+            kind="health_scan",
+            queue="scan",
+            entity_type="health_scan",
+            entity_id=scan_id,
+            listing_id=listing_id,
+            status="succeeded",
+            started_at=when,
+            finished_at=when,
+            result_json={"status": "succeeded", "scan_id": str(scan_id), **result},
+        )
+        f.health_scan(
+            gen_world.conn,
+            tenant,
+            id=scan_id,
+            listing_id=listing_id,
+            listing_version_id=version,
+            job_run_id=job,
+            status="succeeded",
+            report=Jsonb({"band": "healthy"}),
+            engine_version="stub-1",
+            checks_version=3,
+            band="healthy",
+            coverage=Decimal("0.9"),
+            confidence="high",
+        )
+
+    async def said() -> bool:
+        got = await api.get(url(listing_id), headers=read_headers(gen_world))
+        assert got.status_code == 200 and got.json()["keyword_set"] is None
+        return bool(got.json()["scanned_without_keywords"])
+
+    scan({})  # a scan from before keywords were on: scanning again is the right advice
+    assert await said() is False
+    scan({"keywords": {"answer": "none", "listing_version_id": str(version)}})
+    assert await said() is True
 
 
 async def test_get_is_stale_once_the_current_version_moves(
@@ -328,6 +382,8 @@ async def test_apply_refused_when_the_search_terms_fail_a_blocking_check(
     response = await apply(api, gen_world, listing_id, body(set_id, version), headers=headers)
     assert response.status_code == 422, response.text
     assert response.json()["error"]["type"] == "VALIDATION_FAILED"
+    codes = [i["error_code"] for i in response.json()["error"]["error_report"]["errors"]]
+    assert codes == ["VALIDATION_FAILED"]  # another rule: never the full-field code
     assert versions(gen_world, listing_id) == 1
     after = gen_world.listing(listing_id)
     assert after["status"] == before["status"] == "validated"
@@ -367,15 +423,32 @@ async def test_apply_at_the_marketplace_byte_limit(
             [Jsonb({"search_terms": search, "hidden_terms": [hidden]}), version],
         )
     set_id = keyword_set(gen_world, listing_id, version)
+    read = (await api.get(url(listing_id), headers=read_headers(gen_world))).json()
+    # the read says before the click what the check says after it: the term and its space fit or not
+    space = read["search_terms_space"]
+    assert space["limit_bytes"] == limit
+    assert space["used_bytes"] == len(" ".join([*search, hidden]))
+    fits = space["limit_bytes"] - space["used_bytes"] - len(" summer shirt")
+    assert fits == spare
     response = await apply(api, gen_world, listing_id, body(set_id, version, "summer shirt"))
     assert response.status_code == status, response.text
     if status == 200:
+        read = (await api.get(url(listing_id), headers=read_headers(gen_world))).json()
+        assert read["search_terms_space"] == {"used_bytes": limit, "limit_bytes": limit}
         assert response.json()["added"] == ["summer shirt"]
         assert search_terms(gen_world, response.json()["version_id"]) == [*search, "summer shirt"]
         return
     error = response.json()["error"]
     assert error["type"] == "VALIDATION_FAILED"
-    assert "search_terms" in json.dumps(error["details"])
+    assert error["details"][0]["loc"] == ["body", "keywords", "search_terms"]
+    # told from any other refusal: the report names the check, and says what to do
+    report = error["error_report"]
+    assert report["error_code"] == "VALIDATION_FAILED"
+    assert [(i["field"], i["error_code"]) for i in report["errors"]] == [
+        ("keywords.search_terms", "BYTE_BUDGET_EXCEEDED")
+    ]
+    assert report["errors"][0]["message"] == error["details"][0]["msg"]
+    assert report["errors"][0]["message"].startswith("There is no room for these search terms.")
     assert versions(gen_world, listing_id) == 1
     assert gen_world.listing(listing_id)["current_version_id"] == version
 

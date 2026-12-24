@@ -230,9 +230,10 @@ def test_h09_keyword_switch_and_insert_only_rule_as_committed(repo_root: Path) -
     model = _read(repo_root, f"{APP}/db/models/market.py")
     assert "Insert-only: app_rw holds no UPDATE or DELETE." in model
     assert "app_rw holds no UPDATE or DELETE" in h09
-    # the competitor refresh reads the newest set whatever KEYWORDS_ENABLED says
-    assert "uow.keyword_sets.latest(" in _read(repo_root, f"{APP}/workers/market_data.py")
-    assert "competitor refresh" in h09
+    # the competitor refresh reads the newest set only while KEYWORDS_ENABLED is on for the brand
+    worker = _read(repo_root, f"{APP}/workers/market_data.py")
+    assert "uow.keyword_sets.latest(" in worker and 'v2_feature_on("KEYWORDS_ENABLED"' in worker
+    assert "follows the same switch" in h09 and "`health_scan.keywords_missing`" in h09
 
 
 def _sub(text: str, title: str) -> str:

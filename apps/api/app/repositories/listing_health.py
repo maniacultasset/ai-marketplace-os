@@ -82,9 +82,11 @@ from app.db.models.listing_health import (
     OptimizationVersion,
 )
 from app.db.models.listings import Listing, ListingVersion
+from app.db.models.market import ListingKeywordSet
 from app.db.models.ops import JobRun
 from app.db.models.tenancy import Tenant
 from app.repositories.base import TenantScopedRepository
+from app.repositories.market import ListingKeywordSetRepository
 
 __all__ = [
     "FIX_STATES",
@@ -116,6 +118,10 @@ SCAN_STATUSES: Final = frozenset({"succeeded", "unavailable", "failed"})
 # the `job_runs.entity_type` of a scan job (its `entity_id` is the pre-drawn scan id)
 SCAN_ENTITY: Final = "health_scan"
 SCAN_KIND: Final = "health_scan"
+# v2-6: a scan job's `result_json[KEYWORD_ANSWER]`, `{"answer": "found"|"none",
+# "listing_version_id"}`, written by `keyword_store.keyword_answer`
+KEYWORD_ANSWER: Final = "keywords"
+NO_KEYWORDS: Final = "none"
 # the `ck_optimization_versions_state` values (0042/09, 0046 phase A1) and the time column each state
 # stamps; `validated` (0046) is open, as `uq_optimization_versions_open`. Nothing moves a fix to
 # `validated` yet (the fix-safety lane writes the passing validation event first).
@@ -1312,10 +1318,12 @@ class HealthScanRepository(TenantScopedRepository[HealthScan]):
         engine_version: str,
         since: datetime,
         except_reasons: Collection[str] = (),
+        need_answer: bool = False,
     ) -> HealthScan | None:
         """The newest `succeeded` scan of the same input digest, definitions and engine version
         since `since` (a scan scored by another engine is never reused), whose reason is none of
-        `except_reasons`."""
+        `except_reasons`. `need_answer` (v2-6): only one that looked for keywords, so it has a
+        keyword set or its job says the engine gave none (`keyword_store.keyword_answer`)."""
         stmt = (
             self._select()
             .where(
@@ -1329,7 +1337,51 @@ class HealthScanRepository(TenantScopedRepository[HealthScan]):
             .order_by(HealthScan.created_at.desc(), HealthScan.id.desc())
             .limit(1)
         )
+        if need_answer:
+            has_set = (
+                ListingKeywordSetRepository(self.db, self.tenant_id)
+                ._select()
+                .where(ListingKeywordSet.scan_id == HealthScan.id)
+            )
+            stmt = stmt.where(or_(has_set.exists(), self._found_none().exists()))
         return (await self.db.execute(stmt)).scalar_one_or_none()
+
+    def _found_none(self) -> Any:
+        """The job of the outer `HealthScan` row when it says the engine gave no keywords."""
+        return self._jobs().where(
+            JobRun.id == HealthScan.job_run_id,
+            JobRun.result_json[KEYWORD_ANSWER]["answer"].astext == NO_KEYWORDS,
+        )
+
+    async def found_no_keywords(self, listing_id: UUID, version_id: UUID) -> bool:
+        """v2-6: whether a scan of this listing looked for keywords for this version and the
+        engine gave none. Read from the scan's job, so it is forgotten with it (90 days)."""
+        stmt = (
+            self._select()
+            .where(
+                self._of_listing(listing_id),
+                HealthScan.status == "succeeded",
+                self._found_none()
+                .where(
+                    JobRun.result_json[KEYWORD_ANSWER]["listing_version_id"].astext
+                    == str(_uuid("version_id", version_id))
+                )
+                .exists(),
+            )
+            .with_only_columns(HealthScan.id)
+            .limit(1)
+        )
+        return (await self.db.execute(stmt)).first() is not None
+
+    def _of_listing(self, listing_id: UUID) -> Any:
+        """The scans of a listing: of its versions, and of its snapshots."""
+        snapshots = (
+            ListingSnapshotRepository(self.db, self.tenant_id)
+            ._select()
+            .where(ListingSnapshot.listing_id == _uuid("listing_id", listing_id))
+            .with_only_columns(ListingSnapshot.id)
+        )
+        return or_(HealthScan.listing_id == listing_id, HealthScan.snapshot_id.in_(snapshots))
 
     async def page(
         self,
@@ -1343,15 +1395,7 @@ class HealthScanRepository(TenantScopedRepository[HealthScan]):
         page also holds the scans of its snapshots. A live scan is not history."""
         stmt = self._select()
         if listing_id is not None:
-            snapshots = (
-                ListingSnapshotRepository(self.db, self.tenant_id)
-                ._select()
-                .where(ListingSnapshot.listing_id == _uuid("listing_id", listing_id))
-                .with_only_columns(ListingSnapshot.id)
-            )
-            stmt = stmt.where(
-                or_(HealthScan.listing_id == listing_id, HealthScan.snapshot_id.in_(snapshots))
-            )
+            stmt = stmt.where(self._of_listing(listing_id))
         if snapshot_id is not None:
             stmt = stmt.where(HealthScan.snapshot_id == _uuid("snapshot_id", snapshot_id))
         if after is not None:

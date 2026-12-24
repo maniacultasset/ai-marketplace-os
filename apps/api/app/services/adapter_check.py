@@ -20,6 +20,11 @@ under `<marketplace>_adapter`, whose rows belong to real marketplace answers.
   no version. A product that no longer resolves fails closed. A database error is raised, never
   turned into a report (the transaction is gone); any other failure of the reads or the check
   fails closed as above.
+- `keyword_space(uow, listing_id)` (v2-6): how many bytes of the backend keyword value the current
+  version uses and the most the marketplace takes, `(used, limit)`, from the same input this check
+  builds and the same definition and count it refuses on (`registry.keyword_space`). None when the
+  marketplace or its stored definition has no limit, when there is no version, or when the input
+  cannot be built (`adapter_check.space_failed`): a screen then shows no count.
 """
 
 from __future__ import annotations
@@ -33,6 +38,7 @@ from mkos_schemas.errors import MAX_ERROR_ITEMS, ErrorItem, ErrorReport
 from sqlalchemy.exc import DBAPIError
 
 from app.adapters.base import AdapterListing, ProductTypeSchema
+from app.adapters.registry import keyword_space as space_reader
 from app.adapters.registry import previewer, readiness_warnings
 from app.core.config import get_settings
 from app.core.flags import MarketplaceNotEnabled
@@ -139,6 +145,20 @@ def check_source(
     )
 
 
+async def _definitions(
+    uow: Any, source: PreviewSource
+) -> tuple[ProductTypeSchema | None, ProductTypeSchema | None]:
+    """The stored definitions the source's items are checked against (LISTING, PRODUCT_ONLY)."""
+    if source.template is None:
+        return None, None
+    return await current_schemas(
+        uow,
+        marketplace=source.marketplace,
+        product_type=source.template.product_type,
+        with_parent=source.product.variation_theme is not None,
+    )
+
+
 async def adapter_check(
     uow: Any, listing_id: uuid.UUID, *, version: SourceVersion | None = None
 ) -> ErrorReport | None:
@@ -147,14 +167,7 @@ async def adapter_check(
         return None
     try:
         family = await uow.product_facts.resolve_family(source.product.id)
-        schema = parent_schema = None
-        if source.template is not None:
-            schema, parent_schema = await current_schemas(
-                uow,
-                marketplace=source.marketplace,
-                product_type=source.template.product_type,
-                with_parent=source.product.variation_theme is not None,
-            )
+        schema, parent_schema = await _definitions(uow, source)
     except DBAPIError:
         raise
     except Exception as exc:
@@ -166,3 +179,35 @@ async def adapter_check(
         log.warning("adapter_check.failed", listing_id=str(listing_id), error_class="NoProduct")
         return _failed(listing_id)
     return check_source(source, family, schema, parent_schema)
+
+
+async def keyword_space(uow: Any, listing_id: uuid.UUID) -> tuple[int, int] | None:
+    source = await uow.listings.preview_source(listing_id)
+    if source is None or source.version is None:
+        return None
+    reader = space_reader(source.marketplace)
+    if reader is None:
+        return None
+    try:
+        family = await uow.product_facts.resolve_family(source.product.id)
+        if family is None:
+            return None
+        schema, parent_schema = await _definitions(uow, source)
+        return reader(
+            adapter_listing_for(
+                source,
+                family,
+                schema,
+                parent_schema,
+                idempotency_key=f"check:{source.listing_id}",
+            )
+        )
+    except DBAPIError:
+        raise
+    except Exception as exc:
+        log.warning(
+            "adapter_check.space_failed",
+            listing_id=str(listing_id),
+            error_class=type(exc).__name__,
+        )
+        return None

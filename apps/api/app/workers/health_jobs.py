@@ -28,6 +28,7 @@
      (`health_seam.engine_version`, the installed engine's `ENGINE_VERSION`) in the last 24 h is
      copied at no cost (`health_scan.reused`), no reservation, no seam call; an engine that names
      no version reuses nothing, and a scan with a keyword target never reuses a creation scan
+     nor, when the listing's category has a pack, a scan that never looked for keywords
      (`keyword_store`);
   5. reserve `HEALTH_SCAN_RESERVATION_USD` under the brand's scan cap (`HealthScanLimits`, lowered
      to the brand's own cap override when that is less), the platform scan cap and the platform
@@ -78,6 +79,7 @@ from app.core.run_tags import RunTags, scan_feature
 from app.repositories.listing_health import SCAN_REASONS
 from app.repositories.uow import TenantUnitOfWork, tenant_uow
 from app.services.ai_credit import REASON_CODE
+from app.services.listing_health import report_fields as rf
 from app.services.listing_health.inputs import (
     ScanInputs,
     UnreadableDraftError,
@@ -89,6 +91,7 @@ from app.services.listing_health.keyword_store import (
     KEYWORDS_FLAG,
     NO_SET_REASONS,
     KeywordTarget,
+    keyword_answer,
     keyword_target,
 )
 from app.services.listing_health.store import (
@@ -98,6 +101,7 @@ from app.services.listing_health.store import (
     StoreHook,
     copy_reused,
     input_digest,
+    is_rated,
     mirror_target,
     store_report,
 )
@@ -119,6 +123,7 @@ SUCCEEDED: Final = "succeeded"
 FAILED: Final = "failed"
 SEAM_GRACE_S: Final = 15
 FLAG: Final = "LISTING_HEALTH_ENABLED"
+CATEGORY_CHECK: Final = "A06"  # "Right category and product type"
 
 
 def _report(ctx: JobContext, code: ErrorCode, message: str) -> Any:
@@ -405,7 +410,8 @@ async def _run_health_scan(ctx: JobContext) -> Outcome:
         )
         digest = input_digest(request)
         # 4. reuse, only of a scan the installed engine scored (an unknown version: none), and
-        # with keywords on never of a creation scan, which stores no set to copy
+        # with keywords on never of a creation scan, which stores no set to copy, nor, for a
+        # category with a pack, of a scan that never looked for keywords (`keyword_store`)
         reused = (
             None
             if engine is None
@@ -415,7 +421,14 @@ async def _run_health_scan(ctx: JobContext) -> Outcome:
                 engine,
                 now - timedelta(seconds=DIGEST_REUSE_S),
                 () if keywords is None else NO_SET_REASONS,
+                keywords is not None and request.listing.category_pack_version is not None,
             )
+        )
+        # a reusable scan with no set is one the engine gave none for: its copy says so too
+        found_keywords = (
+            reused is not None
+            and keywords is not None
+            and await uow.keyword_sets.for_scan(reused.id) is not None
         )
     found = inputs.finding_set
     if reused is not None:
@@ -437,7 +450,12 @@ async def _run_health_scan(ctx: JobContext) -> Outcome:
 
         return Outcome(
             "succeeded",
-            {"status": SUCCEEDED, "scan_id": str(scan_id), "reused_scan_id": str(source.id)},
+            {
+                "status": SUCCEEDED,
+                "scan_id": str(scan_id),
+                "reused_scan_id": str(source.id),
+                **keyword_answer(keywords, found=found_keywords),
+            },
             zero_reservation=True,
             persist=persist_copy,
         )
@@ -516,6 +534,19 @@ async def _evaluate(
         raise _fail(ctx, target, ErrorCode.INTERNAL_ERROR, "The health report was not trusted.")
     cost = await _insert_records(ctx, target, list(checked.agent_runs), started, tags)
     trusted: HealthReport = checked
+    sent = getattr(report, "keywords", None) is not None
+    if keywords is not None and request.listing.category_pack_version is not None and not sent:
+        # the category has a pack, so this scan should have found keywords. A failing A06 (filed
+        # under the wrong category) explains it; anything else is the engine's own fault
+        category = rf.check_results(trusted).get(CATEGORY_CHECK)
+        log.info(
+            "health_scan.keywords_missing",
+            scan_id=str(target.scan_id),
+            listing_id=str(keywords.listing_id),
+            engine_version=trusted.engine_version,
+            category_pack_version=request.listing.category_pack_version,
+            category_check=None if category is None else rf.result_status(category),
+        )
     hook = _store_hook(ctx, settings)
 
     async def persist(terminal: TenantUnitOfWork) -> None:
@@ -541,7 +572,12 @@ async def _evaluate(
 
     return Outcome(
         "succeeded",
-        {"status": SUCCEEDED, "scan_id": str(target.scan_id)},
+        {
+            "status": SUCCEEDED,
+            "scan_id": str(target.scan_id),
+            # a scan too thin to rate never replaces a set, and a repeat of it would not either
+            **keyword_answer(keywords, found=trusted.keywords is not None and is_rated(trusted)),
+        },
         zero_reservation=True,
         persist=persist,
     )

@@ -477,7 +477,7 @@ their retry class.
 | `MISSING_ATTRIBUTE` | validation report; preview report | `user_action` | A required attribute is empty. Ask the user to fill it. |
 | `UNSUPPORTED_CLAIM` | validation report; issue | `ai_correct` | A claim needs proof the product data lacks. Remove the claim or add the attribute. |
 | `KEYWORD_DUPLICATE` | reserved | `ai_correct` | Not sent by v1 code; may come from a rules pack row or the marketplace error map. Treat it like its retry class says. |
-| `BYTE_BUDGET_EXCEEDED` | reserved | `ai_correct` | Not sent by v1 code; may come from a rules pack row or the marketplace error map. Treat it like its retry class says. |
+| `BYTE_BUDGET_EXCEEDED` | validation report; preview report; `error_report` of the keywords apply | `ai_correct` | The field is over its byte limit. On the keywords apply it means there is no room for the terms: ask the user to remove some first. |
 | `CATEGORY_MISMATCH` | reserved | `user_action` | Not sent by v1 code; may come from a rules pack row or the marketplace error map. Treat it like its retry class says. |
 | `COMPLIANCE_DECLARATION_MISSING` | reserved | `user_action` | Not sent by v1 code; may come from a rules pack row or the marketplace error map. Treat it like its retry class says. |
 
@@ -956,7 +956,7 @@ Show each one only while its capability is `true` (section 14). Every endpoint's
 | Bulk drafting | Draft every product of an import | `POST /imports/{import_id}/draft` (key), then `GET /batches/{batch_id}` (`items.drafted_blocked`: drafts whose listing is blocked now and needs a person); failed rows: `GET /batches/{batch_id}/failed-items` and `POST /batches/{batch_id}/retry-failed` (key) |
 | Add products (`/add`) | "My category isn't here" | `POST /catalog/category-requests` `{words, product_id?}` (key), 201 |
 | AI spend (`/ai-spend`) | Today against the caps, and per day | `GET /analytics/ai-spend?from=&to=`: default the last 7 days, at most 31, starting fewer than 90 days back |
-| Keywords (`/listings/{id}/keywords`) | Read, then add to the search terms | `GET /keywords/listings/{listing_id}`, `POST /keywords/listings/{listing_id}/apply` (key) |
+| Keywords (`/listings/{id}/keywords`) | Read, then add to the search terms | `GET /keywords/listings/{listing_id}`, `POST /keywords/listings/{listing_id}/apply` (key). `search_terms_space` says how full the search terms are; a 422 with `BYTE_BUDGET_EXCEEDED` in `error.error_report.errors` means they are full |
 | Competitors (`/listings/{id}/competitors`) | Read, then refresh from Amazon | `GET /competitors/listings/{listing_id}`, `POST /competitors/listings/{listing_id}/refresh` (key), 202. One live refresh per listing (asking again returns it) and 3 per brand; the next one 6 hours after a success or 15 minutes after a failure. A 429 carries `Retry-After` |
 | Profit check (`/listings/{id}/profit`) | Fees, payout and profit for a price | `POST /profit/calculate`. Money is integer paise and rates are basis points. With `fee_source` `none` every amount that needs a fee is null: show "fees not set", never 0 |
 | Fee tables (`/settings/fees`) | The brand's fee tables | `GET /profit/fee-tables`. Saving is not built: `PATCH /profit/fee-tables/{fee_table_id}` answers 501 whatever the switch |

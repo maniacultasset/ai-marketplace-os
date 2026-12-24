@@ -390,7 +390,10 @@ def domain_api_error(exc: Exception) -> ApiError:
     if isinstance(exc, InputError):
         msg = exc.detail or _INPUT_MESSAGES.get(exc.code, "Invalid value.")
         return ApiError(
-            422, exc.code, details=[{"loc": ["body", *path_segments(exc.field)], "msg": msg}]
+            422,
+            exc.code,
+            details=[{"loc": ["body", *path_segments(exc.field)], "msg": msg}],
+            report=exc.report,
         )
     raise TypeError(f"no HTTP mapping for {type(exc).__name__}")
 

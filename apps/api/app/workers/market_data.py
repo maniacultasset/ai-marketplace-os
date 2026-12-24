@@ -19,9 +19,10 @@ never writes to a marketplace, never touches a listing row and makes no AI call.
    no read. The anchor item (`comparables.anchor_item`); a listing with no item at all stores
    nothing and succeeds with `stopped: "no_item"` (`anchor_sku` is required, and a retry would
    not add an item). Then the inputs: the product's brand and price, the current version's title
-   and search terms, the latest keyword set's clusters, the current template's product type, the
-   capability matrix, and the own price (the anchor SKU's latest snapshot offer, else the
-   product's selling price, in the marketplace's snapshot currency).
+   and search terms, the latest keyword set's clusters (only while `KEYWORDS_ENABLED` is on for
+   the tenant; off, the search is as if the listing had no set), the current template's product
+   type, the capability matrix, and the own price (the anchor SKU's latest snapshot offer, else
+   the product's selling price, in the marketplace's snapshot currency).
 3. The reads, outside any transaction, each a GET gated by the capability matrix and the outbound
    limiter, inside a time budget (`MARKET_READ_BUDGET_S` from the body's start; a read that would
    start past it is not started and a read still running at it is cancelled, so a slow reply never
@@ -263,7 +264,12 @@ async def _load(ctx: JobContext, payload: CompetitorRefreshPayload) -> Plan | Ou
             else await uow.products.get_by_id(anchor.product_id)
         )
         version = await uow.listing_versions.current(listing)
-        keyword_set = await uow.keyword_sets.latest(listing.id)
+        # a rollback of keywords is a full one: a set stored while they were on is not read
+        keyword_set = (
+            await uow.keyword_sets.latest(listing.id)
+            if v2_feature_on("KEYWORDS_ENABLED", ctx.tenant_id, get_settings())
+            else None
+        )
         template_type = await uow.templates.product_type(listing.marketplace, listing.category)
         capabilities = await read_capabilities(
             CapabilityRepository(uow.session), listing.marketplace

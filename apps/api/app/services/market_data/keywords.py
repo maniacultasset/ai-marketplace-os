@@ -21,11 +21,13 @@ approval cleared, and the caller is its editor, so the caller can never approve 
 (maker-checker, `lv_guard`). The seller edit already runs the Rules Engine and the local
 marketplace check on the new content before its insert; the apply adds the design's default (9
 Q6, open for Ashish): a blocking item of either on `keywords.search_terms` refuses the apply with
-422 `VALIDATION_FAILED` before any version is written (`listing_edit.refuse_blocking`), so the
-terms it adds never block the listing. A blocking item elsewhere (an older block, or a marketplace
-check that could not run, field `listing`) does not refuse it, and the edit then moves the
-listing as any seller edit does (`blocked` included). Not run: the marketplace dry run and the
-claims part of fix check 1 (a dry run would be a marketplace call per apply).
+422 `VALIDATION_FAILED` before any version is written (`listing_edit.refuse_blocking`; terms that
+do not fit the marketplace's bytes carry `BYTE_BUDGET_EXCEEDED` in the `error_report`, and no term
+is trimmed or dropped to make them fit), so the terms it adds never block the listing. A blocking
+item elsewhere (an older block, or a marketplace check that could not run, field `listing`) does
+not refuse it, and the edit then moves the listing as any seller edit does (`blocked`
+included). Not run: the marketplace dry run and the claims part of fix check 1 (a dry run would be
+a marketplace call per apply).
 
 The competitor-brand guard of the parked lane needs stored comparable sets, which come with the
 competitor step (v2-6 PR-2); it returns with them. Its skip reason `competitor_brand` is already
