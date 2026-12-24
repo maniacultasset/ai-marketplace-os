@@ -281,9 +281,15 @@ class HealthListing(_HealthModel):
     )
     # `GenerationContext.brand_profile`'s shape; only `brand_voice` is sent
     brand_profile: dict[str, JsonValue] | None = None
-    # the name the seller gave the product in Kuinn, never a marketplace's title: the seller's own
-    # words, so copy that repeats one of them states nothing new. It backs no claim
+    # the name the seller gave the product in Kuinn, never a title Kuinn brought in from the
+    # marketplace: the seller's own words, so copy that repeats one of them states nothing new. It
+    # backs no claim, and a fact that says something else wins
     product_name: Annotated[NonBlankStr, Field(max_length=500)] | None = None
+    # what the variants of a style differ in: each variant's own title names it, the main title does
+    # not. Null for one product or a single variant
+    varies_by: (
+        Annotated[list[Literal["color", "size"]], Field(min_length=1, max_length=2)] | None
+    ) = None
 
     @model_validator(mode="after")
     def _json_cap(self) -> HealthListing:

@@ -37,7 +37,7 @@ from typing import Any, Final
 from mkos_schemas.codes import ErrorCode
 from mkos_schemas.enums import JobKind
 from mkos_schemas.jobs import CategoryTemplate as WireTemplate
-from sqlalchemy import exists, func, literal, select, text, tuple_, update
+from sqlalchemy import exists, func, literal, or_, select, text, tuple_, update
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.exc import DBAPIError, IntegrityError
 
@@ -321,6 +321,38 @@ class ListingRepository(TenantScopedRepository[Listing]):
         another tenant's listing reads False. No switch is read here or by any caller."""
         stmt = self.import_rooted_select(listing_id)
         return (await self.db.execute(stmt)).first() is not None
+
+    def brought_in_titles_select(self, product_id: uuid.UUID) -> Any:
+        """The `brought_in_titles` statement: root `import` versions of the product's listings and
+        of its style's (the size run copies a style's title to its sizes)."""
+        v = ListingVersion
+        style = (
+            _Products(self.db, self.tenant_id)
+            ._select()
+            .where(Product.id == product_id, Product.parent_product_id.is_not(None))
+            .with_only_columns(Product.parent_product_id)
+        )
+        listings = (
+            self._select()
+            .where(or_(Listing.product_id == product_id, Listing.product_id.in_(style)))
+            .with_only_columns(Listing.id)
+        )
+        return (
+            _Versions(self.db, self.tenant_id)
+            ._select()
+            .where(
+                v.listing_id.in_(listings),
+                v.origin == "import",
+                v.parent_version_id.is_(None),
+            )
+            .with_only_columns(v.content_json["content"]["title"].astext)
+        )
+
+    async def brought_in_titles(self, product_id: uuid.UUID) -> set[str]:
+        """The marketplace titles Kuinn stored when the seller brought this product's listing in:
+        the marketplace's words, not the seller's name for the product."""
+        rows = (await self.db.execute(self.brought_in_titles_select(product_id))).scalars()
+        return {title for title in rows if title}
 
     async def insert_adopted(self, new: AdoptedListing) -> None:
         """v2-5 W2-B: the `listings` row of a listing brought in from the marketplace, already

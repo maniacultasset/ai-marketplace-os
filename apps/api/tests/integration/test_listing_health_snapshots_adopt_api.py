@@ -18,6 +18,8 @@ from typing import Any
 
 import httpx
 import pytest
+from app.repositories.uow import tenant_uow
+from app.services.listing_health.seller_truth import load_seller_truth
 
 from . import factories as f
 from .conftest import LOCAL_HOSTS
@@ -94,6 +96,12 @@ async def post(
     return await api.post(url(snapshot_id), headers=headers or world.headers(email, key))
 
 
+async def _name_sent(world: GenWorld, product_id: str) -> str | None:
+    """The product's name as the next health scan sends it."""
+    async with tenant_uow(world.tenant("acme")) as uow:
+        return (await load_seller_truth(uow, uuid.UUID(product_id))).product_name
+
+
 # ---- the case matrix ----
 
 
@@ -133,8 +141,7 @@ async def test_success_writes_the_adopted_shape(
     assert content["content"]["title"] == CONTENT["title"] and content["images"] == []
     assert content["keywords"]["search_terms"] == ["tshirt", "cotton", "navy"]
     role, item_sku, state = gen_world.conn.execute(
-        "SELECT item_role, seller_sku, marketplace_state FROM listing_items"
-        " WHERE listing_id = %s",
+        "SELECT item_role, seller_sku, marketplace_state FROM listing_items WHERE listing_id = %s",
         [listing_id],
     ).fetchone() or (None, None, None)
     assert (role, item_sku, state) == ("standalone", sku, "processing")
@@ -143,8 +150,7 @@ async def test_success_writes_the_adopted_shape(
     ).fetchone() or (None, None)
     assert (product_sku, product_category) == (sku, "tshirts")
     payload = gen_world.scalar(
-        "SELECT payload_json FROM job_runs WHERE listing_id = %s"
-        " AND kind = 'listing_status_sync'",
+        "SELECT payload_json FROM job_runs WHERE listing_id = %s AND kind = 'listing_status_sync'",
         [listing_id],
     )
     assert payload["reason"] == "refresh"
@@ -157,6 +163,12 @@ async def test_success_writes_the_adopted_shape(
         [listing_id],
     )
     assert root == 1
+    # the marketplace's title is not the seller's own name for the product, until they change it
+    assert await _name_sent(gen_world, out["product_id"]) is None
+    gen_world.conn.execute(
+        "UPDATE products SET title = 'Our Own Tee' WHERE id = %s", [out["product_id"]]
+    )
+    assert await _name_sent(gen_world, out["product_id"]) == "Our Own Tee"
 
 
 @pytest.mark.endpoint("listing_health_snapshots_adopt", case="validation")

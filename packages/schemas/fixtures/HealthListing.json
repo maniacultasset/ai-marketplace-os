@@ -24,5 +24,6 @@
   "price": "1499.00",
   "facts": null,
   "brand_profile": null,
-  "product_name": null
+  "product_name": null,
+  "varies_by": null
 }

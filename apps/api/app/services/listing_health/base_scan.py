@@ -39,9 +39,10 @@ class StaleScanError(Exception):
 async def base_truth(
     uow: TenantUnitOfWork, scan: Any, engine: str | None, *, request_id: str, tenant_id: uuid.UUID
 ) -> SellerTruth:
-    """The seller facts, brand voice and product name the scan was judged on, proved by its input digest; raises
-    `StaleScanError` when the scan was scored by another engine (or either version is unknown) or
-    its request can no longer be built the same, and `RuleLoadError` when the rules do not load.
+    """The seller facts, brand voice, product name and variant axes the scan was judged on, proved
+    by its input digest; raises `StaleScanError` when the scan was scored by another engine (or
+    either version is unknown) or its request can no longer be built the same, and `RuleLoadError`
+    when the rules do not load.
 
     A fix's own after-scan (`fix_verify`) of a fix on an imported listing's scan carries no
     truth, as its base had none, while its draft now reads its product's. So a `fix_verify` scan
@@ -63,9 +64,14 @@ async def base_truth(
     stored = bytes(scan.input_digest)
     if input_digest(request) == stored:
         listing = request.listing
-        return SellerTruth(listing.facts, listing.brand_profile, product_name=listing.product_name)
+        return SellerTruth(
+            listing.facts,
+            listing.brand_profile,
+            product_name=listing.product_name,
+            varies_by=None if listing.varies_by is None else tuple(listing.varies_by),
+        )
     if scan.reason == "fix_verify" and scan.snapshot_id is None:
-        none = {"facts": None, "brand_profile": None, "product_name": None}
+        none = dict.fromkeys(("facts", "brand_profile", "product_name", "varies_by"))
         bare = request.listing.model_copy(update=none)
         if input_digest(request.model_copy(update={"listing": bare})) == stored:
             return NO_TRUTH

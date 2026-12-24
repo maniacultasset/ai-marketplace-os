@@ -203,6 +203,27 @@
       ],
       "default": null,
       "title": "Title"
+    },
+    "varies_by": {
+      "anyOf": [
+        {
+          "items": {
+            "enum": [
+              "color",
+              "size"
+            ],
+            "type": "string"
+          },
+          "maxItems": 2,
+          "minItems": 1,
+          "type": "array"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Varies By"
     }
   },
   "required": [

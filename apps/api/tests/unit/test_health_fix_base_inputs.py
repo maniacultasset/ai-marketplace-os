@@ -22,7 +22,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
-from app.core.resolved_facts import ResolvedFact, for_rules
+from app.core.resolved_facts import FamilySummary, ResolvedFact, for_rules
 from app.repositories.listings import PreviewSource, SourceProduct
 from app.repositories.templates import PinnedTemplate
 from app.services import listings as listings_service
@@ -237,6 +237,7 @@ class World:
                 preview_source=preview,
                 latest_generate_job_id=found(world.job_id),
                 import_rooted=found(lambda: world.adopted),
+                brought_in_titles=found(frozenset()),
             ),
             listing_versions=space(get=version),
             listing_snapshots=space(get=snapshot, tenant_id=TENANT),
@@ -549,11 +550,14 @@ async def test_a_fix_is_judged_with_the_products_name_as_its_base_was(
     world: World, monkeypatch: pytest.MonkeyPatch, base: str
 ) -> None:
     """The seller's "Printed Kurta" excuses "Printed" in the copy. A re-score without the name would
-    charge the word again and refuse a good fix. An imported base had no name, so neither has its
-    fix."""
+    charge the word again and refuse a good fix, and one that does not know what the variants differ
+    in would ask the main title for the colour. An imported base had neither, so neither has its fix.
+    """
     name = "Printed Kurta"
     identity = world.facts.identity.model_copy(update={"title": name})
-    world.facts = world.facts.model_copy(update={"identity": identity})
+    family = FamilySummary(theme="size", colours=["navy"], size_run=["m", "l"], cells=[])
+    update = {"identity": identity, "level": "style", "family": family}
+    world.facts = world.facts.model_copy(update=update)
     if base == "draft":
         await world.scanned(**DRAFT)
     else:
@@ -563,14 +567,14 @@ async def test_a_fix_is_judged_with_the_products_name_as_its_base_was(
     digest = input_digest
 
     def spy(request: Any) -> bytes:
-        sent.append(request.listing.product_name)
+        sent.append((request.listing.product_name, request.listing.varies_by))
         return digest(request)
 
     monkeypatch.setattr(job, "input_digest", spy)
     await _rescored(world, monkeypatch)
     await _rescored(world, monkeypatch)
     await world.load()
-    assert sent == ([None, None] if base == "imported" else [name, name])
+    assert sent == [(None, None) if base == "imported" else (name, ["size"])] * 2
 
 
 async def test_only_a_fixs_after_scan_may_match_without_the_truth(world: World) -> None:

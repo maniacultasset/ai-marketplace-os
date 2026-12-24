@@ -2337,6 +2337,7 @@ export interface HealthListing {
   product_type?: string | null;
   source: "kuinn_draft" | "live_snapshot" | "imported";
   title?: string | null;
+  varies_by?: ["color" | "size"] | ["color" | "size", "color" | "size"] | null;
 }
 /**
  * Which listing a scan read (TL:122): a Kuinn draft version or a marketplace snapshot.

@@ -83,7 +83,7 @@ def input_digest(request: EvaluateRequest) -> bytes:
     """32 bytes: the sha256 of the request without `request_id` and `as_of` (module docstring)."""
     body = request.model_dump(mode="json", exclude={"request_id", "as_of"})
     # absent seller truth adds no key: a listing without it keeps the digest it had before
-    for key in ("facts", "brand_profile", "product_name"):
+    for key in ("facts", "brand_profile", "product_name", "varies_by"):
         if body["listing"][key] is None:
             del body["listing"][key]
     text = json.dumps(body, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
