@@ -2043,8 +2043,9 @@ export interface paths {
          *     already had, is reported and does not stop it. 202 names the new fix (`rollback_of`); poll
          *     `GET /listing-health/fixes/{fix_id}`. 409 `INVALID_STATUS_TRANSITION` says why it cannot
          *     start (`details.loc`: `fix`, then `not_sent`, `still_checking`, `already_back`,
-         *     `text_changed`, `was_empty`, `locked` or `unreadable`); `STALE_VERSION`: scan the listing
-         *     again first. The fix it names never changes state.
+         *     `text_changed`, `was_empty`, `locked` or `unreadable`; or `listing`, `unpublished_edit`: the
+         *     listing's newest version is not published yet, and a new scan does not help);
+         *     `STALE_VERSION`: scan the listing again first. The fix it names never changes state.
          */
         post: operations["listing_health_fixes_rollback"];
         delete?: never;

@@ -19,6 +19,7 @@ from app.core.errors import ConflictError
 from app.repositories.fix_events import ROLLBACK
 from app.repositories.listing_health import OPEN_FIX_STATES, SENT_FIX_STATES
 from app.services import generation_context
+from app.services import health_fix_requests as requests
 from app.services import health_fix_rollback as rollback
 from app.services.listing_health import fixes, verify
 from app.services.listing_health.fix_rollback import RollbackRefusedError, undone_fix
@@ -105,9 +106,13 @@ def asked(monkeypatch: pytest.MonkeyPatch) -> list[dict[str, Any]]:
         started.append(kw)
         return {"id": uuid.uuid4()}, SimpleNamespace()
 
+    async def live(*_a: Any) -> bool:
+        return True
+
     monkeypatch.setattr(rollback, "_gate", lambda _l: None)
     monkeypatch.setattr(rollback, "reconcile", nothing)
     monkeypatch.setattr(rollback, "_start", start)
+    monkeypatch.setattr(rollback, "live_is_base", live)
     monkeypatch.setattr(rollback, "earlier_text", text)
     monkeypatch.setattr(rollback, "earlier_report", nothing)
     monkeypatch.setattr(rollback, "start_fix", start_fix)
@@ -254,6 +259,66 @@ async def test_asking_again_after_a_rejected_rollback_starts_from_the_live_text(
     assert await rollback._fits(uow, listing, wrong) is None
     assert await rollback._start(uow, listing, right.id) == (start, right.id)
     assert await rollback._start(uow, listing, wrong.id) == (start, None)
+
+
+@pytest.mark.parametrize("adopted", [True, False])
+@pytest.mark.parametrize("scanned", ["edit", "live"])
+async def test_an_edit_that_is_not_published_refuses_with_its_cause(
+    monkeypatch: pytest.MonkeyPatch, adopted: bool, scanned: str
+) -> None:
+    """A rollback would go out with that edit. A new scan never helps: a brought-in listing is
+    always scanned live, and a draft scan of a Kuinn listing is a check of the edit itself."""
+    fix = _fix("verified_live")
+    edit = uuid.uuid4()
+    listing = SimpleNamespace(
+        id=LISTING, current_version_id=edit, published_version_id=fix.after_version_id
+    )
+    scan = SimpleNamespace(
+        id=uuid.uuid4(), status="succeeded", report=REPORT, listing_id=LISTING,
+        listing_version_id=edit if scanned == "edit" else None,
+        snapshot_id=None if scanned == "edit" else uuid.uuid4(),
+    )  # fmt: skip
+    started: list[Any] = []
+
+    async def nothing(*_a: Any) -> None:
+        return None
+
+    async def text(*_a: Any) -> Any:  # the edit is of another field
+        return (SimpleNamespace(field_path="content.title"),)
+
+    async def start_fix(*a: Any, **_kw: Any) -> Any:
+        started.append(a)
+        return {"id": uuid.uuid4()}, SimpleNamespace()
+
+    def reads(value: Any) -> Any:
+        async def read(*_a: Any) -> Any:
+            return value
+
+        return read
+
+    monkeypatch.setattr(rollback, "_gate", lambda _l: None)
+    monkeypatch.setattr(rollback, "reconcile", nothing)
+    monkeypatch.setattr(rollback, "earlier_text", text)
+    monkeypatch.setattr(rollback, "earlier_report", nothing)
+    monkeypatch.setattr(rollback, "start_fix", start_fix)
+    monkeypatch.setattr(generation_context, "previous_listing", lambda *_a: object())
+    snapshot = SimpleNamespace(listing_id=LISTING, content_digest=b"live")
+    store = _Store(fix)
+    uow: Any = SimpleNamespace(
+        optimization_versions=store,
+        listings=SimpleNamespace(get_for_update=reads(listing), import_rooted=reads(adopted)),
+        listing_versions=SimpleNamespace(get=reads(SimpleNamespace(id=edit))),
+        health_scans=SimpleNamespace(get=reads(scan)),
+        listing_snapshots=SimpleNamespace(get=reads(snapshot), latest_for_listing=reads(snapshot)),
+    )
+    who: Any = SimpleNamespace()
+    # what `find_scan` found, or nothing
+    for scan_id in (scan.id, None):
+        with pytest.raises(ConflictError) as refused:
+            await rollback.request_rollback(uow, who, "k", fix.id, scan_id, available=True)
+        assert isinstance(refused.value, requests.EditNotPublishedError), refused.value.code
+        assert refused.value.loc == ("listing", "unpublished_edit")
+    assert (started, store.moves) == ([], [])
 
 
 # ---- the fix as it reads while a rollback of it lives and ends ----

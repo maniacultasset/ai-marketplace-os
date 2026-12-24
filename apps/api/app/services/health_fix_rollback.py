@@ -18,9 +18,12 @@ so it never asks for the engine's `propose_fix`. In order:
    rollback ever moves the fix it names;
 4. the changes, from the stored versions (`fix_rollback.earlier_text`): already back, changed
    since, nothing there before, or locked -> refused, each with its own sentence;
-5. a health check of the text it starts from that still holds -> else 409 `STALE_VERSION` ("scan
-   again"): the re-score is compared with it. `find_scan` looks at the newest `MAX_SCANS`;
-6. the rows and the job of any fix (`health_fix_requests.start_fix`)."""
+5. an edit of another field that is not published yet, waiting or turned down -> 409
+   `INVALID_STATUS_TRANSITION` with `EditNotPublishedError`, for any listing: a rollback on top of
+   it would send that edit too, and one from the live text would drop it. A new scan never helps;
+6. a health check of the live text that still holds -> else 409 `STALE_VERSION` ("scan again"):
+   the re-score is compared with it. `find_scan` looks at the newest `MAX_SCANS`;
+7. the rows and the job of any fix (`health_fix_requests.start_fix`)."""
 
 from __future__ import annotations
 
@@ -42,6 +45,7 @@ from app.services.generation import ItemAccepted, take_slot
 from app.services.health_fix_requests import (
     METHOD,
     STALE_CHECK_S,
+    EditNotPublishedError,
     FixesUnavailableError,
     _base,
     _gate,
@@ -72,9 +76,10 @@ STILL_CHECKING: Final = (
 
 
 async def _starts_from(uow: TenantUnitOfWork, listing: Any) -> uuid.UUID:
-    """The version whose text a rollback replaces: what is live, or the current version while an
-    edit waits. A rejected fix's version stays the current one (`live_is_base`); after a rejected
-    rollback it holds the earlier text, which would read as already back."""
+    """The version whose text a rollback replaces: what is live. With an edit that is not published
+    it is that edit, so a field the seller changed there still reads as changed before the edit
+    itself refuses the rollback. A rejected fix's version stays the current one (`live_is_base`);
+    after a rejected rollback it holds the earlier text, which would read as already back."""
     live = await live_is_base(uow, listing)
     return listing.published_version_id if live else listing.current_version_id  # type: ignore[no-any-return]
 
@@ -174,6 +179,8 @@ async def request_rollback(
         raise unreadable()
     changes = await earlier_text(uow, listing, fix, canonical)
     await earlier_report(uow, fix)
+    if not await live_is_base(uow, listing):
+        raise EditNotPublishedError
     if scan_id is None:
         raise ConflictError(ErrorCode.STALE_VERSION, "fix_id")
     view, accepted = await start_fix(

@@ -262,8 +262,9 @@ async def listing_health_fixes_rollback(
     already had, is reported and does not stop it. 202 names the new fix (`rollback_of`); poll
     `GET /listing-health/fixes/{fix_id}`. 409 `INVALID_STATUS_TRANSITION` says why it cannot
     start (`details.loc`: `fix`, then `not_sent`, `still_checking`, `already_back`,
-    `text_changed`, `was_empty`, `locked` or `unreadable`); `STALE_VERSION`: scan the listing
-    again first. The fix it names never changes state."""
+    `text_changed`, `was_empty`, `locked` or `unreadable`; or `listing`, `unpublished_edit`: the
+    listing's newest version is not published yet, and a new scan does not help);
+    `STALE_VERSION`: scan the listing again first. The fix it names never changes state."""
     _gate(principal, "listing_health_fixes_rollback")
     try:
         out = await rollback.accept_rollback(principal, idempotency_key, request.url.path, fix_id)
@@ -278,7 +279,7 @@ async def listing_health_fixes_rollback(
         raise ApiError(503, exc.code, exc.message) from None
     except fixes.FixesUnavailableError as exc:
         raise ApiError(409, exc.code, exc.message) from None
-    except RollbackRefusedError as exc:
+    except (RollbackRefusedError, fixes.EditNotPublishedError) as exc:
         details = [{"loc": list(exc.loc), "msg": exc.message}]
         raise ApiError(409, exc.code, exc.message, details=details) from None
     return HealthFixAcceptedOut.model_validate(out)

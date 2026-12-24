@@ -30,6 +30,7 @@ from app.api.v1.routers import listing_health as router
 from app.api.v1.surface import OPS
 from app.core.errors import ConflictError, InputError, NotFoundError
 from app.services import health_fix_requests as fixes
+from app.services import health_fix_rollback as rollback
 from app.workers import fix_seam
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
@@ -338,6 +339,21 @@ def test_an_unpublished_edit_is_409_with_its_message(
     assert error["type"] == "INVALID_STATUS_TRANSITION"
     assert error["message"] == fixes.EDIT_NOT_PUBLISHED
     # the code has other causes: the details tell this one apart
+    [detail] = error["details"]
+    assert detail == {"loc": ["listing", "unpublished_edit"], "msg": fixes.EDIT_NOT_PUBLISHED}
+
+
+def test_a_rollback_over_an_unpublished_edit_answers_the_same_409(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(rollback, "accept_rollback", _raising(fixes.EditNotPublishedError()))
+    response = valid_request(OPS["listing_health_fixes_rollback"]).send(client)
+    assert response.status_code == 409, response.text
+    error = response.json()["error"]
+    assert (error["type"], error["message"]) == (
+        "INVALID_STATUS_TRANSITION",
+        fixes.EDIT_NOT_PUBLISHED,
+    )
     [detail] = error["details"]
     assert detail == {"loc": ["listing", "unpublished_edit"], "msg": fixes.EDIT_NOT_PUBLISHED}
 
