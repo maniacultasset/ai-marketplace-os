@@ -59,7 +59,7 @@ from __future__ import annotations
 
 import uuid
 from collections.abc import Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any, Final
 
@@ -192,17 +192,25 @@ async def _built(
         pack_version=packs.pack_version(category, datetime.now(UTC)),
     )
     truth = await load_seller_truth(uow, None if kuinn is None else kuinn.product_id)
+    if truth.varies_by is not None and await _main_item(uow, row) is None:
+        truth = replace(truth, varies_by=None)  # one variant's own row: its title names its value
     return with_seller_truth(health, truth), ref, category, index
 
 
-async def _family_of_row(uow: TenantUnitOfWork, row: Any) -> Mapping[str, object] | None:
-    """The product (`for_rules`, as a draft's check reads it) of a row that is a family's main
-    listing, found by the row's own seller SKU; None for every other row (module docstring)."""
+async def _main_item(uow: TenantUnitOfWork, row: Any) -> Any | None:
+    """The item of a row that is a family's main listing, found by the row's own seller SKU."""
     if row.listing_id is None:
         return None
     items = await uow.listing_items.for_listing(row.listing_id)
     own = next((i for i in items if i.seller_sku == row.seller_sku), None)
-    if own is None or own.item_role != PARENT_ROLE:
+    return own if own is not None and own.item_role == PARENT_ROLE else None
+
+
+async def _family_of_row(uow: TenantUnitOfWork, row: Any) -> Mapping[str, object] | None:
+    """The product (`for_rules`, as a draft's check reads it) of a row that is a family's main
+    listing; None for every other row (module docstring)."""
+    own = await _main_item(uow, row)
+    if own is None:
         return None
     facts = await uow.product_facts.resolve(own.product_id)
     return None if facts is None else for_rules(facts)

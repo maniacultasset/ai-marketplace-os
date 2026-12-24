@@ -290,6 +290,7 @@ def test_the_products_name_moves_the_digest_and_its_absence_does_not() -> None:
         (set(), "Printed Kurta Set"),
         ({"Printed Kurta Set"}, None),  # the marketplace's own title: the copy vouched for itself
         ({"  Printed Kurta Set "}, None),
+        ({"PRINTED  kurta set"}, None),  # another case and spacing state nothing new
         ({"Printed Kurta"}, "Printed Kurta Set"),  # the seller has changed it since
     ],
 )

@@ -21,6 +21,7 @@ from app.services.listing_health.inputs import (
     rules_view,
     snapshot_scan_inputs,
 )
+from app.services.listing_health.seller_truth import SellerTruth
 from app.services.listing_health.store import input_digest
 from app.services.rules_loader import LoadedRules
 from tests.rules_engine_builders import rule, ruleset, template
@@ -214,3 +215,26 @@ async def test_only_a_main_row_whose_answer_changes_gets_a_new_digest(
 
 async def _nothing(*_a: Any) -> None:
     return None
+
+
+@pytest.mark.parametrize(
+    ("sku", "sent"),
+    [("FAM", ["color", "size"]), ("FAM-M-BLUE", None), ("UNKNOWN", None)],
+)
+async def test_only_the_main_row_says_what_the_variants_differ_in(
+    real_rules: dict[str, Any],
+    monkeypatch: pytest.MonkeyPatch,
+    sku: str,
+    sent: list[str] | None,
+) -> None:
+    """A variant's own title names its colour, so a scan of its row is asked for it as before."""
+    truth = SellerTruth({"color": "Blue"}, varies_by=("color", "size"))
+
+    async def load(*_a: Any, **_k: Any) -> SellerTruth:
+        return truth
+
+    monkeypatch.setattr(inputs_module, "load_seller_truth", load)
+    world: Any = _World(_row(sku), _style(*HELD))
+    got = await snapshot_scan_inputs(world, SNAPSHOT)
+    assert got is not None
+    assert (got.listing.varies_by, got.listing.facts) == (sent, {"color": "Blue"})

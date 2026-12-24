@@ -134,6 +134,11 @@ def _name_text(name: str | None) -> str:
     return (name or "").strip()[:MAX_TITLE].strip()
 
 
+def _same_words(name: str) -> str:
+    """A name without its case and spacing: changing those alone says nothing new."""
+    return " ".join(name.split()).casefold()
+
+
 def varies_by_of(facts: ProductFacts | None) -> tuple[str, ...] | None:
     """What a style's variants differ in: the axes of its theme, and any with two values or more."""
     family = None if facts is None or facts.level != "style" else facts.family
@@ -212,7 +217,7 @@ async def load_seller_truth(
     if truth.product_name is None:
         return truth
     brought_in = await uow.listings.brought_in_titles(product_id)
-    if truth.product_name in {_name_text(title) for title in brought_in}:
+    if _same_words(truth.product_name) in {_same_words(_name_text(t)) for t in brought_in}:
         return replace(truth, product_name=None)
     return truth
 

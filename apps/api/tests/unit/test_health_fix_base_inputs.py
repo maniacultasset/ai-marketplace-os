@@ -551,8 +551,8 @@ async def test_a_fix_is_judged_with_the_products_name_as_its_base_was(
 ) -> None:
     """The seller's "Printed Kurta" excuses "Printed" in the copy. A re-score without the name would
     charge the word again and refuse a good fix, and one that does not know what the variants differ
-    in would ask the main title for the colour. An imported base had neither, so neither has its fix.
-    """
+    in would ask the main title for the colour. An imported base had no name, so its fix has none;
+    every score of a draft says what its variants differ in."""
     name = "Printed Kurta"
     identity = world.facts.identity.model_copy(update={"title": name})
     family = FamilySummary(theme="size", colours=["navy"], size_run=["m", "l"], cells=[])
@@ -574,7 +574,7 @@ async def test_a_fix_is_judged_with_the_products_name_as_its_base_was(
     await _rescored(world, monkeypatch)
     await _rescored(world, monkeypatch)
     await world.load()
-    assert sent == [(None, None) if base == "imported" else (name, ["size"])] * 2
+    assert sent == [(None if base == "imported" else name, ["size"])] * 2
 
 
 async def test_only_a_fixs_after_scan_may_match_without_the_truth(world: World) -> None:
