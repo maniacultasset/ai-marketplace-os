@@ -4339,6 +4339,12 @@ export interface components {
              * @description The first 100 allowed values; empty means any value.
              */
             allowed_values?: string[];
+            /**
+             * Held By Variants
+             * @description True when the product has variants that differ in this attribute (colour or size) and every variant on sale has its own value. Nothing is missing on the listing itself then, whatever `level` says: show that each variant has its own value, not that it is not set.
+             * @default false
+             */
+            held_by_variants: boolean;
             /** Key */
             key: string;
             /**
@@ -55107,6 +55113,7 @@ export interface operations {
                      * @example {
                      *       "attributes": [
                      *         {
+                     *           "held_by_variants": true,
                      *           "key": "color",
                      *           "level": "required",
                      *           "value_type": "text"

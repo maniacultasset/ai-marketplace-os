@@ -1,9 +1,9 @@
-"""What the seller told Kuinn, for the health engine: the verified facts, the brand voice and the
-brand name.
+"""What the seller told Kuinn, for the health engine: the verified facts, the brand voice, the
+brand name and the product's name.
 
 The engine's accuracy checks (T06, S07, A04, A05) compare the copy with the seller's own facts, and
 T06 also reads the brand voice. Both ride on `HealthListing` (`facts`, `brand_profile`). The brand
-name rides on its `brand`.
+name rides on its `brand`, the product's name on its `product_name`.
 
 - `facts`: the product's attribute values the seller gave or confirmed (`for_rules`: a value the AI
   read from a photo stays out until the seller confirms it), under the contract's `AttrKey`. A
@@ -18,6 +18,13 @@ name rides on its `brand`.
 - `brand_profile`: only `brand_voice`, cleaned as a generation cleans it.
 - `brand`: the name the product is listed under (`ProductFacts.identity.brand_name`), on a Kuinn
   draft only. A snapshot keeps the brand the marketplace shows.
+- `product_name`: the name the seller gave the product (`ProductFacts.identity.title`), so the copy
+  is not charged for a word the seller wrote ("Printed" on "Printed Cotton Kurta Set"). The title
+  of a listing brought in from the marketplace is stored there too (`health_adopt`), and the copy
+  would vouch for itself: it stays out until the seller changes it (`load_seller_truth`). It is no
+  fact: it stays out of `facts`, and the engine lets it back no claim.
+- `varies_by`: what a style's variants differ in, read as the engine reads the family when it keeps
+  those values out of the main title. The style's own colour stays in `facts` beside it.
 
 They are extra evidence, never a reason to fail: a value the contract would refuse (its key, its
 size, a secret-named key) is left out, and the scan runs as it did without it."""
@@ -27,7 +34,7 @@ from __future__ import annotations
 import json
 import uuid
 from collections.abc import Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import TYPE_CHECKING, Any, Final
 
 from mkos_schemas.base import find_seam_secret_key
@@ -40,7 +47,7 @@ from pydantic import ValidationError
 from app.core.logging import get_logger
 from app.core.resolved_facts import ProductFacts, ResolvedFact, for_rules
 from app.services.brand_voice import voice_for_prompt
-from app.services.listing_health.builder import KEY_RE, MAX_BRAND, json_value
+from app.services.listing_health.builder import KEY_RE, MAX_BRAND, MAX_TITLE, json_value
 
 if TYPE_CHECKING:
     from app.repositories.uow import TenantUnitOfWork
@@ -50,7 +57,9 @@ __all__ = [
     "SellerTruth",
     "brand_name_of",
     "load_seller_truth",
+    "product_name_of",
     "seller_truth_of",
+    "varies_by_of",
     "with_seller_truth",
 ]
 
@@ -67,6 +76,8 @@ class SellerTruth:
     facts: Mapping[str, Any] | None = None
     brand_profile: Mapping[str, Any] | None = None
     brand_name: str | None = None
+    product_name: str | None = None
+    varies_by: tuple[str, ...] | None = None
 
 
 NO_TRUTH: Final = SellerTruth()
@@ -113,6 +124,36 @@ def brand_name_of(facts: ProductFacts | None) -> str | None:
     return None if not text or find_seam_secret_key({"brand": text}) else text
 
 
+def product_name_of(facts: ProductFacts | None) -> str | None:
+    """The seller's own name for the product, as the contract takes it."""
+    text = _name_text(None if facts is None else facts.identity.title)
+    return None if not text or find_seam_secret_key({"product_name": text}) else text
+
+
+def _name_text(name: str | None) -> str:
+    return (name or "").strip()[:MAX_TITLE].strip()
+
+
+def _same_words(name: str) -> str:
+    """A name without its case and spacing: changing those alone says nothing new."""
+    return " ".join(name.split()).casefold()
+
+
+def varies_by_of(facts: ProductFacts | None) -> tuple[str, ...] | None:
+    """What a style's variants differ in: the axes of its theme, and any with two values or more."""
+    family = None if facts is None or facts.level != "style" else facts.family
+    if family is None:
+        return None
+    lists = {"color": family.colours, "size": family.size_run}
+    theme = family.theme or ""
+    axes = tuple(
+        axis
+        for axis, values in lists.items()
+        if len(set(values)) >= 2 or (values and axis in theme)
+    )
+    return axes or None
+
+
 def _facts(facts: ProductFacts | None) -> dict[str, Any] | None:
     if facts is None:
         return None
@@ -147,14 +188,18 @@ def _facts(facts: ProductFacts | None) -> dict[str, Any] | None:
 
 
 def seller_truth_of(facts: ProductFacts | None, raw_voice: Any) -> SellerTruth:
-    """Pure: the product's resolved facts, the stored brand voice and the brand name as the engine
-    reads them."""
+    """Pure: the product's resolved facts, the stored brand voice, the brand name and the product's
+    name as the engine reads them."""
     voice = voice_for_prompt(raw_voice)
     if voice and find_seam_secret_key(voice):
         log.warning("health_scan.brand_voice_left_out")
         voice = None
     return SellerTruth(
-        _facts(facts), {"brand_voice": voice} if voice else None, brand_name_of(facts)
+        _facts(facts),
+        {"brand_voice": voice} if voice else None,
+        brand_name_of(facts),
+        product_name_of(facts),
+        varies_by_of(facts),
     )
 
 
@@ -168,7 +213,13 @@ async def load_seller_truth(
     brand = await uow.brand_profile.for_prompt()
     if facts is None:
         facts = await uow.product_facts.resolve(product_id)
-    return seller_truth_of(facts, brand.get("brand_voice"))
+    truth = seller_truth_of(facts, brand.get("brand_voice"))
+    if truth.product_name is None:
+        return truth
+    brought_in = await uow.listings.brought_in_titles(product_id)
+    if _same_words(truth.product_name) in {_same_words(_name_text(t)) for t in brought_in}:
+        return replace(truth, product_name=None)
+    return truth
 
 
 def with_seller_truth(listing: HealthListing, truth: SellerTruth) -> HealthListing:
@@ -177,7 +228,8 @@ def with_seller_truth(listing: HealthListing, truth: SellerTruth) -> HealthListi
     brand = truth.brand_name
     if brand is not None and listing.source != "kuinn_draft":
         brand = None
-    if truth.facts is None and truth.brand_profile is None and brand is None:
+    sent = (truth.facts, truth.brand_profile, brand, truth.product_name, truth.varies_by)
+    if all(part is None for part in sent):
         return listing
     try:
         return HealthListing.model_validate(
@@ -186,6 +238,8 @@ def with_seller_truth(listing: HealthListing, truth: SellerTruth) -> HealthListi
                 "facts": None if truth.facts is None else dict(truth.facts),
                 "brand_profile": None if truth.brand_profile is None else dict(truth.brand_profile),
                 "brand": brand or listing.brand,
+                "product_name": truth.product_name,
+                "varies_by": None if truth.varies_by is None else list(truth.varies_by),
             }
         )
     except ValidationError as error:

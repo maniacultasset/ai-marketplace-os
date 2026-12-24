@@ -185,6 +185,7 @@ from app.services.listing_health.seller_truth import (
     NO_TRUTH,
     SellerTruth,
     brand_name_of,
+    varies_by_of,
     with_seller_truth,
 )
 from app.services.listing_health.store import ScanTarget, input_digest, store_report
@@ -399,7 +400,9 @@ async def _load(ctx: JobContext, payload: HealthFixPayload) -> _Loaded:
             truth = await _scan_truth(ctx, uow, scan, engine)
             # the product's brand name, whatever the base was: the after-scan is a draft's, and the
             # next fix builds it again as a draft scan does (`base_scan.base_truth`)
-            truth = replace(truth, brand_name=brand_name_of(family[0]))
+            truth = replace(
+                truth, brand_name=brand_name_of(family[0]), varies_by=varies_by_of(family[0])
+            )
         return _Loaded(
             listing=listing,
             base_version_id=payload.base_version_id,

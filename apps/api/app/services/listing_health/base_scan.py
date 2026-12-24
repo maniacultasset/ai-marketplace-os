@@ -39,14 +39,16 @@ class StaleScanError(Exception):
 async def base_truth(
     uow: TenantUnitOfWork, scan: Any, engine: str | None, *, request_id: str, tenant_id: uuid.UUID
 ) -> SellerTruth:
-    """The seller facts and brand voice the scan was judged on, proved by its input digest; raises
-    `StaleScanError` when the scan was scored by another engine (or either version is unknown) or
-    its request can no longer be built the same, and `RuleLoadError` when the rules do not load.
+    """The seller facts, brand voice and product name the scan was judged on, proved by its input
+    digest; raises `StaleScanError` when the scan was scored by another engine (or
+    either version is unknown) or its request can no longer be built the same, and `RuleLoadError`
+    when the rules do not load.
 
     A fix's own after-scan (`fix_verify`) of a fix on an imported listing's scan carries no
     truth, as its base had none, while its draft now reads its product's. So a `fix_verify` scan
     of a draft may also match without the truth, and the next fix is then judged without it too. The
-    brand name is no part of this: every draft scan and re-score sends the product's."""
+    brand name and what the variants differ in are no part of this: every draft scan and re-score
+    sends the product's."""
     if engine is None or scan.engine_version != engine:
         raise StaleScanError("engine_version")
     if scan.input_digest is None:
@@ -62,9 +64,15 @@ async def base_truth(
         raise StaleScanError("unreadable") from None
     stored = bytes(scan.input_digest)
     if input_digest(request) == stored:
-        return SellerTruth(request.listing.facts, request.listing.brand_profile)
+        listing = request.listing
+        return SellerTruth(
+            listing.facts,
+            listing.brand_profile,
+            product_name=listing.product_name,
+        )
     if scan.reason == "fix_verify" and scan.snapshot_id is None:
-        bare = request.listing.model_copy(update={"facts": None, "brand_profile": None})
+        none = dict.fromkeys(("facts", "brand_profile", "product_name"))
+        bare = request.listing.model_copy(update=none)
         if input_digest(request.model_copy(update={"listing": bare})) == stored:
             return NO_TRUTH
     raise StaleScanError("input_digest")

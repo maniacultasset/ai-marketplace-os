@@ -213,3 +213,33 @@ def test_seeded_amazon_kurta_rules_summarise() -> None:
         }
     )
     assert out.fields[0].path == "content.title"
+
+
+def _style(*cells: tuple[str | None, str | None], theme: str = "size_color") -> dict[str, object]:
+    made = [{"colour_key": c, "size_key": s, "variant_product_id": "v"} for c, s in cells]
+    return {"level": "style", "family": {"theme": theme, "cells": made}}
+
+
+def test_an_attribute_says_when_each_variant_holds_it() -> None:
+    """The Review screen read "Color, Required, Not set" on a listing whose variants each have a
+    colour. The level stays as it is; the row says where the value is."""
+    rules = ruleset(rule({"type": "required_attribute", "attribute": "color"}))
+    tpl = template(required_attributes=["color", "fabric_type"], optional_attributes=["size"])
+
+    def held(product: dict[str, object] | None) -> dict[str, tuple[str, bool]]:
+        rows = summarise(rules, tpl, product)[1]
+        return {r.key: (r.level, r.held_by_variants) for r in rows}
+
+    every = held(_style(("blue", "M"), ("green", "M")))
+    assert every["color"] == ("required", True)
+    assert every["size"] == ("optional", True)
+    assert every["fabric_type"] == ("required", False)
+    lacking: tuple[dict[str, object] | None, ...] = (
+        None,
+        {"level": "variant", "colour_key": "blue", "family": None},
+        _style(),
+        _style(("blue", "M"), (None, "M")),
+        _style(("blue", "M"), theme="size"),
+    )
+    for product in lacking:
+        assert held(product)["color"] == ("required", False), product

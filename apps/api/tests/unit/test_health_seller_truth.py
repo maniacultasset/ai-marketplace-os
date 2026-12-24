@@ -15,7 +15,9 @@ from app.services.listing_health.seller_truth import (
     SellerTruth,
     brand_name_of,
     load_seller_truth,
+    product_name_of,
     seller_truth_of,
+    varies_by_of,
     with_seller_truth,
 )
 from app.services.listing_health.store import input_digest
@@ -36,7 +38,10 @@ def _listing(**over: Any) -> HealthListing:
 
 def _request(listing: HealthListing) -> EvaluateRequest:
     data = json.loads(json.dumps(BASE))
-    data["listing"] = {**data["listing"], **listing.model_dump(mode="json", include={"facts"})}
+    data["listing"] = {
+        **data["listing"],
+        **listing.model_dump(mode="json", include={"facts", "product_name", "varies_by"}),
+    }
     return EvaluateRequest.model_validate(data)
 
 
@@ -203,7 +208,7 @@ def test_a_styles_own_colour_is_never_replaced_by_the_colours_it_is_sold_in(own:
 
 @pytest.mark.parametrize("facts", [_facts(), _style("size", []), _facts("style")])
 def test_a_product_with_no_variant_sends_no_colour_or_size(facts: ProductFacts) -> None:
-    assert seller_truth_of(facts, None) == NO_TRUTH
+    assert seller_truth_of(facts, None).facts is None
 
 
 def test_a_variants_size_moves_the_digest() -> None:
@@ -239,3 +244,109 @@ def test_a_brand_the_contract_would_refuse_is_cut_or_left_out(
     name: str | None, sent: str | None
 ) -> None:
     assert brand_name_of(_branded(name)) == sent
+
+
+# ---- the product's name ----
+
+
+def _named(title: str | None) -> ProductFacts:
+    facts = _facts()
+    identity = facts.identity.model_copy(update={"title": title})
+    return facts.model_copy(update={"identity": identity})
+
+
+@pytest.mark.parametrize("source", ["kuinn_draft", "live_snapshot"])
+def test_the_sellers_name_for_the_product_is_sent_beside_the_facts(source: str) -> None:
+    truth = seller_truth_of(_named(" Printed Cotton Kurta Set "), None)
+    listing = HealthListing(source=source, marketplace="amazon", title="Blue Kurta Set")
+    sent = with_seller_truth(listing, truth)
+    assert sent.product_name == "Printed Cotton Kurta Set"
+    assert sent.title == "Blue Kurta Set"
+    assert "Printed Cotton Kurta Set" not in (sent.facts or {}).values()  # a name, not a fact
+
+
+@pytest.mark.parametrize(
+    ("title", "sent"),
+    [(None, None), ("  ", None), ("x" * 600, "x" * 500), ('{"password": "x"}', None)],
+)
+def test_a_name_the_contract_would_refuse_is_cut_or_left_out(
+    title: str | None, sent: str | None
+) -> None:
+    assert product_name_of(_named(title)) == sent
+
+
+def test_the_products_name_moves_the_digest_and_its_absence_does_not() -> None:
+    assert input_digest(_request(_listing(product_name=None))).hex() == PINNED["golden"]
+    named = input_digest(_request(_listing(product_name="Printed Cotton Kurta Set")))
+    assert named.hex() != PINNED["golden"]
+
+
+# ---- a listing brought in from the marketplace, and what the variants differ in ----
+
+
+@pytest.mark.parametrize(
+    ("brought_in", "sent"),
+    [
+        (set(), "Printed Kurta Set"),
+        ({"Printed Kurta Set"}, None),  # the marketplace's own title: the copy vouched for itself
+        ({"  Printed Kurta Set "}, None),
+        ({"PRINTED  kurta set"}, None),  # another case and spacing state nothing new
+        ({"Printed Kurta"}, "Printed Kurta Set"),  # the seller has changed it since
+    ],
+)
+async def test_a_title_brought_in_from_the_marketplace_is_not_the_sellers_name(
+    brought_in: set[str], sent: str | None
+) -> None:
+    asked: list[uuid.UUID] = []
+
+    async def titles(product_id: uuid.UUID) -> set[str]:
+        asked.append(product_id)
+        return brought_in
+
+    async def for_prompt() -> dict[str, Any]:
+        return {}
+
+    uow: Any = SimpleNamespace(
+        listings=SimpleNamespace(brought_in_titles=titles),
+        brand_profile=SimpleNamespace(for_prompt=for_prompt),
+    )
+    product = uuid.uuid4()
+    truth = await load_seller_truth(uow, product, facts=_named("Printed Kurta Set"))
+    assert truth.product_name == sent and asked == [product]
+
+
+def _sold_in(theme: str | None, colours: list[str], sizes: list[str]) -> ProductFacts:
+    family = FamilySummary(theme=theme, colours=colours, size_run=sizes, cells=[])
+    return _facts("style").model_copy(update={"family": family})
+
+
+@pytest.mark.parametrize(
+    ("theme", "colours", "sizes", "axes"),
+    [
+        ("size_color", ["navy"], ["m", "l"], {"color", "size"}),  # one colour, and still the axis
+        ("size", ["navy"], ["m"], {"size"}),
+        ("color", ["navy"], ["m"], {"color"}),
+        (None, ["navy", "red"], ["m"], {"color"}),
+        (None, ["navy"], ["m"], set()),
+        ("size", ["navy", "red"], [], {"color"}),
+        ("size_color", [], [], set()),
+    ],
+)
+def test_a_style_says_what_its_variants_differ_in(
+    theme: str | None, colours: list[str], sizes: list[str], axes: set[str]
+) -> None:
+    """The engine takes the same axes out of a main title (its `test_family_fix` holds this table)."""
+    facts = _sold_in(theme, colours, sizes)
+    assert set(varies_by_of(facts) or ()) == axes
+    sent = with_seller_truth(_listing(), seller_truth_of(facts, None))
+    assert set(sent.varies_by or ()) == axes and sent.varies_by != []
+
+
+def test_one_product_and_one_variant_differ_in_nothing() -> None:
+    assert varies_by_of(None) is None and varies_by_of(_facts()) is None
+    assert varies_by_of(_variant()) is None
+
+
+def test_what_the_variants_differ_in_moves_the_digest() -> None:
+    assert input_digest(_request(_listing(varies_by=None))).hex() == PINNED["golden"]
+    assert input_digest(_request(_listing(varies_by=["size"]))).hex() != PINNED["golden"]

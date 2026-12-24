@@ -45,6 +45,7 @@ DEFS = CurrentDefinitions(
 class _Row:
     id: uuid.UUID = SNAPSHOT
     listing_id: uuid.UUID | None = LISTING
+    seller_sku: str = "SKU-1"
     marketplace: str = "amazon"
     product_type: str | None = "KURTA"
     content: Any = field(
@@ -103,8 +104,14 @@ class _Uow:
                 counter.hit("defs")
                 return defs
 
+        class Items:
+            async def for_listing(self, listing_id: uuid.UUID) -> list[Any]:
+                counter.hit("items")
+                return []
+
         self.listing_snapshots = Snapshots()
         self.listings = Listings()
+        self.listing_items = Items()
         self.templates = Templates()
         self.evaluation_defs = Defs()
 
@@ -181,7 +188,13 @@ async def test_live_snapshot_inputs(patched: dict[str, Any]) -> None:
     found = _found(got)
     assert found["C01"].status == "pass" and found["C02"].status == "fail"
     assert found["C05"].status == "pass" and found["C04"].result == "no_data"
-    assert uow.counter.calls == {"snapshot": 1, "listing": 1, "template": 1, "defs": 1}
+    assert uow.counter.calls == {
+        "snapshot": 1,
+        "listing": 1,
+        "template": 1,
+        "defs": 1,
+        "items": 1,
+    }
     assert patched["calls"] == 1
 
 

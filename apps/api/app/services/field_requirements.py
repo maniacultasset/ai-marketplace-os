@@ -19,14 +19,17 @@ apply to every text field):
 Per attribute: the template level (`requirement_levels`, raised to `required` by a
 `required_attribute` rule and to `conditional` by a `conditional_required` one), the value type,
 the allowed values (the template spec's, else its value map's keys, narrowed by an inline
-`allowed_values` rule), and a length limit. Image rules are left out (the photo checklist shows
-them), as are the fact rules the engine does not run on text.
+`allowed_values` rule), a length limit, and `held_by_variants`: the listing is a product with
+variants that differ in this key and every variant on sale holds its own value (the Rules Engine's
+own answer), so nothing is missing on the listing itself. The level stays what the marketplace asks
+for. Image rules are left out (the photo checklist shows them), as are the fact rules the engine
+does not run on text.
 """
 
 from __future__ import annotations
 
 import uuid
-from collections.abc import Iterable
+from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, field
 from typing import Final
 
@@ -49,8 +52,9 @@ from mkos_schemas.rules import (
 
 from app.core.errors import NotFoundError
 from app.core.rbac import Principal
+from app.core.resolved_facts import for_rules
 from app.repositories.uow import tenant_uow
-from app.services.rules_engine import requirement_levels
+from app.services.rules_engine import held_by_variants, requirement_levels
 from app.services.rules_engine.text import distinct_spellings
 from app.services.rules_loader import load_rules
 
@@ -111,6 +115,7 @@ class AttributeRequirement:
     allowed_count: int = 0
     max_length: int | None = None  # characters
     unit: str | None = None  # a measurement's unit (cm, g), from the template spec
+    held_by_variants: bool = False  # each variant holds its own value (module docstring)
 
 
 @dataclass(frozen=True, slots=True)
@@ -176,7 +181,7 @@ def _text_rule(req: FieldRequirement, rule: Rule, banned: dict[str, list[str]]) 
 
 
 def _attribute_rows(
-    ruleset: RuleSet, template: CategoryTemplate | None
+    ruleset: RuleSet, template: CategoryTemplate | None, product: Mapping[str, object] | None
 ) -> list[AttributeRequirement]:
     levels: dict[str, str] = dict(requirement_levels(template)) if template else {}
     inline: dict[str, list[str]] = {}
@@ -219,6 +224,7 @@ def _attribute_rows(
             allowed_count=len(values),
             max_length=spec.max_length if spec else None,
             unit=spec.unit if spec else None,
+            held_by_variants=held_by_variants(product, key),
         )
         if key in caps:
             row.max_length = _tighter(row.max_length, caps[key], lower=True)
@@ -228,9 +234,12 @@ def _attribute_rows(
 
 
 def summarise(
-    ruleset: RuleSet, template: CategoryTemplate | None
+    ruleset: RuleSet,
+    template: CategoryTemplate | None,
+    product: Mapping[str, object] | None = None,
 ) -> tuple[list[FieldRequirement], list[AttributeRequirement]]:
-    """The per-field summary (pure: the module docstring has the rules)."""
+    """The per-field summary (pure: the module docstring has the rules). `product`: the listing's
+    product as the Rules Engine reads it (`for_rules`), or None."""
     by_path: dict[str, FieldRequirement] = {}
     banned: dict[str, list[str]] = {}
     for rule in sorted(ruleset.rules, key=lambda r: str(r.id)):
@@ -242,7 +251,7 @@ def summarise(
         by_path[path].banned_terms = words[:MAX_TERMS]
         by_path[path].banned_count = len(words)
     fields = [by_path[p] for p in TEXT_FIELDS if p in by_path]
-    return fields, _attribute_rows(ruleset, template)
+    return fields, _attribute_rows(ruleset, template, product)
 
 
 async def listing_requirements(principal: Principal, listing_id: uuid.UUID) -> ListingRequirements:
@@ -256,7 +265,9 @@ async def listing_requirements(principal: Principal, listing_id: uuid.UUID) -> L
             marketplace=listing.marketplace,
             category=listing.category,
         )
-    fields, attributes = summarise(loaded.ruleset, loaded.template)
+        facts = await uow.product_facts.resolve(listing.product_id)
+    product = None if facts is None else for_rules(facts)
+    fields, attributes = summarise(loaded.ruleset, loaded.template, product)
     return ListingRequirements(
         listing_id=listing.id,
         marketplace=listing.marketplace,

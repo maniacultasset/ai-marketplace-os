@@ -115,3 +115,26 @@ async def test_requirements_not_found_404(api: httpx.AsyncClient, gen_world: Gen
     response = await _get(api, gen_world, uuid.uuid4())
     assert response.status_code == 404
     assert response.json()["error"]["type"] == "NOT_FOUND"
+
+
+async def test_requirements_say_when_each_variant_holds_the_value(
+    api: httpx.AsyncClient, gen_world: GenWorld
+) -> None:
+    """A family of two colours and two sizes: the colour stays `required` and the row says each
+    variant holds it. A single product's row says it does not."""
+    family = await generated(gen_world, OPERATOR, sku="KURTA-FAM-01")
+    single = await generated(gen_world, OPERATOR)
+
+    async def held(listing_id: uuid.UUID) -> dict[str, tuple[str, bool]]:
+        response = await _get(api, gen_world, listing_id)
+        assert response.status_code == 200, response.text
+        return {
+            a["key"]: (a["level"], a["held_by_variants"]) for a in response.json()["attributes"]
+        }
+
+    of_family = await held(family.listing_id)
+    assert of_family["color"] == ("required", True)
+    assert {key for key, (_, on_variants) in of_family.items() if on_variants} == {"color", "size"}
+    of_single = await held(single.listing_id)
+    assert of_single["color"] == ("required", False)
+    assert not any(on_variants for _, on_variants in of_single.values())

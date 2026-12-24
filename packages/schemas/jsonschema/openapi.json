@@ -1482,6 +1482,12 @@
             "title": "Allowed Values",
             "type": "array"
           },
+          "held_by_variants": {
+            "default": false,
+            "description": "True when the product has variants that differ in this attribute (colour or size) and every variant on sale has its own value. Nothing is missing on the listing itself then, whatever `level` says: show that each variant has its own value, not that it is not set.",
+            "title": "Held By Variants",
+            "type": "boolean"
+          },
           "key": {
             "pattern": "^[a-z0-9_]{1,64}$",
             "title": "Key",
@@ -67141,6 +67147,7 @@
                 "example": {
                   "attributes": [
                     {
+                      "held_by_variants": true,
                       "key": "color",
                       "level": "required",
                       "value_type": "text"

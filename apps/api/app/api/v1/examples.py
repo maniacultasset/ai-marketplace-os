@@ -1578,7 +1578,12 @@ SUCCESS_EXAMPLES: Final[Mapping[str, Any]] = MappingProxyType(
                 },
             ],
             "attributes": [
-                {"key": "color", "level": "required", "value_type": "text"},
+                {
+                    "key": "color",
+                    "level": "required",
+                    "value_type": "text",
+                    "held_by_variants": True,
+                },
                 {
                     "key": "fabric_type",
                     "level": "required",
