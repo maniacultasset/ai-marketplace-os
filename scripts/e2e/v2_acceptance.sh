@@ -536,7 +536,7 @@ check "total is not brand + scans" 'D(b["total"]["used_usd"]) == D(b["brand"]["u
 ok
 
 leg categories
-run_flow categories '(no registry row is gated|no gated registry row yet|ENFORCE_SUPPORT_LEVEL|no released pack|request_off_501 \(category requests are on for acme\)|gated_recategorize_422_when_off \(NEW_CATEGORIES_ENABLED is on for acme\))' \
+run_flow categories '(no registry row is gated|no gated registry row yet|ENFORCE_SUPPORT_LEVEL|pack_version_recorded|request_off_501 \(category requests are on for acme\)|gated_recategorize_422_when_off \(NEW_CATEGORIES_ENABLED is on for acme\))' \
   "e2e: categories OK" scripts/e2e/categories.sh "FLAG_OFF_URL=$off"
 ok
 
