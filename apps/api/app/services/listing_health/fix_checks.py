@@ -25,6 +25,9 @@ the round and the rest are `not_run` (`FixValidation`'s own rules):
 A round that fails is retried until `MAX_FIX_ROUNDS` (the first try and at most 2 retry rounds,
 DOC 2.13 "at most 2 rounds"); then the fix is dropped and the seller reads `UNSAFE` and the
 first reasons (`failure_reasons`).
+
+`rollback_checks` is steps 3 and 4 of a rollback (a fix that puts back the text an earlier fix
+replaced); the first two steps are the same as for any fix. The checks above never read it.
 """
 
 from __future__ import annotations
@@ -53,12 +56,15 @@ __all__ = [
     "REGRESSION_DROP_POINTS",
     "REGRESSION_SEVERITIES",
     "UNSAFE",
+    "UNSAFE_ROLLBACK",
     "deterministic_check",
+    "draft_unscorable",
     "failed",
     "failure_reasons",
     "passed",
     "regression_check",
     "rescore_check",
+    "rollback_checks",
     "unavailable_rescore",
     "validation_of",
 ]
@@ -74,6 +80,7 @@ JUDGE_NOISE_POINTS: Final = 20
 # DOC 2.13 step 4: a new issue of these severities is a regression
 REGRESSION_SEVERITIES: Final = frozenset({"medium", "high", "critical"})
 UNSAFE: Final = "Kuinn couldn't fix this safely"
+UNSAFE_ROLLBACK: Final = "Kuinn couldn't put the earlier text back safely"
 MAX_REASONS: Final = 20
 REASON_MAX: Final = 300
 # a check's declared inputs (`CheckDef.required_inputs`) that are listing copy, by their path. A
@@ -303,3 +310,103 @@ def regression_check(
         if not any(path_covers(t, path) for t in targets):
             reasons.append(f"{path}: a field the fix had to keep changed.")
     return failed("regression", reasons) if reasons else passed("regression")
+
+
+def _quality_drop(current: HealthReport, after: HealthReport) -> list[str]:
+    old, new = current.content_quality.score, after.content_quality.score
+    if old is None or new is None or new >= old:
+        return []
+    return [f"The health score goes down from {old} to {new}."]
+
+
+def draft_unscorable(drafted: HealthReport | None, code: Collection[str]) -> frozenset[str]:
+    """The code checks a draft of this listing cannot be scored on. `drafted`: the report of the
+    version the undone fix wrote, a draft of the same listing; `code`: the checks code alone scores.
+
+    Such a check reads something only the marketplace's copy carries: A06 reads the product type,
+    which no draft names, and A04 may have only the marketplace's attributes to read. Code gives
+    the same answer for the same input, so `no_data` there says "not on a draft". A model check
+    is never one of them: it reads the copy, and its `no_data` can be a call that failed. Without
+    the report, none."""
+    if drafted is None:
+        return frozenset()
+    results = rf.check_results(drafted)
+    return frozenset(c for c in code if c in results and rf.result_kind(results[c]) == "no_data")
+
+
+def rollback_checks(
+    earlier: HealthReport,
+    current: HealthReport,
+    after: HealthReport,
+    paths: Sequence[str],
+    targets: Sequence[str],
+    judges: Mapping[str, Collection[str]] | None = None,
+    restored: Sequence[str] = (),
+    unscorable: Collection[str] = (),
+) -> list[FixCheck]:
+    """Steps 3 and 4 of a rollback. `earlier`: the report of the version the undone fix started
+    from; `current`: the report of the text the rollback replaces; `after`: the re-score.
+
+    - **rescore**: no issue is targeted, so it passes when every check the `earlier` or `current`
+      report scored was scored again, or no longer applies (a draft has no live status), or is one
+      no draft of this listing can be scored on (`unscorable`, from `draft_unscorable`: the two
+      reports are often of the live listing, the re-score is always of a draft).
+    - **regression**: `after` against `current`. The seller chose the earlier text, so a lower
+      score, and an issue or a hard gate that text already had, pass and are kept as the check's
+      reasons. A Medium-or-worse issue or a hard gate the earlier text did not have still fails
+      it, and so does a changed field outside the rollback's targets.
+
+    The earlier text "had" an issue when a Medium-or-worse issue of it named every check behind
+    this one: an issue's key also holds how badly its check failed, so the key alone would call
+    the same problem new."""
+    was_scores, new_scores = _scores(current), _scores(after)
+    results = rf.check_results(after)
+    # a check only the earlier report knows was retired since: nothing can measure it now
+    known = set(results) | set(rf.check_results(current))
+    unmeasured = [
+        c
+        for c in sorted(set(was_scores) | (set(_scores(earlier)) & known))
+        if c not in new_scores
+        and (c not in results or rf.result_kind(results[c]) != "not_applicable")
+        and not (c in unscorable and c in results)
+    ]
+    if unmeasured:
+        text = f"{', '.join(unmeasured)} could not be measured on the earlier text."
+        return [failed("rescore", [text])]
+    noise = _judge_noise(current, after, [*paths, *restored], judges) if judges else frozenset()
+    notes = _quality_drop(current, after)
+    reasons: list[str] = []
+    for check_id in sorted((set(was_scores) & set(new_scores)) - noise):
+        drop = was_scores[check_id] - new_scores[check_id]
+        if drop > REGRESSION_DROP_POINTS:
+            notes.append(f"{check_id} dropped by {drop} points.")
+    had = {
+        c
+        for i in rf.issues(earlier)
+        if rf.severity(i) in REGRESSION_SEVERITIES
+        for c in rf.check_ids(i)
+    }
+    now = _issues(current)
+    for key, issue in _issues(after).items():
+        severity, ids = rf.severity(issue), rf.check_ids(issue)
+        if severity not in REGRESSION_SEVERITIES or (ids and noise.issuperset(ids)):
+            continue
+        was = now.get(key)
+        if was is not None and _SEVERITY_RANK[severity] <= _SEVERITY_RANK[rf.severity(was)]:
+            continue
+        if ids and had.issuperset(ids):
+            notes.append(f"{key}: the earlier text had this {severity} issue.")
+        elif was is None:
+            reasons.append(f"{key}: a new {severity} issue.")
+        else:
+            reasons.append(f"{key}: an issue the fix did not target got worse ({severity}).")
+    for gate in sorted(set(rf.hard_gates(after)) - set(rf.hard_gates(current))):
+        if gate in rf.hard_gates(earlier):
+            notes.append(f"{gate}: the earlier text failed this hard gate.")
+        else:
+            reasons.append(f"{gate}: a new hard gate.")
+    for path in paths:
+        if not any(path_covers(t, path) for t in targets):
+            reasons.append(f"{path}: a field the fix had to keep changed.")
+    regression = failed("regression", reasons) if reasons else passed("regression", notes)
+    return [passed("rescore"), regression]

@@ -2603,6 +2603,9 @@ is closed at the next sync or fix request with no live match and no warning: the
 row exists). A dedicated `superseded` end state would need a migration. Reads: `GET
 /listing-health/fixes/{id}` and `GET /listing-health/fixes?listing_id=&state=` (keyset
 `(proposed_at, id)` newest first; a page's versions, scan scores and warning keys are one query each).
+A rollback (DOC 2.13) is a new row like any fix and never moves the row it takes back. Since
+`published` counts as open in `uq_optimization_versions_open`, a fix can be rolled back only once it
+left `published`; a rollback beside a `published` fix would need a migration of that index.
 
 **Purges (0042/10, 0042/11).** `purge_tenant_order()` deletes `health_check_results`,
 `health_issues`, `optimization_versions`, `health_scans`, `listing_snapshots` ahead of
@@ -2708,7 +2711,8 @@ One row per thing that happened to a fix, ordered by `seq` (identity): `kind` `s
 the log triggers `optimization_versions_log_insert` / `_state` for every new fix and state move,
 as the writer, with `app.user_id` and `app.job_id`), `request` (`prior_status`,
 `prior_status_reason`, `prior_approved_version_id`: the listing as it was before the fix job took
-it, recorded only; `issue_keys`, `target_fields`, `job_run_id`), `validation` (`round` >= 1 with no
+it, recorded only; `issue_keys`, `target_fields`, `job_run_id`; a rollback's has no `issue_keys`,
+`reason_code` `rollback` and, as `version_id`, the version of the fix it takes back), `validation` (`round` >= 1 with no
 upper bound, `validation` = one `FixValidation`, `passed` = its verdict, `changes`, `report`,
 `version_id`, `cost_usd`), `seller_edit` (`version_id`, `changed_paths`), `feedback`
 (`reason_code`, open vocabulary, `note`; a reviewer's reject, or Kuinn's own stop:

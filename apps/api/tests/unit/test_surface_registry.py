@@ -207,6 +207,8 @@ FROZEN: tuple[tuple[str, str, str], ...] = (
     ),
     # v2-5 W2-C (157 + 1): bulk "fix selected"
     ("listing_health_fixes_create", "POST", "/listing-health/fixes"),
+    # DOC 2.13: put back the text a sent fix replaced
+    ("listing_health_fixes_rollback", "POST", "/listing-health/fixes/{fix_id}/rollback"),
     # v2-4 PR-3 (153 + 4): continuous monitoring, 3.x MINOR new paths
     ("monitoring_alerts_list", "GET", "/monitoring/alerts"),
     ("monitoring_alerts_get", "GET", "/monitoring/alerts/{alert_id}"),
@@ -400,6 +402,7 @@ D9_IDEMPOTENT = {
     "listing_health_scans_fix",  # v2-0 (v2-5 builds it)
     "listing_health_snapshots_adopt",  # v2-0 (v2-5 builds it)
     "listing_health_fixes_create",  # v2-5 W2-C
+    "listing_health_fixes_rollback",  # DOC 2.13
     "imports_draft",  # v2-2
     "listings_generate_batch",  # v2-2
     "keywords_listing_apply",  # v2-6
@@ -610,7 +613,7 @@ def test_operation_count() -> None:
     # W3 SPEND-06 adds the brand's AI spend view; W3C-38 the category request
     # W3CA-29 adds the competitor read and refresh; W4-P1 the 3 profit stubs
     # v2-2 (bulk report from any device) adds the brand's imports
-    assert len(OPS) == 170
+    assert len(OPS) == 171
 
 
 def test_error_codes_per_d2() -> None:
@@ -716,6 +719,16 @@ def test_error_codes_per_d2() -> None:
         ),
         # v2-5 W2-C: bulk is off whenever the single fix is (no propose_fix installed)
         "listing_health_fixes_create": (E.IDEMPOTENCY_KEY_REUSED, E.NOT_IMPLEMENTED),
+        # DOC 2.13: as a fix, from a sent fix of a Kuinn listing
+        "listing_health_fixes_rollback": (
+            E.IDEMPOTENCY_KEY_REUSED,
+            E.STALE_VERSION,
+            E.LISTING_BUSY,
+            E.LISTING_PAUSED,
+            E.LISTING_ARCHIVED,
+            E.INVALID_STATUS_TRANSITION,
+            E.NOT_IMPLEMENTED,
+        ),
         # v2-1 Week 2: an account that must reconnect
         "listing_health_catalog_imports_create": (E.IDEMPOTENCY_KEY_REUSED, E.AUTH_EXPIRED),
         # W3CA-29: no active Amazon account
@@ -746,6 +759,7 @@ def test_error_codes_per_d2() -> None:
         "listing_health_scans_create",  # v2-0: a paid judge call per scan (v2-3)
         "listing_health_scans_fix",  # v2-0: a paid propose_fix call (v2-5)
         "listing_health_fixes_create",  # v2-5 W2-C: a paid propose_fix call per item
+        "listing_health_fixes_rollback",  # DOC 2.13: a paid re-score
         "imports_draft",  # v2-2: a bulk draft sends paid generations
         "listings_generate_batch",  # v2-2
         "batches_retry_failed",  # Week 1 item 5: a retry sends paid generations
