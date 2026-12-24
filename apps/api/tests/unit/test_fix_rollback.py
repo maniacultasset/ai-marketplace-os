@@ -218,6 +218,65 @@ def test_a_check_that_does_not_apply_or_was_retired_stops_nothing() -> None:
     assert (rescore.outcome, regression.outcome) == ("passed", "passed")
 
 
+SEED = Path(__file__).resolve().parents[2] / "app/db/seed_data/evaluation_checks.json"
+
+
+def _code_checks() -> set[str]:
+    """The shipped registry's checks that code alone scores."""
+    out: set[str] = set()
+
+    def walk(node: Any) -> None:
+        if isinstance(node, dict):
+            if node.get("check_type") == "code":
+                out.add(node["check_id"])
+            node = list(node.values())
+        if isinstance(node, list):
+            for one in node:
+                walk(one)
+
+    walk(json.loads(SEED.read_text("utf-8")))
+    return out
+
+
+def _with_drafted(earlier: Any, current: Any, after: Any, drafted: Any) -> Any:
+    unscorable = fc.draft_unscorable(drafted, _code_checks())
+    return fc.rollback_checks(earlier, current, after, [TITLE], [TITLE], unscorable=unscorable)
+
+
+@pytest.mark.parametrize("scored_in", ["earlier", "current", "both"])
+@pytest.mark.parametrize("check_id", ["A06", "A04"])
+def test_a_check_only_a_live_listing_can_be_scored_on_stops_nothing(
+    check_id: str, scored_in: str
+) -> None:
+    """The pinned engine (0.13.0) scores A06 from the marketplace's product type, and A04 may only
+    have the marketplace's attributes to read. A draft carries neither, so both are `no_data` on
+    every draft of the listing, the undone fix's own included."""
+    live, draft = _report({"T03": 90, check_id: 100}), _report({"T03": 90, check_id: None})
+    earlier = draft if scored_in == "current" else live
+    current = draft if scored_in == "earlier" else live
+    rescore, regression = _with_drafted(earlier, current, draft, draft)
+    assert (rescore.outcome, regression.outcome) == ("passed", "passed")
+
+
+def test_a_check_the_drafted_fix_was_scored_on_must_be_scored_again() -> None:
+    live, draft = _report({"S07": 100, "A06": 100}), _report({"S07": 100, "A06": None})
+    (rescore,) = _with_drafted(live, live, _report({"S07": None, "A06": None}), draft)
+    assert rescore.reasons == ["S07 could not be measured on the earlier text."]
+
+
+def test_a_judge_that_did_not_answer_twice_is_still_unmeasured() -> None:
+    """A model reads only the copy, which every draft has: no answer is never "cannot apply"."""
+    live, silent = _report({"T03": 90, "S04": 80}), _report({"T03": 90, "S04": None})
+    (rescore,) = _with_drafted(live, live, silent, silent)
+    assert rescore.outcome == "failed"
+
+
+def test_a_check_left_out_of_the_new_report_is_unmeasured() -> None:
+    live, draft = _report({"T03": 90, "A06": 100}), _report({"T03": 90, "A06": None})
+    (rescore,) = _with_drafted(live, live, _report({"T03": 90}), draft)
+    assert rescore.outcome == "failed"
+
+
 # ---- the payload ----
 
 

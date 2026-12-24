@@ -14,7 +14,8 @@ follow `fix_checks.rollback_checks`. Its `request` event keeps the link: the rea
 - `unreadable`: the stored versions, or the health check of the earlier text, no longer read;
 - `locked`: a field, or a part of it, is locked now. A rollback puts back all of it or nothing.
 
-`health_fix_rollback` adds two causes that need the fix itself: `not_sent` and `still_checking`.
+`health_fix_rollback` adds two causes that need the fix itself, `not_sent` and `still_checking`,
+and refuses over an edit that is not published (`health_fix_requests.EditNotPublishedError`).
 
 Reads the database, never a marketplace or a model."""
 
@@ -42,6 +43,7 @@ if TYPE_CHECKING:
 
 __all__ = [
     "RollbackRefusedError",
+    "drafted_report",
     "earlier_report",
     "earlier_text",
     "rollback_changes",
@@ -133,12 +135,25 @@ async def earlier_text(
     )
 
 
+async def _report(uow: TenantUnitOfWork, scan_id: uuid.UUID) -> HealthReport | None:
+    scan = await uow.health_scans.get(scan_id)
+    if scan is None or scan.status != "succeeded" or not rf.readable_stored(scan.report):
+        return None
+    return HealthReport.model_validate(scan.report)
+
+
 async def earlier_report(uow: TenantUnitOfWork, undone: Any) -> HealthReport:
     """The health check of the text the undone fix replaced (its before scan)."""
-    scan = await uow.health_scans.get(undone.before_scan_id)
-    if scan is None or scan.status != "succeeded" or not rf.readable_stored(scan.report):
+    report = await _report(uow, undone.before_scan_id)
+    if report is None:
         raise unreadable()
-    return HealthReport.model_validate(scan.report)
+    return report
+
+
+async def drafted_report(uow: TenantUnitOfWork, undone: Any) -> HealthReport | None:
+    """The health check of the version the undone fix wrote, while it was a draft (its after
+    scan): what a draft of this listing can be scored on (`fix_checks.draft_unscorable`)."""
+    return None if undone.after_scan_id is None else await _report(uow, undone.after_scan_id)
 
 
 async def undone_fix(uow: TenantUnitOfWork, fix_id: uuid.UUID) -> Any | None:

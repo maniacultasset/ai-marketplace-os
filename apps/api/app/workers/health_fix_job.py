@@ -169,6 +169,7 @@ from app.services.listing_health.fix_apply import apply_changes, changed_paths, 
 from app.services.listing_health.fix_reasons import seller_reasons
 from app.services.listing_health.fix_rollback import (
     RollbackRefusedError,
+    drafted_report,
     earlier_report,
     earlier_text,
     undone_fix,
@@ -237,6 +238,8 @@ class _Undone:
 
     changes: tuple[FixChange, ...]
     report: HealthReport
+    # the report of the draft the undone fix wrote (`fix_rollback.drafted_report`)
+    drafted: HealthReport | None
 
 
 @dataclass(frozen=True)
@@ -436,6 +439,7 @@ async def _undone(
         return _Undone(
             await earlier_text(uow, listing, undone, base),
             await earlier_report(uow, undone),
+            await drafted_report(uow, undone),
         )
     except RollbackRefusedError as refused:
         log.info("health_fix.rollback_stale", job_run_id=str(ctx.job_run_id), cause=refused.cause)
@@ -956,6 +960,13 @@ def _judge_inputs(defs: Any) -> dict[str, tuple[str, ...]]:
     return {c.check_id: tuple(c.required_inputs) for c in defs.checks if c.check_type == "judge"}
 
 
+def _code_checks(defs: Any) -> frozenset[str]:
+    """The checks code alone scores, with no model part."""
+    if defs is None:
+        return frozenset()
+    return frozenset(c.check_id for c in defs.checks if c.check_type == "code")
+
+
 def _json_or_none(value: Any) -> Any:
     """A jsonb value that fits its CHECK, else None (the event keeps the verdict either way)."""
     if value is None:
@@ -1097,6 +1108,7 @@ async def _checked_rollback(
             payload.target_fields,
             judges=_judge_inputs(loaded.defs),
             restored=_restored(loaded, merged),
+            unscorable=fc.draft_unscorable(undone.drafted, _code_checks(loaded.defs)),
         )
 
     rnd = await _check_changes(
