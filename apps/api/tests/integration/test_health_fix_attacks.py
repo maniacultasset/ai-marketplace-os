@@ -237,7 +237,7 @@ async def test_an_empty_proposal_ends_after_one_round_with_no_change(
     api: httpx.AsyncClient, gen_world: GenWorld, demo_defs: str, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """An answer with no changes is final at once: one proposal, one failed `validation` event,
-    the fix dropped with "Kuinn found nothing to change.", and the round's records metered (no
+    the fix dropped with `NO_CHANGE`, and the round's records metered (no
     retry is paid for the same answer)."""
     from app.workers import health_fix_job
     from mkos_pipeline.fix import propose_fix
@@ -263,7 +263,7 @@ async def test_an_empty_proposal_ends_after_one_round_with_no_change(
         [job],
     )
     assert (status, error, reserved) == ("failed", "GENERATION_FAILED", 0)
-    assert message == health_fix_job.NO_CHANGE == "Kuinn found nothing to change."
+    assert message == health_fix_job.NO_CHANGE
     rounds = [e for e in fix_events(gen_world, fix["id"]) if e["kind"] == "validation"]
     assert [(e["round"], e["passed"]) for e in rounds] == [(1, False)]
     recorded = gen_world.scalar(

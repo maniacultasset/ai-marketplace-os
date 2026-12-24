@@ -1471,7 +1471,7 @@ def test_env_files_carry_the_pipeline_and_the_gateway(repo_root: Path) -> None:
         "false",
     )
     assert (prod["LLM_MODEL_VISION"], staging["LLM_MODEL_VISION"]) == ("gpt-4o", "")
-    assert prod["PIPELINE_REF"] == "772c1773b9f93f059c7099d6ed7a91d4a94f2205"
+    assert prod["PIPELINE_REF"] == "862243880696dc6e9df07f3c0ed5961235b5cb0f"
     assert staging["WORKER_ENABLED"] == "true"
 
 
@@ -3455,7 +3455,7 @@ def test_prod_bc_release_switches_as_committed(repo_root: Path) -> None:
     values = dict(re.findall(r"^([A-Z0-9_]+)=(.*)$", text, re.MULTILINE))
     for name in PROD_BC_ON:
         assert values[name] == "true", name
-    assert values["PIPELINE_REF"] == "772c1773b9f93f059c7099d6ed7a91d4a94f2205"
+    assert values["PIPELINE_REF"] == "862243880696dc6e9df07f3c0ed5961235b5cb0f"
     assert values["CATEGORY_SUGGEST_ENABLED"] == "true"
     assert values["AMAZON_PUBLISH_ENABLED"] == "true"
 
@@ -3821,10 +3821,10 @@ def test_v2_engine_pin_frozen_as_committed(repo_root: Path) -> None:
 
 
 def test_v2_engine_with_propose_fix_pinned_only_past_the_gate(repo_root: Path) -> None:
-    """The v0.13.0 pin (propose_fix) is in neither known-ref set, so it stands on the gate marker
+    """The v0.14.0 pin (propose_fix) is in neither known-ref set, so it stands on the gate marker
     alone (V2-DECISIONS 44), and the fixes switch it opens is on."""
     prod = _env_values(repo_root, "prod")
-    assert prod["PIPELINE_REF"] == "772c1773b9f93f059c7099d6ed7a91d4a94f2205"
+    assert prod["PIPELINE_REF"] == "862243880696dc6e9df07f3c0ed5961235b5cb0f"
     assert prod["PIPELINE_REF"] not in V2_PRE_ENGINE_PIPELINE_REFS | V2_ENGINE_NO_FIX_PIPELINE_REFS
     assert V2_ENGINE_GATE_PASSED
     assert _engine_pin_problems(prod, gate_passed=False) != []

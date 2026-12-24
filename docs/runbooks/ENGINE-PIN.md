@@ -1,6 +1,6 @@
 # Pinning a new health engine with its category packs
 
-The steps for the engine 0.13.0 pin (0.12.0 was never released alone), and for any later engine that brings new packs. The general
+The steps for the engine 0.13.0 pin (0.12.0 was never released alone), used again for 0.14.0, and for any later engine that brings new packs. The general
 release rules stay in `V2-RELEASE.md` (S3 the pin, S7 the owner's OK, S10 H06 the contract rule).
 Only a person runs a prod command.
 
@@ -56,7 +56,9 @@ list judge reads `brand`. It reads neither the facts nor the pack version.
    effort 1 (0.14.0 as built on 24 Dec does) has the issue rewritten, and paid for, again. Before
    that pin, run one fix of only that issue on the new engine and see it pass all four checks: on
    v0.13.0 its three rounds failed (prod, 24 Dec). If it cannot pass, do not pin until the rule is
-   agreed.
+   agreed. For v0.14.0 this was run on 24 Dec through the backend: claims in the title, a bullet and
+   the description, with nothing else to fix, passed 2 of 2; one claim in the title or in one bullet
+   of a product with three facts did not pass (0 of 6), and with four more facts it did (3 of 3).
 
 ## Order
 
@@ -127,7 +129,12 @@ pack that takes effect later can raise an alert. The first scan on the new rubri
 
 ## Rollback
 
-- **Engine only:** move `PIPELINE_REF` back and set `CREATION_GATE_MODE=off` in the same change (S6 step 2). Leave the packs and the lock. v0.11.0 does not
-  read a pack. Sellers scan again once more.
+- **Engine only, from v0.14.0:** move `PIPELINE_REF` back to v0.13.0. Leave the packs, the lock and the
+  switches. Sellers scan again once more. Undo of a fix made on v0.14.0 for a product with colour or
+  size variants is refused while v0.13.0 is pinned (it cannot score A07 there); the seller can still
+  edit the text.
+- **Engine only, from v0.13.0:** move `PIPELINE_REF` back to v0.11.0 and set `CREATION_GATE_MODE=off` in
+  the same change (S6 step 2). Leave the packs and the lock. v0.11.0 does not read a pack. Sellers scan
+  again once more.
 - **Code:** the older image carries its own engine and no packs. Stored scans keep their pack version.
 - Never delete a vendored pack to roll back: `make contracts` refuses it.

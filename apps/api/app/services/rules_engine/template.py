@@ -12,13 +12,20 @@ conditional and is missing gives ``MISSING_ATTRIBUTE`` at **warning** severity, 
 warning (``is_recommendation``). It never blocks: the status, issue and question paths skip it,
 and the pipeline never sees it (``without_recommendations``), so nothing is filled without a fact.
 
+A variant family's main listing holds no value of its own for the keys the family varies on
+(``color``, ``size``): each variant carries its own and the marketplace gets it there. Such a key is
+missing only when a variant lacks it (``_held_by_variants``). A caller that gives no product gets no
+such help: the scan of a live listing (``listing_health.inputs.rules_view``) is one, so the main
+listing of a live family still reads as missing its colour there.
+
 ``requirement_levels`` names the level of every template key: ``required``, ``conditional``,
 ``recommended`` (an optional key the template recommends), ``optional`` or ``unsupported``.
 """
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING, Literal
+from collections.abc import Mapping
+from typing import TYPE_CHECKING, Final, Literal
 
 from mkos_schemas.codes import ErrorCode
 from mkos_schemas.enums import ErrorSource, Severity
@@ -35,6 +42,36 @@ if TYPE_CHECKING:
 def _present(ctx: Ctx, key: str) -> tuple[bool, object]:
     found, value = ctx.lookup(f"attributes.{key}")
     return found and is_present(value), value
+
+
+# the attribute key of each variation axis -> its name in the product's family cells (`for_rules`)
+_AXIS_CELLS: Final[Mapping[str, str]] = {"color": "colour_key", "size": "size_key"}
+
+
+def _held_by_variants(ctx: Ctx, key: str) -> bool:
+    """Whether the product is a family that varies on ``key`` and every variant it sells holds a
+    value for it. The cells are the family's available ones, and the database keeps every live
+    variant in exactly one of them (0004 ``variant_matrix_guard``). No product, no cells, a cell
+    without its variant or its value: False, so the key is still reported missing."""
+    product = ctx.product or {}
+    family = product.get("family")
+    if product.get("level") != "style" or not isinstance(family, Mapping):
+        return False
+    if key not in _AXIS_CELLS or key not in str(family.get("theme")).split("_"):
+        return False  # the themes are size, color and size_color
+    cells = family.get("cells")
+    if not isinstance(cells, list) or not cells:
+        return False
+    return all(
+        isinstance(cell, Mapping)
+        and is_present(cell.get(_AXIS_CELLS[key]))
+        and cell.get("variant_product_id") is not None
+        for cell in cells
+    )
+
+
+def _given(ctx: Ctx, key: str) -> bool:
+    return _present(ctx, key)[0] or _held_by_variants(ctx, key)
 
 
 RequirementLevel = Literal["required", "conditional", "recommended", "optional", "unsupported"]
@@ -161,7 +198,7 @@ def template_checks(ctx: Ctx) -> list[Draft]:
     drafts: list[Draft] = []
     required = _required_keys(template)
     for key in sorted(required):
-        if not _present(ctx, key)[0]:
+        if not _given(ctx, key):
             drafts.append(_missing(key))
     conditional = _conditional_keys(template)
     for key in sorted(conditional - required):
@@ -169,12 +206,12 @@ def template_checks(ctx: Ctx) -> list[Draft]:
         holds = bool(when) and all(
             condition_holds(c, ctx.listing, product=ctx.product, account=ctx.account) for c in when
         )
-        if holds and not _present(ctx, key)[0]:
+        if holds and not _given(ctx, key):
             drafts.append(_missing(key))
     recommended = set(template.recommended_attributes) - required - conditional
     recommended -= _unsupported_keys(template)
     for key in sorted(recommended):
-        if not _present(ctx, key)[0]:
+        if not _given(ctx, key):
             drafts.append(_missing(key, Severity.WARNING))
     for key in sorted(specs):
         allowed = template_allowed(template, key)

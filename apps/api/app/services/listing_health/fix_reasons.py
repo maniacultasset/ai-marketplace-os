@@ -78,7 +78,13 @@ _TEST_FAILED: Final = "The marketplace test could not run."
 _FIXED: Final[Mapping[str, str]] = {
     s: worded or s
     for s, worded in {
-        "Kuinn found nothing to change.": None,
+        "Kuinn had no safe change to offer. Edit the text yourself in Review, or add the missing"
+        " product details and scan again.": None,
+        # stored by fixes before the line above
+        "Kuinn found nothing to change.": (
+            "Kuinn had no safe change to offer. Edit the text yourself in Review, or add the missing"
+            " product details and scan again."
+        ),
         "Kuinn's rewrite did not keep to the fields and text it was asked to fix.": None,
         "Kuinn's rewrite is over a field's length or count limit.": (
             "Kuinn's new text was too long, or had too many items, for one field."

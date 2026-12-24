@@ -35,7 +35,7 @@ The check job, in order:
    metered like an answer's and the reservation zeroed, otherwise the reservation stays as
    spend; none installed -> `GENERATION_FAILED` "Fixes are not available yet."), its run records
    committed first (CD3, invariant 7). An answer with no changes at all ends the rounds at once:
-   its round is recorded and the fix fails with "Kuinn found nothing to change." (no retry is
+   its round is recorded and the fix fails with `NO_CHANGE` (no retry is
    paid for). Otherwise the four checks in order (DOC 2.13):
    deterministic (trust, merge, the Rules Engine re-check on the changed paths, critical facts,
    unbacked claims), marketplace (`fix_market.marketplace_validate`, on the fix version against
@@ -211,7 +211,11 @@ CHANGED: Final = "The listing changed. Try again."
 # the scan the fix answers no longer matches the listing, its product, the rules or the engine
 STALE_SCAN: Final = "Something changed since this health check. Scan it again, then fix."
 UNAVAILABLE: Final = "Fixes are not available yet."
-NO_CHANGE: Final = "Kuinn found nothing to change."
+# said in both cases: the writer had nothing to change, or every text it wrote was held back
+NO_CHANGE: Final = (
+    "Kuinn had no safe change to offer. Edit the text yourself in Review, or add the missing"
+    " product details and scan again."
+)
 UNTRUSTED: Final = "Kuinn could not fix it."
 UNSCORED: Final = "Kuinn could not check this fix, so it was not saved."
 # the deterministic check's reasons for an answer the backend refused before any rule ran
