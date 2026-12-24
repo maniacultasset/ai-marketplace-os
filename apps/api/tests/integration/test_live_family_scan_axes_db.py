@@ -23,11 +23,12 @@ MAIN, VARIANT = "KURTA-FAM-01", "KURTA-FAM-01-M-NAVY-BLUE"
 
 
 def _family(world: GenWorld, category: str) -> tuple[uuid.UUID, uuid.UUID, uuid.UUID]:
-    """(tenant, account, listing): the family's published listing with its marketplace items."""
+    """(tenant, account, listing): the family's listing with its marketplace items."""
     conn, acme = world.conn, world.tenant("acme")
     style = world.product("acme", MAIN)
     account = f.marketplace_account(conn, acme)
-    listing = f.listing(conn, acme, style, marketplace_account_id=account, category=category)
+    listing = world.listing_of(style)  # the demo seed's own
+    assert listing is not None and world.listing(listing)["category"] == category
     f.listing_item(conn, acme, listing, style, item_role="parent")
     f.listing_item(conn, acme, listing, world.product("acme", VARIANT), item_role="child")
     return acme, account, listing

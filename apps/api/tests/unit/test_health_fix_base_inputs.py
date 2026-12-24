@@ -240,6 +240,7 @@ class World:
             ),
             listing_versions=space(get=version),
             listing_snapshots=space(get=snapshot, tenant_id=TENANT),
+            listing_items=space(for_listing=found([])),
             optimization_versions=space(
                 get=found(
                     space(
