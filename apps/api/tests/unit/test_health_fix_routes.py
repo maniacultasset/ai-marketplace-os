@@ -79,8 +79,22 @@ def test_multi_check_issue_takes_the_strictest() -> None:
 @pytest.mark.parametrize("effort", [2, 3])
 def test_an_issue_the_seller_must_settle_is_asked(effort: int) -> None:
     """Prod, 24 Dec: T06 with S07 is one wrong-fact issue; each check alone is a rewrite."""
-    assert route_issue(issue("S07", "T06", effort=effort)) == Routing(Route.ASK)
-    assert route_issue(issue("S07", "T06")).route is Route.AI_FIELD  # type: ignore[union-attr]
+    wrong = {"root_cause": "wrong_fact"}
+    assert route_issue(issue("S07", "T06", effort=effort, **wrong)) == Routing(Route.ASK)
+    assert route_issue(issue("S07", "T06", effort=1, **wrong)) == Routing(Route.AI_FIELD)
+
+
+@pytest.mark.parametrize(
+    ("cause", "checks"),
+    [
+        ("facts_incomplete", ("S02", "T03")),
+        ("keyword_mapping_incomplete", ("K01", "T02")),
+        (None, ("T06",)),
+    ],
+)
+def test_effort_alone_never_stops_a_rewrite(cause: str | None, checks: tuple[str, ...]) -> None:
+    """Engine 0.13.0 gives a group one fixed effort, whatever its checks need."""
+    assert route_issue(issue(*checks, effort=2, root_cause=cause)) == Routing(Route.AI_FIELD)
 
 
 def test_effort_never_loosens_a_stricter_route() -> None:

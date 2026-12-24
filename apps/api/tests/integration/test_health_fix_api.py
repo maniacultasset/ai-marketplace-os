@@ -1043,7 +1043,13 @@ async def test_an_issue_the_report_leaves_to_the_seller_starts_no_fix(
     made, scan_id = await _scanned(gen_world)
     report = gen_world.scalar("SELECT report FROM health_scans WHERE id = %s", [scan_id])
     issue = dict(report["issues"][0])
-    issue.update(issue_key="wrong_fact", check_ids=["S07", "T06"], effort=2, fix=None)
+    issue.update(
+        issue_key="wrong_fact",
+        root_cause="wrong_fact",
+        check_ids=["S07", "T06"],
+        effort=2,
+        fix=None,
+    )
     report["issues"] = [issue, *report["issues"]]
     with gen_world.conn.transaction():
         gen_world.conn.execute("SET LOCAL session_replication_role = replica")

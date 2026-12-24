@@ -14,7 +14,7 @@ from app.services import health_fix_requests as fixes
 SCAN = uuid.uuid4()
 
 
-def _issue(key: str, *checks: str, effort: int) -> dict[str, Any]:
+def _issue(key: str, *checks: str, effort: int, cause: str | None = None) -> dict[str, Any]:
     return {
         "issue_key": key,
         "check_ids": list(checks),
@@ -24,6 +24,7 @@ def _issue(key: str, *checks: str, effort: int) -> dict[str, Any]:
         "effort": effort,
         "priority": "0.5",
         "label": "content_quality",
+        "root_cause": cause,
         "recommendation": "Confirm the fact with the seller, then fix every field that states it.",
     }
 
@@ -86,7 +87,9 @@ async def _ask(monkeypatch: pytest.MonkeyPatch, *issues: dict[str, Any]) -> tupl
 async def test_a_seller_only_request_names_the_question_and_starts_nothing(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    body, accepted = await _ask(monkeypatch, _issue("wrong_fact", "S07", "T06", effort=2))
+    body, accepted = await _ask(
+        monkeypatch, _issue("wrong_fact", "S07", "T06", effort=2, cause="wrong_fact")
+    )
     assert accepted is None
     assert body == {
         "fix": None,
@@ -101,6 +104,6 @@ async def test_another_issue_of_the_request_still_starts_its_fix(
     with pytest.raises(_StartedError):
         await _ask(
             monkeypatch,
-            _issue("wrong_fact", "S07", "T06", effort=2),
+            _issue("wrong_fact", "S07", "T06", effort=2, cause="wrong_fact"),
             _issue("t01:fail", "T01", effort=1),
         )

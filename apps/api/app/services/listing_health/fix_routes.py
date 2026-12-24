@@ -9,9 +9,12 @@
 - `CHECK_TARGETS`: the fields a check's issue rewrites when the issue names no fix field. K06 is
   the backend keywords: both keyword lists feed the one marketplace value (CODE-PLAN B9).
 - `route_issue`: an issue's route is the strictest of its checks' (`None` > `ASK` > `AI_FIELD`;
-  an unknown check id is `None`), and never a rewrite when the issue itself says the seller must
-  act (its `effort`): T06 with S07 is one "wrong fact" issue only the seller can settle, though
-  each check alone is a rewrite.
+  an unknown check id is `None`), and never a rewrite when the report leaves a wrong fact to the
+  seller (root cause `wrong_fact`, `effort` above 1). Engine 0.13.0 reports T06 with S07 so
+  ("Confirm the fact with the seller"), though each check alone is a rewrite. An engine that gives
+  that issue effort 1 has it rewritten again (`docs/runbooks/ENGINE-PIN.md`). The effort of any
+  other issue is not read: 0.13.0 gives a group one fixed effort, also when the product holds the
+  facts and only the copy leaves them out (S02 with T03).
 - `plan_fix`: which issues a fix request covers and the fields it rewrites (T8).
 
 Every issue field is read through `report_fields`.
@@ -86,11 +89,12 @@ CHECK_TARGETS: Final[Mapping[str, tuple[str, ...]]] = {
 _RANK: Final[Mapping[Route | None, int]] = {Route.AI_FIELD: 0, Route.ASK: 1, None: 2}
 # DOC 2.6 effort: 1 Kuinn can fix it now, 2 the seller must answer, 3 new assets are needed
 KUINN_EFFORT: Final = 1
+WRONG_FACT: Final = "wrong_fact"
 
 
 def route_issue(issue: HealthIssue) -> Routing | None:
-    """The strictest route among the issue's checks; an unknown check id is not fixable. An issue
-    whose own `effort` says the seller must act is asked, never rewritten."""
+    """The strictest route among the issue's checks; an unknown check id is not fixable. A wrong
+    fact the report leaves to the seller is asked, never rewritten."""
     chosen: Routing | None = _AI
     for check in rf.check_ids(issue):
         routing = FIX_ROUTES.get(check)
@@ -99,7 +103,8 @@ def route_issue(issue: HealthIssue) -> Routing | None:
             > _RANK[None if chosen is None else chosen.route]
         ):
             chosen = routing
-    if chosen == _AI and rf.effort(issue) > KUINN_EFFORT:
+    left_to_seller = rf.root_cause(issue) == WRONG_FACT and rf.effort(issue) > KUINN_EFFORT
+    if chosen == _AI and left_to_seller:
         return _ASK
     return chosen
 
@@ -283,7 +288,7 @@ def plan_fix(
     """Which issues a fix covers, the fields it rewrites (at most `MAX_TARGET_FIELDS`, by
     priority), the questions it asks and the issues it skips.
 
-    - An issue the report says only the seller can settle is asked, whatever its checks
+    - A wrong fact the report leaves to the seller is asked, whatever its checks
       (`route_issue`); the other issues of the request are still rewritten.
     - A rewrite target that holds a fact the product records as factual (`factual[key]`) is asked
       instead (D11); one under a lock is skipped `locked`; one whose current text states a
