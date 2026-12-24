@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from typing import Any
 
+from app.services.listing_health.fix_checks import regression_check, rescore_check
 from app.services.listing_health.fix_routes import FixPlan, PlannedAsk, PlannedSkip, plan_fix
 from app.services.resolution.merge import mergeable
 from app.services.sections import covered
@@ -13,7 +14,12 @@ from mkos_schemas.health import HealthReport
 
 
 def _issue(
-    key: str, *checks: str, severity: str = "medium", priority: str = "0.5", fix: str | None = None
+    key: str,
+    *checks: str,
+    severity: str = "medium",
+    priority: str = "0.5",
+    fix: str | None = None,
+    effort: int = 1,
 ) -> dict[str, Any]:
     body: dict[str, Any] = {
         "issue_key": key,
@@ -21,7 +27,7 @@ def _issue(
         "severity": severity,
         "impact": "0.5",
         "confidence": "0.8",
-        "effort": 1,
+        "effort": effort,
         "priority": priority,
         "label": "content_quality",
         "recommendation": f"Fix {key}",
@@ -141,6 +147,68 @@ def test_a_seller_only_identifier_issue_never_starts_a_rewrite() -> None:
         "c:5": "not_fixable",
         "a:8.c:5": "not_fixable",
     }
+
+
+def test_an_issue_the_report_leaves_to_the_seller_is_asked_and_the_rest_is_fixed() -> None:
+    """Prod, 24 Dec: "Confirm the fact with the seller, then fix every field that states it" was
+    targeted, and its three paid rounds could not pass."""
+    wrong = _issue("wrong_fact", "S07", "T06", severity="critical", effort=2)
+    short = _issue("s01:fail", "S01", severity="high")
+    for keys in (None, ["wrong_fact", "s01:fail"]):
+        plan = _plan(_report(wrong, short), keys)
+        assert plan.issue_keys == ("s01:fail",)
+        assert plan.targets == ("content.description", "content.bullets")
+        assert plan.asks == (PlannedAsk("wrong_fact", ("S07", "T06"), None),)
+        assert plan.skipped == ()
+
+
+def test_only_seller_issues_leave_nothing_to_write() -> None:
+    plan = _plan(
+        _report(
+            _issue("wrong_fact", "S07", "T06", severity="critical", effort=2),
+            _issue("facts_incomplete", "S02", "T03", effort=2),
+        )
+    )
+    assert plan.targets == () and plan.issue_keys == ()
+    assert [a.issue_key for a in plan.asks] == ["wrong_fact", "facts_incomplete"]
+
+
+def test_the_fixed_issues_pass_the_checks_while_the_asked_one_stays_open() -> None:
+    """The checks judge only what the plan targets: the open question neither fails the re-score
+    nor counts as a regression. Targeted, as before, it fails the same fix."""
+
+    def scored(*issues: dict[str, Any], **scores: int) -> HealthReport:
+        body = _report(*issues).model_dump(mode="json")
+        body["content_quality"]["score"] = "50"
+        body["dimensions"] = [
+            {
+                "dimension": dim,
+                "weight": "25",
+                "coverage": "1",
+                "checks": [
+                    {
+                        "id": check,
+                        "result": "score",
+                        "score": score,
+                        "status": "pass" if score >= 80 else "warn" if score >= 50 else "fail",
+                        "source": "code",
+                    }
+                    for check, score in scores.items()
+                    if check[0] == dim
+                ],
+            }
+            for dim in ("T", "S")
+        ]
+        return HealthReport.model_validate(body)
+
+    wrong = _issue("wrong_fact", "S07", "T06", severity="high", effort=2)
+    before = scored(wrong, _issue("s01:fail", "S01", severity="high"), T06=0, S01=20, S07=0)
+    after = scored(wrong, T06=0, S01=90, S07=0)
+    plan = _plan(before)
+    paths = ["content.description"]
+    assert rescore_check(before, after, plan.issue_keys).outcome == "passed"
+    assert regression_check(before, after, plan.issue_keys, paths, plan.targets).outcome == "passed"
+    assert rescore_check(before, after, ["wrong_fact", "s01:fail"]).outcome == "failed"
 
 
 def test_a03_only_is_not_fixable() -> None:

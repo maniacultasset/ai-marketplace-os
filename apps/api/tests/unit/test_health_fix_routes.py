@@ -7,7 +7,7 @@ from typing import Any, get_args
 
 import pytest
 from app.api.v1.schemas.listing_health import HealthFixSkipReason
-from app.services.auto_fix.policy import MISSING_FACT, POLICY, Route
+from app.services.auto_fix.policy import MISSING_FACT, POLICY, Route, Routing
 from app.services.listing_health import fix_routes
 from app.services.listing_health.fix_routes import (
     CHECK_TARGETS,
@@ -74,6 +74,19 @@ def test_multi_check_issue_takes_the_strictest() -> None:
     assert route_issue(issue("T01", "A05")).route is Route.ASK  # type: ignore[union-attr]
     assert route_issue(issue("T01", "A05", "C01")) is None
     assert route_issue(issue("T01", "K02")).route is Route.AI_FIELD  # type: ignore[union-attr]
+
+
+@pytest.mark.parametrize("effort", [2, 3])
+def test_an_issue_the_seller_must_settle_is_asked(effort: int) -> None:
+    """Prod, 24 Dec: T06 with S07 is one wrong-fact issue; each check alone is a rewrite."""
+    assert route_issue(issue("S07", "T06", effort=effort)) == Routing(Route.ASK)
+    assert route_issue(issue("S07", "T06")).route is Route.AI_FIELD  # type: ignore[union-attr]
+
+
+def test_effort_never_loosens_a_stricter_route() -> None:
+    assert route_issue(issue("C01", effort=2)) is None
+    assert route_issue(issue("A01", effort=2)) == Routing(Route.ASK, task_kind=MISSING_FACT)
+    assert route_issue(issue("A05", effort=1)) == Routing(Route.ASK)
 
 
 def test_unknown_check_id_is_not_fixable() -> None:

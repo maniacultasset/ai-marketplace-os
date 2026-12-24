@@ -1033,6 +1033,37 @@ async def test_a_bullet_stating_an_unbacked_critical_fact_is_asked_first(
 
 
 @pytest.mark.stub_only
+async def test_an_issue_the_report_leaves_to_the_seller_starts_no_fix(
+    api: httpx.AsyncClient, gen_world: GenWorld, demo_defs: str
+) -> None:
+    """Prod, 24 Dec: a "wrong fact" issue (T06 with S07, effort 2) is the seller's to settle. The
+    202 names it as a question: no fix row, no job, the listing unchanged."""
+    import json
+
+    made, scan_id = await _scanned(gen_world)
+    report = gen_world.scalar("SELECT report FROM health_scans WHERE id = %s", [scan_id])
+    issue = dict(report["issues"][0])
+    issue.update(issue_key="wrong_fact", check_ids=["S07", "T06"], effort=2, fix=None)
+    report["issues"] = [issue, *report["issues"]]
+    with gen_world.conn.transaction():
+        gen_world.conn.execute("SET LOCAL session_replication_role = replica")
+        gen_world.conn.execute(
+            "UPDATE health_scans SET report = %s::jsonb WHERE id = %s",
+            [json.dumps(report), scan_id],
+        )
+    before = gen_world.listing(made.listing_id)
+    response = await _fix(api, gen_world, scan_id, {"issue_keys": ["wrong_fact"]})
+    assert response.status_code == 202, response.text
+    assert response.json() == {
+        "fix": None,
+        "asks": [{"issue_key": "wrong_fact", "check_ids": ["S07", "T06"], "task_id": None}],
+        "skipped": [],
+    }
+    assert _fixes(gen_world, made.listing_id) == 0
+    assert gen_world.listing(made.listing_id)["status"] == before["status"]
+
+
+@pytest.mark.stub_only
 async def test_a_field_label_or_a_short_word_in_a_bullet_is_not_a_claim(
     api: httpx.AsyncClient, gen_world: GenWorld, demo_defs: str
 ) -> None:
