@@ -270,6 +270,19 @@ current definition (read-only on `DATABASE_URL`) or a saved schema file. Value-f
 | `--from-file` missing, bad arguments | stderr | 2    |
 | could not compare (no stored definition, unreadable file, a failure) | stderr | 3 |
 
+`ops health-export --tenant-slug S --listing ID [--listing ID ...] --out FILE` writes 1 to 40 of a
+brand's listings, each as the request its newest scan sends the engine, one JSON object per line,
+for the engine's benchmark set. Read-only; no model or marketplace call. The brand's id, the price
+fields and the maker, marketer, packer, importer and contact fields are left out. A listing whose
+text holds a money amount, an email, a phone or an order number in a common form refuses the whole
+file (`app.services.listing_health.eval_export`). That check does not catch every form: a person must
+read the file before it leaves the machine. It holds the brand's copy: keep it private and delete it
+after use.
+
+`ops fix-checks [--days N]` (MET-14) prints how many Listing Health fixes were approved in the last
+N days (default 30, 1..365), all tenants summed, and how many of them had no passed check round (the
+target is zero). Read-only, three counts, no id.
+
 `templates align --product-type T [--requirements R] [--version V [--digest PREFIX]]
 [--from-file PATH]` (W3C-30) says, per Amazon category template of the type, which names the
 definition requires (conditional ones included) that a listing could go out without: `unfed`
@@ -964,6 +977,95 @@ async def run_photo_accuracy(days: int, *, now: datetime | None = None) -> int:
         )
     sys.stdout.write(f"ops photo-accuracy: {len(found)} key(s) over {days} day(s)\n")
     return EXIT_OK
+
+
+async def run_fix_checks(days: int, *, now: datetime | None = None) -> int:
+    """`ops fix-checks [--days N]` (MET-14): the Listing Health fixes approved in the last `days`
+    days, every tenant summed, and how many had no passed check round (the target is zero).
+    Read-only; three counts, no id (`app.repositories.fix_check_stats` says what each counts)."""
+    from app.core.request_context import new_request_id
+    from app.core.request_context import request_context as request_scope
+    from app.db.session import dispose_engine, platform_scope
+    from app.repositories.fix_check_stats import fix_check_stats
+
+    since = (now or datetime.now(UTC)) - timedelta(days=days)
+    try:
+        with request_scope(new_request_id()):
+            async with platform_scope() as session:
+                found = await fix_check_stats(session, since)
+    except Exception as exc:  # class and SQLSTATE only, never the message
+        sys.stderr.write(f"ops fix-checks: failed ({_describe(exc)})\n")
+        return EXIT_FAILED
+    finally:
+        await dispose_engine()
+    sys.stdout.write(
+        f"approved\t{found.approved}\n"
+        f"approved without a passed check round\t{found.unchecked}\n"
+        f"approved before the checks existed\t{found.before_checks}\n"
+    )
+    sys.stderr.write(f"ops fix-checks: over {days} day(s)\n")
+    return EXIT_OK
+
+
+def _listing_uuid(value: str) -> uuid.UUID:
+    try:
+        return uuid.UUID(value)
+    except ValueError:
+        raise argparse.ArgumentTypeError("--listing must be a listing UUID") from None
+
+
+async def _health_export(tenant_id: uuid.UUID, listing_ids: Sequence[uuid.UUID]) -> list[str]:
+    from app.db.session import dispose_engine
+    from app.repositories.uow import tenant_uow
+    from app.services.listing_health.eval_export import export
+
+    try:
+        async with tenant_uow(tenant_id) as uow:
+            return await export(uow, listing_ids)
+    finally:
+        await dispose_engine()
+
+
+def run_health_export(args: argparse.Namespace) -> int:
+    """`ops health-export` (GHEALTH-EXPORT-CLI): the listings as engine requests in a new file
+    only its owner can read. One listing that cannot go out refuses them all, and no file is made.
+
+    | outcome                            | stream               | exit |
+    |------------------------------------|----------------------|------|
+    | written                            | stdout (the count)   | 0    |
+    | refused, or any failure            | stderr (no text)     | 1    |
+    | the file exists or cannot be made  | stderr               | 1    |
+    | bad arguments                      | stderr (argparse)    | 2    |
+    """
+    from app.services.listing_health.eval_export import ExportRefusedError
+
+    label = "ops health-export"
+    tenant = resolve_tenant(label, args.tenant_slug, None)
+    if isinstance(tenant, int):
+        return tenant
+    try:
+        lines = asyncio.run(_health_export(tenant, args.listing))
+    except ExportRefusedError as refused:
+        sys.stderr.write(f"{label}: refused, nothing written: {refused}\n")
+        return EXIT_FAILED
+    except Exception as exc:  # class and SQLSTATE only, never the message
+        sys.stderr.write(f"{label}: failed ({_describe(exc)})\n")
+        return EXIT_FAILED
+    try:
+        with open(args.out, "x", encoding="utf-8", opener=_owner_only) as file:
+            file.writelines(f"{line}\n" for line in lines)
+    except OSError as exc:
+        sys.stderr.write(f"{label}: cannot write the file ({type(exc).__name__})\n")
+        return EXIT_FAILED
+    sys.stdout.write(
+        f"{label}: {len(lines)} listing(s) written; read the file for prices and names "
+        "before it leaves this machine\n"
+    )
+    return EXIT_OK
+
+
+def _owner_only(path: str, flags: int) -> int:
+    return os.open(path, flags, 0o600)
 
 
 _EAN_RE: Final = re.compile(r"[0-9]{8,14}", re.ASCII)
@@ -2709,6 +2811,20 @@ def build_parser() -> argparse.ArgumentParser:
         "photo-accuracy", help="how sellers confirmed, rejected or changed photo-read values"
     )
     accuracy.add_argument("--days", type=_days, default=30)
+    fix_checks = ops_commands.add_parser(
+        "fix-checks", help="approved Listing Health fixes, and those with no passed check round"
+    )
+    fix_checks.add_argument("--days", type=_days, default=30)
+    health_export = ops_commands.add_parser(
+        "health-export",
+        help="one brand's chosen listings as engine requests, for the benchmark; it refuses common "
+        "forms of a price, email, phone or order number, so read the file before you share it",
+    )
+    health_export.add_argument("--tenant-slug", type=_slug, required=True)
+    health_export.add_argument(
+        "--listing", type=_listing_uuid, action="append", required=True, metavar="ID"
+    )
+    health_export.add_argument("--out", type=Path, required=True, help="a file that does not exist")
     check = ops_commands.add_parser(
         "amazon-check", help="the read-only Amazon connection check of one tenant (GET only)"
     )
@@ -2838,6 +2954,10 @@ def main(argv: Sequence[str] | None = None) -> int:
         return asyncio.run(run_pilot_tenants(args.ids))
     if args.group == "ops" and args.command == "amazon-check":
         return run_amazon_check(args)
+    if args.group == "ops" and args.command == "health-export":
+        return run_health_export(args)
+    if args.group == "ops" and args.command == "fix-checks":
+        return asyncio.run(run_fix_checks(args.days))
     if args.group == "ops" and args.command == "amazon-preview":
         return run_amazon_preview(args)
     if args.group == "ops":

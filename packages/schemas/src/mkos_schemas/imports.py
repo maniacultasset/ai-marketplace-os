@@ -135,6 +135,13 @@ class ImportReport(WireModel):
         default=None,
         description="G2: the file's photo links by outcome; null when the import named none.",
     )
+    draft_batch_id: UUID | None = Field(
+        default=None,
+        description=(
+            "The newest bulk draft run of this import (`GET /batches/{batch_id}`), whoever started "
+            "it and on whatever device; null when its products were never drafted together."
+        ),
+    )
 
     @model_validator(mode="after")
     def _counts(self) -> ImportReport:

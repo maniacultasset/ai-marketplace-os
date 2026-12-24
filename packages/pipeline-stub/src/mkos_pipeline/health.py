@@ -1,7 +1,8 @@
 """The stub `evaluate_listing` (v2-0 T6, M1-02): deterministic, no clock, no I/O beyond its fixture.
 
 It scores the request's checks from the golden report (`fixtures/health_report.json`, a copy of
-the contract's `HealthReport.json`), so the golden request gives the golden report. On top of it:
+the contract's `HealthReport.json`), so the golden request gives the golden report plus the stub's
+keyword part. On top of it:
 
 - **Echo.** Every backend-owned check (`BACKEND_OWNED_CHECKS`) with a sent deterministic finding
   takes that finding's result, score, status and evidence, so a stub scan never contradicts the
@@ -14,6 +15,10 @@ the contract's `HealthReport.json`), so the golden request gives the golden repo
 - **Scores** follow the TL 2.4 formulas over the request's weights, to one decimal: Content
   Quality over T S A K only, Compliance & Status over C only (v1.1, DOC:146-147), and `overall`
   the worse of the two.
+- **Keywords** (v2-6): a small keyword part built from the request (`health_keywords.py`); none for
+  a listing with no content to judge.
+- **Category pack**: a sent `category_pack_version` is named in `model_versions` as the engine does
+  (`category_pack`: `<category>/v<version>`). The stub reads no pack, so no score changes.
 
 Title markers drive the backend's edge cases:
 
@@ -70,11 +75,14 @@ from mkos_schemas.health import (
 )
 from mkos_schemas.jobs import ModelCredentials
 
+from .health_keywords import keyword_part
+
 # the real engine's `mkos_pipeline.health.ENGINE_VERSION`: the `engine_version` every report
 # carries (the golden fixture's), which the backend's scan reuse matches on
 ENGINE_VERSION: Final = "health-1.0"
 PROMPT_VERSION: Final = "health/stub"
 MODEL_VERSIONS: Final = {"judge": "stub", "prompt": PROMPT_VERSION}
+PACK_VERSION_KEY: Final = "category_pack"  # the engine's `health.report.PACK_VERSION_KEY`
 STALE_AFTER: Final = timedelta(hours=24)
 STALE_CHECKS: Final = ("C01", "C02")
 HARD_GATE_MARKER_CHECK: Final = "T06"
@@ -92,6 +100,13 @@ LAST_REQUEST: EvaluateRequest | None = None
 def _template() -> HealthReport:
     raw = files("mkos_pipeline").joinpath("fixtures/health_report.json").read_text(encoding="utf-8")
     return HealthReport.model_validate(json.loads(raw))
+
+
+def _versions(request: EvaluateRequest) -> dict[str, str]:
+    version, category = request.listing.category_pack_version, request.ref.category
+    if version is None or not category:
+        return dict(MODEL_VERSIONS)
+    return {**MODEL_VERSIONS, PACK_VERSION_KEY: f"{category}/v{version}"}
 
 
 def _round(value: Decimal) -> Decimal:
@@ -388,7 +403,7 @@ async def evaluate_listing(request: EvaluateRequest, credentials: ModelCredentia
         listing_ref=request.ref,
         engine_version=template.engine_version,
         checks_version=request.checks_version,
-        model_versions=MODEL_VERSIONS,
+        model_versions=_versions(request),
         content_quality=ContentQuality(
             score=score,
             band=band,
@@ -410,4 +425,5 @@ async def evaluate_listing(request: EvaluateRequest, credentials: ModelCredentia
         not_measured=template.not_measured,
         data_as_of=template.data_as_of,
         agent_runs=[],
+        keywords=None if no_judge else keyword_part(request),
     )

@@ -152,10 +152,32 @@ def test_runner_sets_the_switches_and_the_flag_off_api(repo_root: Path) -> None:
     assert "trap cleanup EXIT" in code and 'fresh_stack.sh down "$stack"' in code
     assert 'export FRESH_STACK_WORKTREE_ENV="$stack/worktree.env"' in code
     assert 'scripts/e2e/v2_acceptance.sh "$base_url"' in code
+    # one address and one brand make every request: the stack's own limits are out of the way
+    assert 'echo "RATE_LIMIT_PER_TENANT_PER_MIN=100000"' in code
+    assert 'echo "RATE_LIMIT_PER_IP_PER_MIN=100000"' in code
     # the monitor hook runs a task the one-shot runner accepts
     hook = re.search(r'^export MONITOR_ONCE="(.*)"$', code, re.MULTILINE)
     assert hook and "python -m app.workers.oneshot schedule_monitor_pass" in hook.group(1)
     assert "schedule_monitor_pass" in oneshot.TASKS
+
+
+def test_the_flow_runs_turn_their_switch_on_and_never_pass_on_a_skip(repo_root: Path) -> None:
+    code = _code(_text(repo_root, RUNNER))
+    assert "  competitors | keywords)\n" in code
+    assert 'V2_ON="$V2_ON ${run_name}_enabled"' in code
+    assert 'V2_OFF="${V2_OFF/${run_name}_enabled/}"' in code
+    assert 'bash -c "$MKOS_CLI capabilities load"' in code
+    assert '"scripts/e2e/$run_name.sh" "$base_url" | tee' in code
+    assert 'grep -q "e2e: SKIP"' in code
+    makefile = _text(repo_root, "Makefile")
+    for flow in ("competitors", "keywords"):
+        assert f"\nv2-{flow}:\n\tscripts/e2e/lib/v2_acceptance_run.sh {flow}\n" in makefile
+        assert (repo_root / f"scripts/e2e/{flow}.sh").stat().st_mode & 0o111, flow
+    for args in (["other"], ["v2_acceptance"], ["competitors", "x"], ["keywords", "x"]):
+        result = subprocess.run(
+            [str(repo_root / RUNNER), *args], capture_output=True, text=True, check=False
+        )
+        assert result.returncode == 2 and "usage:" in result.stderr, args
 
 
 def test_legs_run_in_order_and_each_ends_ok(repo_root: Path) -> None:

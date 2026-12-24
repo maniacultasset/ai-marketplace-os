@@ -525,7 +525,8 @@ read and the fix verify keep reading by GET; no one switch stops every read.
   jobs on `default` (4 slots, shared with drafting), each under one platform-wide lock
   (`catalog_import`, `market_read`). So at most one of each runs at a time across all brands. The
   competitor refresh also has the Q13 limits: 6 h cooldown after a success, 15 min after a
-  failure, 3 live refreshes per brand.
+  failure, a stop or an incomplete read (cut short, or the price read refused for the account's
+  role), none after a cancel, 3 live refreshes per brand.
 - **The SP-API quota.** Amazon's quota is per selling partner. The limiter counts per account and
   operation in Postgres, shared by every worker process. Scans read in their own lane
   (`SCAN_RATES`), and the two lanes together fit Amazon's published rate. createReport is 1 call
@@ -599,9 +600,10 @@ checks it.
 
 - **Cloud Monitoring policies** (`deploy.sh prod edge alerts`, `ops_alerts`): `aimos-edge uptime
   failing`, `aimos-worker heartbeat missing`, `aimos-worker restarting`, `aimos-worker job lag`
-  (the worker logged `alert.queue_latency`), `aimos-maintenance errors`, `aimos-db cpu high`,
+  (the worker logged `alert.queue_latency`), `aimos-worker scan budget`, `aimos-worker monitor
+  pass missed`, `aimos-maintenance errors`, `aimos-db cpu high`,
   `aimos-db disk filling`, `aimos-db connections high` and `aimos-api 5xx`. The command dies while
-  `ALERT_EMAIL` is blank, and it is blank in `prod.env`. So these 9 policies are unverified in
+  `ALERT_EMAIL` is blank, and it is blank in `prod.env`. So these 11 policies are unverified in
   prod until a person sets `ALERT_EMAIL` and runs `deploy.sh prod edge alerts` (W4-M06).
 - **Worker alert kinds** (`AlertKind`, `apps/api/app/core/alerts.py`): `token_refresh_failed`,
   `job_dead_lettered`, `job_error_rate`, `llm_budget`, `queue_latency`, `llm_credit`,
@@ -624,8 +626,8 @@ The V2 gaps and what W4-A1 built for them:
 | Gap | Today | Left open |
 |---|---|---|
 | The `scan` queue was not in `rollup.QUEUES` | Built (W4-M02): `QUEUES` is `("default", "publish", "scan")`, the same list as `app.db.queue.QUEUES`, so an empty `scan` queue is listed too | Nothing. The 600 s line is kept for `scan` too (Q33) |
-| No scan-budget alert | Built (W4-M03): `scan_budget`, per brand against `HEALTH_SCAN_TENANT_DAILY_BUDGET_USD` (or the brand's lower cap override) and in total against `HEALTH_SCAN_DAILY_BUDGET_USD`, at the same 80 % and 100 %, once a day each. It counts spend plus live scan reservations, as the scan budget does | No Cloud Monitoring policy matches it, so it reaches Sentry and Slack only, not `ALERT_EMAIL` |
-| No missed monitor-pass alert | Built (W4-M04): `monitor_pass_missed`, once a day, when an account monitoring is on for has had no real pass (`succeeded` with a watermark; a stopped pass does not count) for 26 h (Q33), counted from its first queued pass when none has succeeded. An account with no pass queued yet is waiting for its first 21:00 UTC run and is not counted. While any pass was queued in 26 h, an account the latest 21:00 UTC run did not queue (back from a pause) is not counted, and its newest pass gets 2 h. One event for all accounts (`count` of `total`, `oldest_s`), never per account | No Cloud Monitoring policy matches it, so it reaches Sentry and Slack only, not `ALERT_EMAIL` |
+| No scan-budget alert | Built (W4-M03): `scan_budget`, per brand against `HEALTH_SCAN_TENANT_DAILY_BUDGET_USD` (or the brand's lower cap override) and in total against `HEALTH_SCAN_DAILY_BUDGET_USD`, at the same 80 % and 100 %, once a day each. It counts spend plus live scan reservations, as the scan budget does | The policy `aimos-worker scan budget` mails it once a person sets `ALERT_EMAIL` and runs `deploy.sh prod edge alerts` (W4-M06) |
+| No missed monitor-pass alert | Built (W4-M04): `monitor_pass_missed`, once a day, when an account monitoring is on for has had no real pass (`succeeded` with a watermark; a stopped pass does not count) for 26 h (Q33), counted from its first queued pass when none has succeeded. An account with no pass queued yet is waiting for its first 21:00 UTC run and is not counted. While any pass was queued in 26 h, an account the latest 21:00 UTC run did not queue (back from a pause) is not counted, and its newest pass gets 2 h. One event for all accounts (`count` of `total`, `oldest_s`), never per account | The policy `aimos-worker monitor pass missed` mails it, on the same condition |
 | `ALERT_EMAIL` blank | `deploy.sh prod edge alerts` refuses, so no Cloud Monitoring mail goes out | W4-M06, person-run, before the next flip (Q25 is the owner's) |
 
 ### Watch queries per flip (M05)
@@ -832,7 +834,9 @@ since 23 Dec (Q4).
 - The W3C-39 prod job. The staff CLI `python -m app.cli categories requests` is built and
   read-only; no `deploy.sh` prod job runs it yet.
 - `fee_estimates` (Q42), the fee-table update (PROFIT-B5), and the Amazon fee estimate (PROFIT-B9).
-- The Amazon error codes for the competitor reads (W3CA-17b, owner data).
+- Error-map rows for the competitor reads (W3CA-17b). Amazon's reference pages for `getCatalogItem`
+  and `getCompetitivePricing` (read 2026-12-23) publish HTTP statuses and no list of error codes, so
+  no row was added. The adapter answers these reads by HTTP status.
 - The final gate list (S8) was written after the release. It names the gates with no run on the
   released tree.
 

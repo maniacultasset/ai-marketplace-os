@@ -1,4 +1,4 @@
-"""Imports (owner step S13): the import report, its rows (keyset on the row number, opaque
+"""Imports (owner step S13): the brand's imports, the import report, its rows (keyset on the row number, opaque
 cursor), and the rows retry. Another tenant's import is 404, never 403.
 
 v2-2 T8: `imports_sheet_read` reads one sheet of an XLSX file as CSV and stores nothing; it is
@@ -20,7 +20,13 @@ from app.api.pagination import PageInfo, PageParams, encode_cursor
 from app.api.v1.admission import admission_error
 from app.api.v1.deps import IdempotencyKey, get_current_principal
 from app.api.v1.schemas.batches import BatchDraftAccepted, ImportDraftRequest
-from app.api.v1.schemas.imports import ImportRowPage, ImportRowStatus, SheetRead
+from app.api.v1.schemas.imports import (
+    ImportListItem,
+    ImportPage,
+    ImportRowPage,
+    ImportRowStatus,
+    SheetRead,
+)
 from app.api.v1.surface import OPS, route
 from app.core.config import get_settings
 from app.core.errors import ConflictError
@@ -33,6 +39,21 @@ from app.services.imports.csv_file import ImportFileError
 
 router = APIRouter()
 CurrentPrincipal = Annotated[Principal, Depends(get_current_principal)]
+
+
+@route(router, OPS["imports_list"])
+async def imports_list(
+    page: Annotated[PageParams, Depends()], principal: CurrentPrincipal
+) -> ImportPage:
+    """Every spreadsheet import of the brand, whoever uploaded it and from any device, newest
+    first, each with its newest bulk draft run."""
+    found, more = await reports.list_imports(principal, limit=page.limit, after=page.after)
+    items = [ImportListItem.model_validate(i) for i in found]
+    last = items[-1] if more and items else None
+    next_cursor = encode_cursor(last.created_at, last.import_id) if last is not None else None
+    return ImportPage(
+        data=items, page=PageInfo(next_cursor=next_cursor, has_more=more, limit=page.limit)
+    )
 
 
 @route(router, OPS["imports_get"])

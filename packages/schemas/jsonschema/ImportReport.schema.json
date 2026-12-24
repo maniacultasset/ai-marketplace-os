@@ -690,6 +690,20 @@
   },
   "$id": "https://schemas.mkos.internal/ImportReport.schema.json",
   "properties": {
+    "draft_batch_id": {
+      "anyOf": [
+        {
+          "format": "uuid",
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "description": "The newest bulk draft run of this import (`GET /batches/{batch_id}`), whoever started it and on whatever device; null when its products were never drafted together.",
+      "title": "Draft Batch Id"
+    },
     "error": {
       "anyOf": [
         {

@@ -255,6 +255,8 @@ runs none:
 | log metric `worker_started`; policy `aimos-worker restarting` | more than 2 `worker.started` lines in 30 minutes (a crash loop) |
 | policy `aimos-maintenance errors` | any ERROR line of the `aimos-maintenance` job (a failed step or an incomplete DPP purge; at most one mail an hour) |
 | policy `aimos-worker job lag` | the worker logged `alert.queue_latency` (a queue's oldest job waited past its limit; at most one mail an hour), so job lag reaches email even with no Slack |
+| policy `aimos-worker scan budget` | the worker logged `alert.scan_budget` (the scan spend of a brand, or in total, at 80 % or 100 % of its cap) |
+| policy `aimos-worker monitor pass missed` | the worker logged `alert.monitor_pass_missed` (an account monitoring is on for had no real pass in 26 h) |
 | policy `aimos-db cpu high` | Cloud SQL `aimos-db` CPU over 0.8 for 10 minutes (`SQL_CPU_ALERT`) |
 | policy `aimos-db disk filling` | Cloud SQL disk over 0.85 for 10 minutes (`SQL_DISK_ALERT`; storage auto-increase is on, so this means it is growing fast or hit its cap) |
 | policy `aimos-db connections high` | more than 80 % of `SQL_MAX_CONNECTIONS` Postgres connections for 5 minutes (`SQL_CONN_ALERT_PCT`) |
@@ -309,7 +311,7 @@ when there are none, every active member of the project:
 | `kuinn: new issue` | an issue is seen for the first time (at most one mail per issue per 30 min) |
 | `kuinn: regression` | a resolved issue comes back |
 | `kuinn: issue spike` | one issue is seen more than 100 times in an hour |
-| `kuinn: ops alert repeats` | an app alert (`alert_kind` tag) `llm_provider_refused`, `llm_credit`, `token_refresh_failed`, `job_dead_lettered`, `llm_budget`, `scan_budget`, `queue_latency`, `monitor_pass_missed` or `email_failed` is new, regressed or seen again within the hour (at most one mail per issue per hour) |
+| `kuinn: ops alert repeats` | an app alert (`alert_kind` tag) `llm_provider_refused`, `llm_credit`, `token_refresh_failed`, `job_dead_lettered`, `llm_budget`, `scan_budget`, `queue_latency`, `monitor_pass_missed` or `email_failed` is new, regressed or seen again within 30 days (at most one mail per issue per 30 min), so an alert that fires once an hour or once a day mails each time |
 
 Each rule is described before it changes: absent, it is created; present but different in a
 field the helper sets, it is updated in place; the same, it is kept. Rules with any other name

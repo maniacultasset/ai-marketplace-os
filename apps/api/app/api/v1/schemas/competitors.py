@@ -14,8 +14,10 @@
   partial, price_position?, cannot_measure[]}`: one stored refresh. No `price_position` when
   `pricing` is `role_missing` (every comparable price comes from the Pricing role). `items` never
   repeat an ASIN and never hold `own.asin` or `anchor_asin` (the anchor is the seller's own item).
-- `CompetitorsOut {listing_id, comparables?, cannot_measure[]}`: the listing's latest set, or
-  null before the first refresh.
+- `CompetitorsOut {listing_id, comparables?, cannot_measure[], last_refresh?}`: the listing's
+  latest set, or null before the first refresh.
+- `CompetitorRefreshOut {job_id, status, stopped?, finished_at?}`: the listing's newest refresh, so
+  a client never calls a stopped or cancelled one finished.
 
 Every model refuses unknown keys. Third-party text is capped (title 500, product type 64, other
 text 200, at most 20 attributes with unique names). `cannot_measure` is a closed list: a member added later is a MAJOR change
@@ -29,6 +31,7 @@ from typing import Annotated, Final, Literal, Self, get_args
 from uuid import UUID
 
 from mkos_schemas.base import NonBlankStr, WireModel
+from mkos_schemas.enums import JobState
 from pydantic import AfterValidator, AwareDatetime, ConfigDict, Field, model_validator
 
 __all__ = [
@@ -42,6 +45,7 @@ __all__ = [
     "ComparableAttribute",
     "ComparableItem",
     "ComparableSetOut",
+    "CompetitorRefreshOut",
     "CompetitorsOut",
     "MarketAmount",
     "PricePositionOut",
@@ -164,7 +168,14 @@ class ComparableSetOut(_Out):
     items: Annotated[list[ComparableItem], Field(max_length=MAX_COMPARABLES)] = Field(
         default_factory=list
     )
-    pricing: PricingState
+    pricing: PricingState = Field(
+        description=(
+            "`role_missing`: Amazon refused the price read for this account, so no prices are "
+            "shown. Connecting the same Amazon account again may help: it can be done while the "
+            "account is still active, and a new refresh is not held for the long wait. "
+            "`partial`: some prices could not be read."
+        )
+    )
     partial: bool
     price_position: PricePositionOut | None = None
     cannot_measure: Reasons = Field(default_factory=list)
@@ -186,7 +197,29 @@ class ComparableSetOut(_Out):
         return self
 
 
+class CompetitorRefreshOut(_Out):
+    job_id: UUID
+    status: JobState
+    stopped: Literal["no_item", "switch_off"] | None = Field(
+        default=None,
+        description=(
+            "Set on a `succeeded` refresh that read nothing, so `comparables` is an earlier set "
+            "or null. `no_item`: the listing has no item on Amazon yet. `switch_off`: competitor "
+            "reads were turned off."
+        ),
+    )
+    finished_at: AwareDatetime | None = None
+
+
 class CompetitorsOut(_Out):
     listing_id: UUID
     comparables: ComparableSetOut | None = None
     cannot_measure: Reasons = Field(default_factory=list)
+    last_refresh: CompetitorRefreshOut | None = Field(
+        default=None,
+        description=(
+            "The newest refresh of this listing; null when there was none. After a `cancelled`, "
+            "`failed` or `dead_letter` refresh, or one with `stopped` set, `comparables` is still "
+            "the earlier set."
+        ),
+    )

@@ -1,5 +1,9 @@
-"""`GET /api/v1/imports/{import_id}` and `/rows` (S13 B13; Q8): the import report and its rows,
-the caller's tenant only (another tenant's import reads as missing).
+"""`GET /api/v1/imports`, `/imports/{import_id}` and `/rows` (S13 B13; Q8): the brand's imports, one
+import's report and its rows, the caller's tenant only (another tenant's import reads as missing).
+
+`list_imports` and `get_report` name the import's newest bulk draft run, so its report is reachable
+from any device, not only the browser that started it. The list's counts are the stored ones: 0
+rows and no total until the import ends.
 
 While the job is in flight (`queued`, `running`), `imported` and `failed` are the terminal
 `import_rows` counted so far and `total_rows` is their sum, so the report's own check holds;
@@ -11,6 +15,8 @@ from __future__ import annotations
 
 import uuid
 from dataclasses import dataclass
+from datetime import datetime
+from typing import Any
 
 from mkos_schemas.errors import ErrorItem, ErrorReport
 from mkos_schemas.imports import ImportPhotoTotals, ImportReport, ImportRowResult, PhotoLinkResult
@@ -18,6 +24,7 @@ from mkos_schemas.imports import ImportPhotoTotals, ImportReport, ImportRowResul
 from app.core.errors import NotFoundError
 from app.core.rbac import Principal
 from app.db.models.ops import Import, ImportRow
+from app.repositories.batches import BatchRepository
 from app.repositories.imports import ImportRepository, ImportRowRepository
 from app.repositories.transactions import unit_of_work
 from app.repositories.uow import repositories_on
@@ -34,7 +41,12 @@ class RowsPage:
 
 
 def _report(
-    imp: Import, imported: int, failed: int, total: int, photos: ImportPhotoTotals | None = None
+    imp: Import,
+    imported: int,
+    failed: int,
+    total: int,
+    photos: ImportPhotoTotals | None = None,
+    draft_batch_id: uuid.UUID | None = None,
 ) -> ImportReport:
     error = (
         ErrorReport.model_validate(imp.error_report_json)
@@ -49,7 +61,36 @@ def _report(
         rows=[],
         error=error,
         photos=photos,
+        draft_batch_id=draft_batch_id,
     )
+
+
+async def list_imports(
+    principal: Principal, *, limit: int, after: tuple[datetime, uuid.UUID] | None
+) -> tuple[list[dict[str, Any]], bool]:
+    """The brand's imports, newest first, each with its newest bulk draft run."""
+    async with unit_of_work(principal.tenant_id, user_id=principal.user_id) as session:
+        found, more = await ImportRepository(session, principal.tenant_id).page(
+            limit=limit, after=after
+        )
+        drafts = await BatchRepository(session, principal.tenant_id).newest_draft_of(
+            [imp.id for imp in found]
+        )
+        return [
+            {
+                "import_id": imp.id,
+                "job_id": imp.job_id,
+                "filename": imp.filename,
+                "status": imp.status,
+                "total_rows": imp.total_rows,
+                "imported": imp.imported_rows,
+                "failed": imp.failed_rows,
+                "draft_batch_id": drafts.get(imp.id),
+                "created_at": imp.created_at,
+                "finished_at": imp.finished_at,
+            }
+            for imp in found
+        ], more
 
 
 async def get_report(principal: Principal, import_id: uuid.UUID) -> ImportReport:
@@ -60,11 +101,18 @@ async def get_report(principal: Principal, import_id: uuid.UUID) -> ImportReport
         photos = await photo_links.import_totals(
             repositories_on(session, principal.tenant_id), imp.id
         )
+        drafts = await BatchRepository(session, principal.tenant_id).newest_draft_of([imp.id])
+        draft = drafts.get(imp.id)
         if imp.status in IN_FLIGHT or imp.total_rows is None:
             totals = await ImportRowRepository(session, principal.tenant_id).totals(imp.id)
-            return _report(imp, totals.imported, totals.failed, totals.total, photos)
+            return _report(imp, totals.imported, totals.failed, totals.total, photos, draft)
         return _report(
-            imp, imp.imported_rows, imp.failed_rows, imp.imported_rows + imp.failed_rows, photos
+            imp,
+            imp.imported_rows,
+            imp.failed_rows,
+            imp.imported_rows + imp.failed_rows,
+            photos,
+            draft,
         )
 
 

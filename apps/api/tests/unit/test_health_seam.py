@@ -42,7 +42,9 @@ def test_the_stub_answers_a_report() -> None:
     creds = ModelCredentials.model_validate(_load("ModelCredentials.json"))
     report = asyncio.run(health_seam.call_evaluate_listing(request, creds))
     assert isinstance(report, HealthReport)
-    assert report == HealthReport.model_validate(_load("HealthReport.json"))
+    assert report.keywords is not None  # the stub adds a keyword part to the golden report
+    golden = HealthReport.model_validate(_load("HealthReport.json"))
+    assert report.model_copy(update={"keywords": None}) == golden
 
 
 def test_absent_entry_is_none(monkeypatch: pytest.MonkeyPatch) -> None:

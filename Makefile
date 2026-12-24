@@ -428,6 +428,16 @@ acceptance:
 v2-acceptance:
 	scripts/e2e/lib/v2_acceptance_run.sh
 
+# scripts/e2e/competitors.sh on the same kind of stack with competitors on for acme (W3CA-32).
+.PHONY: v2-competitors
+v2-competitors:
+	scripts/e2e/lib/v2_acceptance_run.sh competitors
+
+# scripts/e2e/keywords.sh on the same kind of stack with keywords on for acme (KW-BE-E2E).
+.PHONY: v2-keywords
+v2-keywords:
+	scripts/e2e/lib/v2_acceptance_run.sh keywords
+
 # The joint check of a pipeline commit against the backend seam (W4-V04; v2-8 AC13, T20): a
 # throwaway venv from uv.lock, the stub swapped for the local checkout FROM at commit SHA as the
 # Dockerfile does, then `pytest -m pipeline_joint` offline. No network, no deploy key.

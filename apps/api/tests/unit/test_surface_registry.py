@@ -82,6 +82,7 @@ FROZEN: tuple[tuple[str, str, str], ...] = (
     ("products_archive", "POST", "/products/{product_id}/archive"),  # Chrome pass 2
     ("products_unarchive", "POST", "/products/{product_id}/unarchive"),  # Chrome pass 2
     ("products_bulk_delete", "POST", "/products/bulk-delete"),  # PD1
+    ("imports_list", "GET", "/imports"),
     ("imports_get", "GET", "/imports/{import_id}"),
     ("imports_rows", "GET", "/imports/{import_id}/rows"),
     ("imports_rows_retry", "POST", "/imports/{import_id}/rows/retry"),
@@ -608,7 +609,8 @@ def test_operation_count() -> None:
     # v2-4 PR-3 adds 4 monitoring ops; v2-5 W2-C the bulk fix
     # W3 SPEND-06 adds the brand's AI spend view; W3C-38 the category request
     # W3CA-29 adds the competitor read and refresh; W4-P1 the 3 profit stubs
-    assert len(OPS) == 169
+    # v2-2 (bulk report from any device) adds the brand's imports
+    assert len(OPS) == 170
 
 
 def test_error_codes_per_d2() -> None:

@@ -21,7 +21,7 @@ from typing import Any
 
 import pytest
 from app.workers import rollup
-from app.workers.rollup import BrandCost, GroupCost, ScanCost, scan_cost_row
+from app.workers.rollup import BrandCost, GroupCost, ScanCost, SkuCost, scan_cost_row
 from jinja2 import ChoiceLoader, DictLoader, Environment, FileSystemLoader, select_autoescape
 from sqlalchemy.dialects import postgresql
 
@@ -81,6 +81,16 @@ async def test_brand_read_is_id_and_slug_only() -> None:
     assert "agent_runs.started_at < " in sql
 
 
+async def test_sku_read_is_per_brand_and_bounded() -> None:
+    session = _Session([("acme", "S-1", Decimal("0.5"), 2)])
+    rows = await rollup.cost_by_sku(session, DAY)  # type: ignore[arg-type]
+    assert rows == [SkuCost("acme", "S-1", Decimal("0.500000"), 2)]
+    sql, params = _sql(session.executed[0])
+    assert "coalesce(agent_runs.sku" in sql and "untagged" in params.values()
+    assert "GROUP BY tenants.id" in sql and "tenants.name" not in sql
+    assert "LIMIT" in sql and 50 in params.values()
+
+
 # ---- the template ----
 
 
@@ -119,6 +129,7 @@ def _render(**overrides: Any) -> str:
         "by_feature": [GroupCost("creation", Decimal("0.100000"), 3)],
         "by_marketplace": [GroupCost("untagged", Decimal("0.010000"), 1)],
         "by_brand": [BrandCost(TENANT, "<b>acme</b>", Decimal("0.110000"), 4)],
+        "by_sku": [SkuCost("acme", "<b>S-1</b>", Decimal("0.110000"), 4)],
         "scans": _scans(),
         "scan_days": rollup.SCAN_COST_DAYS,
         "top": [],
@@ -138,6 +149,7 @@ def test_tag_and_brand_tables_render() -> None:
     brand = _table(html, "by-brand")
     assert f"<td>{TENANT}</td><td>&lt;b&gt;acme&lt;/b&gt;</td><td>0.110000</td><td>4</td>" in brand
     assert brand.count("<th>") == 4  # id, slug, USD, runs: no name column
+    assert "<td>acme</td><td>&lt;b&gt;S-1&lt;/b&gt;</td><td>0.110000</td>" in _table(html, "by-sku")
 
 
 def test_scan_cost_table_with_dashes_and_the_gate_apart() -> None:
@@ -168,6 +180,12 @@ def test_a_day_past_90_days_shows_the_text_not_the_table() -> None:
 
 def test_the_view_reads_the_new_rollups_and_stays_get_only() -> None:
     source = (TEMPLATES.parent / "ops_views.py").read_text(encoding="utf-8")
-    for name in ("cost_by_feature", "cost_by_marketplace", "cost_by_brand", "scan_cost"):
+    for name in (
+        "cost_by_feature",
+        "cost_by_marketplace",
+        "cost_by_brand",
+        "cost_by_sku",
+        "scan_cost",
+    ):
         assert f"rollup.{name}(session" in source, name
     assert 'methods=["POST"' not in source and "methods=['POST'" not in source

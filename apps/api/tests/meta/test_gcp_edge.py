@@ -1456,8 +1456,8 @@ def test_alerts_dry_run_prints_all(toolkit: Path, tmp_path: Path) -> None:
     assert len(channels) == 1 and "--type=email" in channels[0]
     assert "email_address=ops@kuinn.in" in channels[0]
     policies = [x for x in lines if "monitoring policies create" in x]
-    # 9 provider-independent (ops readiness) plus deny, 429, lb 5xx and Adaptive Protection
-    assert len(policies) == 13
+    # 11 provider-independent (ops readiness) plus deny, 429, lb 5xx and Adaptive Protection
+    assert len(policies) == 15
     assert not [x for x in policies if " beta " in x or " alpha " in x]
     docs = "\n".join(blocks(out, "policy"))
     assert "uptime_check/check_passed" in docs and 'check_id=\\"<uptime-check-id>\\"' in docs
@@ -1480,7 +1480,7 @@ def test_alerts_dry_run_prints_all(toolkit: Path, tmp_path: Path) -> None:
 def test_alerts_policy_files_valid(toolkit: Path, tmp_path: Path) -> None:
     out = alerts_dry(toolkit, tmp_path)
     docs = [json.loads(block) for block in blocks(out, "policy")]
-    assert len(docs) == 13
+    assert len(docs) == 15
     for doc in docs:
         assert doc["displayName"] and len(doc["conditions"]) == 1
         assert doc["notificationChannels"] == [
@@ -1489,7 +1489,7 @@ def test_alerts_policy_files_valid(toolkit: Path, tmp_path: Path) -> None:
         if "conditionMatchedLog" in doc["conditions"][0]:
             assert doc["alertStrategy"]["notificationRateLimit"]["period"] in ("300s", "3600s")
     # Adaptive Protection, (V1 hardening #1) the maintenance job's ERROR lines and the job lag line
-    assert sum("conditionMatchedLog" in d["conditions"][0] for d in docs) == 3
+    assert sum("conditionMatchedLog" in d["conditions"][0] for d in docs) == 5
 
 
 CHANNEL_9 = "projects/aimos-prod/notificationChannels/9\n"
@@ -1569,7 +1569,7 @@ def test_alerts_rerun_creates_nothing(toolkit: Path, tmp_path: Path) -> None:
     first = alerts_live(toolkit, subdir(tmp_path, "first"), rules)
     assert first.result.returncode == 0, first.out
     stamps = policy_stamps(first.result.stdout)
-    assert len(stamps) == 13 and all(re.fullmatch(r"[0-9a-f]{16}", x) for x in stamps)
+    assert len(stamps) == 15 and all(re.fullmatch(r"[0-9a-f]{16}", x) for x in stamps)
     live = alerts_live(
         toolkit,
         subdir(tmp_path, "rerun"),
@@ -1595,7 +1595,7 @@ def test_alerts_policy_made_before_the_stamp_is_updated_once(toolkit: Path, tmp_
     live = alerts_live(toolkit, tmp_path, [*ALERT_BASE, *EXISTING_POLICIES])
     assert live.result.returncode == 0, live.out
     assert live.index("policies create") == -1
-    assert len([c for c in live.calls if "monitoring policies update" in c]) == 13
+    assert len([c for c in live.calls if "monitoring policies update" in c]) == 15
 
 
 def test_alerts_rerun_applies_new_email(toolkit: Path, tmp_path: Path) -> None:
@@ -2112,13 +2112,15 @@ def test_cloudflare_alerts_set_up_uptime_worker_and_maintenance(
         "aimos-maintenance errors",
         "aimos-worker heartbeat missing",
         "aimos-worker job lag",
+        "aimos-worker monitor pass missed",
         "aimos-worker restarting",
+        "aimos-worker scan budget",
     ]
     absent = docs["aimos-worker heartbeat missing"]["conditions"][0]["conditionAbsent"]
     assert absent["duration"] == "900s" and "worker_alerts_checked" in absent["filter"]
     log = docs["aimos-maintenance errors"]["conditions"][0]["conditionMatchedLog"]["filter"]
     assert 'job_name="aimos-maintenance"' in log and "severity>=ERROR" in log
-    assert len([x for x in lines if "monitoring policies create" in x]) == 9
+    assert len([x for x in lines if "monitoring policies create" in x]) == 11
     # nothing of the load balancer path
     assert "edge_armor_deny" not in result.stdout and "security-logs" not in result.stdout
 
@@ -2162,6 +2164,16 @@ def test_ops_alerts_watch_cloud_sql_the_api_and_job_lag(toolkit: Path, tmp_path:
     flt = lag["conditions"][0]["conditionMatchedLog"]["filter"]
     assert 'worker_pool_name="aimos-worker"' in flt and 'message="alert.queue_latency"' in flt
     assert lag["alertStrategy"]["notificationRateLimit"]["period"] == "3600s"
+    # the two worker alerts of W4-M03 and W4-M04, by the message `emit_alert` logs
+    from app.core.alerts import ALERT_KINDS
+
+    for name, kind in (
+        ("aimos-worker scan budget", "scan_budget"),
+        ("aimos-worker monitor pass missed", "monitor_pass_missed"),
+    ):
+        flt = docs[name]["conditions"][0]["conditionMatchedLog"]["filter"]
+        assert kind in ALERT_KINDS and f'message="alert.{kind}"' in flt
+        assert 'worker_pool_name="aimos-worker"' in flt
     for doc in docs.values():
         assert doc["notificationChannels"] == [
             "projects/aimos-prod/notificationChannels/<channel-id>"
@@ -2222,7 +2234,7 @@ def test_slack_channel_dry_run_joins_every_policy(toolkit: Path, tmp_path: Path)
     creates = [x for x in gcloud_lines(out) if "channels create" in x]
     assert len(creates) == 1 and "--type=email" in creates[0]
     docs = ops_docs(out)
-    assert len(docs) == 9
+    assert len(docs) == 11
     for doc in docs.values():
         assert doc["notificationChannels"] == [
             "projects/aimos-prod/notificationChannels/<channel-id>",
@@ -2267,7 +2279,7 @@ def test_slack_channel_found_joins_new_policies(toolkit: Path, tmp_path: Path) -
     docs = ops_docs(live.result.stdout)
     for doc in docs.values():
         assert doc["notificationChannels"] == [EMAIL_9, SLACK_9.strip()]
-    assert len([c for c in live.calls if "policies create" in c]) == 9
+    assert len([c for c in live.calls if "policies create" in c]) == 11
 
 
 def test_slack_added_later_updates_existing_policies_in_place(
@@ -2291,7 +2303,7 @@ def test_slack_added_later_updates_existing_policies_in_place(
     assert live.result.returncode == 0, live.out
     assert live.index("policies create") == -1
     updates = [c for c in live.calls if "monitoring policies update" in c]
-    assert len(updates) == 9
+    assert len(updates) == 11
     assert all("projects/aimos-prod/alertPolicies/1" in c for c in updates)
 
 

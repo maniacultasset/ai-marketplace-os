@@ -310,6 +310,53 @@ async def test_sixteen_minutes_after_a_failure_or_a_stop_is_202(
     assert (await post(api, gen_world, listing_id)).status_code == 202
 
 
+@pytest.mark.parametrize(
+    "result",
+    [{"pricing": "role_missing", "partial": False}, {"pricing": "partial", "partial": True}],
+)
+@pytest.mark.parametrize(("minutes", "status"), [(10, 429), (16, 202)])
+async def test_an_incomplete_refresh_waits_minutes_not_hours(
+    api: httpx.AsyncClient,
+    gen_world: GenWorld,
+    competitors_on: None,
+    result: dict[str, Any],
+    minutes: int,
+    status: int,
+) -> None:
+    """Guard-must-fail: count it as a whole success and 16 minutes later is still a 429, so a
+    seller who connected Amazon again could not refresh for 6 hours."""
+    listing_id = ready(gen_world)
+    finished(gen_world, listing_id, "succeeded", timedelta(minutes=minutes), result=result)
+    response = await post(api, gen_world, listing_id)
+    assert response.status_code == status, response.text
+    if status == 429:
+        assert _retry_after(response) <= 5 * 60 + 1
+
+
+async def test_a_whole_refresh_still_waits_six_hours(
+    api: httpx.AsyncClient, gen_world: GenWorld, competitors_on: None
+) -> None:
+    listing_id = ready(gen_world)
+    whole = {"pricing": "ok", "partial": False}
+    finished(gen_world, listing_id, "succeeded", timedelta(minutes=16), result=whole)
+    assert _retry_after(await post(api, gen_world, listing_id)) > 5 * 3600
+
+
+async def test_a_cancelled_refresh_starts_no_wait(
+    api: httpx.AsyncClient, gen_world: GenWorld, competitors_on: None
+) -> None:
+    """Only a queued refresh can be cancelled, so it read nothing: the next one is admitted."""
+    listing_id = ready(gen_world)
+    first = await post(api, gen_world, listing_id)
+    cancelled = await api.post(
+        f"/api/v1/jobs/{first.json()['job_id']}/cancel", headers=gen_world.headers(OPERATOR)
+    )
+    assert cancelled.status_code == 200, cancelled.text
+    second = await post(api, gen_world, listing_id)
+    assert second.status_code == 202, second.text
+    assert second.json()["job_id"] != first.json()["job_id"]
+
+
 async def test_another_listings_refresh_never_cools_this_one(
     api: httpx.AsyncClient, gen_world: GenWorld, competitors_on: None
 ) -> None:

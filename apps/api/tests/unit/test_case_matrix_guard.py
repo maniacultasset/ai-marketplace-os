@@ -61,6 +61,7 @@ IMPLEMENTED: frozenset[str] = frozenset(
         "rules_list",
         "rules_dry_run",
         "products_bulk",
+        "imports_list",
         "imports_get",
         "imports_rows",
         "imports_rows_retry",

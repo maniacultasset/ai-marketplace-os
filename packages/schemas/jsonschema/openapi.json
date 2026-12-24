@@ -4073,6 +4073,7 @@
             ]
           },
           "pricing": {
+            "description": "`role_missing`: Amazon refused the price read for this account, so no prices are shown. Connecting the same Amazon account again may help: it can be done while the account is still active, and a new refresh is not held for the long wait. `partial`: some prices could not be read.",
             "enum": [
               "ok",
               "partial",
@@ -4099,6 +4100,53 @@
           "partial"
         ],
         "title": "ComparableSetOut",
+        "type": "object"
+      },
+      "CompetitorRefreshOut": {
+        "additionalProperties": false,
+        "properties": {
+          "finished_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Finished At"
+          },
+          "job_id": {
+            "format": "uuid",
+            "title": "Job Id",
+            "type": "string"
+          },
+          "status": {
+            "$ref": "#/components/schemas/JobState"
+          },
+          "stopped": {
+            "anyOf": [
+              {
+                "enum": [
+                  "no_item",
+                  "switch_off"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Set on a `succeeded` refresh that read nothing, so `comparables` is an earlier set or null. `no_item`: the listing has no item on Amazon yet. `switch_off`: competitor reads were turned off.",
+            "title": "Stopped"
+          }
+        },
+        "required": [
+          "job_id",
+          "status"
+        ],
+        "title": "CompetitorRefreshOut",
         "type": "object"
       },
       "CompetitorsOut": {
@@ -4133,6 +4181,17 @@
                 "type": "null"
               }
             ]
+          },
+          "last_refresh": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/CompetitorRefreshOut"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The newest refresh of this listing; null when there was none. After a `cancelled`, `failed` or `dead_letter` refresh, or one with `stopped` set, `comparables` is still the earlier set."
           },
           "listing_id": {
             "format": "uuid",
@@ -9384,6 +9443,120 @@
         "title": "ImportDraftRequest",
         "type": "object"
       },
+      "ImportListItem": {
+        "description": "One import of the brand. The counts are 0 and `total_rows` is null until it ends: read\n`GET /imports/{import_id}` for the live counts.",
+        "properties": {
+          "created_at": {
+            "format": "date-time",
+            "title": "Created At",
+            "type": "string"
+          },
+          "draft_batch_id": {
+            "anyOf": [
+              {
+                "format": "uuid",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The newest bulk draft run of this import (`GET /batches/{batch_id}`); null when its products were never drafted together.",
+            "title": "Draft Batch Id"
+          },
+          "failed": {
+            "minimum": 0.0,
+            "title": "Failed",
+            "type": "integer"
+          },
+          "filename": {
+            "title": "Filename",
+            "type": "string"
+          },
+          "finished_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Finished At"
+          },
+          "import_id": {
+            "format": "uuid",
+            "title": "Import Id",
+            "type": "string"
+          },
+          "imported": {
+            "minimum": 0.0,
+            "title": "Imported",
+            "type": "integer"
+          },
+          "job_id": {
+            "description": "The job that owns the import now (`GET /jobs/{job_id}`).",
+            "format": "uuid",
+            "title": "Job Id",
+            "type": "string"
+          },
+          "status": {
+            "enum": [
+              "queued",
+              "running",
+              "succeeded",
+              "partial",
+              "failed",
+              "cancelled"
+            ],
+            "title": "Status",
+            "type": "string"
+          },
+          "total_rows": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Total Rows"
+          }
+        },
+        "required": [
+          "import_id",
+          "job_id",
+          "filename",
+          "status",
+          "imported",
+          "failed",
+          "created_at"
+        ],
+        "title": "ImportListItem",
+        "type": "object"
+      },
+      "ImportPage": {
+        "properties": {
+          "data": {
+            "items": {
+              "$ref": "#/components/schemas/ImportListItem"
+            },
+            "title": "Data",
+            "type": "array"
+          },
+          "page": {
+            "$ref": "#/components/schemas/PageInfo"
+          }
+        },
+        "required": [
+          "data",
+          "page"
+        ],
+        "title": "ImportPage",
+        "type": "object"
+      },
       "ImportPhotoTotals": {
         "description": "G2: the photo links of one import, by outcome (`total` = waiting + saved + failed +\nskipped).",
         "properties": {
@@ -9433,6 +9606,19 @@
       },
       "ImportReport": {
         "properties": {
+          "draft_batch_id": {
+            "anyOf": [
+              {
+                "format": "uuid",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The newest bulk draft run of this import (`GET /batches/{batch_id}`), whoever started it and on whatever device; null when its products were never drafted together.",
+            "title": "Draft Batch Id"
+          },
           "error": {
             "anyOf": [
               {
@@ -39290,6 +39476,11 @@
                       "cotton kurta"
                     ]
                   },
+                  "last_refresh": {
+                    "finished_at": "2026-12-18T09:30:00Z",
+                    "job_id": "4e1a9c7b-2d3f-4a5b-8c6d-7e8f9a0b1c2d",
+                    "status": "succeeded"
+                  },
                   "listing_id": "5b2d7c1e-3f4a-4b6c-8d9e-0a1b2c3d4e5f"
                 },
                 "schema": {
@@ -39637,7 +39828,7 @@
     },
     "/api/v1/competitors/listings/{listing_id}/refresh": {
       "post": {
-        "description": "Read the listing's comparable products and their prices from Amazon again. Nothing is\nchanged on Amazon. 202 names the job (a refresh already queued or running is returned). At\nmost one refresh every 6 hours after a success, 15 minutes after a failure, and 3 at a time\nper workspace (429 with Retry-After). Poll `GET /jobs/{job_id}`.",
+        "description": "Read the listing's comparable products and their prices from Amazon again. Nothing is\nchanged on Amazon. 202 names the job (a refresh already queued or running is returned). Soon\nafter the last refresh, or with too many running in the workspace, it is 429 with Retry-After;\nthe wait is shorter after a refresh that failed, stopped or came back incomplete. Poll\n`GET /jobs/{job_id}`, then read `last_refresh` on the listing's competitors.",
         "operationId": "competitors_listing_refresh",
         "parameters": [
           {
@@ -43853,6 +44044,337 @@
         "x-mkos-action": "tenant:read"
       }
     },
+    "/api/v1/imports": {
+      "get": {
+        "description": "Every spreadsheet import of the brand, whoever uploaded it and from any device, newest\nfirst, each with its newest bulk draft run.",
+        "operationId": "imports_list",
+        "parameters": [
+          {
+            "description": "Page size, 1..200 (default 50).",
+            "in": "query",
+            "name": "limit",
+            "required": false,
+            "schema": {
+              "default": 50,
+              "description": "Page size, 1..200 (default 50).",
+              "maximum": 200,
+              "minimum": 1,
+              "title": "Limit",
+              "type": "integer"
+            }
+          },
+          {
+            "description": "Opaque `page.next_cursor` from the previous page.",
+            "in": "query",
+            "name": "cursor",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "maxLength": 512,
+                  "minLength": 1,
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Opaque `page.next_cursor` from the previous page.",
+              "title": "Cursor"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "example": {
+                  "data": [
+                    {
+                      "created_at": "2026-10-05T09:30:00Z",
+                      "draft_batch_id": "0b1c2d3e-0000-4000-8000-000000000801",
+                      "failed": 1,
+                      "filename": "kurtas-december.csv",
+                      "finished_at": "2026-10-05T09:31:00Z",
+                      "import_id": "0b1c2d3e-0000-4000-8000-000000000401",
+                      "imported": 2,
+                      "job_id": "0b1c2d3e-0000-4000-8000-000000000301",
+                      "status": "partial",
+                      "total_rows": 3
+                    }
+                  ],
+                  "page": {
+                    "has_more": false,
+                    "limit": 50
+                  }
+                },
+                "schema": {
+                  "$ref": "#/components/schemas/ImportPage"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "example": {
+                  "error": {
+                    "correlation_id": "req-example-0001",
+                    "error_report": {
+                      "attempts_used": 0,
+                      "error_code": "VALIDATION_FAILED",
+                      "errors": [
+                        {
+                          "auto_fixable": false,
+                          "error_code": "VALIDATION_FAILED",
+                          "field": "request",
+                          "message": "The request could not be parsed.",
+                          "retryable": false,
+                          "severity": "error",
+                          "source": "system"
+                        }
+                      ],
+                      "max_attempts": 3,
+                      "request_id": "req-example-0001",
+                      "retryable": false,
+                      "schema_version": "3.0.0",
+                      "status": "failed"
+                    },
+                    "message": "The request could not be parsed.",
+                    "status": 400,
+                    "type": "VALIDATION_FAILED"
+                  }
+                },
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "The request could not be parsed. Codes: `VALIDATION_FAILED`."
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "example": {
+                  "error": {
+                    "correlation_id": "req-example-0001",
+                    "error_report": {
+                      "attempts_used": 0,
+                      "error_code": "UNAUTHENTICATED",
+                      "errors": [
+                        {
+                          "auto_fixable": false,
+                          "error_code": "UNAUTHENTICATED",
+                          "field": "request",
+                          "message": "Authentication required.",
+                          "retryable": false,
+                          "severity": "error",
+                          "source": "system"
+                        }
+                      ],
+                      "max_attempts": 3,
+                      "request_id": "req-example-0001",
+                      "retryable": false,
+                      "schema_version": "3.0.0",
+                      "status": "failed"
+                    },
+                    "message": "Authentication required.",
+                    "status": 401,
+                    "type": "UNAUTHENTICATED"
+                  }
+                },
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Authentication required. Codes: `UNAUTHENTICATED`."
+          },
+          "413": {
+            "content": {
+              "application/json": {
+                "example": {
+                  "error": {
+                    "correlation_id": "req-example-0001",
+                    "error_report": {
+                      "attempts_used": 0,
+                      "error_code": "PAYLOAD_TOO_LARGE",
+                      "errors": [
+                        {
+                          "auto_fixable": false,
+                          "error_code": "PAYLOAD_TOO_LARGE",
+                          "field": "request",
+                          "message": "Request body too large.",
+                          "retryable": false,
+                          "severity": "error",
+                          "source": "system"
+                        }
+                      ],
+                      "max_attempts": 3,
+                      "request_id": "req-example-0001",
+                      "retryable": false,
+                      "schema_version": "3.0.0",
+                      "status": "failed"
+                    },
+                    "message": "Request body too large.",
+                    "status": 413,
+                    "type": "PAYLOAD_TOO_LARGE"
+                  }
+                },
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Request body too large. Codes: `PAYLOAD_TOO_LARGE`."
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "example": {
+                  "error": {
+                    "correlation_id": "req-example-0001",
+                    "details": [
+                      {
+                        "loc": [
+                          "body",
+                          "field"
+                        ],
+                        "msg": "Field required"
+                      }
+                    ],
+                    "error_report": {
+                      "attempts_used": 0,
+                      "error_code": "VALIDATION_FAILED",
+                      "errors": [
+                        {
+                          "auto_fixable": false,
+                          "error_code": "VALIDATION_FAILED",
+                          "field": "request",
+                          "message": "Request validation failed.",
+                          "retryable": false,
+                          "severity": "error",
+                          "source": "system"
+                        }
+                      ],
+                      "max_attempts": 3,
+                      "request_id": "req-example-0001",
+                      "retryable": false,
+                      "schema_version": "3.0.0",
+                      "status": "failed"
+                    },
+                    "message": "Request validation failed.",
+                    "status": 422,
+                    "type": "VALIDATION_FAILED"
+                  }
+                },
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Request validation failed. Codes: `VALIDATION_FAILED`."
+          },
+          "429": {
+            "content": {
+              "application/json": {
+                "example": {
+                  "error": {
+                    "correlation_id": "req-example-0001",
+                    "error_report": {
+                      "attempts_used": 0,
+                      "error_code": "RATE_LIMITED",
+                      "errors": [
+                        {
+                          "auto_fixable": false,
+                          "error_code": "RATE_LIMITED",
+                          "field": "request",
+                          "message": "Too many requests.",
+                          "retryable": true,
+                          "severity": "error",
+                          "source": "system"
+                        }
+                      ],
+                      "max_attempts": 3,
+                      "request_id": "req-example-0001",
+                      "retryable": true,
+                      "schema_version": "3.0.0",
+                      "status": "failed"
+                    },
+                    "message": "Too many requests.",
+                    "status": 429,
+                    "type": "RATE_LIMITED"
+                  }
+                },
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Too many requests. Codes: `RATE_LIMITED`.",
+            "headers": {
+              "Retry-After": {
+                "description": "Whole seconds to wait before retrying. Every 429 carries it: the limiter's window, the rest of a per-listing window, or a fixed hint for a per-tenant cap.",
+                "example": 30,
+                "schema": {
+                  "minimum": 1,
+                  "type": "integer"
+                }
+              }
+            }
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "example": {
+                  "error": {
+                    "correlation_id": "req-example-0001",
+                    "error_report": {
+                      "attempts_used": 0,
+                      "error_code": "INTERNAL_ERROR",
+                      "errors": [
+                        {
+                          "auto_fixable": false,
+                          "error_code": "INTERNAL_ERROR",
+                          "field": "request",
+                          "message": "Internal server error.",
+                          "retryable": false,
+                          "severity": "error",
+                          "source": "system"
+                        }
+                      ],
+                      "max_attempts": 3,
+                      "request_id": "req-example-0001",
+                      "retryable": false,
+                      "schema_version": "3.0.0",
+                      "status": "failed"
+                    },
+                    "message": "Internal server error.",
+                    "status": 500,
+                    "type": "INTERNAL_ERROR"
+                  }
+                },
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Any other failure, in the same envelope: 405 `METHOD_NOT_ALLOWED`, 500 `INTERNAL_ERROR`."
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "The brand's spreadsheet imports, newest first",
+        "tags": [
+          "imports"
+        ],
+        "x-mkos-action": "tenant:read"
+      }
+    },
     "/api/v1/imports/column-maps": {
       "post": {
         "description": "Map a header row. Exact names, aliases and close spellings map first; 201 `ready` when\nnothing is left, or when the AI step is off or AI is paused (the leftovers wait for you). 202\n`mapping` while the AI maps the leftovers (poll the map). Sample cells are checked but\nnot stored and never sent to a model. A repeated header\nis 422.",
@@ -45533,6 +46055,7 @@
             "content": {
               "application/json": {
                 "example": {
+                  "draft_batch_id": "0b1c2d3e-0000-4000-8000-000000000801",
                   "failed": 1,
                   "import_id": "0b1c2d3e-0000-4000-8000-000000000401",
                   "imported": 2,

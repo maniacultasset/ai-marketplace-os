@@ -74,12 +74,15 @@ def finished(
     ago: timedelta,
     slug: str = "acme",
     stopped: str | None = None,
+    result: dict[str, Any] | None = None,
 ) -> uuid.UUID:
     """A finished refresh of `listing_id`, `ago` before now."""
     when = datetime.now(UTC) - ago
     extra: dict[str, Any] = {}
     if stopped is not None:
         extra["result_json"] = {"op": ENTITY, "stopped": stopped}
+    if result is not None:
+        extra["result_json"] = {"op": ENTITY, **result}
     if status in ("failed", "dead_letter"):
         extra["error_report_json"] = {
             "status": "failed",

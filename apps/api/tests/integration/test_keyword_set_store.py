@@ -20,7 +20,7 @@ from typing import Any
 
 import pytest
 from app.repositories.market import ListingKeywordSetRepository
-from app.services.listing_health import keyword_store
+from app.services.listing_health import keyword_store, store
 from app.workers import health_seam
 from pydantic import BaseModel, ConfigDict
 from structlog.testing import capture_logs
@@ -62,6 +62,7 @@ def _on(monkeypatch: pytest.MonkeyPatch, keywords: str = "on") -> None:
 
 
 def _sending(monkeypatch: pytest.MonkeyPatch, part: Any = PART) -> list[Any]:
+    """The stub's report with `part` as its keyword part (None: an engine that sends none)."""
     real = health_seam.call_evaluate_listing
     calls: list[Any] = []
 
@@ -139,8 +140,7 @@ async def test_no_set_and_the_scan_is_stored(
     jobs_db: JobWorld, monkeypatch: pytest.MonkeyPatch, case: str
 ) -> None:
     _on(monkeypatch, "off" if case == "switch_off" else "on")
-    if case != "no_part":
-        _sending(monkeypatch)
+    _sending(monkeypatch, None if case == "no_part" else PART)
     listing, snapshot = _world(jobs_db)
     if case != "no_current_version":
         _current(jobs_db, listing)
@@ -165,6 +165,48 @@ async def test_a_reused_scan_copies_the_set_with_the_version_now(
     # guard-must-fail: the source's version would read `stale` right after the reuse
     assert new["listing_version_id"] == edited != old["listing_version_id"]
     assert new["clusters"] == old["clusters"] and new["snapshot_id"] == snapshot
+
+
+async def test_a_scan_with_too_little_data_never_replaces_a_set(
+    jobs_db: JobWorld, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A live read that came back without its copy would say that no keyword is used."""
+    _on(monkeypatch)
+    calls = _sending(monkeypatch)
+    listing, snapshot = _world(jobs_db)
+    _current(jobs_db, listing)
+    first = await _scan(jobs_db, snapshot)
+    monkeypatch.setattr(store, "_rated", lambda report: False)
+    # another live read of the same listing, with other content
+    row = jobs_db.conn.execute(
+        "SELECT marketplace_account_id FROM listings WHERE id = %s", [listing]
+    ).fetchone()
+    assert row is not None
+    _, later = live_snapshot(
+        jobs_db.conn,
+        jobs_db.tenant("acme"),
+        category=seed_defs(jobs_db.conn),
+        title="Another title",
+        listing_id=listing,
+        account=row[0],
+    )
+    second = await _scan(jobs_db, later)
+    assert len(calls) == 2 and _status(jobs_db, second)[0] == "succeeded"
+    third = await _scan(jobs_db, later)  # a free copy of the thin scan
+    assert len(calls) == 2 and _status(jobs_db, third)[0] == "succeeded"
+    assert [row["scan_id"] for row in _sets(jobs_db, listing)] == [first]
+
+
+async def test_the_first_set_is_stored_even_from_a_scan_with_too_little_data(
+    jobs_db: JobWorld, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _on(monkeypatch)
+    _sending(monkeypatch)
+    monkeypatch.setattr(store, "_rated", lambda report: False)
+    listing, snapshot = _world(jobs_db)
+    _current(jobs_db, listing)
+    scan_id = await _scan(jobs_db, snapshot)
+    assert [row["scan_id"] for row in _sets(jobs_db, listing)] == [scan_id]
 
 
 async def test_a_refused_set_leaves_the_fresh_scan_stored(

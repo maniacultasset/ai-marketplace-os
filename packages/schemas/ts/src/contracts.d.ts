@@ -4300,6 +4300,10 @@ export interface ImportPhotoTotals {
  * via the `definition` "ImportReport".
  */
 export interface ImportReport {
+  /**
+   * The newest bulk draft run of this import (`GET /batches/{batch_id}`), whoever started it and on whatever device; null when its products were never drafted together.
+   */
+  draft_batch_id?: string | null;
   error?: ErrorReport | null;
   failed: number;
   import_id: string;

@@ -129,3 +129,31 @@ def test_changes_stay_on_target_and_off_locks(targets: list[str]) -> None:
         assert any(path_covers(t, change.field_path) for t in targets)
         assert not path_covers("content.description", change.field_path)
     assert len(result.fix_requests) == len(result.changes)
+
+
+def _refused() -> dict[str, Any]:
+    raw = _raw("FixValidation")
+    names = [c["check"] for c in raw["checks"]]
+    stopped = [{**raw["checks"][0], "outcome": "failed"}]
+    rest = [{**raw["checks"][0], "check": name, "outcome": "not_run"} for name in names[1:]]
+    return {"checks": stopped + rest, "passed": False}
+
+
+@pytest.mark.parametrize("title", ["Indigo kurta", "Kurta [weak-title] set", "k" * 500])
+def test_each_retry_answers_a_new_title(title: str) -> None:
+    raw = _raw("ProposeFixRequest")
+    raw["report"]["issues"] = [{**i, "fix": None} for i in raw["report"]["issues"]]
+    raw["listing"]["content"]["title"] = title
+    raw["target_fields"] = ["content.title"]
+    answers = []
+    for rounds in range(3):
+        raw["failed_rounds"] = [_refused()] * rounds
+        answers.append(_run(ProposeFixRequest.model_validate(raw)).changes[0].after)
+    assert len(set(answers)) == 3
+    assert all(isinstance(a, str) and len(a) <= 500 for a in answers)
+    assert len({str(a).endswith(stub.SUFFIX) for a in answers}) == 1
+
+
+def test_a_noop_retry_stays_a_noop() -> None:
+    result = _run(_request(title="Kurta [fix-noop]", failed_rounds=[_refused()]))
+    assert all(c.before == c.after for c in result.changes)

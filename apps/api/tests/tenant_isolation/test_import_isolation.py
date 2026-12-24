@@ -38,6 +38,33 @@ async def test_import_reads_are_tenant_scoped(iso_settings: None, world: World) 
         assert await ImportRowRepository(session, a).row_number_of(theirs, own_row) is None
 
 
+async def test_the_import_list_and_draft_runs_are_tenant_scoped(
+    iso_settings: None, world: World, admin_conn: Conn
+) -> None:
+    """Both reads name the tenant themselves (RLS would hide the rows anyway): dropping the
+    repository's own filter raises in the guard."""
+    from app.db.session import unit_of_work
+    from app.repositories.batches import BatchRepository
+    from app.repositories.imports import ImportRepository
+
+    a, b = world.tenants
+    theirs = world.rows["imports"][b]
+    batch = admin_conn.execute(
+        "INSERT INTO batches (tenant_id, kind, item_count, created_by_user_id, import_id) "
+        "SELECT tenant_id, 'generate', 1, created_by, id FROM imports WHERE id = %s RETURNING id",
+        [theirs],
+    ).fetchone()
+    assert batch is not None
+    async with unit_of_work(a) as session:
+        rows, _ = await ImportRepository(session, a).page(limit=200, after=None)
+        assert {r.tenant_id for r in rows} == {a}
+        assert await BatchRepository(session, a).newest_draft_of([theirs]) == {}
+    async with unit_of_work(b) as session:
+        rows, _ = await ImportRepository(session, b).page(limit=200, after=None)
+        assert theirs in {r.id for r in rows}
+        assert await BatchRepository(session, b).newest_draft_of([theirs]) == {theirs: batch[0]}
+
+
 async def test_import_live_count_is_tenant_scoped(
     iso_settings: None, world: World, admin_conn: Conn
 ) -> None:

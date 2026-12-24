@@ -28,11 +28,12 @@ from __future__ import annotations
 import hashlib
 import json
 import uuid
-from collections.abc import Iterator, Sequence
+from collections.abc import Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
+from types import MappingProxyType
 from typing import Any, Final
 
 from mkos_schemas.codes import ErrorCode
@@ -665,6 +666,24 @@ class JobRunRepository(TenantScopedRepository[JobRun]):
         )
         return (await self.db.execute(stmt)).scalar_one_or_none()
 
+    async def newest_for_entity(
+        self, kind: JobKind, entity_type: str, entity_id: uuid.UUID
+    ) -> JobRun | None:
+        """The newest job of `kind` on one entity, whatever its status."""
+        if not isinstance(entity_id, uuid.UUID):
+            raise ValueError("entity_id must be a UUID")
+        stmt = (
+            self._select()
+            .where(
+                JobRun.kind == JobKind(kind).value,
+                JobRun.entity_type == entity_type,
+                JobRun.entity_id == entity_id,
+            )
+            .order_by(JobRun.queued_at.desc(), JobRun.id.desc())
+            .limit(1)
+        )
+        return (await self.db.execute(stmt)).scalar_one_or_none()
+
     async def last_succeeded_at(
         self,
         kind: JobKind,
@@ -672,17 +691,23 @@ class JobRunRepository(TenantScopedRepository[JobRun]):
         entity_id: uuid.UUID,
         *,
         free_stops: Sequence[str] = (),
+        free_results: Mapping[str, Sequence[str]] = MappingProxyType({}),
     ) -> datetime | None:
         """v2-1 T18 (B9): the `finished_at` of the newest `succeeded` job of `kind` on one entity
         (the catalog import's per-account cooldown); a failed or live job never counts, and
         neither does a succeeded job whose `result_json.stopped` is one of `free_stops` (an
-        import that stopped before reading, or on an account that left `active`)."""
+        import that stopped before reading, or on an account that left `active`) or whose
+        `result_json` holds, under a key of `free_results`, one of that key's values (as text)."""
         if not isinstance(entity_id, uuid.UUID):
             raise ValueError("entity_id must be a UUID")
         stops = sorted({str(s) for s in free_stops})
         free = (
             [func.coalesce(JobRun.result_json["stopped"].astext, "").not_in(stops)] if stops else []
         )
+        free += [
+            func.coalesce(JobRun.result_json[name].astext, "").not_in(sorted(values))
+            for name, values in sorted(free_results.items())
+        ]
         stmt = self._scoped_read(
             select(func.max(JobRun.finished_at)).where(
                 self._criterion_for(JobRun),
@@ -703,19 +728,23 @@ class JobRunRepository(TenantScopedRepository[JobRun]):
         entity_id: uuid.UUID,
         *,
         stops: Sequence[str] = (),
+        results: Mapping[str, Sequence[str]] = MappingProxyType({}),
     ) -> datetime | None:
         """W3CA-28: the `finished_at` of the newest job of `kind` on one entity that failed
-        (`failed`, `dead_letter`) or succeeded with `result_json.stopped` in `stops` (the
-        competitor refresh's short failure cooldown). A live or cancelled job never counts."""
+        (`failed`, `dead_letter`) or succeeded with `result_json.stopped` in `stops`, or with one
+        of a key's values (as text) under that key of `results` (the competitor refresh's short
+        failure cooldown). A live or cancelled job never counts."""
         if not isinstance(entity_id, uuid.UUID):
             raise ValueError("entity_id must be a UUID")
         ended: ColumnElement[bool] = JobRun.status.in_(("failed", "dead_letter"))
-        names = sorted({str(s) for s in stops})
-        if names:
-            stopped = and_(
-                JobRun.status == "succeeded", JobRun.result_json["stopped"].astext.in_(names)
-            )
-            ended = or_(ended, stopped)
+        wanted = {"stopped": stops, **results}
+        named = [
+            JobRun.result_json[name].astext.in_(sorted({str(v) for v in values}))
+            for name, values in sorted(wanted.items())
+            if values
+        ]
+        if named:
+            ended = or_(ended, and_(JobRun.status == "succeeded", or_(*named)))
         stmt = self._scoped_read(
             select(func.max(JobRun.finished_at)).where(
                 self._criterion_for(JobRun),

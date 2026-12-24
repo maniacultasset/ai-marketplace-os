@@ -14,9 +14,12 @@ key and body answer the stored 202; the same key with another body is 409
 - a live (`queued`/`running`) refresh of the listing is returned as it is (202), never a second;
 - the success cooldown: a refresh that succeeded within `COMPETITOR_REFRESH_COOLDOWN_S` is 429
   `RATE_LIMITED` with `Retry-After` the seconds left. A refresh that stopped before reading
-  (`REFRESH_STOPS`: the switch was off, or the listing had no item) does not start it;
-- the failure cooldown: a refresh that failed, or stopped before reading, within
-  `COMPETITOR_REFRESH_FAIL_COOLDOWN_S` is 429 with the seconds left;
+  (`REFRESH_STOPS`: the switch was off, or the listing had no item) or that did not get the whole
+  answer (`INCOMPLETE_RESULTS`: some reads were cut short, or Amazon refused the price read) does
+  not start it, so a seller who reconnects the account is not held for 6 hours;
+- the failure cooldown: a refresh that failed, stopped before reading or came back incomplete
+  within `COMPETITOR_REFRESH_FAIL_COOLDOWN_S` is 429 with the seconds left. A cancelled refresh
+  starts neither: only a queued job can be cancelled, so it read nothing;
 - the tenant cap: `MARKET_JOBS_LIVE_PER_TENANT` live refreshes across the tenant's listings is
   429 with the default `Retry-After`;
 - else one `bulk_import` job about the `competitor_refresh` (entity = the listing; the job's
@@ -27,7 +30,8 @@ key and body answer the stored 202; the same key with another body is 409
 `comparables: null` before the first refresh. A listing not on Amazon reads `comparables: null`
 with `cannot_measure: [marketplace_unsupported]`. The price position is never stored: it is
 recomputed here from the stored `own` and `items`, as the refresh did (none when the pricing role
-is missing).
+is missing). `last_refresh` is the listing's newest refresh job (its status, and why it stopped
+when it read nothing), so a cancelled, failed or stopped refresh never reads as a new set.
 
 The values are the Q13 defaults, decided 18 Dec 2026 under the owner's delegation and held as
 named constants. The switches (`LISTING_HEALTH_ENABLED` and
@@ -38,8 +42,9 @@ before this runs: off is 501 with no job and no audit. Nothing here reads a mark
 from __future__ import annotations
 
 import uuid
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from datetime import UTC, datetime
+from types import MappingProxyType
 from typing import Any, Final
 
 from mkos_schemas.codes import ErrorCode
@@ -61,6 +66,7 @@ __all__ = [
     "COMPETITOR_REFRESH_FAIL_COOLDOWN_S",
     "COOLDOWN_LIMIT",
     "FAIL_COOLDOWN_LIMIT",
+    "INCOMPLETE_RESULTS",
     "MARKET_JOBS_LIMIT",
     "MARKET_JOBS_LIVE_PER_TENANT",
     "REFRESH_STOPS",
@@ -83,6 +89,11 @@ MARKET_JOBS_LIVE_PER_TENANT: Final = 3  # live refreshes across one tenant's lis
 # the `stopped` reasons of the refresh body (`app.workers.market_data.Stopped`, pinned by test):
 # it read nothing, so they never start the 6 h cooldown, only the short one
 REFRESH_STOPS: Final = ("no_item", "switch_off")
+# the result values (as text) of a refresh that stored a set without the whole answer: the budget
+# or a failed price read cut it short, or Amazon refused the price read for the account's role
+INCOMPLETE_RESULTS: Final[Mapping[str, Sequence[str]]] = MappingProxyType(
+    {"partial": ("true",), "pricing": ("role_missing",)}
+)
 
 COOLDOWN_LIMIT: Final = "competitor_refresh_cooldown"
 FAIL_COOLDOWN_LIMIT: Final = "competitor_refresh_fail_cooldown"
@@ -147,13 +158,21 @@ async def admit_refresh(
         return 202, _accepted(live.id, live.status)
     at = now or datetime.now(UTC)
     succeeded = await uow.job_runs.last_succeeded_at(
-        kind, COMPETITOR_REFRESH_ENTITY, listing_id, free_stops=REFRESH_STOPS
+        kind,
+        COMPETITOR_REFRESH_ENTITY,
+        listing_id,
+        free_stops=REFRESH_STOPS,
+        free_results=INCOMPLETE_RESULTS,
     )
     left = _left(succeeded, COMPETITOR_REFRESH_COOLDOWN_S, at)
     if left is not None:
         raise LimitError(COOLDOWN_LIMIT, retry_after_s=left)
     ended = await uow.job_runs.last_unsuccessful_at(
-        kind, COMPETITOR_REFRESH_ENTITY, listing_id, stops=REFRESH_STOPS
+        kind,
+        COMPETITOR_REFRESH_ENTITY,
+        listing_id,
+        stops=REFRESH_STOPS,
+        results=INCOMPLETE_RESULTS,
     )
     left = _left(ended, COMPETITOR_REFRESH_FAIL_COOLDOWN_S, at)
     if left is not None:
@@ -249,6 +268,18 @@ def _set(row: Any) -> dict[str, Any]:
     }
 
 
+def _last_refresh(job: Any) -> dict[str, Any] | None:
+    if job is None:
+        return None
+    stopped = (job.result_json or {}).get("stopped") if job.status == "succeeded" else None
+    return {
+        "job_id": job.id,
+        "status": job.status,
+        "stopped": stopped if stopped in REFRESH_STOPS else None,
+        "finished_at": job.finished_at,
+    }
+
+
 async def competitors_view(uow: TenantUnitOfWork, listing_id: uuid.UUID) -> dict[str, Any]:
     listing = await uow.listings.get(listing_id)
     if listing is None:
@@ -260,10 +291,14 @@ async def competitors_view(uow: TenantUnitOfWork, listing_id: uuid.UUID) -> dict
             "cannot_measure": ["marketplace_unsupported"],
         }
     found = await uow.comparables.latest(listing.id)
+    newest = await uow.job_runs.newest_for_entity(
+        JobKind.BULK_IMPORT, COMPETITOR_REFRESH_ENTITY, listing.id
+    )
     return {
         "listing_id": listing.id,
         "comparables": None if found is None else _set(found),
         "cannot_measure": [],
+        "last_refresh": _last_refresh(newest),
     }
 
 
