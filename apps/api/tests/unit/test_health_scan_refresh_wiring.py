@@ -11,12 +11,14 @@ from __future__ import annotations
 
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
+from datetime import UTC, datetime
 from types import SimpleNamespace
 from typing import Any
 from uuid import UUID, uuid4
 
 import pytest
 from app.core.config import get_settings
+from app.services.listing_health.findings import Missing
 from app.workers import health_jobs, scan_refresh
 from app.workers.errors import JobFailed
 from mkos_schemas.codes import ErrorCode
@@ -70,10 +72,12 @@ def _calls(monkeypatch: pytest.MonkeyPatch, world: _Tracked, *, on: bool) -> dic
         seen["reads"].append(p.snapshot_id)
         return scan_refresh.Refreshed(NEW_ROW, "read", "inserted", content_unchanged=False)
 
-    async def inputs(uow: Any, snapshot: UUID) -> None:
+    async def inputs(uow: Any, snapshot: UUID, *, missing: Any) -> None:
         seen["loaded"].append(snapshot)
+        seen["missing"] = missing
         return None  # the row is gone: NOT_FOUND, with the target's terminal row
 
+    seen["missing"] = None
     monkeypatch.setattr(health_jobs, "plan_refresh", plan)
     monkeypatch.setattr(health_jobs, "refresh_snapshot", refresh)
     monkeypatch.setattr(health_jobs, "snapshot_scan_inputs", inputs)
@@ -87,7 +91,7 @@ async def test_switch_off_plans_no_read(tracked: _Tracked, monkeypatch: pytest.M
     await health_jobs.run_health_scan(
         _ctx({"scan_id": str(scan_id), "snapshot_id": str(snapshot), "reason": "manual"})
     )
-    assert seen == {"plans": [], "reads": [], "loaded": []}
+    assert seen == {"plans": [], "reads": [], "loaded": [], "missing": None}
 
 
 async def test_on_reads_outside_a_transaction_then_scans_the_named_row(
@@ -100,7 +104,12 @@ async def test_on_reads_outside_a_transaction_then_scans_the_named_row(
         await health_jobs.run_health_scan(
             _ctx({"scan_id": str(scan_id), "snapshot_id": str(snapshot), "reason": "manual"})
         )
-    assert seen == {"plans": [(snapshot, "manual")], "reads": [snapshot], "loaded": [NEW_ROW]}
+    assert seen == {
+        "plans": [(snapshot, "manual")],
+        "reads": [snapshot],
+        "loaded": [NEW_ROW],
+        "missing": None,
+    }
     assert failed.value.persist is not None
     await tracked.persist(SimpleNamespace(persist=failed.value.persist))
     assert tracked.scans.added[scan_id]["snapshot_id"] == NEW_ROW
@@ -153,17 +162,21 @@ async def test_a_draft_scan_plans_no_read(
         await health_jobs.run_health_scan(
             _ctx({"scan_id": str(scan_id), "listing_version_id": str(uuid4()), "reason": "manual"})
         )
-    assert seen == {"plans": [], "reads": [], "loaded": []}
+    assert seen == {"plans": [], "reads": [], "loaded": [], "missing": None}
 
 
+@pytest.mark.parametrize(
+    ("outcome", "missing"),
+    [("unavailable", None), ("not_found", None), ("not_found", Missing(datetime.now(UTC)))],
+)
 async def test_a_read_that_keeps_the_stored_row_scans_it(
-    tracked: _Tracked, monkeypatch: pytest.MonkeyPatch
+    tracked: _Tracked, monkeypatch: pytest.MonkeyPatch, outcome: Any, missing: Any
 ) -> None:
     seen = _calls(monkeypatch, tracked, on=True)
 
     async def kept(tenant: UUID, scan_id: UUID, p: Any) -> Any:
         return scan_refresh.Refreshed(
-            p.snapshot_id, "unavailable", "none", error_code=ErrorCode.RATE_LIMITED
+            p.snapshot_id, outcome, "none", error_code=ErrorCode.RATE_LIMITED, missing=missing
         )
 
     monkeypatch.setattr(health_jobs, "refresh_snapshot", kept)

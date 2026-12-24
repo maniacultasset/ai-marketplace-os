@@ -11,7 +11,7 @@ import ast
 import json
 import random
 import uuid
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
@@ -19,9 +19,11 @@ import pytest
 from app.services.listing_health import findings as findings_module
 from app.services.listing_health.findings import (
     BE_FINDING_CHECKS,
+    Missing,
     SnapshotSignals,
     check_for,
     draft_findings,
+    missing_in,
     snapshot_findings,
 )
 from hypothesis import HealthCheck, given, settings
@@ -368,6 +370,41 @@ def snap(**over: Any) -> dict[str, DeterministicFinding]:
     sig = over.pop("signals", signals())
     values.update(over)
     return by_id(snapshot_findings(sig, **values))
+
+
+READ = FETCHED + timedelta(hours=30)  # the scan's own live read, long after the stored row
+
+
+@pytest.mark.parametrize("over", [{}, {"suppressed": True}, {"statuses": ("DISCOVERABLE",)}])
+def test_c01_of_a_gone_listing_fails_at_the_time_of_the_read(over: dict[str, Any]) -> None:
+    got = snap(signals=signals(missing=Missing(READ), **over))
+    c01 = got["C01"]
+    assert (c01.status, c01.score, c01.fetched_at) == ("fail", 0, READ)
+    (note,) = c01.evidence
+    assert (note.text, note.fetched_at) == ("The marketplace no longer has this listing", READ)
+    assert got["C02"].fetched_at == FETCHED  # the row's own issues keep the row's time
+
+
+@pytest.mark.parametrize(
+    ("statuses", "status"), [(("BUYABLE",), "pass"), (("DISCOVERABLE",), "fail")]
+)
+def test_c01_names_one_missing_size_and_keeps_its_verdict(
+    statuses: tuple[str, ...], status: str
+) -> None:
+    plain = snap(signals=signals(statuses=statuses))["C01"]
+    c01 = snap(signals=signals(statuses=statuses, missing=Missing(READ, "KURTA-M")))["C01"]
+    assert (c01.status, c01.score, c01.fetched_at) == (status, plain.score, FETCHED)
+    assert c01.evidence[0] == plain.evidence[0]
+    assert (c01.evidence[1].text, c01.evidence[1].fetched_at) == (
+        "The marketplace no longer has this size: KURTA-M",
+        READ,
+    )
+
+
+@pytest.mark.parametrize("missing", [None, Missing(READ), Missing(READ, "KURTA-M")])
+def test_what_was_missing_is_read_back_from_the_stored_evidence(missing: Missing | None) -> None:
+    c01 = snap(signals=signals(missing=missing))["C01"]
+    assert missing_in((e.text, e.fetched_at) for e in c01.evidence) == missing
 
 
 def test_c01_suppressed_or_not_buyable_fails() -> None:

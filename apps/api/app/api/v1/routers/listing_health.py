@@ -42,10 +42,11 @@ Week 1 v1.1 (M5-02, DOC 2.13) adds the fix history, behind the same switch:
   404 an unknown or foreign listing.
 W1 audit P0-3 adds the staff snapshot refresh, behind the same switch:
 - `POST /listing-health/listings/{listing_id}/refresh-snapshot` (202, Idempotency-Key; platform
-  admins only, in the caller's own tenant): one manual scan of the published listing's latest
+  admins only, in the caller's own tenant): one manual scan of the listing's latest
   snapshot, so the scan job reads the live listing first and records it (origin
   `scan_refresh`); 404 an unknown or foreign listing; 409 `INVALID_STATUS_TRANSITION` a listing
-  that is not published (or is paused or archived) or has no snapshot yet; 429/503 the scan
+  that is neither published nor blocked because the marketplace removed it (or is paused or
+  archived), or has no snapshot yet; 429/503 the scan
   admission; 501 also while `HEALTH_SCAN_FRESH_READ_ENABLED` is off (the read would not run).
 v2-5 Week 2 (W2-B) adds Bring into Kuinn, behind `LISTING_HEALTH_ADOPT_ENABLED` **and**
 `LISTING_HEALTH_ENABLED` for the caller's tenant (no other path reads the adopt switch):

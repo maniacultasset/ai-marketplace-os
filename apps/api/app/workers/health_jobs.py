@@ -11,14 +11,14 @@
   1. replay: the scan's row already exists -> the same outcome, nothing written;
   2. switch: Listing Health off for the job's tenant (`v2_feature_on`) -> `unavailable`, no
      reservation, no seam call;
-  2b. fresh read (P0-3, `scan_refresh`): a `manual` or `bulk` scan of a snapshot of a published
-     Kuinn listing (no `fix_id`) reads the live listing through `read_snapshot` outside any
-     transaction, records it (origin `scan_refresh`, the D5 write rule) and scans the row with
-     the newest observation (`scan_refresh` module docstring); a failed read keeps the stored row (one
-     `health_scan.snapshot_read` line). So the finished scan may name a newer snapshot than
-     the one its request named, and a second request for that newer snapshot made while this
-     scan runs is not matched to it and may start its own scan. Off with
-     `health_scan_fresh_read_enabled`;
+  2b. fresh read (P0-3, `scan_refresh`): a `manual` or `bulk` scan of a snapshot of a
+     `refreshable` Kuinn listing (no `fix_id`) reads the live listing through `read_snapshot`
+     outside any transaction, records it (origin `scan_refresh`, the D5 write rule) and scans the
+     row with the newest observation (`scan_refresh` module docstring); a failed read keeps the
+     stored row (one `health_scan.snapshot_read` line), and so does one that found no listing,
+     which C01 then says. So the finished scan may name a newer snapshot than the one its request
+     named, and a second request for that newer snapshot made while this scan runs is not matched
+     to it and may start its own scan. Off with `health_scan_fresh_read_enabled`;
   3. target: a snapshot loads through `inputs.snapshot_scan_inputs` (its rules view, schema
      items and findings), a draft version through `inputs.draft_scan_inputs` (its rules report
      and PTD check); gone -> `failed` `NOT_FOUND` (no row when the FK refuses it); a version
@@ -351,7 +351,7 @@ async def _run_health_scan(ctx: JobContext) -> Outcome:
         if not v2_feature_on(FLAG, ctx.tenant_id, settings):
             log.info("health_scan.unavailable", scan_id=str(scan_id), cause="switch")
             return _settled(target, UNAVAILABLE)
-        # 2b. P0-3: a published Kuinn listing's snapshot scan reads the live listing first
+        # 2b. P0-3: a refreshable Kuinn listing's snapshot scan reads the live listing first
         plan = (
             None
             if snapshot is None
@@ -359,8 +359,10 @@ async def _run_health_scan(ctx: JobContext) -> Outcome:
             or not settings.health_scan_fresh_read_enabled
             else await plan_refresh(uow, snapshot, reason=reason)
         )
+    missing = None
     if plan is not None:  # the read runs outside any transaction, then writes in its own
         refreshed = await refresh_snapshot(ctx.tenant_id, scan_id, plan)
+        missing = refreshed.missing
         if refreshed.snapshot_id != snapshot:
             snapshot = refreshed.snapshot_id
             target = dataclasses.replace(target, snapshot_id=snapshot)
@@ -371,7 +373,7 @@ async def _run_health_scan(ctx: JobContext) -> Outcome:
         # 3. the target
         inputs: ScanInputs | None
         if snapshot is not None:
-            inputs = await snapshot_scan_inputs(uow, snapshot)
+            inputs = await snapshot_scan_inputs(uow, snapshot, missing=missing)
         elif listing_id is not None and version is not None:
             try:
                 inputs = await draft_scan_inputs(uow, listing_id, version)

@@ -26,6 +26,9 @@ the rules engine's pure helpers and the neutral `app.adapters.snapshots` (`.impo
   against the marketplace yet") unless another blocking item fails it. The C05 `no_data` text
   says why: the check could not run, the category is not checked yet, or no PTD is stored.
 - **Snapshot** (`snapshot_findings`): C01 from the statuses (suppressed, or not `BUYABLE`, fails),
+  or from the scan's own live read when that found the listing gone (`Missing`; the rule is in
+  `app.workers.scan_refresh`): C01 then fails, observed at that read and not at the row's time.
+  One size gone changes no verdict: C01 only names it;
   C02 from the marketplace issues (Week 1 item 6, DOC:120, :239: from the row's normalised errors
   when it has them, a blocking one fails and any other warns, with their plain texts as evidence;
   the raw severities stay a floor, so a list cut to fit its column never scores better than the
@@ -70,10 +73,12 @@ __all__ = [
     "DRAFT_NOT_APPLICABLE",
     "FINDING_MAP",
     "FindingSet",
+    "Missing",
     "NormalisedIssue",
     "SnapshotSignals",
     "check_for",
     "draft_findings",
+    "missing_in",
     "normalised_issues",
     "snapshot_findings",
 ]
@@ -96,6 +101,8 @@ PASS_SCORE: Final = 100
 NO_SCHEMA_STORED: Final = "No product type schema is stored"
 MARKET_NOT_RUN: Final = "The marketplace check could not run"
 CATEGORY_NOT_CHECKED: Final = "Kuinn does not check this category against the marketplace yet"
+LISTING_GONE: Final = "The marketplace no longer has this listing"
+SIZE_GONE: Final = "The marketplace no longer has this size: "  # then its SKU
 APPROVAL_NOT_CHECKED: Final = "Kuinn does not check category and brand approval yet"
 
 # D14 exactly: the A-checks the backend owns, by error code
@@ -128,15 +135,37 @@ class NormalisedIssue:
 
 
 @dataclass(frozen=True, slots=True)
+class Missing:
+    """What a scan's live read, at `at`, no longer found on the marketplace: the whole listing
+    (`seller_sku` None), or the one size it read while the rest of the listing is still there."""
+
+    at: datetime
+    seller_sku: str | None = None
+
+
+@dataclass(frozen=True, slots=True)
 class SnapshotSignals:
     """What the marketplace said about a stored snapshot (the row's own columns). `normalised`
-    is the row's `normalised_errors` read by `normalised_issues` (None: not recorded)."""
+    is the row's `normalised_errors` read by `normalised_issues` (None: not recorded). `missing`
+    is the scan's own live read, newer than the row."""
 
     statuses: tuple[str, ...]
     suppressed: bool
     issue_severities: tuple[str, ...]
     fetched_at: datetime
     normalised: tuple[NormalisedIssue, ...] | None = None
+    missing: Missing | None = None
+
+
+def missing_in(evidence: Iterable[tuple[str, datetime | None]]) -> Missing | None:
+    """The `Missing` a scan's stored C01 evidence (text, fetched_at) was built from, or None: the
+    row does not hold it, so this is how the scan's request is built again."""
+    for text, at in evidence:
+        if at is not None and text == LISTING_GONE:
+            return Missing(at)
+        if at is not None and text.startswith(SIZE_GONE):
+            return Missing(at, text.removeprefix(SIZE_GONE))
+    return None
 
 
 def normalised_issues(value: object) -> tuple[NormalisedIssue, ...] | None:
@@ -335,8 +364,11 @@ def draft_findings(
 
 
 def _status_finding(signals: SnapshotSignals) -> DeterministicFinding:
-    observed = signals.fetched_at
-    if signals.suppressed or BUYABLE not in signals.statuses:
+    observed, missing = signals.fetched_at, signals.missing
+    if missing is not None and missing.seller_sku is None:
+        observed = missing.at
+        text, score, status = LISTING_GONE, FAIL_SCORE, "fail"
+    elif signals.suppressed or BUYABLE not in signals.statuses:
         text = (
             "The marketplace suppresses this listing"
             if signals.suppressed
@@ -345,12 +377,15 @@ def _status_finding(signals: SnapshotSignals) -> DeterministicFinding:
         score, status = FAIL_SCORE, "fail"
     else:
         text, score, status = "The listing is buyable on the marketplace", PASS_SCORE, "pass"
+    evidence = _note(text, "marketplace_observed", observed)
+    if missing is not None and missing.seller_sku is not None:
+        evidence += _note(SIZE_GONE + missing.seller_sku, "marketplace_observed", missing.at)
     return DeterministicFinding(
         check_id=STATUS_CHECK,
         result="score",
         score=score,
         status=status,
-        evidence=_note(text, "marketplace_observed", observed),
+        evidence=evidence,
         fetched_at=observed,
     )
 

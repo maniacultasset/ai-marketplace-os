@@ -126,13 +126,18 @@ def _has_content(request: EvaluateRequest) -> bool:
     )
 
 
-def _is_stale(request: EvaluateRequest, findings: dict[str, DeterministicFinding]) -> bool:
+def _stale_checks(
+    request: EvaluateRequest, findings: dict[str, DeterministicFinding]
+) -> frozenset[str]:
+    """The stale rule is each finding's own (as the engine's `is_stale`): C01 of a listing just
+    found gone is measured, though C02 still speaks of the old stored row."""
+    stale = set()
     for check_id in STALE_CHECKS:
         finding = findings.get(check_id)
         fetched = None if finding is None else finding.fetched_at
         if fetched is not None and request.as_of - fetched > STALE_AFTER:
-            return True
-    return False
+            stale.add(check_id)
+    return frozenset(stale)
 
 
 def _labelled(
@@ -177,12 +182,12 @@ def _result(
     template: dict[str, CheckResult],
     findings: dict[str, DeterministicFinding],
     *,
-    stale: bool,
+    stale: frozenset[str],
     no_judge: bool,
 ) -> CheckResult:
     check_id = check.check_id
     title = request.listing.title or ""
-    if stale and check_id in STALE_CHECKS:
+    if check_id in stale:
         return _unmeasured(check, "Status data is older than 24 hours")
     finding = findings.get(check_id)
     if finding is not None and check_id in BACKEND_OWNED_CHECKS:
@@ -349,7 +354,7 @@ async def evaluate_listing(request: EvaluateRequest, credentials: ModelCredentia
     template = _template()
     template_checks = {c.id: c for dim in template.dimensions for c in dim.checks}
     findings = {f.check_id: f for f in request.deterministic_findings}
-    stale = _is_stale(request, findings)
+    stale = _stale_checks(request, findings)
     no_judge = "[no-data]" in title or not _has_content(request)
     results = {
         c.check_id: _result(c, request, template_checks, findings, stale=stale, no_judge=no_judge)
@@ -398,7 +403,7 @@ async def evaluate_listing(request: EvaluateRequest, credentials: ModelCredentia
     content_gate = any(g[0] in CONTENT_DIMENSIONS for g in hard_gates)
     band: HealthBand = "critical" if content_gate else band_for_score(score)
     state = _compliance_state(results, hard_gates, issues)
-    confidence, reasons = _confidence(request, results, coverage, stale=stale)
+    confidence, reasons = _confidence(request, results, coverage, stale=bool(stale))
     return HealthReport(
         listing_ref=request.ref,
         engine_version=template.engine_version,

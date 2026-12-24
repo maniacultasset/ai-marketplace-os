@@ -49,6 +49,7 @@ __all__ = [
     "result_status",
     "root_cause",
     "severity",
+    "stored_evidence",
     "stored_fix_field",
     "stored_report",
     "summary_columns",
@@ -153,6 +154,18 @@ def fix_request_issue_keys(fix: FixRequest) -> list[str]:
 def stored_report(report: HealthReport) -> dict[str, Any]:
     """The report as `health_scans.report` stores it: JSON, without `agent_runs` or `keywords`."""
     return report.model_dump(mode="json", exclude=set(STORED_EXCLUDE))
+
+
+def stored_evidence(raw: object, check_id: str) -> list[tuple[str, datetime | None]]:
+    """(text, fetched_at) of one check's evidence in a stored `health_scans.report`; empty when
+    there is no report, it does not read as today's, or the check is not in it."""
+    if raw is None:
+        return []
+    try:
+        result = check_results(HealthReport.model_validate(raw)).get(check_id)
+    except ValidationError:
+        return []
+    return [] if result is None else [(item.text, item.fetched_at) for item in result.evidence]
 
 
 def readable_stored(raw: object) -> bool:

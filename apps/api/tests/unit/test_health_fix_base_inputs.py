@@ -11,11 +11,12 @@ in `tests/integration/test_health_fix_base_inputs_db.py`."""
 
 from __future__ import annotations
 
+import copy
 import dataclasses
 import json
 import types
 import uuid
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from pathlib import Path
 from typing import Any
@@ -28,23 +29,28 @@ from app.services import listings as listings_service
 from app.services import pipeline_deps
 from app.services.generation_result import recheck
 from app.services.listing_health import inputs as inputs_module
+from app.services.listing_health import report_fields as rf
+from app.services.listing_health.findings import Missing
 from app.services.listing_health.fix_apply import apply_changes
 from app.services.listing_health.seller_truth import NO_TRUTH
 from app.services.listing_health.store import input_digest
+from app.services.listing_health.trust import check_report
 from app.services.publish_rules import keep_published_text
 from app.services.rules_loader import LoadedRules
 from app.workers import health_fix_job as job
-from app.workers import health_jobs, health_seam
+from app.workers import health_jobs, health_seam, scan_refresh
 from app.workers.errors import JobFailed
 from app.workers.payloads import HealthFixPayload
 from app.workers.registry import JobContext
+from mkos_pipeline import evaluate_listing
 from mkos_schemas.codes import ErrorCode
 from mkos_schemas.enums import JobKind, ListingStatus
 from mkos_schemas.health import FixChange, HealthReport
+from mkos_schemas.jobs import ModelCredentials
 from tests.adapters.amazon_support import template as seeded_template
 from tests.rules_engine_builders import rule, ruleset
 from tests.unit.test_health_pack_version import released
-from tests.unit.test_health_scan_inputs import DEFS, KURTA, _Capabilities, _Row, _seeded
+from tests.unit.test_health_scan_inputs import DEFS, FETCHED, KURTA, _Capabilities, _Row, _seeded
 from tests.unit.test_photo_targets import _facts
 
 TENANT, LISTING, PRODUCT = uuid.uuid4(), uuid.uuid4(), uuid.UUID(int=1)
@@ -340,6 +346,57 @@ async def test_an_unchanged_snapshot_scan_builds_again(world: World, linked: boo
     await world.scanned(snapshot_id=snapshot)
     loaded = await world.load()
     assert (loaded.truth == NO_TRUTH) is not linked
+
+
+READ_AT = datetime.now(UTC) - timedelta(minutes=1)
+
+
+@pytest.mark.parametrize(
+    "missing", [Missing(READ_AT), Missing(READ_AT, "SKU-1")], ids=["listing", "size"]
+)
+async def test_a_scan_of_a_gone_listing_builds_again_from_its_own_report(
+    world: World, monkeypatch: pytest.MonkeyPatch, missing: Missing
+) -> None:
+    """What the live read no longer found is in no row: the stored C01 evidence, echoed by the
+    engine and kept as JSON, is what the digest is built from again. Without it every fix of a gone
+    listing would be refused with "scan again", for ever."""
+    # the listing's row is days old; a size is named only on a row the 24-hour rule still takes
+    fetched = FETCHED if missing.seller_sku is None else READ_AT - timedelta(hours=1)
+    snapshot = _snapshot(world, fetched_at=fetched)
+    sent: list[Any] = []
+
+    async def plan(*_a: Any, **_k: Any) -> Any:
+        return types.SimpleNamespace()
+
+    async def refresh(*_a: Any) -> Any:
+        return scan_refresh.Refreshed(snapshot, "not_found", "none", missing=missing)
+
+    def request(*args: Any, **kwargs: Any) -> Any:
+        sent.append(inputs_module.evaluate_request(*args, **kwargs))
+        return sent[-1]
+
+    monkeypatch.setattr(health_jobs, "plan_refresh", plan)
+    monkeypatch.setattr(health_jobs, "refresh_snapshot", refresh)
+    monkeypatch.setattr(health_jobs, "evaluate_request", request)
+    scan = await world.scanned(snapshot_id=snapshot)
+    credentials = ModelCredentials(provider="openai", api_key="sk-test-not-real", model="m")
+    report = await evaluate_listing(sent[0], credentials)
+    gates = {c.check_id for c in DEFS.checks if c.hard_gate}
+    checked = check_report(report, sent[0], defs_hard_gates=gates)
+    assert isinstance(checked, HealthReport)  # trusted: the read's time was sent
+    assert ("C01" in checked.hard_gates) is (missing.seller_sku is None)
+    stored = json.loads(json.dumps(rf.stored_report(checked)))
+
+    scan.report = stored
+    assert (await world.load()).truth != NO_TRUTH
+    # a report without that evidence was made from another request
+    plain = copy.deepcopy(stored)
+    for dim in plain["dimensions"]:
+        for check in dim["checks"]:
+            if check["id"] == "C01":
+                check["evidence"] = check["evidence"][:0]
+    scan.report = plain
+    await _refused(world)
 
 
 async def _rescored(

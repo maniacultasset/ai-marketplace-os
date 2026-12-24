@@ -15,7 +15,10 @@ through the real normaliser (`normalise_item`), so the row written is the one a 
 7. an unchanged listing whose newest row is over 24 h old: the scan evaluates the fresh row, so a
    listing the marketplace still suppresses stays critical (C01 and C02 are measured) and its
    Inbox row opens; with the marketplace's own live error row already open, C02 opens no second
-   one (a row of the dry run before publishing does not count).
+   one (a row of the dry run before publishing does not count);
+8. a listing the marketplace no longer has (G5): Critical on each scan while it is gone, also when
+   the status sync has blocked it and when the stored row is over 24 h old; a failed read says
+   nothing; one missing size of a family is only named; a fix still finds the scan it starts from.
 """
 
 from __future__ import annotations
@@ -50,6 +53,8 @@ class LiveReads:
     def __init__(self) -> None:
         self.title = "Cotton kurta, navy blue, straight fit"
         self.unavailable = False
+        self.gone = False
+        self.only: set[str] | None = None  # the SKUs the marketplace still has (None: all)
         self.statuses = ["BUYABLE", "DISCOVERABLE"]
         self.issues: list[dict[str, Any]] = []
         self.reads: list[str] = []
@@ -80,6 +85,8 @@ class LiveReads:
         self, seller_sku: str, *, listing_id: uuid.UUID | None = None
     ) -> SnapshotResult:
         self.reads.append(seller_sku)
+        if self.gone or (self.only is not None and seller_sku not in self.only):
+            return SnapshotResult("not_found")
         if self.unavailable:
             return SnapshotResult("unavailable", error_code=ErrorCode.RATE_LIMITED)
         snapshot = normalise_item(self.body(seller_sku), marketplace_id=IN, secrets=())
@@ -260,6 +267,133 @@ async def test_a_failed_read_scans_the_stored_row(
         "none",
         "RATE_LIMITED",
     )
+
+
+def _age(jw: JobWorld, listing: uuid.UUID, hours: int) -> None:
+    """Time passes: the stored rows are append-only, so no triggers for this one statement."""
+    with jw.conn.transaction():
+        jw.conn.execute("SET LOCAL session_replication_role = replica")
+        jw.conn.execute(
+            "UPDATE listing_snapshots SET fetched_at = fetched_at - make_interval(hours => %s)"
+            " WHERE listing_id = %s",
+            [hours, listing],
+        )
+
+
+def _remove(conn: Any, listing: uuid.UUID) -> None:
+    """What the status sync leaves on a live listing the marketplace no longer has."""
+    with conn.transaction():
+        conn.execute("SET LOCAL session_replication_role = replica")
+        conn.execute(
+            "UPDATE listings SET status = 'blocked', status_reason = 'marketplace_action_required',"
+            " marketplace_state = 'removed' WHERE id = %s",
+            [listing],
+        )
+
+
+def _c01(jw: JobWorld, scan_id: uuid.UUID) -> tuple[Any, ...]:
+    """(result, status, the scan's band, the evidence texts)."""
+    row = jw.conn.execute(
+        "SELECT r.result, r.status, s.band,"
+        " ARRAY(SELECT e->>'text' FROM jsonb_array_elements(r.evidence) e)"
+        " FROM health_check_results r JOIN health_scans s ON s.id = r.scan_id"
+        " WHERE r.scan_id = %s AND r.check_id = 'C01'",
+        [scan_id],
+    ).fetchone()
+    assert row is not None
+    return tuple(row)
+
+
+GONE = "The marketplace no longer has this listing"
+
+
+@pytest.mark.parametrize("removed", [False, True])
+async def test_a_gone_listing_is_critical_until_it_is_back(
+    jobs_db: JobWorld, monkeypatch: pytest.MonkeyPatch, live: LiveReads, removed: bool
+) -> None:
+    """Before and after the status sync moved it to `blocked`: each new scan reads again and says
+    so, a day later too; a fix still finds the scan it starts from; and it clears when it is back.
+    """
+    from app.repositories.uow import tenant_uow
+    from app.services.listing_health.base_scan import base_truth
+    from app.workers import health_seam
+
+    switch(monkeypatch)
+    listing, stored = _published_snapshot(jobs_db)
+    before, _ = await _scan_once(jobs_db, stored)
+    assert _checks(jobs_db, before)["C01"] == ("score", "pass")
+    if removed:
+        _remove(jobs_db.conn, listing)
+    newest = _rows(jobs_db, listing)[-1][0]
+    live.gone = True
+    first, (line,) = await _scan_once(jobs_db, newest)
+    assert (line["outcome"], line["write"], line["missing"]) == ("not_found", "none", "listing")
+    assert _c01(jobs_db, first) == ("score", "fail", "critical", [GONE])
+    _age(jobs_db, listing, 25)
+    later, _ = await _scan_once(jobs_db, newest)
+    assert _c01(jobs_db, later) == ("score", "fail", "critical", [GONE])
+    tenant = jobs_db.tenant("acme")
+    async with tenant_uow(tenant) as uow:
+        scan = await uow.health_scans.get(later)
+        await base_truth(
+            uow, scan, health_seam.engine_version(), request_id="req-gone", tenant_id=tenant
+        )
+    # a read that fails says nothing: the 24-hour rule stands
+    live.gone, live.unavailable = False, True
+    unsure, (line,) = await _scan_once(jobs_db, newest)
+    assert (line["outcome"], line["missing"]) == ("unavailable", None)
+    assert _c01(jobs_db, unsure)[0] == "no_data"
+    live.unavailable = False  # it is back
+    back, _ = await _scan_once(jobs_db, newest)
+    assert _checks(jobs_db, back)["C01"] == ("score", "pass")
+
+
+async def test_a_listing_never_live_is_not_gone(
+    jobs_db: JobWorld, monkeypatch: pytest.MonkeyPatch, live: LiveReads
+) -> None:
+    switch(monkeypatch)
+    _listing, stored = _published_snapshot(jobs_db, statuses=["DISCOVERABLE"])
+    live.gone = True
+    scan_id, (line,) = await _scan_once(jobs_db, stored)
+    assert (line["outcome"], line["missing"]) == ("not_found", None)
+    assert GONE not in _c01(jobs_db, scan_id)[3]
+
+
+def _sku(conn: Any, product: uuid.UUID) -> str:
+    return str(conn.execute("SELECT sku FROM products WHERE id = %s", [product]).fetchone()[0])
+
+
+@pytest.mark.parametrize("found", ["other_size", "parent_only", "nothing"])
+async def test_a_family_is_gone_only_with_its_parent_or_every_size(
+    jobs_db: JobWorld, monkeypatch: pytest.MonkeyPatch, live: LiveReads, found: str
+) -> None:
+    switch(monkeypatch)
+    conn, tenant = jobs_db.conn, jobs_db.tenant("acme")
+    category, account = seed_defs(conn), f.marketplace_account(conn, tenant)
+    style = f.product(conn, tenant, "style")
+    listing = f.listing(conn, tenant, style, marketplace_account_id=account, category=category)
+    f.listing_item(conn, tenant, listing, style, item_role="parent", external_id="B0PARENT01")
+    skus = []
+    for _ in range(2):
+        child = f.product(conn, tenant, "child", parent=style)
+        f.listing_item(conn, tenant, listing, child, item_role="child")
+        skus.append(_sku(conn, child))
+    parent = _sku(conn, style)
+    _listing, stored = live_snapshot(
+        conn, tenant, category=category, listing_id=listing, account=account, seller_sku=skus[0]
+    )
+    _publish(conn, tenant, listing)
+    live.only = {"other_size": {parent, skus[1]}, "parent_only": {parent}, "nothing": set()}[found]
+    scan_id, (line,) = await _scan_once(jobs_db, stored)
+    result, status, band, said = _c01(jobs_db, scan_id)
+    if found == "other_size":
+        assert (result, status, line["missing"]) == ("score", "pass", "size")
+        assert band != "critical"
+        assert said[1:] == [f"The marketplace no longer has this size: {skus[0]}"]
+    else:
+        assert (result, status, band, said) == ("score", "fail", "critical", [GONE])
+        assert line["missing"] == "listing"
+    assert not any(sku in str(line) for sku in [parent, *skus])  # ids only in the log
 
 
 async def test_a_listing_not_published_is_not_read(

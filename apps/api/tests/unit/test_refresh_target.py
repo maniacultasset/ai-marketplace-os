@@ -24,6 +24,8 @@ def _listing(**over: Any) -> Any:
     values: dict[str, Any] = {
         "id": uuid.uuid4(),
         "status": "published",
+        "status_reason": None,
+        "marketplace_state": "live",
         "paused_at": None,
         "archived_at": None,
     }
@@ -47,10 +49,28 @@ def _uow(listing: Any | None, snapshot: Any | None) -> Any:
     return types.SimpleNamespace(listings=_Rows(listings), listing_snapshots=_Rows(latest))
 
 
+REMOVED: dict[str, Any] = {
+    "status": "blocked",
+    "status_reason": "marketplace_action_required",
+    "marketplace_state": "removed",
+}
+
+
 @pytest.mark.parametrize(
     ("over", "expected"),
     [
         ({}, True),
+        # the marketplace removed it: no status sync reads it again, so a scan has to
+        (REMOVED, True),
+        ({**REMOVED, "paused_at": NOW}, False),
+        ({**REMOVED, "archived_at": NOW}, False),
+        # the other blocks with this reason: inactive, never confirmed, not permitted
+        ({**REMOVED, "marketplace_state": "inactive"}, False),
+        ({**REMOVED, "marketplace_state": "processing"}, False),
+        ({**REMOVED, "marketplace_state": "rejected"}, False),
+        # blocked or edited since for another reason
+        ({**REMOVED, "status_reason": "corrections_exhausted"}, False),
+        ({**REMOVED, "status": "needs_review", "status_reason": None}, False),
         ({"status": "approved"}, False),
         ({"status": "partially_published"}, False),
         ({"paused_at": NOW}, False),
@@ -63,8 +83,11 @@ def test_refreshable_is_published_not_paused_not_archived(
     assert refreshable(_listing(**over)) is expected
 
 
-async def test_a_published_listing_targets_its_latest_snapshot() -> None:
-    listing = _listing()
+@pytest.mark.parametrize("over", [{}, REMOVED])
+async def test_a_published_or_removed_listing_targets_its_latest_snapshot(
+    over: dict[str, Any],
+) -> None:
+    listing = _listing(**over)
     snapshot = types.SimpleNamespace(id=uuid.uuid4())
     got = await refresh_target(_uow(listing, snapshot), listing.id)
     assert got == ScanTargetIn(snapshot_id=snapshot.id)

@@ -43,7 +43,8 @@ product's facts as the save will leave them, when a photo read found facts only 
 `evaluate_request(inputs, ...)` is the one request a scan sends for its inputs, and
 `stored_scan_inputs(uow, scan)` builds the inputs of a stored scan's target again, as they are now:
 `store.input_digest` of that request equals the scan's `input_digest` while nothing the scan read
-has changed (the health fix asks this before it spends anything).
+has changed (the health fix asks this before it spends anything). What a scan's live read no longer
+found is in no row, so it is read back from the scan's own stored C01 evidence.
 """
 
 from __future__ import annotations
@@ -70,15 +71,20 @@ from app.repositories.listings import PreviewSource, SourceVersion
 from app.services import category_pack_index as packs
 from app.services.adapter_check import check_source
 from app.services.adapter_input import FamilyFacts, canonical_listing
+from app.services.listing_health import report_fields as rf
 from app.services.listing_health.builder import build_draft_health_listing, build_health_listing
 from app.services.listing_health.findings import (
+    STATUS_CHECK,
     FindingSet,
+    Missing,
     SnapshotSignals,
     draft_findings,
+    missing_in,
     normalised_issues,
     snapshot_findings,
 )
 from app.services.listing_health.seller_truth import load_seller_truth, with_seller_truth
+from app.services.listing_health.trust import STALE_AFTER
 from app.services.listings import rules_check
 from app.services.product_type_schema import current_schemas
 from app.services.rules_engine.evaluators import evaluate
@@ -214,10 +220,15 @@ def _capability_source(uow: TenantUnitOfWork) -> CapabilitySource:
     return CapabilityRepository(uow.session)
 
 
-async def snapshot_scan_inputs(uow: TenantUnitOfWork, snapshot_id: uuid.UUID) -> ScanInputs | None:
+async def snapshot_scan_inputs(
+    uow: TenantUnitOfWork, snapshot_id: uuid.UUID, *, missing: Missing | None = None
+) -> ScanInputs | None:
     """Everything a scan of `snapshot_id` sends (module docstring), or None when this tenant has
-    no such row. With no category or no loaded definitions, `defs` is None and no finding is
-    computed (the scan fails `CATEGORY_NOT_MAPPED`)."""
+    no such row. `missing`: what the scan's live read no longer found (C01 says it). A size is
+    named on the row's own status only, so past the 24-hour rule, when the engine leaves that
+    status and its evidence out, it is not named: the scan could not be built again. With no
+    category or no loaded definitions, `defs` is None and no finding is computed (the scan fails
+    `CATEGORY_NOT_MAPPED`)."""
     row = await uow.listing_snapshots.get(snapshot_id)
     if row is None:
         return None
@@ -250,6 +261,12 @@ async def snapshot_scan_inputs(uow: TenantUnitOfWork, snapshot_id: uuid.UUID) ->
         if schema is None
         else snapshot_schema_items(row.marketplace, dict(row.attributes or {}), schema, index)
     )
+    if (
+        missing is not None
+        and missing.seller_sku is not None
+        and missing.at - row.fetched_at > STALE_AFTER
+    ):
+        missing = None
     signals = SnapshotSignals(
         statuses=tuple(str(s) for s in (row.statuses or ())),
         suppressed=bool(row.suppressed),
@@ -261,6 +278,7 @@ async def snapshot_scan_inputs(uow: TenantUnitOfWork, snapshot_id: uuid.UUID) ->
         fetched_at=row.fetched_at,
         # Week 1 item 6 (DOC:120): C02 reads the normalised errors when the row has them
         normalised=normalised_issues(getattr(row, "normalised_errors", None)),
+        missing=missing,
     )
     check_ids = {c.check_id for c in defs.checks}
     # Week 1 item 6 (DOC:335): a capability the marketplace lacks makes its checks no_data
@@ -376,7 +394,8 @@ async def stored_scan_inputs(uow: TenantUnitOfWork, scan: Any) -> ScanInputs | N
     scored, after any fresh read) or its draft version. None when the target is gone; raises as
     `draft_scan_inputs` does."""
     if scan.snapshot_id is not None:
-        return await snapshot_scan_inputs(uow, scan.snapshot_id)
+        missing = missing_in(rf.stored_evidence(scan.report, STATUS_CHECK))
+        return await snapshot_scan_inputs(uow, scan.snapshot_id, missing=missing)
     if scan.listing_id is None or scan.listing_version_id is None:
         return None
     return await draft_scan_inputs(uow, scan.listing_id, scan.listing_version_id)
