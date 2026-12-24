@@ -30,7 +30,8 @@ from app.repositories.uow import tenant_uow
 from app.services.review import ReviewItem, approve_batch
 
 from .conftest import LOCAL_HOSTS
-from .health_support import enqueue_scan, fix_events, run_fix, switch
+from .generation_support import CATEGORY
+from .health_support import SEED, enqueue_scan, fix_events, run_fix, switch
 from .jobs_support import bad_token
 from .products_support import bearer_for
 from .publish_support import PubWorld, pub, publish_and_run
@@ -434,6 +435,26 @@ async def test_a_check_only_a_live_listing_can_be_scored_on_does_not_drop_it(
     stub gives it a fixed score everywhere. Here the stub reads the product type as well."""
     from mkos_pipeline import health as stub
 
+    from . import factories as f
+
+    # the demo definitions (`seed_defs`) hold no A06; `demo_defs` removes the category's rows after
+    seeded = SEED["checks"][0]
+    f.insert(
+        pub.conn,
+        "evaluation_checks",
+        marketplace="amazon",
+        category=CATEGORY,
+        checks_version=SEED["checks_version"],
+        check_id="A06",
+        dimension="A",
+        name="Right category and product type",
+        weight=10,
+        check_type="code",
+        hard_gate=True,
+        required_inputs=["product_type", "category_pack"],
+        effective_from=seeded["effective_from"],
+        is_current=True,
+    )
     real = stub._result
 
     def result(check: Any, request: Any, *args: Any, **kw: Any) -> Any:
