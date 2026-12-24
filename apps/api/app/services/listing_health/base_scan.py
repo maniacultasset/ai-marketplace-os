@@ -39,7 +39,7 @@ class StaleScanError(Exception):
 async def base_truth(
     uow: TenantUnitOfWork, scan: Any, engine: str | None, *, request_id: str, tenant_id: uuid.UUID
 ) -> SellerTruth:
-    """The seller facts and brand voice the scan was judged on, proved by its input digest; raises
+    """The seller facts, brand voice and product name the scan was judged on, proved by its input digest; raises
     `StaleScanError` when the scan was scored by another engine (or either version is unknown) or
     its request can no longer be built the same, and `RuleLoadError` when the rules do not load.
 
@@ -62,9 +62,11 @@ async def base_truth(
         raise StaleScanError("unreadable") from None
     stored = bytes(scan.input_digest)
     if input_digest(request) == stored:
-        return SellerTruth(request.listing.facts, request.listing.brand_profile)
+        listing = request.listing
+        return SellerTruth(listing.facts, listing.brand_profile, product_name=listing.product_name)
     if scan.reason == "fix_verify" and scan.snapshot_id is None:
-        bare = request.listing.model_copy(update={"facts": None, "brand_profile": None})
+        none = {"facts": None, "brand_profile": None, "product_name": None}
+        bare = request.listing.model_copy(update=none)
         if input_digest(request.model_copy(update={"listing": bare})) == stored:
             return NO_TRUTH
     raise StaleScanError("input_digest")

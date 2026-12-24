@@ -544,6 +544,35 @@ async def test_an_after_scan_with_a_brand_name_builds_again(
     assert sent == ["Pure Threads", "Pure Threads"]
 
 
+@pytest.mark.parametrize("base", ["draft", "linked", "imported"])
+async def test_a_fix_is_judged_with_the_products_name_as_its_base_was(
+    world: World, monkeypatch: pytest.MonkeyPatch, base: str
+) -> None:
+    """The seller's "Printed Kurta" excuses "Printed" in the copy. A re-score without the name would
+    charge the word again and refuse a good fix. An imported base had no name, so neither has its
+    fix."""
+    name = "Printed Kurta"
+    identity = world.facts.identity.model_copy(update={"title": name})
+    world.facts = world.facts.model_copy(update={"identity": identity})
+    if base == "draft":
+        await world.scanned(**DRAFT)
+    else:
+        linked = LISTING if base == "linked" else None
+        await world.scanned(snapshot_id=_snapshot(world, listing_id=linked))
+    sent: list[Any] = []
+    digest = input_digest
+
+    def spy(request: Any) -> bytes:
+        sent.append(request.listing.product_name)
+        return digest(request)
+
+    monkeypatch.setattr(job, "input_digest", spy)
+    await _rescored(world, monkeypatch)
+    await _rescored(world, monkeypatch)
+    await world.load()
+    assert sent == ([None, None] if base == "imported" else [name, name])
+
+
 async def test_only_a_fixs_after_scan_may_match_without_the_truth(world: World) -> None:
     facts, world.facts = world.facts, _facts()
     voice, world.voice = world.voice, None
