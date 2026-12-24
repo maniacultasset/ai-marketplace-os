@@ -8,7 +8,8 @@ database. What leaves the brand is less than what the engine gets:
 - the tenant id is `TENANT_PLACEHOLDER` (the engine tool's own) and the request id is a number;
 - `price` is left out, and so is every attribute or fact whose key is about a price or a person
   (`DROPPED_KEYS`: the name and address of a maker, marketer, packer or importer, a contact, a tax or licence number);
-- the text of evidence about a price field is replaced by `PRICE_NOTE`.
+- the text of evidence about a price field is replaced by `PRICE_NOTE`, and the one that names the SKU
+  of a missing size by `SIZE_NOTE`.
 
 Free text (the copy, the facts, the brand voice, the evidence) is not edited: a request whose text
 holds a money amount, an email, a phone, an order number, a tax number (GSTIN, PAN) or a PIN code in
@@ -30,6 +31,7 @@ from mkos_schemas.health import EvaluateRequest
 from pydantic import ValidationError
 
 from app.services.listing_health.builder import SKIPPED_PATHS
+from app.services.listing_health.findings import SIZE_GONE
 from app.services.listing_health.inputs import (
     UnreadableDraftError,
     evaluate_request,
@@ -40,11 +42,20 @@ from app.services.rules_loader import RuleLoadError
 if TYPE_CHECKING:
     from app.repositories.uow import TenantUnitOfWork
 
-__all__ = ["MAX_ROWS", "PRICE_NOTE", "TENANT_PLACEHOLDER", "ExportRefusedError", "clean", "export"]
+__all__ = [
+    "MAX_ROWS",
+    "PRICE_NOTE",
+    "SIZE_NOTE",
+    "TENANT_PLACEHOLDER",
+    "ExportRefusedError",
+    "clean",
+    "export",
+]
 
 MAX_ROWS: Final = 40  # what the engine's G-health set holds
 TENANT_PLACEHOLDER: Final = uuid.UUID("44444444-4444-4444-8444-444444444444")
 PRICE_NOTE: Final = "A price problem (left out of the export)."
+SIZE_NOTE: Final = "The marketplace no longer has one size (its SKU is left out of the export)."
 DROPPED_KEYS: Final = re.compile(
     r"price|mrp|cost|manufacturer|marketer|packer|importer"
     r"|(?:manufactured|marketed|packed|imported)_by"
@@ -146,6 +157,8 @@ def clean(request: EvaluateRequest, number: int) -> str:
     for item in evidence:
         if (item["field_path"] or "").endswith(tuple(SKIPPED_PATHS)):
             item["text"] = PRICE_NOTE
+        elif item["text"].startswith(SIZE_GONE):
+            item["text"] = SIZE_NOTE
     for raw in _texts([listing, [e["text"] for e in evidence]]):
         text = _plain_digits(raw)
         for what, pattern in _REFUSED:

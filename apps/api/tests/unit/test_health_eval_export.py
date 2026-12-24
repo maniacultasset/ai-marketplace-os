@@ -11,6 +11,7 @@ from typing import Any
 import pytest
 from app.core.resolved_facts import PARTY_ROLES
 from app.services.listing_health import eval_export as ex
+from app.services.listing_health.findings import SIZE_GONE
 from mkos_schemas.health import (
     CheckDef,
     DeterministicFinding,
@@ -75,6 +76,13 @@ def test_the_line_is_a_valid_request_without_the_brand_a_price_or_a_person() -> 
     assert body["deterministic_findings"][0]["evidence"][0]["text"] == ex.PRICE_NOTE
     for gone in (str(TENANT), TENANT.hex, "req-secret-1", "1499", "1999", "1200", "Asha", "Hill"):
         assert gone not in line, gone
+
+
+def test_the_sku_of_a_missing_size_stays_with_the_brand() -> None:
+    line = ex.clean(_request([{"text": SIZE_GONE + "OURSKU-9876543210"}]), 1)
+    assert "OURSKU" not in line
+    body = json.loads(line)
+    assert body["deterministic_findings"][0]["evidence"][0]["text"] == ex.SIZE_NOTE
 
 
 @pytest.mark.parametrize(
