@@ -29,7 +29,8 @@ A meta test (`apps/api/tests/meta/test_tag_handover.py`) keeps the pipeline shas
 | `v0.10.0` | `66db10cb0402e9f1d6ce154a15510596e7af8d77` | Tagged 22 Dec with the owner's OK (Q36). The engine rollback pin, only with `LISTING_HEALTH_FIXES_ENABLED=false` | done | none |
 | `v0.11.0` | `d63f8388ad7b27b01e8c23e794ce112c85176a8d` | Tagged with mkos-pipeline #30 (`prod.env` comment). The engine rollback pin, only with `CREATION_GATE_MODE=off` | done | none |
 | `v0.13.0` | `772c1773b9f93f059c7099d6ed7a91d4a94f2205` | Tagged 23 Dec with mkos-pipeline #36 (the merge commit; `prod.env` comment). The engine rollback pin, with no other switch | done | none |
-| `v0.14.0` | `862243880696dc6e9df07f3c0ed5961235b5cb0f` | Tagged 24 Dec with mkos-pipeline #38 (the merge commit; `prod.env` comment). Prod `PIPELINE_REF` | done | none |
+| `v0.14.0` | `862243880696dc6e9df07f3c0ed5961235b5cb0f` | Tagged 24 Dec with mkos-pipeline #38 (the merge commit; `prod.env` comment). The engine rollback pin, with no other switch | done | none |
+| `v0.14.1` | `91d5199fb77382fb4668c433a1dcfbd6f30f0e30` | Not tagged. The merge commit of mkos-pipeline #43. Prod `PIPELINE_REF` | Yash | his word |
 
 Check after a push: `git ls-remote --tags <pipeline remote>` lists every tag at these shas.
 

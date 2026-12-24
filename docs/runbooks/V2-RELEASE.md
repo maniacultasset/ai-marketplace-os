@@ -90,11 +90,11 @@ first, so 0047 chains on 0049.
 - `apps/api/tests/meta/test_gcp_deploy.py` refuses a pin that is not in its lists. While
   `V2_ENGINE_GATE_PASSED` is False the pin must be in `V2_PRE_ENGINE_PIPELINE_REFS` or
   `V2_ENGINE_NO_FIX_PIPELINE_REFS`. It has been True since the v0.11.0 pin (#264, 17 Dec).
-- Prod pin at this file's commit: v0.14.0 (`86224388`, `propose_fix`, so fixes run). Rollback: v0.13.0
-  (`772c1773`) alone; the category packs and their lock stay (`ENGINE-PIN.md`). That PR also updates
-  the three asserts in `test_gcp_deploy.py` that name `86224388`, and moves the pinned-tag assert in
-  `test_tag_handover.py` to v0.13.0.
-- One step further back is v0.11.0 (`d63f8388`), only together with `CREATION_GATE_MODE=off` in the
+- Prod pin at this file's commit: v0.14.1 (`91d5199f`, `propose_fix`, so fixes run). Rollback: v0.14.0
+  (`86224388`) alone; the category packs and their lock stay (`ENGINE-PIN.md`). That PR also updates
+  the three asserts in `test_gcp_deploy.py` that name `91d5199f`, and moves the pinned-tag assert in
+  `test_tag_handover.py` to v0.14.0.
+- One step further back is v0.13.0 (`772c1773`), alone. After that it is v0.11.0 (`d63f8388`), only together with `CREATION_GATE_MODE=off` in the
   same change. That PR also updates the assert that holds the creation gate mode.
 - Before that is v0.10.0 (`66db10cb`, in `V2_ENGINE_NO_FIX_PIPELINE_REFS`), only together
   with `LISTING_HEALTH_FIXES_ENABLED=false`. That PR also moves the fixes switch out of the literal
@@ -469,7 +469,7 @@ contract the engine needs. A person checks that it is in the prod sha (S9 step 1
 `test_v2_engine_pin_check_allows_the_documented_v0_10_rollback`.
 
 **Rollback step.** Engine only: move `PIPELINE_REF` to the "Rollback:" sha in the pin's comment
-(S3, S6 step 2). From v0.14.0 that is v0.13.0, alone; from v0.13.0 it is v0.11.0, only with `CREATION_GATE_MODE=off` in the same
+(S3, S6 step 2). From v0.14.1 that is v0.14.0, alone; from v0.14.0 it is v0.13.0, alone; from v0.13.0 it is v0.11.0, only with `CREATION_GATE_MODE=off` in the same
 change; from v0.11.0 it is v0.10.0, only with `LISTING_HEALTH_FIXES_ENABLED=false`. An older engine on a newer backend is the safe direction while the contract only
 adds optional fields, as `keywords` is. Never pin an engine newer than the backend's contract. A
 code rollback to an image built before #264: set `LISTING_HEALTH_FIXES_ENABLED=false` in the same
