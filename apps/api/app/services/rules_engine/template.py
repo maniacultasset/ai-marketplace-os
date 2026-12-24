@@ -14,7 +14,7 @@ and the pipeline never sees it (``without_recommendations``), so nothing is fill
 
 A variant family's main listing holds no value of its own for the keys the family varies on
 (``color``, ``size``): each variant carries its own and the marketplace gets it there. Such a key is
-missing only when a variant lacks it (``_held_by_variants``). A caller that gives no product gets no
+missing only when a variant lacks it (``held_by_variants``). A caller that gives no product gets no
 such help: the scan of a live listing (``listing_health.inputs.rules_view``) is one, so the main
 listing of a live family still reads as missing its colour there.
 
@@ -48,7 +48,7 @@ def _present(ctx: Ctx, key: str) -> tuple[bool, object]:
 _AXIS_CELLS: Final[Mapping[str, str]] = {"color": "colour_key", "size": "size_key"}
 
 
-def _held_by_variants(ctx: Ctx, key: str) -> bool:
+def held_by_variants(ctx: Ctx, key: str) -> bool:
     """Whether the product is a family that varies on ``key`` and every variant it sells holds a
     value for it. The cells are the family's available ones, and the database keeps every live
     variant in exactly one of them (0004 ``variant_matrix_guard``). No product, no cells, a cell
@@ -71,7 +71,7 @@ def _held_by_variants(ctx: Ctx, key: str) -> bool:
 
 
 def _given(ctx: Ctx, key: str) -> bool:
-    return _present(ctx, key)[0] or _held_by_variants(ctx, key)
+    return _present(ctx, key)[0] or held_by_variants(ctx, key)
 
 
 RequirementLevel = Literal["required", "conditional", "recommended", "optional", "unsupported"]

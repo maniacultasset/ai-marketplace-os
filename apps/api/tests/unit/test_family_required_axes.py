@@ -6,15 +6,18 @@ refuses is still refused, by the Rules Engine or by the marketplace check of eac
 
 from __future__ import annotations
 
+import json
 import uuid
 from typing import Any
 
 import pytest
 from app.adapters.amazon.mapping import check, family_payloads
 from app.core.resolved_facts import CellFacts, FamilySummary, for_rules
+from app.db.seed_rules import RULES_SEED_PATH
 from app.services.listing_health.findings import draft_findings
 from app.services.rules_engine import evaluate
 from mkos_schemas.errors import ErrorItem, ErrorReport
+from mkos_schemas.rules import RuleSet
 from tests.adapters.amazon_support import amazon_family, listing
 from tests.rules_engine_builders import listing as rules_listing
 from tests.rules_engine_builders import ruleset, template
@@ -78,6 +81,27 @@ def test_only_the_keys_the_family_varies_on_come_from_its_variants() -> None:
 )  # fmt: skip
 def test_a_colour_no_one_or_not_every_variant_holds_is_still_missing(product: Any) -> None:
     assert _missing(product) == ["attributes.color"]
+
+
+SEEDED = [s for s in json.loads(RULES_SEED_PATH.read_text()) if s["category"] != "home_decor_lamps"]
+
+
+@pytest.mark.parametrize("seeded", SEEDED, ids=lambda s: f"{s['marketplace']}-{s['category']}")
+def test_the_loaded_category_rules_read_the_variants_too(seeded: dict[str, Any]) -> None:
+    """Every category's own rules ask for a colour as well, beside the template: the listing of a
+    family stayed blocked on "the color attribute is required for this category"."""
+    scope = {"marketplace": seeded["marketplace"], "category": seeded["category"]}
+    rules = RuleSet.model_validate(seeded)
+    body = rules_listing(attributes={}, **scope)
+    tpl = template(required_attributes=["color"], **scope)
+
+    def colour(product: dict[str, Any] | None) -> list[str]:
+        report = evaluate(body, rules, template=tpl, product=product)
+        return [e.message for e in report.errors if e.field == "attributes.color"]
+
+    assert colour(_family(*FOUR)) == []
+    for lacking in (None, _family(*FOUR[:3], (None, "L")), _family(*FOUR, theme="size")):
+        assert len(colour(lacking)) >= 1
 
 
 def _without_axes() -> Any:
