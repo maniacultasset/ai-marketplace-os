@@ -15,6 +15,7 @@ from app.services.listing_health.seller_truth import (
     SellerTruth,
     brand_name_of,
     load_seller_truth,
+    product_name_of,
     seller_truth_of,
     with_seller_truth,
 )
@@ -36,7 +37,10 @@ def _listing(**over: Any) -> HealthListing:
 
 def _request(listing: HealthListing) -> EvaluateRequest:
     data = json.loads(json.dumps(BASE))
-    data["listing"] = {**data["listing"], **listing.model_dump(mode="json", include={"facts"})}
+    data["listing"] = {
+        **data["listing"],
+        **listing.model_dump(mode="json", include={"facts", "product_name"}),
+    }
     return EvaluateRequest.model_validate(data)
 
 
@@ -239,3 +243,38 @@ def test_a_brand_the_contract_would_refuse_is_cut_or_left_out(
     name: str | None, sent: str | None
 ) -> None:
     assert brand_name_of(_branded(name)) == sent
+
+
+# ---- the product's name ----
+
+
+def _named(title: str | None) -> ProductFacts:
+    facts = _facts()
+    identity = facts.identity.model_copy(update={"title": title})
+    return facts.model_copy(update={"identity": identity})
+
+
+@pytest.mark.parametrize("source", ["kuinn_draft", "live_snapshot"])
+def test_the_sellers_name_for_the_product_is_sent_beside_the_facts(source: str) -> None:
+    truth = seller_truth_of(_named(" Printed Cotton Kurta Set "), None)
+    listing = HealthListing(source=source, marketplace="amazon", title="Blue Kurta Set")
+    sent = with_seller_truth(listing, truth)
+    assert sent.product_name == "Printed Cotton Kurta Set"
+    assert sent.title == "Blue Kurta Set"
+    assert "Printed Cotton Kurta Set" not in (sent.facts or {}).values()  # a name, not a fact
+
+
+@pytest.mark.parametrize(
+    ("title", "sent"),
+    [(None, None), ("  ", None), ("x" * 600, "x" * 500), ('{"password": "x"}', None)],
+)
+def test_a_name_the_contract_would_refuse_is_cut_or_left_out(
+    title: str | None, sent: str | None
+) -> None:
+    assert product_name_of(_named(title)) == sent
+
+
+def test_the_products_name_moves_the_digest_and_its_absence_does_not() -> None:
+    assert input_digest(_request(_listing(product_name=None))).hex() == PINNED["golden"]
+    named = input_digest(_request(_listing(product_name="Printed Cotton Kurta Set")))
+    assert named.hex() != PINNED["golden"]

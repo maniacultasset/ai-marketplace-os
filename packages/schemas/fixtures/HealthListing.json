@@ -23,5 +23,6 @@
   "brand": "Fabrica",
   "price": "1499.00",
   "facts": null,
-  "brand_profile": null
+  "brand_profile": null,
+  "product_name": null
 }

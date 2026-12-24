@@ -2333,6 +2333,7 @@ export interface HealthListing {
   } | null;
   marketplace: Marketplace;
   price?: string | null;
+  product_name?: string | null;
   product_type?: string | null;
   source: "kuinn_draft" | "live_snapshot" | "imported";
   title?: string | null;

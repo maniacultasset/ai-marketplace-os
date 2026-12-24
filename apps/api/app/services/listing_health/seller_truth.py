@@ -1,9 +1,9 @@
-"""What the seller told Kuinn, for the health engine: the verified facts, the brand voice and the
-brand name.
+"""What the seller told Kuinn, for the health engine: the verified facts, the brand voice, the
+brand name and the product's name.
 
 The engine's accuracy checks (T06, S07, A04, A05) compare the copy with the seller's own facts, and
 T06 also reads the brand voice. Both ride on `HealthListing` (`facts`, `brand_profile`). The brand
-name rides on its `brand`.
+name rides on its `brand`, the product's name on its `product_name`.
 
 - `facts`: the product's attribute values the seller gave or confirmed (`for_rules`: a value the AI
   read from a photo stays out until the seller confirms it), under the contract's `AttrKey`. A
@@ -18,6 +18,10 @@ name rides on its `brand`.
 - `brand_profile`: only `brand_voice`, cleaned as a generation cleans it.
 - `brand`: the name the product is listed under (`ProductFacts.identity.brand_name`), on a Kuinn
   draft only. A snapshot keeps the brand the marketplace shows.
+- `product_name`: the name the seller gave the product (`ProductFacts.identity.title`), so the copy
+  is not charged for a word the seller wrote ("Printed" on "Printed Cotton Kurta Set"). Only the
+  product form and an import write it, never a marketplace's listing. It is no fact: it stays out of
+  `facts`, and the engine lets it back no claim.
 
 They are extra evidence, never a reason to fail: a value the contract would refuse (its key, its
 size, a secret-named key) is left out, and the scan runs as it did without it."""
@@ -40,7 +44,7 @@ from pydantic import ValidationError
 from app.core.logging import get_logger
 from app.core.resolved_facts import ProductFacts, ResolvedFact, for_rules
 from app.services.brand_voice import voice_for_prompt
-from app.services.listing_health.builder import KEY_RE, MAX_BRAND, json_value
+from app.services.listing_health.builder import KEY_RE, MAX_BRAND, MAX_TITLE, json_value
 
 if TYPE_CHECKING:
     from app.repositories.uow import TenantUnitOfWork
@@ -50,6 +54,7 @@ __all__ = [
     "SellerTruth",
     "brand_name_of",
     "load_seller_truth",
+    "product_name_of",
     "seller_truth_of",
     "with_seller_truth",
 ]
@@ -67,6 +72,7 @@ class SellerTruth:
     facts: Mapping[str, Any] | None = None
     brand_profile: Mapping[str, Any] | None = None
     brand_name: str | None = None
+    product_name: str | None = None
 
 
 NO_TRUTH: Final = SellerTruth()
@@ -113,6 +119,13 @@ def brand_name_of(facts: ProductFacts | None) -> str | None:
     return None if not text or find_seam_secret_key({"brand": text}) else text
 
 
+def product_name_of(facts: ProductFacts | None) -> str | None:
+    """The seller's own name for the product, as the contract takes it."""
+    name = None if facts is None else facts.identity.title
+    text = (name or "").strip()[:MAX_TITLE].strip()
+    return None if not text or find_seam_secret_key({"product_name": text}) else text
+
+
 def _facts(facts: ProductFacts | None) -> dict[str, Any] | None:
     if facts is None:
         return None
@@ -147,14 +160,17 @@ def _facts(facts: ProductFacts | None) -> dict[str, Any] | None:
 
 
 def seller_truth_of(facts: ProductFacts | None, raw_voice: Any) -> SellerTruth:
-    """Pure: the product's resolved facts, the stored brand voice and the brand name as the engine
-    reads them."""
+    """Pure: the product's resolved facts, the stored brand voice, the brand name and the product's
+    name as the engine reads them."""
     voice = voice_for_prompt(raw_voice)
     if voice and find_seam_secret_key(voice):
         log.warning("health_scan.brand_voice_left_out")
         voice = None
     return SellerTruth(
-        _facts(facts), {"brand_voice": voice} if voice else None, brand_name_of(facts)
+        _facts(facts),
+        {"brand_voice": voice} if voice else None,
+        brand_name_of(facts),
+        product_name_of(facts),
     )
 
 
@@ -177,7 +193,8 @@ def with_seller_truth(listing: HealthListing, truth: SellerTruth) -> HealthListi
     brand = truth.brand_name
     if brand is not None and listing.source != "kuinn_draft":
         brand = None
-    if truth.facts is None and truth.brand_profile is None and brand is None:
+    sent = (truth.facts, truth.brand_profile, brand, truth.product_name)
+    if all(part is None for part in sent):
         return listing
     try:
         return HealthListing.model_validate(
@@ -186,6 +203,7 @@ def with_seller_truth(listing: HealthListing, truth: SellerTruth) -> HealthListi
                 "facts": None if truth.facts is None else dict(truth.facts),
                 "brand_profile": None if truth.brand_profile is None else dict(truth.brand_profile),
                 "brand": brand or listing.brand,
+                "product_name": truth.product_name,
             }
         )
     except ValidationError as error:

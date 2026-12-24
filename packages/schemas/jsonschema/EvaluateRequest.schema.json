@@ -571,6 +571,20 @@
           "default": null,
           "title": "Price"
         },
+        "product_name": {
+          "anyOf": [
+            {
+              "maxLength": 500,
+              "minLength": 1,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Product Name"
+        },
         "product_type": {
           "anyOf": [
             {
