@@ -8,6 +8,7 @@ caller's tenant."""
 
 from __future__ import annotations
 
+import json
 import uuid
 from collections.abc import Iterator
 from typing import Any
@@ -332,6 +333,51 @@ async def test_apply_refused_when_the_search_terms_fail_a_blocking_check(
     assert after["status"] == before["status"] == "validated"
     assert after["locked_paths"] == before["locked_paths"]
     assert gen_world.count("idempotency_keys", "key = %s", [headers["Idempotency-Key"]]) == 0
+
+
+@pytest.mark.parametrize(("spare", "status"), [(0, 200), (-1, 422)], ids=["fits", "one_byte_over"])
+async def test_apply_at_the_marketplace_byte_limit(
+    api: httpx.AsyncClient, gen_world: GenWorld, keywords_on: None, spare: int, status: int
+) -> None:
+    """The real check, nothing patched: Amazon's definition allows 250 bytes for the search and
+    hidden terms together. A term that fills them is added; one byte more refuses the whole apply
+    at the search terms (the field the web names) and writes nothing."""
+    from app.adapters.amazon import schema_check
+    from tests.support.fake_marketplace import ptd_fixture
+
+    from .ptd_support import store
+
+    limit = 250
+    schema = json.loads(ptd_fixture("KURTA.schema.json"))
+    value = schema["properties"]["generic_keyword"]["items"]["properties"]["value"]
+    assert value["maxUtf8ByteLength"] == limit
+    schema_check.clear_cache()
+    store(gen_world.conn, schema)
+    listing_id, version = seeded(gen_world)
+    hidden = "kurta for women"
+    # what is sent: "<search> summer shirt <hidden>", the search terms two of about 110 letters
+    room = limit - len(f" summer shirt {hidden}") - spare
+    search = ["a" * 110, "b" * (room - 111)]
+    with gen_world.conn.transaction():
+        gen_world.conn.execute("SET LOCAL session_replication_role = replica")
+        gen_world.conn.execute(
+            # the demo's version is bare content: wrapped, as a generation stores it
+            "UPDATE listing_versions SET content_json = jsonb_build_object('content', content_json, "
+            "'keywords', %s::jsonb) WHERE id = %s",
+            [Jsonb({"search_terms": search, "hidden_terms": [hidden]}), version],
+        )
+    set_id = keyword_set(gen_world, listing_id, version)
+    response = await apply(api, gen_world, listing_id, body(set_id, version, "summer shirt"))
+    assert response.status_code == status, response.text
+    if status == 200:
+        assert response.json()["added"] == ["summer shirt"]
+        assert search_terms(gen_world, response.json()["version_id"]) == [*search, "summer shirt"]
+        return
+    error = response.json()["error"]
+    assert error["type"] == "VALIDATION_FAILED"
+    assert "search_terms" in json.dumps(error["details"])
+    assert versions(gen_world, listing_id) == 1
+    assert gen_world.listing(listing_id)["current_version_id"] == version
 
 
 async def test_apply_a_set_of_another_listing_is_422(

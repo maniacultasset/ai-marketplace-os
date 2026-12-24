@@ -131,7 +131,7 @@ How a switch reads:
 | `CATALOG_IMPORT_ENABLED` | The catalog import: one merchant listings report request (the only allowed POST read) on a user's click | `true` since #263 (17 Dec) | `false` alone: no new import |
 | `MONITORING_ENABLED` | The daily monitor pass (stored snapshots only, no Amazon call) and its rescans, the alerts | `true` since #263 | `false` alone. A code rollback goes only to `MONITORING_ROLLBACK_SHA` or a later release in `MONITORING_INERT_RELEASES` (S5 step 4) |
 | `LISTING_HEALTH_ADOPT_ENABLED` | Bring into Kuinn: Kuinn rows only, on a user's click; an adopted listing is only ever sent a PATCH of its approved text diff | `true` since #263 | `false` stops new adopts only. Adopted listings keep the patch-only rule, so code never goes below `ADOPT_ROLLBACK_SHA` |
-| `KEYWORDS_ENABLED` | The keyword sets on a scan and the Keywords screen | `true` for every brand (owner's general OK 24 Dec, after the v0.13.0 pin of #287) | `false` alone: the routes answer 501, no new set is stored, stored sets stay. Required with a rollback to an engine without a keyword part, v0.11.0 or older (S3, H09) |
+| `KEYWORDS_ENABLED` | The keyword sets on a scan and the Keywords screen. Also the search of the next competitor refresh of a listing that has a set (H09) | `true` for every brand (owner's general OK 24 Dec, after the v0.13.0 pin of #287) | `false` alone: the routes answer 501, no new set is stored, stored sets stay. It does not undo the change to Competitors: a stored set still drives that listing's competitor search (H09). Required with a rollback to an engine without a keyword part, v0.11.0 or older (S3, H09) |
 | `LISTING_HEALTH_FIXES_ENABLED` | The fix requests and the fix check job. A fix drafts a version that waits for a person's approval; nothing is published by it | `true` since #264 (17 Dec, with engine v0.11.0) | `false` alone; required with an engine rollback to v0.10.0 (S3) |
 | `CREATION_GATE_MODE` (not a V2 switch: `off`, `score` or `fix`, worker only) | The creation gate: a whole draft gets a health score just before it is saved, for every brand with `LISTING_HEALTH_ENABLED` on. It never blocks a draft | `score` in prod with the 0.13.0 engine pin | `off` alone, no migration: the next draft is saved unscored, stored scans stay |
 | `LISTING_HEALTH_PRUNE_ENABLED` (not a V2 switch: `true` or `false` only, shell role only) | The retention prune, the last step of the daily maintenance job | `true` since #265 (18 Dec) | `false`: the step logs a skip and deletes nothing |
@@ -245,7 +245,7 @@ passed.
 - **What G9 skips.** The run names its own skips: the refused fix with no engine (the stub is
   always there), the AI-spend lines of a scan run, the gated-category legs (no registry row is
   gated), the 501 of a switch that is on, `publish_guard_refusal` (no HTTP path turns that guard on)
-  and `pack_version_recorded` (no released pack, and the scan column is not on the wire).
+  and `pack_version_recorded` (the scan column is not on the wire).
 - **Competitors are off in G9.** Its leg `competitors_off_501` checks only that both routes answer
   501, while prod has `COMPETITORS_ENABLED=true` since `e2101cac`. So G9 does not test the live
   switch set. The nearest proof is `scripts/e2e/competitors.sh`, run by itself on the fake Amazon
@@ -588,20 +588,47 @@ brand, by a scan whose engine sends a keyword part.
 - **What the switch hides.** With `KEYWORDS_ENABLED=false`, every keyword route answers 501 and
   no set is shown or applied; the rows stay. One reader ignores that switch: the competitor
   refresh (R-W4, `COMPETITORS_ENABLED`) reads the newest set's clusters as search input.
+- **What the switch changes in Competitors.** A refresh searches with at most 3 terms: the high and
+  medium terms of the newest set's `primary` cluster, and only without a set the listing's own search
+  terms (`build_query` in `comparables.py`). The primary terms are the category's names from its pack:
+  `jeans`; `shorts`; `skirt`; `track pants`, `joggers`; `trousers`, `pants`, `chinos`; `t-shirt`, `tee`;
+  `kurta set`, `kurti set`, `kurta`. So after a listing's first keyword scan its next refresh can show
+  other, more general products and another price position. The product type, own-brand and sales-rank
+  rules do not change. Turning keywords off does not bring the old search back.
 - **Drafts scored by the creation gate.** A creation scan never stores a set. While the switch is
   on, the first scan after it is a new, paid one that stores the set, and later scans copy it. A
   listing scanned by hand in the day before the flip has a scan without a set: it is reused until
   the listing's text changes or a day passes without a scan. Until then a new scan succeeds and the
   Keywords screen still says "No keywords yet".
+- **Scans that never give a set.** Engine v0.13.0 sends no keyword part when the listing is filed under
+  the wrong category (check A06 fails), when its category has no released pack, or when its keyword
+  step fails inside the engine. The scan succeeds, no line is logged, and the screen goes on saying
+  "No keywords yet". For one such listing, look at A06 in its health report first. Every category that
+  is on in prod has a pack; lamps, which are off, have none.
+- **A full search-terms field.** Amazon takes 250 bytes for the search and hidden terms together. An
+  apply that goes over is refused whole (422 at `keywords.search_terms`, nothing saved), and many
+  drafts are near the limit, so "Add to search terms" can be refused with a single term. The seller has
+  to remove some search terms on the listing first.
 - **Today.** `KEYWORDS_ENABLED` is `true` in prod for every brand, and the pinned engine v0.13.0 sends
   the keyword part. The count below should be 0 just before the flip. After it, it grows with the
   scans of Kuinn listings, and every row should read `health-0.13.0`. A stored set logs no line, so
-  this count is the only sign that sets are written.
+  the logs alone never show that sets are written: use the two checks below.
 
-**Check.**
-`SELECT engine_version, count(*) FROM listing_keyword_sets GROUP BY 1;` (no tenant column).
-Run it as `app_ro` or `app_platform_ro`: as `app_rw` with no brand set, the row policy hides every row,
-so it would read 0 whatever is stored.
+**Check.** After the flip, both:
+
+1. *The screen, on the Staff test brand (a person).* `GET /tenants/me` has `keywords_enabled: true`.
+   Take a Kuinn listing whose category is right (A06 passes) and that was not scanned in the last 24
+   hours, open its Listing health page and scan it: this is one paid scan. When it has succeeded, open
+   Keywords: it shows terms, not "No keywords yet". Then add one term. Either a new version waits for
+   approval, or the terms are refused because the field is full (above): note which. Approve and
+   publish nothing.
+2. *The count.* `deploy.sh prod ops v2-reads` prints "keyword sets by engine", every brand summed:
+   `health-0.13.0` and a number above 0 after step 1. An image from before this line was added does not
+   print it. By hand:
+   `SELECT engine_version, count(*) FROM listing_keyword_sets GROUP BY 1;` (no tenant column).
+
+Run the SQL as `app_ro` or `app_platform_ro`: as `app_rw` with no brand set, the row policy hides
+every row, so it would read 0 whatever is stored.
 Tests: `test_every_route_501_unless_both_switches_are_on` in
 `tests/integration/test_keywords_listing_api.py`, and `test_off_by_default_is_501` in
 `tests/unit/test_keywords_gate.py`.
@@ -689,7 +716,7 @@ Per switch, on the worker:
 | `MONITORING_ENABLED` | `jsonPayload.message="monitor.pass_done"` (one a day per account), `jsonPayload.message="monitor.score_drop_failed"` |
 | `LISTING_HEALTH_FIXES_ENABLED` | `jsonPayload.message="health_fix.failed"`, `jsonPayload.message="health_fix.propose_fix_missing"` |
 | `CREATION_GATE_MODE` | `jsonPayload.message="creation_gate.finished"` (one a draft: `cause` is null when it was scored, else why not; `seconds` and `cost_usd`), `jsonPayload.message="creation_gate.not_stored"` (a scan or paid runs the database refused), `jsonPayload.message="creation_gate.stale"` (the score counted on photo facts the save did not write, so it was left out), `jsonPayload.message="generation.runs_not_stored"` (a worker stopped during a score and the draft's paid runs were not recorded) |
-| `KEYWORDS_ENABLED` | `jsonPayload.message="health_scan.keywords_dropped"` (the part broke the contract: the scan is kept, its keywords are not), `jsonPayload.message="keyword_set.skipped"` (the listing had no version to hold a set), `jsonPayload.message="keyword_set.write_failed"` (the database refused the set). The first and the last should read 0; a skip is the state of one listing, not a fault. None of them shows that sets are written: read the count in H09 too |
+| `KEYWORDS_ENABLED` | `jsonPayload.message="health_scan.keywords_dropped"` (the part broke the contract: the scan is kept, its keywords are not), `jsonPayload.message="keyword_set.skipped"` (the listing had no version to hold a set), `jsonPayload.message="keyword_set.write_failed"` (the database refused the set). The first and the last should read 0; a skip is the state of one listing, not a fault. None of them shows that sets are written: do the two checks of H09 too |
 | `AMAZON_PUBLISH_ENABLED` (a stop) | `jsonPayload.message="marketplace.write_refused"` |
 | Any Amazon read | `jsonPayload.message="marketplace.call" AND jsonPayload.status=429` (throttled) |
 
