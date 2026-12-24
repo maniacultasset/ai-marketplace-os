@@ -56,6 +56,13 @@ class AttributeRequirementOut(WireModel):
     unit: str | None = Field(
         default=None, description="A measurement's unit, as the template names it."
     )
+    held_by_variants: bool = Field(
+        default=False,
+        description="True when the product has variants that differ in this attribute (colour or "
+        "size) and every variant on sale has its own value. Nothing is missing on the listing "
+        "itself then, whatever `level` says: show that each variant has its own value, not that "
+        "it is not set.",
+    )
 
 
 class ListingRequirementsOut(WireModel):

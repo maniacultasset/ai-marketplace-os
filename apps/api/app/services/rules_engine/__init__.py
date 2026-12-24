@@ -9,6 +9,7 @@ from .evaluators import evaluate
 from .report import RuleSetMismatchError
 from .resolver import RuleRow, resolve_ruleset
 from .template import (
+    held_by_variants,
     is_recommendation,
     requirement_levels,
     warning_count,
@@ -21,6 +22,7 @@ __all__ = [
     "RuleSetMismatchError",
     "UnsafeRuleRegexError",
     "evaluate",
+    "held_by_variants",
     "is_recommendation",
     "requirement_levels",
     "resolve_ruleset",

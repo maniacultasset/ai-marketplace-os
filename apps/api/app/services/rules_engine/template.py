@@ -15,8 +15,7 @@ and the pipeline never sees it (``without_recommendations``), so nothing is fill
 A variant family's main listing holds no value of its own for the keys the family varies on
 (``color``, ``size``): each variant carries its own and the marketplace gets it there. Such a key is
 missing only when a variant lacks it (``held_by_variants``). A caller that gives no product gets no
-such help: the scan of a live listing (``listing_health.inputs.rules_view``) is one, so the main
-listing of a live family still reads as missing its colour there.
+such help: a live listing Kuinn has no family for (``listing_health.inputs.rules_view``) is one.
 
 ``requirement_levels`` names the level of every template key: ``required``, ``conditional``,
 ``recommended`` (an optional key the template recommends), ``optional`` or ``unsupported``.
@@ -48,12 +47,12 @@ def _present(ctx: Ctx, key: str) -> tuple[bool, object]:
 _AXIS_CELLS: Final[Mapping[str, str]] = {"color": "colour_key", "size": "size_key"}
 
 
-def held_by_variants(ctx: Ctx, key: str) -> bool:
-    """Whether the product is a family that varies on ``key`` and every variant it sells holds a
-    value for it. The cells are the family's available ones, and the database keeps every live
+def held_by_variants(product: Mapping[str, object] | None, key: str) -> bool:
+    """Whether ``product`` (`for_rules`) is a family that varies on ``key`` and every variant it
+    sells holds a value for it. The cells are the family's available ones, and the database keeps every live
     variant in exactly one of them (0004 ``variant_matrix_guard``). No product, no cells, a cell
     without its variant or its value: False, so the key is still reported missing."""
-    product = ctx.product or {}
+    product = product or {}
     family = product.get("family")
     if product.get("level") != "style" or not isinstance(family, Mapping):
         return False
@@ -71,7 +70,7 @@ def held_by_variants(ctx: Ctx, key: str) -> bool:
 
 
 def _given(ctx: Ctx, key: str) -> bool:
-    return _present(ctx, key)[0] or held_by_variants(ctx, key)
+    return _present(ctx, key)[0] or held_by_variants(ctx.product, key)
 
 
 RequirementLevel = Literal["required", "conditional", "recommended", "optional", "unsupported"]

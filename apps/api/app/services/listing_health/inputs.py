@@ -20,7 +20,15 @@ listing: the current check definitions of its marketplace and category, and the 
 findings (`findings.snapshot_findings`) from the row's statuses and issues, the rules view of its
 stored content (the category's rules run on a placeholder listing that is never stored; None when
 the content is not complete enough or the rules cannot run, so those checks are `no_data`, D13)
-and the product type schema check of its raw attributes (None when no PTD is stored). Week 1
+and the product type schema check of its raw attributes (None when no PTD is stored). A family's
+main listing shows no colour or size of its own, each variant is its own row on the marketplace,
+so its rules view also reads the variants Kuinn holds (`_family_of_row`, by the row's own SKU): a
+key every variant holds is not missing there. A variant's own row is never helped (a colour its
+live listing does not show stays a finding), nor is a single product, an imported row or a row
+whose SKU is no item of its listing. This moves the scan's digest only on a main listing whose
+answer changes: a stored scan that called its colour missing keeps its report, is not reused, and
+a fix on it asks for a new scan. Nothing is scanned again on its own (the monitor picks a row by
+its events, never by its digest). Week 1
 item 6: the marketplace's capability matrix (`marketplace_capabilities`, a missing cell
 unsupported) turns each check it cannot measure into `no_data` with that reason.
 
@@ -65,6 +73,7 @@ from app.adapters.registry import snapshot_index, snapshot_price, snapshot_schem
 from app.adapters.snapshots import SnapshotRow
 from app.core.errors import NotFoundError
 from app.core.logging import get_logger
+from app.core.resolved_facts import for_rules
 from app.repositories.capabilities import CapabilityRepository
 from app.repositories.evaluation_defs import CurrentDefinitions
 from app.repositories.listings import PreviewSource, SourceVersion
@@ -111,6 +120,8 @@ log = get_logger(__name__)
 
 # the placeholder product of the rules view: never stored, never sent
 VIEW_PRODUCT_ID: Final = uuid.UUID(int=0)
+# `listing_items.item_role` of a family's main listing
+PARENT_ROLE: Final = "parent"
 
 
 class UnreadableDraftError(Exception):
@@ -184,11 +195,32 @@ async def _built(
     return with_seller_truth(health, truth), ref, category, index
 
 
+async def _family_of_row(uow: TenantUnitOfWork, row: Any) -> Mapping[str, object] | None:
+    """The product (`for_rules`, as a draft's check reads it) of a row that is a family's main
+    listing, found by the row's own seller SKU; None for every other row (module docstring)."""
+    if row.listing_id is None:
+        return None
+    items = await uow.listing_items.for_listing(row.listing_id)
+    own = next((i for i in items if i.seller_sku == row.seller_sku), None)
+    if own is None or own.item_role != PARENT_ROLE:
+        return None
+    facts = await uow.product_facts.resolve(own.product_id)
+    return None if facts is None else for_rules(facts)
+
+
 def rules_view(
-    listing: HealthListing, *, marketplace: str, category: str, rules: LoadedRules
+    listing: HealthListing,
+    *,
+    marketplace: str,
+    category: str,
+    rules: LoadedRules,
+    family: Mapping[str, object] | None = None,
 ) -> ErrorReport | None:
     """The category's rules over a stored listing's content, or None when the content lacks a
-    title, a bullet or a description, or the engine refuses (fail closed to `no_data`, D13)."""
+    title, a bullet or a description, or the engine refuses (fail closed to `no_data`, D13).
+    `family`: the product of a family's main listing (`_family_of_row`). Only its variants are
+    read; the facts beside them are the live listing's own attributes, so a claim is judged on
+    what the listing shows, with a family or without one."""
     if listing.title is None or not listing.bullets or listing.description is None:
         return None
     attributes = {k: v for k, v in listing.attributes.items() if _attribute_value(v)}
@@ -203,7 +235,10 @@ def rules_view(
             keywords=ListingKeywords(search_terms=list(listing.backend_terms or [])),
             attributes=attributes,
         )
-        return evaluate(view, rules.ruleset, template=rules.template)
+        product: dict[str, object] | None = None
+        if family is not None:
+            product = {k: family.get(k) for k in ("level", "family")} | {"attributes": attributes}
+        return evaluate(view, rules.ruleset, template=rules.template, product=product)
     except Exception as exc:  # D13: any construction or engine error -> no_data, logged
         log.info("health_scan.rules_view_failed", error=type(exc).__name__)
         return None
@@ -251,7 +286,13 @@ async def snapshot_scan_inputs(
     view = (
         None
         if loaded is None
-        else rules_view(listing, marketplace=row.marketplace, category=category, rules=loaded)
+        else rules_view(
+            listing,
+            marketplace=row.marketplace,
+            category=category,
+            rules=loaded,
+            family=await _family_of_row(uow, row),
+        )
     )
     schema, _ = await current_schemas(
         uow, marketplace=row.marketplace, product_type=row.product_type, with_parent=False

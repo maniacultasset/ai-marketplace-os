@@ -249,7 +249,7 @@ def _required(rule: Rule, ctx: Ctx) -> list[Draft]:
     present, value = _attribute_value(ctx, rule_def.attribute)
     path = f"attributes.{rule_def.attribute}"
     if not present:
-        if held_by_variants(ctx, rule_def.attribute):
+        if held_by_variants(ctx.product, rule_def.attribute):
             return []  # a family's main listing: each variant carries its own
         return [_draft(rule, path, None, attribute=rule_def.attribute)]
     allowed = rule_def.allowed_values

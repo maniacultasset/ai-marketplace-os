@@ -10928,6 +10928,7 @@ Every error status above answers with the [error envelope](#the-error-envelope).
 | `attributes` | array of AttributeRequirementOut | no |  |  |
 | `attributes[].allowed_count` | integer | no |  | min 0; default `0` |
 | `attributes[].allowed_values` | array of string | no | The first 100 allowed values; empty means any value. |  |
+| `attributes[].held_by_variants` | boolean | no | True when the product has variants that differ in this attribute (colour or size) and every variant on sale has its own value. Nothing is missing on the listing itself then, whatever `level` says: show that each variant has its own value, not that it is not set. | default `false` |
 | `attributes[].key` | string | yes |  | pattern `^[a-z0-9_]{1,64}$` |
 | `attributes[].level` | string (enum) | yes |  | one of: `required`, `conditional`, `recommended`, `optional`, `unsupported` |
 | `attributes[].max_length` | integer or null | no | Characters. | greater than 0 |
@@ -10958,6 +10959,7 @@ Every error status above answers with the [error envelope](#the-error-envelope).
 {
   "attributes": [
     {
+      "held_by_variants": true,
       "key": "color",
       "level": "required",
       "value_type": "text"
