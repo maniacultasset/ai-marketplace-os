@@ -137,7 +137,7 @@ async def test_own_words_draft_saves_waits_and_is_never_approved(
 
     made = await _generated(api, gen_world, product, marketplace)
 
-    # the version is saved, with the brand's own colour and fabric and nothing it did not give
+    # the version is saved, in the category, with no HSN code made up for it
     detail = await _detail(api, gen_world, made)
     assert detail["category"] == CATEGORY
     assert detail["content"]["content"]["title"]

@@ -177,6 +177,21 @@ def test_it_drafts_passes_the_rules_and_waits(marketplace: str) -> None:
     assert g.escalate(move, check) is g.NEEDS_REVIEW
 
 
+def test_the_brands_own_words_are_in_the_writers_product_facts() -> None:
+    from app.core.resolved_facts import Classification, Identity, ProductFacts, for_prompt
+
+    facts = ProductFacts(
+        product_id=uuid.uuid4(),
+        sku="OTH-1",
+        level="style",
+        identity=Identity(title="Ribbed Tank Top", product_type="tank_tops"),
+        classification=Classification(category=SLUG),
+    )
+    body = for_prompt(facts)
+    assert body["identity"]["product_type"] == "tank_tops"
+    assert body["classification"]["category"] == SLUG
+
+
 def _marketplace_report(marketplace: str, body: CanonicalListing) -> ErrorReport:
     if marketplace == "amazon":
         from app.adapters.amazon.mapping import preview
