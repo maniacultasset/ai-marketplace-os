@@ -215,13 +215,11 @@ async def test_seed_category_templates_present(superuser_conn: Conn) -> None:
     rows = superuser_conn.execute(
         "SELECT marketplace, category FROM category_templates WHERE is_current ORDER BY 1, 2"
     ).fetchall()
-    # S20 T5 / S22 T15: the tshirts mappings; feedback 17 Nov: the five bottomwear ones
+    # S20 T5 / S22 T15: the tshirts mappings; feedback 17 Nov: the five bottomwear ones; and the
+    # general one
     bottoms = ("jeans", "shorts", "skirts", "track_pants", "trousers")
-    assert rows == sorted(
-        (m, c)
-        for m in ("amazon", "flipkart")
-        for c in ("ethnic_wear_kurta_sets", "home_decor_lamps", "tshirts", *bottoms)
-    )
+    slugs = ("ethnic_wear_kurta_sets", "home_decor_lamps", "tshirts", "other_clothing", *bottoms)
+    assert rows == sorted((m, c) for m in ("amazon", "flipkart") for c in slugs)
 
 
 def _fixture_rule_ids() -> set[UUID]:

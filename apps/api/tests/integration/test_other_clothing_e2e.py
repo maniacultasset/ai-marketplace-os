@@ -26,6 +26,7 @@ from .review_support import (
     REVIEWER,
     Made,
     decisions,
+    generated,
     item,
     only_item,
     post_approve,
@@ -110,6 +111,14 @@ async def _detail(api: httpx.AsyncClient, world: GenWorld, made: Made) -> dict[s
     return body
 
 
+async def _listed(api: httpx.AsyncClient, world: GenWorld, made: Made) -> dict[str, Any]:
+    response = await api.get("/api/v1/listings?limit=100", headers=world.headers(REVIEWER))
+    assert response.status_code == 200, response.text
+    (row,) = [r for r in response.json()["data"] if r["id"] == str(made.listing_id)]
+    found: dict[str, Any] = row
+    return found
+
+
 @pytest.mark.parametrize("marketplace", ["amazon", "flipkart"])
 async def test_own_words_draft_saves_waits_and_is_never_approved(
     api: httpx.AsyncClient,
@@ -136,6 +145,7 @@ async def test_own_words_draft_saves_waits_and_is_never_approved(
     # it waits for the marketplace format, and the read's own re-check keeps it there
     assert (detail["status"], detail["status_reason"]) == ("needs_review", None)
     assert detail["publish_state"] == "waiting_for_format"
+    assert (await _listed(api, gen_world, made))["publish_state"] == "waiting_for_format"
     blocking = gen_world.conn.execute(
         "SELECT source, field_path, error_code FROM listing_issues "
         "WHERE listing_id = %s AND status = 'open' AND severity = 'error'",
@@ -153,6 +163,78 @@ async def test_own_words_draft_saves_waits_and_is_never_approved(
     row = gen_world.listing(made.listing_id)
     assert (row["status"], row["approved_version_id"]) == ("needs_review", None)
     assert decisions(gen_world, made.listing_id) == 0
+
+    # and a publish asked for directly is refused before anything is queued or sent
+    response = await api.post(
+        "/api/v1/listings/publish",
+        headers=gen_world.headers(OPERATOR),
+        json={"items": [{"listing_id": str(made.listing_id)}]},
+    )
+    assert response.status_code == 202, response.text
+    (sent,) = response.json()["items"]
+    assert (sent["http_status"], sent["job_id"]) == (409, None)
+    assert _count(gen_world, "job_runs", made, "AND kind = 'listing_publish'") == 0
+    assert _count(gen_world, "listing_submissions", made) == 0
+
+
+def _count(world: GenWorld, table: str, made: Made, more: str = "") -> int:
+    query = f"SELECT count(*) FROM {table} WHERE listing_id = %s {more}"  # noqa: S608 - literals
+    return int(world.scalar(query, [made.listing_id]))
+
+
+def _lift(monkeypatch: pytest.MonkeyPatch, guard: str) -> None:
+    """Take one guard away: the template with no marketplace field, or the placeholder type."""
+    from types import MappingProxyType
+
+    from app.adapters.amazon import constants
+    from app.adapters.amazon import mapping as amazon
+    from app.adapters.flipkart import mapping as flipkart
+
+    if guard == "no_field":
+        for adapter in (amazon, flipkart):
+            monkeypatch.setattr(adapter, "is_mapped", lambda template: template is not None)
+    else:
+        states = MappingProxyType({**constants.SEND_STATES, "NOT_CONFIRMED": "unguarded"})
+        monkeypatch.setattr(constants, "SEND_STATES", states)
+
+
+@pytest.mark.parametrize(
+    ("marketplace", "lifted", "answer"),
+    [
+        ("amazon", ("placeholder",), 422),  # the template with no field refuses it alone
+        ("amazon", ("no_field",), 422),  # the placeholder type refuses it alone
+        # the controls: with every guard away the same listing is approved, so nothing else
+        # refuses it and the rows above prove the guards
+        ("amazon", ("placeholder", "no_field"), 200),
+        ("flipkart", ("no_field",), 200),  # Flipkart has the one guard
+    ],
+)
+async def test_the_server_refuses_the_approve_for_each_reason_alone(
+    api: httpx.AsyncClient,
+    gen_world: GenWorld,
+    monkeypatch: pytest.MonkeyPatch,
+    marketplace: str,
+    lifted: tuple[str, ...],
+    answer: int,
+) -> None:
+    _switch_on(monkeypatch, gen_world.tenant("acme"))
+    made = await _generated(api, gen_world, await _tank_top(gen_world), marketplace)
+    for guard in lifted:
+        _lift(monkeypatch, guard)
+    got = only_item(await post_approve(api, gen_world, REVIEWER, [item(made)]))
+    assert got["http_status"] == answer, got
+    assert decisions(gen_world, made.listing_id) == (1 if answer == 200 else 0)
+    if answer == 422:
+        errors = [e["error_code"] for e in got["error"]["errors"] if e["severity"] == "error"]
+        assert errors == ["CATEGORY_NOT_MAPPED"]
+
+
+async def test_a_category_with_a_format_reads_open(
+    api: httpx.AsyncClient, gen_world: GenWorld
+) -> None:
+    made = await generated(gen_world)
+    assert (await _detail(api, gen_world, made))["publish_state"] == "open"
+    assert (await _listed(api, gen_world, made))["publish_state"] == "open"
 
 
 async def test_the_category_is_closed_to_a_brand_outside_the_pilot(
