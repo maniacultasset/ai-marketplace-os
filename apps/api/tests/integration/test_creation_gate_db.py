@@ -832,6 +832,8 @@ async def test_a_rewrite_that_is_not_kept_leaves_the_first_draft_and_its_scan(
         gate = _job(gen_world, made.job_id)[2]["health_gate"]
         assert (gate["cause"], gate["rewrite"]["cause"]) == (None, cause)
         assert gate["rewrite"]["paths"] == [] and len(engine) == scores, cause
+        # why the second score refused it, by check and issue key: only this cause has reasons
+        assert bool(gate["rewrite"].get("reasons")) is (cause == "regressed"), gate["rewrite"]
         [scan] = _scans(gen_world, made.listing_id)
         await assert_scan_builds_again(gen_world.tenant("acme"), scan[0])
         spent = sum((r[0] for r in _runs(gen_world, made.job_id)), Decimal(0))

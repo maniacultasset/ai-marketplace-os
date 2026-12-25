@@ -1,10 +1,11 @@
 # V2: tag handover list (W4-T01)
 
 Which tags V2 still needs, the commit each one would point at, and who makes it. Checked on
-23 Dec 2026: this repo's tags with `git ls-remote --tags origin` (only `schemas-v1.0.0` to
+24 Dec 2026: this repo's tags with `git ls-remote --tags origin` (only `schemas-v1.0.0` to
 `schemas-v1.2.0` exist) and the pipeline shas from `scripts/deploy/gcp/prod.env`. The first four
-pipeline tags were read on their remote on 22 Dec, v0.13.0 on 23 Dec, and point at those shas. Prod runs backend `fc3e2afc`
-(#284) and engine v0.11.0; the pin of v0.13.0 goes out next. This list creates no tag: it only says what to tag.
+pipeline tags were read on their remote on 22 Dec, v0.13.0 on 23 Dec and v0.14.0 on 24 Dec, and point at
+those shas. Prod runs backend `0e483df3` (#294) and engine v0.15.0 (`0d114315`, no tag yet) since
+24 Dec 15:41 UTC. This list creates no tag: it only says what to tag.
 
 Rules:
 
@@ -13,7 +14,8 @@ Rules:
   the release gate is in `scripts/ci/publish_schemas.sh`. The pipeline tags live in the
   mkos-pipeline repo, under its own rules.
 - The pipeline is tagged by Yash, the contract and the week gates by Ashish (tech-lead plan, "Yash
-  tags the pipeline and bumps PIPELINE_REF ...; Ashish tags v2-w1-mN").
+  tags the pipeline and bumps PIPELINE_REF ...; Ashish tags v2-w1-mN"). "Ashish" in the
+  tables below is the plan's word. The signer is to be named by the owner.
 - A sha marked "candidate" is read from git or from a release record. The person who tags it
   checks it and may pick another commit. No gate here is recorded green.
 
@@ -31,7 +33,8 @@ A meta test (`apps/api/tests/meta/test_tag_handover.py`) keeps the pipeline shas
 | `v0.13.0` | `772c1773b9f93f059c7099d6ed7a91d4a94f2205` | Tagged 23 Dec with mkos-pipeline #36 (the merge commit; `prod.env` comment). The engine rollback pin, with no other switch | done | none |
 | `v0.14.0` | `862243880696dc6e9df07f3c0ed5961235b5cb0f` | Tagged 24 Dec with mkos-pipeline #38 (the merge commit; `prod.env` comment). The engine rollback pin, with no other switch | done | none |
 | `v0.14.1` | `91d5199fb77382fb4668c433a1dcfbd6f30f0e30` | Not tagged. The merge commit of mkos-pipeline #43. The engine rollback pin, with no other switch | Yash | his word |
-| `v0.15.0` | `0d1143150613898b5e02dd1764bc79bd8b9be6f3` | Not tagged. The merge commit of mkos-pipeline #44. Prod `PIPELINE_REF` | Yash | his word |
+| `v0.15.0` | `0d1143150613898b5e02dd1764bc79bd8b9be6f3` | Not tagged. The merge commit of mkos-pipeline #44. The engine before the prod one: roll back by image, not by this pin alone | Yash | his word |
+| `v0.16.0` | `13914de710337bfe8daeb441ed4483be2da34d76` | Not tagged. The merge commit of mkos-pipeline #45. Prod `PIPELINE_REF` | Yash | his word |
 
 Check after a push: `git ls-remote --tags <pipeline remote>` lists every tag at these shas.
 
@@ -82,8 +85,8 @@ Section corrected on 24 Dec 2026.
 |---|---|---|---|---|
 | `v2-w1-m1` | `b7210f40` (#238) | Check registry, launch matrix and capability matrix land on `main` | SEC-01 was signed off on 22 Dec. The judge design note is in the engine since v0.13.0 (`docs/v2/JUDGE-DESIGN.md` there); its review is open. The contract: one developer's dated check is in `packages/schemas/CHANGELOG.md` ("Contract check, 24 Dec 2026"), not a sign-off by a second person. Whether that is enough is the owner's word, still open | Ashish |
 | `v2-w1-m2` | `7719aed8` (#239) | Engine v0.9.0 pinned, the migrate job loads the check registry | The M2 gate (a live listing to a HealthReport) | Ashish |
-| `v2-w1-m3` | none | G-keywords reads 122 of 137 (89%, the bar is 85%) with engine v0.13.0, on first-pass labels that nobody has reviewed. That engine sends KeywordIntel; `KEYWORDS_ENABLED` is still `false` in prod | The label review, and the gate on the live screen | Ashish |
-| `v2-w1-m4` | none | The 100-listing load run (M4-01) is recorded with the stub model only, with a thin margin (`docs/v2/BULK-CAPACITY.md`) | The run with the real model, and the gate | Ashish |
+| `v2-w1-m3` | none | G-keywords reads 121 of 137 (88%, the bar is 85%) with engine v0.14.0, and 122 of 137 (89%) with v0.13.0. A model made the labels and a model read them again. No person has. `KEYWORDS_ENABLED` is still `false` in prod | The label review by a person, and the gate on the live screen | Ashish |
+| `v2-w1-m4` | none | The 100-listing load run (M4-01) is recorded with the stub model, with a thin margin (`docs/v2/BULK-CAPACITY.md`). With the real model: 200 of 200 products were drafted in each of four runs, and in three of them a 100-listing scan ran beside the drafting, which kept 0.98, 0.962 and 0.962 of its normal speed (the floor is 0.75), 24 Dec, joint run 51565889333. Scoring a draft adds 39% to its AI cost on 40 products, against a limit of 30% (joint run 51565860694) | The gate | Ashish |
 | `v2-w1` | `51772704` (#249) | The Week 1 release head (`docs/v2/RELEASE-W1.md`) | m1 to m4 green | Ashish |
 | Week 2 | `423928aa` (#259) | The Week 2 release | No tag name in the plan; the gate | Ashish |
 | Week 3 | `e2fd5147` (#267) | The Week 3 release | No tag name in the plan; the gate | Ashish |

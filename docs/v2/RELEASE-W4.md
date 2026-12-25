@@ -1,7 +1,8 @@
 # V2 Week 4 release record (prod, 21-23 Dec 2026)
 
 What runs in prod for V2 Week 4 and the follow-ups to 23 Dec, how to roll it back, and the proof
-behind it. Prod runs backend `fc3e2afc` (#284). Tech-lead doc task: W4-D03. Times are UTC. Facts
+behind it. On 23 Dec prod ran backend `fc3e2afc` (#284); later releases are in
+`RELEASE-W1.md`, "Since this record". Tech-lead doc task: W4-D03. Times are UTC. Facts
 come from the merged PRs, `prod.env` at each release sha, and the project's delivery ledger (21 to
 23 Dec entries). No tenant, listing,
 job or fix id is recorded here. What the ledger does not hold (most API and worker revisions and

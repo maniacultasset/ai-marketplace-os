@@ -218,6 +218,22 @@ def test_run_flow_resets_and_refuses_unnamed_skips(repo_root: Path) -> None:
     assert 'fail "$script skipped a leg this run needs' in body
 
 
+def test_run_flow_allows_the_skips_a_script_always_prints(repo_root: Path) -> None:
+    """A flow script's SKIP line outside any condition is printed on every run, so its leg must
+    allow it: a reworded reason in categories.sh once failed the run after a green CI."""
+    text = _text(repo_root, SCRIPT)
+    flows = re.findall(
+        r"^run_flow \w+ (?:'([^']*)'|\"\") .*?(scripts/e2e/\w+\.sh)", text, re.M | re.S
+    )
+    assert len(flows) == text.count("\nrun_flow "), flows
+    checked = 0
+    for allowed, script in flows:
+        for line in re.findall(r'^echo "(e2e: SKIP [^"]*)"', _text(repo_root, script), re.M):
+            assert allowed and re.search(allowed, line), f"{script}: {line}"
+            checked += 1
+    assert checked >= 2, checked
+
+
 def test_week2_legs_check_what_they_name(repo_root: Path) -> None:
     legs = _legs(_code(_text(repo_root, SCRIPT)))
     published = legs["monitor_listing_published"]

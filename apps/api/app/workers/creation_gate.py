@@ -176,9 +176,10 @@ class GateResult:
 
 
 class _Skipped(Exception):  # noqa: N818 - a signal, not an error
-    def __init__(self, cause: Cause | rw.Refusal) -> None:
+    def __init__(self, cause: Cause | rw.Refusal, reasons: tuple[str, ...] = ()) -> None:
         super().__init__(cause)
         self.cause: Cause | rw.Refusal = cause
+        self.reasons = reasons
 
 
 def gate_mode(tenant_id: uuid.UUID, settings: Settings) -> Literal["off", "score", "fix"]:
@@ -495,7 +496,7 @@ async def _rewrite(
         after=(second.report, second.found),
     )
     if refusal is not None:
-        raise _Skipped(refusal)
+        raise _Skipped(*refusal)
     return made, second
 
 
@@ -519,11 +520,11 @@ async def run_gate(
     def left() -> float:
         return end - clock()
 
-    scan, cause = await _guard(ctx, _score(meter, draft, settings, left))
+    scan, cause, _ = await _guard(ctx, _score(meter, draft, settings, left))
     summary: dict[str, Any] = {"mode": mode, "cause": cause, "score": _shown(scan)}
     rewritten: rw.Settled | None = None
     if mode == "fix" and scan is not None:
-        kept, refusal = await _guard(ctx, _rewrite(meter, scan, settings, left))
+        kept, refusal, reasons = await _guard(ctx, _rewrite(meter, scan, settings, left))
         if kept is not None:
             rewritten, scan = kept
         if kept is not None or refusal is not None:
@@ -532,6 +533,8 @@ async def run_gate(
                 "before": summary["score"],
                 "paths": [] if rewritten is None else list(rewritten.paths),
             }
+            if reasons:
+                summary["rewrite"]["reasons"] = list(reasons)
             summary["score"] = _shown(scan)
     summary["cost_usd"] = str(meter.cost)
     log.info(
@@ -545,17 +548,18 @@ async def run_gate(
 
 async def _guard[T](
     ctx: JobContext, step: Awaitable[T]
-) -> tuple[T | None, Cause | rw.Refusal | None]:
-    """The step's result, or the cause it gave none: a draft is never lost to its gate."""
+) -> tuple[T | None, Cause | rw.Refusal | None, tuple[str, ...]]:
+    """The step's result, or the cause (and its reasons) it gave none: a draft is never lost to
+    its gate."""
     try:
-        return await step, None
+        return await step, None, ()
     except _Skipped as skipped:
-        return None, skipped.cause
+        return None, skipped.cause, skipped.reasons
     except Exception as error:
         log.warning(
             "creation_gate.failed", job_run_id=str(ctx.job_run_id), error=type(error).__name__
         )
-        return None, "error"
+        return None, "error", ()
 
 
 def _shown(scan: GateScan | None) -> str | None:
