@@ -22,12 +22,13 @@ an unsaved fix version:
    stored the item) opens the account breaker (CP-D24, as the preview does) and fails the check;
    one marked `could_not_run` (an outage, a throttle) fails it with `COULD_NOT_RUN`, which ends
    the fix's rounds (`could_not_run`) instead of paying for another proposal. On Amazon it obeys
-   the two stops the check before approval obeys (`services.remote_preview.request_preview`): not
-   asked while `AMAZON_VALIDATION_PREVIEW_ENABLED` is off, nor while the account breaker is open;
+   the three stops the check before approval obeys (`services.remote_preview.request_preview`):
+   not asked while `AMAZON_VALIDATION_PREVIEW_ENABLED` is off, while publishing to the marketplace
+   is paused (the client refuses the call), nor while the account breaker is open;
 3. otherwise the version is `not_validated` ("not marketplace-validated"): the fix may go on,
    labelled so. Its reason is `NO_ACCOUNT` when the marketplace has a dry run and only the
-   listing's seller account is missing (it is set at the first publish), `DRY_RUN_OFF` or
-   `DRY_RUN_STOPPED` for the two stops of step 2, else `NO_DRY_RUN`.
+   listing's seller account is missing (it is set at the first publish), `DRY_RUN_OFF`,
+   `PUBLISH_PAUSED` or `DRY_RUN_STOPPED` for the three stops of step 2, else `NO_DRY_RUN`.
 
 Sends nothing that stores a listing (invariant 1): the previewer is pure and `validate()` is a
 dry run.
@@ -45,6 +46,7 @@ from mkos_schemas.health import FixCheck
 
 from app.adapters.base import MarketplaceAdapter
 from app.core.config import get_settings
+from app.core.flags import publish_enabled
 from app.core.logging import get_logger
 from app.repositories.listings import SourceVersion
 from app.repositories.uow import TenantUnitOfWork, tenant_uow
@@ -60,6 +62,7 @@ __all__ = [
     "NO_ACCOUNT",
     "NO_DRY_RUN",
     "PRE_EXISTING",
+    "PUBLISH_PAUSED",
     "could_not_run",
     "has_dry_run",
     "marketplace_validate",
@@ -70,6 +73,7 @@ NO_DRY_RUN: Final = (
 )
 NO_ACCOUNT: Final = "This listing is not linked to a seller account yet."
 DRY_RUN_OFF: Final = "The marketplace's own check is not switched on yet."
+PUBLISH_PAUSED: Final = "Publishing to this marketplace is paused, so its own check is not asked."
 DRY_RUN_STOPPED: Final = (
     "The marketplace's own check is paused for this seller account until our team has looked at it."
 )
@@ -99,8 +103,11 @@ async def _stopped(uow: TenantUnitOfWork, listing: Any) -> str | None:
     """Why the dry run must not be asked now, or None (module docstring, step 2)."""
     if listing.marketplace != "amazon":
         return None
-    if not get_settings().amazon_validation_preview_enabled:
+    settings = get_settings()
+    if not settings.amazon_validation_preview_enabled:
         return DRY_RUN_OFF
+    if not publish_enabled(listing.marketplace, settings):
+        return PUBLISH_PAUSED
     if await uow.resolution.preview_breaker_open(listing.marketplace_account_id):
         log.info("preview.breaker_open", listing_id=str(listing.id))
         return DRY_RUN_STOPPED

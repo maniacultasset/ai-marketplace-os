@@ -364,7 +364,9 @@ def market(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
         "dry": False,
         "seen": [],
         "uow": _Uow(),
-        "settings": types.SimpleNamespace(amazon_validation_preview_enabled=True),
+        "settings": types.SimpleNamespace(
+            amazon_validation_preview_enabled=True, amazon_publish_enabled=True
+        ),
     }
 
     async def adapter_check(_uow: Any, _listing_id: Any, *, version: Any = None) -> Any:
@@ -541,6 +543,17 @@ async def test_the_dry_run_is_not_asked_while_its_switch_is_off(
     _adapter(monkeypatch, AssertionError("the marketplace was called"))
     check = await fix_market.marketplace_validate(TENANT, LISTING, VERSION)
     assert (check.outcome, check.reasons) == ("not_validated", [fix_market.DRY_RUN_OFF])
+
+
+async def test_the_dry_run_is_not_asked_while_publishing_is_paused(
+    market: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The client would refuse the call, and the fix would be lost after its rewrite was paid."""
+    market["dry"] = True
+    market["settings"].amazon_publish_enabled = False
+    _adapter(monkeypatch, AssertionError("the marketplace was called"))
+    check = await fix_market.marketplace_validate(TENANT, LISTING, VERSION)
+    assert (check.outcome, check.reasons) == ("not_validated", [fix_market.PUBLISH_PAUSED])
 
 
 async def test_the_dry_run_is_not_asked_while_the_account_is_stopped(

@@ -118,11 +118,6 @@ AUDIENCE: Final[Mapping[str, Mapping[str, str]]] = MappingProxyType(
 """`products.gender` -> the three Amazon audience attributes (SI8 PLAN §2.2; believed, DL-A)."""
 
 
-# The two of them that do not say the gender back in the seller's words ("Adult" and "female" for
-# women), so a read must not take them for the value of the `gender` fact; the department does.
-AUDIENCE_NOT_THE_FACT: Final = frozenset({TARGET_GENDER, AGE_RANGE})
-
-
 def audience_types(reg: Registry) -> frozenset[str]:
     """The registry's Amazon product types with `audience: true`."""
     return frozenset(name for name, t in reg.product_types.amazon.items() if t.audience)

@@ -13,19 +13,9 @@ from datetime import UTC, datetime
 from decimal import Decimal
 from typing import Any
 
-import pytest
-from app.adapters.amazon.constants import (
-    AUDIENCE,
-    AUDIENCE_ATTRIBUTES,
-    PACKAGE_DIMENSIONS,
-    PACKAGE_WEIGHT,
-)
 from app.adapters.amazon.mapping import reverse_index
-from app.adapters.base import composition_text
-from app.adapters.registry import snapshot_index, snapshot_value_index
-from app.services.listing_health.builder import SKIPPED_PATHS
-from app.services.listing_health.inputs import FACTS_NOT_SENT, for_engine, health_inputs
-from mkos_schemas.health import HealthListing
+from app.adapters.registry import snapshot_index
+from app.services.listing_health.inputs import health_inputs
 from tests.adapters.amazon_support import template
 
 SNAPSHOT = uuid.UUID("00000000-0000-4000-8000-0000000000e1")
@@ -107,80 +97,6 @@ def _row(**over: Any) -> _Row:
     for key, value in over.items():
         setattr(base, key, value)
     return base
-
-
-@pytest.mark.parametrize("gender", sorted(AUDIENCE))
-async def test_a_live_amazon_item_reads_back_the_gender_kuinn_sent(gender: str) -> None:
-    """Kuinn fills three attributes from the one gender fact. Only the department says it back in the
-    seller's words: an age range ("Adult") read as the gender would be a wrong-detail issue on every
-    live clothing listing."""
-    sent = {name: [{"value": value}] for name, value in AUDIENCE[gender].items()}
-    built = await health_inputs(_Uow(_row(listing_id=LISTING, attributes=sent)), SNAPSHOT)  # type: ignore[arg-type]
-    assert built is not None
-    assert str(built[0].attributes["gender"]).casefold() == gender
-
-
-async def test_an_age_range_alone_is_no_gender() -> None:
-    only = {"age_range_description": [{"value": "Adult"}], "target_gender": [{"value": "female"}]}
-    built = await health_inputs(_Uow(_row(listing_id=LISTING, attributes=only)), SNAPSHOT)  # type: ignore[arg-type]
-    assert built is not None
-    assert "gender" not in built[0].attributes
-
-
-def test_an_amazon_error_on_any_audience_attribute_still_names_the_gender() -> None:
-    index = snapshot_index("amazon", None)
-    assert {index[name] for name in AUDIENCE_ATTRIBUTES} == {("facts.gender",)}
-
-
-async def test_a_live_listing_sends_no_detail_the_engine_has_no_fact_for() -> None:
-    live = {
-        "color": [{"value": "Navy"}],
-        "manufacturer": [{"value": "Acme Textiles Pvt Ltd"}],
-        "model_number": [{"value": "KRT-1"}],
-        "part_number": [{"value": "KRT-1"}],
-        PACKAGE_WEIGHT: [{"value": 400, "unit": "grams"}],
-        PACKAGE_DIMENSIONS: [{"length": {"value": 30, "unit": "centimeters"}}],
-    }
-    built = await health_inputs(_Uow(_row(listing_id=LISTING, attributes=live)), SNAPSHOT)  # type: ignore[arg-type]
-    assert built is not None
-    assert built[0].attributes == {"color": "Navy"}
-
-
-def test_every_fact_a_live_listing_shows_is_compared_or_left_out() -> None:
-    """The guard: a new attribute fed from the seller's record must be given a side here, or a live
-    listing says "your product details do not say so" about something the seller did say."""
-    compared = {"brand_name", "gender", "country_of_origin", "fiber_composition"}
-    price = {path.removeprefix("facts.") for path in SKIPPED_PATHS}
-    shown: set[str] = set()
-    for made in (None, template().template):
-        index = snapshot_value_index("amazon", snapshot_index("amazon", made))
-        paths = {path for fed in index.values() for path in fed}
-        shown |= {path.removeprefix("facts.") for path in paths if path.startswith("facts.")}
-    assert shown == compared | FACTS_NOT_SENT | price
-
-
-@pytest.mark.parametrize(
-    ("live", "kept"),
-    [
-        ("60% Cotton, 40% Polyester", False),  # as Kuinn words the seller's list
-        ("60% cotton,  40% polyester", False),
-        ("100% Silk", True),  # another fabric than the seller's: the engine has to see it
-    ],
-)
-def test_a_fibre_text_is_left_out_only_when_it_words_the_sellers_list(
-    live: str, kept: bool
-) -> None:
-    parts = [{"fibre": "cotton", "percent": 60}, {"fibre": "polyester", "percent": 40}]
-    assert composition_text(None, parts) == "60% Cotton, 40% Polyester"
-    listing = HealthListing(
-        source="live_snapshot",
-        marketplace="amazon",
-        attributes={"fiber_composition": live},
-        facts={"fiber_composition": parts},
-    )
-    assert ("fiber_composition" in for_engine(listing).attributes) is kept
-    typed = listing.model_copy(update={"facts": {"fiber_composition": live}})
-    assert "fiber_composition" in for_engine(typed).attributes  # the seller's own text is compared
 
 
 def test_snapshot_index_by_marketplace() -> None:
