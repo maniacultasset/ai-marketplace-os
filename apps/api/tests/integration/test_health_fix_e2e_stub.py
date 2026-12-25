@@ -73,6 +73,7 @@ def world(pub: PubWorld, monkeypatch: pytest.MonkeyPatch, demo_defs: str) -> Ite
     (the title with " - stub fix"); the fix check's dry run on the fake."""
     import app.workers.adapters as adapters
     import app.workers.status_sync as sync_worker
+    from app.workers import fix_market
 
     async def fake_adapter(*_a: Any, **_k: Any) -> Any:
         return pub.fake
@@ -83,6 +84,9 @@ def world(pub: PubWorld, monkeypatch: pytest.MonkeyPatch, demo_defs: str) -> Ite
     # the fix check's marketplace dry run (`fix_market`) opens the account's adapter itself: the
     # same in-process fake the publish and the sync use (no SP-API endpoint in tests)
     monkeypatch.setattr(adapters, "open_adapter", fake_adapter)
+    # asked only while its switch is on (`fix_market._stopped`); CI runs with it off
+    asks = settings.model_copy(update={"amazon_validation_preview_enabled": True})
+    monkeypatch.setattr(fix_market, "get_settings", lambda: asks)
 
     yield reads
 
