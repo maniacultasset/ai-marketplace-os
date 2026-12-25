@@ -7,7 +7,7 @@
 #   the report (a band, a coverage, a `kuinn_draft` ref, C01 `not_applicable` on a draft);
 # - scans both drafts as one selection and finds the backend's C03 failure echoed on the second
 #   (band `critical`, C03 a hard gate);
-# - reads the first listing's history (both of its scans);
+# - reads the first listing's history (both of its scans, beside the draft's own score if it has one);
 # - v2-5 (fix): asks for a fix of the first listing's latest scan (`POST .../fix`, Idempotency-Key;
 #   a replay returns the same fix), polls the fix's check job (the four safety checks, tech-lead
 #   doc v1.1 2.13; the draft listing stays as it is meanwhile), then polls the fix until its apply
@@ -367,7 +367,9 @@ json '[c["status"] for d in b["report"]["dimensions"] for c in d["checks"] if c[
 step history_lists_both_scans
 call GET "/listing-health/scans?listing_id=$first" "$owner"
 expect 200
-json 'set([d["id"] for d in b["data"]]) == set(["'"$one"'", "'"$again"'"])' >/dev/null
+# with CREATION_GATE_MODE=score (as in prod) a new draft also has the one score it got when it was written
+json 'set([d["id"] for d in b["data"] if d["reason"] != "creation_gate"]) == set(["'"$one"'", "'"$again"'"])' >/dev/null
+json 'len([d for d in b["data"] if d["reason"] == "creation_gate"]) <= 1' >/dev/null
 
 step fix_unavailable_409
 if [ "$fix_mode" = unavailable ]; then
