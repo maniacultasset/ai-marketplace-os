@@ -91,8 +91,8 @@ first, so 0047 chains on 0049.
   `V2_ENGINE_GATE_PASSED` is False the pin must be in `V2_PRE_ENGINE_PIPELINE_REFS` or
   `V2_ENGINE_NO_FIX_PIPELINE_REFS`. It has been True since the v0.11.0 pin (#264, 17 Dec).
 - Prod pin at this file's commit: v0.16.0 (`13914de7`, `propose_fix`, so fixes run). Rollback: release
-  the image before it (backend `0e483df3` with v0.15.0), not the pin alone (`ENGINE-PIN.md`); the
-  category packs and their lock stay. A later PR that moves the pin also updates the three asserts in
+  the image before it (backend `0e483df3` with v0.15.0), not the pin alone (`ENGINE-PIN.md`), with
+  `KEYWORDS_ENABLED=false` once keyword sets are stored (H09); the category packs and their lock stay. A later PR that moves the pin also updates the three asserts in
   `test_gcp_deploy.py` that name `13914de7`, and the pinned-tag assert in `test_tag_handover.py`.
 - Do not go below v0.14.1. For the record: one step further back is v0.14.1 (`91d5199f`), then v0.14.0 (`86224388`), alone, then v0.13.0 (`772c1773`), alone. After that it is v0.11.0 (`d63f8388`), only together with `CREATION_GATE_MODE=off` and
   `KEYWORDS_ENABLED=false` in the same change. That PR also updates the assert that holds the creation gate mode,

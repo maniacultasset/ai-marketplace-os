@@ -148,7 +148,8 @@ pack that takes effect later can raise an alert. The first scan on the new rubri
   approved and sent; moving `PIPELINE_REF` alone leaves that on.
 - **From v0.16.0:** release the image before it (backend `0e483df3`). Do not move `PIPELINE_REF` alone: the
   backend of that release asks for a fix of the hidden search terms, v0.15.0 is not shown them, and the
-  two were never tested together. Sellers scan again once more.
+  two were never tested together. Once keyword sets are stored, `KEYWORDS_ENABLED=false` goes in the same
+  change (H09 in `V2-RELEASE.md`). Sellers scan again once more.
 - **Engine only, from v0.15.0:** move `PIPELINE_REF` back to v0.14.1. Nothing else moves: it ignores the two new fields of a
   health request. Sellers scan again once more.
 - **Do not go below v0.14.1.** The steps under it are kept for the record.
