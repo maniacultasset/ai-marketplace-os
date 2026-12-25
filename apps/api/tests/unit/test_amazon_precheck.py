@@ -12,6 +12,7 @@ import httpx
 import pytest
 from app.adapters.amazon.precheck import (
     allowed_link,
+    approval_of,
     brand_relation,
     from_catalog,
     from_restrictions,
@@ -294,6 +295,33 @@ def test_allowed_link_refuses(url: Any) -> None:
 
 
 # ---- the adapter method over the fake ----
+
+
+@pytest.mark.parametrize(
+    ("reply", "approval"),
+    [
+        ({"restrictions": []}, "open"),
+        (_reply("APPROVAL_REQUIRED"), "approval_required"),
+        (_reply("NOT_ELIGIBLE"), "not_eligible"),
+        (_reply("ASIN_NOT_FOUND"), "unknown"),
+        (_reply("SOMETHING_ELSE"), "unknown"),
+        (
+            {"restrictions": [{"marketplaceId": "A", "reasons": [{"message": "No code."}]}]},
+            "unknown",
+        ),
+        ({"restrictions": [{}]}, "unknown"),
+        (
+            {"restrictions": ["x", {"reasons": "x"}, {"reasons": [3, {"reasonCode": []}]}]},
+            "unknown",
+        ),
+        ({"restrictions": None}, "unknown"),
+        ({}, "unknown"),
+        ("garbage", "unknown"),
+        (None, "unknown"),
+    ],
+)
+def test_approval_is_open_only_on_an_empty_list(reply: Any, approval: str) -> None:
+    assert approval_of(reply) == approval
 
 
 async def _control(app: Any, **body: Any) -> None:

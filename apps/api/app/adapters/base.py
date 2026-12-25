@@ -83,6 +83,7 @@ from app.adapters.capabilities import CapabilityMatrix, CapabilitySource, read_c
 from app.adapters.error_map import adapter_source
 from app.adapters.market import CatalogItemRead, MarketRead, MarketReadReason, PriceRead
 from app.adapters.snapshots import (
+    Approval,
     CatalogExport,
     ExportStatus,
     ListingsBatch,
@@ -907,13 +908,15 @@ class SnapshotResult:
     """What `read_snapshot` found (DOC 2.11, M2-02). `read`: `snapshot` is set, with its per-field
     digests (`field_digests`, None when too large to record) and normalised errors (on the
     snapshot); `not_found`: the marketplace holds no such SKU; `unsupported`: this marketplace has
-    no live read; `unavailable`: the read failed (`error_code` says why). Never a bare bool."""
+    no live read; `unavailable`: the read failed (`error_code` says why). Never a bare bool.
+    `approval` (C04): the category and brand approval read with it, None when it was not asked."""
 
     outcome: SnapshotOutcome
     snapshot: SnapshotRead | None = None
     field_digests: Mapping[str, str] | None = None
     reason: str | None = None
     error_code: ErrorCode | None = None
+    approval: Approval | None = None
 
     def __post_init__(self) -> None:
         if (self.outcome == "read") != (self.snapshot is not None):

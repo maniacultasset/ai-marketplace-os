@@ -52,7 +52,8 @@ product's facts as the save will leave them, when a photo read found facts only 
 `stored_scan_inputs(uow, scan)` builds the inputs of a stored scan's target again, as they are now:
 `store.input_digest` of that request equals the scan's `input_digest` while nothing the scan read
 has changed (the health fix asks this before it spends anything). What a scan's live read no longer
-found is in no row, so it is read back from the scan's own stored C01 evidence.
+found (C01), and the approval it did find (C04), are in no row, so they are read back from the
+scan's own stored evidence.
 """
 
 from __future__ import annotations
@@ -70,7 +71,7 @@ from mkos_schemas.listing import CanonicalListing, ListingContent, ListingKeywor
 
 from app.adapters.capabilities import CapabilitySource, read_capabilities, unsupported_checks
 from app.adapters.registry import snapshot_index, snapshot_price, snapshot_schema_items
-from app.adapters.snapshots import SnapshotRow
+from app.adapters.snapshots import Approval, SnapshotRow
 from app.core.errors import NotFoundError
 from app.core.logging import get_logger
 from app.core.resolved_facts import for_rules
@@ -83,10 +84,12 @@ from app.services.adapter_input import FamilyFacts, canonical_listing
 from app.services.listing_health import report_fields as rf
 from app.services.listing_health.builder import build_draft_health_listing, build_health_listing
 from app.services.listing_health.findings import (
+    APPROVAL_CHECK,
     STATUS_CHECK,
     FindingSet,
     Missing,
     SnapshotSignals,
+    approval_in,
     draft_findings,
     missing_in,
     normalised_issues,
@@ -264,10 +267,15 @@ def _capability_source(uow: TenantUnitOfWork) -> CapabilitySource:
 
 
 async def snapshot_scan_inputs(
-    uow: TenantUnitOfWork, snapshot_id: uuid.UUID, *, missing: Missing | None = None
+    uow: TenantUnitOfWork,
+    snapshot_id: uuid.UUID,
+    *,
+    missing: Missing | None = None,
+    approval: Approval | None = None,
 ) -> ScanInputs | None:
     """Everything a scan of `snapshot_id` sends (module docstring), or None when this tenant has
-    no such row. `missing`: what the scan's live read no longer found (C01 says it). A size is
+    no such row. `approval`: what the scan's live read found of the category and brand approval
+    (C04). `missing`: what that read no longer found (C01 says it). A size is
     named on the row's own status only, so past the 24-hour rule, when the engine leaves that
     status and its evidence out, it is not named: the scan could not be built again. With no
     category or no loaded definitions, `defs` is None and no finding is computed (the scan fails
@@ -328,6 +336,7 @@ async def snapshot_scan_inputs(
         # Week 1 item 6 (DOC:120): C02 reads the normalised errors when the row has them
         normalised=normalised_issues(getattr(row, "normalised_errors", None)),
         missing=missing,
+        approval=approval,
     )
     check_ids = {c.check_id for c in defs.checks}
     # Week 1 item 6 (DOC:335): a capability the marketplace lacks makes its checks no_data
@@ -444,7 +453,8 @@ async def stored_scan_inputs(uow: TenantUnitOfWork, scan: Any) -> ScanInputs | N
     `draft_scan_inputs` does."""
     if scan.snapshot_id is not None:
         missing = missing_in(rf.stored_evidence(scan.report, STATUS_CHECK))
-        return await snapshot_scan_inputs(uow, scan.snapshot_id, missing=missing)
+        approval = approval_in(rf.stored_evidence(scan.report, APPROVAL_CHECK))
+        return await snapshot_scan_inputs(uow, scan.snapshot_id, missing=missing, approval=approval)
     if scan.listing_id is None or scan.listing_version_id is None:
         return None
     return await draft_scan_inputs(uow, scan.listing_id, scan.listing_version_id)

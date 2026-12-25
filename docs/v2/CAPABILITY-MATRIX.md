@@ -23,8 +23,9 @@ marketplace_capabilities.json` (contract type `MarketplaceCapabilities`,
   `unsupported` (fail closed).
 - **What it gates**: V2 Listing Health only. A check whose capability is not usable is sent as
   `no_data` with the reason "Not measured: ..." (C01, C02, C04, C05, K06 below). A usable cell is
-  not yet a measured check: C04 is `no_data` on every marketplace (see "C04" below). It never gates a
-  V1 path (publish, create, update, status sync), and no cell decides whether Kuinn may publish.
+  not yet a measured check: C04 is `no_data` in a scan that made no live read (see "C04" below). It
+  never gates a V1 path (publish, create, update, status sync), and no cell decides whether Kuinn may
+  publish.
 - **Changing a cell**: edit the JSON in a PR; the next `capabilities load` inserts the changed cell
   as its next version and promotes it (audited, no deploy needed for the data itself). Unchanged
   cells are a no-op. Versions are per cell, not per file: the Week 3 seed change (MKT-08 with
@@ -41,7 +42,7 @@ marketplace_capabilities.json` (contract type `MarketplaceCapabilities`,
 | `validate_dry_run` | Validate a listing without publishing (Amazon validation preview). Fix check 2. | - |
 | `schema_source` | A product schema to check against (Amazon PTDs). Feeds C05. | C05 |
 | `search_terms_field` | A backend search terms field. Feeds K06. | K06 |
-| `catalog_search` | Search the catalog (the competitor reads). C04 needs a restrictions read, which no scan makes. | C04 (not measured yet) |
+| `catalog_search` | Search the catalog (the competitor reads). C04 also needs the restrictions read a scan makes with its live read. | C04 |
 | `reports` | Bulk listing reports (catalog import, Week 2). | - |
 
 ## The matrix (access / status)
@@ -67,7 +68,7 @@ marketplace_capabilities.json` (contract type `MarketplaceCapabilities`,
   roles and rates of the competitor reads in `restrictions`, and the included data in `fields`
   (W3CA-06; public SP-API URLs, quotes and the date checked in `docs/v2/STAGED-MARKETPLACES.md`
   section 5, "Amazon competitor reads"; roles held in `docs/v2/SP-API-ROLES.md`). So an Amazon
-  snapshot scan measures C01, C02, C05 and K06, and not C04.
+  snapshot scan measures C01, C02, C05 and K06, and C04 when the scan made a live read.
 - **Flipkart**: the V1 adapter exists behind a flag, but there are no seller API credentials yet,
   so 7 capabilities are `role_pending / unsupported` and 2 are `no / unsupported`
   (`validate_dry_run`: Flipkart has no dry run, so a Flipkart fix is "not marketplace-validated";
@@ -81,10 +82,15 @@ marketplace_capabilities.json` (contract type `MarketplaceCapabilities`,
 
 ## C04 (category and brand approval)
 
-Not measured on any marketplace. No health scan makes a restrictions read, so a scan of a live
-listing sends C04 as `no_data` with "Kuinn does not check category and brand approval yet", and a
-draft as `not_applicable`. (Amazon `getListingsRestrictions` is called only inside the dry run of a
-draft, behind `AMAZON_CATALOG_PRECHECK_ENABLED`, off by default, and its answer never reaches a scan.)
+Measured on Amazon only, by a `manual` or `bulk` scan of a published Kuinn listing, the scans that
+read the live listing first (`app/workers/scan_refresh.py`). After a good read the adapter asks
+`getListingsRestrictions` for the listing's own ASIN, condition new (a family's parent: its first
+size's). An empty list passes; `APPROVAL_REQUIRED` and `NOT_ELIGIBLE` fail (severity medium, no hard
+gate, so never Critical); any other answer, an error or no ASIN is `no_data` with "The marketplace
+did not say if this listing has category and brand approval". A scan that makes no live read sends
+`no_data` with "Kuinn does not check category and brand approval yet", and a draft `not_applicable`.
+`HEALTH_SCAN_FRESH_READ_ENABLED` off turns the live read, and so C04, off. The dry run's own use of
+the operation (`AMAZON_CATALOG_PRECHECK_ENABLED`) is separate.
 A `BUYABLE` status is not used as a pass: C01 already scores that status, and it does not say that
 an approval was checked.
 

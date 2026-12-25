@@ -401,6 +401,39 @@ async def test_a_scan_of_a_gone_listing_builds_again_from_its_own_report(
     await _refused(world)
 
 
+@pytest.mark.parametrize("approval", [None, "open", "approval_required", "not_eligible", "unknown"])
+async def test_a_scan_that_read_the_approval_builds_again_from_its_own_report(
+    world: World, monkeypatch: pytest.MonkeyPatch, approval: Any
+) -> None:
+    """The approval is in no row: the stored C04 evidence is what the digest is built from again.
+    Without it every fix of such a scan would be refused with "scan again", for ever."""
+    snapshot = _snapshot(world)
+    sent: list[Any] = []
+
+    async def plan(*_a: Any, **_k: Any) -> Any:
+        return types.SimpleNamespace()
+
+    async def refresh(*_a: Any) -> Any:
+        return scan_refresh.Refreshed(snapshot, "read", "skipped", approval=approval)
+
+    def request(*args: Any, **kwargs: Any) -> Any:
+        sent.append(inputs_module.evaluate_request(*args, **kwargs))
+        return sent[-1]
+
+    monkeypatch.setattr(health_jobs, "plan_refresh", plan)
+    monkeypatch.setattr(health_jobs, "refresh_snapshot", refresh)
+    monkeypatch.setattr(health_jobs, "evaluate_request", request)
+    scan = await world.scanned(snapshot_id=snapshot)
+    credentials = ModelCredentials(provider="openai", api_key="sk-test-not-real", model="m")
+    report = await evaluate_listing(sent[0], credentials)
+    gates = {c.check_id for c in DEFS.checks if c.hard_gate}
+    checked = check_report(report, sent[0], defs_hard_gates=gates)
+    assert isinstance(checked, HealthReport)
+    assert "C04" not in checked.hard_gates  # a missing approval never makes a listing Critical
+    scan.report = json.loads(json.dumps(rf.stored_report(checked)))
+    assert (await world.load()).truth != NO_TRUTH
+
+
 async def _rescored(
     world: World, monkeypatch: pytest.MonkeyPatch, *changes: FixChange, merge: Any = job._merged
 ) -> Any:

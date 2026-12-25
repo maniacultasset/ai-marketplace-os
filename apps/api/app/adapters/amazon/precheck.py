@@ -18,6 +18,10 @@ no I/O (`.importlinter` `pure-mapping-no-io`) and never adopts an ASIN or change
 - `from_restrictions`: `APPROVAL_REQUIRED` or `NOT_ELIGIBLE` -> one ERROR `ACCOUNT_PERMISSION_DENIED`
   at `listing`, `restriction:<reasonCode>`, Amazon's reason text (control characters stripped)
   plus the Seller Central link on its own line, only when `allowed_link` passes it.
+- `approval_of(reply)` (the health scan's C04): one ASIN's reply as the neutral `Approval`. Amazon
+  answers an empty `restrictions` list when nothing restricts the item, so only that is `open`;
+  `NOT_ELIGIBLE` and `APPROVAL_REQUIRED` say so; anything else (`ASIN_NOT_FOUND`, a reason with no
+  code or an unknown one, a body that is not the documented shape) is `unknown`.
 - `allowed_link(url)`: `https`, at most 2048 characters, host exactly `sellercentral.amazon.in` or
   `sellercentral.amazon.com`, no userinfo, no port; else None. `link_in(text)` finds such a link
   on its own line of a stored message.
@@ -41,8 +45,16 @@ from app.adapters.amazon.mapping import error, fact_path
 from app.adapters.amazon.repairs import fold
 from app.adapters.base import AdapterItem, AdapterListing, PrecheckResult
 from app.adapters.error_map import scrub
+from app.adapters.snapshots import Approval
 
-__all__ = ["PrecheckResult", "allowed_link", "brand_relation", "from_catalog", "from_restrictions"]
+__all__ = [
+    "PrecheckResult",
+    "allowed_link",
+    "approval_of",
+    "brand_relation",
+    "from_catalog",
+    "from_restrictions",
+]
 
 BrandRelation = Literal["same", "similar", "other"]
 
@@ -247,6 +259,25 @@ def link_in(text: str | None) -> str | None:
         if found is not None:
             return found
     return None
+
+
+def approval_of(reply: Any) -> Approval:
+    """Whether one ASIN is open to this seller (module docstring)."""
+    rows = reply.get("restrictions") if isinstance(reply, dict) else None
+    if not isinstance(rows, list):
+        return "unknown"
+    if not rows:
+        return "open"
+    codes = [
+        reason.get("reasonCode")
+        for row in rows
+        if isinstance(row, dict) and isinstance(row.get("reasons"), list)
+        for reason in row["reasons"]
+        if isinstance(reason, dict)
+    ]
+    if "NOT_ELIGIBLE" in codes:
+        return "not_eligible"
+    return "approval_required" if "APPROVAL_REQUIRED" in codes else "unknown"
 
 
 def from_restrictions(reply: Any, secrets: Iterable[str] = ()) -> list[ErrorItem]:

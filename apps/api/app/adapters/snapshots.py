@@ -42,6 +42,7 @@ __all__ = [
     "FIELD_DIGESTS_MAX_TEXT",
     "NORMALISED_ERRORS_MAX_TEXT",
     "SNAPSHOT_COLUMN_MAX_TEXT",
+    "Approval",
     "CatalogExport",
     "CatalogRow",
     "ExportState",
@@ -58,6 +59,11 @@ __all__ = [
 ]
 
 SuppressedSignal = Literal["search_suppressed", "listing_suppressed", "buyable_not_discoverable"]
+
+Approval = Literal["open", "approval_required", "not_eligible", "unknown"]
+"""Whether the marketplace lets this seller list the item (its category and brand approval, C04):
+`open` only when it names no restriction, `unknown` when it was asked and gave no clear answer (an
+error among them). None anywhere means it was not asked."""
 
 SNAPSHOT_COLUMN_MAX_TEXT: Final = 896 * 1024
 """B7: the compact JSON text cap per jsonb column, a margin under the 0042 CHECK

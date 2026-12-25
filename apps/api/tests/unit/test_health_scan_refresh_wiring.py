@@ -70,14 +70,16 @@ def _calls(monkeypatch: pytest.MonkeyPatch, world: _Tracked, *, on: bool) -> dic
     async def refresh(tenant: UUID, scan_id: UUID, p: Any) -> Any:
         assert world.open == 0  # the marketplace read holds no transaction
         seen["reads"].append(p.snapshot_id)
-        return scan_refresh.Refreshed(NEW_ROW, "read", "inserted", content_unchanged=False)
+        return scan_refresh.Refreshed(
+            NEW_ROW, "read", "inserted", content_unchanged=False, approval="open"
+        )
 
-    async def inputs(uow: Any, snapshot: UUID, *, missing: Any) -> None:
+    async def inputs(uow: Any, snapshot: UUID, *, missing: Any, approval: Any) -> None:
         seen["loaded"].append(snapshot)
-        seen["missing"] = missing
+        seen["missing"], seen["approval"] = missing, approval
         return None  # the row is gone: NOT_FOUND, with the target's terminal row
 
-    seen["missing"] = None
+    seen["missing"] = seen["approval"] = None
     monkeypatch.setattr(health_jobs, "plan_refresh", plan)
     monkeypatch.setattr(health_jobs, "refresh_snapshot", refresh)
     monkeypatch.setattr(health_jobs, "snapshot_scan_inputs", inputs)
@@ -91,7 +93,7 @@ async def test_switch_off_plans_no_read(tracked: _Tracked, monkeypatch: pytest.M
     await health_jobs.run_health_scan(
         _ctx({"scan_id": str(scan_id), "snapshot_id": str(snapshot), "reason": "manual"})
     )
-    assert seen == {"plans": [], "reads": [], "loaded": [], "missing": None}
+    assert seen == {"plans": [], "reads": [], "loaded": [], "missing": None, "approval": None}
 
 
 async def test_on_reads_outside_a_transaction_then_scans_the_named_row(
@@ -109,6 +111,7 @@ async def test_on_reads_outside_a_transaction_then_scans_the_named_row(
         "reads": [snapshot],
         "loaded": [NEW_ROW],
         "missing": None,
+        "approval": "open",
     }
     assert failed.value.persist is not None
     await tracked.persist(SimpleNamespace(persist=failed.value.persist))
@@ -162,7 +165,7 @@ async def test_a_draft_scan_plans_no_read(
         await health_jobs.run_health_scan(
             _ctx({"scan_id": str(scan_id), "listing_version_id": str(uuid4()), "reason": "manual"})
         )
-    assert seen == {"plans": [], "reads": [], "loaded": [], "missing": None}
+    assert seen == {"plans": [], "reads": [], "loaded": [], "missing": None, "approval": None}
 
 
 @pytest.mark.parametrize(

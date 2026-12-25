@@ -21,6 +21,7 @@ from app.services.listing_health.findings import (
     BE_FINDING_CHECKS,
     Missing,
     SnapshotSignals,
+    approval_in,
     check_for,
     draft_findings,
     missing_in,
@@ -433,6 +434,60 @@ def test_c04_says_approval_is_not_checked_even_when_buyable() -> None:
     assert [e.text for e in got.evidence] == [
         "Kuinn does not check category and brand approval yet"
     ]
+
+
+@pytest.mark.parametrize(
+    ("approval", "status", "score", "text"),
+    [
+        (
+            "open",
+            "pass",
+            100,
+            "The marketplace reports no category or brand restriction on this listing",
+        ),
+        (
+            "approval_required",
+            "fail",
+            0,
+            "The marketplace says approval is required to list this product",
+        ),
+        (
+            "not_eligible",
+            "fail",
+            0,
+            "The marketplace says this account is not eligible to list this product",
+        ),
+    ],
+)
+def test_c04_from_the_approval_the_scan_read(
+    approval: Any, status: str, score: int, text: str
+) -> None:
+    got = snap(signals=signals(approval=approval))
+    c04 = got["C04"]
+    assert (c04.status, c04.score, c04.fetched_at) == (status, score, FETCHED)
+    (note,) = c04.evidence
+    assert (note.text, note.source_type, note.fetched_at) == (text, "marketplace_observed", FETCHED)
+    assert got["C01"].status == "pass"  # the approval is C04's alone
+
+
+@pytest.mark.parametrize("approval", [None, "open", "approval_required", "not_eligible", "unknown"])
+def test_the_approval_is_read_back_from_the_stored_evidence(approval: Any) -> None:
+    c04 = snap(signals=signals(approval=approval))["C04"]
+    assert approval_in((e.text, e.fetched_at) for e in c04.evidence) == approval
+
+
+def test_c04_is_not_measured_when_the_marketplace_gave_no_clear_answer() -> None:
+    c04 = snap(signals=signals(approval="unknown"))["C04"]
+    assert (c04.result, c04.score) == ("no_data", None)
+    assert [e.text for e in c04.evidence] == [
+        "The marketplace did not say if this listing has category and brand approval"
+    ]
+
+
+def test_c04_keeps_the_matrix_reason_whatever_was_read() -> None:
+    got = snap(signals=signals(approval="open"), unsupported={"C04": "Not measured: no access"})
+    assert got["C04"].result == "no_data"
+    assert [e.text for e in got["C04"].evidence] == ["Not measured: no access"]
 
 
 def test_imported_drops_unsupported_claims() -> None:

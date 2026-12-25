@@ -336,6 +336,8 @@ CATALOG_INCLUDED: Final = "summaries,identifiers"
 CATALOG_PAGE_SIZE: Final = 20
 CATALOG_MAX_PAGES: Final = 5  # one EAN can match several ASINs; past this the search is partial
 RESTRICTION_CONDITION: Final = "new_new"
+# the most time a scan's approval read (C04) may take, its waits included: the scan goes on without
+APPROVAL_READ_BUDGET_S: Final[float] = 30
 # The Amazon connection check (`app.workers.amazon_check`): Sellers API v1
 # getMarketplaceParticipations, a read with no query and no seller in the path. Believed from the
 # public docs (Amazon publishes 0.016 req/s, burst 15).

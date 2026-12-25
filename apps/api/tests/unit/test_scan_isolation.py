@@ -417,7 +417,7 @@ def test_sync_and_scan_lanes_fit_the_published_quota() -> None:
     for marketplace, scan in SCAN_RATES.items():
         assert scan, marketplace
         assert lane_rates_fit(sync[marketplace], scan, PUBLISHED_RATES[marketplace]) == []
-    assert dict(scan_rates("amazon")) == {"get": 1}
+    assert dict(scan_rates("amazon")) == {"get": 1, "restrictions_get": 1}
     assert dict(scan_rates("flipkart")) == {}  # no published quota: no scan lane
 
 

@@ -50,8 +50,8 @@ from mkos_schemas.enums import JobKind
 from mkos_schemas.errors import ErrorReport
 from sqlalchemy.exc import IntegrityError
 from structlog.testing import capture_logs
-from tests.adapters.amazon_support import FakeTokens, FixedRng, amazon_adapter
-from tests.support.fake_marketplace import build_fake
+from tests.adapters.amazon_support import FakeTokens, FixedRng, amazon_adapter, amazon_family
+from tests.support.fake_marketplace import build_fake, listed_asin
 
 from .test_amazon_adapter import _five
 
@@ -239,12 +239,14 @@ async def test_plan_knows_the_family_of_the_rows_sku() -> None:
     )
     assert plan is not None
     assert (plan.was_live, plan.size_was_live, plan.other_sizes) == (True, True, ("L", "S"))
+    assert not plan.is_parent
     # the parent's own row: the sizes decide, and the parent is never named as a size
     plan = await scan_refresh.plan_refresh(
         _plan_uow(sku="P", items=family, statuses=["BUYABLE"]), STORED, reason="manual"
     )
     assert plan is not None
     assert (plan.was_live, plan.size_was_live, plan.other_sizes) == (True, False, ("M", "L", "S"))
+    assert plan.is_parent
 
 
 @pytest.mark.parametrize("sku", ["P", "M"])
@@ -358,7 +360,9 @@ async def test_a_changed_listing_is_inserted_and_scanned(monkeypatch: pytest.Mon
     recorded = _install(monkeypatch, snapshots, RecordCounts(inserted=1))
     with capture_logs() as logs:
         got = await scan_refresh.refresh_snapshot(TENANT, SCAN, _plan(sku))
-    assert got == scan_refresh.Refreshed(NEW_ROW, "read", "inserted", content_unchanged=False)
+    assert got == scan_refresh.Refreshed(
+        NEW_ROW, "read", "inserted", content_unchanged=False, approval="open"
+    )
     (call,) = recorded
     assert call["origin"] == "scan_refresh" and call["account_id"] == ACCOUNT
     ((snapshot, listing_id),) = call["items"]
@@ -383,7 +387,9 @@ async def test_an_unchanged_listing_is_skipped_and_reuses_the_stored_row(
     _install(monkeypatch, _Snapshots(stored, stored), RecordCounts(skipped=1))
     with capture_logs() as logs:
         got = await scan_refresh.refresh_snapshot(TENANT, SCAN, _plan(sku))
-    assert got == scan_refresh.Refreshed(STORED, "read", "skipped", content_unchanged=True)
+    assert got == scan_refresh.Refreshed(
+        STORED, "read", "skipped", content_unchanged=True, approval="open"
+    )
     line = _line(logs)
     assert (line["write"], line["content_unchanged"], line["snapshot_id"]) == (
         "skipped",
@@ -416,7 +422,9 @@ async def test_an_unchanged_listing_past_the_heartbeat_scans_the_fresh_row(
     _install(monkeypatch, _Snapshots(old, heartbeat), RecordCounts(inserted=1))
     with capture_logs() as logs:
         got = await scan_refresh.refresh_snapshot(TENANT, SCAN, _plan(sku))
-    assert got == scan_refresh.Refreshed(NEW_ROW, "read", "inserted", content_unchanged=True)
+    assert got == scan_refresh.Refreshed(
+        NEW_ROW, "read", "inserted", content_unchanged=True, approval="open"
+    )
     line = _line(logs)
     assert (line["write"], line["snapshot_id"]) == ("inserted", str(NEW_ROW))
 
@@ -426,7 +434,9 @@ async def test_first_row_of_a_sku_has_no_digest_to_reuse(monkeypatch: pytest.Mon
     _install(monkeypatch, _Snapshots(None, _latest(NEW_ROW, b"\x01" * 32, sku)),
              RecordCounts(inserted=1))  # fmt: skip
     got = await scan_refresh.refresh_snapshot(TENANT, SCAN, _plan(sku))
-    assert got == scan_refresh.Refreshed(NEW_ROW, "read", "inserted", content_unchanged=None)
+    assert got == scan_refresh.Refreshed(
+        NEW_ROW, "read", "inserted", content_unchanged=None, approval="open"
+    )
 
 
 async def test_a_sku_the_marketplace_lost_keeps_the_stored_row(
@@ -717,6 +727,161 @@ async def test_an_unexpected_read_error_keeps_the_stored_row(
     assert (got.snapshot_id, got.outcome, got.write) == (STORED, "unavailable", "none")
     assert recorded == []
     assert _line(logs)["error_code"] == "INTERNAL_ERROR"
+
+
+# ---- C04: the category and brand approval read with the listing ----
+
+RESTRICTIONS = "/listings/2021-08-01/restrictions"
+
+
+def _asked(app: Any) -> list[str]:
+    """The ASINs the fake was asked the restrictions of."""
+    return [
+        httpx.QueryParams(c["query"])["asin"]
+        for c in app.state.fake.calls
+        if c["path"] == RESTRICTIONS
+    ]
+
+
+async def _amazon(sent: Any, **over: Any) -> tuple[Any, Any]:
+    app = build_fake()
+    adapter = amazon_adapter(app, rng=FixedRng(0.25), tokens=FakeTokens(app), **over)
+    await adapter.create_listing(sent)
+    app.state.fake.calls.clear()
+    return app, adapter
+
+
+def _own_asin(app: Any, sku: str) -> str:
+    (key,) = [k for k in app.state.fake.spapi_items if k[1] == sku]
+    return listed_asin(*key)
+
+
+@pytest.mark.parametrize(
+    ("scenario", "approval"),
+    [
+        (None, "open"),
+        ("brand_restricted", "approval_required"),
+        ("not_eligible", "not_eligible"),
+        ("asin_not_found", "unknown"),
+        ("no_code", "unknown"),
+        ("unreadable", "unknown"),
+        ("denied", "unknown"),
+        ("refused", "unknown"),
+        ("restrictions_5xx", "unknown"),
+    ],
+)
+async def test_a_live_read_carries_the_listings_approval(
+    scenario: str | None, approval: str
+) -> None:
+    """Only Amazon's empty list is `open`; an error or an unclear answer is `unknown`, and it
+    never costs the scan the listing it did read."""
+    sent = _five()
+    app, adapter = await _amazon(sent)
+    asin = _own_asin(app, sent.seller_sku)
+    if scenario is not None:
+        app.state.fake.spapi_restrictions[asin] = scenario
+    got = await SnapshotReaderView(adapter).read_snapshot(sent.seller_sku)
+    assert (got.outcome, got.approval) == ("read", approval)
+    assert set(_asked(app)) == {asin}
+    assert {c["method"] for c in app.state.fake.calls} == {"GET"}
+
+
+@pytest.mark.parametrize("mode", ["no_asin", "gone"])
+async def test_no_asin_or_no_listing_asks_nothing(mode: str) -> None:
+    sent = _five()
+    app, adapter = await _amazon(sent)
+    app.state.fake.spapi_get[sent.seller_sku] = mode
+    got = await SnapshotReaderView(adapter).read_snapshot(sent.seller_sku)
+    assert got.approval == ("unknown" if mode == "no_asin" else None) and _asked(app) == []
+
+
+async def test_a_listing_that_is_not_new_is_not_judged_on_the_new_condition() -> None:
+    sent = _five()
+    app, adapter = await _amazon(sent)
+    (stored,) = app.state.fake.spapi_items.values()
+    stored["attributes"]["condition_type"] = [{"value": "used_good"}]
+    got = await SnapshotReaderView(adapter).read_snapshot(sent.seller_sku)
+    assert (got.outcome, got.approval) == ("read", "unknown") and _asked(app) == []
+
+
+async def test_the_scan_lanes_own_limiter_lets_the_approval_read_through() -> None:
+    """Prod's limiter refuses an operation outside `SCAN_RATES`; the adapter would swallow that
+    refusal, and C04 would never be measured."""
+    from app.workers.outbound_limiter import PgOutboundLimiter, scan_rates
+
+    async def first_call(_key: str, _window: Any) -> int:
+        return 1
+
+    sent = _five()
+    app, _writer = await _amazon(sent)
+    limiter = PgOutboundLimiter(
+        "amazon", ACCOUNT, rates=scan_rates("amazon"), lane="scan", increment=first_call
+    )
+    adapter = amazon_adapter(app, rng=FixedRng(0.25), tokens=FakeTokens(app), limiter=limiter)
+    got = await SnapshotReaderView(adapter).read_snapshot(sent.seller_sku)
+    assert (got.outcome, got.approval) == ("read", "open")
+
+
+async def test_a_slow_approval_read_is_given_up(monkeypatch: pytest.MonkeyPatch) -> None:
+    from app.adapters.amazon import constants
+
+    sent = _five()
+    _app, adapter = await _amazon(sent)
+
+    async def slow(_asin: str) -> None:
+        await asyncio.sleep(30)
+
+    monkeypatch.setattr(constants, "APPROVAL_READ_BUDGET_S", 0.01)
+    monkeypatch.setattr(adapter._client, "get_restrictions", slow)
+    got = await SnapshotReaderView(adapter).read_snapshot(sent.seller_sku)
+    assert (got.outcome, got.approval) == ("read", "unknown")
+
+
+async def test_the_status_syncs_own_read_asks_nothing() -> None:
+    sent = _five()
+    app, adapter = await _amazon(sent)
+    await adapter.get_listing(sent.seller_sku, with_snapshot=True)
+    assert _asked(app) == []
+
+
+@pytest.mark.parametrize("size_read", ["ok", "gone", "raises"])
+async def test_a_parents_approval_is_its_first_sizes(
+    monkeypatch: pytest.MonkeyPatch, size_read: str
+) -> None:
+    sent = amazon_family()
+    app, adapter = await _amazon(sent)
+    parent, first, *rest = (u.seller_sku for u in sent.units())
+    app.state.fake.spapi_restrictions[_own_asin(app, first)] = "brand_restricted"
+    if size_read == "gone":
+        app.state.fake.spapi_get[first] = "gone"
+    read = adapter.read_snapshot
+
+    async def reading(sku: str, **kw: Any) -> Any:
+        if sku == first and size_read == "raises":
+            raise RuntimeError("unseal")
+        return await read(sku, **kw)
+
+    monkeypatch.setattr(adapter, "read_snapshot", reading)
+
+    async def factory(_t: uuid.UUID, _a: uuid.UUID) -> Any:
+        return adapter
+
+    set_snapshot_reader_factory(factory)
+    row = _latest(NEW_ROW, b"\x01" * 32, parent)
+    _install(monkeypatch, _Snapshots(None, row), RecordCounts(inserted=1))
+    plan = dataclasses.replace(_plan(parent), other_sizes=(first, *rest), is_parent=True)
+    got = await scan_refresh.refresh_snapshot(TENANT, SCAN, plan)
+    # the parent's own good read stands whatever the size's read does
+    assert (got.snapshot_id, got.outcome, got.write) == (NEW_ROW, "read", "inserted")
+    assert got.approval == ("approval_required" if size_read == "ok" else "unknown")
+    assert _own_asin(app, parent) not in _asked(app)
+
+
+async def test_a_failed_write_carries_no_approval(monkeypatch: pytest.MonkeyPatch) -> None:
+    sku, _ = await _live_amazon()
+    _install(monkeypatch, _Snapshots(None, None), RecordCounts(failed=1))
+    got = await scan_refresh.refresh_snapshot(TENANT, SCAN, _plan(sku))
+    assert got.write == "failed" and got.approval is None
 
 
 def test_the_refresh_never_imports_a_mutating_adapter() -> None:
