@@ -687,7 +687,7 @@ signed-in brand and hide the feature while it is `false`; its routes then answer
 | `monitoring_enabled` | Monitoring alerts and the change timeline | on |
 | `category_requests_enabled` | "My category isn't here" | on |
 | `ai_spend_view_enabled` | The AI spend page | on |
-| `keywords_enabled` | Keywords | on (after that date, with engine v0.13.0) |
+| `keywords_enabled` | Keywords | on (since 25 Dec 2026, with engine v0.16.0) |
 | `new_categories_enabled` | The new categories (they have no route of their own) | off |
 | `competitors_enabled` | Competitors | off |
 | `profit_enabled` | The profit check and the fee tables | off |

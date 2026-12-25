@@ -3504,8 +3504,8 @@ V2_PROD_PILOT: dict[str, tuple[str, ...]] = {}
 # Week 2 switches, catalog import, monitoring and Bring into Kuinn, owner via chat 2026-12-17
 # (delivered work is on by default for every brand, never held dark); the Listing Health fixes with
 # engine v0.11.0 (propose_fix), owner via chat 2026-12-17 (V2-DECISIONS 44, "on for every brand").
-# Keywords, the last Week 2 switch, owner's general OK via chat 2026-12-24 (V2-DECISIONS 49), once
-# engine v0.13.0 sent the keyword part: an engine rollback to one without it takes it out again.
+# Keywords, the last Week 2 switch, owner via chat 2026-12-25, with engine v0.16.0. Engines since
+# v0.13.0 send the keyword part: a rollback to one without it takes the switch out again.
 V2_PROD_WEEK2: frozenset[str] = frozenset(
     {
         "CATALOG_IMPORT_ENABLED",
@@ -3628,7 +3628,7 @@ def test_v2_switch_check_refuses_prod_pilot_moved(repo_root: Path, name: str, va
 
 def test_v2_prod_week2_on_for_every_brand(repo_root: Path) -> None:
     """Week 2 and the fixes are on for every brand (owner via chat 2026-12-17; the fixes with
-    engine v0.11.0, V2-DECISIONS 44; keywords 2026-12-24, with engine v0.13.0) with no pilot list,
+    engine v0.11.0, V2-DECISIONS 44; keywords 2026-12-25, with engine v0.16.0) with no pilot list,
     and beside them new categories stay false; Week 3 category requests and the AI spend view
     and the prune are on since 2026-12-18 (V2-DECISIONS 45), competitors since 2026-12-23."""
     prod = _env_values(repo_root, "prod")
