@@ -862,8 +862,10 @@ class AmazonAdapter(MarketplaceAdapter):
         return await self._snapshot_via_get_listing(seller_sku, listing_id=listing_id)
 
     async def _dry_run(self, item: AdapterListing) -> RemotePreview:
-        """VALIDATION_PREVIEW (SI11), which stores nothing."""
-        return await self.preview_remote(item)
+        """VALIDATION_PREVIEW (SI11), which stores nothing. Without the photos, as `preview_remote`
+        asks: an unsaved version names them by id, and one that is not a public link stops the
+        run before Amazon is asked."""
+        return await self.preview_remote(dataclasses.replace(item, image_refs={}))
 
     def normalise_error(self, raw: RawIssue) -> NormalisedError:
         return normalise(self._map, Marketplace.AMAZON, raw)

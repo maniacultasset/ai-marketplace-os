@@ -84,12 +84,13 @@ UNSAFE_ROLLBACK: Final = "Kuinn couldn't put the earlier text back safely"
 MAX_REASONS: Final = 20
 REASON_MAX: Final = 300
 # a check's declared inputs (`CheckDef.required_inputs`) that are listing copy, by their path. A
-# check that reads anything else (facts, keyword clusters, attributes) is never called noise.
+# check that reads anything else (facts, attributes) is never called noise.
 _COPY_INPUTS: Final = {
     "title": "content.title",
     "bullets": "content.bullets",
     "description": "content.description",
 }
+_CLUSTERS: Final = "keyword_clusters"
 _SEVERITY_RANK: Final = {"low": 0, "medium": 1, "high": 2, "critical": 3}
 
 
@@ -223,7 +224,9 @@ def _judge_noise(
     """The judge checks whose new score the fix cannot have caused. `judges` holds the declared
     inputs of each judge check. All of these must hold, else the drop counts:
 
-    - every declared input is listing copy, and the fix changed none of it;
+    - every declared input is listing copy, and the fix changed none of it. The keyword clusters may
+      be read too when both reports hold the same keyword map: the engine builds the clusters from
+      the category pack and the attributes, never from the copy;
     - the check names at least one finding, and none is on a changed field or without a field
       (the judge sees the whole listing, so a title check can fault the new description);
     - it fell by no more than one finding (`JUDGE_NOISE_POINTS`): a larger fall is a real one, as
@@ -233,6 +236,7 @@ def _judge_noise(
     """
     if touches("attributes", paths) or touches("keywords", paths):
         return frozenset()
+    same_keywords = before.keywords is not None and before.keywords == after.keywords
     old, new = _scores(before), _scores(after)
     out: set[str] = set()
     for check_id, result in rf.check_results(after).items():
@@ -241,9 +245,10 @@ def _judge_noise(
             continue
         if old[check_id] - new[check_id] > JUDGE_NOISE_POINTS:
             continue
-        if not inputs or any(i not in _COPY_INPUTS for i in inputs):
+        copy = [i for i in inputs or () if not (i == _CLUSTERS and same_keywords)]
+        if not copy or any(i not in _COPY_INPUTS for i in copy):
             continue
-        if any(touches(_COPY_INPUTS[i], paths) for i in inputs):
+        if any(touches(_COPY_INPUTS[i], paths) for i in copy):
             continue
         found = [item.field_path for item in result.evidence if item.penalised]
         if found and all(f is not None and not touches(f, paths) for f in found):

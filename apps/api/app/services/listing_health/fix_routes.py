@@ -84,6 +84,8 @@ CHECK_TARGETS: Final[Mapping[str, tuple[str, ...]]] = {
     **dict.fromkeys(_ids("K", 5), _KEYWORDS),
     "K06": _BACKEND,
 }
+WRONG_WORD_CHECK: Final = "K04"
+WRONG_WORD_KEY: Final = "wrong_intent_keyword:"
 
 # strictness: a check that cannot be fixed here beats a question, which beats a rewrite
 _RANK: Final[Mapping[Route | None, int]] = {Route.AI_FIELD: 0, Route.ASK: 1, None: 2}
@@ -164,6 +166,20 @@ def _candidates(issue: HealthIssue) -> tuple[str, ...] | None:
             if path not in out:
                 out.append(path)
     return tuple(out) or None
+
+
+def _wrong_word_fields(report: HealthReport, issue: HealthIssue) -> list[str]:
+    """Every field that carries a word of a different product (K04), when `issue` is K04's. The
+    issue names the first one only, and the check fails again while the word stands in another."""
+    found = rf.check_results(report).get(WRONG_WORD_CHECK)
+    if found is None or WRONG_WORD_CHECK not in rf.check_ids(issue):
+        return []
+    out: list[str] = []
+    for item in found.evidence:
+        if item.field_path and (item.finding_key or "").startswith(WRONG_WORD_KEY):
+            # the engine reads both keyword lists as one, under the first one's path
+            out.extend(_BACKEND if item.field_path == _BACKEND[0] else (item.field_path,))
+    return [path for path in dict.fromkeys(out) if mergeable(path)]
 
 
 def _words(value: object) -> list[str]:
@@ -320,6 +336,7 @@ def plan_fix(
         if candidates is None:
             skipped.append(PlannedSkip(key, "not_fixable"))
             continue
+        candidates = tuple(dict.fromkeys((*candidates, *_wrong_word_fields(report, issue))))
         mine: list[str] = []
         ask_fact: str | None = None
         any_locked = False

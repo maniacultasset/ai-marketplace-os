@@ -88,6 +88,59 @@ def test_low_kept_when_named() -> None:
     assert plan.targets == ("content.description", "content.bullets")
 
 
+def _wrong_word(*paths: str, key: str = "wrong_intent_keyword:hoodie") -> HealthReport:
+    """K04 found a wrong product's word at `paths`; its issue names the first."""
+    evidence = [
+        {
+            "text": '"hoodie" is a search for a different product.',
+            "source_type": "kuinn_draft",
+            "field_path": path,
+            "finding_key": key,
+            "penalised": n == 0,
+        }
+        for n, path in enumerate(paths)
+    ]
+    check = {
+        "id": "K04",
+        "result": "score",
+        "score": 50,
+        "status": "warn",
+        "evidence": evidence,
+        "source": "code_judge",
+    }
+    body = _report(_issue("k04:warn", "K04", fix=paths[0])).model_dump(mode="json")
+    body["dimensions"] = [
+        {"dimension": "K", "score": "50", "weight": "0.2", "coverage": "1", "checks": [check]}
+    ]
+    body["content_quality"]["score"] = "50"
+    return HealthReport.model_validate(body)
+
+
+def test_a_wrong_word_is_rewritten_everywhere_it_stands() -> None:
+    """With the title alone the word stays in the search terms, and the fix can never pass."""
+    plan = _plan(_wrong_word("content.title", "content.bullets[2]", "keywords.search_terms"))
+    assert plan.targets == (
+        "content.title",
+        "content.bullets[2]",
+        "keywords.search_terms",
+        "keywords.hidden_terms",  # the check reads both lists as one
+    )
+    assert _plan(_wrong_word("content.title")).targets == ("content.title",)
+
+
+def test_the_other_places_of_a_wrong_word_keep_their_locks() -> None:
+    plan = _plan(
+        _wrong_word("content.title", "keywords.search_terms"),
+        locked=("keywords.search_terms", "keywords.hidden_terms"),
+    )
+    assert plan.targets == ("content.title",) and plan.issue_keys == ("k04:warn",)
+
+
+def test_only_the_wrong_word_finding_adds_fields() -> None:
+    report = _wrong_word("content.title", "keywords.search_terms", key="k04:off_product")
+    assert _plan(report).targets == ("content.title",)
+
+
 def test_locked_target_is_skipped() -> None:
     plan = _plan(_report(_issue("t:1", "T01")), locked=("content.title",))
     assert plan.targets == () and plan.skipped == (PlannedSkip("t:1", "locked"),)

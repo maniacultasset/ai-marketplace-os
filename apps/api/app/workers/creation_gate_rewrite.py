@@ -10,7 +10,8 @@ round itself is `creation_gate._rewrite`.
 - `proved`: the second score resolves or improves every targeted issue with no regression
   (`fix_checks`), and the marketplace check reads as it did.
 
-A refusal is a `Refusal`; None means the rewrite stands.
+A refusal is a `Refusal`; None means the rewrite stands. `proved` also says why, by check and
+issue key and never with listing text: it goes to the log and the job's internal result.
 """
 
 from __future__ import annotations
@@ -146,10 +147,10 @@ def proved(
     *,
     before: tuple[HealthReport, FindingSet],
     after: tuple[HealthReport, FindingSet],
-) -> Refusal | None:
+) -> tuple[Refusal, tuple[str, ...]] | None:
     """`before` and `after`: each score with the backend findings it was given."""
     if _market(before[1]) != _market(after[1]):  # the save's own check could change the status
-        return "status"
+        return "status", ()
     judges = {c.check_id: tuple(c.required_inputs) for c in checks if c.check_type == "judge"}
     verdicts = (
         fc.rescore_check(before[0], after[0], request.issue_keys),
@@ -157,4 +158,6 @@ def proved(
             before[0], after[0], request.issue_keys, paths, request.target_fields, judges
         ),
     )
-    return None if all(v.outcome == "passed" for v in verdicts) else "regressed"
+    if all(v.outcome == "passed" for v in verdicts):
+        return None
+    return "regressed", tuple(reason for v in verdicts for reason in v.reasons)
