@@ -20,7 +20,9 @@ listing: the current check definitions of its marketplace and category, and the 
 findings (`findings.snapshot_findings`) from the row's statuses and issues, the rules view of its
 stored content (the category's rules run on a placeholder listing that is never stored; None when
 the content is not complete enough or the rules cannot run, so those checks are `no_data`, D13)
-and the product type schema check of its raw attributes (None when no PTD is stored). A family's
+and the product type schema check of its raw attributes (None when no PTD is stored). The rules view
+reads the live listing as the marketplace shows it; the engine is sent it in the seller's own words
+(`seller_truth.with_seller_truth`). A family's
 main listing shows no colour or size of its own, each variant is its own row on the marketplace,
 so its rules view also reads the variants Kuinn holds (`_family_of_row`, by the row's own SKU): a
 key every variant holds is not missing there. A variant's own row is never helped (a colour its
@@ -69,7 +71,12 @@ from mkos_schemas.health import EvaluateRequest, HealthListing, HealthListingRef
 from mkos_schemas.listing import CanonicalListing, ListingContent, ListingKeywords
 
 from app.adapters.capabilities import CapabilitySource, read_capabilities, unsupported_checks
-from app.adapters.registry import snapshot_index, snapshot_price, snapshot_schema_items
+from app.adapters.registry import (
+    snapshot_index,
+    snapshot_price,
+    snapshot_schema_items,
+    snapshot_value_index,
+)
 from app.adapters.snapshots import SnapshotRow
 from app.core.errors import NotFoundError
 from app.core.logging import get_logger
@@ -147,8 +154,8 @@ async def health_inputs(
     row = await uow.listing_snapshots.get(snapshot_id)
     if row is None:
         return None
-    listing, ref, _, _ = await _built(uow, row)
-    return listing, ref
+    built = await _built(uow, row)
+    return built.sent, built.ref
 
 
 async def snapshot_category(uow: TenantUnitOfWork, row: Any) -> str | None:
@@ -164,9 +171,18 @@ async def snapshot_category(uow: TenantUnitOfWork, row: Any) -> str | None:
     return None
 
 
-async def _built(
-    uow: TenantUnitOfWork, row: Any
-) -> tuple[HealthListing, HealthListingRef, str | None, Mapping[str, tuple[str, ...]]]:
+@dataclass(frozen=True, slots=True)
+class _Built:
+    """One stored snapshot, built: `live` as the marketplace shows it, `sent` as the engine reads it."""
+
+    live: HealthListing
+    sent: HealthListing
+    ref: HealthListingRef
+    category: str | None
+    index: Mapping[str, tuple[str, ...]]
+
+
+async def _built(uow: TenantUnitOfWork, row: Any) -> _Built:
     # `snapshot_category`'s rule, with the Kuinn listing read once for its category and product
     kuinn = None if row.listing_id is None else await uow.listings.get(row.listing_id)
     if row.listing_id is None:
@@ -187,14 +203,19 @@ async def _built(
     )
     health, ref = build_health_listing(
         snapshot,
-        attribute_index=index,
+        attribute_index=snapshot_value_index(row.marketplace, index),
         category=category,
         pack_version=packs.pack_version(category, datetime.now(UTC)),
     )
-    truth = await load_seller_truth(uow, None if kuinn is None else kuinn.product_id)
+    truth = await load_seller_truth(
+        uow,
+        None if kuinn is None else kuinn.product_id,
+        marketplace=row.marketplace,
+        template=None if current is None else current.template,
+    )
     if truth.varies_by is not None and await _main_item(uow, row) is None:
         truth = replace(truth, varies_by=None)  # one variant's own row: its title names its value
-    return with_seller_truth(health, truth), ref, category, index
+    return _Built(health, with_seller_truth(health, truth), ref, category, index)
 
 
 async def _main_item(uow: TenantUnitOfWork, row: Any) -> Any | None:
@@ -275,12 +296,13 @@ async def snapshot_scan_inputs(
     row = await uow.listing_snapshots.get(snapshot_id)
     if row is None:
         return None
-    listing, ref, category, index = await _built(uow, row)
+    built = await _built(uow, row)
+    listing, ref, category, index = built.live, built.ref, built.category, built.index
     defs = (
         None if category is None else await uow.evaluation_defs.current(row.marketplace, category)
     )
     if category is None or defs is None:
-        return ScanInputs(listing, ref, category, None, FindingSet(findings=()))
+        return ScanInputs(built.sent, ref, category, None, FindingSet(findings=()))
     try:
         loaded: LoadedRules | None = await load_rules(
             uow,
@@ -342,7 +364,7 @@ async def snapshot_scan_inputs(
         defs=check_ids,
         unsupported=unsupported_checks(matrix, check_ids),
     )
-    return ScanInputs(listing, ref, category, defs, found)
+    return ScanInputs(built.sent, ref, category, defs, found)
 
 
 async def draft_scan_inputs(
@@ -391,9 +413,15 @@ async def unsaved_draft_inputs(
         pack_version=packs.pack_version(listing.category, datetime.now(UTC)),
     )
     facts = None if family is None else family[0]
-    health = with_seller_truth(
-        health, await load_seller_truth(uow, listing.product_id, facts=facts)
+    current = await uow.templates.current(listing.marketplace, listing.category)
+    truth = await load_seller_truth(
+        uow,
+        listing.product_id,
+        facts=facts,
+        marketplace=listing.marketplace,
+        template=None if current is None else current.template,
     )
+    health = with_seller_truth(health, truth)
     defs = await uow.evaluation_defs.current(listing.marketplace, listing.category)
     if defs is None:
         return ScanInputs(health, ref, listing.category, None, FindingSet(findings=()))
