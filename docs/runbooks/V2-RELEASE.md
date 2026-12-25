@@ -610,7 +610,7 @@ brand, by a scan whose engine sends a keyword part.
   `jeans`. So a women's listing can be compared, and its price placed, against men's products. It is
   strongest for a draft: it has no ASIN, so no browse node narrows the search. For a live listing the
   first search stays inside the anchor's node, and only a second one (fewer than 10 found) leaves it.
-  Not checked against real marketplace results. The owner is told this before the flip (S7).
+  Not checked against real marketplace results. Tell the owner this before the flip (S7).
 - **Drafts scored by the creation gate.** A creation scan never stores a set. While the switch is
   on, the first scan after it is a new, paid one that stores the set, and later scans copy it.
 - **Scans from before the flip.** A scan made while keywords were off never looked for them. For a
