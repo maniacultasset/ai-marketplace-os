@@ -3,7 +3,8 @@
 This page records the 200-row load run and the worker-capacity decision. It also records the two
 reliability checks from M3-05: resume after a worker kill, and a forced row failure. The load run
 and the worker-kill run were done on 9 Dec 2026, and the forced row failure on 10 Dec (below).
-The worker-capacity decision is pending a timed real-model run: the stub gives no basis for it.
+The runs with the real model were done on 24 and 25 Dec (see "Runs with the real model"). They set the
+worker-capacity decision: the stub gives no basis for it.
 
 ## What is measured
 
@@ -203,12 +204,23 @@ The decision is made after the numbers above are in. Inputs:
 - Bulk scans run on their own `scan` queue (item 7) and do not count here.
 
 On the stub, 4 slots gave 655.7 rows/min with a 0.18 s run time. A model generation takes much
-longer, so this number does not set the decision. It needs a timed run with the real model.
+longer, so this number does not set the decision. The runs with the real model do.
+
+### Runs with the real model
+
+200 products each, on a throwaway CI stack with the production model and 4 `default` slots. The products
+are ours, not a seller's.
+
+| Run | Rows a minute | What it shows |
+|---|---|---|
+| 24 Dec, engine v0.14.0, three pairs | 30.2, 31.7, 31.7 alone; 29.6, 30.5, 30.5 beside a 100-listing scan | Drafting kept 0.98, 0.962 and 0.962 of its speed. The floor is 0.75 |
+| 24 Dec, the same with every draft scored | 23.7 | 200 of 200 drafted, USD 0.000912 a row |
+| 25 Dec, engine v0.16.0, worker killed with 61 of 200 drafted | 33.6 before the kill, 33.6 after the restart, 18.8 over the whole run | 200 of 200 drafted, none lost, none drafted twice. The 4 rows that were being written started again. USD 0.000967 a row |
 
 | Option | Throughput (rows/min) | Cost | Decision |
 |---|---|---|---|
-| Keep 4 `default` slots | 655.7 on the stub (not the real model) | none | Pending a timed real-model run. Prod runs 4 slots until then |
-| Raise to N slots (worker concurrency) | not measured | not measured | Pending a timed real-model run |
+| Keep 4 `default` slots | 24 to 34 with the real model, so 200 rows take about 6 to 9 minutes | none | **Kept.** No need for more has been measured, and the daily cap of USD 3 a brand stops a run at about 600 products |
+| Raise to N slots (worker concurrency) | not measured | not measured | Not needed yet. Measure again when a real queue is slow |
 
 A 100-scan selection during a 200-row draft (10 Dec, stub) did not slow drafting in that run:
 scans ran on the `scan` queue, and generation wait and run time matched the forced-failure run

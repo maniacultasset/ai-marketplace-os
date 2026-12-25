@@ -4,8 +4,8 @@ Which tags V2 still needs, the commit each one would point at, and who makes it.
 24 Dec 2026: this repo's tags with `git ls-remote --tags origin` (only `schemas-v1.0.0` to
 `schemas-v1.2.0` exist) and the pipeline shas from `scripts/deploy/gcp/prod.env`. The first four
 pipeline tags were read on their remote on 22 Dec, v0.13.0 on 23 Dec and v0.14.0 on 24 Dec, and point at
-those shas. Prod runs backend `0e483df3` (#294) and engine v0.15.0 (`0d114315`, no tag yet) since
-24 Dec 15:41 UTC. This list creates no tag: it only says what to tag.
+those shas. Prod runs backend `0888cdbc` (#296) and engine v0.16.0 (`13914de7`, no tag yet) since
+25 Dec 06:51 UTC. This list creates no tag: it only says what to tag.
 
 Rules:
 
