@@ -29,6 +29,7 @@ def _report(
             types.SimpleNamespace(issue_key=k, check_ids=list(c), severity=s) for k, c, s in issues
         ],
         hard_gates=list(gates),
+        keywords=None,
     )
 
 
@@ -411,6 +412,19 @@ def test_a_drop_the_fix_may_have_caused_still_fails(
     check = _description_fix(before, after, *paths)
     assert check.outcome == "failed"
     assert check.reasons[0] == f"{check_id} dropped by 20 points."
+
+
+def test_a_title_judge_that_reads_the_keywords_is_noise_only_when_they_are_the_same() -> None:
+    """T04 gave an unchanged title 100, then 80, after a new description (a recorded draft)."""
+    before, after = _judged("T04", (("content.title", True),))
+    before.keywords = after.keywords = {"clusters": ["t-shirt"]}
+    assert _description_fix(before, after).outcome == "passed"
+    assert _description_fix(before, after, "content.title").outcome == "failed"
+    assert _description_fix(before, after, "attributes.fit").outcome == "failed"
+    after.keywords = {"clusters": ["kurta"]}
+    assert _description_fix(before, after).outcome == "failed"
+    before.keywords = after.keywords = None  # nothing shows that they are the same
+    assert _description_fix(before, after).outcome == "failed"
 
 
 def test_a_new_hard_gate_is_never_noise() -> None:
