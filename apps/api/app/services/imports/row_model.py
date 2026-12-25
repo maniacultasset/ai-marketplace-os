@@ -16,7 +16,9 @@ background download of each (`app.services.photo_links`); `main_image_count` say
 leading `image_urls` came from the `main_image` cell, so its first link can become the Front. There is no `status` column: an imported product is always `draft`.
 
 Every error is an `ErrorItem` at `file.row` with source `schema` whose message names the A.6
-column from this module's own text, never the cell (no `value_submitted`, Q7).
+column from this module's own text, never the cell (no `value_submitted`, Q7). An unknown category
+says how to fix it (`category_hint`); `product_type` takes the seller's own words
+(`intake_values.own_words`: "Tank tops" is `tank_tops`).
 
 Two cells are kept out of the product with a warning instead of failing the row (prod bulk test,
 15 Nov 2026): a `tax_rate` that is not an Indian GST rate (`GST_RATES`), and a
@@ -29,9 +31,11 @@ stays a row error.
 from __future__ import annotations
 
 import re
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from decimal import Decimal, InvalidOperation
+from difflib import get_close_matches
+from types import MappingProxyType
 from typing import Final
 from urllib.parse import urlsplit
 
@@ -50,7 +54,13 @@ from app.services.imports.headers import (
     normalize_header,
     row_key,
 )
-from app.services.intake_values import COUNTRY_PATTERN, DIMENSION_PATTERN, HSN_PATTERN, MAX_GRAMS
+from app.services.intake_values import (
+    COUNTRY_PATTERN,
+    DIMENSION_PATTERN,
+    HSN_PATTERN,
+    MAX_GRAMS,
+    own_words,
+)
 from app.services.iso_countries import ISO_3166_ALPHA2
 from app.services.package_sense import package_errors, package_warnings
 
@@ -58,6 +68,7 @@ __all__ = [
     "ATTRIBUTE_COLUMNS",
     "ProductImportRow",
     "RowResult",
+    "category_hint",
     "check_header",
     "gtin_valid",
     "normalize_row",
@@ -78,6 +89,7 @@ SIZE_KEY_PATTERN: Final = re.compile(r"[a-z0-9][a-z0-9 ./+-]{0,31}")
 EMAIL_PATTERN: Final = re.compile(r"[^@\s]+@[^@\s]+")
 PHONE_PATTERN: Final = re.compile(r"[+]?[0-9][0-9 -]{5,19}")
 _WHITESPACE: Final = re.compile(r"\s+")
+_NOT_SLUG: Final = re.compile(r"[^a-z0-9]+")
 _URL_SPLIT: Final = re.compile(r"[|,;\s]+")
 
 GENDERS: Final = frozenset({"men", "women", "unisex", "boys", "girls", "baby"})
@@ -238,12 +250,26 @@ class _Checker:
             return None
         return value
 
-    def slug(self, key: str, value: str | None) -> str | None:
+    def own_words(self, key: str) -> str | None:
+        value = self.get(key)
+        if value is None:
+            return None
+        try:
+            return own_words(value)
+        except ValueError as exc:
+            self.fail(ErrorCode.PATTERN_MISMATCH, f"{key}: {exc}")
+            return None
+
+    def slug(
+        self, key: str, value: str | None, *, hint: Callable[[], str] | None = None
+    ) -> str | None:
         if value is None:
             return None
         slug = value.lower()
         if not SLUG_PATTERN.fullmatch(slug):
-            self.fail(ErrorCode.PATTERN_MISMATCH, f"{key} must be 2-64 of a-z, 0-9 and _")
+            fix = hint() if hint is not None else ""
+            shape = f"{key} must be 2-64 of a-z, 0-9 and _"
+            self.fail(ErrorCode.PATTERN_MISMATCH, f"{shape}.{fix}" if fix else shape)
             return None
         return slug
 
@@ -365,10 +391,39 @@ class _Checker:
         return ok
 
 
-def validate_row(norm: Mapping[str, str | None], *, brands: Sequence[str]) -> RowResult:
+OTHER_CLOTHING: Final = "other_clothing"
+OWN_WORDS_HINT: Final = (
+    f"write {OTHER_CLOTHING} in category and your own words in product_type, for example tank tops"
+)
+
+
+def category_hint(cell: str, known: Mapping[str, str]) -> str:
+    """How to fix a category Kuinn does not know, as a sentence to add to the row's error, or "".
+    `known` is slug -> label of the categories this brand may use, so nothing else is ever named;
+    the cell itself is never repeated."""
+    names = {**{_as_slug(label): slug for slug, label in known.items()}, **{s: s for s in known}}
+    close = get_close_matches(_as_slug(cell), names, n=1, cutoff=0.8)
+    own = OWN_WORDS_HINT if OTHER_CLOTHING in known else ""
+    if close:
+        ask = f" Did you mean {names[close[0]]}?"
+        return f"{ask} If not, {own}." if own and names[close[0]] != OTHER_CLOTHING else ask
+    return f" {own[0].upper()}{own[1:]}." if own else ""
+
+
+def _as_slug(text: str) -> str:
+    return _NOT_SLUG.sub("_", text.lower()).strip("_")
+
+
+def validate_row(
+    norm: Mapping[str, str | None],
+    *,
+    brands: Sequence[str],
+    categories: Mapping[str, str] = MappingProxyType({}),
+) -> RowResult:
     """Every rule over one normalized row. `brands` (SI8 CP-D9) are the tenant's own brand names
     (`BrandPromptRepository.brand_choices()`): a `brand_name` cell must be one of them (casefold
-    after strip) and is stored in that name's spelling."""
+    after strip) and is stored in that name's spelling. `categories` (slug -> label) are the ones
+    this brand may use, for the hint of a category cell that is not a slug (`category_hint`)."""
     c = _Checker(norm)
     sku = c.required("seller_sku")
     if sku is not None and not SKU_PATTERN.fullmatch(sku):
@@ -385,7 +440,10 @@ def validate_row(norm: Mapping[str, str | None], *, brands: Sequence[str]) -> Ro
         c.fail(ErrorCode.CROSS_FIELD_MISMATCH, "parent_style_id names the row's own seller_sku")
     title = c.required("product_name")
     title = c.text("product_name", MAX_TITLE) if title is not None else None
-    category = c.slug("category", c.required("category"))
+    category_cell = c.required("category")
+    category = c.slug(
+        "category", category_cell, hint=lambda: category_hint(category_cell or "", categories)
+    )
     brand = c.text("brand_name", MAX_BRAND)
     if brand is not None:
         matched = match_brand(brand, brands)
@@ -393,7 +451,7 @@ def validate_row(norm: Mapping[str, str | None], *, brands: Sequence[str]) -> Ro
             c.fail(ErrorCode.VALUE_NOT_ALLOWED, "brand_name must be one of your brand names")
         brand = matched
     sub_category = c.slug("sub_category", c.get("sub_category"))
-    product_type = c.slug("product_type", c.get("product_type"))
+    product_type = c.own_words("product_type")
     gender = c.get("gender")
     if gender is not None:
         gender = gender.lower()

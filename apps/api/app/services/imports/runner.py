@@ -47,9 +47,10 @@ from __future__ import annotations
 import json
 import re
 import uuid
-from collections.abc import Collection, Iterable, Sequence
+from collections.abc import Collection, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
+from types import MappingProxyType
 from typing import Any, Final
 
 from mkos_schemas.codes import ErrorCode
@@ -80,18 +81,21 @@ from app.repositories.jobs import JobRunRepository
 from app.repositories.listings import UserActor
 from app.repositories.parties import BrandProfileRepository, BusinessPartyRepository, PartyFields
 from app.repositories.products import ProductRepository, ProductUpsert, Upserted
+from app.repositories.templates import CategoryTemplateRepository
 from app.repositories.transactions import RowDbError, row_savepoint, unit_of_work
 from app.repositories.uow import repositories_on
 from app.repositories.variants import ColourwayRepository, MatrixCellRepository
 from app.services import family_conversion as conversion
+from app.services.catalog_categories import category_label
 from app.services.category_confirm import settle_on_category_write
-from app.services.category_gate import category_hidden
+from app.services.category_gate import category_enabled, category_hidden
 from app.services.imports.column_map import Renamer, apply_map
 from app.services.imports.csv_file import CsvRow, ImportFileError, iter_rows
 from app.services.imports.db_errors import column_for_field, row_db_item
 from app.services.imports.row_model import (
     ProductImportRow,
     RowResult,
+    category_hint,
     normalize_row,
     row_error,
     validate_row,
@@ -168,7 +172,12 @@ class Unit:
         return sum(1 for p in self.rows if not p.skip)
 
 
-def _prepare(csv_row: CsvRow, brands: Sequence[str], renamer: Renamer | None = None) -> Prepared:
+def _prepare(
+    csv_row: CsvRow,
+    brands: Sequence[str],
+    renamer: Renamer | None = None,
+    categories: Mapping[str, str] = MappingProxyType({}),
+) -> Prepared:
     if csv_row.error is not None:
         code, message = csv_row.error
         item = row_error(code, message)
@@ -177,7 +186,7 @@ def _prepare(csv_row: CsvRow, brands: Sequence[str], renamer: Renamer | None = N
     # seller's file is the audit truth), so a rows retry renames them again the same way
     cells = csv_row.cells if renamer is None else renamer.row(csv_row.cells)
     norm = normalize_row(cells)
-    result = validate_row(norm, brands=brands)
+    result = validate_row(norm, brands=brands, categories=categories)
     return Prepared(
         csv_row.row_number,
         dict(csv_row.cells),
@@ -194,11 +203,13 @@ def build_units(
     *,
     brands: Sequence[str],
     renamer: Renamer | None = None,
+    categories: Mapping[str, str] = MappingProxyType({}),
 ) -> list[Unit]:
     """Units in file order; the rows numbered in `skip` (a rows retry's imported family
     members) join their family for its checks only. `brands` (SI8): the tenant's own brand
     names, read once per job."""
-    prepared = [_prepare(r, brands, renamer) for r in sorted(rows, key=lambda r: r.row_number)]
+    ordered = sorted(rows, key=lambda r: r.row_number)
+    prepared = [_prepare(r, brands, renamer, categories) for r in ordered]
     for p in prepared:
         p.skip = p.row_number in skip
     families = {p.parent_sku for p in prepared if p.parent_sku}
@@ -284,6 +295,8 @@ class Run:
     total: int
     done: int = 0
     mapped: set[str] = field(default_factory=set)
+    # slug -> label of what this brand may use: the hint of an unknown category names only these
+    categories: Mapping[str, str] = field(default_factory=dict)
     brand_care: Any = None
     brand_care_loaded: bool = False
     photo_plan: ImportPlan | None = None  # G2: None while the sheet photo switch is off
@@ -386,6 +399,16 @@ async def _read_object(run_ctx: JobContext, imp: Import) -> bytes:
         raise RetryableJobError(ErrorCode.TIMEOUT) from None
 
 
+async def _known_categories(session: Any, tenant_id: uuid.UUID) -> dict[str, str]:
+    """slug -> label of the categories this brand may use, for the hint of an unknown one."""
+    settings = get_settings()
+    return {
+        found.category: category_label(found.category)
+        for found in await CategoryTemplateRepository(session).current_categories()
+        if category_enabled(found.category, settings, tenant_id=tenant_id)
+    }
+
+
 async def run_import(ctx: JobContext) -> Outcome:
     loaded = await _load(ctx)
     imp, finished, retry_rows = loaded.imp, loaded.finished, loaded.retry_rows
@@ -401,11 +424,15 @@ async def run_import(ctx: JobContext) -> Outcome:
         csv_rows = retry_rows
     async with unit_of_work(ctx.tenant_id) as session:  # SI8: one read per job
         brands = await BrandPromptRepository(session, ctx.tenant_id).brand_choices()
-    units = build_units(csv_rows, loaded.context_rows, brands=brands, renamer=loaded.renamer)
+        known = await _known_categories(session, ctx.tenant_id)
+    units = build_units(
+        csv_rows, loaded.context_rows, brands=brands, renamer=loaded.renamer, categories=known
+    )
     mark_duplicates(units, loaded.imported_skus)
     todo = [u for u in units if u.size and not u.row_numbers <= finished]
     run = Run(ctx, imp, Facts(fact_stamp(datetime.now(UTC))), total=sum(u.size for u in units))
     run.photo_plan = new_plan(imp.id, imp.created_by)
+    run.categories = known
     run.done = run.total - sum(u.size for u in todo)
     for batch in batches(todo):
         await _run_batch(run, batch)
@@ -567,10 +594,11 @@ class _Writer:
         row = p.row
         assert row is not None  # noqa: S101 - no errors means a typed row
         if row.category not in self.run.mapped:
+            hint = category_hint(row.category, self.run.categories)
             return [
                 row_error(
                     ErrorCode.CATEGORY_NOT_MAPPED,
-                    "category has no marketplace template yet",
+                    "category has no marketplace template yet" + (f".{hint}" if hint else ""),
                     source=ErrorSource.RULES_ENGINE,
                 )
             ]
