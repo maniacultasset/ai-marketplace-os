@@ -234,6 +234,12 @@ def test_h09_keyword_switch_and_insert_only_rule_as_committed(repo_root: Path) -
     worker = _read(repo_root, f"{APP}/workers/market_data.py")
     assert "uow.keyword_sets.latest(" in worker and 'v2_feature_on("KEYWORDS_ENABLED"' in worker
     assert "follows the same switch" in h09 and "`health_scan.keywords_missing`" in h09
+    # the web goes first: the backend deploy turns the screen on for every brand at once
+    s1 = _flat(_section(_read(repo_root, DOC), "S1 "))
+    assert "the release that turns keywords on: the web goes first" in s1
+    assert "`feat/keywords-live` is live in prod (S1" in h09
+    # on the image before, the switch does not bring the listing's own search back
+    assert "keeps the category-name search in Competitors" in h09
 
 
 def _sub(text: str, title: str) -> str:

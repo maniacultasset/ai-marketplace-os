@@ -91,6 +91,7 @@ from app.services.listing_health.keyword_store import (
     KEYWORDS_FLAG,
     NO_SET_REASONS,
     KeywordTarget,
+    copied_answer,
     keyword_answer,
     keyword_target,
 )
@@ -262,6 +263,7 @@ async def _keyword_target(
     enabled = v2_feature_on(KEYWORDS_FLAG, ctx.tenant_id, settings)
     listing_id = inputs.ref.listing_id
     listing = await uow.listings.get(listing_id) if enabled and listing_id is not None else None
+    scanned = inputs.listing
     return keyword_target(
         enabled=enabled,
         reason=reason,
@@ -271,6 +273,7 @@ async def _keyword_target(
         scanned_version_id=(
             inputs.ref.listing_version_id if inputs.ref.source == "kuinn_draft" else None
         ),
+        copy_read=bool(scanned.title or scanned.bullets or scanned.description),
     )
 
 
@@ -424,12 +427,17 @@ async def _run_health_scan(ctx: JobContext) -> Outcome:
                 keywords is not None and request.listing.category_pack_version is not None,
             )
         )
-        # a reusable scan with no set is one the engine gave none for: its copy says so too
-        found_keywords = (
-            reused is not None
-            and keywords is not None
-            and await uow.keyword_sets.for_scan(reused.id) is not None
-        )
+        # a reusable scan with no set says in its job why it has none: its copy says the same
+        answer: dict[str, dict[str, str]] = {}
+        if reused is not None and keywords is not None:
+            has_set = await uow.keyword_sets.for_scan(reused.id) is not None
+            source_job = (
+                None
+                if has_set or reused.job_run_id is None
+                else await uow.job_runs.get_by_id(reused.job_run_id)
+            )
+            said = None if source_job is None else source_job.result_json
+            answer = copied_answer(keywords, has_set=has_set, source_result=said)
     found = inputs.finding_set
     if reused is not None:
         log.info("health_scan.reused", scan_id=str(scan_id), reused_scan_id=str(reused.id))
@@ -454,7 +462,7 @@ async def _run_health_scan(ctx: JobContext) -> Outcome:
                 "status": SUCCEEDED,
                 "scan_id": str(scan_id),
                 "reused_scan_id": str(source.id),
-                **keyword_answer(keywords, found=found_keywords),
+                **answer,
             },
             zero_reservation=True,
             persist=persist_copy,
@@ -575,8 +583,7 @@ async def _evaluate(
         {
             "status": SUCCEEDED,
             "scan_id": str(target.scan_id),
-            # a scan too thin to rate never replaces a set, and a repeat of it would not either
-            **keyword_answer(keywords, found=trusted.keywords is not None and is_rated(trusted)),
+            **keyword_answer(keywords, sent=trusted.keywords is not None, rated=is_rated(trusted)),
         },
         zero_reservation=True,
         persist=persist,

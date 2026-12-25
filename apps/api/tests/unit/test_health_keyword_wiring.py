@@ -9,7 +9,8 @@ hook, on a faked job world (no database; the DB proof is
 - on, for a category with a pack, only a scan that looked for keywords is asked for reuse
   (`need_answer`); without a pack, or off, any scan is. A reused scan is no seam call, no
   reservation, and `copy_reused` gets the same target;
-- the job's result says what the look found, a copy as its source, and a scan that should have
+- the job's result says what the look found, a copy as its source, and never "none" for a scan
+  that read too little to tell; a scan that should have
   found keywords but got no part logs one line.
 """
 
@@ -52,6 +53,7 @@ class _World:
     job: Any = None
     part: Any = None  # the engine's keyword part
     source_set: Any = None  # the reused scan's keyword set
+    source_job: Any = None  # the reused scan's job
     overall: str = "good"
     category_check: str = "pass"
     asked_reuse: list[tuple[Any, ...]] = field(default_factory=list)
@@ -64,8 +66,8 @@ class _World:
     async def uow(self, tenant_id: UUID) -> AsyncIterator[Any]:
         assert tenant_id == TENANT
 
-        async def job(_id: UUID) -> Any:
-            return self.job
+        async def job(job_id: UUID) -> Any:
+            return self.job if job_id == JOB else self.source_job
 
         async def nothing(*_a: Any) -> None:
             return None
@@ -155,7 +157,13 @@ def make(monkeypatch: pytest.MonkeyPatch) -> Any:
     return build
 
 
-async def _run(w: _World, monkeypatch: pytest.MonkeyPatch, pack: int | None = 1) -> Any:
+def _source() -> Any:
+    return SimpleNamespace(id=uuid4(), job_run_id=uuid4())
+
+
+async def _run(
+    w: _World, monkeypatch: pytest.MonkeyPatch, pack: int | None = 1, **listing: Any
+) -> Any:
     scan_id, version = uuid4(), uuid4()
     w.job = SimpleNamespace(
         entity_type="health_scan", entity_id=scan_id, listing_id=LISTING, started_at=None
@@ -165,7 +173,7 @@ async def _run(w: _World, monkeypatch: pytest.MonkeyPatch, pack: int | None = 1)
         inputs = _inputs(PAIR, version_id)
         return dataclasses.replace(
             inputs,
-            listing=inputs.listing.model_copy(update={"category_pack_version": pack}),
+            listing=inputs.listing.model_copy(update={"category_pack_version": pack, **listing}),
         )
 
     monkeypatch.setattr(health_jobs, "draft_scan_inputs", inputs)
@@ -211,7 +219,7 @@ async def test_switch_on_the_scanned_version_reaches_the_store(
 async def test_a_reusable_scan_is_reused_at_no_cost(
     make: Any, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    source = SimpleNamespace(id=uuid4())
+    source = _source()
     w = make(keywords=True, reuse=source)
     outcome, version = await _run(w, monkeypatch)
     assert outcome.result["reused_scan_id"] == str(source.id)
@@ -236,8 +244,9 @@ async def test_a_scan_that_never_looked_is_not_asked_for_with_a_pack(
     [
         ({"clusters": []}, "good", "found"),
         (None, "good", "none"),
-        # too thin to rate: it never replaces a set, and a repeat of it would not either
-        ({"clusters": []}, "insufficient_data", "none"),
+        # too thin to rate: it never replaces a set, but keywords were sent, so never "none"
+        ({"clusters": []}, "insufficient_data", "thin"),
+        (None, "insufficient_data", "none"),
     ],
 )
 async def test_the_job_says_what_the_look_found(
@@ -249,18 +258,51 @@ async def test_the_job_says_what_the_look_found(
     assert outcome.result["keywords"] == {"answer": answer, "listing_version_id": str(version)}
 
 
-@pytest.mark.parametrize(("source_set", "answer"), [(object(), "found"), (None, "none")])
+@pytest.mark.parametrize("part", [{"clusters": []}, None])
+async def test_a_scan_that_read_no_copy_never_says_none(
+    make: Any, monkeypatch: pytest.MonkeyPatch, part: Any
+) -> None:
+    """A rated scan too: the seller would read that another scan will not help."""
+    w = make(keywords=True)
+    w.part = part
+    outcome, version = await _run(w, monkeypatch, title=None)
+    assert outcome.result["keywords"] == {"answer": "thin", "listing_version_id": str(version)}
+    assert [s["keywords"] for s in w.stored] == [KeywordTarget(LISTING, version, None, False)]
+
+
+@pytest.mark.parametrize("field", ["title", "bullets", "description"])
+async def test_any_copy_counts_as_read(
+    make: Any, monkeypatch: pytest.MonkeyPatch, field: str
+) -> None:
+    w = make(keywords=True)
+    value = ["Soft cotton"] if field == "bullets" else "Soft cotton"
+    copy: dict[str, Any] = {"title": None, field: value}
+    _outcome, version = await _run(w, monkeypatch, **copy)
+    assert [s["keywords"] for s in w.stored] == [KeywordTarget(LISTING, version, None, True)]
+
+
+@pytest.mark.parametrize(
+    ("source_set", "said", "answer"),
+    [
+        (object(), "found", "found"),
+        (object(), "thin", "found"),  # a first set, from a scan too thin to rate
+        (None, "none", "none"),
+        (None, "thin", "thin"),
+        (None, None, "none"),  # a category without a pack: that scan never looked
+    ],
+)
 async def test_a_copy_says_what_its_source_found(
-    make: Any, monkeypatch: pytest.MonkeyPatch, source_set: Any, answer: str
+    make: Any, monkeypatch: pytest.MonkeyPatch, source_set: Any, said: str | None, answer: str
 ) -> None:
     # guard-must-fail: a copy that said nothing would make the scan after it a paid one
-    w = make(keywords=True, reuse=SimpleNamespace(id=uuid4()))
+    w = make(keywords=True, reuse=_source())
     w.source_set = source_set
+    w.source_job = SimpleNamespace(result_json={"keywords": {"answer": said}} if said else {})
     outcome, version = await _run(w, monkeypatch)
     assert outcome.result["keywords"] == {"answer": answer, "listing_version_id": str(version)}
 
 
-@pytest.mark.parametrize("reuse", [None, SimpleNamespace(id=uuid4())], ids=["fresh", "copy"])
+@pytest.mark.parametrize("reuse", [None, _source()], ids=["fresh", "copy"])
 async def test_switch_off_the_job_says_nothing(
     make: Any, monkeypatch: pytest.MonkeyPatch, reuse: Any
 ) -> None:

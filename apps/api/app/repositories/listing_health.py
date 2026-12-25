@@ -118,10 +118,11 @@ SCAN_STATUSES: Final = frozenset({"succeeded", "unavailable", "failed"})
 # the `job_runs.entity_type` of a scan job (its `entity_id` is the pre-drawn scan id)
 SCAN_ENTITY: Final = "health_scan"
 SCAN_KIND: Final = "health_scan"
-# v2-6: a scan job's `result_json[KEYWORD_ANSWER]`, `{"answer": "found"|"none",
+# v2-6: a scan job's `result_json[KEYWORD_ANSWER]`, `{"answer": "found"|"none"|"thin",
 # "listing_version_id"}`, written by `keyword_store.keyword_answer`
 KEYWORD_ANSWER: Final = "keywords"
 NO_KEYWORDS: Final = "none"
+THIN_SCAN: Final = "thin"  # it read too little to say anything about the listing's keywords
 # the `ck_optimization_versions_state` values (0042/09, 0046 phase A1) and the time column each state
 # stamps; `validated` (0046) is open, as `uq_optimization_versions_open`. Nothing moves a fix to
 # `validated` yet (the fix-safety lane writes the passing validation event first).
@@ -1323,7 +1324,7 @@ class HealthScanRepository(TenantScopedRepository[HealthScan]):
         """The newest `succeeded` scan of the same input digest, definitions and engine version
         since `since` (a scan scored by another engine is never reused), whose reason is none of
         `except_reasons`. `need_answer` (v2-6): only one that looked for keywords, so it has a
-        keyword set or its job says the engine gave none (`keyword_store.keyword_answer`)."""
+        keyword set or its job says why not (`keyword_store.keyword_answer`)."""
         stmt = (
             self._select()
             .where(
@@ -1343,25 +1344,27 @@ class HealthScanRepository(TenantScopedRepository[HealthScan]):
                 ._select()
                 .where(ListingKeywordSet.scan_id == HealthScan.id)
             )
-            stmt = stmt.where(or_(has_set.exists(), self._found_none().exists()))
+            said = self._answered(NO_KEYWORDS, THIN_SCAN)
+            stmt = stmt.where(or_(has_set.exists(), said.exists()))
         return (await self.db.execute(stmt)).scalar_one_or_none()
 
-    def _found_none(self) -> Any:
-        """The job of the outer `HealthScan` row when it says the engine gave no keywords."""
+    def _answered(self, *answers: str) -> Any:
+        """The job of the outer `HealthScan` row when its keyword answer is one of `answers`."""
         return self._jobs().where(
             JobRun.id == HealthScan.job_run_id,
-            JobRun.result_json[KEYWORD_ANSWER]["answer"].astext == NO_KEYWORDS,
+            JobRun.result_json[KEYWORD_ANSWER]["answer"].astext.in_(answers),
         )
 
     async def found_no_keywords(self, listing_id: UUID, version_id: UUID) -> bool:
         """v2-6: whether a scan of this listing looked for keywords for this version and the
-        engine gave none. Read from the scan's job, so it is forgotten with it (90 days)."""
+        engine gave none; a scan that read too little says nothing (`THIN_SCAN`). Read from the
+        scan's job, so it is forgotten with it (90 days)."""
         stmt = (
             self._select()
             .where(
                 self._of_listing(listing_id),
                 HealthScan.status == "succeeded",
-                self._found_none()
+                self._answered(NO_KEYWORDS)
                 .where(
                     JobRun.result_json[KEYWORD_ANSWER]["listing_version_id"].astext
                     == str(_uuid("version_id", version_id))

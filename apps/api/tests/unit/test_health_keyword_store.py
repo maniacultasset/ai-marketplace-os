@@ -7,6 +7,7 @@
 - `copy_keyword_set`: the source scan's clusters under the new scan's id, version and snapshot,
   never the source's (guard-must-fail: copying the source's version would read `stale`); nothing
   when the source has none.
+- a scan that read no copy stores no set and copies none, whatever its rating.
 - a write that fails inside its SAVEPOINT is logged and swallowed; a cross-tenant write is
   re-raised.
 """
@@ -246,6 +247,22 @@ async def test_nothing_is_copied_without_a_source_set_or_a_target(
     sets = _Sets(source=source)
     assert not await ks.copy_keyword_set(_uow(sets), SCAN, target, SOURCE_SCAN)
     assert sets.rows == []
+
+
+@pytest.mark.parametrize("rated", [True, False])
+async def test_a_scan_that_read_no_copy_stores_no_set(rated: bool) -> None:
+    """Its coverage says that no keyword is used, when the copy was not read. The engine still rates
+    most such scans, so the rating alone does not tell."""
+    target = ks.KeywordTarget(LISTING, VERSION, SNAPSHOT, copy_read=False)
+    sets = _Sets(source=_source())
+    with capture_logs() as logs:
+        assert not await ks.store_keyword_set(
+            _uow(sets), SCAN, target, INTEL, engine_version="e", rated=rated
+        )
+        assert not await ks.copy_keyword_set(_uow(sets), SCAN, target, SOURCE_SCAN, rated=rated)
+    assert sets.rows == []
+    skipped = [e["cause"] for e in logs if e["event"] == "keyword_set.skipped"]
+    assert skipped == ["copy_not_read"] * 2
 
 
 @pytest.mark.parametrize(

@@ -11,6 +11,8 @@ hook through the real job wrapper and the stub pipeline, as app_rw.
 - For a category with a pack, a scan that never looked for keywords (made with the switch off) is
   not reused: one new scan, then copies again. A scan the engine gave no keywords is reused, copy
   after copy, so such a listing never pays per click, and its version reads `found_no_keywords`.
+- A scan that read no copy stores no set and a scan too thin to rate replaces none; both are reused,
+  copy after copy, and neither makes the version read `found_no_keywords`.
 - A write the database refuses (a forced CHECK failure) in either writer leaves the scan stored
   and logs `keyword_set.write_failed`.
 """
@@ -344,7 +346,7 @@ async def test_a_thin_scan_with_a_pack_is_reused_too(
     jobs_db: JobWorld, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """A scan too thin to rate keeps the older set, so it has none of its own: still no new scan
-    per click."""
+    per click, and it never reads as a listing without keywords."""
     _pack(monkeypatch)
     _on(monkeypatch)
     calls = _sending(monkeypatch)
@@ -364,10 +366,44 @@ async def test_a_thin_scan_with_a_pack_is_reused_too(
         listing_id=listing,
         account=row[0],
     )
+    edited = _current(jobs_db, listing)  # the older set is stale now
     for _ in range(3):
         await _scan(jobs_db, later)
         assert len(calls) == 2
     assert [r["scan_id"] for r in _sets(jobs_db, listing)] == [first]
+    # guard-must-fail: the screen said that a scan found no keywords and another will not help
+    assert not await _found_none(jobs_db, listing, edited)
+
+
+async def test_a_scan_that_read_no_copy_stores_no_set_and_is_reused(
+    jobs_db: JobWorld, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The live read came back without the copy. The stub rates the scan, as the engine does."""
+    _pack(monkeypatch)
+    _on(monkeypatch)
+    calls = _sending(monkeypatch)
+    category = seed_defs(jobs_db.conn)
+    tenant = jobs_db.tenant("acme")
+    listing, empty = live_snapshot(jobs_db.conn, tenant, category=category, content={})
+    version = _current(jobs_db, listing)
+    for _ in range(3):
+        assert _status(jobs_db, await _scan(jobs_db, empty))[0] == "succeeded"
+        assert len(calls) == 1  # one new scan, then copies of it, and copies of a copy
+    assert calls[0].listing.title is None and not calls[0].listing.bullets
+    # guard-must-fail: the coverage map said the main terms are not in the copy
+    assert _sets(jobs_db, listing) == []
+    assert not await _found_none(jobs_db, listing, version)
+    # the next read has the copy: another input, so a new scan, which stores its set
+    row = jobs_db.conn.execute(
+        "SELECT marketplace_account_id FROM listings WHERE id = %s", [listing]
+    ).fetchone()
+    assert row is not None
+    _, full = live_snapshot(
+        jobs_db.conn, tenant, category=category, listing_id=listing, account=row[0]
+    )
+    found = await _scan(jobs_db, full)
+    assert len(calls) == 2
+    assert [r["scan_id"] for r in _sets(jobs_db, listing)] == [found]
 
 
 async def test_a_set_the_database_refused_is_looked_for_again(
