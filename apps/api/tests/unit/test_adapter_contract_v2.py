@@ -312,14 +312,14 @@ async def test_read_snapshot_waits_out_a_retry_after_then_reads() -> None:
     got = await adapter.read_snapshot(sku)
     assert got.outcome == "read" and got.snapshot is not None
     assert adapter._client.sleeps == [5.0]
-    assert transport.gets == 2
+    assert transport.gets == 3  # the refused read, the read, its approval read (C04)
 
 
 async def test_read_snapshot_refreshes_the_token_once_then_reads() -> None:
     adapter, transport, sku = await _live_sku(httpx.Response(401, json={}))
     got = await adapter.read_snapshot(sku)
     assert got.outcome == "read" and adapter.tokens.refreshes == 1
-    assert transport.gets == 2
+    assert transport.gets == 3  # the refused read, the read, its approval read (C04)
 
 
 async def test_read_snapshot_throttled_past_the_retries_is_a_typed_unavailable() -> None:
@@ -416,9 +416,10 @@ async def test_read_snapshot_never_follows_a_next_token() -> None:
     assert got.outcome == "read" and got.snapshot is not None
     assert got.snapshot.seller_sku == "SKU-PAGE-1"
     assert transport.tagged == 1  # the reply did carry a token
-    assert len(transport.seen) == 1  # one getListingsItem, no second page
-    assert "pageToken" not in str(transport.seen[0].url)
-    assert adapter._client._limiter.calls == ["get"]
+    # one getListingsItem, no second page, then the listing's approval read (C04)
+    assert adapter._client._limiter.calls == ["get", "restrictions_get"]
+    assert len(transport.seen) == 2
+    assert not any("pageToken" in str(request.url) for request in transport.seen)
 
 
 async def test_every_listings_page_item_reads_as_its_read_snapshot() -> None:

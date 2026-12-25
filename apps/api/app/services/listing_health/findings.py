@@ -35,8 +35,12 @@ the rules engine's pure helpers and the neutral `app.adapters.snapshots` (`.impo
   raw issues; a row without them, written before 0046, scores from the raw severities alone),
   C05 from the PTD schema items, A01/A03/A08/C03 from the rules
   view of the stored content (`no_data` when the content cannot be checked, never a pass), C04
-  `no_data` on every marketplace: no scan makes a restrictions read, and a `BUYABLE` status is not
-  taken as proof of approval (C01 already scores it). An imported listing has no product facts,
+  from the approval the scan's own live read found (`Approval`: `open` passes, `approval_required`
+  and `not_eligible` fail), `no_data` when it was not asked or gave no clear answer: a
+  `BUYABLE` status is not taken as proof of approval (C01 already scores it). The approval is no
+  part of the row, but like C01 and C02 it is dated at the row the scan evaluates (a re-read that
+  changed nothing keeps the row, under 24 hours old), so an unchanged listing keeps its input
+  digest and its scan is copied, not paid again. An imported listing has no product facts,
   so its `UNSUPPORTED_CLAIM` items are dropped. A check the marketplace's capability matrix cannot measure (Week 1 item 6, DOC:335:
   C01 without `read_listing`, C02 without `read_issues`, C04 without `catalog_search`, C05
   without `schema_source`) is `no_data` with the matrix's reason. Every snapshot finding is
@@ -66,6 +70,7 @@ from mkos_schemas.health import (
     SourceType,
 )
 
+from app.adapters.snapshots import Approval
 from app.services.rules_engine.template import is_recommendation
 
 __all__ = [
@@ -76,6 +81,7 @@ __all__ = [
     "Missing",
     "NormalisedIssue",
     "SnapshotSignals",
+    "approval_in",
     "check_for",
     "draft_findings",
     "missing_in",
@@ -103,7 +109,18 @@ MARKET_NOT_RUN: Final = "The marketplace check could not run"
 CATEGORY_NOT_CHECKED: Final = "Kuinn does not check this category against the marketplace yet"
 LISTING_GONE: Final = "The marketplace no longer has this listing"
 SIZE_GONE: Final = "The marketplace no longer has this size: "  # then its SKU
+# C04 when the marketplace was not asked. This text is in every such scan's input digest: a new
+# wording would refuse a fix on each scan already stored, until it is scanned again
 APPROVAL_NOT_CHECKED: Final = "Kuinn does not check category and brand approval yet"
+# C04 by what the scan's live read found; the text alone names it, so `approval_in` reads it back
+APPROVAL_TEXT: Final[Mapping[Approval, str]] = MappingProxyType(
+    {
+        "open": "The marketplace reports no category or brand restriction on this listing",
+        "approval_required": "The marketplace says approval is required to list this product",
+        "not_eligible": "The marketplace says this account is not eligible to list this product",
+        "unknown": "The marketplace did not say if this listing has category and brand approval",
+    }
+)
 
 # D14 exactly: the A-checks the backend owns, by error code
 FINDING_MAP: Final[Mapping[ErrorCode, str]] = MappingProxyType(
@@ -147,7 +164,8 @@ class Missing:
 class SnapshotSignals:
     """What the marketplace said about a stored snapshot (the row's own columns). `normalised`
     is the row's `normalised_errors` read by `normalised_issues` (None: not recorded). `missing`
-    is the scan's own live read, newer than the row."""
+    is the scan's own live read, newer than the row, and `approval` what that read found of the
+    category and brand approval (None: not asked)."""
 
     statuses: tuple[str, ...]
     suppressed: bool
@@ -155,6 +173,13 @@ class SnapshotSignals:
     fetched_at: datetime
     normalised: tuple[NormalisedIssue, ...] | None = None
     missing: Missing | None = None
+    approval: Approval | None = None
+
+
+def approval_in(evidence: Iterable[tuple[str, datetime | None]]) -> Approval | None:
+    """The `Approval` a scan's stored C04 evidence was built from, or None (as `missing_in`)."""
+    texts = {text for text, _at in evidence}
+    return next((a for a, text in APPROVAL_TEXT.items() if text in texts), None)
 
 
 def missing_in(evidence: Iterable[tuple[str, datetime | None]]) -> Missing | None:
@@ -438,6 +463,22 @@ def _issues_finding(signals: SnapshotSignals) -> DeterministicFinding:
     )
 
 
+def _approval_finding(signals: SnapshotSignals) -> DeterministicFinding:
+    if signals.approval is None or signals.approval == "unknown":
+        why = APPROVAL_TEXT[signals.approval] if signals.approval else APPROVAL_NOT_CHECKED
+        return _unmeasured(APPROVAL_CHECK, "no_data", why)
+    ok = signals.approval == "open"
+    observed = signals.fetched_at
+    return DeterministicFinding(
+        check_id=APPROVAL_CHECK,
+        result="score",
+        score=PASS_SCORE if ok else FAIL_SCORE,
+        status="pass" if ok else "fail",
+        evidence=_note(APPROVAL_TEXT[signals.approval], "marketplace_observed", observed),
+        fetched_at=observed,
+    )
+
+
 def snapshot_findings(
     signals: SnapshotSignals,
     *,
@@ -473,7 +514,7 @@ def snapshot_findings(
     if SCHEMA_CHECK in wanted and SCHEMA_CHECK not in scored:
         findings.append(_unmeasured(SCHEMA_CHECK, "no_data", "No product type schema is stored"))
     if APPROVAL_CHECK in wanted:
-        findings.append(_unmeasured(APPROVAL_CHECK, "no_data", APPROVAL_NOT_CHECKED))
+        findings.append(_approval_finding(signals))
     for check_id in sorted(gated):
         findings.append(_unmeasured(check_id, "no_data", unsupported[check_id]))
     findings.sort(key=lambda f: f.check_id)

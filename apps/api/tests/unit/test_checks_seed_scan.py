@@ -284,7 +284,7 @@ async def test_snapshot_scan_with_loaded_definitions_ends_unavailable(
         entity_type="health_scan", entity_id=scan_id, listing_id=None, started_at=None
     )
 
-    async def inputs(_uow: Any, snapshot_id: UUID, *, missing: Any) -> ScanInputs:
+    async def inputs(_uow: Any, snapshot_id: UUID, *, missing: Any, approval: Any) -> ScanInputs:
         assert snapshot_id == snapshot
         return _snapshot_inputs(pair, snapshot)
 
@@ -421,7 +421,9 @@ async def test_the_real_snapshot_builder_with_loaded_definitions_ends_unavailabl
         entity_type="health_scan", entity_id=scan_id, listing_id=None, started_at=None
     )
 
-    async def inputs(_uow: Any, snapshot_id: UUID, *, missing: Any) -> ScanInputs | None:
+    async def inputs(
+        _uow: Any, snapshot_id: UUID, *, missing: Any, approval: Any
+    ) -> ScanInputs | None:
         got = await inputs_module.snapshot_scan_inputs(
             _SnapshotUow(row, defs=_defs(pair)),  # type: ignore[arg-type]
             snapshot_id,

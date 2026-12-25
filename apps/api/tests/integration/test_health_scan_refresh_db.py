@@ -400,8 +400,8 @@ async def test_a_family_is_gone_only_with_every_size(
     }[found]
     scan_id, (line,) = await _scan_once(jobs_db, stored)
     result, status, band, said = _c01(jobs_db, scan_id)
-    if own in live.only:  # its own SKU is found: nothing else is read
-        assert live.reads == [parent]
+    if own in live.only:  # its own SKU is found: only one size is read, for its approval (C04)
+        assert live.reads[0] == parent and len(live.reads) == 2 and live.reads[1] in skus
         assert (line["outcome"], line["missing"]) == ("read", None)
         assert GONE not in said
     elif found.startswith("other_size"):

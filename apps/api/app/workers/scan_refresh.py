@@ -50,6 +50,12 @@ keeps today's path.
   failed read among them, or no answer within `FAMILY_READ_BUDGET_S`, leaves it undecided. One missing size is named in C01's evidence and changes
   no verdict; a missing parent changes none either. A row whose own SKU is found is not gone.
 
+**Category and brand approval** (C04). A read that found the listing also carries what the
+marketplace says of its approval (`SnapshotResult.approval`), and the scan of the row it recorded
+says so. A family's parent has none of its own (nobody can sell it): its first size is read for it,
+within `APPROVAL_READ_BUDGET_S`. A failed read or write, or no clear answer, leaves C04 not
+measured.
+
 One structured log line per refresh, `health_scan.snapshot_read`, so prod can prove the path:
 `scan_id`, `listing_id`, `requested_snapshot_id`, `snapshot_id` (the row the scan evaluates),
 `outcome` (`read|not_found|unsupported|unavailable`), `write` (`inserted|skipped|failed|none`),
@@ -76,6 +82,7 @@ from mkos_schemas.codes import ErrorCode
 from sqlalchemy.exc import SQLAlchemyError
 
 from app.adapters.registry import snapshot_price
+from app.adapters.snapshots import Approval
 from app.core.logging import get_logger
 from app.db.guard import CrossTenantQueryError
 from app.repositories.uow import tenant_uow
@@ -110,6 +117,8 @@ PARENT: Final = "parent"
 FAMILY_READ_BUDGET_S: Final[float] = 120
 """The most time the other sizes' reads may take: the scan lane reads one SKU a second, and the check
 itself still has to fit in the job's 300 s."""
+APPROVAL_READ_BUDGET_S: Final[float] = 45
+"""The most time the read of a parent's first size may take, for its approval alone."""
 LOG_EVENT: Final = "health_scan.snapshot_read"
 
 Outcome = Literal["read", "not_found", "unsupported", "unavailable"]
@@ -122,7 +131,8 @@ class RefreshPlan:
 
     The rest is for a SKU that is not found: `was_live` (the listing was live before),
     `size_was_live` (the SKU is one of the listing's sizes and was live before), and the listing's
-    other sizes to read (none: the SKU is the whole listing)."""
+    other sizes to read (none: the SKU is the whole listing). `is_parent`: the SKU is the family's
+    parent, so its approval is read from a size."""
 
     snapshot_id: uuid.UUID
     listing_id: uuid.UUID
@@ -132,12 +142,13 @@ class RefreshPlan:
     was_live: bool = False
     size_was_live: bool = False
     other_sizes: tuple[str, ...] = ()
+    is_parent: bool = False
 
 
 @dataclass(frozen=True, slots=True)
 class Refreshed:
-    """The row the scan evaluates, what the read did (the log line's fields) and what it no
-    longer found (None: nothing, or not decided)."""
+    """The row the scan evaluates, what the read did (the log line's fields), what it no longer
+    found (None: nothing, or not decided) and the approval it found (None: not asked)."""
 
     snapshot_id: uuid.UUID
     outcome: Outcome
@@ -145,6 +156,7 @@ class Refreshed:
     content_unchanged: bool | None = None
     error_code: ErrorCode | None = None
     missing: Missing | None = None
+    approval: Approval | None = None
 
 
 async def plan_refresh(
@@ -179,6 +191,7 @@ async def plan_refresh(
         and not own_is_parent
         and (row_live or own.live_confirmed_at is not None),
         other_sizes=tuple(i.seller_sku for i in sizes if i is not own),
+        is_parent=own_is_parent,
     )
 
 
@@ -228,6 +241,21 @@ async def _find_missing(reader: SnapshotReaderView, plan: RefreshPlan) -> Missin
     return Missing(datetime.now(UTC))
 
 
+async def _size_approval(reader: SnapshotReaderView, plan: RefreshPlan) -> Approval | None:
+    """The approval of the parent's first size (module docstring); None when there is no size."""
+    if not plan.is_parent or not plan.other_sizes:
+        return None
+    try:
+        async with asyncio.timeout(APPROVAL_READ_BUDGET_S):
+            got = await reader.read_snapshot(plan.other_sizes[0], listing_id=plan.listing_id)
+    except CrossTenantQueryError:
+        raise
+    except Exception as exc:  # the parent's own good read stands
+        log.warning("health_scan.approval_read_failed", error=type(exc).__name__)
+        return "unknown"
+    return got.approval or "unknown"
+
+
 async def _read_and_record(tenant_id: uuid.UUID, plan: RefreshPlan) -> Refreshed:
     kept = plan.snapshot_id
     try:
@@ -241,6 +269,9 @@ async def _read_and_record(tenant_id: uuid.UUID, plan: RefreshPlan) -> Refreshed
     try:
         got = await reader.read_snapshot(plan.seller_sku, listing_id=plan.listing_id)
         missing = await _find_missing(reader, plan) if got.outcome == "not_found" else None
+        approval = got.approval
+        if got.outcome == "read" and approval is None:
+            approval = await _size_approval(reader, plan)
     except CrossTenantQueryError:
         raise
     except Exception as exc:  # e.g. a token unseal error: the scan still runs on the stored row
@@ -286,4 +317,4 @@ async def _read_and_record(tenant_id: uuid.UUID, plan: RefreshPlan) -> Refreshed
     write: Write = "inserted" if counts.inserted else "skipped"
     # the SKU's newest row: the one just written, or (skipped) the stored row the read matched
     target = kept if newest is None or newest.id is None else newest.id
-    return Refreshed(target, "read", write, content_unchanged=unchanged)
+    return Refreshed(target, "read", write, content_unchanged=unchanged, approval=approval)

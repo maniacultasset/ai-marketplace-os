@@ -120,6 +120,10 @@ confirmed at DW1): `PUT|PATCH|GET /listings/2021-08-01/items/{sellerId}/{sku}?ma
   `spapi_catalog_page_5xx: true` fails every page after the first. Restriction `brand_restricted` (APPROVAL_REQUIRED with a Seller Central https
   link), `brand_restricted_bad_link` (an `http://` link), `restrictions_5xx`. An unscripted EAN has
   no match and an unscripted ASIN no restriction. Both are recorded in `/__calls`.
+  `/__control spapi_restrictions {asin: name}` (sticky) scripts one ASIN directly, a listed SKU's
+  own (`listed_asin`): the names above, `not_eligible`, `asin_not_found` (those reason codes),
+  `no_code` (a reason with no `reasonCode`, as in Amazon's own example reply), `denied` (403),
+  `refused` (400) and `unreadable` (no `restrictions` in the body).
 - v2-6 W3CA-21 (the competitor reads): Catalog Items 2022-04-01 `GET
   /catalog/2022-04-01/items/{asin}` (getCatalogItem; `marketplaceIds` required) answers the item
   scripted by `/__control spapi_catalog_item {asin: item}` (sticky), else 404 `NotFound`; a bad
@@ -301,6 +305,7 @@ class FakeState:
     # ---- SI13: catalog search, restrictions, the first product type sent ----
     spapi_catalog: dict[str, dict[str, str]] = field(default_factory=dict)
     spapi_catalog_page_5xx: bool = False  # a request with a pageToken answers 500
+    spapi_restrictions: dict[str, str] = field(default_factory=dict)  # asin -> scenario
     spapi_first_type: dict[str, str] = field(default_factory=dict)
     spapi_participations: str = "participating"  # the connection check (Sellers v1)
     # ---- v2-1 T12/T13: listings search, keyword search, reports, quotas ----
@@ -700,6 +705,11 @@ def _spapi_control(state: FakeState, body: dict[str, Any]) -> None:
         for ean, spec in catalog.items():
             if isinstance(spec, dict) and spec.get("scenario") in CATALOG_SCENARIOS:
                 state.spapi_catalog[str(ean)] = {k: str(v) for k, v in spec.items()}
+    restrictions = body.get("spapi_restrictions")
+    if isinstance(restrictions, dict):
+        state.spapi_restrictions.update(
+            {str(k): v for k, v in restrictions.items() if v in RESTRICTION_SCENARIOS}
+        )
     if body.get("spapi_participations") in PARTICIPATION_SCENARIOS:
         state.spapi_participations = body["spapi_participations"]
     if isinstance(body.get("spapi_catalog_page_5xx"), bool):
@@ -1120,6 +1130,11 @@ def _spapi_patch(state: FakeState, key: tuple[str, str], body: dict[str, Any]) -
     return _accepted(state, key[1], issues, "ACCEPTED")
 
 
+def listed_asin(seller_id: str, sku: str) -> str:
+    """The ASIN the fake files a listed SKU under (deterministic, so tests can name it)."""
+    return "B0" + hashlib.sha256(f"{seller_id}/{sku}".encode()).hexdigest()[:8].upper()
+
+
 def _spapi_get(state: FakeState, key: tuple[str, str], *, offers: bool = False) -> Response:
     stored = state.spapi_items.get(key)
     mode = state.spapi_get.get(key[1])
@@ -1150,7 +1165,7 @@ def _spapi_get(state: FakeState, key: tuple[str, str], *, offers: bool = False) 
         issues = [*issues, _enforcement_issue(enforcement)]
     summary: dict[str, Any] = {
         "marketplaceId": "A21TJRUUN4KGV",
-        "asin": "B0" + hashlib.sha256("/".join(key).encode()).hexdigest()[:8].upper(),
+        "asin": listed_asin(*key),
         "productType": (
             READ_PRODUCT_TYPE if scenario == "wrong_product_type" else stored["productType"]
         ),
@@ -1213,8 +1228,28 @@ CATALOG_SCENARIOS: Final = frozenset(
     {"other_brand_ean", "similar_brand_ean", "same_brand_ean", "no_brand_ean", "catalog_5xx"}
 )
 RESTRICTION_SCENARIOS: Final = frozenset(
-    {"brand_restricted", "brand_restricted_bad_link", "restrictions_5xx"}
+    {
+        "brand_restricted",
+        "brand_restricted_bad_link",
+        "restrictions_5xx",
+        "not_eligible",
+        "asin_not_found",
+        "no_code",
+        "denied",
+        "refused",
+        "unreadable",
+    }
 )
+_RESTRICTION_ERRORS: Final = {
+    "restrictions_5xx": ("InternalFailure", "We encountered an internal error.", 500),
+    "denied": ("Unauthorized", "Access to requested resource is denied.", 403),
+    "refused": ("InvalidInput", "Invalid 'asin' provided.", 400),
+}
+_RESTRICTION_REASONS: Final[dict[str, dict[str, Any]]] = {
+    "not_eligible": {"reasonCode": "NOT_ELIGIBLE", "message": "You cannot list this product."},
+    "asin_not_found": {"reasonCode": "ASIN_NOT_FOUND", "message": "This ASIN does not exist."},
+    "no_code": {"message": "You cannot list the product in this condition."},
+}
 OTHER_BRAND: Final = "Acme Traders"
 SELLER_CENTRAL_LINK: Final = "https://sellercentral.amazon.in/hz/approvalrequest?asin={asin}"
 
@@ -1315,7 +1350,7 @@ def _restrictions(state: FakeState, request: Request) -> Response:
     asin = request.query_params.get("asin", "")
     if not request.query_params.get("sellerId") or not asin:
         return _errors("InvalidInput", "asin and sellerId are required", 400)
-    scenario = next(
+    scenario = state.spapi_restrictions.get(asin) or next(
         (
             spec.get("restriction")
             for ean, spec in state.spapi_catalog.items()
@@ -1323,9 +1358,11 @@ def _restrictions(state: FakeState, request: Request) -> Response:
         ),
         None,
     )
-    if scenario == "restrictions_5xx":
-        return _errors("InternalFailure", "We encountered an internal error.", 500)
-    if scenario not in ("brand_restricted", "brand_restricted_bad_link"):
+    if scenario in _RESTRICTION_ERRORS:
+        return _errors(*_RESTRICTION_ERRORS[scenario])
+    if scenario == "unreadable":
+        return JSONResponse({"restrictions": None})
+    if scenario not in RESTRICTION_SCENARIOS:
         return JSONResponse({"restrictions": []})
     link = SELLER_CENTRAL_LINK.format(asin=asin)
     if scenario == "brand_restricted_bad_link":
@@ -1337,6 +1374,7 @@ def _restrictions(state: FakeState, request: Request) -> Response:
             {"resource": link, "verb": "GET", "title": "Request approval", "type": "text/html"}
         ],
     }
+    reason = _RESTRICTION_REASONS.get(scenario, reason)
     return JSONResponse(
         {
             "restrictions": [

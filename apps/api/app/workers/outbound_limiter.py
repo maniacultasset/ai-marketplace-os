@@ -61,16 +61,18 @@ Lane = Literal["sync", "scan"]
 SCAN_LANE: Final = "scan"
 SCAN_LANE_WRITE_MESSAGE: Final = "A listing scan only reads from the marketplace."
 # The scan lane's calls per 1 s window per account, per marketplace and operation. Amazon: the
-# listing snapshot read (`get`, getListingsItem) only, at 1/s beside the sync lane's 1/s.
+# listing snapshot read (`get`, getListingsItem) and its approval read (`restrictions_get`,
+# getListingsRestrictions; C04) only, each at 1/s beside the sync lane's 1/s.
 # Flipkart has no scan lane until it publishes its quotas (its sync rates are the "safe start").
 SCAN_RATES: Final[Mapping[str, Mapping[str, int]]] = MappingProxyType(
-    {"amazon": MappingProxyType({"get": 1})}
+    {"amazon": MappingProxyType({"get": 1, "restrictions_get": 1})}
 )
 # The marketplace's own published rate per operation and account (calls per second): Amazon
-# Listings Items 2021-08-01 getListingsItem 5/s, burst 10 (docs/v2/SP-API-ROLES.md;
+# Listings Items 2021-08-01 getListingsItem 5/s, burst 10, and Listings Restrictions 2021-08-01
+# getListingsRestrictions 5/s, burst 10 (docs/v2/SP-API-ROLES.md;
 # app/adapters/amazon/constants.py). Only operations with a scan lane need an entry.
 PUBLISHED_RATES: Final[Mapping[str, Mapping[str, int]]] = MappingProxyType(
-    {"amazon": MappingProxyType({"get": 5})}
+    {"amazon": MappingProxyType({"get": 5, "restrictions_get": 5})}
 )
 
 

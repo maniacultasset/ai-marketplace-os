@@ -16,6 +16,7 @@ Kuinn application holds that role today.
 | V2 task | Operation | Version | Rate (burst) | Role that is enough | Held | Brands connected before 5 Nov must re-authorise |
 |---|---|---|---|---|---|---|
 | Snapshot read (M2-02) | `getListingsItem` (includedData: summaries, attributes, issues, offers) | 2021-08-01 | 5/s (10) | Product Listing | yes | no |
+| Listing Health check C04 (category and brand approval) | `getListingsRestrictions` (by the listing's own ASIN, condition `new_new`) | 2021-08-01 | 5/s (10) | Product Listing | yes | no |
 | Catalog import (Week 2) | `searchListingsItems` (by SKU, 20 per page) | 2021-08-01 | 5/s (5) | Product Listing | yes | no |
 | Catalog import (Week 2) | `createReport` / `getReport` / `getReportDocument` for `GET_MERCHANT_LISTINGS_ALL_DATA` | 2021-06-30 | per Reports API | Product Listing (report type) | yes | no |
 | Competitors (Weeks 3-4) | `searchCatalogItems` (keywords, classification), `getCatalogItem` | 2022-04-01 | 2/s (2) | Product Listing | yes | no |
@@ -40,7 +41,15 @@ Kuinn application holds that role today.
 4. **Brand Analytics is not held.** Keyword search volumes need the role on the developer profile,
    Brand Registry for each brand, and every brand to re-authorise. Until then V2 keywords are
    content-based only.
-5. **Not verified yet:** whether the Product Fees API answers for amazon.in (India is not named on the
+5. **C04 asks Amazon by ASIN.** A scan that reads the live listing asks `getListingsRestrictions`
+   for the ASIN Amazon gave it (a family's parent: its first size's). Only an empty list is a
+   pass; `APPROVAL_REQUIRED` and `NOT_ELIGIBLE` fail; anything else, and every error, is "not
+   measured". A draft has no ASIN, so C04 does not apply to it. Amazon documents the answer for
+   creating a listing on the ASIN; how it answers for one the seller already lists is not verified
+   on a live amazon.in account. Read 25 Dec 2026: the public model
+   `listingsRestrictions_2021-08-01.json`, `/docs/get-listings-restrictions` (updated 2026-09-30)
+   and `/docs/role-mappings` (updated 2026-10-28).
+6. **Not verified yet:** whether the Product Fees API answers for amazon.in (India is not named on the
    fees page), pricing answers on a live India account, report processing time for the merchant
    listings report, and whether an old refresh token keeps its earlier roles after a role is added.
 

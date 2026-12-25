@@ -42,6 +42,7 @@ invariants 1, 4, 8, 9, 10; S20 T11, T12).
 
 from __future__ import annotations
 
+import asyncio
 import dataclasses
 import hashlib
 import re
@@ -81,6 +82,7 @@ from app.adapters.amazon.mapping import (
     preview,
     reverse_index,
     seller_paths,
+    variation_role,
 )
 from app.adapters.amazon.market import (
     parse_catalog_item,
@@ -121,6 +123,7 @@ from app.adapters.error_map import ErrorMapper, ListingRead, fold_read_issue, re
 from app.adapters.market import CatalogItemRead, MarketRead, PriceRead
 from app.adapters.normalise import normalise, normalise_many
 from app.adapters.snapshots import (
+    Approval,
     CatalogExport,
     ExportStatus,
     ListingsBatch,
@@ -858,8 +861,33 @@ class AmazonAdapter(MarketplaceAdapter):
         self, seller_sku: str, *, listing_id: UUID | None = None
     ) -> SnapshotResult:
         """M2-02: Listings GET (summaries, attributes, issues, offers) as the neutral snapshot,
-        through the V1 read; a failed read is `unavailable`, never a raise."""
-        return await self._snapshot_via_get_listing(seller_sku, listing_id=listing_id)
+        through the V1 read; a failed read is `unavailable`, never a raise. A read listing then
+        gets its `approval` (C04, `_approval`), which never changes the read's own outcome."""
+        got = await self._snapshot_via_get_listing(seller_sku, listing_id=listing_id)
+        if got.snapshot is None:
+            return got
+        return dataclasses.replace(got, approval=await self._approval(got.snapshot))
+
+    async def _approval(self, snapshot: SnapshotRead) -> Approval | None:
+        """getListingsRestrictions for the listing's own ASIN, condition new. `unknown` when Amazon
+        gave it no ASIN, when its own condition is not new, and when the call is refused, fails or
+        takes over `APPROVAL_READ_BUDGET_S`. None (not asked) for a family's parent: nobody can sell
+        it, so no restriction there proves nothing."""
+        if variation_role(snapshot.attributes) == "parent":
+            return None
+        stated = snapshot.attributes.get(c.CONDITION_ATTRIBUTE)
+        is_new = all(
+            isinstance(one, dict) and one.get("value") == c.RESTRICTION_CONDITION
+            for one in (stated if isinstance(stated, list) else [])
+        )
+        if snapshot.asin is None or not is_new:
+            return "unknown"
+        try:
+            async with asyncio.timeout(c.APPROVAL_READ_BUDGET_S):
+                response = await self._client.get_restrictions(snapshot.asin)
+        except (AdapterError, ValueError, TimeoutError):
+            return "unknown"
+        return precheck.approval_of(response.json) if response.status == 200 else "unknown"
 
     async def _dry_run(self, item: AdapterListing) -> RemotePreview:
         """VALIDATION_PREVIEW (SI11), which stores nothing."""

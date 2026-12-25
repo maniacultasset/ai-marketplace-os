@@ -16,8 +16,8 @@
      outside any transaction, records it (origin `scan_refresh`, the D5 write rule) and scans the
      row with the newest observation (`scan_refresh` module docstring); a failed read keeps the
      stored row (one `health_scan.snapshot_read` line), and so does one that found no listing,
-     which C01 then says. So the finished scan may name a newer snapshot than the one its request
-     named, and a second request for that newer snapshot made while this scan runs is not matched
+     which C01 then says. What the read found of the category and brand approval is C04. So the
+     finished scan may name a newer snapshot than the one its request named, and a second request for that newer snapshot made while this scan runs is not matched
      to it and may start its own scan. Off with `health_scan_fresh_read_enabled`;
   3. target: a snapshot loads through `inputs.snapshot_scan_inputs` (its rules view, schema
      items and findings), a draft version through `inputs.draft_scan_inputs` (its rules report
@@ -359,10 +359,10 @@ async def _run_health_scan(ctx: JobContext) -> Outcome:
             or not settings.health_scan_fresh_read_enabled
             else await plan_refresh(uow, snapshot, reason=reason)
         )
-    missing = None
+    missing = approval = None
     if plan is not None:  # the read runs outside any transaction, then writes in its own
         refreshed = await refresh_snapshot(ctx.tenant_id, scan_id, plan)
-        missing = refreshed.missing
+        missing, approval = refreshed.missing, refreshed.approval
         if refreshed.snapshot_id != snapshot:
             snapshot = refreshed.snapshot_id
             target = dataclasses.replace(target, snapshot_id=snapshot)
@@ -373,7 +373,7 @@ async def _run_health_scan(ctx: JobContext) -> Outcome:
         # 3. the target
         inputs: ScanInputs | None
         if snapshot is not None:
-            inputs = await snapshot_scan_inputs(uow, snapshot, missing=missing)
+            inputs = await snapshot_scan_inputs(uow, snapshot, missing=missing, approval=approval)
         elif listing_id is not None and version is not None:
             try:
                 inputs = await draft_scan_inputs(uow, listing_id, version)
