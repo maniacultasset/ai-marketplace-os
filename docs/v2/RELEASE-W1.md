@@ -142,6 +142,7 @@ below also change Week 1 parts. Times are UTC.
 | 24 Dec 10:49 | by 24 Dec 10:54 | `7c5581de` (#291) | v0.14.0 | The new engine; a category's colour rule also reads the variants |
 | 24 Dec 13:09 | 24 Dec 13:13 | `0a615456` (#292) | v0.14.1 | One speed fix in how a family title is cleaned |
 | 24 Dec 15:34 | 24 Dec 15:41 | `0e483df3` (#294, with #293) | v0.15.0 | A product with variants is judged on what the seller and its variants say |
+| 25 Dec 06:46 | 25 Dec 06:51 | `0888cdbc` (#296) | v0.16.0 | Fixes reach every field a wrong word stands in, and may not change a size, pack count, fabric weight or lining the seller gave |
 
 Still true: drafts are scored, not rewritten (`CREATION_GATE_MODE` is not `fix`), and no Week 1 gate is
 recorded green (`TAG-HANDOVER.md`).
