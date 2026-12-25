@@ -8166,7 +8166,7 @@ export interface components {
             current_version_id?: string | null;
             /**
              * Display State
-             * @description The state every screen shows, computed by the server. `needs_you`: open blocking issues on the current version (`needs_you_count` of them) keep a person from approving it, whatever `status` says. The other values follow `status` (validated is ready_to_approve, approved is ready_to_list, publishing is submitting, failed is error). A stale reviewable listing is checked again with today's rules on read. Always sent; an older payload without it reads as its status's value.
+             * @description The state every screen shows, computed by the server. `needs_you`: open blocking issues on the current version (`needs_you_count` of them) keep a person from approving it, whatever `status` says. `draft` also when only a missing marketplace format holds it back (`publish_state`). The other values follow `status` (validated is ready_to_approve, approved is ready_to_list, publishing is submitting, failed is error). A stale reviewable listing is checked again with today's rules on read. Always sent; an older payload without it reads as its status's value.
              * @default draft
              * @enum {string}
              */
@@ -8194,7 +8194,7 @@ export interface components {
             marketplace_state: components["schemas"]["MarketplaceState"];
             /**
              * Needs You Count
-             * @description Open blocking issues on the current version (the seller's fixes).
+             * @description Open blocking issues on the current version (the seller's fixes). A missing marketplace format is not one (`publish_state`).
              * @default 0
              */
             needs_you_count: number;
@@ -8288,7 +8288,7 @@ export interface components {
             current_version_id?: string | null;
             /**
              * Display State
-             * @description The state every screen shows, computed by the server. `needs_you`: open blocking issues on the current version (`needs_you_count` of them) keep a person from approving it, whatever `status` says. The other values follow `status` (validated is ready_to_approve, approved is ready_to_list, publishing is submitting, failed is error). A stale reviewable listing is checked again with today's rules on read. Always sent; an older payload without it reads as its status's value.
+             * @description The state every screen shows, computed by the server. `needs_you`: open blocking issues on the current version (`needs_you_count` of them) keep a person from approving it, whatever `status` says. `draft` also when only a missing marketplace format holds it back (`publish_state`). The other values follow `status` (validated is ready_to_approve, approved is ready_to_list, publishing is submitting, failed is error). A stale reviewable listing is checked again with today's rules on read. Always sent; an older payload without it reads as its status's value.
              * @default draft
              * @enum {string}
              */
@@ -8311,7 +8311,7 @@ export interface components {
             marketplace_state: components["schemas"]["MarketplaceState"];
             /**
              * Needs You Count
-             * @description Open blocking issues on the current version (the seller's fixes).
+             * @description Open blocking issues on the current version (the seller's fixes). A missing marketplace format is not one (`publish_state`).
              * @default 0
              */
             needs_you_count: number;
@@ -9644,6 +9644,8 @@ export interface components {
             mrp?: string | null;
             package?: components["schemas"]["PackageIn"] | null;
             product_identifier?: components["schemas"]["ProductIdentifierIn"] | null;
+            /** Product Type */
+            product_type?: string | null;
             /** Selling Price */
             selling_price?: string | null;
             size_chart?: components["schemas"]["SizeChart"] | null;
@@ -9880,6 +9882,12 @@ export interface components {
             /** @description SI5: the barcode (always null on a style). */
             product_identifier?: components["schemas"]["ProductIdentifierOut"] | null;
             /**
+             * Product Type
+             * @description The seller's own words for what the product is, in short form; own or the style's on single reads, own on lists.
+             * @example tank_tops
+             */
+            product_type?: string | null;
+            /**
              * Selling Price
              * @example 999.00
              */
@@ -9955,7 +9963,8 @@ export interface components {
         /**
          * ProductPatch
          * @description A JSON merge patch: an absent field is unchanged; `null` clears `style_number`,
-         *     `brand_name` (back to the brand default), `gender`, `mrp`, `selling_price`, `size_chart`,
+         *     `brand_name` (back to the brand default), `gender`, `product_type`, `mrp`, `selling_price`,
+         *     `size_chart`,
          *     `manufacturer` (back to the inherited party), `hsn_code`, `package`, `country_of_origin` and an
          *     attribute key. `sku` is immutable and not a field.
          */
@@ -9999,6 +10008,8 @@ export interface components {
             package?: components["schemas"]["PackageIn"] | null;
             /** @description SI5: the barcode; `null` clears a stored one. */
             product_identifier?: components["schemas"]["ProductIdentifierIn"] | null;
+            /** Product Type */
+            product_type?: string | null;
             /** Selling Price */
             selling_price?: string | null;
             size_chart?: components["schemas"]["SizeChart"] | null;
