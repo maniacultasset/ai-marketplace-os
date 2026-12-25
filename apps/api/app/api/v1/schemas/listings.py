@@ -52,7 +52,8 @@ class ListingOut(WireModel):
         description=(
             "The state every screen shows, computed by the server. `needs_you`: open blocking "
             "issues on the current version (`needs_you_count` of them) keep a person from "
-            "approving it, whatever `status` says. The other values follow `status` (validated "
+            "approving it, whatever `status` says. `draft` also when only a missing marketplace "
+            "format holds it back (`publish_state`). The other values follow `status` (validated "
             "is ready_to_approve, approved is ready_to_list, publishing is submitting, failed is "
             "error). A stale reviewable listing is checked again with today's rules on read. "
             "Always sent; an older payload without it reads as its status's value."
@@ -61,7 +62,10 @@ class ListingOut(WireModel):
     needs_you_count: int = Field(
         default=0,
         ge=0,
-        description="Open blocking issues on the current version (the seller's fixes).",
+        description=(
+            "Open blocking issues on the current version (the seller's fixes). A missing "
+            "marketplace format is not one (`publish_state`)."
+        ),
     )
     publish_state: PublishState | None = Field(
         default=None,

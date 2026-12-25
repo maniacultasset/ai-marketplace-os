@@ -119,9 +119,23 @@ def closed_status(resolution: str) -> str:
     return "auto_fixed" if resolution == "deterministic_fix" else "resolved"
 
 
+def format_missing() -> ColumnElement[bool]:
+    """The row says Kuinn holds no marketplace format for the category (`CATEGORY_NOT_MAPPED`).
+    Nothing in the listing is wrong and no seller can fix it, so for a person it is no job: it is
+    left out of the needs-you count, Home's blocking issues and the Inbox, and the listing reads
+    `publish_state: waiting_for_format` instead. The one definition of all of them. The checks
+    that decide (`ListingIssueRepository.open_errors`, the approve and the publish) still see it."""
+    return and_(
+        ListingIssue.error_code == ErrorCode.CATEGORY_NOT_MAPPED.value,
+        ListingIssue.severity == "error",
+        ListingIssue.source.not_in(INERT_ISSUE_SOURCES),
+    )
+
+
 def issue_in_inbox() -> ColumnElement[bool]:
-    """An issue the Inbox lists: not one of an archived listing (its product was deleted). The
-    one definition of the Issues list, its count and the Home summary's (client pass 2, B16)."""
+    """An issue the Inbox lists: not one of an archived listing (its product was deleted), nor a
+    missing marketplace format (`format_missing`). The one definition of the Issues list, its
+    count and the Home summary's (client pass 2, B16)."""
     archived = exists(
         select(Listing.id)
         .where(
@@ -131,7 +145,7 @@ def issue_in_inbox() -> ColumnElement[bool]:
         )
         .correlate_except(Listing)  # a caller may join listings itself
     )
-    return ~archived
+    return and_(~archived, not_(format_missing()))
 
 
 def waits_on_open_question() -> ColumnElement[bool]:
@@ -273,7 +287,7 @@ class ListingIssueRepository(TenantScopedRepository[ListingIssue]):
         """The open blocking (`error`) rows per listing, of the given `(listing_id,
         current_version_id)` pairs: one grouped query for a whole page (the display state). A
         row of an older version is history and is not counted; a row with no version (a
-        listing-level answer) is."""
+        listing-level answer) is. A missing marketplace format is not (`format_missing`)."""
         if not versions:
             return {}
         current = dict(versions)
@@ -284,6 +298,7 @@ class ListingIssueRepository(TenantScopedRepository[ListingIssue]):
                 ListingIssue.status == OPEN,
                 ListingIssue.severity == "error",
                 ListingIssue.source.not_in(INERT_ISSUE_SOURCES),
+                not_(format_missing()),
             )
             .with_only_columns(
                 ListingIssue.listing_id, ListingIssue.listing_version_id, func.count()
@@ -310,9 +325,7 @@ class ListingIssueRepository(TenantScopedRepository[ListingIssue]):
             .where(
                 ListingIssue.listing_id.in_(tuple(current)),
                 ListingIssue.status == OPEN,
-                ListingIssue.severity == "error",
-                ListingIssue.error_code == ErrorCode.CATEGORY_NOT_MAPPED.value,
-                ListingIssue.source.not_in(INERT_ISSUE_SOURCES),
+                format_missing(),
             )
             .with_only_columns(ListingIssue.listing_id, ListingIssue.listing_version_id)
         )

@@ -30,7 +30,7 @@ from app.core.resolved_facts import ProductFacts, for_rules, listing_facts_diges
 from app.repositories.uow import TenantUnitOfWork
 from app.services.generation_persist import Pins
 from app.services.generation_result import recheck, waits_for_format
-from app.services.listing_display import display_fields
+from app.services.listing_display import PublishState, display_fields
 from app.services.rules_engine import is_recommendation, warning_count
 from app.services.rules_loader import LoadedRules, load_rules
 from app.services.seller_facts import seller_overlay
@@ -50,10 +50,11 @@ def to_detail(
     content: CanonicalListing | None,
     summary: ValidationSummary | None,
     needs_you: int = 0,
+    publish_state: PublishState | None = None,
 ) -> dict[str, Any]:
     """The `ListingDetail` fields (the router validates them into the response model)."""
     return {
-        **listing_fields(listing, needs_you),
+        **listing_fields(listing, needs_you, publish_state),
         "content": content,
         "validation": summary,
         # client feedback 14: the seller's edits no regenerate changes
@@ -61,11 +62,14 @@ def to_detail(
     }
 
 
-def listing_fields(listing: Any, needs_you: int = 0) -> dict[str, Any]:
+def listing_fields(
+    listing: Any, needs_you: int = 0, publish_state: PublishState | None = None
+) -> dict[str, Any]:
     """The `ListingOut` fields of a `listings` row (S19's list reuses them); `needs_you` is its
-    open blocking issues on the current version (`listing_display`)."""
+    open blocking issues on the current version and `publish_state` whether a missing marketplace
+    format holds it back (`listing_display`)."""
     return {
-        **display_fields(listing, needs_you),
+        **display_fields(listing, needs_you, publish_state),
         "id": listing.id,
         "product_id": listing.product_id,
         "marketplace": listing.marketplace,

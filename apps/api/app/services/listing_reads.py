@@ -141,8 +141,7 @@ async def list_listings(
     return ListingsPage(
         items=[
             {
-                **listing_fields(r, counts.get(r.id, 0)),
-                "publish_state": states.get(r.id),
+                **listing_fields(r, counts.get(r.id, 0), states.get(r.id)),
                 "latest_health": scores.get(r.id),
             }
             for r in rows
@@ -170,8 +169,10 @@ async def detail(
             None if version is None else await version_summary(uow, listing, version.id, content)
         )
         counts = await needs_you_counts(uow, [listing])
-        body = to_detail(listing, content, summary, counts.get(listing.id, 0))
-        body["publish_state"] = (await publish_states(uow, [listing])).get(listing.id)
+        states = await publish_states(uow, [listing])
+        body = to_detail(
+            listing, content, summary, counts.get(listing.id, 0), states.get(listing.id)
+        )
         body.update(await approve_fields(uow, principal, listing, version))
         body["affected_sections"] = await affected(uow, listing, version)
         scores = await health_by_listing(uow, [listing.id], enabled=health)
