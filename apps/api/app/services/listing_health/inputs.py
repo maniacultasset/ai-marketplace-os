@@ -20,7 +20,9 @@ listing: the current check definitions of its marketplace and category, and the 
 findings (`findings.snapshot_findings`) from the row's statuses and issues, the rules view of its
 stored content (the category's rules run on a placeholder listing that is never stored; None when
 the content is not complete enough or the rules cannot run, so those checks are `no_data`, D13)
-and the product type schema check of its raw attributes (None when no PTD is stored). A family's
+and the product type schema check of its raw attributes (None when no PTD is stored). The rules view
+reads the whole live listing; the engine is sent it without the details its facts cannot answer for
+(`for_engine`). A family's
 main listing shows no colour or size of its own, each variant is its own row on the marketplace,
 so its rules view also reads the variants Kuinn holds (`_family_of_row`, by the row's own SKU): a
 key every variant holds is not missing there. A variant's own row is never helped (a colour its
@@ -68,6 +70,7 @@ from mkos_schemas.errors import ErrorReport
 from mkos_schemas.health import EvaluateRequest, HealthListing, HealthListingRef
 from mkos_schemas.listing import CanonicalListing, ListingContent, ListingKeywords
 
+from app.adapters.base import composition_text
 from app.adapters.capabilities import CapabilitySource, read_capabilities, unsupported_checks
 from app.adapters.registry import (
     snapshot_index,
@@ -113,6 +116,7 @@ __all__ = [
     "draft_market_report",
     "draft_scan_inputs",
     "evaluate_request",
+    "for_engine",
     "health_inputs",
     "rules_view",
     "snapshot_category",
@@ -127,6 +131,15 @@ log = get_logger(__name__)
 VIEW_PRODUCT_ID: Final = uuid.UUID(int=0)
 # `listing_items.item_role` of a family's main listing
 PARENT_ROLE: Final = "parent"
+
+
+# Live details that come from the seller's record and not from the copy. `seller_truth` sends the engine
+# no party, package or style number, so it would call each one wrong ("your product details do not say
+# so"), and a draft never carries them either.
+FACTS_NOT_SENT: Final = frozenset(
+    {"manufacturer", "package_dimensions", "package_weight", "style_number"}
+)
+COMPOSITION: Final = "fiber_composition"
 
 
 class UnreadableDraftError(Exception):
@@ -145,6 +158,26 @@ class ScanInputs:
     finding_set: FindingSet
 
 
+def _own_composition(listing: HealthListing) -> bool:
+    """The live fibre text is the one Kuinn writes from the seller's list of fibres."""
+    parts, live = (listing.facts or {}).get(COMPOSITION), listing.attributes.get(COMPOSITION)
+    if not isinstance(parts, list) or not isinstance(live, str):
+        return False
+    try:
+        text = composition_text(None, parts)
+    except ValueError:
+        return False
+    return text is not None and text.casefold() == " ".join(live.split()).casefold()
+
+
+def for_engine(listing: HealthListing) -> HealthListing:
+    """A live listing without the details the engine has no fact to compare with (`FACTS_NOT_SENT`),
+    and without a fibre text that only words the seller's own list."""
+    gone = FACTS_NOT_SENT | ({COMPOSITION} if _own_composition(listing) else frozenset())
+    kept = {key: value for key, value in listing.attributes.items() if key not in gone}
+    return listing.model_copy(update={"attributes": kept})
+
+
 async def health_inputs(
     uow: TenantUnitOfWork, snapshot_id: uuid.UUID
 ) -> tuple[HealthListing, HealthListingRef] | None:
@@ -153,7 +186,7 @@ async def health_inputs(
     if row is None:
         return None
     listing, ref, _, _ = await _built(uow, row)
-    return listing, ref
+    return for_engine(listing), ref
 
 
 async def snapshot_category(uow: TenantUnitOfWork, row: Any) -> str | None:
@@ -285,7 +318,7 @@ async def snapshot_scan_inputs(
         None if category is None else await uow.evaluation_defs.current(row.marketplace, category)
     )
     if category is None or defs is None:
-        return ScanInputs(listing, ref, category, None, FindingSet(findings=()))
+        return ScanInputs(for_engine(listing), ref, category, None, FindingSet(findings=()))
     try:
         loaded: LoadedRules | None = await load_rules(
             uow,
@@ -347,7 +380,7 @@ async def snapshot_scan_inputs(
         defs=check_ids,
         unsupported=unsupported_checks(matrix, check_ids),
     )
-    return ScanInputs(listing, ref, category, defs, found)
+    return ScanInputs(for_engine(listing), ref, category, defs, found)
 
 
 async def draft_scan_inputs(
