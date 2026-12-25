@@ -523,8 +523,8 @@ async def test_a_child_anchor_takes_its_own_products_price(
     [
         ("on", ("women linen shirt",), ["women linen shirt"]),
         ("on", (), ["jeans"]),
-        ("off", (), ["Linen", "shirt"]),
-        ("pilot", (), ["Linen", "shirt"]),
+        ("off", (), ["Linen", "shirt", "for"]),
+        ("pilot", (), ["Linen", "shirt", "for"]),
     ],
 )
 async def test_a_stored_keyword_set_drives_the_search_only_without_own_terms_and_while_on(
@@ -537,7 +537,8 @@ async def test_a_stored_keyword_set_drives_the_search_only_without_own_terms_and
 ) -> None:
     """The listing's own search terms come first, so turning keywords on changes no search they
     can make. Without any, the set is used, and turning keywords off rolls that back although the
-    set stays stored. `pilot` is on for the other brand only, so for this one it is off."""
+    set stays stored: the first words of the title are searched. `pilot` is on for the other brand only, so for this one it is off.
+    """
     from app.core.config import get_settings
 
     monkeypatch.setenv("KEYWORDS_ENABLED", keywords)
