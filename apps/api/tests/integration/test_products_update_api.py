@@ -809,3 +809,66 @@ async def test_si8_variant_without_a_style_brand_inherits_the_default(
     _, child = await _family(products_world)
     got = (await api.get(f"{PRODUCTS}/{child}", headers=_op(products_world))).json()
     assert (got["brand_name"], got["brand_name_inherited"]) == ("Kuinn", True)
+
+
+# ---- the seller's own words (`product_type`) ----
+
+
+async def test_own_words_are_saved_read_back_changed_and_cleared(
+    api: httpx.AsyncClient, products_world: World
+) -> None:
+    created = await _create(api, products_world, "OWN-1", product_type="Tank tops")
+    assert created["product_type"] == "tank_tops"
+
+    def stored() -> tuple[Any, ...]:
+        found = products_world.conn.execute(
+            "SELECT product_type, provenance -> 'product_type' ->> 'source',"
+            " provenance -> 'product_type' ->> 'captured_via' FROM products WHERE id = %s",
+            [created["id"]],
+        ).fetchone()
+        assert found is not None
+        return found
+
+    assert stored() == ("tank_tops", "seller", "form")
+    changed = await _patch(api, products_world, created["id"], {"product_type": "Crop top"})
+    assert changed.status_code == 200, changed.text
+    assert changed.json()["product_type"] == "crop_top" and stored()[0] == "crop_top"
+    read = await api.get(f"/api/v1/products/{created['id']}", headers=_op(products_world))
+    assert read.json()["product_type"] == "crop_top"
+    cleared = await _patch(api, products_world, created["id"], {"product_type": None})
+    assert cleared.status_code == 200 and cleared.json()["product_type"] is None
+    assert stored()[0] is None
+
+
+@pytest.mark.parametrize(
+    "typed", ["x", "\u091f\u0948\u0902\u0915 \u091f\u0949\u092a", "a" * 65, "", 7]
+)
+async def test_own_words_kuinn_cannot_keep_are_422(
+    api: httpx.AsyncClient, products_world: World, typed: Any
+) -> None:
+    created = await _create(api, products_world, "OWN-2")
+    response = await _patch(api, products_world, created["id"], {"product_type": typed})
+    assert response.status_code == 422, response.text
+    error = response.json()["error"]
+    assert error["type"] == "VALIDATION_FAILED"
+    (detail,) = error["details"]
+    assert detail["loc"] == ["body", "product_type"] and detail["msg"]
+
+
+async def test_own_words_belong_to_the_style_and_its_sizes_show_them(
+    api: httpx.AsyncClient, products_world: World
+) -> None:
+    style, child = await _family(products_world, product_type="tank_tops")
+    refused = await _patch(api, products_world, child, {"product_type": "Tank tops"})
+    assert refused.status_code == 422
+    error = refused.json()["error"]
+    assert error["type"] == "FACT_LEVEL_INVALID"
+    assert error["details"] == [
+        {
+            "loc": ["body", "product_type"],
+            "msg": "Set this on the main product, not on one size or colour.",
+        }
+    ]
+    for one in (style, child):
+        read = await api.get(f"/api/v1/products/{one}", headers=_op(products_world))
+        assert read.json()["product_type"] == "tank_tops"
