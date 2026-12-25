@@ -2,7 +2,7 @@
 (`app.services.market_data.comparables`; PLAN AC6, D7, D8).
 
 Anchor: standalone, else the first child by SKU with an ASIN, never a parent. Query: at most 3
-terms, primary high/medium first, then search terms, then title words. Selection: same product
+terms, the listing's search terms first, then primary high/medium, then title words. Selection: same product
 type only (typeless dropped; no target keeps nothing), own ASIN and own brand out, duplicates out,
 sales rank then ASIN, at most 10. Price position: plain min/median/max in one currency, below,
 within or above, else one closed reason; no fee, margin or band anywhere.
@@ -116,7 +116,17 @@ def _cluster(kind: str, *terms: tuple[str, str]) -> dict[str, object]:
     return {"kind": kind, "terms": [{"term": t, "relevance": r} for t, r in terms]}
 
 
-def test_query_is_the_primary_high_and_medium_terms() -> None:
+def test_a_listings_own_search_terms_come_before_the_category_names() -> None:
+    """The primary cluster holds bare category names. Searching by them first would compare a
+    women's listing with men's products, so a keyword set changes no search the listing's own
+    terms can make."""
+    clusters = [_cluster("primary", ("shorts", "high"))]
+    own = ["women denim shorts", "high waist shorts"]
+    assert c.build_query(clusters, own, "Women Denim Shorts") == tuple(own)
+    assert c.build_query(clusters, own, None) == c.build_query(None, own, None)
+
+
+def test_without_search_terms_the_query_is_the_primary_high_and_medium_terms() -> None:
     clusters = [
         _cluster("material", ("linen", "high")),
         _cluster(
@@ -130,16 +140,17 @@ def test_query_is_the_primary_high_and_medium_terms() -> None:
             ("fourth", "high"),
         ),
     ]
-    assert c.build_query(clusters, ["x"], "Title words") == (
+    assert c.build_query(clusters, [" "], "Title words") == (
         "cotton trousers",
         "formal pants",
         "slim pants",
     )
 
 
-def test_query_falls_back_to_search_terms_then_title_words() -> None:
+def test_query_falls_back_to_title_words() -> None:
     low_only = [_cluster("primary", ("chinos", "low"))]
     assert c.build_query(low_only, ["a", " ", "b", "A", "c", "d"], "t") == ("a", "b", "c")
+    assert c.build_query(low_only, [], "Navy chinos") == ("Navy", "chinos")
     assert c.build_query(None, [], "  Men's   slim​ chinos navy ") == (
         "Men's",
         "slim",

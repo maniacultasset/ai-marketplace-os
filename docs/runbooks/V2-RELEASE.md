@@ -137,7 +137,7 @@ How a switch reads:
 | `CATALOG_IMPORT_ENABLED` | The catalog import: one merchant listings report request (the only allowed POST read) on a user's click | `true` since #263 (17 Dec) | `false` alone: no new import |
 | `MONITORING_ENABLED` | The daily monitor pass (stored snapshots only, no Amazon call) and its rescans, the alerts | `true` since #263 | `false` alone. A code rollback goes only to `MONITORING_ROLLBACK_SHA` or a later release in `MONITORING_INERT_RELEASES` (S5 step 4) |
 | `LISTING_HEALTH_ADOPT_ENABLED` | Bring into Kuinn: Kuinn rows only, on a user's click; an adopted listing is only ever sent a PATCH of its approved text diff | `true` since #263 | `false` stops new adopts only. Adopted listings keep the patch-only rule, so code never goes below `ADOPT_ROLLBACK_SHA` |
-| `KEYWORDS_ENABLED` | The keyword sets on a scan and the Keywords screen. Also the search of the next competitor refresh of a listing that has a set (H09) | `true` for every brand (owner via chat 25 Dec, with engine v0.16.0) | `false` alone: the routes answer 501, no new set is stored, stored sets stay. The next competitor refresh then searches with the listing's own terms again, but only on an image from this release on: an older one (`0e483df3` included) reads stored sets whatever the switch says (H09). Required with a rollback to an engine without a keyword part, v0.11.0 or older (S3, H09) |
+| `KEYWORDS_ENABLED` | The keyword sets on a scan and the Keywords screen. Also the search of the next competitor refresh of a listing that has a set and no search terms of its own (H09) | `true` for every brand (owner via chat 25 Dec, with engine v0.16.0) | `false` alone: the routes answer 501, no new set is stored, stored sets stay. An image older than this release (`0e483df3` included) reads stored sets first in the competitor search, whatever the switch says (H09). Required with a rollback to an engine without a keyword part, v0.11.0 or older (S3, H09) |
 | `LISTING_HEALTH_FIXES_ENABLED` | The fix requests and the fix check job. A fix drafts a version that waits for a person's approval; nothing is published by it | `true` since #264 (17 Dec, with engine v0.11.0) | `false` alone; required with an engine rollback to v0.10.0 (S3) |
 | `CREATION_GATE_MODE` (not a V2 switch: `off`, `score` or `fix`, worker only) | The creation gate: a whole draft gets a health score just before it is saved, for every brand with `LISTING_HEALTH_ENABLED` on. It never blocks a draft | `score` in prod with the 0.13.0 engine pin | `off` alone, no migration: the next draft is saved unscored, stored scans stay |
 | `LISTING_HEALTH_PRUNE_ENABLED` (not a V2 switch: `true` or `false` only, shell role only) | The retention prune, the last step of the daily maintenance job | `true` since #265 (18 Dec) | `false`: the step logs a skip and deletes nothing |
@@ -244,7 +244,7 @@ passed.
 | G6 Contract | `make schemas-drift`, `make contracts` | CI (`schemas-drift`, `contracts`): green 23 Dec, `626cea0c` |
 | G7 Bulk draft, 200 rows | `make load-bulk-draft` | Last 200-row runs 22 Dec on the stub engine, as the baseline of three `make load-scan-vs-draft` runs: all drafts succeeded in each, but drafting during the scan was 0.731 of the baseline in one (failed, the limit is 0.75) and 0.756 and 0.753 in the others (passed). Backend commit not recorded. Last run with a named commit: 21 Dec, `48231a0f`, passed (`docs/v2/BULK-CAPACITY.md`). Not run on `fc3e2afc`, or with the real model |
 | G8 V1 acceptance | `make acceptance` | The acceptance leg of the forced nightly of 23 Dec on `ddd4d91f`: green (the nightly itself was red, see below). Not run on #281 or later |
-| G9 V2 acceptance | `make v2-acceptance` | All 16 legs green 24 Dec on `06d47506` (an earlier copy of the keywords change, on the tree before engine v0.14.0), stub engine, keywords on, competitors off (prod has them on). Not run on the tree with engine v0.16.0 |
+| G9 V2 acceptance | `make v2-acceptance` | All 16 legs green 24 Dec on a local copy of the keywords change (never pushed, on the tree before engine v0.14.0), stub engine, keywords on, competitors off (prod has them on). Not run on the tree with engine v0.16.0 |
 | G10 Real engine joined to this backend | `make pipeline-joint SHA=<sha> FROM=<checkout>` | Not run: no run is recorded for any engine sha. Run it before the next engine pin (S3) |
 | G11 One migration head, S2 and the purge | `test_s2_is_the_real_chain_down_from_the_head`, `test_v2_purge_coverage.py` | CI (`api-tests`, `api-tests-integration`): green 23 Dec, `626cea0c` |
 
@@ -256,7 +256,7 @@ passed.
   501, while prod has `COMPETITORS_ENABLED=true` since `e2101cac`. So G9 does not test the live
   switch set. The nearest proof is `scripts/e2e/competitors.sh`, run by itself on the fake Amazon
   with the switch at `pilot` for one test brand (prod has `true` for every brand): green 23 Dec on
-  the branch of #282, and 24 Dec on `06d47506` with keywords on too (`make v2-competitors`). That
+  the branch of #282, and 25 Dec on the keywords branch with keywords on too (`make v2-competitors`). That
   script never scans, so no listing in it has a keyword set: the search from a stored set (H09) is
   not covered by it.
 - **Keywords are on in G9**, as in prod, from the change that turned them on: its leg `keywords` runs
@@ -595,22 +595,16 @@ brand, by a scan whose engine sends a keyword part.
   scan with a keyword part writes one.
 - **What the switch hides.** With `KEYWORDS_ENABLED=false`, every keyword route answers 501 and
   no set is shown or applied; the rows stay. The competitor refresh (R-W4, `COMPETITORS_ENABLED`)
-  follows the same switch: it reads the newest set's clusters as search input only while keywords are
-  on for the brand.
-- **What the switch changes in Competitors.** A refresh searches with at most 3 terms: the high and
-  medium terms of the newest set's `primary` cluster, and only without a set the listing's own search
-  terms (`build_query` in `comparables.py`). The primary terms are the category's names from its pack:
-  `jeans`; `shorts`; `skirt`; `track pants`, `joggers`; `trousers`, `pants`, `chinos`; `t-shirt`, `tee`;
-  `kurta set`, `kurti set`, `kurta`. So after a listing's first keyword scan its next refresh can show
-  other, more general products and another price position. The product type, own-brand and sales-rank
-  rules do not change. Turning keywords off on this image brings the old search back at the listing's
+  follows the same switch: it reads the newest set's clusters only while keywords are on for the
+  brand, and uses them only for a listing with no search terms of its own.
+- **What the switch changes in Competitors.** Only the search of a listing with no search terms of its
+  own. A refresh searches with at most 3 terms: the listing's own search terms, else the high and
+  medium terms of the newest set's `primary` cluster, else the title's words (`build_query` in
+  `comparables.py`). Kuinn writes search terms on every draft, so for nearly every listing the flip
+  changes nothing here. The primary terms are the category's bare names (`jeans`, `shorts`, `kurta
+  set`) and name no gender, and no rule filters by one: used first, they would compare a women's
+  listing with men's products. Turning keywords off on this image brings the title's words back at the
   next refresh; the comparables already stored stay until then.
-- **Gender and drafts in Competitors.** The primary terms name no gender, and no rule filters by one.
-  With engine v0.16.0, "Women Denim Shorts" searches `shorts` and "Women High Rise Blue Jeans" searches
-  `jeans`. So a women's listing can be compared, and its price placed, against men's products. It is
-  strongest for a draft: it has no ASIN, so no browse node narrows the search. For a live listing the
-  first search stays inside the anchor's node, and only a second one (fewer than 10 found) leaves it.
-  Not checked against real marketplace results. Tell the owner this before the flip (S7).
 - **Drafts scored by the creation gate.** A creation scan never stores a set. While the switch is
   on, the first scan after it is a new, paid one that stores the set, and later scans copy it.
 - **Scans from before the flip.** A scan made while keywords were off never looked for them. For a

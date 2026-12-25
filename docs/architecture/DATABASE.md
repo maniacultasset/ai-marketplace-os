@@ -2812,12 +2812,12 @@ a reused scan (no spend) copies its source's whole set: the reuse source is the 
 scan of the digest, a reused one included, so a skipped copy would starve the next reuse. A
 creation scan has no set, so a scan with a keyword target never reuses one. While keywords are on, a
 listing whose category has a pack reuses only a scan that looked for keywords: it has a set, or its
-job's `result_json.keywords.answer` is `none` (each scan with a keyword target writes `found` or
-`none` there, a copy as its source). The
+job's `result_json.keywords.answer` is `none` or `thin` (each scan with a keyword target writes
+`found`, `none` or, when it read too little to say, `thin` there, a copy as its source). The
 retention step keeps the newest set of each listing and every set younger than
 `LISTING_KEYWORD_SET_RETENTION_DAYS` (reuse looks back 24 h only). **Readers:** `keywords_listing_get` (the latest, on
 `ix_listing_keyword_sets_listing`), the apply's latest-set check, and the competitor refresh's search
-terms, all only while `KEYWORDS_ENABLED` is on for the tenant.
+of a listing with no search terms of its own, all only while `KEYWORDS_ENABLED` is on for the tenant.
 
 **Purges (0047/02, 0047/03).** `purge_tenant_order()` is 0046's with `listing_keyword_sets` right
 before `health_check_results`. `purge_marketplace_account()` is 0046's plus one counted DELETE

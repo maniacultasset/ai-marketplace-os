@@ -10,10 +10,12 @@ read and stores what comes back. Every function is total and deterministic on it
   a `parent` never.
 - `target_product_type(anchor_type, template_type)`: the anchor ASIN's product type, else the
   listing's current Amazon template product type, else None.
-- `build_query(clusters, search_terms, title)`: at most `MAX_QUERY_TERMS` (3) search terms, in
-  AC6 order: the `high` and `medium` terms of the keyword set's `primary` cluster, else the
-  listing's `search_terms`, else the title's words. Each cleaned (`clean_market_text`) and kept
-  once by its case-folded key (`keyword_key`).
+- `build_query(clusters, search_terms, title)`: at most `MAX_QUERY_TERMS` (3) search terms: the
+  listing's `search_terms`, else the `high` and `medium` terms of the keyword set's `primary`
+  cluster, else the title's words. AC6 put the cluster first; its terms are the category's bare
+  names (`jeans`, `shorts`), which name no gender, so they would compare a women's listing with
+  men's products. Each cleaned (`clean_market_text`) and kept once by its case-folded key
+  (`keyword_key`).
 - `select_comparables(candidates, own_asins, own_brand, product_type)`: at most
   `MAX_COMPARABLES` (10). With no target product type nothing is kept and the reasons name
   `product_type` (the filter is never skipped). A candidate is dropped when it has no title, no
@@ -127,8 +129,8 @@ def build_query(
     search_terms: Sequence[object] | None,
     title: str | None,
 ) -> tuple[str, ...]:
-    """At most 3 terms (each one the keyword search takes, `_pieces`): the primary cluster's high
-    and medium terms, else the listing's search terms, else the title's words (the first source
+    """At most 3 terms (each one the keyword search takes, `_pieces`): the listing's search terms,
+    else the primary cluster's high and medium terms, else the title's words (the first source
     that gives any term wins)."""
     primary: list[object] = []
     for cluster in clusters or ():
@@ -139,7 +141,7 @@ def build_query(
             if isinstance(term, Mapping) and term.get("relevance") in QUERY_RELEVANCE:
                 primary.append(term.get("term"))
     words: list[object] = list(title.split()) if isinstance(title, str) else []
-    for source in (primary, list(search_terms or ()), words):
+    for source in (list(search_terms or ()), primary, words):
         picked = _terms(source)
         if picked:
             return picked

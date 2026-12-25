@@ -130,7 +130,9 @@ def competitors_on(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
     get_settings.cache_clear()
 
 
-def world(jw: JobWorld, slug: str = "acme") -> tuple[uuid.UUID, uuid.UUID, uuid.UUID]:
+def world(
+    jw: JobWorld, slug: str = "acme", terms: tuple[str, ...] = ("linen", "shirt")
+) -> tuple[uuid.UUID, uuid.UUID, uuid.UUID]:
     """A tenant with an Amazon account and one listing whose standalone item has `ANCHOR`."""
     seed_capabilities(jw.conn)
     tenant = jw.tenant(slug)
@@ -144,7 +146,7 @@ def world(jw: JobWorld, slug: str = "acme") -> tuple[uuid.UUID, uuid.UUID, uuid.
         listing,
         content_json={
             "content": {"title": "Linen shirt for men"},
-            "keywords": {"search_terms": ["linen", "shirt"]},
+            "keywords": {"search_terms": list(terms)},
         },
     )
     jw.conn.execute("UPDATE listings SET current_version_id = %s WHERE id = %s", [version, listing])
@@ -517,24 +519,31 @@ async def test_a_child_anchor_takes_its_own_products_price(
 
 
 @pytest.mark.parametrize(
-    ("keywords", "query"),
-    [("on", ["jeans"]), ("off", ["linen", "shirt"]), ("pilot", ["linen", "shirt"])],
+    ("keywords", "own", "query"),
+    [
+        ("on", ("women linen shirt",), ["women linen shirt"]),
+        ("on", (), ["jeans"]),
+        ("off", (), ["Linen", "shirt"]),
+        ("pilot", (), ["Linen", "shirt"]),
+    ],
 )
-async def test_a_stored_keyword_set_drives_the_search_only_while_keywords_are_on(
+async def test_a_stored_keyword_set_drives_the_search_only_without_own_terms_and_while_on(
     jobs_db: JobWorld,
     competitors_on: None,
     monkeypatch: pytest.MonkeyPatch,
     keywords: str,
+    own: tuple[str, ...],
     query: list[str],
 ) -> None:
-    """Turning keywords off rolls the competitor search back too, although the set stays stored.
-    `pilot` is on for the other brand only, so for this one it is off."""
+    """The listing's own search terms come first, so turning keywords on changes no search they
+    can make. Without any, the set is used, and turning keywords off rolls that back although the
+    set stays stored. `pilot` is on for the other brand only, so for this one it is off."""
     from app.core.config import get_settings
 
     monkeypatch.setenv("KEYWORDS_ENABLED", keywords)
     monkeypatch.setenv("V2_PILOT_TENANT_IDS", str(jobs_db.tenant("bharat")))
     get_settings.cache_clear()
-    tenant, account, listing = world(jobs_db)
+    tenant, account, listing = world(jobs_db, terms=own)
     version = listing_state(jobs_db, listing)[2]
     primary = {"kind": "primary", "terms": [{"term": "jeans", "relevance": "high"}]}
     f.listing_keyword_set(jobs_db.conn, tenant, listing, version, clusters=Jsonb([primary]))
