@@ -29,6 +29,7 @@ from dataclasses import dataclass
 from datetime import datetime
 from typing import Any, Final, Literal
 
+from mkos_schemas.codes import ErrorCode
 from mkos_schemas.enums import ErrorSource
 from sqlalchemy import (
     ColumnElement,
@@ -294,6 +295,32 @@ class ListingIssueRepository(TenantScopedRepository[ListingIssue]):
             if version_id is None or version_id == current.get(listing_id):
                 counts[listing_id] = counts.get(listing_id, 0) + int(n)
         return counts
+
+    async def waiting_for_format(
+        self, versions: Sequence[tuple[uuid.UUID, uuid.UUID | None]]
+    ) -> set[uuid.UUID]:
+        """The listings, of the given `(listing_id, current_version_id)` pairs, whose current
+        version has an open `CATEGORY_NOT_MAPPED` error: Kuinn holds no marketplace format for
+        them yet, so they cannot be sent, whatever else is open on them. One query for a page."""
+        current = {listing_id: version for listing_id, version in versions if version is not None}
+        if not current:
+            return set()
+        stmt = (
+            self._select()
+            .where(
+                ListingIssue.listing_id.in_(tuple(current)),
+                ListingIssue.status == OPEN,
+                ListingIssue.severity == "error",
+                ListingIssue.error_code == ErrorCode.CATEGORY_NOT_MAPPED.value,
+                ListingIssue.source.not_in(INERT_ISSUE_SOURCES),
+            )
+            .with_only_columns(ListingIssue.listing_id, ListingIssue.listing_version_id)
+        )
+        return {
+            listing_id
+            for listing_id, version_id in (await self.db.execute(stmt)).all()
+            if version_id is None or version_id == current[listing_id]
+        }
 
     async def open_adapter_category_issue(
         self, listing_id: uuid.UUID, version_id: uuid.UUID | None

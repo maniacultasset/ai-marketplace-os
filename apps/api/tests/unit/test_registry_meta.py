@@ -72,7 +72,7 @@ def test_guard_must_fail_a_row_with_no_rule_set_is_named() -> None:
     ("change", "message"),
     [
         ({"size_profile": "no_such_profile"}, "size profile 'no_such_profile' is not in"),
-        ({"size_profile": None}, "no size profile (only the lamp family has none)"),
+        ({"size_profile": None}, "no size profile (only the lamp and general families have none)"),
     ],
 )
 def test_guard_must_fail_a_bad_size_profile_is_named(change: dict[str, Any], message: str) -> None:

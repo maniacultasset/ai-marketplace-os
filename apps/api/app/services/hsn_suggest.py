@@ -25,8 +25,8 @@ __all__ = ["HSN_BY_CATEGORY", "HsnSuggestion", "hsn_map", "suggest_hsn"]
 
 
 def hsn_map(reg: Registry) -> dict[str, str]:
-    """The 4-digit heading per registry row."""
-    return {row.slug: row.hsn for row in rows(reg)}
+    """The 4-digit heading per registry row that has one (`other_clothing` has none)."""
+    return {row.slug: row.hsn for row in rows(reg) if row.hsn is not None}
 
 
 HSN_BY_CATEGORY: Final = MappingProxyType(hsn_map(registry()))

@@ -12158,6 +12158,22 @@
             "title": "Product Id",
             "type": "string"
           },
+          "publish_state": {
+            "anyOf": [
+              {
+                "enum": [
+                  "open",
+                  "waiting_for_format"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Whether the marketplace's format holds this listing back. `waiting_for_format`: Kuinn holds no format for its category yet, so the draft is kept and nobody can approve or send it. `open`: a missing format is not what holds it back; other problems still can. Shown beside `display_state` and `needs_you_count`, not in their place. Null when the listing has no version yet, and in an older payload.",
+            "title": "Publish State"
+          },
           "remote_check": {
             "anyOf": [
               {
@@ -12480,6 +12496,22 @@
             "format": "uuid",
             "title": "Product Id",
             "type": "string"
+          },
+          "publish_state": {
+            "anyOf": [
+              {
+                "enum": [
+                  "open",
+                  "waiting_for_format"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Whether the marketplace's format holds this listing back. `waiting_for_format`: Kuinn holds no format for its category yet, so the draft is kept and nobody can approve or send it. `open`: a missing format is not what holds it back; other problems still can. Shown beside `display_state` and `needs_you_count`, not in their place. Null when the listing has no version yet, and in an older payload.",
+            "title": "Publish State"
           },
           "remote_check": {
             "anyOf": [

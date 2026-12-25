@@ -18,7 +18,7 @@ from app.api.v1.schemas.batches import Instructions
 from app.api.v1.schemas.listing_health import Fraction, Score
 from app.api.v1.schemas.resolution import RemoteCheckOut
 from app.core.text import CONTROL_CHAR_MESSAGE, has_control_char
-from app.services.listing_display import DisplayState
+from app.services.listing_display import DisplayState, PublishState
 from app.services.sections import LOCK_PATTERN, MAX_LOCKS, Section
 
 LockPath = Annotated[str, Field(pattern=LOCK_PATTERN, max_length=80)]
@@ -62,6 +62,16 @@ class ListingOut(WireModel):
         default=0,
         ge=0,
         description="Open blocking issues on the current version (the seller's fixes).",
+    )
+    publish_state: PublishState | None = Field(
+        default=None,
+        description=(
+            "Whether the marketplace's format holds this listing back. `waiting_for_format`: "
+            "Kuinn holds no format for its category yet, so the draft is kept and nobody can "
+            "approve or send it. `open`: a missing format is not what holds it back; other "
+            "problems still can. Shown beside `display_state` and `needs_you_count`, not in "
+            "their place. Null when the listing has no version yet, and in an older payload."
+        ),
     )
     marketplace_state: MarketplaceState
     category: Slug | None = None

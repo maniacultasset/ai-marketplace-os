@@ -34,7 +34,12 @@ from app.repositories.uow import tenant_uow
 from app.services import listing_display
 from app.services.adopted_checks import version_summary
 from app.services.generation_context import previous_listing
-from app.services.listing_display import needs_you_counts, recheck_page, recheck_stale
+from app.services.listing_display import (
+    needs_you_counts,
+    publish_states,
+    recheck_page,
+    recheck_stale,
+)
 from app.services.listings import listing_fields, to_detail
 from app.services.maker_checker import (
     APPROVER_ROLES,
@@ -131,10 +136,15 @@ async def list_listings(
             cap = None if product_id is not None else listing_display.LIST_RECHECK_CAP
             rows = await recheck_page(uow, principal, rows, cap=cap)
         counts = await needs_you_counts(uow, rows)
+        states = await publish_states(uow, rows)
         scores = await health_by_listing(uow, [r.id for r in rows], enabled=health)
     return ListingsPage(
         items=[
-            {**listing_fields(r, counts.get(r.id, 0)), "latest_health": scores.get(r.id)}
+            {
+                **listing_fields(r, counts.get(r.id, 0)),
+                "publish_state": states.get(r.id),
+                "latest_health": scores.get(r.id),
+            }
             for r in rows
         ],
         has_more=more,
@@ -161,6 +171,7 @@ async def detail(
         )
         counts = await needs_you_counts(uow, [listing])
         body = to_detail(listing, content, summary, counts.get(listing.id, 0))
+        body["publish_state"] = (await publish_states(uow, [listing])).get(listing.id)
         body.update(await approve_fields(uow, principal, listing, version))
         body["affected_sections"] = await affected(uow, listing, version)
         scores = await health_by_listing(uow, [listing.id], enabled=health)

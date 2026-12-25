@@ -8203,6 +8203,11 @@ export interface components {
              * Format: uuid
              */
             product_id: string;
+            /**
+             * Publish State
+             * @description Whether the marketplace's format holds this listing back. `waiting_for_format`: Kuinn holds no format for its category yet, so the draft is kept and nobody can approve or send it. `open`: a missing format is not what holds it back; other problems still can. Shown beside `display_state` and `needs_you_count`, not in their place. Null when the listing has no version yet, and in an older payload.
+             */
+            publish_state?: ("open" | "waiting_for_format") | null;
             /** @description SI11: the marketplace's dry-run check of a version before approval (Amazon VALIDATION_PREVIEW): pending, clean, issues or failed. Null when none ran. */
             remote_check?: components["schemas"]["RemoteCheckOut"] | null;
             /**
@@ -8315,6 +8320,11 @@ export interface components {
              * Format: uuid
              */
             product_id: string;
+            /**
+             * Publish State
+             * @description Whether the marketplace's format holds this listing back. `waiting_for_format`: Kuinn holds no format for its category yet, so the draft is kept and nobody can approve or send it. `open`: a missing format is not what holds it back; other problems still can. Shown beside `display_state` and `needs_you_count`, not in their place. Null when the listing has no version yet, and in an older payload.
+             */
+            publish_state?: ("open" | "waiting_for_format") | null;
             /** @description SI11: the marketplace's dry-run check of a version before approval (Amazon VALIDATION_PREVIEW): pending, clean, issues or failed. Null when none ran. */
             remote_check?: components["schemas"]["RemoteCheckOut"] | null;
             status: components["schemas"]["ListingStatus"];

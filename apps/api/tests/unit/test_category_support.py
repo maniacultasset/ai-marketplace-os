@@ -120,7 +120,9 @@ def _today() -> dict[tuple[str, str], Support]:
 
 def test_today_nothing_publishes_by_its_level_and_the_v1_categories_draft() -> None:
     today = _today()
-    assert len(today) == 17 * 5  # 16 matrix rows plus home_decor_lamps (registry only)
+    assert (
+        len(today) == 18 * 5
+    )  # 16 matrix rows plus home_decor_lamps and other_clothing (registry only)
     assert not any(s.can_publish for s in today.values())
     drafted = {slug for (slug, _mp), s in today.items() if s.can_draft_score}
     assert drafted == {
@@ -132,6 +134,7 @@ def test_today_nothing_publishes_by_its_level_and_the_v1_categories_draft() -> N
     )
     assert today["jeans", "amazon"] == Support("draft", "unsupported", True, False)  # unknown
     assert today["shirts", "amazon"] == NOTHING and today["home_decor_lamps", "amazon"] == NOTHING
+    assert today["other_clothing", "amazon"] == today["other_clothing", "flipkart"] == NOTHING
 
 
 def test_the_resolver_imports_only_the_contract_and_the_runtime_table() -> None:

@@ -45,6 +45,7 @@ DisplayState = Literal[
     "blocked",
     "error",
 ]
+PublishState = Literal["open", "waiting_for_format"]
 REVIEWABLE: Final = frozenset({"validated", "needs_review"})
 # a person acts next on these; open blocking issues make them "needs you"
 NEEDS_YOU_STATUSES: Final = frozenset({"validated", "needs_review", "blocked"})
@@ -82,6 +83,15 @@ async def needs_you_counts(uow: TenantUnitOfWork, listings: Sequence[Any]) -> di
     return await uow.listing_issues.open_error_counts(
         [(row.id, row.current_version_id) for row in listings]
     )
+
+
+async def publish_states(uow: TenantUnitOfWork, listings: Sequence[Any]) -> dict[Any, PublishState]:
+    """Per listing with a version: `waiting_for_format` while Kuinn holds no marketplace format
+    for it, else `open` (sending is not held back by a missing format; other problems may still
+    be). One query for the page. A listing with no version has no entry: nothing was checked."""
+    pairs = [(row.id, row.current_version_id) for row in listings if row.current_version_id]
+    waiting = await uow.listing_issues.waiting_for_format(pairs)
+    return {i: "waiting_for_format" if i in waiting else "open" for i, _ in pairs}
 
 
 def _checkable(listing: Any) -> bool:

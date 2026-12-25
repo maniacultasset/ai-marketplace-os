@@ -716,8 +716,9 @@ for every brand at once, with no pilot (the owner's rule, S4).
   definition); before, it was sent unchecked. A person runs this read-only query on prod:
   `SELECT DISTINCT product_type FROM category_templates WHERE marketplace='amazon'`
   (`deploy.sh prod ops v2-reads` prints it, with the counts of S12 and of MET-14).
-  It must return only KURTA, LAMP, PANTS, SHIRT, SHORTS, SKIRT (the Amazon types in
-  `apps/api/app/core/data/category_registry.json`). No result is recorded in the repo. Until a
+  It must return only KURTA, LAMP, NOT_CONFIRMED, PANTS, SHIRT, SHORTS, SKIRT (the Amazon types in
+  `apps/api/app/core/data/category_registry.json`; `NOT_CONFIRMED` is the placeholder of
+  `other_clothing`, there once its template is loaded, and never sent). No result is recorded in the repo. Until a
   person runs it and records the list, assume a listing of another type can no longer be sent.
 - The identity rule (S1): #267 is authored with the noreply address.
 - The merge order (competitors, then marketplaces) was done in the Week 3 merge, before #267.

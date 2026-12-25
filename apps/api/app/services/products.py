@@ -113,6 +113,8 @@ class NewProduct:
     style_number: str | None = None
     brand_name: str | None = None
     gender: str | None = None
+    # the brand's own words for what it sells, as a slug (`tank_tops`)
+    product_type: str | None = None
     mrp: Decimal | None = None
     selling_price: Decimal | None = None
     manufacturer: PartyInput | None = None
@@ -972,6 +974,7 @@ async def _create_product(principal: Principal, cmd: NewProduct) -> ProductView:
             "style_number": cmd.style_number,
             "brand_name": brand_name,
             "gender": cmd.gender,
+            "product_type": cmd.product_type,
             "mrp": cmd.mrp,
             "selling_price": cmd.selling_price,
             "hsn_code": cmd.hsn_code,

@@ -63,7 +63,7 @@ __all__ = [
 
 REGISTRY_PATH: Final = Path(__file__).resolve().parent / "data" / "category_registry.json"
 GROUPS: Final = ("topwear", "bottomwear", "ethnic", "home", "other")
-FAMILIES: Final = ("kurta", "tshirt", "lamp", "bottomwear")
+FAMILIES: Final = ("kurta", "tshirt", "lamp", "bottomwear", "general")
 PACKAGE_RANGES: Final = ("apparel", "lamps")
 MARKETPLACES: Final = ("amazon", "flipkart")
 SLUG: Final = re.compile(r"^[a-z0-9_]{2,64}$")
@@ -85,12 +85,13 @@ NO_CATEGORY_CODE: Final = "GEN"
 # bottomwear types today). `guarded`: what a registered type with no `send` reads as, and what
 # `send_state` reports for a type the registry does not name; W3C-20's three-state guard
 # (`category_support.awaits_definition`) refuses it even with a stored definition, except as a
-# dry run, which needs the stored definition. No shipped type is `guarded`.
+# dry run, which needs the stored definition. One shipped type is `guarded`: the placeholder
+# `NOT_CONFIRMED` of the general family, which names no real Amazon type.
 SEND_STATES: Final = ("unguarded", "guarded", "cleared")
 DEFAULT_SEND: Final = "guarded"
 
 Group = Literal["topwear", "bottomwear", "ethnic", "home", "other"]
-Family = Literal["kurta", "tshirt", "lamp", "bottomwear"]
+Family = Literal["kurta", "tshirt", "lamp", "bottomwear", "general"]
 PackageRangeId = Literal["apparel", "lamps"]
 Send = Literal["unguarded", "guarded", "cleared"]
 
@@ -205,7 +206,9 @@ class CategoryRow(_Frozen):
     family_args: BottomwearArgs | None
     switch: str | None
     health_scored: bool
-    hsn: str
+    # None only for the general family: no one heading fits every kind of clothing, so none is
+    # suggested
+    hsn: str | None
     sku_code: str
     package_range: PackageRangeId
     size_profile: str | None
@@ -220,6 +223,8 @@ class CategoryRow(_Frozen):
     def _family_args(self) -> CategoryRow:
         if (self.family == "bottomwear") != (self.family_args is not None):
             raise ValueError(f"{self.slug}: family_args is given for the bottomwear family only")
+        if self.hsn is None and self.family != "general":
+            raise ValueError(f"{self.slug}: only the general family may have no hsn")
         return self
 
     @field_validator("slug")
@@ -238,8 +243,8 @@ class CategoryRow(_Frozen):
 
     @field_validator("hsn")
     @classmethod
-    def _hsn(cls, hsn: str) -> str:
-        if not HSN.fullmatch(hsn):
+    def _hsn(cls, hsn: str | None) -> str | None:
+        if hsn is not None and not HSN.fullmatch(hsn):
             raise ValueError(f"hsn {hsn!r} must match {HSN.pattern}")
         return hsn
 
