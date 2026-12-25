@@ -686,6 +686,23 @@ async def test_amazon_validate_runs_the_validation_preview() -> None:
     assert not got.schema_checked and got.check.reasons == [SCHEMA_NOT_CHECKED]
 
 
+async def test_amazon_validate_asks_when_the_photos_are_named_by_id() -> None:
+    """A fix's unsaved version names its photos `image:<id>`: the dry run never sends photos, so
+    they must not stop it before Amazon is asked."""
+    import dataclasses
+
+    from tests.adapters.amazon_support import amazon_item
+
+    app = build_fake()
+    item = amazon_item()
+    assert item.image_refs
+    by_id = {key: f"image:{key}" for key in item.image_refs}
+    sent = dataclasses.replace(item, image_refs=by_id)
+    got = await amazon_adapter(app).validate(sent, capabilities=_seeded("amazon"))
+    assert got.outcome == "passed" and got.dry_run
+    assert app.state.fake.spapi_preview_calls == 1 and app.state.fake.spapi_items == {}
+
+
 async def test_amazon_validate_with_a_refusing_stored_schema_fails_before_the_dry_run() -> None:
     import dataclasses
 
