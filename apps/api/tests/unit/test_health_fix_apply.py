@@ -311,19 +311,26 @@ def test_an_oversized_jsonb_value_is_left_out_not_a_failed_insert() -> None:
 
 
 class _Uow:
-    def __init__(self, fail: bool = False) -> None:
-        self.fail = fail
+    def __init__(self, fail: bool = False, stopped: bool = False) -> None:
+        self.fail, self.stopped = fail, stopped
+        self.asked: list[Any] = []  # the accounts whose stop was read
 
     async def __aenter__(self) -> Any:
         if self.fail:
             raise RuntimeError("read failed")
-        return types.SimpleNamespace(session=object())
+        return types.SimpleNamespace(session=object(), resolution=self)
+
+    async def preview_breaker_open(self, account: Any) -> bool:
+        self.asked.append(account)
+        return self.stopped
 
     async def __aexit__(self, *_a: Any) -> None:
         return None
 
 
-LISTING = types.SimpleNamespace(id=uuid.uuid4(), marketplace_account_id=uuid.uuid4())
+LISTING = types.SimpleNamespace(
+    id=uuid.uuid4(), marketplace="amazon", marketplace_account_id=uuid.uuid4()
+)
 VERSION: Any = object()
 BASE: Any = object()
 
@@ -351,7 +358,14 @@ CHECK_FAILED = _blocking("listing", CHECK_FAILED_MESSAGE, ErrorCode.INTERNAL_ERR
 @pytest.fixture
 def market(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
     clean = types.SimpleNamespace(blocking=[])
-    state: dict[str, Any] = {"local": clean, "before": clean, "dry": False, "seen": []}
+    state: dict[str, Any] = {
+        "local": clean,
+        "before": clean,
+        "dry": False,
+        "seen": [],
+        "uow": _Uow(),
+        "settings": types.SimpleNamespace(amazon_validation_preview_enabled=True),
+    }
 
     async def adapter_check(_uow: Any, _listing_id: Any, *, version: Any = None) -> Any:
         state["seen"].append(version)
@@ -360,7 +374,8 @@ def market(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
     async def item(*_a: Any) -> Any:
         return object()
 
-    monkeypatch.setattr(fix_market, "tenant_uow", lambda _t: _Uow())
+    monkeypatch.setattr(fix_market, "tenant_uow", lambda _t: state["uow"])
+    monkeypatch.setattr(fix_market, "get_settings", lambda: state["settings"], raising=False)
     monkeypatch.setattr(fix_market, "adapter_check", adapter_check)
     monkeypatch.setattr(fix_market, "has_dry_run", lambda: state["dry"])
     monkeypatch.setattr(fix_market, "_item", item)
@@ -515,6 +530,40 @@ async def test_the_adapters_dry_run_is_the_check(
     market["dry"] = True
     _adapter(monkeypatch, types.SimpleNamespace(check=fc.passed("marketplace")))
     check = await fix_market.marketplace_validate(TENANT, LISTING, VERSION)
+    assert check.outcome == "passed"
+
+
+async def test_the_dry_run_is_not_asked_while_its_switch_is_off(
+    market: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    market["dry"] = True
+    market["settings"].amazon_validation_preview_enabled = False
+    _adapter(monkeypatch, AssertionError("the marketplace was called"))
+    check = await fix_market.marketplace_validate(TENANT, LISTING, VERSION)
+    assert (check.outcome, check.reasons) == ("not_validated", [fix_market.DRY_RUN_OFF])
+
+
+async def test_the_dry_run_is_not_asked_while_the_account_is_stopped(
+    market: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    market["dry"] = True
+    market["uow"] = _Uow(stopped=True)
+    _adapter(monkeypatch, AssertionError("the marketplace was called"))
+    check = await fix_market.marketplace_validate(TENANT, LISTING, VERSION)
+    assert (check.outcome, check.reasons) == ("not_validated", [fix_market.DRY_RUN_STOPPED])
+    assert market["uow"].asked == [LISTING.marketplace_account_id]
+
+
+async def test_another_marketplace_does_not_read_the_amazon_switch(
+    market: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    market["dry"] = True
+    market["settings"].amazon_validation_preview_enabled = False
+    _adapter(monkeypatch, types.SimpleNamespace(check=fc.passed("marketplace")))
+    listing = types.SimpleNamespace(
+        id=uuid.uuid4(), marketplace="flipkart", marketplace_account_id=uuid.uuid4()
+    )
+    check = await fix_market.marketplace_validate(TENANT, listing, VERSION)
     assert check.outcome == "passed"
 
 

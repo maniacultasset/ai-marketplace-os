@@ -21,10 +21,13 @@ an unsaved fix version:
    for a marketplace failure). A result marked `applied` (the marketplace answered as if it
    stored the item) opens the account breaker (CP-D24, as the preview does) and fails the check;
    one marked `could_not_run` (an outage, a throttle) fails it with `COULD_NOT_RUN`, which ends
-   the fix's rounds (`could_not_run`) instead of paying for another proposal;
+   the fix's rounds (`could_not_run`) instead of paying for another proposal. On Amazon it obeys
+   the two stops the check before approval obeys (`services.remote_preview.request_preview`): not
+   asked while `AMAZON_VALIDATION_PREVIEW_ENABLED` is off, nor while the account breaker is open;
 3. otherwise the version is `not_validated` ("not marketplace-validated"): the fix may go on,
    labelled so. Its reason is `NO_ACCOUNT` when the marketplace has a dry run and only the
-   listing's seller account is missing (it is set at the first publish), else `NO_DRY_RUN`.
+   listing's seller account is missing (it is set at the first publish), `DRY_RUN_OFF` or
+   `DRY_RUN_STOPPED` for the two stops of step 2, else `NO_DRY_RUN`.
 
 Sends nothing that stores a listing (invariant 1): the previewer is pure and `validate()` is a
 dry run.
@@ -41,6 +44,7 @@ from mkos_schemas.errors import ErrorItem, ErrorReport
 from mkos_schemas.health import FixCheck
 
 from app.adapters.base import MarketplaceAdapter
+from app.core.config import get_settings
 from app.core.logging import get_logger
 from app.repositories.listings import SourceVersion
 from app.repositories.uow import TenantUnitOfWork, tenant_uow
@@ -51,6 +55,8 @@ log = get_logger(__name__)
 
 __all__ = [
     "COULD_NOT_RUN",
+    "DRY_RUN_OFF",
+    "DRY_RUN_STOPPED",
     "NO_ACCOUNT",
     "NO_DRY_RUN",
     "PRE_EXISTING",
@@ -63,6 +69,10 @@ NO_DRY_RUN: Final = (
     "This marketplace has no validation dry run; the version is not marketplace-validated."
 )
 NO_ACCOUNT: Final = "This listing is not linked to a seller account yet."
+DRY_RUN_OFF: Final = "The marketplace's own check is not switched on yet."
+DRY_RUN_STOPPED: Final = (
+    "The marketplace's own check is paused for this seller account until our team has looked at it."
+)
 COULD_NOT_RUN: Final = "The marketplace check could not run."
 PRE_EXISTING: Final = "Already on the listing, not changed by this fix"
 MAX_REASONS: Final = 20
@@ -83,6 +93,18 @@ async def _not_asked(uow: TenantUnitOfWork, listing: Any) -> str:
         return NO_DRY_RUN
     matrix = await read_capabilities(CapabilityRepository(uow.session), listing.marketplace)
     return NO_ACCOUNT if matrix.usable("validate_dry_run") else NO_DRY_RUN
+
+
+async def _stopped(uow: TenantUnitOfWork, listing: Any) -> str | None:
+    """Why the dry run must not be asked now, or None (module docstring, step 2)."""
+    if listing.marketplace != "amazon":
+        return None
+    if not get_settings().amazon_validation_preview_enabled:
+        return DRY_RUN_OFF
+    if await uow.resolution.preview_breaker_open(listing.marketplace_account_id):
+        log.info("preview.breaker_open", listing_id=str(listing.id))
+        return DRY_RUN_STOPPED
+    return None
 
 
 def _check(outcome: Any, reasons: list[str]) -> FixCheck:
@@ -175,8 +197,9 @@ async def marketplace_validate(
             local = await adapter_check(uow, listing.id, version=version)
             before = await adapter_check(uow, listing.id, version=base)
             dry = has_dry_run() and getattr(listing, "marketplace_account_id", None) is not None
-            item = await _item(uow, listing.id, version) if dry else None
-            not_asked = NO_DRY_RUN if dry else await _not_asked(uow, listing)
+            stopped = await _stopped(uow, listing) if dry else None
+            item = await _item(uow, listing.id, version) if dry and stopped is None else None
+            not_asked = stopped or (NO_DRY_RUN if dry else await _not_asked(uow, listing))
     except Exception as exc:  # a read failed: nothing was checked
         log.info("health_fix.market_failed", listing_id=str(listing.id), error=type(exc).__name__)
         return _check("failed", [COULD_NOT_RUN])

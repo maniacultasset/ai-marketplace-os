@@ -151,6 +151,7 @@ pack that takes effect later can raise an alert. The first scan on the new rubri
   two were never tested together. Sellers scan again once more.
 - **Engine only, from v0.15.0:** move `PIPELINE_REF` back to v0.14.1. Nothing else moves: it ignores the two new fields of a
   health request. Sellers scan again once more.
+- **Do not go below v0.14.1.** The steps under it are kept for the record.
 - **Engine only, from v0.14.1:** move `PIPELINE_REF` back to v0.14.0. Nothing else moves. Sellers scan again once more.
 - **Engine only, from v0.14.0:** move `PIPELINE_REF` back to v0.13.0. Leave the packs, the lock and the
   switches. Sellers scan again once more. Undo of a fix made on v0.14.0 for a product with colour or
