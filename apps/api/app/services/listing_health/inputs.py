@@ -69,7 +69,12 @@ from mkos_schemas.health import EvaluateRequest, HealthListing, HealthListingRef
 from mkos_schemas.listing import CanonicalListing, ListingContent, ListingKeywords
 
 from app.adapters.capabilities import CapabilitySource, read_capabilities, unsupported_checks
-from app.adapters.registry import snapshot_index, snapshot_price, snapshot_schema_items
+from app.adapters.registry import (
+    snapshot_index,
+    snapshot_price,
+    snapshot_schema_items,
+    snapshot_value_index,
+)
 from app.adapters.snapshots import SnapshotRow
 from app.core.errors import NotFoundError
 from app.core.logging import get_logger
@@ -187,7 +192,7 @@ async def _built(
     )
     health, ref = build_health_listing(
         snapshot,
-        attribute_index=index,
+        attribute_index=snapshot_value_index(row.marketplace, index),
         category=category,
         pack_version=packs.pack_version(category, datetime.now(UTC)),
     )

@@ -19,6 +19,8 @@ mappings, never a client, a token or a socket (`.importlinter` `pure-mapping-no-
   the marketplace's normaliser picks it, so the snapshot service names no offer field.
 - `snapshot_index(marketplace, template)` (v2-1 T30): raw marketplace attribute -> the Kuinn
   paths it feeds, for the listing-health builder (Amazon: `reverse_index`; others: none).
+- `snapshot_value_index(marketplace, index)`: that index without the attributes whose value is
+  made from a fact and is not the fact itself (Amazon: the age range and the target gender).
 - `snapshot_schema_items(marketplace, attributes, schema, index)` (v2-3 T8): the product type
   schema errors of a stored snapshot's raw attributes (Amazon: `schema_check.check_item`;
   others: none), so listing health imports no Amazon module.
@@ -122,6 +124,19 @@ def snapshot_index(
     if Marketplace(marketplace) is Marketplace.AMAZON:
         return amazon_mapping.reverse_index(template)
     return {}
+
+
+def snapshot_value_index(
+    marketplace: Marketplace | str, index: Mapping[str, tuple[str, ...]]
+) -> Mapping[str, tuple[str, ...]]:
+    """`snapshot_index` without the attributes whose value is not the fact's own value: Kuinn sends
+    Amazon an age range and a target gender made from the gender fact, and a read of them is not
+    the gender. An error on them still names the fact, so the whole index stays for that."""
+    if Marketplace(marketplace) is Marketplace.AMAZON:
+        from app.adapters.amazon.constants import AUDIENCE_NOT_THE_FACT
+
+        return {name: paths for name, paths in index.items() if name not in AUDIENCE_NOT_THE_FACT}
+    return index
 
 
 def snapshot_schema_items(
