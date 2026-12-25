@@ -8,7 +8,7 @@ One test per check after the deterministic one, each driven through the real rou
   then the real adapter input of the unsaved fix version (`_item`: preview source, family,
   stored schemas, `adapter_listing_for`), then the dry run. Only the adapter is faked (it
   records the `AdapterListing` it was sent, checked after the job), and the listing is given an
-  account id so the dry run is asked at all (the stub marketplace has none);
+  account id and the check's switch is on, so the dry run is asked at all;
 - **rescore**: the proposal changes the title but not the way the target issue asks (the stub
   evaluator keeps the T03 "missing fit" issue on any title that does not end with the stub fix
   suffix), so the re-score finds the issue neither resolved nor improved;
@@ -97,9 +97,13 @@ def _failing_dry_run(monkeypatch: pytest.MonkeyPatch) -> list[Any]:
     """The adapter's `validate()` answers a failed marketplace verdict; returns its calls."""
     import app.workers.adapters as adapters
     from app.adapters.base import MarketplaceValidation
+    from app.core.config import get_settings
     from app.services.listing_health import fix_checks as fc
     from app.workers import fix_market
 
+    # asked only while the switch is on, as before approval (`fix_market._stopped`)
+    settings = get_settings().model_copy(update={"amazon_validation_preview_enabled": True})
+    monkeypatch.setattr(fix_market, "get_settings", lambda: settings)
     calls: list[Any] = []
     real: Callable[..., Awaitable[Any]] = fix_market.marketplace_validate
 
