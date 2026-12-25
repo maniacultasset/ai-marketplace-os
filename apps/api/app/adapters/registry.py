@@ -21,6 +21,8 @@ mappings, never a client, a token or a socket (`.importlinter` `pure-mapping-no-
   paths it feeds, for the listing-health builder (Amazon: `reverse_index`; others: none).
 - `snapshot_value_index(marketplace, index)`: that index without the attributes whose value is
   made from a fact and is not the fact itself (Amazon: the age range and the target gender).
+- `snapshot_composition(parts)`: the fibre text a live listing shows for the seller's list of
+  fibres, or None when the list does not read as one.
 - `snapshot_schema_items(marketplace, attributes, schema, index)` (v2-3 T8): the product type
   schema errors of a stored snapshot's raw attributes (Amazon: `schema_check.check_item`;
   others: none), so listing health imports no Amazon module.
@@ -37,7 +39,12 @@ from mkos_schemas.errors import ErrorItem
 from mkos_schemas.jobs import CategoryTemplate
 
 from app.adapters.amazon import mapping as amazon_mapping
-from app.adapters.base import AdapterListing, AdapterPreview, ProductTypeSchema
+from app.adapters.base import (
+    AdapterListing,
+    AdapterPreview,
+    ProductTypeSchema,
+    composition_text,
+)
 from app.adapters.flipkart import mapping as flipkart_mapping
 from app.core.flags import MarketplaceNotEnabled
 
@@ -137,6 +144,14 @@ def snapshot_value_index(
 
         return {name: paths for name, paths in index.items() if name not in AUDIENCE_NOT_THE_FACT}
     return index
+
+
+def snapshot_composition(parts: object) -> str | None:
+    """The fibre text sent for the seller's list of fibres (module docstring)."""
+    try:
+        return composition_text(None, parts)
+    except ValueError:
+        return None
 
 
 def snapshot_schema_items(

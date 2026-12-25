@@ -70,9 +70,9 @@ from mkos_schemas.errors import ErrorReport
 from mkos_schemas.health import EvaluateRequest, HealthListing, HealthListingRef
 from mkos_schemas.listing import CanonicalListing, ListingContent, ListingKeywords
 
-from app.adapters.base import composition_text
 from app.adapters.capabilities import CapabilitySource, read_capabilities, unsupported_checks
 from app.adapters.registry import (
+    snapshot_composition,
     snapshot_index,
     snapshot_price,
     snapshot_schema_items,
@@ -163,10 +163,7 @@ def _own_composition(listing: HealthListing) -> bool:
     parts, live = (listing.facts or {}).get(COMPOSITION), listing.attributes.get(COMPOSITION)
     if not isinstance(parts, list) or not isinstance(live, str):
         return False
-    try:
-        text = composition_text(None, parts)
-    except ValueError:
-        return False
+    text = snapshot_composition(parts)
     return text is not None and text.casefold() == " ".join(live.split()).casefold()
 
 
