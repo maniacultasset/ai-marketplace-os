@@ -19,8 +19,7 @@
 # Two legs are always a SKIP with their reason, as no HTTP path reaches them: the publish guard
 # below `live_tested` (`category_availability.ENFORCE_SUPPORT_LEVEL` is a constant pinned False;
 # its refusal is proven by test_publish_support_guard*.py), and the pack version a scan records
-# (no released pack in `category_packs.lock.json`, and `health_scans.category_pack_version` is not
-# on the wire; proven by test_health_pack_version.py).
+# (`health_scans.category_pack_version` is not on the wire; proven by test_health_pack_version.py).
 #
 # Needs the demo seed with the kurta set template loaded. With category requests off for acme it
 # checks the 501, then the request legs print a SKIP; with both switches off (the default stack) it

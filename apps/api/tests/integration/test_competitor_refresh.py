@@ -27,6 +27,7 @@ from app.workers import market_readers
 from app.workers.errors import RetryLater
 from app.workers.policy import lock_for
 from mkos_schemas.enums import JobKind
+from psycopg.types.json import Jsonb
 from tests.adapters.amazon_support import amazon_adapter
 from tests.support.fake_marketplace import build_fake
 
@@ -129,7 +130,9 @@ def competitors_on(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
     get_settings.cache_clear()
 
 
-def world(jw: JobWorld, slug: str = "acme") -> tuple[uuid.UUID, uuid.UUID, uuid.UUID]:
+def world(
+    jw: JobWorld, slug: str = "acme", terms: tuple[str, ...] = ("linen", "shirt")
+) -> tuple[uuid.UUID, uuid.UUID, uuid.UUID]:
     """A tenant with an Amazon account and one listing whose standalone item has `ANCHOR`."""
     seed_capabilities(jw.conn)
     tenant = jw.tenant(slug)
@@ -143,7 +146,7 @@ def world(jw: JobWorld, slug: str = "acme") -> tuple[uuid.UUID, uuid.UUID, uuid.
         listing,
         content_json={
             "content": {"title": "Linen shirt for men"},
-            "keywords": {"search_terms": ["linen", "shirt"]},
+            "keywords": {"search_terms": list(terms)},
         },
     )
     jw.conn.execute("UPDATE listings SET current_version_id = %s WHERE id = %s", [version, listing])
@@ -513,3 +516,41 @@ async def test_a_child_anchor_takes_its_own_products_price(
     assert row["own"]["asin"] == ANCHOR
     assert row["own"]["price"] == {"amount": "399.00", "currency": "INR"}
     assert len(row["items"]) == 10 and list(row["cannot_measure"]) == ["reviews", "ratings"]
+
+
+@pytest.mark.parametrize(
+    ("keywords", "own", "query"),
+    [
+        ("on", ("women linen shirt",), ["women linen shirt"]),
+        ("on", (), ["jeans"]),
+        ("off", (), ["Linen", "shirt", "for"]),
+        ("pilot", (), ["Linen", "shirt", "for"]),
+    ],
+)
+async def test_a_stored_keyword_set_drives_the_search_only_without_own_terms_and_while_on(
+    jobs_db: JobWorld,
+    competitors_on: None,
+    monkeypatch: pytest.MonkeyPatch,
+    keywords: str,
+    own: tuple[str, ...],
+    query: list[str],
+) -> None:
+    """The listing's own search terms come first, so turning keywords on changes no search they
+    can make. Without any, the set is used, and turning keywords off rolls that back although the
+    set stays stored: the first words of the title are searched. `pilot` is on for the other brand only, so for this one it is off.
+    """
+    from app.core.config import get_settings
+
+    monkeypatch.setenv("KEYWORDS_ENABLED", keywords)
+    monkeypatch.setenv("V2_PILOT_TENANT_IDS", str(jobs_db.tenant("bharat")))
+    get_settings.cache_clear()
+    tenant, account, listing = world(jobs_db, terms=own)
+    version = listing_state(jobs_db, listing)[2]
+    primary = {"kind": "primary", "terms": [{"term": "jeans", "relevance": "high"}]}
+    f.listing_keyword_set(jobs_db.conn, tenant, listing, version, clusters=Jsonb([primary]))
+    use(await scripted())
+    job = await enqueue(tenant, account, listing)
+    await run_job(job)
+    assert job_row(jobs_db, job)["status"] == "succeeded"
+    (row,) = sets(jobs_db, listing)
+    assert list(row["query"]) == query

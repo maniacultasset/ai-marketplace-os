@@ -28,7 +28,8 @@
 #                            LISTING_NOT_BUYABLE monitor alert
 #   alert_acknowledge        acknowledge 200 (lifecycle `acknowledged`), a repeat changes nothing;
 #                            the timeline holds `buyable_lost` and `price_change`
-#   keywords_off_501         keywords are the AI team's engine and off: 501 NOT_IMPLEMENTED
+#   keywords                 scripts/e2e/keywords.sh: no set before a scan, the scan's set, two terms
+#                            added as one new version that a second member approves, 501 for bharat
 #   ai_spend                 scripts/e2e/ai_spend.sh (AI_SPEND_SCAN_RUNS=none: the stub records
 #                            no scan run)
 #   spend_split              decision 18(a): scans.used = today's health_scan_spend, brand is the
@@ -513,9 +514,8 @@ expect 200
 account=""
 ok
 
-leg keywords_off_501
-call GET "$api/keywords/listings/$live" "$owner"
-not_implemented
+leg keywords
+run_flow keywords "" "e2e: keywords OK" scripts/e2e/keywords.sh
 ok
 
 # ---- Week 3: AI spend, categories ----

@@ -11785,6 +11785,23 @@
             "format": "uuid",
             "title": "Listing Id",
             "type": "string"
+          },
+          "scanned_without_keywords": {
+            "default": false,
+            "description": "A scan has looked for keywords in the listing's current version and found none, so the same scan again finds none either. False when no scan has looked yet (with no keyword set: scan the listing), and while the keyword set is current.",
+            "title": "Scanned Without Keywords",
+            "type": "boolean"
+          },
+          "search_terms_space": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/SearchTermsSpaceOut"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "How full the listing's search terms are, by the rule that refuses an apply; null when no limit is known for the listing's marketplace or category."
           }
         },
         "required": [
@@ -18209,6 +18226,29 @@
           "spend_usd"
         ],
         "title": "ScanCostRowOut",
+        "type": "object"
+      },
+      "SearchTermsSpaceOut": {
+        "description": "The marketplace's limit on the listing's search and hidden terms, which it takes as one\nvalue: the terms joined by single spaces, a repeated term counted once, in UTF-8 bytes. A new\nterm therefore costs its own bytes plus one for the space.",
+        "properties": {
+          "limit_bytes": {
+            "description": "The most bytes the marketplace takes. One more is refused.",
+            "minimum": 0.0,
+            "title": "Limit Bytes",
+            "type": "integer"
+          },
+          "used_bytes": {
+            "description": "Bytes the current version uses; may be over the limit.",
+            "minimum": 0.0,
+            "title": "Used Bytes",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "used_bytes",
+          "limit_bytes"
+        ],
+        "title": "SearchTermsSpaceOut",
         "type": "object"
       },
       "SecurityOut": {
@@ -52948,7 +52988,7 @@
     },
     "/api/v1/keywords/listings/{listing_id}": {
       "get": {
-        "description": "The listing's latest keyword clusters and their coverage map, `stale` once the listing\nchanged after the scan that found them; `keyword_set` is null before the first scan with\nkeywords. Terms are labelled with their source and carry no search volumes.",
+        "description": "The listing's latest keyword clusters and their coverage map, `stale` once the listing\nchanged after the scan that found them; `keyword_set` is null before the first scan with\nkeywords, and `scanned_without_keywords` says that a scan of the current version found none.\nTerms are labelled with their source and carry no search volumes. `search_terms_space` is how\nmany bytes of the marketplace's limit the search terms use, null when no limit is known.",
         "operationId": "keywords_listing_get",
         "parameters": [
           {
@@ -53017,7 +53057,12 @@
                     "scan_id": "0b1c2d3e-0000-4000-8000-0000000000c3",
                     "stale": false
                   },
-                  "listing_id": "0b1c2d3e-0000-4000-8000-0000000000c1"
+                  "listing_id": "0b1c2d3e-0000-4000-8000-0000000000c1",
+                  "scanned_without_keywords": false,
+                  "search_terms_space": {
+                    "limit_bytes": 250,
+                    "used_bytes": 236
+                  }
                 },
                 "schema": {
                   "$ref": "#/components/schemas/KeywordsOut"
@@ -53364,7 +53409,7 @@
     },
     "/api/v1/keywords/listings/{listing_id}/apply": {
       "post": {
-        "description": "Add chosen terms of the listing's latest keyword set to its backend search terms, as a\nseller edit: one new version that another member approves. A term that is not in the set,\nlow or wrong, already there or past 50 terms is skipped with its reason. Nothing added: no\nnew version, `version_id` is the current one.",
+        "description": "Add chosen terms of the listing's latest keyword set to its backend search terms, as a\nseller edit: one new version that another member approves. A term that is not in the set,\nlow or wrong, already there or past 50 terms is skipped with its reason. Nothing added: no\nnew version, `version_id` is the current one. Terms a check refuses are a 422\n`VALIDATION_FAILED` at `keywords.search_terms` and nothing is saved; when they do not fit the\nmarketplace's byte limit, `error_report.errors` has the code `BYTE_BUDGET_EXCEEDED`.",
         "operationId": "keywords_listing_apply",
         "parameters": [
           {

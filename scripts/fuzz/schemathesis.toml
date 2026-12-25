@@ -10,16 +10,13 @@ include-path-regex = '^/api/v1/auth/(login/mfa|login/mfa/enroll|login/mfa/confir
 checks.not_a_server_error.expected-statuses = ["2xx", "3xx", "4xx", "501"]
 
 # The V2 switches run in the fuzz stack as in prod (run.sh env). Accepted here is only the documented
-# 501 NOT_IMPLEMENTED of the operations that are off in prod: keywords (KEYWORDS_ENABLED)
-# and the profit check and fee-table list (PROFIT_ENABLED), and of
-# the fee-table update, which is not built yet and answers 501 whatever the switch says. Named by
+# 501 NOT_IMPLEMENTED of the operations that are off in prod: the profit check and fee-table list
+# (PROFIT_ENABLED), and of the fee-table update, which is not built yet and answers 501 whatever the switch says. Named by
 # operation id, so a new method on one of these paths is not covered by accident; a 501 anywhere
 # else and any 500 still fail the run. tests/meta/test_fuzz.py keeps this list equal to what is off
 # in prod: when a switch goes on there, take its operations out here and turn it on in run.sh.
 [[operations]]
 include-operation-id = [
-  "keywords_listing_get",
-  "keywords_listing_apply",
   "profit_calculate",
   "profit_fee_tables_list",
   "profit_fee_tables_update",

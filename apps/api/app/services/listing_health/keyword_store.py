@@ -11,17 +11,29 @@
   scan reads `stale`).
 - `store_keyword_set(uow, scan_id, target, keywords, engine_version)`: one row for a trusted
   report that carries a keyword part; nothing when the part is absent or was dropped
-  (engine-neutral). A scan with too little data to rate (`rated` False: a live read that came back
-  without its copy) never takes the place of an earlier set: its coverage would say that no
-  keyword is used. With no earlier set it is stored. The kept set then reads `stale` once the
-  version moves, which is true.
+  (engine-neutral). A scan that read no copy at all (`KeywordTarget.copy_read` False: a live read
+  that came back without title, bullets and description) stores no set, whatever its rating: its
+  coverage would say that no keyword is used, when the copy was not read. A scan with too little
+  data to rate (`rated` False) never takes the place of an earlier set; with no earlier set it is
+  stored. The kept set then reads `stale` once the version moves, which is true.
 - `copy_keyword_set(uow, scan_id, target, source_scan_id)`: a reused scan copies the source
   scan's set under its own `scan_id`, `listing_version_id` and `snapshot_id` (never the
-  source's); nothing when the source has no set. A reused scan is never refused for lack of a
-  set (v2-6 B4 is not taken: with an engine that sends no keywords it would end digest reuse
-  and pay for every scan). The one exception is a `creation_gate` scan: it never has a set, so
-  while keywords are on the first scan after it is a new one, which later scans reuse. A scan
-  stored before the switch went on has no set either, and is reused as any other.
+  source's); nothing when the source has no set.
+- `keyword_answer(target, sent=..., rated=...)`: what the scan's job keeps in its result
+  (`KEYWORD_ANSWER`) about its own look for keywords: `thin` when the scan read no copy, or sent
+  keywords but was too thin to rate, so it says nothing about the listing's keywords; `none` when
+  the engine gave none (no part, or a dropped one); else `found`; nothing for a scan that did not
+  look (no target). `copied_answer(...)` is a copy's: its source's own. Only `none` is told to the
+  seller as "found no keywords" (`HealthScanRepository.found_no_keywords`).
+
+Which scan is reused while keywords are on (`HealthScanRepository.reusable`, `need_answer`): for a
+listing whose category has a pack, only a scan that has a set, or whose job says `none` or `thin`
+(the same input would give the same; a later live read with the copy is another input). So a scan
+that never looked (made before the switch went on, or a fix's rescore) is not copied: the next
+scan is a new, paid one, once. A listing the engine gives no keywords for pays for that one scan
+too and then reuses it, as its copies carry the same answer; it never pays per click. A set the
+database refused (`keyword_set.write_failed`) leaves neither, so the next scan is a new one. A
+`creation_gate` scan never has a set and is never reused here, pack or not.
 
 Both run inside the scan's fenced terminal transaction, after the scan row (the set's FK), in a
 SAVEPOINT: a database or value error is logged (`keyword_set.write_failed`) and swallowed, so a
@@ -33,7 +45,7 @@ from __future__ import annotations
 
 import uuid
 from dataclasses import dataclass
-from typing import TYPE_CHECKING, Final
+from typing import TYPE_CHECKING, Any, Final
 
 from mkos_schemas.health import KeywordIntel
 from sqlalchemy.exc import SQLAlchemyError
@@ -42,6 +54,7 @@ from app.core.errors import ConflictError
 from app.core.logging import get_logger
 from app.db.guard import CrossTenantQueryError
 from app.db.models.market import ListingKeywordSet
+from app.repositories.listing_health import KEYWORD_ANSWER, NO_KEYWORDS, THIN_SCAN
 from app.services.listing_health.keyword_part import stored_part
 
 if TYPE_CHECKING:
@@ -51,7 +64,9 @@ __all__ = [
     "KEYWORDS_FLAG",
     "NO_SET_REASONS",
     "KeywordTarget",
+    "copied_answer",
     "copy_keyword_set",
+    "keyword_answer",
     "keyword_target",
     "store_keyword_set",
 ]
@@ -70,11 +85,12 @@ NO_SET_REASONS: Final = frozenset({"creation_gate"})
 @dataclass(frozen=True, slots=True)
 class KeywordTarget:
     """The Kuinn listing a scan's set belongs to, the version the scan read (module docstring),
-    and the scanned snapshot (None for a draft target)."""
+    the scanned snapshot (None for a draft target), and whether the scan read any copy."""
 
     listing_id: uuid.UUID
     listing_version_id: uuid.UUID
     snapshot_id: uuid.UUID | None = None
+    copy_read: bool = True
 
 
 def keyword_target(
@@ -85,6 +101,7 @@ def keyword_target(
     current_version_id: uuid.UUID | None,
     snapshot_id: uuid.UUID | None,
     scanned_version_id: uuid.UUID | None = None,
+    copy_read: bool = True,
 ) -> KeywordTarget | None:
     """Where this scan's set goes, or None (module docstring). `scanned_version_id` is a draft
     target's own version; a snapshot target passes None and takes `current_version_id`."""
@@ -94,7 +111,36 @@ def keyword_target(
     if version is None:
         log.info("keyword_set.skipped", listing_id=str(listing_id), cause="no_current_version")
         return None
-    return KeywordTarget(listing_id, version, snapshot_id)
+    return KeywordTarget(listing_id, version, snapshot_id, copy_read)
+
+
+def _answer(target: KeywordTarget, answer: str) -> dict[str, dict[str, str]]:
+    version = str(target.listing_version_id)
+    return {KEYWORD_ANSWER: {"answer": answer, "listing_version_id": version}}
+
+
+def keyword_answer(
+    target: KeywordTarget | None, *, sent: bool, rated: bool
+) -> dict[str, dict[str, str]]:
+    """The part of the scan job's result that says what this scan's look for keywords found, for
+    the version its set would name; empty when it did not look (module docstring)."""
+    if target is None:
+        return {}
+    if not target.copy_read or (sent and not rated):
+        return _answer(target, THIN_SCAN)
+    return _answer(target, "found" if sent else NO_KEYWORDS)
+
+
+def copied_answer(
+    target: KeywordTarget | None, *, has_set: bool, source_result: Any
+) -> dict[str, dict[str, str]]:
+    """`keyword_answer` for a reused scan: `found` when its source has a set to copy, else what the
+    source's job (`source_result`, its `result_json`) said."""
+    if target is None:
+        return {}
+    said = source_result.get(KEYWORD_ANSWER) if isinstance(source_result, dict) else None
+    thin = not target.copy_read or (isinstance(said, dict) and said.get("answer") == THIN_SCAN)
+    return _answer(target, "found" if has_set else THIN_SCAN if thin else NO_KEYWORDS)
 
 
 async def _insert(uow: TenantUnitOfWork, row: ListingKeywordSet) -> bool:
@@ -117,8 +163,12 @@ async def _insert(uow: TenantUnitOfWork, row: ListingKeywordSet) -> bool:
     return True
 
 
-async def _kept(uow: TenantUnitOfWork, target: KeywordTarget, *, rated: bool) -> bool:
-    """True when an earlier set stays because this scan could not be rated (module docstring)."""
+async def _too_thin(uow: TenantUnitOfWork, target: KeywordTarget, *, rated: bool) -> bool:
+    """True when this scan stores no set of its own, because it read no copy, or could not be rated
+    and an earlier set stays (module docstring)."""
+    if not target.copy_read:
+        log.info("keyword_set.skipped", listing_id=str(target.listing_id), cause="copy_not_read")
+        return True
     if rated or await uow.keyword_sets.latest(target.listing_id) is None:
         return False
     log.info("keyword_set.kept", listing_id=str(target.listing_id), cause="insufficient_data")
@@ -135,7 +185,7 @@ async def store_keyword_set(
     rated: bool = True,
 ) -> bool:
     """One set for a trusted keyword part; False when nothing was written."""
-    if target is None or keywords is None or await _kept(uow, target, rated=rated):
+    if target is None or keywords is None or await _too_thin(uow, target, rated=rated):
         return False
     clusters, coverage = stored_part(keywords)
     return await _insert(
@@ -161,7 +211,7 @@ async def copy_keyword_set(
     rated: bool = True,
 ) -> bool:
     """The source scan's set again, as this scan's; False when nothing was written."""
-    if target is None or await _kept(uow, target, rated=rated):
+    if target is None or await _too_thin(uow, target, rated=rated):
         return False
     source = await uow.keyword_sets.for_scan(source_scan_id)
     if source is None or source.listing_id != target.listing_id:

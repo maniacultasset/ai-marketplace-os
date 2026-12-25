@@ -28,6 +28,7 @@
      (`health_seam.engine_version`, the installed engine's `ENGINE_VERSION`) in the last 24 h is
      copied at no cost (`health_scan.reused`), no reservation, no seam call; an engine that names
      no version reuses nothing, and a scan with a keyword target never reuses a creation scan
+     nor, when the listing's category has a pack, a scan that never looked for keywords
      (`keyword_store`);
   5. reserve `HEALTH_SCAN_RESERVATION_USD` under the brand's scan cap (`HealthScanLimits`, lowered
      to the brand's own cap override when that is less), the platform scan cap and the platform
@@ -78,6 +79,7 @@ from app.core.run_tags import RunTags, scan_feature
 from app.repositories.listing_health import SCAN_REASONS
 from app.repositories.uow import TenantUnitOfWork, tenant_uow
 from app.services.ai_credit import REASON_CODE
+from app.services.listing_health import report_fields as rf
 from app.services.listing_health.inputs import (
     ScanInputs,
     UnreadableDraftError,
@@ -89,6 +91,8 @@ from app.services.listing_health.keyword_store import (
     KEYWORDS_FLAG,
     NO_SET_REASONS,
     KeywordTarget,
+    copied_answer,
+    keyword_answer,
     keyword_target,
 )
 from app.services.listing_health.store import (
@@ -98,6 +102,7 @@ from app.services.listing_health.store import (
     StoreHook,
     copy_reused,
     input_digest,
+    is_rated,
     mirror_target,
     store_report,
 )
@@ -119,6 +124,7 @@ SUCCEEDED: Final = "succeeded"
 FAILED: Final = "failed"
 SEAM_GRACE_S: Final = 15
 FLAG: Final = "LISTING_HEALTH_ENABLED"
+CATEGORY_CHECK: Final = "A06"  # "Right category and product type"
 
 
 def _report(ctx: JobContext, code: ErrorCode, message: str) -> Any:
@@ -257,6 +263,7 @@ async def _keyword_target(
     enabled = v2_feature_on(KEYWORDS_FLAG, ctx.tenant_id, settings)
     listing_id = inputs.ref.listing_id
     listing = await uow.listings.get(listing_id) if enabled and listing_id is not None else None
+    scanned = inputs.listing
     return keyword_target(
         enabled=enabled,
         reason=reason,
@@ -266,6 +273,7 @@ async def _keyword_target(
         scanned_version_id=(
             inputs.ref.listing_version_id if inputs.ref.source == "kuinn_draft" else None
         ),
+        copy_read=bool(scanned.title or scanned.bullets or scanned.description),
     )
 
 
@@ -405,7 +413,8 @@ async def _run_health_scan(ctx: JobContext) -> Outcome:
         )
         digest = input_digest(request)
         # 4. reuse, only of a scan the installed engine scored (an unknown version: none), and
-        # with keywords on never of a creation scan, which stores no set to copy
+        # with keywords on never of a creation scan, which stores no set to copy, nor, for a
+        # category with a pack, of a scan that never looked for keywords (`keyword_store`)
         reused = (
             None
             if engine is None
@@ -415,8 +424,20 @@ async def _run_health_scan(ctx: JobContext) -> Outcome:
                 engine,
                 now - timedelta(seconds=DIGEST_REUSE_S),
                 () if keywords is None else NO_SET_REASONS,
+                keywords is not None and request.listing.category_pack_version is not None,
             )
         )
+        # a reusable scan with no set says in its job why it has none: its copy says the same
+        answer: dict[str, dict[str, str]] = {}
+        if reused is not None and keywords is not None:
+            has_set = await uow.keyword_sets.for_scan(reused.id) is not None
+            source_job = (
+                None
+                if has_set or reused.job_run_id is None
+                else await uow.job_runs.get_by_id(reused.job_run_id)
+            )
+            said = None if source_job is None else source_job.result_json
+            answer = copied_answer(keywords, has_set=has_set, source_result=said)
     found = inputs.finding_set
     if reused is not None:
         log.info("health_scan.reused", scan_id=str(scan_id), reused_scan_id=str(reused.id))
@@ -437,7 +458,12 @@ async def _run_health_scan(ctx: JobContext) -> Outcome:
 
         return Outcome(
             "succeeded",
-            {"status": SUCCEEDED, "scan_id": str(scan_id), "reused_scan_id": str(source.id)},
+            {
+                "status": SUCCEEDED,
+                "scan_id": str(scan_id),
+                "reused_scan_id": str(source.id),
+                **answer,
+            },
             zero_reservation=True,
             persist=persist_copy,
         )
@@ -516,6 +542,19 @@ async def _evaluate(
         raise _fail(ctx, target, ErrorCode.INTERNAL_ERROR, "The health report was not trusted.")
     cost = await _insert_records(ctx, target, list(checked.agent_runs), started, tags)
     trusted: HealthReport = checked
+    sent = getattr(report, "keywords", None) is not None
+    if keywords is not None and request.listing.category_pack_version is not None and not sent:
+        # the category has a pack, so this scan should have found keywords. A failing A06 (filed
+        # under the wrong category) explains it; anything else is the engine's own fault
+        category = rf.check_results(trusted).get(CATEGORY_CHECK)
+        log.info(
+            "health_scan.keywords_missing",
+            scan_id=str(target.scan_id),
+            listing_id=str(keywords.listing_id),
+            engine_version=trusted.engine_version,
+            category_pack_version=request.listing.category_pack_version,
+            category_check=None if category is None else rf.result_status(category),
+        )
     hook = _store_hook(ctx, settings)
 
     async def persist(terminal: TenantUnitOfWork) -> None:
@@ -541,7 +580,11 @@ async def _evaluate(
 
     return Outcome(
         "succeeded",
-        {"status": SUCCEEDED, "scan_id": str(target.scan_id)},
+        {
+            "status": SUCCEEDED,
+            "scan_id": str(target.scan_id),
+            **keyword_answer(keywords, sent=trusted.keywords is not None, rated=is_rated(trusted)),
+        },
         zero_reservation=True,
         persist=persist,
     )

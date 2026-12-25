@@ -22,12 +22,17 @@ from mkos_schemas.listing import ListingKeywords
 PATHS = (keywords.SEARCH_TERMS,)
 
 
-def report(field: str, severity: Severity = Severity.ERROR) -> ErrorReport:
+def report(
+    field: str,
+    severity: Severity = Severity.ERROR,
+    code: ErrorCode = ErrorCode.VALIDATION_FAILED,
+) -> ErrorReport:
     item = ErrorItem(
         field=field,
-        error_code=ErrorCode.VALIDATION_FAILED,
+        error_code=code,
         severity=severity,
         message="A rule failed.",
+        value_submitted="linen shirt",
         source=ErrorSource.RULES_ENGINE,
         retryable=False,
     )
@@ -40,6 +45,32 @@ def test_a_blocking_item_on_the_search_terms_refuses(field: str) -> None:
         listing_edit.refuse_blocking((None, report(field)), PATHS)
     assert refused.value.code is ErrorCode.VALIDATION_FAILED
     assert refused.value.field == field
+
+
+def test_a_full_field_is_told_from_any_other_refusal() -> None:
+    """The type, status and place stay as they were; the report names each check that refused."""
+    from app.api.errors import domain_api_error
+
+    full = report("keywords.search_terms", code=ErrorCode.BYTE_BUDGET_EXCEEDED)
+    banned = report("keywords.search_terms[1]", code=ErrorCode.BANNED_TERM)
+    said: dict[str, Any] = {}
+    for name, reports in {"banned": (banned, None), "both": (banned, full)}.items():
+        with pytest.raises(InputError) as refused:
+            listing_edit.refuse_blocking(reports, PATHS)
+        error = domain_api_error(refused.value)
+        assert (error.status, error.code) == (422, ErrorCode.VALIDATION_FAILED)
+        assert error.details is not None and error.report is not None
+        assert error.details[0]["loc"] == ["body", "keywords", "search_terms", 1]
+        assert error.report.error_code is ErrorCode.VALIDATION_FAILED
+        assert "linen shirt" not in error.report.model_dump_json()  # never the seller's value
+        said[name] = ([i.error_code for i in error.report.errors], error.details[0]["msg"])
+    assert said == {
+        "banned": ([ErrorCode.BANNED_TERM], listing_edit.CHECK_REFUSED),
+        "both": (
+            [ErrorCode.BANNED_TERM, ErrorCode.BYTE_BUDGET_EXCEEDED],
+            listing_edit.FIELD_FULL,
+        ),
+    }
 
 
 @pytest.mark.parametrize(

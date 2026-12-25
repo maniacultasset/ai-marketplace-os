@@ -286,9 +286,9 @@ target is zero). Read-only, three counts, no id.
 
 `ops v2-reads [--days N]` (PROD-READS) prints the counts the V2 runbooks ask for: the Amazon product
 types of the category templates, the fee tables, the three counts of `ops fix-checks` (default 60
-days) and the published fixes that wait for proof. Read-only, all tenants summed, no id. It exits 1
-when a product type is not in the category registry, a fee table exists or a fix was approved
-unchecked.
+days), the published fixes that wait for proof and the stored keyword sets by engine version.
+Read-only, all tenants summed, no id. It exits 1 when a product type is not in the category
+registry, a fee table exists or a fix was approved unchecked.
 
 `ops cost-report --from YYYY-MM-DD --to YYYY-MM-DD` (M5-05) prints the AI spend of those UTC days,
 every brand: the cost of one draft, fix and scan (by reason), and the spend by feature, marketplace,
@@ -2939,7 +2939,8 @@ def build_parser() -> argparse.ArgumentParser:
     )
     fix_checks.add_argument("--days", type=_days, default=30)
     v2_reads = ops_commands.add_parser(
-        "v2-reads", help="the counts the V2 runbooks ask for: product types, fee tables, fixes"
+        "v2-reads",
+        help="the counts the V2 runbooks ask for: product types, fee tables, fixes, keyword sets",
     )
     v2_reads.add_argument("--days", type=_days, default=60)
     cost = ops_commands.add_parser(

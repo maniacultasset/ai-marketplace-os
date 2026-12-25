@@ -1,6 +1,7 @@
 """PROD-READS [DB]: `ops v2-reads` over real rows of two tenants, as the read-only platform role: a
 clean database passes; an unknown Amazon product type, a fee table and a fix approved unchecked each
-fail it; a published fix is counted and is no problem. No id is printed."""
+fail it; a published fix and a stored keyword set are counted and are no problem. No id is
+printed."""
 
 from __future__ import annotations
 
@@ -43,11 +44,24 @@ def _published(jw: JobWorld, slug: str) -> None:
         )
 
 
+def _keyword_set(jw: JobWorld, slug: str, engine: str) -> None:
+    with jw.conn.transaction():
+        jw.conn.execute("SET LOCAL session_replication_role = replica")
+        f.listing_keyword_set(
+            jw.conn,
+            jw.tenant(slug),
+            uuid.uuid4(),
+            uuid.uuid4(),
+            uuid.uuid4(),
+            engine_version=engine,
+        )
+
+
 async def test_a_clean_database_passes(
     jobs_db: JobWorld, capsys: pytest.CaptureFixture[str]
 ) -> None:
     assert await cli.run_v2_reads(60) == cli.EXIT_OK
-    assert _values(capsys.readouterr().out) == ["none", "0", "0", "0", "0", "0"]
+    assert _values(capsys.readouterr().out) == ["none", "0", "0", "0", "0", "0", "none"]
     category_template(jobs_db.conn, product_type="SHIRT")
     category_template(jobs_db.conn, product_type="SHIRT")
     category_template(jobs_db.conn, product_type="KURTA", is_current=False)
@@ -57,9 +71,13 @@ async def test_a_clean_database_passes(
     _fix(jobs_db, "bharat", PASSED, APPROVED)
     _published(jobs_db, "acme")
     _published(jobs_db, "bharat")
+    _keyword_set(jobs_db, "acme", "health-0.13.0")
+    _keyword_set(jobs_db, "bharat", "health-0.13.0")
+    _keyword_set(jobs_db, "bharat", "health-0.14.0")
     assert await cli.run_v2_reads(60) == cli.EXIT_OK
     out = capsys.readouterr()
-    assert _values(out.out) == ["KURTA, SHIRT", "0", "2", "0", "0", "2"]
+    sets = "health-0.13.0 2, health-0.14.0 1"  # every brand, as the read-only platform role
+    assert _values(out.out) == ["KURTA, SHIRT", "0", "2", "0", "0", "2", sets]
     assert not UUID_RE.search(out.out + out.err)
 
 

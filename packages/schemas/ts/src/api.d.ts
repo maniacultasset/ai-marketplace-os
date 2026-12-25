@@ -1893,7 +1893,9 @@ export interface paths {
          * The listing's latest keyword clusters, their coverage and whether they are stale
          * @description The listing's latest keyword clusters and their coverage map, `stale` once the listing
          *     changed after the scan that found them; `keyword_set` is null before the first scan with
-         *     keywords. Terms are labelled with their source and carry no search volumes.
+         *     keywords, and `scanned_without_keywords` says that a scan of the current version found none.
+         *     Terms are labelled with their source and carry no search volumes. `search_terms_space` is how
+         *     many bytes of the marketplace's limit the search terms use, null when no limit is known.
          */
         get: operations["keywords_listing_get"];
         put?: never;
@@ -1918,7 +1920,9 @@ export interface paths {
          * @description Add chosen terms of the listing's latest keyword set to its backend search terms, as a
          *     seller edit: one new version that another member approves. A term that is not in the set,
          *     low or wrong, already there or past 50 terms is skipped with its reason. Nothing added: no
-         *     new version, `version_id` is the current one.
+         *     new version, `version_id` is the current one. Terms a check refuses are a 422
+         *     `VALIDATION_FAILED` at `keywords.search_terms` and nothing is saved; when they do not fit the
+         *     marketplace's byte limit, `error_report.errors` has the code `BYTE_BUDGET_EXCEEDED`.
          */
         post: operations["keywords_listing_apply"];
         delete?: never;
@@ -8055,6 +8059,14 @@ export interface components {
              * Format: uuid
              */
             listing_id: string;
+            /**
+             * Scanned Without Keywords
+             * @description A scan has looked for keywords in the listing's current version and found none, so the same scan again finds none either. False when no scan has looked yet (with no keyword set: scan the listing), and while the keyword set is current.
+             * @default false
+             */
+            scanned_without_keywords: boolean;
+            /** @description How full the listing's search terms are, by the rule that refuses an apply; null when no limit is known for the listing's marketplace or category. */
+            search_terms_space?: components["schemas"]["SearchTermsSpaceOut"] | null;
         };
         /** ListingContent */
         ListingContent: {
@@ -10389,6 +10401,24 @@ export interface components {
              * @example 9.600000
              */
             spend_usd: string;
+        };
+        /**
+         * SearchTermsSpaceOut
+         * @description The marketplace's limit on the listing's search and hidden terms, which it takes as one
+         *     value: the terms joined by single spaces, a repeated term counted once, in UTF-8 bytes. A new
+         *     term therefore costs its own bytes plus one for the space.
+         */
+        SearchTermsSpaceOut: {
+            /**
+             * Limit Bytes
+             * @description The most bytes the marketplace takes. One more is refused.
+             */
+            limit_bytes: number;
+            /**
+             * Used Bytes
+             * @description Bytes the current version uses; may be over the limit.
+             */
+            used_bytes: number;
         };
         /** SecurityOut */
         SecurityOut: {
@@ -41830,7 +41860,12 @@ export interface operations {
                      *         "scan_id": "0b1c2d3e-0000-4000-8000-0000000000c3",
                      *         "stale": false
                      *       },
-                     *       "listing_id": "0b1c2d3e-0000-4000-8000-0000000000c1"
+                     *       "listing_id": "0b1c2d3e-0000-4000-8000-0000000000c1",
+                     *       "scanned_without_keywords": false,
+                     *       "search_terms_space": {
+                     *         "limit_bytes": 250,
+                     *         "used_bytes": 236
+                     *       }
                      *     }
                      */
                     "application/json": components["schemas"]["KeywordsOut"];

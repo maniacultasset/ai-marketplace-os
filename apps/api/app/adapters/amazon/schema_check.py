@@ -23,7 +23,9 @@ callable `prepare` is given (C6). The only module that imports `jsonschema_rs` (
 - A schema that is not prepared, or did not compile, is one SCHEMA_INVALID on `listing`: the
   check fails closed.
 - SI8 T5: `value_max_length(schema, attribute)` is the stored definition's
-  `properties.<attribute>.items.properties.value.maxLength` (a positive int), else None.
+  `properties.<attribute>.items.properties.value.maxLength` (a positive int), else
+  None; `value_max_bytes` is the same value's `maxUtf8ByteLength`, and `utf8_bytes` the count
+  both the check and a screen use.
 - Client items 8 and 15 (12 Nov): `declares(schema, attribute)` says whether the stored definition
   has the attribute (None: no usable schema); `members(schema, attribute)` is its entry's
   `items.properties` (member -> subschema) and `required_members` its `items.required`, so the
@@ -68,6 +70,12 @@ def _limit(value: Any) -> int:
     return value
 
 
+def utf8_bytes(text: str) -> int:
+    """The one byte count of `maxUtf8ByteLength`: what the check refuses on, and what a screen
+    shows as used (`mapping.keyword_space`)."""
+    return len(text.encode("utf-8"))
+
+
 class MaxUtf8ByteLength:
     """Fails a string longer than `value` bytes in UTF-8 (other instances pass)."""
 
@@ -75,7 +83,7 @@ class MaxUtf8ByteLength:
         self.limit = _limit(value)
 
     def validate(self, instance: Any) -> None:
-        if isinstance(instance, str) and len(instance.encode("utf-8")) > self.limit:
+        if isinstance(instance, str) and utf8_bytes(instance) > self.limit:
             raise ValueError(str(self.limit))
 
 
@@ -86,7 +94,7 @@ class MinUtf8ByteLength:
         self.limit = _limit(value)
 
     def validate(self, instance: Any) -> None:
-        if isinstance(instance, str) and len(instance.encode("utf-8")) < self.limit:
+        if isinstance(instance, str) and utf8_bytes(instance) < self.limit:
             raise ValueError(str(self.limit))
 
 
@@ -221,6 +229,17 @@ def value_max_length(schema: ProductTypeSchema | None, attribute: str) -> int | 
     if not isinstance(handle, _Compiled):
         return None
     return handle.max_lengths.get(attribute)
+
+
+def value_max_bytes(schema: ProductTypeSchema | None, attribute: str) -> int | None:
+    """The stored definition's `maxUtf8ByteLength` for `attribute`'s value, the limit
+    `check_item` refuses on; None when there is no usable schema or it gives none."""
+    limit = _spec_of(members(schema, attribute).get("value")).get("maxUtf8ByteLength")
+    return limit if isinstance(limit, int) and not isinstance(limit, bool) and limit >= 0 else None
+
+
+def _spec_of(value: Any) -> Mapping[str, Any]:
+    return value if isinstance(value, dict) else {}
 
 
 def compile_schema(schema: Mapping[str, Any]) -> _Compiled | _CompileFailed:
