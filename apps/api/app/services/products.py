@@ -216,6 +216,7 @@ class ProductView:
     brand_name: str | None = None
     brand_name_inherited: bool = False
     gender: str | None = None
+    product_type: str | None = None
     variant_attributes: dict[str, str] = field(default_factory=dict)
     mrp: str | None = None
     selling_price: str | None = None
@@ -554,6 +555,7 @@ def _view(
     colourways: tuple[ColourwayRow, ...] = (),
     brand: tuple[str | None, bool] | None = None,
     gender: str | None = None,
+    product_type: str | None = None,
     photo_read: PhotoReadRow | None = None,
     style_exempt: bool = False,
     seller: SellerValues | None = None,
@@ -583,6 +585,7 @@ def _view(
         brand_name=row.brand_name if brand is None else brand[0],
         brand_name_inherited=False if brand is None else brand[1],
         gender=row.gender if gender is None else gender,
+        product_type=row.product_type if product_type is None else product_type,
         variant_attributes={
             str(k): str(v) for k, v in (row.variant_attributes or {}).items() if v is not None
         },
@@ -634,7 +637,7 @@ def _identifier_view(row: Any, style_exempt: bool) -> dict[str, Any]:
 async def full_view(uow: TenantUnitOfWork, row: Any) -> ProductView:
     """A single read: the image details, a style's colourways, the effective manufacturer
     (own → style → brand default) and (SI8) the effective brand (own → style → the brand
-    default, `brand_name_inherited` then true) and gender (own → style)."""
+    default, `brand_name_inherited` then true), gender and product type (own → style)."""
     style = None
     if row.parent_product_id is not None:
         style = await uow.products.get_by_id(row.parent_product_id)
@@ -709,6 +712,8 @@ async def full_view(uow: TenantUnitOfWork, row: Any) -> ProductView:
         colourways=colourways,
         brand=(brand_name, brand_inherited),
         gender=gender,
+        # style-owned, so a variant only ever shows its style's
+        product_type=getattr(style, "product_type", None),
         photo_read=photo_read,
         style_exempt=exempt,
         seller=seller,

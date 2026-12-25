@@ -134,6 +134,7 @@ PRODUCT_FIELDS = frozenset(
         "brand_name",
         "brand_name_inherited",
         "gender",
+        "product_type",  # the seller's own words for what the product is
         "variant_attributes",
         # SI9: the newest photo read (detail only; null on lists)
         "photo_read",
