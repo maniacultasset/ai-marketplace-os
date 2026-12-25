@@ -113,7 +113,8 @@ OFF = {
 ON = {
     "enabled": dict.fromkeys(GATED, True),
     "hidden": dict.fromkeys(GATED, False),
-    "offered": sorted(GATED),
+    # `other_clothing` is the seller's own choice: picked and listed, never offered automatically
+    "offered": sorted(s for s in GATED if s != "other_clothing"),
     "pickable": dict.fromkeys(GATED, True),
     "listed": dict.fromkeys(GATED, True),
 }

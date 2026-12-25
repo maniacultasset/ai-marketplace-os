@@ -53,6 +53,7 @@ __all__ = [
     "GroupWords",
     "Registry",
     "group_words",
+    "is_general",
     "load_file",
     "parse",
     "registry",
@@ -343,6 +344,13 @@ def rows(reg: Registry) -> tuple[CategoryRow, ...]:
 def row(reg: Registry, slug: str | None) -> CategoryRow | None:
     """The row for `slug`, or None for an unknown or empty slug."""
     return next((r for r in reg.categories if r.slug == slug), None) if slug else None
+
+
+def is_general(slug: str | None) -> bool:
+    """`slug` is a row of the shipped registry's general family (`other_clothing`): clothing whose
+    real marketplace type nobody has confirmed, so its product types are placeholders."""
+    found = row(registry(), slug)
+    return found is not None and found.family == "general"
 
 
 def send_state(reg: Registry, marketplace: str, product_type: str | None) -> Send:
