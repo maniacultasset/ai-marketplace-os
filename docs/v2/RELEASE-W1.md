@@ -1,11 +1,14 @@
 # V2 Week 1 release record (prod, 11 Dec 2026)
 
-What runs in prod for V2 Week 1, how to roll it back, and the prod evidence behind it. Tech-lead
-doc task: M5-03 (release checkpoint). Times are UTC. The log lines come from read-only Cloud
+**This is the record of 11 Dec 2026, not of today.** Later releases changed the engine, the switches
+and the rollback steps: see "Since this record" at the end.
+
+What ran in prod for V2 Week 1 on that day, how it could be rolled back, and the prod evidence behind it.
+Tech-lead doc task: M5-03 (release checkpoint). Times are UTC. The log lines come from read-only Cloud
 Logging reads on `aimos-prod`; revisions and image digests come from the deploy output of each
 release. No tenant, job or scan id is recorded here.
 
-## What is live
+## What was live on 11 Dec 2026
 
 | Part | Value |
 |---|---|
@@ -16,7 +19,7 @@ release. No tenant, job or scan id is recorded here.
 | Migration head | `0049_v2_unknown_scan_refresh` (CANON ledger rows 0042, 0045, 0046, 0049) |
 | Web | `fddc5433` (web #113: shows "Not enough data" and "Unknown") |
 
-The 0.10.0 engine is live, but no prod scan has yet shown it (see "Prod evidence").
+The 0.10.0 engine had just gone live, and no prod scan had shown it yet (see "Prod evidence").
 
 ### Release history
 
@@ -44,6 +47,9 @@ values went live on 11 Dec.
 | `WORKER_ENABLED` (:80) | `true` | Worker queues `default`, `publish`, `scan`, `periodic` |
 
 ## Rollback
+
+**Do not use these steps today.** They were for the release of 11 Dec. Today's steps are in
+`docs/runbooks/V2-RELEASE.md`.
 
 Pick the smallest step that removes the problem. Migration 0049 is never downgraded in prod
 (RULES §7); the schema stays at `0049_v2_unknown_scan_refresh` in every step.
@@ -97,16 +103,17 @@ same scan logged `ptd.missing` for its product type, so the attribute checks had
 to read.
 
 Deploys of 7-9 Dec: the migrate job ran 7 times (7 Dec 14:45 and 17:00; 8 Dec 09:44 and 13:27;
-9 Dec 12:22, 13:25 and 16:05), all before the SEC-01 sign-off (`security-audit.md`).
+9 Dec 12:22, 13:25 and 16:05), all before the SEC-01 sign-off of 22 Dec (`security-audit.md`). The
+plan asked for the sign-off first. The order cannot be undone.
 
 Not shown yet: a prod `health_scan.stored` line from engine v0.10.0, such as a thin draft that
 reads `insufficient_data`. The next Staff scan on `51772704` gives it.
 
 ## Known issues
 
-- **Tags.** The pipeline remote has no `v0.9.0` (`79fc22e7`) or `v0.10.0` (`66db10cb`) tag; its
-  newest tag is `v0.8.4`. The contract tags `schemas-v2.1.0` and `schemas-v3.0.0` do not exist
-  either (Ashish).
+- **Tags.** On 11 Dec the pipeline remote had no `v0.9.0` (`79fc22e7`) or `v0.10.0` (`66db10cb`) tag.
+  Both were added on 22 Dec. The contract tags `schemas-v2.1.0` and `schemas-v3.0.0` still do not
+  exist (`TAG-HANDOVER.md`).
 - **Engine version string.** At `66db10cb`, `pyproject.toml` and `ENGINE_VERSION` both read
   0.10.0. But package 0.9.0 (`79fc22e7`) also wrote `health-0.10.0`, so stored reports from both
   pins carry the same string, and an engine-only rollback returns to that state. Tell the two
@@ -114,8 +121,27 @@ reads `insufficient_data`. The next Staff scan on `51772704` gives it.
 - **Report truth.** Since `cfb5ba1b` (#243) a draft scan runs the marketplace check as V1 does,
   so a draft V1 blocks no longer reads Compliance "Clear". Since engine v0.10.0, compliance reads
   `unknown` when no compliance check is scored, and a low-coverage report reads "not enough data"
-  in place of "Healthy" (not yet shown by a prod scan). Fixes stay off (409) until the fix
-  checks are built and gated.
-- **No pilot tenant.** The flag is on for every brand, and no Kuinn test-brand tenant exists yet,
-  so no "on the test brand" gate can be shown.
+  in place of "Healthy" (not yet shown by a prod scan). Fixes were off (409) on 11 Dec. They are on for
+  every brand since 17 Dec (#264, engine v0.11.0).
+- **No pilot tenant.** The flag is on for every brand. The Staff test brand was the pilot list from 16 to
+  17 Dec (#262), for the Week 2 switches only. The list is blank again and the flag is on for every
+  brand, so no "only on the test brand" gate can be shown.
 - **Alerting.** Open owner item; tracked in the private SEC-01 record.
+
+## Since this record
+
+The later weeks have their own pages: `RELEASE-W2.md`, `RELEASE-W3.md` and `RELEASE-W4.md`. The releases
+below also change Week 1 parts. Times are UTC.
+
+| Merged | Live | Backend | Engine | What it changed for Week 1 |
+|---|---|---|---|---|
+| 24 Dec 04:11 | by 24 Dec 04:18 | `3c09ebae` (#287) | v0.13.0 | Every new draft gets a health score (`CREATION_GATE_MODE=score`) |
+| 24 Dec 05:22 | 24 Dec 05:28 | `a07e0ce2` (#288) | v0.13.0 | Staff tools, and the cost report command |
+| 24 Dec 07:14 | by 24 Dec 07:18 | `4a012e5c` (#289) | v0.13.0 | A sent fix can be undone |
+| 24 Dec 09:06 | 24 Dec 09:12 | `ac2709d1` (#290) | v0.13.0 | Clearer reports for listings that are gone; fixes aim at the right field |
+| 24 Dec 10:49 | by 24 Dec 10:54 | `7c5581de` (#291) | v0.14.0 | The new engine; a category's colour rule also reads the variants |
+| 24 Dec 13:09 | 24 Dec 13:13 | `0a615456` (#292) | v0.14.1 | One speed fix in how a family title is cleaned |
+| 24 Dec 15:34 | 24 Dec 15:41 | `0e483df3` (#294, with #293) | v0.15.0 | A product with variants is judged on what the seller and its variants say |
+
+Still true: drafts are scored, not rewritten (`CREATION_GATE_MODE` is not `fix`), and no Week 1 gate is
+recorded green (`TAG-HANDOVER.md`).
