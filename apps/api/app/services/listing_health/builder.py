@@ -54,6 +54,7 @@ __all__ = [
     "SKIPPED_PATHS",
     "build_draft_health_listing",
     "build_health_listing",
+    "first_value",
     "json_value",
 ]
 
@@ -195,7 +196,7 @@ def json_value(value: Any) -> Any:
     return None
 
 
-def _first_value(raw: Any) -> Any:
+def first_value(raw: Any) -> Any:
     """The first entry's `value`, or the whole entry without its tags when it holds more."""
     entries = raw if isinstance(raw, list) else [raw]
     for entry in entries:
@@ -234,7 +235,7 @@ def _attributes(raw: Any, index: Mapping[str, tuple[str, ...]]) -> dict[str, Any
         key = _key(index.get(name))
         if key is None or key in out:
             continue
-        value = _first_value(raw[name])
+        value = first_value(raw[name])
         if value is None:
             continue
         out[key] = value

@@ -15,6 +15,9 @@ name rides on its `brand`, the product's name on its `product_name`.
   too (`_variant_values`): a variant's own colour and size, or for a style the lists its available
   variants are sold in. Only an import or the size form writes them, so they are the seller's. A
   value the seller gave on the product itself is kept.
+- `style`, when the seller typed none: the one Kuinn writes from the seller's own facts
+  (`seller_facts.style_value`: the kurta type, the neckline, the leg style and fit), since every
+  draft and live listing carries it.
 - `brand_profile`: only `brand_voice`, cleaned as a generation cleans it.
 - `brand`: the name the product is listed under (`ProductFacts.identity.brand_name`), on a Kuinn
   draft only. A snapshot keeps the brand the marketplace shows.
@@ -26,12 +29,22 @@ name rides on its `brand`, the product's name on its `product_name`.
 - `varies_by`: what a style's variants differ in, read as the engine reads the family when it keeps
   those values out of the main title. The style's own colour stays in `facts` beside it.
 
+The listing's own details are then sent so that the engine can compare them (`with_seller_truth`):
+
+- a live listing shows a detail in the marketplace's words ("V-Neck"), the seller typed their own
+  ("V Neck"). One rule for every detail: what Kuinn sends for the seller's value
+  (`registry.snapshot_sent`) is the seller's value, and is sent in the seller's words. Anything else
+  on the live listing is sent as it is, so a value that was changed there is still found.
+- a detail of the seller's record that is no fact here (`NO_FACT_SENT`) is left out: the engine would
+  say "your product details do not say so" of each.
+
 They are extra evidence, never a reason to fail: a value the contract would refuse (its key, its
 size, a secret-named key) is left out, and the scan runs as it did without it."""
 
 from __future__ import annotations
 
 import json
+import unicodedata
 import uuid
 from collections.abc import Mapping
 from dataclasses import dataclass, replace
@@ -42,17 +55,28 @@ from mkos_schemas.health import (
     MAX_HEALTH_ATTRIBUTES,
     HealthListing,
 )
+from mkos_schemas.jobs import CategoryTemplate
 from pydantic import ValidationError
 
+from app.adapters.registry import snapshot_sent
 from app.core.logging import get_logger
 from app.core.resolved_facts import ProductFacts, ResolvedFact, for_rules
 from app.services.brand_voice import voice_for_prompt
-from app.services.listing_health.builder import KEY_RE, MAX_BRAND, MAX_TITLE, json_value
+from app.services.composition import CompositionError, normalized, parse_composition
+from app.services.listing_health.builder import (
+    KEY_RE,
+    MAX_BRAND,
+    MAX_TITLE,
+    first_value,
+    json_value,
+)
+from app.services.seller_facts import STYLE_KEY, style_value
 
 if TYPE_CHECKING:
     from app.repositories.uow import TenantUnitOfWork
 
 __all__ = [
+    "NO_FACT_SENT",
     "NO_TRUTH",
     "SellerTruth",
     "brand_name_of",
@@ -71,6 +95,14 @@ FACTS_BUDGET: Final = 64 * 1024
 _BLANK: Final[tuple[Any, ...]] = (None, "", [], {})
 
 
+COMPOSITION: Final = "fiber_composition"
+# the seller's record, never a fact here: a party, the packed box, the style number, and the weight (a
+# bare "180" among the facts would vouch for a "180 GSM" nobody gave)
+NO_FACT_SENT: Final = frozenset(
+    {"manufacturer", "package_dimensions", "package_weight", "product_weight", "style_number"}
+)
+
+
 @dataclass(frozen=True, slots=True)
 class SellerTruth:
     facts: Mapping[str, Any] | None = None
@@ -78,6 +110,8 @@ class SellerTruth:
     brand_name: str | None = None
     product_name: str | None = None
     varies_by: tuple[str, ...] | None = None
+    # fact -> (the marketplace's words for it, the seller's), for a live listing (`_shown`)
+    shown: Mapping[str, tuple[tuple[Any, Any], ...]] | None = None
 
 
 NO_TRUTH: Final = SellerTruth()
@@ -154,7 +188,9 @@ def varies_by_of(facts: ProductFacts | None) -> tuple[str, ...] | None:
     return axes or None
 
 
-def _facts(facts: ProductFacts | None) -> dict[str, Any] | None:
+def _facts(
+    facts: ProductFacts | None, template: CategoryTemplate | None = None
+) -> dict[str, Any] | None:
     if facts is None:
         return None
     values: dict[str, Any] = {
@@ -163,6 +199,8 @@ def _facts(facts: ProductFacts | None) -> dict[str, Any] | None:
         if value not in _BLANK and not _unconfirmed_marketplace(facts.attributes.get(key))
     }
     values |= _variant_values(facts, values)
+    if STYLE_KEY not in values and (style := style_value(facts, template)) is not None:
+        values[STYLE_KEY] = style[0]
     for key, column in (
         ("gender", facts.identity.gender),
         ("country_of_origin", facts.compliance.country_of_origin),
@@ -187,33 +225,103 @@ def _facts(facts: ProductFacts | None) -> dict[str, Any] | None:
     return out or None
 
 
-def seller_truth_of(facts: ProductFacts | None, raw_voice: Any) -> SellerTruth:
+def _folded(value: Any) -> Any:
+    if not isinstance(value, str):
+        return value
+    return " ".join(unicodedata.normalize("NFKC", value).split()).casefold()
+
+
+def _shown(
+    facts: Mapping[str, Any] | None, marketplace: str | None, template: CategoryTemplate | None
+) -> dict[str, tuple[tuple[Any, Any], ...]] | None:
+    """Per fact, each of its values as Kuinn sends it to the marketplace, beside the seller's own."""
+    if not facts or marketplace is None or template is None:
+        return None
+    out: dict[str, tuple[tuple[Any, Any], ...]] = {}
+    for key, value in facts.items():
+        said = value if isinstance(value, list) else [value]
+        pairs = tuple(
+            (_folded(first_value(entries)), one)
+            for one in said
+            if not isinstance(one, dict)
+            and (entries := snapshot_sent(marketplace, template, key, one))
+        )
+        if pairs:
+            out[key] = pairs
+    return out or None
+
+
+def _same_fibres(live: Any, said: Any) -> bool:
+    """The fibre text says the seller's own fibres, in whatever words Kuinn takes from a seller."""
+    try:
+        parts = normalized(parse_composition(live)) if isinstance(live, str) else live
+        own = normalized(parse_composition(said)) if isinstance(said, str) else said
+    except CompositionError:
+        return False
+    if not isinstance(parts, list) or not isinstance(own, list):
+        return False
+    return sorted(map(str, parts)) == sorted(map(str, own))
+
+
+def _in_sellers_words(key: str, live: Any, truth: SellerTruth) -> Any:
+    said = (truth.facts or {}).get(key)
+    if key == COMPOSITION and said is not None and _same_fibres(live, said):
+        return said
+    same = [own for sent, own in (truth.shown or {}).get(key, ()) if sent == _folded(live)]
+    return same[0] if same else live
+
+
+def _details(listing: HealthListing, truth: SellerTruth) -> dict[str, Any]:
+    """The listing's details as the engine can compare them (module docstring)."""
+    kept = {key: value for key, value in listing.attributes.items() if key not in NO_FACT_SENT}
+    if listing.source != "live_snapshot":
+        return kept
+    return {key: _in_sellers_words(key, value, truth) for key, value in kept.items()}
+
+
+def seller_truth_of(
+    facts: ProductFacts | None,
+    raw_voice: Any,
+    *,
+    marketplace: str | None = None,
+    template: CategoryTemplate | None = None,
+) -> SellerTruth:
     """Pure: the product's resolved facts, the stored brand voice, the brand name and the product's
     name as the engine reads them."""
     voice = voice_for_prompt(raw_voice)
     if voice and find_seam_secret_key(voice):
         log.warning("health_scan.brand_voice_left_out")
         voice = None
+    said = _facts(facts, template)
     return SellerTruth(
-        _facts(facts),
+        said,
         {"brand_voice": voice} if voice else None,
         brand_name_of(facts),
         product_name_of(facts),
         varies_by_of(facts),
+        _shown(said, marketplace, template),
     )
 
 
 async def load_seller_truth(
-    uow: TenantUnitOfWork, product_id: uuid.UUID | None, *, facts: ProductFacts | None = None
+    uow: TenantUnitOfWork,
+    product_id: uuid.UUID | None,
+    *,
+    facts: ProductFacts | None = None,
+    marketplace: str | None = None,
+    template: CategoryTemplate | None = None,
 ) -> SellerTruth:
     """The truth for one Kuinn product; `NO_TRUTH` for an imported listing with no product.
-    `facts`: the product's, when the caller holds newer ones than the stored."""
+    `facts`: the product's, when the caller holds newer ones than the stored. `marketplace` and
+    `template` (the category's current one): what the details are sent as."""
     if product_id is None:
         return NO_TRUTH
     brand = await uow.brand_profile.for_prompt()
     if facts is None:
         facts = await uow.product_facts.resolve(product_id)
-    truth = seller_truth_of(facts, brand.get("brand_voice"))
+    truth = seller_truth_of(
+        facts, brand.get("brand_voice"), marketplace=marketplace, template=template
+    )
     if truth.product_name is None:
         return truth
     brought_in = await uow.listings.brought_in_titles(product_id)
@@ -235,6 +343,9 @@ def with_seller_truth(listing: HealthListing, truth: SellerTruth) -> HealthListi
         return HealthListing.model_validate(
             {
                 **listing.model_dump(),
+                "attributes": (
+                    listing.attributes if truth.facts is None else _details(listing, truth)
+                ),
                 "facts": None if truth.facts is None else dict(truth.facts),
                 "brand_profile": None if truth.brand_profile is None else dict(truth.brand_profile),
                 "brand": brand or listing.brand,

@@ -442,8 +442,9 @@ async def test_a_live_snapshot_sends_its_products_facts(
     product = uuid.uuid4()
     asked: list[Any] = []
 
-    async def truth(uow: Any, product_id: Any) -> SellerTruth:
+    async def truth(uow: Any, product_id: Any, *, marketplace: Any, template: Any) -> SellerTruth:
         asked.append(product_id)
+        assert marketplace == "amazon"  # whose words its details are in
         return SellerTruth({"color": "Navy"} if product_id else None, None)
 
     class Listings:
