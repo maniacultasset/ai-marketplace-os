@@ -106,14 +106,25 @@ def _saved_value(product: Any, key: str) -> Any:
 
 
 async def _answered_task(
-    uow: TenantUnitOfWork, owner: uuid.UUID, target: str, key: str, group: Sequence[Any]
+    uow: TenantUnitOfWork,
+    listing_id: uuid.UUID,
+    owner: uuid.UUID,
+    target: str,
+    key: str,
+    group: Sequence[Any],
 ) -> uuid.UUID | None:
-    """The question behind these rows when the seller already answered it and the value is still on
-    the product: the listing text was written before the answer, so what is left is to generate it
-    again, not to ask again. None (ask) when the value was taken off the product, or when it is
-    the very value a check refuses."""
-    task = await uow.human_tasks.answered_fact(owner, target)
-    if task is None:
+    """The question behind these rows when the seller already answered it, the value is still on
+    the product and this listing was not written again since: its text is older than the answer,
+    so what is left is to generate it again, not to ask again. None (ask) when a generation or
+    regeneration of this listing is newer than the answer (it had the answer, so another would
+    not help), when the value was taken off the product, or when it is the very value a check
+    refuses."""
+    answered = await uow.human_tasks.answered_fact(owner, target)
+    if answered is None:
+        return None
+    task, answered_at = answered
+    written = await uow.listing_versions.ai_written(listing_id)
+    if any(at > answered_at for _version, _origin, at in written):
         return None
     value = _saved_value(await uow.products.get_by_id(owner), key)
     if value in (None, "", [], {}):
@@ -141,8 +152,9 @@ async def open_questions(
     question.
 
     `keep_answered` (an edit, a validate): a question the seller already answered stands behind
-    its rows as it is, and its id is returned, instead of being asked again (`_answered_task`). A
-    generation never passes it: it read the answer, so a check that still fails asks again.
+    its rows as it is, and its id is returned, instead of being asked again, until a generation
+    has used the answer (`_answered_task`). A generation never passes it: it read the answer, so
+    a check that still fails asks again.
 
     SI13 T9 (CP-D11): a row on a child item (`listing_item_id`) about a variation axis
     (`facts.attributes.size|color`) asks the child product, the owner of that value; every
@@ -178,7 +190,9 @@ async def open_questions(
             if definition is None or definition.key != key:
                 continue  # no dictionary target: the row stays an open issue (P:§2.6)
             if keep_answered:
-                answered = await _answered_task(uow, owner, fact_target(definition), key, group)
+                answered = await _answered_task(
+                    uow, listing.id, owner, fact_target(definition), key, group
+                )
                 if answered is not None:
                     await uow.listing_issues.link_ids([r.id for r in group], answered)
                     opened.append(answered)

@@ -21,7 +21,8 @@
    `rejected` after a person's rejection (`_move_edited`);
 7. SI4 A13: the questions (`ask_after_check`): tasks whose issues all closed are cancelled, and
    an open error row only the seller can fix opens or reuses one task (a question the seller
-   already answered is not asked again while its value is on the product); then the
+   already answered is not asked again while its value is on the product and no generation of
+   this listing is newer than the answer); then the
    `human_task_opened` move to `blocked/human_task_open`. An edit is never auto-fixed (D6).
 
 V2 keyword apply (v2-6; V2-W2-0047-DESIGN 9 Q6 default): with `refuse_paths`, a blocking item

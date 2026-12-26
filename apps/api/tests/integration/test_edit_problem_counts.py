@@ -26,6 +26,7 @@ from .test_edit_stays_blocked import (
     _current,
     _edit,
     _open_questions,
+    _stored,
     _tshirt_without_barcode,
 )
 from .test_issue_tasks import (
@@ -397,4 +398,54 @@ async def test_an_answer_a_rewrite_did_not_help_is_asked_again_once(
     assert _statuses(gen_world, made) == ["applied", "open"]
     await _edited(api, gen_world, made)
     await _recheck(api, gen_world, made)
+    assert _statuses(gen_world, made) == ["applied", "open"]
+
+
+async def _next_step(api: httpx.AsyncClient, world: GenWorld, made: Made) -> dict[str, Any]:
+    body = await _get(api, world, f"/listings/{made.listing_id}/resolution")
+    return dict(body["next_step"])
+
+
+async def test_an_edit_keeps_asking_after_a_rewrite_that_did_not_help(
+    api: httpx.AsyncClient, gen_world: GenWorld, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The edit turns "missing" into "not an allowed value", so the check closes one row and opens
+    another. The rewrite already used the first answer: "generate again" would fail once more."""
+    base = await _baseline(api, gen_world)
+    made = await _answered(api, gen_world, monkeypatch, FILLABLE)
+    await regenerate(gen_world, made)
+    assert _statuses(gen_world, made) == ["applied", "open"]
+    refused = {**_stored(gen_world, _current(gen_world, made))["attributes"], FILLABLE: "Roundish"}
+    await _edited(api, gen_world, made, attributes=refused)
+    assert _open_questions(gen_world, made) == [f"facts.attributes.{FILLABLE}"]
+    after = await _screens(api, gen_world, made, base)
+    # our rules and the marketplace check both refuse the value: two rows, one question
+    assert {code for _source, _field, code in after.issues} == {"VALUE_NOT_ALLOWED"}
+    assert (after.count, after.home, after.step) == (2, (0, 1, 1), "answer")
+
+    # a second answer no rewrite has read yet: now "generate again" is right, and edits keep it
+    await _answer(api, gen_world, made, {"value": ANSWERS[FILLABLE]})
+    await _edited(api, gen_world, made)
+    assert _open_questions(gen_world, made) == []
+    assert (await _next_step(api, gen_world, made))["kind"] == "regenerate"
+
+
+async def test_an_edit_that_removes_a_value_a_rewrite_used_asks_for_it(
+    api: httpx.AsyncClient, gen_world: GenWorld, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    base = await _baseline(api, gen_world)
+    made = await _answered(api, gen_world, monkeypatch, FILLABLE)
+    Pipeline(monkeypatch).overrides[FILLABLE] = ANSWERS[FILLABLE]
+    await regenerate(gen_world, made)
+    used = _stored(gen_world, _current(gen_world, made))["attributes"]
+    assert used[FILLABLE] == ANSWERS[FILLABLE]
+    assert (await _screens(api, gen_world, made, base)).count == 0
+    assert _statuses(gen_world, made) == ["applied"]
+
+    without = {key: value for key, value in used.items() if key != FILLABLE}
+    await _edited(api, gen_world, made, attributes=without)
+    step = await _next_step(api, gen_world, made)
+    assert "Generate the listing again" not in step.get("text", "")
+    after = await _screens(api, gen_world, made, base)
+    assert (after.count, after.home, after.step) == (1, (0, 1, 1), "answer")
     assert _statuses(gen_world, made) == ["applied", "open"]
