@@ -69,6 +69,22 @@ def test_every_read_of_a_persons_work_leaves_the_missing_format_out() -> None:
         assert "NOT (listing_issues.error_code" in _sql(clause)
 
 
+def test_a_waiting_listings_own_check_rows_count_on_every_version() -> None:
+    """An open row keeps the version it was first opened on, so after an edit the missing format
+    and a problem beside it still count; the row of a listing with a format does not. That the
+    screens agree on a database: `test_an_edited_or_rewritten_waiting_draft_reads_as_before`."""
+    from app.repositories.listing_issues import counted_version, still_open
+
+    waits = _sql(still_open())
+    assert "listing_issues.source IN ('rules_engine', 'vision_model', 'schema')" in waits
+    assert "error_code = 'CATEGORY_NOT_MAPPED'" in waits
+    assert ".tenant_id = listing_issues.tenant_id" in waits
+    assert ".listing_id = listing_issues.listing_id" in waits
+    for clause in (home.open_errors(), home.waiting_only()):
+        assert "_1.source = 'schema'" in _sql(clause)
+    assert _sql(counted_version()).startswith("CASE WHEN")
+
+
 def test_a_placeholder_type_is_no_type_of_any_marketplace() -> None:
     class Session:
         asked = 0

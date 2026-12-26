@@ -7,7 +7,8 @@ tenant's size: grouped counts, or a short page with its product joined in (no N+
 
 The open-error predicates are the display state's (`app.services.listing_display`): an open
 `error` row of a listing counts when it has no version (a listing-level answer) or sits on the
-listing's current version; an older version's row is history. A missing marketplace format is no
+listing's current version; an older version's row is history (`listing_issues.still_open` names
+the one exception, a listing that waits for a format). A missing marketplace format is no
 blocking issue here (`listing_issues.format_missing`): a listing held back by nothing else
 (`waiting_only`) is a draft. An open-error row "waits on a question"
 when its `human_task_id` names an open task (`listing_issues.blocking_task_ids`).
@@ -52,8 +53,10 @@ from app.repositories.base import TenantScopedRepository
 from app.repositories.human_tasks import task_in_inbox
 from app.repositories.listing_issues import (
     INERT_ISSUE_SOURCES,
+    counted_version,
     format_missing,
     issue_in_inbox,
+    still_open,
     waits_on_open_question,
 )
 
@@ -191,6 +194,7 @@ def _open_error_row(*extra: ColumnElement[bool]) -> ColumnElement[bool]:
             or_(
                 ListingIssue.listing_version_id.is_(None),
                 ListingIssue.listing_version_id == Listing.current_version_id,
+                still_open(),
             ),
             *extra,
         )
@@ -477,7 +481,7 @@ class HomeIssueReads(TenantScopedRepository[ListingIssue]):
             .with_only_columns(
                 ListingIssue.id,
                 ListingIssue.listing_id,
-                ListingIssue.listing_version_id,
+                counted_version(),
                 ListingIssue.error_code,
                 ListingIssue.plain_message,
                 ListingIssue.message,

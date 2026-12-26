@@ -34,6 +34,7 @@ from mkos_schemas.enums import ErrorSource
 from sqlalchemy import (
     ColumnElement,
     and_,
+    case,
     exists,
     func,
     literal,
@@ -47,6 +48,7 @@ from sqlalchemy import (
 )
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.exc import DBAPIError, IntegrityError
+from sqlalchemy.orm import aliased
 
 from app.db.guard import TENANT_INFO_KEY, CrossTenantQueryError
 from app.db.integrity import map_db_error, to_conflict
@@ -76,6 +78,8 @@ OPEN: Final = "open"
 # them; Home's tiles, the needs-you count and the display state never count them, so a health
 # mirror row (and, v2-4 D8, a monitor row) changes nothing a V1 seller already sees.
 INERT_ISSUE_SOURCES: Final = frozenset({"health", "monitor"})
+# Kuinn's own checks: each covers the current version whole and closes what it no longer finds
+OWN_CHECKS: Final = ("rules_engine", "vision_model", "schema")
 # SI11 (CP-D4): the dry run's rows (`services.issues.PREVIEW_SUFFIX`); `|` is not a LIKE wildcard
 PREVIEW_KEY_LIKE: Final = "%|preview"
 
@@ -130,6 +134,34 @@ def format_missing() -> ColumnElement[bool]:
         ListingIssue.severity == "error",
         ListingIssue.source.not_in(INERT_ISSUE_SOURCES),
     )
+
+
+def still_open() -> ColumnElement[bool]:
+    """The row is one of Kuinn's own checks on a listing that waits for a marketplace format: it
+    counts whatever version it names. An open row keeps the version it was first opened on
+    (`listing_issues_guard`), so after an edit or a rewrite the missing format, and a real problem
+    beside it, would both read as history: the draft would stop waiting, or would read as
+    waiting for nothing but the format. Other listings read their current version's rows only."""
+    other = aliased(ListingIssue)
+    waits = (
+        select(literal(1))
+        .where(
+            other.tenant_id == ListingIssue.tenant_id,
+            other.listing_id == ListingIssue.listing_id,
+            other.status == OPEN,
+            other.severity == "error",
+            other.source == ErrorSource.SCHEMA.value,
+            other.error_code == ErrorCode.CATEGORY_NOT_MAPPED.value,
+        )
+        .correlate(ListingIssue)
+        .exists()
+    )
+    return and_(ListingIssue.source.in_(OWN_CHECKS), waits)
+
+
+def counted_version() -> ColumnElement[Any]:
+    """The version a row counts for: its own, or NULL (every one) when it is `still_open`."""
+    return case((not_(still_open()), ListingIssue.listing_version_id))
 
 
 def issue_in_inbox() -> ColumnElement[bool]:
@@ -286,8 +318,9 @@ class ListingIssueRepository(TenantScopedRepository[ListingIssue]):
     ) -> dict[uuid.UUID, int]:
         """The open blocking (`error`) rows per listing, of the given `(listing_id,
         current_version_id)` pairs: one grouped query for a whole page (the display state). A
-        row of an older version is history and is not counted; a row with no version (a
-        listing-level answer) is. A missing marketplace format is not (`format_missing`)."""
+        row of an older version is history and is not counted, unless it is `still_open`; a row
+        with no version (a listing-level answer) is. A missing marketplace format is not
+        (`format_missing`)."""
         if not versions:
             return {}
         current = dict(versions)
@@ -301,9 +334,10 @@ class ListingIssueRepository(TenantScopedRepository[ListingIssue]):
                 not_(format_missing()),
             )
             .with_only_columns(
-                ListingIssue.listing_id, ListingIssue.listing_version_id, func.count()
+                ListingIssue.listing_id, counted_version().label("counted"), func.count()
             )
-            .group_by(ListingIssue.listing_id, ListingIssue.listing_version_id)
+            # by output name: the CASE (and its parameters) is not repeated
+            .group_by(ListingIssue.listing_id, literal_column("counted"))
         )
         counts: dict[uuid.UUID, int] = {}
         for listing_id, version_id, n in (await self.db.execute(stmt)).all():
@@ -327,7 +361,7 @@ class ListingIssueRepository(TenantScopedRepository[ListingIssue]):
                 ListingIssue.status == OPEN,
                 format_missing(),
             )
-            .with_only_columns(ListingIssue.listing_id, ListingIssue.listing_version_id)
+            .with_only_columns(ListingIssue.listing_id, counted_version())
         )
         return {
             listing_id
