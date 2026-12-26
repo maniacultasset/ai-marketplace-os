@@ -6,12 +6,13 @@ and the guard stamp), with every joined or correlated tenant table tied to the r
 tenant's size: grouped counts, or a short page with its product joined in (no N+1).
 
 The open-error predicates are the display state's (`app.services.listing_display`): an open
-`error` row of a listing counts when it has no version (a listing-level answer) or sits on the
-listing's current version; an older version's row is history. Such a row "waits on a question"
-when its `human_task_id` names an open task (`listing_issues.blocking_task_ids`).
-
-A row of our own checks is never history while it is open: it keeps the version it was first
-opened on and counts until a check closes it (`listing_issues.on_any_version`).
+`error` row of a listing counts when it has no version (a listing-level answer), sits on the
+listing's current version, or comes from one of our own checks: such a row keeps the version it was
+first opened on and counts until a check closes it (`listing_issues.on_any_version`). A
+marketplace's row of an older version is history. A missing marketplace format is no blocking issue
+here (`listing_issues.format_missing`): a listing held back by nothing else (`waiting_only`) is a
+draft. An open-error row "waits on a question" when its `human_task_id` names an open task
+(`listing_issues.blocking_task_ids`).
 
 Maker-checker (`own_work`) walks each reviewable listing's contributor chain in one recursive
 CTE, the same walk as `app.services.maker_checker.contributor_chain` and `lv_guard`: from the
@@ -54,6 +55,7 @@ from app.repositories.base import TenantScopedRepository
 from app.repositories.human_tasks import task_in_inbox
 from app.repositories.listing_issues import (
     INERT_ISSUE_SOURCES,
+    format_missing,
     issue_in_inbox,
     waits_on_open_question,
 )
@@ -62,6 +64,9 @@ LIVE_STATES: Final = ("live", "partially_live")
 NEEDS_YOU_STATUSES: Final = ("validated", "needs_review", "blocked")
 STOPPED_STATUSES: Final = ("blocked", "failed")
 REVIEWABLE: Final = ("validated", "needs_review")
+# `blocked` by a check, not by a person or the marketplace: a listing blocked only for its missing
+# format before that read as waiting carries one of these
+CHECK_REASONS: Final = ("validation_errors", "corrections_exhausted")
 FEED_KINDS: Final = (
     "listing_generate",
     "listing_publish",
@@ -82,6 +87,8 @@ class BucketGroup:
     has_error: bool
     question_only: bool
     n: int
+    waiting: bool = False
+    """`waiting_only`: a draft held back by nothing but the missing marketplace format."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -175,8 +182,7 @@ def _waits_on_question() -> ColumnElement[bool]:
     )
 
 
-def open_errors(*extra: ColumnElement[bool]) -> ColumnElement[bool]:
-    """An open blocking row on the listing's current version (or with no version) exists."""
+def _open_error_row(*extra: ColumnElement[bool]) -> ColumnElement[bool]:
     return (
         select(literal(1))
         .where(
@@ -195,6 +201,29 @@ def open_errors(*extra: ColumnElement[bool]) -> ColumnElement[bool]:
     )
 
 
+def open_errors(*extra: ColumnElement[bool]) -> ColumnElement[bool]:
+    """An open blocking row on the listing's current version (or with no version) exists, a
+    missing marketplace format left out."""
+    return _open_error_row(not_(format_missing()), *extra)
+
+
+def waiting_only() -> ColumnElement[bool]:
+    """The listing waits for the marketplace format and for nothing else: reviewable, or blocked
+    by a check alone, with that open row and no other blocking one
+    (`app.services.listing_display.waits`, the same rule)."""
+    return and_(
+        or_(
+            Listing.status.in_(REVIEWABLE),
+            and_(
+                Listing.status == "blocked",
+                func.coalesce(Listing.status_reason, "").in_(CHECK_REASONS),
+            ),
+        ),
+        _open_error_row(format_missing()),
+        not_(open_errors()),
+    )
+
+
 def question_only() -> ColumnElement[bool]:
     """Every open blocking row of the listing waits on an open question (and there is one)."""
     return and_(open_errors(_waits_on_question()), not_(open_errors(not_(_waits_on_question()))))
@@ -207,18 +236,19 @@ def problem() -> ColumnElement[bool]:
         or_(
             Listing.marketplace_state == "rejected",
             and_(Listing.status.in_(NEEDS_YOU_STATUSES), open_errors()),
-            Listing.status.in_(STOPPED_STATUSES),
+            and_(Listing.status.in_(STOPPED_STATUSES), not_(waiting_only())),
         ),
     )
 
 
 def ready_to_approve() -> builtins.list[ColumnElement[bool]]:
-    """The `ready_to_approve` bucket in SQL: reviewable, no open blocking issue, neither live,
-    partly live nor rejected."""
+    """The `ready_to_approve` bucket in SQL: reviewable, no open blocking issue, not waiting for
+    a marketplace format, neither live, partly live nor rejected."""
     return [
         Listing.marketplace_state.not_in((*LIVE_STATES, "rejected")),
         Listing.status.in_(REVIEWABLE),
         not_(open_errors()),
+        not_(waiting_only()),
     ]
 
 
@@ -250,6 +280,7 @@ def listing_bucket_sql() -> ColumnElement[str]:
         (state == "partially_live", _word("partly_live")),
         (state == "rejected", _word("problem")),
         (and_(status.in_(NEEDS_YOU_STATUSES), open_errors()), _word("problem")),
+        (waiting_only(), _word("draft")),
         (status.in_(("generating", "publishing")), _word("in_progress")),
         (status.in_(REVIEWABLE), _word("ready_to_approve")),
         (status == "approved", _word("ready_to_publish")),
@@ -287,6 +318,7 @@ class HomeListingReads(TenantScopedRepository[Listing]):
         """Every listing that is not archived, grouped by what its bucket depends on."""
         has_error = open_errors().label("has_error")
         only = question_only().label("question_only")
+        waiting = waiting_only().label("waiting")
         stmt = (
             self._select()
             .where(Listing.archived_at.is_(None))
@@ -297,6 +329,7 @@ class HomeListingReads(TenantScopedRepository[Listing]):
                 has_error,
                 only,
                 func.count(),
+                waiting,
             )
             # by output name: the EXISTS expressions (and their parameters) are not repeated
             .group_by(
@@ -305,11 +338,12 @@ class HomeListingReads(TenantScopedRepository[Listing]):
                 Listing.marketplace_state,
                 literal_column("has_error"),
                 literal_column("question_only"),
+                literal_column("waiting"),
             )
         )
         return [
-            BucketGroup(str(m), str(s), str(ms), bool(e), bool(q), int(n))
-            for m, s, ms, e, q, n in (await self.db.execute(stmt)).all()
+            BucketGroup(str(m), str(s), str(ms), bool(e), bool(q), int(n), bool(w))
+            for m, s, ms, e, q, n, w in (await self.db.execute(stmt)).all()
         ]
 
     async def live_products(self) -> int:
@@ -427,10 +461,10 @@ class HomeIssueReads(TenantScopedRepository[ListingIssue]):
     async def newest_open_errors(
         self, versions: Sequence[tuple[uuid.UUID, uuid.UUID | None]]
     ) -> dict[uuid.UUID, IssueRow]:
-        """Per listing of `(listing_id, current_version_id)`: its newest open blocking row on
-        the current version (or with no version) that waits on no open question (the Inbox
+        """Per listing of `(listing_id, current_version_id)`: its newest open blocking row that
+        counts now (`listing_issues.on_current_version`) and waits on no open question (the Inbox
         shows a row that does only as its question), else its newest one; and how many such
-        rows it has."""
+        rows it has. A missing marketplace format is none of them (`format_missing`)."""
         if not versions:
             return {}
         current = dict(versions)
@@ -442,11 +476,11 @@ class HomeIssueReads(TenantScopedRepository[ListingIssue]):
                 ListingIssue.status == "open",
                 ListingIssue.source.not_in(INERT_ISSUE_SOURCES),
                 ListingIssue.severity == "error",
+                not_(format_missing()),
             )
             .with_only_columns(
                 ListingIssue.id,
                 ListingIssue.listing_id,
-                ListingIssue.listing_version_id,
                 ListingIssue.error_code,
                 ListingIssue.plain_message,
                 ListingIssue.message,
@@ -457,9 +491,7 @@ class HomeIssueReads(TenantScopedRepository[ListingIssue]):
         )
         out: dict[uuid.UUID, IssueRow] = {}
         counts: dict[uuid.UUID, int] = {}
-        for issue_id, listing_id, _version, code, plain, message in (
-            await self.db.execute(stmt)
-        ).all():
+        for issue_id, listing_id, code, plain, message in (await self.db.execute(stmt)).all():
             counts[listing_id] = counts.get(listing_id, 0) + 1
             out.setdefault(listing_id, IssueRow(issue_id, listing_id, code, plain, message, 0))
         return {

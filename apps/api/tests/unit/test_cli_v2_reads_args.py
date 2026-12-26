@@ -17,12 +17,13 @@ from app.repositories.fix_check_stats import FixCheckStats
 from app.repositories.v2_reads import V2Reads, problems
 
 NOW = datetime(2026, 12, 24, 12, 0, tzinfo=UTC)
-SIX = ("KURTA", "LAMP", "PANTS", "SHIRT", "SHORTS", "SKIRT")
-CLEAN = V2Reads(SIX, 0, FixCheckStats(4, 0, 2), 3, (("health-0.13.0", 7),))
+# six real types and the placeholder of the general family (`other_clothing`)
+SEVEN = ("KURTA", "LAMP", "NOT_CONFIRMED", "PANTS", "SHIRT", "SHORTS", "SKIRT")
+CLEAN = V2Reads(SEVEN, 0, FixCheckStats(4, 0, 2), 3, (("health-0.13.0", 7),))
 
 
-def test_the_registry_names_the_six_types() -> None:
-    assert tuple(sorted(registry().product_types.amazon)) == SIX
+def test_the_registry_names_the_seven_types() -> None:
+    assert tuple(sorted(registry().product_types.amazon)) == SEVEN
 
 
 @pytest.mark.parametrize(
@@ -35,7 +36,7 @@ def test_the_registry_names_the_six_types() -> None:
         # no keyword set yet, or one of another engine: a number to read, not a problem
         (replace(CLEAN, keyword_sets=()), []),
         (replace(CLEAN, keyword_sets=(("health-0.11.0", 1),)), []),
-        (replace(CLEAN, product_types=(*SIX, "HAT", "SARI")), ["HAT, SARI"]),
+        (replace(CLEAN, product_types=(*SEVEN, "HAT", "SARI")), ["HAT, SARI"]),
         (replace(CLEAN, fee_tables=1), ["fee table"]),
         (replace(CLEAN, fixes=FixCheckStats(4, 1, 0)), ["without a passed check round"]),
         (
@@ -45,7 +46,7 @@ def test_the_registry_names_the_six_types() -> None:
     ],
 )
 def test_problems(found: V2Reads, said: list[str]) -> None:
-    got = problems(found, SIX)
+    got = problems(found, SEVEN)
     assert len(got) == len(said)
     assert all(part in line for part, line in zip(said, got, strict=True))
 
@@ -81,7 +82,7 @@ async def test_a_clean_read_prints_the_counts_and_exits_0(
     assert await cli.run_v2_reads(60, now=NOW) == cli.EXIT_OK
     out = capsys.readouterr()
     assert out.out == (
-        "amazon product types\tKURTA, LAMP, PANTS, SHIRT, SHORTS, SKIRT\n"
+        "amazon product types\tKURTA, LAMP, NOT_CONFIRMED, PANTS, SHIRT, SHORTS, SKIRT\n"
         "fee tables\t0\n"
         "approved\t4\n"
         "approved without a passed check round\t0\n"

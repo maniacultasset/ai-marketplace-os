@@ -119,10 +119,14 @@ def test_seeded_colour_questions_share_a_group_only_when_one_answer_fits_all() -
     by_key: dict[str, list[str]] = {}
     for name, spec in specs.items():
         by_key.setdefault(m.task_key("missing_fact", COLOUR, spec), []).append(name)
-    apparel = [n for n in specs if not n.endswith(":home_decor_lamps")]
+    # `other_clothing` names no colour list of its own, so it offers the whole vocabulary: a wider
+    # list than any apparel template's, and its own group
+    general = {"amazon:other_clothing", "flipkart:other_clothing"}
+    apparel = [n for n in specs if not n.endswith(":home_decor_lamps") and n not in general]
     lamps = {"amazon:home_decor_lamps", "flipkart:home_decor_lamps"}
     (group,) = [names for names in by_key.values() if set(apparel) <= set(names)]
     assert lamps.isdisjoint(group)  # a narrower colour list: its own group
+    assert general in [set(names) for names in by_key.values()]
     for names in by_key.values():
         for one in names:
             for other in names:

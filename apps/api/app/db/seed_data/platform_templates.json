@@ -2590,6 +2590,233 @@
     }
   },
   {
+    "version": 1,
+    "product_type": "NOT_CONFIRMED",
+    "template": {
+      "marketplace": "amazon",
+      "category": "other_clothing",
+      "external_category_id": null,
+      "required_attributes": [],
+      "optional_attributes": [
+        "closure",
+        "color",
+        "country_of_origin",
+        "fabric_type",
+        "fiber_composition",
+        "fit",
+        "garment_length",
+        "hood",
+        "insulation",
+        "manufacturer",
+        "neckline",
+        "number_of_pieces",
+        "pattern",
+        "rise",
+        "size",
+        "sleeve_length",
+        "waist_style",
+        "wash_care"
+      ],
+      "conditional_attributes": [],
+      "unsupported_attributes": [],
+      "recommended_attributes": [],
+      "specs": {
+        "closure": {
+          "requirement": "optional",
+          "marketplace_field": null,
+          "value_type": "text",
+          "allowed_values": null,
+          "value_map": {},
+          "max_length": null,
+          "unit": null,
+          "when": []
+        },
+        "color": {
+          "requirement": "optional",
+          "marketplace_field": null,
+          "value_type": "text",
+          "allowed_values": null,
+          "value_map": {},
+          "max_length": null,
+          "unit": null,
+          "when": []
+        },
+        "country_of_origin": {
+          "requirement": "optional",
+          "marketplace_field": null,
+          "value_type": "text",
+          "allowed_values": null,
+          "value_map": {},
+          "max_length": null,
+          "unit": null,
+          "when": []
+        },
+        "fabric_type": {
+          "requirement": "optional",
+          "marketplace_field": null,
+          "value_type": "text",
+          "allowed_values": null,
+          "value_map": {},
+          "max_length": null,
+          "unit": null,
+          "when": []
+        },
+        "fiber_composition": {
+          "requirement": "optional",
+          "marketplace_field": null,
+          "value_type": "text",
+          "allowed_values": null,
+          "value_map": {},
+          "max_length": null,
+          "unit": null,
+          "when": []
+        },
+        "fit": {
+          "requirement": "optional",
+          "marketplace_field": null,
+          "value_type": "text",
+          "allowed_values": null,
+          "value_map": {},
+          "max_length": null,
+          "unit": null,
+          "when": []
+        },
+        "garment_length": {
+          "requirement": "optional",
+          "marketplace_field": null,
+          "value_type": "text",
+          "allowed_values": null,
+          "value_map": {},
+          "max_length": null,
+          "unit": null,
+          "when": []
+        },
+        "hood": {
+          "requirement": "optional",
+          "marketplace_field": null,
+          "value_type": "text",
+          "allowed_values": null,
+          "value_map": {},
+          "max_length": null,
+          "unit": null,
+          "when": []
+        },
+        "insulation": {
+          "requirement": "optional",
+          "marketplace_field": null,
+          "value_type": "text",
+          "allowed_values": null,
+          "value_map": {},
+          "max_length": null,
+          "unit": null,
+          "when": []
+        },
+        "manufacturer": {
+          "requirement": "optional",
+          "marketplace_field": null,
+          "value_type": "text",
+          "allowed_values": null,
+          "value_map": {},
+          "max_length": null,
+          "unit": null,
+          "when": []
+        },
+        "neckline": {
+          "requirement": "optional",
+          "marketplace_field": null,
+          "value_type": "text",
+          "allowed_values": null,
+          "value_map": {},
+          "max_length": null,
+          "unit": null,
+          "when": []
+        },
+        "number_of_pieces": {
+          "requirement": "optional",
+          "marketplace_field": null,
+          "value_type": "number",
+          "allowed_values": null,
+          "value_map": {},
+          "max_length": null,
+          "unit": null,
+          "when": []
+        },
+        "pattern": {
+          "requirement": "optional",
+          "marketplace_field": null,
+          "value_type": "text",
+          "allowed_values": null,
+          "value_map": {},
+          "max_length": null,
+          "unit": null,
+          "when": []
+        },
+        "rise": {
+          "requirement": "optional",
+          "marketplace_field": null,
+          "value_type": "text",
+          "allowed_values": null,
+          "value_map": {},
+          "max_length": null,
+          "unit": null,
+          "when": []
+        },
+        "size": {
+          "requirement": "optional",
+          "marketplace_field": null,
+          "value_type": "text",
+          "allowed_values": null,
+          "value_map": {},
+          "max_length": null,
+          "unit": null,
+          "when": []
+        },
+        "sleeve_length": {
+          "requirement": "optional",
+          "marketplace_field": null,
+          "value_type": "text",
+          "allowed_values": null,
+          "value_map": {},
+          "max_length": null,
+          "unit": null,
+          "when": []
+        },
+        "waist_style": {
+          "requirement": "optional",
+          "marketplace_field": null,
+          "value_type": "text",
+          "allowed_values": null,
+          "value_map": {},
+          "max_length": null,
+          "unit": null,
+          "when": []
+        },
+        "wash_care": {
+          "requirement": "optional",
+          "marketplace_field": null,
+          "value_type": "text",
+          "allowed_values": null,
+          "value_map": {},
+          "max_length": null,
+          "unit": null,
+          "when": []
+        }
+      },
+      "variation_themes": [
+        [
+          "size"
+        ],
+        [
+          "color"
+        ],
+        [
+          "size",
+          "color"
+        ]
+      ]
+    }
+  },
+  {
     "version": 4,
     "product_type": "kurta",
     "template": {
@@ -5084,6 +5311,233 @@
         "stretch": {
           "requirement": "optional",
           "marketplace_field": "Stretchable",
+          "value_type": "text",
+          "allowed_values": null,
+          "value_map": {},
+          "max_length": null,
+          "unit": null,
+          "when": []
+        }
+      },
+      "variation_themes": [
+        [
+          "size"
+        ],
+        [
+          "color"
+        ],
+        [
+          "size",
+          "color"
+        ]
+      ]
+    }
+  },
+  {
+    "version": 1,
+    "product_type": "not_confirmed",
+    "template": {
+      "marketplace": "flipkart",
+      "category": "other_clothing",
+      "external_category_id": null,
+      "required_attributes": [],
+      "optional_attributes": [
+        "closure",
+        "color",
+        "country_of_origin",
+        "fabric_type",
+        "fiber_composition",
+        "fit",
+        "garment_length",
+        "hood",
+        "insulation",
+        "manufacturer",
+        "neckline",
+        "number_of_pieces",
+        "pattern",
+        "rise",
+        "size",
+        "sleeve_length",
+        "waist_style",
+        "wash_care"
+      ],
+      "conditional_attributes": [],
+      "unsupported_attributes": [],
+      "recommended_attributes": [],
+      "specs": {
+        "closure": {
+          "requirement": "optional",
+          "marketplace_field": null,
+          "value_type": "text",
+          "allowed_values": null,
+          "value_map": {},
+          "max_length": null,
+          "unit": null,
+          "when": []
+        },
+        "color": {
+          "requirement": "optional",
+          "marketplace_field": null,
+          "value_type": "text",
+          "allowed_values": null,
+          "value_map": {},
+          "max_length": null,
+          "unit": null,
+          "when": []
+        },
+        "country_of_origin": {
+          "requirement": "optional",
+          "marketplace_field": null,
+          "value_type": "text",
+          "allowed_values": null,
+          "value_map": {},
+          "max_length": null,
+          "unit": null,
+          "when": []
+        },
+        "fabric_type": {
+          "requirement": "optional",
+          "marketplace_field": null,
+          "value_type": "text",
+          "allowed_values": null,
+          "value_map": {},
+          "max_length": null,
+          "unit": null,
+          "when": []
+        },
+        "fiber_composition": {
+          "requirement": "optional",
+          "marketplace_field": null,
+          "value_type": "text",
+          "allowed_values": null,
+          "value_map": {},
+          "max_length": null,
+          "unit": null,
+          "when": []
+        },
+        "fit": {
+          "requirement": "optional",
+          "marketplace_field": null,
+          "value_type": "text",
+          "allowed_values": null,
+          "value_map": {},
+          "max_length": null,
+          "unit": null,
+          "when": []
+        },
+        "garment_length": {
+          "requirement": "optional",
+          "marketplace_field": null,
+          "value_type": "text",
+          "allowed_values": null,
+          "value_map": {},
+          "max_length": null,
+          "unit": null,
+          "when": []
+        },
+        "hood": {
+          "requirement": "optional",
+          "marketplace_field": null,
+          "value_type": "text",
+          "allowed_values": null,
+          "value_map": {},
+          "max_length": null,
+          "unit": null,
+          "when": []
+        },
+        "insulation": {
+          "requirement": "optional",
+          "marketplace_field": null,
+          "value_type": "text",
+          "allowed_values": null,
+          "value_map": {},
+          "max_length": null,
+          "unit": null,
+          "when": []
+        },
+        "manufacturer": {
+          "requirement": "optional",
+          "marketplace_field": null,
+          "value_type": "text",
+          "allowed_values": null,
+          "value_map": {},
+          "max_length": null,
+          "unit": null,
+          "when": []
+        },
+        "neckline": {
+          "requirement": "optional",
+          "marketplace_field": null,
+          "value_type": "text",
+          "allowed_values": null,
+          "value_map": {},
+          "max_length": null,
+          "unit": null,
+          "when": []
+        },
+        "number_of_pieces": {
+          "requirement": "optional",
+          "marketplace_field": null,
+          "value_type": "number",
+          "allowed_values": null,
+          "value_map": {},
+          "max_length": null,
+          "unit": null,
+          "when": []
+        },
+        "pattern": {
+          "requirement": "optional",
+          "marketplace_field": null,
+          "value_type": "text",
+          "allowed_values": null,
+          "value_map": {},
+          "max_length": null,
+          "unit": null,
+          "when": []
+        },
+        "rise": {
+          "requirement": "optional",
+          "marketplace_field": null,
+          "value_type": "text",
+          "allowed_values": null,
+          "value_map": {},
+          "max_length": null,
+          "unit": null,
+          "when": []
+        },
+        "size": {
+          "requirement": "optional",
+          "marketplace_field": null,
+          "value_type": "text",
+          "allowed_values": null,
+          "value_map": {},
+          "max_length": null,
+          "unit": null,
+          "when": []
+        },
+        "sleeve_length": {
+          "requirement": "optional",
+          "marketplace_field": null,
+          "value_type": "text",
+          "allowed_values": null,
+          "value_map": {},
+          "max_length": null,
+          "unit": null,
+          "when": []
+        },
+        "waist_style": {
+          "requirement": "optional",
+          "marketplace_field": null,
+          "value_type": "text",
+          "allowed_values": null,
+          "value_map": {},
+          "max_length": null,
+          "unit": null,
+          "when": []
+        },
+        "wash_care": {
+          "requirement": "optional",
+          "marketplace_field": null,
           "value_type": "text",
           "allowed_values": null,
           "value_map": {},

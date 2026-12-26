@@ -2574,7 +2574,9 @@ async def run_templates_align(args: argparse.Namespace) -> int:
 
 def _amazon_category_templates(product_type: str | None) -> list[tuple[str, Any]]:
     """The latest Amazon template of each category in `PLATFORM_TEMPLATES_PATH`, as
-    (product_type, template); only `product_type`'s when given."""
+    (product_type, template); only `product_type`'s when given, else without the general family,
+    whose placeholder type no marketplace has a definition of."""
+    from app.core.category_registry import is_general
     from app.db.platform_loads import load_template_file
 
     latest: dict[str, Any] = {}
@@ -2582,7 +2584,10 @@ def _amazon_category_templates(product_type: str | None) -> list[tuple[str, Any]
         template = entry.template
         if template.marketplace.value != "amazon" or not entry.product_type:
             continue
-        if product_type is not None and entry.product_type != product_type:
+        if product_type is None:
+            if is_general(template.category):
+                continue
+        elif entry.product_type != product_type:
             continue
         held = latest.get(template.category)
         if held is None or entry.version > held.version:

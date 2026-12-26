@@ -423,7 +423,8 @@ async def test_an_edit_keeps_asking_after_a_rewrite_that_did_not_help(
     assert {code for _source, _field, code in after.issues} == {"VALUE_NOT_ALLOWED"}
     assert (after.count, after.home, after.step) == (2, (0, 1, 1), "answer")
 
-    # a second answer no rewrite has read yet: now "generate again" is right, and edits keep it
+    # a second answer no rewrite has read yet: the next step is to generate again, and edits keep it
+    # (the edit also locked this field; whether that generation may change it is not checked here)
     await _answer(api, gen_world, made, {"value": ANSWERS[FILLABLE]})
     await _edited(api, gen_world, made)
     assert _open_questions(gen_world, made) == []

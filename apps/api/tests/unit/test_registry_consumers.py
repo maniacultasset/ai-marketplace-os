@@ -178,12 +178,13 @@ def test_ptd_required_is_every_amazon_type_not_unguarded() -> None:
     from app.adapters.amazon import constants as amazon
 
     reg = cr.registry()
-    assert amazon.ptd_required(reg) == {"PANTS", "SHORTS", "SKIRT"}
+    assert amazon.ptd_required(reg) == {"PANTS", "SHORTS", "SKIRT", "NOT_CONFIRMED"}
     assert {cr.send_state(reg, "amazon", t) for t in ("KURTA", "SHIRT", "LAMP")} == {"unguarded"}
     assert {cr.send_state(reg, "amazon", t) for t in ("PANTS", "SHORTS", "SKIRT")} == {"cleared"}
     assert cr.send_state(reg, "amazon", "NOT_A_TYPE") == "guarded"
+    assert cr.send_state(reg, "amazon", "NOT_CONFIRMED") == "guarded"
     lifted = cr.parse(_types(PANTS={"name": "Pants", "audience": True, "send": "unguarded"}))
-    assert amazon.ptd_required(lifted) == {"SHORTS", "SKIRT"}
+    assert amazon.ptd_required(lifted) == {"SHORTS", "SKIRT", "NOT_CONFIRMED"}
     # guard-must-fail: the default for a type with no `send` is guarded, never unguarded
     bare = cr.parse(_types(SHIRT={"name": "Shirt", "audience": True}))
     assert cr.send_state(bare, "amazon", "SHIRT") == "guarded"

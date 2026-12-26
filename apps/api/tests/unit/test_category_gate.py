@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import uuid
 from dataclasses import dataclass
 
 from app.core.config import Settings
@@ -19,6 +20,7 @@ from app.services.category_gate import (
     category_offers,
     classify_options,
     offer_digest_slugs,
+    pickable,
 )
 
 
@@ -93,3 +95,22 @@ def test_classify_options_end_with_not_listed() -> None:
     assert [o.name for o in options] == ["Kurta sets", "T-shirts", NOT_LISTED_NAME]
     assert options[-1].key_attributes == [] and options[-1].template_version is None
     assert offer_digest_slugs(offers) == ["ethnic_wear_kurta_sets", "tshirts", NOT_LISTED]
+
+
+def test_other_clothing_is_never_offered_but_can_be_picked() -> None:
+    """The seller's own choice: any garment would fit it, so the classifier never sees it, and the
+    other offers (and the digest over them) are as if it were not there."""
+    tenant = uuid.uuid4()
+    settings = Settings(
+        _env_file=None,
+        app_env="local",
+        new_categories_enabled="pilot",
+        v2_pilot_tenant_ids=frozenset({tenant}),
+    )
+    without = _uow("ethnic_wear_kurta_sets", "tshirts")
+    uow = _uow("ethnic_wear_kurta_sets", "other_clothing", "tshirts")
+    offers = asyncio.run(category_offers(uow, settings, tenant_id=tenant))
+    assert offers == asyncio.run(category_offers(without, settings, tenant_id=tenant))
+    assert [o.category for o in offers] == ["ethnic_wear_kurta_sets", "tshirts"]
+    assert asyncio.run(pickable(uow, "other_clothing", settings, tenant_id=tenant))
+    assert not asyncio.run(pickable(uow, "other_clothing", settings, tenant_id=uuid.uuid4()))

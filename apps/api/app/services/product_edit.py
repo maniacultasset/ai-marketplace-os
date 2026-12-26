@@ -33,7 +33,8 @@ cancels any live fact question on it (`superseded`, CP-D11).
 
 SI8: `brand_name` must be one of the tenant's own brand names (`products.checked_brand`, CP-D9;
 422 VALUE_NOT_ALLOWED otherwise) and is stored in that name's spelling; `null` clears it back to
-the brand default. `gender` is one of the six audiences (the schema's `Literal`).
+the brand default. `gender` is one of the six audiences (the schema's `Literal`). `product_type`
+is the seller's own words for the product, in short form (`intake_values.own_words`).
 
 SI12: `hsn_code`, `country_of_origin` and `package` are seller column facts under the dictionary
 keys `hsn_code`, `country_of_origin`, `package_dimensions` and `package_weight`. `package` merges
@@ -47,10 +48,10 @@ patch as `package`: the three sides are the `product_dimensions` attribute fact,
 (`package_sense.package_errors`, the patched category or the stored one, a variant's style's) is
 422 `VALUE_NOT_ALLOWED` at `package.length_cm` / `package.weight_g`, the message naming the range.
 
-Levels: a style-owned field (`style_number`, `brand_name`, `gender`, `size_chart`, an attribute
-outside the row's owner levels) on a variant is 422 `FACT_LEVEL_INVALID`. Money (CP14): a unit's
-own or inherited
-price is at most its own or inherited MRP. A style money change is checked against each live
+Levels: a style-owned field (`style_number`, `brand_name`, `gender`, `product_type`,
+`size_chart`, an attribute outside the row's owner levels) on a variant is 422
+`FACT_LEVEL_INVALID`. Money (CP14): a unit's own or inherited price is at most its own or
+inherited MRP. A style money change is checked against each live
 child: a child that inherits the changed price and goes over its MRP is 422 `selling_price`,
 any other child breach is 422 `mrp`.
 """
@@ -109,6 +110,7 @@ PATCH_FIELDS: Final = frozenset(
         "style_number",
         "brand_name",
         "gender",
+        "product_type",
         "mrp",
         "selling_price",
         "manufacturer",
@@ -136,6 +138,8 @@ TYPED: Final[Mapping[str, tuple[str, str, frozenset[str]]]] = {
     # SI8: the brand override and the audience are style-owned (`ck_products_style_owned`)
     "brand_name": ("brand_name", "brand_name", frozenset({"style", "standalone"})),
     "gender": ("gender", "gender", frozenset({"style", "standalone"})),
+    # the seller's own words, already in the stored form (`intake_values.own_words`)
+    "product_type": ("product_type", "product_type", frozenset({"style", "standalone"})),
     "mrp": ("mrp", "mrp", frozenset({"style", "variant", "standalone"})),
     "selling_price": (
         "selling_price",
@@ -150,6 +154,9 @@ TYPED: Final[Mapping[str, tuple[str, str, frozenset[str]]]] = {
     # SI12 (owner levels from the dictionary: style, variant, standalone)
     "hsn_code": ("hsn_code", "hsn_code", _ALL_LEVELS),
     "country_of_origin": ("country_of_origin", "country_of_origin", _ALL_LEVELS),
+}
+_LEVEL_MSG: Final[Mapping[str, str]] = {
+    "product_type": "Set this on the main product, not on one size or colour."
 }
 # SI12: `package` (body key → products column); the dims are one dictionary key
 PACKAGE_DIMS: Final[Mapping[str, str]] = {
@@ -373,7 +380,7 @@ def plan_patch(
         if name not in patch:
             continue
         if level not in levels:
-            raise InputError(ErrorCode.FACT_LEVEL_INVALID, name)
+            raise InputError(ErrorCode.FACT_LEVEL_INVALID, name, _LEVEL_MSG.get(name))
         value = patch[name]
         if value is None:
             if name in _NOT_NULLABLE:

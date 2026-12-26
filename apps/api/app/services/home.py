@@ -17,7 +17,10 @@ lands in exactly one, so the buckets sum to `total`):
 - `ready_to_approve`: `validated` or `needs_review` with no open blocking issue.
 - `ready_to_publish`: `approved`.
 - `inactive`: `published` and now inactive or removed at the marketplace.
-- `draft`: `created`, not written yet.
+- `draft`: `created`, not written yet; or written, and held back by nothing but the marketplace
+  format Kuinn does not hold yet (`publish_state: waiting_for_format`, no other open blocking
+  issue). Checked right after `problem`'s open issues: nobody can act on it, so it is never the
+  caller's work.
 
 Needs you (the caller's work, only what the caller's role can act on; `total = blocked +
 questions + ready_to_approve + ready_to_publish`):
@@ -118,8 +121,10 @@ ISSUE_TEXT_MAX: Final = 500
 MARKETPLACE_NAME: Final = {"amazon": "Amazon", "flipkart": "Flipkart"}
 
 
-def listing_bucket(status: str, marketplace_state: str, has_error: bool) -> Bucket:
-    """The one bucket of a listing (module docstring)."""
+def listing_bucket(
+    status: str, marketplace_state: str, has_error: bool, waiting: bool = False
+) -> Bucket:
+    """The one bucket of a listing (module docstring); `waiting` is `home.waiting_only`."""
     if marketplace_state == "live":
         return "live"
     if marketplace_state == "partially_live":
@@ -128,6 +133,8 @@ def listing_bucket(status: str, marketplace_state: str, has_error: bool) -> Buck
         return "problem"
     if status in NEEDS_YOU_STATUSES and has_error:
         return "problem"
+    if waiting:
+        return "draft"
     if status in ("generating", "publishing"):
         return "in_progress"
     if status in REVIEWABLE:
@@ -166,7 +173,7 @@ def tally(groups: Iterable[BucketGroup]) -> tuple[Tally, dict[str, Tally]]:
     whole = Tally()
     per: dict[str, Tally] = {m.value: Tally() for m in ADAPTER_MARKETPLACES}
     for g in groups:
-        bucket = listing_bucket(g.status, g.marketplace_state, g.has_error)
+        bucket = listing_bucket(g.status, g.marketplace_state, g.has_error, g.waiting)
         flags = {"question_only": g.question_only, "has_error": g.has_error}
         whole.add(bucket, g.n, **flags)
         per.setdefault(g.marketplace, Tally()).add(bucket, g.n, **flags)

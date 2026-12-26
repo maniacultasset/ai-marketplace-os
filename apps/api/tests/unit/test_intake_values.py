@@ -17,6 +17,7 @@ from app.services.intake_values import (
     check_price_le_mrp,
     inherited_money_breach,
     normalize_size_chart,
+    own_words,
     parse_money,
 )
 from mkos_schemas.codes import ErrorCode
@@ -211,3 +212,41 @@ def test_state_codes() -> None:
     assert {"TG", "LA", "DH", "DL", "JK", "KA"} <= STATE_CODES
     assert "OR" not in STATE_CODES
     assert all(len(c) == 2 and c.isascii() and c.isupper() for c in STATE_CODES)
+
+
+# ---- the seller's own words for a product ----
+
+
+@pytest.mark.parametrize(
+    ("typed", "stored"),
+    [
+        ("Tank tops", "tank_tops"),
+        ("  tank-tops ", "tank_tops"),
+        ("Men's co-ord / set", "mens_co_ord_set"),
+        ("Men\u2019s vest", "mens_vest"),
+        ("3 piece suit", "3_piece_suit"),
+        ("KURTA", "kurta"),
+        ("tank__tops_", "tank__tops_"),  # already in the stored form: never rewritten
+    ],
+)
+def test_own_words_take_the_stored_form(typed: str, stored: str) -> None:
+    assert own_words(typed) == stored
+    assert own_words(stored) == stored
+
+
+@pytest.mark.parametrize(
+    ("typed", "says"),
+    [
+        ("x", "at least 2"),
+        ("", "at least 2"),
+        ("--", "at least 2"),
+        ("\U0001f455", "at least 2"),
+        ("\u091f\u0948\u0902\u0915 \u091f\u0949\u092a", "English letters"),
+        ("tank \u091f\u0949\u092a", "English letters"),
+        ("top " * 20, "at most 64"),
+    ],
+)
+def test_own_words_say_how_to_write_them(typed: str, says: str) -> None:
+    with pytest.raises(ValueError, match=says) as caught:
+        own_words(typed)
+    assert not typed.strip() or typed.strip() not in str(caught.value).split()
