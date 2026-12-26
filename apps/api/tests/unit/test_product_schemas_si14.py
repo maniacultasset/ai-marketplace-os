@@ -78,3 +78,34 @@ def test_suggestion_refuses_four_candidates_and_bad_confidence() -> None:
 def test_accepted_and_task_kind() -> None:
     assert CategorySuggestionAccepted(product_id=uuid4(), status="unavailable").job_id is None
     assert "category_review" in typing.get_args(TaskKind)
+
+
+# ---- the seller's own words (`product_type`) ----
+
+
+def test_own_words_are_optional_and_stored_in_short_form() -> None:
+    body = {"sku": "SKU-1", "title": "Ribbed tank"}
+    assert ProductCreate.model_validate(body).product_type is None
+    made = ProductCreate.model_validate({**body, "product_type": "Tank tops"})
+    assert made.product_type == "tank_tops"
+    assert ProductPatch.model_validate({"product_type": "Tank tops"}).product_type == "tank_tops"
+    cleared = ProductPatch.model_validate({"product_type": None})
+    assert cleared.product_type is None and "product_type" in cleared.model_fields_set
+    assert ProductOut.model_validate(_out(product_type="tank_tops")).product_type == "tank_tops"
+    assert ProductOut.model_validate(_out()).product_type is None
+
+
+@pytest.mark.parametrize(
+    ("typed", "says"),
+    [("x", "Use at least 2"), ("\u091f\u0949\u092a", "Write it in English letters")],
+)
+def test_own_words_kuinn_cannot_keep_are_refused_in_plain_words(typed: str, says: str) -> None:
+    for model, body in (
+        (ProductCreate, {"sku": "SKU-1", "title": "Ribbed tank"}),
+        (ProductPatch, {}),
+    ):
+        with pytest.raises(ValidationError) as caught:
+            model.model_validate({**body, "product_type": typed})
+        (error,) = caught.value.errors()
+        assert (error["type"], error["loc"]) == ("mkos_invalid", ("product_type",))
+        assert error["msg"].startswith(says)

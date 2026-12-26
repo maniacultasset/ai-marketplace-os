@@ -36,7 +36,8 @@ def test_every_key_is_a_seeded_category() -> None:
     rows = json.loads(TEMPLATES.read_text(encoding="utf-8"))
     seeded = {row["template"]["category"] for row in rows}
     assert set(HSN_BY_CATEGORY) <= seeded
-    assert set(HSN_BY_CATEGORY) == seeded  # every seeded category has a reviewed heading
+    # every seeded category has a reviewed heading, but the one for any other clothing
+    assert set(HSN_BY_CATEGORY) == seeded - {"other_clothing"}
 
 
 def test_every_value_is_a_4_digit_heading() -> None:

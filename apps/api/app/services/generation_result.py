@@ -223,12 +223,26 @@ def recheck(
     return with_rejections(report, listing, rejections)
 
 
+def waits_for_format(adapter: ErrorReport | None) -> bool:
+    """The marketplace check blocks for one reason only: Kuinn holds no format for the category
+    (`CATEGORY_NOT_MAPPED`). Nothing in the listing is wrong and nobody can fix it there, so the
+    draft waits in `needs_review`, never `blocked`, and never `validated`: an approved listing
+    whose format goes missing must lose its approval. Approve and publish run the same check and
+    refuse it."""
+    return (
+        adapter is not None
+        and bool(adapter.blocking)
+        and all(item.error_code is ErrorCode.CATEGORY_NOT_MAPPED for item in adapter.blocking)
+    )
+
+
 def escalate(move: Move, adapter: ErrorReport | None) -> Move:
     """SI9 B4 (CP-D1, CP-D3): a blocking marketplace check turns a clean or warning outcome into
     `blocked/corrections_exhausted` (no `generating → blocked/validation_errors` edge exists;
-    a question then makes it `human_task_open`). An adapter warning changes nothing."""
+    a question then makes it `human_task_open`), or into `needs_review` when the missing format
+    is all that blocks (`waits_for_format`). An adapter warning changes nothing."""
     if adapter is not None and adapter.blocking and move in (VALIDATED, NEEDS_REVIEW):
-        return BLOCKED
+        return NEEDS_REVIEW if waits_for_format(adapter) else BLOCKED
     return move
 
 

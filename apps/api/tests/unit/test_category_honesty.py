@@ -55,7 +55,8 @@ def test_groups_match_the_shared_contract() -> None:
     for slug in ("jeans", "trousers", "track_pants", "shorts", "skirts"):
         assert category_group(slug) == "bottomwear"
     assert category_group("sarees") == "other"
-    assert set(CATEGORY_GROUPS.values()) == {"topwear", "ethnic", "home", "bottomwear"}
+    assert set(CATEGORY_GROUPS.values()) == {"topwear", "ethnic", "home", "bottomwear", "other"}
+    assert category_group("other_clothing") == "other"
 
 
 def test_not_listed_is_stripped_and_flagged_when_first() -> None:

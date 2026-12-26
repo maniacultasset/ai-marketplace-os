@@ -13,7 +13,11 @@ under `<marketplace>_adapter`, whose rows belong to real marketplace answers.
   (`registry.readiness_warnings`, Amazon's missing package) follow the preview's items; a warning
   on a field the preview already reported (a stored definition that requires the package: an
   ERROR while enforced) is left out, so it is reported once. A bug in the check fails closed (CP-D5): one `INTERNAL_ERROR` item
-  on `listing`, logged as `adapter_check.failed` with ids only.
+  on `listing`, logged as `adapter_check.failed` with ids only. A version written for another
+  category, where either one is the general family (`other_clothing`), is one `CATEGORY_MISMATCH`
+  item on `listing` and nothing else (`written_for_another`): it pins the old category's template,
+  so the previewer would judge it by fields its own category does not have, and pass it. Between
+  two other categories the publish alone refuses it (`publish._require_version_category`).
 - `adapter_check(uow, listing_id, version=...)` reads the source, the family's resolved facts
   (SI2 `resolve_family`) and both current definitions (LISTING, and PRODUCT_ONLY for a parent),
   then checks, so the check sees the payload the preview shows. None when there is no listing or
@@ -40,6 +44,7 @@ from sqlalchemy.exc import DBAPIError
 from app.adapters.base import AdapterListing, ProductTypeSchema
 from app.adapters.registry import keyword_space as space_reader
 from app.adapters.registry import previewer, readiness_warnings
+from app.core.category_registry import is_general
 from app.core.config import get_settings
 from app.core.flags import MarketplaceNotEnabled
 from app.core.logging import get_logger
@@ -55,6 +60,9 @@ from app.services.product_type_schema import current_schemas
 log = get_logger(__name__)
 
 CHECK_FAILED_MESSAGE: Final = "The marketplace check could not run."
+WRITTEN_FOR_ANOTHER: Final = (
+    "The category changed after this version was written. Regenerate the listing."
+)
 
 
 def adapter_listing_for(
@@ -79,20 +87,28 @@ def adapter_listing_for(
     )
 
 
-def _failed(listing_id: uuid.UUID) -> ErrorReport:
+def _one_error(listing_id: uuid.UUID, code: ErrorCode, message: str) -> ErrorReport:
     item = ErrorItem(
         field="listing",
-        error_code=ErrorCode.INTERNAL_ERROR,
-        message=CHECK_FAILED_MESSAGE,
+        error_code=code,
+        message=message,
         source=ErrorSource.SCHEMA,
         retryable=False,
     )
-    return ErrorReport(
-        status="failed",
-        error_code=ErrorCode.INTERNAL_ERROR,
-        errors=[item],
-        listing_id=listing_id,
-    )
+    return ErrorReport(status="failed", error_code=code, errors=[item], listing_id=listing_id)
+
+
+def _failed(listing_id: uuid.UUID) -> ErrorReport:
+    return _one_error(listing_id, ErrorCode.INTERNAL_ERROR, CHECK_FAILED_MESSAGE)
+
+
+def written_for_another(source: PreviewSource) -> bool:
+    """The version pins another category's template than its listing's, and one of the two is the
+    general family: it must be written again before anyone may approve it."""
+    if source.template is None:
+        return False
+    pinned = source.template.template.category
+    return pinned != source.category and (is_general(pinned) or is_general(source.category))
 
 
 def _covers(field: str, fact: str) -> bool:
@@ -110,6 +126,8 @@ def check_source(
         preview = previewer(source.marketplace)
     except MarketplaceNotEnabled:  # a staged marketplace: no adapter, nothing to check
         return None
+    if written_for_another(source):
+        return _one_error(source.listing_id, ErrorCode.CATEGORY_MISMATCH, WRITTEN_FOR_ANOTHER)
     try:
         built = adapter_listing_for(
             source,

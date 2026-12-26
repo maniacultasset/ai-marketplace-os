@@ -12,6 +12,7 @@ from app.services.imports.csv_file import iter_rows
 from app.services.imports.row_model import (
     ProductImportRow,
     RowResult,
+    category_hint,
     check_header,
     gtin_valid,
     normalize_row,
@@ -573,3 +574,56 @@ def test_row_model_no_main_image_means_no_front() -> None:
     row = ok(main_image="", additional_images=b)
     assert row.image_urls == (b,)
     assert row.main_image_count == 0 and not row.has_main_image
+
+
+# ---- any clothing: the seller's own words and the hint of an unknown category ----
+
+OPEN_TO_ALL = {"tshirts": "T-shirts", "jeans": "Jeans"}
+WITH_OTHER = {**OPEN_TO_ALL, "other_clothing": "Other clothing"}
+
+
+def test_product_type_takes_the_sellers_own_words() -> None:
+    assert ok(product_type="Tank tops").product_type == "tank_tops"
+    assert ok(product_type="tank_tops").product_type == "tank_tops"
+    assert ok(product_type="").product_type is None
+
+
+@pytest.mark.parametrize("cell", ["x", "\u091f\u0948\u0902\u0915 \u091f\u0949\u092a", "a" * 65])
+def test_product_type_kuinn_cannot_keep_fails_the_row_in_plain_words(cell: str) -> None:
+    result = run(product_type=cell)
+    assert result.row is None and codes(result) == [ErrorCode.PATTERN_MISMATCH]
+    assert result.errors[0].message.startswith("product_type: ")
+    assert "for example tank tops" in result.errors[0].message
+    assert cell == "x" or cell not in result.errors[0].message
+
+
+@pytest.mark.parametrize(
+    ("cell", "known", "hint"),
+    [
+        ("jaens", OPEN_TO_ALL, " Did you mean jeans?"),
+        ("T shirt", OPEN_TO_ALL, " Did you mean tshirts?"),
+        ("tank_tops", OPEN_TO_ALL, ""),  # nothing close, and this brand has no other_clothing
+        ("other_clothing", OPEN_TO_ALL, ""),  # a hidden category is never named
+        ("other clothing", WITH_OTHER, " Did you mean other_clothing?"),
+    ],
+)
+def test_category_hint(cell: str, known: dict[str, str], hint: str) -> None:
+    assert category_hint(cell, known) == hint
+
+
+def test_category_hint_names_other_clothing_only_to_a_brand_that_has_it() -> None:
+    how = "rite other_clothing in category and your own words in product_type"
+    assert category_hint("tank_tops", WITH_OTHER).startswith(f" W{how}")
+    near = category_hint("jaens", WITH_OTHER)
+    assert near.startswith(" Did you mean jeans? If not, w" + how)
+
+
+def test_a_category_that_is_no_slug_says_how_to_fix_it() -> None:
+    norm = normalize_row({**GOOD, "category": "Tank Tops"})
+    plain = validate_row(norm, brands=BRANDS)
+    assert plain.row is None
+    assert [e.message for e in plain.errors] == ["category must be 2-64 of a-z, 0-9 and _"]
+    told = validate_row(norm, brands=BRANDS, categories=WITH_OTHER)
+    assert told.row is None and codes(told) == [ErrorCode.PATTERN_MISMATCH]
+    assert "Write other_clothing in category" in told.errors[0].message
+    assert "Tank Tops" not in told.errors[0].message

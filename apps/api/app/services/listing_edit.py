@@ -69,7 +69,7 @@ from app.services.generation_context import previous_listing
 from app.services.issue_questions import ask_after_check
 from app.services.issues import sync_issues
 from app.services.keyword_reasons import refresh_keyword_reasons
-from app.services.listing_display import needs_you_counts
+from app.services.listing_display import needs_you_counts, publish_states
 from app.services.listing_health.fix_trust import touches
 from app.services.listing_health.fixes import on_seller_edit as on_fix_seller_edit
 from app.services.listing_health.fixes import reconcile as reconcile_fix
@@ -209,7 +209,8 @@ async def edit_content(
     if not changed:
         summary = await version_summary(uow, listing, parent.id, old)
         counts = await needs_you_counts(uow, [listing])
-        body = to_detail(listing, old, summary, counts.get(listing.id, 0))
+        states = await publish_states(uow, [listing])
+        body = to_detail(listing, old, summary, counts.get(listing.id, 0), states.get(listing.id))
         body["affected_sections"] = await affected(uow, listing, parent)
         return body
     return await save_edit(uow, principal, listing, parent, new, changed, refuse_paths=refuse_paths)
@@ -373,7 +374,14 @@ async def save_edit(
         changed=len(changed),
     )
     counts = await needs_you_counts(uow, [listing])
-    body = to_detail(listing, stored, adopted_summary([run], scope), counts.get(listing.id, 0))
+    states = await publish_states(uow, [listing])
+    body = to_detail(
+        listing,
+        stored,
+        adopted_summary([run], scope),
+        counts.get(listing.id, 0),
+        states.get(listing.id),
+    )
     # client feedback 14: an edit is not an AI write, so the answers it did not use still show
     body["affected_sections"] = await affected(uow, listing, version)
     return body

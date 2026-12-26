@@ -70,11 +70,33 @@ def test_listing_bucket(status: str, state: str, has_error: bool, bucket: str) -
     assert listing_bucket(status, state, has_error) == bucket
 
 
+@pytest.mark.parametrize(
+    ("status", "state", "has_error", "bucket"),
+    [
+        ("needs_review", "not_submitted", False, "draft"),
+        ("blocked", "not_submitted", False, "draft"),
+        ("needs_review", "not_submitted", True, "problem"),  # a real problem beside it wins
+        ("published", "live", False, "live"),
+    ],
+)
+def test_a_listing_that_waits_for_the_format_is_a_draft(
+    status: str, state: str, has_error: bool, bucket: str
+) -> None:
+    assert listing_bucket(status, state, has_error, waiting=True) == bucket
+
+
+def test_a_waiting_listing_is_nobodys_work() -> None:
+    whole, _ = tally([BucketGroup("amazon", "blocked", "not_submitted", False, False, 2, True)])
+    assert whole.counts["draft"] == 2 and whole.total == 2
+    assert (whole.blocked, whole.blocked_without_issue) == (0, 0)
+
+
 def test_every_listing_lands_in_one_known_bucket() -> None:
     for status in STATUSES:
         for state in STATES:
             for err in (False, True):
-                assert listing_bucket(status, state, err) in BUCKETS
+                for waiting in (False, True):
+                    assert listing_bucket(status, state, err, waiting) in BUCKETS
 
 
 def _g(

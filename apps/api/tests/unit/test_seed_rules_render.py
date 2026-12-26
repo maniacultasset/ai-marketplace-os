@@ -81,7 +81,7 @@ ON_PATTERN = re.compile(r"^5eed0000-0000-4000-8000-000[12]([0-9a-f]{4})([0-9a-f]
 
 
 def test_a_row_with_rules_from_gets_a_copy_with_the_category_field_replaced() -> None:
-    reg = _with_rows({"slug": "shirts_x", "label": "Shirts X", "rule_index": 9})
+    reg = _with_rows({"slug": "shirts_x", "label": "Shirts X", "rule_index": 10})
     before = _existing()
     sets = _render(reg)
     assert sets[: len(before)] == before
@@ -90,19 +90,19 @@ def test_a_row_with_rules_from_gets_a_copy_with_the_category_field_replaced() ->
         ("flipkart", "shirts_x"),
     ]
     amazon_ids = [r["id"] for r in _set(sets, "amazon", "shirts_x")["rules"]]
-    # tshirts' style rule `...000100030050` keeps its suffix and takes the category field 0009
-    assert "5eed0000-0000-4000-8000-000100090050" in amazon_ids
+    # tshirts' style rule `...000100030050` keeps its suffix and takes the category field 000a
+    assert "5eed0000-0000-4000-8000-0001000a0050" in amazon_ids
     assert amazon_ids[:7] == [
-        "5eed0000-0000-4000-8000-000100090001",
-        "5eed0000-0000-4000-8000-000100090002",
-        "5eed0000-0000-4000-8000-000100090003",
-        "5eed0000-0000-4000-8000-000100090004",
-        "5eed0000-0000-4000-8000-000100090005",
-        "5eed0000-0000-4000-8000-000100090006",
-        "5eed0000-0000-4000-8000-000100090050",
+        "5eed0000-0000-4000-8000-0001000a0001",
+        "5eed0000-0000-4000-8000-0001000a0002",
+        "5eed0000-0000-4000-8000-0001000a0003",
+        "5eed0000-0000-4000-8000-0001000a0004",
+        "5eed0000-0000-4000-8000-0001000a0005",
+        "5eed0000-0000-4000-8000-0001000a0006",
+        "5eed0000-0000-4000-8000-0001000a0050",
     ]
     flipkart_ids = [r["id"] for r in _set(sets, "flipkart", "shirts_x")["rules"]]
-    assert flipkart_ids[0] == "5eed0000-0000-4000-8000-000200090001"
+    assert flipkart_ids[0] == "5eed0000-0000-4000-8000-0002000a0001"
     for marketplace in ("amazon", "flipkart"):
         source = _set(before, marketplace, "tshirts")
         added = _set(sets, marketplace, "shirts_x")
@@ -112,7 +112,7 @@ def test_a_row_with_rules_from_gets_a_copy_with_the_category_field_replaced() ->
             r["id"][:28] + r["id"][-4:] for r in source["rules"]
         ]
         # every id is on the pattern and carries the row's rule_index (as the seeded rows do)
-        assert {int(ON_PATTERN.fullmatch(i).group(1), 16) for i in ids} == {9}  # type: ignore[union-attr]
+        assert {int(ON_PATTERN.fullmatch(i).group(1), 16) for i in ids} == {10}  # type: ignore[union-attr]
         assert {r["category"] for r in added["rules"]} == {"shirts_x"}
         # everything but the ids and the category is the source's (same type: same titles)
         strip = [{**r, "id": None, "category": None} for r in added["rules"]]
@@ -129,7 +129,7 @@ def test_an_off_pattern_source_id_maps_to_uuid5_of_the_source_and_slug() -> None
         {
             "slug": "kurtis_x",
             "label": "Kurtis X",
-            "rule_index": 9,
+            "rule_index": 10,
             "rules_from": "ethnic_wear_kurta_sets",
             "family": "kurta",
         }
@@ -144,7 +144,7 @@ def test_an_off_pattern_source_id_maps_to_uuid5_of_the_source_and_slug() -> None
         for src, new in zip(source, added, strict=True):
             if ON_PATTERN.fullmatch(src["id"]):
                 seen["on"] += 1
-                assert new["id"] == src["id"][:28] + "0009" + src["id"][-4:]
+                assert new["id"] == src["id"][:28] + "000a" + src["id"][-4:]
             else:
                 seen["off"] += 1
                 assert new["id"] == str(uuid.uuid5(uuid.UUID(src["id"]), "kurtis_x"))

@@ -1,6 +1,7 @@
 """W3C-24 [DB]: no write lands a category hidden from the tenant by NEW_CATEGORIES_ENABLED, as
-app_rw through the real app, with a fixture registry holding two gated rows (each with a current
-Amazon template). Off: recategorise is 422 at `category` and nothing moves. Pilot: the pilot
+app_rw through the real app, with a fixture registry holding the shipped gated row
+(`other_clothing`, its template seeded) and two probe rows (each with a current Amazon template).
+Off: recategorise is 422 at `category` and nothing moves. Pilot: the pilot
 tenant's recategorise lands; the other tenant's is refused in the same process. Lamps is
 unchanged (not a V2-gated row)."""
 
@@ -44,7 +45,7 @@ def _switch(monkeypatch: pytest.MonkeyPatch, value: str, pilot: uuid.UUID | None
 async def _product(world: GenWorld) -> uuid.UUID:
     from tests.unit.test_new_categories_switch import GATED
 
-    for slug in GATED:
+    for slug in [s for s in GATED if s.startswith("probe_")]:
         category_template(
             world.conn, marketplace="amazon", category=slug, product_type="SHIRT", version=1
         )

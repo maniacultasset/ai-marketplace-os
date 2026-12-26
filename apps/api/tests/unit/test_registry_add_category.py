@@ -4,7 +4,7 @@ The fixture registry is today's file plus two synthetic rows (`tests/fixtures/re
 two_more.json`): `shirts_x` on Amazon SHIRT, which is `unguarded`, and `testtype_x` on a new
 Amazon type with no `send`, so it reads as `guarded`. The probe (`registry_probe.py`) runs in a
 fresh interpreter on that file, with no Python edited, and every consumer, both generators and
-the RuleSet renderer pick the two rows up. Today's 8 categories give byte for byte what the
+the RuleSet renderer pick the two rows up. Today's 9 categories give byte for byte what the
 golden pins.
 """
 
@@ -120,7 +120,7 @@ def test_send_state_follows_the_type(tmp_path_factory: Any) -> None:
 
 
 def test_todays_categories_are_unchanged_under_the_fixture(tmp_path_factory: Any) -> None:
-    """Every output the golden pins for today's 8 categories is the same with the two rows
+    """Every output the golden pins for today's 9 categories is the same with the two rows
     added; only the maps and lists that list every row grow, by the two new keys."""
     golden = json.loads(GOLDEN.read_text("utf-8"))
     snap = probed(tmp_path_factory)["snapshot"]

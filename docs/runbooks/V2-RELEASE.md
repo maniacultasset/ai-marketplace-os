@@ -788,7 +788,7 @@ Purge coverage over the whole V2 chain: `tests/unit/test_v2_purge_coverage.py` a
 |---|---|---|---|
 | `CATEGORY_REQUESTS_ENABLED` | "My category isn't here" (`POST /catalog/category-requests`). The words are kept for staff only, never sent to a model or a marketplace | `true` for every brand since #267 (18 Dec) | `false` alone: no new request; stored requests stay |
 | `AI_SPEND_VIEW_ENABLED` | The AI spend view (`GET /analytics/ai-spend`), read from stored run costs only | `true` for every brand since #267 | `false` alone |
-| `NEW_CATEGORIES_ENABLED` | The gated rows of the category registry | `false`: no gated row exists, the owner's category data (Q8) is not in | Stays `false` until gated rows land |
+| `NEW_CATEGORIES_ENABLED` | The gated rows of the category registry | `false`. One gated row exists, `other_clothing`; the owner's category data (Q8) for the others is not in | `pilot` with the test brand's id in `V2_PILOT_TENANT_IDS` comes first ("Other clothing" below). `false` alone: nobody can pick the row, stored drafts stay |
 | `COMPETITORS_ENABLED` | The competitor reads and refresh jobs (Amazon GETs only, H07), AND-ed with `LISTING_HEALTH_ENABLED`; the routes came in R-W4 | `true` for every brand (owner OK 23 Dec, after R-W4) | `false` alone: the routes answer 501, a queued refresh reads nothing, stored sets stay |
 
 **Flip order (Q58).** Category requests first. #267 put category requests and the AI spend view on
@@ -802,8 +802,9 @@ for every brand at once, with no pilot (the owner's rule, S4).
   definition); before, it was sent unchecked. A person runs this read-only query on prod:
   `SELECT DISTINCT product_type FROM category_templates WHERE marketplace='amazon'`
   (`deploy.sh prod ops v2-reads` prints it, with the counts of S12 and of MET-14).
-  It must return only KURTA, LAMP, PANTS, SHIRT, SHORTS, SKIRT (the Amazon types in
-  `apps/api/app/core/data/category_registry.json`). No result is recorded in the repo. Until a
+  It must return only KURTA, LAMP, NOT_CONFIRMED, PANTS, SHIRT, SHORTS, SKIRT (the Amazon types in
+  `apps/api/app/core/data/category_registry.json`; `NOT_CONFIRMED` is the placeholder of
+  `other_clothing`, there once its template is loaded, and never sent). No result is recorded in the repo. Until a
   person runs it and records the list, assume a listing of another type can no longer be sent.
 - The identity rule (S1): #267 is authored with the noreply address.
 - The merge order (competitors, then marketplaces) was done in the Week 3 merge, before #267.
@@ -867,6 +868,24 @@ Deferred and gaps:
 **Rollback.** Each W3 switch goes off alone (S6 step 1); stored rows stay. The schema never goes
 down. A code rollback below #267 meets the H01 `competitor_refresh` row (none can be queued while
 the switch is `false`) and nothing in H02.
+
+### Other clothing (`other_clothing`)
+
+The one gated row: clothing with no category of its own, drafted from a general template and never
+sent (both marketplaces refuse it, `CATEGORY_NOT_MAPPED`).
+
+- **Release the web first, or with it.** A draft held back only by a missing Amazon format is now
+  `needs_review`, no longer `blocked`, also for jeans, trousers, track pants, shorts and skirts and
+  with the switch `false`. The API says so with `display_state` "draft" and `publish_state`
+  "waiting_for_format". A web that does not read them shows such a draft as "Has warnings", counts
+  it as work to approve and offers Approve, which the server refuses (422). The web must also
+  accept an API with no `publish_state`.
+- **The older image on the new data.** `migrate` loads the templates before `deploy` changes the
+  image, so between the two, and after any image rollback, the older image does not know the row is
+  gated: every brand can pick "Other clothing" and the category classifier may offer it. Sending
+  stays refused. Turn the row off with the switch, not with an image rollback. After a
+  release with the switch still `false`, count what was made in that window; it should be 0:
+  `SELECT count(*) FROM products WHERE category = 'other_clothing'`.
 
 ## S12 R-W4
 
@@ -974,7 +993,7 @@ owner's; this table records the state and decides nothing. No switch is `pilot` 
 | `CATEGORY_REQUESTS_ENABLED` | `true` | Every brand since #267 | Done |
 | `AI_SPEND_VIEW_ENABLED` | `true` | Every brand since #267 | Done |
 | `KEYWORDS_ENABLED` | `true` | Every brand, with engine v0.16.0 (owner via chat 25 Dec) | Done. Back to `false` with an engine that sends no keyword part |
-| `NEW_CATEGORIES_ENABLED` | `false` | Off | The owner's category data (Q8) |
+| `NEW_CATEGORIES_ENABLED` | `false` | Off | `pilot` for the test brand once "Other clothing" (S11) is released, then the owner's word for every brand |
 | `COMPETITORS_ENABLED` | `true` | Every brand since 23 Dec (Q4) | Done |
 | `PROFIT_ENABLED` | `false` | Off | The fee numbers and the owner's OK |
 

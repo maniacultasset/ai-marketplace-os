@@ -7,7 +7,8 @@
     "trousers",
     "track_pants",
     "shorts",
-    "skirts"
+    "skirts",
+    "other_clothing"
   ],
   "per_slug": {
     "ethnic_wear_kurta_sets": {
@@ -310,6 +311,25 @@
         ]
       }
     },
+    "other_clothing": {
+      "label": "Other clothing",
+      "group": "other",
+      "enabled_lamps_off": false,
+      "enabled_lamps_on": false,
+      "hsn": null,
+      "hsn_when_set": null,
+      "sku_code": "OTH",
+      "package_range": {
+        "min_cm": "0.3",
+        "max_cm": "100",
+        "min_g": 20,
+        "max_g": 5000,
+        "noun": "clothing",
+        "limit_cm": "150",
+        "limit_g": 30000
+      },
+      "size_profile": null
+    },
     "new_thing_x": {
       "label": "New thing x",
       "group": "other",
@@ -392,6 +412,7 @@
       "ethnic_wear_kurta_sets": "Kurta sets",
       "home_decor_lamps": "Lamps",
       "jeans": "Jeans",
+      "other_clothing": "Other clothing",
       "shorts": "Shorts",
       "skirts": "Skirts",
       "track_pants": "Track pants",
@@ -402,6 +423,7 @@
       "ethnic_wear_kurta_sets": "ethnic",
       "home_decor_lamps": "home",
       "jeans": "bottomwear",
+      "other_clothing": "other",
       "shorts": "bottomwear",
       "skirts": "bottomwear",
       "track_pants": "bottomwear",
@@ -422,6 +444,7 @@
       "ethnic_wear_kurta_sets": "KUR",
       "home_decor_lamps": "LMP",
       "jeans": "JNS",
+      "other_clothing": "OTH",
       "shorts": "SHT",
       "skirts": "SKT",
       "track_pants": "TRK",
@@ -448,6 +471,15 @@
         "limit_g": 100000
       },
       "jeans": {
+        "min_cm": "0.3",
+        "max_cm": "100",
+        "min_g": 20,
+        "max_g": 5000,
+        "noun": "clothing",
+        "limit_cm": "150",
+        "limit_g": 30000
+      },
+      "other_clothing": {
         "min_cm": "0.3",
         "max_cm": "100",
         "min_g": 20,
@@ -647,6 +679,9 @@
       "jeans": [
         "gender"
       ],
+      "other_clothing": [
+        "gender"
+      ],
       "shorts": [
         "gender"
       ],
@@ -666,6 +701,7 @@
     "amazon.PRODUCT_TYPE_NAMES": {
       "KURTA": "Kurta",
       "LAMP": "Lamp",
+      "NOT_CONFIRMED": "Not confirmed yet",
       "PANTS": "Pants",
       "SHIRT": "Shirt",
       "SHORTS": "Shorts",
@@ -681,6 +717,7 @@
     "flipkart.PRODUCT_TYPE_NAMES": {
       "jean": "Jeans",
       "kurta": "Kurta",
+      "not_confirmed": "Not confirmed yet",
       "short": "Shorts",
       "skirt": "Skirt",
       "t_shirt": "T-shirt",
@@ -711,12 +748,14 @@
     },
     "amazon.AUDIENCE_PRODUCT_TYPES": [
       "KURTA",
+      "NOT_CONFIRMED",
       "PANTS",
       "SHIRT",
       "SHORTS",
       "SKIRT"
     ],
     "amazon.PTD_REQUIRED_PRODUCT_TYPES": [
+      "NOT_CONFIRMED",
       "PANTS",
       "SHORTS",
       "SKIRT"
@@ -975,6 +1014,14 @@
       ],
       "none": null
     },
+    "amazon:other_clothing": {
+      "kurta_type_only": null,
+      "kurta_type_and_fit": null,
+      "fit_only": null,
+      "neckline_and_fit": null,
+      "leg_style_and_fit": null,
+      "none": null
+    },
     "flipkart:ethnic_wear_kurta_sets": {
       "kurta_type_only": null,
       "kurta_type_and_fit": null,
@@ -1032,6 +1079,14 @@
       "none": null
     },
     "flipkart:skirts": {
+      "kurta_type_only": null,
+      "kurta_type_and_fit": null,
+      "fit_only": null,
+      "neckline_and_fit": null,
+      "leg_style_and_fit": null,
+      "none": null
+    },
+    "flipkart:other_clothing": {
       "kurta_type_only": null,
       "kurta_type_and_fit": null,
       "fit_only": null,
@@ -1144,6 +1199,17 @@
       "package_weight",
       "selling_price"
     ],
+    "amazon:other_clothing": [
+      "brand_name",
+      "country_of_origin",
+      "gender",
+      "identifier",
+      "manufacturer",
+      "mrp",
+      "package_dimensions",
+      "package_weight",
+      "selling_price"
+    ],
     "flipkart:ethnic_wear_kurta_sets": [
       "color",
       "country_of_origin",
@@ -1232,6 +1298,15 @@
       "package_weight",
       "selling_price"
     ],
+    "flipkart:other_clothing": [
+      "country_of_origin",
+      "hsn_code",
+      "manufacturer",
+      "mrp",
+      "package_dimensions",
+      "package_weight",
+      "selling_price"
+    ],
     "amazon:new_thing_x": [
       "brand_name",
       "country_of_origin",
@@ -1260,7 +1335,8 @@
     "trousers": true,
     "track_pants": true,
     "shorts": true,
-    "skirts": true
+    "skirts": true,
+    "other_clothing": true
   },
   "category_gate": {
     "lamps_off": {
@@ -1489,6 +1565,7 @@
         "track_pants": true,
         "shorts": true,
         "skirts": true,
+        "other_clothing": false,
         "new_thing_x": false,
         "home_decor_vases": false,
         "uncategorized": false,
@@ -1745,6 +1822,7 @@
         "track_pants": true,
         "shorts": true,
         "skirts": true,
+        "other_clothing": false,
         "new_thing_x": false,
         "home_decor_vases": false,
         "uncategorized": false,
@@ -1819,6 +1897,28 @@
           }
         ],
         "group": "home"
+      },
+      {
+        "category": "other_clothing",
+        "label": "Other clothing",
+        "enabled": false,
+        "marketplaces": [
+          {
+            "marketplace": "amazon",
+            "product_type": "NOT_CONFIRMED",
+            "product_type_name": "Not confirmed yet",
+            "external_category_id": null,
+            "template_version": 1
+          },
+          {
+            "marketplace": "flipkart",
+            "product_type": "not_confirmed",
+            "product_type_name": "Not confirmed yet",
+            "external_category_id": null,
+            "template_version": 1
+          }
+        ],
+        "group": "other"
       },
       {
         "category": "shorts",
@@ -1999,6 +2099,28 @@
         "group": "home"
       },
       {
+        "category": "other_clothing",
+        "label": "Other clothing",
+        "enabled": false,
+        "marketplaces": [
+          {
+            "marketplace": "amazon",
+            "product_type": "NOT_CONFIRMED",
+            "product_type_name": "Not confirmed yet",
+            "external_category_id": null,
+            "template_version": 1
+          },
+          {
+            "marketplace": "flipkart",
+            "product_type": "not_confirmed",
+            "product_type_name": "Not confirmed yet",
+            "external_category_id": null,
+            "template_version": 1
+          }
+        ],
+        "group": "other"
+      },
+      {
         "category": "shorts",
         "label": "Shorts",
         "enabled": true,
@@ -2112,12 +2234,14 @@
     "type_names": {
       "amazon:KURTA": "Kurta",
       "amazon:LAMP": "Lamp",
+      "amazon:NOT_CONFIRMED": "Not confirmed yet",
       "amazon:PANTS": "Pants",
       "amazon:SHIRT": "Shirt",
       "amazon:SHORTS": "Shorts",
       "amazon:SKIRT": "Skirt",
       "flipkart:jean": "Jeans",
       "flipkart:kurta": "Kurta",
+      "flipkart:not_confirmed": "Not confirmed yet",
       "flipkart:short": "Shorts",
       "flipkart:skirt": "Skirt",
       "flipkart:t_shirt": "T-shirt",
@@ -2129,8 +2253,8 @@
     }
   },
   "generated": {
-    "platform_templates.json": "bffb059dc61cf6500deb0cc3c0f263fbec959d1963c4fefe7ee4caf4e7c25055",
-    "render_platform_templates()": "bffb059dc61cf6500deb0cc3c0f263fbec959d1963c4fefe7ee4caf4e7c25055",
+    "platform_templates.json": "591e99e3edba648bcd06215c75326315b76c289bb8985172bfe57f58b8006df9",
+    "render_platform_templates()": "591e99e3edba648bcd06215c75326315b76c289bb8985172bfe57f58b8006df9",
     "templates": [
       [
         "amazon:ethnic_wear_kurta_sets:v5",
@@ -2173,6 +2297,11 @@
         "dd8acba60f28308bb2d9ced14c689e4a7ade3038813571d021829ee49c63d72c"
       ],
       [
+        "amazon:other_clothing:v1",
+        "NOT_CONFIRMED",
+        "39b9867f582d0e69c0d02927929aca714f144003557708e268a68eb9e1ed06e2"
+      ],
+      [
         "flipkart:ethnic_wear_kurta_sets:v4",
         "kurta",
         "b3be91acaf02d8f74fdf6713b0b559f7025e203f5f628a7a3523b0bcb2438b51"
@@ -2211,9 +2340,14 @@
         "flipkart:skirts:v1",
         "skirt",
         "daa9936c6c4bbc5c4c4f89834934c8ce94145482d18ef1f38c186f433f686dea"
+      ],
+      [
+        "flipkart:other_clothing:v1",
+        "not_confirmed",
+        "0920bd0401ca3fcbc076498352d183e88a8256604edb600b36f168d9bf9a31c4"
       ]
     ],
-    "rules.seed.json": "fea1d17dff1af0948fe4c5a6bc794054dabccf381856fb2fb941a66f43ec32ef",
+    "rules.seed.json": "98223ff57dc2f8a9b73ce8d72cbb0909f11df1303cc561bceabfacecb7406aad",
     "rule_sets": [
       [
         "amazon:ethnic_wear_kurta_sets",
@@ -2294,6 +2428,16 @@
         "flipkart:skirts",
         10,
         "6fd7c18088faaafb09d3556329cc01f8b437b5c0a16489d248356aff4430f4b0"
+      ],
+      [
+        "amazon:other_clothing",
+        12,
+        "3d209265db81a1bb22353d242eb3d0c1fd1f1b2a8620589217f3d2a7730d48cf"
+      ],
+      [
+        "flipkart:other_clothing",
+        8,
+        "b0fbd9bbb9fb2f05e318d85bb57248f56a9a363b9e2d3333d084090fd31fb754"
       ]
     ]
   }

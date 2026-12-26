@@ -47,6 +47,7 @@ __all__ = [
     "inherited_money_breach",
     "normalize_country",
     "normalize_size_chart",
+    "own_words",
     "parse_money",
 ]
 
@@ -71,6 +72,10 @@ _MEASURE_STEP: Final = Decimal(1).scaleb(-SIZE_CHART_MEASURE_DECIMALS)
 HSN_PATTERN: Final = re.compile(r"[0-9]{4}|[0-9]{6}|[0-9]{8}")
 DIMENSION_PATTERN: Final = re.compile(r"[0-9]{1,5}(\.[0-9]{1,2})?")
 COUNTRY_PATTERN: Final = re.compile(r"[A-Za-z]{2}")
+# `ck_products_product_type`: the seller's own words, kept as a slug (`own_words`)
+WORDS_PATTERN: Final = re.compile(r"[a-z0-9_]{2,64}")
+_WORD_GAP: Final = re.compile(r"[^a-z0-9]+")
+_APOSTROPHES: Final = str.maketrans("", "", "'\u2019")
 MAX_GRAMS: Final = 2_000_000
 MAX_DIMENSION: Final = Decimal("99999.99")
 
@@ -212,6 +217,23 @@ def normalize_country(value: str) -> str:
     if code not in ISO_3166_ALPHA2:
         raise ValueError("country of origin must be an ISO 3166 country code")
     return code
+
+
+def own_words(value: str) -> str:
+    """The seller's own words for what a product is, in the stored form: "Tank tops" and "tank-tops"
+    are `tank_tops`; a value already in that form is unchanged. A `ValueError` says how to write
+    it (never the value): a letter outside a-z, fewer than 2 characters, or more than 64."""
+    text = unicodedata.normalize("NFKC", value).strip().lower()
+    if WORDS_PATTERN.fullmatch(text):
+        return text
+    if any(ch.isalpha() and not ch.isascii() for ch in text):
+        raise ValueError("write it in English letters, for example tank tops")
+    words = _WORD_GAP.sub("_", text.translate(_APOSTROPHES)).strip("_")
+    if len(words) < 2:
+        raise ValueError("use at least 2 letters or numbers, for example tank tops")
+    if len(words) > 64:
+        raise ValueError("use at most 64 letters and numbers, for example tank tops")
+    return words
 
 
 def check_dimension(value: Decimal) -> Decimal:

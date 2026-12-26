@@ -8,7 +8,8 @@
 - `rules_report(canonical, facts, rules, rejections=)`: that engine run alone, on inputs the caller
   loaded: the seller's facts over the content (`seller_overlay`), then `recheck`.
 - `human_move(report)`: a report's status for a human-triggered check: a blocking item →
-  `blocked/validation_errors`, any other item → `needs_review`, none → `validated`.
+  `blocked/validation_errors`, any other item → `needs_review`, none → `validated`. A marketplace
+  check that blocks only for the missing format → `needs_review` (`waits_for_format`).
 """
 
 from __future__ import annotations
@@ -28,8 +29,8 @@ from app.core.errors import NotFoundError
 from app.core.resolved_facts import ProductFacts, for_rules, listing_facts_digest
 from app.repositories.uow import TenantUnitOfWork
 from app.services.generation_persist import Pins
-from app.services.generation_result import recheck
-from app.services.listing_display import display_fields
+from app.services.generation_result import recheck, waits_for_format
+from app.services.listing_display import PublishState, display_fields
 from app.services.rules_engine import is_recommendation, warning_count
 from app.services.rules_loader import LoadedRules, load_rules
 from app.services.seller_facts import seller_overlay
@@ -49,10 +50,11 @@ def to_detail(
     content: CanonicalListing | None,
     summary: ValidationSummary | None,
     needs_you: int = 0,
+    publish_state: PublishState | None = None,
 ) -> dict[str, Any]:
     """The `ListingDetail` fields (the router validates them into the response model)."""
     return {
-        **listing_fields(listing, needs_you),
+        **listing_fields(listing, needs_you, publish_state),
         "content": content,
         "validation": summary,
         # client feedback 14: the seller's edits no regenerate changes
@@ -60,11 +62,14 @@ def to_detail(
     }
 
 
-def listing_fields(listing: Any, needs_you: int = 0) -> dict[str, Any]:
+def listing_fields(
+    listing: Any, needs_you: int = 0, publish_state: PublishState | None = None
+) -> dict[str, Any]:
     """The `ListingOut` fields of a `listings` row (S19's list reuses them); `needs_you` is its
-    open blocking issues on the current version (`listing_display`)."""
+    open blocking issues on the current version and `publish_state` whether a missing marketplace
+    format holds it back (`listing_display`)."""
     return {
-        **display_fields(listing, needs_you),
+        **display_fields(listing, needs_you, publish_state),
         "id": listing.id,
         "product_id": listing.product_id,
         "marketplace": listing.marketplace,
@@ -162,9 +167,13 @@ async def rules_check(
 
 def human_move(report: ErrorReport, adapter: ErrorReport | None = None) -> tuple[str, str | None]:
     """The status a human check point moves to. SI9 B4: a blocking marketplace check blocks as
-    a Rules block does; its warnings change nothing (CP-D3)."""
-    if report.blocking or (adapter is not None and adapter.blocking):
+    a Rules block does; its warnings change nothing (CP-D3). A missing marketplace format on
+    its own waits in `needs_review`, as after a generation (`escalate`)."""
+    waits = waits_for_format(adapter)
+    if report.blocking or (adapter is not None and adapter.blocking and not waits):
         return "blocked", BLOCKED_REASON
+    if waits:
+        return "needs_review", None
     # feedback item 10: a missing recommended attribute alone never moves (or un-approves) a
     # listing; the review screen lists it under "Recommended to add"
     if any(not is_recommendation(item) for item in report.errors):

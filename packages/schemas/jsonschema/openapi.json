@@ -12093,7 +12093,7 @@
           },
           "display_state": {
             "default": "draft",
-            "description": "The state every screen shows, computed by the server. `needs_you`: open blocking issues on the current version (`needs_you_count` of them) keep a person from approving it, whatever `status` says. The other values follow `status` (validated is ready_to_approve, approved is ready_to_list, publishing is submitting, failed is error). A stale reviewable listing is checked again with today's rules on read. Always sent; an older payload without it reads as its status's value.",
+            "description": "The state every screen shows, computed by the server. `needs_you`: open blocking issues on the current version (`needs_you_count` of them) keep a person from approving it, whatever `status` says. `draft` also when only a missing marketplace format holds it back (`publish_state`). The other values follow `status` (validated is ready_to_approve, approved is ready_to_list, publishing is submitting, failed is error). A stale reviewable listing is checked again with today's rules on read. Always sent; an older payload without it reads as its status's value.",
             "enum": [
               "draft",
               "working",
@@ -12165,7 +12165,7 @@
           },
           "needs_you_count": {
             "default": 0,
-            "description": "Open blocking issues on the current version (the seller's fixes).",
+            "description": "Open blocking issues on the current version (the seller's fixes). A missing marketplace format is not one (`publish_state`).",
             "minimum": 0.0,
             "title": "Needs You Count",
             "type": "integer"
@@ -12174,6 +12174,22 @@
             "format": "uuid",
             "title": "Product Id",
             "type": "string"
+          },
+          "publish_state": {
+            "anyOf": [
+              {
+                "enum": [
+                  "open",
+                  "waiting_for_format"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Whether the marketplace's format holds this listing back. `waiting_for_format`: Kuinn holds no format for its category yet, so the draft is kept and nobody can approve or send it. `open`: a missing format is not what holds it back; other problems still can. Shown beside `display_state` and `needs_you_count`, not in their place. Null when the listing has no version yet, and in an older payload.",
+            "title": "Publish State"
           },
           "remote_check": {
             "anyOf": [
@@ -12424,7 +12440,7 @@
           },
           "display_state": {
             "default": "draft",
-            "description": "The state every screen shows, computed by the server. `needs_you`: open blocking issues on the current version (`needs_you_count` of them) keep a person from approving it, whatever `status` says. The other values follow `status` (validated is ready_to_approve, approved is ready_to_list, publishing is submitting, failed is error). A stale reviewable listing is checked again with today's rules on read. Always sent; an older payload without it reads as its status's value.",
+            "description": "The state every screen shows, computed by the server. `needs_you`: open blocking issues on the current version (`needs_you_count` of them) keep a person from approving it, whatever `status` says. `draft` also when only a missing marketplace format holds it back (`publish_state`). The other values follow `status` (validated is ready_to_approve, approved is ready_to_list, publishing is submitting, failed is error). A stale reviewable listing is checked again with today's rules on read. Always sent; an older payload without it reads as its status's value.",
             "enum": [
               "draft",
               "working",
@@ -12488,7 +12504,7 @@
           },
           "needs_you_count": {
             "default": 0,
-            "description": "Open blocking issues on the current version (the seller's fixes).",
+            "description": "Open blocking issues on the current version (the seller's fixes). A missing marketplace format is not one (`publish_state`).",
             "minimum": 0.0,
             "title": "Needs You Count",
             "type": "integer"
@@ -12497,6 +12513,22 @@
             "format": "uuid",
             "title": "Product Id",
             "type": "string"
+          },
+          "publish_state": {
+            "anyOf": [
+              {
+                "enum": [
+                  "open",
+                  "waiting_for_format"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Whether the marketplace's format holds this listing back. `waiting_for_format`: Kuinn holds no format for its category yet, so the draft is kept and nobody can approve or send it. `open`: a missing format is not what holds it back; other problems still can. Shown beside `display_state` and `needs_you_count`, not in their place. Null when the listing has no version yet, and in an older payload.",
+            "title": "Publish State"
           },
           "remote_check": {
             "anyOf": [
@@ -16025,6 +16057,22 @@
               }
             ]
           },
+          "product_type": {
+            "anyOf": [
+              {
+                "description": "The seller's own words for what the product is, in English letters; Kuinn uses them to write the listing. Read back in short form (`tank_tops`). Style or standalone level only.",
+                "examples": [
+                  "tank tops"
+                ],
+                "maxLength": 64,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Product Type"
+          },
           "selling_price": {
             "anyOf": [
               {
@@ -16640,6 +16688,21 @@
             ],
             "description": "SI5: the barcode (always null on a style)."
           },
+          "product_type": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The seller's own words for what the product is, in short form; own or the style's on single reads, own on lists.",
+            "examples": [
+              "tank_tops"
+            ],
+            "title": "Product Type"
+          },
           "selling_price": {
             "anyOf": [
               {
@@ -16836,7 +16899,7 @@
       },
       "ProductPatch": {
         "additionalProperties": false,
-        "description": "A JSON merge patch: an absent field is unchanged; `null` clears `style_number`,\n`brand_name` (back to the brand default), `gender`, `mrp`, `selling_price`, `size_chart`,\n`manufacturer` (back to the inherited party), `hsn_code`, `package`, `country_of_origin` and an\nattribute key. `sku` is immutable and not a field.",
+        "description": "A JSON merge patch: an absent field is unchanged; `null` clears `style_number`,\n`brand_name` (back to the brand default), `gender`, `product_type`, `mrp`, `selling_price`,\n`size_chart`,\n`manufacturer` (back to the inherited party), `hsn_code`, `package`, `country_of_origin` and an\nattribute key. `sku` is immutable and not a field.",
         "properties": {
           "attributes": {
             "anyOf": [
@@ -17038,6 +17101,22 @@
               }
             ],
             "description": "SI5: the barcode; `null` clears a stored one."
+          },
+          "product_type": {
+            "anyOf": [
+              {
+                "description": "The seller's own words for what the product is, in English letters; Kuinn uses them to write the listing. Read back in short form (`tank_tops`). Style or standalone level only.",
+                "examples": [
+                  "tank tops"
+                ],
+                "maxLength": 64,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Product Type"
           },
           "selling_price": {
             "anyOf": [

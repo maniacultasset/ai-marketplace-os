@@ -90,7 +90,10 @@ def test_todays_amazon_types_keep_their_outcome() -> None:
     for t in ("PANTS", "SHORTS", "SKIRT"):
         assert allowed_actions(send(t), False, "unsupported") == DRAFT, t
         assert allowed_actions(send(t), True, "unsupported") == ALL, t
-    assert {"PANTS", "SHORTS", "SKIRT"} == amazon.PTD_REQUIRED_PRODUCT_TYPES
+    for level in LEVELS:  # the general family's placeholder names no real type: never sent
+        for stored in (False, True):
+            assert allowed_actions(send("NOT_CONFIRMED"), stored, level) == DRAFT  # type: ignore[arg-type]
+    assert {"PANTS", "SHORTS", "SKIRT", "NOT_CONFIRMED"} == amazon.PTD_REQUIRED_PRODUCT_TYPES
 
 
 @pytest.mark.parametrize("send", cr.SEND_STATES)
@@ -131,9 +134,9 @@ def test_allowed_actions_reads_the_guard_without_a_dry_run() -> None:
         assert ("publish" in allowed_actions(send, definition, "live_tested")) is sendable  # type: ignore[arg-type]
 
 
-def test_no_shipped_amazon_type_is_guarded() -> None:
+def test_no_real_amazon_type_is_guarded() -> None:
     """The bottomwear types stay `cleared` (owner: no bottomwear publish guard), so W3C-20
-    changes no shipped type's outcome."""
-    sends = {t.send for t in cr.registry().product_types.amazon.values()}
-    assert "guarded" not in sends
+    changes no real type's outcome. The one `guarded` type is the general family's placeholder."""
+    types = cr.registry().product_types.amazon
+    assert [n for n, t in types.items() if t.send == "guarded"] == ["NOT_CONFIRMED"]
     assert {n: t.send for n, t in cr.registry().product_types.amazon.items()} == amazon.SEND_STATES

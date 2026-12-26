@@ -104,6 +104,11 @@
         "name": "Skirt",
         "audience": true,
         "send": "cleared"
+      },
+      "NOT_CONFIRMED": {
+        "name": "Not confirmed yet",
+        "audience": true,
+        "send": "guarded"
       }
     },
     "flipkart": {
@@ -130,6 +135,9 @@
       },
       "skirt": {
         "name": "Skirt"
+      },
+      "not_confirmed": {
+        "name": "Not confirmed yet"
       }
     }
   },
@@ -509,6 +517,37 @@
         }
       },
       "rule_index": 8,
+      "rules_from": null
+    },
+    {
+      "slug": "other_clothing",
+      "label": "Other clothing",
+      "group": "other",
+      "family": "general",
+      "family_args": null,
+      "switch": "new_categories_enabled",
+      "health_scored": false,
+      "hsn": null,
+      "sku_code": "OTH",
+      "package_range": "apparel",
+      "size_profile": null,
+      "extra_needs": {
+        "amazon": [
+          "gender"
+        ],
+        "flipkart": []
+      },
+      "marketplaces": {
+        "amazon": {
+          "product_type": "NOT_CONFIRMED",
+          "version": 1
+        },
+        "flipkart": {
+          "product_type": "not_confirmed",
+          "version": 1
+        }
+      },
+      "rule_index": 9,
       "rules_from": null
     }
   ]
