@@ -14,7 +14,9 @@
 5. the Rules Engine on it, one run (attempt 1, linked); SI9 B4: the marketplace check on the
    new content before the insert, its items synced under `schema` (cause `edit`);
 6. the move (event `edit`) to `validated`, `needs_review` or `blocked/validation_errors`, the
-   approval cleared (an edit voids it; the editor can no longer approve, lv_guard);
+   approval cleared (an edit voids it; the editor can no longer approve, lv_guard). A blocked
+   listing the edit leaves blocked is saved too, with the reason of the edited version, or still
+   `rejected` after a person's rejection (`_move_edited`);
 7. SI4 A13: the questions (`ask_after_check`): tasks whose issues all closed are cancelled, and
    an open error row only the seller can fix opens or reuses one task; then the
    `human_task_opened` move to `blocked/human_task_open`. An edit is never auto-fixed (D6).
@@ -79,6 +81,7 @@ from app.services.sections import MAX_LOCKS, edited_paths, next_locks
 from app.services.seller_facts import FACTUAL_KEYS
 
 log = get_logger(__name__)
+REJECTED: Final = "rejected"
 
 # `refuse_blocking`'s two sentences (a seller may read them)
 FIELD_FULL: Final = "There is no room for these search terms. Remove some first. Nothing was saved."
@@ -268,6 +271,45 @@ async def template_pin(
     return current if repin else pinned
 
 
+async def _move_edited(
+    uow: TenantUnitOfWork,
+    listing: Any,
+    *,
+    to: str,
+    reason: str | None,
+    actor: UserActor,
+    version_id: uuid.UUID,
+) -> Any:
+    """Step 6's move. `listing_status_transitions` has no `blocked` -> `blocked` row for `edit`,
+    so an edit that leaves a blocked listing blocked needs one of:
+
+    - the same reason: no status change, only the new current version;
+    - `rejected`: the reason stays. A recheck or a dry run lifts `validation_errors` by itself
+      and never `rejected`, so only an edit that passes every check takes a person's rejection
+      off (then a person other than the editor approves);
+    - any other reason (an open question, spent corrections or sends, a marketplace action) was
+      about the version before the edit: the edit reopens the draft (`edit` to `needs_review`)
+      and its check blocks it again (`revalidate`), two seeded moves in the caller's transaction
+      under the row lock, so no reader sees the first. `ask_after_check` then says
+      `human_task_open` while a question is open."""
+    stays = listing.status == "blocked" and to == "blocked"
+    if stays and listing.status_reason == REJECTED:
+        reason = REJECTED
+    reopens = stays and listing.status_reason != reason
+    moved = await uow.listings.move(
+        listing,
+        to="needs_review" if reopens else to,
+        event="edit",
+        reason=None if reopens else reason,
+        actor=actor,
+        current_version_id=version_id,
+        clear_approval=True,
+    )
+    if not reopens:
+        return moved
+    return await uow.listings.move(moved, to=to, event="revalidate", reason=reason, actor=actor)
+
+
 async def save_edit(
     uow: TenantUnitOfWork,
     principal: Principal,
@@ -337,15 +379,15 @@ async def save_edit(
             version_id=version.id,
             critical_keys=await uow.product_facts.critical_keys(),
         )
-    listing = await uow.listings.move(
+    listing = await _move_edited(
+        uow,
         listing,
         to=to,
-        event="edit",
         reason=reason,
         actor=UserActor(principal.user_id),
-        current_version_id=version.id,
-        clear_approval=True,
+        version_id=version.id,
     )
+    reason = listing.status_reason  # a rejection the edit did not lift keeps its own
     # DOC 2.15: the seller's edit of a fix in review is kept, then (v2-5 T23, CD9) the edit
     # supersedes the drafted fix
     await on_fix_seller_edit(uow, listing.id, parent.id, version.id, changed, principal.user_id)

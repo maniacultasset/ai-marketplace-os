@@ -1534,7 +1534,7 @@ The answerer is the maker of the resulting version and cannot approve it (T51). 
 | reject | validated, needs_review → blocked | user | `rejected` (T40) |
 | reject_regenerate | validated, needs_review → generating | user | voids approval |
 | regenerate | validated, needs_review, approved, blocked, failed, published → generating | user | voids |
-| edit | the same 6 → validated, needs_review, blocked (15 rows) | user | voids; blocked: `validation_errors` |
+| edit | the same 6 → validated, needs_review, blocked (15 rows) | user | voids; blocked: `validation_errors`. No `blocked → blocked` row: an edit that leaves a blocked draft blocked keeps its reason (`rejected`, or the same reason), else goes `edit` → needs_review, then `revalidate` → blocked, in one transaction |
 | revalidate | validated → needs_review, blocked; needs_review → validated, blocked; approved → needs_review, blocked (voids); blocked → validated, needs_review; publishing → needs_review, blocked (voids; the publish job found the facts digest changed, §5.3) | any | blocked: `validation_errors` |
 | task_answered | blocked → generating, validated, needs_review | user | from `human_task_open` |
 | publish | approved → publishing | user | requires current approval |
