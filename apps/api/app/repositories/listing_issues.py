@@ -75,6 +75,8 @@ OPEN: Final = "open"
 # them; Home's tiles, the needs-you count and the display state never count them, so a health
 # mirror row (and, v2-4 D8, a monitor row) changes nothing a V1 seller already sees.
 INERT_ISSUE_SOURCES: Final = frozenset({"health", "monitor"})
+# Kuinn's own checks: each covers the current version whole and closes what it no longer finds
+OWN_CHECKS: Final = ("rules_engine", "vision_model", "schema")
 # SI11 (CP-D4): the dry run's rows (`services.issues.PREVIEW_SUFFIX`); `|` is not a LIKE wildcard
 PREVIEW_KEY_LIKE: Final = "%|preview"
 
@@ -147,6 +149,32 @@ def waits_on_open_question() -> ColumnElement[bool]:
         )
         .exists()
     )
+
+
+def on_any_version() -> ColumnElement[bool]:
+    """The open row speaks of the listing as it is now, whatever version it names: it names none
+    (a listing-level answer), or one of our own checks raised it (`OWN_CHECKS`).
+
+    A row keeps the version it was first opened on (`listing_issues_guard`), and a check that
+    finds the same problem on a later version repeats that row. A check closes the row once it no
+    longer finds the problem, so while the row is open the problem is there, and after an edit it
+    is still counted. A marketplace's row answers for the version that was sent, so it counts on
+    that version only. The one rule of `open_error_counts` and of Home (`home.open_errors`,
+    `newest_open_errors`)."""
+    return or_(
+        ListingIssue.listing_version_id.is_(None),
+        ListingIssue.source.in_(OWN_CHECKS),
+    )
+
+
+def on_current_version(
+    versions: Sequence[tuple[uuid.UUID, uuid.UUID | None]],
+) -> ColumnElement[bool]:
+    """The row counts for its listing now, given `(listing_id, current_version_id)` pairs: it
+    names the current version, or it is `on_any_version`."""
+    current = [(listing, version) for listing, version in versions if version is not None]
+    named = tuple_(ListingIssue.listing_id, ListingIssue.listing_version_id).in_(current)
+    return or_(on_any_version(), named)
 
 
 class ListingIssueRepository(TenantScopedRepository[ListingIssue]):
@@ -280,6 +308,7 @@ class ListingIssueRepository(TenantScopedRepository[ListingIssue]):
             self._select()
             .where(
                 ListingIssue.listing_id.in_(tuple(current)),
+                on_current_version(versions),  # an open row of our own check is never history
                 ListingIssue.status == OPEN,
                 ListingIssue.severity == "error",
                 ListingIssue.source.not_in(INERT_ISSUE_SOURCES),
@@ -290,9 +319,8 @@ class ListingIssueRepository(TenantScopedRepository[ListingIssue]):
             .group_by(ListingIssue.listing_id, ListingIssue.listing_version_id)
         )
         counts: dict[uuid.UUID, int] = {}
-        for listing_id, version_id, n in (await self.db.execute(stmt)).all():
-            if version_id is None or version_id == current.get(listing_id):
-                counts[listing_id] = counts.get(listing_id, 0) + int(n)
+        for listing_id, _version, n in (await self.db.execute(stmt)).all():
+            counts[listing_id] = counts.get(listing_id, 0) + int(n)
         return counts
 
     async def open_adapter_category_issue(

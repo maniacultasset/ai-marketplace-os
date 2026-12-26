@@ -99,6 +99,29 @@ async def _refused_values(uow: Any, owner: uuid.UUID, key: str, group: list[Any]
     return out
 
 
+def _saved_value(product: Any, key: str) -> Any:
+    """The product's own value of a fact: an attribute's `value`, else the column of that name."""
+    fact = (getattr(product, "attributes", None) or {}).get(key)
+    return fact.get("value") if isinstance(fact, dict) else getattr(product, key, None)
+
+
+async def _answered_task(
+    uow: TenantUnitOfWork, owner: uuid.UUID, target: str, key: str, group: Sequence[Any]
+) -> uuid.UUID | None:
+    """The question behind these rows when the seller already answered it and the value is still on
+    the product: the listing text was written before the answer, so what is left is to generate it
+    again, not to ask again. None (ask) when the value was taken off the product, or when it is
+    the very value a check refuses."""
+    task = await uow.human_tasks.answered_fact(owner, target)
+    if task is None:
+        return None
+    value = _saved_value(await uow.products.get_by_id(owner), key)
+    if value in (None, "", [], {}):
+        return None
+    refused = any(getattr(r, "value_submitted", None) == str(value) for r in group)
+    return None if refused else task
+
+
 async def open_questions(
     uow: TenantUnitOfWork,
     listing: Any,
@@ -107,6 +130,7 @@ async def open_questions(
     template: CategoryTemplate | None,
     images: Sequence[Any] = (),
     rows: Sequence[Any] | None = None,
+    keep_answered: bool = False,
 ) -> list[uuid.UUID]:
     """Open (or reuse) the questions behind this listing's open error rows and link the rows;
     returns the task ids. `images` are the version's `ImageRef`s (`images[<i>]` → image id).
@@ -115,6 +139,10 @@ async def open_questions(
     (never every adapter row, so a staff or marketplace row never asks the seller); a fact path
     then asks `missing_fact` and an image path `image_replacement` when the fix policy names no
     question.
+
+    `keep_answered` (an edit, a validate): a question the seller already answered stands behind
+    its rows as it is, and its id is returned, instead of being asked again (`_answered_task`). A
+    generation never passes it: it read the answer, so a check that still fails asks again.
 
     SI13 T9 (CP-D11): a row on a child item (`listing_item_id`) about a variation axis
     (`facts.attributes.size|color`) asks the child product, the owner of that value; every
@@ -149,6 +177,12 @@ async def open_questions(
             definition = known.get(key)
             if definition is None or definition.key != key:
                 continue  # no dictionary target: the row stays an open issue (P:§2.6)
+            if keep_answered:
+                answered = await _answered_task(uow, owner, fact_target(definition), key, group)
+                if answered is not None:
+                    await uow.listing_issues.link_ids([r.id for r in group], answered)
+                    opened.append(answered)
+                    continue
             # SI9 CP-D23: a template enum key offers the template's accepted values only
             refused = await _refused_values(uow, owner, key, group)
             choices = answer_choices(definition.vocabulary, template, key, exclude=refused)
@@ -235,12 +269,19 @@ async def ask_after_check(
     template: CategoryTemplate | None,
 ) -> Any:
     """A human check point's step 4 (edit, validate): reconcile, open the questions, then the
-    `human_task_opened` move when a question opened and the status just reached allows it.
+    `human_task_opened` move when a question opened (or one already answered waits for the next
+    generation: `blocked/human_task_open` with no open question reads "generate again") and the
+    status just reached allows it.
     Returns the listing row (moved or not)."""
     critical = await uow.product_facts.critical_keys()
     await reconcile_tasks(uow, listing)
     asked = await open_questions(
-        uow, listing, critical_keys=critical, template=template, images=images
+        uow,
+        listing,
+        critical_keys=critical,
+        template=template,
+        images=images,
+        keep_answered=True,
     )
     if asked and can_question_move(listing.status, listing.status_reason):
         listing = await uow.listings.move(

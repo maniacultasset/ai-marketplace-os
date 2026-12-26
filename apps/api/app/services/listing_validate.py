@@ -210,6 +210,14 @@ async def photos_changed(uow: TenantUnitOfWork, listing: Any, photos: ErrorRepor
     return bool(await uow.listing_issues.open_warning_keys(listing.id, "vision_model") - raised)
 
 
+async def recheck_photos(uow: TenantUnitOfWork, listing: Any, canonical: Any, version: Any) -> None:
+    """The stored photo checks of a version an edit just made, synced only when they changed, as
+    a validate of it would (step 4b')."""
+    photos = await photo_report(uow, canonical, version)
+    if await photos_changed(uow, listing, photos):
+        await _sync_photos(uow, listing, version.id, photos)
+
+
 async def _sync_photos(
     uow: TenantUnitOfWork, listing: Any, version_id: uuid.UUID, photos: ErrorReport
 ) -> None:

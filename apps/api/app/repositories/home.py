@@ -10,6 +10,9 @@ The open-error predicates are the display state's (`app.services.listing_display
 listing's current version; an older version's row is history. Such a row "waits on a question"
 when its `human_task_id` names an open task (`listing_issues.blocking_task_ids`).
 
+A row of our own checks is never history while it is open: it keeps the version it was first
+opened on and counts until a check closes it (`listing_issues.on_any_version`).
+
 Maker-checker (`own_work`) walks each reviewable listing's contributor chain in one recursive
 CTE, the same walk as `app.services.maker_checker.contributor_chain` and `lv_guard`: from the
 current version back through `parent_version_id`, collecting `generated_by_user_id` and
@@ -46,6 +49,7 @@ from app.db.models.catalog_assets import Image, MarketplaceAccount
 from app.db.models.issues import HumanTask, ListingIssue
 from app.db.models.listings import Listing, ListingVersion
 from app.db.models.ops import JobRun
+from app.repositories import listing_issues
 from app.repositories.base import TenantScopedRepository
 from app.repositories.human_tasks import task_in_inbox
 from app.repositories.listing_issues import (
@@ -182,7 +186,7 @@ def open_errors(*extra: ColumnElement[bool]) -> ColumnElement[bool]:
             ListingIssue.severity == "error",
             ListingIssue.source.not_in(INERT_ISSUE_SOURCES),
             or_(
-                ListingIssue.listing_version_id.is_(None),
+                listing_issues.on_any_version(),
                 ListingIssue.listing_version_id == Listing.current_version_id,
             ),
             *extra,
@@ -434,6 +438,7 @@ class HomeIssueReads(TenantScopedRepository[ListingIssue]):
             self._select()
             .where(
                 ListingIssue.listing_id.in_(list(current)),
+                listing_issues.on_current_version(versions),
                 ListingIssue.status == "open",
                 ListingIssue.source.not_in(INERT_ISSUE_SOURCES),
                 ListingIssue.severity == "error",
@@ -452,11 +457,9 @@ class HomeIssueReads(TenantScopedRepository[ListingIssue]):
         )
         out: dict[uuid.UUID, IssueRow] = {}
         counts: dict[uuid.UUID, int] = {}
-        for issue_id, listing_id, version_id, code, plain, message in (
+        for issue_id, listing_id, _version, code, plain, message in (
             await self.db.execute(stmt)
         ).all():
-            if version_id is not None and version_id != current.get(listing_id):
-                continue
             counts[listing_id] = counts.get(listing_id, 0) + 1
             out.setdefault(listing_id, IssueRow(issue_id, listing_id, code, plain, message, 0))
         return {

@@ -12,13 +12,16 @@
    prod feedback 18 Nov: a listing the marketplace never accepted takes the category's current
    template instead, so a fix after a template bump is sent with the new mapping, `template_pin`);
 5. the Rules Engine on it, one run (attempt 1, linked); SI9 B4: the marketplace check on the
-   new content before the insert, its items synced under `schema` (cause `edit`);
+   new content before the insert, its items synced under `schema` (cause `edit`). The stored
+   photo checks are read again too (`recheck_photos`): an edit keeps the photos, but one checked
+   again since must not stay an open problem of the new version;
 6. the move (event `edit`) to `validated`, `needs_review` or `blocked/validation_errors`, the
    approval cleared (an edit voids it; the editor can no longer approve, lv_guard). A blocked
    listing the edit leaves blocked is saved too, with the reason of the edited version, or still
    `rejected` after a person's rejection (`_move_edited`);
 7. SI4 A13: the questions (`ask_after_check`): tasks whose issues all closed are cancelled, and
-   an open error row only the seller can fix opens or reuses one task; then the
+   an open error row only the seller can fix opens or reuses one task (a question the seller
+   already answered is not asked again while its value is on the product); then the
    `human_task_opened` move to `blocked/human_task_open`. An edit is never auto-fixed (D6).
 
 V2 keyword apply (v2-6; V2-W2-0047-DESIGN 9 Q6 default): with `refuse_paths`, a blocking item
@@ -76,6 +79,7 @@ from app.services.listing_health.fix_trust import touches
 from app.services.listing_health.fixes import on_seller_edit as on_fix_seller_edit
 from app.services.listing_health.fixes import reconcile as reconcile_fix
 from app.services.listing_reads import affected, approve_fields
+from app.services.listing_validate import recheck_photos
 from app.services.listings import insert_run, rules_check, to_detail
 from app.services.sections import MAX_LOCKS, edited_paths, next_locks
 from app.services.seller_facts import FACTUAL_KEYS
@@ -379,6 +383,8 @@ async def save_edit(
             version_id=version.id,
             critical_keys=await uow.product_facts.critical_keys(),
         )
+    if scope is None:
+        await recheck_photos(uow, listing, stored, version)
     listing = await _move_edited(
         uow,
         listing,
