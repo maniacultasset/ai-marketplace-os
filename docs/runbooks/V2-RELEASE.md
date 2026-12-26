@@ -247,7 +247,7 @@ passed.
 | G7 Bulk draft, 200 rows | `make load-bulk-draft` | Last 200-row runs 22 Dec on the stub engine, as the baseline of three `make load-scan-vs-draft` runs: all drafts succeeded in each, but drafting during the scan was 0.731 of the baseline in one (failed, the limit is 0.75) and 0.756 and 0.753 in the others (passed). Backend commit not recorded. Last run with a named commit: 21 Dec, `48231a0f`, passed (`docs/v2/BULK-CAPACITY.md`). Not run on `fc3e2afc`, or with the real model |
 | G8 V1 acceptance | `make acceptance` | The acceptance leg of the forced nightly of 23 Dec on `ddd4d91f`: green (the nightly itself was red, see below). Not run on #281 or later |
 | G9 V2 acceptance | `make v2-acceptance` | All 16 legs green 24 Dec on a local copy of the keywords change (never pushed, on the tree before engine v0.14.0), stub engine, keywords on, competitors off (prod has them on). Not run on the tree with engine v0.16.0 |
-| G10 Real engine joined to this backend | `make pipeline-joint SHA=<sha> FROM=<checkout>` | Not run: no run is recorded for any engine sha. Run it before the next engine pin (S3) |
+| G10 Real engine joined to this backend | `make pipeline-joint SHA=<sha> FROM=<checkout>` | Green 26 Dec for engine v0.16.1 (`e00c871e`) on the branch that pins it: every entry point the backend needs is there. It makes no model call. Run it before each engine pin (S3) |
 | G11 One migration head, S2 and the purge | `test_s2_is_the_real_chain_down_from_the_head`, `test_v2_purge_coverage.py` | CI (`api-tests`, `api-tests-integration`): green 23 Dec, `626cea0c` |
 
 - **What G9 skips.** The run names its own skips: the refused fix with no engine (the stub is
@@ -268,8 +268,7 @@ passed.
   restore-drill legs green. One random-order seed was red on a timing test, which #285 fixes. No
   nightly has run since.
 - **Open before anyone calls the list done.** G8 and G9 on the released tree, competitors on that
-  tree with the switch as prod has it, G7 on the release, and G10 on the engine sha to be
-  pinned. The sign-off of the list is open (tech lead or owner).
+  tree with the switch as prod has it, and G7 on the release. The sign-off of the list is open (tech lead or owner).
 
 ## S9 Proof method
 
