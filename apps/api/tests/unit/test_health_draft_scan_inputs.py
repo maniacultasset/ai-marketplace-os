@@ -94,6 +94,14 @@ class _Uow:
         def hit(name: str) -> None:
             calls[name] = calls.get(name, 0) + 1
 
+        class Templates:
+            async def current(self, marketplace: str, category: str) -> Any:
+                assert (marketplace, category) == ("amazon", KURTA)
+                hit("current_template")
+                return None
+
+        self.templates = Templates()
+
         class Listings:
             async def get(self, listing_id: uuid.UUID) -> Any:
                 hit("listing")
@@ -205,6 +213,7 @@ async def test_draft_inputs(patched: dict[str, Any]) -> None:
     }  # fmt: skip
     # each read once; the rules ran on the stored version with the listing's own ids
     assert uow.calls == {
+        "current_template": 1,
         "listing": 1, "version": 1, "preview_source": 1, "defs": 1, "family": 1,
         "facts": 1, "brand": 1
     }  # fmt: skip

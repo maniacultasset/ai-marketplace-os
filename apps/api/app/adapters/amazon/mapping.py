@@ -283,6 +283,19 @@ def _attribute_entries(
     return entries, None
 
 
+def sent_entries(
+    template: CategoryTemplate, key: str, value: AttributeValue
+) -> list[dict[str, Any]]:
+    """What a listing sends Amazon for the seller's `value` of `key`; empty when it sends nothing
+    (no mapping for the key, or a value Amazon does not take)."""
+    if _unsupported(template, key):
+        return []
+    entries, _ = _attribute_entries(
+        key, template.specs[key], value, DEFAULT_MARKETPLACE_ID, f"attributes.{key}"
+    )
+    return entries or []
+
+
 def _suggest(spec: AttributeSpec, value: str) -> str | None:
     if not spec.allowed_values:
         return None
