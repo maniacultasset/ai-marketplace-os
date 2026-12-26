@@ -245,12 +245,15 @@ async def test_a_fix_goes_through_and_says_when_the_marketplace_was_not_asked(
     assert len(asked) == (1 if asks else 0)
     got = await api.get(f"/api/v1/listing-health/fixes/{fix_id}/history", headers=_read(pub))
     assert got.status_code == 200, got.text
-    [round_] = [e for e in got.json()["events"] if e["kind"] == "validation"]
-    checks = {c["check"]: (c["outcome"], c["reasons"]) for c in round_["checks"]}
-    assert round_["passed"] is True
+    # the passing round is stored twice: when it was checked, and when its draft was saved
+    rounds = [e for e in got.json()["events"] if e["kind"] == "validation"]
+    assert [(e["round"], e["passed"]) for e in rounds] == [(1, True), (1, True)]
     off = ("not_validated", ["The marketplace's own check is not switched on yet."])
-    assert (checks["marketplace"] == off) is not asks, checks
-    assert all(checks[name][0] == "passed" for name in ("deterministic", "rescore", "regression"))
+    for event in rounds:
+        checks = {c["check"]: (c["outcome"], c["reasons"]) for c in event["checks"]}
+        assert (checks["marketplace"] == off) is not asks, checks
+        others = ("deterministic", "rescore", "regression")
+        assert all(checks[name][0] == "passed" for name in others), checks
 
 
 async def test_a_snapshot_scan_and_its_fixs_after_scan_build_again(
