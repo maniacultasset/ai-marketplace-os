@@ -204,7 +204,7 @@ async def test_a_listing_blocked_for_the_missing_format_alone_before_reads_as_a_
 async def test_jeans_with_no_stored_format_is_a_draft_not_blocked(
     api: httpx.AsyncClient, gen_world: GenWorld
 ) -> None:
-    jeans = await _product(gen_world, "jeans")
+    jeans = await _product(gen_world, "jeans", style="Straight")
     made = await _generated(api, gen_world, jeans, "amazon")
     body = await _detail(api, gen_world, made)
     codes = {
@@ -293,8 +293,11 @@ async def _again(api: httpx.AsyncClient, world: GenWorld, made: Made, how: str) 
     return Made(made.listing_id, world.listing(made.listing_id)["current_version_id"], job_id)
 
 
-@pytest.mark.parametrize("how", ["edit", "rewrite"])
-@pytest.mark.parametrize("barcode", [True, False])
+# Not ("edit", False): in every category an edit that leaves a draft with an open question blocked is
+# refused today (409: no `edit` edge from blocked to blocked/validation_errors).
+@pytest.mark.parametrize(
+    ("how", "barcode"), [("edit", True), ("rewrite", True), ("rewrite", False)]
+)
 async def test_an_edited_or_rewritten_waiting_draft_reads_as_before(
     api: httpx.AsyncClient,
     gen_world: GenWorld,
@@ -320,8 +323,9 @@ async def test_an_edited_or_rewritten_waiting_draft_reads_as_before(
         assert body["needs_you_count"] == 1
         assert await _in_bucket(api, gen_world, "problem", again)
         home = await _get(api, gen_world, "/home/summary")
-        (mine,) = [i for i in home["needs_you_items"] if i["listing_id"] == str(again.listing_id)]
-        assert mine
+        # Home asks for the barcode as the product's question, once
+        (mine,) = [i for i in home["needs_you_items"] if i["product_id"] == str(product)]
+        assert (mine["kind"], mine["action"]) == ("question", "answer")
     await _agree(gen_world)
 
 
@@ -434,7 +438,7 @@ async def test_opening_a_blocked_draft_after_its_format_arrived_stops_the_waitin
     from .ptd_support import store
 
     schema_check.clear_cache()
-    jeans = await _product(gen_world, "jeans")
+    jeans = await _product(gen_world, "jeans", style="Straight")
     made = await _generated(api, gen_world, jeans, "amazon")
     set_status(gen_world, made.listing_id, "blocked", reason)  # as drafts were stored before
     body = await _detail(api, gen_world, made)
