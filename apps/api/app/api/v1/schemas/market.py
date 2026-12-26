@@ -6,8 +6,10 @@ with their own steps.
   `clusters` and `coverage` are the contract's own models (`mkos_schemas.health`), so every term
   carries its `source` and its (empty) demand fields; a stored set was trusted against them before
   it was written.
-- `KeywordsOut {listing_id, keyword_set: KeywordSetOut | null}`: the listing's latest set, with
-  its coverage map.
+- `KeywordsOut {listing_id, keyword_set: KeywordSetOut | null, scanned_without_keywords,
+  search_terms_space}`: the listing's latest set, with its coverage map; whether a scan of the
+  current version found no keywords (false with no set: it still needs a scan); and how full the
+  search terms are (`SearchTermsSpaceOut`, null when nothing limits them).
 - `KeywordApplyIn {keyword_set_id, based_on_version_id, terms (1-20, unique case-folded)}`
   refuses unknown keys. `KeywordApplyOut {listing_id, version_id, added, skipped[{term, reason}]}`:
   `version_id` is the new version, or the current one when nothing was added.
@@ -36,6 +38,7 @@ __all__ = [
     "KeywordSkipOut",
     "KeywordSkipReason",
     "KeywordsOut",
+    "SearchTermsSpaceOut",
 ]
 
 MAX_APPLY_TERMS: Final = 20
@@ -57,9 +60,37 @@ class KeywordSetOut(WireModel):
     stale: bool
 
 
+class SearchTermsSpaceOut(WireModel):
+    """The marketplace's limit on the listing's search and hidden terms, which it takes as one
+    value: the terms joined by single spaces, a repeated term counted once, in UTF-8 bytes. A new
+    term therefore costs its own bytes plus one for the space."""
+
+    used_bytes: Annotated[
+        int, Field(ge=0, description="Bytes the current version uses; may be over the limit.")
+    ]
+    limit_bytes: Annotated[
+        int, Field(ge=0, description="The most bytes the marketplace takes. One more is refused.")
+    ]
+
+
 class KeywordsOut(WireModel):
     listing_id: UUID
     keyword_set: KeywordSetOut | None = None
+    scanned_without_keywords: Annotated[
+        bool,
+        Field(
+            description="A scan has looked for keywords in the listing's current version and "
+            "found none, so the same scan again finds none either. False when no scan has looked "
+            "yet (with no keyword set: scan the listing), and while the keyword set is current."
+        ),
+    ] = False
+    search_terms_space: Annotated[
+        SearchTermsSpaceOut | None,
+        Field(
+            description="How full the listing's search terms are, by the rule that refuses an "
+            "apply; null when no limit is known for the listing's marketplace or category."
+        ),
+    ] = None
 
 
 class KeywordApplyIn(StrictModel):

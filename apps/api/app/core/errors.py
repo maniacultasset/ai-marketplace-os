@@ -8,6 +8,7 @@ from __future__ import annotations
 from typing import Final
 
 from mkos_schemas.codes import ErrorCode
+from mkos_schemas.errors import ErrorReport
 
 CAP_RETRY_AFTER_S: Final = 30
 """The `Retry-After` hint (seconds) of a per-tenant cap 429 that has no known end: a live-job cap
@@ -50,15 +51,25 @@ class NotFoundError(DomainError):
 class InputError(DomainError):
     """A request value the service refuses after the schema passed it (422). `field` is the
     body path (`sku`, `attributes.color`, `images[0]`); the value itself is never kept. `detail`
-    is an optional server-built message for the 422 detail (never the submitted value)."""
+    is an optional server-built message for the 422 detail (never the submitted value). `report`
+    replaces the envelope's default `error_report` when the refusal has its own items (the
+    checks that refused a keyword apply)."""
 
-    def __init__(self, code: ErrorCode, field: str, detail: str | None = None) -> None:
+    def __init__(
+        self,
+        code: ErrorCode,
+        field: str,
+        detail: str | None = None,
+        *,
+        report: ErrorReport | None = None,
+    ) -> None:
         if code is ErrorCode.INTERNAL_ERROR:
             raise ValueError("InputError never carries INTERNAL_ERROR")
         super().__init__(f"{code.value} at {field}")
         self.code = code
         self.field = field
         self.detail = detail
+        self.report = report
 
 
 class ForbiddenError(DomainError):

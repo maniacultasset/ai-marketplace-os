@@ -18,7 +18,7 @@ from app.repositories.v2_reads import V2Reads, problems
 
 NOW = datetime(2026, 12, 24, 12, 0, tzinfo=UTC)
 SIX = ("KURTA", "LAMP", "PANTS", "SHIRT", "SHORTS", "SKIRT")
-CLEAN = V2Reads(SIX, 0, FixCheckStats(4, 0, 2), 3)
+CLEAN = V2Reads(SIX, 0, FixCheckStats(4, 0, 2), 3, (("health-0.13.0", 7),))
 
 
 def test_the_registry_names_the_six_types() -> None:
@@ -32,11 +32,14 @@ def test_the_registry_names_the_six_types() -> None:
         (replace(CLEAN, product_types=()), []),
         # approved before the checks existed, or waiting for proof: a number, not a problem
         (replace(CLEAN, fixes=FixCheckStats(0, 0, 9), published_fixes=40), []),
+        # no keyword set yet, or one of another engine: a number to read, not a problem
+        (replace(CLEAN, keyword_sets=()), []),
+        (replace(CLEAN, keyword_sets=(("health-0.11.0", 1),)), []),
         (replace(CLEAN, product_types=(*SIX, "HAT", "SARI")), ["HAT, SARI"]),
         (replace(CLEAN, fee_tables=1), ["fee table"]),
         (replace(CLEAN, fixes=FixCheckStats(4, 1, 0)), ["without a passed check round"]),
         (
-            V2Reads(("HAT",), 2, FixCheckStats(1, 1, 0), 0),
+            V2Reads(("HAT",), 2, FixCheckStats(1, 1, 0), 0, ()),
             ["HAT", "fee table", "without a passed check round"],
         ),
     ],
@@ -84,6 +87,7 @@ async def test_a_clean_read_prints_the_counts_and_exits_0(
         "approved without a passed check round\t0\n"
         "approved before the checks existed\t2\n"
         "published fixes waiting for proof\t3\n"
+        "keyword sets by engine\thealth-0.13.0 7\n"
     )
     assert out.err == "ops v2-reads: 0 problem(s), approvals over 60 day(s)\n"
     assert seen == [("platform-session", NOW - timedelta(days=60)), "disposed"]
@@ -117,5 +121,10 @@ def test_arguments() -> None:
 
 
 def test_the_sql_reads_no_id() -> None:
-    for statement in (reads._TYPES, reads._FEE_TABLES, reads._PUBLISHED):
+    for statement in (
+        reads._TYPES,
+        reads._FEE_TABLES,
+        reads._PUBLISHED,
+        reads._KEYWORD_SETS,
+    ):
         assert "tenant_id" not in str(statement) and "listing_id" not in str(statement)

@@ -148,7 +148,8 @@ pack that takes effect later can raise an alert. The first scan on the new rubri
   approved and sent; moving `PIPELINE_REF` alone leaves that on.
 - **From v0.16.0:** release the image before it (backend `0e483df3`). Do not move `PIPELINE_REF` alone: the
   backend of that release asks for a fix of the hidden search terms, v0.15.0 is not shown them, and the
-  two were never tested together. Sellers scan again once more.
+  two were never tested together. Once keyword sets are stored, `KEYWORDS_ENABLED=false` goes in the same
+  change (H09 in `V2-RELEASE.md`). Sellers scan again once more.
 - **Engine only, from v0.15.0:** move `PIPELINE_REF` back to v0.14.1. Nothing else moves: it ignores the two new fields of a
   health request. Sellers scan again once more.
 - **Do not go below v0.14.1.** The steps under it are kept for the record.
@@ -157,8 +158,9 @@ pack that takes effect later can raise an alert. The first scan on the new rubri
   switches. Sellers scan again once more. Undo of a fix made on v0.14.0 for a product with colour or
   size variants is refused while v0.13.0 is pinned (it cannot score A07 there); the seller can still
   edit the text.
-- **Engine only, from v0.13.0:** move `PIPELINE_REF` back to v0.11.0 and set `CREATION_GATE_MODE=off` in
-  the same change (S6 step 2). Leave the packs and the lock. v0.11.0 does not read a pack. Sellers scan
-  again once more.
-- **Code:** the older image carries its own engine and no packs. Stored scans keep their pack version.
+- **Engine only, from v0.13.0:** move `PIPELINE_REF` back to v0.11.0 and set `CREATION_GATE_MODE=off`
+  and `KEYWORDS_ENABLED=false` in the same change (S6 step 2). Leave the packs and the lock. v0.11.0
+  does not read a pack and sends no keyword part. Sellers scan again once more.
+- **Code:** an image from before the v0.13.0 pin (#287) carries its own engine and no packs, so
+  `KEYWORDS_ENABLED=false` goes with it too. Stored scans keep their pack version.
 - Never delete a vendored pack to roll back: `make contracts` refuses it.

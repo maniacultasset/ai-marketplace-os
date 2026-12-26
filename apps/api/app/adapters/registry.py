@@ -15,6 +15,8 @@ mappings, never a client, a token or a socket (`.importlinter` `pure-mapping-no-
 - `readiness_warnings(marketplace)`: the marketplace's pure warnings for what it asks for but
   does not require (item 15: Amazon's package), or None. Only the check before approval adds
   them; the preview and the payload are unchanged.
+- `keyword_space(marketplace)`: the marketplace's pure count of the backend keyword bytes a
+  listing uses and the most it takes, by the rule its preview refuses on (Amazon), or None.
 - `snapshot_price(marketplace, offers)` (v2-1 T15): the price of a stored snapshot's offers as
   the marketplace's normaliser picks it, so the snapshot service names no offer field.
 - `snapshot_index(marketplace, template)` (v2-1 T30): raw marketplace attribute -> the Kuinn
@@ -45,6 +47,7 @@ from app.core.flags import MarketplaceNotEnabled
 
 Previewer = Callable[[AdapterListing], AdapterPreview]
 Warner = Callable[[AdapterListing], list[ErrorItem]]
+KeywordSpace = Callable[[AdapterListing], tuple[int, int] | None]
 
 
 def previewer(marketplace: Marketplace | str) -> Previewer:
@@ -61,6 +64,13 @@ def readiness_warnings(marketplace: Marketplace | str) -> Warner | None:
     """The pure readiness warnings for `marketplace`, or None when it has none."""
     if Marketplace(marketplace) is Marketplace.AMAZON:
         return amazon_mapping.package_warnings
+    return None
+
+
+def keyword_space(marketplace: Marketplace | str) -> KeywordSpace | None:
+    """The backend keyword bytes (used, most allowed) reader, or None when it has no limit."""
+    if Marketplace(marketplace) is Marketplace.AMAZON:
+        return amazon_mapping.keyword_space
     return None
 
 

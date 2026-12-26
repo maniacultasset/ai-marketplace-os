@@ -73,6 +73,13 @@ def test_set_out_uses_the_contract_clusters() -> None:
     assert out.keyword_set is None
 
 
+def test_the_new_read_fields_are_optional() -> None:
+    """Additive: a body without them (an older server) still reads, as no limit and no answer."""
+    out = KeywordsOut.model_validate({"listing_id": str(uuid4())})
+    assert (out.scanned_without_keywords, out.search_terms_space) == (False, None)
+    assert KeywordsOut.model_json_schema()["required"] == ["listing_id"]
+
+
 def test_a_bad_skip_reason_is_refused() -> None:
     with pytest.raises(ValidationError):
         KeywordApplyOut.model_validate(
