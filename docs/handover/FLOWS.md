@@ -921,7 +921,7 @@ sequenceDiagram
         API-->>FE: 200 the current detail, no new version
     else ok
         API->>DB: new version (origin edit, edited_by_user_id is the caller), Rules Engine run
-        API->>DB: move (event edit) to validated, needs_review or blocked validation_errors, approval cleared
+        API->>DB: move (event edit) to validated, needs_review or blocked (human_task_open while a question or an unused answer waits, rejected after a rejection, else validation_errors), approval cleared
         API-->>FE: 200 detail with a NEW ETag
     end
 ```
