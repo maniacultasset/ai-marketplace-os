@@ -161,6 +161,29 @@ class HumanTaskRepository(TenantScopedRepository[HumanTask]):
         rows = (await self.db.execute(stmt)).all()
         return [(str(path), at) for path, at in rows if path and at is not None]
 
+    async def answered_fact(
+        self, product_id: uuid.UUID, target_path: str
+    ) -> tuple[uuid.UUID, datetime] | None:
+        """The product's newest fact question at the target, and when the seller answered it with
+        a value: None when it is still open, was skipped, or was never asked (a cancelled one is no
+        answer and hides none)."""
+        stmt = (
+            self._select()
+            .where(
+                HumanTask.product_id == product_id,
+                HumanTask.target_path == target_path,
+                HumanTask.kind.in_(FACT_TASK_KINDS),
+                HumanTask.status != "cancelled",
+            )
+            .order_by(HumanTask.created_at.desc(), HumanTask.id.desc())
+            .limit(1)
+        )
+        task = (await self.db.execute(stmt)).scalar_one_or_none()
+        if task is None or task.status not in ("answered", "applied") or task.answered_at is None:
+            return None
+        given = isinstance(task.answer, dict) and "value" in task.answer
+        return (task.id, task.answered_at) if given else None
+
     async def any_applied_after(self, task_ids: builtins.list[uuid.UUID], at: datetime) -> bool:
         """S21 `human_resolution`: one of `task_ids` reached `applied` after `at`."""
         if not task_ids:

@@ -6,12 +6,13 @@ and the guard stamp), with every joined or correlated tenant table tied to the r
 tenant's size: grouped counts, or a short page with its product joined in (no N+1).
 
 The open-error predicates are the display state's (`app.services.listing_display`): an open
-`error` row of a listing counts when it has no version (a listing-level answer) or sits on the
-listing's current version; an older version's row is history (`listing_issues.still_open` names
-the one exception, a listing that waits for a format). A missing marketplace format is no
-blocking issue here (`listing_issues.format_missing`): a listing held back by nothing else
-(`waiting_only`) is a draft. An open-error row "waits on a question"
-when its `human_task_id` names an open task (`listing_issues.blocking_task_ids`).
+`error` row of a listing counts when it has no version (a listing-level answer), sits on the
+listing's current version, or comes from one of our own checks: such a row keeps the version it was
+first opened on and counts until a check closes it (`listing_issues.on_any_version`). A
+marketplace's row of an older version is history. A missing marketplace format is no blocking issue
+here (`listing_issues.format_missing`): a listing held back by nothing else (`waiting_only`) is a
+draft. An open-error row "waits on a question" when its `human_task_id` names an open task
+(`listing_issues.blocking_task_ids`).
 
 Maker-checker (`own_work`) walks each reviewable listing's contributor chain in one recursive
 CTE, the same walk as `app.services.maker_checker.contributor_chain` and `lv_guard`: from the
@@ -49,14 +50,13 @@ from app.db.models.catalog_assets import Image, MarketplaceAccount
 from app.db.models.issues import HumanTask, ListingIssue
 from app.db.models.listings import Listing, ListingVersion
 from app.db.models.ops import JobRun
+from app.repositories import listing_issues
 from app.repositories.base import TenantScopedRepository
 from app.repositories.human_tasks import task_in_inbox
 from app.repositories.listing_issues import (
     INERT_ISSUE_SOURCES,
-    counted_version,
     format_missing,
     issue_in_inbox,
-    still_open,
     waits_on_open_question,
 )
 
@@ -192,9 +192,8 @@ def _open_error_row(*extra: ColumnElement[bool]) -> ColumnElement[bool]:
             ListingIssue.severity == "error",
             ListingIssue.source.not_in(INERT_ISSUE_SOURCES),
             or_(
-                ListingIssue.listing_version_id.is_(None),
+                listing_issues.on_any_version(),
                 ListingIssue.listing_version_id == Listing.current_version_id,
-                still_open(),
             ),
             *extra,
         )
@@ -462,8 +461,8 @@ class HomeIssueReads(TenantScopedRepository[ListingIssue]):
     async def newest_open_errors(
         self, versions: Sequence[tuple[uuid.UUID, uuid.UUID | None]]
     ) -> dict[uuid.UUID, IssueRow]:
-        """Per listing of `(listing_id, current_version_id)`: its newest open blocking row on
-        the current version (or with no version) that waits on no open question (the Inbox
+        """Per listing of `(listing_id, current_version_id)`: its newest open blocking row that
+        counts now (`listing_issues.on_current_version`) and waits on no open question (the Inbox
         shows a row that does only as its question), else its newest one; and how many such
         rows it has. A missing marketplace format is none of them (`format_missing`)."""
         if not versions:
@@ -473,6 +472,7 @@ class HomeIssueReads(TenantScopedRepository[ListingIssue]):
             self._select()
             .where(
                 ListingIssue.listing_id.in_(list(current)),
+                listing_issues.on_current_version(versions),
                 ListingIssue.status == "open",
                 ListingIssue.source.not_in(INERT_ISSUE_SOURCES),
                 ListingIssue.severity == "error",
@@ -481,7 +481,6 @@ class HomeIssueReads(TenantScopedRepository[ListingIssue]):
             .with_only_columns(
                 ListingIssue.id,
                 ListingIssue.listing_id,
-                counted_version(),
                 ListingIssue.error_code,
                 ListingIssue.plain_message,
                 ListingIssue.message,
@@ -492,11 +491,7 @@ class HomeIssueReads(TenantScopedRepository[ListingIssue]):
         )
         out: dict[uuid.UUID, IssueRow] = {}
         counts: dict[uuid.UUID, int] = {}
-        for issue_id, listing_id, version_id, code, plain, message in (
-            await self.db.execute(stmt)
-        ).all():
-            if version_id is not None and version_id != current.get(listing_id):
-                continue
+        for issue_id, listing_id, code, plain, message in (await self.db.execute(stmt)).all():
             counts[listing_id] = counts.get(listing_id, 0) + 1
             out.setdefault(listing_id, IssueRow(issue_id, listing_id, code, plain, message, 0))
         return {

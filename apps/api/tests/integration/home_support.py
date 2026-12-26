@@ -107,10 +107,11 @@ def scenario(world: GenWorld, slug: str) -> HomeScenario:
         f.listing(conn, tenant, status="approved")  # amazon: paused when publishing is off
         f.listing(conn, tenant, status="approved", marketplace="flipkart")
         _versioned(conn, tenant, status="validated")
-        # an open error on an older version is history: still ready to approve
+        # the marketplace's error on another version is history: still ready to approve (a row of
+        # our own checks never is: every new version closes what it no longer has)
         old, _ = _versioned(conn, tenant, status="needs_review")
         older = f.version(conn, tenant, old)
-        f.listing_issue(conn, tenant, old, listing_version_id=older)
+        f.listing_issue(conn, tenant, old, source="amazon_adapter", listing_version_id=older)
         # blocked on a fix: an open error on the current version, linked to no question
         blocked, version = _versioned(conn, tenant, status="validated", status_changed_at=LATER)
         issue = f.listing_issue(
