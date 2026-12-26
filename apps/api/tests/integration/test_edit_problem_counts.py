@@ -215,6 +215,19 @@ async def test_every_screen_reads_the_same_after_edits_and_a_recheck(
     assert _statuses(gen_world, made) == (["open"] if asks else [])
 
 
+async def test_every_screen_reads_the_same_after_a_rewrite_that_leaves_the_problem(
+    api: httpx.AsyncClient, gen_world: GenWorld
+) -> None:
+    """A generation makes a new version too, and its checks repeat the same open row."""
+    base = await _baseline(api, gen_world)
+    made = await _tshirt_without_barcode(gen_world)
+    before = await _screens(api, gen_world, made, base)
+    await regenerate(gen_world, made)
+    assert _current(gen_world, made).version_id != made.version_id
+    assert await _screens(api, gen_world, made, base) == before
+    assert _statuses(gen_world, made) == ["open"]
+
+
 # ---- a problem closes, a problem opens ----
 
 
