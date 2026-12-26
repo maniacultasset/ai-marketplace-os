@@ -29,10 +29,12 @@ from dataclasses import dataclass
 from datetime import datetime
 from typing import Any, Final, Literal
 
+from mkos_schemas.codes import ErrorCode
 from mkos_schemas.enums import ErrorSource
 from sqlalchemy import (
     ColumnElement,
     and_,
+    case,
     exists,
     func,
     literal,
@@ -46,6 +48,7 @@ from sqlalchemy import (
 )
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.exc import DBAPIError, IntegrityError
+from sqlalchemy.orm import aliased
 
 from app.db.guard import TENANT_INFO_KEY, CrossTenantQueryError
 from app.db.integrity import map_db_error, to_conflict
@@ -75,6 +78,8 @@ OPEN: Final = "open"
 # them; Home's tiles, the needs-you count and the display state never count them, so a health
 # mirror row (and, v2-4 D8, a monitor row) changes nothing a V1 seller already sees.
 INERT_ISSUE_SOURCES: Final = frozenset({"health", "monitor"})
+# Kuinn's own checks: each covers the current version whole and closes what it no longer finds
+OWN_CHECKS: Final = ("rules_engine", "vision_model", "schema")
 # SI11 (CP-D4): the dry run's rows (`services.issues.PREVIEW_SUFFIX`); `|` is not a LIKE wildcard
 PREVIEW_KEY_LIKE: Final = "%|preview"
 
@@ -118,9 +123,51 @@ def closed_status(resolution: str) -> str:
     return "auto_fixed" if resolution == "deterministic_fix" else "resolved"
 
 
+def format_missing() -> ColumnElement[bool]:
+    """The row says Kuinn holds no marketplace format for the category (`CATEGORY_NOT_MAPPED`).
+    Nothing in the listing is wrong and no seller can fix it, so for a person it is no job: it is
+    left out of the needs-you count, Home's blocking issues and the Inbox, and the listing reads
+    `publish_state: waiting_for_format` instead. The one definition of all of them. The checks
+    that decide (`ListingIssueRepository.open_errors`, the approve and the publish) still see it."""
+    return and_(
+        ListingIssue.error_code == ErrorCode.CATEGORY_NOT_MAPPED.value,
+        ListingIssue.severity == "error",
+        ListingIssue.source.not_in(INERT_ISSUE_SOURCES),
+    )
+
+
+def still_open() -> ColumnElement[bool]:
+    """The row is one of Kuinn's own checks on a listing that waits for a marketplace format: it
+    counts whatever version it names. An open row keeps the version it was first opened on
+    (`listing_issues_guard`), so after an edit or a rewrite the missing format, and a real problem
+    beside it, would both read as history: the draft would stop waiting, or would read as
+    waiting for nothing but the format. Other listings read their current version's rows only."""
+    other = aliased(ListingIssue)
+    waits = (
+        select(literal(1))
+        .where(
+            other.tenant_id == ListingIssue.tenant_id,
+            other.listing_id == ListingIssue.listing_id,
+            other.status == OPEN,
+            other.severity == "error",
+            other.source == ErrorSource.SCHEMA.value,
+            other.error_code == ErrorCode.CATEGORY_NOT_MAPPED.value,
+        )
+        .correlate(ListingIssue)
+        .exists()
+    )
+    return and_(ListingIssue.source.in_(OWN_CHECKS), waits)
+
+
+def counted_version() -> ColumnElement[Any]:
+    """The version a row counts for: its own, or NULL (every one) when it is `still_open`."""
+    return case((not_(still_open()), ListingIssue.listing_version_id))
+
+
 def issue_in_inbox() -> ColumnElement[bool]:
-    """An issue the Inbox lists: not one of an archived listing (its product was deleted). The
-    one definition of the Issues list, its count and the Home summary's (client pass 2, B16)."""
+    """An issue the Inbox lists: not one of an archived listing (its product was deleted), nor a
+    missing marketplace format (`format_missing`). The one definition of the Issues list, its
+    count and the Home summary's (client pass 2, B16)."""
     archived = exists(
         select(Listing.id)
         .where(
@@ -130,7 +177,7 @@ def issue_in_inbox() -> ColumnElement[bool]:
         )
         .correlate_except(Listing)  # a caller may join listings itself
     )
-    return ~archived
+    return and_(~archived, not_(format_missing()))
 
 
 def waits_on_open_question() -> ColumnElement[bool]:
@@ -271,8 +318,9 @@ class ListingIssueRepository(TenantScopedRepository[ListingIssue]):
     ) -> dict[uuid.UUID, int]:
         """The open blocking (`error`) rows per listing, of the given `(listing_id,
         current_version_id)` pairs: one grouped query for a whole page (the display state). A
-        row of an older version is history and is not counted; a row with no version (a
-        listing-level answer) is."""
+        row of an older version is history and is not counted, unless it is `still_open`; a row
+        with no version (a listing-level answer) is. A missing marketplace format is not
+        (`format_missing`)."""
         if not versions:
             return {}
         current = dict(versions)
@@ -283,17 +331,43 @@ class ListingIssueRepository(TenantScopedRepository[ListingIssue]):
                 ListingIssue.status == OPEN,
                 ListingIssue.severity == "error",
                 ListingIssue.source.not_in(INERT_ISSUE_SOURCES),
+                not_(format_missing()),
             )
             .with_only_columns(
-                ListingIssue.listing_id, ListingIssue.listing_version_id, func.count()
+                ListingIssue.listing_id, counted_version().label("counted"), func.count()
             )
-            .group_by(ListingIssue.listing_id, ListingIssue.listing_version_id)
+            # by output name: the CASE (and its parameters) is not repeated
+            .group_by(ListingIssue.listing_id, literal_column("counted"))
         )
         counts: dict[uuid.UUID, int] = {}
         for listing_id, version_id, n in (await self.db.execute(stmt)).all():
             if version_id is None or version_id == current.get(listing_id):
                 counts[listing_id] = counts.get(listing_id, 0) + int(n)
         return counts
+
+    async def waiting_for_format(
+        self, versions: Sequence[tuple[uuid.UUID, uuid.UUID | None]]
+    ) -> set[uuid.UUID]:
+        """The listings, of the given `(listing_id, current_version_id)` pairs, whose current
+        version has an open `CATEGORY_NOT_MAPPED` error: Kuinn holds no marketplace format for
+        them yet, so they cannot be sent, whatever else is open on them. One query for a page."""
+        current = {listing_id: version for listing_id, version in versions if version is not None}
+        if not current:
+            return set()
+        stmt = (
+            self._select()
+            .where(
+                ListingIssue.listing_id.in_(tuple(current)),
+                ListingIssue.status == OPEN,
+                format_missing(),
+            )
+            .with_only_columns(ListingIssue.listing_id, counted_version())
+        )
+        return {
+            listing_id
+            for listing_id, version_id in (await self.db.execute(stmt)).all()
+            if version_id is None or version_id == current[listing_id]
+        }
 
     async def open_adapter_category_issue(
         self, listing_id: uuid.UUID, version_id: uuid.UUID | None

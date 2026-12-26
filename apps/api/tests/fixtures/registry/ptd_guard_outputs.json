@@ -1226,6 +1226,225 @@
           "preview_calls": 0
         }
       }
+    },
+    "other_clothing": {
+      "product_type": "NOT_CONFIRMED",
+      "none": {
+        "check": [
+          [
+            "listing",
+            "CATEGORY_NOT_MAPPED",
+            "Category other_clothing has no Amazon mapping yet."
+          ]
+        ],
+        "preview": {
+          "status": "failed",
+          "errors": [
+            [
+              "listing",
+              "CATEGORY_NOT_MAPPED",
+              "Category other_clothing has no Amazon mapping yet."
+            ]
+          ]
+        },
+        "build_repair_read": [
+          [
+            "listing",
+            "CATEGORY_NOT_MAPPED",
+            "Category other_clothing has no Amazon mapping yet."
+          ]
+        ],
+        "build_send_guard": [
+          [
+            "listing",
+            "CATEGORY_NOT_MAPPED",
+            "Category other_clothing has no Amazon mapping yet."
+          ]
+        ],
+        "audience_sent": [
+          [
+            "standalone"
+          ]
+        ],
+        "create_listing": {
+          "status": "failed",
+          "error": [
+            [
+              "listing",
+              "CATEGORY_NOT_MAPPED",
+              "Category other_clothing has no Amazon mapping yet."
+            ]
+          ],
+          "calls": []
+        },
+        "update_listing": {
+          "seeded": "failed",
+          "status": "failed",
+          "error": [
+            [
+              "listing",
+              "CATEGORY_NOT_MAPPED",
+              "Category other_clothing has no Amazon mapping yet."
+            ]
+          ],
+          "calls": []
+        },
+        "preview_remote": {
+          "status": "failed",
+          "errors": [
+            [
+              "listing",
+              "CATEGORY_NOT_MAPPED",
+              "Category other_clothing has no Amazon mapping yet."
+            ]
+          ],
+          "preview_calls": 0
+        }
+      },
+      "own": {
+        "check": [
+          [
+            "listing",
+            "CATEGORY_NOT_MAPPED",
+            "Category other_clothing has no Amazon mapping yet."
+          ]
+        ],
+        "preview": {
+          "status": "failed",
+          "errors": [
+            [
+              "listing",
+              "CATEGORY_NOT_MAPPED",
+              "Category other_clothing has no Amazon mapping yet."
+            ]
+          ]
+        },
+        "build_repair_read": [
+          [
+            "listing",
+            "CATEGORY_NOT_MAPPED",
+            "Category other_clothing has no Amazon mapping yet."
+          ]
+        ],
+        "build_send_guard": [
+          [
+            "listing",
+            "CATEGORY_NOT_MAPPED",
+            "Category other_clothing has no Amazon mapping yet."
+          ]
+        ],
+        "audience_sent": [
+          [
+            "standalone"
+          ]
+        ],
+        "create_listing": {
+          "status": "failed",
+          "error": [
+            [
+              "listing",
+              "CATEGORY_NOT_MAPPED",
+              "Category other_clothing has no Amazon mapping yet."
+            ]
+          ],
+          "calls": []
+        },
+        "update_listing": {
+          "seeded": "failed",
+          "status": "failed",
+          "error": [
+            [
+              "listing",
+              "CATEGORY_NOT_MAPPED",
+              "Category other_clothing has no Amazon mapping yet."
+            ]
+          ],
+          "calls": []
+        },
+        "preview_remote": {
+          "status": "failed",
+          "errors": [
+            [
+              "listing",
+              "CATEGORY_NOT_MAPPED",
+              "Category other_clothing has no Amazon mapping yet."
+            ]
+          ],
+          "preview_calls": 0
+        }
+      },
+      "other": {
+        "check": [
+          [
+            "listing",
+            "CATEGORY_NOT_MAPPED",
+            "Category other_clothing has no Amazon mapping yet."
+          ]
+        ],
+        "preview": {
+          "status": "failed",
+          "errors": [
+            [
+              "listing",
+              "CATEGORY_NOT_MAPPED",
+              "Category other_clothing has no Amazon mapping yet."
+            ]
+          ]
+        },
+        "build_repair_read": [
+          [
+            "listing",
+            "CATEGORY_NOT_MAPPED",
+            "Category other_clothing has no Amazon mapping yet."
+          ]
+        ],
+        "build_send_guard": [
+          [
+            "listing",
+            "CATEGORY_NOT_MAPPED",
+            "Category other_clothing has no Amazon mapping yet."
+          ]
+        ],
+        "audience_sent": [
+          [
+            "standalone"
+          ]
+        ],
+        "create_listing": {
+          "status": "failed",
+          "error": [
+            [
+              "listing",
+              "CATEGORY_NOT_MAPPED",
+              "Category other_clothing has no Amazon mapping yet."
+            ]
+          ],
+          "calls": []
+        },
+        "update_listing": {
+          "seeded": "failed",
+          "status": "failed",
+          "error": [
+            [
+              "listing",
+              "CATEGORY_NOT_MAPPED",
+              "Category other_clothing has no Amazon mapping yet."
+            ]
+          ],
+          "calls": []
+        },
+        "preview_remote": {
+          "status": "failed",
+          "errors": [
+            [
+              "listing",
+              "CATEGORY_NOT_MAPPED",
+              "Category other_clothing has no Amazon mapping yet."
+            ]
+          ],
+          "preview_calls": 0
+        }
+      }
     }
   },
   "drift_audience_names": {
@@ -1235,6 +1454,11 @@
       "target_gender"
     ],
     "LAMP": [],
+    "NOT_CONFIRMED": [
+      "age_range_description",
+      "department",
+      "target_gender"
+    ],
     "PANTS": [
       "age_range_description",
       "department",

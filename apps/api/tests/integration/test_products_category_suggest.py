@@ -332,6 +332,7 @@ async def test_w3c_24_a_hidden_category_is_never_offered(
     """W3C-24 [DB]: the suggestion's offers (and so its digest and the classify options) leave
     out a NEW_CATEGORIES_ENABLED row the tenant cannot see; the pilot tenant is offered it, so a
     suggestion made while pilot was on is stale (another digest) once the switch is off."""
+    from app.core.category_registry import is_general
     from app.core.config import get_settings
     from app.repositories.uow import tenant_uow
     from app.services import category_gate
@@ -359,5 +360,9 @@ async def test_w3c_24_a_hidden_category_is_never_offered(
     finally:
         get_settings.cache_clear()
     assert not off & set(GATED)
-    assert set(GATED) <= pilot
+    # The general family is the seller's own pick: gated like the rest, never a suggestion.
+    general = {slug for slug in GATED if is_general(slug)}
+    assert general == {"other_clothing"}
+    assert set(GATED) - general <= pilot
+    assert not general & pilot
     assert off_digest != pilot_digest

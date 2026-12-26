@@ -48,7 +48,10 @@ REQUIRED = {
 # feedback 17 Nov: the bottomwear RuleSets, copies of the tshirts ones (category codes 4-8)
 BOTTOMWEAR = ("jeans", "trousers", "track_pants", "shorts", "skirts")
 REQUIRED |= {c: {"color", "fabric_type"} for c in BOTTOMWEAR}
-CATEGORY_CODES = range(1, 9)
+# any clothing with no category of its own (code 9): the tshirts text rules, no required attribute
+GENERAL = "other_clothing"
+REQUIRED[GENERAL] = set()
+CATEGORY_CODES = range(1, 10)
 # prod feedback 18 Nov: Amazon refuses an apparel create without `style` (the Amazon apparel
 # RuleSets, category codes 1 and 3-8, row 0050)
 STYLE_CATEGORIES = ("ethnic_wear_kurta_sets", "tshirts", *BOTTOMWEAR)
@@ -99,7 +102,7 @@ def test_rules_seed_banned_terms_listed() -> None:
             for r in rule_set.rules
             if r.version == 1 and r.field == "content.title"
         }
-        tops = rule_set.category == "tshirts" or rule_set.category in BOTTOMWEAR
+        tops = rule_set.category in ("tshirts", *BOTTOMWEAR, GENERAL)
         title_max = 150 if tops and _is_flipkart(rule_set) else 200
         assert by_type["max_length"].limit == title_max  # type: ignore[union-attr]
         assert by_type["min_length"].limit == 5  # type: ignore[union-attr]
@@ -301,6 +304,7 @@ BYTE_RULE_IDS = {
     "home_decor_lamps": "5eed0000-0000-4000-8000-000100020007",
     "tshirts": "5eed0000-0000-4000-8000-000100030007",
     **{c: f"5eed0000-0000-4000-8000-000100{n:02d}0007" for n, c in enumerate(BOTTOMWEAR, start=4)},
+    GENERAL: "5eed0000-0000-4000-8000-000100090007",
 }
 APPAREL_RULES_SHA256 = "8a6f6bd465dbb3b049c9e5cc741e4fe49f17349e60ab71d044db700e2507baa0"
 
@@ -335,13 +339,14 @@ PHOTO_RULES_2_1_IDS = {
 RETIRED_PHOTO_RULE_IDS = {"5eed0000-0000-4000-8000-000702000005"}
 
 
-def test_rules_seed_count_228() -> None:
+def test_rules_seed_count_255() -> None:
     """78 rows, plus SI8's six Amazon bullet and description limits, plus the eight
     secondary and lifestyle resolution rows (QA 2026-11-09), plus SI14's four photo QA
     warnings (text overlay and watermark, Amazon and Flipkart main), plus the twelve photo
     rules 2.1.0 rows, plus five bottomwear copies of the tshirts RuleSets (14 + 10 rows each),
-    plus the Amazon `style` requirement on the seven apparel RuleSets (18 Nov)."""
-    assert sum(len(s.rules) for s in _load()) == 108 + 5 * (14 + 10) + 7
+    plus the Amazon `style` requirement on the seven apparel RuleSets (18 Nov), plus the twelve
+    and eight text rows of `other_clothing`."""
+    assert sum(len(s.rules) for s in _load()) == 108 + 5 * (14 + 10) + 7 + (12 + 8)
     ids = {str(r.id) for s in _load() for r in s.rules}
     assert ids >= EXTRA_PHOTO_RULE_IDS | SI14_PHOTO_QA_RULE_IDS | PHOTO_RULES_2_1_IDS
     retired = [r for s in _load() for r in s.rules if str(r.id) in RETIRED_PHOTO_RULE_IDS]
@@ -412,7 +417,7 @@ def test_rules_seed_apparel_unchanged_but_the_byte_rows() -> None:
     apparel = [
         {**s, "rules": [pre_gate(r) for r in s["rules"] if r["id"] not in new_ids]}
         for s in raw
-        if s["category"] != "home_decor_lamps" and s["category"] not in BOTTOMWEAR
+        if s["category"] != "home_decor_lamps" and s["category"] not in (*BOTTOMWEAR, GENERAL)
     ]
     digest = hashlib.sha256(json.dumps(apparel, sort_keys=True).encode()).hexdigest()
     assert digest == APPAREL_RULES_SHA256

@@ -7,17 +7,22 @@ and nothing asked again. Every screen then disagreed with the Review screen. Two
 - `display_state(listing, needs_you)`: the state every screen shows, computed here so the
   Overview card, the product header, the Products list, Home and the Inbox agree. A listing a
   person could approve (`validated`, `needs_review`) or that a check blocked, with open blocking
-  issues on its current version, is `needs_you`; `needs_you_count` is those issues.
+  issues on its current version, is `needs_you`; `needs_you_count` is those issues. A listing
+  held back by nothing but a marketplace format Kuinn does not hold yet is `draft`: written and
+  kept, with nothing for a person to fix or approve (`waits`; `publish_state` says why).
 - `recheck_stale(uow, principal, listing)`: a reviewable listing whose stored verdict no longer
   matches a check with the current rules, template, facts and marketplace definition is
   validated again (`validate_listing`, the same path as "Run checks"): its status moves, the
   check's issues are synced and its questions open in the Inbox. A check that still matches
-  writes nothing. Reads run it on one listing (detail, every time), and on a list's rows: every
-  row of a product's list, at most `LIST_RECHECK_CAP` reviewable rows of another list's first
+  writes nothing. Reads run it on one listing (detail, every time; also one a check blocked for a
+  missing marketplace format, `_held_by_format`: the format may have arrived since), and on a
+  list's rows: every row of a product's list, at most `LIST_RECHECK_CAP` reviewable rows of another list's first
   page. A check costs about 25 queries, so a list skips a row this process checked in the last
   `LIST_RECHECK_TTL_S` seconds with the same version, status and status time (`_checked`); the
   Review screen's detail read is never skipped. The Inbox reads (`recheck_queue`) check the
-  review queue the same way, so missing facts behind a stale verdict reach the Inbox.
+  review queue the same way, so missing facts behind a stale verdict reach the Inbox; they leave
+  out the listings that only wait for a format, which would push out real work (opening one
+  still checks it).
 """
 
 from __future__ import annotations
@@ -29,6 +34,7 @@ from typing import Any, Final, Literal
 from app.core.errors import NotFoundError
 from app.core.logging import get_logger
 from app.core.rbac import Principal
+from app.repositories.home import CHECK_REASONS
 from app.repositories.uow import TenantUnitOfWork
 
 log = get_logger(__name__)
@@ -45,6 +51,7 @@ DisplayState = Literal[
     "blocked",
     "error",
 ]
+PublishState = Literal["open", "waiting_for_format"]
 REVIEWABLE: Final = frozenset({"validated", "needs_review"})
 # a person acts next on these; open blocking issues make them "needs you"
 NEEDS_YOU_STATUSES: Final = frozenset({"validated", "needs_review", "blocked"})
@@ -67,21 +74,54 @@ _BY_STATUS: Final[dict[str, DisplayState]] = {
 }
 
 
-def display_state(listing: Any, needs_you: int) -> DisplayState:
+def waits(listing: Any, needs_you: int, publish_state: PublishState | None) -> bool:
+    """The listing waits for the marketplace format and for nothing else (`home.waiting_only` is
+    the same rule in SQL)."""
+    return (
+        publish_state == "waiting_for_format"
+        and needs_you == 0
+        and (
+            listing.status in REVIEWABLE
+            or (listing.status == "blocked" and listing.status_reason in CHECK_REASONS)
+        )
+    )
+
+
+def display_state(
+    listing: Any, needs_you: int, publish_state: PublishState | None = None
+) -> DisplayState:
     if listing.status in NEEDS_YOU_STATUSES and needs_you > 0:
         return "needs_you"
+    if waits(listing, needs_you, publish_state):
+        return "draft"
     return _BY_STATUS[listing.status]
 
 
-def display_fields(listing: Any, needs_you: int) -> dict[str, Any]:
-    return {"display_state": display_state(listing, needs_you), "needs_you_count": needs_you}
+def display_fields(
+    listing: Any, needs_you: int, publish_state: PublishState | None = None
+) -> dict[str, Any]:
+    return {
+        "display_state": display_state(listing, needs_you, publish_state),
+        "needs_you_count": needs_you,
+        "publish_state": publish_state,
+    }
 
 
 async def needs_you_counts(uow: TenantUnitOfWork, listings: Sequence[Any]) -> dict[Any, int]:
-    """Open blocking issues per listing on its current version, one query for the page."""
+    """Open blocking issues per listing on its current version, one query for the page (a missing
+    marketplace format is not one: `listing_issues.format_missing`)."""
     return await uow.listing_issues.open_error_counts(
         [(row.id, row.current_version_id) for row in listings]
     )
+
+
+async def publish_states(uow: TenantUnitOfWork, listings: Sequence[Any]) -> dict[Any, PublishState]:
+    """Per listing with a version: `waiting_for_format` while Kuinn holds no marketplace format
+    for it, else `open` (sending is not held back by a missing format; other problems may still
+    be). One query for the page. A listing with no version has no entry: nothing was checked."""
+    pairs = [(row.id, row.current_version_id) for row in listings if row.current_version_id]
+    waiting = await uow.listing_issues.waiting_for_format(pairs)
+    return {i: "waiting_for_format" if i in waiting else "open" for i, _ in pairs}
 
 
 def _checkable(listing: Any) -> bool:
@@ -91,6 +131,21 @@ def _checkable(listing: Any) -> bool:
         and listing.paused_at is None
         and listing.archived_at is None
     )
+
+
+async def _held_by_format(uow: TenantUnitOfWork, listing: Any) -> bool:
+    """A check blocked it, with the missing marketplace format among its reasons: the format may
+    have arrived since, and no list shows such a draft as work, so opening it asks again."""
+    if (
+        listing.status != "blocked"
+        or listing.status_reason not in CHECK_REASONS
+        or listing.current_version_id is None
+        or listing.paused_at is not None
+        or listing.archived_at is not None
+    ):
+        return False
+    pair = (listing.id, listing.current_version_id)
+    return listing.id in await uow.listing_issues.waiting_for_format([pair])
 
 
 async def is_stale(uow: TenantUnitOfWork, listing: Any) -> bool:
@@ -142,11 +197,13 @@ async def recheck_stale(
     each other (no deadlock); that transaction is checking or changing it already."""
     from app.services.listing_validate import validate_listing
 
-    if not _checkable(listing):
+    if not _checkable(listing) and not await _held_by_format(uow, listing):
         return listing
     locked = await uow.listings.get_for_update(listing.id, skip_locked=not wait)
-    if locked is None or not _checkable(locked):
-        return listing if locked is None else locked
+    if locked is None:
+        return listing
+    if not _checkable(locked) and not await _held_by_format(uow, locked):
+        return locked
     try:
         if not await is_stale(uow, locked):
             return locked
@@ -176,13 +233,14 @@ def _mark(listing: Any, now: float) -> None:
 async def recheck_queue(uow: TenantUnitOfWork, principal: Principal) -> None:
     """The Inbox reads (open tasks and issues, first page): up to `LIST_RECHECK_CAP` of the
     review queue's oldest `QUEUE_SCAN` listings not checked lately, so a stale "passed" opens its questions and issues before the
-    Inbox answers, even when no listing screen was read first (prod QA 9 Nov, item 9)."""
+    Inbox answers, even when no listing screen was read first (prod QA 9 Nov, item 9). The
+    listings that only wait for a format are left out of the scan itself, or they would fill it."""
     from app.repositories.listings import ListingFilter
 
     rows: list[Any] = []
     for status in sorted(REVIEWABLE):
         page, _ = await uow.listings.page(
-            ListingFilter(status=status), after=None, limit=QUEUE_SCAN
+            ListingFilter(status=status, skip_waiting=True), after=None, limit=QUEUE_SCAN
         )
         rows.extend(page)
     # rows checked lately are skipped, so successive reads move on through a longer queue

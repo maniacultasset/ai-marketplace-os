@@ -5,7 +5,8 @@ A fixture registry adds two rows gated by `new_categories_enabled`; rows are sel
 through `flags.v2_feature_on`: `off` (or no tenant) hides the rows from every tenant, `on` shows
 them, `pilot` shows them to a pilot tenant only, in the same process. The string `off` is truthy,
 so a settings read would open them: the guard-must-fail case pins that it does not. Lamps keeps
-its settings-wide V1 switch. The shipped registry has no gated row until W3C-26 adds three."""
+its settings-wide V1 switch. The shipped registry has one gated row, `other_clothing`; W3C-26 adds
+three."""
 
 from __future__ import annotations
 
@@ -112,14 +113,15 @@ OFF = {
 ON = {
     "enabled": dict.fromkeys(GATED, True),
     "hidden": dict.fromkeys(GATED, False),
-    "offered": sorted(GATED),
+    # `other_clothing` is the seller's own choice: picked and listed, never offered automatically
+    "offered": sorted(s for s in GATED if s != "other_clothing"),
     "pickable": dict.fromkeys(GATED, True),
     "listed": dict.fromkeys(GATED, True),
 }
 
 
 def test_the_fixture_holds_gated_rows() -> None:
-    assert len(GATED) == 2
+    assert GATED == ["other_clothing", "probe_gated_a", "probe_gated_b"]
 
 
 @pytest.mark.parametrize("tenant", [PILOT, OTHER, None])
@@ -158,11 +160,11 @@ def test_lamps_keeps_its_settings_wide_switch(tenant: uuid.UUID | None) -> None:
     assert gate.category_enabled("tshirts", _settings("off"), tenant_id=tenant) is True
 
 
-def test_the_shipped_registry_has_no_gated_row_yet(monkeypatch: pytest.MonkeyPatch) -> None:
-    """W3C-26 flips this to 3 (shirts, tops, kurtis), hidden while the switch is off."""
+def test_the_shipped_registry_gates_other_clothing_only(monkeypatch: pytest.MonkeyPatch) -> None:
+    """W3C-26 adds shirts, tops and kurtis here, all hidden while the switch is off."""
     monkeypatch.undo()
     gated = [r.slug for r in cr.rows(cr.registry()) if r.switch == SWITCH]
-    assert gated == []
+    assert gated == ["other_clothing"]
 
 
 GATE_READS = {

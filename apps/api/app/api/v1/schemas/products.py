@@ -52,6 +52,7 @@ from app.services.intake_values import (
     check_dimension,
     check_hsn,
     normalize_country,
+    own_words,
     parse_money,
 )
 
@@ -211,6 +212,14 @@ def _country(value: str) -> str:
         raise PydanticCustomError("mkos_invalid", str(exc)) from None
 
 
+def _own_words(value: str) -> str:
+    try:
+        return own_words(value)
+    except ValueError as exc:
+        text = str(exc)
+        raise PydanticCustomError("mkos_invalid", f"{text[0].upper()}{text[1:]}.") from None
+
+
 def _dimension(value: Decimal) -> Decimal:
     try:
         return check_dimension(value)
@@ -236,6 +245,19 @@ CountryCode = Annotated[
         description="SI12: ISO 3166 alpha-2, stored upper-cased.",
     ),
     AfterValidator(_country),
+]
+ProductType = Annotated[
+    str,
+    Field(
+        max_length=64,
+        examples=["tank tops"],
+        description=(
+            "The seller's own words for what the product is, in English letters; Kuinn uses them "
+            "to write the listing. Read back in short form (`tank_tops`). Style or standalone "
+            "level only."
+        ),
+    ),
+    AfterValidator(_own_words),
 ]
 Dimension = Annotated[
     Decimal,
@@ -378,6 +400,7 @@ class ProductCreate(StrictModel):
     style_number: StyleNumber | None = None
     brand_name: BrandName | None = Field(default=None, description=_BRAND_IN)
     gender: Gender | None = Field(default=None, description=_GENDER_IN)
+    product_type: ProductType | None = None
     mrp: Money | None = None
     selling_price: Money | None = None
     manufacturer: PartyIn | None = Field(
@@ -420,7 +443,8 @@ def _unique_keys(keys: list[str]) -> list[str]:
 
 class ProductPatch(StrictModel):
     """A JSON merge patch: an absent field is unchanged; `null` clears `style_number`,
-    `brand_name` (back to the brand default), `gender`, `mrp`, `selling_price`, `size_chart`,
+    `brand_name` (back to the brand default), `gender`, `product_type`, `mrp`, `selling_price`,
+    `size_chart`,
     `manufacturer` (back to the inherited party), `hsn_code`, `package`, `country_of_origin` and an
     attribute key. `sku` is immutable and not a field."""
 
@@ -429,6 +453,7 @@ class ProductPatch(StrictModel):
     style_number: StyleNumber | None = None
     brand_name: BrandName | None = Field(default=None, description=_BRAND_IN)
     gender: Gender | None = Field(default=None, description=_GENDER_IN)
+    product_type: ProductType | None = None
     mrp: Money | None = None
     selling_price: Money | None = None
     manufacturer: PartyIn | None = None
@@ -709,6 +734,14 @@ class ProductOut(WireModel):
     gender: Gender | None = Field(
         default=None,
         description="SI8: the audience; own or the style's on single reads, own on lists.",
+    )
+    product_type: str | None = Field(
+        default=None,
+        examples=["tank_tops"],
+        description=(
+            "The seller's own words for what the product is, in short form; own or the style's "
+            "on single reads, own on lists."
+        ),
     )
     variant_attributes: dict[str, str] = Field(
         default_factory=dict,

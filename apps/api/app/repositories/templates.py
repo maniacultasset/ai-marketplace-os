@@ -16,6 +16,7 @@ from mkos_schemas.jobs import CategoryTemplate as WireTemplate
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core.category_registry import is_general
 from app.db.models.platform import CategoryTemplate
 
 
@@ -110,7 +111,10 @@ class CategoryTemplateRepository:
 
     async def product_type(self, marketplace: str, category: str) -> str | None:
         """v2-6 W3CA-26: the current template's product type for the pair (blank is None), the
-        competitor refresh's target type for a draft with no ASIN (PLAN AC6)."""
+        competitor refresh's target type for a draft with no ASIN (PLAN AC6). None for the
+        general family: its type is a placeholder, and no marketplace knows it."""
+        if is_general(category):
+            return None
         stmt = select(CategoryTemplate.product_type).where(
             CategoryTemplate.marketplace == marketplace,
             CategoryTemplate.category == category,

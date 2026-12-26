@@ -76,6 +76,7 @@ def test_rules_seed_every_ruleset_has_a_fixture_listing() -> None:
         for m in MARKETPLACES
     }
     covered |= {(m, c) for m in MARKETPLACES for c in BOTTOMWEAR}
+    covered |= {(m, "other_clothing") for m in MARKETPLACES}  # unit/test_other_clothing.py
     assert covered == set(_seed())
 
 

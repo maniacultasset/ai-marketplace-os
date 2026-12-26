@@ -35,6 +35,7 @@ TODAY = (
     "track_pants",
     "shorts",
     "skirts",
+    "other_clothing",
 )
 
 
@@ -70,8 +71,8 @@ def test_snapshot_covers_every_category_handled_today() -> None:
     assert set(TODAY) <= set(snap["per_slug"])
     assert set(snap["amazon.ptd_guard_without_definition"]) == set(TODAY)
     assert {k.split(":")[1] for k in snap["seller_facts.style_value"]} == set(TODAY)
-    assert len(snap["generated"]["templates"]) == 16
-    assert len(snap["generated"]["rule_sets"]) == 16
+    assert len(snap["generated"]["templates"]) == 18
+    assert len(snap["generated"]["rule_sets"]) == 18
 
 
 def test_guard_must_fail_one_hsn_changed_is_named() -> None:

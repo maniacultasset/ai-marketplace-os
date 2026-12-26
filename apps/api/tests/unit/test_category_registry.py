@@ -1,6 +1,6 @@
 """W3C-03: the category registry file, its loader and its validator.
 
-The shipped file holds today's 8 categories (lamps switched off and not health-scored) with
+The shipped file holds today's 9 categories (lamps switched off and not health-scored, other_clothing hidden) with
 values copied from the modules that hard-code them; the parity tests below pin every field to
 those modules, including the fields later rows wire (extra needs, product types, versions and
 RuleSet indexes), so a copying slip fails here first.
@@ -35,11 +35,11 @@ def _row(**changes: Any) -> dict[str, Any]:
 # ---- the shipped file ----
 
 
-def test_shipped_file_validates_with_todays_8_rows_in_template_order() -> None:
+def test_shipped_file_validates_with_todays_9_rows_in_template_order() -> None:
     reg = cr.registry()
     slugs = list(dict.fromkeys(e["template"]["category"] for e in TEMPLATES))
     assert [r.slug for r in cr.rows(reg)] == slugs
-    assert len(slugs) == 8
+    assert len(slugs) == 9
     assert cr.row(reg, "tshirts") is not None
     assert cr.row(reg, "new_thing_x") is None
     assert cr.row(reg, None) is None and cr.row(reg, "") is None
@@ -50,7 +50,10 @@ def test_lamps_is_switched_off_and_not_health_scored() -> None:
     lamps = cr.row(reg, "home_decor_lamps")
     assert lamps is not None and lamps.switch == "category_lamps_enabled"
     assert not lamps.health_scored
-    assert [r.slug for r in reg.categories if r.switch is not None] == ["home_decor_lamps"]
+    assert {r.slug: r.switch for r in reg.categories if r.switch is not None} == {
+        "home_decor_lamps": "category_lamps_enabled",
+        "other_clothing": "new_categories_enabled",
+    }
 
 
 def test_health_scored_rows_are_the_seeded_check_categories() -> None:
@@ -92,7 +95,9 @@ def test_labels_groups_hsn_sku_codes_match_today() -> None:
     reg = cr.registry()
     assert {r.slug: r.label for r in reg.categories} == dict(CATEGORY_LABELS)
     assert {r.slug: r.group for r in reg.categories} == dict(CATEGORY_GROUPS)
-    assert {r.slug: r.hsn for r in reg.categories} == dict(HSN_BY_CATEGORY)
+    assert {r.slug: r.hsn for r in reg.categories if r.hsn} == dict(HSN_BY_CATEGORY)
+    # no one heading fits every kind of clothing
+    assert [r.slug for r in reg.categories if r.hsn is None] == ["other_clothing"]
     assert {r.slug: r.sku_code for r in reg.categories} == dict(CATEGORY_CODES)
 
 
@@ -167,7 +172,8 @@ def test_rule_index_matches_the_seeded_rule_ids() -> None:
 
 # W3C-08: the generator dispatches on `family`, so each row's family must be the builder that
 # emits its templates today. A mark each family's Amazon template alone carries pins it, before
-# and after the generator reads the registry.
+# and after the generator reads the registry. The general family alone names no marketplace field, so
+# it carries no mark.
 FAMILY_MARKS = {
     "kurta": "kurta_type",
     "tshirt": "product_weight",
@@ -186,8 +192,11 @@ def test_family_is_the_builder_of_todays_templates() -> None:
         if e["template"]["marketplace"] == "amazon"
     }
     for r in reg.categories:
-        marks = [f for f, key in FAMILY_MARKS.items() if key in amazon[r.slug]["specs"]]
-        assert marks == [r.family], r.slug
+        specs = amazon[r.slug]["specs"]
+        mapped = any(s["marketplace_field"] for s in specs.values())
+        assert mapped is (r.family != "general"), r.slug
+        if mapped:
+            assert [f for f, key in FAMILY_MARKS.items() if key in specs] == [r.family], r.slug
     assert {r.slug: r.family for r in reg.categories} == {
         "ethnic_wear_kurta_sets": "kurta",
         "tshirts": "tshirt",
@@ -197,9 +206,10 @@ def test_family_is_the_builder_of_todays_templates() -> None:
         "track_pants": "bottomwear",
         "shorts": "bottomwear",
         "skirts": "bottomwear",
+        "other_clothing": "general",
     }
     assert {r.slug for r in reg.categories if r.family == "bottomwear"} == BOTTOMWEAR_CATEGORIES
-    assert set(cr.FAMILIES) == set(FAMILY_MARKS)
+    assert set(cr.FAMILIES) == {*FAMILY_MARKS, "general"}
 
 
 # ---- the picker group vocabulary ----

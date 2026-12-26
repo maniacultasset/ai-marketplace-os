@@ -335,6 +335,7 @@ _AMAZON_BUILDERS: Final[dict[str, Callable[[CategoryRow], dict[str, Any]]]] = {
     "tshirt": lambda r: _tshirt(r.slug),
     "lamp": lambda r: _amazon_lamp(r.slug),
     "bottomwear": lambda r: _amazon_bottom(bottomwear(r)),
+    "general": lambda r: _general("amazon", r.slug),
 }
 
 
@@ -474,6 +475,7 @@ _FLIPKART_BUILDERS: Final[dict[str, Callable[[CategoryRow], dict[str, Any]]]] = 
     "tshirt": lambda r: _flipkart(r.slug, {}),
     "lamp": lambda r: _flipkart_lamp(r.slug),
     "bottomwear": lambda r: _flipkart_bottom(bottomwear(r)),
+    "general": lambda r: _general("flipkart", r.slug),
 }
 
 
@@ -681,3 +683,54 @@ def _amazon_bottom(b: Bottomwear) -> dict[str, Any]:
 
 def _flipkart_bottom(b: Bottomwear) -> dict[str, Any]:
     return _bottom(b, "flipkart", _bottomwear_specs(b, flipkart=True))
+
+
+# ---- Any clothing category (slice 1): the general mapping ----
+#
+# `other_clothing` holds clothing whose real marketplace type nobody has confirmed yet, so its
+# template is for drafting only. It lists canonical dictionary keys the seller may fill, all
+# optional, and names no marketplace field and no allowed value: nothing here is known about the
+# marketplace's format. An adapter reads a template with no `marketplace_field` as not mapped
+# (`adapters/*/mapping.is_mapped`), so check, approve and publish refuse it
+# (`CATEGORY_NOT_MAPPED`) on both marketplaces, whatever the product type says.
+
+GENERAL_KEYS: Final = (
+    "closure",
+    "color",
+    "country_of_origin",
+    "fabric_type",
+    "fiber_composition",
+    "fit",
+    "garment_length",
+    "hood",
+    "insulation",
+    "manufacturer",
+    "neckline",
+    "number_of_pieces",
+    "pattern",
+    "rise",
+    "size",
+    "sleeve_length",
+    "waist_style",
+    "wash_care",
+)
+_GENERAL_NUMBERS: Final = frozenset({"number_of_pieces"})
+
+
+def _general(marketplace: str, slug: str) -> dict[str, Any]:
+    return {
+        "marketplace": marketplace,
+        "category": slug,
+        "external_category_id": None,
+        "required_attributes": [],
+        "optional_attributes": list(GENERAL_KEYS),
+        "recommended_attributes": [],
+        "specs": {
+            key: {
+                "requirement": "optional",
+                "value_type": "number" if key in _GENERAL_NUMBERS else "text",
+            }
+            for key in GENERAL_KEYS
+        },
+        "variation_themes": THEMES,
+    }

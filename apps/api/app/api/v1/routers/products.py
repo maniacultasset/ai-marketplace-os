@@ -150,6 +150,7 @@ def _out(view: products.ProductView) -> ProductOut:
         brand_name=view.brand_name,
         brand_name_inherited=view.brand_name_inherited,
         gender=view.gender,  # type: ignore[arg-type]  # the DB CHECK holds the six values
+        product_type=view.product_type,
         variant_attributes=view.variant_attributes,
         mrp=view.mrp,
         selling_price=view.selling_price,
@@ -269,6 +270,7 @@ async def products_create(
             style_number=body.style_number,
             brand_name=body.brand_name,
             gender=body.gender,
+            product_type=body.product_type,
             mrp=None if body.mrp is None else Decimal(body.mrp),
             selling_price=None if body.selling_price is None else Decimal(body.selling_price),
             manufacturer=None if body.manufacturer is None else party_input(body.manufacturer),

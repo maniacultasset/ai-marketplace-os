@@ -188,7 +188,9 @@ def test_check_reports_a_missing_definition_as_not_checked() -> None:
     checks = check_templates(_amazon_seed(), {"KURTA": StoredDefinition("v1", _schema())})
     by_type = {one.product_type: one for one in checks}
     # feedback 17 Nov: jeans, trousers and track pants share PANTS
-    assert set(by_type) == {"KURTA", "SHIRT", "LAMP", "PANTS", "SHORTS", "SKIRT"}
+    assert set(by_type) == {
+        "KURTA", "SHIRT", "LAMP", "PANTS", "SHORTS", "SKIRT", "NOT_CONFIRMED"
+    }  # fmt: skip
     assert by_type["KURTA"].checked and by_type["KURTA"].drifts == ()
     assert not by_type["SHIRT"].checked and not by_type["LAMP"].checked
     text = render_checks(checks)
@@ -197,8 +199,8 @@ def test_check_reports_a_missing_definition_as_not_checked() -> None:
         "tshirts -> SHIRT: no stored definition for SHIRT, not checked; browse node not set" in text
     )
     assert text.splitlines()[-1] == (
-        "templates check: 8 template(s), 1 checked, 7 without a stored definition, 0 drift(s), "
-        "8 without a browse node"
+        "templates check: 9 template(s), 1 checked, 8 without a stored definition, 0 drift(s), "
+        "9 without a browse node"
     )
 
 

@@ -18,7 +18,7 @@ from uuid import UUID
 from mkos_schemas.classify import CategoryOption
 from mkos_schemas.codes import ErrorCode
 
-from app.core.category_registry import Registry, registry
+from app.core.category_registry import Registry, is_general, registry
 from app.core.category_registry import row as registry_row
 from app.core.config import Settings
 from app.core.errors import InputError
@@ -115,7 +115,9 @@ async def category_offers(
     uow: _HasTemplates, settings: Settings, *, tenant_id: UUID | None = None
 ) -> list[CategoryOffer]:
     """The enabled categories (for `tenant_id`, W3C-23) with a current template, sorted, with
-    their plain names, at most `MAX_OFFERED - 1` (the last request slot is `NOT_LISTED`)."""
+    their plain names, at most `MAX_OFFERED - 1` (the last request slot is `NOT_LISTED`). Never
+    the general family (`other_clothing`): it is the seller's own choice, and to the classifier
+    any garment would fit it; `NOT_LISTED` already says that none fits."""
     from app.services.catalog_categories import category_label  # it imports this module
 
     offers = [
@@ -128,6 +130,7 @@ async def category_offers(
         for row in await uow.templates.current_categories()
         if category_enabled(row.category, settings, tenant_id=tenant_id)
         and row.category != UNCATEGORIZED
+        and not is_general(row.category)
     ]
     return offers[: MAX_OFFERED - 1]
 

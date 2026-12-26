@@ -3,7 +3,8 @@
 `problems(reg, templates, rule_sets)` names every registry row that is not complete on both
 marketplaces: its template at the row's version (with the row's product type), a RuleSet whose
 required attributes equal the template's (`seed_rules.template_required`, invariant 2), HSN and
-SKU code, a size profile key in `size_profiles.json` (none only for the lamp family), a photo
+SKU code (no HSN only for the general family), a size profile key in `size_profiles.json` (none only
+for the lamp and general families), a photo
 checklist, and extra needs that are attribute dictionary keys. The data-only add probe runs the
 same checks on its output (`test_registry_add_category.py`).
 
@@ -98,11 +99,13 @@ def problems(reg: cr.Registry, templates: Templates, rule_sets: RuleSets) -> lis
             unknown = sorted(set(getattr(row.extra_needs, mp)) - keys)
             if unknown:
                 found.append(f"{row.slug}: {mp} extra needs {unknown} are not dictionary keys")
-        if not row.hsn or not row.sku_code:
+        if (not row.hsn and row.family != "general") or not row.sku_code:
             found.append(f"{row.slug}: no HSN or SKU code")
         if row.size_profile is None:
-            if row.family != "lamp":
-                found.append(f"{row.slug}: no size profile (only the lamp family has none)")
+            if row.family not in ("lamp", "general"):
+                found.append(
+                    f"{row.slug}: no size profile (only the lamp and general families have none)"
+                )
         elif row.size_profile not in profiles:
             found.append(f"{row.slug}: size profile {row.size_profile!r} is not in size_profiles")
     return found

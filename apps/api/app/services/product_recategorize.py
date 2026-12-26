@@ -17,7 +17,8 @@ row lock, then its listings' locks in id order:
    category, so its next generation uses that category's template. Its content was written for
    the old category, so it is superseded: a `validated`, `needs_review` or `approved` listing
    moves to `blocked/validation_errors` (event `revalidate`, an approval voided) until it is
-   regenerated; any other status is kept (none of them can be approved or published);
+   regenerated; any other status is kept (none of them can be approved or published). An open
+   missing-format issue of the old category is closed, so it no longer reads as waiting;
 5. one `product.recategorized` audit row (the category before and after under `provenance`, the
    superseded listing ids in `reason`).
 
@@ -53,6 +54,8 @@ from app.services.products import ProductView, full_view
 
 log = get_logger(__name__)
 
+# where a marketplace check's rows are stored: Kuinn's own (`schema`) and the adapters'
+MARKET_SOURCES: Final = ("schema", "amazon_adapter", "flipkart_adapter")
 SEEN: Final = frozenset({"publishing", "published"})
 SUPERSEDED: Final = frozenset({"validated", "needs_review", "approved"})
 
@@ -150,6 +153,10 @@ async def recategorize_product(
         actor = UserActor(principal.user_id)
         for listing in listings:
             await uow.listings.set_category(listing.id, category)
+            # a missing marketplace format was the old category's: it no longer holds this one
+            for found in await uow.listing_issues.open_errors(listing.id, MARKET_SOURCES):
+                if found.error_code == ErrorCode.CATEGORY_NOT_MAPPED.value:
+                    await uow.listing_issues.close_open(found.id, "human_edit")
             if listing.status in SUPERSEDED and listing.paused_at is None:
                 await uow.listings.move(
                     listing,

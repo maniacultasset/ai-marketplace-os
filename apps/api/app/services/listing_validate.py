@@ -49,6 +49,7 @@ from app.repositories.uow import TenantUnitOfWork, tenant_uow
 from app.services.adapter_check import adapter_check
 from app.services.adopted_checks import adopted_scope, adopted_summary, adopted_view, edit_move
 from app.services.generation_context import previous_listing
+from app.services.generation_result import waits_for_format
 from app.services.issue_questions import ask_after_check
 from app.services.issues import dedupe_key, sync_issues
 from app.services.listings import insert_run, rules_check
@@ -252,7 +253,12 @@ async def _revalidate(
     """The current version's `revalidate` move, when the outcome's status differs."""
     to, reason = edit_move(check.report, adapter, scope)
     target = _target(listing, to)
-    if on_reject and listing.status == "approved" and target != "blocked":
+    if (
+        on_reject
+        and listing.status == "approved"
+        and target != "blocked"
+        and not waits_for_format(adapter)
+    ):
         target = None  # warnings only: the approval stands
     if target is not None:
         listing = await uow.listings.move(

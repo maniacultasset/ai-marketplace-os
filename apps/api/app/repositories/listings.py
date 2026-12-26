@@ -37,7 +37,7 @@ from typing import Any, Final
 from mkos_schemas.codes import ErrorCode
 from mkos_schemas.enums import JobKind
 from mkos_schemas.jobs import CategoryTemplate as WireTemplate
-from sqlalchemy import exists, func, literal, or_, select, text, tuple_, update
+from sqlalchemy import exists, func, literal, not_, or_, select, text, tuple_, update
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.exc import DBAPIError, IntegrityError
 
@@ -51,7 +51,7 @@ from app.db.models.listings import Listing, ListingVersion
 from app.db.models.ops import JobRun
 from app.db.session import USER_INFO_KEY
 from app.repositories.base import TenantScopedRepository
-from app.repositories.home import in_bucket
+from app.repositories.home import in_bucket, waiting_only
 from app.repositories.templates import CategoryTemplateRepository, PinnedTemplate, takes_current
 
 __all__ = [
@@ -101,6 +101,8 @@ class ListingFilter:
     bucket: str | None = None
     """A Home bucket filter (`app.repositories.home.BUCKET_FILTERS`), so the list a Home count
     opens holds exactly the listings it counts."""
+    skip_waiting: bool = False
+    """Leave out the listings that only wait for a marketplace format (`home.waiting_only`)."""
 
     @property
     def queue(self) -> bool:
@@ -572,6 +574,8 @@ class ListingRepository(TenantScopedRepository[Listing]):
             stmt = stmt.where(Listing.product_id == filters.product_id)
         if filters.bucket is not None:
             stmt = stmt.where(in_bucket(filters.bucket))
+        if filters.skip_waiting:
+            stmt = stmt.where(not_(waiting_only()))
         if filters.queue:
             stmt = stmt.where(Listing.paused_at.is_(None), Listing.archived_at.is_(None))
             key = (Listing.status_changed_at, Listing.id)
