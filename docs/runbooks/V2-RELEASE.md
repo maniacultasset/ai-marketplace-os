@@ -171,8 +171,7 @@ One flip, one PR, built from what #262, #263 and #264 changed.
    **Check the list.** Before the PR, a person runs
    `python -m app.cli v2 pilot-tenants` (or `--ids <id>,<id>` for the new list) where the
    settings and the database are. It prints one id and slug per listed tenant, read-only, and
-   exits 1 on an id with no tenant. Each slug must be the brand the owner named, never the
-   owner's own brand. No `deploy.sh` prod job runs it yet.
+   exits 1 on an id with no tenant. Each slug must be the brand the owner named. No `deploy.sh` prod job runs it yet.
 4. **Monitoring and Bring into Kuinn: the two-place edit.** `deploy.sh` refuses
    `MONITORING_ENABLED` or `LISTING_HEALTH_ADOPT_ENABLED` other than `false` unless
    `MONITORING_ROLLBACK_SHA` or `ADOPT_ROLLBACK_SHA` in `prod.env` is in that switch's release
@@ -788,7 +787,7 @@ Purge coverage over the whole V2 chain: `tests/unit/test_v2_purge_coverage.py` a
 |---|---|---|---|
 | `CATEGORY_REQUESTS_ENABLED` | "My category isn't here" (`POST /catalog/category-requests`). The words are kept for staff only, never sent to a model or a marketplace | `true` for every brand since #267 (18 Dec) | `false` alone: no new request; stored requests stay |
 | `AI_SPEND_VIEW_ENABLED` | The AI spend view (`GET /analytics/ai-spend`), read from stored run costs only | `true` for every brand since #267 | `false` alone |
-| `NEW_CATEGORIES_ENABLED` | The gated rows of the category registry | `false`. One gated row exists, `other_clothing`; the owner's category data (Q8) for the others is not in | `pilot` with the test brand's id in `V2_PILOT_TENANT_IDS` comes first ("Other clothing" below). `false` alone: nobody can pick the row, stored drafts stay |
+| `NEW_CATEGORIES_ENABLED` | The gated rows of the category registry | `pilot`, for one brand since 2026-12-26. One gated row exists, `other_clothing`; the owner's category data (Q8) for the others is not in | Every brand is the owner's word ("Other clothing" below). `false`, with `V2_PILOT_TENANT_IDS` blank: nobody can pick the row, stored drafts stay |
 | `COMPETITORS_ENABLED` | The competitor reads and refresh jobs (Amazon GETs only, H07), AND-ed with `LISTING_HEALTH_ENABLED`; the routes came in R-W4 | `true` for every brand (owner OK 23 Dec, after R-W4) | `false` alone: the routes answer 501, a queued refresh reads nothing, stored sets stay |
 
 **Flip order (Q58).** Category requests first. #267 put category requests and the AI spend view on
@@ -980,8 +979,8 @@ R-W4 leaves the empty `fee_tables` table, which no older image reads. The schema
 
 Q28's default (every switch stays `pilot` at R-W4) is not used: since 17 Dec the owner's rule puts
 delivered work on for every brand unless a fact only the owner has is missing (S4). Q28 stays the
-owner's; this table records the state and decides nothing. No switch is `pilot` today, and
-`V2_PILOT_TENANT_IDS` is blank.
+owner's; this table records the state and decides nothing. One switch is `pilot` today,
+`NEW_CATEGORIES_ENABLED`, and `V2_PILOT_TENANT_IDS` lists one brand.
 
 | Switch | `prod.env` | State | What moves it |
 |---|---|---|---|
@@ -993,7 +992,7 @@ owner's; this table records the state and decides nothing. No switch is `pilot` 
 | `CATEGORY_REQUESTS_ENABLED` | `true` | Every brand since #267 | Done |
 | `AI_SPEND_VIEW_ENABLED` | `true` | Every brand since #267 | Done |
 | `KEYWORDS_ENABLED` | `true` | Every brand, with engine v0.16.0 (owner via chat 25 Dec) | Done. Back to `false` with an engine that sends no keyword part |
-| `NEW_CATEGORIES_ENABLED` | `false` | Off | `pilot` for the test brand once "Other clothing" (S11) is released, then the owner's word for every brand |
+| `NEW_CATEGORIES_ENABLED` | `pilot` | Pilot | One brand since 2026-12-26 ("Other clothing", S11); the owner's word for every brand |
 | `COMPETITORS_ENABLED` | `true` | Every brand since 23 Dec (Q4) | Done |
 | `PROFIT_ENABLED` | `false` | Off | The fee numbers and the owner's OK |
 

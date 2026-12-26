@@ -3495,10 +3495,11 @@ V2_OFF = {
     # Week 4 (W4-P1): profit and the fee tables (v2-6); false until the fee numbers exist
     "PROFIT_ENABLED": ("api", "worker"),
 }
-# The V2 switches prod.env commits as `pilot`, each with the owner's OK: none. The Week 2 pilot
-# (catalog import, monitoring and Bring into Kuinn for the Staff test brand, owner via chat
-# 2026-12-16, released in #262) moved to every brand on 2026-12-17 (V2_PROD_ON).
-V2_PROD_PILOT: dict[str, tuple[str, ...]] = {}
+# The V2 switches prod.env commits as `pilot`, each with the owner's OK: new categories ("Other
+# clothing"), for one brand, owner via chat 2026-12-26. The Week 2 pilot (catalog import,
+# monitoring and Bring into Kuinn for the Staff test brand, owner via chat 2026-12-16, released in
+# #262) moved to every brand on 2026-12-17 (V2_PROD_ON).
+V2_PROD_PILOT: dict[str, tuple[str, ...]] = {"NEW_CATEGORIES_ENABLED": ("api", "worker")}
 # The V2 switches prod.env commits as `true` (on for every tenant), each with the owner's OK:
 # Listing Health and bulk drafting, owner via chat 2026-12-07 (all brands, V2-DECISIONS 35); the
 # Week 2 switches, catalog import, monitoring and Bring into Kuinn, owner via chat 2026-12-17
@@ -3526,9 +3527,13 @@ V2_PROD_ON: frozenset[str] = (
 )
 # The allow-list of prod pilot tenants: tenant id -> the V2 switches the owner OKed for that
 # tenant. One V2_PILOT_TENANT_IDS list turns every `pilot` switch on for every listed id, so each id
-# records its own OK. Empty since 2026-12-17: no switch is `pilot` (the Staff test brand,
-# 2e5814ae-8947-4a39-b069-5cae24a74e0d, was the Week 2 pilot 2026-12-16 to 2026-12-17).
-PROD_PILOT_TENANT_IDS: dict[str, frozenset[str]] = {}
+# records its own OK. The Staff test brand, 2e5814ae-8947-4a39-b069-5cae24a74e0d, was the Week 2
+# pilot 2026-12-16 to 2026-12-17.
+PILOT_BRAND = "aa92b4c4-52e0-406a-9c20-47f74feaaecc"
+PROD_PILOT_TENANT_IDS: dict[str, frozenset[str]] = {
+    # new categories only, owner via chat 2026-12-26
+    PILOT_BRAND: frozenset({"NEW_CATEGORIES_ENABLED"}),
+}
 V2_TENANT_A = "6a0f1e2d-3c4b-4a59-8e7f-1a2b3c4d5e6f"
 V2_TENANT_B = "7b1f2e3d-4c5b-4a6a-9f80-2b3c4d5e6f70"
 
@@ -3628,15 +3633,15 @@ def test_v2_switch_check_refuses_prod_pilot_moved(repo_root: Path, name: str, va
 
 def test_v2_prod_week2_on_for_every_brand(repo_root: Path) -> None:
     """Week 2 and the fixes are on for every brand (owner via chat 2026-12-17; the fixes with
-    engine v0.11.0, V2-DECISIONS 44; keywords 2026-12-25, with engine v0.16.0) with no pilot list,
-    and beside them new categories stay false; Week 3 category requests and the AI spend view
+    engine v0.11.0, V2-DECISIONS 44; keywords 2026-12-25, with engine v0.16.0). New categories
+    are a pilot for one brand alone; Week 3 category requests and the AI spend view
     and the prune are on since 2026-12-18 (V2-DECISIONS 45), competitors since 2026-12-23."""
     prod = _env_values(repo_root, "prod")
-    assert _pilot_ids(prod["V2_PILOT_TENANT_IDS"]) == []
+    assert _pilot_ids(prod["V2_PILOT_TENANT_IDS"]) == [PILOT_BRAND]
     assert all(prod[name] == "true" for name in V2_PROD_WEEK2)
     assert prod["LISTING_HEALTH_FIXES_ENABLED"] == "true"
     assert prod["LISTING_HEALTH_PRUNE_ENABLED"] == "true"
-    assert prod["NEW_CATEGORIES_ENABLED"] == "false"
+    assert prod["NEW_CATEGORIES_ENABLED"] == "pilot"
     assert all(prod[name] == "true" for name in V2_PROD_WEEK3)
     assert all(prod[name] == "true" for name in V2_PROD_WEEK4)
 
