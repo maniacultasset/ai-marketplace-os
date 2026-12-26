@@ -6,6 +6,10 @@ draft in every place a person looks, and never leaves the building.
 - A real problem beside the missing format (no barcode) is still the seller's job.
 - Categories with a format read as before; jeans, whose Amazon format is not stored, is a draft.
 - The Inbox's background re-check does not spend its scan on waiting listings.
+- A listing written for another category and moved here cannot be approved until it is written
+  again, whatever asks: a check, an edit, one approve or a bulk one.
+- A draft blocked for the missing format is checked again when it is opened, so it stops waiting
+  once the format is there.
 - An approved listing that becomes, or is moved to, a category with no format cannot be sent:
   the fake marketplace is never called.
 """
@@ -21,13 +25,14 @@ import httpx
 import pytest
 
 from .conftest import LOCAL_HOSTS
+from .failure_support import AmzWorld, amz
 from .generation_support import GenWorld, gen_world, set_status
 from .publish_support import PubWorld, approved, post_publish, pub
 from .review_support import OPERATOR, OWNER, REVIEWER, Made, generated, item, post_approve
 from .test_other_clothing_e2e import _detail, _generated, _lift, _listed, _switch_on
 
 pytestmark = pytest.mark.allow_hosts(LOCAL_HOSTS)
-__all__ = ["gen_world", "pub"]
+__all__ = ["amz", "gen_world", "pub"]
 CATEGORY = "other_clothing"
 
 
@@ -91,20 +96,25 @@ async def _agree(world: GenWorld) -> None:
     """For every listing of the tenant: the bucket Home counts in Python, the bucket the list
     filters by in SQL, and the state a screen shows, all from the same rows."""
     from app.db.models.listings import Listing
-    from app.repositories.home import listing_bucket_sql, open_errors, waiting_only
+    from app.repositories.home import (
+        HomeListingReads,
+        listing_bucket_sql,
+        open_errors,
+        waiting_only,
+    )
     from app.repositories.uow import tenant_uow
     from app.services.home import listing_bucket
     from app.services.listing_display import display_state, needs_you_counts, publish_states, waits
-    from sqlalchemy import select
 
     async with tenant_uow(world.tenant("acme")) as uow:
-        rows = (
-            await uow.session.execute(
-                select(Listing, listing_bucket_sql(), open_errors(), waiting_only()).where(
-                    Listing.tenant_id == world.tenant("acme"), Listing.archived_at.is_(None)
-                )
-            )
-        ).all()
+        stmt = (
+            HomeListingReads(uow.session, world.tenant("acme"))
+            ._select()
+            .where(Listing.archived_at.is_(None))
+            .add_columns(listing_bucket_sql(), open_errors(), waiting_only())
+        )
+        rows = (await uow.session.execute(stmt)).all()
+        assert rows
         listings = [r[0] for r in rows]
         counts = await needs_you_counts(uow, listings)
         states = await publish_states(uow, listings)
@@ -194,7 +204,7 @@ async def test_a_listing_blocked_for_the_missing_format_alone_before_reads_as_a_
 async def test_jeans_with_no_stored_format_is_a_draft_not_blocked(
     api: httpx.AsyncClient, gen_world: GenWorld
 ) -> None:
-    jeans = await _product(gen_world, "jeans", style="Slim", fit_type="slim")
+    jeans = await _product(gen_world, "jeans")
     made = await _generated(api, gen_world, jeans, "amazon")
     body = await _detail(api, gen_world, made)
     codes = {
@@ -268,23 +278,51 @@ async def test_the_inbox_recheck_leaves_waiting_listings_out_of_its_scan(
 # ---- edits, moves and the send ----
 
 
-async def test_an_edited_waiting_draft_still_waits(
-    api: httpx.AsyncClient, gen_world: GenWorld, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    from .review_support import edited
+async def _again(api: httpx.AsyncClient, world: GenWorld, made: Made, how: str) -> Made:
+    """A second version of the same listing: an edit of its text, or a rewrite."""
+    from .review_support import edited, run_job
 
+    if how == "edit":
+        return await edited(api, world, made)
+    response = await api.post(
+        f"/api/v1/listings/{made.listing_id}/regenerate", headers=world.headers(OPERATOR), json={}
+    )
+    assert response.status_code == 202, response.text
+    job_id = uuid.UUID(response.json()["job_id"])
+    await run_job(job_id)
+    return Made(made.listing_id, world.listing(made.listing_id)["current_version_id"], job_id)
+
+
+@pytest.mark.parametrize("how", ["edit", "rewrite"])
+@pytest.mark.parametrize("barcode", [True, False])
+async def test_an_edited_or_rewritten_waiting_draft_reads_as_before(
+    api: httpx.AsyncClient,
+    gen_world: GenWorld,
+    monkeypatch: pytest.MonkeyPatch,
+    how: str,
+    barcode: bool,
+) -> None:
+    """The open rows keep the first version's id. The draft still waits, and a missing barcode is
+    still shown as the seller's job, never hidden behind the waiting."""
     _switch_on(monkeypatch, gen_world.tenant("acme"))
-    made = await _generated(api, gen_world, await _product(gen_world), "amazon")
-    again = await edited(api, gen_world, made)
+    product = await _product(gen_world, barcode=barcode)
+    made = await _generated(api, gen_world, product, "amazon")
+    again = await _again(api, gen_world, made, how)
     assert again.version_id != made.version_id
     body = await _detail(api, gen_world, again)
-    assert (body["status"], body["display_state"], body["publish_state"]) == (
-        "needs_review",
-        "draft",
-        "waiting_for_format",
-    )
-    refused = await post_approve(api, gen_world, REVIEWER, [item(again)])
-    assert refused.json()["items"][0]["http_status"] == 422
+    assert body["publish_state"] == "waiting_for_format"
+    if barcode:
+        assert (body["status"], body["display_state"]) == ("needs_review", "draft")
+        refused = await post_approve(api, gen_world, REVIEWER, [item(again)])
+        assert refused.json()["items"][0]["http_status"] == 422
+    else:
+        assert (body["status"], body["display_state"]) == ("blocked", "needs_you")
+        assert body["needs_you_count"] == 1
+        assert await _in_bucket(api, gen_world, "problem", again)
+        home = await _get(api, gen_world, "/home/summary")
+        (mine,) = [i for i in home["needs_you_items"] if i["listing_id"] == str(again.listing_id)]
+        assert mine
+    await _agree(gen_world)
 
 
 async def test_a_waiting_draft_moved_to_a_known_category_no_longer_waits(
@@ -307,6 +345,110 @@ async def test_a_waiting_draft_moved_to_a_known_category_no_longer_waits(
         "blocked",
         "open",
     )
+
+
+# ---- a version written for another category ----
+
+
+async def _moved_here(api: httpx.AsyncClient, world: GenWorld, how: str) -> Made:
+    """A listing written and validated in a known category, moved here, then asked about again
+    without writing it again: `Run checks`, or an edit of its text."""
+    from .review_support import edited
+
+    made = await generated(world)
+    product = world.listing(made.listing_id)["product_id"]
+    moved = await api.post(
+        f"/api/v1/products/{product}/recategorize",
+        headers=world.headers(OPERATOR),
+        json={"category": CATEGORY},
+    )
+    assert moved.status_code == 200, moved.text
+    if how == "edit":
+        return await edited(api, world, made)
+    checked = await api.post(
+        "/api/v1/listings/validate",
+        headers=world.headers(OPERATOR),
+        json={"listing_id": str(made.listing_id)},
+    )
+    assert checked.status_code == 200, checked.text
+    return made
+
+
+async def _approvals(api: httpx.AsyncClient, world: GenWorld, *made: Made) -> list[dict[str, Any]]:
+    response = await post_approve(api, world, REVIEWER, [item(m) for m in made])
+    assert response.status_code == 200, response.text
+    found: list[dict[str, Any]] = response.json()["items"]
+    return found
+
+
+@pytest.mark.parametrize("how", ["validate", "edit"])
+async def test_a_listing_moved_here_is_never_approved_until_it_is_written_again(
+    api: httpx.AsyncClient, gen_world: GenWorld, monkeypatch: pytest.MonkeyPatch, how: str
+) -> None:
+    """Its version pins the old category's template, which has every marketplace field, so neither
+    send guard sees it. The check keeps it blocked, and the approve runs that check itself, also
+    on a listing whose stored status says it may be approved; one at a time and in bulk."""
+    _switch_on(monkeypatch, gen_world.tenant("acme"))
+    made = [await _moved_here(api, gen_world, how) for _ in range(2)]
+    for one in made:
+        body = await _detail(api, gen_world, one)
+        assert (body["status"], body["status_reason"]) == ("blocked", "validation_errors")
+        assert (body["display_state"], body["publish_state"]) == ("needs_you", "open")
+        assert await _issue_codes(api, gen_world, one) == ["CATEGORY_MISMATCH"]
+    assert {i["http_status"] for i in await _approvals(api, gen_world, *made)} == {409}
+
+    for one in made:
+        set_status(gen_world, one.listing_id, "validated")
+    (alone,) = await _approvals(api, gen_world, made[0])
+    for got in (alone, *await _approvals(api, gen_world, *made)):
+        assert got["http_status"] == 422, got
+        assert [e["error_code"] for e in got["error"]["errors"]] == ["CATEGORY_MISMATCH"]
+    for one in made:
+        assert gen_world.listing(one.listing_id)["approved_version_id"] is None
+    await _agree(gen_world)
+
+
+@pytest.mark.parametrize("how", ["validate", "edit"])
+async def test_without_that_check_the_moved_listing_would_be_approved(
+    api: httpx.AsyncClient, gen_world: GenWorld, monkeypatch: pytest.MonkeyPatch, how: str
+) -> None:
+    """The control: nothing else refuses the two approves of the test above."""
+    from app.services import adapter_check
+
+    _switch_on(monkeypatch, gen_world.tenant("acme"))
+    monkeypatch.setattr(adapter_check, "written_for_another", lambda source: False)
+    made = [await _moved_here(api, gen_world, how) for _ in range(3)]
+    for one in made:
+        assert gen_world.listing(one.listing_id)["status"] == "validated"
+    got = await _approvals(api, gen_world, made[0])
+    got += await _approvals(api, gen_world, *made[1:])
+    assert [i["http_status"] for i in got] == [200, 200, 200], got
+
+
+@pytest.mark.parametrize("reason", ["validation_errors", "corrections_exhausted"])
+async def test_opening_a_blocked_draft_after_its_format_arrived_stops_the_waiting(
+    api: httpx.AsyncClient, gen_world: GenWorld, reason: str
+) -> None:
+    from app.adapters.amazon import schema_check
+
+    from .ptd_support import store
+
+    schema_check.clear_cache()
+    jeans = await _product(gen_world, "jeans")
+    made = await _generated(api, gen_world, jeans, "amazon")
+    set_status(gen_world, made.listing_id, "blocked", reason)  # as drafts were stored before
+    body = await _detail(api, gen_world, made)
+    assert (body["status"], body["display_state"]) == ("blocked", "draft")
+    assert body["publish_state"] == "waiting_for_format"
+
+    store(gen_world.conn, {"type": "object"}, product_type="PANTS")
+    body = await _detail(api, gen_world, made)
+    assert body["publish_state"] == "open"
+    assert body["status"] in ("validated", "needs_review")
+    assert body["display_state"] in ("ready_to_approve", "needs_review")
+    assert await _in_bucket(api, gen_world, "ready_to_approve", made)
+    await _agree(gen_world)
+    schema_check.clear_cache()
 
 
 def _never_sent(pw: PubWorld, made: Made) -> None:
@@ -348,17 +490,19 @@ async def test_a_paused_approved_listing_moved_here_cannot_be_sent(
     [
         ("placeholder", False),  # the placeholder type refuses it alone
         ("no_field", False),  # the template with no field refuses it alone
-        (None, True),  # the control: with no guard the same listing is sent
+        (None, True),  # the control: with no guard the same listing reaches the marketplace
     ],
 )
 async def test_an_approved_listing_is_not_sent_for_each_reason_alone(
-    api: httpx.AsyncClient, pub: PubWorld, back: str | None, sent: bool
+    api: httpx.AsyncClient, amz: AmzWorld, back: str | None, sent: bool
 ) -> None:
-    """The approval itself is only possible with both guards taken away; one is then put back
-    (`back`) before the send, so what refuses the send is that guard and not the approve."""
+    """Through the real Amazon adapter and client, against the fake marketplace server. The
+    approval itself is only possible with both guards taken away; one is then put back (`back`)
+    before the send, so what refuses the send is that guard and not the approve."""
     from .publish_support import publish_one
     from .review_support import run_job
 
+    pub = amz.pub
     with pytest.MonkeyPatch.context() as whole:
         _switch_on(whole, pub.world.tenant("acme"))
         with pytest.MonkeyPatch.context() as lifted:
@@ -370,9 +514,11 @@ async def test_an_approved_listing_is_not_sent_for_each_reason_alone(
         for guard in {"placeholder", "no_field"} - {back}:
             _lift(whole, guard)
         got = await publish_one(api, pub, made)
-        if got["job_id"] is not None:
-            await run_job(uuid.UUID(got["job_id"]))
-    assert bool(pub.fake.calls) is sent, (got, pub.fake.calls)
+        assert got["job_id"] is not None, got
+        await run_job(uuid.UUID(got["job_id"]))
+    assert bool(amz.writes()) is sent, (got, amz.state.calls, pub.listing(made.listing_id))
+    if not sent:
+        assert pub.listing(made.listing_id)["status"] != "published"
 
 
 async def test_an_approved_listing_whose_format_goes_missing_loses_the_approval(

@@ -151,7 +151,7 @@ async def test_a_brand_outside_the_pilot_never_sees_or_saves_it(
     headers = {**as_member(imports_db, OPERATOR), "Idempotency-Key": str(uuid.uuid4())}
     listed = await api.get("/api/v1/catalog/categories", headers=as_member(imports_db, OPERATOR))
     assert listed.status_code == 200, listed.text
-    offered = {c["category"] for c in listed.json()["categories"] if c["enabled"]}
+    offered = {c["category"] for c in listed.json()["items"] if c["enabled"]}
     assert "jeans" in offered and CATEGORY not in offered
     body: dict[str, Any] = {"sku": "OUT-1", "title": "Ribbed Tank", "category": CATEGORY}
     refused = await api.post("/api/v1/products", headers=headers, json=body)

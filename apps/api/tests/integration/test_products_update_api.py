@@ -829,7 +829,7 @@ async def test_own_words_are_saved_read_back_changed_and_cleared(
         assert found is not None
         return found
 
-    assert stored() == ("tank_tops", "seller", "form")
+    assert stored() == ("tank_tops", "seller", "api")  # the create route's channel
     changed = await _patch(api, products_world, created["id"], {"product_type": "Crop top"})
     assert changed.status_code == 200, changed.text
     assert changed.json()["product_type"] == "crop_top" and stored()[0] == "crop_top"
