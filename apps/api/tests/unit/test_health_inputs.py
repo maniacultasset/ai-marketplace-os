@@ -13,6 +13,11 @@ from datetime import UTC, datetime
 from decimal import Decimal
 from typing import Any
 
+import pytest
+from app.adapters.amazon.constants import (
+    AUDIENCE,
+    AUDIENCE_ATTRIBUTES,
+)
 from app.adapters.amazon.mapping import reverse_index
 from app.adapters.registry import snapshot_index
 from app.services.listing_health.inputs import health_inputs
@@ -97,6 +102,29 @@ def _row(**over: Any) -> _Row:
     for key, value in over.items():
         setattr(base, key, value)
     return base
+
+
+@pytest.mark.parametrize("gender", sorted(AUDIENCE))
+async def test_a_live_amazon_item_reads_back_the_gender_kuinn_sent(gender: str) -> None:
+    """Kuinn fills three attributes from the one gender fact. Only the department says it back in the
+    seller's words: an age range ("Adult") read as the gender would be a wrong-detail issue on every
+    live clothing listing."""
+    sent = {name: [{"value": value}] for name, value in AUDIENCE[gender].items()}
+    built = await health_inputs(_Uow(_row(listing_id=LISTING, attributes=sent)), SNAPSHOT)  # type: ignore[arg-type]
+    assert built is not None
+    assert str(built[0].attributes["gender"]).casefold() == gender
+
+
+async def test_an_age_range_alone_is_no_gender() -> None:
+    only = {"age_range_description": [{"value": "Adult"}], "target_gender": [{"value": "female"}]}
+    built = await health_inputs(_Uow(_row(listing_id=LISTING, attributes=only)), SNAPSHOT)  # type: ignore[arg-type]
+    assert built is not None
+    assert "gender" not in built[0].attributes
+
+
+def test_an_amazon_error_on_any_audience_attribute_still_names_the_gender() -> None:
+    index = snapshot_index("amazon", None)
+    assert {index[name] for name in AUDIENCE_ATTRIBUTES} == {("facts.gender",)}
 
 
 def test_snapshot_index_by_marketplace() -> None:

@@ -1,6 +1,6 @@
 # Pinning a new health engine with its category packs
 
-The steps for the engine 0.13.0 pin (0.12.0 was never released alone), used again for 0.14.0, 0.15.0 and 0.16.0, and for any later engine that brings new packs. The general
+The steps for the engine 0.13.0 pin (0.12.0 was never released alone), used again for 0.14.0, 0.15.0, 0.16.0 and 0.16.1, and for any later engine that brings new packs. The general
 release rules stay in `V2-RELEASE.md` (S3 the pin, S7 the owner's OK, S10 H06 the contract rule).
 Only a person runs a prod command.
 
@@ -17,6 +17,7 @@ makes sellers scan again twice. The change is not merged to `main` ahead of the 
 | Variant colour and size as seller facts | Every scan of a Kuinn listing whose product is a variant, or a style with available variants. A colour the seller gave on the style itself is kept, so the colour list is not added there. Imported scans do not move |
 | The live main listing of a product with variants reads those variants for its colour and size | Only a scan of the main listing's own marketplace row, and only when it was called missing a colour or size every variant holds. A variant's own row, a single product and an imported row do not move. **It must go in the same image as the 0.15.0 pin** (below) |
 | A product's own name (`product_name`) and what its variants differ in (`varies_by`) | Every draft with a named product, and the live main listing of a product with variants. Engines before 0.15.0 ignore both fields but the digest still moves, so **it goes in the same image as the 0.15.0 pin** too |
+| A detail Kuinn wrote from the seller's facts is sent as the seller's own (#300) | A Kuinn listing, draft or live, that shows its manufacturer, package, weight or style number, or whose style Kuinn wrote; and a live one that shows a detail in the marketplace's words ("V-Neck" for "V Neck"). An imported Amazon row moves only when it shows an age range or a target gender. **It goes in the same image as the 0.16.1 pin** (below) |
 | The pin (`PIPELINE_REF`) | None by itself. The new `ENGINE_VERSION` alone makes every older scan out of date for a fix |
 
 **The two rows marked 0.15.0 must go with that pin.** The 0.14.0 and 0.14.1 releases do not have them.
@@ -26,6 +27,10 @@ before the pin PR, because the engine pins the contract by a commit on main. Tha
 but an image built from main without that pin costs one more paid scan for each listing they move that is
 scanned again: Fix on the old scan answers "Scan again first". Tell the founder before releasing them
 without it.
+
+**The row marked 0.16.1 goes with that pin**, in one pull request. Engine v0.16.1 judges as v0.16.0 does, so
+the scores move because of that row and not because of the engine. The new version string keeps the old and
+the new scores from being compared. That is also why the pin does not go back alone (Rollback).
 
 The main listing row takes away one false finding, no more. The live scan still checks a main listing against Amazon's
 definition for items on sale, not the one for a main listing, so A01 and C05 can still fail there on
@@ -146,6 +151,21 @@ pack that takes effect later can raise an alert. The first scan on the new rubri
 - **Everything the v0.14.0 release brought, fastest:** release the image before it (backend
   `ac2709d1`). The same release also lets a listing whose colour or size sits on its variants be
   approved and sent; moving `PIPELINE_REF` alone leaves that on.
+- **From v0.16.1:** release the image before it (backend `b4503535`, engine v0.16.0). Do not move
+  `PIPELINE_REF` alone: #300 would stay, so scans from before and after it would both read `health-0.16.0`
+  although the engine was sent other details. Their scores would be compared, and a score-drop alert could
+  open or stay away for the wrong reason. No migration, and no switch moves: `KEYWORDS_ENABLED` may stay
+  `true` (H09 in `V2-RELEASE.md`). If only the keywords are wrong, `KEYWORDS_ENABLED=false` alone is the
+  rollback and the image stays.
+
+  What that rollback does to stored scans:
+  - None is deleted or changed. The reports and scores of v0.16.1 stay on the screen.
+  - A scan by v0.16.1 no longer serves a fix: Fix answers "Scan again first" and spends nothing, and a queued
+    fix stops. One new paid scan of that listing makes Fix work again. Nothing is scanned again on its own.
+  - A scan by v0.16.0 from before the release counts again, as long as nothing it read has changed.
+  - Scores of the two versions are not compared, so the rollback itself opens no score-drop alert.
+  - New scans show the false findings again that #300 takes away ("your product details do not say so"
+    about a detail Kuinn wrote itself), and a fix may again put a detail in a title that nobody gave.
 - **From v0.16.0:** release the image before it (backend `0e483df3`). Do not move `PIPELINE_REF` alone: the
   backend of that release asks for a fix of the hidden search terms, v0.15.0 is not shown them, and the
   two were never tested together. Once keyword sets are stored, `KEYWORDS_ENABLED=false` goes in the same
