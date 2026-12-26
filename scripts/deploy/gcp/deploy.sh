@@ -2972,7 +2972,8 @@ slack_channel() {
 # `periodic.alerts_checked` line for 15 min: the worker is down or hung, and with it every app
 # alert), worker restarts (more than 2 `worker.started` lines in 30 min: a crash loop), job lag
 # (the worker's own `alert.queue_latency` line, so it reaches email even with no Slack), scan spend
-# near its cap (`alert.scan_budget`), a missed monitor pass (`alert.monitor_pass_missed`), any
+# near its cap (`alert.scan_budget`), a missed monitor pass (`alert.monitor_pass_missed`), a keyword
+# set the database refused (`keyword_set.write_failed`: that listing's next scan is paid again), any
 # ERROR line of the daily maintenance job (a failed step or an incomplete DPP purge), Cloud SQL
 # CPU, disk and connections, and the api's 5xx count. Runs for EDGE_PROVIDER=cloudflare too
 # (`edge alerts`); the load balancer path adds its own after. Sets CHANNELS (comma separated) for
@@ -3076,6 +3077,8 @@ policies = {
     "conditionMatchedLog": {"filter": "%s AND jsonPayload.message=\"alert.scan_budget\"" % e["POOL"]}}),
   "monitorpass": ("aimos-worker monitor pass missed", {"displayName": "the worker raised alert.monitor_pass_missed (no pass in 26 h)",
     "conditionMatchedLog": {"filter": "%s AND jsonPayload.message=\"alert.monitor_pass_missed\"" % e["POOL"]}}),
+  "keywordset": ("aimos-worker keyword set refused", {"displayName": "the database refused a keyword set (that listing pays for its next scan again)",
+    "conditionMatchedLog": {"filter": "%s AND jsonPayload.message=\"keyword_set.write_failed\"" % e["POOL"]}}),
   "maintenance": ("aimos-maintenance errors", {"displayName": "an ERROR line in the daily maintenance job",
     "conditionMatchedLog": {"filter": "resource.type=\"cloud_run_job\" AND resource.labels.job_name=\"%s\" AND severity>=ERROR" % e["JOB"]}}),
   "sqlcpu": ("aimos-db cpu high", sql_threshold("Cloud SQL CPU over %s for 10 min" % e["CPU"],
@@ -3104,7 +3107,7 @@ for key, (name, condition) in policies.items():
     apply_policy "$WORK/policy-$name.json"
   done
 }
-OPS_POLICIES="uptime heartbeat restarts joblag scanbudget monitorpass maintenance sqlcpu sqldisk sqlconn api5xx"
+OPS_POLICIES="uptime heartbeat restarts joblag scanbudget monitorpass keywordset maintenance sqlcpu sqldisk sqlconn api5xx"
 
 edge_alerts() {
   local file name existing metric
@@ -3167,7 +3170,7 @@ for key, (name, condition) in policies.items():
     *) gc logging sinks update _Default \
       --add-exclusion='name=edge-callback-urls,filter=resource.type="http_load_balancer" AND httpRequest.requestUrl:"/callback"' ;;
   esac
-  say "alerts: metrics, channels, uptime check, 15 policies, $EDGE_LOG_BUCKET (400 days) and its sink are in place"
+  say "alerts: metrics, channels, uptime check, 16 policies, $EDGE_LOG_BUCKET (400 days) and its sink are in place"
 }
 
 edge_status() {

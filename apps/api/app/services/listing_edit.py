@@ -21,7 +21,8 @@
 
 V2 keyword apply (v2-6; V2-W2-0047-DESIGN 9 Q6 default): with `refuse_paths`, a blocking item
 of step 5's Rules Engine or marketplace check on one of those paths refuses the edit with 422
-`VALIDATION_FAILED` at that item's field before anything is inserted (`refuse_blocking`; fix
+`VALIDATION_FAILED` at that item's field before anything is inserted, the refusing checks' own
+codes in the `error_report` (`refuse_blocking`; fix
 checks 1 and 2 on the edited path, local half: no dry run, no claims check). A plain seller edit
 passes none and saves as before.
 
@@ -42,11 +43,11 @@ from __future__ import annotations
 import json
 import uuid
 from collections.abc import Sequence
-from typing import Any
+from typing import Any, Final
 
 from mkos_schemas.codes import ErrorCode
 from mkos_schemas.enums import ListingStatus
-from mkos_schemas.errors import ErrorReport
+from mkos_schemas.errors import MAX_ERROR_ITEMS, ErrorItem, ErrorReport
 from mkos_schemas.listing import CanonicalListing, ListingContent, ListingKeywords
 from pydantic import ValidationError
 
@@ -79,6 +80,10 @@ from app.services.seller_facts import FACTUAL_KEYS
 
 log = get_logger(__name__)
 
+# `refuse_blocking`'s two sentences (a seller may read them)
+FIELD_FULL: Final = "There is no room for these search terms. Remove some first. Nothing was saved."
+CHECK_REFUSED: Final = "The edit breaks a blocking check on this field; nothing was saved."
+
 
 def _gate(listing: Any, if_match: uuid.UUID) -> None:
     if listing.status == "generating":
@@ -101,15 +106,43 @@ def edit_gate(listing: Any, if_match: uuid.UUID) -> None:
 
 def refuse_blocking(reports: Sequence[ErrorReport | None], paths: Sequence[str]) -> None:
     """422 `VALIDATION_FAILED` at the first blocking item on one of `paths` (module docstring);
-    items elsewhere (an older block the edit did not cause) never refuse."""
-    for report in reports:
-        for item in [] if report is None else report.blocking:
-            if touches(item.field, paths):
-                raise InputError(
-                    ErrorCode.VALIDATION_FAILED,
-                    item.field,
-                    "The edit breaks a blocking check on this field; nothing was saved.",
+    items elsewhere (an older block the edit did not cause) never refuse.
+
+    The error's `error_report.errors` names every check that refused, by its own `error_code`, so
+    a client tells a full field (`BYTE_BUDGET_EXCEEDED`) from any other rule. Only the field, the
+    code and a fixed sentence are sent, never the item's own text or value."""
+    refused = [
+        item
+        for report in reports
+        for item in ([] if report is None else report.blocking)
+        if touches(item.field, paths)
+    ]
+    if not refused:
+        return
+    full = any(item.error_code is ErrorCode.BYTE_BUDGET_EXCEEDED for item in refused)
+    raise InputError(
+        ErrorCode.VALIDATION_FAILED,
+        refused[0].field,
+        FIELD_FULL if full else CHECK_REFUSED,
+        report=ErrorReport(
+            status="failed",
+            error_code=ErrorCode.VALIDATION_FAILED,
+            errors=[
+                ErrorItem(
+                    field=item.field,
+                    error_code=item.error_code,
+                    message=(
+                        FIELD_FULL
+                        if item.error_code is ErrorCode.BYTE_BUDGET_EXCEEDED
+                        else CHECK_REFUSED
+                    ),
+                    source=item.source,
+                    retryable=False,
                 )
+                for item in refused[:MAX_ERROR_ITEMS]
+            ],
+        ),
+    )
 
 
 def _factual_edit(old: CanonicalListing, new: CanonicalListing) -> str | None:

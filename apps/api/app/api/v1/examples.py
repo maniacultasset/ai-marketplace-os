@@ -2325,6 +2325,8 @@ SUCCESS_EXAMPLES: Final[Mapping[str, Any]] = MappingProxyType(
         "keywords_listing_get": {
             "listing_id": "0b1c2d3e-0000-4000-8000-0000000000c1",
             "keyword_set": _KEYWORD_SET,
+            "scanned_without_keywords": False,
+            "search_terms_space": {"used_bytes": 236, "limit_bytes": 250},
         },
         "keywords_listing_apply": {
             "listing_id": "0b1c2d3e-0000-4000-8000-0000000000c1",

@@ -24,6 +24,12 @@ stopped itself now has a `feedback` event (`superseded` or `job_failed`). An old
 `feedback` event as "A reviewer rejected this fix.". The web that reads `reason_code` first ("say why
 a scan failed, why a fix stopped ...") must be live, and it is safe on the older backend.
 
+**Exception, the release that turns keywords on: the web goes first.** The backend deploy turns the
+Keywords screen on for every brand at once. The web before it shows wrong advice there: after a scan
+that found no keywords it still says to scan again, and it does not say how full the search terms are.
+The web from the branch `feat/keywords-live` must be live before the backend deploy. It is safe on the
+older backend: the screen stays hidden while `keywords_enabled` is false. H09 repeats this step.
+
 **Trains.** Week work is built on local week branches. A release is never a push of a week
 branch: it is a train branch cut from `main` with fresh commits, merged as one PR per repo, then
 released with `scripts/deploy/gcp/deploy.sh prod release` (a person), then smoke.
@@ -91,15 +97,19 @@ first, so 0047 chains on 0049.
   `V2_ENGINE_GATE_PASSED` is False the pin must be in `V2_PRE_ENGINE_PIPELINE_REFS` or
   `V2_ENGINE_NO_FIX_PIPELINE_REFS`. It has been True since the v0.11.0 pin (#264, 17 Dec).
 - Prod pin at this file's commit: v0.16.0 (`13914de7`, `propose_fix`, so fixes run). Rollback: release
-  the image before it (backend `0e483df3` with v0.15.0), not the pin alone (`ENGINE-PIN.md`); the
-  category packs and their lock stay. A later PR that moves the pin also updates the three asserts in
+  the image before it (backend `0e483df3` with v0.15.0), not the pin alone (`ENGINE-PIN.md`), with
+  `KEYWORDS_ENABLED=false` once keyword sets are stored, which hides the Keywords screen but does not bring the old competitor search back on that image (H09); the category packs and their lock stay. A later PR that moves the pin also updates the three asserts in
   `test_gcp_deploy.py` that name `13914de7`, and the pinned-tag assert in `test_tag_handover.py`.
-- Do not go below v0.14.1. For the record: one step further back is v0.14.1 (`91d5199f`), then v0.14.0 (`86224388`), alone, then v0.13.0 (`772c1773`), alone. After that it is v0.11.0 (`d63f8388`), only together with `CREATION_GATE_MODE=off` in the
-  same change. That PR also updates the assert that holds the creation gate mode.
+- Do not go below v0.14.1. For the record: one step further back is v0.14.1 (`91d5199f`), then v0.14.0 (`86224388`), alone, then v0.13.0 (`772c1773`), alone. After that it is v0.11.0 (`d63f8388`), only together with `CREATION_GATE_MODE=off` and
+  `KEYWORDS_ENABLED=false` in the same change. That PR also updates the assert that holds the creation gate mode,
+  and takes `KEYWORDS_ENABLED` out of `V2_PROD_WEEK2`.
+- **Keywords follow the engine.** v0.13.0 is the first engine that sends a keyword part, and every
+  engine since sends it. With an engine that sends none, `KEYWORDS_ENABLED` is `false`, set in the
+  same change as the pin (H09).
 - Before that is v0.10.0 (`66db10cb`, in `V2_ENGINE_NO_FIX_PIPELINE_REFS`), only together
-  with `LISTING_HEALTH_FIXES_ENABLED=false`. That PR also moves the fixes switch out of the literal
+  with the two switches above and `LISTING_HEALTH_FIXES_ENABLED=false`. That PR also moves the fixes switch out of the literal
   set in `V2_PROD_ON`.
-- Bump order: backend contract and migration released, then the web, then the pipeline merge (a
+- Bump order (S1 has two releases where the web goes first): backend contract and migration released, then the web, then the pipeline merge (a
   merge commit, so the pinned sha is on the pipeline's `main`), then the `PIPELINE_REF` PR.
 - An engine that brings category packs follows `ENGINE-PIN.md`: the packs and their lock go in the
   pin PR, with what sellers see when the engine version moves.
@@ -127,7 +137,7 @@ How a switch reads:
 | `CATALOG_IMPORT_ENABLED` | The catalog import: one merchant listings report request (the only allowed POST read) on a user's click | `true` since #263 (17 Dec) | `false` alone: no new import |
 | `MONITORING_ENABLED` | The daily monitor pass (stored snapshots only, no Amazon call) and its rescans, the alerts | `true` since #263 | `false` alone. A code rollback goes only to `MONITORING_ROLLBACK_SHA` or a later release in `MONITORING_INERT_RELEASES` (S5 step 4) |
 | `LISTING_HEALTH_ADOPT_ENABLED` | Bring into Kuinn: Kuinn rows only, on a user's click; an adopted listing is only ever sent a PATCH of its approved text diff | `true` since #263 | `false` stops new adopts only. Adopted listings keep the patch-only rule, so code never goes below `ADOPT_ROLLBACK_SHA` |
-| `KEYWORDS_ENABLED` | The keyword sets on a scan and the Keywords screen | `false`: no pinned engine sends keyword data | Stays `false` until an engine sends it |
+| `KEYWORDS_ENABLED` | The keyword sets on a scan and the Keywords screen. Also the search of the next competitor refresh of a listing that has a set and no search terms of its own (H09) | `true` for every brand (owner via chat 25 Dec, with engine v0.16.0) | `false` alone: the routes answer 501, no new set is stored, stored sets stay. An image older than this release (`0e483df3` included) reads stored sets first in the competitor search, whatever the switch says (H09). Required with a rollback to an engine without a keyword part, v0.11.0 or older (S3, H09) |
 | `LISTING_HEALTH_FIXES_ENABLED` | The fix requests and the fix check job. A fix drafts a version that waits for a person's approval; nothing is published by it | `true` since #264 (17 Dec, with engine v0.11.0) | `false` alone; required with an engine rollback to v0.10.0 (S3) |
 | `CREATION_GATE_MODE` (not a V2 switch: `off`, `score` or `fix`, worker only) | The creation gate: a whole draft gets a health score just before it is saved, for every brand with `LISTING_HEALTH_ENABLED` on. It never blocks a draft | `score` in prod with the 0.13.0 engine pin | `off` alone, no migration: the next draft is saved unscored, stored scans stay |
 | `LISTING_HEALTH_PRUNE_ENABLED` (not a V2 switch: `true` or `false` only, shell role only) | The retention prune, the last step of the daily maintenance job | `true` since #265 (18 Dec) | `false`: the step logs a skip and deletes nothing |
@@ -137,8 +147,9 @@ Week 2 switch `false` (#259), then the fixes switch registered `false` (#260), t
 monitoring and Bring into Kuinn as `pilot` for the Staff test brand (#262, 17 Dec), then the same
 three `true` for every brand (#263, 17 Dec), then the engine v0.11.0 pin with the fixes `true`
 (#264, 17 Dec), then the prune (#265, 18 Dec), then the Week 3 switches, category requests and AI
-spend view, `true` for every brand with no pilot (#267, 18 Dec). Keywords stay `false`. The
-owner's rule since 17 Dec: delivered work goes on for every brand, unless a fact only the owner
+spend view, `true` for every brand with no pilot (#267, 18 Dec), then competitors (#282, 23 Dec,
+S11), then keywords, `true` for every brand on 25 Dec with engine v0.16.0 (engines
+since v0.13.0, #287, send them). The owner's rule since 17 Dec: delivered work goes on for every brand, unless a fact only the owner
 has is missing. A pilot first is a choice per flip, not a rule.
 
 ## S5 Per flip
@@ -188,14 +199,17 @@ Pick the smallest step that removes the problem. The schema never goes down in p
 1. **Switch off.** Set the switch to `false` in `prod.env` and redeploy the current backend
    (`deploy.sh prod deploy`, a person). Each Week 2 switch can go off alone. `LISTING_HEALTH_ENABLED`
    takes every AND-ed switch with it.
-2. **Engine only.** Move `PIPELINE_REF` back (S3). Going back to v0.10.0 needs
-   `LISTING_HEALTH_FIXES_ENABLED=false` in the same change.
+2. **Engine only.** Move `PIPELINE_REF` back (S3). Going back to v0.11.0 needs
+   `CREATION_GATE_MODE=off` and `KEYWORDS_ENABLED=false` in the same change. Going back to v0.10.0
+   needs `LISTING_HEALTH_FIXES_ENABLED=false` too.
 3. **Code.** Move API traffic back by revision (`docs/runbooks/DEPLOY-GCP.md`, "Roll back a bad
    revision"), and redeploy the worker with `deploy.sh prod deploy --sha <sha>`. These floors hold:
    - not below `ADOPT_ROLLBACK_SHA` while adopted listings exist (an older image sends a full PUT
      that replaces the seller's listing);
    - not below `MONITORING_ROLLBACK_SHA` while monitoring is on;
-   - not to a pre-V2 image until the `scan` queue is drained.
+   - not to a pre-V2 image until the `scan` queue is drained;
+   - to an image from before #287 only with `KEYWORDS_ENABLED=false` in the same change: it carries
+     engine v0.11.0 or older, which sends no keyword part (H09).
 4. **Older images.** An image that predates a stored value cannot read it. Count the rows that hold
    the value first, and use the image only when the count is 0 (`docs/v2/RELEASE-W1.md`, Rollback,
    step 3).
@@ -230,19 +244,24 @@ passed.
 | G6 Contract | `make schemas-drift`, `make contracts` | CI (`schemas-drift`, `contracts`): green 23 Dec, `626cea0c` |
 | G7 Bulk draft, 200 rows | `make load-bulk-draft` | Last 200-row runs 22 Dec on the stub engine, as the baseline of three `make load-scan-vs-draft` runs: all drafts succeeded in each, but drafting during the scan was 0.731 of the baseline in one (failed, the limit is 0.75) and 0.756 and 0.753 in the others (passed). Backend commit not recorded. Last run with a named commit: 21 Dec, `48231a0f`, passed (`docs/v2/BULK-CAPACITY.md`). Not run on `fc3e2afc`, or with the real model |
 | G8 V1 acceptance | `make acceptance` | The acceptance leg of the forced nightly of 23 Dec on `ddd4d91f`: green (the nightly itself was red, see below). Not run on #281 or later |
-| G9 V2 acceptance | `make v2-acceptance` | All 16 legs green 23 Dec on the tree of `6480c178`, stub engine, through a local copy of the script, with competitors off (prod has them on). Not run on `fc3e2afc`: only on an earlier commit of #284 |
+| G9 V2 acceptance | `make v2-acceptance` | All 16 legs green 24 Dec on a local copy of the keywords change (never pushed, on the tree before engine v0.14.0), stub engine, keywords on, competitors off (prod has them on). Not run on the tree with engine v0.16.0 |
 | G10 Real engine joined to this backend | `make pipeline-joint SHA=<sha> FROM=<checkout>` | Not run: no run is recorded for any engine sha. Run it before the next engine pin (S3) |
 | G11 One migration head, S2 and the purge | `test_s2_is_the_real_chain_down_from_the_head`, `test_v2_purge_coverage.py` | CI (`api-tests`, `api-tests-integration`): green 23 Dec, `626cea0c` |
 
 - **What G9 skips.** The run names its own skips: the refused fix with no engine (the stub is
   always there), the AI-spend lines of a scan run, the gated-category legs (no registry row is
   gated), the 501 of a switch that is on, `publish_guard_refusal` (no HTTP path turns that guard on)
-  and `pack_version_recorded` (no released pack, and the scan column is not on the wire).
+  and `pack_version_recorded` (the scan column is not on the wire).
 - **Competitors are off in G9.** Its leg `competitors_off_501` checks only that both routes answer
   501, while prod has `COMPETITORS_ENABLED=true` since `e2101cac`. So G9 does not test the live
   switch set. The nearest proof is `scripts/e2e/competitors.sh`, run by itself on the fake Amazon
   with the switch at `pilot` for one test brand (prod has `true` for every brand): green 23 Dec on
-  the branch of #282; no later run is recorded.
+  the branch of #282, and 25 Dec on the keywords branch with keywords on too (`make v2-competitors`). That
+  script never scans, so no listing in it has a keyword set: the search from a stored set (H09) is
+  not covered by it.
+- **Keywords are on in G9**, as in prod, from the change that turned them on: its leg `keywords` runs
+  `scripts/e2e/keywords.sh` on the stub engine. The runs of 23 Dec had them off and checked the 501
+  only.
 - **The nightly.** The run on `ddd4d91f` also had the fuzz, mutation, migration-replay and
   restore-drill legs green. One random-order seed was red on a timing test, which #285 fixes. No
   nightly has run since.
@@ -469,8 +488,8 @@ contract the engine needs. A person checks that it is in the prod sha (S9 step 1
 `test_v2_engine_pin_check_allows_the_documented_v0_10_rollback`.
 
 **Rollback step.** Engine only: move `PIPELINE_REF` to the "Rollback:" sha in the pin's comment
-(S3, S6 step 2). From v0.16.0 do not move the pin alone: release the image before it. Do not go below v0.14.1; the older steps are kept for the record. From v0.15.0 that is v0.14.1, alone; from v0.14.1 it is v0.14.0, alone; from v0.14.0 it is v0.13.0, alone; from v0.13.0 it is v0.11.0, only with `CREATION_GATE_MODE=off` in the same
-change; from v0.11.0 it is v0.10.0, only with `LISTING_HEALTH_FIXES_ENABLED=false`. An older engine on a newer backend is the safe direction while the contract only
+(S3, S6 step 2). From v0.16.0 do not move the pin alone: release the image before it. Do not go below v0.14.1; the older steps are kept for the record. From v0.15.0 that is v0.14.1, alone; from v0.14.1 it is v0.14.0, alone; from v0.14.0 it is v0.13.0, alone; from v0.13.0 it is v0.11.0, only with `CREATION_GATE_MODE=off` and
+`KEYWORDS_ENABLED=false` in the same change; from v0.11.0 it is v0.10.0, only with `LISTING_HEALTH_FIXES_ENABLED=false`. An older engine on a newer backend is the safe direction while the contract only
 adds optional fields, as `keywords` is. Never pin an engine newer than the backend's contract. A
 code rollback to an image built before #264: set `LISTING_HEALTH_FIXES_ENABLED=false` in the same
 change, so the switch matches the engine in that image.
@@ -575,23 +594,85 @@ brand, by a scan whose engine sends a keyword part.
   older engine never re-stamps the newer engine's set. The newer set stays the newest until a new
   scan with a keyword part writes one.
 - **What the switch hides.** With `KEYWORDS_ENABLED=false`, every keyword route answers 501 and
-  no set is shown or applied; the rows stay. One reader ignores that switch: the competitor
-  refresh (R-W4, `COMPETITORS_ENABLED`) reads the newest set's clusters as search input.
+  no set is shown or applied; the rows stay. The competitor refresh (R-W4, `COMPETITORS_ENABLED`)
+  follows the same switch: it reads the newest set's clusters only while keywords are on for the
+  brand, and uses them only for a listing with no search terms of its own.
+- **What the switch changes in Competitors.** Only the search of a listing with no search terms of its
+  own. A refresh searches with at most 3 terms: the listing's own search terms, else the high and
+  medium terms of the newest set's `primary` cluster, else the title's words (`build_query` in
+  `comparables.py`). Kuinn writes search terms on every draft, so for nearly every listing the flip
+  changes nothing here. The primary terms are the category's bare names (`jeans`, `shorts`, `kurta
+  set`) and name no gender, and no rule filters by one: used first, they would compare a women's
+  listing with men's products. Turning keywords off on this image brings the title's words back at the
+  next refresh; the comparables already stored stay until then.
 - **Drafts scored by the creation gate.** A creation scan never stores a set. While the switch is
-  on, the first scan after it is a new, paid one that stores the set, and later scans copy it. A
-  listing scanned by hand in the day before the flip has a scan without a set: it is reused until
-  the listing's text changes or a day passes without a scan.
-- **Today.** `KEYWORDS_ENABLED` is `false` in prod and no pinned engine sends keyword data, so the
-  count below should be 0.
+  on, the first scan after it is a new, paid one that stores the set, and later scans copy it.
+- **Scans from before the flip.** A scan made while keywords were off never looked for them. For a
+  listing whose category has a pack, the next scan after the flip (by hand, bulk or monitor) does not
+  reuse it: it is one new, paid scan per listing, inside the scan budget, and later scans copy it.
+  A scan that looked and found none is copied too, so such a listing does not pay again and again. A
+  set the database refused (`keyword_set.write_failed`) is looked for again by the next scan, which is
+  a new, paid one. A passing fault costs one more scan. If the same set is refused every time, every
+  scan of that listing pays, by hand or by the monitor, and the screen goes on saying "No keywords
+  yet". This is accepted: a set within the contract's limits (`KeywordIntel`) passes the table's checks,
+  so a lasting refusal means a defect to fix, and the scan budget caps the cost. The policy
+  `aimos-worker keyword set refused` mails the line once it is in place (M01). Until then read the
+  watch query for `KEYWORDS_ENABLED`, which should show none.
+- **Scans that read too little.** A live read can come back without the title, the bullets and the
+  description. Such a scan stores no set, whatever its rating, and logs `keyword_set.skipped` with the
+  cause `copy_not_read`: its coverage would say that no main term is in the copy. A scan the engine
+  sent keywords for but could not rate (`insufficient_data`) never replaces an earlier set. Neither makes the read say
+  `scanned_without_keywords`; the job's result says `thin`. A repeat of the same input copies it at no
+  cost, and a later read that has the copy is a new scan.
+- **Scans that never give a set.** Engine v0.16.0 sends no keyword part when the listing is filed under
+  the wrong category (check A06 fails), when its category has no released pack, or when its keyword
+  step fails inside the engine. The scan succeeds and the keyword read says
+  `scanned_without_keywords: true`. When the category has a pack, the new scan logs one line,
+  `health_scan.keywords_missing`, with the scan, the listing and the A06 result (`category_check`):
+  `fail` means the wrong category, anything else the engine's keyword step. A copy logs none. Every
+  category that is on in prod has a pack; lamps, which are off, have none.
+- **A full search-terms field.** Amazon takes 250 bytes for the search and hidden terms together. An
+  apply that goes over is refused whole (422 at `keywords.search_terms`, nothing saved), and many
+  drafts are near the limit, so "Add to search terms" can be refused with a single term. The seller has
+  to remove some search terms on the listing first. The keyword read gives the bytes used and the limit
+  (`search_terms_space`), and the refusal's `error_report` has an item `BYTE_BUDGET_EXCEEDED`, which no
+  other refusal has.
+- **Today.** `KEYWORDS_ENABLED` is `true` in prod for every brand, and the pinned engine v0.16.0 sends
+  the keyword part. The count below should be 0 just before the flip. After it, it grows with the
+  scans of Kuinn listings, and every row should read `health-0.16.0`. A stored set logs no line, so
+  the logs alone never show that sets are written: use the two checks below.
 
-**Check.**
-`SELECT engine_version, count(*) FROM listing_keyword_sets GROUP BY 1;` (no tenant column).
+**Before the flip.** The web from `feat/keywords-live` is live in prod (S1, the second exception).
+Then the backend.
+
+**Check.** After the flip, both:
+
+1. *The screen, on the Staff test brand (a person).* `GET /tenants/me` has `keywords_enabled: true`.
+   Take a Kuinn listing whose category is right (A06 passes), open its Listing health page and scan it:
+   the first scan after the flip is one paid scan. When it has succeeded, open
+   Keywords: it shows terms, not "No keywords yet". Then add one term. Either a new version waits for
+   approval, or the terms are refused because the field is full (above): note which. Approve and
+   publish nothing.
+2. *The count.* `deploy.sh prod ops v2-reads` prints "keyword sets by engine", every brand summed:
+   `health-0.16.0` and a number above 0 after step 1. An image from before this line was added does not
+   print it. By hand:
+   `SELECT engine_version, count(*) FROM listing_keyword_sets GROUP BY 1;` (no tenant column).
+
+Run the SQL as `app_ro` or `app_platform_ro`: as `app_rw` with no brand set, the row policy hides
+every row, so it would read 0 whatever is stored.
 Tests: `test_every_route_501_unless_both_switches_are_on` in
 `tests/integration/test_keywords_listing_api.py`, and `test_off_by_default_is_501` in
 `tests/unit/test_keywords_gate.py`.
 
-**Rollback step.** Before an engine or code rollback while the count is above 0, set
-`KEYWORDS_ENABLED=false` in the same change. The sets are then hidden, not deleted. Never delete
+**Rollback step.** A rollback to an engine without a keyword part (v0.11.0 or older), or to an image
+that carries one (from before #287), sets `KEYWORDS_ENABLED=false` in the same change, whatever the
+count is. Left on, the screen asks sellers to scan for keywords that never come, and old sets go on
+showing. Any other engine or code rollback sets it `false` in the same change while the count is above
+0. The rollback of the v0.16.0 pin (backend `0e483df3`) is such a one: its engine v0.15.0 sends the
+keyword part too. There the switch hides the Keywords screen and stops new sets, and nothing more: its
+competitor refresh reads stored sets whatever the switch says, and the app cannot delete them. So after
+that rollback every listing with a stored set keeps the category-name search in Competitors, until an
+image that follows the switch is live again. The sets are hidden, not deleted. Never delete
 or update keyword set rows by hand. Turn keywords back on only after a scan on the kept engine
 has written new sets, or accept that the old sets show until then.
 
@@ -603,9 +684,10 @@ checks it.
 - **Cloud Monitoring policies** (`deploy.sh prod edge alerts`, `ops_alerts`): `aimos-edge uptime
   failing`, `aimos-worker heartbeat missing`, `aimos-worker restarting`, `aimos-worker job lag`
   (the worker logged `alert.queue_latency`), `aimos-worker scan budget`, `aimos-worker monitor
-  pass missed`, `aimos-maintenance errors`, `aimos-db cpu high`,
-  `aimos-db disk filling`, `aimos-db connections high` and `aimos-api 5xx`. The command dies while
-  `ALERT_EMAIL` is blank, and it is blank in `prod.env`. So these 11 policies are unverified in
+  pass missed`, `aimos-worker keyword set refused` (the worker logged `keyword_set.write_failed`),
+  `aimos-maintenance errors`, `aimos-db cpu high`, `aimos-db disk filling`, `aimos-db connections
+  high` and `aimos-api 5xx`. The command dies while
+  `ALERT_EMAIL` is blank, and it is blank in `prod.env`. So these 12 policies are unverified in
   prod until a person sets `ALERT_EMAIL` and runs `deploy.sh prod edge alerts` (W4-M06).
 - **Worker alert kinds** (`AlertKind`, `apps/api/app/core/alerts.py`): `token_refresh_failed`,
   `job_dead_lettered`, `job_error_rate`, `llm_budget`, `queue_latency`, `llm_credit`,
@@ -670,7 +752,7 @@ Per switch, on the worker:
 | `MONITORING_ENABLED` | `jsonPayload.message="monitor.pass_done"` (one a day per account), `jsonPayload.message="monitor.score_drop_failed"` |
 | `LISTING_HEALTH_FIXES_ENABLED` | `jsonPayload.message="health_fix.failed"`, `jsonPayload.message="health_fix.propose_fix_missing"` |
 | `CREATION_GATE_MODE` | `jsonPayload.message="creation_gate.finished"` (one a draft: `cause` is null when it was scored, else why not; `seconds` and `cost_usd`), `jsonPayload.message="creation_gate.not_stored"` (a scan or paid runs the database refused), `jsonPayload.message="creation_gate.stale"` (the score counted on photo facts the save did not write, so it was left out), `jsonPayload.message="generation.runs_not_stored"` (a worker stopped during a score and the draft's paid runs were not recorded) |
-| `KEYWORDS_ENABLED` | `jsonPayload.message="health_scan.keywords_dropped"`, `jsonPayload.message="keyword_set.skipped"` |
+| `KEYWORDS_ENABLED` | `jsonPayload.message="health_scan.keywords_dropped"` (the part broke the contract: the scan is kept, its keywords are not), `jsonPayload.message="keyword_set.skipped"` (`cause`: `no_current_version`, the listing had no version to hold a set, or `copy_not_read`, the scan read no copy), `jsonPayload.message="keyword_set.write_failed"` (the database refused the set), `jsonPayload.message="health_scan.keywords_missing"` (a scan of a category with a pack came back without keywords; `category_check` `fail` means the listing is in the wrong category). The first and the third should read 0 (while the third repeats for one listing, each of its scans is paid: H09); a skip is the state of one listing, not a fault; many missing lines whose `category_check` is not `fail` mean the engine's keyword step is failing. None of them shows that sets are written: do the two checks of H09 too |
 | `AMAZON_PUBLISH_ENABLED` (a stop) | `jsonPayload.message="marketplace.write_refused"` |
 | Any Amazon read | `jsonPayload.message="marketplace.call" AND jsonPayload.status=429` (throttled) |
 
@@ -888,7 +970,7 @@ owner's; this table records the state and decides nothing. No switch is `pilot` 
 | `LISTING_HEALTH_FIXES_ENABLED` | `true` | Every brand since #264 | Done |
 | `CATEGORY_REQUESTS_ENABLED` | `true` | Every brand since #267 | Done |
 | `AI_SPEND_VIEW_ENABLED` | `true` | Every brand since #267 | Done |
-| `KEYWORDS_ENABLED` | `false` | Off | An engine that sends keyword data (AI team) |
+| `KEYWORDS_ENABLED` | `true` | Every brand, with engine v0.16.0 (owner via chat 25 Dec) | Done. Back to `false` with an engine that sends no keyword part |
 | `NEW_CATEGORIES_ENABLED` | `false` | Off | The owner's category data (Q8) |
 | `COMPETITORS_ENABLED` | `true` | Every brand since 23 Dec (Q4) | Done |
 | `PROFIT_ENABLED` | `false` | Off | The fee numbers and the owner's OK |

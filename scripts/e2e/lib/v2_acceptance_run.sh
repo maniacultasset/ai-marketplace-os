@@ -8,7 +8,8 @@
 # `competitors` is the same stack with competitors on for acme too and the capability matrix loaded
 # (`capabilities load`, as the prod migrate job does; the competitor reads need two of its cells).
 # Step 4 is then scripts/e2e/competitors.sh, and its SKIP is a failure: every leg must run.
-# `keywords` does the same with keywords on for acme and scripts/e2e/keywords.sh (no matrix).
+# `keywords` runs scripts/e2e/keywords.sh alone on the same stack (keywords are on for acme in every
+# run; no matrix), and its SKIP is a failure too.
 #
 # 1. Writes the V2 switch set (scripts/e2e/lib/v2_switches.sh) as a FRESH_ENV_FILE: each V2_ON
 #    switch `pilot` and each V2_OFF switch `off`, with acme (the demo seed's tenant) alone in
@@ -36,7 +37,10 @@ run_name="${1:-v2_acceptance}"
 case "$run_name" in
   v2_acceptance) [ $# -eq 0 ] || { echo "usage: v2_acceptance_run.sh [competitors|keywords]" >&2; exit 2; } ;;
   competitors | keywords)
-    V2_ON="$V2_ON ${run_name}_enabled"
+    case " $V2_ON " in
+      *" ${run_name}_enabled "*) ;; # on in the acceptance run too
+      *) V2_ON="$V2_ON ${run_name}_enabled" ;;
+    esac
     V2_OFF="${V2_OFF/${run_name}_enabled/}"
     ;;
   *) echo "usage: v2_acceptance_run.sh [competitors|keywords]" >&2; exit 2 ;;

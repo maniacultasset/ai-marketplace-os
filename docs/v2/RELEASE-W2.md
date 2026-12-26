@@ -37,7 +37,7 @@ Before #259, prod was backend `813627e1` (#257).
 | `CATALOG_IMPORT_ENABLED` | `false` | `true` (since #263) |
 | `MONITORING_ENABLED` | `false` | `true` (since #263) |
 | `LISTING_HEALTH_ADOPT_ENABLED` | `false` | `true` (since #263) |
-| `KEYWORDS_ENABLED` | `false` | `false`: engine v0.11.0 sends no keyword part |
+| `KEYWORDS_ENABLED` | `false` | `false`: engine v0.11.0 sends no keyword part. Turned on for every brand on 25 Dec, with engine v0.16.0 (`docs/runbooks/V2-RELEASE.md` S4) |
 | `LISTING_HEALTH_FIXES_ENABLED` | not there yet | `true` (since #264) |
 | `LISTING_HEALTH_PRUNE_ENABLED` | `false` | `true` (since #265; 400-day windows, nothing due before 2028) |
 | `V2_PILOT_TENANT_IDS` | blank | blank (set only in #262 for the Staff pilot) |
@@ -88,6 +88,7 @@ Not proven in prod: sign-out-all (it would end the owner's other sessions; the e
 
 ## Known gaps
 
-- Keywords stay off until an engine sends keyword data (AI team).
+- Keywords were off in these releases, because engine v0.11.0 sends no keyword data. Closed later: they
+  went on for every brand on 25 Dec, with engine v0.16.0 (`docs/runbooks/V2-RELEASE.md` S4).
 - A fix whose re-score fails repeats round 1 in round 2 (engine item for the AI team).
 - W2 sign-offs still open: DEC-28 a-d and the Week 2 flow review (Ashish).

@@ -98,6 +98,7 @@ from app.adapters.base import (
     AdapterPreview,
     AdapterTemplate,
     PreviewItem,
+    ProductTypeSchema,
     SellerFacts,
     composition_text,
     fact_paths,
@@ -1112,6 +1113,42 @@ def build(
     return items, errors
 
 
+def _own_definition(listing: AdapterListing, role: str) -> ProductTypeSchema | None:
+    """The stored definition an item of `role` is checked against (SI2: a parent has its own)."""
+    return listing.parent_type_schema if role == "parent" else listing.product_type_schema
+
+
+def _foreign_definition(
+    listing: AdapterListing, template: AdapterTemplate
+) -> ProductTypeSchema | None:
+    """A stored definition of another product type than the template's (the check is skipped)."""
+    for stored in (listing.product_type_schema, listing.parent_type_schema):
+        if stored is not None and stored.product_type != template.product_type:
+            return stored
+    return None
+
+
+def keyword_space(listing: AdapterListing) -> tuple[int, int] | None:
+    """(bytes used, most bytes allowed) of the one backend keyword value Amazon is sent: the
+    search and hidden terms together, counted and limited exactly as `check` refuses it (the
+    same value, count and stored definition, `schema_check`). `used` may be over the limit. None
+    when no stored definition limits it, so nothing would refuse it either."""
+    template = listing.template if is_mapped(listing.template) else None
+    if template is None or _foreign_definition(listing, template) is not None:
+        return None
+    limits = [
+        limit
+        for role in {unit.item_role for unit in listing.units()}
+        if (
+            limit := schema_check.value_max_bytes(
+                _own_definition(listing, role), c.KEYWORD_ATTRIBUTE
+            )
+        )
+        is not None
+    ]
+    return (schema_check.utf8_bytes(_keywords(listing.listing)), min(limits)) if limits else None
+
+
 def _schema_errors(
     listing: AdapterListing,
     items: Sequence[MappedItem],
@@ -1124,25 +1161,21 @@ def _schema_errors(
     if template is None or not template.product_type:
         return []
     found: list[ErrorItem] = []
-    for stored in (listing.product_type_schema, listing.parent_type_schema):
-        if stored is not None and stored.product_type != template.product_type:
-            return [
-                error(
-                    "listing",
-                    ErrorCode.SCHEMA_INVALID,
-                    f"The stored Amazon schema is for {stored.product_type}, not "
-                    f"{template.product_type}; the listing was not checked against it.",
-                    severity=Severity.WARNING,
-                )
-            ]
+    foreign = _foreign_definition(listing, template)
+    if foreign is not None:
+        return [
+            error(
+                "listing",
+                ErrorCode.SCHEMA_INVALID,
+                f"The stored Amazon schema is for {foreign.product_type}, not "
+                f"{template.product_type}; the listing was not checked against it.",
+                severity=Severity.WARNING,
+            )
+        ]
     index = reverse_index(template.template)
     markers: set[tuple[str, str, str | None, str]] = set()
     for item in items:
-        schema = (
-            listing.parent_type_schema
-            if item.unit.item_role == "parent"
-            else listing.product_type_schema
-        )
+        schema = _own_definition(listing, item.unit.item_role)
         if schema is None:
             continue
         attributes = item.payload.get("attributes") or {}

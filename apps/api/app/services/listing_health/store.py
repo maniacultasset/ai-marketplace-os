@@ -67,6 +67,7 @@ __all__ = [
     "StoreHook",
     "copy_reused",
     "input_digest",
+    "is_rated",
     "mirror_target",
     "store_report",
 ]
@@ -253,14 +254,14 @@ async def store_report(
         keywords,
         report.keywords,
         engine_version=report.engine_version,
-        rated=_rated(report),
+        rated=is_rated(report),
     )
     if on_stored is not None:
         await on_stored(uow, target.scan_id)
     return True
 
 
-def _rated(report: HealthReport) -> bool:
+def is_rated(report: HealthReport) -> bool:
     return report.overall != "insufficient_data"
 
 
@@ -298,5 +299,5 @@ async def copy_reused(
         on_stored=on_stored,
     )
     if stored:
-        await copy_keyword_set(uow, target.scan_id, keywords, source.id, rated=_rated(report))
+        await copy_keyword_set(uow, target.scan_id, keywords, source.id, rated=is_rated(report))
     return stored

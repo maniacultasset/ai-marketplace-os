@@ -3,6 +3,7 @@ hand-written KURTA definition (`tests/fixtures/amazon_ptd`), no database and no 
 
 from __future__ import annotations
 
+import dataclasses
 import json
 import uuid
 from collections.abc import Iterator
@@ -11,6 +12,7 @@ from typing import Any
 import pytest
 from app.adapters.amazon import schema_check
 from app.adapters.base import AdapterPreview
+from app.adapters.registry import keyword_space
 from app.core.resolved_facts import (
     Commercial,
     Compliance,
@@ -27,7 +29,7 @@ from app.services import adapter_check as check
 from mkos_schemas.codes import ErrorCode
 from mkos_schemas.enums import ErrorSource, Severity
 from mkos_schemas.errors import MAX_ERROR_ITEMS, ErrorItem, ErrorReport
-from mkos_schemas.listing import CanonicalListing
+from mkos_schemas.listing import CanonicalListing, ListingKeywords
 from tests.adapters.amazon_support import listing, template
 from tests.support.fake_marketplace import ptd_fixture
 
@@ -384,3 +386,84 @@ def test_no_ptd_category_gate_is_c05_no_data_and_a_barcode_still_fails(mapped: b
     assert got["C05"].error_code is ErrorCode.IDENTIFIER_MISSING
     assert all("opens soon" not in e.text for e in got["C05"].evidence)
     assert all("mapping yet" not in e.text for e in got["C05"].evidence)
+
+
+# ---- v2-6: how full the search terms are, by the rule that refuses them ----
+
+
+def _limited(limit: int | None) -> dict[str, Any]:
+    schema = _kurta()
+    value = schema["properties"]["generic_keyword"]["items"]["properties"]["value"]
+    del value["maxUtf8ByteLength"]
+    if limit is not None:
+        value["maxUtf8ByteLength"] = limit
+    return schema
+
+
+def _with_terms(search: list[str], hidden: list[str]) -> PreviewSource:
+    keywords = ListingKeywords(search_terms=search, hidden_terms=hidden)
+    return _source(listing().model_copy(update={"keywords": keywords}))
+
+
+async def _space(source: PreviewSource, schema: Any, parent: Any = None) -> Any:
+    built = check.adapter_listing_for(
+        source, _family(source), schema, parent, idempotency_key="check:x"
+    )
+    reader = keyword_space(source.marketplace)
+    return None if reader is None else reader(built)
+
+
+@pytest.mark.parametrize(
+    ("search", "hidden", "used"),
+    [
+        (["linen kurta"], ["cotton set"], 22),  # one value: a space joins the two lists
+        (["Linen Kurta"], ["linen kurta"], 11),  # a repeated term is sent, and counted, once
+        (["\u0932\u093f\u0928\u0928"], [], 12),  # bytes, not letters
+        ([], [], 0),
+    ],
+)
+async def test_the_space_is_what_the_check_refuses_on(
+    search: list[str], hidden: list[str], used: int
+) -> None:
+    source = _with_terms(search, hidden)
+    for limit in {max(used - 1, 0), used, used + 1}:
+        schema = await ready(_limited(limit))
+        assert await _space(source, schema) == (used, limit)
+        report = _check(source, schema)
+        assert report is not None
+        refused = ErrorCode.BYTE_BUDGET_EXCEEDED in {i.error_code for i in report.blocking}
+        assert refused is (used > limit)
+
+
+async def test_no_limit_known_is_no_space() -> None:
+    source = _with_terms(["linen"], [])
+    assert await _space(source, None) is None
+    assert await _space(source, await ready(_limited(None))) is None
+    shirt = await ready(json.loads(ptd_fixture("SHIRT.schema.json")), product_type="SHIRT")
+    assert await _space(source, shirt) is None  # that definition is not checked either
+    broken = _limited(250)
+    broken["properties"]["item_name"] = {"$ref": "https://schemas.example.invalid/x.json#/a"}
+    assert await _space(source, await ready(broken)) is None
+    assert await _space(_source(marketplace="flipkart"), None) is None
+
+
+async def test_a_family_is_held_to_the_tighter_of_its_two_definitions() -> None:
+    from app.adapters.amazon import mapping
+    from tests.adapters.amazon_support import amazon_family
+
+    own, parent = await ready(_limited(250)), await ready(_limited(200))
+    family = dataclasses.replace(
+        amazon_family(), product_type_schema=own, parent_type_schema=parent
+    )
+    space = mapping.keyword_space(family)
+    assert space is not None and space[1] == 200
+    # a listing with no parent item is not held to the parent's definition
+    alone = dataclasses.replace(family, items=())
+    space = mapping.keyword_space(alone)
+    assert space is not None and space[1] == 250
+
+
+async def test_the_space_of_a_listing_that_cannot_be_read_is_none() -> None:
+    assert await check.keyword_space(_Uow(None), uuid.uuid4()) is None
+    # the stored definition cannot be read: no count is shown, and the read still answers
+    assert await check.keyword_space(_Uow(_source()), uuid.uuid4()) is None

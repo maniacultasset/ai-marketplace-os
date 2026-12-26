@@ -230,9 +230,16 @@ def test_h09_keyword_switch_and_insert_only_rule_as_committed(repo_root: Path) -
     model = _read(repo_root, f"{APP}/db/models/market.py")
     assert "Insert-only: app_rw holds no UPDATE or DELETE." in model
     assert "app_rw holds no UPDATE or DELETE" in h09
-    # the competitor refresh reads the newest set whatever KEYWORDS_ENABLED says
-    assert "uow.keyword_sets.latest(" in _read(repo_root, f"{APP}/workers/market_data.py")
-    assert "competitor refresh" in h09
+    # the competitor refresh reads the newest set only while KEYWORDS_ENABLED is on for the brand
+    worker = _read(repo_root, f"{APP}/workers/market_data.py")
+    assert "uow.keyword_sets.latest(" in worker and 'v2_feature_on("KEYWORDS_ENABLED"' in worker
+    assert "follows the same switch" in h09 and "`health_scan.keywords_missing`" in h09
+    # the web goes first: the backend deploy turns the screen on for every brand at once
+    s1 = _flat(_section(_read(repo_root, DOC), "S1 "))
+    assert "the release that turns keywords on: the web goes first" in s1
+    assert "`feat/keywords-live` is live in prod (S1" in h09
+    # on the image before, the switch does not bring the listing's own search back
+    assert "keeps the category-name search in Competitors" in h09
 
 
 def _sub(text: str, title: str) -> str:
@@ -246,7 +253,7 @@ def test_m01_lists_every_policy_and_alert_kind(repo_root: Path) -> None:
     ops = re.search(r"^ops_alerts\(\) \{(.*?)^\}", _read(repo_root, DEPLOY_SH), re.S | re.M)
     assert ops
     policies = re.findall(r'^  "\w+": \("(aimos-[^"]+)"', ops.group(1), re.M)
-    assert len(policies) == 11, policies
+    assert len(policies) == 12, policies
     for name in policies:
         assert f"`{name}" in m01, name
     alerts = _read(repo_root, f"{APP}/core/alerts.py")

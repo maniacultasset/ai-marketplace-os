@@ -43,7 +43,7 @@ LEGS = (
     "bring_into_kuinn",
     "monitor_pass",
     "alert_acknowledge",
-    "keywords_off_501",
+    "keywords",
     "ai_spend",
     "spend_split",
     "categories",
@@ -54,6 +54,7 @@ LEGS = (
 # the flow scripts the legs run, and the line each must print (a prefix of the line)
 FLOWS = {
     "listing_health": ("scripts/e2e/listing_health.sh", "e2e: listing_health OK"),
+    "keywords": ("scripts/e2e/keywords.sh", "e2e: keywords OK"),
     "ai_spend": ("scripts/e2e/ai_spend.sh", "e2e: ai_spend OK"),
     "categories": ("scripts/e2e/categories.sh", "e2e: categories OK"),
     "competitors_off_501": (
@@ -129,8 +130,8 @@ def test_switch_lists_hold_every_v2_switch_once(repo_root: Path) -> None:
     assert len(names) == len(set(names)), names
     assert set(names) == {s.lower() for s in V2_SWITCHES}
     assert set(names) <= set(TenantCapabilitiesOut.model_fields)
-    # keywords is the AI team's engine and competitors run in their own script: both stay off
-    assert set(off) == {"keywords_enabled", "competitors_enabled"}
+    # competitors run in their own script (make v2-competitors); keywords are on, as in prod
+    assert set(off) == {"competitors_enabled"}
 
 
 def test_runner_sets_the_switches_and_the_flag_off_api(repo_root: Path) -> None:
@@ -165,6 +166,7 @@ def test_the_flow_runs_turn_their_switch_on_and_never_pass_on_a_skip(repo_root: 
     code = _code(_text(repo_root, RUNNER))
     assert "  competitors | keywords)\n" in code
     assert 'V2_ON="$V2_ON ${run_name}_enabled"' in code
+    assert '*" ${run_name}_enabled "*) ;;' in code  # never named twice (keywords are in V2_ON)
     assert 'V2_OFF="${V2_OFF/${run_name}_enabled/}"' in code
     assert 'bash -c "$MKOS_CLI capabilities load"' in code
     assert '"scripts/e2e/$run_name.sh" "$base_url" | tee' in code
@@ -206,6 +208,8 @@ def test_flow_legs_run_their_scripts_and_wait_for_their_line(repo_root: Path) ->
     # competitors must take the off path: its SKIP is the line waited for, and no other is allowed
     assert 'run_flow competitors "" ' in legs["competitors_off_501"]
     assert 'run_flow profit "" ' in legs["profit_fees_not_set"]
+    # no skip is allowed: bharat is outside the pilot, so its 501 step must run
+    assert 'run_flow keywords "" ' in legs["keywords"]
 
 
 def test_run_flow_resets_and_refuses_unnamed_skips(repo_root: Path) -> None:
@@ -258,7 +262,6 @@ def test_week2_legs_check_what_they_name(repo_root: Path) -> None:
     ack = legs["alert_acknowledge"]
     assert ack.count("/acknowledge") == 2 and '"acknowledged"' in ack
     assert '"buyable_lost"' in ack and '"price_change"' in ack
-    assert "not_implemented" in legs["keywords_off_501"]
 
 
 def test_spend_leg_asserts_decision_18a_and_never_above_zero(repo_root: Path) -> None:

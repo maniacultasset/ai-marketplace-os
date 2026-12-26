@@ -4018,6 +4018,7 @@ Every error status above answers with the [error envelope](#the-error-envelope).
 | `data[].product_identifier` | ProductIdentifierOut or null | no | SI5: the barcode (always null on a style). |  |
 | `data[].product_identifier.type` | string (enum) | yes |  | one of: `gtin`, `ean`, `upc` |
 | `data[].product_identifier.value` | string | yes |  |  |
+| `data[].product_type` | string or null | no | The seller's own words for what the product is, in short form; own or the style's on single reads, own on lists. |  |
 | `data[].selling_price` | string or null | no |  |  |
 | `data[].size_chart` | SizeChart or null | no | A saved size chart. The seller always sends the unit: a read never supplies it, and a read whose unit is `unknown` must be given `cm` or `in` first (else 422 `VALIDATION_FAILED` at `size_chart.unit`). |  |
 | `data[].size_chart.basis` | string (enum) | yes |  | one of: `garment`, `body` |
@@ -4196,6 +4197,7 @@ Content type `application/json`, required. Schema: `ProductCreate`.
 | `product_identifier` | ProductIdentifierIn or null | no | SI5: the barcode of a variant or a standalone product (never a style). The value is digits only with a valid GS1 check digit; `upc` is 12 digits, `ean` 8 or 13, `gtin` 8, 12, 13 or 14. |  |
 | `product_identifier.type` | string (enum) | yes |  | one of: `gtin`, `ean`, `upc` |
 | `product_identifier.value` | string | yes |  | pattern `^[0-9]{8,14}$` |
+| `product_type` | string or null | no | The seller's own words for what the product is, in English letters; Kuinn uses them to write the listing. Read back in short form (`tank_tops`). Style or standalone level only. | max length 64 |
 | `selling_price` | string or null | no | INR as a decimal string, above 0, at most 2 decimals. | pattern `^(0\|[1-9][0-9]{0,9})(\.[0-9]{1,2})?$` |
 | `size_chart` | SizeChart or null | no | A saved size chart. The seller always sends the unit: a read never supplies it, and a read whose unit is `unknown` must be given `cm` or `in` first (else 422 `VALIDATION_FAILED` at `size_chart.unit`). |  |
 | `size_chart.basis` | string (enum) | yes |  | one of: `garment`, `body` |
@@ -4266,6 +4268,7 @@ Example (built from the schema; values are placeholders):
     "type": "gtin",
     "value": "4006381333931"
   },
+  "product_type": "tank tops",
   "selling_price": "1299.00",
   "size_chart": {
     "basis": "garment",
@@ -4295,7 +4298,7 @@ Example (built from the schema; values are placeholders):
 curl -X POST "http://localhost:8000/api/v1/products" \
   -H "Authorization: Bearer <ACCESS_TOKEN>" \
   -H "Content-Type: application/json" \
-  -d '{"attributes":{"example_key":"string"},"brand_name":"string","category":"string","country_of_origin":"IN","gender":"women","hsn_code":"6109","id":"00000000-0000-4000-8000-000000000000","identifier_exemption":false,"image_uploads":[{"role":"back","slot":"main","storage_key":"string"}],"images":["string"],"item":{"breadth_cm":"30.00","height_cm":"30.00","length_cm":"30.00","weight_g":450},"manufacturer":{"address_line1":"string","address_line2":"string","city":"string","country_code":"IN","email":"user@example.com","gstin":"string","legal_name":"string","phone":"string","postal_code":"string","state_code":"string"},"mrp":"1299.00","package":{"breadth_cm":"30.00","height_cm":"30.00","length_cm":"30.00","weight_g":450},"product_identifier":{"type":"gtin","value":"4006381333931"},"selling_price":"1299.00","size_chart":{"basis":"garment","rows":[{"chest":0.5,"hip":0.5,"inseam":0.5,"length":0.5,"shoulder":0.5,"size":"string","sleeve":0.5,"waist":0.5}],"unit":"cm"},"sku":"SKU-001","style_number":"string","title":"string"}'
+  -d '{"attributes":{"example_key":"string"},"brand_name":"string","category":"string","country_of_origin":"IN","gender":"women","hsn_code":"6109","id":"00000000-0000-4000-8000-000000000000","identifier_exemption":false,"image_uploads":[{"role":"back","slot":"main","storage_key":"string"}],"images":["string"],"item":{"breadth_cm":"30.00","height_cm":"30.00","length_cm":"30.00","weight_g":450},"manufacturer":{"address_line1":"string","address_line2":"string","city":"string","country_code":"IN","email":"user@example.com","gstin":"string","legal_name":"string","phone":"string","postal_code":"string","state_code":"string"},"mrp":"1299.00","package":{"breadth_cm":"30.00","height_cm":"30.00","length_cm":"30.00","weight_g":450},"product_identifier":{"type":"gtin","value":"4006381333931"},"product_type":"tank tops","selling_price":"1299.00","size_chart":{"basis":"garment","rows":[{"chest":0.5,"hip":0.5,"inseam":0.5,"length":0.5,"shoulder":0.5,"size":"string","sleeve":0.5,"waist":0.5}],"unit":"cm"},"sku":"SKU-001","style_number":"string","title":"string"}'
 ```
 
 #### Responses
@@ -4433,6 +4436,7 @@ Header `ETag` on 201: The current version (of the profile or the listing), a quo
 | `product_identifier` | ProductIdentifierOut or null | no | SI5: the barcode (always null on a style). |  |
 | `product_identifier.type` | string (enum) | yes |  | one of: `gtin`, `ean`, `upc` |
 | `product_identifier.value` | string | yes |  |  |
+| `product_type` | string or null | no | The seller's own words for what the product is, in short form; own or the style's on single reads, own on lists. |  |
 | `selling_price` | string or null | no |  |  |
 | `size_chart` | SizeChart or null | no | A saved size chart. The seller always sends the unit: a read never supplies it, and a read whose unit is `unknown` must be given `cm` or `in` first (else 422 `VALIDATION_FAILED` at `size_chart.unit`). |  |
 | `size_chart.basis` | string (enum) | yes |  | one of: `garment`, `body` |
@@ -4872,6 +4876,7 @@ Header `ETag` on 200: The current version (of the profile or the listing), a quo
 | `product_identifier` | ProductIdentifierOut or null | no | SI5: the barcode (always null on a style). |  |
 | `product_identifier.type` | string (enum) | yes |  | one of: `gtin`, `ean`, `upc` |
 | `product_identifier.value` | string | yes |  |  |
+| `product_type` | string or null | no | The seller's own words for what the product is, in short form; own or the style's on single reads, own on lists. |  |
 | `selling_price` | string or null | no |  |  |
 | `size_chart` | SizeChart or null | no | A saved size chart. The seller always sends the unit: a read never supplies it, and a read whose unit is `unknown` must be given `cm` or `in` first (else 422 `VALIDATION_FAILED` at `size_chart.unit`). |  |
 | `size_chart.basis` | string (enum) | yes |  | one of: `garment`, `body` |
@@ -5038,6 +5043,7 @@ Content type `application/json`, required. Schema: `ProductPatch`.
 | `product_identifier` | ProductIdentifierIn or null | no | SI5: the barcode; `null` clears a stored one. |  |
 | `product_identifier.type` | string (enum) | yes |  | one of: `gtin`, `ean`, `upc` |
 | `product_identifier.value` | string | yes |  | pattern `^[0-9]{8,14}$` |
+| `product_type` | string or null | no | The seller's own words for what the product is, in English letters; Kuinn uses them to write the listing. Read back in short form (`tank_tops`). Style or standalone level only. | max length 64 |
 | `selling_price` | string or null | no | INR as a decimal string, above 0, at most 2 decimals. | pattern `^(0\|[1-9][0-9]{0,9})(\.[0-9]{1,2})?$` |
 | `size_chart` | SizeChart or null | no | A saved size chart. The seller always sends the unit: a read never supplies it, and a read whose unit is `unknown` must be given `cm` or `in` first (else 422 `VALIDATION_FAILED` at `size_chart.unit`). |  |
 | `size_chart.basis` | string (enum) | yes |  | one of: `garment`, `body` |
@@ -5100,6 +5106,7 @@ Example (built from the schema; values are placeholders):
     "type": "gtin",
     "value": "4006381333931"
   },
+  "product_type": "tank tops",
   "selling_price": "1299.00",
   "size_chart": {
     "basis": "garment",
@@ -5130,7 +5137,7 @@ curl -X PATCH "http://localhost:8000/api/v1/products/<product_id>" \
   -H "Authorization: Bearer <ACCESS_TOKEN>" \
   -H 'If-Match: "<ETAG>"' \
   -H "Content-Type: application/json" \
-  -d '{"attributes":{"example_key":"string"},"brand_name":"string","category":"string","confirm_attributes":["string"],"country_of_origin":"IN","gender":"women","hsn_code":"6109","identifier_exemption":false,"item":{"breadth_cm":"30.00","height_cm":"30.00","length_cm":"30.00","weight_g":450},"manufacturer":{"address_line1":"string","address_line2":"string","city":"string","country_code":"IN","email":"user@example.com","gstin":"string","legal_name":"string","phone":"string","postal_code":"string","state_code":"string"},"mrp":"1299.00","package":{"breadth_cm":"30.00","height_cm":"30.00","length_cm":"30.00","weight_g":450},"product_identifier":{"type":"gtin","value":"4006381333931"},"selling_price":"1299.00","size_chart":{"basis":"garment","rows":[{"chest":0.5,"hip":0.5,"inseam":0.5,"length":0.5,"shoulder":0.5,"size":"string","sleeve":0.5,"waist":0.5}],"unit":"cm"},"size_chart_image_id":"00000000-0000-4000-8000-000000000000","style_number":"string","title":"string"}'
+  -d '{"attributes":{"example_key":"string"},"brand_name":"string","category":"string","confirm_attributes":["string"],"country_of_origin":"IN","gender":"women","hsn_code":"6109","identifier_exemption":false,"item":{"breadth_cm":"30.00","height_cm":"30.00","length_cm":"30.00","weight_g":450},"manufacturer":{"address_line1":"string","address_line2":"string","city":"string","country_code":"IN","email":"user@example.com","gstin":"string","legal_name":"string","phone":"string","postal_code":"string","state_code":"string"},"mrp":"1299.00","package":{"breadth_cm":"30.00","height_cm":"30.00","length_cm":"30.00","weight_g":450},"product_identifier":{"type":"gtin","value":"4006381333931"},"product_type":"tank tops","selling_price":"1299.00","size_chart":{"basis":"garment","rows":[{"chest":0.5,"hip":0.5,"inseam":0.5,"length":0.5,"shoulder":0.5,"size":"string","sleeve":0.5,"waist":0.5}],"unit":"cm"},"size_chart_image_id":"00000000-0000-4000-8000-000000000000","style_number":"string","title":"string"}'
 ```
 
 #### Responses
@@ -5268,6 +5275,7 @@ Header `ETag` on 200: The current version (of the profile or the listing), a quo
 | `product_identifier` | ProductIdentifierOut or null | no | SI5: the barcode (always null on a style). |  |
 | `product_identifier.type` | string (enum) | yes |  | one of: `gtin`, `ean`, `upc` |
 | `product_identifier.value` | string | yes |  |  |
+| `product_type` | string or null | no | The seller's own words for what the product is, in short form; own or the style's on single reads, own on lists. |  |
 | `selling_price` | string or null | no |  |  |
 | `size_chart` | SizeChart or null | no | A saved size chart. The seller always sends the unit: a read never supplies it, and a read whose unit is `unknown` must be given `cm` or `in` first (else 422 `VALIDATION_FAILED` at `size_chart.unit`). |  |
 | `size_chart.basis` | string (enum) | yes |  | one of: `garment`, `body` |
@@ -5592,6 +5600,7 @@ Every error status above answers with the [error envelope](#the-error-envelope).
 | `product_identifier` | ProductIdentifierOut or null | no | SI5: the barcode (always null on a style). |  |
 | `product_identifier.type` | string (enum) | yes |  | one of: `gtin`, `ean`, `upc` |
 | `product_identifier.value` | string | yes |  |  |
+| `product_type` | string or null | no | The seller's own words for what the product is, in short form; own or the style's on single reads, own on lists. |  |
 | `selling_price` | string or null | no |  |  |
 | `size_chart` | SizeChart or null | no | A saved size chart. The seller always sends the unit: a read never supplies it, and a read whose unit is `unknown` must be given `cm` or `in` first (else 422 `VALIDATION_FAILED` at `size_chart.unit`). |  |
 | `size_chart.basis` | string (enum) | yes |  | one of: `garment`, `body` |
@@ -5950,6 +5959,7 @@ Header `ETag` on 200: The current version (of the profile or the listing), a quo
 | `product_identifier` | ProductIdentifierOut or null | no | SI5: the barcode (always null on a style). |  |
 | `product_identifier.type` | string (enum) | yes |  | one of: `gtin`, `ean`, `upc` |
 | `product_identifier.value` | string | yes |  |  |
+| `product_type` | string or null | no | The seller's own words for what the product is, in short form; own or the style's on single reads, own on lists. |  |
 | `selling_price` | string or null | no |  |  |
 | `size_chart` | SizeChart or null | no | A saved size chart. The seller always sends the unit: a read never supplies it, and a read whose unit is `unknown` must be given `cm` or `in` first (else 422 `VALIDATION_FAILED` at `size_chart.unit`). |  |
 | `size_chart.basis` | string (enum) | yes |  | one of: `garment`, `body` |
@@ -6437,6 +6447,7 @@ Every error status above answers with the [error envelope](#the-error-envelope).
 | `product_identifier` | ProductIdentifierOut or null | no | SI5: the barcode (always null on a style). |  |
 | `product_identifier.type` | string (enum) | yes |  | one of: `gtin`, `ean`, `upc` |
 | `product_identifier.value` | string | yes |  |  |
+| `product_type` | string or null | no | The seller's own words for what the product is, in short form; own or the style's on single reads, own on lists. |  |
 | `selling_price` | string or null | no |  |  |
 | `size_chart` | SizeChart or null | no | A saved size chart. The seller always sends the unit: a read never supplies it, and a read whose unit is `unknown` must be given `cm` or `in` first (else 422 `VALIDATION_FAILED` at `size_chart.unit`). |  |
 | `size_chart.basis` | string (enum) | yes |  | one of: `garment`, `body` |
@@ -9020,7 +9031,7 @@ Every error status above answers with the [error envelope](#the-error-envelope).
 | `data[].category` | string or null | no |  | pattern `^[a-z0-9_]{2,64}$` |
 | `data[].created_at` | string (date-time) | yes |  |  |
 | `data[].current_version_id` | string (uuid) or null | no |  |  |
-| `data[].display_state` | string (enum) | no | The state every screen shows, computed by the server. `needs_you`: open blocking issues on the current version (`needs_you_count` of them) keep a person from approving it, whatever `status` says. The other values follow `status` (validated is ready_to_approve, approved is ready_to_list, publishing is submitting, failed is error). A stale reviewable listing is checked again with today's rules on read. Always sent; an older payload without it reads as its status's value. | one of: `draft`, `working`, `needs_you`, `needs_review`, `ready_to_approve`, `ready_to_list`, `submitting`, `published`, `blocked`, `error`; default `"draft"` |
+| `data[].display_state` | string (enum) | no | The state every screen shows, computed by the server. `needs_you`: open blocking issues on the current version (`needs_you_count` of them) keep a person from approving it, whatever `status` says. `draft` also when only a missing marketplace format holds it back (`publish_state`). The other values follow `status` (validated is ready_to_approve, approved is ready_to_list, publishing is submitting, failed is error). A stale reviewable listing is checked again with today's rules on read. Always sent; an older payload without it reads as its status's value. | one of: `draft`, `working`, `needs_you`, `needs_review`, `ready_to_approve`, `ready_to_list`, `submitting`, `published`, `blocked`, `error`; default `"draft"` |
 | `data[].external_id` | string or null | no | The marketplace's id for the product (the Amazon ASIN), set once the marketplace reads it. With status published and marketplace_state inactive the product is on the marketplace but not buyable yet. | max length 128 |
 | `data[].id` | string (uuid) | yes |  |  |
 | `data[].latest_health` | ListingHealthOut or null | no | The newest finished health scan of this listing (a scan of a draft version or of its marketplace snapshot, whatever its status). Null while listing health is off for the brand, when the listing has no finished scan, or when that newest scan has no score (a failed or unavailable scan, or one with too little data to rate): an older scan never stands in. Filled on the list, the detail and the content edit. |  |
@@ -9033,8 +9044,9 @@ Every error status above answers with the [error envelope](#the-error-envelope).
 | `data[].live_url` | string or null | no |  |  |
 | `data[].marketplace` | Marketplace (enum) | yes |  | one of: `amazon`, `flipkart`, `myntra`, `meesho`, `nykaa` |
 | `data[].marketplace_state` | MarketplaceState (enum) | yes |  | one of: `not_submitted`, `processing`, `pending_review`, `live`, `partially_live`, `inactive`, `rejected`, `removed` |
-| `data[].needs_you_count` | integer | no | Open blocking issues on the current version (the seller's fixes). | min 0; default `0` |
+| `data[].needs_you_count` | integer | no | Open blocking issues on the current version (the seller's fixes). A missing marketplace format is not one (`publish_state`). | min 0; default `0` |
 | `data[].product_id` | string (uuid) | yes |  |  |
+| `data[].publish_state` | string (enum) or null | no | Whether the marketplace's format holds this listing back. `waiting_for_format`: Kuinn holds no format for its category yet, so the draft is kept and nobody can approve or send it. `open`: a missing format is not what holds it back; other problems still can. Shown beside `display_state` and `needs_you_count`, not in their place. Null when the listing has no version yet, and in an older payload. | one of: `open`, `waiting_for_format` |
 | `data[].remote_check` | RemoteCheckOut or null | no | SI11: the marketplace's dry-run check of a version before approval (Amazon VALIDATION_PREVIEW): pending, clean, issues or failed. Null when none ran. |  |
 | `data[].remote_check.at` | string (date-time) or null | no |  |  |
 | `data[].remote_check.status` | string (enum) | yes |  | one of: `pending`, `clean`, `issues`, `failed` |
@@ -9746,7 +9758,7 @@ Header `ETag` on 200: The current version (of the profile or the listing), a quo
 | `content.version` | integer | no |  | min 1; default `1` |
 | `created_at` | string (date-time) | yes |  |  |
 | `current_version_id` | string (uuid) or null | no |  |  |
-| `display_state` | string (enum) | no | The state every screen shows, computed by the server. `needs_you`: open blocking issues on the current version (`needs_you_count` of them) keep a person from approving it, whatever `status` says. The other values follow `status` (validated is ready_to_approve, approved is ready_to_list, publishing is submitting, failed is error). A stale reviewable listing is checked again with today's rules on read. Always sent; an older payload without it reads as its status's value. | one of: `draft`, `working`, `needs_you`, `needs_review`, `ready_to_approve`, `ready_to_list`, `submitting`, `published`, `blocked`, `error`; default `"draft"` |
+| `display_state` | string (enum) | no | The state every screen shows, computed by the server. `needs_you`: open blocking issues on the current version (`needs_you_count` of them) keep a person from approving it, whatever `status` says. `draft` also when only a missing marketplace format holds it back (`publish_state`). The other values follow `status` (validated is ready_to_approve, approved is ready_to_list, publishing is submitting, failed is error). A stale reviewable listing is checked again with today's rules on read. Always sent; an older payload without it reads as its status's value. | one of: `draft`, `working`, `needs_you`, `needs_review`, `ready_to_approve`, `ready_to_list`, `submitting`, `published`, `blocked`, `error`; default `"draft"` |
 | `external_id` | string or null | no | The marketplace's id for the product (the Amazon ASIN), set once the marketplace reads it. With status published and marketplace_state inactive the product is on the marketplace but not buyable yet. | max length 128 |
 | `id` | string (uuid) | yes |  |  |
 | `latest_health` | ListingHealthOut or null | no | The newest finished health scan of this listing (a scan of a draft version or of its marketplace snapshot, whatever its status). Null while listing health is off for the brand, when the listing has no finished scan, or when that newest scan has no score (a failed or unavailable scan, or one with too little data to rate): an older scan never stands in. Filled on the list, the detail and the content edit. |  |
@@ -9760,8 +9772,9 @@ Header `ETag` on 200: The current version (of the profile or the listing), a quo
 | `locked_paths` | array of string | no | The paths the seller edited (`content.title`, `content.bullets`, `content.description`, `keywords.search_terms`, `keywords.hidden_terms`, `attributes.<key>`). No regenerate changes them; `unlock` on the content PATCH releases one. Sorted. |  |
 | `marketplace` | Marketplace (enum) | yes |  | one of: `amazon`, `flipkart`, `myntra`, `meesho`, `nykaa` |
 | `marketplace_state` | MarketplaceState (enum) | yes |  | one of: `not_submitted`, `processing`, `pending_review`, `live`, `partially_live`, `inactive`, `rejected`, `removed` |
-| `needs_you_count` | integer | no | Open blocking issues on the current version (the seller's fixes). | min 0; default `0` |
+| `needs_you_count` | integer | no | Open blocking issues on the current version (the seller's fixes). A missing marketplace format is not one (`publish_state`). | min 0; default `0` |
 | `product_id` | string (uuid) | yes |  |  |
+| `publish_state` | string (enum) or null | no | Whether the marketplace's format holds this listing back. `waiting_for_format`: Kuinn holds no format for its category yet, so the draft is kept and nobody can approve or send it. `open`: a missing format is not what holds it back; other problems still can. Shown beside `display_state` and `needs_you_count`, not in their place. Null when the listing has no version yet, and in an older payload. | one of: `open`, `waiting_for_format` |
 | `remote_check` | RemoteCheckOut or null | no | SI11: the marketplace's dry-run check of a version before approval (Amazon VALIDATION_PREVIEW): pending, clean, issues or failed. Null when none ran. |  |
 | `remote_check.at` | string (date-time) or null | no |  |  |
 | `remote_check.status` | string (enum) | yes |  | one of: `pending`, `clean`, `issues`, `failed` |
@@ -10042,7 +10055,7 @@ Header `ETag` on 200: The current version (of the profile or the listing), a quo
 | `content.version` | integer | no |  | min 1; default `1` |
 | `created_at` | string (date-time) | yes |  |  |
 | `current_version_id` | string (uuid) or null | no |  |  |
-| `display_state` | string (enum) | no | The state every screen shows, computed by the server. `needs_you`: open blocking issues on the current version (`needs_you_count` of them) keep a person from approving it, whatever `status` says. The other values follow `status` (validated is ready_to_approve, approved is ready_to_list, publishing is submitting, failed is error). A stale reviewable listing is checked again with today's rules on read. Always sent; an older payload without it reads as its status's value. | one of: `draft`, `working`, `needs_you`, `needs_review`, `ready_to_approve`, `ready_to_list`, `submitting`, `published`, `blocked`, `error`; default `"draft"` |
+| `display_state` | string (enum) | no | The state every screen shows, computed by the server. `needs_you`: open blocking issues on the current version (`needs_you_count` of them) keep a person from approving it, whatever `status` says. `draft` also when only a missing marketplace format holds it back (`publish_state`). The other values follow `status` (validated is ready_to_approve, approved is ready_to_list, publishing is submitting, failed is error). A stale reviewable listing is checked again with today's rules on read. Always sent; an older payload without it reads as its status's value. | one of: `draft`, `working`, `needs_you`, `needs_review`, `ready_to_approve`, `ready_to_list`, `submitting`, `published`, `blocked`, `error`; default `"draft"` |
 | `external_id` | string or null | no | The marketplace's id for the product (the Amazon ASIN), set once the marketplace reads it. With status published and marketplace_state inactive the product is on the marketplace but not buyable yet. | max length 128 |
 | `id` | string (uuid) | yes |  |  |
 | `latest_health` | ListingHealthOut or null | no | The newest finished health scan of this listing (a scan of a draft version or of its marketplace snapshot, whatever its status). Null while listing health is off for the brand, when the listing has no finished scan, or when that newest scan has no score (a failed or unavailable scan, or one with too little data to rate): an older scan never stands in. Filled on the list, the detail and the content edit. |  |
@@ -10056,8 +10069,9 @@ Header `ETag` on 200: The current version (of the profile or the listing), a quo
 | `locked_paths` | array of string | no | The paths the seller edited (`content.title`, `content.bullets`, `content.description`, `keywords.search_terms`, `keywords.hidden_terms`, `attributes.<key>`). No regenerate changes them; `unlock` on the content PATCH releases one. Sorted. |  |
 | `marketplace` | Marketplace (enum) | yes |  | one of: `amazon`, `flipkart`, `myntra`, `meesho`, `nykaa` |
 | `marketplace_state` | MarketplaceState (enum) | yes |  | one of: `not_submitted`, `processing`, `pending_review`, `live`, `partially_live`, `inactive`, `rejected`, `removed` |
-| `needs_you_count` | integer | no | Open blocking issues on the current version (the seller's fixes). | min 0; default `0` |
+| `needs_you_count` | integer | no | Open blocking issues on the current version (the seller's fixes). A missing marketplace format is not one (`publish_state`). | min 0; default `0` |
 | `product_id` | string (uuid) | yes |  |  |
+| `publish_state` | string (enum) or null | no | Whether the marketplace's format holds this listing back. `waiting_for_format`: Kuinn holds no format for its category yet, so the draft is kept and nobody can approve or send it. `open`: a missing format is not what holds it back; other problems still can. Shown beside `display_state` and `needs_you_count`, not in their place. Null when the listing has no version yet, and in an older payload. | one of: `open`, `waiting_for_format` |
 | `remote_check` | RemoteCheckOut or null | no | SI11: the marketplace's dry-run check of a version before approval (Amazon VALIDATION_PREVIEW): pending, clean, issues or failed. Null when none ran. |  |
 | `remote_check.at` | string (date-time) or null | no |  |  |
 | `remote_check.status` | string (enum) | yes |  | one of: `pending`, `clean`, `issues`, `failed` |
@@ -17748,7 +17762,7 @@ Every error status above answers with the [error envelope](#the-error-envelope).
 
 **The listing's latest keyword clusters, their coverage and whether they are stale.**
 
-The listing's latest keyword clusters and their coverage map, `stale` once the listing changed after the scan that found them; `keyword_set` is null before the first scan with keywords. Terms are labelled with their source and carry no search volumes.
+The listing's latest keyword clusters and their coverage map, `stale` once the listing changed after the scan that found them; `keyword_set` is null before the first scan with keywords, and `scanned_without_keywords` says that a scan of the current version found none. Terms are labelled with their source and carry no search volumes. `search_terms_space` is how many bytes of the marketplace's limit the search terms use, null when no limit is known.
 
 | | |
 |---|---|
@@ -17817,6 +17831,10 @@ Every error status above answers with the [error envelope](#the-error-envelope).
 | `keyword_set.scan_id` | string (uuid) | yes |  |  |
 | `keyword_set.stale` | boolean | yes |  |  |
 | `listing_id` | string (uuid) | yes |  |  |
+| `scanned_without_keywords` | boolean | no | A scan has looked for keywords in the listing's current version and found none, so the same scan again finds none either. False when no scan has looked yet (with no keyword set: scan the listing), and while the keyword set is current. | default `false` |
+| `search_terms_space` | SearchTermsSpaceOut or null | no | How full the listing's search terms are, by the rule that refuses an apply; null when no limit is known for the listing's marketplace or category. |  |
+| `search_terms_space.limit_bytes` | integer | yes | The most bytes the marketplace takes. One more is refused. | min 0 |
+| `search_terms_space.used_bytes` | integer | yes | Bytes the current version uses; may be over the limit. | min 0 |
 
 200 example:
 
@@ -17872,7 +17890,12 @@ Every error status above answers with the [error envelope](#the-error-envelope).
     "scan_id": "0b1c2d3e-0000-4000-8000-0000000000c3",
     "stale": false
   },
-  "listing_id": "0b1c2d3e-0000-4000-8000-0000000000c1"
+  "listing_id": "0b1c2d3e-0000-4000-8000-0000000000c1",
+  "scanned_without_keywords": false,
+  "search_terms_space": {
+    "limit_bytes": 250,
+    "used_bytes": 236
+  }
 }
 ```
 
@@ -17882,7 +17905,7 @@ Every error status above answers with the [error envelope](#the-error-envelope).
 
 **Add chosen keywords to the listing's search terms (a new version that another member approves).**
 
-Add chosen terms of the listing's latest keyword set to its backend search terms, as a seller edit: one new version that another member approves. A term that is not in the set, low or wrong, already there or past 50 terms is skipped with its reason. Nothing added: no new version, `version_id` is the current one.
+Add chosen terms of the listing's latest keyword set to its backend search terms, as a seller edit: one new version that another member approves. A term that is not in the set, low or wrong, already there or past 50 terms is skipped with its reason. Nothing added: no new version, `version_id` is the current one. Terms a check refuses are a 422 `VALIDATION_FAILED` at `keywords.search_terms` and nothing is saved; when they do not fit the marketplace's byte limit, `error_report.errors` has the code `BYTE_BUDGET_EXCEEDED`.
 
 | | |
 |---|---|
