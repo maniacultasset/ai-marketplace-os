@@ -215,6 +215,44 @@ async def test_kuinn_fix_goes_proposed_approved_published_verified_live(
     assert "t03:title_missing_fit" in before and "t03:title_missing_fit" not in after
 
 
+@pytest.mark.parametrize("asks", [True, False], ids=["check_on", "check_off"])
+async def test_a_fix_goes_through_and_says_when_the_marketplace_was_not_asked(
+    api: httpx.AsyncClient,
+    pub: PubWorld,
+    world: SnapshotReads,
+    monkeypatch: pytest.MonkeyPatch,
+    asks: bool,
+) -> None:
+    """`AMAZON_VALIDATION_PREVIEW_ENABLED` off, as in production, on a listing that is on a seller
+    account: the marketplace is never asked, the fix still passes, is approved and published, and
+    its history says why there was no marketplace check. On: the same path asks once."""
+    from app.core.config import get_settings
+    from app.workers import fix_market
+
+    settings = get_settings().model_copy(update={"amazon_validation_preview_enabled": asks})
+    monkeypatch.setattr(fix_market, "get_settings", lambda: settings)
+    asked: list[Any] = []
+    validate = pub.fake.validate
+
+    async def recorded(item: Any, **kw: Any) -> Any:
+        asked.append(item)
+        return await validate(item, **kw)
+
+    monkeypatch.setattr(pub.fake, "validate", recorded)
+    made, _, fix_id, _ = await _published_fix(api, pub, world)  # validated, approved, published
+
+    assert pub.listing(made.listing_id)["marketplace_account_id"] is not None
+    assert len(asked) == (1 if asks else 0)
+    got = await api.get(f"/api/v1/listing-health/fixes/{fix_id}/history", headers=_read(pub))
+    assert got.status_code == 200, got.text
+    [round_] = [e for e in got.json()["events"] if e["kind"] == "validation"]
+    checks = {c["check"]: (c["outcome"], c["reasons"]) for c in round_["checks"]}
+    assert round_["passed"] is True
+    off = ("not_validated", ["The marketplace's own check is not switched on yet."])
+    assert (checks["marketplace"] == off) is not asks, checks
+    assert all(checks[name][0] == "passed" for name in ("deterministic", "rescore", "regression"))
+
+
 async def test_a_snapshot_scan_and_its_fixs_after_scan_build_again(
     api: httpx.AsyncClient, pub: PubWorld, world: SnapshotReads
 ) -> None:
