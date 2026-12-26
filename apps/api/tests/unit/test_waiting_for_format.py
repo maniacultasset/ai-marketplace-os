@@ -6,6 +6,7 @@ the SQL of Home, the Inbox and the list filter agrees with it is
 from __future__ import annotations
 
 import asyncio
+import uuid
 from types import SimpleNamespace
 from typing import Any
 
@@ -81,3 +82,71 @@ def test_a_placeholder_type_is_no_type_of_any_marketplace() -> None:
     assert asyncio.run(repo.product_type("amazon", "other_clothing")) is None
     assert session.asked == 0
     assert asyncio.run(repo.product_type("amazon", "tshirts")) == "SHIRT"
+
+
+@pytest.mark.parametrize(
+    ("status", "reason", "waiting", "paused", "checked"),
+    [
+        # blocked by a check, the missing format among its reasons: opening it asks again
+        ("blocked", "validation_errors", True, False, True),
+        ("blocked", "corrections_exhausted", True, False, True),
+        ("needs_review", None, True, False, True),
+        # another block, a person's rejection or an open question: as before, never on a read
+        ("blocked", "validation_errors", False, False, False),
+        ("blocked", "rejected", True, False, False),
+        ("blocked", "human_task_open", True, False, False),
+        ("blocked", "validation_errors", True, True, False),
+    ],
+)
+def test_opening_a_draft_blocked_for_the_missing_format_checks_it_again(
+    monkeypatch: pytest.MonkeyPatch,
+    status: str,
+    reason: str | None,
+    waiting: bool,
+    paused: bool,
+    checked: bool,
+) -> None:
+    """Else a draft blocked before it read as waiting would say so for ever, also after the format
+    arrived, and no list would show it as work."""
+    from app.services import listing_display, listing_validate
+
+    row = SimpleNamespace(
+        id=uuid.uuid4(),
+        status=status,
+        status_reason=reason,
+        current_version_id=uuid.uuid4(),
+        status_changed_at=None,
+        paused_at="then" if paused else None,
+        archived_at=None,
+    )
+    ran: list[Any] = []
+
+    class Listings:
+        async def get_for_update(self, listing_id: Any, **_: Any) -> Any:
+            return row
+
+        async def get(self, listing_id: Any) -> Any:
+            return row
+
+    class Issues:
+        async def waiting_for_format(self, pairs: Any) -> set[Any]:
+            return {pair[0] for pair in pairs} if waiting else set()
+
+    async def stale(uow: Any, listing: Any) -> bool:
+        return True
+
+    async def validate(uow: Any, principal: Any, listing_id: Any, version_id: Any) -> None:
+        ran.append(listing_id)
+
+    monkeypatch.setattr(listing_display, "is_stale", stale)
+    monkeypatch.setattr(listing_validate, "validate_listing", validate)
+    uow: Any = SimpleNamespace(listings=Listings(), listing_issues=Issues())
+    principal: Any = SimpleNamespace(user_id=uuid.uuid4())
+    asyncio.run(listing_display.recheck_stale(uow, principal, row))
+    assert bool(ran) is checked
+    # a list's page never spends a check on a blocked row
+    ran.clear()
+    listing_display._checked.clear()
+    asyncio.run(listing_display.recheck_page(uow, principal, [row], cap=None))
+    assert bool(ran) is (checked and status == "needs_review")
+    listing_display._checked.clear()

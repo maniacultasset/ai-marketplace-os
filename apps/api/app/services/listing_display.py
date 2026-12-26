@@ -14,8 +14,9 @@ and nothing asked again. Every screen then disagreed with the Review screen. Two
   matches a check with the current rules, template, facts and marketplace definition is
   validated again (`validate_listing`, the same path as "Run checks"): its status moves, the
   check's issues are synced and its questions open in the Inbox. A check that still matches
-  writes nothing. Reads run it on one listing (detail, every time), and on a list's rows: every
-  row of a product's list, at most `LIST_RECHECK_CAP` reviewable rows of another list's first
+  writes nothing. Reads run it on one listing (detail, every time; also one a check blocked for a
+  missing marketplace format, `_held_by_format`: the format may have arrived since), and on a
+  list's rows: every row of a product's list, at most `LIST_RECHECK_CAP` reviewable rows of another list's first
   page. A check costs about 25 queries, so a list skips a row this process checked in the last
   `LIST_RECHECK_TTL_S` seconds with the same version, status and status time (`_checked`); the
   Review screen's detail read is never skipped. The Inbox reads (`recheck_queue`) check the
@@ -132,6 +133,21 @@ def _checkable(listing: Any) -> bool:
     )
 
 
+async def _held_by_format(uow: TenantUnitOfWork, listing: Any) -> bool:
+    """A check blocked it, with the missing marketplace format among its reasons: the format may
+    have arrived since, and no list shows such a draft as work, so opening it asks again."""
+    if (
+        listing.status != "blocked"
+        or listing.status_reason not in CHECK_REASONS
+        or listing.current_version_id is None
+        or listing.paused_at is not None
+        or listing.archived_at is not None
+    ):
+        return False
+    pair = (listing.id, listing.current_version_id)
+    return listing.id in await uow.listing_issues.waiting_for_format([pair])
+
+
 async def is_stale(uow: TenantUnitOfWork, listing: Any) -> bool:
     """Whether a check now would differ from the stored verdict of the current version: no run
     with today's pins, other "facts changed" items, other blocking photo-check items than the
@@ -181,11 +197,13 @@ async def recheck_stale(
     each other (no deadlock); that transaction is checking or changing it already."""
     from app.services.listing_validate import validate_listing
 
-    if not _checkable(listing):
+    if not _checkable(listing) and not await _held_by_format(uow, listing):
         return listing
     locked = await uow.listings.get_for_update(listing.id, skip_locked=not wait)
-    if locked is None or not _checkable(locked):
-        return listing if locked is None else locked
+    if locked is None:
+        return listing
+    if not _checkable(locked) and not await _held_by_format(uow, locked):
+        return locked
     try:
         if not await is_stale(uow, locked):
             return locked
