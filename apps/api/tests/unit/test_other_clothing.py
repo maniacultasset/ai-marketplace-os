@@ -341,3 +341,44 @@ def test_an_approved_listing_whose_format_goes_missing_loses_its_approval(
         assert [(m["to"], m["clear_approval"]) for m in moves] == (
             [] if moves_to is None else [(moves_to, True)]
         )
+
+
+# ---- a version written for another category ----
+
+
+def _moved(marketplace: str, *, to: str, pinned: str) -> Any:
+    """The marketplace check of a listing recategorised to `to`, its version still pinned to the
+    `pinned` category's template; everything a send needs is there."""
+    from app.repositories.templates import PinnedTemplate
+    from app.services.adapter_check import check_source
+    from tests.unit.test_adapter_check import _family, _source
+
+    held = (amz if marketplace == "amazon" else fk).template(pinned)
+    source = dataclasses.replace(
+        _source(amz.listing().model_copy(update={"category": to}), marketplace=marketplace),
+        category=to,
+        template=PinnedTemplate(uuid.uuid4(), 1, held.product_type, None, held.template),
+    )
+    return check_source(source, _family(source), None)
+
+
+@pytest.mark.parametrize("marketplace", MARKETS)
+@pytest.mark.parametrize(("to", "pinned"), [(SLUG, "tshirts"), ("tshirts", SLUG)])
+def test_a_version_written_for_another_category_blocks_until_it_is_written_again(
+    marketplace: str, to: str, pinned: str
+) -> None:
+    """Neither send guard sees a T-shirts version moved here: its own template has every field.
+    The other way, a draft moved out no longer reads as waiting for a format."""
+    report = _moved(marketplace, to=to, pinned=pinned)
+    assert _blocking(report.errors) == [ErrorCode.CATEGORY_MISMATCH]
+    (item,) = report.errors
+    assert item.field == "listing" and "Regenerate" in item.message
+    assert item.source is ErrorSource.SCHEMA
+    assert human_move(CLEAN, report) == ("blocked", "validation_errors")
+
+
+@pytest.mark.parametrize("marketplace", MARKETS)
+def test_the_known_categories_are_checked_as_before_after_a_move(marketplace: str) -> None:
+    """Between two of today's categories the publish refuses it, as it did; the check does not."""
+    report = _moved(marketplace, to="tshirts", pinned="ethnic_wear_kurta_sets")
+    assert ErrorCode.CATEGORY_MISMATCH not in _blocking(report.errors)
