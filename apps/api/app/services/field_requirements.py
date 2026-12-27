@@ -55,7 +55,7 @@ from app.core.rbac import Principal
 from app.core.resolved_facts import for_rules
 from app.repositories.uow import tenant_uow
 from app.services.rules_engine import held_by_variants, requirement_levels
-from app.services.rules_engine.text import distinct_spellings
+from app.services.rules_engine.text import distinct_spellings, limits_sent_keywords
 from app.services.rules_loader import load_rules
 
 __all__ = [
@@ -85,6 +85,8 @@ TEXT_FIELDS: Final = (
 _REGEX_PACK_LINE: Final = {
     "contact": "No links, web addresses, emails or phone numbers.",
 }
+# The byte limit of the backend keywords is on both lists together (`limits_sent_keywords`).
+_ONE_VALUE: Final = "Counted together with the search terms: both are sent as one value."
 _REGEX_FALLBACK: Final = "Some text patterns are not allowed."
 _LEVEL_ORDER: Final = ("required", "conditional", "recommended", "optional", "unsupported")
 _NOT_TEXT: Final = frozenset({"image_requirement", "fact_source", "fact_backed_attribute"})
@@ -153,6 +155,8 @@ def _text_rule(req: FieldRequirement, rule: Rule, banned: dict[str, list[str]]) 
     d = rule.rule_def
     if isinstance(d, MaxLength):
         _set_length(req, "max", d.unit, d.limit)
+        if limits_sent_keywords(rule) and _ONE_VALUE not in req.rules:
+            req.rules.append(_ONE_VALUE)
     elif isinstance(d, MinLength):
         _set_length(req, "min", d.unit, d.limit)
     elif isinstance(d, MaxItems):

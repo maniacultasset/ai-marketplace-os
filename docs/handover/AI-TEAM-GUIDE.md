@@ -316,7 +316,7 @@ Rules for using the ports:
 | `content.title` | 1-500 chars (the marketplace rule is usually tighter: Amazon 200). |
 | `content.bullets` | 1-10 items, each 1-1,000 chars. |
 | `content.description` | 1-5,000 chars. |
-| `keywords.search_terms`, `keywords.hidden_terms` | Up to 50 each, each up to 256 chars. On Amazon, `hidden_terms` joined with single spaces must fit in 250 UTF-8 bytes (a seeded rule, `BYTE_BUDGET_EXCEEDED`). |
+| `keywords.search_terms`, `keywords.hidden_terms` | Up to 50 each, each up to 256 chars. On Amazon, both lists together, repeats once and joined with single spaces, must fit in 250 UTF-8 bytes (a seeded rule on `keywords.hidden_terms`, `BYTE_BUDGET_EXCEEDED`). |
 | `attributes` | Up to 128 keys matching `^[a-z0-9_]{1,64}$`; values are string, number, boolean or list of strings; strings up to 256 chars; no objects. Use the template's keys and allowed values. |
 | `images` | Up to 20 `{image_id, slot, position}`; slot `main`, `secondary`, `lifestyle` or `size_chart` (`packaging_label` is refused). |
 | `confidence_score` | Optional, 0 to 1. |

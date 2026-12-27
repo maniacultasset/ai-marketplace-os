@@ -55,6 +55,33 @@ def _cap(text: str) -> str:
     return text[:ACTION_MAX]
 
 
+def _terms_done(duplicates: int, trimmed: bool) -> str:
+    parts: list[str] = []
+    if duplicates:
+        parts.append(f"removed {duplicates} repeated {_unit('terms', duplicates)}")
+    if trimmed:
+        parts.append("dropped whole terms from the end")
+    return " and ".join(parts) or "cleaned up spacing"
+
+
+def sent_keywords_action(
+    fields: Sequence[str],
+    *,
+    before_size: int,
+    after_size: int,
+    limit: int,
+    duplicates: int,
+    trimmed: bool,
+) -> str:
+    """The trail of a fix of the one keyword value both lists are sent as: `fields` are the lists
+    it changed, the sizes are of both together."""
+    where = " and the ".join(field_label(f) for f in fields)
+    return _cap(
+        f"In the {where}, {_terms_done(duplicates, trimmed)}, from {before_size} to {after_size} "
+        f"{_unit('bytes', after_size)} for both lists together, to fit the {limit}-byte limit."
+    )
+
+
 def action_taken(
     fix_action: FixAction,
     field: str,
@@ -78,13 +105,7 @@ def action_taken(
     sizes = f"from {before_size} to {after_size} {_unit(unit, after_size)}"
     bound = "" if limit is None else f" to fit the {limit}-{_unit(unit, 1)} limit"
     if field.startswith("keywords."):
-        parts: list[str] = []
-        if duplicates:
-            parts.append(f"removed {duplicates} repeated {_unit('terms', duplicates)}")
-        if trimmed:
-            parts.append("dropped whole terms from the end")
-        done = " and ".join(parts) or "cleaned up spacing"
-        return _cap(f"In the {label}, {done}, {sizes}{bound}.")
+        return _cap(f"In the {label}, {_terms_done(duplicates, trimmed)}, {sizes}{bound}.")
     if not trimmed:
         return _cap(f"Cleaned up spacing in the {label}, {sizes}{bound}.")
     return _cap(f"Shortened the {label} at a word boundary {sizes}{bound}.")
