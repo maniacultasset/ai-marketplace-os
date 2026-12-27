@@ -279,7 +279,11 @@ async def apply_sync(
     if listing.marketplace == "amazon":
         scope = sorted({*scope, CATEGORY_PATH})  # so a read without the signal closes the item
     await _settle(uow, listing, decision, merged)
-    await _sync_read_issues(uow, job_id, listing, merged, item_ids, scope, close=published)
+    # T41: a SKU that was not found says nothing about its old errors, so nothing is closed
+    found = all(r.state is not None for r in reads)
+    await _sync_read_issues(
+        uow, job_id, listing, merged, item_ids, scope, close=published and found
+    )
     # a scan reads the marketplace live, so its C02 row can be older than this sync's rows
     await close_marketplace_row(
         uow,

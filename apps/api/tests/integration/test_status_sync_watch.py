@@ -33,10 +33,12 @@ __all__ = ["pub"]
 MAY_MOVE = {"next_sync_at", "last_synced_at", "updated_at"}
 
 
-async def live(api: httpx.AsyncClient, pub: PubWorld) -> Any:
+async def live(api: httpx.AsyncClient, pub: PubWorld, sku: str | None = None) -> Any:
     """A published listing Kuinn has read live, its first snapshot two days old."""
-    made = await _published(api, pub)
-    pub.fake.read_states[_sku(pub, made.listing_id)] = "live"
+    made = await _published(api, pub, sku=sku)
+    skus = "SELECT seller_sku FROM listing_items WHERE listing_id = %s"
+    for (item,) in pub.rows(skus, [made.listing_id]):
+        pub.fake.read_states[item] = "live"
     await _sync(pub, made.listing_id)
     assert pub.listing(made.listing_id)["live_confirmed_at"] is not None
     age_snapshots(pub, made.listing_id, timedelta(days=2))

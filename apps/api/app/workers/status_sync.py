@@ -31,6 +31,9 @@ next daily slot and the time of the read, and the snapshots are recorded with or
 No sync decision, no fix verify, no new issue row. Its result carries `watch: true` on every path, so
 the job's end starts no resolution step (`job_hooks`), and the monitoring pass opens and closes
 alerts from the row but starts no paid scan for it.
+
+A SKU that is not found (T41) stores no snapshot. With monitoring on, `raise_gone` opens its alert
+here, on a normal and on a watched read.
 """
 
 from __future__ import annotations
@@ -53,6 +56,8 @@ from app.repositories.listings import DbNow
 from app.repositories.uow import TenantUnitOfWork, tenant_uow
 from app.services import listing_snapshots
 from app.services.listing_health import verify as verify_fix
+from app.services.monitoring.gate import monitoring_on
+from app.services.monitoring.inbox import ListingRef, raise_gone
 from app.services.status_sync import ItemRead, watched
 from app.services.status_sync_outcome import WatchMark, apply_sync, apply_watch
 from app.workers.errors import JobFailed, RetryableJobError
@@ -152,6 +157,15 @@ async def run_listing_status_sync(ctx: JobContext) -> Outcome:
                 fetched_at=fetched_at,
                 watch=watch,
             )
+        missing = frozenset(r.seller_sku for r in reads if r.state is None and not r.parent)
+        if save and missing and marketplace == "amazon" and monitoring_on(ctx.tenant_id, settings):
+            await _tell_gone(
+                uow,
+                ctx.job_run_id,
+                listing=ListingRef(payload.listing_id, marketplace),
+                account_id=account,
+                missing=missing,
+            )
 
     log.info(
         "sync.read",
@@ -223,6 +237,30 @@ async def _record_snapshots(
         skipped=counts.skipped,
         failed=counts.failed,
     )
+
+
+async def _tell_gone(
+    uow: TenantUnitOfWork,
+    job_run_id: uuid.UUID,
+    *,
+    listing: ListingRef,
+    account_id: uuid.UUID,
+    missing: frozenset[str],
+) -> None:
+    """V2 week 2 T41: the alert of the SKUs this read did not find, in its own savepoint after the
+    sync's writes: a database or value error inside it is logged and never costs the read."""
+    await uow.session.flush()
+    try:
+        async with uow.session.begin_nested():
+            told = await raise_gone(
+                uow, listing=listing, account_id=account_id, missing=missing, job_id=job_run_id
+            )
+    except CrossTenantQueryError:
+        raise
+    except (SQLAlchemyError, ValueError) as exc:
+        log.warning("sync.gone_alert_failed", job_run_id=str(job_run_id), error=type(exc).__name__)
+        return
+    log.info("sync.not_found", job_run_id=str(job_run_id), skus=len(missing), alerts=told)
 
 
 def _read_errors(got: Any) -> list[ErrorItem]:

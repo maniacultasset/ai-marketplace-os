@@ -8,6 +8,7 @@ from types import SimpleNamespace
 from typing import Any
 
 import pytest
+from app.services import status_sync_outcome as sso
 from app.services.issues import dedupe_key
 from app.services.status_sync import (
     DAILY,
@@ -522,3 +523,61 @@ async def test_a_watched_read_only_closes_amazon_rows_when_all_is_good(
         )
         warned = [e for r in reads for e in r.errors]
         assert keep == [dedupe_key("amazon_adapter", e) for e in warned]
+
+
+# ---- V2 week 2, T41: a read that did not find a size proves nothing about Amazon's errors ----
+
+
+@pytest.mark.parametrize(
+    ("states", "closes"), [(["live", "live"], True), (["live", None], False), ([None], False)]
+)
+async def test_a_not_found_read_closes_no_amazon_row(
+    monkeypatch: pytest.MonkeyPatch, states: list[str | None], closes: bool
+) -> None:
+    asked: list[bool] = []
+
+    async def issues(*args: Any, close: bool) -> None:
+        asked.append(close)
+
+    async def nothing(*args: Any, **kw: Any) -> None:
+        return None
+
+    for name in ("_settle", "_category_signal", "close_marketplace_row"):
+        monkeypatch.setattr(sso, name, nothing)
+    monkeypatch.setattr(sso, "_sync_read_issues", issues)
+    listing = _state(
+        "published",
+        id=uuid.uuid4(),
+        marketplace="amazon",
+        marketplace_state="live",
+        sync_poll_count=0,
+        published_version_id=V1,
+        approved_version_id=V1,
+        live_version_id=V1,
+        live_url="https://www.amazon.in/dp/B000000001",
+        external_id="B000000001",
+    )
+
+    class _Repo:
+        async def get_for_update(self, listing_id: Any) -> Any:
+            return listing
+
+        async def for_listing(self, listing_id: Any) -> list[Any]:
+            return []
+
+        async def open_for_listing(self, listing_id: Any) -> None:
+            return None
+
+        async def set_columns(self, listing_id: Any, **values: Any) -> bool:
+            return True
+
+        async def move(self, *args: Any, **kw: Any) -> None:
+            return None
+
+    repo = _Repo()
+    uow: Any = SimpleNamespace(
+        listings=repo, listing_items=repo, submissions=repo, listing_issues=repo
+    )
+    reads = [ItemRead(f"S{i}", state) for i, state in enumerate(states)]
+    await sso.apply_sync(uow, uuid.uuid4(), listing.id, reads)
+    assert asked == [closes]

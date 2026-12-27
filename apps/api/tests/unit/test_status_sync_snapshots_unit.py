@@ -437,7 +437,9 @@ async def _watch(w: World, *, then: _Listing | str | None = "same") -> tuple[Any
     outcome = await worker.run_listing_status_sync(ctx)
     listings = _Watched(w.listing if isinstance(then, str) else then)
     if outcome.persist is not None:
-        uow = type("PersistUow", (), {"session": _Session(w.log), "listings": listings})()
+        # a normal sync's fix check looks for the listing too; a watched read may not
+        mine: Any = _NO_LISTINGS if w.listing.status == "published" else listings
+        uow = type("PersistUow", (), {"session": _Session(w.log), "listings": mine})()
         await outcome.persist(uow)
     return outcome, listings
 
@@ -556,3 +558,57 @@ async def test_a_watched_listing_nobody_can_read_now_keeps_its_slot_and_only_loo
     assert world.queries() == []
     ((slot,),) = [tuple(w.values()) for w in listings.writes]
     assert slot.offset == timedelta(0)  # due as soon as it can be read (the scheduler waits)
+
+
+# ---- V2 week 2, T41: a listing Amazon no longer finds ----
+
+
+@pytest.mark.parametrize("watch", [True, False])
+@pytest.mark.parametrize(
+    ("monitoring", "asked"), [("on", True), ("off", False)], ids=["on", "monitoring_off"]
+)
+async def test_a_not_found_read_is_told_only_with_monitoring_on(
+    world: World, monkeypatch: pytest.MonkeyPatch, watch: bool, monitoring: str, asked: bool
+) -> None:
+    calls: list[dict[str, Any]] = []
+
+    async def gone(uow: Any, **kw: Any) -> int:
+        calls.append(kw)
+        raise ValueError("a failure here never costs the read")
+
+    monkeypatch.setattr(worker, "raise_gone", gone, raising=False)
+    _switch(monkeypatch, "on")
+    settings = get_settings().model_copy(
+        update={"listing_health_enabled": "on", "monitoring_enabled": monitoring}
+    )
+    monkeypatch.setattr(worker, "get_settings", lambda: settings)
+    if watch:
+        world.listing = _Listing(status="blocked", live_confirmed_at=LIVE_AT)
+    world.skus.append(("NOT-THERE", "child"))
+    outcome, listings = await _watch(world)
+    assert outcome.result is not None and outcome.result["skus"] == 3
+    assert len(world.recorded) == 1  # the sizes that were found are saved as before
+    if watch:
+        _next_day(listings.writes)
+    if not asked:
+        assert calls == []
+        return
+    (call,) = calls
+    assert call["missing"] == frozenset({"NOT-THERE"}) and call["account_id"] == ACCOUNT
+    assert call["listing"].id == LISTING
+    assert world.log[-1] == "rollback_to_savepoint"
+
+
+async def test_a_read_that_found_every_sku_asks_nothing_more(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    async def gone(uow: Any, **kw: Any) -> int:
+        raise AssertionError("nothing is missing")
+
+    monkeypatch.setattr(worker, "raise_gone", gone, raising=False)
+    _switch(monkeypatch, "on")
+    settings = get_settings().model_copy(
+        update={"listing_health_enabled": "on", "monitoring_enabled": "on"}
+    )
+    monkeypatch.setattr(worker, "get_settings", lambda: settings)
+    await _watch(world)

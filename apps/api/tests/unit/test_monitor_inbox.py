@@ -15,10 +15,13 @@ from app.services.monitoring.inbox import (
     ListingRef,
     apply_closes,
     apply_monitor_items,
+    gone_text,
+    is_gone_text,
     monitor_key,
     plan_closes,
     plan_monitor_items,
     plan_texts,
+    raise_gone,
     settle_drift,
     sku_from_key,
 )
@@ -478,3 +481,168 @@ def test_an_open_alert_says_the_newest_reason() -> None:
     assert texts(_off_sale(0, created_at=W - timedelta(hours=1))) == []
     other = _Open("LISTING_SUPPRESSED", f"monitor|listing|LISTING_SUPPRESSED|sku:{SKU}", W)
     assert texts(_off_sale(0), other) == []
+
+
+# ---- V2 week 2, T41: a listing Amazon no longer finds ----
+
+T1 = W + timedelta(days=3)
+
+
+@dataclass
+class _Issue:
+    message: str
+    last_seen_at: datetime = T1
+    id: uuid.UUID = field(default_factory=uuid.uuid4)
+
+
+class _Gone:
+    """The repositories `raise_gone` uses, with every write kept."""
+
+    def __init__(
+        self,
+        *items: tuple[str, str, bool],
+        open_rows: dict[str, _Issue] | None = None,
+        closed: dict[str, _Issue] | None = None,
+        latest: dict[str, _Latest] | None = None,
+    ) -> None:
+        self.rows = [
+            type(
+                "Item",
+                (),
+                {"seller_sku": s, "item_role": r, "live_confirmed_at": T1 if c else None},
+            )
+            for s, r, c in items
+        ]
+        self.open, self.closed, self.latest = open_rows or {}, closed or {}, latest or {}
+        self.written: list[Any] = []
+        self.texts: list[tuple[uuid.UUID, str]] = []
+        self.listing_items = self.listing_issues = self.listing_snapshots = self
+
+    async def for_listing(self, listing_id: uuid.UUID) -> list[Any]:
+        return self.rows
+
+    async def open_row(self, listing_id: uuid.UUID, key: str) -> _Issue | None:
+        return self.open.get(sku_from_key(key) or "")
+
+    async def latest_closed(self, listing_id: uuid.UUID, key: str) -> _Issue | None:
+        return self.closed.get(sku_from_key(key) or "")
+
+    async def latest_sides(self, account_id: uuid.UUID, skus: Any, **kw: Any) -> dict[str, _Latest]:
+        return {s: self.latest[s] for s in skus if s in self.latest}
+
+    async def upsert_open(self, new: Any) -> tuple[Any, bool]:
+        self.written.append(new)
+        return new, True
+
+    async def set_open_message(self, issue_id: uuid.UUID, message: str) -> bool:
+        self.texts.append((issue_id, message))
+        return True
+
+
+async def _raise(world: _Gone, *missing: str) -> int:
+    return await raise_gone(
+        world,  # type: ignore[arg-type]
+        listing=LISTING,
+        account_id=ACCOUNT,
+        missing=frozenset(missing),
+        job_id=JOB,
+    )
+
+
+ONE = ("A", "standalone", True)
+FAMILY = (("P", "parent", True), ("A", "child", True), ("B", "child", True))
+GONE = "Amazon no longer shows this listing. Check it in your Amazon seller account."
+
+
+async def test_a_gone_listing_opens_one_alert_with_its_own_words() -> None:
+    world = _Gone(ONE)
+    assert await _raise(world, "A") == 1
+    (row,) = world.written
+    assert (row.message, row.error_code, row.severity) == (GONE, "LISTING_NOT_BUYABLE", "warning")
+    assert row.dedupe_key == "monitor|listing|LISTING_NOT_BUYABLE|sku:A" and row.job_id == JOB
+
+
+async def test_the_next_days_gone_read_leaves_the_alert_as_it_is() -> None:
+    world = _Gone(ONE, open_rows={"A": _Issue(GONE)})
+    assert await _raise(world, "A") == 0
+    assert world.written == [] and world.texts == []
+
+
+async def test_a_not_buyable_alert_becomes_the_gone_one_once() -> None:
+    world = _Gone(ONE, open_rows={"A": _Issue("Out of stock")})
+    assert await _raise(world, "A") == 1
+    assert [r.message for r in world.written] == [GONE]
+
+
+@pytest.mark.parametrize("role_live", [("standalone", False), ("parent", True)])
+async def test_never_live_or_only_the_parent_gives_no_alert(role_live: tuple[str, bool]) -> None:
+    """A listing just sent is not found for some minutes; the parent is not sold itself."""
+    role, live = role_live
+    world = _Gone(("X", role, live), ("B", "child", True))
+    assert await _raise(world, "X") == 0
+    assert world.written == []
+
+
+async def test_one_gone_size_is_named() -> None:
+    world = _Gone(*FAMILY)
+    assert await _raise(world, "B") == 1
+    (row,) = world.written
+    assert row.dedupe_key.endswith("sku:B") and "SKU B" in row.message
+    assert is_gone_text(row.message) and row.message != GONE
+    assert "Check it in your Amazon seller account." in row.message
+
+
+async def test_a_whole_family_gone_is_one_alert() -> None:
+    world = _Gone(*FAMILY)
+    assert await _raise(world, "P", "A", "B") == 1
+    assert [(r.dedupe_key[-5:], r.message) for r in world.written] == [("sku:A", GONE)]
+    # B was the alert already: it now speaks for the whole listing, and A gets none
+    held = _Issue(gone_text("B"))
+    world = _Gone(*FAMILY, open_rows={"B": held})
+    assert await _raise(world, "A", "B") == 1
+    assert world.written == [] and world.texts == [(held.id, GONE)]
+
+
+async def test_a_dismissed_gone_alert_stays_away_until_amazon_showed_it_again() -> None:
+    closed = {"A": _Issue(GONE)}
+    before = _Latest(created_at=T1 - timedelta(days=1))
+    world = _Gone(ONE, closed=closed, latest={"A": before})
+    assert await _raise(world, "A") == 0 and world.written == []
+    # found after that, then gone again: that is news
+    world = _Gone(
+        ONE, closed=closed, latest={"A": replace(before, created_at=T1 + timedelta(days=1))}
+    )
+    assert await _raise(world, "A") == 1
+    # a dismissed stock alert says nothing about a listing that is gone
+    world = _Gone(ONE, closed={"A": _Issue("Out of stock")}, latest={"A": before})
+    assert await _raise(world, "A") == 1
+    # the whole family: a dismissal on any of its sizes counts
+    world = _Gone(*FAMILY, closed={"B": _Issue(GONE)})
+    assert await _raise(world, "A", "B") == 0
+
+
+async def test_one_broken_size_name_never_makes_a_text_too_long() -> None:
+    world = _Gone(("A" * 300, "child", True), ("B", "child", True))
+    assert await _raise(world, "A" * 300) == 1
+    assert len(world.written[0].message) <= MESSAGE_MAX
+    assert "Check it in your Amazon seller account." in world.written[0].message
+
+
+def test_an_older_read_never_writes_over_the_gone_text() -> None:
+    """The last stored read is from before Amazon lost the listing: it is no news about it."""
+    seen = T1
+    old = _off_sale(0, created_at=seen - timedelta(hours=1))
+    row = replace(_row(ErrorCode.LISTING_NOT_BUYABLE, seen=seen), message=GONE)
+    assert plan_texts([row], latest_by_sku={SKU: old}) == []
+    # the pass meets that older change only now (its window starts before the gone read)
+    event = _event(K.BUYABLE_LOST, W + timedelta(hours=1))
+    key = monitor_key("listing", ErrorCode.LISTING_NOT_BUYABLE, SKU)
+    after = {key: W + timedelta(hours=2)}
+    assert _plan([event], seen=after, latest={SKU: _off_sale(0, created_at=W)}) == []
+
+
+def test_found_again_closes_the_alert_or_says_the_new_reason() -> None:
+    row = replace(_row(ErrorCode.LISTING_NOT_BUYABLE), message=GONE)
+    assert _closes([row], {SKU: _Latest()}) == [(row.id, "marketplace_cleared")]
+    ((_id, text),) = plan_texts([row], latest_by_sku={SKU: _off_sale(0)})
+    assert "out of stock" in text

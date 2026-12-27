@@ -36,6 +36,12 @@ never compared with an issue time; a close can come a day late, never early):
   fresh row was written after that publish (`job_runs.finished_at` is DB `now()` too). The seller
   may also dismiss it (a warning; the existing guard allows it).
 `HEALTH_SCORE_DROP` closes by the score-drop rule only (a fresh snapshot's scan).
+
+A SKU Amazon no longer finds (V2 week 2, T41) has no snapshot, so the pass cannot see it: the
+status read raises it (`raise_gone`), on the `LISTING_NOT_BUYABLE` key with its own text. The next
+gone reads leave the open alert as it is, so an acknowledged one stays acknowledged, and one the
+seller dismissed stays away until Amazon showed the SKU again. An older not-buyable event never
+writes over it. It closes or changes its text like any not-buyable alert, on a fresh snapshot.
 """
 
 from __future__ import annotations
@@ -70,10 +76,14 @@ __all__ = [
     "apply_closes",
     "apply_monitor_items",
     "event_field",
+    "gone_text",
+    "is_gone_text",
     "monitor_issue",
     "monitor_key",
     "plan_closes",
     "plan_monitor_items",
+    "plan_texts",
+    "raise_gone",
     "settle_drift",
     "sku_from_key",
 ]
@@ -129,6 +139,10 @@ HAS_STOCK: Final = (
     "At the last check, this listing had stock, but Amazon was not selling it. "
     "Check its status on Amazon."
 )
+# T41: what one not-found read proves, in the present tense (a later found read closes it)
+GONE_PREFIX: Final = "Amazon no longer shows"
+GONE_STEP: Final = "Check it in your Amazon seller account."
+GONE_SKU_MAX: Final = 64
 MARKETPLACE_CLEARED: Final = "marketplace_cleared"
 REVALIDATED_CLEAN: Final = "revalidated_clean"
 
@@ -336,6 +350,10 @@ def plan_monitor_items(
         event, code, field_path = newest[key]
         last = seen.get(key)
         cut = seen_cut(event.occurred_at, watermark=watermark, bound=bound)
+        if code is ErrorCode.LISTING_NOT_BUYABLE:
+            # T41: a gone read raises this key between two passes, so its time is no pass's
+            # bound; an event at or before it is older news
+            cut = event.occurred_at
         if last is not None and last >= cut:
             continue
         baseline = None if baselines is None else baselines.get(event.seller_sku)
@@ -448,3 +466,74 @@ async def apply_closes(uow: TenantUnitOfWork, closes: Sequence[tuple[uuid.UUID, 
     for issue_id, resolution in closes:
         closed += int(await uow.listing_issues.close_open(issue_id, resolution))
     return closed
+
+
+# ---- V2 week 2, T41: a listing the marketplace no longer finds ----
+
+
+def gone_text(seller_sku: str | None = None) -> str:
+    """The alert of a listing (None) or of one of its sizes that Amazon no longer finds."""
+    if seller_sku is None:
+        return f"{GONE_PREFIX} this listing. {GONE_STEP}"
+    return f"{GONE_PREFIX} one item of this listing, SKU {seller_sku[:GONE_SKU_MAX]}. {GONE_STEP}"
+
+
+def is_gone_text(message: str) -> bool:
+    return message.startswith(GONE_PREFIX)
+
+
+async def raise_gone(
+    uow: TenantUnitOfWork,
+    *,
+    listing: ListingRef,
+    account_id: uuid.UUID,
+    missing: frozenset[str],
+    job_id: uuid.UUID | None,
+) -> int:
+    """Tell the seller about the SKUs in `missing`, which this read did not find although Kuinn
+    once read them live (module docstring); the rows written. A not-found SKU stores no snapshot,
+    so the daily pass cannot see it. The whole listing gone is one alert, on one SKU."""
+    items = [i for i in await uow.listing_items.for_listing(listing.id) if i.item_role != "parent"]
+    gone = sorted(
+        i.seller_sku for i in items if i.seller_sku in missing and i.live_confirmed_at is not None
+    )
+    if not gone:
+        return 0
+    code = ErrorCode.LISTING_NOT_BUYABLE
+    issues = uow.listing_issues
+    key_of = {sku: monitor_key(LISTING_FIELD, code, sku) for sku in gone}
+    held = {sku: await issues.open_row(listing.id, key) for sku, key in key_of.items()}
+    told = {sku for sku, row in held.items() if row is not None and is_gone_text(row.message)}
+    latest = await uow.listing_snapshots.latest_sides(account_id, gone, price_of=lambda _: None)
+    dismissed: set[str] = set()
+    for sku in gone:
+        if held[sku] is not None:
+            continue
+        closed = await issues.latest_closed(listing.id, key_of[sku])
+        if closed is None or not is_gone_text(closed.message):
+            continue
+        newest = latest.get(sku)
+        if newest is None or newest.created_at <= closed.last_seen_at:
+            dismissed.add(sku)  # closed by the seller, and Amazon has not shown it since
+    whole = all(i.seller_sku in missing for i in items)
+    targets = gone if not whole else [min(told or dismissed or gone)]
+    written = 0
+    for sku in targets:
+        text = gone_text(None if whole else sku)
+        row = held[sku]
+        if row is not None and sku in told:
+            if row.message != text:
+                written += int(await issues.set_open_message(row.id, text))
+        elif sku not in dismissed:
+            await issues.upsert_open(
+                monitor_issue(
+                    listing,
+                    code=code,
+                    field_path=LISTING_FIELD,
+                    seller_sku=sku,
+                    job_id=job_id,
+                    message=text,
+                )
+            )
+            written += 1
+    return written
