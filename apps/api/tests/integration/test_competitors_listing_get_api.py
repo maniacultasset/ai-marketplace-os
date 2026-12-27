@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import uuid
 from datetime import UTC, datetime, timedelta
+from decimal import Decimal
 
 import httpx
 import pytest
@@ -76,6 +77,43 @@ async def test_success(
     # no seller id, offer id or SKU ever leaves the reader
     text = response.text
     assert "seller_id" not in text and "anchor_sku" not in text
+
+
+async def test_the_products_price_is_placed_while_the_item_has_no_asin(
+    api: httpx.AsyncClient, gen_world: GenWorld, competitors_on: None
+) -> None:
+    tenant = gen_world.tenant("acme")
+    account = amazon_account(gen_world)
+    product = f.product(gen_world.conn, tenant, sku="SKU-OWN", selling_price=Decimal("699.00"))
+    listing_id = amazon_listing(gen_world, product_id=product, marketplace_account_id=account)
+    f.listing_item(gen_world.conn, tenant, listing_id, product)
+    f.comparable(
+        gen_world.conn,
+        tenant,
+        listing_id,
+        account,
+        anchor_sku="SKU-OWN",
+        anchor_asin=None,
+        own=None,
+        items=Jsonb(
+            [
+                f.comparable_item(f"B0COMP{i:04d}", price=price)
+                for i, price in enumerate(("499.00", "599.00", "649.00", "749.00", "899.00"))
+            ]
+        ),
+        cannot_measure=["reviews", "ratings", "price"],
+    )
+    response = await api.get(url(listing_id), headers=read_headers(gen_world))
+    assert response.status_code == 200, response.text
+    found = response.json()["comparables"]
+    assert found["price_position"] == {
+        "min": {"amount": "499.00", "currency": "INR"},
+        "median": {"amount": "649.00", "currency": "INR"},
+        "max": {"amount": "899.00", "currency": "INR"},
+        "own": "within",
+    }
+    assert found["cannot_measure"] == ["reviews", "ratings"]
+    assert found["own"] is None and found["anchor_asin"] is None
 
 
 async def test_no_set_then_the_newest(

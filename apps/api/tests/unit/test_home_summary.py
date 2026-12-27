@@ -62,6 +62,8 @@ STATES = (
         ("approved", "not_submitted", False, "ready_to_publish"),
         ("approved", "not_submitted", True, "ready_to_publish"),  # approved: not a person's fix
         ("published", "inactive", False, "inactive"),
+        ("published", "inactive", True, "problem"),  # not sold for a field error: fix it
+        ("published", "processing", True, "in_progress"),  # the marketplace has not answered yet
         ("published", "removed", False, "inactive"),
         ("created", "not_submitted", False, "draft"),
     ],
@@ -97,6 +99,39 @@ def test_every_listing_lands_in_one_known_bucket() -> None:
             for err in (False, True):
                 for waiting in (False, True):
                     assert listing_bucket(status, state, err, waiting) in BUCKETS
+
+
+@pytest.mark.parametrize(
+    ("status", "state", "needs_you", "shown"),
+    [
+        ("published", "inactive", 1, "needs_you"),  # not sold for a field error
+        ("published", "inactive", 0, "published"),  # no offer or stock
+        ("published", "processing", 1, "published"),
+        ("published", "live", 1, "published"),
+        ("published", "partially_live", 1, "published"),
+        ("failed", "inactive", 1, "error"),
+        ("blocked", "inactive", 1, "needs_you"),
+    ],
+)
+def test_the_display_state_of_a_listing_that_is_not_sold(
+    status: str, state: str, needs_you: int, shown: str
+) -> None:
+    from app.services.listing_display import display_state
+
+    row = SimpleNamespace(status=status, status_reason=None, marketplace_state=state)
+    assert display_state(row, needs_you) == shown
+
+
+def test_a_listing_that_needs_the_seller_is_a_home_problem() -> None:
+    """The two readers of `seller_acts` agree on every state that is not live, partly live or
+    rejected (Home's first rules)."""
+    from app.services.listing_display import display_state
+
+    for status in STATUSES:
+        for state in STATES:
+            row = SimpleNamespace(status=status, status_reason=None, marketplace_state=state)
+            if state not in ("live", "partially_live") and display_state(row, 1) == "needs_you":
+                assert listing_bucket(status, state, True) == "problem", (status, state)
 
 
 def _g(

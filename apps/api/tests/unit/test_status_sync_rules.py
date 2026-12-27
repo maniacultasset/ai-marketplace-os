@@ -329,3 +329,73 @@ def test_only_a_full_read_without_an_error_clears_a_marketplace_problem() -> Non
     assert _shows_no_error([found])
     assert not _shows_no_error([])  # nothing was read
     assert not _shows_no_error([found, ItemRead("B", None)])  # one SKU is unknown there
+
+
+# ---- V2 T44: a field error keeps the marketplace from selling it ----
+
+
+def _fe(sku: str = "S1", state: str = "processing", **over: Any) -> ItemRead:
+    """An item with an ERROR on a field and not sold (`partially_live` at the adapter; the job
+    hands it over as `processing` with `not_buyable`)."""
+    return ItemRead(sku, state, external_id="B0X", not_buyable=True, **over)
+
+
+@pytest.mark.parametrize("external_id", ["B0X", None])
+def test_field_error_not_sold_reads_inactive_and_keeps_syncing(external_id: str | None) -> None:
+    d = _decide([ItemRead("S1", "processing", external_id=external_id, not_buyable=True)])
+    assert (d.marketplace_state, d.items["S1"], d.event, d.listing_to, d.submission_to) == (
+        "inactive",
+        "inactive",
+        "sync",
+        None,
+        None,
+    )
+    assert (d.counted, d.poll_count, d.next_in, d.not_buyable) == (True, 1, next_slot(1), True)
+
+
+@pytest.mark.parametrize("polls", [MAX_POLLS - 1, MAX_POLLS])
+def test_field_error_not_sold_is_never_exhausted(polls: int) -> None:
+    d = _decide([_fe()], current="live", previous={"S1": "live"}, polls=polls)
+    assert (d.marketplace_state, d.event, d.listing_to) == ("inactive", "sync", None)
+    assert (d.poll_count, d.next_in) == (MAX_POLLS, DAILY)
+
+
+@pytest.mark.parametrize(
+    ("other", "state"),
+    [
+        (ItemRead("S2", "inactive"), "inactive"),
+        (ItemRead("S2", None), "removed"),
+        (ItemRead("S2", "rejected"), "rejected"),
+    ],
+)
+def test_field_error_child_beside_a_stopped_child_keeps_syncing(
+    other: ItemRead, state: str
+) -> None:
+    """Such a family waited (`processing`) before; it must not stop or be sent again by itself."""
+    d = _decide([_fe("S1"), other], previous={"S2": "live"})
+    assert (d.marketplace_state, d.listing_to, d.submission_to) == ("inactive", None, None)
+    assert d.next_in is not None and d.not_buyable
+    assert d.items == {"S1": "inactive", "S2": state}
+
+
+def test_field_error_child_beside_a_waiting_or_live_child() -> None:
+    waiting = _decide([_fe("S1"), ItemRead("S2", "processing")], polls=2)
+    assert (waiting.marketplace_state, waiting.poll_count, waiting.not_buyable) == (
+        "processing",
+        3,
+        False,
+    )
+    live = _decide([_fe("S1"), ItemRead("S2", "live")])
+    assert (live.marketplace_state, live.next_in) == ("partially_live", DAILY)
+
+
+def test_field_error_on_a_partly_sent_listing_is_as_before() -> None:
+    """`failed/publish_partial`: a new marketplace state would allow the same version again."""
+    d = _decide([_fe()], status="failed", reason="publish_partial", current="processing", polls=2)
+    assert (d.marketplace_state, d.items["S1"], d.counted, d.poll_count) == (
+        "processing",
+        "processing",
+        True,
+        3,
+    )
+    assert d.listing_to is None and not d.not_buyable

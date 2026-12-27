@@ -9,6 +9,7 @@ from dataclasses import dataclass, field
 from typing import Any
 
 import pytest
+import structlog
 from app.services.resolution import run
 from app.services.resolution.plan import Step
 
@@ -26,9 +27,10 @@ class Row:
 class _Issues:
     def __init__(self) -> None:
         self.linked: list[Any] = []
+        self.known: set[uuid.UUID] = set()
 
     async def unlinked(self, ids: Any) -> list[uuid.UUID]:
-        return list(ids)
+        return [i for i in ids if i not in self.known]
 
     async def link_ids(self, ids: Any, task: Any) -> int:
         self.linked.append((list(ids), task))
@@ -119,6 +121,21 @@ async def test_a_seller_ask_on_the_category_still_goes_to_staff(asked: list[Any]
     assert asked == []  # turned into staff before the inbox is asked (round 4)
     assert list(opened) == ["staff"]
     assert uow.human_tasks.opened[0][0] == "marketplace_error_review"
+
+
+async def test_only_a_refusal_not_seen_before_is_new_in_the_log() -> None:
+    """The alert mail reads `new_lanes`: a listing read again each day with the same open refusal
+    must not mail each day."""
+    row = Row(uuid.uuid4(), "listing")
+    uow = _uow()
+    step = Step(row.id, "staff", "unknown", "review")
+    with structlog.testing.capture_logs() as first:
+        await run._human_steps(uow, Listing(uuid.uuid4()), [step], {row.id: row})
+    uow.listing_issues.known.add(row.id)
+    with structlog.testing.capture_logs() as again:
+        await run._human_steps(uow, Listing(uuid.uuid4()), [step], {row.id: row})
+    assert [(e["lanes"], e["new_lanes"]) for e in first] == [("staff", "staff")]
+    assert [(e["lanes"], e["new_lanes"]) for e in again] == [("staff", "")]
 
 
 def test_the_held_burst_has_no_step_while_the_category_step_exists() -> None:

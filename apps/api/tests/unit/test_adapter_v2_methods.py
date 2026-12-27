@@ -208,6 +208,8 @@ def test_unknown_code_goes_to_staff_with_the_catalogue_texts() -> None:
     assert got.error_class is ErrorClass.UNKNOWN and got.actor == "staff"
     assert got.blocking is True and got.retryable is False
     assert (got.text, got.next_step) == (catalog.PLAIN_TEXT, catalog.SELLER_ACTION)
+    assert "team" not in got.next_step
+    assert "no action" not in got.next_step
     assert (UNKNOWN_TEXT, UNKNOWN_NEXT_STEP) == (catalog.PLAIN_TEXT, catalog.SELLER_ACTION)
 
 

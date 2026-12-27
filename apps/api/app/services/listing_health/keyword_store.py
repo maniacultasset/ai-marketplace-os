@@ -1,8 +1,8 @@
 """The scan store's keyword hook (v2-6 T29, keyword half; V2-W2-0047-DESIGN 6.5; CODE-PLAN CD7).
 
 - `keyword_target(...)`: where a scan's keyword set goes, decided when the scan inputs are
-  built, or None (no set). No set when `KEYWORDS_ENABLED` is off for the job's tenant, for a
-  `creation_gate` scan (`NO_SET_REASONS`), when the target has no Kuinn listing
+  built, or None (no set). No set when `KEYWORDS_ENABLED` is off for the job's tenant, when the
+  target has no Kuinn listing
   (an imported SKU's snapshot), or when the listing had no current version
   (`keyword_set.skipped`, the scan is kept). The set's `listing_version_id` is the version the
   scan read: a draft target's own `listing_version_id` (so an edit landing between the enqueue
@@ -25,6 +25,8 @@
   the engine gave none (no part, or a dropped one); else `found`; nothing for a scan that did not
   look (no target). `copied_answer(...)` is a copy's: its source's own. Only `none` is told to the
   seller as "found no keywords" (`HealthScanRepository.found_no_keywords`).
+- `log_missing_part(...)`: one `health_scan.keywords_missing` line for a new score of a category
+  with a pack that came back without a keyword part; a copy logs none.
 
 Which scan is reused while keywords are on (`HealthScanRepository.reusable`, `need_answer`): for a
 listing whose category has a pack, only a scan that has a set, or whose job says `none` or `thin`
@@ -33,7 +35,14 @@ that never looked (made before the switch went on, or a fix's rescore) is not co
 scan is a new, paid one, once. A listing the engine gives no keywords for pays for that one scan
 too and then reuses it, as its copies carry the same answer; it never pays per click. A set the
 database refused (`keyword_set.write_failed`) leaves neither, so the next scan is a new one. A
-`creation_gate` scan never has a set and is never reused here, pack or not.
+`creation_gate` scan is reused by the same rule: `workers/creation_gate` stores its set, and its
+answer in the draft's own job, in the transaction that saves the version. One made while keywords
+were off has neither.
+
+The fix job's own rescores (reason `fix_verify`) score a proposed version and never reach this
+hook: `health_fix_job` passes no keyword target to `store_report`, and `check_report` leaves the
+part unchecked. The scan job after a publish (`listing_health.verify`, also `fix_verify`) reads the
+live listing's fresh snapshot, so it stores a set like any snapshot scan.
 
 Both run inside the scan's fenced terminal transaction, after the scan row (the set's FK), in a
 SAVEPOINT: a database or value error is logged (`keyword_set.write_failed`) and swallowed, so a
@@ -47,7 +56,7 @@ import uuid
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, Final
 
-from mkos_schemas.health import KeywordIntel
+from mkos_schemas.health import HealthReport, KeywordIntel
 from sqlalchemy.exc import SQLAlchemyError
 
 from app.core.errors import ConflictError
@@ -55,6 +64,7 @@ from app.core.logging import get_logger
 from app.db.guard import CrossTenantQueryError
 from app.db.models.market import ListingKeywordSet
 from app.repositories.listing_health import KEYWORD_ANSWER, NO_KEYWORDS, THIN_SCAN
+from app.services.listing_health import report_fields as rf
 from app.services.listing_health.keyword_part import stored_part
 
 if TYPE_CHECKING:
@@ -62,24 +72,19 @@ if TYPE_CHECKING:
 
 __all__ = [
     "KEYWORDS_FLAG",
-    "NO_SET_REASONS",
     "KeywordTarget",
     "copied_answer",
     "copy_keyword_set",
     "keyword_answer",
     "keyword_target",
+    "log_missing_part",
     "store_keyword_set",
 ]
 
 log = get_logger(__name__)
 
 KEYWORDS_FLAG: Final = "KEYWORDS_ENABLED"
-# the creation gate scores a draft before it exists for the seller: its keywords are never kept.
-# `fix_verify` is not here: its scan job (`listing_health.verify`) reads the published listing's
-# fresh snapshot, so it stores a set like any snapshot scan. The fix job's own rescores (also
-# reason `fix_verify`) score a proposed version and never reach this hook: `health_fix_job`
-# passes no keyword target to `store_report` (and `check_report` leaves the part unchecked).
-NO_SET_REASONS: Final = frozenset({"creation_gate"})
+CATEGORY_CHECK: Final = "A06"  # filed under the right category
 
 
 @dataclass(frozen=True, slots=True)
@@ -96,7 +101,6 @@ class KeywordTarget:
 def keyword_target(
     *,
     enabled: bool,
-    reason: str,
     listing_id: uuid.UUID | None,
     current_version_id: uuid.UUID | None,
     snapshot_id: uuid.UUID | None,
@@ -105,7 +109,7 @@ def keyword_target(
 ) -> KeywordTarget | None:
     """Where this scan's set goes, or None (module docstring). `scanned_version_id` is a draft
     target's own version; a snapshot target passes None and takes `current_version_id`."""
-    if not enabled or reason in NO_SET_REASONS or listing_id is None:
+    if not enabled or listing_id is None:
         return None
     version = scanned_version_id if scanned_version_id is not None else current_version_id
     if version is None:
@@ -141,6 +145,29 @@ def copied_answer(
     said = source_result.get(KEYWORD_ANSWER) if isinstance(source_result, dict) else None
     thin = not target.copy_read or (isinstance(said, dict) and said.get("answer") == THIN_SCAN)
     return _answer(target, "found" if has_set else THIN_SCAN if thin else NO_KEYWORDS)
+
+
+def log_missing_part(
+    target: KeywordTarget | None,
+    report: object,
+    trusted: HealthReport,
+    scan_id: uuid.UUID,
+    pack_version: int | None,
+) -> None:
+    """`report`: the engine's own, before a bad part was dropped (`health_scan.keywords_dropped`).
+    The category has a pack, so this score should have found keywords. A failing A06 (filed under
+    the wrong category) explains it; anything else is the engine's own fault."""
+    if target is None or pack_version is None or getattr(report, "keywords", None) is not None:
+        return
+    category = rf.check_results(trusted).get(CATEGORY_CHECK)
+    log.info(
+        "health_scan.keywords_missing",
+        scan_id=str(scan_id),
+        listing_id=str(target.listing_id),
+        engine_version=trusted.engine_version,
+        category_pack_version=pack_version,
+        category_check=None if category is None else rf.result_status(category),
+    )
 
 
 async def _insert(uow: TenantUnitOfWork, row: ListingKeywordSet) -> bool:

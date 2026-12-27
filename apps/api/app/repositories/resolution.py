@@ -38,6 +38,7 @@ from app.db.models.listings import ListingVersion, ReviewDecision
 from app.db.models.ops import JobRun
 from app.db.models.resolution import ListingRepair
 from app.repositories.base import TenantScopedRepository
+from app.repositories.human_tasks import answered_with_value
 from app.repositories.listing_issues import INERT_ISSUE_SOURCES
 
 BREAKER_KIND: Final = "marketplace_error_review"
@@ -55,6 +56,7 @@ class LinkedTask:
     status: str
     target_path: str | None
     answered_at: datetime | None
+    has_value: bool = True  # False when the seller skipped it (or it is not answered)
 
 
 @dataclass(frozen=True, slots=True)
@@ -256,7 +258,9 @@ class ResolutionRepository(TenantScopedRepository[ListingRepair]):
         """Each task linked to one of the listing's issue rows, with the row it is linked to."""
         t, i = HumanTask, ListingIssue
         stmt = (
-            select(i.id, t.id, t.kind, t.status, t.target_path, t.answered_at)
+            select(
+                i.id, t.id, t.kind, t.status, t.target_path, t.answered_at, answered_with_value()
+            )
             .join(t, (t.id == i.human_task_id) & (t.tenant_id == i.tenant_id))
             .where(
                 self._criterion_for(ListingIssue),

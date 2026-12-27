@@ -10,13 +10,15 @@ lands in exactly one, so the buckets sum to `total`):
 - `live`: the marketplace confirmed it live (`marketplace_state` live).
 - `partly_live`: the marketplace has some variants live (`partially_live`).
 - `problem`: the marketplace rejected it, or a person acts next (`validated`, `needs_review`,
-  `blocked`) while an open blocking issue sits on its current version (display state
-  `needs_you`), or it is `blocked` or `failed`.
+  `blocked`, or `published` and `inactive`: not sold until the field is fixed) while an open
+  blocking issue sits on its current version (display state `needs_you`), or it is `blocked` or
+  `failed`.
 - `in_progress`: `generating` or `publishing`, or `published` and waiting on the marketplace
   (processing, in review, not yet confirmed). Nothing to do.
 - `ready_to_approve`: `validated` or `needs_review` with no open blocking issue.
 - `ready_to_publish`: `approved`.
-- `inactive`: `published` and now inactive or removed at the marketplace.
+- `inactive`: `published` and now inactive or removed at the marketplace, with no open blocking
+  issue (no offer or stock).
 - `draft`: `created`, not written yet; or written, and held back by nothing but the marketplace
   format Kuinn does not hold yet (`publish_state: waiting_for_format`, no other open blocking
   issue). Checked right after `problem`'s open issues: nobody can act on it, so it is never the
@@ -82,7 +84,6 @@ from app.core.rbac import Action, Principal, allows
 from app.core.seller_text import without_api_text
 from app.repositories.analytics import _budget_error
 from app.repositories.home import (
-    NEEDS_YOU_STATUSES,
     REVIEWABLE,
     BucketGroup,
     FixRow,
@@ -91,6 +92,7 @@ from app.repositories.home import (
     ListingRow,
     TaskRow,
     home_reads,
+    seller_acts,
 )
 from app.repositories.transactions import unit_of_work
 
@@ -131,7 +133,7 @@ def listing_bucket(
         return "partly_live"
     if marketplace_state == "rejected":
         return "problem"
-    if status in NEEDS_YOU_STATUSES and has_error:
+    if has_error and seller_acts(status, marketplace_state):
         return "problem"
     if waiting:
         return "draft"

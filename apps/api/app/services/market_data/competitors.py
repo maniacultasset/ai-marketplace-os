@@ -30,8 +30,12 @@ key and body answer the stored 202; the same key with another body is 409
 `comparables: null` before the first refresh. A listing not on Amazon reads `comparables: null`
 with `cannot_measure: [marketplace_unsupported]`. The price position is never stored: it is
 recomputed here from the stored `own` and `items`, as the refresh did (none when the pricing role
-is missing). `last_refresh` is the listing's newest refresh job (its status, and why it stopped
-when it read nothing), so a cancelled, failed or stopped refresh never reads as a new set.
+is missing). A set with no stored `own` (an item with no ASIN yet) is placed by the product's
+selling price as it is now: the product of the item the set was made for, else the listing's.
+`price` then leaves the answer's reasons; `own` stays null and the stored row is not changed. An
+item that has an ASIN but was not returned has no place: its price there can differ. `last_refresh`
+is the listing's newest refresh job (its status, and why it stopped when it read nothing), so a
+cancelled, failed or stopped refresh never reads as a new set.
 
 The values are the Q13 defaults, decided 18 Dec 2026 under the owner's delegation and held as
 named constants. The switches (`LISTING_HEALTH_ENABLED` and
@@ -51,7 +55,8 @@ from mkos_schemas.codes import ErrorCode
 from mkos_schemas.enums import JobKind, Marketplace
 from mkos_schemas.jobs import JobAccepted
 
-from app.adapters.market import MarketAmount
+from app.adapters.market import MarketAmount, market_amount
+from app.adapters.registry import snapshot_currency
 from app.core.errors import ConflictError, InputError, LimitError, NotFoundError
 from app.core.rbac import Principal
 from app.repositories.identity import AuditRepository
@@ -233,12 +238,27 @@ def _amount(value: object) -> MarketAmount | None:
         return None
 
 
-def _position(row: Any) -> dict[str, Any] | None:
-    """The stored set's price position, recomputed as the refresh computed it (module
-    docstring): none when the pricing role is missing or no own price is stored."""
-    if row.pricing == "role_missing" or not isinstance(row.own, Mapping):
+async def _product_price(uow: TenantUnitOfWork, listing: Any, sku: str) -> MarketAmount | None:
+    """The selling price of the product of the item the set was made for (`sku`), else of the
+    listing's product, in the marketplace's snapshot currency; None with no such item or price."""
+    entries = await uow.listing_items.for_listing(listing.id)
+    anchor = next((entry for entry in entries if entry.seller_sku == sku), None)
+    if anchor is None:
         return None
-    own = _amount(row.own.get("price"))
+    for product_id in dict.fromkeys((anchor.product_id, listing.product_id)):
+        product = await uow.products.get_by_id(product_id)
+        if product is not None and product.selling_price is not None:
+            return market_amount(product.selling_price, snapshot_currency(listing.marketplace))
+    return None
+
+
+def _position(row: Any, product_price: MarketAmount | None) -> dict[str, Any] | None:
+    """The stored set's price position, recomputed as the refresh computed it (module
+    docstring): none when the pricing role is missing or there is no own price. `product_price`
+    is the own price of a set with no stored `own`."""
+    if row.pricing == "role_missing":
+        return None
+    own = _amount(row.own.get("price")) if isinstance(row.own, Mapping) else product_price
     if own is None:
         return None
     items = [i for i in (row.items or []) if isinstance(i, Mapping)]
@@ -253,7 +273,12 @@ def _position(row: Any) -> dict[str, Any] | None:
     }
 
 
-def _set(row: Any) -> dict[str, Any]:
+def _set(row: Any, product_price: MarketAmount | None) -> dict[str, Any]:
+    position = _position(row, product_price)
+    reasons = list(row.cannot_measure or [])
+    if position is not None and row.own is None:
+        # the refresh listed `price` because it stored no own item; the product's price is placed
+        reasons = [reason for reason in reasons if reason != "price"]
     return {
         "id": row.id,
         "fetched_at": row.fetched_at,
@@ -263,8 +288,8 @@ def _set(row: Any) -> dict[str, Any]:
         "items": list(row.items or []),
         "pricing": row.pricing,
         "partial": bool(row.partial),
-        "price_position": _position(row),
-        "cannot_measure": list(row.cannot_measure or []),
+        "price_position": position,
+        "cannot_measure": reasons,
     }
 
 
@@ -294,9 +319,17 @@ async def competitors_view(uow: TenantUnitOfWork, listing_id: uuid.UUID) -> dict
     newest = await uow.job_runs.newest_for_entity(
         JobKind.BULK_IMPORT, COMPETITOR_REFRESH_ENTITY, listing.id
     )
+    product_price = (
+        await _product_price(uow, listing, found.anchor_sku)
+        if found is not None
+        and found.own is None
+        and found.anchor_asin is None  # on Amazon its price can differ from the product's
+        and found.pricing != "role_missing"
+        else None
+    )
     return {
         "listing_id": listing.id,
-        "comparables": None if found is None else _set(found),
+        "comparables": None if found is None else _set(found, product_price),
         "cannot_measure": [],
         "last_refresh": _last_refresh(newest),
     }

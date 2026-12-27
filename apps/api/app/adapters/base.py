@@ -855,7 +855,7 @@ NO_RAW_CODE: Final = "none"
 RAW_TEXT_MAX: Final = 2000
 UNKNOWN_TEXT: Final = "The marketplace refused this listing for a reason Kuinn does not know yet."
 UNKNOWN_NEXT_STEP: Final = (
-    "Kuinn's team is looking at this refusal; no action is needed from you yet."
+    "Read what the marketplace said and correct the listing if you can, or ask Kuinn support."
 )
 """The two review texts of an unmapped code; equal to the error catalogue's
 (`app.services.resolution.catalog`, a unit test keeps them equal)."""

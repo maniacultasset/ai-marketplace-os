@@ -1456,8 +1456,8 @@ def test_alerts_dry_run_prints_all(toolkit: Path, tmp_path: Path) -> None:
     assert len(channels) == 1 and "--type=email" in channels[0]
     assert "email_address=ops@kuinn.in" in channels[0]
     policies = [x for x in lines if "monitoring policies create" in x]
-    # 11 provider-independent (ops readiness) plus deny, 429, lb 5xx and Adaptive Protection
-    assert len(policies) == 16
+    # 21 provider-independent (ops readiness) plus deny, 429, lb 5xx and Adaptive Protection
+    assert len(policies) == 25
     assert not [x for x in policies if " beta " in x or " alpha " in x]
     docs = "\n".join(blocks(out, "policy"))
     assert "uptime_check/check_passed" in docs and 'check_id=\\"<uptime-check-id>\\"' in docs
@@ -1480,7 +1480,7 @@ def test_alerts_dry_run_prints_all(toolkit: Path, tmp_path: Path) -> None:
 def test_alerts_policy_files_valid(toolkit: Path, tmp_path: Path) -> None:
     out = alerts_dry(toolkit, tmp_path)
     docs = [json.loads(block) for block in blocks(out, "policy")]
-    assert len(docs) == 16
+    assert len(docs) == 25
     for doc in docs:
         assert doc["displayName"] and len(doc["conditions"]) == 1
         assert doc["notificationChannels"] == [
@@ -1489,8 +1489,9 @@ def test_alerts_policy_files_valid(toolkit: Path, tmp_path: Path) -> None:
         if "conditionMatchedLog" in doc["conditions"][0]:
             assert doc["alertStrategy"]["notificationRateLimit"]["period"] in ("300s", "3600s")
     # Adaptive Protection, (V1 hardening #1) the maintenance job's ERROR lines, and the worker's own
-    # lines: job lag, scan budget, monitor pass missed, keyword set refused
-    assert sum("conditionMatchedLog" in d["conditions"][0] for d in docs) == 6
+    # lines: job lag, scan budget, monitor pass missed, keyword set refused, and the nine
+    # lines of the worker or the api
+    assert sum("conditionMatchedLog" in d["conditions"][0] for d in docs) == 15
 
 
 CHANNEL_9 = "projects/aimos-prod/notificationChannels/9\n"
@@ -1570,7 +1571,7 @@ def test_alerts_rerun_creates_nothing(toolkit: Path, tmp_path: Path) -> None:
     first = alerts_live(toolkit, subdir(tmp_path, "first"), rules)
     assert first.result.returncode == 0, first.out
     stamps = policy_stamps(first.result.stdout)
-    assert len(stamps) == 16 and all(re.fullmatch(r"[0-9a-f]{16}", x) for x in stamps)
+    assert len(stamps) == 25 and all(re.fullmatch(r"[0-9a-f]{16}", x) for x in stamps)
     live = alerts_live(
         toolkit,
         subdir(tmp_path, "rerun"),
@@ -1596,7 +1597,7 @@ def test_alerts_policy_made_before_the_stamp_is_updated_once(toolkit: Path, tmp_
     live = alerts_live(toolkit, tmp_path, [*ALERT_BASE, *EXISTING_POLICIES])
     assert live.result.returncode == 0, live.out
     assert live.index("policies create") == -1
-    assert len([c for c in live.calls if "monitoring policies update" in c]) == 16
+    assert len([c for c in live.calls if "monitoring policies update" in c]) == 25
 
 
 def test_alerts_rerun_applies_new_email(toolkit: Path, tmp_path: Path) -> None:
@@ -2106,6 +2107,15 @@ def test_cloudflare_alerts_set_up_uptime_worker_and_maintenance(
     docs = {d["displayName"]: d for d in (json.loads(b) for b in blocks(result.stdout, "policy"))}
     assert sorted(docs) == [
         "aimos-api 5xx",
+        "aimos-app ai budget",
+        "aimos-app ai credit",
+        "aimos-app ai paused",
+        "aimos-app email not sent",
+        "aimos-app job error rate",
+        "aimos-app job failed",
+        "aimos-app marketplace connection failed",
+        "aimos-app send refused",
+        "aimos-app staff step opened",
         "aimos-db connections high",
         "aimos-db cpu high",
         "aimos-db disk filling",
@@ -2122,7 +2132,7 @@ def test_cloudflare_alerts_set_up_uptime_worker_and_maintenance(
     assert absent["duration"] == "900s" and "worker_alerts_checked" in absent["filter"]
     log = docs["aimos-maintenance errors"]["conditions"][0]["conditionMatchedLog"]["filter"]
     assert 'job_name="aimos-maintenance"' in log and "severity>=ERROR" in log
-    assert len([x for x in lines if "monitoring policies create" in x]) == 12
+    assert len([x for x in lines if "monitoring policies create" in x]) == 21
     # nothing of the load balancer path
     assert "edge_armor_deny" not in result.stdout and "security-logs" not in result.stdout
 
@@ -2193,6 +2203,75 @@ def test_ops_alerts_watch_cloud_sql_the_api_and_job_lag(toolkit: Path, tmp_path:
     ]
 
 
+APP_LINES = (
+    'resource.type="cloud_run_worker_pool" AND resource.labels.worker_pool_name="aimos-worker"',
+    'resource.type="cloud_run_revision" AND resource.labels.service_name="aimos-api"',
+)
+
+
+def matched_logs(output: str) -> dict[str, str]:
+    return {
+        name: doc["conditions"][0]["conditionMatchedLog"]["filter"]
+        for name, doc in ops_docs(output).items()
+        if "conditionMatchedLog" in doc["conditions"][0]
+    }
+
+
+def test_every_alert_kind_has_an_email_policy(toolkit: Path, tmp_path: Path) -> None:
+    """A kind added to `AlertKind` without a policy would reach nobody by mail."""
+    from app.core.alerts import ALERT_KINDS
+
+    filters = matched_logs(cf_alerts_dry(toolkit, tmp_path))
+    silent = {
+        kind
+        for kind in ALERT_KINDS
+        if not any(f'jsonPayload.message="alert.{kind}"' in flt for flt in filters.values())
+    }
+    assert silent == set()
+
+
+@pytest.mark.parametrize(
+    ("name", "line"),
+    [
+        (
+            "aimos-app send refused",
+            'jsonPayload.message="publish.resolved" AND '
+            'jsonPayload.outcome=("rejected" OR "partially_accepted" OR "error") AND '
+            'jsonPayload.job_status!="retry"',
+        ),
+        (
+            "aimos-app staff step opened",
+            'jsonPayload.message="resolution.tasks_opened" AND jsonPayload.new_lanes:"staff"',
+        ),
+        ("aimos-app email not sent", 'jsonPayload.message="alert.email_failed"'),
+        (
+            "aimos-app marketplace connection failed",
+            'jsonPayload.message="alert.token_refresh_failed"',
+        ),
+        ("aimos-app job failed", 'jsonPayload.message="alert.job_dead_lettered"'),
+    ],
+)
+def test_app_lines_a_person_must_see_are_mailed(
+    toolkit: Path, tmp_path: Path, name: str, line: str
+) -> None:
+    """The api writes some of these lines too (a sign-up decision, "Apply fixes"), so both the
+    worker and the api are read."""
+    doc = ops_docs(cf_alerts_dry(toolkit, tmp_path))[name]
+    flt = doc["conditions"][0]["conditionMatchedLog"]["filter"]
+    assert line in flt
+    assert all(source in flt for source in APP_LINES)
+    assert doc["alertStrategy"]["notificationRateLimit"]["period"] == "3600s"
+
+
+def test_the_mailed_lines_are_the_ones_the_app_writes(repo_root: Path) -> None:
+    services = repo_root / "apps/api/app/services"
+    outcome = (services / "publish_outcome.py").read_text(encoding="utf-8")
+    assert '"publish.resolved"' in outcome and "outcome=decision.outcome" in outcome
+    assert "job_status=decision.job_status" in outcome
+    run = (services / "resolution/run.py").read_text(encoding="utf-8")
+    assert '"resolution.tasks_opened"' in run and 'new_lanes=",".join(sorted(fresh))' in run
+
+
 def test_ops_alert_thresholds_follow_the_process_env(toolkit: Path, tmp_path: Path) -> None:
     cloudflare(toolkit)
     set_env(toolkit, "prod", ALERT_EMAIL="ops@kuinn.in")
@@ -2242,7 +2321,7 @@ def test_slack_channel_dry_run_joins_every_policy(toolkit: Path, tmp_path: Path)
     creates = [x for x in gcloud_lines(out) if "channels create" in x]
     assert len(creates) == 1 and "--type=email" in creates[0]
     docs = ops_docs(out)
-    assert len(docs) == 12
+    assert len(docs) == 21
     for doc in docs.values():
         assert doc["notificationChannels"] == [
             "projects/aimos-prod/notificationChannels/<channel-id>",
@@ -2287,7 +2366,7 @@ def test_slack_channel_found_joins_new_policies(toolkit: Path, tmp_path: Path) -
     docs = ops_docs(live.result.stdout)
     for doc in docs.values():
         assert doc["notificationChannels"] == [EMAIL_9, SLACK_9.strip()]
-    assert len([c for c in live.calls if "policies create" in c]) == 12
+    assert len([c for c in live.calls if "policies create" in c]) == 21
 
 
 def test_slack_added_later_updates_existing_policies_in_place(
@@ -2311,7 +2390,7 @@ def test_slack_added_later_updates_existing_policies_in_place(
     assert live.result.returncode == 0, live.out
     assert live.index("policies create") == -1
     updates = [c for c in live.calls if "monitoring policies update" in c]
-    assert len(updates) == 12
+    assert len(updates) == 21
     assert all("projects/aimos-prod/alertPolicies/1" in c for c in updates)
 
 
@@ -2323,6 +2402,15 @@ def test_runbook_lists_the_ops_alerts(repo_root: Path) -> None:
         "aimos-db connections high",
         "aimos-api 5xx",
         "aimos-worker job lag",
+        "aimos-app send refused",
+        "aimos-app staff step opened",
+        "aimos-app job failed",
+        "aimos-app job error rate",
+        "aimos-app marketplace connection failed",
+        "aimos-app ai paused",
+        "aimos-app ai credit",
+        "aimos-app ai budget",
+        "aimos-app email not sent",
         "ALERT_SLACK_CHANNEL",
     ):
         assert f"`{name}`" in text, name

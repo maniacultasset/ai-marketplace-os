@@ -238,6 +238,7 @@ async def apply_decision(uow: TenantUnitOfWork, ctx: AttemptCtx, decision: Decis
         job_run_id=str(ctx.job_id),
         listing_id=str(ctx.listing_id),
         outcome=decision.outcome,
+        job_status=decision.job_status,
         code=None if decision.error_code is None else decision.error_code.value,
     )
     return True

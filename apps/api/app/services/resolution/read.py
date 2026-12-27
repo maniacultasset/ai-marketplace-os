@@ -617,9 +617,9 @@ def attempts(
         for task in tasks:
             if task.kind not in SELLER_TASKS or task.task_id in seen:
                 continue
-            if task.status not in ("answered", "applied") or not _within(
-                task.answered_at, attempt.start, end
-            ):
+            if task.status not in ("answered", "applied") or not task.has_value:
+                continue  # still open, or skipped: nothing on the product changed
+            if not _within(task.answered_at, attempt.start, end):
                 continue
             seen.add(task.task_id)
             issue = by_issue.get(task.issue_id)

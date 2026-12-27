@@ -87,6 +87,8 @@ def test_split_message_mapped() -> None:
 
 def test_split_message_unmapped_keeps_the_raw_text() -> None:
     assert split_message("Raw only.") == (UNMAPPED_CAUSE, "Raw only.")
+    # No mail or queue proves that somebody was told, so the text claims nothing about our team.
+    assert "team" not in UNMAPPED_CAUSE
     assert split_message("") == (UNMAPPED_CAUSE, None)
     assert split_message(" Marketplace message: Raw.") == (UNMAPPED_CAUSE, "Raw.")
 

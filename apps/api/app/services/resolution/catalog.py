@@ -17,7 +17,9 @@ from mkos_schemas.codes import ERROR_CODE_META, ErrorCode
 from app.services.resolution.plan import lane_for
 
 PLAIN_TEXT: Final = "The marketplace refused this listing for a reason Kuinn does not know yet."
-SELLER_ACTION: Final = "Kuinn's team is looking at this refusal; no action is needed from you yet."
+SELLER_ACTION: Final = (
+    "Read what the marketplace said and correct the listing if you can, or ask Kuinn support."
+)
 
 
 def _code(value: str) -> ErrorCode:
