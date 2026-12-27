@@ -2973,7 +2973,10 @@ slack_channel() {
 # alert), worker restarts (more than 2 `worker.started` lines in 30 min: a crash loop), job lag
 # (the worker's own `alert.queue_latency` line, so it reaches email even with no Slack), scan spend
 # near its cap (`alert.scan_budget`), a missed monitor pass (`alert.monitor_pass_missed`), a keyword
-# set the database refused (`keyword_set.write_failed`: that listing's next scan is paid again), any
+# set the database refused (`keyword_set.write_failed`: that listing's next scan is paid again), every
+# other alert kind (`alert.<kind>`), a send the marketplace refused (`publish.resolved`) and a step
+# that waits for our team (`resolution.tasks_opened`), the last ones read from the worker and the
+# api, any
 # ERROR line of the daily maintenance job (a failed step or an incomplete DPP purge), Cloud SQL
 # CPU, disk and connections, and the api's 5xx count. Runs for EDGE_PROVIDER=cloudflare too
 # (`edge alerts`); the load balancer path adds its own after. Sets CHANNELS (comma separated) for
@@ -3054,6 +3057,7 @@ def sql_threshold(name, metric, value, duration, reducer="REDUCE_MEAN"):
         "comparison": "COMPARISON_GT", "thresholdValue": value, "duration": duration,
         "aggregations": [{"alignmentPeriod": "60s", "perSeriesAligner": "ALIGN_MEAN",
                           "crossSeriesReducer": reducer}]}}
+app = "((%s) OR (resource.type=\"cloud_run_revision\" AND resource.labels.service_name=\"%s\"))" % (e["POOL"], e["API"])
 connections = round(int(e["MAXCONN"]) * int(e["CONNPCT"]) / 100)
 policies = {
   "uptime": ("aimos-edge uptime failing", {"displayName": "/readyz failing from 2+ regions for 5 min",
@@ -3079,6 +3083,24 @@ policies = {
     "conditionMatchedLog": {"filter": "%s AND jsonPayload.message=\"alert.monitor_pass_missed\"" % e["POOL"]}}),
   "keywordset": ("aimos-worker keyword set refused", {"displayName": "the database refused a keyword set (that listing pays for its next scan again)",
     "conditionMatchedLog": {"filter": "%s AND jsonPayload.message=\"keyword_set.write_failed\"" % e["POOL"]}}),
+  "sendrefused": ("aimos-app send refused", {"displayName": "a marketplace refused a listing, or part of it, or a send ended in an error",
+    "conditionMatchedLog": {"filter": "%s AND jsonPayload.message=\"publish.resolved\" AND jsonPayload.outcome=(\"rejected\" OR \"partially_accepted\" OR \"error\")" % app}}),
+  "staffstep": ("aimos-app staff step opened", {"displayName": "a refusal waits for our team (the seller was told so)",
+    "conditionMatchedLog": {"filter": "%s AND jsonPayload.message=\"resolution.tasks_opened\" AND jsonPayload.lanes:\"staff\"" % app}}),
+  "jobfailed": ("aimos-app job failed", {"displayName": "a job failed for good (alert.job_dead_lettered)",
+    "conditionMatchedLog": {"filter": "%s AND jsonPayload.message=\"alert.job_dead_lettered\"" % app}}),
+  "joberrors": ("aimos-app job error rate", {"displayName": "many jobs of one kind fail (alert.job_error_rate)",
+    "conditionMatchedLog": {"filter": "%s AND jsonPayload.message=\"alert.job_error_rate\"" % app}}),
+  "connection": ("aimos-app marketplace connection failed", {"displayName": "a seller account could not be renewed (alert.token_refresh_failed)",
+    "conditionMatchedLog": {"filter": "%s AND jsonPayload.message=\"alert.token_refresh_failed\"" % app}}),
+  "airefused": ("aimos-app ai paused", {"displayName": "the AI provider refused us (alert.llm_provider_refused)",
+    "conditionMatchedLog": {"filter": "%s AND jsonPayload.message=\"alert.llm_provider_refused\"" % app}}),
+  "aicredit": ("aimos-app ai credit", {"displayName": "the AI credit is running out (alert.llm_credit)",
+    "conditionMatchedLog": {"filter": "%s AND jsonPayload.message=\"alert.llm_credit\"" % app}}),
+  "aibudget": ("aimos-app ai budget", {"displayName": "the AI spend is near a daily cap (alert.llm_budget)",
+    "conditionMatchedLog": {"filter": "%s AND jsonPayload.message=\"alert.llm_budget\"" % app}}),
+  "emailfailed": ("aimos-app email not sent", {"displayName": "a sign-up mail was not sent (alert.email_failed)",
+    "conditionMatchedLog": {"filter": "%s AND jsonPayload.message=\"alert.email_failed\"" % app}}),
   "maintenance": ("aimos-maintenance errors", {"displayName": "an ERROR line in the daily maintenance job",
     "conditionMatchedLog": {"filter": "resource.type=\"cloud_run_job\" AND resource.labels.job_name=\"%s\" AND severity>=ERROR" % e["JOB"]}}),
   "sqlcpu": ("aimos-db cpu high", sql_threshold("Cloud SQL CPU over %s for 10 min" % e["CPU"],
@@ -3107,7 +3129,7 @@ for key, (name, condition) in policies.items():
     apply_policy "$WORK/policy-$name.json"
   done
 }
-OPS_POLICIES="uptime heartbeat restarts joblag scanbudget monitorpass keywordset maintenance sqlcpu sqldisk sqlconn api5xx"
+OPS_POLICIES="uptime heartbeat restarts joblag scanbudget monitorpass keywordset sendrefused staffstep jobfailed joberrors connection airefused aicredit aibudget emailfailed maintenance sqlcpu sqldisk sqlconn api5xx"
 
 edge_alerts() {
   local file name existing metric
@@ -3170,7 +3192,7 @@ for key, (name, condition) in policies.items():
     *) gc logging sinks update _Default \
       --add-exclusion='name=edge-callback-urls,filter=resource.type="http_load_balancer" AND httpRequest.requestUrl:"/callback"' ;;
   esac
-  say "alerts: metrics, channels, uptime check, 16 policies, $EDGE_LOG_BUCKET (400 days) and its sink are in place"
+  say "alerts: metrics, channels, uptime check, 25 policies, $EDGE_LOG_BUCKET (400 days) and its sink are in place"
 }
 
 edge_status() {

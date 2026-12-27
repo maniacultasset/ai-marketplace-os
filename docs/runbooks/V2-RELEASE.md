@@ -690,9 +690,13 @@ checks it.
   failing`, `aimos-worker heartbeat missing`, `aimos-worker restarting`, `aimos-worker job lag`
   (the worker logged `alert.queue_latency`), `aimos-worker scan budget`, `aimos-worker monitor
   pass missed`, `aimos-worker keyword set refused` (the worker logged `keyword_set.write_failed`),
+  `aimos-app send refused`, `aimos-app staff step opened`, `aimos-app job failed`, `aimos-app job
+  error rate`, `aimos-app marketplace connection failed`, `aimos-app ai paused`, `aimos-app ai
+  credit`, `aimos-app ai budget`, `aimos-app email not sent` (`DEPLOY-GCP.md` "Alerts and Slack"
+  says which line each one reads),
   `aimos-maintenance errors`, `aimos-db cpu high`, `aimos-db disk filling`, `aimos-db connections
   high` and `aimos-api 5xx`. The command dies while
-  `ALERT_EMAIL` is blank, and it is blank in `prod.env`. So these 12 policies are unverified in
+  `ALERT_EMAIL` is blank, and it is blank in `prod.env`. So these 21 policies are unverified in
   prod until a person sets `ALERT_EMAIL` and runs `deploy.sh prod edge alerts` (W4-M06).
 - **Worker alert kinds** (`AlertKind`, `apps/api/app/core/alerts.py`): `token_refresh_failed`,
   `job_dead_lettered`, `job_error_rate`, `llm_budget`, `queue_latency`, `llm_credit`,
