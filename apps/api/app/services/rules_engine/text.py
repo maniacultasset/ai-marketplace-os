@@ -19,7 +19,7 @@ from typing import Any, Final, Literal
 
 from mkos_schemas.listing import CanonicalListing, ListingKeywords
 from mkos_schemas.paths import resolve
-from mkos_schemas.rules import Condition, check_rule_regex
+from mkos_schemas.rules import Condition, MaxLength, Rule, check_rule_regex
 
 # The stdlib regex parser (no public API, as in mkos_schemas/rules.py). Python is pinned ==3.13.*.
 _sre: Any = importlib.import_module("re._constants")
@@ -719,6 +719,26 @@ def submitted_keywords(keywords: ListingKeywords) -> str:
             seen.add(key)
             terms.append(term.strip())
     return " ".join(terms)
+
+
+KEYWORD_FIELDS: Final = ("keywords.search_terms", "keywords.hidden_terms")
+"""The two lists every adapter sends as one value (``submitted_keywords``)."""
+
+
+def limits_sent_keywords(rule: Rule) -> bool:
+    """A byte limit on the backend keywords is the marketplace's limit on the one value it is
+    sent, so it reads ``submitted_keywords`` (both lists), never the hidden terms alone."""
+    rule_def = rule.rule_def
+    return (
+        rule.field == "keywords.hidden_terms"
+        and isinstance(rule_def, MaxLength)
+        and rule_def.unit == "bytes"
+    )
+
+
+def sent_keyword_bytes(keywords: ListingKeywords) -> int:
+    """UTF-8 bytes of the value as it is sent: no NFC first, since the adapters send none."""
+    return len(submitted_keywords(keywords).encode("utf-8"))
 
 
 _DIGIT_GAP: Final = re.compile(r"(?<=\d)[\s.-]+(?=\d)")

@@ -67,7 +67,7 @@ import asyncio
 import dataclasses
 import time
 import uuid
-from collections.abc import Iterable
+from collections.abc import Iterable, Mapping, Sequence
 from datetime import UTC, datetime
 from decimal import Decimal
 from typing import Any, Final
@@ -87,7 +87,7 @@ from app.core.resolved_facts import for_rules, listing_facts_digest
 from app.core.run_tags import RunTags, generation_feature
 from app.repositories.uow import tenant_uow
 from app.services.ai_credit import REASON_CODE, EmbedRefusal, classify_refusal
-from app.services.auto_fix.apply import auto_fix
+from app.services.auto_fix.apply import FixOutcome, auto_fix
 from app.services.auto_fix.fixers import FixContext, FixRecord
 from app.services.budget import CREDIT_MESSAGES
 from app.services.generation_context import GenerationContextError, build_context
@@ -113,7 +113,8 @@ from app.services.photo_facts import (
 )
 from app.services.pipeline_deps import SeamPortError, build_pipeline_deps
 from app.services.resolution.merge import merge_targets
-from app.services.rules_loader import RuleLoadError, load_rules
+from app.services.rules_engine.text import KEYWORD_FIELDS
+from app.services.rules_loader import LoadedRules, RuleLoadError, load_rules
 from app.services.run_tagging import product_sku
 from app.services.sections import covered as lock_holds
 from app.services.sections import edited_paths, keep_locked
@@ -269,6 +270,33 @@ async def _store_paid_runs(plan: PersistPlan) -> None:
         log.error(
             "generation.runs_not_stored", job_run_id=str(plan.job_id), error=type(error).__name__
         )
+
+
+def held_by_scope(scope: Sequence[str], locked: Iterable[str]) -> frozenset[str]:
+    """What the fix pass of a section or field rewrite may not change: everything but the keyword
+    lists the run wrote, less the seller's locks. Both lists are sent as one value, so a list
+    that is fine alone can still be too long beside the other."""
+    unwritten = (p for p in KEYWORD_FIELDS if p not in scope)
+    return frozenset({"content", "attributes", *unwritten, *locked})
+
+
+def fit(
+    listing: CanonicalListing,
+    rules: LoadedRules,
+    product: Mapping[str, object] | None,
+    rejections: Mapping[str, str],
+    critical: frozenset[str],
+    held: frozenset[str],
+) -> FixOutcome:
+    """The deterministic fix pass on what the version will hold, judged by the same re-check;
+    it never changes a `held` path."""
+    return auto_fix(
+        listing,
+        lambda candidate: recheck(candidate, rules, product, rejections=rejections),
+        FixContext(
+            ruleset=rules.ruleset, template=rules.template, critical_keys=critical, locked=held
+        ),
+    )
 
 
 async def run_listing_generate(ctx: JobContext) -> Outcome:
@@ -555,23 +583,21 @@ async def run_listing_generate(ctx: JobContext) -> Outcome:
         kept = keep_locked(merge_targets(previous, trusted.listing, scope), previous, locked)
         merged = seller_overlay(kept, facts, rules.template)
         trusted = dataclasses.replace(trusted, listing=merged)
-        report = recheck(merged, rules, product, rejections=rejections)
+        fitted = fit(merged, rules, product, rejections, critical, held_by_scope(scope, locked))
+        report, fixes = fitted.report, fitted.records
+        trusted = dataclasses.replace(trusted, listing=fitted.listing)
     elif trusted.listing is not None:
         # SI4 A9 (§2 fact 1, AC7): the same pure fix pass the correction loop ran, on the final
         # listing; the fixed listing is what the version stores. A human edit never gets here (D6)
-        fixed = auto_fix(
-            trusted.listing,
-            lambda candidate: recheck(candidate, rules, product, rejections=rejections),
-            FixContext(ruleset=rules.ruleset, template=rules.template, critical_keys=critical),
-        )
-        final, report, fixes = fixed.listing, fixed.report, fixed.records
+        written, kept_locks = trusted.listing, frozenset[str]()
         if locked and previous is not None and reason == "regenerate":
-            # client feedback 14: the seller's locked edits survive a whole regenerate (and its
-            # fix pass); the version names what changed, so the contributor chain continues
-            final = keep_locked(fixed.listing, previous, locked)
-            if final != fixed.listing:
-                report = recheck(final, rules, product, rejections=rejections)
-                fixes = tuple(f for f in fixes if not lock_holds(f.field, locked))
+            # client feedback 14: the seller's locked edits survive a whole regenerate. They are
+            # back before the fix pass, which measures what will be sent and never changes them
+            written, kept_locks = keep_locked(written, previous, locked), frozenset(locked)
+        fixed = fit(written, rules, product, rejections, critical, kept_locks)
+        final, report, fixes = fixed.listing, fixed.report, fixed.records
+        if kept_locks and previous is not None:
+            # the version names what changed, so the contributor chain continues
             plan_base.update(changed_paths=tuple(edited_paths(previous, final)) or ("content",))
         trusted = dataclasses.replace(trusted, listing=final)
     if trusted.listing is not None:

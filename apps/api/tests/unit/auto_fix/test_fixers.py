@@ -385,16 +385,17 @@ def test_keyword_trim_share_ignores_repeats(
     head: list[str], repeats: int, tail: list[str], limit: int
 ) -> None:
     """Round 3 F1: whatever the repeats, a trim drops at most the D5 share of the
-    de-duplicated content."""
+    de-duplicated content. Counted in characters: the byte limit is on both lists as the one value
+    that is sent, and has no share (`test_sent_keywords.py`)."""
     terms = [*head, *(head[:1] * repeats), *tail]
-    ctx = _ctx(_max(HIDDEN_RULE, "keywords.hidden_terms", limit, "bytes"))
-    item = _item("keywords.hidden_terms", HIDDEN_RULE, ErrorCode.BYTE_BUDGET_EXCEEDED)
+    ctx = _ctx(_max(HIDDEN_RULE, "keywords.hidden_terms", limit, "chars"))
+    item = _item("keywords.hidden_terms", HIDDEN_RULE, ErrorCode.FIELD_TOO_LONG)
     got = fix_reformat(listing(keywords={"hidden_terms": terms}), item, ctx)
     if got is None:
         return
     kept = got[0].keywords.hidden_terms
-    deduped = measure(_dedupe_cleaned(terms), "bytes")
-    assert Decimal(deduped - measure(kept, "bytes")) <= TRIM_MAX_SHARE * deduped
+    deduped = measure(_dedupe_cleaned(terms), "chars")
+    assert Decimal(deduped - measure(kept, "chars")) <= TRIM_MAX_SHARE * deduped
 
 
 # ---- remap_value (A3) ----

@@ -47,7 +47,7 @@ from mkos_schemas.health import (
 )
 
 from app.services.listing_health import report_fields as rf
-from app.services.listing_health.fix_trust import touches
+from app.services.listing_health.fix_trust import blamed_path, touches
 
 __all__ = [
     "JUDGE_NOISE_POINTS",
@@ -160,7 +160,7 @@ def deterministic_check(
     unbacked critical key a path's text states, before and after the change (`unbacked_claims`)."""
     reasons: list[str] = []
     for item in rules.blocking:
-        if touches(item.field, paths):
+        if blamed_path(item, paths) is not None:
             reasons.append(f"{item.field}: {item.message}")
     for path in paths:
         if path.startswith("attributes.") and path.split(".", 1)[1] in critical:

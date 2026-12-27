@@ -63,7 +63,7 @@ from app.core.rbac import Principal
 from app.repositories.listings import NewVersion, SourceVersion, UserActor
 from app.repositories.templates import takes_current
 from app.repositories.uow import TenantUnitOfWork, tenant_uow
-from app.services.adapter_check import adapter_check
+from app.services.adapter_check import adapter_check, without_repeats
 from app.services.adopted_checks import (
     adopted_scope,
     adopted_summary,
@@ -78,7 +78,7 @@ from app.services.issues import sync_issues
 from app.services.keyword_reasons import refresh_keyword_reasons
 from app.services.listing_display import needs_you_counts, publish_states
 from app.services.listing_health.adopt import is_adopted
-from app.services.listing_health.fix_trust import touches
+from app.services.listing_health.fix_trust import blamed_path
 from app.services.listing_health.fixes import on_seller_edit as on_fix_seller_edit
 from app.services.listing_health.fixes import reconcile as reconcile_fix
 from app.services.listing_reads import affected, approve_fields
@@ -124,10 +124,10 @@ def refuse_blocking(reports: Sequence[ErrorReport | None], paths: Sequence[str])
     a client tells a full field (`BYTE_BUDGET_EXCEEDED`) from any other rule. Only the field, the
     code and a fixed sentence are sent, never the item's own text or value."""
     refused = [
-        item
+        item.model_copy(update={"field": path})
         for report in reports
         for item in ([] if report is None else report.blocking)
-        if touches(item.field, paths)
+        if (path := blamed_path(item, paths)) is not None
     ]
     if not refused:
         return
@@ -345,7 +345,7 @@ async def save_edit(
         listing.id,
         version=SourceVersion(new_id, number, new.model_dump(mode="json"), pin),
     )
-    refuse_blocking((check.report, adapter), refuse_paths)
+    refuse_blocking((check.report, without_repeats(adapter, check.report)), refuse_paths)
     scope = await adopted_scope(uow, listing, new)
     to, reason = edit_move(check.report, adapter, scope)
     stored = new.model_copy(
@@ -383,7 +383,9 @@ async def save_edit(
             uow,
             listing,
             "schema",
-            adapter if scope is None else adopted_view(adapter, scope),
+            without_repeats(
+                adapter if scope is None else adopted_view(adapter, scope), check.report
+            ),
             run_id=None,
             cause="edit",
             version_id=version.id,

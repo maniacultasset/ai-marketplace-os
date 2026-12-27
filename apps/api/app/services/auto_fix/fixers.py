@@ -4,8 +4,10 @@ mapped from known canonical value").
 Each fixer takes a listing and one error item and returns a **copy** with only that item's slot
 changed plus the record of what it did, or None when it cannot fix the item safely. A fixer never
 invents a value: a trim keeps a prefix of the existing text cut at a word boundary (at most
-`TRIM_MAX_SHARE` of it, D5), a keyword fix drops whole terms, and a remap writes an allowed
+`TRIM_MAX_SHARE` of it, D5), a keyword fix drops whole terms (within that share too, except for the
+one value both keyword lists are sent as: `_fit_sent_keywords`), and a remap writes an allowed
 spelling that the existing value folds to, exactly one, on an AI-sourced, non-critical key (D6).
+No fix changes a path the seller locked (`FixContext.locked`).
 
 Pure: no I/O, no clock, no randomness (the `auto-fix-pure` import contract).
 """
@@ -28,15 +30,23 @@ from mkos_schemas.listing import CanonicalListing
 from mkos_schemas.rules import MaxLength, Rule, RuleSet
 
 from app.services.auto_fix.policy import TRIM_MAX_SHARE, fact_key
-from app.services.auto_fix.text import action_taken
+from app.services.auto_fix.text import action_taken, sent_keywords_action
 from app.services.rules_engine.template import template_spellings
-from app.services.rules_engine.text import canonical_match, iter_slots, measure
+from app.services.rules_engine.text import (
+    KEYWORD_FIELDS,
+    canonical_match,
+    iter_slots,
+    limits_sent_keywords,
+    measure,
+    sent_keyword_bytes,
+    submitted_keywords,
+)
 
 Unit = Literal["chars", "bytes", "words"]
 SlotValue = str | list[str]
 
 TEXT_SLOTS: Final = frozenset({"content.title", "content.description"})
-KEYWORD_SLOTS: Final = frozenset({"keywords.search_terms", "keywords.hidden_terms"})
+KEYWORD_SLOTS: Final = frozenset(KEYWORD_FIELDS)
 _BULLET_PREFIX: Final = "content.bullets["
 TRAILING_PUNCTUATION: Final = " ,;:-\u2013\u2014/&"
 # QA 2026-11-09: a cut never ends on a connector ("... Kurta Set for")
@@ -66,6 +76,12 @@ class FixContext:
     template: CategoryTemplate | None
     critical_keys: frozenset[str]  # required, no default (CP-D9: the override never fails open)
     overlay_keys: frozenset[str] = field(default_factory=frozenset)
+    # paths no fix may change: the seller's locked edits, or all a scoped rewrite was not asked for
+    # (a root such as `content` holds everything under it)
+    locked: frozenset[str] = field(default_factory=frozenset)
+
+    def holds(self, path: str) -> bool:
+        return any(path == p or path.startswith((f"{p}[", f"{p}.")) for p in self.locked)
 
 
 # ---- slot access ----
@@ -147,6 +163,13 @@ def _rule(ctx: FixContext, rule_id: UUID | None) -> Rule | None:
         if rule.id == rule_id:
             return rule
     return None
+
+
+def fits_sent_keywords(item: ErrorItem, ctx: FixContext) -> bool:
+    """Whether `item` is the byte limit of the one value both keyword lists are sent as: its fix
+    may change either list, so a lock on the item's own field does not rule it out."""
+    rule = _rule(ctx, item.rule_id)
+    return rule is not None and limits_sent_keywords(rule)
 
 
 def _slot_limit(listing: CanonicalListing, path: str, own: Rule, ruleset: RuleSet) -> int:
@@ -233,8 +256,9 @@ def fix_reformat(
     listing: CanonicalListing, item: ErrorItem, ctx: FixContext
 ) -> tuple[CanonicalListing, FixRecord] | None:
     """A text slot: clean up, then cut at the last word boundary that fits. A keyword list:
-    clean up, drop repeats, then drop whole terms from the end. Within the D5 share only; the
-    limit and unit come from the item's rule, never from its message."""
+    clean up, drop repeats, then drop whole terms from the end. The byte limit of the backend
+    keywords is met by both lists together (`_fit_sent_keywords`), with no share. All else within the
+    D5 share only; the limit and unit come from the item's rule, never from its message."""
     path = item.field
     value = read_slot(listing, path)
     rule = _rule(ctx, item.rule_id)
@@ -242,6 +266,8 @@ def fix_reformat(
         return None
     unit: Unit = rule.rule_def.unit
     limit = _slot_limit(listing, path, rule, ctx.ruleset)
+    if limits_sent_keywords(rule):
+        return _fit_sent_keywords(listing, item, ctx, limit)
     before = measure(value, unit)
     if before <= limit:
         return None
@@ -315,6 +341,53 @@ def _reformat_terms(
         before_size=before, after_size=after, unit=unit, text=text,
     )  # fmt: skip
     return write_slot(listing, item.field, terms), record
+
+
+def _fit_sent_keywords(
+    listing: CanonicalListing, item: ErrorItem, ctx: FixContext, limit: int
+) -> tuple[CanonicalListing, FixRecord] | None:
+    """Both keyword lists are sent as one value (`submitted_keywords`): clean each list, then drop
+    whole terms from the end of the hidden terms, then of the search terms, until it fits. A
+    locked list stays as it is. No D5 share here: a cut title loses its meaning, but a term past the
+    limit is never read, and a longer value is refused as a whole, so fewer whole terms always
+    serve the seller better than a blocked draft or a paid rewrite."""
+    fixed, trimmed, duplicates = listing, False, 0
+    open_paths = [p for p in reversed(KEYWORD_FIELDS) if not ctx.holds(p)]  # hidden terms first
+    for path in open_paths:
+        cleaned = [t for t in map(clean_text, cast("list[str]", read_slot(listing, path))) if t]
+        terms = _dedupe(cleaned)
+        duplicates += len(cleaned) - len(terms)
+        fixed = write_slot(fixed, path, terms)
+    for path in open_paths:
+        terms = cast("list[str]", read_slot(fixed, path))
+        while terms and sent_keyword_bytes(fixed.keywords) > limit:
+            terms = terms[:-1]
+            fixed = write_slot(fixed, path, terms)
+            trimmed = True
+    after = sent_keyword_bytes(fixed.keywords)
+    changed = [p for p in open_paths if read_slot(fixed, p) != read_slot(listing, p)]
+    if not changed or not 0 < after <= limit:
+        return None
+    before = sent_keyword_bytes(listing.keywords)
+    text = sent_keywords_action(
+        changed,
+        before_size=before,
+        after_size=after,
+        limit=limit,
+        duplicates=duplicates,
+        trimmed=trimmed,
+    )
+    record = _record(
+        item,
+        FixAction.REFORMAT,
+        submitted_keywords(listing.keywords),
+        submitted_keywords(fixed.keywords),
+        before_size=before,
+        after_size=after,
+        unit="bytes",
+        text=text,
+    )
+    return fixed, record
 
 
 def fix_to_limit(

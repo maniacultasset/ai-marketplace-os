@@ -13,7 +13,7 @@ Not evaluated: ``image_requirement`` (S17a/S17b, ImageReport) and ``fact_source`
 from __future__ import annotations
 
 from collections.abc import Callable, Mapping, Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import Final, cast
 
 from mkos_schemas.codes import ErrorCode
@@ -36,7 +36,14 @@ from mkos_schemas.rules import (
     RuleSet,
 )
 
-from .report import Draft, RuleSetMismatchError, build_report, submitted_text
+from .report import (
+    KEYWORDS_MESSAGE,
+    KEYWORDS_SUGGESTION,
+    Draft,
+    RuleSetMismatchError,
+    build_report,
+    submitted_text,
+)
 from .template import held_by_variants, template_allowed, template_checks, template_shown
 from .text import (
     SlotValue,
@@ -48,10 +55,13 @@ from .text import (
     fold,
     is_present,
     iter_slots,
+    limits_sent_keywords,
     lookup,
     measure,
     merge_digit_groups,
     scalar_equal,
+    sent_keyword_bytes,
+    submitted_keywords,
     submitted_keywords_slot,
 )
 
@@ -91,7 +101,22 @@ def _draft(
 # ---- length (T5) ------------------------------------------------------------------------------
 
 
+def _sent_keywords(rule: Rule, ctx: Ctx) -> list[Draft]:
+    """The byte limit of the backend keywords on the value that is sent, both lists together.
+    The item stays on the rule's field, whichever list is the long one."""
+    keywords, limit = ctx.listing.keywords, cast("MaxLength", rule.rule_def).limit
+    size = sent_keyword_bytes(keywords)
+    if size <= limit:
+        return []
+    found = _draft(rule, rule.field, submitted_keywords(keywords))
+    message = KEYWORDS_MESSAGE.format(size=size, limit=limit)
+    suggestion = KEYWORDS_SUGGESTION.format(limit=limit, over=size - limit)
+    return [replace(found, texts=(message, suggestion))]
+
+
 def _length(rule: Rule, ctx: Ctx) -> list[Draft]:
+    if limits_sent_keywords(rule):
+        return _sent_keywords(rule, ctx)
     rule_def = cast("MaxLength | MinLength", rule.rule_def)
     out: list[Draft] = []
     for path, value in iter_slots(ctx.listing, rule.field, kind="length"):

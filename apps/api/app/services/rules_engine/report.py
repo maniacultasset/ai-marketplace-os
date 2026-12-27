@@ -14,6 +14,9 @@ literal text, so a rule can never make the engine allocate or evaluate anything.
 to 200 characters and the rendered text to 1000 (the ``ErrorItem.message`` cap); a blank result
 falls back to the unrendered template.
 
+A byte limit on the backend keywords uses fixed texts too (``KEYWORDS_MESSAGE``): the stored rule
+text names one list and no size, while the check reads both lists as the one value sent.
+
 Template checks (``rule_id`` None) use fixed English messages:
 
 - ``MISSING_ATTRIBUTE``: "Required attribute {attribute} is missing"; at warning severity (a
@@ -47,6 +50,14 @@ RECOMMENDED_MESSAGE: Final = "Recommended attribute {attribute} is missing"
 RECOMMENDED_SUGGESTION: Final = (
     "Add it on the product if you know it; shoppers use it to search and filter. Never guess it."
 )
+KEYWORDS_MESSAGE: Final = (
+    "The search terms and the backend keywords are sent as one value of {size} bytes; the "
+    "limit is {limit}."
+)
+KEYWORDS_SUGGESTION: Final = (
+    "Remove whole terms from either list until both together fit in {limit} bytes: at least "
+    "{over} fewer. An English letter is 1 byte, a Hindi letter is 3."
+)
 _RETRYABLE: Final = frozenset({RetryClass.AUTO_RETRY, RetryClass.AI_CORRECT})
 
 
@@ -56,7 +67,8 @@ class RuleSetMismatchError(ValueError):
 
 @dataclass(frozen=True)
 class Draft:
-    """One finding before it becomes an ``ErrorItem``; ``rule`` is None for template checks."""
+    """One finding before it becomes an ``ErrorItem``; ``rule`` is None for template checks.
+    ``texts``: the message and suggestion to show in place of the rule's own."""
 
     field: str
     code: ErrorCode
@@ -64,6 +76,7 @@ class Draft:
     placeholders: Mapping[str, str]
     rule: Rule | None
     severity: Severity = Severity.ERROR
+    texts: tuple[str, str] | None = None
 
 
 def render_text(template: str, values: Mapping[str, str]) -> str:
@@ -129,6 +142,8 @@ def _render(draft: Draft) -> _Rendered:
         if rule_def.suggestion is None
         else render_text(rule_def.suggestion, draft.placeholders)
     )
+    if draft.texts is not None:
+        message, suggestion = draft.texts
     return _Rendered(
         message,
         suggestion,
