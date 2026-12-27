@@ -2391,6 +2391,10 @@ def _assert_read_only_job(out: str, cli: str) -> None:
             ("ops", "cost-report", "--from", "2026-12-01", "--to=2026-12-23"),
             "ops|cost-report|--from=2026-12-01|--to=2026-12-23",
         ),
+        # N10: what staff look for on a bad day
+        (("ops", "failed-jobs"), "ops|failed-jobs"),
+        (("ops", "failed-jobs", "--days", "1"), "ops|failed-jobs|--days=1"),
+        (("ops", "unknown-codes"), "ops|unknown-codes"),
     ],
 )
 def test_read_only_reports_mount_the_app_url_only(
@@ -2423,6 +2427,11 @@ def test_read_only_reports_mount_the_app_url_only(
         (("ops", "cost-report", "--from", "2026-12-01"), "needs --from and --to"),
         (("ops", "cost-report", "--from", "1 Dec", "--to", "2026-12-23"), "--from must be a"),
         (("ops", "cost-report", "--days", "7"), "unknown flag --days"),
+        (("ops", "failed-jobs", "--days", "0"), "--days must be 1..365"),
+        (("ops", "failed-jobs", "--tenant", "x"), "unknown flag --tenant"),
+        (("ops", "unknown-codes", "--days", "7"), "unknown flag --days"),
+        # a report only: the tool never starts a job again
+        (("ops", "requeue"), "usage: ops v2-reads"),
     ],
 )
 def test_read_only_reports_refuse_bad_flags(
@@ -2431,6 +2440,21 @@ def test_read_only_reports_refuse_bad_flags(
     result = _run_fail(toolkit, tmp_path, "prod", *args, "--dry-run", "--sha", SHA)
     assert problem in result.stderr
     assert "aimos-ptd-read" not in result.stdout
+
+
+def test_the_incident_guide_never_sends_staff_to_requeue_a_send(repo_root: Path) -> None:
+    """N10: the requeue command refuses every send (`on_publish_requeue`), so the guide names the
+    seller's button, and the two reports by the command that runs them."""
+    text = (repo_root / "docs/runbooks/INCIDENTS.md").read_text(encoding="utf-8")
+    part = text.split("### Failed jobs and sends (`job_dead_lettered`)")[1].split("\n### ")[0]
+    words = " ".join(part.split())
+    assert "presses **Send again**" in words
+    assert "never requeue a send" in words and "wait, then requeue. Code bug" not in words
+    assert "deploy.sh prod ops failed-jobs" in words
+    assert "deploy.sh prod ops unknown-codes" in words
+    assert "deploy.sh` has no subcommand for them yet" not in text
+    deploy = (repo_root / "docs/runbooks/DEPLOY-GCP.md").read_text(encoding="utf-8")
+    assert "`ops failed-jobs [--days N]`" in deploy and "`ops unknown-codes`" in deploy
 
 
 # ---- ADR-0033: the PTD fetch through an allow-listed tenant's connection ----
