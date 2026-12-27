@@ -296,13 +296,14 @@ def test_watch_queries_name_only_real_log_events(repo_root: Path) -> None:
     for prefix in prefixes:
         assert prefix == "auth" or prefix == "alert", prefix
     assert 'log.warning(f"alert.{kind}"' in alerts
-    # job.finished carries no kind, so the doc never filters on one there
+    # N09: every job.finished line carries `last_line` (kind, listing, reason), as the doc says
     wrapper = _read(repo_root, f"{APP}/workers/wrapper.py")
     calls = re.findall(r'log\.info\("job\.finished",.*$', wrapper, re.M)
-    assert calls
+    assert len(calls) == 2
     for call in calls:
-        assert "kind" not in call, call
-    assert 'job.finished" AND jsonPayload.kind' not in text
+        assert "**facts" in call, call
+    assert "`job.finished` carries the job id, the status, the kind, the listing" in text
+    assert "`job.finished` carries the job id and status but not the kind" not in text
 
 
 def test_watch_queries_use_the_deployed_names_and_no_tenant_id(repo_root: Path) -> None:

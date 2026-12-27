@@ -187,6 +187,7 @@ import json
 import re
 import secrets
 import time
+import uuid
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field, replace
 from pathlib import Path
@@ -284,6 +285,7 @@ class FakeState:
     spapi_reject: dict[str, tuple[str, str]] = field(default_factory=dict)
     spapi_invalid: set[str] = field(default_factory=set)
     spapi_429: int = 0
+    spapi_request_ids: list[str] = field(default_factory=list)  # one per listings item call
     spapi_after_write: dict[str, int] = field(default_factory=dict)
     spapi_auth_mode: str | None = None
     spapi_auth_times: int = 0
@@ -562,7 +564,11 @@ def build_fake(config: FakeConfig | None = None) -> Starlette:
     async def spapi_quota(request: Request) -> Response:
         if request.method == "GET" and (refused := _limited("get")) is not None:
             return refused
-        return await _spapi(state, request)
+        reply = await _spapi(state, request)
+        # Amazon answers every call with its own request number, the one its support asks for
+        state.spapi_request_ids.append(str(uuid.uuid4()))
+        reply.headers["x-amzn-RequestId"] = state.spapi_request_ids[-1]
+        return reply
 
     async def listings_search(request: Request) -> Response:
         return _limited("listings_search") or _listings_search(state, request)

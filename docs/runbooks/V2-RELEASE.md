@@ -744,8 +744,9 @@ Alerts raised:  <WORKER> AND jsonPayload.message=~"^alert\\."
 Job kinds run:  <WORKER> AND jsonPayload.message="job.claimed"
 ```
 
-`job.finished` carries the job id and status but not the kind, so a filter on kind there finds
-nothing. Count outcomes per kind in the database instead:
+`job.finished` carries the job id, the status, the kind, the listing (`listing_id`) and the reason
+(`reason`, an error code; null for a success). Lines written before N09 have no kind, so a filter
+on kind misses them. To count outcomes per kind, use the database:
 
 ```sql
 SELECT kind, status, count(*) FROM job_runs
