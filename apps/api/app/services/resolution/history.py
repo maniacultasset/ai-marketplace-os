@@ -11,7 +11,7 @@ with its before and after values, its reason and its outcome.
   resend; `you` for the seller's lane; else `staff`.
 - `split_message(message)` (pure): the stored message is the map row's plain text, then
   " Marketplace message: ", then the scrubbed raw text (`ErrorMapper.to_item`); an unmapped
-  issue keeps only the raw text, so its cause says Kuinn's team is checking it.
+  issue keeps only the raw text, so its cause says Kuinn does not know it yet.
 - `fixes(...)` (pure): one per adapter repair (before = the refused value the issue holds, after
   = the repair's marketplace value, rendered) and one per issue Kuinn's content fix or AI rewrite
   closed (after = the value at the issue's path in the fix version that closed it: the newest
@@ -73,9 +73,7 @@ LANE_HANDLERS: Final[Mapping[str, str]] = {
     "marketplace": "marketplace",
     "staff": "staff",
 }
-UNMAPPED_CAUSE: Final = (
-    "Kuinn does not know this marketplace message yet. Kuinn's team is checking it."
-)
+UNMAPPED_CAUSE: Final = "Kuinn does not know this marketplace message yet."
 # Why each adapter repair rule changed a value (`adapters/amazon/repairs.py`), in plain words
 REPAIR_REASONS: Final[Mapping[str, str]] = {
     "enum_fold": "The marketplace accepts only values from its own list, so Kuinn sent the "
