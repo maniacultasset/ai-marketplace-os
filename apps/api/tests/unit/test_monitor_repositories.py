@@ -506,3 +506,36 @@ async def test_lock_watched_without_slot_asks_the_same_rule_again() -> None:
     assert "FOR UPDATE SKIP LOCKED" in sql and f"tenant_id = '{TENANT}'" in sql
     assert "listings.next_sync_at IS NULL" in sql and "job_runs.kind" in sql
     assert "listings.live_confirmed_at IS NOT NULL" in sql
+
+
+# ---- V2 week 2, T42: the saved actions, only for a caller that asks ----
+
+
+async def test_the_saved_actions_are_loaded_only_when_asked() -> None:
+    issues, before = [{"code": "1"}], [{"code": "0"}]
+    new = (*_side_cols(uuid.uuid4(), T0), issues)
+    old = (*_side_cols(uuid.uuid4(), T0 - timedelta(days=1)), before)
+
+    def read(value: Any) -> dict[str, str]:
+        return {"seen": value[0]["code"]}
+
+    session = _Session(
+        [(ACCOUNT, "S", None, *new, *old, "status_sync")],
+        [("S", *new)],
+        [("S", None, *new)],
+        [(ACCOUNT, "S", None, *new, *old)],
+        [("S", *new[:-1])],
+    )
+    repo = _repo(ListingSnapshotRepository, session)
+    ask: dict[str, Any] = {"price_of": _price, "enforced_of": read}
+    (row,) = await repo.changed_since(ACCOUNT, T0, T0, **ask)
+    assert row.new.enforced == {"seen": "1"} and row.origin == "status_sync"
+    assert row.previous is not None and row.previous.enforced == {"seen": "0"}
+    assert (await repo.latest_sides(ACCOUNT, ["S"], **ask))["S"].enforced == {"seen": "1"}
+    (first,) = await repo.latest_suppressed(ACCOUNT, **ask)
+    assert first.new.enforced == {"seen": "1"}
+    (pair,), _more = await repo.pairs_for_listing(uuid.uuid4(), before=None, limit=5, **ask)
+    assert pair.previous is not None and pair.previous.enforced == {"seen": "0"}
+    assert (await repo.latest_sides(ACCOUNT, ["S"], price_of=_price))["S"].enforced is None
+    asked = ["listing_snapshots.issues" in _sql(s) for s in session.statements]
+    assert asked == [True, True, True, True, False]

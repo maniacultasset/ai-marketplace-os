@@ -49,6 +49,7 @@ class _Latest:
     normalised_errors: tuple[dict[str, Any], ...] | None = ()
     price: str | None = None
     stock: int | None = None
+    enforced: dict[str, str] | None = None
 
 
 @dataclass(frozen=True)
@@ -646,3 +647,133 @@ def test_found_again_closes_the_alert_or_says_the_new_reason() -> None:
     assert _closes([row], {SKU: _Latest()}) == [(row.id, "marketplace_cleared")]
     ((_id, text),) = plan_texts([row], latest_by_sku={SKU: _off_sale(0)})
     assert "out of stock" in text
+
+
+# ---- V2 week 2, T42: what Amazon stopped, in its own words ----
+
+WHY = "Reason text"
+NOT_BUYABLE_KEY = f"monitor|listing|LISTING_NOT_BUYABLE|sku:{SKU}"
+
+
+def _acted(*actions: str, reason: str = WHY, **kw: Any) -> _Latest:
+    """A SKU with these actions on it, as the normaliser stores it: both listing-level actions
+    set `suppressed`, and a stopped or removed one is not buyable."""
+    hidden, stopped = "search_hidden" in actions, {"buying_stopped", "catalog_removed"} & {*actions}
+    base: dict[str, Any] = {
+        "suppressed": hidden or "buying_stopped" in actions,
+        "statuses": () if stopped else ("BUYABLE",) if hidden else ("BUYABLE", "DISCOVERABLE"),
+        "enforced": dict.fromkeys(actions, reason),
+    }
+    return _Latest(**{**base, **kw})
+
+
+def _act(action: str, at: datetime = W + timedelta(hours=1)) -> MonitorEvent:
+    return _event(K.SUPPRESSED if action == "search_hidden" else K.ENFORCED, at, action=action)
+
+
+@pytest.mark.parametrize(
+    ("action", "code", "field_path", "says"),
+    [
+        ("search_hidden", "LISTING_SUPPRESSED", "listing", "is hiding this listing from search"),
+        ("buying_stopped", "LISTING_NOT_BUYABLE", "listing", "stopped buyers from buying"),
+        ("catalog_removed", "LISTING_NOT_BUYABLE", "listing", "removed this product from its"),
+        ("value_rejected", "VALUE_NOT_ALLOWED", "attributes", "did not accept one of"),
+    ],
+)
+def test_each_enforcement_has_its_own_words(
+    action: str, code: str, field_path: str, says: str
+) -> None:
+    (row,) = _plan([_act(action)], latest={SKU: _acted(action)})
+    assert (row.error_code, row.field_path) == (code, field_path)
+    assert says in row.message and row.message.endswith(f"Amazon says: {WHY}")
+    assert "in your Amazon seller account" in row.message  # the next step
+    assert ("search" in row.message) is (action == "search_hidden")
+    assert row.retry_class == "ai_correct" and row.auto_fixable is False  # advisory, inert
+    assert row.severity == ("error" if action == "search_hidden" else "warning")
+
+
+def test_a_stopped_listing_opens_one_alert_and_never_says_hidden() -> None:
+    """The probe of the notes: today two alerts open, and one says "hiding from search"."""
+    events = [_event(K.BUYABLE_LOST), _act("buying_stopped")]
+    (row,) = _plan(events, latest={SKU: _acted("buying_stopped", stock=0)})
+    assert row.dedupe_key == NOT_BUYABLE_KEY
+    # Amazon's action wins over the stock
+    assert "stopped buyers" in row.message and "stock" not in row.message
+
+
+def test_a_reason_is_cleaned_and_cut_and_may_be_missing() -> None:
+    def text(reason: str) -> str:
+        (row,) = _plan(
+            [_act("buying_stopped")], latest={SKU: _acted("buying_stopped", reason=reason)}
+        )
+        return str(row.message)
+
+    assert "Amazon says" not in text("  ")
+    assert text("Fix it\n (PATCH /api/v1/products/x) now").endswith("Amazon says: Fix it now")
+    long = text("word " * 400)
+    assert len(long) <= MESSAGE_MAX and long.endswith("word...")
+
+
+@pytest.mark.parametrize(
+    ("latest", "closes"),
+    [
+        (_Latest(enforced={}), True),
+        (_acted("buying_stopped"), False),
+        (_acted("buying_stopped", statuses=("BUYABLE", "DISCOVERABLE")), False),
+        (_acted("catalog_removed", statuses=("BUYABLE", "DISCOVERABLE")), False),
+        (_acted("value_rejected"), True),  # it can be bought: the value has its own alert
+        (_off_sale(3, enforced={}), False),
+    ],
+)
+def test_a_not_buyable_alert_closes_only_with_no_stop(latest: _Latest, closes: bool) -> None:
+    row = _row(ErrorCode.LISTING_NOT_BUYABLE)
+    assert bool(_closes([row], {SKU: latest})) is closes
+    # the same rule keeps an event the newest row already answers from opening
+    planned = _plan([_event(K.BUYABLE_LOST)], latest={SKU: latest})
+    assert bool(planned) is not closes
+
+
+def test_a_rejected_value_alert_closes_when_the_action_is_gone() -> None:
+    row = _row(ErrorCode.VALUE_NOT_ALLOWED, "attributes")
+    assert _closes([row], {SKU: _acted("value_rejected")}) == []
+    assert _closes([row], {SKU: _Latest(enforced=None)}) == []  # not known: not gone
+    assert _closes([row], {SKU: _Latest(enforced={})}) == [(row.id, "marketplace_cleared")]
+    assert _plan([_act("value_rejected")], latest={SKU: _Latest(enforced={})}) == []
+
+
+def test_an_old_hidden_alert_of_a_stopped_listing_is_put_right() -> None:
+    """Opened before the release: it says "hiding from search", but Amazon stopped the buying."""
+    old = replace(_row(ErrorCode.LISTING_SUPPRESSED), message="Amazon is hiding this listing")
+    buy = replace(_row(ErrorCode.LISTING_NOT_BUYABLE), message=NEUTRAL)
+    stopped = {SKU: _acted("buying_stopped")}
+    # with the other alert open, this one is no second problem
+    assert _closes([old, buy], stopped) == [(old.id, "marketplace_cleared")]
+    ((issue_id, text),) = plan_texts([old, buy], latest_by_sku=stopped)
+    assert issue_id == buy.id and "stopped buyers" in text
+    # alone it stays, with the right words, and closes when the stop is over
+    assert _closes([old], stopped) == []
+    ((issue_id, text),) = plan_texts([old], latest_by_sku=stopped)
+    assert issue_id == old.id and "stopped buyers" in text and "search" not in text
+    assert _closes([old], {SKU: _Latest(enforced={})}) == [(old.id, "marketplace_cleared")]
+    # the newest stored row may be the one the alert came from: the words still change
+    same = {SKU: replace(stopped[SKU], created_at=B - timedelta(hours=1))}
+    assert _closes([old], same) == []
+    assert [i for i, _ in plan_texts([old], latest_by_sku=same)] == [old.id]
+
+
+def test_a_hidden_alert_stays_while_the_listing_is_hidden() -> None:
+    old = replace(_row(ErrorCode.LISTING_SUPPRESSED), message="Amazon is hiding this listing")
+    buy = _row(ErrorCode.LISTING_NOT_BUYABLE)
+    both = {SKU: _acted("search_hidden", "buying_stopped")}
+    assert _closes([old, buy], both) == []
+    texts = dict(plan_texts([old, buy], latest_by_sku=both))
+    assert "from search" in texts[old.id] and "stopped buyers" in texts[buy.id]
+    # buyable, but not shown, with no action named: hidden too
+    quiet = {SKU: _Latest(suppressed=True, statuses=("BUYABLE",), enforced={})}
+    assert _closes([old], quiet) == []
+
+
+def test_an_older_stop_never_writes_over_the_gone_text() -> None:
+    row = replace(_row(ErrorCode.LISTING_NOT_BUYABLE), message=GONE)
+    older = {SKU: _acted("buying_stopped", created_at=B - timedelta(hours=1))}
+    assert plan_texts([row], latest_by_sku=older) == []

@@ -29,7 +29,7 @@ from typing import TYPE_CHECKING, Any, Final
 
 from mkos_schemas.health import INSUFFICIENT_DATA
 
-from app.adapters.registry import snapshot_price
+from app.adapters.registry import snapshot_enforced, snapshot_price
 from app.core.errors import NotFoundError
 from app.repositories.listing_issues import ACKABLE_SOURCES, PREVIEW_KEY_LIKE
 from app.repositories.uow import tenant_uow
@@ -163,7 +163,11 @@ async def timeline(
         marketplace = str(listing.marketplace)
         price_of = partial(snapshot_price, marketplace)
         rows, more = await uow.listing_snapshots.pairs_for_listing(
-            listing_id, before=before, limit=limit, price_of=price_of
+            listing_id,
+            before=before,
+            limit=limit,
+            price_of=price_of,
+            enforced_of=partial(snapshot_enforced, marketplace),
         )
         windows = {
             r.snapshot_id: (listing_id, *w) for r in rows if (w := publish_window(r)) is not None

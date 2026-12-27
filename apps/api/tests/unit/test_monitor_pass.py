@@ -388,3 +388,40 @@ async def test_a_watched_read_opens_the_alert_and_starts_no_paid_scan(
     assert world.scans == [] and outcome.result["rescans_enqueued"] == 0
     assert outcome.result["pending_rescans"] == []
     assert "health_scan_spend" not in world.calls  # nothing asked, nothing reserved
+
+
+# ---- V2 week 2, T42: what Amazon stopped ----
+
+STOPPED: dict[str, Any] = {
+    "suppressed": True,
+    "statuses": (),
+    "enforced": {"buying_stopped": "Reason text"},
+}
+
+
+async def test_a_stopped_listing_gives_one_alert_and_no_scan(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    now = _side(NOW - timedelta(hours=1), **STOPPED)
+    world = _World([_row(replace(PREV, enforced={}), now)], now)
+    _install(monkeypatch, world)
+    outcome = await monitor_jobs.run_monitor_pass(_ctx())
+    assert outcome.result is not None
+    (row,) = world.upserts
+    assert row.error_code == "LISTING_NOT_BUYABLE" and row.message.endswith("Reason text")
+    assert outcome.result["events"] == {"buyable_lost": 1, "enforced": 1}
+    assert world.scans == []
+    # every read of the pass loads the saved actions, through the registry
+    issues = [{"enforcement_actions": ["LISTING_SUPPRESSED"], "message": "Why"}]
+    for name in ("changed_since", "latest_sides"):
+        assert world.kwargs[name]["enforced_of"](issues) == {"buying_stopped": "Why"}
+
+
+async def test_old_rows_give_no_false_alert_after_release(monkeypatch: pytest.MonkeyPatch) -> None:
+    acts = {"catalog_removed": "Why", "value_rejected": "Why"}
+    now = _side(NOW - timedelta(hours=1), enforced=acts)
+    world = _World([_row(replace(PREV, enforced=acts), now)], now)
+    _install(monkeypatch, world)
+    outcome = await monitor_jobs.run_monitor_pass(_ctx())
+    assert outcome.result is not None and outcome.result["events"] == {}
+    assert world.upserts == []

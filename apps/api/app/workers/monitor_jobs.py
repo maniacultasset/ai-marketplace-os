@@ -50,7 +50,7 @@ from typing import Any, Final
 
 from mkos_schemas.codes import ErrorCode
 
-from app.adapters.registry import snapshot_price, snapshot_stock
+from app.adapters.registry import snapshot_enforced, snapshot_price, snapshot_stock
 from app.core.config import get_settings
 from app.core.logging import get_logger
 from app.repositories.jobs import MONITOR_ENTITY, MONITOR_PENDING, MONITOR_WATERMARK
@@ -72,12 +72,12 @@ from app.services.monitoring.events import (
 )
 from app.services.monitoring.gate import monitoring_gate
 from app.services.monitoring.inbox import (
-    MONITOR_CODE,
     MONITOR_SOURCE,
     ListingRef,
     apply_closes,
     apply_monitor_items,
     apply_texts,
+    event_code,
     event_field,
     monitor_key,
     plan_closes,
@@ -153,13 +153,19 @@ async def monitor_account(
     from app.workers.budget import HEALTH_SCAN_RESERVATION_USD
 
     price_of = partial(snapshot_price, marketplace)
+    enforced_of = partial(snapshot_enforced, marketplace)
     until = await uow.job_runs.db_now()
     watermark = await uow.job_runs.latest_monitor_watermark(account_id)
     after, until = _window(watermark, until)
     snaps = uow.listing_snapshots
-    rows = await snaps.changed_since(account_id, after, until, price_of=price_of)
+    rows = await snaps.changed_since(
+        account_id, after, until, price_of=price_of, enforced_of=enforced_of
+    )
     if watermark is None:
-        rows = _with_first_rows(rows, await snaps.latest_suppressed(account_id, price_of=price_of))
+        rows = _with_first_rows(
+            rows,
+            await snaps.latest_suppressed(account_id, price_of=price_of, enforced_of=enforced_of),
+        )
 
     kuinn = await uow.listing_items.published_skus(account_id)  # SKU -> listing
     kuinn_listings = frozenset(kuinn.values())
@@ -185,7 +191,11 @@ async def monitor_account(
 
     # 4. Inbox (Kuinn listings only); a drift back at the baseline is our content returning
     latest = await snaps.latest_sides(
-        account_id, list(kuinn), price_of=price_of, stock_of=partial(snapshot_stock, marketplace)
+        account_id,
+        list(kuinn),
+        price_of=price_of,
+        stock_of=partial(snapshot_stock, marketplace),
+        enforced_of=enforced_of,
     )
     last_publish = await uow.job_runs.last_publish_at(sorted(kuinn_listings))
     open_rows = await uow.listing_issues.open_for_source(sorted(kuinn_listings), MONITOR_SOURCE)
@@ -209,9 +219,9 @@ async def monitor_account(
             by_listing.setdefault(event.listing_id, []).append(event)
     for listing_id, mine in sorted(by_listing.items(), key=lambda kv: str(kv[0])):
         keys = [
-            monitor_key(event_field(e), MONITOR_CODE[e.kind], e.seller_sku)
+            monitor_key(event_field(e), code, e.seller_sku)
             for e in mine
-            if e.kind in MONITOR_CODE
+            if (code := event_code(e)) is not None
         ]
         planned = plan_monitor_items(
             mine,

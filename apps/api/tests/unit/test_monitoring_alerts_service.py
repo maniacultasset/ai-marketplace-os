@@ -3,11 +3,15 @@
 from __future__ import annotations
 
 import uuid
+from contextlib import asynccontextmanager
 from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 from typing import Any
 
+import pytest
 from app.api.v1.schemas.monitoring import MonitoringAlertOut
+from app.repositories.listing_health import SnapshotEventRow, SnapshotSide
+from app.services import monitoring_alerts
 from app.services.monitoring_alerts import _is_alert, alert_out
 
 T = datetime(2026, 12, 23, 21, 0, tzinfo=UTC)
@@ -68,3 +72,52 @@ def test_the_preview_suffix_matches_the_dry_run_key() -> None:
     from app.services.monitoring_alerts import PREVIEW_SUFFIX as ALERTS_SUFFIX
 
     assert ALERTS_SUFFIX == PREVIEW_SUFFIX
+
+
+async def test_the_timeline_tells_a_stop_from_a_hidden_listing(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """V2 week 2 T42: the timeline reads the stored issues, as the pass does."""
+    asked: dict[str, Any] = {}
+
+    def side(at: datetime, **kw: Any) -> SnapshotSide:
+        base: dict[str, Any] = {"field_digests": {}, "normalised_errors": (), "price": None}
+        return SnapshotSide(uuid.uuid4(), at, at, b"c", **{**base, **kw})
+
+    class _Repo:
+        async def get(self, listing_id: uuid.UUID) -> Any:
+            return SimpleNamespace(marketplace="amazon")
+
+        async def pairs_for_listing(self, listing_id: uuid.UUID, **kw: Any) -> Any:
+            asked.update(kw)
+            read = kw["enforced_of"]
+            live = side(T, statuses=("BUYABLE",), suppressed=False, enforced=read([]))
+            now = side(
+                T + timedelta(days=1),
+                statuses=(),
+                suppressed=True,
+                enforced=read([{"enforcement_actions": ["LISTING_SUPPRESSED"]}]),
+            )
+            return [SnapshotEventRow(uuid.uuid4(), "S", listing_id, now, live)], False
+
+        def __getattr__(self, name: str) -> Any:
+            async def nothing(*args: Any, **kw: Any) -> Any:
+                return {} if name in ("last_publish_at", "drift_baselines") else []
+
+            return nothing
+
+    repo = _Repo()
+
+    @asynccontextmanager
+    async def uow(*args: Any, **kw: Any) -> Any:
+        yield SimpleNamespace(
+            listings=repo, listing_snapshots=repo, job_runs=repo, health_scans=repo
+        )
+
+    monkeypatch.setattr(monitoring_alerts, "tenant_uow", uow)
+    principal: Any = SimpleNamespace(tenant_id=uuid.uuid4(), user_id=uuid.uuid4())
+    events, _next = await monitoring_alerts.timeline(principal, uuid.uuid4(), before=None, limit=5)
+    assert sorted(e["kind"] for e in events) == ["buyable_lost", "enforced"]
+    assert [e["detail"] for e in events if e["kind"] == "enforced"] == [
+        {"action": "buying_stopped"}
+    ]

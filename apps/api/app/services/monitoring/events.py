@@ -5,9 +5,10 @@ before it (`SnapshotEventRow`) into ranked events through `compare_snapshots`:
 
 | change | event | severity |
 |---|---|---|
-| `suppressed` false -> true; a first row that is suppressed | `suppressed` | critical |
-| `suppressed` true -> false | `unsuppressed` | low |
+| not hidden -> hidden from search (`hidden`); a first row that is hidden | `suppressed` | critical |
+| hidden -> not hidden | `unsuppressed` | low |
 | `statuses` lose `BUYABLE` | `buyable_lost` | high |
+| the marketplace newly stops buying, removes the product or rejects a value (T42; a first row too) | `enforced` | high |
 | any other `statuses` change (regaining `BUYABLE` too) | `status_change` | medium |
 | a new `(raw_code, field_hint)` error in `normalised_errors` (both lists known) | `marketplace_error` | high |
 | a drift path (`SnapshotCompare.drift_paths`: a `CONTENT_PATHS` key changed, or a non-attribute one added or removed) | `content_drift` | high |
@@ -23,25 +24,32 @@ error event (a quiet day, never an alert storm). `classify` never raises on any 
 row can give several events, in `MonitorEventKind` order; the same input gives the same output.
 `detail` carries field paths, codes, statuses and prices only, never attribute or error text.
 
+`enforced` (V2 week 2, T42) is read from the stored issues of both rows, old ones too, so an action
+that both rows carry is no event. The stored `suppressed` column is also true when Amazon only
+stopped the buying; `hidden` tells the two apart.
+
 `publish_window(row)` is B4's own-publish window: `(previous_created_at - MONITOR_PUBLISH_GRACE_S,
 created_at]` (a PATCH can show on Amazon after the next read).
 """
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 from decimal import Decimal
 from enum import StrEnum
 from types import MappingProxyType
-from typing import Any, Final
+from typing import Any, Final, Protocol
 from uuid import UUID
 
-from app.repositories.listing_health import SnapshotEventRow
+from app.repositories.listing_health import SnapshotEventRow, SnapshotSide
 from app.services.monitoring.compare import PathChange, SnapshotCompare, compare_snapshots
 
 __all__ = [
     "BUYABLE",
+    "BUYING_STOPPED",
+    "CATALOG_REMOVED",
     "EVENT_SEVERITY",
     "MONITOR_DROP_CLOSE",
     "MONITOR_FIRST_WINDOW_S",
@@ -55,11 +63,14 @@ __all__ = [
     "MONITOR_STALE_DAYS",
     "MONITOR_WINDOW_OVERLAP_S",
     "RESCORE_KINDS",
+    "SEARCH_HIDDEN",
     "SEVERITY_RANK",
+    "VALUE_REJECTED",
     "MonitorEvent",
     "MonitorEventKind",
     "Severity",
     "classify",
+    "hidden",
     "publish_window",
 ]
 
@@ -87,12 +98,19 @@ MONITOR_PUBLISH_GRACE_S: Final = 172_800
 """B4: our own publish counts back to 48 h before the previous snapshot."""
 
 BUYABLE: Final = "BUYABLE"
+DISCOVERABLE: Final = "DISCOVERABLE"
+# T42: the actions of a marketplace on a listing (`SnapshotSide.enforced`), in neutral words
+SEARCH_HIDDEN: Final = "search_hidden"
+BUYING_STOPPED: Final = "buying_stopped"
+CATALOG_REMOVED: Final = "catalog_removed"
+VALUE_REJECTED: Final = "value_rejected"
 
 
 class MonitorEventKind(StrEnum):
     SUPPRESSED = "suppressed"
     UNSUPPRESSED = "unsuppressed"
     BUYABLE_LOST = "buyable_lost"
+    ENFORCED = "enforced"
     STATUS_CHANGE = "status_change"
     MARKETPLACE_ERROR = "marketplace_error"
     CONTENT_DRIFT = "content_drift"
@@ -114,6 +132,7 @@ EVENT_SEVERITY: Final = MappingProxyType(
     {
         K.SUPPRESSED: S.CRITICAL,
         K.BUYABLE_LOST: S.HIGH,
+        K.ENFORCED: S.HIGH,
         K.MARKETPLACE_ERROR: S.HIGH,
         K.CONTENT_DRIFT: S.HIGH,
         K.SCORE_DROP: S.HIGH,
@@ -162,11 +181,50 @@ def _event(row: SnapshotEventRow, kind: MonitorEventKind, detail: dict[str, Any]
     )
 
 
-def _suppression(row: SnapshotEventRow, pair: SnapshotCompare) -> list[MonitorEvent]:
-    before, after = pair.suppressed
-    if not before and after:
+class EnforcedLike(Protocol):
+    """What `hidden` reads of a snapshot (`SnapshotSide` fits)."""
+
+    @property
+    def statuses(self) -> tuple[str, ...]: ...
+
+    @property
+    def suppressed(self) -> bool: ...
+
+    @property
+    def enforced(self) -> Mapping[str, str] | None: ...
+
+
+def hidden(side: EnforcedLike) -> bool:
+    """Is the listing hidden from search? The stored `suppressed` is true for a listing Amazon only
+    stopped the buying of too (T42): that one is not hidden, unless it can be bought and is not
+    shown. With the actions not loaded, `suppressed` is all we know."""
+    if side.enforced is None:
+        return side.suppressed
+    if SEARCH_HIDDEN in side.enforced:
+        return True
+    if BUYABLE in side.statuses and DISCOVERABLE not in side.statuses:
+        return side.suppressed
+    return side.suppressed and BUYING_STOPPED not in side.enforced
+
+
+def _enforcements(row: SnapshotEventRow) -> list[MonitorEvent]:
+    """T42: one event per action the row before did not carry; `search_hidden` is `suppressed`."""
+    now = row.new.enforced or {}
+    before: Mapping[str, str] | None = {} if row.previous is None else row.previous.enforced
+    if before is None:
+        return []
+    return [
+        _event(row, K.ENFORCED, {"action": action})
+        for action in now
+        if action != SEARCH_HIDDEN and action not in before
+    ]
+
+
+def _suppression(row: SnapshotEventRow, before: SnapshotSide) -> list[MonitorEvent]:
+    was, now = hidden(before), hidden(row.new)
+    if not was and now:
         return [_event(row, K.SUPPRESSED, {"from": False, "to": True})]
-    if before and not after:
+    if was and not now:
         return [_event(row, K.UNSUPPRESSED, {"from": True, "to": False})]
     return []
 
@@ -231,13 +289,13 @@ def classify(
 ) -> list[MonitorEvent]:
     """The events of one row (module docstring), in `MonitorEventKind` order."""
     if row.previous is None:
-        if row.new.suppressed:
-            return [_event(row, K.SUPPRESSED, {"first": True})]
-        return []
+        first = [_event(row, K.SUPPRESSED, {"first": True})] if hidden(row.new) else []
+        return [*first, *_enforcements(row)]
     pair = compare_snapshots(row.previous, row.new)
     events = [
-        *_suppression(row, pair),
+        *_suppression(row, row.previous),
         *_statuses(row, pair),
+        *_enforcements(row),
         *_errors(row, pair),
         *_content(row, pair, published_in_window=published_in_window),
         *_price(row, pair),
@@ -248,6 +306,7 @@ def classify(
             _KIND_ORDER[e.kind],
             str(e.detail.get("raw_code") or ""),
             str(e.detail.get("field_hint") or ""),
+            str(e.detail.get("action") or ""),
         ),
     )
 
