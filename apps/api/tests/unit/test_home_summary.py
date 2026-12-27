@@ -62,6 +62,8 @@ STATES = (
         ("approved", "not_submitted", False, "ready_to_publish"),
         ("approved", "not_submitted", True, "ready_to_publish"),  # approved: not a person's fix
         ("published", "inactive", False, "inactive"),
+        ("published", "inactive", True, "problem"),  # not sold for a field error: fix it
+        ("published", "processing", True, "in_progress"),  # the marketplace has not answered yet
         ("published", "removed", False, "inactive"),
         ("created", "not_submitted", False, "draft"),
     ],

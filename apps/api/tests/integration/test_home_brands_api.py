@@ -5,6 +5,7 @@ must hold exactly what each Home count counts."""
 from __future__ import annotations
 
 import types
+import uuid
 from collections.abc import Iterator
 from datetime import UTC, datetime
 from typing import Any
@@ -202,6 +203,72 @@ async def test_bucket_filters_hold_what_home_counts(
             assert {p["id"] for p in scoped} == on_amazon, name
     # the single buckets cover every listing that is not archived exactly once
     assert len(seen) == home["listings"]["total"]
+
+
+def _not_sold(world: GenWorld, tenant: uuid.UUID, state: str = "inactive") -> uuid.UUID:
+    """A published listing the marketplace reads as `state`, as the status sync leaves it."""
+    conn = world.conn
+    listing = f.listing(conn, tenant)
+    version = f.version(conn, tenant, listing)
+    conn.execute(
+        "UPDATE listings SET status = 'published', marketplace_state = %s, current_version_id = %s,"
+        " published_version_id = %s, first_published_at = now(), last_published_at = now(),"
+        " last_synced_at = now() WHERE id = %s",
+        [state, version, version, listing],
+    )
+    return listing
+
+
+async def test_a_listing_not_sold_for_a_field_error_is_a_problem_everywhere(
+    api: httpx.AsyncClient, gen_world: GenWorld
+) -> None:
+    """Published and `inactive` with an open blocking issue: Home's count, the list the tile
+    opens, the caller's work and its items all name it. Without one (no offer or stock), or with
+    an advisory row only, it stays `inactive`; one that waits on an answer is the question's."""
+    email = "owner@bharat.test"
+    conn, tenant = gen_world.conn, gen_world.tenant("bharat")
+    connected(gen_world, "bharat")
+    before = await _json(api, gen_world, HOME, email)
+    conn.execute("SET session_replication_role = replica")
+    try:
+        broken = _not_sold(gen_world, tenant)
+        # as the sync writes it: the marketplace's own source, on no version
+        f.listing_issue(conn, tenant, broken, source="amazon_adapter", message="Bad title.")
+        asked = _not_sold(gen_world, tenant)
+        product = gen_world.scalar("SELECT product_id FROM listings WHERE id = %s", [asked])
+        question = f.human_task(conn, tenant, product_id=product)
+        f.listing_issue(conn, tenant, asked, source="amazon_adapter", human_task_id=question)
+        no_offer = _not_sold(gen_world, tenant)
+        advisory = _not_sold(gen_world, tenant)
+        f.listing_issue(conn, tenant, advisory, source="monitor")
+        waiting = _not_sold(gen_world, tenant, "processing")
+        f.listing_issue(conn, tenant, waiting, source="amazon_adapter")
+    finally:
+        conn.execute("SET session_replication_role = DEFAULT")
+    conn.commit()
+    home = await _json(api, gen_world, HOME, email)
+    grew = {k: v - before["listings"][k] for k, v in home["listings"].items()}
+    assert (grew["problem"], grew["inactive"], grew["in_progress"], grew["total"]) == (2, 2, 1, 5)
+    listed = {
+        name: {
+            row["id"] for row in await _walk(api, gen_world, "/api/v1/listings", email, bucket=name)
+        }
+        for name in ("problem", "inactive", "in_progress")
+    }
+    for name, ids in listed.items():
+        assert len(ids) == home["listings"][name], name
+    assert {str(broken), str(asked)} <= listed["problem"]
+    assert {str(no_offer), str(advisory)} <= listed["inactive"]
+    assert str(waiting) in listed["in_progress"]
+    # the caller's work: one fix and one answer, and the fix is among the things to do
+    needs = {k: home["needs_you"][k] - before["needs_you"][k] for k in ("blocked", "questions")}
+    assert needs == {"blocked": 1, "questions": 1}
+    assert (
+        home["needs_you"]["blocked_without_issue"] == before["needs_you"]["blocked_without_issue"]
+    )
+    fixes = {i["listing_id"]: i for i in home["needs_you_items"] if i["kind"] == "blocked"}
+    assert fixes[str(broken)]["issue"] == "Bad title."
+    assert not {str(asked), str(no_offer), str(advisory), str(waiting)} & set(fixes)
 
 
 async def test_bucket_filter_stays_in_the_tenant(
