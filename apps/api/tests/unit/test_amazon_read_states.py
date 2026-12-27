@@ -39,7 +39,7 @@ async def test_amazon_get_states(mode: str, state: str, status: str, not_buyable
         assert got.external_id is None
 
 
-async def test_amazon_discoverable_with_attribute_error_is_partial_not_unbuyable() -> None:
+async def test_amazon_discoverable_with_attribute_error_is_partial_and_not_buyable() -> None:
     issue = {
         "code": "90220",
         "message": "Bad title.",
@@ -47,7 +47,27 @@ async def test_amazon_discoverable_with_attribute_error_is_partial_not_unbuyable
         "attributeNames": ["item_name"],
     }
     got = await _read([issue])
-    assert (got.marketplace_state, got.not_buyable) == ("partially_live", False)
+    assert (got.marketplace_state, got.not_buyable) == ("partially_live", True)
+
+
+async def test_amazon_buyable_with_attribute_error_is_live() -> None:
+    from tests.adapters.amazon_support import SELLER
+
+    app = build_fake()
+    adapter = amazon_adapter(app)
+    sent = _five()
+    await adapter.create_listing(sent)
+    app.state.fake.spapi_get[sent.seller_sku] = "buyable"
+    app.state.fake.spapi_items[(SELLER, sent.seller_sku)]["issues"] = [
+        {
+            "code": "90220",
+            "message": "Bad title.",
+            "severity": "ERROR",
+            "attributeNames": ["item_name"],
+        }
+    ]
+    got = await adapter.get_listing(sent.seller_sku)
+    assert (got.marketplace_state, got.not_buyable) == ("live", False)
 
 
 async def test_amazon_get_gone_raises_not_found() -> None:
