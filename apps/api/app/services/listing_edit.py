@@ -85,6 +85,7 @@ from app.services.listing_reads import affected, approve_fields
 from app.services.listing_validate import recheck_photos
 from app.services.listings import insert_run, rules_check, to_detail
 from app.services.resolution.plan import ADAPTER_SOURCES
+from app.services.resolution.read import part_of_family_refused
 from app.services.sections import MAX_LOCKS, edited_paths, next_locks
 from app.services.seller_facts import FACTUAL_KEYS
 
@@ -519,26 +520,42 @@ def _of_product(path: str, product: Any) -> bool:
     return path.startswith(f"variants[{product.sku}].")
 
 
+async def _takes_correction(uow: TenantUnitOfWork, listing: Any) -> bool:
+    """A `failed` listing, or one corrected and approved already whose value changes once more
+    before it is sent: a version is approved once only (`lv_guard`), so it needs a new one."""
+    if listing.status == "failed":
+        return True
+    if listing.status not in ("approved", "validated", "needs_review"):
+        return False
+    version = await uow.listing_versions.current(listing)
+    return version is not None and version.approved_at is not None
+
+
 async def resend_corrected(
     uow: TenantUnitOfWork, principal: Principal, product: Any, changed: Collection[str]
 ) -> None:
     """The seller corrected on the product a price, an MRP or a country of origin the marketplace
-    refused: each `failed` listing with that refusal still open gets a fact-only version
-    (`fact_edit`: the same text, a teammate approves it, its first try). Any other listing is left
-    as it is. The caller holds the product row; a listing in use is 409 LISTING_BUSY and nothing
-    of the product edit is kept, so the correction is never saved without its version.
+    refused: each listing with that refusal still open that can take it (`_takes_correction`) gets
+    a fact-only version (`fact_edit`: the same text, a teammate approves it, its first try). Any
+    other listing is left as it is; one being sent keeps its job, which stops at the changed value
+    and sends nothing. The caller holds the product row; a listing another transaction holds is
+    409 LISTING_BUSY and nothing of the product edit is kept.
 
-    An adopted listing is left alone: its update never carries these values."""
+    Left alone too: an adopted listing, whose update never carries these values, and a family the
+    marketplace took only a part of, where a change cannot make the size it refused
+    (`part_of_family_refused`)."""
     facts = sorted(CORRECTABLE.keys() & set(changed))
     if not facts:
         return
     fixes = frozenset().union(*(CORRECTABLE[key] for key in facts))
     owner = product.parent_product_id or product.id
-    waiting = {x.id for x in await uow.listings.for_product(owner) if x.status == "failed"}
+    waiting = {
+        x.id for x in await uow.listings.for_product(owner) if await _takes_correction(uow, x)
+    }
     if not waiting:
         return
     for listing in await uow.listings.for_product_for_update(owner):
-        if listing.id not in waiting or listing.status != "failed":
+        if listing.id not in waiting or not await _takes_correction(uow, listing):
             continue
         rows = await uow.listing_issues.open_errors(
             listing.id, sorted(ADAPTER_SOURCES), channel="live"
@@ -548,6 +565,6 @@ async def resend_corrected(
             for row in rows
         ):
             continue
-        if await is_adopted(uow, listing.id):
+        if await is_adopted(uow, listing.id) or await part_of_family_refused(uow, listing):
             continue
         await fact_edit(uow, principal, listing, [f"facts.{key}" for key in facts])

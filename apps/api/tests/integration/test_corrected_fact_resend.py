@@ -15,8 +15,10 @@ from . import failure_support
 from .conftest import LOCAL_HOSTS
 from .failure_support import AmzWorld, amz
 from .publish_support import approved, publish_and_run, publish_one, run_job
-from .review_support import OPERATOR, OWNER, REVIEWER, Made, item, only_item, post_approve
+from .review_support import OPERATOR, OWNER, REVIEWER, Made, edited, item, only_item, post_approve
+from .test_failure_injection_jobs import Killed
 from .test_first_refusals import OWN_WORDS, _committed_rows, _sku
+from .test_publish_identifiers import _family
 
 pytestmark = pytest.mark.allow_hosts(LOCAL_HOSTS)
 __all__ = ["amz"]
@@ -57,10 +59,15 @@ async def _refused(
 
 
 async def _correct(
-    api: httpx.AsyncClient, amz: AmzWorld, made: Made, email: str = OPERATOR, **patch: Any
+    api: httpx.AsyncClient,
+    amz: AmzWorld,
+    made: Made,
+    email: str = OPERATOR,
+    **patch: Any,
 ) -> Made:
-    """`PATCH /products/{id}` as the seller's product page sends it; the listing's version now."""
-    product = amz.pub.listing(made.listing_id)["product_id"]
+    """`PATCH /products/{id}` as the seller's product page sends it; the listing's version now;
+    `product` names one size of a family instead of the listing's own product."""
+    product = patch.pop("product", None) or amz.pub.listing(made.listing_id)["product_id"]
     url = f"/api/v1/products/{product}"
     headers = amz.world.headers(email)
     etag = (await api.get(url, headers=headers)).headers["ETag"]
@@ -242,3 +249,194 @@ async def test_a_price_change_leaves_a_listing_refused_for_something_else_alone(
     same = await _correct(api, amz, made, selling_price="899.00")
     assert same.version_id == made.version_id
     assert amz.pub.listing(made.listing_id)["status"] == "failed"
+
+
+async def _corrected_and_approved(
+    api: httpx.AsyncClient, amz: AmzWorld, monkeypatch: pytest.MonkeyPatch
+) -> Made:
+    made = await _refused(api, amz, monkeypatch)
+    fixed = await _correct(api, amz, made, selling_price="899.00")
+    assert (await _approve(api, amz, fixed))["http_status"] == 200
+    return fixed
+
+
+async def _tolerant(job_id: Any) -> str | None:
+    try:
+        await run_job(uuid.UUID(str(job_id)))
+    except Exception as exc:  # RetryLater between attempts is the wrapper's signal
+        assert type(exc).__name__ == "RetryLater", repr(exc)
+        return "retry"
+    return None
+
+
+async def _published_once(api: httpx.AsyncClient, amz: AmzWorld, made: Made) -> None:
+    """The corrected version is on the marketplace, with one write, and cannot be sent again."""
+    row = amz.pub.listing(made.listing_id)
+    assert (row["status"], row["published_version_id"]) == ("published", made.version_id)
+    assert row["marketplace_state"] == "processing"
+    assert amz.writes() == 2
+    assert [s["outcome"] for s in amz.pub.submissions(made.listing_id)] == ["rejected", "accepted"]
+    states = amz.pub.rows(
+        "SELECT marketplace_state FROM listing_items WHERE listing_id = %s", [made.listing_id]
+    )
+    assert states == [("processing",)]
+    assert (await publish_one(api, amz.pub, made))["http_status"] == 409
+    assert amz.writes() == 2
+
+
+async def test_a_corrected_version_whose_answer_is_lost_is_read_back_as_published(
+    api: httpx.AsyncClient, amz: AmzWorld, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    fixed = await _corrected_and_approved(api, amz, monkeypatch)
+    amz.state.spapi_drop_after_write.add(_sku(amz.pub, fixed))
+    sent = await publish_one(api, amz.pub, fixed)
+    assert await _tolerant(sent["job_id"]) == "retry"
+    assert await _tolerant(sent["job_id"]) is None
+    assert amz.pub.job(sent["job_id"])["status"] == "succeeded"
+    await _published_once(api, amz, fixed)
+
+
+async def test_a_corrected_version_read_back_after_a_dead_worker_is_published(
+    api: httpx.AsyncClient, amz: AmzWorld, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from app.workers.periodic import reap_once
+    from tests.support.fault_transport import FaultTransport
+
+    fixed = await _corrected_and_approved(api, amz, monkeypatch)
+    asgi = httpx.ASGITransport(amz.app)
+    amz.transport = FaultTransport(asgi, after_write=Killed())  # type: ignore[arg-type]
+    sent = await publish_one(api, amz.pub, fixed)
+    with pytest.raises(Killed):
+        await run_job(uuid.UUID(sent["job_id"]))
+    amz.transport = None
+    amz.pub.conn.execute(
+        "UPDATE job_runs SET lease_expires_at = now() - interval '1 second' WHERE id = %s",
+        [sent["job_id"]],
+    )
+    assert uuid.UUID(sent["job_id"]) in (await reap_once()).requeued
+    assert await _tolerant(sent["job_id"]) is None
+    await _published_once(api, amz, fixed)
+
+
+async def test_send_again_after_a_lost_answer_reads_and_writes_nothing_more(
+    api: httpx.AsyncClient, amz: AmzWorld, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The marketplace cannot be read either, so the job ends; Send again finds the item."""
+    fixed = await _corrected_and_approved(api, amz, monkeypatch)
+    sku = _sku(amz.pub, fixed)
+    amz.state.spapi_drop_after_write.add(sku)
+    sent = await publish_one(api, amz.pub, fixed)
+    assert await _tolerant(sent["job_id"]) == "retry"
+    amz.transport = httpx.MockTransport(lambda _request: httpx.Response(503, json={}))
+    while await _tolerant(sent["job_id"]) == "retry":
+        pass
+    amz.transport = None
+    assert amz.pub.job(sent["job_id"])["status"] == "dead_letter"
+    assert amz.pub.listing(fixed.listing_id)["status"] == "failed"
+    await _send(api, amz, fixed)
+    await _published_once(api, amz, fixed)
+
+
+async def _state(api: httpx.AsyncClient, amz: AmzWorld, made: Made) -> dict[str, Any]:
+    """The step the listing shows, and whether the teammate's Approve is offered."""
+    url = f"/api/v1/listings/{made.listing_id}"
+    headers = amz.world.headers(REVIEWER)
+    read = (await api.get(f"{url}/resolution", headers=headers)).json()
+    detail = (await api.get(url, headers=headers)).json()
+    return {"kind": read["next_step"]["kind"], "can_approve": detail["can_approve"]}
+
+
+def _price(amz: AmzWorld) -> float:
+    offer = _sent(amz)["purchasable_offer"][0]
+    return float(offer["our_price"][0]["schedule"][0]["value_with_tax"])
+
+
+async def test_a_price_changed_after_the_approval_gets_its_own_version(
+    api: httpx.AsyncClient, amz: AmzWorld, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    fixed = await _corrected_and_approved(api, amz, monkeypatch)
+    third = await _correct(api, amz, fixed, selling_price="849.00")
+    assert third.version_id != fixed.version_id
+    assert await _state(api, amz, third) == {"kind": "approve", "can_approve": True}
+    assert (await _approve(api, amz, third))["http_status"] == 200
+    await _send(api, amz, third)
+    assert (amz.writes(), _price(amz)) == (2, 849.0)
+    assert amz.pub.listing(third.listing_id)["status"] == "published"
+
+
+@pytest.mark.parametrize("way", ["the price again", "the text"])
+async def test_a_price_changed_while_the_send_waits_never_offers_a_dead_approve(
+    api: httpx.AsyncClient, amz: AmzWorld, monkeypatch: pytest.MonkeyPatch, way: str
+) -> None:
+    fixed = await _corrected_and_approved(api, amz, monkeypatch)
+    ai_before = _writer_jobs(amz, fixed)
+    sent = await publish_one(api, amz.pub, fixed)
+    same = await _correct(api, amz, fixed, selling_price="849.00")
+    assert same.version_id == fixed.version_id
+    await run_job(uuid.UUID(sent["job_id"]))
+    assert amz.writes() == 1  # the old price is never sent
+    assert amz.pub.listing(fixed.listing_id)["status"] == "needs_review"
+
+    # this version was approved once: no approval can take it further, so none is offered
+    assert (await _approve(api, amz, fixed))["http_status"] == 409
+    assert await _state(api, amz, fixed) == {"kind": "edit_content", "can_approve": False}
+
+    if way == "the text":
+        fresh, price = await edited(api, amz.world, fixed, email=OPERATOR), 849.0
+    else:
+        fresh, price = await _correct(api, amz, fixed, selling_price="829.00"), 829.0
+    assert fresh.version_id != fixed.version_id
+    assert await _state(api, amz, fresh) == {"kind": "approve", "can_approve": True}
+    assert (await _approve(api, amz, fresh))["http_status"] == 200
+    await _send(api, amz, fresh)
+    assert (amz.writes(), _price(amz)) == (2, price)
+    assert amz.pub.listing(fixed.listing_id)["status"] == "published"
+    assert _writer_jobs(amz, fixed) == ai_before
+
+
+async def test_one_size_partly_refused_can_be_corrected(
+    api: httpx.AsyncClient, amz: AmzWorld, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A single item Amazon took without its price: the item exists, so a change reaches it."""
+    monkeypatch.setattr(failure_support, "ERROR_MAP", _committed_rows())
+    made = await approved(amz.pub)
+    amz.state.spapi_reject["purchasable_offer"] = ("19038", OWN_WORDS)
+    await publish_and_run(api, amz.pub, made)
+    amz.state.spapi_reject.clear()
+    assert amz.pub.listing(made.listing_id)["status_reason"] == "publish_partial"
+    fixed = await _correct(api, amz, made, selling_price="899.00")
+    assert fixed.version_id != made.version_id
+    assert (await _approve(api, amz, fixed))["http_status"] == 200
+    await _send(api, amz, fixed)
+    assert amz.pub.listing(made.listing_id)["status"] == "published"
+
+
+@pytest.mark.parametrize("level", ["style", "size"])
+async def test_a_size_amazon_never_made_gets_no_version_that_cannot_be_sent(
+    api: httpx.AsyncClient, amz: AmzWorld, monkeypatch: pytest.MonkeyPatch, level: str
+) -> None:
+    monkeypatch.setattr(failure_support, "ERROR_MAP", _committed_rows())
+    sku, kids = _family(amz.pub)
+    made = await approved(amz.pub, sku=sku)
+    refused = sorted(kids)[1]
+    amz.state.spapi_issues[refused] = [
+        {"code": "19038", "message": OWN_WORDS, "severity": "ERROR", "attributeNames": []}
+    ]
+    amz.state.spapi_invalid.add(refused)
+    await publish_and_run(api, amz.pub, made)
+    amz.state.spapi_issues.pop(refused, None)
+    amz.state.spapi_invalid.discard(refused)
+    assert amz.pub.listing(made.listing_id)["status_reason"] == "publish_partial"
+    writes = amz.writes()
+
+    product = kids[refused] if level == "size" else None
+    headers = amz.world.headers(OWNER)
+    url = f"/api/v1/listings/{made.listing_id}/resolution"
+    before = (await api.get(url, headers=headers)).json()
+    same = await _correct(api, amz, made, product=product, selling_price="450.00")
+    after = (await api.get(url, headers=headers)).json()
+    assert same.version_id == made.version_id
+    assert amz.writes() == writes
+    for read in (before, after):  # the step is said, and does not promise a send
+        assert read["next_step"]["kind"] == "none"
+        assert "cannot send the refused sizes again yet" in read["next_step"]["text"]

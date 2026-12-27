@@ -125,6 +125,22 @@ def test_cycles_used_is_bounded_by_the_model() -> None:
         )
 
 
+@pytest.mark.parametrize("ready", [{}, {"answer_ready": True}, {"fix_ready": True}])
+def test_a_version_approved_before_never_offers_approve(ready: dict[str, Any]) -> None:
+    facts = ReadFacts(status="needs_review", approved_before=True, **ready)
+    step = next_step(state_of(facts), facts)
+    assert step["kind"] == "edit_content"
+    assert "cannot be approved again" in step["text"]
+    ResolutionOut.model_validate({"state": state_of(facts), "cycles_used": 0, "next_step": step})
+
+
+def test_a_family_accepted_only_in_part_says_so() -> None:
+    facts = ReadFacts(status="failed", status_reason="publish_partial", partly_sent=True)
+    step = next_step(state_of(facts), facts)
+    assert (step["kind"], "ask Kuinn support" in step["text"]) == ("none", True)
+    ResolutionOut.model_validate({"state": state_of(facts), "cycles_used": 0, "next_step": step})
+
+
 # ---- labels ----
 
 

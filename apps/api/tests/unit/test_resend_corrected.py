@@ -1,5 +1,6 @@
-"""Which refused listings a corrected price, MRP or country gives a new version: only a `failed`
-one whose open refusal names that value, for the size it belongs to."""
+"""Which refused listings a corrected price, MRP or country gives a new version: a `failed` one, or
+one whose version was approved already, whose open refusal names that value, for the size it belongs
+to; never a family the marketplace took only a part of."""
 
 from __future__ import annotations
 
@@ -25,8 +26,18 @@ async def _resent(
     *,
     status: str = "failed",
     adopted: bool = False,
+    approved: bool = False,
+    items: int = 1,
+    partial: bool = False,
+    reason: str = "publish_failed",
+    published: bool = False,
 ) -> list[list[str]]:
-    listing = SimpleNamespace(id=uuid.uuid4(), status=status)
+    listing = SimpleNamespace(
+        id=uuid.uuid4(),
+        status=status,
+        status_reason=reason,
+        published_version_id=uuid.uuid4() if published else None,
+    )
     made: list[list[str]] = []
 
     class Listings:
@@ -44,11 +55,30 @@ async def _resent(
             assert kwargs == {"channel": "live"}
             return [SimpleNamespace(field_path=path)]
 
+    class Versions:
+        async def current(self, row: Any) -> Any:
+            return SimpleNamespace(approved_at="2026-01-01" if approved else None)
+
+    class Items:
+        async def for_listing(self, listing_id: uuid.UUID) -> list[Any]:
+            return [SimpleNamespace()] * items
+
+    class Submissions:
+        async def listing_has_outcome(self, listing_id: uuid.UUID, outcomes: Any) -> bool:
+            assert outcomes == ("partially_accepted",)
+            return partial
+
     async def fact_edit(uow: Any, principal: Any, row: Any, paths: list[str]) -> None:
         made.append(paths)
 
     monkeypatch.setattr(listing_edit, "fact_edit", fact_edit)
-    uow: Any = SimpleNamespace(listings=Listings(), listing_issues=Issues())
+    uow: Any = SimpleNamespace(
+        listings=Listings(),
+        listing_issues=Issues(),
+        listing_versions=Versions(),
+        listing_items=Items(),
+        submissions=Submissions(),
+    )
     await listing_edit.resend_corrected(uow, None, product, changed)  # type: ignore[arg-type]
     return made
 
@@ -84,3 +114,53 @@ async def test_only_a_failed_listing(monkeypatch: pytest.MonkeyPatch, status: st
 
 async def test_an_adopted_listing_is_left_alone(monkeypatch: pytest.MonkeyPatch) -> None:
     assert await _resent(monkeypatch, SMALL, {"mrp"}, SMALL_PRICE, adopted=True) == []
+
+
+@pytest.mark.parametrize(
+    ("status", "made"),
+    [
+        ("approved", True),
+        ("validated", True),
+        ("needs_review", True),
+        ("published", False),
+        ("publishing", False),
+        ("blocked", False),
+    ],
+)
+async def test_a_version_approved_already_gets_a_new_one(
+    monkeypatch: pytest.MonkeyPatch, status: str, made: bool
+) -> None:
+    found = await _resent(monkeypatch, SMALL, {"mrp"}, SMALL_PRICE, status=status, approved=True)
+    assert found == ([["facts.mrp"]] if made else [])
+
+
+@pytest.mark.parametrize(
+    ("items", "partial", "reason", "published", "made"),
+    [
+        (3, True, "publish_partial", False, False),
+        (3, True, "publish_failed", False, False),  # a later send failed: the size is still missing
+        (3, True, "publish_partial", True, False),
+        (3, True, "marketplace_rejected", True, True),  # every size was accepted since
+        (3, False, "publish_failed", False, True),
+        (1, True, "publish_partial", False, True),
+    ],
+)
+async def test_a_family_taken_only_in_part_is_left_alone(
+    monkeypatch: pytest.MonkeyPatch,
+    items: int,
+    partial: bool,
+    reason: str,
+    published: bool,
+    made: bool,
+) -> None:
+    found = await _resent(
+        monkeypatch,
+        SMALL,
+        {"mrp"},
+        SMALL_PRICE,
+        items=items,
+        partial=partial,
+        reason=reason,
+        published=published,
+    )
+    assert bool(found) is made

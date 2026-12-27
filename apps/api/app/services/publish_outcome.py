@@ -8,7 +8,8 @@ and the tasks commit together with the job's final row, or not at all:
 1. the `pending` row → the decision's outcome, fenced on this job and `pending` (0 rows: a newer
    job owns it, nothing else is written);
 2. one `publish_field_results` row per (item, field) the result answered;
-3. each item's state (`live` is never written here: only the status sync confirms it);
+3. each item's state (`live` is never written here: only the status sync confirms it); an accept
+   found by reading back answers no item, so an earlier refusal of one is cleared (`_items`);
 4. the adapter issues of the listing, closing only open ones on the fields this attempt sent
    (`sync_issues(..., scope_fields=sent)`, DATABASE.md:1330-1333);
 5. the listing event with its columns in one UPDATE (`ck_published`): an accept sets
@@ -127,6 +128,13 @@ async def _items(
             await uow.listing_items.write_state(row.id, **values)
             if "marketplace_state" in values:
                 row.marketplace_state = values["marketplace_state"]
+    if decision.outcome == "accepted" and not decision.items:
+        # the answer was lost and a read found every SKU: the marketplace took this version, so a
+        # refusal of an older one no longer stands (`ck_published` refuses it on a published listing)
+        for row in rows.values():
+            if row.marketplace_state == "rejected":
+                await uow.listing_items.write_state(row.id, marketplace_state="processing")
+                row.marketplace_state = "processing"
     states = [r.marketplace_state for r in rows.values() if r.item_role != "parent"]
     return {sku: r.id for sku, r in rows.items()}, states
 
