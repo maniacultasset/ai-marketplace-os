@@ -14,8 +14,9 @@ from app.adapters import party_text
 from app.adapters.base import issue_text, party_patterns, party_secrets
 from app.adapters.error_map import scrub
 from app.adapters.party_text import PartySecrets
+from app.core import text
 from app.core.redaction import REDACTED
-from app.core.text import fold_case, one_case
+from app.core.text import fold_case
 from app.services.resolution import diagnosis
 from hypothesis import given
 from hypothesis import strategies as st
@@ -74,21 +75,26 @@ def test_fold_case_agrees_with_the_regex_engine() -> None:
         if lower != point:
             same.setdefault(lower, {lower}).add(point)
     mixed: set[str] = set()
-    alone = {chr(point): {chr(point)} for point in range(0x110000)}
+    groups: dict[str, set[str]] = {}
+    table = text._OneCase()  # the table of `one_case`, not kept
     for lower in {*same, *_casefix._EXTRA_CASES}:
         alike = (lower, *_casefix._EXTRA_CASES.get(lower, ()))
         letters = {chr(point) for other in alike for point in same.get(other, {other})}
         assert len({fold_case(letter) for letter in letters}) == 1, letters
-        alone.update(dict.fromkeys(letters, letters))
+        groups.update(dict.fromkeys(letters, letters))
         marks = {letter for letter in letters if not party_text._WORD.match(letter)}
         if marks != letters:
             mixed |= marks
     assert mixed == {party_text._IOTA_BELOW}
     read: dict[str, set[str]] = {}
-    for letter in alone:
-        read.setdefault(one_case(letter), set()).add(letter)
-    assert all(len(letter) == 1 for letter in read)
-    assert all(alone[letter] == letters for letters in read.values() for letter in letters)
+    for letter in map(chr, range(0x110000)):
+        one = letter.translate(table)
+        table.clear()
+        assert len(one) == 1
+        if one != letter:
+            read.setdefault(one, {one}).add(letter)
+    assert all(groups[letter] == letters for letters in read.values() for letter in letters)
+    assert set().union(*read.values()) == {k for k, letters in groups.items() if len(letters) > 1}
 
 
 def test_issue_text_builds_a_matcher_for_words_in_the_text(built: list[str]) -> None:
