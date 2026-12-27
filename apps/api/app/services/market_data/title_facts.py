@@ -9,11 +9,12 @@ says nothing: a missing fact means "not known", never "different". Rules:
 - a word that means something else alone is not used alone: `long`, `short`, `full`, `3/4`,
   `plain`, `regular` need their second word (`full sleeve`, `regular fit`);
 - two different values of one fact give none (`Slim Fit and Relaxed Fit`). `printed` steps back
-  for a named print (`floral print` is floral);
+  for a named print (`floral print` is floral), not for a plain or an embroidered piece beside it;
 - what follows `with` tells about another piece (`with Plain Palazzo`): it gives no value, and
   still counts as a second value;
-- `not` before a value, or `feel`, `look`, `like`, `finish` after a fabric, takes it away; a fabric
-  followed by `blend` is that blend or nothing.
+- `not` before a value, or `feel`, `look`, `like`, `finish` after a fabric, takes it away;
+- a word of a mix or an imitation (`poly`, `blend`, `spandex`, `art`) counts as a second fabric
+  that is never named: `Cotton Linen Blend` and `Art Silk` give no fabric, `Cotton Blend` does.
 
 The fit, sleeve and pattern values are `photo_facts.VOCAB`'s, the fabrics the category packs'
 (a test holds both true), so a title's fact compares with a seller's own.
@@ -88,9 +89,48 @@ SAFE_WORDS: Final[Mapping[str, frozenset[str]]] = MappingProxyType(
         ),
     }
 )
-NAMED_PRINTS: Final = "printed"
+PRINTED: Final = "printed"
+NAMED_PRINTS: Final = frozenset(
+    {
+        "floral",
+        "geometric",
+        "abstract",
+        "paisley",
+        "polka dot",
+        "ethnic motif",
+        "animal print",
+        "tie and dye",
+        "bandhani",
+        "ikat",
+        "colour block",
+    }
+)
+# beside a fabric these say it is not that fabric alone; none of them is a value of its own
+OTHER_FABRIC: Final = "another fabric"
+OTHER_FABRIC_WORDS: Final = (
+    "poly",
+    "art",
+    "artificial",
+    "faux",
+    "imitation",
+    "synthetic",
+    "nylon",
+    "spandex",
+    "elastane",
+    "lycra",
+    "acrylic",
+    "organza",
+    "tissue",
+    "rich",
+    "mix",
+    "mixed",
+    "blend",
+    "blended",
+)
+# the length of trousers too (`Three Quarter Pants`)
+NOT_A_SLEEVE: Final = frozenset({"three quarter"})
 _NOT_BEFORE: Final = r"(?<!\bnot )(?<!\bno )(?<!\bnon )"
-_NOT_REALLY: Final = r"(?! (?:feel|look|like|finish|touch|blend)\b)"
+_NOT_REALLY: Final = r"(?! (?:feel|look|like|finish|touch)\b)"
 _EDGE: Final = r"[\w']"
 
 
@@ -109,7 +149,11 @@ def _phrases(key: str) -> dict[str, str]:
     """The folded phrases of one `photo_facts` fact that are safe in free text."""
     words = {fold(v): v for v in VOCAB[key]} | {fold(k): v for k, v in SYNONYMS[key].items()}
     safe = SAFE_WORDS[key]
-    return {phrase: v for phrase, v in words.items() if " " in phrase or phrase in safe}
+    return {
+        phrase: v
+        for phrase, v in words.items()
+        if (" " in phrase or phrase in safe) and phrase not in NOT_A_SLEEVE
+    }
 
 
 def _pattern(phrases: Mapping[str, str], *, after: str = "") -> re.Pattern[str]:
@@ -119,7 +163,7 @@ def _pattern(phrases: Mapping[str, str], *, after: str = "") -> re.Pattern[str]:
     return re.compile(rf"{_NOT_BEFORE}(?<!{_EDGE})(?:{words})(?!{_EDGE}){after}")
 
 
-_FABRIC_WORDS: Final = {f: f for f in FABRICS}
+_FABRIC_WORDS: Final = {f: f for f in FABRICS} | dict.fromkeys(OTHER_FABRIC_WORDS, OTHER_FABRIC)
 _READERS: Final[Mapping[str, tuple[re.Pattern[str], Mapping[str, str]]]] = MappingProxyType(
     {
         "gender": (_pattern(GENDER_WORDS), GENDER_WORDS),
@@ -134,7 +178,9 @@ _READERS: Final[Mapping[str, tuple[re.Pattern[str], Mapping[str, str]]]] = Mappi
 def _said(text: str, fact: str) -> set[str]:
     pattern, values = _READERS[fact]
     found = {values[m.group(0)] for m in pattern.finditer(text)}
-    return found - {NAMED_PRINTS} if fact == "pattern" and len(found) > 1 else found
+    if fact == "pattern" and len(found) > 1 and found - {PRINTED} <= NAMED_PRINTS:
+        return found - {PRINTED}
+    return found
 
 
 def _text(value: object) -> str:
@@ -154,6 +200,6 @@ def title_facts(title: str | None, brand: str | None = None) -> TitleFacts:
     out: dict[str, str] = {}
     for fact in _READERS:
         first, everywhere = _said(main, fact), _said(text, fact)
-        if len(first) == 1 and first == everywhere:
+        if len(first) == 1 and first == everywhere and OTHER_FABRIC not in first:
             out[fact] = next(iter(first))
     return TitleFacts(**out)

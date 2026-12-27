@@ -32,16 +32,22 @@ __all__ = ["fact_terms"]
 WORDS_MAX: Final = 30
 KIND_MAX: Final = 64
 TERM_MAX: Final = 100
+# what a seller types for "nothing"
+NOTHING: Final = frozenset({"n/a", "na", "none", "nil", "null", "not applicable"})
+_LATIN: Final = re.compile(r"[a-z0-9]")
 _SHARE: Final = re.compile(r"\d+(?:\.\d+)?\s*%")
 _NOT_A_WORD: Final = re.compile(r"[^\w\s'&/-]|_")
 
 
 def _words(value: object, limit: int = WORDS_MAX) -> str | None:
-    """`value` as plain lower-case words, or None (not text, blank or too long to be one)."""
+    """`value` as plain lower-case words, or None: not text, blank, a placeholder, in
+    another script (Amazon's search takes English words here) or too long to be one."""
     if not isinstance(value, str):
         return None
     text = " ".join(_NOT_A_WORD.sub(" ", _SHARE.sub(" ", value)).lower().split())
-    return text if text and len(text) <= limit else None
+    if text in NOTHING or _LATIN.search(text) is None:
+        return None
+    return text if len(text) <= limit else None
 
 
 def _attribute(facts: ProductFacts, key: str) -> object:

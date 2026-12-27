@@ -58,6 +58,9 @@ def test_the_clients_example_product() -> None:
         # what is missing is left out
         (_facts(gender=None, **FULL), ("oversized cotton t-shirts", "black t-shirts")),
         (_facts(fabric_type="Cotton"), ("men cotton t-shirts",)),
+        # nothing said: a placeholder, a dash, another script
+        (_facts(fabric_type="N/A", color="None"), ("men t-shirts",)),
+        (_facts(fabric_type="-", color="\u0938\u0942\u0924\u0940"), ("men t-shirts",)),
         (_facts(color="Black"), ("men t-shirts", "men black t-shirts")),
         (_facts(), ("men t-shirts",)),
         # the kind alone names no fact: it would be the bare category name

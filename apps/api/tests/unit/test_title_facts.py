@@ -74,6 +74,36 @@ def test_words_that_only_look_like_a_fact(title: str) -> None:
     assert title_facts(title) == TitleFacts()
 
 
+@pytest.mark.parametrize(
+    ("title", "fact", "want"),
+    [
+        # a mix or an imitation is not the pure fabric
+        ("Men's Cotton Polyester Blend Hoodie", "fabric", None),
+        ("Cotton Linen Blend Shirt", "fabric", None),
+        ("Cotton Lycra Blend Leggings", "fabric", None),
+        ("Poly Cotton Track Pants", "fabric", None),
+        ("Cotton Rich T-Shirt", "fabric", None),
+        ("Cotton Spandex Jeans", "fabric", None),
+        ("Art Silk Saree", "fabric", None),
+        ("Faux Silk Saree", "fabric", None),
+        ("Acrylic Wool Sweater", "fabric", None),
+        ("Women's Cotton Lycra Leggings", "fabric", "cotton lycra"),
+        ("Cotton Blend Kurta", "fabric", "cotton blend"),
+        # `printed` steps back for a named print only
+        ("Women's Solid Kurta Printed Dupatta Set", "pattern", None),
+        ("Solid and Printed T-Shirt Combo", "pattern", None),
+        ("Embroidered Yoke Printed Kurta", "pattern", None),
+        ("Floral Printed Kurta", "pattern", "floral"),
+        # the length of trousers is not a sleeve
+        ("Women's Three Quarter Pants", "sleeve", None),
+        ("Men's Three Quarter Shorts", "sleeve", None),
+        ("Three Quarter Sleeve Kurta", "sleeve", "three-quarter sleeve"),
+    ],
+)
+def test_titles_the_review_read_wrong(title: str, fact: str, want: str | None) -> None:
+    assert getattr(title_facts(title), fact) == want
+
+
 @pytest.mark.parametrize("brand", [None, "", " ", "(", "[a-", "\\", 7])
 def test_any_brand_text_is_safe(brand: Any) -> None:
     assert title_facts("Men Cotton Shirt", brand).fabric == "cotton"
