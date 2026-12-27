@@ -16999,7 +16999,7 @@ Every error status above answers with the [error envelope](#the-error-envelope).
         "id": "0b1c2d3e-0000-4000-8000-000000001101",
         "kind": "missing_fact",
         "product_id": "0b1c2d3e-0000-4000-8000-000000000101",
-        "question": "Add the manufacturer. Set it once for the brand in Settings > Legal details, or on this product.",
+        "question": "Add the manufacturer. Set it once for the brand in Settings > Compliance, or on this product.",
         "reason": "Amazon needs the manufacturer's name and address for this product.",
         "resume_from": "generate",
         "status": "open",

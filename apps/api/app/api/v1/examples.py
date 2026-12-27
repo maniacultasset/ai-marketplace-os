@@ -931,7 +931,7 @@ _MANUFACTURER_TASK: Final[dict[str, Any]] = {
     "product_id": PRODUCT_1,
     "target_path": "facts.manufacturer",
     "image_id": None,
-    "question": "Add the manufacturer. Set it once for the brand in Settings > Legal details, "
+    "question": "Add the manufacturer. Set it once for the brand in Settings > Compliance, "
     "or on this product.",
     "reason": "Amazon needs the manufacturer's name and address for this product.",
     "expected_answer": {"kind": "text", "max_length": 256},
