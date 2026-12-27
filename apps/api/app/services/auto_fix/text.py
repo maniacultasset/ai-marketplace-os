@@ -214,7 +214,7 @@ _ADD: Final = "Add the {label} on the product."
 # G1: a fact the brand sets once for every product (the Compliance settings' default)
 BRAND_KEYS: Final = frozenset({"manufacturer"})
 BRAND_QUESTION: Final = (
-    "Add the {label}. Set it once for the brand in Settings > Compliance, or on this product."
+    "Add the {label}. Set it once for the brand in Settings > Legal details, or on this product."
 )
 
 # QA 2026-11-09: the seller's word for a key whose name is internal
