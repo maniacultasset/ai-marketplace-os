@@ -355,6 +355,7 @@ async def test_a_price_changed_after_the_approval_gets_its_own_version(
     api: httpx.AsyncClient, amz: AmzWorld, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     fixed = await _corrected_and_approved(api, amz, monkeypatch)
+    ai_before = _writer_jobs(amz, fixed)
     third = await _correct(api, amz, fixed, selling_price="849.00")
     assert third.version_id != fixed.version_id
     assert await _state(api, amz, third) == {"kind": "approve", "can_approve": True}
@@ -362,6 +363,7 @@ async def test_a_price_changed_after_the_approval_gets_its_own_version(
     await _send(api, amz, third)
     assert (amz.writes(), _price(amz)) == (2, 849.0)
     assert amz.pub.listing(third.listing_id)["status"] == "published"
+    assert _writer_jobs(amz, third) == ai_before
 
 
 @pytest.mark.parametrize("way", ["the price again", "the text"])
@@ -439,4 +441,4 @@ async def test_a_size_amazon_never_made_gets_no_version_that_cannot_be_sent(
     assert amz.writes() == writes
     for read in (before, after):  # the step is said, and does not promise a send
         assert read["next_step"]["kind"] == "none"
-        assert "cannot send the refused sizes again yet" in read["next_step"]["text"]
+        assert "cannot send the rest again yet" in read["next_step"]["text"]

@@ -96,8 +96,8 @@ APPROVED_BEFORE_TEXT: Final = (
     "as a new version. Then a teammate approves it."
 )
 PARTLY_SENT_TEXT: Final = (
-    "The marketplace did not accept every size. Kuinn cannot send the refused sizes again yet. Fix "
-    "them in your seller account on the marketplace, or ask Kuinn support."
+    "The marketplace accepted only a part of this listing. Kuinn cannot send the rest again yet. "
+    "Fix it in your seller account on the marketplace, or ask Kuinn support."
 )
 
 
