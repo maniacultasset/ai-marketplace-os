@@ -562,7 +562,7 @@ def plan_texts(
 ) -> list[tuple[uuid.UUID, str]]:
     """`(issue_id, text)` of each open alert whose reason moved on the newest snapshot while its
     problem goes on (0 units, then 5; T42: another action of Amazon): such a read may raise no
-    event of its own. The snapshot must be fresh, with one exception: an action of Amazon also
+    event of its own. The snapshot must be fresh, with one exception: a stop by Amazon also
     corrects the row it was raised from, whose text may be older than T42 ("hiding from search" on
     a listing Amazon only stopped the buying of), but never the text of a gone listing (T41)."""
     texts: list[tuple[uuid.UUID, str]] = []
@@ -573,7 +573,7 @@ def plan_texts(
         latest = None if sku is None else latest_by_sku.get(sku)
         if sku is None or latest is None:
             continue
-        if _fresh(latest, row) is None and (not latest.enforced or is_gone_text(row.message)):
+        if _fresh(latest, row) is None and (not _stopped(latest) or is_gone_text(row.message)):
             continue
         text = _current_text(row, latest, beside=(row.listing_id, sku) in not_buyable)
         if text is not None and text != row.message:

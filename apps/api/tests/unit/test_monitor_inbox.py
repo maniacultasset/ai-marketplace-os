@@ -777,3 +777,10 @@ def test_an_older_stop_never_writes_over_the_gone_text() -> None:
     row = replace(_row(ErrorCode.LISTING_NOT_BUYABLE), message=GONE)
     older = {SKU: _acted("buying_stopped", created_at=B - timedelta(hours=1))}
     assert plan_texts([row], latest_by_sku=older) == []
+
+
+def test_an_older_read_with_no_stop_gives_no_older_stock_reason() -> None:
+    """A rejected value is no reason to read the stock of a row from before the alert."""
+    row = replace(_row(ErrorCode.LISTING_NOT_BUYABLE), message=NEUTRAL)
+    older = _off_sale(0, enforced={"value_rejected": WHY}, created_at=B - timedelta(hours=1))
+    assert plan_texts([row], latest_by_sku={SKU: older}) == []

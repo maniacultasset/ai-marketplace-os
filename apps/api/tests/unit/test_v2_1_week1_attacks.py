@@ -86,6 +86,7 @@ def _install(h: _Harness, monkeypatch: pytest.MonkeyPatch) -> None:
     class _Listing:
         id = LISTING
         status = "published"
+        live_confirmed_at = None
         paused_at = None
         archived_at = None
         marketplace_account_id = ACCOUNT
