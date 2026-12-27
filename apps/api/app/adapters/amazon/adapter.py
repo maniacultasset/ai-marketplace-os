@@ -274,7 +274,7 @@ class AmazonAdapter(MarketplaceAdapter):
             per_sku[one.unit.seller_sku] = verdict.upper()
             kept = _without_images(response, body)
             # this session's tokens are known only once a call has gone out
-            secrets = (*parties, *self._client.used_secrets())
+            secrets = parties.between(last=self._client.used_secrets())
             failed, _, loose = self._issue_items(
                 kept, one, index, paths, dict.fromkeys(paths), secrets
             )
@@ -304,7 +304,7 @@ class AmazonAdapter(MarketplaceAdapter):
         index: Mapping[str, tuple[str, ...]],
         scope: Iterable[str],
         values: Mapping[str, str | None],
-        secrets: Sequence[str] = (),
+        secrets: Iterable[str] = (),
     ) -> tuple[dict[str, ErrorItem], dict[str, ErrorItem], list[ErrorItem]]:
         """(failed path -> error, warned path -> warning, item-level errors). `secrets` (SI2:
         the manufacturer strings, `party_secrets`) are scrubbed from every issue text."""
@@ -375,7 +375,7 @@ class AmazonAdapter(MarketplaceAdapter):
         index: Mapping[str, tuple[str, ...]],
         scope: Sequence[str],
         sent: Sequence[str],
-        secrets: Sequence[str] = (),
+        secrets: Iterable[str] = (),
     ) -> _Outcome:
         unit = mapped.unit
         values: dict[str, str | None] = dict.fromkeys(scope)  # never a party value (SI2)
@@ -538,6 +538,7 @@ class AmazonAdapter(MarketplaceAdapter):
         if any(e.severity is Severity.ERROR for e in errors):
             return self._blocked(item, mapped, errors)
         index = issue_index(item)
+        parties = party_secrets(item)
         results: list[ItemResult] = []
         bodies: list[bytes] = []
         ref: str | None = None
@@ -564,7 +565,7 @@ class AmazonAdapter(MarketplaceAdapter):
                     item_index(index, one),
                     one.paths,
                     one.submitted,
-                    party_secrets(item),
+                    parties,
                 )
             except _UnreadableReplyError:
                 raise _unconfirmed(results) from None
@@ -608,6 +609,7 @@ class AmazonAdapter(MarketplaceAdapter):
         ref: str | None = None
         applied = 0
         ordered = [m for m in mapped if m.unit.seller_sku in per_sku]
+        parties = party_secrets(item)
         for position, one in enumerate(ordered):
             own = item_index(index, one)  # SI8 CP-D4: this item's own image slots
             scope = _expand(per_sku[one.unit.seller_sku], own, one.paths)
@@ -660,7 +662,7 @@ class AmazonAdapter(MarketplaceAdapter):
             bodies.append(response.raw)
             self._sink.put(one.unit.seller_sku, "patch", response.raw)
             try:
-                outcome = self._outcome(response, one, own, scope, sent, party_secrets(item))
+                outcome = self._outcome(response, one, own, scope, sent, parties)
             except _UnreadableReplyError:
                 raise _unconfirmed(results) from None
             merged = {f.field: f for f in outcome.item.fields}
@@ -722,7 +724,7 @@ class AmazonAdapter(MarketplaceAdapter):
                 except (AdapterError, ValueError):
                     failed += asin_skus[asin]
                     continue
-                secrets = (*parties, *self._client.used_secrets())
+                secrets = parties.between(last=self._client.used_secrets())
                 items += precheck.from_restrictions(response.json, secrets)
         lost = set(failed)
         return precheck.PrecheckResult(

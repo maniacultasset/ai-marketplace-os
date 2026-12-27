@@ -36,6 +36,7 @@ from mkos_schemas.enums import ErrorClass
 from mkos_schemas.paths import is_valid_field_path
 from pydantic import BaseModel, ConfigDict, Field
 
+from app.core.text import fold_case
 from app.services.resolution.tlds import IANA_TLDS
 
 PROMPT_VERSION: Final = "error-diagnosis-1"
@@ -146,15 +147,12 @@ class Invalid:
 
 
 def _strip(text: str) -> str:
-    kept = []
-    for ch in text:
-        if ch in _BIDI:
-            continue
-        category = unicodedata.category(ch)
-        if category in ("Cc", "Cf") and ch not in "\t\n\r":
-            continue
-        kept.append(ch)
-    return _SPACE.sub(" ", "".join(kept)).strip()
+    hidden = {
+        ord(ch): None
+        for ch in set(text)
+        if ch in _BIDI or (unicodedata.category(ch) in ("Cc", "Cf") and ch not in "\t\n\r")
+    }
+    return _SPACE.sub(" ", text.translate(hidden) if hidden else text).strip()
 
 
 def fold(text: str) -> str:
@@ -174,12 +172,16 @@ def redact(message: str, secrets: Iterable[tuple[str, str]]) -> str:
     secret replaced (longest first, folded the same way), then the ASIN, long digit, URL and
     email patterns, at most 1,000 code points."""
     text = fold(message or "")
+    folded = ((fold(v), p) for v, p in secrets if v)
     pairs = sorted(
-        {(fold(v), p) for v, p in secrets if v and len(fold(v)) >= SECRET_MIN},
+        {pair for pair in folded if len(pair[0]) >= SECRET_MIN},
         key=lambda pair: -len(pair[0]),
     )
+    said = fold_case(text)
     for value, placeholder in pairs:
-        text = _secret_pattern(value).sub(placeholder, text)
+        if fold_case(value) in said:  # a matcher is built only for a value the text holds
+            text = _secret_pattern(value).sub(placeholder, text)
+            said = fold_case(text)
     text = _URL.sub("{link}", text)
     text = _EMAIL.sub("{link}", text)
     text = _ASIN.sub("{asin}", text)
@@ -259,9 +261,12 @@ def _text_problem(text: str, secrets: Iterable[str]) -> str | None:
     if _IPV4.search(normal) or _EMAIL.search(normal) or any(map(_is_link, _HOST.finditer(normal))):
         return "markup"
     folded = fold(text)
+    said = fold_case(folded)
     for secret in secrets:
         mine = fold(secret) if secret else ""
-        if len(mine) >= SECRET_MIN and _secret_pattern(mine).search(folded):
+        if len(mine) < SECRET_MIN or fold_case(mine) not in said:
+            continue
+        if _secret_pattern(mine).search(folded):
             return "secret"
     return None
 

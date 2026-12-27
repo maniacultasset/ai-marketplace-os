@@ -4,12 +4,21 @@ whichever attribute the issue names (none, another attribute, or the manufacture
 
 from __future__ import annotations
 
+import dataclasses
 import logging
+from typing import Any
 
 import pytest
+from app.adapters.amazon import adapter as amazon
 from app.adapters.base import PARTY_REJECTED_MESSAGE, issue_text, party_patterns, party_secrets
-from tests.adapters.amazon_support import amazon_adapter, amazon_item
-from tests.adapters.flipkart_support import fk_item, flipkart_adapter
+from app.adapters.flipkart import adapter as flipkart
+from tests.adapters.amazon_support import (
+    SELLER_FACTS,
+    amazon_adapter,
+    amazon_family,
+    amazon_item,
+)
+from tests.adapters.flipkart_support import fk_family, fk_item, flipkart_adapter
 from tests.support.fake_marketplace import build_fake
 
 # SELLER_FACTS: "Test Mills Pvt Ltd" at "1 Mill Road, Surat, GJ, 395003, IN"
@@ -108,3 +117,52 @@ async def test_flipkart_loose_echo(caplog: pytest.LogCaptureFixture) -> None:
     app.state.fake.fk_reject_attribute["title"] = ("INVALID_VALUE", LOOSE)
     result = await flipkart_adapter(app).create_listing(fk_item(sku="FK-LOOSE"))
     _clean(result.model_dump_json())
+
+
+def _own_makers(sent: Any) -> Any:
+    """Each unit of the family with its own manufacturer."""
+    return dataclasses.replace(
+        sent,
+        unit_facts={
+            unit.product_id: dataclasses.replace(
+                SELLER_FACTS,
+                manufacturer_name=f"Test Mills {place}",
+                manufacturer_address=f"{place} Mill Road, Surat, GJ, 395003, IN",
+            )
+            for place, unit in enumerate(sent.units(), start=1)
+        },
+    )
+
+
+@pytest.mark.parametrize("market", ["amazon", "flipkart"])
+async def test_a_family_reads_its_manufacturers_once(
+    market: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """One send lists the manufacturer strings once, and an echo of any unit's own
+    manufacturer is taken out of the text of every other unit."""
+    module: Any = {"amazon": amazon, "flipkart": flipkart}[market]
+    asked: list[Any] = []
+
+    def counted(sent: Any) -> Any:
+        asked.append(sent)
+        return party_secrets(sent)
+
+    monkeypatch.setattr(module, "party_secrets", counted)
+    app = build_fake()
+    echo = "Maker 'TEST MILLS 3; 3 MILL ROAD / SURAT - 395003' is not registered"
+    if market == "amazon":
+        item = _own_makers(amazon_family())
+        for unit in item.units():
+            app.state.fake.spapi_issues[unit.seller_sku] = [
+                {"code": "90220", "message": echo, "severity": "ERROR"}
+            ]
+        result = await amazon_adapter(app).create_listing(item)
+    else:
+        item = _own_makers(fk_family())
+        app.state.fake.fk_reject_attribute["title"] = ("INVALID_VALUE", echo)
+        result = await flipkart_adapter(app).create_listing(item)
+    assert len(asked) == 1
+    text = result.model_dump_json()
+    assert "is not registered" in text
+    _clean(text)
+    assert "test mills" not in text.casefold()

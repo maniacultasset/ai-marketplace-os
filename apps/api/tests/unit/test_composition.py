@@ -2,12 +2,23 @@
 
 from __future__ import annotations
 
+import time
+import uuid
+from contextlib import asynccontextmanager
 from decimal import Decimal
+from types import SimpleNamespace
+from typing import Any, cast
+from unittest.mock import AsyncMock
 
 import pytest
+from app.core.errors import InputError
+from app.repositories.attribute_definitions import AttributeDef
 from app.services.composition import CompositionError, Fibre, normalized, parse_composition
+from app.services.inbox_groups import _answer_group, _key
+from app.services.listing_health.seller_truth import _same_fibres
 from hypothesis import given
 from hypothesis import strategies as st
+from tests.timing import budget
 
 
 def _pairs(text: str) -> list[tuple[str, Decimal]]:
@@ -120,6 +131,103 @@ def test_fullwidth_percent_refused() -> None:
 def test_sixty_character_fibre_passes() -> None:
     (fibre,) = parse_composition("100% " + "x" * 60)
     assert len(fibre.fibre) == 60
+
+
+# ---- whitespace ----
+
+_SPACES = [chr(c) for c in range(0x3001) if chr(c).isspace()]
+
+
+@pytest.mark.parametrize("space", _SPACES, ids=[f"U+{ord(c):04X}" for c in _SPACES])
+def test_every_space_reads_as_one_space(space: str) -> None:
+    gap = space * 3
+    text = (
+        f"{gap}60{gap}%{gap}Recycled{gap}Cotton{gap},{gap}Silk{gap}30%{gap}AND{gap}10% Linen{gap}"
+    )
+    assert _pairs(text) == [
+        ("Recycled Cotton", Decimal(60)),
+        ("Silk", Decimal(30)),
+        ("Linen", Decimal(10)),
+    ]
+
+
+def test_and_needs_a_space_on_both_sides() -> None:
+    assert _pairs("60% band, 40% sand") == [("band", Decimal(60)), ("sand", Decimal(40))]
+    assert _pairs("60% a and, 40% b") == [("a and", Decimal(60)), ("b", Decimal(40))]
+    for text in ("60% a, and 40% b", "60% a and and 40% b"):
+        with pytest.raises(CompositionError) as caught:
+            parse_composition(text)
+        assert caught.value.reason == "format"
+
+
+@pytest.mark.parametrize("space", [" ", "\t", "\n", "\u00a0"], ids=["space", "tab", "line", "nbsp"])
+def test_spaces_are_tidied_before_the_split(space: str) -> None:
+    text = "60% a" + space * 1000 + "b, 40% c"
+    start = time.perf_counter()
+    assert _pairs(text) == [("a b", Decimal(60)), ("c", Decimal(40))]
+    assert time.perf_counter() - start < budget(0.1)
+
+
+def test_live_and_own_fibres_compare_with_spaces_tidied() -> None:
+    live = "60% Cotton" + " " * 1000 + "Blend, 40% Silk"
+    start = time.perf_counter()
+    assert _same_fibres(live, "Silk 40% / cotton blend 60%")
+    assert not _same_fibres(live, "Silk 50% / cotton blend 50%")
+    assert time.perf_counter() - start < budget(0.1)
+
+
+async def test_group_answer_reads_the_text_with_spaces_tidied() -> None:
+    """One composition for a whole group, checked for each of its questions."""
+    target = "facts.attributes.fiber_composition"
+    tasks = {
+        (task_id := uuid.uuid4()): SimpleNamespace(
+            id=task_id,
+            product_id=uuid.uuid4(),
+            kind="missing_fact",
+            status="open",
+            reason=None,
+            question="What is the fabric made of?",
+            target_path=target,
+            expected_answer={"kind": "percent_composition"},
+        )
+        for _ in range(100)
+    }
+    columns = ("gender", "brand_name", "hsn_code", "country_of_origin", "identifier_status")
+    parties = ("manufacturer", "marketer", "packer", "importer")
+    product = SimpleNamespace(
+        id=uuid.uuid4(),
+        parent_product_id=None,
+        variation_theme=None,
+        attributes={},
+        **dict.fromkeys((*columns, *(f"{role}_party_id" for role in parties))),
+    )
+    fibres = AttributeDef(
+        "fiber_composition", "attributes", ("standalone",), (), value_type="composition"
+    )
+
+    @asynccontextmanager
+    async def begin_nested() -> Any:
+        yield
+
+    resolve = AsyncMock(return_value=[fibres])
+    uow = SimpleNamespace(
+        session=SimpleNamespace(begin_nested=begin_nested),
+        inbox_groups=SimpleNamespace(tasks=SimpleNamespace(by_ids=AsyncMock(return_value=tasks))),
+        products=SimpleNamespace(get_for_update=AsyncMock(return_value=product)),
+        human_tasks=SimpleNamespace(
+            get_by_id=AsyncMock(side_effect=tasks.get),
+            get_for_update=AsyncMock(side_effect=tasks.get),
+        ),
+        attribute_definitions=SimpleNamespace(resolve=resolve),
+    )
+    group = _key(next(iter(tasks.values())))
+    value = "60% a" + " " * 250 + "b, 30% c"  # refused: the percents add up to 90
+    start = time.perf_counter()
+    with pytest.raises(InputError) as caught:
+        await _answer_group(cast("Any", uow), cast("Any", None), group, list(tasks), value)
+    assert time.perf_counter() - start < budget(0.3)
+    assert caught.value.field == "value"
+    assert resolve.await_count == len(tasks)
 
 
 # ---- properties ----
