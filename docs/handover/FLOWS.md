@@ -1177,6 +1177,8 @@ sequenceDiagram
         W->>DB: published with marketplace_state live or partially_live, live_url set, submission live when all are live, daily poll after
     else rejected
         W->>DB: failed with marketplace_rejected
+    else on the marketplace but not sold (no offer or stock, or a field has an error)
+        W->>DB: published with marketplace_state inactive, the submission stays accepted, read again on the schedule and then daily
     else inactive or removed
         W->>DB: blocked with marketplace_action_required
     else still processing
@@ -1188,6 +1190,13 @@ How to read it: the periodic sync polls on a fixed schedule after an accept (+2 
 +30 min, +1 h, +3 h, +6 h, +12 h, +24 h, +72 h). Refresh-status lets a user check now, at most once
 per 5 minutes per listing. A live listing is polled once a day. A sync of a `failed/publish_partial` listing only updates
 its SKU states and `marketplace_state`; it never moves the status.
+
+A listing the marketplace has but does not sell (`published` with `marketplace_state = inactive`) is
+read again on the same schedule, then once a day, and never runs out of polls. With an open blocking
+issue (a field has an error) the seller acts next: `display_state` is `needs_you` and Home counts it
+under `problem`. With none, the offer or stock is missing and Home counts it under `inactive`. It
+goes `live` on the first read that finds it sold. In a family, one variant that still waits keeps
+the whole listing `processing`.
 
 ### 8.5 Submission outcomes
 

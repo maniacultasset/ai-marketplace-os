@@ -104,7 +104,7 @@ async def on_sync_terminal(session: Any, job: JobRun, outcome: Outcome | None) -
 
 async def _read_entry(session: Any, job: JobRun) -> None:
     """SI11 T13: a status read that left adapter issues open on a `failed` (rejected) or
-    `published` (BUYABLE with ERROR issues) listing runs the resolution engine; so does one the
+    `published` (sold, or not sold for them) listing runs the resolution engine; so does one the
     read moved to `blocked/marketplace_action_required` (T18: the marketplace lane opens the
     Seller Central step; it never enqueues a job)."""
     from app.repositories.uow import repositories_on

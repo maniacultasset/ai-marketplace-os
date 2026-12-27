@@ -246,7 +246,7 @@ def _keep_due(listing_id: uuid.UUID) -> Persist:
 
 def _state(value: object) -> str:
     """A listing-level read state as an item state: an item with failing attributes
-    (`partially_live`) is not confirmed live and stays `processing`. T44: when the reader also
-    says `not_buyable`, `sync_decision` reads that pair as a field error (`field_error`)."""
+    (`partially_live`) is not confirmed live and stays `processing`. V2 T44: when the reader
+    also says `not_buyable`, `sync_decision` reads that pair as a field error (`field_error`)."""
     text = str(getattr(value, "value", value) or "processing")
     return "processing" if text == "partially_live" else text
