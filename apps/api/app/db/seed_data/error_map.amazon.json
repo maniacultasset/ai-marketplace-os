@@ -2119,7 +2119,7 @@
     "fix_action": null,
     "field_hint": null,
     "plain_text": "Amazon had an internal error while it processed this listing.",
-    "seller_action": "Nothing to change: this is a fault at Amazon. If the listing is not sent again within a few minutes, send it again yourself; if it keeps failing, ask Kuinn support.",
+    "seller_action": "This is a fault at Amazon, your details are not wrong. Kuinn does not send it again by itself: make a small change to the listing, approve it and send it. If it happens again, ask Kuinn support.",
     "policy_ref": {
       "source": "sp-api-docs",
       "doc": "https://developer-docs.amazon.com/sp-api/docs/listings-items-api-issues-troubleshooting",
