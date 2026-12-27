@@ -23,8 +23,8 @@ own result committed.
    - after a failed submission or a rejecting read (`failed`, the approval still current): one
      automatic resend (`failed -> publishing` on `auto_resubmit`, runs now, CP-D22), copying the
      previous publish job's requester (T41);
-   - `published` (BUYABLE with ERROR issues, CP-D21): no resend; the repairs wait for the next
-     submission of any version.
+   - `published` (sold with ERROR issues, or not sold for them, CP-D21): no resend; the repairs
+     wait for the next submission of any version.
    Only once that job is enqueued are the repaired issues closed `auto_fixed` (CP-D3): a repair
    whose resend is not enqueued leaves its issue open with lane `auto_repair`. A planned repair
    the store refuses (a live repair of the attribute, or the key and rule tried once) is

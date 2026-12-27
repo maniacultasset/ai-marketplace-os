@@ -331,7 +331,7 @@ def test_only_a_full_read_without_an_error_clears_a_marketplace_problem() -> Non
     assert not _shows_no_error([found, ItemRead("B", None)])  # one SKU is unknown there
 
 
-# ---- T44: a field error keeps the marketplace from selling it ----
+# ---- V2 T44: a field error keeps the marketplace from selling it ----
 
 
 def _fe(sku: str = "S1", state: str = "processing", **over: Any) -> ItemRead:

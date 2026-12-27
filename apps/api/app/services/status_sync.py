@@ -18,7 +18,7 @@ invariant 9). No I/O.
   `blocked/marketplace_action_required` (an open submission `error MARKETPLACE_UNCONFIRMED`),
   except SI9 B3: every non-parent item `inactive` and read `not_buyable` (on the marketplace, no
   offer or stock) stays `published/inactive` with the submission still `accepted`, polled on the
-  bounded gaps, then daily and uncounted (never `sync_exhausted`). T44: a `published` listing's
+  bounded gaps, then daily and uncounted (never `sync_exhausted`). V2 T44: a `published` listing's
   item the marketplace does not sell because a field has an ERROR issue (`field_error`) is
   `inactive` too, with or without a product page, and takes that same path: the seller acts next
   and Kuinn keeps reading. In a family that holds unless a child is live or still waiting; beside
@@ -139,7 +139,7 @@ class SyncDecision:
 
 
 def field_error(read: ItemRead) -> bool:
-    """T44: the marketplace has the item and does not sell it because a field has an ERROR issue
+    """V2 T44: the marketplace has the item and does not sell it because a field has an ERROR issue
     (`partially_live` and `not_buyable` at the adapter; the job hands it over as `processing`)."""
     return read.not_buyable and read.state != "inactive"
 
@@ -260,9 +260,9 @@ def _needs_permission(reads: Sequence[ItemRead]) -> bool:
 
 
 def _not_buyable(items: Mapping[str, str], current_state: str, poll_count: int) -> SyncDecision:
-    """SI9 B3 (D3), T44: published and re-checked. The bounded counted polls first (the offer may be
-    on its way), then a daily uncounted poll, never `sync_exhausted`; the poll count stays within
-    the 0..9 CHECK."""
+    """SI9 B3 (D3), V2 T44: published and re-checked. The bounded counted polls first (the offer
+    or the fix may be on its way), then a daily uncounted poll, never `sync_exhausted`; the poll
+    count stays within the 0..9 CHECK."""
     if poll_count < MAX_POLLS:
         count, counted = poll_count + 1, True
         next_in = next_slot(count) or DAILY

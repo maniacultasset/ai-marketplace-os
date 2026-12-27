@@ -749,7 +749,10 @@ Values to show:
 `marketplace_state` is a separate column: `not_submitted`, `processing`, `pending_review`, `live`,
 `partially_live`, `inactive`, `rejected`, `removed`. A `published` listing with
 `marketplace_state = processing` means "Submitted", not live. It becomes live only after a status
-sync confirms it (`POST /listings/{id}/refresh-status`, or the periodic sync).
+sync confirms it (`POST /listings/{id}/refresh-status`, or the periodic sync). `published` with
+`marketplace_state = inactive` means the marketplace has the listing and does not sell it: when
+`display_state` is `needs_you`, an open blocking issue is the reason and the seller must fix it;
+otherwise the offer or stock is missing.
 
 ## 16. Screen-by-screen endpoint map
 
