@@ -91,6 +91,7 @@ from app.adapters.snapshots import (
     field_digests,
 )
 from app.core.redaction import REDACTED
+from app.core.text import fold_case
 
 ItemRole = Literal["standalone", "parent", "child"]
 ITEM_ROLES: Final = frozenset(get_args(ItemRole))
@@ -785,6 +786,33 @@ def party_patterns(parties: Sequence[str]) -> tuple[re.Pattern[str], ...]:
     return _loose_patterns(tuple(parties))
 
 
+_IOTA_BELOW: Final = "\u0345"  # a mark that also reads as the letter iota in another case
+
+
+def _plain_words(text: str) -> str:
+    return fold_case(" ".join(_WORD.findall(text)))
+
+
+@functools.lru_cache(maxsize=16)
+def _party_words(parties: tuple[str, ...]) -> tuple[tuple[str, str], ...]:
+    """Each party string that has a loose matcher, with its words."""
+    named = ((party, _plain_words(party)) for party in parties if len(party) >= _PART_MIN)
+    return tuple((party, words) for party, words in named if words)
+
+
+def _without_parties(raw: str, parties: Sequence[str]) -> str:
+    """`raw` with each match of `party_patterns` redacted, in the same order. A matcher is built
+    only for a string whose words, in their order, are in the text."""
+    every = _IOTA_BELOW in raw
+    said = _plain_words(raw)
+    for party, words in _party_words(tuple(parties)):
+        if every or words in said:
+            for pattern in party_patterns((party,)):
+                raw = pattern.sub(REDACTED, raw)
+            said = _plain_words(raw)
+    return raw
+
+
 def issue_text(
     raw: str,
     names: Sequence[str],
@@ -796,9 +824,7 @@ def issue_text(
     the manufacturer strings (`parties`, from `party_secrets`) redacted, whatever it names."""
     if any(PARTY_PATH in index.get(n, ()) for n in names):
         return PARTY_REJECTED_MESSAGE
-    for pattern in party_patterns(parties):
-        raw = pattern.sub(REDACTED, raw)
-    return raw
+    return _without_parties(raw, parties)
 
 
 UpdateFields = Sequence[str] | Mapping[str, Sequence[str]]

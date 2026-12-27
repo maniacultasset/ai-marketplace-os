@@ -13,8 +13,15 @@ from typing import Any, Final
 
 from pydantic_core import PydanticCustomError
 
+_DOTLESS: Final = str.maketrans({"\u0130": "i", "\u0131": "i"})
 _CONTROL: Final = re.compile(r"[\x00-\x08\x0b-\x1f\x7f]")
 CONTROL_CHAR_MESSAGE: Final = "Text may not contain control characters other than newline and tab."
+
+
+def fold_case(text: str) -> str:
+    """`text` in one spelling for every letter `re.IGNORECASE` reads as the same: when a literal
+    matches somewhere in a text in any case, its folded form is a part of the folded text."""
+    return text.translate(_DOTLESS).casefold()
 
 
 def has_control_char(value: Any) -> bool:
