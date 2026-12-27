@@ -1,8 +1,8 @@
 # V2: tag handover list (W4-T01)
 
 Which tags V2 still needs, the commit each one would point at, and who makes it. Checked on
-24 Dec 2026: this repo's tags with `git ls-remote --tags origin` (only `schemas-v1.0.0` to
-`schemas-v1.2.0` exist) and the pipeline shas from `scripts/deploy/gcp/prod.env`. The first four
+24 Dec 2026: this repo's tags with `git ls-remote --tags origin` (`schemas-v1.0.0` to
+`schemas-v1.2.0`; `schemas-v3.0.0` was added on 27 Dec) and the pipeline shas from `scripts/deploy/gcp/prod.env`. The first four
 pipeline tags were read on their remote on 22 Dec, v0.13.0 on 23 Dec and v0.14.0 on 24 Dec, and point at
 those shas. Since 26 Dec 18:38 UTC prod runs backend `fe9a1109` (#304) and engine v0.16.1 (`e00c871e`, no tag
 yet). This list creates no tag: it only says what to tag.
@@ -48,7 +48,7 @@ Check after a push: `git ls-remote --tags <pipeline remote>` lists every tag at 
 | `schemas-v1.2.0` | `a3b134cb8c3d073bebd9ccf766de174dd10c6906` (#61) | Tagged | done |
 | `schemas-v2.0.0` | candidate `d91b5c4777fe141846a9b9e53871168faca053f4` (#72) | Not tagged. The CHANGELOG still reads "2.0.0 (unreleased)" | Ashish |
 | `schemas-v2.1.0` | candidate `b50de7a0e916280715a409b7d2db6da787b15660` (#219) | Not tagged. The CHANGELOG still reads "2.1.0 (unreleased)" | Ashish |
-| `schemas-v3.0.0` | the merge commit that closes the 3.0.0 heading | Final, approved by the owner 27 Dec. To be tagged after that merge; the push also publishes the types package | Yash |
+| `schemas-v3.0.0` | `d006fb36efc4d21c57d60cbf53add6f841a80a15` (#305) | Tagged 27 Dec. Final, approved by the owner the same day. The push published `@maniacultasset/schemas` 3.0.0 (publish run 52069065971) | done |
 
 How the candidates were found: 2.1.0 opened in #73, so the 2.0.0 candidate is the last `main`
 commit before #73 (#72, whose newest heading is 2.0.0). 3.0.0 opened in #232, so the 2.1.0
@@ -68,7 +68,7 @@ Things Ashish needs to know first:
   check by a second developer. The fee rules (Q47) are not approved yet: the profit shapes stay as they are, switched
   off, and a change of them is a later version.
 - Every version pin (`pyproject.toml`, `ts/package.json`, `SCHEMA_VERSION`, each fixture's
-  `schema_version`) already reads 3.0.0. The tag only dates it.
+  `schema_version`) reads 3.0.0, the same as the tag.
 
 ## 3. Week gate tags (this repo)
 
