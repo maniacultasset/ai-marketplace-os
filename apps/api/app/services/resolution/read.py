@@ -57,6 +57,7 @@ MAX_CYCLES: Final = 3
 MAX_ATTEMPTS: Final = 10
 MAX_ITEMS: Final = 50
 LIVE_TASK: Final = frozenset({"open", "answered"})
+ANSWERED: Final = frozenset({"answered", "applied"})
 LIVE_JOB: Final = frozenset({"queued", "running"})
 SELLER_TASKS: Final = frozenset({"missing_fact", "conflicting_facts", "image_replacement"})
 FIX_MODE_LANES: Final[Mapping[str, Lane]] = {"auto_fix": "auto_content", "ai_field": "ai_field"}
@@ -372,6 +373,8 @@ class ReadFacts:
     answer_ready: bool = False
     """The current version is a seller's own fact answer or edit made after a refused or failed
     send, checked and not approved: a teammate approves and resends it."""
+    only_skipped: bool = False
+    """Every closed question behind the open ERROR rows was skipped: no answer to use."""
 
 
 def state_of(f: ReadFacts) -> str:
@@ -398,7 +401,7 @@ def state_of(f: ReadFacts) -> str:
     if f.seller_tasks or f.seller_action:
         return "needs_you"
     if f.status == "blocked" and f.status_reason == "human_task_open":
-        return "needs_you"  # every question answered: only a regenerate uses the answers
+        return "needs_you"  # every question closed: a regenerate uses the answers, if any
     if f.status == "failed" and f.status_reason == "generation_failed" and f.open_blocking:
         return "stopped"  # a fix job ended with no version: never `idle` with nobody told
     if f.fix_ready or f.answer_ready:
@@ -445,6 +448,12 @@ def next_step(state: str, f: ReadFacts) -> dict[str, Any]:
     if state == "needs_you" and f.seller_action is not None and not f.seller_tasks:
         return {"kind": f.seller_action, "text": SELLER_ACTION_TEXT[f.seller_action]}
     if state == "needs_you" and not f.seller_tasks and f.status_reason == "human_task_open":
+        if f.only_skipped:  # nothing was saved: a new text would cost and change nothing
+            return {
+                "kind": "edit_content",
+                "text": "The question was skipped, so nothing changed. Edit the listing to go on. "
+                "If the detail is still missing, the question comes back.",
+            }
         return {
             "kind": "regenerate",
             "text": "Your answers are saved. Generate the listing again to use them.",
@@ -617,7 +626,7 @@ def attempts(
         for task in tasks:
             if task.kind not in SELLER_TASKS or task.task_id in seen:
                 continue
-            if task.status not in ("answered", "applied") or not task.has_value:
+            if task.status not in ANSWERED or not task.has_value:
                 continue  # still open, or skipped: nothing on the product changed
             if not _within(task.answered_at, attempt.start, end):
                 continue
@@ -682,6 +691,12 @@ async def build(uow: TenantUnitOfWork, listing: Any) -> dict[str, Any]:
     )
     live_tasks = {t.task_id: t.kind for t in tasks if t.status in LIVE_TASK}
     open_errors = blocking_errors(issues)
+    open_ids = {i.id for i in open_errors}
+    closed_asks = [
+        t.has_value
+        for t in tasks
+        if t.issue_id in open_ids and t.kind in SELLER_TASKS and t.status in ANSWERED
+    ]
     fix_job_ids = {j.id for j in jobs if _is_fix_job(j)}
     current = versions.get(listing.current_version_id) if listing.current_version_id else None
     latest = submissions[0] if submissions else None
@@ -725,6 +740,7 @@ async def build(uow: TenantUnitOfWork, listing: Any) -> dict[str, Any]:
             and latest.listing_version_id != listing.current_version_id
             and latest.outcome in ("rejected", "error")
         ),
+        only_skipped=bool(closed_asks) and not any(closed_asks),
     )
     state = state_of(facts)
     return {

@@ -395,6 +395,15 @@ def test_a_blocked_listing_with_every_question_answered_asks_for_a_regenerate() 
     assert next_step(state_of(still_open), still_open)["kind"] == "answer"
 
 
+def test_a_skipped_question_offers_no_rewrite_and_a_waiting_one_is_still_asked() -> None:
+    facts = ReadFacts(status="blocked", status_reason="human_task_open", only_skipped=True)
+    assert state_of(facts) == "needs_you"
+    step = next_step("needs_you", facts)
+    assert step["kind"] == "edit_content" and "skipped" in step["text"]
+    waiting = replace(facts, seller_tasks=(T(),))
+    assert next_step(state_of(waiting), waiting)["kind"] == "answer"
+
+
 def test_a_checked_answer_version_after_a_refusal_waits_for_approval() -> None:
     """QA: the fact version an answer makes after a refusal read "Nothing to do right now"
     while the footer offered Approve and resend."""
