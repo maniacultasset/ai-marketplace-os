@@ -19,6 +19,7 @@ import pytest
 from app.adapters.market import CannotMeasure, CatalogItemRead, MarketAmount
 from app.api.v1.schemas import competitors as models
 from app.services.market_data import comparables as c
+from app.services.market_data.title_facts import TitleFacts
 from hypothesis import given, settings
 from hypothesis import strategies as st
 
@@ -309,6 +310,63 @@ def test_selection_fits_the_frozen_set_model() -> None:
             "partial": False,
         }
     )
+
+
+OWN_FACTS = TitleFacts(gender="men", fit="oversized", fabric="cotton", sleeve="short sleeve")
+RIVER = "RiverTee Men's Oversized Cotton T-Shirt"
+FOUND = [
+    _cand("B0SIZE0001", brand="RiverTee", title=f"{RIVER} (Small)", rank=10),
+    _cand("B0SIZE0002", brand="RiverTee", title=f"{RIVER} (Medium)", rank=11),
+    _cand("B0SIZE0003", brand="RiverTee", title=f"{RIVER} (Large)", rank=12),
+    _cand("B0WOMEN001", brand="Hill", rank=1,
+          title="Hill Women's Oversized Cotton T-Shirt Half Sleeve"),
+    _cand("B0ONEFACT1", brand="Lake", title="Lake Men's Cotton Polo Shirt", rank=2),
+    _cand("B0THREE001", brand="Peak", rank=900,
+          title="Peak Men's Oversized Cotton T-Shirt Half Sleeve"),
+]  # fmt: skip
+
+
+def test_gender_then_shared_facts_then_rank_one_per_family() -> None:
+    """V2 week 2 T12: with the product's facts, the most similar products come first."""
+    out = c.select_comparables(
+        FOUND, own_asins=[], own_brand="Mine", product_type=PT, own_facts=OWN_FACTS
+    )
+    assert [i.asin for i in out.items] == ["B0THREE001", "B0SIZE0001", "B0ONEFACT1"]
+
+
+def test_without_the_products_facts_the_order_is_the_sales_rank() -> None:
+    out = c.select_comparables(FOUND, own_asins=[], own_brand="Mine", product_type=PT)
+    assert [i.sales_rank for i in out.items] == [1, 2, 10, 11, 12, 900]
+
+
+def test_the_facts_loosen_no_other_rule() -> None:
+    """Own ASIN, own brand, another type, no title and a repeat stay out, however alike."""
+    title = "Men's Oversized Cotton T-Shirt Half Sleeve"
+    out = c.select_comparables(
+        [
+            _cand("B000000001", title=title),
+            _cand("B000000002", title=title, brand="MINE"),
+            _cand("B000000003", title=title, product_type="SHORTS"),
+            _cand("B000000004", title=None),
+            _cand("B000000005", title=title, brand=None, rank=9),
+            _cand("B000000005", title=title, brand=None, rank=3),
+        ],
+        own_asins=["B000000001"], own_brand="Mine", product_type=PT, own_facts=OWN_FACTS,
+    )  # fmt: skip
+    assert [(i.asin, i.sales_rank) for i in out.items] == [("B000000005", 3)]
+    none = c.select_comparables(
+        FOUND, own_asins=[], own_brand=None, product_type=None, own_facts=OWN_FACTS
+    )
+    assert none == c.Selection((), ("product_type",))
+
+
+def test_sizes_are_joined_before_the_ten_are_counted() -> None:
+    sizes = [_cand(f"B0SIZE{n:04d}", title=f"Men's Tee Size {n}", rank=n + 1) for n in range(30)]
+    others = [_cand(f"B0MORE{n:04d}", title=f"Men's Tee No {n}", rank=n + 99) for n in range(12)]
+    out = c.select_comparables(
+        [*sizes, *others], own_asins=[], own_brand=None, product_type=PT, own_facts=TitleFacts()
+    )
+    assert [i.asin for i in out.items] == ["B0SIZE0000", *(f"B0MORE{n:04d}" for n in range(9))]
 
 
 ASINS = st.from_regex(r"B0000000[0-9A-C]{2}", fullmatch=True)

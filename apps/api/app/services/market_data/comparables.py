@@ -17,12 +17,15 @@ read and stores what comes back. Every function is total and deterministic on it
   names (`jeans`, `shorts`), which name no gender, so they would compare a women's listing with
   men's products. Each cleaned (`clean_market_text`) and kept once by its case-folded key
   (`keyword_key`).
-- `select_comparables(candidates, own_asins, own_brand, product_type)`: at most
+- `select_comparables(candidates, own_asins, own_brand, product_type, own_facts=None)`: at most
   `MAX_COMPARABLES` (10). With no target product type nothing is kept and the reasons name
   `product_type` (the filter is never skipped). A candidate is dropped when it has no title, no
   product type or another one, is the seller's own (the anchor or own ASIN), carries the
   seller's own brand (NFKC, trimmed, case-folded; a candidate with no brand is kept), or repeats
-  an ASIN. Order: sales rank in the anchor's node ascending (none last), then ASIN.
+  an ASIN. Order with the product's own facts (`own_facts`, `similar.closest`): an item for a
+  clear other gender is out, then the same gender first, then the most shared facts, then the
+  sales rank, and the sizes of one product count once. Without them: sales rank in the anchor's
+  node ascending (none last), then ASIN.
 - `price_position(own, prices, currency)`: the plain min, median and max of the comparables'
   prices in the listing's `currency` and where the seller's own price sits: `below` the min,
   `above` the max, else `within` (equal to an end is `within`). No band, threshold, fee or
@@ -54,6 +57,8 @@ from app.adapters.market import (
     MarketAmount,
     clean_market_text,
 )
+from app.services.market_data.similar import brand_key, closest, rank_order
+from app.services.market_data.title_facts import TitleFacts
 
 __all__ = [
     "CANNOT_MEASURE_ALWAYS",
@@ -180,14 +185,6 @@ def _terms(values: Iterable[object]) -> tuple[str, ...]:
     return tuple(out)
 
 
-def brand_key(brand: str | None) -> str | None:
-    """The form two brands are compared by (`NIKE` and ` nike ` are one brand), or None."""
-    if not isinstance(brand, str):
-        return None
-    key = " ".join(keyword_key(brand).split())
-    return key or None
-
-
 @dataclass(frozen=True, slots=True)
 class Selection:
     items: tuple[CatalogItemRead, ...]
@@ -200,8 +197,10 @@ def select_comparables(
     own_asins: Iterable[str | None],
     own_brand: str | None,
     product_type: str | None,
+    own_facts: TitleFacts | None = None,
 ) -> Selection:
-    """At most 10 other sellers' products of the same product type, best sales rank first."""
+    """At most 10 other sellers' products of the same product type: the most similar to
+    `own_facts` first, each product once; without `own_facts`, best sales rank first."""
     if product_type is None:
         return Selection((), ("product_type",))
     mine = {a for a in own_asins if a}
@@ -213,7 +212,7 @@ def select_comparables(
         if own is not None and brand_key(item.brand) == own:
             continue
         kept.append(item)
-    kept.sort(key=_rank_order)
+    kept = sorted(kept, key=rank_order) if own_facts is None else closest(kept, own_facts)
     out: list[CatalogItemRead] = []
     seen: set[str] = set()
     for item in kept:
@@ -224,11 +223,6 @@ def select_comparables(
         if len(out) == MAX_COMPARABLES:
             break
     return Selection(tuple(out))
-
-
-def _rank_order(item: CatalogItemRead) -> tuple[bool, int, str]:
-    rank = item.sales_rank
-    return (rank is None, rank or 0, item.asin)
 
 
 @dataclass(frozen=True, slots=True)
