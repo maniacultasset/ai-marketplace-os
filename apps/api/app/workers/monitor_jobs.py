@@ -248,12 +248,21 @@ async def monitor_account(
     # 5. re-score (Kuinn SKUs with a content event, plus the previous pass's leftovers; unchanged
     # listings get no scan). Only the picked snapshots are checked for an existing scan. T40: a
     # watched read never asks for one: its listing is being edited, or waits for the seller.
+    # The pick lands on the SKU's newest row, so a SKU whose newest row is a watched one is out too.
     looked = {r.snapshot_id for r in rows if r.origin == WATCH_ORIGIN}
-    rescore = [e for e in events if e.listing_id in kuinn_listings and e.snapshot_id not in looked]
+    newest_origin = {r.seller_sku: r.origin for r in rows}  # the rows come oldest first
+    watched = {sku for sku, origin in newest_origin.items() if origin == WATCH_ORIGIN}
+    rescore = [
+        e
+        for e in events
+        if e.listing_id in kuinn_listings
+        and e.snapshot_id not in looked
+        and e.seller_sku not in watched
+    ]
     pending = [
         ref
         for ref in pending_in(await uow.job_runs.latest_monitor_pending(account_id))
-        if ref.seller_sku in kuinn
+        if ref.seller_sku in kuinn and ref.seller_sku not in watched
     ]
     wanted = pick_rescans(rescore, pending, latest, set())
     # only the monitor's own scans count: a manual scan's fresh read may have written the drifted

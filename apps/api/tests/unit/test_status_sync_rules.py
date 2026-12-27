@@ -487,8 +487,9 @@ class _CloseOnly:
         ([], V1, False),
     ],
 )
+@pytest.mark.parametrize("live", [V1, V2, None])
 async def test_a_watched_read_only_closes_amazon_rows_when_all_is_good(
-    reads: list[ItemRead], current: uuid.UUID, closes: bool
+    reads: list[ItemRead], current: uuid.UUID, closes: bool, live: uuid.UUID | None
 ) -> None:
     listing = _state(
         "failed",
@@ -497,6 +498,7 @@ async def test_a_watched_read_only_closes_amazon_rows_when_all_is_good(
         marketplace="amazon",
         current_version_id=current,
         published_version_id=V1,
+        live_version_id=live,
         last_published_at=None,
         next_sync_at=None,
     )
@@ -511,7 +513,8 @@ async def test_a_watched_read_only_closes_amazon_rows_when_all_is_good(
     issues = _CloseOnly()
     uow: Any = SimpleNamespace(listings=_Listings(), listing_issues=issues)
     assert await apply_watch(uow, listing.id, WatchMark.of(listing), reads) is True
-    assert bool(issues.closed) is closes
+    # sent and accepted for a check, then refused: the good copy Amazon shows is the older version
+    assert bool(issues.closed) is (closes and live == V1)
     for (listing_id, source, keep, resolution), kw in issues.closed:
         assert (listing_id, source, resolution) == (
             listing.id,

@@ -425,3 +425,29 @@ async def test_old_rows_give_no_false_alert_after_release(monkeypatch: pytest.Mo
     outcome = await monitor_jobs.run_monitor_pass(_ctx())
     assert outcome.result is not None and outcome.result["events"] == {}
     assert world.upserts == []
+
+
+@pytest.mark.parametrize("owed", ["an_event", "a_leftover"])
+async def test_a_scan_owed_from_before_the_edit_never_reads_a_watched_row(
+    monkeypatch: pytest.MonkeyPatch, owed: str
+) -> None:
+    """The pick lands on the SKU's newest row; when a watched read stored that one, no paid scan."""
+    drifted = _side(
+        NOW - timedelta(hours=9), content_digest=b"c2", field_digests={**MAP, "title": H2}
+    )
+    watched = replace(drifted, snapshot_id=uuid.uuid4(), created_at=NOW - timedelta(hours=1))
+    looked = replace(_row(drifted, watched), origin="monitor")
+    world = _World([looked] if owed == "a_leftover" else [_row(PREV, drifted), looked], watched)
+    if owed == "a_leftover":
+        world.pending = [
+            {
+                "seller_sku": SKU,
+                "snapshot_id": str(drifted.snapshot_id),
+                "severity": "high",
+                "kuinn": True,
+            }
+        ]
+    _install(monkeypatch, world)
+    outcome = await monitor_jobs.run_monitor_pass(_ctx())
+    assert outcome.result is not None
+    assert world.scans == [] and outcome.result["pending_rescans"] == []

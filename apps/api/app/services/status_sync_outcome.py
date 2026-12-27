@@ -354,12 +354,14 @@ class WatchMark:
 
 async def _close_old_errors(uow: TenantUnitOfWork, listing: Any, reads: Sequence[ItemRead]) -> None:
     """T40: a refused or blocked listing the marketplace sells again keeps no row that says it is
-    refused. Only when the listing still holds the version the marketplace has (an edited one is
-    not what was read), and every item to be sold is live with no ERROR. A WARNING the read still
-    names stays open. Nothing is opened or repeated here, and no status moves."""
-    if listing.current_version_id is None:
+    refused. Only when the listing still holds the version Kuinn sent and once read live (an edited
+    one is not what was read; for one refused after it was sent, the read shows the older copy),
+    and every item to be sold is live with no ERROR. A WARNING the read still names stays open.
+    Nothing is opened or repeated here, and no status moves."""
+    version = listing.current_version_id
+    if version is None or not (version == listing.published_version_id == listing.live_version_id):
         return
-    if listing.current_version_id != listing.published_version_id or not _shows_no_error(reads):
+    if not _shows_no_error(reads):
         return
     if any(r.state != "live" for r in reads if not r.parent):
         return
