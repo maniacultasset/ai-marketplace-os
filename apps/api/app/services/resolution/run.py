@@ -719,6 +719,8 @@ async def _human_steps(
     if account is None:
         log.info("resolution.no_account_for_task", listing_id=str(listing.id))
         return opened
+    # a refusal a task already stands behind is told again at each read: only the others are new
+    fresh: set[str] = set()
     for (kind, target), group in sorted(account_steps.items()):
         if kind == "permission_decision":
             row = by_issue[group[0].issue_id]
@@ -733,14 +735,17 @@ async def _human_steps(
         )
         if task_id is None:
             continue
-        await uow.listing_issues.link_ids([s.issue_id for s in group], task_id)
-        opened.setdefault("marketplace" if kind == "permission_decision" else "staff", []).append(
-            task_id
-        )
+        ids = [s.issue_id for s in group]
+        lane = "marketplace" if kind == "permission_decision" else "staff"
+        if await uow.listing_issues.unlinked(ids):
+            fresh.add(lane)
+        await uow.listing_issues.link_ids(ids, task_id)
+        opened.setdefault(lane, []).append(task_id)
     log.info(
         "resolution.tasks_opened",
         listing_id=str(listing.id),
         lanes=",".join(sorted(opened)),
+        new_lanes=",".join(sorted(fresh)),
         tasks=sum(len(v) for v in opened.values()),
     )
     return opened

@@ -130,3 +130,15 @@ def test_the_documented_example_row_is_marked_and_matches_the_check() -> None:
         ErrorMapIn.model_validate(example)
     for name in ("error_map.amazon.json", "error_map.flipkart.json", "error_map.fake.json"):
         assert all(r["raw_value"] != example["raw_value"] for r in _rows(name))
+
+
+@pytest.mark.parametrize(
+    "name", ["error_map.amazon.json", "error_map.flipkart.json", "error_map.fake.json"]
+)
+def test_no_seller_text_promises_a_check_by_our_team(name: str) -> None:
+    """Nothing proves that somebody was told, so a seller text says what the seller can do."""
+    assert [
+        r["raw_value"]
+        for r in _rows(name)
+        if "team" in f"{r.get('plain_text') or ''} {r.get('seller_action') or ''}".lower()
+    ] == []

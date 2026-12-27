@@ -260,8 +260,8 @@ runs none:
 | policy `aimos-worker scan budget` | the worker logged `alert.scan_budget` (the scan spend of a brand, or in total, at 80 % or 100 % of its cap) |
 | policy `aimos-worker monitor pass missed` | the worker logged `alert.monitor_pass_missed` (an account monitoring is on for had no real pass in 26 h) |
 | policy `aimos-worker keyword set refused` | the worker logged `keyword_set.write_failed` (the database refused a scan's keyword set, so that listing's next scan is a new, paid one; at most one mail an hour) |
-| policy `aimos-app send refused` | `publish.resolved` with the outcome `rejected`, `partially_accepted` or `error`: a marketplace refused a listing or part of it, or the send ended in an error (worker or api; at most one mail an hour) |
-| policy `aimos-app staff step opened` | `resolution.tasks_opened` with `staff` in its lanes: the seller was told that our team is looking at the refusal (worker or api; at most one mail an hour) |
+| policy `aimos-app send refused` | `publish.resolved` with the outcome `rejected`, `partially_accepted` or `error`: a marketplace refused a listing or part of it, or the send ended in an error; a send that is only tried again later (`job_status` `retry`) does not mail, and a refusal found by a later status read does not either, unless it opens a staff step (worker or api; at most one mail an hour) |
+| policy `aimos-app staff step opened` | `resolution.tasks_opened` with `staff` in its `new_lanes`: a refusal Kuinn cannot settle by itself, once for each refusal and not again at each read (worker or api; at most one mail an hour) |
 | policy `aimos-app job failed` | `alert.job_dead_lettered`: a job failed for good (a failed publish too, so a refused send can bring two mails) (worker or api; at most one mail an hour) |
 | policy `aimos-app job error rate` | `alert.job_error_rate`: 25 % or more of the jobs of one kind failed (worker or api; at most one mail an hour) |
 | policy `aimos-app marketplace connection failed` | `alert.token_refresh_failed`: a seller account could not be renewed (worker or api; at most one mail an hour) |

@@ -2236,11 +2236,12 @@ def test_every_alert_kind_has_an_email_policy(toolkit: Path, tmp_path: Path) -> 
         (
             "aimos-app send refused",
             'jsonPayload.message="publish.resolved" AND '
-            'jsonPayload.outcome=("rejected" OR "partially_accepted" OR "error")',
+            'jsonPayload.outcome=("rejected" OR "partially_accepted" OR "error") AND '
+            'jsonPayload.job_status!="retry"',
         ),
         (
             "aimos-app staff step opened",
-            'jsonPayload.message="resolution.tasks_opened" AND jsonPayload.lanes:"staff"',
+            'jsonPayload.message="resolution.tasks_opened" AND jsonPayload.new_lanes:"staff"',
         ),
         ("aimos-app email not sent", 'jsonPayload.message="alert.email_failed"'),
         (
@@ -2266,8 +2267,9 @@ def test_the_mailed_lines_are_the_ones_the_app_writes(repo_root: Path) -> None:
     services = repo_root / "apps/api/app/services"
     outcome = (services / "publish_outcome.py").read_text(encoding="utf-8")
     assert '"publish.resolved"' in outcome and "outcome=decision.outcome" in outcome
+    assert "job_status=decision.job_status" in outcome
     run = (services / "resolution/run.py").read_text(encoding="utf-8")
-    assert '"resolution.tasks_opened"' in run and 'lanes=",".join(sorted(opened))' in run
+    assert '"resolution.tasks_opened"' in run and 'new_lanes=",".join(sorted(fresh))' in run
 
 
 def test_ops_alert_thresholds_follow_the_process_env(toolkit: Path, tmp_path: Path) -> None:
