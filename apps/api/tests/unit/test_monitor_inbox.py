@@ -434,7 +434,7 @@ def _off_sale(stock: int | None, **kw: Any) -> _Latest:
     ("latest", "says"),
     [
         (_off_sale(0), "out of stock"),
-        (_off_sale(5), "has stock"),
+        (_off_sale(5), "had stock"),
         (_off_sale(None), NEUTRAL),
         # an open error is named by its own alert: stock is not the reason to give
         (_off_sale(0, normalised_errors=FIELD_ERROR), NEUTRAL),

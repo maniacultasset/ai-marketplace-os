@@ -366,6 +366,6 @@ async def test_an_open_alert_follows_the_stock_without_a_second_alert(
     _install(monkeypatch, world)
     await monitor_jobs.run_monitor_pass(_ctx())
     ((issue_id, text),) = world.texts
-    assert issue_id == alert and "has stock" in text
+    assert issue_id == alert and "had stock" in text
     assert world.upserts == [] and world.closed == [] and world.scans == []
     assert world.kwargs["latest_sides"]["stock_of"]([{"offerType": "STOCK", "quantity": 5}]) == 5

@@ -118,14 +118,16 @@ MESSAGES: Final = MappingProxyType(
         ),
     }
 )
-# T43: the two reasons Amazon's own numbers prove. "Has stock" is all we know in the second case:
-# Amazon gives no reason, so the text never says that Amazon stopped the listing.
+# T43: the two reasons Amazon's own numbers prove, at the last stored read (a change of the stock
+# alone is stored once a day, so it can be a day or two old). "Had stock" is all we know in the
+# second case: Amazon gives no reason, so the text never says that Amazon stopped the listing.
 OUT_OF_STOCK: Final = (
-    "This listing is out of stock on Amazon, so buyers cannot buy it. "
-    "Add stock in your Amazon seller account."
+    "At the last check, this listing was out of stock on Amazon, so buyers could not buy it. "
+    "If it still is, add stock in your Amazon seller account."
 )
 HAS_STOCK: Final = (
-    "This listing has stock, but Amazon is not selling it right now. Check its status on Amazon."
+    "At the last check, this listing had stock, but Amazon was not selling it. "
+    "Check its status on Amazon."
 )
 MARKETPLACE_CLEARED: Final = "marketplace_cleared"
 REVALIDATED_CLEAN: Final = "revalidated_clean"
