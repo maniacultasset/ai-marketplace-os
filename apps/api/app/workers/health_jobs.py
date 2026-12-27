@@ -27,9 +27,8 @@
   4. reuse: a `succeeded` scan of the same input digest, definitions and engine version
      (`health_seam.engine_version`, the installed engine's `ENGINE_VERSION`) in the last 24 h is
      copied at no cost (`health_scan.reused`), no reservation, no seam call; an engine that names
-     no version reuses nothing, and a scan with a keyword target never reuses a creation scan
-     nor, when the listing's category has a pack, a scan that never looked for keywords
-     (`keyword_store`);
+     no version reuses nothing, and a scan with a keyword target, when the listing's category has
+     a pack, never reuses a scan that never looked for keywords (`keyword_store`);
   5. reserve `HEALTH_SCAN_RESERVATION_USD` under the brand's scan cap (`HealthScanLimits`, lowered
      to the brand's own cap override when that is less), the platform scan cap and the platform
      cap, never the brand's drafting cap (Week 1 item 7); refused -> `failed` `BUDGET_EXCEEDED`
@@ -42,7 +41,7 @@
      committed first in their own transaction (invariant 7), then the store
      (`store.store_report`) writes the row, results, issues and the Inbox mirror.
   Every terminal path zeroes the reservation. (v2-6) When `KEYWORDS_ENABLED` is on for the
-  job's tenant, a scan of a Kuinn listing (not the creation gate) also stores the
+  job's tenant, a scan of a Kuinn listing also stores the
   report's trusted keyword part, or a reused scan its source's set, against the version it read:
   a draft target's own version, a snapshot target's listing's current version read with the
   inputs (`keyword_store`). The mirror target (CD8): a snapshot scan of a
@@ -79,7 +78,6 @@ from app.core.run_tags import RunTags, scan_feature
 from app.repositories.listing_health import SCAN_REASONS
 from app.repositories.uow import TenantUnitOfWork, tenant_uow
 from app.services.ai_credit import REASON_CODE
-from app.services.listing_health import report_fields as rf
 from app.services.listing_health.inputs import (
     ScanInputs,
     UnreadableDraftError,
@@ -89,11 +87,11 @@ from app.services.listing_health.inputs import (
 )
 from app.services.listing_health.keyword_store import (
     KEYWORDS_FLAG,
-    NO_SET_REASONS,
     KeywordTarget,
     copied_answer,
     keyword_answer,
     keyword_target,
+    log_missing_part,
 )
 from app.services.listing_health.store import (
     DIGEST_REUSE_S,
@@ -124,7 +122,6 @@ SUCCEEDED: Final = "succeeded"
 FAILED: Final = "failed"
 SEAM_GRACE_S: Final = 15
 FLAG: Final = "LISTING_HEALTH_ENABLED"
-CATEGORY_CHECK: Final = "A06"  # "Right category and product type"
 
 
 def _report(ctx: JobContext, code: ErrorCode, message: str) -> Any:
@@ -256,7 +253,7 @@ async def _insert_records(
 
 
 async def _keyword_target(
-    uow: TenantUnitOfWork, ctx: JobContext, reason: str, inputs: ScanInputs, settings: Any
+    uow: TenantUnitOfWork, ctx: JobContext, inputs: ScanInputs, settings: Any
 ) -> KeywordTarget | None:
     """v2-6 CD7: the set's target. A draft target's set names the version scanned; a snapshot
     target's the listing's current version, read now, at input time."""
@@ -266,7 +263,6 @@ async def _keyword_target(
     scanned = inputs.listing
     return keyword_target(
         enabled=enabled,
-        reason=reason,
         listing_id=None if listing is None else listing.id,
         current_version_id=None if listing is None else listing.current_version_id,
         snapshot_id=inputs.ref.snapshot_id,
@@ -398,7 +394,7 @@ async def _run_health_scan(ctx: JobContext) -> Outcome:
                 ctx, target, ErrorCode.CATEGORY_NOT_MAPPED, "The listing's category is not known."
             )
         mirror = await _mirror_target(uow, inputs)
-        keywords = await _keyword_target(uow, ctx, reason, inputs, settings)
+        keywords = await _keyword_target(uow, ctx, inputs, settings)
         # 0046 cost tags, read before the seam so a salvaged record carries them too; the
         # feature follows the scan's reason (`SCAN_REASON_FEATURE`)
         tags = RunTags.of(
@@ -413,8 +409,8 @@ async def _run_health_scan(ctx: JobContext) -> Outcome:
         )
         digest = input_digest(request)
         # 4. reuse, only of a scan the installed engine scored (an unknown version: none), and
-        # with keywords on never of a creation scan, which stores no set to copy, nor, for a
-        # category with a pack, of a scan that never looked for keywords (`keyword_store`)
+        # with keywords on, for a category with a pack, never of a scan that never looked for
+        # keywords (`keyword_store`)
         reused = (
             None
             if engine is None
@@ -423,7 +419,6 @@ async def _run_health_scan(ctx: JobContext) -> Outcome:
                 defs.checks_version,
                 engine,
                 now - timedelta(seconds=DIGEST_REUSE_S),
-                () if keywords is None else NO_SET_REASONS,
                 keywords is not None and request.listing.category_pack_version is not None,
             )
         )
@@ -542,19 +537,9 @@ async def _evaluate(
         raise _fail(ctx, target, ErrorCode.INTERNAL_ERROR, "The health report was not trusted.")
     cost = await _insert_records(ctx, target, list(checked.agent_runs), started, tags)
     trusted: HealthReport = checked
-    sent = getattr(report, "keywords", None) is not None
-    if keywords is not None and request.listing.category_pack_version is not None and not sent:
-        # the category has a pack, so this scan should have found keywords. A failing A06 (filed
-        # under the wrong category) explains it; anything else is the engine's own fault
-        category = rf.check_results(trusted).get(CATEGORY_CHECK)
-        log.info(
-            "health_scan.keywords_missing",
-            scan_id=str(target.scan_id),
-            listing_id=str(keywords.listing_id),
-            engine_version=trusted.engine_version,
-            category_pack_version=request.listing.category_pack_version,
-            category_check=None if category is None else rf.result_status(category),
-        )
+    log_missing_part(
+        keywords, report, trusted, target.scan_id, request.listing.category_pack_version
+    )
     hook = _store_hook(ctx, settings)
 
     async def persist(terminal: TenantUnitOfWork) -> None:

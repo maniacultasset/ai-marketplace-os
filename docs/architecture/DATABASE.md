@@ -2804,16 +2804,17 @@ purges' version deletes). The
 **Writer:** the scan store's keyword hook only (`services/listing_health/keyword_store.py`), inside
 the scan's fenced terminal transaction after the scan row, in a SAVEPOINT (a refused set is logged
 `keyword_set.write_failed` and the scan is kept), while `KEYWORDS_ENABLED` is on for the tenant and
-the scan is of a Kuinn listing with a current version (never the creation gate, `NO_SET_REASONS`;
-never the fix job's rescore of a proposed version, which passes no keyword target; a post-publish
+the scan is of a Kuinn listing with a current version (a creation scan's set is written with its scan
+in the draft job's terminal transaction; never
+the fix job's rescore of a proposed version, which passes no keyword target; a post-publish
 `fix_verify` scan of a fresh snapshot does store one); a reused scan copies its
 source's set. **Growth:** no trim in Week 2 (design 2.3). Each succeeded scan writes one set, and
 a reused scan (no spend) copies its source's whole set: the reuse source is the newest succeeded
-scan of the digest, a reused one included, so a skipped copy would starve the next reuse. A
-creation scan has no set, so a scan with a keyword target never reuses one. While keywords are on, a
+scan of the digest, a reused one included, so a skipped copy would starve the next reuse. While keywords are on, a
 listing whose category has a pack reuses only a scan that looked for keywords: it has a set, or its
 job's `result_json.keywords.answer` is `none` or `thin` (each scan with a keyword target writes
-`found`, `none` or, when it read too little to say, `thin` there, a copy as its source). The
+`found`, `none` or, when it read too little to say, `thin` there, a copy as its source; a creation
+scan's answer is in its draft job). The
 retention step keeps the newest set of each listing and every set younger than
 `LISTING_KEYWORD_SET_RETENTION_DAYS` (reuse looks back 24 h only). **Readers:** `keywords_listing_get` (the latest, on
 `ix_listing_keyword_sets_listing`), the apply's latest-set check, and the competitor refresh's search

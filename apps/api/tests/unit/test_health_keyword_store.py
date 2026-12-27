@@ -1,7 +1,7 @@
 """v2-6 T29, keyword half (V2-W2-0047-DESIGN 6.5; CODE-PLAN CD7), without a database.
 
-- `keyword_target`: no set with the switch off, for a creation-gate scan, without a Kuinn
-  listing or without a current version (logged); otherwise the listing's current version and the
+- `keyword_target`: no set with the switch off, without a Kuinn listing or without a current
+  version (logged); otherwise the listing's current version and the
   scanned snapshot.
 - `store_keyword_set`: one row for a trusted part, nothing for an absent one (engine-neutral).
 - `copy_keyword_set`: the source scan's clusters under the new scan's id, version and snapshot,
@@ -91,22 +91,20 @@ def _target(snapshot: uuid.UUID | None = SNAPSHOT) -> ks.KeywordTarget:
 
 
 @pytest.mark.parametrize(
-    ("enabled", "reason", "listing", "version"),
+    ("enabled", "listing", "version"),
     [
-        (False, "manual", LISTING, VERSION),
-        (True, "creation_gate", LISTING, VERSION),
-        (True, "manual", None, VERSION),  # an imported SKU's snapshot
-        (True, "monitor", LISTING, None),  # no current version
+        (False, LISTING, VERSION),
+        (True, None, VERSION),  # an imported SKU's snapshot
+        (True, LISTING, None),  # no current version
     ],
-    ids=["switch_off", "creation_gate", "no_kuinn_listing", "no_current_version"],
+    ids=["switch_off", "no_kuinn_listing", "no_current_version"],
 )
 def test_no_target_without_its_preconditions(
-    enabled: bool, reason: str, listing: uuid.UUID | None, version: uuid.UUID | None
+    enabled: bool, listing: uuid.UUID | None, version: uuid.UUID | None
 ) -> None:
     with capture_logs() as logs:
         found = ks.keyword_target(
             enabled=enabled,
-            reason=reason,
             listing_id=listing,
             current_version_id=version,
             snapshot_id=SNAPSHOT,
@@ -116,11 +114,9 @@ def test_no_target_without_its_preconditions(
     assert len(skipped) == (1 if version is None and enabled and listing else 0)
 
 
-@pytest.mark.parametrize("reason", ["manual", "bulk", "monitor", "fix_verify"])
-def test_a_snapshot_scan_of_a_kuinn_listing_gets_its_current_version(reason: str) -> None:
+def test_a_snapshot_scan_of_a_kuinn_listing_gets_its_current_version() -> None:
     found = ks.keyword_target(
         enabled=True,
-        reason=reason,
         listing_id=LISTING,
         current_version_id=VERSION,
         snapshot_id=SNAPSHOT,
@@ -134,28 +130,12 @@ def test_a_draft_scan_names_the_version_it_scanned_not_the_current_one() -> None
     scanned = uuid.uuid4()
     found = ks.keyword_target(
         enabled=True,
-        reason="manual",
         listing_id=LISTING,
         current_version_id=VERSION,
         snapshot_id=None,
         scanned_version_id=scanned,
     )
     assert found == ks.KeywordTarget(LISTING, scanned, None)
-
-
-def test_only_the_creation_gate_stores_no_set_by_reason() -> None:
-    # a post-publish verify scan (reason fix_verify, a fresh snapshot of the live listing) stores
-    # a set; the fix job's rescores never reach the hook (no target)
-    assert {"creation_gate"} == ks.NO_SET_REASONS
-    found = ks.keyword_target(
-        enabled=True,
-        reason="creation_gate",
-        listing_id=LISTING,
-        current_version_id=VERSION,
-        snapshot_id=None,
-        scanned_version_id=VERSION,
-    )
-    assert found is None
 
 
 async def test_a_trusted_part_stores_one_set_in_a_savepoint() -> None:

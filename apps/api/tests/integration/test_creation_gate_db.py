@@ -4,8 +4,8 @@ and the real schema, as app_rw.
 - `score`: a new draft has exactly one `health_scans` row, of its version and its job, on the
   existing scan and listing reads; its run records are committed with the job's cost tags.
 - A scan of the same draft is a free copy of it; the score of a later draft compares with it.
-- It writes no Inbox row, no keyword set and no alert, whatever the switches. With keywords on, the
-  first scan by hand is a new one, so the draft gets its keyword set.
+- It writes no Inbox row and no alert, whatever the switches. With keywords on, it stores the
+  draft's keyword set, and a scan by hand copies both (more in `test_score_once_db.py`).
 - Whatever goes wrong, the draft is the one the gate-less job saves, and paid runs stay recorded,
   the pipeline's own too when the worker stops during the score.
 - A score that counted on photo facts the save did not write is not stored.
@@ -228,7 +228,7 @@ async def test_a_scan_of_the_same_draft_is_a_free_copy_and_a_later_draft_compare
 
 
 @pytest.mark.stub_only
-async def test_a_creation_scan_writes_no_inbox_row_keyword_set_or_alert(
+async def test_a_creation_scan_writes_its_keyword_set_but_no_inbox_row_or_alert(
     gen_world: GenWorld,
     monkeypatch: pytest.MonkeyPatch,
     demo_defs: str,
@@ -247,11 +247,12 @@ async def test_a_creation_scan_writes_no_inbox_row_keyword_set_or_alert(
     assert gen_world.count("health_issues", "scan_id = %s", [scan[0]]) > 0
     assert gen_world.count("health_issues", "listing_issue_id IS NOT NULL") == 0
     assert gen_world.count("listing_issues", "source IN ('health', %s)", [MONITOR_SOURCE]) == 0
-    assert gen_world.count("listing_keyword_sets") == 0
+    assert gen_world.count("listing_keyword_sets", "scan_id = %s", [scan[0]]) == 1
+    assert gen_world.count("listing_keyword_sets") == 1
     assert gen_world.count("job_runs", "kind <> 'listing_generate'") == 0
 
 
-async def test_with_keywords_on_the_first_scan_by_hand_makes_the_set_and_the_next_copies_it(
+async def test_with_keywords_on_the_draft_has_its_set_and_each_scan_by_hand_copies_it(
     api: httpx.AsyncClient,
     gen_world: GenWorld,
     monkeypatch: pytest.MonkeyPatch,
@@ -263,15 +264,17 @@ async def test_with_keywords_on_the_first_scan_by_hand_makes_the_set_and_the_nex
     _mode(monkeypatch, "score")
     _sending(monkeypatch)
     made = await generated(gen_world)
-    assert gen_world.count("listing_keyword_sets") == 0
+    [gate] = _scans(gen_world, made.listing_id)
+    assert gen_world.count("listing_keyword_sets") == 1
     first = await _scan_by_hand(api, gen_world, made)
-    assert first["score_change"] == 0 and len(engine) == 2
+    assert first["score_change"] == 0 and len(engine) == 1
     second = await _scan_by_hand(api, gen_world, made)
-    assert second["score_change"] == 0 and len(engine) == 2
+    assert second["score_change"] == 0 and len(engine) == 1
     sets = gen_world.conn.execute(
         "SELECT scan_id, listing_version_id FROM listing_keyword_sets ORDER BY created_at, id"
     ).fetchall()
     assert [(str(s), v) for s, v in sets] == [
+        (str(gate[0]), made.version_id),
         (first["id"], made.version_id),
         (second["id"], made.version_id),
     ]
@@ -776,8 +779,10 @@ async def test_a_failing_title_is_rewritten_and_the_scan_is_of_the_saved_text(
     [request] = fixes
     assert request.target_fields == ["content.title"]
     assert "[weak-title]" in request.listing.content.title
+    assert request.report.keywords is None  # kept beside the report, never sent to the rewrite
     assert len(engine) == 2
     [scan] = _scans(gen_world, made.listing_id)
+    assert gen_world.count("listing_keyword_sets", "scan_id = %s", [scan[0]]) == 1
     assert (scan[3], scan[6]) == (made.version_id, 2 * CALL)
     assert gen_world.count("health_issues", "issue_key LIKE '%%weak_title'") == 0
     await assert_scan_builds_again(gen_world.tenant("acme"), scan[0])

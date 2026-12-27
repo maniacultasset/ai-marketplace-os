@@ -605,8 +605,10 @@ brand, by a scan whose engine sends a keyword part.
   set`) and name no gender, and no rule filters by one: used first, they would compare a women's
   listing with men's products. Turning keywords off on this image brings the title's words back at the
   next refresh; the comparables already stored stay until then.
-- **Drafts scored by the creation gate.** A creation scan never stores a set. While the switch is
-  on, the first scan after it is a new, paid one that stores the set, and later scans copy it.
+- **Drafts scored by the creation gate.** While the switch is on, a creation scan stores the draft's
+  set, so the Keywords screen is filled before the first scan, and a scan of the unchanged draft in
+  the next 24 hours copies the score and the set at no cost. A draft scored while the switch was off,
+  or on an image from before this rule, has no set: its first scan is one new, paid scan.
 - **Scans from before the flip.** A scan made while keywords were off never looked for them. For a
   listing whose category has a pack, the next scan after the flip (by hand, bulk or monitor) does not
   reuse it: it is one new, paid scan per listing, inside the scan budget, and later scans copy it.
