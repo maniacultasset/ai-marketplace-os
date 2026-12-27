@@ -74,7 +74,8 @@ def parse_composition(text: str) -> tuple[Fibre, ...]:
     text = unicodedata.normalize("NFC", text)
     if not text.strip():
         raise CompositionError("blank", "empty")
-    raw_parts = _SPLIT.split(text.strip())
+    # spaces are tidied before the text is split
+    raw_parts = _SPLIT.split(_WS.sub(" ", text).strip())
     if len(raw_parts) > MAX_PARTS:
         raise CompositionError("count", f"at most {MAX_PARTS} fibres")
     fibres: list[Fibre] = []
