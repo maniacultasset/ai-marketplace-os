@@ -252,7 +252,8 @@ async def apply_sync(
             values["live_version_id"] = version
             values["live_confirmed_at"] = DbNow()
         url = row.live_url
-        # SI9 B3: a not-buyable read has a product page too, so it gets its url and id
+        # SI9 B3: a not-buyable read has a product page too, so it gets its url and id (T44: a
+        # field error may come before the page; no id, no url)
         on_marketplace = state == "live" or (read.not_buyable and state == "inactive")
         if on_marketplace and url is None:  # the adapter builds it (DATABASE.md:757)
             url = live_url(listing.marketplace, external)

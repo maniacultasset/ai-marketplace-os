@@ -1,6 +1,7 @@
 """SI9 T6 (AC4, AC5, AC7; D3; CP-D7, CP-D9): a published listing the marketplace reads as on the
 marketplace but not buyable stays `published/inactive`, gets its url and id, keeps being
-re-checked (bounded gaps, then daily, never exhausted) and turns live on a later buyable read."""
+re-checked (bounded gaps, then daily, never exhausted) and turns live on a later buyable read. So does one it
+does not sell because a field has an ERROR issue: the seller acts next, and Kuinn keeps reading."""
 
 from __future__ import annotations
 
@@ -14,6 +15,7 @@ import pytest
 from .conftest import LOCAL_HOSTS
 from .publish_support import PubWorld, approved, pub, publish_and_run, run_job
 from .review_support import OPERATOR
+from .test_status_sync_issues import _error
 
 pytestmark = pytest.mark.allow_hosts(LOCAL_HOSTS)
 __all__ = ["pub"]
@@ -192,3 +194,129 @@ async def test_not_buyable_at_nine_then_processing_blocks(
         "marketplace_action_required",
         9,
     )
+
+
+def _field_error(
+    pub: PubWorld, monkeypatch: pytest.MonkeyPatch, sku: str, *, asin: str | None = "B0FIELD001"
+) -> None:
+    """The marketplace has the listing, does not sell it and has an ERROR on its title (what the
+    Amazon reader answers: `partially_live`, `not_buyable`)."""
+    from app.adapters.error_map import ListingRead
+    from mkos_schemas.publish import FieldResult
+
+    real = pub.fake.get_listing
+
+    async def get_listing(seller_sku: str, *, listing_id: uuid.UUID | None = None) -> Any:
+        got = await real(seller_sku, listing_id=listing_id)
+        if seller_sku != sku:
+            return got
+        error = _error("content.title")
+        fields = [f for f in got.fields if f.field != "content.title"]
+        fields.append(FieldResult(field="content.title", status="failed", error=error))
+        return ListingRead.model_validate(
+            {
+                **got.model_dump(),
+                "external_id": asin,
+                "status": "partially_published",
+                "marketplace_state": "partially_live",
+                "fields": [f.model_dump() for f in fields],
+                "errors": [error.model_dump()],
+                "not_buyable": True,
+            }
+        )
+
+    monkeypatch.setattr(pub.fake, "get_listing", get_listing)
+
+
+def _open_titles(pub: PubWorld, listing_id: uuid.UUID) -> int:
+    return int(
+        pub.scalar(
+            "SELECT count(*) FROM listing_issues WHERE listing_id = %s AND status = 'open' "
+            "AND severity = 'error' AND field_path = 'content.title'",
+            [listing_id],
+        )
+    )
+
+
+@pytest.mark.parametrize("asin", ["B0FIELD001", None])
+async def test_field_error_and_not_buyable_needs_the_seller(
+    api: httpx.AsyncClient, pub: PubWorld, monkeypatch: pytest.MonkeyPatch, asin: str | None
+) -> None:
+    made = await approved(pub)
+    await publish_and_run(api, pub, made)
+    # Amazon's accept names no id (the fake's does), so a read is what brings the first one
+    pub.conn.execute("SET session_replication_role = replica")
+    pub.conn.execute(
+        "UPDATE listing_items SET external_id = NULL WHERE listing_id = %s", [made.listing_id]
+    )
+    pub.conn.execute("UPDATE listings SET external_id = NULL WHERE id = %s", [made.listing_id])
+    pub.conn.execute("SET session_replication_role = origin")
+    _field_error(pub, monkeypatch, _sku(pub, made.listing_id), asin=asin)
+    await _sync(pub, made.listing_id)
+    row = pub.listing(made.listing_id)
+    assert (row["status"], row["status_reason"], row["marketplace_state"]) == (
+        "published",
+        None,
+        "inactive",
+    )
+    assert row["next_sync_at"] is not None and row["sync_poll_count"] == 1
+    assert row["live_confirmed_at"] is None and row["live_version_id"] is None
+    assert (row["external_id"], bool(row["live_url"])) == (asin, asin is not None)
+    assert pub.scalar(
+        "SELECT display_status FROM listing_status_display WHERE listing_id = %s",
+        [made.listing_id],
+    ) == ("human_action_required")
+    assert _open_titles(pub, made.listing_id) == 1
+    (sub,) = pub.submissions(made.listing_id)
+    assert sub["outcome"] == "accepted"
+
+
+@pytest.mark.parametrize("polls", [8, 9])
+async def test_live_then_field_error_is_read_again_and_goes_live(
+    api: httpx.AsyncClient, pub: PubWorld, monkeypatch: pytest.MonkeyPatch, polls: int
+) -> None:
+    made = await approved(pub)
+    await publish_and_run(api, pub, made)
+    sku = _sku(pub, made.listing_id)
+    pub.fake.read_states[sku] = "live"
+    await _sync(pub, made.listing_id)
+    pub.conn.execute(
+        "UPDATE listings SET sync_poll_count = %s WHERE id = %s", [polls, made.listing_id]
+    )
+    with monkeypatch.context() as broken:
+        _field_error(pub, broken, sku)
+        for _ in range(2):  # the second read too: never exhausted
+            await _sync(pub, made.listing_id)
+            row = pub.listing(made.listing_id)
+            assert (row["status"], row["status_reason"], row["marketplace_state"]) == (
+                "published",
+                None,
+                "inactive",
+            )
+            assert timedelta(hours=23) < _gap(pub, made.listing_id) <= timedelta(hours=25)
+        assert _open_titles(pub, made.listing_id) == 1
+    await _sync(pub, made.listing_id)
+    row = pub.listing(made.listing_id)
+    assert (row["status"], row["marketplace_state"]) == ("published", "live")
+    assert _open_titles(pub, made.listing_id) == 0
+
+
+async def test_field_error_on_a_partly_sent_listing_allows_no_second_send(
+    api: httpx.AsyncClient, pub: PubWorld, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """`failed/publish_partial`: the read moves no marketplace state, so it is no reason to send
+    the refused version again (`publish_rules.choose_justification`)."""
+    from mkos_schemas.codes import ErrorCode
+
+    made = await approved(pub)
+    pub.fake.set_fail_fields(
+        {"content.title": ("90220", "Bad title.", ErrorCode.VALUE_NOT_ALLOWED)}
+    )
+    await publish_and_run(api, pub, made)
+    before = pub.listing(made.listing_id)
+    assert (before["status"], before["status_reason"]) == ("failed", "publish_partial")
+    _field_error(pub, monkeypatch, _sku(pub, made.listing_id))
+    await _sync(pub, made.listing_id)
+    after = pub.listing(made.listing_id)
+    for name in ("status", "status_reason", "marketplace_state", "marketplace_state_changed_at"):
+        assert after[name] == before[name], name
