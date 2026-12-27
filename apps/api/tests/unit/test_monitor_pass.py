@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import uuid
 from contextlib import asynccontextmanager
+from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from types import SimpleNamespace
@@ -369,3 +370,84 @@ async def test_an_open_alert_follows_the_stock_without_a_second_alert(
     assert issue_id == alert and "had stock" in text
     assert world.upserts == [] and world.closed == [] and world.scans == []
     assert world.kwargs["latest_sides"]["stock_of"]([{"offerType": "STOCK", "quantity": 5}]) == 5
+
+
+async def test_a_watched_read_opens_the_alert_and_starts_no_paid_scan(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """V2 week 2 T40, the money guard: the listing is edited, refused or blocked, so a new score of
+    the copy on Amazon is not asked for. The change is still told."""
+    drifted = _side(
+        NOW - timedelta(hours=1), content_digest=b"c2", field_digests={**MAP, "title": H2}
+    )
+    world = _World([replace(_row(PREV, drifted), origin="monitor")], drifted)
+    _install(monkeypatch, world)
+    outcome = await monitor_jobs.run_monitor_pass(_ctx())
+    assert outcome.result is not None
+    assert [r.error_code for r in world.upserts] == ["CONTENT_DRIFT"]
+    assert world.scans == [] and outcome.result["rescans_enqueued"] == 0
+    assert outcome.result["pending_rescans"] == []
+    assert "health_scan_spend" not in world.calls  # nothing asked, nothing reserved
+
+
+# ---- V2 week 2, T42: what Amazon stopped ----
+
+STOPPED: dict[str, Any] = {
+    "suppressed": True,
+    "statuses": (),
+    "enforced": {"buying_stopped": "Reason text"},
+}
+
+
+async def test_a_stopped_listing_gives_one_alert_and_no_scan(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    now = _side(NOW - timedelta(hours=1), **STOPPED)
+    world = _World([_row(replace(PREV, enforced={}), now)], now)
+    _install(monkeypatch, world)
+    outcome = await monitor_jobs.run_monitor_pass(_ctx())
+    assert outcome.result is not None
+    (row,) = world.upserts
+    assert row.error_code == "LISTING_NOT_BUYABLE" and row.message.endswith("Reason text")
+    assert outcome.result["events"] == {"buyable_lost": 1, "enforced": 1}
+    assert world.scans == []
+    # every read of the pass loads the saved actions, through the registry
+    issues = [{"enforcement_actions": ["LISTING_SUPPRESSED"], "message": "Why"}]
+    for name in ("changed_since", "latest_sides"):
+        assert world.kwargs[name]["enforced_of"](issues) == {"buying_stopped": "Why"}
+
+
+async def test_old_rows_give_no_false_alert_after_release(monkeypatch: pytest.MonkeyPatch) -> None:
+    acts = {"catalog_removed": "Why", "value_rejected": "Why"}
+    now = _side(NOW - timedelta(hours=1), enforced=acts)
+    world = _World([_row(replace(PREV, enforced=acts), now)], now)
+    _install(monkeypatch, world)
+    outcome = await monitor_jobs.run_monitor_pass(_ctx())
+    assert outcome.result is not None and outcome.result["events"] == {}
+    assert world.upserts == []
+
+
+@pytest.mark.parametrize("owed", ["an_event", "a_leftover"])
+async def test_a_scan_owed_from_before_the_edit_never_reads_a_watched_row(
+    monkeypatch: pytest.MonkeyPatch, owed: str
+) -> None:
+    """The pick lands on the SKU's newest row; when a watched read stored that one, no paid scan."""
+    drifted = _side(
+        NOW - timedelta(hours=9), content_digest=b"c2", field_digests={**MAP, "title": H2}
+    )
+    watched = replace(drifted, snapshot_id=uuid.uuid4(), created_at=NOW - timedelta(hours=1))
+    looked = replace(_row(drifted, watched), origin="monitor")
+    world = _World([looked] if owed == "a_leftover" else [_row(PREV, drifted), looked], watched)
+    if owed == "a_leftover":
+        world.pending = [
+            {
+                "seller_sku": SKU,
+                "snapshot_id": str(drifted.snapshot_id),
+                "severity": "high",
+                "kuinn": True,
+            }
+        ]
+    _install(monkeypatch, world)
+    outcome = await monitor_jobs.run_monitor_pass(_ctx())
+    assert outcome.result is not None
+    assert world.scans == [] and outcome.result["pending_rescans"] == []

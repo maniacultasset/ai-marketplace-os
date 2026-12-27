@@ -28,9 +28,17 @@ ORIGIN = ["country_of_origin"]
 
 
 def _refuse(amz: AmzWorld, made: Made, code: str, names: list[str]) -> None:
+    """`code` is a number, or `<number>:<group>` for a number Kuinn has no row for."""
     sku = _sku(amz.pub, made)
+    number, _, group = code.partition(":")
     amz.state.spapi_issues[sku] = [
-        {"code": code, "message": OWN_WORDS, "severity": "ERROR", "attributeNames": names}
+        {
+            "code": number,
+            "message": OWN_WORDS,
+            "severity": "ERROR",
+            "attributeNames": names,
+            "categories": [group] if group else [],
+        }
     ]
     amz.state.spapi_invalid.add(sku)
 
@@ -118,6 +126,8 @@ async def _send(api: httpx.AsyncClient, amz: AmzWorld, made: Made) -> None:
     ("code", "names", "patch", "paths"),
     [
         ("19038", [], {"selling_price": "899.00"}, ["facts.selling_price"]),
+        ("77777:INVALID_PRICE", [], {"selling_price": "899.00"}, ["facts.selling_price"]),
+        ("77777:MISSING_PRICE", OFFER, {"mrp": "1999.00"}, ["facts.mrp"]),
         ("90193", OFFER, {"mrp": "1999.00"}, ["facts.mrp"]),
         (
             "90193",

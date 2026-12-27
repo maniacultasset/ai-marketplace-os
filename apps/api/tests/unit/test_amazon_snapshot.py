@@ -15,6 +15,7 @@ import pytest
 from app.adapters.amazon.snapshot import (
     MAX_ISSUE_MESSAGE,
     MAX_ISSUES,
+    enforced_actions,
     normalise_item,
     offer_price,
     offer_stock,
@@ -538,3 +539,67 @@ def test_stock_survives_offers_that_are_too_long() -> None:
     many = [{**B2C_499, "offerType": "B2B" + "x" * 5_000} for _ in range(200)]
     read = _norm({**_stocked(0), "offers": many})
     assert "offers" in read.truncated and offer_stock(read.offers) == 0
+
+
+# ---- V2 week 2, T42: the actions a saved row carries ----
+
+
+@pytest.mark.parametrize(
+    ("action", "kind"),
+    [
+        ("SEARCH_SUPPRESSED", "search_hidden"),
+        ("LISTING_SUPPRESSED", "buying_stopped"),
+        ("CATALOG_ITEM_REMOVED", "catalog_removed"),
+        ("ATTRIBUTE_SUPPRESSED", "value_rejected"),
+    ],
+)
+def test_a_saved_action_is_read_back_with_its_reason(action: str, kind: str) -> None:
+    got = normalise_item(
+        _item("BUYABLE", "DISCOVERABLE", issues=[_enforced(action)]), marketplace_id=IN, secrets=()
+    )
+    assert got is not None
+    assert enforced_actions(got.issues) == {kind: "Suppressed."}
+
+
+@pytest.mark.parametrize("exemption", ["EXEMPT", "EXEMPT_UNTIL_EXPIRY_DATE"])
+def test_an_exempt_action_gives_no_alert(exemption: str) -> None:
+    got = normalise_item(
+        _item("BUYABLE", "DISCOVERABLE", issues=[_enforced("LISTING_SUPPRESSED", exemption)]),
+        marketplace_id=IN,
+        secrets=(),
+    )
+    assert got is not None and enforced_actions(got.issues) == {}
+
+
+def test_saved_actions_never_raise_and_keep_the_first_reason() -> None:
+    def issue(message: Any, *actions: Any, **kw: Any) -> dict[str, Any]:
+        return {"enforcement_actions": list(actions), "message": message, **kw}
+
+    listed = [
+        issue("", "LISTING_SUPPRESSED"),
+        issue("First", "LISTING_SUPPRESSED", "SEARCH_SUPPRESSED"),
+        issue("Second", "LISTING_SUPPRESSED", "UNKNOWN", 7),
+    ]
+    assert enforced_actions(listed) == {"search_hidden": "First", "buying_stopped": "First"}
+    junk: list[Any] = [
+        None,
+        "x",
+        7,
+        {},
+        [None, 7, "x", {"enforcement_actions": "LISTING_SUPPRESSED"}],
+    ]
+    for bad in junk:
+        assert enforced_actions(bad) == {}
+    assert enforced_actions([issue(None, "CATALOG_ITEM_REMOVED")]) == {"catalog_removed": ""}
+
+
+def test_the_actions_are_the_ones_the_alerts_know() -> None:
+    from app.adapters.amazon.snapshot import ENFORCED_KINDS
+    from app.services.monitoring import events
+
+    assert set(ENFORCED_KINDS.values()) == {
+        events.SEARCH_HIDDEN,
+        events.BUYING_STOPPED,
+        events.CATALOG_REMOVED,
+        events.VALUE_REJECTED,
+    }

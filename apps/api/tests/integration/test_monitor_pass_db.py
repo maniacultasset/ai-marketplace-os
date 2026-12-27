@@ -183,6 +183,25 @@ async def test_a_drift_opens_one_inert_row_and_one_monitor_scan(jobs_db: JobWorl
     assert again["rescans_enqueued"] == 0 and k.count(SCAN_JOBS) == 1
 
 
+async def test_a_watched_read_starts_no_paid_scan(jobs_db: JobWorld) -> None:
+    """V2 week 2, T40, the money guard: the same change on a row a watched read stored opens the
+    alert, and queues no scan and reserves nothing."""
+    k = _Kuinn(jobs_db)
+    k.snap(NOW - timedelta(hours=25))
+    k.snap(
+        NOW - timedelta(hours=1),
+        origin="monitor",
+        digests={**MAP, "title": H2},
+        content_digest=b"theirs".ljust(32, b"\0"),
+    )
+    result = await k.run()
+    assert result["events"] == {"content_drift": 1} and result["inbox_opened"] == 1
+    assert result["rescans_enqueued"] == 0 and result["pending_rescans"] == []
+    assert k.count(SCAN_JOBS) == 0
+    reserved = "SELECT count(*) FROM job_runs WHERE tenant_id = %s AND cost_reserved_usd > 0"
+    assert k.count(reserved) == 0
+
+
 async def test_the_watermark_and_pending_round_trip_through_the_job_result(
     jobs_db: JobWorld,
 ) -> None:
@@ -463,3 +482,57 @@ async def test_both_writers_commit_the_scan_when_the_hook_write_is_refused(
     assert results is not None and results[0] > 0
     assert issues is not None and issues[0] == len(report.issues)
     assert k.count(MONITOR_ROWS) == 0
+
+
+# ---- V2 week 2, T42: what Amazon stopped, from the stored issues ----
+
+
+def _acted(*actions: str) -> Jsonb:
+    return Jsonb(
+        [
+            {
+                "code": "18027",
+                "severity": "ERROR",
+                "enforcement_actions": list(actions),
+                "exemption": None,
+                "message": "Reason text",
+            }
+        ]
+    )
+
+
+def _monitor_rows(jw: JobWorld, listing: uuid.UUID) -> list[tuple[Any, ...]]:
+    return jw.conn.execute(
+        "SELECT error_code, field_path, severity, retry_class, status, message "
+        "FROM listing_issues WHERE listing_id = %s AND source = 'monitor' ORDER BY error_code",
+        (listing,),
+    ).fetchall()
+
+
+async def test_a_stopped_and_a_rejected_listing_open_their_own_rows(jobs_db: JobWorld) -> None:
+    k = _Kuinn(jobs_db)
+    k.snap(NOW - timedelta(hours=25))
+    k.snap(
+        NOW - timedelta(hours=1),
+        statuses=[],
+        suppressed=True,
+        suppressed_signal="listing_suppressed",
+        issues=_acted("LISTING_SUPPRESSED", "ATTRIBUTE_SUPPRESSED"),
+    )
+    result = await k.run()
+    assert result["events"] == {"buyable_lost": 1, "enforced": 2}
+    assert result["rescans_enqueued"] == 0
+    stopped, value = _monitor_rows(jobs_db, k.listing)
+    assert stopped[:5] == ("LISTING_NOT_BUYABLE", "listing", "warning", "ai_correct", "open")
+    assert "stopped buyers" in stopped[5] and stopped[5].endswith("Amazon says: Reason text")
+    assert value[:5] == ("VALUE_NOT_ALLOWED", "attributes", "warning", "ai_correct", "open")
+
+
+async def test_old_rows_with_an_action_give_no_alert(jobs_db: JobWorld) -> None:
+    """The row before the window already carried the actions, so the newer row says nothing new."""
+    k = _Kuinn(jobs_db)
+    issues = _acted("CATALOG_ITEM_REMOVED", "ATTRIBUTE_SUPPRESSED")
+    k.snap(NOW - timedelta(hours=72), issues=issues)
+    k.snap(NOW - timedelta(hours=1), issues=issues)
+    assert (await k.run())["events"] == {}
+    assert _monitor_rows(jobs_db, k.listing) == []

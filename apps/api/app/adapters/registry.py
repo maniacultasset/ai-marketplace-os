@@ -117,6 +117,16 @@ def snapshot_stock(marketplace: Marketplace | str, offers: Any) -> int | None:
     return None
 
 
+def snapshot_enforced(marketplace: Marketplace | str, issues: Any) -> dict[str, str]:
+    """V2 week 2 T42: what the marketplace does to a listing, from a snapshot's stored `issues`:
+    `{kind: reason}` in neutral words (`services.monitoring.events`), empty for nothing."""
+    if Marketplace(marketplace) is Marketplace.AMAZON:
+        from app.adapters.amazon.snapshot import enforced_actions
+
+        return enforced_actions(issues)
+    return {}
+
+
 def snapshot_currency(marketplace: Marketplace | str) -> str | None:
     """v2-1 T28: the currency of `snapshot_price` (Amazon India: INR); None with no price."""
     if Marketplace(marketplace) is Marketplace.AMAZON:

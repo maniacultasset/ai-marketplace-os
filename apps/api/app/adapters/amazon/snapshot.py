@@ -31,6 +31,7 @@ import re
 import unicodedata
 from collections.abc import Mapping, Sequence
 from decimal import Decimal, InvalidOperation
+from types import MappingProxyType
 from typing import Any, Final
 
 from app.adapters.amazon import constants as c
@@ -41,6 +42,7 @@ __all__ = [
     "MAX_DEPTH",
     "MAX_ISSUES",
     "MAX_ISSUE_MESSAGE",
+    "enforced_actions",
     "normalise_item",
     "offer_price",
     "offer_stock",
@@ -55,6 +57,15 @@ MAX_DEPTH: Final = 64
 PRODUCT_TYPE_READ: Final = re.compile(r"[A-Z0-9_]{1,64}", re.ASCII)
 SEARCH_SUPPRESSED: Final = "SEARCH_SUPPRESSED"
 LISTING_SUPPRESSED: Final = "LISTING_SUPPRESSED"
+ENFORCED_KINDS: Final[Mapping[str, str]] = MappingProxyType(
+    {
+        SEARCH_SUPPRESSED: "search_hidden",
+        LISTING_SUPPRESSED: "buying_stopped",
+        "CATALOG_ITEM_REMOVED": "catalog_removed",
+        "ATTRIBUTE_SUPPRESSED": "value_rejected",
+    }
+)
+"""T42: Amazon's four enforcement actions, in the words the monitoring rules know."""
 EXEMPTIONS: Final = frozenset({"EXEMPT", "EXEMPT_UNTIL_EXPIRY_DATE"})
 OFFER_TYPE_B2C: Final = "B2C"
 # T43: the stock is stored as one entry of `offers` (no column of its own). It is in no digest and
@@ -133,6 +144,22 @@ def offer_stock(offers: Any) -> int | None:
         if isinstance(offer, Mapping) and offer.get("offerType") == OFFER_TYPE_STOCK:
             return _quantity(offer.get("quantity"))
     return None
+
+
+def enforced_actions(issues: Any) -> dict[str, str]:
+    """T42: what Amazon does to the item, from a row's stored `issues`: each active action in
+    neutral words (`ENFORCED_KINDS`, that order) with the first reason text Amazon gave ("" when
+    it gave none). An exempt action is not active. Never raises."""
+    found: dict[str, str] = {}
+    for issue in _list(issues):
+        if not isinstance(issue, Mapping) or issue.get("exemption") in EXEMPTIONS:
+            continue
+        message = issue.get("message")
+        for action in _list(issue.get("enforcement_actions")):
+            kind = ENFORCED_KINDS.get(action) if isinstance(action, str) else None
+            if kind is not None and not found.get(kind):
+                found[kind] = message.strip() if isinstance(message, str) else ""
+    return {kind: found[kind] for kind in ENFORCED_KINDS.values() if kind in found}
 
 
 # ---- reading ----

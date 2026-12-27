@@ -97,9 +97,16 @@ async def on_sync_terminal(session: Any, job: JobRun, outcome: Outcome | None) -
         await remote_preview.on_terminal(session, job, outcome)
     else:
         await count_failed_poll(session, job, outcome)
-        if job.status == "succeeded":
+        if job.status == "succeeded" and not _only_looked(job):
             await _read_entry(session, job)
     await remote_preview.enqueue_pending(session, job)
+
+
+def _only_looked(job: JobRun) -> bool:
+    """V2 week 2 T40: a watched read (`status_sync.watched`) never starts the resolution engine,
+    which can start a paid fix or send the listing again on its own."""
+    result = job.result_json
+    return isinstance(result, dict) and result.get("watch") is True
 
 
 async def _read_entry(session: Any, job: JobRun) -> None:

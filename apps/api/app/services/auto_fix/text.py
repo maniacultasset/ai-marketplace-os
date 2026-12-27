@@ -55,6 +55,33 @@ def _cap(text: str) -> str:
     return text[:ACTION_MAX]
 
 
+def _terms_done(duplicates: int, trimmed: bool) -> str:
+    parts: list[str] = []
+    if duplicates:
+        parts.append(f"removed {duplicates} repeated {_unit('terms', duplicates)}")
+    if trimmed:
+        parts.append("dropped whole terms from the end")
+    return " and ".join(parts) or "cleaned up spacing"
+
+
+def sent_keywords_action(
+    fields: Sequence[str],
+    *,
+    before_size: int,
+    after_size: int,
+    limit: int,
+    duplicates: int,
+    trimmed: bool,
+) -> str:
+    """The trail of a fix of the one keyword value both lists are sent as: `fields` are the lists
+    it changed, the sizes are of both together."""
+    where = " and the ".join(field_label(f) for f in fields)
+    return _cap(
+        f"In the {where}, {_terms_done(duplicates, trimmed)}, from {before_size} to {after_size} "
+        f"{_unit('bytes', after_size)} for both lists together, to fit the {limit}-byte limit."
+    )
+
+
 def action_taken(
     fix_action: FixAction,
     field: str,
@@ -78,13 +105,7 @@ def action_taken(
     sizes = f"from {before_size} to {after_size} {_unit(unit, after_size)}"
     bound = "" if limit is None else f" to fit the {limit}-{_unit(unit, 1)} limit"
     if field.startswith("keywords."):
-        parts: list[str] = []
-        if duplicates:
-            parts.append(f"removed {duplicates} repeated {_unit('terms', duplicates)}")
-        if trimmed:
-            parts.append("dropped whole terms from the end")
-        done = " and ".join(parts) or "cleaned up spacing"
-        return _cap(f"In the {label}, {done}, {sizes}{bound}.")
+        return _cap(f"In the {label}, {_terms_done(duplicates, trimmed)}, {sizes}{bound}.")
     if not trimmed:
         return _cap(f"Cleaned up spacing in the {label}, {sizes}{bound}.")
     return _cap(f"Shortened the {label} at a word boundary {sizes}{bound}.")
@@ -193,7 +214,7 @@ _ADD: Final = "Add the {label} on the product."
 # G1: a fact the brand sets once for every product (the Compliance settings' default)
 BRAND_KEYS: Final = frozenset({"manufacturer"})
 BRAND_QUESTION: Final = (
-    "Add the {label}. Set it once for the brand in Settings > Compliance, or on this product."
+    "Add the {label}. Set it once for the brand in Settings > Legal details, or on this product."
 )
 
 # QA 2026-11-09: the seller's word for a key whose name is internal
@@ -361,6 +382,13 @@ _STAFF_STEPS: Final[Mapping[str, tuple[str, str]]] = {
         "Review a marketplace error on a product fact the seller cannot set.",
         "The marketplace refused a product fact the seller's inbox cannot answer; a person "
         "checks the mapping.",
+    ),
+    "refused_price": (
+        "Correct the selling price or the MRP on the product. When a new version is ready, approve "
+        "it and send it. If the price is right, check the price limits in your seller account on "
+        "the marketplace, then close this task and send the listing again.",
+        "The marketplace refused a price of this listing, or needs a price it did not get; Kuinn "
+        "does not change a price by itself.",
     ),
     "content_review": (
         "Review a listing text or keyword the marketplace refused.",

@@ -24,17 +24,34 @@ syncable), its writes are flushed and `listing_snapshots.record` runs in its own
 database or value error there is logged `snapshot.write_failed` (job id and counts only) and
 swallowed, so a snapshot never fails or changes the sync; a broken tenant guard
 (`CrossTenantQueryError`) and any other error propagate.
+
+A watched listing (V2 week 2, T40; `status_sync.watched`: live once, now edited, refused or
+blocked) is read the same way when snapshots are on, but only to look: `apply_watch` writes the
+next daily slot and the time of the read, and the snapshots are recorded with origin `monitor`.
+No sync decision, no fix verify, no new issue row. Its result carries `watch: true` on every path, so
+the job's end starts no resolution step (`job_hooks`), and the monitoring pass opens and closes
+its own alerts from the row but starts no paid scan for it. A new marketplace error on it that
+stops nothing is only a timeline event: no row is opened. With the snapshots off (the rollback of
+that switch), a slot left behind is skipped with the same mark: no read, no step.
+
+A SKU once read live that is not found, or answered with no product, is read a second time in the
+same job (T41). Two equal answers are believed, and a good second read counts as the read; when the
+second fails or says something else, the job is tried again and nothing is written.
+A SKU that is not found stores no snapshot. With monitoring on, `raise_gone` opens its alert
+here, on a normal and on a watched read.
 """
 
 from __future__ import annotations
 
 import uuid
+from collections.abc import Collection
 from datetime import UTC, datetime
-from typing import Any, Final
+from typing import Any, Final, Literal
 
 from mkos_schemas.codes import ErrorCode
 from mkos_schemas.enums import ErrorSource
 from mkos_schemas.errors import ErrorItem, ErrorReport
+from mkos_schemas.publish import ListingResult
 from sqlalchemy.exc import SQLAlchemyError
 
 from app.core.config import get_settings
@@ -45,11 +62,19 @@ from app.repositories.listings import DbNow
 from app.repositories.uow import TenantUnitOfWork, tenant_uow
 from app.services import listing_snapshots
 from app.services.listing_health import verify as verify_fix
-from app.services.status_sync import ItemRead
-from app.services.status_sync_outcome import apply_sync
+from app.services.monitoring.gate import monitoring_on
+from app.services.monitoring.inbox import ListingRef, raise_gone
+from app.services.status_sync import ItemRead, watched
+from app.services.status_sync_outcome import WatchMark, apply_sync, apply_watch
 from app.workers.errors import JobFailed, RetryableJobError
 from app.workers.payloads import StatusSyncPayload
-from app.workers.readers import AccountInactive, ListingRead, ReadFailed, open_reader
+from app.workers.readers import (
+    AccountInactive,
+    ListingRead,
+    ReaderView,
+    ReadFailed,
+    open_reader,
+)
 from app.workers.registry import JobContext, Outcome, Persist
 
 log = get_logger(__name__)
@@ -63,17 +88,22 @@ async def run_listing_status_sync(ctx: JobContext) -> Outcome:
     with_snapshot = v2_feature_on("LISTING_HEALTH_ENABLED", ctx.tenant_id, settings)
     async with tenant_uow(ctx.tenant_id) as uow:
         listing = await uow.listings.get(payload.listing_id)
+        lived = listing is not None and watched(listing)
+        watch = with_snapshot and lived
+        # `watch` with the snapshots off too: the job's end must start no resolution step
+        skipped: dict[str, Any] = {"skipped": True, **({"watch": True} if lived else {})}
         if (
             listing is None
-            or listing.status not in SYNCABLE
+            or (lived and not with_snapshot)
+            or (listing.status not in SYNCABLE and not watch)
             or listing.paused_at is not None
             or listing.archived_at is not None
             or listing.marketplace_account_id is None
         ):
-            return Outcome("succeeded", result={"skipped": True})
+            return Outcome("succeeded", result=skipped)
         if not marketplace_enabled(listing.marketplace, settings):
             log.info("sync.marketplace_disabled", listing_id=str(listing.id))
-            return Outcome("succeeded", result={"skipped": True}, persist=_keep_due(listing.id))
+            return Outcome("succeeded", result=skipped, persist=_keep_due(listing.id))
         account = listing.marketplace_account_id
         marketplace = listing.marketplace
         state = await uow.marketplace_accounts.active_by_id(account)
@@ -81,13 +111,16 @@ async def run_listing_status_sync(ctx: JobContext) -> Outcome:
             # revoked or needs_reconnect: no read; the slot stays due for when the listing is
             # on an active account again (a reconnect, or a new account adopting it)
             log.info("sync.account_not_active", listing_id=str(listing.id))
-            return Outcome("succeeded", result={"skipped": True}, persist=_keep_due(listing.id))
+            return Outcome("succeeded", result=skipped, persist=_keep_due(listing.id))
+        mark = WatchMark.of(listing) if watch else None
         items = [
-            (row.seller_sku, row.item_role == "parent")
+            (row.seller_sku, row.item_role == "parent", row.live_confirmed_at is not None)
             for row in await uow.listing_items.for_listing(listing.id)
         ]
     if not items:
-        return Outcome("succeeded", result={"skipped": True})
+        return Outcome(
+            "succeeded", result=skipped, persist=_next_look(payload.listing_id) if watch else None
+        )
     try:
         reader = await open_reader(ctx.tenant_id, account)
     except AccountInactive:
@@ -96,14 +129,14 @@ async def run_listing_status_sync(ctx: JobContext) -> Outcome:
         raise RetryableJobError(ErrorCode.MARKETPLACE_UNAVAILABLE) from None
     reads: list[ItemRead] = []
     try:
-        for sku, parent in items:
+        for sku, parent, once_live in items:
             try:
-                if with_snapshot:
-                    got = await reader.get_listing(
-                        sku, listing_id=payload.listing_id, with_snapshot=True
-                    )
-                else:
-                    got = await reader.get_listing(sku, listing_id=payload.listing_id)
+                got = await _read(reader, sku, payload.listing_id, with_snapshot)
+                absent = _absent(got) if once_live else None
+                if absent is not None:  # T41: one such answer can be a slip of the marketplace
+                    got = await _read(reader, sku, payload.listing_id, with_snapshot)
+                    if _absent(got) not in (None, absent):
+                        raise ReadFailed("two different answers")
             except ReadFailed:
                 raise RetryableJobError(ErrorCode.MARKETPLACE_UNAVAILABLE) from None
             reads.append(
@@ -124,8 +157,11 @@ async def run_listing_status_sync(ctx: JobContext) -> Outcome:
     fetched_at = datetime.now(UTC)
 
     async def persist(uow: TenantUnitOfWork) -> None:
-        decision = await apply_sync(uow, ctx.job_run_id, payload.listing_id, reads)
-        if with_snapshot and decision is not None:
+        if mark is not None:
+            save = await apply_watch(uow, payload.listing_id, mark, reads)
+        else:
+            save = await apply_sync(uow, ctx.job_run_id, payload.listing_id, reads) is not None
+        if with_snapshot and save:
             await _record_snapshots(
                 uow,
                 ctx.job_run_id,
@@ -134,10 +170,45 @@ async def run_listing_status_sync(ctx: JobContext) -> Outcome:
                 listing_id=payload.listing_id,
                 reads=reads,
                 fetched_at=fetched_at,
+                watch=watch,
+            )
+        missing = frozenset(r.seller_sku for r in reads if r.state is None and not r.parent)
+        if save and missing and marketplace == "amazon" and monitoring_on(ctx.tenant_id, settings):
+            await _tell_gone(
+                uow,
+                ctx.job_run_id,
+                listing=ListingRef(payload.listing_id, marketplace),
+                account_id=account,
+                missing=missing,
             )
 
-    log.info("sync.read", job_run_id=str(ctx.job_run_id), skus=len(reads), reason=payload.reason)
-    return Outcome("succeeded", result={"skus": len(reads)}, persist=persist)
+    log.info(
+        "sync.read",
+        job_run_id=str(ctx.job_run_id),
+        skus=len(reads),
+        reason=payload.reason,
+        watch=watch,
+    )
+    result = {"skus": len(reads), **({"watch": True} if watch else {})}
+    return Outcome("succeeded", result=result, persist=persist)
+
+
+async def _read(
+    reader: ReaderView, sku: str, listing_id: uuid.UUID, with_snapshot: bool
+) -> ListingResult | None:
+    if with_snapshot:
+        return await reader.get_listing(sku, listing_id=listing_id, with_snapshot=True)
+    return await reader.get_listing(sku, listing_id=listing_id)
+
+
+def _absent(got: ListingResult | None) -> Literal["not_found", "empty"] | None:
+    """Does this read say that the marketplace no longer has the item? `not_found`, or `empty`: an
+    answer that names no product (Amazon's empty `summaries`). None for any other read."""
+    if got is None:
+        return "not_found"
+    if got.external_id is None and _state(got.marketplace_state) != "live":
+        return "empty"
+    return None
 
 
 async def _record_snapshots(
@@ -149,10 +220,12 @@ async def _record_snapshots(
     listing_id: uuid.UUID,
     reads: list[ItemRead],
     fetched_at: datetime,
+    watch: bool = False,
 ) -> None:
     """v2-1 T19 (B7): the reads' snapshots, after the sync's own writes. Those are flushed
     first, so their failure stays the sync's; the snapshot write then runs in a SAVEPOINT, and a
-    database or value error inside it is logged and swallowed (module docstring)."""
+    database or value error inside it is logged and swallowed (module docstring). A watched
+    read (T40) has no fix to verify: a verify can start a paid scan."""
     items = [(r.snapshot, listing_id) for r in reads if r.snapshot is not None]
     if not items:
         return
@@ -161,20 +234,22 @@ async def _record_snapshots(
         async with uow.session.begin_nested():
             # v2-5 T30: a published fix's SKU is recorded by the verify hook instead (forced,
             # origin `fix_verify`), so each SKU has one row per sync
-            mine = await verify_fix.on_sync(
-                uow,
-                listing_id=listing_id,
-                account_id=account_id,
-                marketplace=marketplace,
-                items=items,
-                now=fetched_at,
-            )
+            mine: Collection[str] = ()
+            if not watch:
+                mine = await verify_fix.on_sync(
+                    uow,
+                    listing_id=listing_id,
+                    account_id=account_id,
+                    marketplace=marketplace,
+                    items=items,
+                    now=fetched_at,
+                )
             rest = [item for item in items if item[0].seller_sku not in mine]
             counts = await listing_snapshots.record(
                 uow,
                 account_id=account_id,
                 marketplace=marketplace,
-                origin="status_sync",
+                origin="monitor" if watch else "status_sync",
                 items=rest,
                 now=fetched_at,
             )
@@ -195,6 +270,30 @@ async def _record_snapshots(
         skipped=counts.skipped,
         failed=counts.failed,
     )
+
+
+async def _tell_gone(
+    uow: TenantUnitOfWork,
+    job_run_id: uuid.UUID,
+    *,
+    listing: ListingRef,
+    account_id: uuid.UUID,
+    missing: frozenset[str],
+) -> None:
+    """V2 week 2 T41: the alert of the SKUs this read did not find, in its own savepoint after the
+    sync's writes: a database or value error inside it is logged and never costs the read."""
+    await uow.session.flush()
+    try:
+        async with uow.session.begin_nested():
+            told = await raise_gone(
+                uow, listing=listing, account_id=account_id, missing=missing, job_id=job_run_id
+            )
+    except CrossTenantQueryError:
+        raise
+    except (SQLAlchemyError, ValueError) as exc:
+        log.warning("sync.gone_alert_failed", job_run_id=str(job_run_id), error=type(exc).__name__)
+        return
+    log.info("sync.not_found", job_run_id=str(job_run_id), skus=len(missing), alerts=told)
 
 
 def _read_errors(got: Any) -> list[ErrorItem]:
@@ -234,12 +333,21 @@ def _keep_due(listing_id: uuid.UUID) -> Persist:
         if (
             listing is None
             or listing.next_sync_at is not None
-            or listing.status not in SYNCABLE
+            or not (listing.status in SYNCABLE or watched(listing))
             or listing.paused_at is not None
             or listing.archived_at is not None
         ):
             return
         await uow.listings.set_columns(listing_id, next_sync_at=DbNow())
+
+    return persist
+
+
+def _next_look(listing_id: uuid.UUID) -> Persist:
+    """T40: a watched listing with nothing to read gets its next daily slot, and nothing else."""
+
+    async def persist(uow: TenantUnitOfWork) -> None:
+        await apply_watch(uow, listing_id, None)
 
     return persist
 

@@ -205,10 +205,11 @@ async def test_changed_since_reads_every_window_row_with_its_previous_side() -> 
     errors = [{"raw_code": "90220", "severity": "error"}, "junk"]
     new_cols = _side_cols(snap, T0, digests=digests, errors=errors, offers=[499])
     prev_cols = _side_cols(prev, T0 - timedelta(days=1))
-    session = _Session([(ACCOUNT, "SKU-1", listing, *new_cols, *prev_cols)])
+    session = _Session([(ACCOUNT, "SKU-1", listing, *new_cols, *prev_cols, "monitor")])
     repo = _repo(ListingSnapshotRepository, session)
     (row,) = await repo.changed_since(ACCOUNT, T0 - timedelta(hours=26), T0, price_of=_price)
     assert (row.snapshot_id, row.listing_id, row.created_at) == (snap, listing, T0)
+    assert row.origin == "monitor"  # T40: the pass starts no paid scan for a watched read
     assert row.new.field_digests == digests
     # a non-dict item of a stored list is dropped, never raised on
     assert row.new.normalised_errors == ({"raw_code": "90220", "severity": "error"},)
@@ -228,7 +229,7 @@ async def test_changed_since_reads_every_window_row_with_its_previous_side() -> 
 
 async def test_changed_since_a_first_row_has_no_previous_side() -> None:
     cols = _side_cols(uuid.uuid4(), T0, digests=["not", "a", "map"], errors={"x": 1})
-    session = _Session([(ACCOUNT, "S", None, *cols, *([None] * len(cols)))])
+    session = _Session([(ACCOUNT, "S", None, *cols, *([None] * len(cols)), "status_sync")])
     repo = _repo(ListingSnapshotRepository, session)
     (row,) = await repo.changed_since(ACCOUNT, T0, T0, price_of=_price)
     assert row.previous is None
@@ -460,3 +461,81 @@ async def test_seen_at_prefers_the_open_row_then_the_newest_closed() -> None:
     assert "DISTINCT ON (listing_issues.dedupe_key)" in sql
     assert "listing_issues.last_seen_at" in sql and "resolved_at" not in sql
     assert f"listing_issues.tenant_id = '{TENANT}'" in sql
+
+
+# ---- V2 week 2, T40: the watched listings with no next read ----
+
+
+async def test_watched_without_slot_mirrors_the_rule_and_the_scheduler() -> None:
+    from app.repositories.listings import watched_without_slot
+
+    listing = uuid.uuid4()
+    session = _Session([SimpleNamespace(tenant_id=TENANT, id=listing)])
+    got = await watched_without_slot(
+        session, limit=7, marketplaces=("amazon",), tenants=frozenset({TENANT})
+    )
+    assert got == [(TENANT, listing)]
+    sql = _sql(session.statements[0])
+    for part in (
+        "listings.next_sync_at IS NULL",
+        "listings.live_confirmed_at IS NOT NULL",
+        "listings.paused_at IS NULL",
+        "listings.archived_at IS NULL",
+        "listings.status NOT IN ('published', 'publishing')",
+        "listings.status_reason IS DISTINCT FROM 'publish_partial'",
+        "tenants.status IN ('trial', 'active')",
+        "marketplace_accounts.status = 'active'",
+        "listings.marketplace IN ('amazon')",
+        "job_runs.kind = 'listing_status_sync'",
+        "job_runs.status IN ('queued', 'running')",
+        "LIMIT 7",
+        str(TENANT),
+    ):
+        assert part in sql, part
+    session = _Session([])
+    await watched_without_slot(session, limit=7, marketplaces=("amazon",), tenants=None)
+    assert str(TENANT) not in _sql(session.statements[0])
+
+
+async def test_lock_watched_without_slot_asks_the_same_rule_again() -> None:
+    from app.repositories.listings import ListingRepository
+
+    session = _Session([])
+    assert await _repo(ListingRepository, session).lock_watched_without_slot(uuid.uuid4()) is None
+    sql = _sql(session.statements[0])
+    assert "FOR UPDATE SKIP LOCKED" in sql and f"tenant_id = '{TENANT}'" in sql
+    assert "listings.next_sync_at IS NULL" in sql and "job_runs.kind" in sql
+    assert "listings.live_confirmed_at IS NOT NULL" in sql
+
+
+# ---- V2 week 2, T42: the saved actions, only for a caller that asks ----
+
+
+async def test_the_saved_actions_are_loaded_only_when_asked() -> None:
+    issues, before = [{"code": "1"}], [{"code": "0"}]
+    new = (*_side_cols(uuid.uuid4(), T0), issues)
+    old = (*_side_cols(uuid.uuid4(), T0 - timedelta(days=1)), before)
+
+    def read(value: Any) -> dict[str, str]:
+        return {"seen": value[0]["code"]}
+
+    session = _Session(
+        [(ACCOUNT, "S", None, *new, *old, "status_sync")],
+        [("S", *new)],
+        [("S", None, *new)],
+        [(ACCOUNT, "S", None, *new, *old)],
+        [("S", *new[:-1])],
+    )
+    repo = _repo(ListingSnapshotRepository, session)
+    ask: dict[str, Any] = {"price_of": _price, "enforced_of": read}
+    (row,) = await repo.changed_since(ACCOUNT, T0, T0, **ask)
+    assert row.new.enforced == {"seen": "1"} and row.origin == "status_sync"
+    assert row.previous is not None and row.previous.enforced == {"seen": "0"}
+    assert (await repo.latest_sides(ACCOUNT, ["S"], **ask))["S"].enforced == {"seen": "1"}
+    (first,) = await repo.latest_suppressed(ACCOUNT, **ask)
+    assert first.new.enforced == {"seen": "1"}
+    (pair,), _more = await repo.pairs_for_listing(uuid.uuid4(), before=None, limit=5, **ask)
+    assert pair.previous is not None and pair.previous.enforced == {"seen": "0"}
+    assert (await repo.latest_sides(ACCOUNT, ["S"], price_of=_price))["S"].enforced is None
+    asked = ["listing_snapshots.issues" in _sql(s) for s in session.statements]
+    assert asked == [True, True, True, True, False]

@@ -172,3 +172,51 @@ def test_publish_window() -> None:
     assert publish_window(_row(None)) is None
     start, end = publish_window(_row(PREV)) or (None, None)
     assert end == T0 and start == PREV.created_at - timedelta(hours=48)
+
+
+# ---- V2 week 2, T42: what Amazon stopped ----
+
+
+def _told(previous: SnapshotSide | None, **new: Any) -> list[tuple[str, Any]]:
+    events = classify(_row(previous, **new), published_in_window=False)
+    return [(e.kind.value, e.detail.get("action")) for e in events]
+
+
+def _acts(*actions: str) -> dict[str, str]:
+    return dict.fromkeys(actions, "Reason text")
+
+
+def test_a_stopped_listing_is_not_called_hidden() -> None:
+    live = _side(enforced={})
+    stopped = {"suppressed": True, "statuses": (), "enforced": _acts("buying_stopped")}
+    assert _told(live, **stopped) == [("buyable_lost", None), ("enforced", "buying_stopped")]
+    hidden = {"suppressed": True, "enforced": _acts("search_hidden")}
+    assert _told(live, **hidden) == [("suppressed", None)]
+    # out of the stop, never hidden: no "shown in search again" either
+    assert _told(_side(**stopped), enforced={}) == [("status_change", None)]
+    assert _told(_side(**hidden), enforced={}) == [("unsuppressed", None)]
+    # hidden first, then also stopped
+    both = {**stopped, "enforced": _acts("search_hidden", "buying_stopped")}
+    assert ("suppressed", None) not in _told(_side(**hidden), **both)
+
+
+def test_each_new_action_is_one_event_and_an_old_one_none() -> None:
+    live = _side(enforced={})
+    acts = _acts("catalog_removed", "value_rejected")
+    assert _told(live, enforced=acts) == [
+        ("enforced", "catalog_removed"),
+        ("enforced", "value_rejected"),
+    ]
+    assert _told(_side(enforced=acts), enforced=acts) == []
+    assert _told(_side(enforced=acts), enforced={}) == []
+    assert _told(_side(enforced=None), enforced=acts) == []  # not known before: not new
+    assert EVENT_SEVERITY[K.ENFORCED] is Severity.HIGH and K.ENFORCED not in RESCORE_KINDS
+
+
+def test_a_first_row_tells_what_is_stopped_already() -> None:
+    stopped = {"suppressed": True, "statuses": (), "enforced": _acts("buying_stopped")}
+    assert _told(None, **stopped) == [("enforced", "buying_stopped")]
+    assert _told(None, suppressed=True, enforced=_acts("search_hidden")) == [("suppressed", None)]
+    assert _told(None, enforced={}) == []
+    # a caller that does not load the actions reads `suppressed` as before
+    assert _told(None, suppressed=True) == [("suppressed", None)]

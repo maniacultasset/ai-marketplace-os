@@ -30,6 +30,9 @@ CATEGORIES: Final = frozenset(
         "INVALID_IMAGE",
         "MISSING_IMAGE",
         "QUALIFICATION_REQUIRED",
+        "INVALID_PRICE",
+        "MISSING_PRICE",
+        "DUPLICATE",
     }
 )
 

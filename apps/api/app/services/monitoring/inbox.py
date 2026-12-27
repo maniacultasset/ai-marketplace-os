@@ -4,16 +4,21 @@ Kuinn listings only. An event opens a row:
 
 | event | code | severity | field |
 |---|---|---|---|
-| `suppressed` | `LISTING_SUPPRESSED` | error | `listing` |
+| `suppressed` (hidden from search) | `LISTING_SUPPRESSED` | error | `listing` |
 | `buyable_lost` | `LISTING_NOT_BUYABLE` | warning | `listing` |
+| `enforced`: buying stopped, or the product removed (T42) | `LISTING_NOT_BUYABLE` | warning | `listing` |
+| `enforced`: a value rejected (T42) | `VALUE_NOT_ALLOWED` | warning | `attributes` |
 | `content_drift` | `CONTENT_DRIFT` | warning | `content.title` when `title` changed, else `attributes` |
 | `score_drop` (the score-drop rule) | `HEALTH_SCORE_DROP` | warning | `listing` |
 
-Every other event (a `marketplace_error`, whose adapter row status sync already opened; Medium
-and Low events) stays on the timeline. Key `monitor|<field>|<code>|sku:<seller_sku>`, so a repeat
-repeats and never duplicates. The rows are advisory (D8): `retry_class` `ai_correct`, no
-`fix_action`, never auto-fixable, no rule or marketplace code (never through `issues.classify`, so
-no auto-fix, question or resolution run starts from one).
+Every other event (a `marketplace_error`; Medium and Low events) stays on the timeline. For a
+published listing status sync already opened the error's own adapter row. A watched one (V2 week 2,
+T40) has no such row: an error that stops nothing is told on its timeline only, until T45 and T48.
+
+Key `monitor|<field>|<code>|sku:<seller_sku>`, so a repeat repeats and never duplicates. The rows
+are advisory (D8): `retry_class` `ai_correct`, no `fix_action`, never auto-fixable, no rule or
+marketplace code (never through `issues.classify`, so no auto-fix, question or resolution run starts
+from one).
 
 Dedupe by event time (B1), with `seen` = each key's `last_seen_at` (its open row, else its newest
 closed row; never `resolved_at`): several events of one key collapse to the newest time `t`; the
@@ -27,8 +32,11 @@ Closes are explicit (B2; never `close_missing`, so a monitor write never closes 
 row or another monitor code) and need a **fresh** snapshot (V2-W2 design 5.4): the SKU's latest
 row with `created_at > last_seen_at`, both on the DB clock (`fetched_at` is the app clock and is
 never compared with an issue time; a close can come a day late, never early):
-- `LISTING_SUPPRESSED`: the fresh row is not suppressed (`marketplace_cleared`);
-- `LISTING_NOT_BUYABLE`: the fresh row is `BUYABLE` (`marketplace_cleared`);
+- `LISTING_SUPPRESSED`: the fresh row is not hidden (`events.hidden`; `marketplace_cleared`). When
+  Amazon stopped the buying instead, it closes only beside an open `LISTING_NOT_BUYABLE` row of the
+  SKU; alone it stays and `plan_texts` gives it the right words (T42);
+- `LISTING_NOT_BUYABLE`: the fresh row is `BUYABLE` and Amazon stops nothing (`marketplace_cleared`);
+- `VALUE_NOT_ALLOWED`: the fresh row no longer carries the rejected value (`marketplace_cleared`);
 - `CONTENT_DRIFT` (`revalidated_clean`): (1) the fresh row's content equals the SKU's drift
   baseline (`compare.content_matches`; the baseline is the first row after the listing's last
   own publish that shows the publish landed, else the first row after it, else the oldest row:
@@ -36,6 +44,13 @@ never compared with an issue time; a close can come a day late, never early):
   fresh row was written after that publish (`job_runs.finished_at` is DB `now()` too). The seller
   may also dismiss it (a warning; the existing guard allows it).
 `HEALTH_SCORE_DROP` closes by the score-drop rule only (a fresh snapshot's scan).
+
+A SKU Amazon no longer finds (V2 week 2, T41) has no snapshot, so the pass cannot see it: the
+status read raises it (`raise_gone`), on the `LISTING_NOT_BUYABLE` key with its own text. The next
+gone reads leave the open alert as it is, so an acknowledged one stays acknowledged, and one the
+seller dismissed stays away until Amazon showed the SKU again (a dismissed single size never
+silences the whole listing). An older not-buyable event never
+writes over it. It closes or changes its text like any not-buyable alert, on a fresh snapshot.
 """
 
 from __future__ import annotations
@@ -49,13 +64,19 @@ from typing import TYPE_CHECKING, Final, Protocol
 
 from mkos_schemas.codes import ERROR_CODE_META, ErrorCode
 
+from app.core.seller_text import without_api_text
 from app.repositories.listing_issues import NewIssue
 from app.services.monitoring.compare import SnapshotLike, content_matches, error_keys
 from app.services.monitoring.events import (
     BUYABLE,
+    BUYING_STOPPED,
+    CATALOG_REMOVED,
     EVENT_SEVERITY,
+    SEARCH_HIDDEN,
+    VALUE_REJECTED,
     MonitorEvent,
     MonitorEventKind,
+    hidden,
 )
 
 if TYPE_CHECKING:
@@ -69,11 +90,16 @@ __all__ = [
     "SkuState",
     "apply_closes",
     "apply_monitor_items",
+    "event_code",
     "event_field",
+    "gone_text",
+    "is_gone_text",
     "monitor_issue",
     "monitor_key",
     "plan_closes",
     "plan_monitor_items",
+    "plan_texts",
+    "raise_gone",
     "settle_drift",
     "sku_from_key",
 ]
@@ -83,7 +109,7 @@ KEY_SKU: Final = "sku:"
 LISTING_FIELD: Final = "listing"
 TITLE_FIELD: Final = "content.title"
 ATTRIBUTES_FIELD: Final = "attributes"
-MESSAGE_MAX: Final = 200
+MESSAGE_MAX: Final = 400
 K = MonitorEventKind
 MONITOR_CODE: Final = MappingProxyType(
     {
@@ -99,6 +125,7 @@ SEVERITY: Final = MappingProxyType(
         ErrorCode.LISTING_NOT_BUYABLE: "warning",
         ErrorCode.CONTENT_DRIFT: "warning",
         ErrorCode.HEALTH_SCORE_DROP: "warning",
+        ErrorCode.VALUE_NOT_ALLOWED: "warning",
     }
 )
 # fixed seller texts (no attribute value, no model words; <= MESSAGE_MAX)
@@ -116,8 +143,33 @@ MESSAGES: Final = MappingProxyType(
         ErrorCode.HEALTH_SCORE_DROP: (
             "This listing's health score dropped since its last check. Open its health report."
         ),
+        ErrorCode.VALUE_NOT_ALLOWED: (
+            "Amazon did not accept one of this listing's details. "
+            "Check it in your Amazon seller account."
+        ),
     }
 )
+# T42: Amazon's own action, each with the next step; its reason follows (`_with_reason`)
+ACTION_TEXTS: Final = MappingProxyType(
+    {
+        SEARCH_HIDDEN: (
+            "Amazon is hiding this listing from search. Check it in your Amazon seller account."
+        ),
+        BUYING_STOPPED: (
+            "Amazon stopped buyers from buying this listing. "
+            "Check it in your Amazon seller account."
+        ),
+        CATALOG_REMOVED: (
+            "Amazon removed this product from its catalogue, so nobody can buy it. "
+            "Check it in your Amazon seller account."
+        ),
+        VALUE_REJECTED: MESSAGES[ErrorCode.VALUE_NOT_ALLOWED],
+    }
+)
+STOPS: Final = (CATALOG_REMOVED, BUYING_STOPPED)
+"""The actions that end the buying; the first one active names the alert."""
+REASON: Final = " Amazon says: "
+CUT: Final = "..."
 # T43: the two reasons Amazon's own numbers prove, at the last stored read (a change of the stock
 # alone is stored once a day, so it can be a day or two old). "Had stock" is all we know in the
 # second case: Amazon gives no reason, so the text never says that Amazon stopped the listing.
@@ -129,6 +181,10 @@ HAS_STOCK: Final = (
     "At the last check, this listing had stock, but Amazon was not selling it. "
     "Check its status on Amazon."
 )
+# T41: what one not-found read proves, in the present tense (a later found read closes it)
+GONE_PREFIX: Final = "Amazon no longer shows"
+GONE_STEP: Final = "Check it in your Amazon seller account."
+GONE_SKU_MAX: Final = 64
 MARKETPLACE_CLEARED: Final = "marketplace_cleared"
 REVALIDATED_CLEAN: Final = "revalidated_clean"
 
@@ -141,6 +197,9 @@ class SkuState(SnapshotLike, Protocol):
 
     @property
     def stock(self) -> int | None: ...
+
+    @property
+    def enforced(self) -> Mapping[str, str] | None: ...
 
 
 class OpenRow(Protocol):
@@ -185,7 +244,17 @@ def sku_from_key(key: str) -> str | None:
     return parts[3][len(KEY_SKU) :]
 
 
+def event_code(event: MonitorEvent) -> ErrorCode | None:
+    """The alert an event raises; None for a timeline-only one."""
+    if event.kind is K.ENFORCED:
+        rejected = event.detail.get("action") == VALUE_REJECTED
+        return ErrorCode.VALUE_NOT_ALLOWED if rejected else ErrorCode.LISTING_NOT_BUYABLE
+    return MONITOR_CODE.get(event.kind)
+
+
 def event_field(event: MonitorEvent) -> str:
+    if event_code(event) is ErrorCode.VALUE_NOT_ALLOWED:
+        return ATTRIBUTES_FIELD
     if event.kind is K.CONTENT_DRIFT:
         paths = event.detail.get("paths")
         return TITLE_FIELD if isinstance(paths, list) and "title" in paths else ATTRIBUTES_FIELD
@@ -206,9 +275,56 @@ def _retry_class(code: ErrorCode) -> str:
     return str(meta.retry_class.value)
 
 
+def _with_reason(text: str, reason: str) -> str:
+    """`text`, then the reason in Amazon's own words, cleaned and cut to fit `MESSAGE_MAX`."""
+    said = " ".join(without_api_text(reason).split())
+    if not said:
+        return text
+    room = MESSAGE_MAX - len(text) - len(REASON)
+    if len(said) > room:
+        said = said[: room - len(CUT)].rsplit(" ", 1)[0].rstrip(" .,;:") + CUT
+    return f"{text}{REASON}{said}"
+
+
+def _action_text(latest: SkuState | None, *actions: str) -> str | None:
+    """The words of the first of `actions` active on the newest read, or None."""
+    enforced = None if latest is None else latest.enforced
+    for action in actions:
+        if enforced and action in enforced:
+            return _with_reason(ACTION_TEXTS[action], enforced[action])
+    return None
+
+
+def _stopped(latest: SkuState) -> bool:
+    return any(action in (latest.enforced or {}) for action in STOPS)
+
+
+def _can_buy(latest: SkuState) -> bool:
+    return BUYABLE in latest.statuses and not _stopped(latest)
+
+
+def _value_ok(latest: SkuState) -> bool:
+    return latest.enforced is not None and VALUE_REJECTED not in latest.enforced
+
+
+def _event_text(code: ErrorCode, latest: SkuState | None) -> str | None:
+    """The text of a row on the newest read; None for the code's fixed text."""
+    if code is ErrorCode.LISTING_NOT_BUYABLE:
+        return not_buyable_text(latest)
+    if code is ErrorCode.LISTING_SUPPRESSED:
+        return _action_text(latest, SEARCH_HIDDEN)
+    if code is ErrorCode.VALUE_NOT_ALLOWED:
+        return _action_text(latest, VALUE_REJECTED)
+    return None
+
+
 def not_buyable_text(latest: SkuState | None) -> str:
-    """Why buyers cannot buy it, as far as the newest read proves it. An open error or a hidden
-    listing has its own alert with the real reason, so the stock is then not offered as one."""
+    """Why buyers cannot buy it, as far as the newest read proves it. An action of Amazon wins
+    (T42). An open error or a hidden listing has its own alert with the real reason, so the stock
+    is then not offered as one."""
+    stopped = _action_text(latest, *STOPS)
+    if stopped is not None:
+        return stopped
     neutral = MESSAGES[ErrorCode.LISTING_NOT_BUYABLE]
     if latest is None or latest.stock is None or latest.suppressed:
         return neutral
@@ -234,7 +350,8 @@ def monitor_issue(
         field_path=field_path,
         error_code=code.value,
         error_class=_error_class(code),
-        retry_class=_retry_class(code),
+        # advisory (D8), whatever the code says of an adapter's own row
+        retry_class="ai_correct" if code is ErrorCode.VALUE_NOT_ALLOWED else _retry_class(code),
         severity=SEVERITY[code],
         message=(message or MESSAGES[code])[:MESSAGE_MAX],
         dedupe_key=monitor_key(field_path, code, seller_sku),
@@ -258,9 +375,11 @@ def _cleared(
     if latest is None or latest.created_at <= event.occurred_at:
         return False
     if event.kind is K.SUPPRESSED:
-        return not latest.suppressed
-    if event.kind is K.BUYABLE_LOST:
-        return BUYABLE in latest.statuses
+        return not hidden(latest)
+    if event.kind is K.ENFORCED and event_code(event) is ErrorCode.VALUE_NOT_ALLOWED:
+        return _value_ok(latest)
+    if event.kind in (K.BUYABLE_LOST, K.ENFORCED):
+        return _can_buy(latest)
     if event.kind is K.CONTENT_DRIFT:
         if baseline is not None and content_matches(baseline, latest):
             return True
@@ -323,7 +442,7 @@ def plan_monitor_items(
     """The rows one pass opens or repeats on one Kuinn listing (module docstring), by key."""
     newest: dict[str, tuple[MonitorEvent, ErrorCode, str]] = {}
     for event in events:
-        code = MONITOR_CODE.get(event.kind)
+        code = event_code(event)
         if code is None or event.kind is K.SCORE_DROP or event.listing_id != listing.id:
             continue
         field_path = event_field(event)
@@ -336,6 +455,10 @@ def plan_monitor_items(
         event, code, field_path = newest[key]
         last = seen.get(key)
         cut = seen_cut(event.occurred_at, watermark=watermark, bound=bound)
+        if code is ErrorCode.LISTING_NOT_BUYABLE:
+            # T41: a gone read raises this key between two passes, so its time is no pass's
+            # bound; an event at or before it is older news
+            cut = event.occurred_at
         if last is not None and last >= cut:
             continue
         baseline = None if baselines is None else baselines.get(event.seller_sku)
@@ -349,7 +472,7 @@ def plan_monitor_items(
                 field_path=field_path,
                 seller_sku=event.seller_sku,
                 job_id=job_id,
-                message=not_buyable_text(latest) if event.kind is K.BUYABLE_LOST else None,
+                message=_event_text(code, latest),
             )
         )
     return rows
@@ -377,6 +500,16 @@ def _drift_closes(
     )
 
 
+def _not_buyable_keys(open_rows: Iterable[OpenRow]) -> set[tuple[uuid.UUID, str]]:
+    """The `(listing, SKU)` of each open "not buyable" row."""
+    return {
+        (row.listing_id, sku)
+        for row in open_rows
+        if row.error_code == ErrorCode.LISTING_NOT_BUYABLE.value
+        and (sku := sku_from_key(row.dedupe_key)) is not None
+    }
+
+
 def plan_closes(
     open_rows: Iterable[OpenRow],
     *,
@@ -387,6 +520,8 @@ def plan_closes(
     """`(issue_id, resolution)` of each open `monitor` row whose close condition holds on a
     fresh snapshot (module docstring). `latest_by_sku` is read in the Inbox unit of work."""
     closes: list[tuple[uuid.UUID, str]] = []
+    open_rows = list(open_rows)
+    not_buyable = _not_buyable_keys(open_rows)
     for row in open_rows:
         sku = sku_from_key(row.dedupe_key)
         if sku is None:
@@ -396,10 +531,13 @@ def plan_closes(
             continue
         code = row.error_code
         if code == ErrorCode.LISTING_SUPPRESSED.value:
-            if not fresh.suppressed:
+            if not hidden(fresh) and (not _stopped(fresh) or (row.listing_id, sku) in not_buyable):
                 closes.append((row.id, MARKETPLACE_CLEARED))
         elif code == ErrorCode.LISTING_NOT_BUYABLE.value:
-            if BUYABLE in fresh.statuses:
+            if _can_buy(fresh):
+                closes.append((row.id, MARKETPLACE_CLEARED))
+        elif code == ErrorCode.VALUE_NOT_ALLOWED.value:
+            if _value_ok(fresh):
                 closes.append((row.id, MARKETPLACE_CLEARED))
         elif code == ErrorCode.CONTENT_DRIFT.value and _drift_closes(
             row, fresh, baselines.get(sku), last_publish_at.get(row.listing_id)
@@ -408,21 +546,41 @@ def plan_closes(
     return closes
 
 
+def _current_text(row: OpenRow, latest: SkuState, *, beside: bool) -> str | None:
+    """The text the newest read gives an open row; None to leave it. `beside`: a "not buyable"
+    row of the SKU is open too."""
+    code = row.error_code
+    if code == ErrorCode.LISTING_NOT_BUYABLE.value:
+        return None if _can_buy(latest) else not_buyable_text(latest)
+    if code == ErrorCode.VALUE_NOT_ALLOWED.value:
+        return _action_text(latest, VALUE_REJECTED)
+    if code == ErrorCode.LISTING_SUPPRESSED.value:
+        if hidden(latest):
+            return _action_text(latest, SEARCH_HIDDEN) or MESSAGES[ErrorCode.LISTING_SUPPRESSED]
+        return None if beside else _action_text(latest, *STOPS)
+    return None
+
+
 def plan_texts(
     open_rows: Iterable[OpenRow], *, latest_by_sku: Mapping[str, SkuState]
 ) -> list[tuple[uuid.UUID, str]]:
-    """`(issue_id, text)` of each open "not buyable" alert whose reason moved on a fresh snapshot
-    that is still not buyable (0 units, then 5): such a read raises no event of its own."""
+    """`(issue_id, text)` of each open alert whose reason moved on the newest snapshot while its
+    problem goes on (0 units, then 5; T42: another action of Amazon): such a read may raise no
+    event of its own. The snapshot must be fresh, with one exception: a stop by Amazon also
+    corrects the row it was raised from, whose text may be older than T42 ("hiding from search" on
+    a listing Amazon only stopped the buying of), but never the text of a gone listing (T41)."""
     texts: list[tuple[uuid.UUID, str]] = []
+    open_rows = list(open_rows)
+    not_buyable = _not_buyable_keys(open_rows)
     for row in open_rows:
-        if row.error_code != ErrorCode.LISTING_NOT_BUYABLE.value:
-            continue
         sku = sku_from_key(row.dedupe_key)
-        fresh = None if sku is None else _fresh(latest_by_sku.get(sku), row)
-        if fresh is None or BUYABLE in fresh.statuses:
+        latest = None if sku is None else latest_by_sku.get(sku)
+        if sku is None or latest is None:
             continue
-        text = not_buyable_text(fresh)
-        if text != row.message:
+        if _fresh(latest, row) is None and (not _stopped(latest) or is_gone_text(row.message)):
+            continue
+        text = _current_text(row, latest, beside=(row.listing_id, sku) in not_buyable)
+        if text is not None and text != row.message:
             texts.append((row.id, text))
     return texts
 
@@ -448,3 +606,94 @@ async def apply_closes(uow: TenantUnitOfWork, closes: Sequence[tuple[uuid.UUID, 
     for issue_id, resolution in closes:
         closed += int(await uow.listing_issues.close_open(issue_id, resolution))
     return closed
+
+
+# ---- V2 week 2, T41: a listing the marketplace no longer finds ----
+
+
+def gone_text(seller_sku: str | None = None) -> str:
+    """The alert of a listing (None) or of one of its sizes that Amazon no longer finds."""
+    if seller_sku is None:
+        return f"{GONE_PREFIX} this listing. {GONE_STEP}"
+    return f"{GONE_PREFIX} one item of this listing, SKU {seller_sku[:GONE_SKU_MAX]}. {GONE_STEP}"
+
+
+def is_gone_text(message: str) -> bool:
+    return message.startswith(GONE_PREFIX)
+
+
+async def raise_gone(
+    uow: TenantUnitOfWork,
+    *,
+    listing: ListingRef,
+    account_id: uuid.UUID,
+    missing: frozenset[str],
+    job_id: uuid.UUID | None,
+) -> int:
+    """Tell the seller about the SKUs in `missing`, which this read did not find although Kuinn
+    once read them live (module docstring); the rows written. A not-found SKU stores no snapshot,
+    so the daily pass cannot see it. The whole listing gone is one alert, on one SKU, and it
+    closes the open alerts of its single sizes."""
+    items = [i for i in await uow.listing_items.for_listing(listing.id) if i.item_role != "parent"]
+    gone = sorted(
+        i.seller_sku for i in items if i.seller_sku in missing and i.live_confirmed_at is not None
+    )
+    if not gone:
+        return 0
+    code = ErrorCode.LISTING_NOT_BUYABLE
+    issues = uow.listing_issues
+    key_of = {sku: monitor_key(LISTING_FIELD, code, sku) for sku in gone}
+    held = {sku: await issues.open_row(listing.id, key) for sku, key in key_of.items()}
+    told = {sku for sku, row in held.items() if row is not None and is_gone_text(row.message)}
+    latest = await uow.listing_snapshots.latest_sides(account_id, gone, price_of=lambda _: None)
+    whole = all(i.seller_sku in missing for i in items)
+
+    def shown_after(sku: str, at: datetime) -> bool:
+        return sku in latest and latest[sku].created_at > at
+
+    dismissed: set[str] = set()  # put away by the seller, and Amazon has not shown it since
+    for sku in gone:
+        if held[sku] is not None:
+            continue
+        closed = await issues.latest_closed(listing.id, key_of[sku])
+        if closed is None or closed.status != "dismissed" or not is_gone_text(closed.message):
+            continue
+        if shown_after(sku, closed.last_seen_at):
+            continue
+        if whole:
+            # one size put away says nothing about the whole listing; the whole one put away
+            # holds until any size was found again
+            again = closed.resolved_at is not None and any(
+                shown_after(other, closed.resolved_at) for other in gone
+            )
+            if closed.message != gone_text() or again:
+                continue
+        dismissed.add(sku)
+    if whole and dismissed:
+        return 0
+    targets = [min(told or gone)] if whole else gone
+    written = 0
+    for sku in targets:
+        text = gone_text(None if whole else sku)
+        row = held[sku]
+        if row is not None and sku in told:
+            if row.message != text:
+                written += int(await issues.set_open_message(row.id, text))
+        elif sku not in dismissed:
+            await issues.upsert_open(
+                monitor_issue(
+                    listing,
+                    code=code,
+                    field_path=LISTING_FIELD,
+                    seller_sku=sku,
+                    job_id=job_id,
+                    message=text,
+                )
+            )
+            written += 1
+    if whole:  # one problem, one alert: the ones of the single sizes are said by it now
+        for sku in sorted(told - set(targets)):
+            row = held[sku]
+            if row is not None:
+                await issues.close_open(row.id, REVALIDATED_CLEAN)
+    return written

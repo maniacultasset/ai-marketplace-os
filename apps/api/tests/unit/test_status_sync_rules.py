@@ -2,10 +2,14 @@
 
 from __future__ import annotations
 
-from datetime import timedelta
+import uuid
+from datetime import UTC, datetime, timedelta
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
+from app.services import status_sync_outcome as sso
+from app.services.issues import dedupe_key
 from app.services.status_sync import (
     DAILY,
     MAX_POLLS,
@@ -13,8 +17,9 @@ from app.services.status_sync import (
     aggregate,
     next_slot,
     sync_decision,
+    watched,
 )
-from app.services.status_sync_outcome import _shows_no_error
+from app.services.status_sync_outcome import WatchMark, _shows_no_error, apply_watch
 from hypothesis import given
 from hypothesis import strategies as st
 from mkos_schemas.codes import ErrorCode
@@ -399,3 +404,203 @@ def test_field_error_on_a_partly_sent_listing_is_as_before() -> None:
         3,
     )
     assert d.listing_to is None and not d.not_buyable
+
+
+# ---- V2 week 2, T40: which listings the daily check goes on for ----
+
+
+def _state(status: str, reason: str | None = None, **kw: Any) -> Any:
+    base: dict[str, Any] = {
+        "status": status,
+        "status_reason": reason,
+        "live_confirmed_at": datetime(2026, 12, 1, tzinfo=UTC),
+        "paused_at": None,
+        "archived_at": None,
+    }
+    return SimpleNamespace(**{**base, **kw})
+
+
+@pytest.mark.parametrize(
+    ("listing", "expected"),
+    [
+        (_state("needs_review"), True),  # edited after it went live
+        (_state("validated"), True),
+        (_state("approved"), True),
+        (_state("generating"), True),
+        (_state("blocked", "marketplace_action_required"), True),
+        (_state("blocked", "validation_errors"), True),
+        (_state("failed", "marketplace_rejected"), True),
+        (_state("failed", "publish_failed"), True),
+        # these have their own reads, or a publish owns the listing
+        (_state("published"), False),
+        (_state("publishing"), False),
+        (_state("failed", "publish_partial"), False),
+        # never on the marketplace, or the seller stopped it
+        (_state("needs_review", live_confirmed_at=None), False),
+        (_state("needs_review", paused_at=datetime(2026, 12, 2, tzinfo=UTC)), False),
+        (_state("needs_review", archived_at=datetime(2026, 12, 2, tzinfo=UTC)), False),
+    ],
+)
+def test_watched(listing: Any, expected: bool) -> None:
+    assert watched(listing) is expected
+
+
+# ---- V2 week 2, T40: a watched read closes what Amazon no longer says, and opens nothing ----
+
+V1, V2 = uuid.uuid4(), uuid.uuid4()
+
+
+def _amazon(severity: Severity) -> ErrorItem:
+    return ErrorItem(
+        field="attributes.color",
+        error_code=ErrorCode.VALUE_NOT_ALLOWED,
+        severity=severity,
+        message="m",
+        source=ErrorSource.AMAZON_ADAPTER,
+        retryable=False,
+    )
+
+
+class _CloseOnly:
+    """Only closes, so opening or repeating a row would raise. One open health-scan row says that
+    the marketplace names an error (C02), and one is about another check."""
+
+    def __init__(self) -> None:
+        self.closed: list[tuple[Any, ...]] = []
+        self.scan_rows = [
+            SimpleNamespace(id=n, severity="error", dedupe_key=f"health|listing|X|sku:A|check:{n}")
+            for n in ("C02", "C05")
+        ]
+        self.scan_closed: list[tuple[str, str]] = []
+
+    async def open_for_source(self, listing_ids: Any, source: str) -> list[Any]:
+        assert source == "health"
+        return self.scan_rows
+
+    async def open_live_severities(self, listing_id: Any, sources: Any) -> set[str]:
+        assert tuple(sources) == ("amazon_adapter",)
+        return set()
+
+    async def close_open(self, issue_id: str, resolution: str) -> bool:
+        self.scan_closed.append((issue_id, resolution))
+        return True
+
+    async def close_missing(self, *args: Any, **kw: Any) -> int:
+        self.closed.append((args, kw))
+        return 1
+
+
+@pytest.mark.parametrize(
+    ("reads", "current", "closes"),
+    [
+        ([ItemRead("A", "live", fields=("attributes.color",))], V1, True),
+        # a warning stays open: Amazon still says it
+        ([ItemRead("A", "live", errors=(_amazon(Severity.WARNING),))], V1, True),
+        # the seller is editing: Amazon shows the older copy, not this draft
+        ([ItemRead("A", "live")], V2, False),
+        ([ItemRead("A", "live", errors=(_amazon(Severity.ERROR),))], V1, False),
+        ([ItemRead("A", "live"), ItemRead("B", None)], V1, False),  # one size not found
+        ([ItemRead("A", "live"), ItemRead("B", "inactive")], V1, False),
+        ([ItemRead("P", "processing", parent=True), ItemRead("A", "live")], V1, True),
+        ([], V1, False),
+    ],
+)
+@pytest.mark.parametrize("live", [V1, V2, None])
+async def test_a_watched_read_only_closes_amazon_rows_when_all_is_good(
+    reads: list[ItemRead], current: uuid.UUID, closes: bool, live: uuid.UUID | None
+) -> None:
+    listing = _state(
+        "failed",
+        "marketplace_rejected",
+        id=uuid.uuid4(),
+        marketplace="amazon",
+        current_version_id=current,
+        published_version_id=V1,
+        live_version_id=live,
+        last_published_at=None,
+        next_sync_at=None,
+    )
+
+    class _Listings:
+        async def get_for_update(self, listing_id: Any) -> Any:
+            return listing
+
+        async def set_columns(self, listing_id: Any, **values: Any) -> bool:
+            return True
+
+    issues = _CloseOnly()
+    uow: Any = SimpleNamespace(listings=_Listings(), listing_issues=issues)
+    assert await apply_watch(uow, listing.id, WatchMark.of(listing), reads) is True
+    # sent and accepted for a check, then refused: the good copy Amazon shows is the older version
+    assert bool(issues.closed) is (closes and live == V1)
+    # as after a normal sync: a scan's row about the marketplace's errors is over too
+    assert issues.scan_closed == ([("C02", "marketplace_cleared")] if issues.closed else [])
+    for (listing_id, source, keep, resolution), kw in issues.closed:
+        assert (listing_id, source, resolution) == (
+            listing.id,
+            "amazon_adapter",
+            "marketplace_cleared",
+        )
+        assert kw["field_paths"] == sorted(
+            {"listing"} | {f for r in reads for f in (*r.fields, *(e.field for e in r.errors))}
+        )
+        warned = [e for r in reads for e in r.errors]
+        assert keep == [dedupe_key("amazon_adapter", e) for e in warned]
+
+
+# ---- V2 week 2, T41: a read that did not find a size proves nothing about Amazon's errors ----
+
+
+@pytest.mark.parametrize(
+    ("states", "closes"), [(["live", "live"], True), (["live", None], False), ([None], False)]
+)
+async def test_a_not_found_read_closes_no_amazon_row(
+    monkeypatch: pytest.MonkeyPatch, states: list[str | None], closes: bool
+) -> None:
+    asked: list[bool] = []
+
+    async def issues(*args: Any, close: bool) -> None:
+        asked.append(close)
+
+    async def nothing(*args: Any, **kw: Any) -> None:
+        return None
+
+    for name in ("_settle", "_category_signal", "close_marketplace_row"):
+        monkeypatch.setattr(sso, name, nothing)
+    monkeypatch.setattr(sso, "_sync_read_issues", issues)
+    listing = _state(
+        "published",
+        id=uuid.uuid4(),
+        marketplace="amazon",
+        marketplace_state="live",
+        sync_poll_count=0,
+        published_version_id=V1,
+        approved_version_id=V1,
+        live_version_id=V1,
+        live_url="https://www.amazon.in/dp/B000000001",
+        external_id="B000000001",
+    )
+
+    class _Repo:
+        async def get_for_update(self, listing_id: Any) -> Any:
+            return listing
+
+        async def for_listing(self, listing_id: Any) -> list[Any]:
+            return []
+
+        async def open_for_listing(self, listing_id: Any) -> None:
+            return None
+
+        async def set_columns(self, listing_id: Any, **values: Any) -> bool:
+            return True
+
+        async def move(self, *args: Any, **kw: Any) -> None:
+            return None
+
+    repo = _Repo()
+    uow: Any = SimpleNamespace(
+        listings=repo, listing_items=repo, submissions=repo, listing_issues=repo
+    )
+    reads = [ItemRead(f"S{i}", state) for i, state in enumerate(states)]
+    await sso.apply_sync(uow, uuid.uuid4(), listing.id, reads)
+    assert asked == [closes]
