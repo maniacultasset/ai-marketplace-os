@@ -62,6 +62,7 @@ from app.repositories.listing_issues import (
 
 LIVE_STATES: Final = ("live", "partially_live")
 NEEDS_YOU_STATUSES: Final = ("validated", "needs_review", "blocked")
+NOT_SOLD: Final = "inactive"
 STOPPED_STATUSES: Final = ("blocked", "failed")
 REVIEWABLE: Final = ("validated", "needs_review")
 # `blocked` by a check, not by a person or the marketplace: a listing blocked only for its missing
@@ -229,13 +230,27 @@ def question_only() -> ColumnElement[bool]:
     return and_(open_errors(_waits_on_question()), not_(open_errors(not_(_waits_on_question()))))
 
 
+def seller_acts(status: str, marketplace_state: str) -> bool:
+    """A person acts next on a listing in this state once it has an open blocking issue: before
+    it is sent, when a check stopped it, or when it is published and the marketplace does not
+    sell it (`inactive`). `_seller_acts` is the same rule in SQL."""
+    return status in NEEDS_YOU_STATUSES or (status == "published" and marketplace_state == NOT_SOLD)
+
+
+def _seller_acts() -> ColumnElement[bool]:
+    return or_(
+        Listing.status.in_(NEEDS_YOU_STATUSES),
+        and_(Listing.status == "published", Listing.marketplace_state == NOT_SOLD),
+    )
+
+
 def problem() -> ColumnElement[bool]:
     """The `problem` bucket in SQL (`app.services.home.listing_bucket`, the same order)."""
     return and_(
         Listing.marketplace_state.not_in(LIVE_STATES),
         or_(
             Listing.marketplace_state == "rejected",
-            and_(Listing.status.in_(NEEDS_YOU_STATUSES), open_errors()),
+            and_(_seller_acts(), open_errors()),
             and_(Listing.status.in_(STOPPED_STATUSES), not_(waiting_only())),
         ),
     )
@@ -279,7 +294,7 @@ def listing_bucket_sql() -> ColumnElement[str]:
         (state == "live", _word("live")),
         (state == "partially_live", _word("partly_live")),
         (state == "rejected", _word("problem")),
-        (and_(status.in_(NEEDS_YOU_STATUSES), open_errors()), _word("problem")),
+        (and_(_seller_acts(), open_errors()), _word("problem")),
         (waiting_only(), _word("draft")),
         (status.in_(("generating", "publishing")), _word("in_progress")),
         (status.in_(REVIEWABLE), _word("ready_to_approve")),
