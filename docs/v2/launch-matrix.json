@@ -14,7 +14,7 @@
       "name": "T-shirts",
       "group": "current",
       "availability": "draft",
-      "availability_note": "V1 drafts it today from its V1 template; the V2 category pack is not released yet (M3-03).",
+      "availability_note": "V1 drafts it today from its V1 template; the V2 category pack is released since engine 0.13.0 (M3-03). Stays draft until a person has looked at its keywords and first scores.",
       "support": {
         "amazon": "api_validated",
         "flipkart": "unsupported",
@@ -32,7 +32,7 @@
       "name": "Kurta sets",
       "group": "current",
       "availability": "draft",
-      "availability_note": "V1 drafts it today from its V1 template; the V2 category pack is not released yet (M3-03).",
+      "availability_note": "V1 drafts it today from its V1 template; the V2 category pack is released since engine 0.13.0 (M3-03). Stays draft until a person has looked at its keywords and first scores.",
       "support": {
         "amazon": "api_validated",
         "flipkart": "unsupported",
@@ -50,7 +50,7 @@
       "name": "Jeans",
       "group": "current",
       "availability": "draft",
-      "availability_note": "V1 drafts it today from its V1 template; the V2 category pack is not released yet (M3-03).",
+      "availability_note": "V1 drafts it today from its V1 template; the V2 category pack is released since engine 0.13.0 (M3-03). Stays draft until a person has looked at its keywords and first scores.",
       "support": {
         "amazon": "unknown",
         "flipkart": "unsupported",
@@ -68,7 +68,7 @@
       "name": "Trousers",
       "group": "current",
       "availability": "draft",
-      "availability_note": "V1 drafts it today from its V1 template; the V2 category pack is not released yet (M3-03).",
+      "availability_note": "V1 drafts it today from its V1 template; the V2 category pack is released since engine 0.13.0 (M3-03). Stays draft until a person has looked at its keywords and first scores.",
       "support": {
         "amazon": "unknown",
         "flipkart": "unsupported",
@@ -86,7 +86,7 @@
       "name": "Track pants",
       "group": "current",
       "availability": "draft",
-      "availability_note": "V1 drafts it today from its V1 template; the V2 category pack is not released yet (M3-03).",
+      "availability_note": "V1 drafts it today from its V1 template; the V2 category pack is released since engine 0.13.0 (M3-03). Stays draft until a person has looked at its keywords and first scores.",
       "support": {
         "amazon": "unknown",
         "flipkart": "unsupported",
@@ -104,7 +104,7 @@
       "name": "Shorts",
       "group": "current",
       "availability": "draft",
-      "availability_note": "V1 drafts it today from its V1 template; the V2 category pack is not released yet (M3-03).",
+      "availability_note": "V1 drafts it today from its V1 template; the V2 category pack is released since engine 0.13.0 (M3-03). Stays draft until a person has looked at its keywords and first scores.",
       "support": {
         "amazon": "unknown",
         "flipkart": "unsupported",
@@ -122,7 +122,7 @@
       "name": "Skirts",
       "group": "current",
       "availability": "draft",
-      "availability_note": "V1 drafts it today from its V1 template; the V2 category pack is not released yet (M3-03).",
+      "availability_note": "V1 drafts it today from its V1 template; the V2 category pack is released since engine 0.13.0 (M3-03). Stays draft until a person has looked at its keywords and first scores.",
       "support": {
         "amazon": "unknown",
         "flipkart": "unsupported",
