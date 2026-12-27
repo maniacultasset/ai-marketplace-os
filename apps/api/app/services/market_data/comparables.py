@@ -10,8 +10,9 @@ read and stores what comes back. Every function is total and deterministic on it
   a `parent` never.
 - `target_product_type(anchor_type, template_type)`: the anchor ASIN's product type, else the
   listing's current Amazon template product type, else None.
-- `build_query(clusters, search_terms, title)`: at most `MAX_QUERY_TERMS` (3) search terms: the
-  listing's `search_terms`, else the `high` and `medium` terms of the keyword set's `primary`
+- `build_query(clusters, search_terms, title, facts=())`: at most `MAX_QUERY_TERMS` (3) search
+  terms: the listing's `search_terms`, else the terms its product's own facts give (`facts`,
+  `fact_words.fact_terms`), else the `high` and `medium` terms of the keyword set's `primary`
   cluster, else the title's words. AC6 put the cluster first; its terms are the category's bare
   names (`jeans`, `shorts`), which name no gender, so they would compare a women's listing with
   men's products. Each cleaned (`clean_market_text`) and kept once by its case-folded key
@@ -128,10 +129,11 @@ def build_query(
     clusters: Sequence[Mapping[str, Any]] | None,
     search_terms: Sequence[object] | None,
     title: str | None,
+    facts: Sequence[str] = (),
 ) -> tuple[str, ...]:
     """At most 3 terms (each one the keyword search takes, `_pieces`): the listing's search terms,
-    else the primary cluster's high and medium terms, else the title's words (the first source
-    that gives any term wins)."""
+    else the product's own facts, else the primary cluster's high and medium terms, else the
+    title's words (the first source that gives any term wins)."""
     primary: list[object] = []
     for cluster in clusters or ():
         if not isinstance(cluster, Mapping) or cluster.get("kind") != PRIMARY_CLUSTER:
@@ -141,7 +143,7 @@ def build_query(
             if isinstance(term, Mapping) and term.get("relevance") in QUERY_RELEVANCE:
                 primary.append(term.get("term"))
     words: list[object] = list(title.split()) if isinstance(title, str) else []
-    for source in (list(search_terms or ()), primary, words):
+    for source in (list(search_terms or ()), list(facts), primary, words):
         picked = _terms(source)
         if picked:
             return picked

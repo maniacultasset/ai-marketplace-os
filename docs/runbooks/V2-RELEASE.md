@@ -598,9 +598,10 @@ brand, by a scan whose engine sends a keyword part.
   follows the same switch: it reads the newest set's clusters only while keywords are on for the
   brand, and uses them only for a listing with no search terms of its own.
 - **What the switch changes in Competitors.** Only the search of a listing with no search terms of its
-  own. A refresh searches with at most 3 terms: the listing's own search terms, else the high and
-  medium terms of the newest set's `primary` cluster, else the title's words (`build_query` in
-  `comparables.py`). Kuinn writes search terms on every draft, so for nearly every listing the flip
+  own. A refresh searches with at most 3 terms: the listing's own search terms, else the terms
+  the product's facts give (gender, fit, fabric, colour and what it is: `fact_words.py`), else the
+  high and medium terms of the newest set's `primary` cluster, else the title's words
+  (`build_query` in `comparables.py`). Kuinn writes search terms on every draft, so for nearly every listing the flip
   changes nothing here. The primary terms are the category's bare names (`jeans`, `shorts`, `kurta
   set`) and name no gender, and no rule filters by one: used first, they would compare a women's
   listing with men's products. Turning keywords off on this image brings the title's words back at the

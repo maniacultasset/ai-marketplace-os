@@ -106,6 +106,7 @@ from app.services.market_data.comparables import (
     select_comparables,
     target_product_type,
 )
+from app.services.market_data.fact_words import fact_terms
 from app.workers.errors import JobFailed, RetryableJobError, system_report
 from app.workers.market_readers import (
     AccountInactive,
@@ -191,6 +192,8 @@ class Plan:
     clusters: tuple[Any, ...]
     template_type: str | None
     capabilities: CapabilityMatrix
+    # the search terms the product's own facts give (T11), read before the job's first call
+    fact_terms: tuple[str, ...] = ()
 
 
 @dataclass
@@ -263,6 +266,8 @@ async def _load(ctx: JobContext, payload: CompetitorRefreshPayload) -> Plan | Ou
             if anchor.product_id == listing.product_id
             else await uow.products.get_by_id(anchor.product_id)
         )
+        # the anchor's own product: a size takes its fit, fabric and gender from its style
+        facts = await uow.product_facts.resolve(anchor.product_id)
         version = await uow.listing_versions.current(listing)
         # a rollback of keywords is a full one: a set stored while they were on is not read
         keyword_set = (
@@ -302,6 +307,7 @@ async def _load(ctx: JobContext, payload: CompetitorRefreshPayload) -> Plan | Ou
         clusters=tuple(clusters) if isinstance(clusters, list) else (),
         template_type=template_type,
         capabilities=capabilities,
+        fact_terms=fact_terms(facts),
     )
 
 
@@ -403,7 +409,9 @@ async def _read(reader: MarketReaderView, plan: Plan, deadline: float) -> Gather
         product_type = target_product_type(
             found.anchor.product_type if found.anchor is not None else None, plan.template_type
         )
-        found.query = build_query(list(plan.clusters), list(plan.search_terms), plan.title)
+        found.query = build_query(
+            list(plan.clusters), list(plan.search_terms), plan.title, facts=plan.fact_terms
+        )
         if product_type is None:
             found.reasons.append("product_type")
         elif found.query:

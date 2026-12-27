@@ -131,13 +131,19 @@ def competitors_on(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
 
 
 def world(
-    jw: JobWorld, slug: str = "acme", terms: tuple[str, ...] = ("linen", "shirt")
+    jw: JobWorld,
+    slug: str = "acme",
+    terms: tuple[str, ...] = ("linen", "shirt"),
+    title: str = "Linen shirt for men",
+    **product_columns: Any,
 ) -> tuple[uuid.UUID, uuid.UUID, uuid.UUID]:
     """A tenant with an Amazon account and one listing whose standalone item has `ANCHOR`."""
     seed_capabilities(jw.conn)
     tenant = jw.tenant(slug)
     account = f.marketplace_account(jw.conn, tenant)
-    product = f.product(jw.conn, tenant, brand_name="Acme", selling_price=Decimal("450.00"))
+    product = f.product(
+        jw.conn, tenant, brand_name="Acme", selling_price=Decimal("450.00"), **product_columns
+    )
     listing = f.listing(jw.conn, tenant, product, marketplace_account_id=account)
     f.listing_item(jw.conn, tenant, listing, product, external_id=ANCHOR)
     version = f.version(
@@ -145,7 +151,7 @@ def world(
         tenant,
         listing,
         content_json={
-            "content": {"title": "Linen shirt for men"},
+            "content": {"title": title},
             "keywords": {"search_terms": list(terms)},
         },
     )
@@ -554,3 +560,26 @@ async def test_a_stored_keyword_set_drives_the_search_only_without_own_terms_and
     assert job_row(jobs_db, job)["status"] == "succeeded"
     (row,) = sets(jobs_db, listing)
     assert list(row["query"]) == query
+
+
+async def test_a_listing_without_search_terms_is_searched_by_the_product_facts(
+    jobs_db: JobWorld, competitors_on: None
+) -> None:
+    """V2 week 2 T11: the title says none of the facts, so the query can only come from them."""
+    app = await scripted()
+    use(app)
+    tenant, account, listing = world(
+        jobs_db,
+        terms=(),
+        title="Everyday tee",
+        category="tshirts",
+        gender="men",
+        attributes={
+            "fit": f.fact(value="Oversized"),
+            "fabric_type": f.fact(value="Cotton"),
+            "color": f.fact(value="Black"),
+        },
+    )
+    await run_job(await enqueue(tenant, account, listing))
+    (row,) = sets(jobs_db, listing)
+    assert row["query"] == ["men oversized cotton t-shirts", "men black t-shirts"]
