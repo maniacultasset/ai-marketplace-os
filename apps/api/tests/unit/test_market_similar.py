@@ -156,6 +156,44 @@ def test_grown_up_wear_is_out_for_children(own: str, title: str) -> None:
     assert _order(TitleFacts(gender=own), _item("B0GROWN001", title)) == []
 
 
+@pytest.mark.parametrize(
+    ("own", "title"),
+    [
+        ("men", "Baby Boys Cotton Shirt"),
+        ("men", "Kids Boys Shirt"),
+        ("men", "Toddler Boys Shirt"),
+        ("men", "Kids Shirt"),
+        ("women", "Infant Girls Frock"),
+        ("women", "Baby Girl Dress"),
+        ("women", "KIDS Girls Top"),
+    ],
+)
+def test_childrens_wear_never_sets_an_adult_products_prices(own: str, title: str) -> None:
+    kept = _order(
+        own_facts(_facts(own)), _item("B0CHILD001", title, rank=1), _item("B0OTHER001", "Shirt")
+    )
+    assert kept == ["B0OTHER001"]
+
+
+@pytest.mark.parametrize(
+    "title",
+    [
+        "Baby Pink Top for Girls",
+        "Baby Blue Kurti",
+        "Baby Doll Dress for Girls",
+        "Girls Crop Baby Tee",
+    ],
+)
+def test_baby_in_a_colour_or_a_cut_is_no_child_word(title: str) -> None:
+    assert _order(own_facts(_facts("women")), _item("B0WOMEN001", title)) == ["B0WOMEN001"]
+
+
+def test_a_childrens_product_keeps_childrens_wear() -> None:
+    assert _order(own_facts(_facts("boys")), _item("B0CHILD001", "Kids Boys Shirt")) == [
+        "B0CHILD001"
+    ]
+
+
 @pytest.mark.parametrize("own", [TitleFacts(), TitleFacts(gender="unisex")])
 def test_an_unknown_or_unisex_own_gender_puts_nobody_out(own: TitleFacts) -> None:
     found = _order(own, _item("B0WOMEN001", "Women's Shirt"), _item("B0MEN00001", "Men's Shirt"))

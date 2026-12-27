@@ -9,7 +9,9 @@ facts and the other products' titles say. No marketplace call, no AI, no databas
      out, and neither does `unisex`; `baby` is no clear other of `boys` or `girls` (`Baby Boys`).
      Sellers write `Girls` on women's wear and `Boys` on men's: such an item stays for a women's or
      a men's product, unless its title states an age. For a girls' or boys' product, women's and
-     men's wear is out.
+     men's wear is out. A title with a child word (`kids`, `infant`, `toddler`, `baby boy`) is out
+     for a women's or men's product, also when it names no gender: its price is a child's. `baby`
+     alone is no such word (`Baby Pink Top`).
   2. The same gender comes first, then every other one that stays.
   3. Then the most shared facts of fit, fabric, sleeve and pattern. A fact one side does not say is
      not known: it is not shared, and never counted as different.
@@ -62,6 +64,8 @@ _AFTER_SIZE: Final = re.compile(
     rf"(?<![\w'])(?<!plus )(?<!free )(?<!one )size ?:? ?(?:{_SIZE}|\d{{1,3}}){_WORD_END}"
 )
 _AT_END: Final = re.compile(rf"(?:^|(?<=[ ,;:|/])){_SIZE}(?: ?/ ?{_SIZE})*(?: size)?$")
+# children's wear in a title that states no age
+_CHILD_WORD: Final = re.compile(r"\b(?:kids?|infants?|toddlers?|baby (?:boys?|girls?))\b")
 _BRACKETS: Final = re.compile(r"[(\[{]([^()\[\]{}]*)[)\]}]")
 _WAIST_OR_CHEST: Final = re.compile(r"2[4-9]|[345]\d|60")
 # not after `of`: `Pack of 2-5 Years` is two of them, not an age from 2
@@ -144,7 +148,9 @@ def family_key(brand: str | None, title: str | None) -> tuple[str, str] | None:
 
 
 def _other_gender(own: str | None, theirs: str | None, title: str | None) -> bool:
-    """True only when both are known and one clearly excludes the other (module docstring)."""
+    """True only when one clearly excludes the other (module docstring)."""
+    if own in YOUNG_WORD and own != theirs and _CHILD_WORD.search(_folded(title or "")):
+        return True
     if own is None or theirs is None or own == theirs or UNISEX in (own, theirs):
         return False
     if YOUNG_WORD.get(own) == theirs:
