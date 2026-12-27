@@ -93,7 +93,7 @@ SELLER_ACTION_TEXT: Final[Mapping[str, str]] = {
 }
 APPROVED_BEFORE_TEXT: Final = (
     "This version was approved before, so it cannot be approved again. Edit the text and save it "
-    "as a new version. Then a teammate approves it."
+    "as a new version."
 )
 PARTLY_SENT_TEXT: Final = (
     "The marketplace accepted only a part of this listing. Kuinn cannot send the rest again yet. "
