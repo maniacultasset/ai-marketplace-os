@@ -211,6 +211,62 @@ async def test_a_second_open_question_waits_for_both_answers(
     assert version == ("edit", ["facts.attributes.color", "facts.gender"])
 
 
+async def _one_skipped_one_open(api: httpx.AsyncClient, pw: PubWorld) -> tuple[Made, Any]:
+    """A refusal that asks for the gender and the colour, the gender question skipped: the
+    listing and the colour question still open."""
+    pw.fake.preview_errors = []
+    made = await generated(pw.world)
+    product = pw.scalar("SELECT product_id FROM listings WHERE id = %s", [made.listing_id])
+    pw.conn.execute("UPDATE products SET gender = NULL WHERE id = %s", [product])
+    pw.fake.preview_errors = [
+        _error("facts.gender", ErrorCode.REQUIRED_FIELD_MISSING, "90220", "gender is required."),
+        _error("attributes.color", ErrorCode.REQUIRED_FIELD_MISSING, "90220", "color is required."),
+    ]
+    await _run_previews(pw, made.listing_id)
+    pw.fake.preview_errors = []
+    gender = _task_id(pw, made.listing_id, "facts.gender")
+    color = _task_id(pw, made.listing_id, "facts.attributes.color")
+    assert gender is not None and color is not None
+    headers = {**pw.world.headers(OWNER), "Idempotency-Key": str(uuid.uuid4())}
+    skipped = await api.post(f"/api/v1/tasks/{gender}/answer", headers=headers, json={"skip": True})
+    assert skipped.status_code == 200, skipped.text
+    return made, color
+
+
+async def test_a_fact_version_records_the_answered_fact_and_not_the_skipped_one(
+    api: httpx.AsyncClient, prev: PubWorld
+) -> None:
+    made, color = await _one_skipped_one_open(api, prev)
+    assert (await _answer(api, prev, color, "Blue", OWNER, str(uuid.uuid4()))).status_code == 200
+    version = prev.rows(
+        "SELECT origin, changed_paths FROM listing_versions WHERE id = %s",
+        [prev.listing(made.listing_id)["current_version_id"]],
+    )[0]
+    assert version == ("edit", ["facts.attributes.color"])
+
+
+async def test_the_attempts_do_not_call_a_skipped_question_answered(
+    api: httpx.AsyncClient, prev: PubWorld
+) -> None:
+    made, color = await _one_skipped_one_open(api, prev)
+    assert await _seller_answers(api, prev, made.listing_id) == []
+    assert (await _answer(api, prev, color, "Blue", OWNER, str(uuid.uuid4()))).status_code == 200
+    assert await _seller_answers(api, prev, made.listing_id) == ["facts.attributes.color"]
+
+
+async def _seller_answers(api: httpx.AsyncClient, pw: PubWorld, listing_id: uuid.UUID) -> list[str]:
+    read = await api.get(
+        f"/api/v1/listings/{listing_id}/resolution", headers=pw.world.headers(OWNER)
+    )
+    assert read.status_code == 200, read.text
+    return [
+        change["field"]
+        for attempt in read.json()["attempts"]
+        for change in attempt["changed"]
+        if change["kind"] == "seller_answer"
+    ]
+
+
 async def test_another_tenants_task_is_404(api: httpx.AsyncClient, prev: PubWorld) -> None:
     made = await _asked(prev, "facts.gender", clear="gender")
     task_id = _task_id(prev, made.listing_id, "facts.gender")

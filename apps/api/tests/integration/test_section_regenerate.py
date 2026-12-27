@@ -200,7 +200,7 @@ def _answered(
         "INSERT INTO human_tasks (tenant_id, kind, product_id, target_path, question, reason, "
         "expected_answer, status, answer, answered_by_user_id, answered_at, resume_from) "
         "VALUES (%s, 'missing_fact', %s, %s, 'What is it made of?', 'The listing needs it.', "
-        "'{\"kind\": \"text\"}', 'answered', '\"cotton\"', %s, "
+        '\'{"kind": "text"}\', \'answered\', \'{"value": "cotton"}\', %s, '
         "now() + make_interval(mins => %s), 'generate')",
         [
             world.tenant("acme"),
@@ -228,6 +228,59 @@ async def test_the_detail_names_the_sections_the_answers_feed(
     second = await api.get(url, headers=gen_world.headers(OPERATOR))
     assert second.json()["affected_sections"] == ["bullets", "keywords", "attributes"]
     assert second.json()["locked_paths"] == ["content.description"]
+
+
+async def _asked(world: GenWorld, product: uuid.UUID, key: str) -> Any:
+    """An open question about one fact of the product, as the photo screen opens it."""
+    from app.db.session import unit_of_work
+    from app.repositories.human_tasks import HumanTaskRepository
+
+    tenant, target = world.tenant("acme"), f"facts.attributes.{key}"
+    async with unit_of_work(tenant) as session:
+        assert await HumanTaskRepository(session, tenant).open_photo_fact_task(
+            product_id=product,
+            kind="missing_fact",
+            target_path=target,
+            question=f"What is the {key} of this product?",
+            reason="The photos do not say it clearly enough to use it.",
+            expected_answer={"kind": "text"},
+            suggestions=[],
+            evidence=[],
+        )
+    return world.scalar(
+        "SELECT id FROM human_tasks WHERE product_id = %s AND target_path = %s AND status = 'open'",
+        [product, target],
+    )
+
+
+async def test_a_skipped_question_is_no_answer_to_update_sections_with(
+    api: httpx.AsyncClient, gen_world: GenWorld
+) -> None:
+    """A skip closes the question and changes nothing on the product, so no section waits for a
+    (paid) rewrite; a question answered with a value still names the sections it feeds."""
+    listing, _version = _seeded(gen_world)
+    product = gen_world.product("acme", "KURTA-001")
+    url = f"/api/v1/listings/{listing}"
+
+    async def respond(task: Any, body: dict[str, Any]) -> None:
+        done = await api.post(
+            f"/api/v1/tasks/{task}/answer", headers=gen_world.headers(OPERATOR), json=body
+        )
+        assert done.status_code == 200, done.text
+        assert done.json()["status"] == "applied"
+
+    async def affected() -> list[str]:
+        detail = await api.get(url, headers=gen_world.headers(OPERATOR))
+        assert detail.status_code == 200, detail.text
+        sections: list[str] = detail.json()["affected_sections"]
+        return sections
+
+    await respond(await _asked(gen_world, product, "wash_care"), {"skip": True})
+    assert await affected() == []
+
+    again = await _asked(gen_world, product, "wash_care")
+    await respond(again, {"value": "Hand wash"})
+    assert await affected() == ["bullets", "description", "keywords", "attributes"]
 
 
 # ---- the job ----
