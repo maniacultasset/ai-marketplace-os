@@ -18,11 +18,12 @@ never writes to a marketplace, never touches a listing row and makes no AI call.
    already stored (an earlier attempt committed, then lost its outcome) ends the job at once with
    no read. The anchor item (`comparables.anchor_item`); a listing with no item at all stores
    nothing and succeeds with `stopped: "no_item"` (`anchor_sku` is required, and a retry would
-   not add an item). Then the inputs: the product's brand and price, the current version's title
-   and search terms, the latest keyword set's clusters (only while `KEYWORDS_ENABLED` is on for
-   the tenant; off, the search is as if the listing had no set), the current template's product
-   type, the capability matrix, and the own price (the anchor SKU's latest snapshot offer, else
-   the product's selling price, in the marketplace's snapshot currency).
+   not add an item). Then the inputs: the product's brand, price and own facts, the current
+   version's title and search terms, the latest keyword set's clusters (only while
+   `KEYWORDS_ENABLED` is on for the tenant; off, the search is as if the listing had no set), the
+   current template's product type, the capability matrix, and the own price (the anchor SKU's
+   latest snapshot offer, else the product's selling price, in the marketplace's snapshot
+   currency).
 3. The reads, outside any transaction, each a GET gated by the capability matrix and the outbound
    limiter, inside a time budget (`MARKET_READ_BUDGET_S` from the body's start; a read that would
    start past it is not started and a read still running at it is cancelled, so a slow reply never
@@ -34,10 +35,12 @@ never writes to a marketplace, never touches a listing row and makes no AI call.
      (`ReadFailed` -> `MARKETPLACE_UNAVAILABLE`, then `failed` after the policy's attempts, no
      row);
    - the search: the query (`build_query`, at most 3 terms) with the anchor's browse node, one page;
-     when fewer than `MAX_COMPARABLES` survive the selection and a node was used, one more page
-     without the node (at most 2 search calls). No target product type or no query: no search.
-     A failed search is the job's retry, as the catalog read;
-   - `select_comparables` (at most 10; selection never uses a price, so it runs before pricing);
+     when fewer than `MAX_COMPARABLES` survive the selection by type, brand and ASIN and a node was
+     used, one more page without the node (at most 2 search calls). What the product's own facts
+     leave out is not counted here: they never cause a second search. No target product type or no
+     query: no search. A failed search is the job's retry, as the catalog read;
+   - `select_comparables` with the product's own facts (at most 10, the most similar first;
+     selection never uses a price, so it runs before pricing);
    - the competitive prices of the own ASIN and the comparables, in calls of at most
      `PRICE_BATCH` ASINs (one call for 11). `pricing_role_missing` ends the price reads with
      `pricing: role_missing`; another gate reason ends them with `pricing: partial`; a failed
@@ -107,6 +110,8 @@ from app.services.market_data.comparables import (
     target_product_type,
 )
 from app.services.market_data.fact_words import fact_terms
+from app.services.market_data.similar import own_facts
+from app.services.market_data.title_facts import TitleFacts
 from app.workers.errors import JobFailed, RetryableJobError, system_report
 from app.workers.market_readers import (
     AccountInactive,
@@ -194,6 +199,8 @@ class Plan:
     capabilities: CapabilityMatrix
     # the search terms the product's own facts give (T11), read before the job's first call
     fact_terms: tuple[str, ...] = ()
+    # what the product is, as far as the seller has said it (T12): the most similar come first
+    own_facts: TitleFacts | None = None
 
 
 @dataclass
@@ -308,6 +315,7 @@ async def _load(ctx: JobContext, payload: CompetitorRefreshPayload) -> Plan | Ou
         template_type=template_type,
         capabilities=capabilities,
         fact_terms=fact_terms(facts),
+        own_facts=own_facts(facts),
     )
 
 
@@ -336,12 +344,13 @@ async def _search(
     node = found.anchor.browse_node if found.anchor is not None else None
     candidates: list[CatalogItemRead] = []
 
-    def selected() -> tuple[CatalogItemRead, ...]:
+    def selected(own: TitleFacts | None) -> tuple[CatalogItemRead, ...]:
         return select_comparables(
             candidates,
             own_asins=plan.own_asins,
             own_brand=plan.own_brand,
             product_type=product_type,
+            own_facts=own,
         ).items
 
     first = _value(
@@ -357,8 +366,9 @@ async def _search(
         found,
     )
     candidates += first or ()
-    found.items = selected()
-    if first is None or node is None or len(found.items) >= MAX_COMPARABLES:
+    found.items = selected(plan.own_facts)
+    # counted without the product's facts, so that they never cause a second search
+    if first is None or node is None or len(selected(None)) >= MAX_COMPARABLES:
         return
     second = _value(
         await _timed(
@@ -368,7 +378,7 @@ async def _search(
         found,
     )
     candidates += second or ()
-    found.items = selected()
+    found.items = selected(plan.own_facts)
 
 
 async def _price(reader: MarketReaderView, plan: Plan, found: Gathered, deadline: float) -> None:

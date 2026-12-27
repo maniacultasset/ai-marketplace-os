@@ -49,10 +49,18 @@ SEARCH = "/catalog/2022-04-01/items"
 PRICING = "/products/pricing/v0/competitivePrice"
 
 
-def raw_item(asin: str, rank: int, *, brand: str = "Other", ptype: str = "SHIRT") -> dict[str, Any]:
+def raw_item(
+    asin: str,
+    rank: int,
+    *,
+    brand: str = "Other",
+    ptype: str = "SHIRT",
+    title: str | None = None,
+) -> dict[str, Any]:
+    name = title or f"Linen shirt {asin}"
     return {
         "asin": asin,
-        "summaries": [{"marketplaceId": MARKET, "itemName": f"Linen shirt {asin}", "brand": brand}],
+        "summaries": [{"marketplaceId": MARKET, "itemName": name, "brand": brand}],
         "productTypes": [{"marketplaceId": MARKET, "productType": ptype}],
         "classifications": [
             {
@@ -583,3 +591,39 @@ async def test_a_listing_without_search_terms_is_searched_by_the_product_facts(
     await run_job(await enqueue(tenant, account, listing))
     (row,) = sets(jobs_db, listing)
     assert row["query"] == ["men oversized cotton t-shirts", "men black t-shirts"]
+
+
+async def test_the_products_facts_choose_the_similar_products(
+    jobs_db: JobWorld, competitors_on: None
+) -> None:
+    """V2 week 2 T12: the product's facts, read from its row, put the most similar product first,
+    leave out the other gender and keep one of two sizes. At most the 4 reads of any refresh."""
+    found = {
+        "B0WOMEN001": (1, "Women's Oversized Cotton Shirt"),
+        "B0PLAIN001": (2, "Men's Shirt"),
+        "B0SIZE0001": (30, "Men's Oversized Cotton Shirt (M)"),
+        "B0SIZE0002": (31, "Men's Oversized Cotton Shirt (L)"),
+    }
+    app = await scripted()
+    await control(
+        app,
+        spapi_catalog_keywords={"linen": [raw_item(a, r, title=t) for a, (r, t) in found.items()]},
+        spapi_pricing={a: {"amount": "499.00"} for a in found},
+    )
+    use(app)
+    tenant, account, listing = world(
+        jobs_db,
+        category="tshirts",
+        gender="men",
+        attributes={
+            "fit": f.fact(value="Oversized"),
+            "fabric_type": f.fact(value="100% Cotton"),
+        },
+    )
+    await run_job(await enqueue(tenant, account, listing))
+    (row,) = sets(jobs_db, listing)
+    assert [i["asin"] for i in row["items"]] == ["B0SIZE0001", "B0PLAIN001"]
+    assert all(i["price"] == {"amount": "499.00", "currency": "INR"} for i in row["items"])
+    seen = await calls(app)
+    assert [c["method"] for c in seen] == ["GET"] * 4
+    as_out(row)

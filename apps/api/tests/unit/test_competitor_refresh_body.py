@@ -24,6 +24,7 @@ from app.adapters.base import (
 from app.adapters.capabilities import CapabilityMatrix
 from app.adapters.market import CatalogItemRead, MarketAmount, MarketRead, PriceRead
 from app.api.v1.schemas.competitors import ComparableSetOut
+from app.services.market_data.title_facts import TitleFacts
 from app.workers import market_data as job
 from app.workers.market_readers import (
     AccountInactive,
@@ -196,6 +197,40 @@ async def test_fewer_than_10_after_the_node_search_runs_one_search_without_it() 
     searches = [c for c in reader.calls if c[0] == "search"]
     assert searches == [("search", NODE), ("search", None)]  # at most 2 searches
     assert len(found.items) == 10
+
+
+OWN_FACTS = TitleFacts(gender="men", fit="oversized", fabric="cotton")
+
+
+async def test_the_products_facts_choose_what_is_stored_and_priced() -> None:
+    """V2 week 2 T12: the most similar first, no other gender, one of each product's sizes."""
+    found_items = (
+        item("B0WOMEN001", 1, title="Women's Oversized Cotton Shirt"),
+        item("B0PLAIN001", 2, title="Men's Shirt"),
+        item("B0SIZE0001", 30, title="Men's Oversized Cotton Shirt (M)"),
+        item("B0SIZE0002", 31, title="Men's Oversized Cotton Shirt (L)"),
+    )
+    reader = Reader(
+        anchor=MarketRead(item(ANCHOR, browse_node=None)), searches=[MarketRead(found_items)]
+    )
+    p = plan(own_facts=OWN_FACTS)
+    row = job._row(ctx(), p, await gather(reader, p))
+    assert [i["asin"] for i in row.items] == ["B0SIZE0001", "B0PLAIN001"]
+    assert reader.calls[-1] == ("pricing", (ANCHOR, "B0SIZE0001", "B0PLAIN001"))
+    as_out(row)
+
+
+async def test_the_products_facts_add_no_search() -> None:
+    """A page with 10 comparable products is enough, also when the facts keep fewer of them: the
+    second search stands for a page that found too little, not for one that found others."""
+    page = tuple(
+        item(a, i + 1, title=f"{'Women' if i % 2 else 'Men'} Shirt {a}")
+        for i, a in enumerate(asins(12))
+    )
+    reader = Reader(searches=[MarketRead(page)])
+    found = await gather(reader, plan(own_facts=OWN_FACTS))
+    assert [k for k, _ in reader.calls] == ["catalog_item", "search", "pricing"]
+    assert [i.asin for i in found.items] == asins(12)[::2]
 
 
 async def test_no_node_means_one_search_only() -> None:
