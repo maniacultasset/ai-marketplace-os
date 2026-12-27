@@ -53,7 +53,7 @@ from app.db.integrity import map_db_error, to_conflict
 from app.db.models.issues import HumanTask, ListingIssue
 from app.db.models.listings import Listing
 from app.repositories.base import TenantScopedRepository
-from app.repositories.human_tasks import task_in_inbox
+from app.repositories.human_tasks import answered_with_value, task_in_inbox
 
 PAGE_LIMIT_MAX: Final = 200
 # 0047 (design V2-W2-0047 2.1): the sources whose open alerts a seller may acknowledge. A repository
@@ -414,14 +414,14 @@ class ListingIssueRepository(TenantScopedRepository[ListingIssue]):
     async def answered_paths(
         self, listing_id: uuid.UUID, sources: Sequence[str], kinds: Sequence[str]
     ) -> builtins.list[str]:
-        """SI11 T17: the target paths of the answered questions behind this listing's open rows of
-        `sources` (the facts one fact-only version records), sorted."""
+        """SI11 T17: the target paths of the questions answered with a value behind this listing's
+        open rows of `sources` (the facts one fact-only version records), sorted."""
         answered = (
             select(HumanTask.target_path)
             .where(
                 HumanTask.tenant_id == ListingIssue.tenant_id,
                 HumanTask.id == ListingIssue.human_task_id,
-                HumanTask.status.in_(("answered", "applied")),
+                answered_with_value(),
                 HumanTask.kind.in_(tuple(kinds)),
                 HumanTask.target_path.is_not(None),
             )

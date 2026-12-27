@@ -18,7 +18,7 @@ import uuid
 from datetime import datetime
 from typing import Any, Final
 
-from sqlalchemy import ColumnElement, exists, literal, select, text, tuple_, update
+from sqlalchemy import ColumnElement, and_, exists, literal, select, text, tuple_, update
 from sqlalchemy.dialects.postgresql import insert
 
 from app.db.models.catalog import Product
@@ -87,6 +87,13 @@ def task_in_inbox() -> ColumnElement[bool]:
     return ~gone
 
 
+def answered_with_value() -> ColumnElement[bool]:
+    """A closed question the seller gave a value for (`{"value": ...}`). A skipped one
+    (`{"skip": true}`) is answered or applied too, but nothing on the product changed."""
+    given: ColumnElement[bool] = HumanTask.answer.has_key("value")
+    return and_(HumanTask.status.in_(("answered", "applied")), given)
+
+
 class HumanTaskRepository(TenantScopedRepository[HumanTask]):
     model = HumanTask
 
@@ -146,14 +153,14 @@ class HumanTaskRepository(TenantScopedRepository[HumanTask]):
         return task_id
 
     async def fact_answers(self, product_id: uuid.UUID) -> builtins.list[tuple[str, datetime]]:
-        """Client feedback 14: the targets (`facts.attributes.<key>`) of the product's answered
-        fact questions (answered or applied) with when each was answered."""
+        """Client feedback 14: the targets (`facts.attributes.<key>`) of the product's fact
+        questions answered with a value, and when each was answered (a skipped one is none)."""
         stmt = (
             self._select()
             .where(
                 HumanTask.product_id == product_id,
                 HumanTask.kind.in_(FACT_TASK_KINDS),
-                HumanTask.status.in_(("answered", "applied")),
+                answered_with_value(),
                 HumanTask.answered_at.is_not(None),
             )
             .with_only_columns(HumanTask.target_path, HumanTask.answered_at)
