@@ -260,10 +260,22 @@ runs none:
 | policy `aimos-worker scan budget` | the worker logged `alert.scan_budget` (the scan spend of a brand, or in total, at 80 % or 100 % of its cap) |
 | policy `aimos-worker monitor pass missed` | the worker logged `alert.monitor_pass_missed` (an account monitoring is on for had no real pass in 26 h) |
 | policy `aimos-worker keyword set refused` | the worker logged `keyword_set.write_failed` (the database refused a scan's keyword set, so that listing's next scan is a new, paid one; at most one mail an hour) |
+| policy `aimos-app send refused` | `publish.resolved` with the outcome `rejected`, `partially_accepted` or `error`: a marketplace refused a listing or part of it, or the send ended in an error (worker or api; at most one mail an hour) |
+| policy `aimos-app staff step opened` | `resolution.tasks_opened` with `staff` in its lanes: the seller was told that our team is looking at the refusal (worker or api; at most one mail an hour) |
+| policy `aimos-app job failed` | `alert.job_dead_lettered`: a job failed for good (a failed publish too, so a refused send can bring two mails) (worker or api; at most one mail an hour) |
+| policy `aimos-app job error rate` | `alert.job_error_rate`: 25 % or more of the jobs of one kind failed (worker or api; at most one mail an hour) |
+| policy `aimos-app marketplace connection failed` | `alert.token_refresh_failed`: a seller account could not be renewed (worker or api; at most one mail an hour) |
+| policy `aimos-app ai paused` | `alert.llm_provider_refused`: the AI provider refused the key or the credit (worker or api; at most one mail an hour) |
+| policy `aimos-app ai credit` | `alert.llm_credit`: 50, 80 or 95 % of the AI credit is used (worker or api; at most one mail an hour) |
+| policy `aimos-app ai budget` | `alert.llm_budget`: the AI spend of a brand, or in total, at 80 % or 100 % of its daily cap (worker or api; at most one mail an hour) |
+| policy `aimos-app email not sent` | `alert.email_failed`: a sign-up mail was refused or not sent (worker or api; at most one mail an hour) |
 | policy `aimos-db cpu high` | Cloud SQL `aimos-db` CPU over 0.8 for 10 minutes (`SQL_CPU_ALERT`) |
 | policy `aimos-db disk filling` | Cloud SQL disk over 0.85 for 10 minutes (`SQL_DISK_ALERT`; storage auto-increase is on, so this means it is growing fast or hit its cap) |
 | policy `aimos-db connections high` | more than 80 % of `SQL_MAX_CONNECTIONS` Postgres connections for 5 minutes (`SQL_CONN_ALERT_PCT`) |
 | policy `aimos-api 5xx` | more than 10 api 5xx answers in 5 minutes, from Cloud Run's own request count (`API_5XX_ALERT`; a count, not a ratio, so low traffic does not page on one error) |
+
+The line `ptd.missing` has no policy on purpose: it is written at each read while a product type has no
+stored format, so its mail would come every hour. A send refused for that reason does mail.
 
 The thresholds in brackets are process env, not env-file keys (like `EDGE_DENY_ALERT`): for
 example `SQL_CONN_ALERT_PCT=70 scripts/deploy/gcp/deploy.sh prod edge alerts`. A value that is not

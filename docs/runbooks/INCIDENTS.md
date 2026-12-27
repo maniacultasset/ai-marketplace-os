@@ -19,6 +19,7 @@ The prod worker is meant to be on (`WORKER_ENABLED=true` in `prod.env`, worker p
 
 - **Cloud Monitoring** (project `aimos-prod`): the policies `aimos-edge uptime failing`,
   `aimos-worker heartbeat missing`, `aimos-worker restarting`, `aimos-worker job lag`,
+  the nine `aimos-app` ones (a refused send, a step for our team, each other alert kind),
   `aimos-maintenance errors`, `aimos-db cpu high`, `aimos-db disk filling`,
   `aimos-db connections high`, `aimos-api 5xx` (`DEPLOY-GCP.md` "Alerts and Slack").
 - **Logs Explorer**: the api (`resource.type="cloud_run_revision"`, service `aimos-api`), the
