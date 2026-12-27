@@ -37,7 +37,14 @@ from app.adapters.amazon import constants as c
 from app.adapters.error_map import scrub
 from app.adapters.snapshots import SNAPSHOT_COLUMN_MAX_TEXT, SnapshotRead, SuppressedSignal
 
-__all__ = ["MAX_DEPTH", "MAX_ISSUES", "MAX_ISSUE_MESSAGE", "normalise_item", "offer_price"]
+__all__ = [
+    "MAX_DEPTH",
+    "MAX_ISSUES",
+    "MAX_ISSUE_MESSAGE",
+    "normalise_item",
+    "offer_price",
+    "offer_stock",
+]
 
 MAX_ISSUES: Final = 100
 MAX_ISSUE_MESSAGE: Final = 1_000
@@ -50,6 +57,10 @@ SEARCH_SUPPRESSED: Final = "SEARCH_SUPPRESSED"
 LISTING_SUPPRESSED: Final = "LISTING_SUPPRESSED"
 EXEMPTIONS: Final = frozenset({"EXEMPT", "EXEMPT_UNTIL_EXPIRY_DATE"})
 OFFER_TYPE_B2C: Final = "B2C"
+# T43: the stock is stored as one entry of `offers` (no column of its own). It is in no digest and
+# no write rule, so a stock change alone is never a content change.
+OFFER_TYPE_STOCK: Final = "STOCK"
+MAX_QUANTITY: Final = 1_000_000_000
 # B2: the offer and stock attributes stay in `attributes` but out of the digest
 NOT_CONTENT: Final = frozenset({c.OFFER_ATTRIBUTE, "fulfillment_availability"})
 STATUSES: Final = (c.BUYABLE, c.DISCOVERABLE)
@@ -75,6 +86,9 @@ def normalise_item(
         for o in _list(item.get("offers"))
         if isinstance(o, Mapping) and o.get("marketplaceId") == marketplace_id
     ]
+    stock = _stock(item.get("fulfillmentAvailability"))
+    if stock is not None:  # first, so the size cap (which drops the last entries) keeps it
+        offers.insert(0, {"offerType": OFFER_TYPE_STOCK, "quantity": stock})
     attributes = _clean(item.get("attributes"))
     if not isinstance(attributes, dict):
         attributes = {}
@@ -112,11 +126,34 @@ def offer_price(offers: Any) -> Decimal | None:
     return _price([_offer(o) for o in _list(offers) if isinstance(o, Mapping)])
 
 
+def offer_stock(offers: Any) -> int | None:
+    """The stock `normalise_item` stored beside the offers: 0 when every channel is empty. None
+    when Amazon gave no number for a channel, or the row is older than T43. Never raises."""
+    for offer in _list(offers):
+        if isinstance(offer, Mapping) and offer.get("offerType") == OFFER_TYPE_STOCK:
+            return _quantity(offer.get("quantity"))
+    return None
+
+
 # ---- reading ----
 
 
 def _list(value: Any) -> list[Any]:
     return list(value) if isinstance(value, list) else []
+
+
+def _quantity(value: Any) -> int | None:
+    if isinstance(value, bool) or not isinstance(value, int) or value < 0:
+        return None
+    return min(value, MAX_QUANTITY)
+
+
+def _stock(value: Any) -> int | None:
+    """The units over all fulfilment channels; None when any channel gives no usable number."""
+    rows = _list(value)
+    counts = [_quantity(r.get("quantity")) if isinstance(r, Mapping) else None for r in rows]
+    known = [n for n in counts if n is not None]
+    return min(sum(known), MAX_QUANTITY) if known and len(known) == len(counts) else None
 
 
 def _summary(value: Any, marketplace_id: str) -> Mapping[str, Any]:

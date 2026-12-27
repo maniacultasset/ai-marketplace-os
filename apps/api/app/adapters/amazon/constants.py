@@ -264,9 +264,12 @@ RATES: Final[Mapping[str, int | Rate]] = MappingProxyType(
         "pricing_competitive_get": Rate(1, 3, spaced=True),
     }
 )
-# v2-1 (D3): the listing snapshot read is the V1 item GET plus `offers` (getListingsItem
+# v2-1: the listing snapshot read is the V1 item GET plus `offers` (getListingsItem
 # `includedData`); only a sync the worker asks for a snapshot sends it, on the same `get` op.
 LISTINGS_INCLUDED_SNAPSHOT: Final = "summaries,attributes,issues,offers"
+# V2 week 2 T43 (in place of v2-1 D3): the read of one listing asks for its stock too, so an alert
+# can say "out of stock". The search read (`LISTINGS_INCLUDED_SNAPSHOT`) does not.
+LISTING_INCLUDED_SNAPSHOT: Final = f"{LISTINGS_INCLUDED_SNAPSHOT},fulfillmentAvailability"
 # v2-1 T3: searchListingsItems by SKU (the seller in the path, at most 20 SKUs a call, one page of
 # 20; the reply carries attributes and offers, so it gets its own 4 MiB body cap)
 LISTINGS_SEARCH_PATH: Final = f"{ITEMS_PATH}/{{sellerId}}"

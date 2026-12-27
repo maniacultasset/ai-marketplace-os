@@ -108,6 +108,15 @@ def snapshot_price(marketplace: Marketplace | str, offers: Any) -> Decimal | Non
     return None
 
 
+def snapshot_stock(marketplace: Marketplace | str, offers: Any) -> int | None:
+    """V2 week 2 T43: the units in stock a snapshot's stored `offers` carry, or None (not known)."""
+    if Marketplace(marketplace) is Marketplace.AMAZON:
+        from app.adapters.amazon.snapshot import offer_stock
+
+        return offer_stock(offers)
+    return None
+
+
 def snapshot_currency(marketplace: Marketplace | str) -> str | None:
     """v2-1 T28: the currency of `snapshot_price` (Amazon India: INR); None with no price."""
     if Marketplace(marketplace) is Marketplace.AMAZON:

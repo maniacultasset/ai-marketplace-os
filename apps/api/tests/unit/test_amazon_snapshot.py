@@ -6,6 +6,8 @@ the digest basis. It never raises, and every jsonb column fits under the 896 KiB
 from __future__ import annotations
 
 import json
+import uuid
+from datetime import UTC, datetime
 from decimal import Decimal
 from typing import Any
 
@@ -14,8 +16,12 @@ from app.adapters.amazon.snapshot import (
     MAX_ISSUE_MESSAGE,
     MAX_ISSUES,
     normalise_item,
+    offer_price,
+    offer_stock,
 )
-from app.adapters.snapshots import SNAPSHOT_COLUMN_MAX_TEXT, SnapshotRead
+from app.adapters.snapshots import SNAPSHOT_COLUMN_MAX_TEXT, SnapshotRead, field_digests
+from app.repositories.listing_health import LatestSnapshot
+from app.services.listing_snapshots import changes, content_digest, should_insert
 from hypothesis import HealthCheck, given, settings
 from hypothesis import strategies as st
 
@@ -385,8 +391,9 @@ _json = st.recursive(
     | st.integers()
     | st.floats(allow_nan=True, allow_infinity=True)
     | st.text(),
-    lambda children: st.lists(children, max_size=5)
-    | st.dictionaries(st.text(max_size=12), children, max_size=5),
+    lambda children: (
+        st.lists(children, max_size=5) | st.dictionaries(st.text(max_size=12), children, max_size=5)
+    ),
     max_leaves=40,
 )
 _known = st.sampled_from(
@@ -410,8 +417,10 @@ _known = st.sampled_from(
 )
 _shaped = st.recursive(
     _json,
-    lambda children: st.lists(children, max_size=4)
-    | st.dictionaries(_known | st.text(max_size=6), children, max_size=6),
+    lambda children: (
+        st.lists(children, max_size=4)
+        | st.dictionaries(_known | st.text(max_size=6), children, max_size=6)
+    ),
     max_leaves=60,
 )
 
@@ -453,3 +462,79 @@ def test_many_issues_with_huge_codes_are_cut_exactly() -> None:
     out = _norm(_item(issues=issues))
     assert out.truncated == ("issues",)
     assert SNAPSHOT_COLUMN_MAX_TEXT - 25_000 < _size(out.issues) <= SNAPSHOT_COLUMN_MAX_TEXT
+
+
+# ---- V2 week 2, T43: the stock rides beside the offers ----
+
+B2C_499 = {
+    "marketplaceId": IN,
+    "offerType": "B2C",
+    "price": {"currencyCode": "INR", "amount": "499.00"},
+}
+
+
+def _stocked(*quantities: Any, **kw: Any) -> dict[str, Any]:
+    """One item whose channels answer these quantities (None: a channel with no quantity)."""
+    rows = [
+        {"fulfillmentChannelCode": f"CH{n}", **({} if q is None else {"quantity": q})}
+        for n, q in enumerate(quantities)
+    ]
+    return {**_item("DISCOVERABLE", offers=[B2C_499], **kw), "fulfillmentAvailability": rows}
+
+
+@pytest.mark.parametrize(
+    ("quantities", "stock"),
+    [
+        ((0,), 0),
+        ((5,), 5),
+        ((0, 0), 0),
+        ((0, 3), 3),
+        ((0, None), None),  # one channel unknown: never "out of stock"
+        ((), None),
+        ((-1,), None),
+        ((True,), None),
+        (("5",), None),
+        ((2.5,), None),
+    ],
+)
+def test_stock_is_kept_beside_the_offers(quantities: tuple[Any, ...], stock: int | None) -> None:
+    read = _norm(_stocked(*quantities))
+    assert offer_stock(read.offers) == stock
+    assert read.price == Decimal("499.00") == offer_price(read.offers)
+
+
+@pytest.mark.parametrize("stored", [None, "x", {}, [], [None], [B2C_499]])
+def test_no_stored_stock_is_unknown(stored: Any) -> None:
+    assert offer_stock(stored) is None
+
+
+def test_stock_never_looks_like_a_change() -> None:
+    """The first read after the release adds the stock to every row: the digests, the price and
+    the write rule must not move, or it would read as a content change and start paid scans."""
+    plain = _norm({k: v for k, v in _stocked(5).items() if k != "fulfillmentAvailability"})
+    now = datetime(2026, 12, 28, tzinfo=UTC)
+    latest = LatestSnapshot(
+        id=uuid.uuid4(),
+        seller_sku="SKU-1",
+        content_digest=content_digest(plain),
+        statuses=plain.statuses,
+        suppressed=plain.suppressed,
+        issue_codes=frozenset(),
+        price=plain.price,
+        fetched_at=now,
+        content=plain.content,
+        attributes=plain.attributes,
+    )
+    for quantity in (0, 5, None):
+        read = _norm(_stocked(quantity))
+        assert read.digest_basis == plain.digest_basis
+        assert content_digest(read) == content_digest(plain)
+        assert field_digests(read) == field_digests(plain)
+        assert should_insert(read, latest, now) is False
+        assert changes(read, latest) == changes(plain, latest)
+
+
+def test_stock_survives_offers_that_are_too_long() -> None:
+    many = [{**B2C_499, "offerType": "B2B" + "x" * 5_000} for _ in range(200)]
+    read = _norm({**_stocked(0), "offers": many})
+    assert "offers" in read.truncated and offer_stock(read.offers) == 0

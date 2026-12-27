@@ -50,7 +50,7 @@ from typing import TYPE_CHECKING, Final, Protocol
 from mkos_schemas.codes import ERROR_CODE_META, ErrorCode
 
 from app.repositories.listing_issues import NewIssue
-from app.services.monitoring.compare import SnapshotLike, content_matches
+from app.services.monitoring.compare import SnapshotLike, content_matches, error_keys
 from app.services.monitoring.events import (
     BUYABLE,
     EVENT_SEVERITY,
@@ -118,6 +118,15 @@ MESSAGES: Final = MappingProxyType(
         ),
     }
 )
+# T43: the two reasons Amazon's own numbers prove. "Has stock" is all we know in the second case:
+# Amazon gives no reason, so the text never says that Amazon stopped the listing.
+OUT_OF_STOCK: Final = (
+    "This listing is out of stock on Amazon, so buyers cannot buy it. "
+    "Add stock in your Amazon seller account."
+)
+HAS_STOCK: Final = (
+    "This listing has stock, but Amazon is not selling it right now. Check its status on Amazon."
+)
 MARKETPLACE_CLEARED: Final = "marketplace_cleared"
 REVALIDATED_CLEAN: Final = "revalidated_clean"
 
@@ -127,6 +136,9 @@ class SkuState(SnapshotLike, Protocol):
 
     @property
     def created_at(self) -> datetime: ...
+
+    @property
+    def stock(self) -> int | None: ...
 
 
 class OpenRow(Protocol):
@@ -146,6 +158,9 @@ class OpenRow(Protocol):
 
     @property
     def last_seen_at(self) -> datetime: ...
+
+    @property
+    def message(self) -> str: ...
 
 
 @dataclass(frozen=True, slots=True)
@@ -189,6 +204,17 @@ def _retry_class(code: ErrorCode) -> str:
     return str(meta.retry_class.value)
 
 
+def not_buyable_text(latest: SkuState | None) -> str:
+    """Why buyers cannot buy it, as far as the newest read proves it. An open error or a hidden
+    listing has its own alert with the real reason, so the stock is then not offered as one."""
+    neutral = MESSAGES[ErrorCode.LISTING_NOT_BUYABLE]
+    if latest is None or latest.stock is None or latest.suppressed:
+        return neutral
+    if latest.normalised_errors is None or error_keys(latest.normalised_errors):
+        return neutral
+    return OUT_OF_STOCK if latest.stock == 0 else HAS_STOCK
+
+
 def monitor_issue(
     listing: ListingRef,
     *,
@@ -196,6 +222,7 @@ def monitor_issue(
     field_path: str,
     seller_sku: str,
     job_id: uuid.UUID | None,
+    message: str | None = None,
 ) -> NewIssue:
     """One advisory `monitor` row (module docstring); shared by the pass and the score-drop rule."""
     return NewIssue(
@@ -207,7 +234,7 @@ def monitor_issue(
         error_class=_error_class(code),
         retry_class=_retry_class(code),
         severity=SEVERITY[code],
-        message=MESSAGES[code][:MESSAGE_MAX],
+        message=(message or MESSAGES[code])[:MESSAGE_MAX],
         dedupe_key=monitor_key(field_path, code, seller_sku),
         job_id=job_id,
         auto_fixable=False,
@@ -320,6 +347,7 @@ def plan_monitor_items(
                 field_path=field_path,
                 seller_sku=event.seller_sku,
                 job_id=job_id,
+                message=not_buyable_text(latest) if event.kind is K.BUYABLE_LOST else None,
             )
         )
     return rows
@@ -376,6 +404,32 @@ def plan_closes(
         ):
             closes.append((row.id, REVALIDATED_CLEAN))
     return closes
+
+
+def plan_texts(
+    open_rows: Iterable[OpenRow], *, latest_by_sku: Mapping[str, SkuState]
+) -> list[tuple[uuid.UUID, str]]:
+    """`(issue_id, text)` of each open "not buyable" alert whose reason moved on a fresh snapshot
+    that is still not buyable (0 units, then 5): such a read raises no event of its own."""
+    texts: list[tuple[uuid.UUID, str]] = []
+    for row in open_rows:
+        if row.error_code != ErrorCode.LISTING_NOT_BUYABLE.value:
+            continue
+        sku = sku_from_key(row.dedupe_key)
+        fresh = None if sku is None else _fresh(latest_by_sku.get(sku), row)
+        if fresh is None or BUYABLE in fresh.statuses:
+            continue
+        text = not_buyable_text(fresh)
+        if text != row.message:
+            texts.append((row.id, text))
+    return texts
+
+
+async def apply_texts(uow: TenantUnitOfWork, texts: Sequence[tuple[uuid.UUID, str]]) -> int:
+    """Write each planned text on its open row; the count written."""
+    return sum(
+        [int(await uow.listing_issues.set_open_message(row_id, text)) for row_id, text in texts]
+    )
 
 
 async def apply_monitor_items(uow: TenantUnitOfWork, rows: Sequence[NewIssue]) -> int:

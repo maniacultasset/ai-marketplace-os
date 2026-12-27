@@ -37,7 +37,7 @@ OTHER = uuid.UUID("00000000-0000-4000-8000-00000000aa02")
 LISTING = uuid.UUID("00000000-0000-4000-8000-00000000bb01")
 ACCOUNT = uuid.UUID("00000000-0000-4000-8000-00000000cc01")
 V1_QUERY = "marketplaceIds=A21TJRUUN4KGV&includedData=summaries%2Cattributes%2Cissues"
-SNAPSHOT_QUERY = V1_QUERY + "%2Coffers"
+SNAPSHOT_QUERY = V1_QUERY + "%2Coffers%2CfulfillmentAvailability"
 
 
 # ---- the faked database ----

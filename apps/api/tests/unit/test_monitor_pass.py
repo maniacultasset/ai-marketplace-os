@@ -15,6 +15,7 @@ import uuid
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -70,6 +71,7 @@ class _World:
         self.open_rows: list[Any] = []
         self.baselines: dict[str, SnapshotSide] = {}
         self.closed: list[tuple[uuid.UUID, str]] = []
+        self.texts: list[tuple[uuid.UUID, str]] = []
         self.seen: dict[str, datetime] = {}
         self.platform_committed = Decimal(0)
         self.pending: Any = None
@@ -102,6 +104,9 @@ class _World:
             return args[0], True
         if name == "close_open":
             self.closed.append((args[0], args[1]))
+            return True
+        if name == "set_open_message":
+            self.texts.append((args[0], args[1]))
             return True
         return answers[name]
 
@@ -338,3 +343,29 @@ async def test_an_overlap_row_the_last_pass_counted_is_not_raised_again(
     outcome = await monitor_jobs.run_monitor_pass(_ctx())
     assert outcome.result is not None and outcome.result["events"] == {"content_drift": 1}
     assert world.upserts == []
+
+
+async def test_an_open_alert_follows_the_stock_without_a_second_alert(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """V2 week 2 T43: no event between two reads that are both not buyable, yet the reason moved."""
+    off = {"statuses": ("DISCOVERABLE",), "normalised_errors": ()}
+    before = _side(NOW - timedelta(hours=20), stock=0, **off)
+    after = _side(NOW - timedelta(hours=1), stock=5, **off)
+    world = _World([_row(before, after)], after)
+    world.open_rows = [
+        SimpleNamespace(
+            id=(alert := uuid.uuid4()),
+            listing_id=LISTING,
+            error_code="LISTING_NOT_BUYABLE",
+            dedupe_key=f"monitor|listing|LISTING_NOT_BUYABLE|sku:{SKU}",
+            last_seen_at=NOW - timedelta(hours=19),
+            message="This listing is out of stock on Amazon.",
+        )
+    ]
+    _install(monkeypatch, world)
+    await monitor_jobs.run_monitor_pass(_ctx())
+    ((issue_id, text),) = world.texts
+    assert issue_id == alert and "has stock" in text
+    assert world.upserts == [] and world.closed == [] and world.scans == []
+    assert world.kwargs["latest_sides"]["stock_of"]([{"offerType": "STOCK", "quantity": 5}]) == 5

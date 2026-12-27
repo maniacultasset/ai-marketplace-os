@@ -381,9 +381,9 @@ class SpApiClient:
         return await self._call(self._item_route("patch", "PATCH", sku), body)
 
     async def get(self, sku: str, *, offers: bool = False) -> SpApiResponse:
-        """getListingsItem. `offers` (v2-1, D3) asks for the offers too, for a listing snapshot;
+        """getListingsItem. `offers` asks for the offers and the stock too, for a listing snapshot;
         without it the request is the V1 one, byte for byte. Both count on the `get` op."""
-        included = c.LISTINGS_INCLUDED_SNAPSHOT if offers else GET_INCLUDED
+        included = c.LISTING_INCLUDED_SNAPSHOT if offers else GET_INCLUDED
         return await self._call(self._item_route("get", "GET", sku, included=included), None)
 
     async def put_preview(self, sku: str, body: Mapping[str, Any]) -> SpApiResponse:

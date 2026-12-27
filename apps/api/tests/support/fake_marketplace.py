@@ -73,7 +73,8 @@ confirmed at DW1): `PUT|PATCH|GET /listings/2021-08-01/items/{sellerId}/{sku}?ma
   `offers: [{marketplaceId, offerType: "B2C", price: {currencyCode: "INR", amount}}]`, the amount
   from `/__control spapi_offer {sku: "499.00"}` (sticky), else from the stored
   `purchasable_offer` `our_price` (none stored: `[]`); a GET without it has no `offers` key, as
-  today. `/__control spapi_enforcement {sku: {action, exemption}}` (sticky) adds an issue with
+  today. A GET that names `fulfillmentAvailability` adds the channels of `/__control spapi_stock
+  {sku: [5, null]}` (sticky; null: a channel with no quantity). `/__control spapi_enforcement {sku: {action, exemption}}` (sticky) adds an issue with
   `enforcements: {actions: [{action}], exemption: {status}}` (no `exemption`: the key is left out).
   `spapi_get {sku: buyable_only}` answers `[BUYABLE]` with no `DISCOVERABLE`. The reset by prefix
   clears both knobs.
@@ -292,6 +293,7 @@ class FakeState:
     spapi_get: dict[str, str] = field(default_factory=dict)
     # ---- v2-1 T12: the snapshot read (offers and enforcements, both sticky) ----
     spapi_offer: dict[str, str] = field(default_factory=dict)
+    spapi_stock: dict[str, list[Any]] = field(default_factory=dict)
     spapi_enforcement: dict[str, dict[str, str]] = field(default_factory=dict)
     # ---- SI11: the dry run and the scripted rejection scenarios ----
     spapi_preview_calls: int = 0
@@ -681,6 +683,9 @@ def _spapi_control(state: FakeState, body: dict[str, Any]) -> None:
     offers = body.get("spapi_offer")
     if isinstance(offers, dict):
         state.spapi_offer.update({str(k): str(v) for k, v in offers.items()})
+    stock = body.get("spapi_stock")
+    if isinstance(stock, dict):
+        state.spapi_stock.update({str(k): list(v) for k, v in stock.items() if isinstance(v, list)})
     enforcements = body.get("spapi_enforcement")
     if isinstance(enforcements, dict):
         state.spapi_enforcement.update(
@@ -725,6 +730,7 @@ def reset_prefix(state: FakeState, prefix: str) -> int:
         state.spapi_first_main,
         state.spapi_first_type,
         state.spapi_offer,
+        state.spapi_stock,
         state.spapi_enforcement,
     ):
         for sku in [s for s in table if s.startswith(prefix)]:
@@ -1026,7 +1032,9 @@ async def _spapi(state: FakeState, request: Request) -> Response:
     key = (seller, sku)
     if request.method == "GET":
         included = request.query_params.get("includedData", "").split(",")
-        return _spapi_get(state, key, offers="offers" in included)
+        return _spapi_get(
+            state, key, offers="offers" in included, stock="fulfillmentAvailability" in included
+        )
     query_mode = request.query_params.get("mode")
     if query_mode is not None and (query_mode != PREVIEW_MODE or request.method != "PUT"):
         return _errors("InvalidInput", f"mode {query_mode[:40]} is not supported here", 400)
@@ -1120,7 +1128,7 @@ def _spapi_patch(state: FakeState, key: tuple[str, str], body: dict[str, Any]) -
     return _accepted(state, key[1], issues, "ACCEPTED")
 
 
-def _spapi_get(state: FakeState, key: tuple[str, str], *, offers: bool = False) -> Response:
+def _spapi_get(state: FakeState, key: tuple[str, str], *, offers: bool = False, stock: bool = False) -> Response:  # fmt: skip
     stored = state.spapi_items.get(key)
     mode = state.spapi_get.get(key[1])
     if stored is None or mode == "gone":
@@ -1166,6 +1174,11 @@ def _spapi_get(state: FakeState, key: tuple[str, str], *, offers: bool = False) 
     }
     if offers:
         reply["offers"] = _offers(state, key[1], stored["attributes"])
+    if stock and key[1] in state.spapi_stock:
+        reply["fulfillmentAvailability"] = [
+            {"fulfillmentChannelCode": "DEFAULT", **({} if n is None else {"quantity": n})}
+            for n in state.spapi_stock[key[1]]
+        ]
     return JSONResponse(reply)
 
 

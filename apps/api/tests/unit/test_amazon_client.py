@@ -256,15 +256,16 @@ async def test_amazon_used_secrets() -> None:
 # ---- v2-1 Week 1 (T3, T9; AC4; D3): the snapshot read asks for offers too ----
 
 
-def test_snapshot_included_data_is_the_v1_set_plus_offers() -> None:
-    """T3: the snapshot read adds `offers` to the V1 set and nothing else (D3: no
-    fulfillmentAvailability); the V1 constant stays as it is."""
+def test_snapshot_included_data_is_the_v1_set_plus_offers_and_stock() -> None:
+    """T3: the snapshot read adds `offers` to the V1 set; the V1 constant stays as it is. V2 week 2
+    T43 (in place of D3): the single-listing read asks for the stock too, the search does not."""
     from app.adapters.amazon import constants as c
     from app.adapters.amazon.client import GET_INCLUDED
 
     assert GET_INCLUDED == "summaries,attributes,issues"
     assert c.LISTINGS_INCLUDED_SNAPSHOT == "summaries,attributes,issues,offers"
     assert c.LISTINGS_INCLUDED_SNAPSHOT == GET_INCLUDED + ",offers"
+    assert c.LISTING_INCLUDED_SNAPSHOT == GET_INCLUDED + ",offers,fulfillmentAvailability"
 
 
 V1_GET_RAW = (
@@ -286,11 +287,11 @@ async def test_get_default_raw_path_is_byte_identical_to_v1() -> None:
     assert [(c["method"], _raw(c)) for c in _calls(app)] == [("GET", V1_GET_RAW)] * 2
 
 
-async def test_get_with_offers_adds_offers_to_included_data() -> None:
+async def test_get_with_offers_adds_offers_and_stock_to_included_data() -> None:
     app = build_fake()
     await spapi_client(app).get("SKU-1", offers=True)
     (call,) = _calls(app)
-    assert _raw(call) == V1_GET_RAW + "%2Coffers"
+    assert _raw(call) == V1_GET_RAW + "%2Coffers%2CfulfillmentAvailability"
 
 
 async def test_get_with_and_without_offers_count_on_the_get_op() -> None:

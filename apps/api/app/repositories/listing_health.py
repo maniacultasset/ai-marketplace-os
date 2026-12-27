@@ -212,7 +212,8 @@ class SnapshotSide:
     is the DB clock (the freshness rule, 5.4); `fetched_at` the app clock, never compared with an
     issue time. `field_digests` and `normalised_errors` are None when the row did not record them
     (every row before the Week 1 train, or an oversize map): None means unknown, never changed.
-    `price` is the row's B2C price as text, read by the caller's `price_of`."""
+    `price` is the row's B2C price as text, read by the caller's `price_of`; `stock` the units it
+    recorded, only when the caller passes `stock_of` (None: not known)."""
 
     snapshot_id: UUID
     created_at: datetime
@@ -223,6 +224,7 @@ class SnapshotSide:
     statuses: tuple[str, ...]
     suppressed: bool
     price: str | None
+    stock: int | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -654,7 +656,9 @@ class ListingSnapshotRepository(TenantScopedRepository[ListingSnapshot]):
 
     @staticmethod
     def _side(
-        values: Sequence[Any], price_of: Callable[[Any], Decimal | None]
+        values: Sequence[Any],
+        price_of: Callable[[Any], Decimal | None],
+        stock_of: Callable[[Any], int | None] | None = None,
     ) -> SnapshotSide | None:
         if values[0] is None:
             return None
@@ -668,6 +672,7 @@ class ListingSnapshotRepository(TenantScopedRepository[ListingSnapshot]):
             statuses=tuple(values[6] or ()),
             suppressed=bool(values[7]),
             price=_price_text(price_of(values[8])),
+            stock=None if stock_of is None else stock_of(values[8]),
         )
 
     async def changed_since(
@@ -746,9 +751,11 @@ class ListingSnapshotRepository(TenantScopedRepository[ListingSnapshot]):
         skus: Sequence[str],
         *,
         price_of: Callable[[Any], Decimal | None],
+        stock_of: Callable[[Any], int | None] | None = None,
     ) -> dict[str, SnapshotSide]:
         """The newest row of each SKU on the account (by `(fetched_at, id)`), as a
-        `SnapshotSide`: the close rules read its `created_at` (freshness) and its digests."""
+        `SnapshotSide`: the close rules read its `created_at` (freshness) and its digests, the
+        "not buyable" text its `stock`."""
         _uuid("account_id", account_id)
         wanted = sorted({sku for sku in skus if isinstance(sku, str)})
         if not wanted:
@@ -763,7 +770,7 @@ class ListingSnapshotRepository(TenantScopedRepository[ListingSnapshot]):
         )
         out: dict[str, SnapshotSide] = {}
         for row in (await self.db.execute(stmt)).all():
-            side = self._side(row[1:], price_of)
+            side = self._side(row[1:], price_of, stock_of)
             if side is not None:
                 out[str(row[0])] = side
         return out

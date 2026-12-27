@@ -507,7 +507,7 @@ async def test_amazon_bottomwear_without_definition_no_http_create_or_update() -
 # ---- v2-1 T16 (AC4, AC7; D3; proof 1): the snapshot rides the read only when asked ----
 
 V1_QUERY = "marketplaceIds=A21TJRUUN4KGV&includedData=summaries%2Cattributes%2Cissues"
-SNAPSHOT_QUERY = V1_QUERY + "%2Coffers"
+SNAPSHOT_QUERY = V1_QUERY + "%2Coffers%2CfulfillmentAvailability"
 
 
 async def _stored(app: Any) -> Any:

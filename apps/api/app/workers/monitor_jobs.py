@@ -48,7 +48,7 @@ from typing import Any, Final
 
 from mkos_schemas.codes import ErrorCode
 
-from app.adapters.registry import snapshot_price
+from app.adapters.registry import snapshot_price, snapshot_stock
 from app.core.config import get_settings
 from app.core.logging import get_logger
 from app.repositories.jobs import MONITOR_ENTITY, MONITOR_PENDING, MONITOR_WATERMARK
@@ -75,10 +75,12 @@ from app.services.monitoring.inbox import (
     ListingRef,
     apply_closes,
     apply_monitor_items,
+    apply_texts,
     event_field,
     monitor_key,
     plan_closes,
     plan_monitor_items,
+    plan_texts,
     settle_drift,
     sku_from_key,
 )
@@ -178,7 +180,9 @@ async def monitor_account(
         events.extend(classify(row, published_in_window=pair is not None and pair in own))
 
     # 4. Inbox (Kuinn listings only); a drift back at the baseline is our content returning
-    latest = await snaps.latest_sides(account_id, list(kuinn), price_of=price_of)
+    latest = await snaps.latest_sides(
+        account_id, list(kuinn), price_of=price_of, stock_of=partial(snapshot_stock, marketplace)
+    )
     last_publish = await uow.job_runs.last_publish_at(sorted(kuinn_listings))
     open_rows = await uow.listing_issues.open_for_source(sorted(kuinn_listings), MONITOR_SOURCE)
     since: dict[str, datetime | None] = {
@@ -225,6 +229,7 @@ async def monitor_account(
         open_rows, latest_by_sku=latest, baselines=baselines, last_publish_at=last_publish
     )
     closed = await apply_closes(uow, closes)
+    await apply_texts(uow, plan_texts(open_rows, latest_by_sku=latest))
 
     # 5. re-score (Kuinn SKUs with a content event, plus the previous pass's leftovers; unchanged
     # listings get no scan). Only the picked snapshots are checked for an existing scan.

@@ -4,7 +4,7 @@ apply calls (fake unit of work)."""
 from __future__ import annotations
 
 import uuid
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
@@ -18,6 +18,7 @@ from app.services.monitoring.inbox import (
     monitor_key,
     plan_closes,
     plan_monitor_items,
+    plan_texts,
     settle_drift,
     sku_from_key,
 )
@@ -44,6 +45,7 @@ class _Latest:
     field_digests: dict[str, str] | None = None
     normalised_errors: tuple[dict[str, Any], ...] | None = ()
     price: str | None = None
+    stock: int | None = None
 
 
 @dataclass(frozen=True)
@@ -52,6 +54,7 @@ class _Open:
     dedupe_key: str
     last_seen_at: datetime
     listing_id: uuid.UUID = LISTING.id
+    message: str = ""
     id: uuid.UUID = field(default_factory=uuid.uuid4)
 
 
@@ -415,3 +418,63 @@ def test_same_pass_skip_when_the_drift_is_already_back_at_the_baseline() -> None
         baselines={SKU: _Latest(content_digest=b"base")},
     )
     assert len(rows) == 1
+
+
+# ---- V2 week 2, T43: why buyers cannot buy it ----
+
+NEUTRAL = "Buyers cannot buy this listing on Amazon right now. Check its status on Amazon."
+FIELD_ERROR = ({"raw_code": "90220", "field_hint": "color", "severity": "ERROR"},)
+
+
+def _off_sale(stock: int | None, **kw: Any) -> _Latest:
+    return _Latest(statuses=("DISCOVERABLE",), stock=stock, **kw)
+
+
+@pytest.mark.parametrize(
+    ("latest", "says"),
+    [
+        (_off_sale(0), "out of stock"),
+        (_off_sale(5), "has stock"),
+        (_off_sale(None), NEUTRAL),
+        # an open error is named by its own alert: stock is not the reason to give
+        (_off_sale(0, normalised_errors=FIELD_ERROR), NEUTRAL),
+        (_off_sale(5, normalised_errors=FIELD_ERROR), NEUTRAL),
+        (_off_sale(0, normalised_errors=None), NEUTRAL),  # not recorded: not known
+        (_off_sale(0, suppressed=True), NEUTRAL),
+    ],
+)
+def test_not_buyable_text_says_why(latest: _Latest, says: str) -> None:
+    (row,) = _plan([_event(K.BUYABLE_LOST)], latest={SKU: latest})
+    assert says in row.message and len(row.message) <= MESSAGE_MAX
+    if says != "out of stock":
+        assert "out of stock" not in row.message
+    assert "stopped" not in row.message and "5" not in row.message
+    # the same alert in every case: only the text differs
+    assert (row.error_code, row.severity) == ("LISTING_NOT_BUYABLE", "warning")
+    assert row.dedupe_key == f"monitor|listing|LISTING_NOT_BUYABLE|sku:{SKU}"
+
+
+def test_a_warning_is_no_reason_to_hide_the_stock() -> None:
+    warning = ({**FIELD_ERROR[0], "severity": "WARNING"},)
+    latest = _off_sale(0, normalised_errors=warning)
+    (row,) = _plan([_event(K.BUYABLE_LOST)], latest={SKU: latest})
+    assert "out of stock" in row.message
+
+
+def test_an_open_alert_says_the_newest_reason() -> None:
+    key = f"monitor|listing|LISTING_NOT_BUYABLE|sku:{SKU}"
+    row = _Open("LISTING_NOT_BUYABLE", key, W, message=NEUTRAL)
+
+    def texts(latest: _Latest | None, of: _Open = row) -> list[tuple[uuid.UUID, str]]:
+        return plan_texts([of], latest_by_sku={} if latest is None else {SKU: latest})
+
+    ((issue_id, text),) = texts(_off_sale(0))
+    assert issue_id == row.id and "out of stock" in text
+    assert texts(_off_sale(0), replace(row, message=text)) == []  # already said
+    assert texts(_off_sale(None)) == []
+    assert texts(None) == []  # no read: nothing new to say
+    assert texts(_Latest(stock=5)) == []  # buyable again: the close rule's work
+    # an older read than the alert changes nothing
+    assert texts(_off_sale(0, created_at=W - timedelta(hours=1))) == []
+    other = _Open("LISTING_SUPPRESSED", f"monitor|listing|LISTING_SUPPRESSED|sku:{SKU}", W)
+    assert texts(_off_sale(0), other) == []

@@ -567,6 +567,41 @@ async def test_open_for_source_and_seen_at(jobs_db: JobWorld) -> None:
 # ---- tenant isolation: the same SKU strings and times in a second tenant ----
 
 
+async def test_stock_side_and_the_text_of_an_open_alert(jobs_db: JobWorld) -> None:
+    """V2 week 2 T43 as app_rw: the newest side carries the stored stock, and a new reason moves
+    the text of the open alert alone. A closed alert and another tenant's stay as they are."""
+    from app.adapters.registry import snapshot_stock
+
+    tenant, account = _account(jobs_db)
+    listing, sku = _kuinn(jobs_db, tenant, account)
+    stock = [{"offerType": "STOCK", "quantity": 0}]
+    _snap(jobs_db, tenant, account, sku, NOW, offers=Jsonb(stock))
+    key = f"monitor|listing|LISTING_SUPPRESSED|sku:{sku}"
+    alert = _suppressed_issue(jobs_db, tenant, listing, key)
+
+    def row() -> Any:
+        return jobs_db.conn.execute(
+            "SELECT message, occurrences, last_seen_at FROM listing_issues WHERE id = %s", (alert,)
+        ).fetchone()
+
+    before = row()
+    async with tenant_uow(tenant) as uow:
+        sides = await uow.listing_snapshots.latest_sides(
+            account, [sku], price_of=_price, stock_of=lambda o: snapshot_stock("amazon", o)
+        )
+        assert sides[sku].stock == 0
+        plain = await uow.listing_snapshots.latest_sides(account, [sku], price_of=_price)
+        assert plain[sku].stock is None
+        assert await uow.listing_issues.set_open_message(alert, "Out of stock.") is True
+    assert row() == ("Out of stock.", *before[1:])
+    async with tenant_uow(jobs_db.tenant("bharat")) as uow:
+        assert await uow.listing_issues.set_open_message(alert, "Not yours.") is False
+    async with tenant_uow(tenant) as uow:
+        assert await uow.listing_issues.close_open(alert, "marketplace_cleared") is True
+        assert await uow.listing_issues.set_open_message(alert, "Too late.") is False
+    assert row()[0] == "Out of stock."
+
+
 def _scan(
     jw: JobWorld, tenant: uuid.UUID, snapshot: uuid.UUID, score: str, at: datetime, **columns: Any
 ) -> uuid.UUID:
