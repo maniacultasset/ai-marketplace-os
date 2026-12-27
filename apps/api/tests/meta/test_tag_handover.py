@@ -26,7 +26,7 @@ PIPELINE_TAGS = (
     "v0.16.0",
     "v0.16.1",
 )
-SCHEMA_TAGS = ("schemas-v1.0.0", "schemas-v1.1.0", "schemas-v1.2.0")
+SCHEMA_TAGS = ("schemas-v1.0.0", "schemas-v1.1.0", "schemas-v1.2.0", "schemas-v3.0.0")
 
 
 def _rows(text: str) -> dict[str, list[str]]:
@@ -87,6 +87,7 @@ def test_the_old_contract_versions_stay_untagged_and_3_0_0_is_final() -> None:
         assert "candidate" in rows[tag][1] and "Not tagged" in rows[tag][2], tag
         assert rows[tag][3] == "Ashish", tag
     # Final since the owner's approval: the list and the CHANGELOG heading say the same.
-    assert "Final" in rows["schemas-v3.0.0"][2] and rows["schemas-v3.0.0"][3] == "Yash"
+    assert "Tagged" in rows["schemas-v3.0.0"][2] and "Final" in rows["schemas-v3.0.0"][2]
+    assert rows["schemas-v3.0.0"][3] == "done"
     changelog = (REPO / "packages/schemas/CHANGELOG.md").read_text(encoding="utf-8")
     assert re.search(r"^## 3\.0\.0 \(\d{4}-\d{2}-\d{2}\)$", changelog, re.M)
