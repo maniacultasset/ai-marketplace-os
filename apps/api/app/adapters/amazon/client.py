@@ -47,8 +47,10 @@ connect 5 s / read 10 s, and each reply read through a 1 MiB cap.
   seller id or SKU. The pricing route parses numbers as `Decimal` (`_Route.decimal_json`), so an
   amount keeps Amazon's exact text; every other route parses as before.
 - One log line `marketplace.call` per try: operation, method, path template, duration, status,
-  the rate-limit header, the first issue code and the try number. Never a URL, SKU, product
-  type, body, header or token. The token is a `SecretStr` until the header is built.
+  the rate-limit header, the try number, Amazon's own request number (`amazon_request_id`: its
+  support asks for it), the first issue code, and every issue code and field name once
+  (`issue_codes`, `issue_fields`; `_issue_names`). Never a URL, SKU, product type, message, value,
+  other header or token. The token is a `SecretStr` until the header is built.
 """
 
 from __future__ import annotations
@@ -309,15 +311,35 @@ class ReplyTooLarge(MarketplaceUnavailable):
     catches it to halve a listings search. A write's oversize stays `MarketplaceAmbiguous`."""
 
 
-def _first_code(body: Any) -> str | None:
-    if not isinstance(body, dict):
-        return None
+REQUEST_NUMBER_HEADER: Final = "x-amzn-RequestId"
+_LOGGED_CODE: Final = re.compile(r"[A-Za-z0-9_.:-]{1,64}", re.ASCII)
+_LOGGED_FIELD: Final = re.compile(r"[a-z][a-z0-9_]{0,63}", re.ASCII)
+LOGGED_NAMES_MAX: Final = 100
+
+
+def _request_number(response: httpx.Response) -> str | None:
+    found = response.headers.get(REQUEST_NUMBER_HEADER, "")
+    return found if _LOGGED_CODE.fullmatch(found) else None
+
+
+def _issue_names(body: Any) -> tuple[list[str], list[str]]:
+    """The reply's issue codes and attribute names for the log line, each once, in Amazon's order.
+    Only text shaped like a code or an attribute name is taken, so no value can ride along, and a
+    reply of any other shape gives none: a line about a sent write never raises."""
+    codes: dict[str, None] = {}
+    fields: dict[str, None] = {}
     for key in ("issues", "errors"):
-        rows = body.get(key)
-        if isinstance(rows, list) and rows and isinstance(rows[0], dict):
-            code = rows[0].get("code")
-            return str(code)[:64] if code is not None else None
-    return None
+        rows = body.get(key) if isinstance(body, dict) else None
+        for row in rows if isinstance(rows, list) else []:
+            if not isinstance(row, dict):
+                continue
+            code, names = row.get("code"), row.get("attributeNames")
+            if isinstance(code, str | int) and _LOGGED_CODE.fullmatch(str(code)):
+                codes[str(code)] = None
+            for name in names if isinstance(names, list) else []:
+                if isinstance(name, str) and _LOGGED_FIELD.fullmatch(name):
+                    fields[name] = None
+    return list(codes)[:LOGGED_NAMES_MAX], list(fields)[:LOGGED_NAMES_MAX]
 
 
 class SpApiClient:
@@ -937,10 +959,17 @@ class SpApiClient:
                     raise self._unknown(
                         write, "Amazon did not answer the request in time."
                     ) from None
+                asked = _request_number(response)
                 try:
                     raw = await self._read(response, route.max_body or self._max_body)
                 except _TooLarge:
-                    self._log(route, started, response.status_code, attempt=attempt)
+                    self._log(
+                        route,
+                        started,
+                        response.status_code,
+                        attempt=attempt,
+                        amazon_request_id=asked,
+                    )
                     if write:
                         raise self._unknown(
                             True, "Amazon answered with an oversized reply."
@@ -957,6 +986,7 @@ class SpApiClient:
                         started,
                         response.status_code,
                         attempt=attempt,
+                        amazon_request_id=asked,
                         error=type(exc).__name__,
                     )
                     raise self._unknown(write, "Amazon's reply was cut off.") from None
@@ -970,13 +1000,17 @@ class SpApiClient:
                     parsed = _parse_json(raw, decimal=route.decimal_json) if raw else {}
                 except (ValueError, RecursionError):  # a deeply nested body is unreadable too
                     parsed_ok = False
+                codes, fields = _issue_names(parsed)
                 self._log(
                     route,
                     started,
                     status,
                     attempt=attempt,
                     rate_limit=response.headers.get("x-amzn-RateLimit-Limit"),
-                    issue_code=_first_code(parsed) if parsed_ok else None,
+                    amazon_request_id=asked,
+                    issue_code=codes[0] if codes else None,
+                    issue_codes=codes,
+                    issue_fields=fields,
                 )
                 if status == 429:
                     wait = (

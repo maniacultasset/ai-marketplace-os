@@ -296,7 +296,15 @@ brand and SKU, with the run counts and the untagged amount. Read-only; at most 3
 today. It names brands by slug and SKUs by their text, so its output stays private. Exits 0, 1
 (class only), 2.
 
-In prod the last three run through `deploy.sh prod ops ...` (the read-only job `aimos-ptd-read`).
+`ops failed-jobs [--days N]` (N10) prints the jobs that ended `failed` or `dead_letter` in the last
+N days (default 7, 1..365), every brand, one tab-separated line each: time, brand slug, kind,
+status, listing, error code, job id. At most the newest 500, the newest last (the log command shows
+the last line first). It names brands by slug, so its output stays private. `ops unknown-codes`
+(N10) prints the marketplace codes seen that no row of the error map knows now: marketplace, code,
+class, issues, brands, first and last seen, the most seen last. `errors catalog --unmapped` has the
+suggested map rows. Both are read-only, print no message text, and exit 0, 1 (class only) or 2.
+
+In prod the last five run through `deploy.sh prod ops ...` (the read-only job `aimos-ptd-read`).
 
 `templates align --product-type T [--requirements R] [--version V [--digest PREFIX]]
 [--from-file PATH]` (W3C-30) says, per Amazon category template of the type, which names the
@@ -1058,6 +1066,82 @@ async def run_v2_reads(days: int, *, now: datetime | None = None) -> int:
         sys.stderr.write(f"ops v2-reads: {problem}\n")
     sys.stderr.write(f"ops v2-reads: {len(wrong)} problem(s), approvals over {days} day(s)\n")
     return EXIT_FAILED if wrong else EXIT_OK
+
+
+REPORT_ROWS_MAX: Final = 500
+
+
+async def run_failed_jobs(days: int, *, now: datetime | None = None) -> int:
+    """`ops failed-jobs [--days N]` (N10): the jobs of every brand that ended `failed` or
+    `dead_letter` in the last `days` days, the newest last. Read-only: ids, codes and times, never
+    a payload or a report. It names brands by slug: keep the output private.
+
+    | outcome         | stream               | exit |
+    |-----------------|----------------------|------|
+    | read            | stdout (+ a summary) | 0    |
+    | any failure     | stderr (class only)  | 1    |
+    | bad arguments   | stderr (argparse)    | 2    |
+    """
+    from app.core.request_context import new_request_id
+    from app.core.request_context import request_context as request_scope
+    from app.db.session import dispose_engine, platform_scope
+    from app.repositories.jobs import list_failed_jobs
+
+    since = (now or datetime.now(UTC)) - timedelta(days=days)
+    try:
+        with request_scope(new_request_id()):
+            async with platform_scope() as session:
+                rows = await list_failed_jobs(session, since, limit=REPORT_ROWS_MAX + 1)
+    except Exception as exc:  # class and SQLSTATE only, never the message
+        sys.stderr.write(f"ops failed-jobs: failed ({_describe(exc)})\n")
+        return EXIT_FAILED
+    finally:
+        await dispose_engine()
+    shown = rows[:REPORT_ROWS_MAX]
+    for row in reversed(shown):
+        sys.stdout.write(
+            f"{row.finished_at.isoformat()}\t{row.tenant_slug}\t{row.kind}\t{row.status}\t"
+            f"{row.listing_id or '-'}\t{row.error_code or '-'}\t{row.job_id}\n"
+        )
+    found = f"{len(shown)} job(s) over {days} day(s)"
+    if len(rows) > len(shown):
+        found = f"more than {found}, only the newest shown"
+    sys.stderr.write(f"ops failed-jobs: {found}\n")
+    return EXIT_OK
+
+
+async def run_unknown_codes() -> int:
+    """`ops unknown-codes` (N10): the marketplace codes seen that no row of the error map knows, the
+    most seen last, at most `REPORT_ROWS_MAX` (it says when there are more). A code whose row was
+    loaded after it was seen is left out, and so are our own pre-check codes and issues with no
+    code (`error_catalog.unknown_codes`). Read-only, plain text lines: codes, counts and dates, no
+    brand and no message. Exits as `run_failed_jobs`."""
+    from app.core.request_context import new_request_id
+    from app.core.request_context import request_context as request_scope
+    from app.db.session import dispose_engine, platform_scope
+    from app.repositories.error_catalog import unknown_codes
+
+    try:
+        with request_scope(new_request_id()):
+            async with platform_scope() as session:
+                rows = await unknown_codes(session, limit=REPORT_ROWS_MAX + 1)
+    except Exception as exc:  # class and SQLSTATE only, never the message
+        sys.stderr.write(f"ops unknown-codes: failed ({_describe(exc)})\n")
+        return EXIT_FAILED
+    finally:
+        await dispose_engine()
+    shown = rows[:REPORT_ROWS_MAX]
+    for row in reversed(shown):
+        sys.stdout.write(
+            f"{row.marketplace}\t{row.marketplace_code}\t{row.error_class}\t"
+            f"{row.issues} issue(s)\t{row.tenants} brand(s)\t"
+            f"{row.first_seen.isoformat()}\t{row.last_seen.isoformat()}\n"
+        )
+    found = f"{len(shown)} code(s)"
+    if len(rows) > len(shown):
+        found = f"more than {found}, only the most seen shown"
+    sys.stderr.write(f"ops unknown-codes: {found}\n")
+    return EXIT_OK
 
 
 def _utc_date(value: str) -> date:
@@ -2948,6 +3032,13 @@ def build_parser() -> argparse.ArgumentParser:
         help="the counts the V2 runbooks ask for: product types, fee tables, fixes, keyword sets",
     )
     v2_reads.add_argument("--days", type=_days, default=60)
+    failed_jobs = ops_commands.add_parser(
+        "failed-jobs", help="the jobs that failed or were given up, every brand (names slugs)"
+    )
+    failed_jobs.add_argument("--days", type=_days, default=7)
+    ops_commands.add_parser(
+        "unknown-codes", help="the marketplace codes seen that the error map does not know"
+    )
     cost = ops_commands.add_parser(
         "cost-report",
         help="the AI spend of a range of UTC days, every brand (names slugs and SKUs)",
@@ -3099,6 +3190,10 @@ def main(argv: Sequence[str] | None = None) -> int:
         return run_health_export(args)
     if args.group == "ops" and args.command == "fix-checks":
         return asyncio.run(run_fix_checks(args.days))
+    if args.group == "ops" and args.command == "failed-jobs":
+        return asyncio.run(run_failed_jobs(args.days))
+    if args.group == "ops" and args.command == "unknown-codes":
+        return asyncio.run(run_unknown_codes())
     if args.group == "ops" and args.command == "cost-report":
         today = datetime.now(UTC).date()
         bad = _bad_range(args.start, args.end, today)

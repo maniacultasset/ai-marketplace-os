@@ -139,10 +139,16 @@ async def test_analytics_request_budget_pool_recovers(
     assert get_engine().pool.checkedout() == 0  # type: ignore[attr-defined]
 
 
-async def test_inflight_third_refused(world: AnalyticsWorld) -> None:
+async def test_inflight_third_refused(
+    world: AnalyticsWorld, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from app.services import analytics
     from app.services.analytics import AnalyticsBusyError, inflight
 
     acme = world.tenants["acme"]
+    # the limit counts per clock minute: a real minute that ends in here lets the third in
+    minute = datetime(2026, 10, 9, 12, 0, 30, tzinfo=UTC)
+    monkeypatch.setattr(analytics, "utc_now", lambda: minute)
     async with inflight(acme), inflight(acme):
         with pytest.raises(AnalyticsBusyError):
             async with inflight(acme):
