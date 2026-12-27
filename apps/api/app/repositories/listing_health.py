@@ -43,7 +43,7 @@ and nothing here issues an UPDATE or DELETE on them.
 from __future__ import annotations
 
 import builtins
-from collections.abc import Callable, Collection, Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 from decimal import Decimal
@@ -1318,13 +1318,12 @@ class HealthScanRepository(TenantScopedRepository[HealthScan]):
         checks_version: int,
         engine_version: str,
         since: datetime,
-        except_reasons: Collection[str] = (),
         need_answer: bool = False,
     ) -> HealthScan | None:
         """The newest `succeeded` scan of the same input digest, definitions and engine version
-        since `since` (a scan scored by another engine is never reused), whose reason is none of
-        `except_reasons`. `need_answer` (v2-6): only one that looked for keywords, so it has a
-        keyword set or its job says why not (`keyword_store.keyword_answer`)."""
+        since `since` (a scan scored by another engine is never reused). `need_answer` (v2-6):
+        only one that looked for keywords, so it has a keyword set or its job says why not
+        (`keyword_store.keyword_answer`)."""
         stmt = (
             self._select()
             .where(
@@ -1333,7 +1332,6 @@ class HealthScanRepository(TenantScopedRepository[HealthScan]):
                 HealthScan.engine_version == engine_version,
                 HealthScan.status == "succeeded",
                 HealthScan.created_at >= since,
-                HealthScan.reason.not_in(except_reasons),
             )
             .order_by(HealthScan.created_at.desc(), HealthScan.id.desc())
             .limit(1)

@@ -31,11 +31,16 @@ and its `cause`, and the job saves the draft it already had.
 - **Store** (`with_scan`): the scan is written in the job's terminal transaction, after the
   version, in a savepoint, so a failed write never loses the draft. Its id is derived from the
   job's and `health_scans` holds one row per job, so a repeated job stores no second scan. It
-  writes no Inbox row, no keyword set and no score-drop alert. A score that counted on photo facts
+  writes no Inbox row and no score-drop alert. A score that counted on photo facts
   is stored only when a scan of the saved version would send the same request (`stale` otherwise):
   the save writes none of them after a newer photo read, and skips one the seller changed. A
   report without enough data for a score is not stored: it would be reused for a day in place of a
   real scan.
+- **Keywords**: while `KEYWORDS_ENABLED` is on for the tenant, the report's keyword part (free: it
+  comes with the score) is stored with the scan as the version's keyword set, and what the look
+  found goes to the job's result as a scan job's does (`keyword_store.keyword_answer`). So the
+  first scan of the unchanged draft is a free copy that has its keywords. The part is kept beside
+  the report: the rewrite and its checks never see it.
 """
 
 from __future__ import annotations
@@ -58,6 +63,7 @@ from mkos_schemas.health import (
     CheckDef,
     EvaluateRequest,
     HealthReport,
+    KeywordIntel,
     ProposeFixRequest,
     ProposeFixResult,
 )
@@ -81,7 +87,14 @@ from app.services.listing_health.inputs import (
     evaluate_request,
     unsaved_draft_inputs,
 )
-from app.services.listing_health.store import ScanTarget, input_digest, store_report
+from app.services.listing_health.keyword_store import (
+    KEYWORDS_FLAG,
+    KeywordTarget,
+    keyword_answer,
+    keyword_target,
+    log_missing_part,
+)
+from app.services.listing_health.store import ScanTarget, input_digest, is_rated, store_report
 from app.services.listing_health.trust import check_report, stamp_health_record
 from app.services.photo_facts import PhotoDecision, family_with_photo_writes
 from app.services.pipeline_deps import (
@@ -160,6 +173,8 @@ class GateScan:
     pack_version: int | None
     checks: tuple[CheckDef, ...]
     photo_facts: bool  # it counted on photo facts that only the save writes
+    keywords: KeywordTarget | None = None  # None: keywords are off for the tenant
+    intel: KeywordIntel | None = None  # the report's trusted keyword part, never in `report`
 
 
 @dataclass(frozen=True, slots=True)
@@ -369,7 +384,11 @@ async def _paid[T](meter: _Meter, call: _Call, entry: Awaitable[T | None]) -> tu
 
 
 async def _evaluate(
-    meter: _Meter, request: EvaluateRequest, credentials: ModelCredentials
+    meter: _Meter,
+    request: EvaluateRequest,
+    credentials: ModelCredentials,
+    target: ScanTarget,
+    keywords: KeywordTarget | None,
 ) -> tuple[HealthReport, Decimal]:
     """The engine's trusted report and its recorded cost; every way out has metered the call."""
     timeout = credentials.timeout_seconds + SEAM_GRACE_S
@@ -377,11 +396,16 @@ async def _evaluate(
     entry = health_seam.call_evaluate_listing(request, credentials)
     report, began = await _paid(meter, call, entry)
     hard_gates = frozenset(c.check_id for c in request.checks if c.hard_gate)
-    checked = check_report(report, request, defs_hard_gates=hard_gates)
+    checked = check_report(
+        report, request, defs_hard_gates=hard_gates, keywords=keywords is not None
+    )
     if isinstance(checked, str):
         log.info("creation_gate.untrusted", job_run_id=str(meter.ctx.job_run_id), check=checked)
         await _salvage(meter, report, call, began)
         raise _Skipped("untrusted")
+    log_missing_part(
+        keywords, report, checked, target.scan_id, request.listing.category_pack_version
+    )
     return checked, await meter.store(rf.agent_runs(checked))
 
 
@@ -410,24 +434,35 @@ async def _score(
             prepared = await _prepare(ctx, draft)
     except TimeoutError:
         raise _Skipped("no_time") from None
-    report, cost = await _evaluate(meter, prepared.request, credentials)
+    target = ScanTarget(
+        scan_id=uuid.uuid5(ctx.job_run_id, GATE_REASON),
+        job_id=ctx.job_run_id,
+        reason=GATE_REASON,
+        listing_id=draft.listing_id,
+        listing_version_id=draft.version_id,
+    )
+    scanned = prepared.request.listing
+    keywords = keyword_target(
+        enabled=v2_feature_on(KEYWORDS_FLAG, ctx.tenant_id, settings),
+        listing_id=draft.listing_id,
+        current_version_id=draft.version_id,
+        snapshot_id=None,
+        copy_read=bool(scanned.title or scanned.bullets or scanned.description),
+    )
+    report, cost = await _evaluate(meter, prepared.request, credentials, target, keywords)
     if report.overall == INSUFFICIENT_DATA:
         raise _Skipped("not_enough_data")
     return GateScan(
-        target=ScanTarget(
-            scan_id=uuid.uuid5(ctx.job_run_id, GATE_REASON),
-            job_id=ctx.job_run_id,
-            reason=GATE_REASON,
-            listing_id=draft.listing_id,
-            listing_version_id=draft.version_id,
-        ),
-        report=report,
+        target=target,
+        report=report.model_copy(update={"keywords": None}),
         digest=input_digest(prepared.request),
         cost=cost,
         found=prepared.found,
         pack_version=prepared.request.listing.category_pack_version,
         checks=tuple(prepared.request.checks),
         photo_facts=draft.photo is not None and bool(draft.photo.writes),
+        keywords=keywords,
+        intel=report.keywords,
     )
 
 
@@ -587,9 +622,15 @@ def with_scan(persist: Persist, gate: GateResult | None, result: dict[str, Any])
         cause: Cause | None = "discarded"
         if result.get("listing_version_id") is not None:
             cause = await _guarded(uow, "scan", _store(uow, gate.scan), "error")
+            if cause is None:
+                result.update(_keyword_answer(gate.scan))
         result[RESULT_KEY] = {**gate.summary, "cause": cause}
 
     return persisted
+
+
+def _keyword_answer(scan: GateScan) -> dict[str, dict[str, str]]:
+    return keyword_answer(scan.keywords, sent=scan.intel is not None, rated=is_rated(scan.report))
 
 
 async def _store(uow: TenantUnitOfWork, scan: GateScan) -> Cause | None:
@@ -600,12 +641,13 @@ async def _store(uow: TenantUnitOfWork, scan: GateScan) -> Cause | None:
     await store_report(
         uow,
         scan.target,
-        scan.report,
+        scan.report.model_copy(update={"keywords": scan.intel}),
         digest=scan.digest,
         cost_usd=scan.cost,
         found=scan.found,
         mirror=None,
         category_pack_version=scan.pack_version,
+        keywords=scan.keywords,
     )
     return None
 
