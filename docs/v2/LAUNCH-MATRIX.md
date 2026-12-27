@@ -58,7 +58,9 @@ categories and only 3 are agreed, so with the 4 candidates 2 slots are still unn
 ## Why each cell says what it says
 
 - **Availability of the 7 current categories is `draft`**: V1 drafts them today from its V1
-  templates, but the V2 category pack is not released yet (M3-03).
+  templates. Their V2 category packs are released since engine 0.13.0 (M3-03; the 7 files are in
+  `apps/api/app/core/data/category_packs/category_packs.lock.json`). A released pack alone moves no
+  row: the first section says what a row still waits for.
 - **Amazon T-shirts and kurta sets are `api_validated`**: V1 publishes them through the Listings
   Items API; no live-test record is cited yet, so not `live_tested`.
 - **Amazon bottomwear (jeans, trousers, track pants, shorts, skirts) is `unknown`**: the V2 plan
@@ -75,9 +77,9 @@ categories and only 3 are agreed, so with the 4 candidates 2 slots are still unn
   `NEW_CATEGORIES_ENABLED` is `false` in `scripts/deploy/gcp/prod.env`, and no row of
   `apps/api/app/core/data/category_registry.json` names these 3 (its words list holds "shirt",
   "top" and "kurti" for grouping only). Their rows wait on the category data (W3C-26; Q7, Q8,
-  Q20), and no category pack is released
-  (`apps/api/app/core/data/category_packs/category_packs.lock.json` lists none). No marketplace
-  mapping is live.
+  Q20), and no category pack of these 3 is released
+  (`apps/api/app/core/data/category_packs/category_packs.lock.json` lists only the 7 current
+  categories). No marketplace mapping is live.
 - **Dresses, sarees, sweatshirts, leggings are `not_available`**: Phase 2 candidates (V2 plan Q1),
   not agreed.
 - **The 2 unnamed rows are `unknown`**: the tech-lead doc says "[names to be added from the
