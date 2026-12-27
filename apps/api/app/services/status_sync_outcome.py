@@ -13,8 +13,9 @@ SI9: a not-buyable listing never exhausts).
 
 `apply_watch(uow, listing_id, seen)` is the one write of a watched read (V2 week 2, T40;
 `status_sync.watched`): the next daily slot and the time of the read. It never moves a status and
-never writes an item, a submission or an event, and it opens no issue row. The one row it closes is
-an old error of the marketplace, when the read proves it gone (`_close_old_errors`).
+never writes an item, a submission or an event, and it opens no issue row. It closes only the old
+errors of the marketplace, its own rows and a health scan's row about them (C02), when the read
+proves them gone (`_close_old_errors`).
 """
 
 from __future__ import annotations
@@ -374,6 +375,8 @@ async def _close_old_errors(uow: TenantUnitOfWork, listing: Any, reads: Sequence
         resolution_for("status_sync"),
         field_paths=scope,
     )
+    # and the health scan's row about the marketplace's errors, as after a normal sync
+    await close_marketplace_row(uow, listing.id, sources=(source,), cleared=_shows_no_error(reads))
 
 
 async def apply_watch(

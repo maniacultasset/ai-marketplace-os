@@ -494,6 +494,8 @@ class _Issue:
     message: str
     last_seen_at: datetime = T1
     id: uuid.UUID = field(default_factory=uuid.uuid4)
+    status: str = "dismissed"  # read of a closed one only
+    resolved_at: datetime = T1 + timedelta(hours=1)
 
 
 class _Gone:
@@ -517,6 +519,7 @@ class _Gone:
         self.open, self.closed, self.latest = open_rows or {}, closed or {}, latest or {}
         self.written: list[Any] = []
         self.texts: list[tuple[uuid.UUID, str]] = []
+        self.shut: list[tuple[uuid.UUID, str]] = []
         self.listing_items = self.listing_issues = self.listing_snapshots = self
 
     async def for_listing(self, listing_id: uuid.UUID) -> list[Any]:
@@ -534,6 +537,10 @@ class _Gone:
     async def upsert_open(self, new: Any) -> tuple[Any, bool]:
         self.written.append(new)
         return new, True
+
+    async def close_open(self, issue_id: uuid.UUID, resolution: str) -> bool:
+        self.shut.append((issue_id, resolution))
+        return True
 
     async def set_open_message(self, issue_id: uuid.UUID, message: str) -> bool:
         self.texts.append((issue_id, message))
@@ -620,6 +627,45 @@ async def test_a_dismissed_gone_alert_stays_away_until_amazon_showed_it_again() 
     # the whole family: a dismissal on any of its sizes counts
     world = _Gone(*FAMILY, closed={"B": _Issue(GONE)})
     assert await _raise(world, "A", "B") == 0
+
+
+async def test_a_dismissed_size_never_silences_the_whole_listing() -> None:
+    """The seller put away "SKU A is gone"; then B goes too, and nothing is left to buy."""
+    closed = {"A": _Issue(gone_text("A"))}
+    world = _Gone(*FAMILY, closed=closed)
+    assert await _raise(world, "A") == 0  # only A, still: the dismissal holds
+    assert await _raise(world, "A", "B") == 1
+    assert [r.message for r in world.written] == [GONE]
+
+
+async def test_a_dismissed_whole_listing_stays_away_until_one_size_was_found() -> None:
+    closed = {"A": _Issue(GONE)}
+    # B was last shown before the seller put the alert away: no news
+    early = _Latest(created_at=T1 + timedelta(minutes=30))
+    world = _Gone(*FAMILY, closed=closed, latest={"B": early})
+    assert await _raise(world, "A", "B") == 0 and world.written == []
+    # B was found after that, and is gone again
+    late = replace(early, created_at=T1 + timedelta(days=1))
+    world = _Gone(*FAMILY, closed=closed, latest={"B": late})
+    assert await _raise(world, "A", "B") == 1
+
+
+async def test_the_whole_listing_alert_closes_the_ones_of_its_sizes() -> None:
+    family = (*FAMILY, ("C", "child", True))
+    a, b = _Issue(gone_text("A")), _Issue(gone_text("B"))
+    world = _Gone(*family, open_rows={"A": a, "B": b})
+    await _raise(world, "A", "B", "C")
+    assert world.texts == [(a.id, GONE)] and world.written == []
+    # one problem, one alert; Amazon did not show the size again, so not "cleared"
+    assert world.shut == [(b.id, "revalidated_clean")]
+    # A is back, B and C are not: Kuinn closed B's alert, not the seller, so B is told again
+    merged = _Issue(gone_text("B"), status="resolved")
+    world = _Gone(*family, open_rows={"A": _Issue(GONE)}, closed={"B": merged})
+    assert await _raise(world, "B", "C") == 2
+    # an alert with another reason is not one of these
+    world = _Gone(*family, open_rows={"A": a, "B": _Issue("Out of stock")})
+    await _raise(world, "A", "B", "C")
+    assert world.shut == []
 
 
 async def test_one_broken_size_name_never_makes_a_text_too_long() -> None:

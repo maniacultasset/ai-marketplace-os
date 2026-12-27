@@ -462,10 +462,28 @@ def _amazon(severity: Severity) -> ErrorItem:
 
 
 class _CloseOnly:
-    """`close_missing` is the one issue call it has, so opening or repeating a row would raise."""
+    """Only closes, so opening or repeating a row would raise. One open health-scan row says that
+    the marketplace names an error (C02), and one is about another check."""
 
     def __init__(self) -> None:
         self.closed: list[tuple[Any, ...]] = []
+        self.scan_rows = [
+            SimpleNamespace(id=n, severity="error", dedupe_key=f"health|listing|X|sku:A|check:{n}")
+            for n in ("C02", "C05")
+        ]
+        self.scan_closed: list[tuple[str, str]] = []
+
+    async def open_for_source(self, listing_ids: Any, source: str) -> list[Any]:
+        assert source == "health"
+        return self.scan_rows
+
+    async def open_live_severities(self, listing_id: Any, sources: Any) -> set[str]:
+        assert tuple(sources) == ("amazon_adapter",)
+        return set()
+
+    async def close_open(self, issue_id: str, resolution: str) -> bool:
+        self.scan_closed.append((issue_id, resolution))
+        return True
 
     async def close_missing(self, *args: Any, **kw: Any) -> int:
         self.closed.append((args, kw))
@@ -515,6 +533,8 @@ async def test_a_watched_read_only_closes_amazon_rows_when_all_is_good(
     assert await apply_watch(uow, listing.id, WatchMark.of(listing), reads) is True
     # sent and accepted for a check, then refused: the good copy Amazon shows is the older version
     assert bool(issues.closed) is (closes and live == V1)
+    # as after a normal sync: a scan's row about the marketplace's errors is over too
+    assert issues.scan_closed == ([("C02", "marketplace_cleared")] if issues.closed else [])
     for (listing_id, source, keep, resolution), kw in issues.closed:
         assert (listing_id, source, resolution) == (
             listing.id,

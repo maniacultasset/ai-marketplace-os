@@ -214,6 +214,26 @@ Pick the smallest step that removes the problem. The schema never goes down in p
 4. **Older images.** An image that predates a stored value cannot read it. Count the rows that hold
    the value first, and use the image only when the count is 0 (`docs/v2/RELEASE-W1.md`, Rollback,
    step 3).
+5. **The daily look, before an image without it.** Since Week 2 (T40) a listing that was live once
+   and is now refused or blocked holds a next read (`listings.next_sync_at`). This code only looks
+   at it, and with `LISTING_HEALTH_ENABLED=false` it does not read it. An older image takes the
+   slot as a normal read, and its resolution step can then send a refused listing again. So before
+   a code rollback below T40:
+   - do step 1 for `LISTING_HEALTH_ENABLED` on the current image first, else it fills the slots
+     again, and wait until no `listing_status_sync` job is `queued` or `running` (H01);
+   - then a person runs this once, as `migrator`. **It writes to prod, so it needs the owner's yes
+     (S7).** It stops reads only: no status, approval or listing content changes.
+
+     ```sql
+     UPDATE listings SET next_sync_at = NULL
+     WHERE next_sync_at IS NOT NULL
+       AND live_confirmed_at IS NOT NULL
+       AND (status = 'blocked'
+            OR (status = 'failed' AND status_reason IS DISTINCT FROM 'publish_partial'));
+     ```
+
+   A `published` listing and a partly published one keep their own reads. When this code is live
+   again with the switch on, it gives the cleared listings a new slot within a day.
 
 ## S7 Owner OK points
 

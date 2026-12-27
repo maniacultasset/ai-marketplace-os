@@ -26,7 +26,8 @@ from app.core.config import get_settings
 from app.db.guard import CrossTenantQueryError
 from app.services import listing_snapshots
 from app.workers import status_sync as worker
-from app.workers.readers import ReaderView
+from app.workers.errors import RetryableJobError
+from app.workers.readers import ReaderView, ReadFailed
 from app.workers.registry import JobContext
 from mkos_schemas.enums import JobKind
 from sqlalchemy.exc import DataError, OperationalError
@@ -63,6 +64,7 @@ class _Listing:
 class _Item:
     seller_sku: str
     item_role: str
+    live_confirmed_at: datetime | None = None
 
 
 class _NoListings:
@@ -94,11 +96,11 @@ class _Accounts:
 
 
 class _Items:
-    def __init__(self, skus: list[tuple[str, str]]) -> None:
-        self.skus = skus
+    def __init__(self, skus: list[tuple[str, str]], live: datetime | None) -> None:
+        self.skus, self.live = skus, live
 
     async def for_listing(self, listing_id: uuid.UUID) -> list[_Item]:
-        return [_Item(sku, role) for sku, role in self.skus]
+        return [_Item(sku, role, self.live) for sku, role in self.skus]
 
 
 class _Session:
@@ -130,6 +132,7 @@ class World:
     decision: Any = "decision"
     listing: _Listing = field(default_factory=_Listing)
     account_status: str = "active"
+    items_live_at: datetime | None = None
     record_error: BaseException | None = None
 
     def queries(self) -> list[str]:
@@ -161,7 +164,7 @@ def world(monkeypatch: pytest.MonkeyPatch) -> World:
             {
                 "listings": _Listings(w.listing),
                 "marketplace_accounts": _Accounts(w.account_status),
-                "listing_items": _Items(w.skus),
+                "listing_items": _Items(w.skus, w.items_live_at),
             },
         )()
 
@@ -477,7 +480,6 @@ async def test_a_listing_that_was_live_is_still_read_every_day(
 @pytest.mark.parametrize(
     ("switch", "listing"),
     [
-        ("off", _Listing(status="needs_review", live_confirmed_at=LIVE_AT)),
         ("on", _Listing(status="needs_review")),  # never on Amazon
         ("on", _Listing(status="publishing", live_confirmed_at=LIVE_AT)),
         ("on", _Listing(status="needs_review", live_confirmed_at=LIVE_AT, paused_at=LIVE_AT)),
@@ -612,3 +614,120 @@ async def test_a_read_that_found_every_sku_asks_nothing_more(
     )
     monkeypatch.setattr(worker, "get_settings", lambda: settings)
     await _watch(world)
+
+
+# ---- the correction round: the switch off, and a second look before "gone" ----
+
+
+@pytest.mark.parametrize(
+    ("status", "reason"),
+    [
+        ("failed", "marketplace_rejected"),
+        ("failed", "publish_failed"),
+        ("blocked", "marketplace_action_required"),
+        ("needs_review", None),
+    ],
+)
+async def test_with_the_snapshots_off_a_slot_left_behind_is_not_read(
+    world: World, monkeypatch: pytest.MonkeyPatch, status: str, reason: str | None
+) -> None:
+    """Rollback step 1 is this switch. The slots given while it was on are still there: no read, and
+    `watch`, so the job's end starts no resolution step, which could send the listing again."""
+    _switch(monkeypatch, "off")
+    world.listing = _Listing(status=status, status_reason=reason, live_confirmed_at=LIVE_AT)
+    outcome, listings = await _watch(world)
+    assert outcome.result == {"skipped": True, "watch": True}
+    assert world.queries() == [] and "apply_sync" not in world.log and listings.writes == []
+
+
+async def test_with_the_snapshots_off_a_partly_published_listing_is_still_polled(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A guard: these have their own V1 poll."""
+    _switch(monkeypatch, "off")
+    world.listing = _Listing(
+        status="failed", status_reason="publish_partial", live_confirmed_at=LIVE_AT
+    )
+    outcome, _ = await _watch(world)
+    assert outcome.result == {"skus": 2} and "apply_sync" in world.log
+
+
+def _answers(monkeypatch: pytest.MonkeyPatch, world: World, *modes: str) -> None:
+    """What each read in turn answers (`fail`: Amazon does not answer)."""
+    left = list(modes)
+
+    class _Script(ReaderView):
+        __slots__ = ()
+
+        async def get_listing(self, seller_sku: str, **kwargs: Any) -> Any:
+            mode = left.pop(0)
+            if mode == "fail":
+                raise ReadFailed("ServerError")
+            world.app.state.fake.spapi_get[seller_sku] = mode
+            return await super().get_listing(seller_sku, **kwargs)
+
+    async def open_reader(tenant_id: uuid.UUID, account_id: uuid.UUID) -> ReaderView:
+        return _Script(amazon_adapter(world.app))
+
+    monkeypatch.setattr(worker, "open_reader", open_reader)
+
+
+def _one_live_sku(world: World) -> None:
+    world.skus[:] = [("SKU-C", "standalone")]
+    world.items_live_at = LIVE_AT
+
+
+@pytest.mark.parametrize("switch", ["on", "off"])
+@pytest.mark.parametrize(
+    ("modes", "state"),
+    [
+        (("gone", "gone"), None),  # both agree
+        (("gone", "buyable"), "live"),  # the first answer was wrong: the good read counts
+        (("no_summary", "no_summary"), "processing"),
+        (("no_summary", "buyable"), "live"),
+        (("buyable",), "live"),
+        (("inactive",), "inactive"),
+    ],
+)
+async def test_a_live_sku_is_gone_only_when_two_reads_agree(
+    world: World,
+    monkeypatch: pytest.MonkeyPatch,
+    switch: str,
+    modes: tuple[str, ...],
+    state: str | None,
+) -> None:
+    _switch(monkeypatch, switch)
+    _one_live_sku(world)
+    _answers(monkeypatch, world, *modes)
+    await _watch(world)
+    assert [r.state for r in world.reads] == [state]
+    assert len(world.queries()) == len(modes)
+
+
+@pytest.mark.parametrize("watch", [True, False])
+@pytest.mark.parametrize(
+    "modes", [("gone", "fail"), ("no_summary", "fail"), ("gone", "no_summary")]
+)
+async def test_an_unsure_second_read_stores_nothing(
+    world: World, monkeypatch: pytest.MonkeyPatch, modes: tuple[str, ...], watch: bool
+) -> None:
+    """The job is tried again; no persist runs, so no state, snapshot or alert is written."""
+    _switch(monkeypatch, "on")
+    _one_live_sku(world)
+    if watch:
+        world.listing = _Listing(status="blocked", live_confirmed_at=LIVE_AT)
+    _answers(monkeypatch, world, *modes)
+    with pytest.raises(RetryableJobError):
+        await _watch(world)
+    assert world.log == [] and world.recorded == []
+
+
+async def test_a_sku_never_read_live_is_asked_once(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A guard: a listing just sent is not found for some minutes, which is no news."""
+    _switch(monkeypatch, "on")
+    world.skus[:] = [("SKU-C", "standalone")]
+    _answers(monkeypatch, world, "gone")
+    await _watch(world)
+    assert [r.state for r in world.reads] == [None]

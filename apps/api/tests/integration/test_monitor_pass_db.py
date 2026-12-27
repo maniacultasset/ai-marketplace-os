@@ -183,6 +183,25 @@ async def test_a_drift_opens_one_inert_row_and_one_monitor_scan(jobs_db: JobWorl
     assert again["rescans_enqueued"] == 0 and k.count(SCAN_JOBS) == 1
 
 
+async def test_a_watched_read_starts_no_paid_scan(jobs_db: JobWorld) -> None:
+    """V2 week 2, T40, the money guard: the same change on a row a watched read stored opens the
+    alert, and queues no scan and reserves nothing."""
+    k = _Kuinn(jobs_db)
+    k.snap(NOW - timedelta(hours=25))
+    k.snap(
+        NOW - timedelta(hours=1),
+        origin="monitor",
+        digests={**MAP, "title": H2},
+        content_digest=b"theirs".ljust(32, b"\0"),
+    )
+    result = await k.run()
+    assert result["events"] == {"content_drift": 1} and result["inbox_opened"] == 1
+    assert result["rescans_enqueued"] == 0 and result["pending_rescans"] == []
+    assert k.count(SCAN_JOBS) == 0
+    reserved = "SELECT count(*) FROM job_runs WHERE tenant_id = %s AND cost_reserved_usd > 0"
+    assert k.count(reserved) == 0
+
+
 async def test_the_watermark_and_pending_round_trip_through_the_job_result(
     jobs_db: JobWorld,
 ) -> None:

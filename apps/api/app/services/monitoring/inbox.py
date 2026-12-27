@@ -11,11 +11,14 @@ Kuinn listings only. An event opens a row:
 | `content_drift` | `CONTENT_DRIFT` | warning | `content.title` when `title` changed, else `attributes` |
 | `score_drop` (the score-drop rule) | `HEALTH_SCORE_DROP` | warning | `listing` |
 
-Every other event (a `marketplace_error`, whose adapter row status sync already opened; Medium
-and Low events) stays on the timeline. Key `monitor|<field>|<code>|sku:<seller_sku>`, so a repeat
-repeats and never duplicates. The rows are advisory (D8): `retry_class` `ai_correct`, no
-`fix_action`, never auto-fixable, no rule or marketplace code (never through `issues.classify`, so
-no auto-fix, question or resolution run starts from one).
+Every other event (a `marketplace_error`; Medium and Low events) stays on the timeline. For a
+published listing status sync already opened the error's own adapter row. A watched one (V2 week 2,
+T40) has no such row: an error that stops nothing is told on its timeline only, until T45 and T48.
+
+Key `monitor|<field>|<code>|sku:<seller_sku>`, so a repeat repeats and never duplicates. The rows
+are advisory (D8): `retry_class` `ai_correct`, no `fix_action`, never auto-fixable, no rule or
+marketplace code (never through `issues.classify`, so no auto-fix, question or resolution run starts
+from one).
 
 Dedupe by event time (B1), with `seen` = each key's `last_seen_at` (its open row, else its newest
 closed row; never `resolved_at`): several events of one key collapse to the newest time `t`; the
@@ -45,7 +48,8 @@ never compared with an issue time; a close can come a day late, never early):
 A SKU Amazon no longer finds (V2 week 2, T41) has no snapshot, so the pass cannot see it: the
 status read raises it (`raise_gone`), on the `LISTING_NOT_BUYABLE` key with its own text. The next
 gone reads leave the open alert as it is, so an acknowledged one stays acknowledged, and one the
-seller dismissed stays away until Amazon showed the SKU again. An older not-buyable event never
+seller dismissed stays away until Amazon showed the SKU again (a dismissed single size never
+silences the whole listing). An older not-buyable event never
 writes over it. It closes or changes its text like any not-buyable alert, on a fresh snapshot.
 """
 
@@ -628,7 +632,8 @@ async def raise_gone(
 ) -> int:
     """Tell the seller about the SKUs in `missing`, which this read did not find although Kuinn
     once read them live (module docstring); the rows written. A not-found SKU stores no snapshot,
-    so the daily pass cannot see it. The whole listing gone is one alert, on one SKU."""
+    so the daily pass cannot see it. The whole listing gone is one alert, on one SKU, and it
+    closes the open alerts of its single sizes."""
     items = [i for i in await uow.listing_items.for_listing(listing.id) if i.item_role != "parent"]
     gone = sorted(
         i.seller_sku for i in items if i.seller_sku in missing and i.live_confirmed_at is not None
@@ -641,18 +646,32 @@ async def raise_gone(
     held = {sku: await issues.open_row(listing.id, key) for sku, key in key_of.items()}
     told = {sku for sku, row in held.items() if row is not None and is_gone_text(row.message)}
     latest = await uow.listing_snapshots.latest_sides(account_id, gone, price_of=lambda _: None)
-    dismissed: set[str] = set()
+    whole = all(i.seller_sku in missing for i in items)
+
+    def shown_after(sku: str, at: datetime) -> bool:
+        return sku in latest and latest[sku].created_at > at
+
+    dismissed: set[str] = set()  # put away by the seller, and Amazon has not shown it since
     for sku in gone:
         if held[sku] is not None:
             continue
         closed = await issues.latest_closed(listing.id, key_of[sku])
-        if closed is None or not is_gone_text(closed.message):
+        if closed is None or closed.status != "dismissed" or not is_gone_text(closed.message):
             continue
-        newest = latest.get(sku)
-        if newest is None or newest.created_at <= closed.last_seen_at:
-            dismissed.add(sku)  # closed by the seller, and Amazon has not shown it since
-    whole = all(i.seller_sku in missing for i in items)
-    targets = gone if not whole else [min(told or dismissed or gone)]
+        if shown_after(sku, closed.last_seen_at):
+            continue
+        if whole:
+            # one size put away says nothing about the whole listing; the whole one put away
+            # holds until any size was found again
+            again = closed.resolved_at is not None and any(
+                shown_after(other, closed.resolved_at) for other in gone
+            )
+            if closed.message != gone_text() or again:
+                continue
+        dismissed.add(sku)
+    if whole and dismissed:
+        return 0
+    targets = [min(told or gone)] if whole else gone
     written = 0
     for sku in targets:
         text = gone_text(None if whole else sku)
@@ -672,4 +691,9 @@ async def raise_gone(
                 )
             )
             written += 1
+    if whole:  # one problem, one alert: the ones of the single sizes are said by it now
+        for sku in sorted(told - set(targets)):
+            row = held[sku]
+            if row is not None:
+                await issues.close_open(row.id, REVALIDATED_CLEAN)
     return written

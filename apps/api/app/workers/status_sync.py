@@ -30,9 +30,14 @@ blocked) is read the same way when snapshots are on, but only to look: `apply_wa
 next daily slot and the time of the read, and the snapshots are recorded with origin `monitor`.
 No sync decision, no fix verify, no new issue row. Its result carries `watch: true` on every path, so
 the job's end starts no resolution step (`job_hooks`), and the monitoring pass opens and closes
-alerts from the row but starts no paid scan for it.
+its own alerts from the row but starts no paid scan for it. A new marketplace error on it that
+stops nothing is only a timeline event: no row is opened. With the snapshots off (the rollback of
+that switch), a slot left behind is skipped with the same mark: no read, no step.
 
-A SKU that is not found (T41) stores no snapshot. With monitoring on, `raise_gone` opens its alert
+A SKU once read live that is not found, or answered with no product, is read a second time in the
+same job (T41). Two equal answers are believed, and a good second read counts as the read; when the
+second fails or says something else, the job is tried again and nothing is written.
+A SKU that is not found stores no snapshot. With monitoring on, `raise_gone` opens its alert
 here, on a normal and on a watched read.
 """
 
@@ -41,11 +46,12 @@ from __future__ import annotations
 import uuid
 from collections.abc import Collection
 from datetime import UTC, datetime
-from typing import Any, Final
+from typing import Any, Final, Literal
 
 from mkos_schemas.codes import ErrorCode
 from mkos_schemas.enums import ErrorSource
 from mkos_schemas.errors import ErrorItem, ErrorReport
+from mkos_schemas.publish import ListingResult
 from sqlalchemy.exc import SQLAlchemyError
 
 from app.core.config import get_settings
@@ -62,7 +68,13 @@ from app.services.status_sync import ItemRead, watched
 from app.services.status_sync_outcome import WatchMark, apply_sync, apply_watch
 from app.workers.errors import JobFailed, RetryableJobError
 from app.workers.payloads import StatusSyncPayload
-from app.workers.readers import AccountInactive, ListingRead, ReadFailed, open_reader
+from app.workers.readers import (
+    AccountInactive,
+    ListingRead,
+    ReaderView,
+    ReadFailed,
+    open_reader,
+)
 from app.workers.registry import JobContext, Outcome, Persist
 
 log = get_logger(__name__)
@@ -76,16 +88,19 @@ async def run_listing_status_sync(ctx: JobContext) -> Outcome:
     with_snapshot = v2_feature_on("LISTING_HEALTH_ENABLED", ctx.tenant_id, settings)
     async with tenant_uow(ctx.tenant_id) as uow:
         listing = await uow.listings.get(payload.listing_id)
-        watch = with_snapshot and listing is not None and watched(listing)
-        skipped: dict[str, Any] = {"skipped": True, **({"watch": True} if watch else {})}
+        lived = listing is not None and watched(listing)
+        watch = with_snapshot and lived
+        # `watch` with the snapshots off too: the job's end must start no resolution step
+        skipped: dict[str, Any] = {"skipped": True, **({"watch": True} if lived else {})}
         if (
             listing is None
+            or (lived and not with_snapshot)
             or (listing.status not in SYNCABLE and not watch)
             or listing.paused_at is not None
             or listing.archived_at is not None
             or listing.marketplace_account_id is None
         ):
-            return Outcome("succeeded", result={"skipped": True})
+            return Outcome("succeeded", result=skipped)
         if not marketplace_enabled(listing.marketplace, settings):
             log.info("sync.marketplace_disabled", listing_id=str(listing.id))
             return Outcome("succeeded", result=skipped, persist=_keep_due(listing.id))
@@ -99,7 +114,7 @@ async def run_listing_status_sync(ctx: JobContext) -> Outcome:
             return Outcome("succeeded", result=skipped, persist=_keep_due(listing.id))
         mark = WatchMark.of(listing) if watch else None
         items = [
-            (row.seller_sku, row.item_role == "parent")
+            (row.seller_sku, row.item_role == "parent", row.live_confirmed_at is not None)
             for row in await uow.listing_items.for_listing(listing.id)
         ]
     if not items:
@@ -114,14 +129,14 @@ async def run_listing_status_sync(ctx: JobContext) -> Outcome:
         raise RetryableJobError(ErrorCode.MARKETPLACE_UNAVAILABLE) from None
     reads: list[ItemRead] = []
     try:
-        for sku, parent in items:
+        for sku, parent, once_live in items:
             try:
-                if with_snapshot:
-                    got = await reader.get_listing(
-                        sku, listing_id=payload.listing_id, with_snapshot=True
-                    )
-                else:
-                    got = await reader.get_listing(sku, listing_id=payload.listing_id)
+                got = await _read(reader, sku, payload.listing_id, with_snapshot)
+                absent = _absent(got) if once_live else None
+                if absent is not None:  # T41: one such answer can be a slip of the marketplace
+                    got = await _read(reader, sku, payload.listing_id, with_snapshot)
+                    if _absent(got) not in (None, absent):
+                        raise ReadFailed("two different answers")
             except ReadFailed:
                 raise RetryableJobError(ErrorCode.MARKETPLACE_UNAVAILABLE) from None
             reads.append(
@@ -176,6 +191,24 @@ async def run_listing_status_sync(ctx: JobContext) -> Outcome:
     )
     result = {"skus": len(reads), **({"watch": True} if watch else {})}
     return Outcome("succeeded", result=result, persist=persist)
+
+
+async def _read(
+    reader: ReaderView, sku: str, listing_id: uuid.UUID, with_snapshot: bool
+) -> ListingResult | None:
+    if with_snapshot:
+        return await reader.get_listing(sku, listing_id=listing_id, with_snapshot=True)
+    return await reader.get_listing(sku, listing_id=listing_id)
+
+
+def _absent(got: ListingResult | None) -> Literal["not_found", "empty"] | None:
+    """Does this read say that the marketplace no longer has the item? `not_found`, or `empty`: an
+    answer that names no product (Amazon's empty `summaries`). None for any other read."""
+    if got is None:
+        return "not_found"
+    if got.external_id is None and _state(got.marketplace_state) != "live":
+        return "empty"
+    return None
 
 
 async def _record_snapshots(

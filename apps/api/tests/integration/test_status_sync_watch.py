@@ -5,13 +5,16 @@ database. A watched read only looks: it stores a snapshot (origin `monitor`) and
    jobs stay as they were;
 2. a refused and a blocked listing whose copy is good again close their open monitor alert;
 3. the sweep gives a listing with an empty slot one moment in the next 24 hours, once;
-4. a published edit while the read was running saves nothing.
+4. a published edit while the read was running saves nothing;
+5. the runbook's rollback statement clears the slots of refused and blocked listings, no others.
 """
 
 from __future__ import annotations
 
+import re
 import uuid
 from datetime import timedelta
+from pathlib import Path
 from typing import Any
 
 import httpx
@@ -197,3 +200,50 @@ async def test_an_edit_during_the_read_saves_nothing(
     await _sync(pub, made.listing_id)
     assert origins(pub, made.listing_id) == ["status_sync"]
     assert pub.listing(made.listing_id)["next_sync_at"] is not None
+
+
+@pytest.mark.parametrize(
+    ("columns", "cleared"),
+    [
+        ("status = 'blocked', status_reason = 'marketplace_action_required'", True),
+        ("status = 'failed', status_reason = 'marketplace_rejected'", True),
+        ("status = 'failed', status_reason = 'publish_partial'", False),
+        (
+            "status = 'failed', status_reason = 'marketplace_rejected', "
+            "marketplace_state = 'rejected', live_confirmed_at = NULL",
+            False,
+        ),
+        ("status = 'published', status_reason = NULL", False),
+    ],
+)
+async def test_the_rollback_statement_clears_only_the_slots_of_the_daily_look(
+    api: httpx.AsyncClient,
+    pub: PubWorld,
+    monkeypatch: pytest.MonkeyPatch,
+    repo_root: Path,
+    columns: str,
+    cleared: bool,
+) -> None:
+    SnapshotReads(pub, monkeypatch)
+    made = await live(api, pub)
+    with pub.conn.transaction():
+        pub.conn.execute("SET LOCAL session_replication_role = replica")
+        pub.conn.execute(
+            f"UPDATE listings SET {columns}, next_sync_at = now() WHERE id = %s",  # noqa: S608
+            [made.listing_id],
+        )
+    runbook = (repo_root / "docs/runbooks/V2-RELEASE.md").read_text(encoding="utf-8")
+    before = pub.listing(made.listing_id)
+    pub.conn.execute(rollback_statement(runbook))
+    after = pub.listing(made.listing_id)
+    assert (after["next_sync_at"] is None) is cleared
+    keep = {"next_sync_at", "updated_at"}
+    assert {k: v for k, v in after.items() if k not in keep} == {
+        k: v for k, v in before.items() if k not in keep
+    }
+
+
+def rollback_statement(runbook: str) -> str:
+    found = re.findall(r"UPDATE listings SET next_sync_at = NULL[^;]*;", runbook)
+    assert len(found) == 1
+    return str(found[0])
