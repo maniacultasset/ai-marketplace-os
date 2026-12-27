@@ -93,3 +93,5 @@ def test_the_words_name_that_step_and_promise_no_send() -> None:
     words = f"{row.plain_text} {row.seller_action}"
     assert "make a small change to the listing, approve it and send it" in words
     assert "Kuinn does not send it again by itself" in words
+    # The marketplace names a fault in the request as one possible cause, so no cause is ruled out.
+    assert "not wrong" not in words
