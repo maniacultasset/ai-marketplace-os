@@ -529,9 +529,10 @@ async def test_a_stopped_and_a_rejected_listing_open_their_own_rows(jobs_db: Job
 
 
 async def test_old_rows_with_an_action_give_no_alert(jobs_db: JobWorld) -> None:
+    """The row before the window already carried the actions, so the newer row says nothing new."""
     k = _Kuinn(jobs_db)
     issues = _acted("CATALOG_ITEM_REMOVED", "ATTRIBUTE_SUPPRESSED")
-    k.snap(NOW - timedelta(hours=25), issues=issues)
+    k.snap(NOW - timedelta(hours=72), issues=issues)
     k.snap(NOW - timedelta(hours=1), issues=issues)
     assert (await k.run())["events"] == {}
     assert _monitor_rows(jobs_db, k.listing) == []
