@@ -6,8 +6,9 @@ and nothing asked again. Every screen then disagreed with the Review screen. Two
 
 - `display_state(listing, needs_you)`: the state every screen shows, computed here so the
   Overview card, the product header, the Products list, Home and the Inbox agree. A listing a
-  person could approve (`validated`, `needs_review`) or that a check blocked, with open blocking
-  issues on its current version, is `needs_you`; `needs_you_count` is those issues. A listing
+  person could approve (`validated`, `needs_review`), that a check blocked, or that is published
+  and not sold by the marketplace (`inactive`), with open blocking issues on its current version,
+  is `needs_you` (`home.seller_acts`); `needs_you_count` is those issues. A listing
   held back by nothing but a marketplace format Kuinn does not hold yet is `draft`: written and
   kept, with nothing for a person to fix or approve (`waits`; `publish_state` says why).
 - `recheck_stale(uow, principal, listing)`: a reviewable listing whose stored verdict no longer
@@ -34,7 +35,7 @@ from typing import Any, Final, Literal
 from app.core.errors import NotFoundError
 from app.core.logging import get_logger
 from app.core.rbac import Principal
-from app.repositories.home import CHECK_REASONS
+from app.repositories.home import CHECK_REASONS, seller_acts
 from app.repositories.uow import TenantUnitOfWork
 
 log = get_logger(__name__)
@@ -53,8 +54,6 @@ DisplayState = Literal[
 ]
 PublishState = Literal["open", "waiting_for_format"]
 REVIEWABLE: Final = frozenset({"validated", "needs_review"})
-# a person acts next on these; open blocking issues make them "needs you"
-NEEDS_YOU_STATUSES: Final = frozenset({"validated", "needs_review", "blocked"})
 LIST_RECHECK_CAP: Final = 5
 LIST_RECHECK_TTL_S: Final = 120.0
 QUEUE_SCAN: Final = 50
@@ -90,7 +89,8 @@ def waits(listing: Any, needs_you: int, publish_state: PublishState | None) -> b
 def display_state(
     listing: Any, needs_you: int, publish_state: PublishState | None = None
 ) -> DisplayState:
-    if listing.status in NEEDS_YOU_STATUSES and needs_you > 0:
+    # an older payload's row has no marketplace state (`ListingOut._display_from_status`)
+    if needs_you > 0 and seller_acts(listing.status, getattr(listing, "marketplace_state", "")):
         return "needs_you"
     if waits(listing, needs_you, publish_state):
         return "draft"

@@ -260,6 +260,18 @@ async def test_a_listing_not_sold_for_a_field_error_is_a_problem_everywhere(
     assert {str(broken), str(asked)} <= listed["problem"]
     assert {str(no_offer), str(advisory)} <= listed["inactive"]
     assert str(waiting) in listed["in_progress"]
+    # the list's own words for the same listings
+    rows = {
+        row["id"]: (row["display_state"], row["needs_you_count"])
+        for row in await _walk(api, gen_world, "/api/v1/listings", email)
+    }
+    assert [rows[str(i)] for i in (broken, asked, no_offer, advisory, waiting)] == [
+        ("needs_you", 1),
+        ("needs_you", 1),
+        ("published", 0),
+        ("published", 0),
+        ("published", 1),
+    ]
     # the caller's work: one fix and one answer, and the fix is among the things to do
     needs = {k: home["needs_you"][k] - before["needs_you"][k] for k in ("blocked", "questions")}
     assert needs == {"blocked": 1, "questions": 1}
