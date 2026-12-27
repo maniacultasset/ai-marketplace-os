@@ -49,7 +49,27 @@ async def catalog_rows(
         "ORDER BY issues DESC, marketplace, marketplace_code NULLS LAST, error_code, error_class "
         "LIMIT :limit"
     )
-    rows = (await session.execute(stmt, {"limit": limit})).all()
+    return _stats((await session.execute(stmt, {"limit": limit})).all())
+
+
+async def unknown_codes(session: Any, *, limit: int) -> list[CatalogStat]:
+    """`ops unknown-codes` (N10): the codes stored as `unknown` that no enabled code row of the map
+    knows now, most issues first. Our own pre-check codes and the codes a category row placed have
+    another class; an issue with no code is left out. Filtered here, so `limit` counts real rows."""
+    return _stats((await session.execute(_UNKNOWN, {"limit": limit})).all())
+
+
+_UNKNOWN: Final = text(
+    f"SELECT {_COLUMNS} FROM public.marketplace_error_catalog c "  # noqa: S608 - fixed text
+    "WHERE c.error_class = 'unknown' AND c.marketplace_code IS NOT NULL "
+    "AND NOT EXISTS (SELECT 1 FROM public.marketplace_error_map m "
+    "WHERE m.marketplace = c.marketplace AND m.match_on = 'code' "
+    "AND m.raw_value = c.marketplace_code AND m.enabled) "
+    "ORDER BY issues DESC, marketplace, marketplace_code, error_code LIMIT :limit"
+)
+
+
+def _stats(rows: Any) -> list[CatalogStat]:
     return [
         CatalogStat(
             marketplace=r.marketplace,

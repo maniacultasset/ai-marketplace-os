@@ -87,7 +87,7 @@ async def test_failed_jobs_says_when_it_shows_only_the_newest(
     assert out.err == "ops failed-jobs: more than 1 job(s) over 1 day(s), only the newest shown\n"
 
 
-def _code(jw: JobWorld, slug: str, code: str, **columns: Any) -> None:
+def _code(jw: JobWorld, slug: str, code: str | None, **columns: Any) -> None:
     tenant = jw.tenant(slug)
     values: dict[str, Any] = {
         "source": "amazon_adapter",
@@ -112,8 +112,14 @@ async def test_unknown_codes_lists_the_codes_the_error_map_does_not_know(
     _code(jobs_db, "acme", "77778")
     # refused before its row was loaded: the map knows it now, so it is not unknown any more
     _code(jobs_db, "acme", "77779")
-    # our own pre-check's code, never one of the marketplace's
+    # our own pre-checks' codes, never one of the marketplace's
     _code(jobs_db, "acme", "catalog:other_brand", error_class="content_error")
+    _code(jobs_db, "acme", "ptd:required:UFAKE0001", error_class="missing_data")
+    # no code at all: nothing a row of the map could be written for
+    _code(jobs_db, "acme", None)
+    _code(jobs_db, "acme", None, error_class="account_permission")
+    # known by its category, so its text and class came from the map
+    _code(jobs_db, "acme", "77776", error_class="account_permission")
     row = f.insert(
         jobs_db.conn,
         "marketplace_error_map",
@@ -148,6 +154,26 @@ async def test_unknown_codes_lists_the_codes_the_error_map_does_not_know(
     assert CANARY not in out.out + out.err
     for slug in ("acme", "bharat"):
         assert str(jobs_db.tenant(slug)) not in out.out
+
+
+async def test_unknown_codes_fills_its_limit_with_real_codes_and_says_when_it_is_reached(
+    jobs_db: JobWorld, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(cli, "REPORT_ROWS_MAX", 1)
+    for slug in ("acme", "bharat"):  # seen more often than the real code, and never listed
+        _code(jobs_db, slug, "ptd:required:UFAKE0001", error_class="missing_data")
+    _code(jobs_db, "acme", "77778")
+    assert await cli.run_unknown_codes() == cli.EXIT_OK
+    out = capsys.readouterr()
+    assert [line.split("\t")[1] for line in out.out.splitlines()] == ["77778"]
+    assert out.err == "ops unknown-codes: 1 code(s)\n"
+
+    _code(jobs_db, "acme", "77777")
+    _code(jobs_db, "bharat", "77777")
+    assert await cli.run_unknown_codes() == cli.EXIT_OK
+    out = capsys.readouterr()
+    assert [line.split("\t")[1] for line in out.out.splitlines()] == ["77777"]
+    assert out.err == "ops unknown-codes: more than 1 code(s), only the most seen shown\n"
 
 
 def test_main_runs_both_and_refuses_bad_arguments(

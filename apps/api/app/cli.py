@@ -1112,41 +1112,35 @@ async def run_failed_jobs(days: int, *, now: datetime | None = None) -> int:
 
 async def run_unknown_codes() -> int:
     """`ops unknown-codes` (N10): the marketplace codes seen that no row of the error map knows, the
-    most seen last. A code whose row was loaded after it was seen is left out, and so are our own
-    pre-check codes (`catalog:*`, `restriction:*`). Read-only, plain text lines: codes, counts and
-    dates, no brand and no message. Exits as `run_failed_jobs`."""
+    most seen last, at most `REPORT_ROWS_MAX` (it says when there are more). A code whose row was
+    loaded after it was seen is left out, and so are our own pre-check codes and issues with no
+    code (`error_catalog.unknown_codes`). Read-only, plain text lines: codes, counts and dates, no
+    brand and no message. Exits as `run_failed_jobs`."""
     from app.core.request_context import new_request_id
     from app.core.request_context import request_context as request_scope
     from app.db.session import dispose_engine, platform_scope
-    from app.repositories.error_catalog import catalog_rows, map_rows
+    from app.repositories.error_catalog import unknown_codes
 
     try:
         with request_scope(new_request_id()):
             async with platform_scope() as session:
-                seen = await catalog_rows(session, unmapped=True, limit=REPORT_ROWS_MAX)
-                known = {
-                    (row.marketplace, row.raw_value)
-                    for row in await map_rows(session, None)
-                    if row.match_on == "code" and row.enabled
-                }
+                rows = await unknown_codes(session, limit=REPORT_ROWS_MAX + 1)
     except Exception as exc:  # class and SQLSTATE only, never the message
         sys.stderr.write(f"ops unknown-codes: failed ({_describe(exc)})\n")
         return EXIT_FAILED
     finally:
         await dispose_engine()
-    rows = [
-        row
-        for row in seen
-        if (row.marketplace, row.marketplace_code) not in known
-        and not (row.marketplace_code or "").startswith(("catalog:", "restriction:"))
-    ]
-    for row in reversed(rows):
+    shown = rows[:REPORT_ROWS_MAX]
+    for row in reversed(shown):
         sys.stdout.write(
-            f"{row.marketplace}\t{row.marketplace_code or '-'}\t{row.error_class}\t"
+            f"{row.marketplace}\t{row.marketplace_code}\t{row.error_class}\t"
             f"{row.issues} issue(s)\t{row.tenants} brand(s)\t"
             f"{row.first_seen.isoformat()}\t{row.last_seen.isoformat()}\n"
         )
-    sys.stderr.write(f"ops unknown-codes: {len(rows)} code(s)\n")
+    found = f"{len(shown)} code(s)"
+    if len(rows) > len(shown):
+        found = f"more than {found}, only the most seen shown"
+    sys.stderr.write(f"ops unknown-codes: {found}\n")
     return EXIT_OK
 
 
