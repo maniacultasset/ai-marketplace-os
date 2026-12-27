@@ -22,7 +22,6 @@ from app.services import category_pack_index
 from app.services.listing_health import keyword_store
 from app.services.listing_health.keyword_part import stored_part, trusted_keywords
 from app.workers import health_seam
-from mkos_pipeline.health_keywords import keyword_part
 from psycopg.types.json import Jsonb
 from structlog.testing import capture_logs
 
@@ -87,6 +86,7 @@ def _text(world: GenWorld, version_id: Any) -> Any:
     )
 
 
+@pytest.mark.stub_only  # its expected set is the stub's keyword part
 @pytest.mark.parametrize("keywords", ["off", "on"])
 @pytest.mark.parametrize("pack", ["pack", "no_pack"])
 async def test_the_first_scan_of_a_new_draft_reuses_its_score(
@@ -98,6 +98,8 @@ async def test_the_first_scan_of_a_new_draft_reuses_its_score(
     keywords: str,
     pack: str,
 ) -> None:
+    from mkos_pipeline.health_keywords import keyword_part
+
     if pack == "no_pack":
         monkeypatch.setattr(category_pack_index, "pack_version", lambda category, as_of: None)
     _mode(monkeypatch, "score", KEYWORDS_ENABLED=keywords)
