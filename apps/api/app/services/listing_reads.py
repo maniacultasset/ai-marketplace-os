@@ -221,7 +221,8 @@ async def _approve_hint(
     """SI10 T16 (CP-D16): whether role eligibility and maker-checker let the caller approve the
     current version, why not, and (ADR-0031) whether that approval would be a self-approval.
     Null unless the listing is reviewable with a version; the approve route's other gates
-    (permission, stale pins, images) still answer on the click.
+    (permission, stale pins, images) still answer on the click. False, with no hint, for a
+    version approved once whose approval no longer stands: no version is approved twice.
 
     Blocked by `own_work` with nobody else able to approve: `owner_can_enable` for an owner (the
     brand's `owner_self_approval` is then off: with it on, an owner is never `own_work`), else
@@ -230,6 +231,8 @@ async def _approve_hint(
 
     if version is None or listing.status not in REVIEWABLE:
         return None, None, None
+    if version.approved_at is not None:
+        return False, None, False
     chain = await version_chain(uow, listing.id, version.id)
     member = await uow.members.approver_state(principal.user_id)
     role = None if member is None else member[0]

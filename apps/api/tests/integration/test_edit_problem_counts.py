@@ -388,6 +388,52 @@ async def test_a_skipped_question_is_asked_again(
     assert _statuses(gen_world, made) == ["applied", "open"]
 
 
+@pytest.mark.parametrize("filled", [False, True])
+async def test_a_skipped_question_never_offers_a_rewrite(
+    api: httpx.AsyncClient, gen_world: GenWorld, monkeypatch: pytest.MonkeyPatch, filled: bool
+) -> None:
+    """Nothing was saved, so a new text would cost and change nothing. The step the seller is told
+    is free: an edit that adds the detail clears it, any other edit brings the question back."""
+    require(gen_world, FILLABLE)
+    Pipeline(monkeypatch).overrides[FILLABLE] = None
+    made = await generated(gen_world)
+    await _answer(api, gen_world, made, {"skip": True})
+    assert state(gen_world, made) == ("blocked", "human_task_open")
+    step = await _next_step(api, gen_world, made)
+    assert step["kind"] == "edit_content"
+    assert "skipped" in step["text"] and "saved" not in step["text"]
+    assert "enerate" not in step["text"]
+
+    if filled:
+        old = _stored(gen_world, _current(gen_world, made))["attributes"]
+        await _edited(api, gen_world, made, attributes={**old, FILLABLE: ANSWERS[FILLABLE]})
+        assert state(gen_world, made)[0] == "validated"
+        assert _open_questions(gen_world, made) == []
+        return
+    await _edited(api, gen_world, made)
+    assert _open_questions(gen_world, made) == [f"facts.attributes.{FILLABLE}"]
+    assert (await _next_step(api, gen_world, made))["kind"] == "answer"
+
+
+async def test_an_answer_given_beside_a_skipped_question_still_offers_the_rewrite(
+    api: httpx.AsyncClient, gen_world: GenWorld, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    pipeline = Pipeline(monkeypatch)
+    for key in (FIBER, FILLABLE):
+        require(gen_world, key)
+        pipeline.overrides[key] = None
+    made = await generated(gen_world)
+    for task in tasks(gen_world, product_of(gen_world, made)):
+        skip = task["target_path"].endswith(FILLABLE)
+        response = await api.post(
+            f"/api/v1/tasks/{task['id']}/answer",
+            headers=gen_world.headers(OPERATOR),
+            json={"skip": True} if skip else {"value": ANSWERS[FIBER]},
+        )
+        assert response.status_code == 200, response.text
+    assert (await _next_step(api, gen_world, made))["kind"] == "regenerate"
+
+
 async def test_an_answer_a_rewrite_did_not_help_is_asked_again_once(
     api: httpx.AsyncClient, gen_world: GenWorld, monkeypatch: pytest.MonkeyPatch
 ) -> None:

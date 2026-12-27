@@ -67,7 +67,7 @@ from app.core.resolved_facts import ProductFacts, recheck_digest
 from app.core.run_tags import NO_TAGS, RunTags
 from app.repositories.listings import JobActor, NewVersion, SourceVersion
 from app.repositories.uow import TenantUnitOfWork
-from app.services.adapter_check import adapter_check
+from app.services.adapter_check import adapter_check, without_repeats
 from app.services.auto_fix.fixers import FixRecord
 from app.services.generation_result import Move, escalate
 from app.services.image_gate import image_issue_report
@@ -419,7 +419,7 @@ def make_persist(plan: PersistPlan) -> Any:
                 uow,
                 listing,
                 "schema",
-                market,
+                without_repeats(market, rules_issues),
                 run_id=None,
                 cause="regenerate" if regeneration else "generate",
                 version_id=version.id,

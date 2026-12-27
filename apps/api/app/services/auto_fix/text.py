@@ -55,6 +55,33 @@ def _cap(text: str) -> str:
     return text[:ACTION_MAX]
 
 
+def _terms_done(duplicates: int, trimmed: bool) -> str:
+    parts: list[str] = []
+    if duplicates:
+        parts.append(f"removed {duplicates} repeated {_unit('terms', duplicates)}")
+    if trimmed:
+        parts.append("dropped whole terms from the end")
+    return " and ".join(parts) or "cleaned up spacing"
+
+
+def sent_keywords_action(
+    fields: Sequence[str],
+    *,
+    before_size: int,
+    after_size: int,
+    limit: int,
+    duplicates: int,
+    trimmed: bool,
+) -> str:
+    """The trail of a fix of the one keyword value both lists are sent as: `fields` are the lists
+    it changed, the sizes are of both together."""
+    where = " and the ".join(field_label(f) for f in fields)
+    return _cap(
+        f"In the {where}, {_terms_done(duplicates, trimmed)}, from {before_size} to {after_size} "
+        f"{_unit('bytes', after_size)} for both lists together, to fit the {limit}-byte limit."
+    )
+
+
 def action_taken(
     fix_action: FixAction,
     field: str,
@@ -78,13 +105,7 @@ def action_taken(
     sizes = f"from {before_size} to {after_size} {_unit(unit, after_size)}"
     bound = "" if limit is None else f" to fit the {limit}-{_unit(unit, 1)} limit"
     if field.startswith("keywords."):
-        parts: list[str] = []
-        if duplicates:
-            parts.append(f"removed {duplicates} repeated {_unit('terms', duplicates)}")
-        if trimmed:
-            parts.append("dropped whole terms from the end")
-        done = " and ".join(parts) or "cleaned up spacing"
-        return _cap(f"In the {label}, {done}, {sizes}{bound}.")
+        return _cap(f"In the {label}, {_terms_done(duplicates, trimmed)}, {sizes}{bound}.")
     if not trimmed:
         return _cap(f"Cleaned up spacing in the {label}, {sizes}{bound}.")
     return _cap(f"Shortened the {label} at a word boundary {sizes}{bound}.")
@@ -372,6 +393,12 @@ _STAFF_STEPS: Final[Mapping[str, tuple[str, str]]] = {
         "The marketplace refused this listing without naming a field the seller can answer, so "
         "a person checks how Kuinn maps it.",
     ),
+    "catalog_record": (
+        "Read Amazon's message on this listing and follow it, or open a case with Amazon seller "
+        "support. Then close this task and send the listing again.",
+        "Amazon says this item conflicts with a record in its own catalogue, which Kuinn cannot "
+        "change; Kuinn does not send the listing again until a person closes this task.",
+    ),
     "ops": (
         "Review a marketplace error Kuinn routes to staff.",
         "The marketplace refused this listing with an error only staff can act on.",
@@ -403,6 +430,63 @@ def seller_central_step(
         if len(question) + len(step) <= QUESTION_MAX:
             question += step
     return _fit(question), _fit(reason)
+
+
+PERMISSION_TARGET: Final = "account.category_approvals"
+_BARCODE_REASON: Final = (
+    "Amazon did not accept the product's barcode (code {code}); Kuinn does not send the listing "
+    "again until a person closes this task or the barcode changes."
+)
+# A refusal in the marketplace's lane that no category approval clears: code -> (the task target's
+# middle part, the question, the reason). The meanings are those of Amazon's public
+# troubleshooting page (the rows of `error_map.amazon.json` cite it).
+_CODE_STEPS: Final[Mapping[str, tuple[str, str, str]]] = {
+    "4005007": (
+        "barcode_proof",
+        "Check the product's barcode. If it is wrong, correct it on the product. If it is right, "
+        "send Amazon proof that the brand may use it, such as a GS1 certificate or a license "
+        "agreement. Then close this task and send the listing again.",
+        _BARCODE_REASON.format(code="4005007"),
+    ),
+    "4005008": (
+        "barcode_proof",
+        "Check the product's barcode. If it is wrong, correct it on the product. If it is right, "
+        "send Amazon your GS1 certificate. Then close this task and send the listing again.",
+        _BARCODE_REASON.format(code="4005008"),
+    ),
+    "8571": (
+        "new_product_limit",
+        "Wait until Sunday, 5:30 am India time, when Amazon starts a new week. Then close this "
+        "task and send the listing again.",
+        "This Amazon account reached its weekly limit for new products (code 8571); Kuinn does "
+        "not send the listing again by itself.",
+    ),
+    "18299": (
+        "item_approval",
+        "Ask for approval to sell this item in Seller Central. When Amazon approves it, close "
+        "this task and send the listing again.",
+        "Amazon must approve this item for your account first (code 18299); Kuinn does not send "
+        "the listing again until a person closes this task.",
+    ),
+}
+
+
+def has_own_step(code: str | None) -> bool:
+    """A marketplace-lane code with its own step instead of the category approval."""
+    return code in _CODE_STEPS
+
+
+def marketplace_step(
+    code: str | None, category: str | None, link: str | None = None
+) -> tuple[str, str, str]:
+    """The target, the question and the reason of a marketplace-lane task: the code's own step,
+    each code on its own task, else the approval of the listing's category."""
+    own = _CODE_STEPS.get(code or "")
+    if own is not None:
+        kind, question, reason = own
+        return f"account.{kind}.{code}", question, reason
+    question, reason = seller_central_step(code, category, link)
+    return f"{PERMISSION_TARGET}.{category}"[:120], question, reason
 
 
 REWRITE_MAX: Final = 500

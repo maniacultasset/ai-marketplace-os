@@ -92,7 +92,7 @@ from app.repositories.listings import JobActor
 from app.repositories.repairs import NewRepair
 from app.repositories.uow import TenantUnitOfWork
 from app.services.adapter_input import build_adapter_listing
-from app.services.auto_fix.text import seller_central_step, staff_step
+from app.services.auto_fix.text import marketplace_step, staff_step
 from app.services.issues import adapter_source
 from app.services.remote_preview import request_preview
 from app.services.resolution.plan import (
@@ -643,7 +643,6 @@ async def _audit(
 
 
 STAFF_TARGETS: Final[Mapping[str, str]] = {"review": "account.error_review"}
-PERMISSION_TARGET: Final = "account.category_approvals"
 
 
 def staff_target(action: str) -> str:
@@ -706,7 +705,8 @@ async def _human_steps(
     account_steps: dict[tuple[str, str], list[Step]] = {}
     for step in steps:
         if step.lane == "marketplace":
-            target = f"{PERMISSION_TARGET}.{listing.category}"[:120]
+            code = by_issue[step.issue_id].marketplace_code
+            target = marketplace_step(code, listing.category)[0]
             account_steps.setdefault(("permission_decision", target), []).append(step)
         elif step.lane == "staff":
             target = staff_target(step.action)
@@ -727,7 +727,7 @@ async def _human_steps(
             # SI13: a brand restriction found by the pre-check carries Amazon's Seller Central
             # link on its own line; only an allowed https host passes (CP-D13)
             link = link_in(row.raw_message) or link_in(row.message)
-            question, reason = seller_central_step(row.marketplace_code, listing.category, link)
+            _, question, reason = marketplace_step(row.marketplace_code, listing.category, link)
         else:
             question, reason = staff_step(group[0].action)
         task_id = await uow.human_tasks.open_account_task(

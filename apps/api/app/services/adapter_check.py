@@ -24,6 +24,8 @@ under `<marketplace>_adapter`, whose rows belong to real marketplace answers.
   no version. A product that no longer resolves fails closed. A database error is raised, never
   turned into a report (the transaction is gone); any other failure of the reads or the check
   fails closed as above.
+- `without_repeats(adapter, rules)`: the items to show beside the Rules Engine's report. Both read
+  the one keyword value that is sent, so a value over both limits is the Rules Engine's item only.
 - `keyword_space(uow, listing_id)` (v2-6): how many bytes of the backend keyword value the current
   version uses and the most the marketplace takes, `(used, limit)`, from the same input this check
   builds and the same definition and count it refuses on (`registry.keyword_space`). None when the
@@ -34,7 +36,7 @@ under `<marketplace>_adapter`, whose rows belong to real marketplace answers.
 from __future__ import annotations
 
 import uuid
-from typing import Any, Final
+from typing import Any, Final, overload
 
 from mkos_schemas.codes import ErrorCode
 from mkos_schemas.enums import ErrorSource, Severity
@@ -56,6 +58,7 @@ from app.services.adapter_input import (
     colour_image_ids,
 )
 from app.services.product_type_schema import current_schemas
+from app.services.rules_engine.text import KEYWORD_FIELDS
 
 log = get_logger(__name__)
 
@@ -161,6 +164,24 @@ def check_source(
         errors=items,
         listing_id=source.listing_id,
     )
+
+
+def _full_keywords(item: ErrorItem) -> bool:
+    return item.error_code is ErrorCode.BYTE_BUDGET_EXCEEDED and item.field in KEYWORD_FIELDS
+
+
+@overload
+def without_repeats(adapter: ErrorReport, rules: ErrorReport | None) -> ErrorReport: ...
+@overload
+def without_repeats(adapter: None, rules: ErrorReport | None) -> None: ...
+def without_repeats(adapter: ErrorReport | None, rules: ErrorReport | None) -> ErrorReport | None:
+    """`adapter` less a full keyword value that `rules` already blocks on. For the issues a
+    person sees and for the check that they are up to date, never for the status move, which
+    reads both reports whole."""
+    if adapter is None or rules is None or not any(map(_full_keywords, rules.blocking)):
+        return adapter
+    items = [item for item in adapter.errors if not _full_keywords(item)]
+    return adapter.model_copy(update={"errors": items})
 
 
 async def _definitions(
