@@ -383,6 +383,13 @@ _STAFF_STEPS: Final[Mapping[str, tuple[str, str]]] = {
         "The marketplace refused a product fact the seller's inbox cannot answer; a person "
         "checks the mapping.",
     ),
+    "refused_price": (
+        "Correct the selling price or the MRP on the product. When a new version is ready, approve "
+        "it and send it. If the price is right, check the price limits in your seller account on "
+        "the marketplace, then close this task and send the listing again.",
+        "The marketplace refused a price of this listing, or needs a price it did not get; Kuinn "
+        "does not change a price by itself.",
+    ),
     "content_review": (
         "Review a listing text or keyword the marketplace refused.",
         "The marketplace refused this listing's text or keywords; Kuinn does not change content "
