@@ -829,8 +829,8 @@ Staged marketplaces (Myntra, Meesho, Nykaa):
 - **The 0046 downgrade guard.** `apps/api/alembic/versions/0046_v2_week1_v11.py` refuses its
   downgrade (GRD01) once a widened table (agent_runs, listing_snapshots, the evaluation tables)
   holds a staged marketplace value.
-- **ErrorSource `system`** stands in for a staged marketplace until the contract gets its own
-  members (MKT-10, before the 3.0.0 tag).
+- **ErrorSource `system`** stands in for a staged marketplace. The contract gets a member of its own
+  with the first real adapter, as a new MAJOR (MKT-10, decided with 3.0.0).
 - **family_has_parent is True for a staged marketplace** (the "not Flipkart" default). Harmless
   while no staged listing exists; decide it per marketplace when an adapter lands.
 

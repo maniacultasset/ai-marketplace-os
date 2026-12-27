@@ -81,10 +81,12 @@ def test_schema_tag_rows_match_the_local_tags(tag: str) -> None:
     assert got.stdout.strip() == sha
 
 
-def test_untagged_contract_versions_wait_for_ashish() -> None:
+def test_the_old_contract_versions_stay_untagged_and_3_0_0_is_final() -> None:
     rows = _rows(DOC.read_text(encoding="utf-8"))
     for tag in ("schemas-v2.0.0", "schemas-v2.1.0"):
         assert "candidate" in rows[tag][1] and "Not tagged" in rows[tag][2], tag
         assert rows[tag][3] == "Ashish", tag
-    assert rows["schemas-v3.0.0"][1] == "none yet"
-    assert "freeze" in rows["schemas-v3.0.0"][2]
+    # Final since the owner's approval: the list and the CHANGELOG heading say the same.
+    assert "Final" in rows["schemas-v3.0.0"][2] and rows["schemas-v3.0.0"][3] == "Yash"
+    changelog = (REPO / "packages/schemas/CHANGELOG.md").read_text(encoding="utf-8")
+    assert re.search(r"^## 3\.0\.0 \(\d{4}-\d{2}-\d{2}\)$", changelog, re.M)
