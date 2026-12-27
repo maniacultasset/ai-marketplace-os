@@ -84,7 +84,7 @@ async def test_the_products_price_is_placed_while_the_item_has_no_asin(
 ) -> None:
     tenant = gen_world.tenant("acme")
     account = amazon_account(gen_world)
-    product = f.product(gen_world.conn, tenant, selling_price=Decimal("699.00"))
+    product = f.product(gen_world.conn, tenant, sku="SKU-OWN", selling_price=Decimal("699.00"))
     listing_id = amazon_listing(gen_world, product_id=product, marketplace_account_id=account)
     f.listing_item(gen_world.conn, tenant, listing_id, product)
     f.comparable(
@@ -92,6 +92,7 @@ async def test_the_products_price_is_placed_while_the_item_has_no_asin(
         tenant,
         listing_id,
         account,
+        anchor_sku="SKU-OWN",
         anchor_asin=None,
         own=None,
         items=Jsonb(

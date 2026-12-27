@@ -31,10 +31,11 @@ key and body answer the stored 202; the same key with another body is 409
 with `cannot_measure: [marketplace_unsupported]`. The price position is never stored: it is
 recomputed here from the stored `own` and `items`, as the refresh did (none when the pricing role
 is missing). A set with no stored `own` (an item with no ASIN yet) is placed by the product's
-selling price as it is now: the anchor item's own product, else the listing's. `price` then leaves
-the answer's reasons; `own` stays null and the stored row is not changed. `last_refresh` is the
-listing's newest refresh job (its status, and why it stopped when it read nothing), so a cancelled,
-failed or stopped refresh never reads as a new set.
+selling price as it is now: the product of the item the set was made for, else the listing's.
+`price` then leaves the answer's reasons; `own` stays null and the stored row is not changed. An
+item that has an ASIN but was not returned has no place: its price there can differ. `last_refresh`
+is the listing's newest refresh job (its status, and why it stopped when it read nothing), so a
+cancelled, failed or stopped refresh never reads as a new set.
 
 The values are the Q13 defaults, decided 18 Dec 2026 under the owner's delegation and held as
 named constants. The switches (`LISTING_HEALTH_ENABLED` and
@@ -62,7 +63,7 @@ from app.repositories.identity import AuditRepository
 from app.repositories.jobs import EnqueueSpec
 from app.repositories.uow import TenantUnitOfWork, repositories_on, tenant_uow
 from app.services.idempotency import idempotent
-from app.services.market_data.comparables import anchor_item, price_position
+from app.services.market_data.comparables import price_position
 
 __all__ = [
     "COMPETITOR_REFRESH_COOLDOWN_S",
@@ -237,10 +238,11 @@ def _amount(value: object) -> MarketAmount | None:
         return None
 
 
-async def _product_price(uow: TenantUnitOfWork, listing: Any) -> MarketAmount | None:
-    """The selling price of the anchor item's own product, else of the listing's product, in the
-    marketplace's snapshot currency; None with no item or no price."""
-    anchor = anchor_item(await uow.listing_items.for_listing(listing.id))
+async def _product_price(uow: TenantUnitOfWork, listing: Any, sku: str) -> MarketAmount | None:
+    """The selling price of the product of the item the set was made for (`sku`), else of the
+    listing's product, in the marketplace's snapshot currency; None with no such item or price."""
+    entries = await uow.listing_items.for_listing(listing.id)
+    anchor = next((entry for entry in entries if entry.seller_sku == sku), None)
     if anchor is None:
         return None
     for product_id in dict.fromkeys((anchor.product_id, listing.product_id)):
@@ -318,8 +320,11 @@ async def competitors_view(uow: TenantUnitOfWork, listing_id: uuid.UUID) -> dict
         JobKind.BULK_IMPORT, COMPETITOR_REFRESH_ENTITY, listing.id
     )
     product_price = (
-        await _product_price(uow, listing)
-        if found is not None and found.own is None and found.pricing != "role_missing"
+        await _product_price(uow, listing, found.anchor_sku)
+        if found is not None
+        and found.own is None
+        and found.anchor_asin is None  # on Amazon its price can differ from the product's
+        and found.pricing != "role_missing"
         else None
     )
     return {

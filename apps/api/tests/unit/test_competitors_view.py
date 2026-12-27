@@ -51,6 +51,7 @@ def _row(
         id=uuid.uuid4(),
         fetched_at=AT,
         anchor_asin=anchor_asin,
+        anchor_sku="SKU-1",
         query=["cotton kurta"],
         own=None if own == "none" else _item("B0OWNKURTA", own),
         items=[_item(f"B0KURTA{i:03d}", p) for i, p in enumerate(prices)],
@@ -70,8 +71,13 @@ class _Sets:
         return self.row
 
 
-def _entry(role: str = "standalone", sku: str = "SKU-1", product: uuid.UUID = PRODUCT) -> Any:
-    return SimpleNamespace(item_role=role, seller_sku=sku, external_id=None, product_id=product)
+def _entry(
+    role: str = "standalone",
+    sku: str = "SKU-1",
+    product: uuid.UUID = PRODUCT,
+    asin: str | None = None,
+) -> Any:
+    return SimpleNamespace(item_role=role, seller_sku=sku, external_id=asin, product_id=product)
 
 
 class _Entries:
@@ -280,12 +286,28 @@ async def test_no_place_without_an_own_item_keeps_the_reasons(row: Any, price: s
     assert out["cannot_measure"] == row.cannot_measure
 
 
-async def test_an_item_amazon_did_not_return_is_placed_too() -> None:
-    """The item has an ASIN, but the refresh stored no own item for it."""
+async def test_an_item_on_amazon_that_was_not_returned_has_no_place() -> None:
+    """Its price on Amazon can differ from the product's selling price, so nothing is claimed."""
     row = _row(own="none", prices=FIVE, reasons=("price",))
-    out = (await _view(_uow(row, prices={PRODUCT: "699.00"})))["comparables"]
+    uow = _uow(row, prices={PRODUCT: "699.00"})
+    out = (await _view(uow))["comparables"]
     assert out["anchor_asin"] == "B0OWNKURTA" and out["own"] is None
-    assert out["price_position"]["own"] == "within" and out["cannot_measure"] == []
+    assert out["price_position"] is None and out["cannot_measure"] == ["price"]
+    assert uow.listing_items.asked == 0 and uow.products.asked == 0
+
+
+async def test_a_stored_set_keeps_the_size_it_was_made_for() -> None:
+    """Another size got its ASIN after the refresh: the place stays that of the set's own size."""
+    entries = (
+        _entry("parent", "SKU-0"),
+        _entry("child", "SKU-1", SIZE),
+        _entry("child", "SKU-2", PRODUCT, asin="B0SECONDSZ"),
+    )
+    prices: dict[uuid.UUID, str | None] = {SIZE: "450.00", PRODUCT: "950.00"}
+    out = await _view(_uow(_draft(), entries=entries, prices=prices))
+    assert out["comparables"]["price_position"]["own"] == "below"
+    gone = await _view(_uow(_draft(), entries=entries[2:], prices=prices))
+    assert gone["comparables"]["price_position"] is None
 
 
 async def test_no_item_has_no_place() -> None:
