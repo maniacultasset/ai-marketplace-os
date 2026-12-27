@@ -93,6 +93,15 @@ def test_a_value_only_the_ai_read_is_left_out_until_it_is_confirmed() -> None:
     assert fact_terms(_facts(provenance=guessed, fabric_type="Cotton")) == ("cotton t-shirts",)
 
 
+@pytest.mark.parametrize(
+    "value", ["95% " * 60 + "Cotton", "Cotton" + " " * 300], ids=["shares", "spaces"]
+)
+def test_a_very_long_value_is_left_out(value: str) -> None:
+    """Such a value is no search word, whatever little is left of it once it is cleaned."""
+    assert fact_terms(_facts(fabric_type=value)) == ("men t-shirts",)
+    assert fact_terms(_facts(product_type=value)) == ("men t-shirts",)
+
+
 def test_every_term_is_one_the_search_takes() -> None:
     long = _facts(product_type="p" * 64, gender="unisex", fit="relaxed", fabric_type="f" * 30)
     for term in fact_terms(long):

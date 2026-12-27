@@ -7,11 +7,12 @@ keywords comma-joined):
 1. gender, fit, fabric and what it is: `men oversized cotton t-shirts`;
 2. gender, colour and what it is: `men black t-shirts`.
 
-A missing fact is left out. A term that would only say what the product is (`t-shirts`) is
-dropped: it is the category's bare name and says nothing of this product. What it is: the seller's
-own words (`identity.product_type`), else the category's label, else nothing for the general
-category (its label names no product), and then there are no terms. A value only the AI read from
-the photos is left out until the seller confirms it. Weight (GSM) is never a search word.
+A missing fact is left out, and so is a very long value. A term that would only say what the
+product is (`t-shirts`) is dropped: it is the category's bare name and says nothing of this
+product. What it is: the seller's own words (`identity.product_type`), else the category's label,
+else nothing for the general category (its label names no product), and then there are no terms. A
+value only the AI read from the photos is left out until the seller confirms it. Weight (GSM) is
+never a search word.
 
 Pure: no database, marketplace or AI.
 """
@@ -32,6 +33,8 @@ __all__ = ["fact_terms"]
 WORDS_MAX: Final = 30
 KIND_MAX: Final = 64
 TERM_MAX: Final = 100
+# a very long fact value is left out before it is read: it is never one or two plain words
+VALUE_MAX: Final = 200
 # what a seller types for "nothing"
 NOTHING: Final = frozenset({"n/a", "na", "none", "nil", "null", "not applicable"})
 _LATIN: Final = re.compile(r"[a-z0-9]")
@@ -42,7 +45,7 @@ _NOT_A_WORD: Final = re.compile(r"[^\w\s'&/-]|_")
 def _words(value: object, limit: int = WORDS_MAX) -> str | None:
     """`value` as plain lower-case words, or None: not text, blank, a placeholder, in
     another script (Amazon's search takes English words here) or too long to be one."""
-    if not isinstance(value, str):
+    if not isinstance(value, str) or len(value) > VALUE_MAX:
         return None
     text = " ".join(_NOT_A_WORD.sub(" ", _SHARE.sub(" ", value)).lower().split())
     if text in NOTHING or _LATIN.search(text) is None:
