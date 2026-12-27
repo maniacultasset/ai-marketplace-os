@@ -240,6 +240,39 @@ async def list_dead_letters(
     return [DeadLetter(*row) for row in (await session.execute(stmt)).all()]
 
 
+@dataclass(frozen=True, slots=True)
+class EndedJob:
+    finished_at: Any
+    tenant_slug: str
+    kind: str
+    status: str
+    listing_id: uuid.UUID | None
+    error_code: str | None
+    job_id: uuid.UUID
+
+
+async def list_failed_jobs(session: Any, since: Any, *, limit: int) -> list[EndedJob]:
+    """The newest jobs that ended `failed` or `dead_letter` since `since`, ids and codes only
+    (never payloads or reports). A send the marketplace refused ends `failed`, so the dead letters
+    alone miss it. Cross-tenant: run it only in `platform_scope()` (the staff CLI)."""
+    stmt = (
+        select(
+            JobRun.finished_at,
+            Tenant.slug,
+            JobRun.kind,
+            JobRun.status,
+            JobRun.listing_id,
+            JobRun.error_code,
+            JobRun.id,
+        )
+        .join(Tenant, Tenant.id == JobRun.tenant_id)
+        .where(JobRun.status.in_(("failed", "dead_letter")), JobRun.finished_at >= since)
+        .order_by(JobRun.finished_at.desc(), JobRun.id)
+        .limit(limit)
+    )
+    return [EndedJob(*row) for row in (await session.execute(stmt)).all()]
+
+
 async def expired_running(session: Any, *, limit: int = 500) -> list[tuple[uuid.UUID, uuid.UUID]]:
     """`(id, tenant_id)` of every `running` row whose lease has expired, oldest lease first.
     Cross-tenant: run it only in `platform_scope()` (the reaper, DATABASE.md:1028)."""

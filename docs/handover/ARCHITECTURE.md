@@ -487,7 +487,9 @@ How to read it:
 - Only a `queued` job can be cancelled. A `running` job answers 409 `INVALID_STATUS_TRANSITION`.
 - Retry backoff is 1 s doubling to a 60 s cap, with jitter (50 to 100 percent of the step).
 - `dead_letter` means "gave up after retries". Staff can requeue it with
-  `python -m app.cli jobs requeue`; there is no API route for it. Each dead letter raises an alert.
+  `python -m app.cli jobs requeue`, but never a send: the command refuses it, and the seller presses
+  **Send again** (`docs/runbooks/INCIDENTS.md`). There is no API route for it. Each dead letter
+  raises an alert.
 
 Failures **around** the job body (a database blip while claiming or finishing) are retried by
 the queue itself, up to 20 times with backoff. Past that, the reaper ends the row as
