@@ -28,7 +28,7 @@ swallowed, so a snapshot never fails or changes the sync; a broken tenant guard
 A watched listing (V2 week 2, T40; `status_sync.watched`: live once, now edited, refused or
 blocked) is read the same way when snapshots are on, but only to look: `apply_watch` writes the
 next daily slot and the time of the read, and the snapshots are recorded with origin `monitor`.
-No sync decision, no fix verify, no issue row. Its result carries `watch: true` on every path, so
+No sync decision, no fix verify, no new issue row. Its result carries `watch: true` on every path, so
 the job's end starts no resolution step (`job_hooks`), and the monitoring pass opens and closes
 alerts from the row but starts no paid scan for it.
 """
@@ -138,7 +138,7 @@ async def run_listing_status_sync(ctx: JobContext) -> Outcome:
 
     async def persist(uow: TenantUnitOfWork) -> None:
         if mark is not None:
-            save = await apply_watch(uow, payload.listing_id, mark)
+            save = await apply_watch(uow, payload.listing_id, mark, reads)
         else:
             save = await apply_sync(uow, ctx.job_run_id, payload.listing_id, reads) is not None
         if with_snapshot and save:

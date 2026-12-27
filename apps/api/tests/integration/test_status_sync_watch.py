@@ -134,13 +134,23 @@ async def test_a_refused_listing_that_is_good_again_closes_its_alert(
         severity="warning",
         dedupe_key=f"monitor|listing|LISTING_NOT_BUYABLE|sku:{sku}",
     )
+    old = f.listing_issue(
+        pub.conn,
+        row["tenant_id"],
+        made.listing_id,
+        source="amazon_adapter",
+        field_path="listing",
+        error_code="MARKETPLACE_UNKNOWN_ERROR",
+        error_class="compliance_error",
+    )
     age_snapshots(pub, made.listing_id, timedelta(days=2))
     pub.fake.read_states[sku] = "live"
     await _sync(pub, made.listing_id)
     assert origins(pub, made.listing_id)[-1] == "monitor"
     await run_pass(pub, made.listing_id)
-    closed = pub.rows("SELECT status, resolution FROM listing_issues WHERE id = %s", [alert])
-    assert closed == [("resolved", "marketplace_cleared")]
+    for issue in (alert, old):
+        closed = pub.rows("SELECT status, resolution FROM listing_issues WHERE id = %s", [issue])
+        assert closed == [("resolved", "marketplace_cleared")]
     # Kuinn's own status is not the read's to move
     assert pub.listing(made.listing_id)["status"] == row["status"]
 

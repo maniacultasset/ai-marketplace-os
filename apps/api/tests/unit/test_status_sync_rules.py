@@ -2,11 +2,13 @@
 
 from __future__ import annotations
 
+import uuid
 from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 from typing import Any
 
 import pytest
+from app.services.issues import dedupe_key
 from app.services.status_sync import (
     DAILY,
     MAX_POLLS,
@@ -16,7 +18,7 @@ from app.services.status_sync import (
     sync_decision,
     watched,
 )
-from app.services.status_sync_outcome import _shows_no_error
+from app.services.status_sync_outcome import WatchMark, _shows_no_error, apply_watch
 from hypothesis import given
 from hypothesis import strategies as st
 from mkos_schemas.codes import ErrorCode
@@ -440,3 +442,83 @@ def _state(status: str, reason: str | None = None, **kw: Any) -> Any:
 )
 def test_watched(listing: Any, expected: bool) -> None:
     assert watched(listing) is expected
+
+
+# ---- V2 week 2, T40: a watched read closes what Amazon no longer says, and opens nothing ----
+
+V1, V2 = uuid.uuid4(), uuid.uuid4()
+
+
+def _amazon(severity: Severity) -> ErrorItem:
+    return ErrorItem(
+        field="attributes.color",
+        error_code=ErrorCode.VALUE_NOT_ALLOWED,
+        severity=severity,
+        message="m",
+        source=ErrorSource.AMAZON_ADAPTER,
+        retryable=False,
+    )
+
+
+class _CloseOnly:
+    """`close_missing` is the one issue call it has, so opening or repeating a row would raise."""
+
+    def __init__(self) -> None:
+        self.closed: list[tuple[Any, ...]] = []
+
+    async def close_missing(self, *args: Any, **kw: Any) -> int:
+        self.closed.append((args, kw))
+        return 1
+
+
+@pytest.mark.parametrize(
+    ("reads", "current", "closes"),
+    [
+        ([ItemRead("A", "live", fields=("attributes.color",))], V1, True),
+        # a warning stays open: Amazon still says it
+        ([ItemRead("A", "live", errors=(_amazon(Severity.WARNING),))], V1, True),
+        # the seller is editing: Amazon shows the older copy, not this draft
+        ([ItemRead("A", "live")], V2, False),
+        ([ItemRead("A", "live", errors=(_amazon(Severity.ERROR),))], V1, False),
+        ([ItemRead("A", "live"), ItemRead("B", None)], V1, False),  # one size not found
+        ([ItemRead("A", "live"), ItemRead("B", "inactive")], V1, False),
+        ([ItemRead("P", "processing", parent=True), ItemRead("A", "live")], V1, True),
+        ([], V1, False),
+    ],
+)
+async def test_a_watched_read_only_closes_amazon_rows_when_all_is_good(
+    reads: list[ItemRead], current: uuid.UUID, closes: bool
+) -> None:
+    listing = _state(
+        "failed",
+        "marketplace_rejected",
+        id=uuid.uuid4(),
+        marketplace="amazon",
+        current_version_id=current,
+        published_version_id=V1,
+        last_published_at=None,
+        next_sync_at=None,
+    )
+
+    class _Listings:
+        async def get_for_update(self, listing_id: Any) -> Any:
+            return listing
+
+        async def set_columns(self, listing_id: Any, **values: Any) -> bool:
+            return True
+
+    issues = _CloseOnly()
+    uow: Any = SimpleNamespace(listings=_Listings(), listing_issues=issues)
+    assert await apply_watch(uow, listing.id, WatchMark.of(listing), reads) is True
+    assert bool(issues.closed) is closes
+    for (listing_id, source, keep, resolution), kw in issues.closed:
+        assert (listing_id, source, resolution) == (
+            listing.id,
+            "amazon_adapter",
+            "marketplace_cleared",
+        )
+        assert kw["field_paths"] == sorted(
+            {"listing"} | {f for r in reads for f in (*r.fields, *(e.field for e in r.errors))}
+        )
+        warned = [e for r in reads for e in r.errors]
+        assert keep == [dedupe_key("amazon_adapter", e) for e in warned]

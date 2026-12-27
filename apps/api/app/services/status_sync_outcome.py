@@ -13,7 +13,8 @@ SI9: a not-buyable listing never exhausts).
 
 `apply_watch(uow, listing_id, seen)` is the one write of a watched read (V2 week 2, T40;
 `status_sync.watched`): the next daily slot and the time of the read. It never moves a status and
-never writes an item, a submission, an event or an issue row.
+never writes an item, a submission or an event, and it opens no issue row. The one row it closes is
+an old error of the marketplace, when the read proves it gone (`_close_old_errors`).
 """
 
 from __future__ import annotations
@@ -35,7 +36,7 @@ from app.core.logging import get_logger
 from app.db.models.ops import JobRun
 from app.repositories.listings import DbNow, JobActor, ListingRepository
 from app.repositories.uow import TenantUnitOfWork, repositories_on
-from app.services.issues import adapter_source, dedupe_key, sync_issues
+from app.services.issues import adapter_source, dedupe_key, resolution_for, sync_issues
 from app.services.listing_health.mirror import close_marketplace_row
 from app.services.resolution import reassign
 from app.services.resolution.reassign import CATEGORY_PATH
@@ -347,7 +348,34 @@ class WatchMark:
         return cls(listing.status, listing.current_version_id, listing.last_published_at)
 
 
-async def apply_watch(uow: TenantUnitOfWork, listing_id: uuid.UUID, seen: WatchMark | None) -> bool:
+async def _close_old_errors(uow: TenantUnitOfWork, listing: Any, reads: Sequence[ItemRead]) -> None:
+    """T40: a refused or blocked listing the marketplace sells again keeps no row that says it is
+    refused. Only when the listing still holds the version the marketplace has (an edited one is
+    not what was read), and every item to be sold is live with no ERROR. A WARNING the read still
+    names stays open. Nothing is opened or repeated here, and no status moves."""
+    if listing.current_version_id is None:
+        return
+    if listing.current_version_id != listing.published_version_id or not _shows_no_error(reads):
+        return
+    if any(r.state != "live" for r in reads if not r.parent):
+        return
+    source = adapter_source(listing.marketplace)
+    still, _item_ids, scope = _merged_reads(listing, reads, {})
+    await uow.listing_issues.close_missing(
+        listing.id,
+        source,
+        [dedupe_key(source, e) for e in still],
+        resolution_for("status_sync"),
+        field_paths=scope,
+    )
+
+
+async def apply_watch(
+    uow: TenantUnitOfWork,
+    listing_id: uuid.UUID,
+    seen: WatchMark | None,
+    reads: Sequence[ItemRead] = (),
+) -> bool:
     """The write of a watched read, under the listing lock (module docstring). True when the read
     still describes the listing, so its snapshots may be saved. A listing changed meanwhile (or a
     skipped read, `seen` None) only gets its next daily slot; one that is published, publishing,
@@ -358,6 +386,7 @@ async def apply_watch(uow: TenantUnitOfWork, listing_id: uuid.UUID, seen: WatchM
     slot = DbNow(spread(DAILY))
     if seen is not None and WatchMark.of(listing) == seen:
         await uow.listings.set_columns(listing_id, last_synced_at=DbNow(), next_sync_at=slot)
+        await _close_old_errors(uow, listing, reads)
         return True
     if listing.next_sync_at is None:
         await uow.listings.set_columns(listing_id, next_sync_at=slot)
