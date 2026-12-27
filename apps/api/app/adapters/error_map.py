@@ -190,7 +190,9 @@ class ListingRead(ListingResult):
     errors: Annotated[list[ErrorItem], Field(max_length=MAX_ERROR_ITEMS)] = Field(
         default_factory=list
     )
-    # SI9 B3: on the marketplace (an id exists) but not buyable yet; only the adapter decides it
+    # SI9 B3: on the marketplace but not buyable yet: an id exists and the offer or stock is
+    # missing (`inactive`), or a field has an ERROR issue (`partially_live`, with or without an
+    # id); only the adapter decides it
     not_buyable: bool = False
     # SI13: the product type the marketplace files the item under (Amazon
     # `summaries[0].productType`), only when it matches `^[A-Z0-9_]{1,64}$`; else None
