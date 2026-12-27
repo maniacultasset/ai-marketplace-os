@@ -112,8 +112,8 @@ reads `insufficient_data`. The next Staff scan on `51772704` gives it.
 ## Known issues
 
 - **Tags.** On 11 Dec the pipeline remote had no `v0.9.0` (`79fc22e7`) or `v0.10.0` (`66db10cb`) tag.
-  Both were added on 22 Dec. The contract tags `schemas-v2.1.0` and `schemas-v3.0.0` still do not
-  exist (`TAG-HANDOVER.md`).
+  Both were added on 22 Dec. The contract version 3.0.0 is final since 27 Dec; 2.0.0 and 2.1.0 were
+  never tagged (`TAG-HANDOVER.md`).
 - **Engine version string.** At `66db10cb`, `pyproject.toml` and `ENGINE_VERSION` both read
   0.10.0. But package 0.9.0 (`79fc22e7`) also wrote `health-0.10.0`, so stored reports from both
   pins carry the same string, and an engine-only rollback returns to that state. Tell the two
@@ -143,6 +143,12 @@ below also change Week 1 parts. Times are UTC.
 | 24 Dec 13:09 | 24 Dec 13:13 | `0a615456` (#292) | v0.14.1 | One speed fix in how a family title is cleaned |
 | 24 Dec 15:34 | 24 Dec 15:41 | `0e483df3` (#294, with #293) | v0.15.0 | A product with variants is judged on what the seller and its variants say |
 | 25 Dec 06:46 | 25 Dec 06:51 | `0888cdbc` (#296) | v0.16.0 | Fixes reach every field a wrong word stands in, and may not change a size, pack count, fabric weight or lining the seller gave |
+| 25 Dec 12:22 | 25 Dec 12:26 | `1c3b2277` (#299, with #298) | v0.16.0 | A fix asks the marketplace only when it may |
+| 25 Dec 16:57 | 25 Dec 17:01 | `b4503535` (#301) | v0.16.0 | Keywords on for every brand |
+| 26 Dec 08:21 | 26 Dec 08:26 | `19eaf5df` (#300) | v0.16.1 | A detail Kuinn wrote from the seller's facts is never called wrong; a fixed title adds no detail nobody gave |
+| 26 Dec 15:00 | 26 Dec 15:05 | `3811e3f8` (#302) | v0.16.1 | Code for clothing with no category of its own; switched off |
+| 26 Dec 17:10 | 26 Dec 17:14 | `a82ea382` (#303) | v0.16.1 | An edit of a blocked draft is saved, and an open problem counts once |
+| 26 Dec 18:34 | 26 Dec 18:38 | `fe9a1109` (#304) | v0.16.1 | Clothing with no category of its own: on for one pilot brand, draft only |
 
 Still true: drafts are scored, not rewritten (`CREATION_GATE_MODE` is not `fix`), and no Week 1 gate is
 recorded green (`TAG-HANDOVER.md`).

@@ -490,7 +490,7 @@ class ComplianceStatus(_HealthModel):
 
 
 # ---- v2-6 (2.14, DOC:399): keyword intelligence, an optional part of the report ----
-# Provisional until the AI and FE leads sign off (V2-W2-0047-DESIGN 9 Q8). One term is main's
+# Final with 3.0.0 (V2-W2-0047-DESIGN 9 Q8). One term is main's
 # `KeywordTerm` (its `source`, and the demand fields that stay empty until a provider is approved)
 # plus what the apply needs: `relevance`, `placements` and `covered`. The backend strips the part
 # from `health_scans.report` and keeps a trusted copy in `listing_keyword_sets`.

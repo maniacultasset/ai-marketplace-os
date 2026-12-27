@@ -4,8 +4,8 @@ Which tags V2 still needs, the commit each one would point at, and who makes it.
 24 Dec 2026: this repo's tags with `git ls-remote --tags origin` (only `schemas-v1.0.0` to
 `schemas-v1.2.0` exist) and the pipeline shas from `scripts/deploy/gcp/prod.env`. The first four
 pipeline tags were read on their remote on 22 Dec, v0.13.0 on 23 Dec and v0.14.0 on 24 Dec, and point at
-those shas. Prod runs backend `0888cdbc` (#296) and engine v0.16.0 (`13914de7`, no tag yet) since
-25 Dec 06:51 UTC. This list creates no tag: it only says what to tag.
+those shas. Since 26 Dec 18:38 UTC prod runs backend `fe9a1109` (#304) and engine v0.16.1 (`e00c871e`, no tag
+yet). This list creates no tag: it only says what to tag.
 
 Rules:
 
@@ -48,7 +48,7 @@ Check after a push: `git ls-remote --tags <pipeline remote>` lists every tag at 
 | `schemas-v1.2.0` | `a3b134cb8c3d073bebd9ccf766de174dd10c6906` (#61) | Tagged | done |
 | `schemas-v2.0.0` | candidate `d91b5c4777fe141846a9b9e53871168faca053f4` (#72) | Not tagged. The CHANGELOG still reads "2.0.0 (unreleased)" | Ashish |
 | `schemas-v2.1.0` | candidate `b50de7a0e916280715a409b7d2db6da787b15660` (#219) | Not tagged. The CHANGELOG still reads "2.1.0 (unreleased)" | Ashish |
-| `schemas-v3.0.0` | none yet | Open. Dated only at Ashish's freeze (W4-T03) | Ashish |
+| `schemas-v3.0.0` | the merge commit that closes the 3.0.0 heading | Final, approved by the owner 27 Dec. To be tagged after that merge; the push also publishes the types package | Yash |
 
 How the candidates were found: 2.1.0 opened in #73, so the 2.0.0 candidate is the last `main`
 commit before #73 (#72, whose newest heading is 2.0.0). 3.0.0 opened in #232, so the 2.1.0
@@ -57,20 +57,16 @@ picks.
 
 Things Ashish needs to know first:
 
-- **The CHANGELOG and the tags do not match.** The CHANGELOG says 3.0.0 "Opened after
-  `schemas-v2.1.0`", but no `schemas-v2.0.0` or `schemas-v2.1.0` tag exists. Either tag them at
-  the shas above, or reword the CHANGELOG. This list does not edit the CHANGELOG.
+- **2.0.0 and 2.1.0 were never tagged.** The CHANGELOG said that 3.0.0 was opened after the
+  `schemas-v2.1.0` tag. It was reworded on 27 Dec 2026, so neither tag is needed.
 - **A tag at either candidate publishes nothing.** The push starts `publish-schemas.yml` at the
   tagged commit, and `publish_schemas.sh` refuses a heading that still reads "(unreleased)". Both
   candidates have one. A later commit cannot close it for them, because `main` is at 3.0.0 and the
   tag, the package and the heading must agree. So a 2.0.0 or 2.1.0 tag only marks the baseline, with
   a failed publish run beside it. Rewording the CHANGELOG avoids that.
-- **3.0.0 is still open.** Week 4 added to it (the competitor routes and profit tier A in #270,
-  then #274, #276, #283 and #284). Before the 3.0.0 tag: MKT-10 (the staged marketplaces'
-  `ErrorSource` members) must be decided; a proposal is under the open CHANGELOG heading. The
-  profit shapes are provisional and the tag comes after the fee rules are approved (Q47;
-  `apps/api/app/api/v1/schemas/profit.py`).
-  Prod has run 3.0.0 content untagged since Week 1 (`docs/v2/RELEASE-W1.md`, Known issues).
+- **3.0.0 is final since 27 Dec 2026.** The owner approved it and MKT-10 is decided (no new member). It is not a
+  check by a second developer. The fee rules (Q47) are not approved yet: the profit shapes stay as they are, switched
+  off, and a change of them is a later version.
 - Every version pin (`pyproject.toml`, `ts/package.json`, `SCHEMA_VERSION`, each fixture's
   `schema_version`) already reads 3.0.0. The tag only dates it.
 

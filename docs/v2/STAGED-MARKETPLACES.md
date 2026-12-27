@@ -52,7 +52,7 @@ Each item is a separate reviewed change; none is started for the three staged ma
    owner's go to integrate. No capability cell changes without a cited source.
 2. Credentials: a seller or partner API account in the owner's name; the access cells move from
    `no` to `role_pending`, then to `yes` once Kuinn holds the access.
-3. Contract (a MINOR before the tag, MKT-10): an `ErrorSource` member `<name>_adapter`, and the
+3. Contract (a new MAJOR, as 3.0.0 is final; MKT-10): an `ErrorSource` member `<name>_adapter`, and the
    name added to `ADAPTER_MARKETPLACES`.
 4. Migration (expand only): widen each "Amazon and Flipkart only" CHECK in section 2 that the
    marketplace needs, with the downgrade guard pattern of 0046.
@@ -72,7 +72,7 @@ Each item is a separate reviewed change; none is started for the three staged ma
 |---|---|
 | Any adapter, skeleton or client for Myntra, Meesho or Nykaa | Q34 (default: no skeleton classes) and section 5 (no official public API reference found) |
 | Raising any staged capability cell above `no / unsupported` | Q35 (default: `no` with a restrictions note) and a seller or partner account |
-| A staged `ErrorSource` member | MKT-10 (contract review before the 3.0.0 tag) |
+| A staged `ErrorSource` member | MKT-10: decided with 3.0.0, no member until the first real adapter, then a new MAJOR |
 | Error-map rows for a staged marketplace | The load gate refuses them until the migration in item 4 lands |
 | Connect, bulk draft and publish for a staged marketplace | All of the above |
 
