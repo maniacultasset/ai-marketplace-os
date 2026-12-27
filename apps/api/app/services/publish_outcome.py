@@ -8,7 +8,8 @@ and the tasks commit together with the job's final row, or not at all:
 1. the `pending` row → the decision's outcome, fenced on this job and `pending` (0 rows: a newer
    job owns it, nothing else is written);
 2. one `publish_field_results` row per (item, field) the result answered;
-3. each item's state (`live` is never written here: only the status sync confirms it);
+3. each item's state (`live` is never written here: only the status sync confirms it); an accept
+   found by reading back answers no item, so an earlier refusal of one is cleared (`_items`);
 4. the adapter issues of the listing, closing only open ones on the fields this attempt sent
    (`sync_issues(..., scope_fields=sent)`, DATABASE.md:1330-1333);
 5. the listing event with its columns in one UPDATE (`ck_published`): an accept sets
@@ -40,7 +41,7 @@ from datetime import timedelta
 from typing import Any, Final
 
 from mkos_schemas.codes import ErrorCode
-from mkos_schemas.enums import ErrorSource, JobKind
+from mkos_schemas.enums import ErrorClass, ErrorSource, JobKind
 from mkos_schemas.errors import ErrorItem, ErrorReport
 
 from app.core.logging import get_logger
@@ -48,9 +49,10 @@ from app.db.models.ops import JobRun
 from app.repositories.listings import DbNow, JobActor, ListingRepository
 from app.repositories.submissions import NewFieldResult
 from app.repositories.uow import TenantUnitOfWork, repositories_on
-from app.services.issues import adapter_source, sync_issues
+from app.services.auto_fix.text import has_own_step, marketplace_step
+from app.services.issues import adapter_source, issue_items, sync_issues
 from app.services.listing_health.fixes import on_published as on_fix_published
-from app.services.publish_ledger import Decision
+from app.services.publish_ledger import Decision, item_class
 from app.workers.registry import Outcome
 
 log = get_logger(__name__)
@@ -126,6 +128,13 @@ async def _items(
             await uow.listing_items.write_state(row.id, **values)
             if "marketplace_state" in values:
                 row.marketplace_state = values["marketplace_state"]
+    if decision.outcome == "accepted" and not decision.items:
+        # the answer was lost and a read found every SKU: the marketplace took this version, so a
+        # refusal of an older one no longer stands (`ck_published` refuses it on a published listing)
+        for row in rows.values():
+            if row.marketplace_state == "rejected":
+                await uow.listing_items.write_state(row.id, marketplace_state="processing")
+                row.marketplace_state = "processing"
     states = [r.marketplace_state for r in rows.values() if r.item_role != "parent"]
     return {sku: r.id for sku, r in rows.items()}, states
 
@@ -150,6 +159,14 @@ async def _field_rows(
     await uow.field_results.insert_many(rows)
 
 
+def _own_step_code(decision: Decision) -> str | None:
+    """The code whose own step the permission task shows (a refused barcode, the weekly limit, an
+    item approval); None when any permission refusal of the attempt needs the approval step."""
+    errors = decision.report.blocking if decision.report else []
+    codes = [e.raw_code for e in errors if item_class(e) is ErrorClass.ACCOUNT_PERMISSION]
+    return codes[0] if codes and all(has_own_step(c) for c in codes) else None
+
+
 async def _open_task(
     uow: TenantUnitOfWork, ctx: AttemptCtx, listing: Any, decision: Decision
 ) -> None:
@@ -171,6 +188,9 @@ async def _open_task(
         target, question, reason = _TASKS[kind]
         if kind == "permission_decision":
             target = f"{target}.{listing.category}"[:120]
+            code = _own_step_code(decision)
+            if code is not None:
+                target, question, reason = marketplace_step(code, listing.category)
         task_id = await uow.human_tasks.open_account_task(
             kind, ctx.account_id, target, question, reason, {"kind": "acknowledge"}
         )
@@ -217,14 +237,19 @@ async def apply_decision(uow: TenantUnitOfWork, ctx: AttemptCtx, decision: Decis
     await _field_rows(uow, ctx, decision, item_ids)
     # SI4 A15 (C:118): the marketplace's own adapter source, never `amazon_adapter` for all
     source = adapter_source(listing.marketplace)
+    issues, scope = _issue_report(decision), _scope(ctx, decision)
+    # refused again after a person closed the task: a new row, so a new task (never a dead end)
+    await uow.listing_issues.close_answered(
+        ctx.listing_id, list(issue_items(issues, source, scope_fields=scope)), tuple(_TASKS)
+    )
     await sync_issues(
         uow,
         listing,
         source,
-        _issue_report(decision),
+        issues,
         run_id=None,
         cause="publish",
-        scope_fields=_scope(ctx, decision),
+        scope_fields=scope,
         version_id=ctx.version_id,
         job_id=ctx.job_id,
         critical_keys=await uow.product_facts.critical_keys(),

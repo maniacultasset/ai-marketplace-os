@@ -48,7 +48,7 @@ from __future__ import annotations
 
 import json
 import uuid
-from collections.abc import Sequence
+from collections.abc import Collection, Mapping, Sequence
 from typing import Any, Final
 
 from mkos_schemas.codes import ErrorCode
@@ -71,17 +71,21 @@ from app.services.adopted_checks import (
     edit_move,
     version_summary,
 )
+from app.services.auto_fix.policy import fact_key
 from app.services.generation_context import previous_listing
 from app.services.issue_questions import ask_after_check
 from app.services.issues import sync_issues
 from app.services.keyword_reasons import refresh_keyword_reasons
 from app.services.listing_display import needs_you_counts, publish_states
+from app.services.listing_health.adopt import is_adopted
 from app.services.listing_health.fix_trust import touches
 from app.services.listing_health.fixes import on_seller_edit as on_fix_seller_edit
 from app.services.listing_health.fixes import reconcile as reconcile_fix
 from app.services.listing_reads import affected, approve_fields
 from app.services.listing_validate import recheck_photos
 from app.services.listings import insert_run, rules_check, to_detail
+from app.services.resolution.plan import ADAPTER_SOURCES
+from app.services.resolution.read import part_of_family_refused
 from app.services.sections import MAX_LOCKS, edited_paths, next_locks
 from app.services.seller_facts import FACTUAL_KEYS
 
@@ -499,3 +503,68 @@ async def fact_edit(
     await request_preview(uow, moved, version_id, trigger="system")
     log.info("listing.fact_edited", listing_id=str(listing.id), version_id=str(version_id))
     return version_id
+
+
+CORRECTABLE: Final[Mapping[str, frozenset[str]]] = {
+    # a price and its MRP go out together, so either one can be the correction of the other
+    "mrp": frozenset({"mrp", "selling_price"}),
+    "selling_price": frozenset({"mrp", "selling_price"}),
+    "country_of_origin": frozenset({"country_of_origin"}),
+}
+
+
+def _of_product(path: str, product: Any) -> bool:
+    """A size's own value corrects only the refusal of that size (or of the whole listing)."""
+    if product.parent_product_id is None or not path.startswith("variants["):
+        return True
+    return path.startswith(f"variants[{product.sku}].")
+
+
+async def _takes_correction(uow: TenantUnitOfWork, listing: Any) -> bool:
+    """A `failed` listing, or one corrected and approved already whose value changes once more
+    before it is sent: a version is approved once only (`lv_guard`), so it needs a new one."""
+    if listing.status == "failed":
+        return True
+    if listing.status not in ("approved", "validated", "needs_review"):
+        return False
+    version = await uow.listing_versions.current(listing)
+    return version is not None and version.approved_at is not None
+
+
+async def resend_corrected(
+    uow: TenantUnitOfWork, principal: Principal, product: Any, changed: Collection[str]
+) -> None:
+    """The seller corrected on the product a price, an MRP or a country of origin the marketplace
+    refused: each listing with that refusal still open that can take it (`_takes_correction`) gets
+    a fact-only version (`fact_edit`: the same text, a teammate approves it, its first try). Any
+    other listing is left as it is; one being sent keeps its job, which stops at the changed value
+    and sends nothing. The caller holds the product row; a listing another transaction holds is
+    409 LISTING_BUSY and nothing of the product edit is kept.
+
+    Left alone too: an adopted listing, whose update never carries these values, and a family the
+    marketplace took only a part of, where a change cannot make the size it refused
+    (`part_of_family_refused`)."""
+    facts = sorted(CORRECTABLE.keys() & set(changed))
+    if not facts:
+        return
+    fixes = frozenset().union(*(CORRECTABLE[key] for key in facts))
+    owner = product.parent_product_id or product.id
+    waiting = {
+        x.id for x in await uow.listings.for_product(owner) if await _takes_correction(uow, x)
+    }
+    if not waiting:
+        return
+    for listing in await uow.listings.for_product_for_update(owner):
+        if listing.id not in waiting or not await _takes_correction(uow, listing):
+            continue
+        rows = await uow.listing_issues.open_errors(
+            listing.id, sorted(ADAPTER_SOURCES), channel="live"
+        )
+        if not any(
+            fact_key(row.field_path) in fixes and _of_product(row.field_path, product)
+            for row in rows
+        ):
+            continue
+        if await is_adopted(uow, listing.id) or await part_of_family_refused(uow, listing):
+            continue
+        await fact_edit(uow, principal, listing, [f"facts.{key}" for key in facts])

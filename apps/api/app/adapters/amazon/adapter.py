@@ -23,9 +23,8 @@ invariants 1, 4, 8, 9, 10; S20 T11, T12).
   attribute ERROR issues and no BUYABLE -> partially live (S20) with `not_buyable` (Amazon does
   not sell it until the field is fixed, with or without an ASIN); a summary with an ASIN and none
   of those -> inactive with `not_buyable` (SI9 B3: Amazon has the product page, the offer or stock
-  is missing; DISCOVERABLE-only and an empty status alike); a summary without an ASIN and no
-  DISCOVERABLE ->
-  inactive; else (no summary yet) processing; 404 -> `ListingNotFound`.
+  is missing; DISCOVERABLE-only and an empty status alike); else (no summary yet, or one with no
+  ASIN yet) processing; 404 -> `ListingNotFound`.
 - Reply shape (audit JOBS-3): a 200 reply whose structure cannot be read (not an object, `status`
   not a string, `issues`/`summaries`/`summaries[].status` not lists, a summary not an object,
   `attributes` not an object) is `MarketplaceAmbiguous` after a write (read before any resend)
@@ -756,7 +755,7 @@ class AmazonAdapter(MarketplaceAdapter):
         if response.status != 200:
             raise _unavailable("Amazon did not return the listing.")
         try:
-            summaries, summary, states, attributes, issues = _read_listing(response.json)
+            _, summary, states, attributes, issues = _read_listing(response.json)
         except _UnreadableReplyError:
             raise _unavailable("Amazon returned a listing it could not read.") from None
         index = _read_index(attributes)
@@ -766,8 +765,8 @@ class AmazonAdapter(MarketplaceAdapter):
             for i in issues
             if isinstance(i, dict) and str(i.get("severity", "")).upper() == "ERROR"
         ]
-        # S21 CP6: BUYABLE -> live; an ERROR issue and no BUYABLE -> rejected; neither BUYABLE nor
-        # DISCOVERABLE -> inactive (e.g. search suppression); else processing ("Submitted")
+        # S21 CP6: BUYABLE -> live; an ERROR issue and no BUYABLE -> rejected; an ASIN and no
+        # BUYABLE -> inactive; no ASIN and no error -> processing: Amazon is still working on it
         # an ERROR issue naming attributes is a partial item (S20 contract: a partial create reads
         # back partially live), not buyable until it is fixed; one naming none refuses the item as
         # a whole
@@ -785,8 +784,6 @@ class AmazonAdapter(MarketplaceAdapter):
         elif asin:
             # SI9 B3: the product page exists, the offer or stock does not
             state, not_buyable = MarketplaceState.INACTIVE, True
-        elif summaries and c.DISCOVERABLE not in states:
-            state = MarketplaceState.INACTIVE
         else:
             state = MarketplaceState.PROCESSING
         read_fields, read_errors = self._read_fields(paths, issues, index)
