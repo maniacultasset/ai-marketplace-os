@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import uuid
 from contextlib import asynccontextmanager
+from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from types import SimpleNamespace
@@ -369,3 +370,21 @@ async def test_an_open_alert_follows_the_stock_without_a_second_alert(
     assert issue_id == alert and "had stock" in text
     assert world.upserts == [] and world.closed == [] and world.scans == []
     assert world.kwargs["latest_sides"]["stock_of"]([{"offerType": "STOCK", "quantity": 5}]) == 5
+
+
+async def test_a_watched_read_opens_the_alert_and_starts_no_paid_scan(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """V2 week 2 T40, the money guard: the listing is edited, refused or blocked, so a new score of
+    the copy on Amazon is not asked for. The change is still told."""
+    drifted = _side(
+        NOW - timedelta(hours=1), content_digest=b"c2", field_digests={**MAP, "title": H2}
+    )
+    world = _World([replace(_row(PREV, drifted), origin="monitor")], drifted)
+    _install(monkeypatch, world)
+    outcome = await monitor_jobs.run_monitor_pass(_ctx())
+    assert outcome.result is not None
+    assert [r.error_code for r in world.upserts] == ["CONTENT_DRIFT"]
+    assert world.scans == [] and outcome.result["rescans_enqueued"] == 0
+    assert outcome.result["pending_rescans"] == []
+    assert "health_scan_spend" not in world.calls  # nothing asked, nothing reserved

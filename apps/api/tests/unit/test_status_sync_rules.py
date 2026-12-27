@@ -2,7 +2,8 @@
 
 from __future__ import annotations
 
-from datetime import timedelta
+from datetime import UTC, datetime, timedelta
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -13,6 +14,7 @@ from app.services.status_sync import (
     aggregate,
     next_slot,
     sync_decision,
+    watched,
 )
 from app.services.status_sync_outcome import _shows_no_error
 from hypothesis import given
@@ -399,3 +401,42 @@ def test_field_error_on_a_partly_sent_listing_is_as_before() -> None:
         3,
     )
     assert d.listing_to is None and not d.not_buyable
+
+
+# ---- V2 week 2, T40: which listings the daily check goes on for ----
+
+
+def _state(status: str, reason: str | None = None, **kw: Any) -> Any:
+    base: dict[str, Any] = {
+        "status": status,
+        "status_reason": reason,
+        "live_confirmed_at": datetime(2026, 12, 1, tzinfo=UTC),
+        "paused_at": None,
+        "archived_at": None,
+    }
+    return SimpleNamespace(**{**base, **kw})
+
+
+@pytest.mark.parametrize(
+    ("listing", "expected"),
+    [
+        (_state("needs_review"), True),  # edited after it went live
+        (_state("validated"), True),
+        (_state("approved"), True),
+        (_state("generating"), True),
+        (_state("blocked", "marketplace_action_required"), True),
+        (_state("blocked", "validation_errors"), True),
+        (_state("failed", "marketplace_rejected"), True),
+        (_state("failed", "publish_failed"), True),
+        # these have their own reads, or a publish owns the listing
+        (_state("published"), False),
+        (_state("publishing"), False),
+        (_state("failed", "publish_partial"), False),
+        # never on the marketplace, or the seller stopped it
+        (_state("needs_review", live_confirmed_at=None), False),
+        (_state("needs_review", paused_at=datetime(2026, 12, 2, tzinfo=UTC)), False),
+        (_state("needs_review", archived_at=datetime(2026, 12, 2, tzinfo=UTC)), False),
+    ],
+)
+def test_watched(listing: Any, expected: bool) -> None:
+    assert watched(listing) is expected

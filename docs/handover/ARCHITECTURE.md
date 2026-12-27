@@ -505,7 +505,7 @@ and then do the work in each tenant's own transaction.
 | Task | Schedule (cron, UTC) | What it does |
 |---|---|---|
 | `reaper` | every minute | Expired `running` jobs: requeue, or `dead_letter` + `JOB_TIMEOUT`, or `cancelled` when the tenant is stopped. Prunes dead workers. Reconciles queue entries with `job_runs` (orphaned or lost entries). |
-| `schedule_status_sync` | every minute | Finds listings whose `next_sync_at` is due and enqueues one `listing_status_sync` each, under `FOR UPDATE SKIP LOCKED`, so a slot is never enqueued twice. |
+| `schedule_status_sync` | every minute | Finds listings whose `next_sync_at` is due and enqueues one `listing_status_sync` each, under `FOR UPDATE SKIP LOCKED`, so a slot is never enqueued twice. Then gives a listing that was live once and is now edited, refused or blocked its daily look (at most 50 a pass, spread over 24 hours). |
 | `marketplace_token_refresh` | every 5 min | Refreshes marketplace tokens that expire within 15 minutes (at most 500 a pass). A refused refresh sets the account `needs_reconnect` and opens a `reconnect_account` human task. |
 | `check_alerts` | every 5 min | Job error rate, daily model spend against budget, queue latency, dead-letter storms (section 7). |
 | `prune_rate_limits` | every 5 min | Deletes rate-limit counters older than 5 minutes. |

@@ -30,6 +30,8 @@ invariant 9). No I/O.
   `processing` there, since a new marketplace state would allow the refused version again
   (`publish_rules.choose_justification`). Anything else (a
   publish in flight, a blocked or paused listing) writes nothing.
+- `watched(listing)` (V2 week 2, T40): the listings that were live once and are read once a day
+  only to look (`status_sync_outcome.apply_watch`).
 """
 
 from __future__ import annotations
@@ -38,7 +40,7 @@ import secrets
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import timedelta
-from typing import Final, Literal
+from typing import Any, Final, Literal
 
 from mkos_schemas.enums import ErrorClass, Severity
 from mkos_schemas.errors import ErrorItem
@@ -277,3 +279,33 @@ def _not_buyable(items: Mapping[str, str], current_state: str, poll_count: int) 
         next_in=next_in,
         not_buyable=True,
     )
+
+
+# ---- V2 week 2, T40: the daily check of a listing that is not `published` now ----
+
+OWN_READS: Final = frozenset({"published", "publishing"})
+
+
+def watched(listing: Any) -> bool:
+    """Was this listing live once, and does nothing else read it now? An edited, refused, blocked
+    or re-approved listing can still be sold on the marketplace as it was, so Kuinn keeps looking
+    once a day. A look is no sync: it saves what the marketplace shows and never moves the draft,
+    a status, an item or a submission. `published` and `failed/publish_partial` have their own
+    polls, a publish in flight owns its listing, and a paused or archived one is left alone.
+    `repositories.listings.watched_rule` is the same rule in SQL."""
+    return (
+        listing.live_confirmed_at is not None
+        and listing.paused_at is None
+        and listing.archived_at is None
+        and listing.status not in OWN_READS
+        and not (listing.status == "failed" and listing.status_reason == "publish_partial")
+    )
+
+
+def any_time_today(rand: float | None = None) -> timedelta:
+    """A moment in the next 24 hours, so many listings that start to be watched at once (the first
+    day after a release) are not all read in one minute. `rand` in [0, 1) (tests pass it)."""
+    r = _rand.random() if rand is None else rand
+    if not 0.0 <= r < 1.0:
+        raise ValueError("rand must be in [0, 1)")
+    return DAILY * r

@@ -17,7 +17,8 @@ from __future__ import annotations
 import uuid
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
+from datetime import UTC, datetime, timedelta
 from typing import Any
 
 import pytest
@@ -47,6 +48,11 @@ SNAPSHOT_QUERY = V1_QUERY + "%2Coffers%2CfulfillmentAvailability"
 class _Listing:
     id: uuid.UUID = LISTING
     status: str = "published"
+    status_reason: str | None = None
+    current_version_id: Any = None
+    last_published_at: Any = None
+    live_confirmed_at: Any = None
+    next_sync_at: Any = None
     paused_at: Any = None
     archived_at: Any = None
     marketplace_account_id: uuid.UUID | None = ACCOUNT
@@ -70,15 +76,21 @@ _NO_LISTINGS = _NoListings()
 
 
 class _Listings:
+    def __init__(self, listing: _Listing) -> None:
+        self.listing = listing
+
     async def get(self, listing_id: uuid.UUID) -> _Listing:
         assert listing_id == LISTING
-        return _Listing()
+        return self.listing
 
 
 class _Accounts:
+    def __init__(self, status: str = "active") -> None:
+        self.status = status
+
     async def active_by_id(self, account_id: uuid.UUID) -> Any:
         assert account_id == ACCOUNT
-        return type("State", (), {"status": "active"})()
+        return type("State", (), {"status": self.status})()
 
 
 class _Items:
@@ -116,6 +128,8 @@ class World:
     recorded: list[dict[str, Any]] = field(default_factory=list)
     reader_kwargs: list[dict[str, Any]] = field(default_factory=list)
     decision: Any = "decision"
+    listing: _Listing = field(default_factory=_Listing)
+    account_status: str = "active"
     record_error: BaseException | None = None
 
     def queries(self) -> list[str]:
@@ -145,8 +159,8 @@ def world(monkeypatch: pytest.MonkeyPatch) -> World:
             "Uow",
             (),
             {
-                "listings": _Listings(),
-                "marketplace_accounts": _Accounts(),
+                "listings": _Listings(w.listing),
+                "marketplace_accounts": _Accounts(w.account_status),
                 "listing_items": _Items(w.skus),
             },
         )()
@@ -388,3 +402,157 @@ async def test_the_v1_flush_error_is_not_swallowed(
             type("PersistUow", (), {"session": _Boom(world.log), "listings": _NO_LISTINGS})()
         )
     assert world.recorded == []
+
+
+# ---- V2 week 2, T40: the daily check goes on after a refusal, a block or an edit ----
+
+LIVE_AT = datetime(2026, 12, 1, tzinfo=UTC)
+
+
+class _Watched:
+    """The only two listing calls a watched read may make: lock it, and write its two times. Any
+    other repository or method is an AttributeError, so the test also proves the draft, its
+    versions, its items, its submissions and its tasks are never touched."""
+
+    def __init__(self, listing: _Listing | None) -> None:
+        self.listing = listing
+        self.writes: list[dict[str, Any]] = []
+
+    async def get_for_update(self, listing_id: uuid.UUID) -> _Listing | None:
+        return self.listing
+
+    async def set_columns(self, listing_id: uuid.UUID, **values: Any) -> bool:
+        self.writes.append(values)
+        return True
+
+
+async def _watch(w: World, *, then: _Listing | str | None = "same") -> tuple[Any, _Watched]:
+    ctx = JobContext(
+        job_run_id=uuid.uuid4(),
+        tenant_id=TENANT,
+        kind=JobKind.LISTING_STATUS_SYNC,
+        request_id="req-1",
+        payload={"listing_id": str(LISTING)},
+    )
+    outcome = await worker.run_listing_status_sync(ctx)
+    listings = _Watched(w.listing if isinstance(then, str) else then)
+    if outcome.persist is not None:
+        uow = type("PersistUow", (), {"session": _Session(w.log), "listings": listings})()
+        await outcome.persist(uow)
+    return outcome, listings
+
+
+def _next_day(writes: list[dict[str, Any]], *, read: bool = True) -> None:
+    (values,) = writes
+    assert set(values) == ({"next_sync_at", "last_synced_at"} if read else {"next_sync_at"})
+    assert timedelta(hours=24) <= values["next_sync_at"].offset < timedelta(hours=25)
+
+
+@pytest.mark.parametrize(
+    ("status", "reason"),
+    [
+        ("needs_review", None),
+        ("approved", None),
+        ("blocked", "marketplace_action_required"),
+        ("failed", "marketplace_rejected"),
+        ("failed", "publish_failed"),
+    ],
+)
+async def test_a_listing_that_was_live_is_still_read_every_day(
+    world: World, monkeypatch: pytest.MonkeyPatch, status: str, reason: str | None
+) -> None:
+    _switch(monkeypatch, "on")
+    world.listing = _Listing(status=status, status_reason=reason, live_confirmed_at=LIVE_AT)
+    outcome, listings = await _watch(world)
+    assert outcome.result == {"skus": 2, "watch": True}
+    assert world.queries() == [SNAPSHOT_QUERY, SNAPSHOT_QUERY]
+    (call,) = world.recorded
+    assert call["origin"] == "monitor" and len(call["items"]) == 2
+    assert "apply_sync" not in world.log  # no status move, item state, submission or issue row
+    _next_day(listings.writes)
+
+
+@pytest.mark.parametrize(
+    ("switch", "listing"),
+    [
+        ("off", _Listing(status="needs_review", live_confirmed_at=LIVE_AT)),
+        ("on", _Listing(status="needs_review")),  # never on Amazon
+        ("on", _Listing(status="publishing", live_confirmed_at=LIVE_AT)),
+        ("on", _Listing(status="needs_review", live_confirmed_at=LIVE_AT, paused_at=LIVE_AT)),
+    ],
+)
+async def test_a_listing_that_is_not_watched_is_not_read(
+    world: World, monkeypatch: pytest.MonkeyPatch, switch: str, listing: _Listing
+) -> None:
+    _switch(monkeypatch, switch)
+    world.listing = listing
+    outcome, listings = await _watch(world)
+    assert outcome.result == {"skipped": True}
+    assert world.queries() == [] and listings.writes == []
+
+
+@pytest.mark.parametrize(
+    ("then", "slot"),
+    [
+        ({"current_version_id": uuid.uuid4()}, True),  # edited while Kuinn read
+        ({"last_published_at": LIVE_AT}, True),  # sent, and refused, while Kuinn read
+        ({"status": "publishing"}, False),  # a publish owns the listing and its next slot
+        ({"status": "published"}, False),
+        ({"next_sync_at": LIVE_AT, "current_version_id": uuid.uuid4()}, False),
+        (None, False),
+    ],
+)
+async def test_a_read_older_than_the_listing_saves_nothing(
+    world: World, monkeypatch: pytest.MonkeyPatch, then: dict[str, Any] | None, slot: bool
+) -> None:
+    _switch(monkeypatch, "on")
+    world.listing = _Listing(status="needs_review", live_confirmed_at=LIVE_AT)
+    later = None if then is None else replace(world.listing, **then)
+    outcome, listings = await _watch(world, then=later)
+    assert outcome.result is not None and outcome.result["watch"] is True
+    assert world.recorded == []
+    if slot:
+        _next_day(listings.writes, read=False)
+    else:
+        assert listings.writes == []
+
+
+async def test_a_refused_snapshot_never_costs_the_next_read(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _switch(monkeypatch, "on")
+    world.listing = _Listing(status="blocked", live_confirmed_at=LIVE_AT)
+    world.record_error = ValueError("bad row")
+    _outcome, listings = await _watch(world)
+    assert world.log[-1] == "rollback_to_savepoint"
+    _next_day(listings.writes)
+
+
+async def test_a_watched_listing_with_no_items_waits_a_day(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _switch(monkeypatch, "on")
+    world.skus.clear()
+    world.listing = _Listing(status="blocked", live_confirmed_at=LIVE_AT)
+    outcome, listings = await _watch(world)
+    assert outcome.result == {"skipped": True, "watch": True}
+    _next_day(listings.writes, read=False)
+
+
+@pytest.mark.parametrize("off", ["marketplace", "account"])
+async def test_a_watched_listing_nobody_can_read_now_keeps_its_slot_and_only_looks(
+    world: World, monkeypatch: pytest.MonkeyPatch, off: str
+) -> None:
+    """Skipped, and still marked `watch`: the job's end must not start the resolution step of a
+    refused listing, which can send it again."""
+    _switch(monkeypatch, "on")
+    world.listing = _Listing(status="failed", live_confirmed_at=LIVE_AT)
+    if off == "marketplace":
+        monkeypatch.setattr(worker, "marketplace_enabled", lambda *_: False)
+    else:
+        world.account_status = "needs_reconnect"
+    outcome, listings = await _watch(world)
+    assert outcome.result == {"skipped": True, "watch": True}
+    assert world.queries() == []
+    ((slot,),) = [tuple(w.values()) for w in listings.writes]
+    assert slot.offset == timedelta(0)  # due as soon as it can be read (the scheduler waits)

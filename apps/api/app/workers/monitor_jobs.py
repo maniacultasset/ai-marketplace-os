@@ -25,7 +25,9 @@ Amazon account, on the `scan` queue.
    user): no Amazon read (`snapshot_scan_inputs`), and no model call or reservation here. A
    listing with no event gets no scan (DOC 2.14: unchanged listings make no model call). Picks
    over the share or refused by the budget go to the result's `pending_rescans` and are offered
-   again by the next pass (`rescore.pending_in`), still on the SKU's newest snapshot.
+   again by the next pass (`rescore.pending_in`), still on the SKU's newest snapshot. A row of a
+   watched read (V2 week 2 T40: an edited, refused or blocked listing) opens and closes alerts
+   like any other, but its change is never re-scored.
 
 The pass never writes `agent_runs` (the scans it enqueues tag their own, feature `health_scan`).
 One transaction: a failure rolls the pass back and the retry repeats it (opens dedupe by key,
@@ -99,6 +101,8 @@ __all__ = ["ACCOUNT_INACTIVE", "monitor_account", "monitor_job_key", "run_monito
 
 ACCOUNT_INACTIVE: Final = "account_inactive"
 ACTIVE: Final = "active"
+WATCH_ORIGIN: Final = "monitor"
+"""The `listing_snapshots.origin` of a watched read (`app.workers.status_sync`, T40)."""
 
 
 def _account_id(ctx: JobContext) -> uuid.UUID | None:
@@ -232,8 +236,10 @@ async def monitor_account(
     await apply_texts(uow, plan_texts(open_rows, latest_by_sku=latest))
 
     # 5. re-score (Kuinn SKUs with a content event, plus the previous pass's leftovers; unchanged
-    # listings get no scan). Only the picked snapshots are checked for an existing scan.
-    rescore = [e for e in events if e.listing_id in kuinn_listings]
+    # listings get no scan). Only the picked snapshots are checked for an existing scan. T40: a
+    # watched read never asks for one: its listing is being edited, or waits for the seller.
+    looked = {r.snapshot_id for r in rows if r.origin == WATCH_ORIGIN}
+    rescore = [e for e in events if e.listing_id in kuinn_listings and e.snapshot_id not in looked]
     pending = [
         ref
         for ref in pending_in(await uow.job_runs.latest_monitor_pending(account_id))

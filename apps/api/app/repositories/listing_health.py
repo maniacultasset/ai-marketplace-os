@@ -232,13 +232,15 @@ class SnapshotEventRow:
     """V2-W2 design 6.4: one `listing_snapshots` row with the SKU's row before it (by
     `(fetched_at, id)`, the `ix_listing_snapshots_sku` order; None on a SKU's first row and on the
     B7 "already suppressed" rows `latest_suppressed` returns). `new.created_at` is the event
-    time."""
+    time. `origin` is the read that stored the row, when the caller loads it (`changed_since`):
+    `monitor` is a watched read (V2 week 2 T40), for which the pass starts no paid scan."""
 
     account_id: UUID
     seller_sku: str
     listing_id: UUID | None
     new: SnapshotSide
     previous: SnapshotSide | None
+    origin: str | None = None
 
     @property
     def snapshot_id(self) -> UUID:
@@ -703,7 +705,8 @@ class ListingSnapshotRepository(TenantScopedRepository[ListingSnapshot]):
                     seller_sku=row[1],
                     listing_id=row[2],
                     new=new,
-                    previous=self._side(row[3 + width :], price_of),
+                    previous=self._side(row[3 + width : 3 + 2 * width], price_of),
+                    origin=row[3 + 2 * width],
                 )
             )
         return out
@@ -741,6 +744,7 @@ class ListingSnapshotRepository(TenantScopedRepository[ListingSnapshot]):
                 t.listing_id,
                 *self._side_columns(t),
                 *previous.c,
+                t.origin,
             )
         )
         return stmt

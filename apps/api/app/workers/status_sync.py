@@ -24,11 +24,19 @@ syncable), its writes are flushed and `listing_snapshots.record` runs in its own
 database or value error there is logged `snapshot.write_failed` (job id and counts only) and
 swallowed, so a snapshot never fails or changes the sync; a broken tenant guard
 (`CrossTenantQueryError`) and any other error propagate.
+
+A watched listing (V2 week 2, T40; `status_sync.watched`: live once, now edited, refused or
+blocked) is read the same way when snapshots are on, but only to look: `apply_watch` writes the
+next daily slot and the time of the read, and the snapshots are recorded with origin `monitor`.
+No sync decision, no fix verify, no issue row. Its result carries `watch: true` on every path, so
+the job's end starts no resolution step (`job_hooks`), and the monitoring pass opens and closes
+alerts from the row but starts no paid scan for it.
 """
 
 from __future__ import annotations
 
 import uuid
+from collections.abc import Collection
 from datetime import UTC, datetime
 from typing import Any, Final
 
@@ -45,8 +53,8 @@ from app.repositories.listings import DbNow
 from app.repositories.uow import TenantUnitOfWork, tenant_uow
 from app.services import listing_snapshots
 from app.services.listing_health import verify as verify_fix
-from app.services.status_sync import ItemRead
-from app.services.status_sync_outcome import apply_sync
+from app.services.status_sync import ItemRead, watched
+from app.services.status_sync_outcome import WatchMark, apply_sync, apply_watch
 from app.workers.errors import JobFailed, RetryableJobError
 from app.workers.payloads import StatusSyncPayload
 from app.workers.readers import AccountInactive, ListingRead, ReadFailed, open_reader
@@ -63,9 +71,11 @@ async def run_listing_status_sync(ctx: JobContext) -> Outcome:
     with_snapshot = v2_feature_on("LISTING_HEALTH_ENABLED", ctx.tenant_id, settings)
     async with tenant_uow(ctx.tenant_id) as uow:
         listing = await uow.listings.get(payload.listing_id)
+        watch = with_snapshot and listing is not None and watched(listing)
+        skipped: dict[str, Any] = {"skipped": True, **({"watch": True} if watch else {})}
         if (
             listing is None
-            or listing.status not in SYNCABLE
+            or (listing.status not in SYNCABLE and not watch)
             or listing.paused_at is not None
             or listing.archived_at is not None
             or listing.marketplace_account_id is None
@@ -73,7 +83,7 @@ async def run_listing_status_sync(ctx: JobContext) -> Outcome:
             return Outcome("succeeded", result={"skipped": True})
         if not marketplace_enabled(listing.marketplace, settings):
             log.info("sync.marketplace_disabled", listing_id=str(listing.id))
-            return Outcome("succeeded", result={"skipped": True}, persist=_keep_due(listing.id))
+            return Outcome("succeeded", result=skipped, persist=_keep_due(listing.id))
         account = listing.marketplace_account_id
         marketplace = listing.marketplace
         state = await uow.marketplace_accounts.active_by_id(account)
@@ -81,13 +91,16 @@ async def run_listing_status_sync(ctx: JobContext) -> Outcome:
             # revoked or needs_reconnect: no read; the slot stays due for when the listing is
             # on an active account again (a reconnect, or a new account adopting it)
             log.info("sync.account_not_active", listing_id=str(listing.id))
-            return Outcome("succeeded", result={"skipped": True}, persist=_keep_due(listing.id))
+            return Outcome("succeeded", result=skipped, persist=_keep_due(listing.id))
+        mark = WatchMark.of(listing) if watch else None
         items = [
             (row.seller_sku, row.item_role == "parent")
             for row in await uow.listing_items.for_listing(listing.id)
         ]
     if not items:
-        return Outcome("succeeded", result={"skipped": True})
+        return Outcome(
+            "succeeded", result=skipped, persist=_next_look(payload.listing_id) if watch else None
+        )
     try:
         reader = await open_reader(ctx.tenant_id, account)
     except AccountInactive:
@@ -124,8 +137,11 @@ async def run_listing_status_sync(ctx: JobContext) -> Outcome:
     fetched_at = datetime.now(UTC)
 
     async def persist(uow: TenantUnitOfWork) -> None:
-        decision = await apply_sync(uow, ctx.job_run_id, payload.listing_id, reads)
-        if with_snapshot and decision is not None:
+        if mark is not None:
+            save = await apply_watch(uow, payload.listing_id, mark)
+        else:
+            save = await apply_sync(uow, ctx.job_run_id, payload.listing_id, reads) is not None
+        if with_snapshot and save:
             await _record_snapshots(
                 uow,
                 ctx.job_run_id,
@@ -134,10 +150,18 @@ async def run_listing_status_sync(ctx: JobContext) -> Outcome:
                 listing_id=payload.listing_id,
                 reads=reads,
                 fetched_at=fetched_at,
+                watch=watch,
             )
 
-    log.info("sync.read", job_run_id=str(ctx.job_run_id), skus=len(reads), reason=payload.reason)
-    return Outcome("succeeded", result={"skus": len(reads)}, persist=persist)
+    log.info(
+        "sync.read",
+        job_run_id=str(ctx.job_run_id),
+        skus=len(reads),
+        reason=payload.reason,
+        watch=watch,
+    )
+    result = {"skus": len(reads), **({"watch": True} if watch else {})}
+    return Outcome("succeeded", result=result, persist=persist)
 
 
 async def _record_snapshots(
@@ -149,10 +173,12 @@ async def _record_snapshots(
     listing_id: uuid.UUID,
     reads: list[ItemRead],
     fetched_at: datetime,
+    watch: bool = False,
 ) -> None:
     """v2-1 T19 (B7): the reads' snapshots, after the sync's own writes. Those are flushed
     first, so their failure stays the sync's; the snapshot write then runs in a SAVEPOINT, and a
-    database or value error inside it is logged and swallowed (module docstring)."""
+    database or value error inside it is logged and swallowed (module docstring). A watched
+    read (T40) has no fix to verify: a verify can start a paid scan."""
     items = [(r.snapshot, listing_id) for r in reads if r.snapshot is not None]
     if not items:
         return
@@ -161,20 +187,22 @@ async def _record_snapshots(
         async with uow.session.begin_nested():
             # v2-5 T30: a published fix's SKU is recorded by the verify hook instead (forced,
             # origin `fix_verify`), so each SKU has one row per sync
-            mine = await verify_fix.on_sync(
-                uow,
-                listing_id=listing_id,
-                account_id=account_id,
-                marketplace=marketplace,
-                items=items,
-                now=fetched_at,
-            )
+            mine: Collection[str] = ()
+            if not watch:
+                mine = await verify_fix.on_sync(
+                    uow,
+                    listing_id=listing_id,
+                    account_id=account_id,
+                    marketplace=marketplace,
+                    items=items,
+                    now=fetched_at,
+                )
             rest = [item for item in items if item[0].seller_sku not in mine]
             counts = await listing_snapshots.record(
                 uow,
                 account_id=account_id,
                 marketplace=marketplace,
-                origin="status_sync",
+                origin="monitor" if watch else "status_sync",
                 items=rest,
                 now=fetched_at,
             )
@@ -234,12 +262,21 @@ def _keep_due(listing_id: uuid.UUID) -> Persist:
         if (
             listing is None
             or listing.next_sync_at is not None
-            or listing.status not in SYNCABLE
+            or not (listing.status in SYNCABLE or watched(listing))
             or listing.paused_at is not None
             or listing.archived_at is not None
         ):
             return
         await uow.listings.set_columns(listing_id, next_sync_at=DbNow())
+
+    return persist
+
+
+def _next_look(listing_id: uuid.UUID) -> Persist:
+    """T40: a watched listing with nothing to read gets its next daily slot, and nothing else."""
+
+    async def persist(uow: TenantUnitOfWork) -> None:
+        await apply_watch(uow, listing_id, None)
 
     return persist
 

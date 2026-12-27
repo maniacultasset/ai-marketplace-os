@@ -28,7 +28,7 @@ from __future__ import annotations
 
 import builtins
 import uuid
-from collections.abc import AsyncIterator, Mapping, Sequence
+from collections.abc import AsyncIterator, Collection, Mapping, Sequence
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
@@ -847,6 +847,17 @@ class ListingRepository(TenantScopedRepository[Listing]):
         )
         return (await self.db.execute(stmt)).scalar_one_or_none()
 
+    async def lock_watched_without_slot(self, listing_id: uuid.UUID) -> Listing | None:
+        """V2 week 2 T40: the listing, locked `FOR UPDATE SKIP LOCKED`, if it is still watched with
+        no next read (`watched_rule`); None when it is not, or another transaction holds it."""
+        stmt = (
+            self._select()
+            .where(Listing.id == listing_id, *watched_rule())
+            .with_for_update(skip_locked=True)
+            .execution_options(populate_existing=True)
+        )
+        return (await self.db.execute(stmt)).scalar_one_or_none()
+
     async def latest_job_id(self, listing_id: uuid.UUID, kind: JobKind) -> uuid.UUID | None:
         """The listing's newest job of `kind` (S21 CP3: a retry job's parent)."""
         jobs = _Jobs(self.db, self.tenant_id)
@@ -1339,6 +1350,72 @@ async def due_for_sync(
             ),
         )
         .order_by(Listing.next_sync_at, Listing.id)
+        .limit(limit)
+    )
+    return [(row.tenant_id, row.id) for row in (await session.execute(stmt)).all()]
+
+
+def watched_rule() -> tuple[Any, ...]:
+    """V2 week 2 T40: a listing `services.status_sync.watched` says yes to, that has no next read
+    and no read running (`listing_status_sync`, which sets the next slot itself)."""
+    return (
+        Listing.next_sync_at.is_(None),
+        Listing.live_confirmed_at.is_not(None),
+        Listing.paused_at.is_(None),
+        Listing.archived_at.is_(None),
+        Listing.status.not_in(("published", "publishing")),
+        or_(
+            Listing.status != "failed",
+            Listing.status_reason.is_distinct_from("publish_partial"),
+        ),
+        not_(
+            exists(
+                select(JobRun.id).where(
+                    JobRun.tenant_id == Listing.tenant_id,
+                    JobRun.listing_id == Listing.id,
+                    JobRun.kind == JobKind.LISTING_STATUS_SYNC.value,
+                    JobRun.status.in_(("queued", "running")),
+                )
+            )
+        ),
+    )
+
+
+async def watched_without_slot(
+    session: Any,
+    *,
+    limit: int,
+    marketplaces: Sequence[str],
+    tenants: Collection[uuid.UUID] | None,
+) -> builtins.list[tuple[uuid.UUID, uuid.UUID]]:
+    """`(tenant_id, listing_id)` of the watched listings with no next read (`watched_rule`), the
+    longest unread first, in a `trial`/`active` tenant and on an `active` account, as
+    `due_for_sync` asks; with `tenants`, only theirs. Cross-tenant: run it only in
+    `platform_scope()` (the periodic scheduler); it reads ids only."""
+    from app.db.models.catalog_assets import MarketplaceAccount
+    from app.db.models.tenancy import Tenant
+
+    extra = () if tenants is None else (Listing.tenant_id.in_(sorted(tenants)),)
+    stmt = (
+        select(Listing.tenant_id, Listing.id)
+        .where(
+            *extra,
+            *watched_rule(),
+            Listing.marketplace.in_(tuple(marketplaces)),
+            exists(
+                select(Tenant.id).where(
+                    Tenant.id == Listing.tenant_id, Tenant.status.in_(SYNC_TENANTS)
+                )
+            ),
+            exists(
+                select(MarketplaceAccount.id).where(
+                    MarketplaceAccount.tenant_id == Listing.tenant_id,
+                    MarketplaceAccount.id == Listing.marketplace_account_id,
+                    MarketplaceAccount.status == "active",
+                )
+            ),
+        )
+        .order_by(Listing.last_synced_at.asc().nulls_first(), Listing.id)
         .limit(limit)
     )
     return [(row.tenant_id, row.id) for row in (await session.execute(stmt)).all()]
