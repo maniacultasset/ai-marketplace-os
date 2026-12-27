@@ -36,6 +36,7 @@ from mkos_schemas.errors import MAX_ERROR_ITEMS, ErrorItem
 from mkos_schemas.publish import FieldResult, ListingResult
 from pydantic import Field, SkipValidation
 
+from app.adapters.party_text import PartySecrets
 from app.adapters.snapshots import SnapshotRead
 from app.core.redaction import redact_text
 
@@ -98,9 +99,9 @@ def render_plain_text(template: str, *, value: str | None, field: str, marketpla
 def scrub(text: str, secrets: Iterable[str] = ()) -> str:
     """Raw marketplace text with the live token values, LWA token shapes and credential
     patterns removed."""
-    for secret in secrets:
-        if secret:
-            text = text.replace(secret, REDACTED)
+    if not isinstance(secrets, PartySecrets):
+        secrets = PartySecrets((), last=secrets)
+    text = secrets.without(text)
     text = _LWA_TOKEN.sub(REDACTED, text)
     return redact_text(text)
 

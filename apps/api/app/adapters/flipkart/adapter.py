@@ -90,6 +90,7 @@ from app.adapters.flipkart.mapping import (
     unsafe_sku,
 )
 from app.adapters.normalise import normalise
+from app.adapters.party_text import PartySecrets
 
 NO_LISTING_ID: Final = UUID(int=0)
 MAX_PERFORMANCE_DAYS: Final = 366
@@ -222,7 +223,7 @@ class FlipkartAdapter(MarketplaceAdapter):
         result: Mapping[str, Any],
         index: Mapping[str, tuple[str, ...]],
         scope: Iterable[str],
-        parties: Sequence[str] = (),
+        parties: PartySecrets,
     ) -> tuple[dict[str, ErrorItem], dict[str, ErrorItem], list[ErrorItem]]:
         """(failed path -> error, warned path -> warning, item-level errors). `parties` (SI2:
         the manufacturer strings, `party_secrets`) are scrubbed from every issue text."""
@@ -249,7 +250,7 @@ class FlipkartAdapter(MarketplaceAdapter):
                     field=path,
                     marketplace=Marketplace.FLIPKART,
                     categories=categories,
-                    secrets=(*self._client.used_secrets(), *parties),
+                    secrets=parties.between(first=self._client.used_secrets()),
                 )
                 if severity == c.WARNING:
                     one = one.model_copy(update={"severity": Severity.WARNING})
@@ -270,7 +271,7 @@ class FlipkartAdapter(MarketplaceAdapter):
         index: Mapping[str, tuple[str, ...]],
         scope: Sequence[str],
         sent: Sequence[str],
-        parties: Sequence[str] = (),
+        parties: PartySecrets,
     ) -> _Outcome:
         unit = mapped.unit
         if result is None:
@@ -457,6 +458,7 @@ class FlipkartAdapter(MarketplaceAdapter):
         ref: str | None = None
         applied = 0
         chunks = _chunks(mapped)
+        parties = party_secrets(item)
         for position, chunk in enumerate(chunks):
             try:
                 response = await self._client.create([m.payload for m in chunk])
@@ -489,7 +491,7 @@ class FlipkartAdapter(MarketplaceAdapter):
                     index,
                     one.paths,
                     one.submitted,
-                    party_secrets(item),
+                    parties,
                 )
                 results.append(_mark_not_created(outcome))
                 applied += int(outcome.applied)
@@ -569,6 +571,7 @@ class FlipkartAdapter(MarketplaceAdapter):
                 results.append(_with_marker(_local_item(p.mapped.unit, p.scope, p.blocked)))
             plans = [p for p in plans if not p.blocked]
         batches = [plans[i : i + c.CHUNK] for i in range(0, len(plans), c.CHUNK)]
+        parties = party_secrets(item)
         for position, batch in enumerate(batches):
             if operation == "update":
                 entries: list[Any] = [
@@ -628,9 +631,7 @@ class FlipkartAdapter(MarketplaceAdapter):
                     run.missing.append(_full_plan(p.mapped, p.errors, p.scope))
                     continue
                 run.found += int(operation == "update")
-                outcome = self._outcome(
-                    answer, p.mapped, index, p.scope, p.sent, party_secrets(item)
-                )
+                outcome = self._outcome(answer, p.mapped, index, p.scope, p.sent, parties)
                 merged = {f.field: f for f in outcome.item.fields}
                 for path, problem in p.blocked.items():
                     merged[path] = FieldResult(field=path, status="failed", error=problem)

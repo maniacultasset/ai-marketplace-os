@@ -14,6 +14,7 @@ from typing import Any, Final
 from pydantic_core import PydanticCustomError
 
 _DOTLESS: Final = str.maketrans({"\u0130": "i", "\u0131": "i"})
+_ONE_LETTER: Final = {"\u1fd3": "\u0390", "\u1fe3": "\u03b0", "\ufb05": "\ufb06"}
 _CONTROL: Final = re.compile(r"[\x00-\x08\x0b-\x1f\x7f]")
 CONTROL_CHAR_MESSAGE: Final = "Text may not contain control characters other than newline and tab."
 
@@ -22,6 +23,25 @@ def fold_case(text: str) -> str:
     """`text` in one spelling for every letter `re.IGNORECASE` reads as the same: when a literal
     matches somewhere in a text in any case, its folded form is a part of the folded text."""
     return text.translate(_DOTLESS).casefold()
+
+
+class _OneCase(dict[int, str]):
+    def __missing__(self, point: int) -> str:
+        letter = chr(point)
+        folded = fold_case(letter)
+        if len(folded) > 1:
+            folded = _ONE_LETTER.get(letter, letter.lower())
+        self[point] = folded
+        return folded
+
+
+_one_case: Final = _OneCase()
+
+
+def one_case(text: str) -> str:
+    """`text` with one letter for one: two letters are the same here exactly when
+    `re.IGNORECASE` reads them as the same."""
+    return text.translate(_one_case)
 
 
 def has_control_char(value: Any) -> bool:
