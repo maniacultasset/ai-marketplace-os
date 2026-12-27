@@ -440,7 +440,7 @@ def next_step(state: str, f: ReadFacts) -> dict[str, Any]:
         return {
             "kind": "marketplace",
             "task_ids": list(f.marketplace_tasks)[:20],
-            "text": "The marketplace must approve this brand or category first (see the task).",
+            "text": "This needs a step outside Kuinn first. The task says what to do.",
         }
     if state == "needs_you" and f.seller_action is not None and not f.seller_tasks:
         return {"kind": f.seller_action, "text": SELLER_ACTION_TEXT[f.seller_action]}

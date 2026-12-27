@@ -40,7 +40,7 @@ from datetime import timedelta
 from typing import Any, Final
 
 from mkos_schemas.codes import ErrorCode
-from mkos_schemas.enums import ErrorSource, JobKind
+from mkos_schemas.enums import ErrorClass, ErrorSource, JobKind
 from mkos_schemas.errors import ErrorItem, ErrorReport
 
 from app.core.logging import get_logger
@@ -48,9 +48,10 @@ from app.db.models.ops import JobRun
 from app.repositories.listings import DbNow, JobActor, ListingRepository
 from app.repositories.submissions import NewFieldResult
 from app.repositories.uow import TenantUnitOfWork, repositories_on
-from app.services.issues import adapter_source, sync_issues
+from app.services.auto_fix.text import has_own_step, marketplace_step
+from app.services.issues import adapter_source, issue_items, sync_issues
 from app.services.listing_health.fixes import on_published as on_fix_published
-from app.services.publish_ledger import Decision
+from app.services.publish_ledger import Decision, item_class
 from app.workers.registry import Outcome
 
 log = get_logger(__name__)
@@ -150,6 +151,14 @@ async def _field_rows(
     await uow.field_results.insert_many(rows)
 
 
+def _own_step_code(decision: Decision) -> str | None:
+    """The code whose own step the permission task shows (a refused barcode, the weekly limit, an
+    item approval); None when any permission refusal of the attempt needs the approval step."""
+    errors = decision.report.blocking if decision.report else []
+    codes = [e.raw_code for e in errors if item_class(e) is ErrorClass.ACCOUNT_PERMISSION]
+    return codes[0] if codes and all(has_own_step(c) for c in codes) else None
+
+
 async def _open_task(
     uow: TenantUnitOfWork, ctx: AttemptCtx, listing: Any, decision: Decision
 ) -> None:
@@ -171,6 +180,9 @@ async def _open_task(
         target, question, reason = _TASKS[kind]
         if kind == "permission_decision":
             target = f"{target}.{listing.category}"[:120]
+            code = _own_step_code(decision)
+            if code is not None:
+                target, question, reason = marketplace_step(code, listing.category)
         task_id = await uow.human_tasks.open_account_task(
             kind, ctx.account_id, target, question, reason, {"kind": "acknowledge"}
         )
@@ -217,14 +229,19 @@ async def apply_decision(uow: TenantUnitOfWork, ctx: AttemptCtx, decision: Decis
     await _field_rows(uow, ctx, decision, item_ids)
     # SI4 A15 (C:118): the marketplace's own adapter source, never `amazon_adapter` for all
     source = adapter_source(listing.marketplace)
+    issues, scope = _issue_report(decision), _scope(ctx, decision)
+    # refused again after a person closed the task: a new row, so a new task (never a dead end)
+    await uow.listing_issues.close_answered(
+        ctx.listing_id, list(issue_items(issues, source, scope_fields=scope)), tuple(_TASKS)
+    )
     await sync_issues(
         uow,
         listing,
         source,
-        _issue_report(decision),
+        issues,
         run_id=None,
         cause="publish",
-        scope_fields=_scope(ctx, decision),
+        scope_fields=scope,
         version_id=ctx.version_id,
         job_id=ctx.job_id,
         critical_keys=await uow.product_facts.critical_keys(),

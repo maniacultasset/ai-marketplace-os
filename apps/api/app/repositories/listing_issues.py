@@ -248,6 +248,42 @@ class ListingIssueRepository(TenantScopedRepository[ListingIssue]):
         ).returning(ListingIssue.id)
         return len((await self._run(stmt)).all())
 
+    async def close_answered(
+        self, listing_id: uuid.UUID, keys: Sequence[str], task_kinds: Sequence[str]
+    ) -> int:
+        """Close the open rows with these keys whose linked task of `task_kinds` a person already
+        closed: the refusal that came back opens as a new row of the new job, so it gets its own
+        task. An issue's job never changes, and both the task link and `human_resolution` read
+        the issues of the last attempt's job."""
+        self._own_session()
+        if not keys:
+            return 0
+        done = exists(
+            select(HumanTask.id).where(
+                HumanTask.tenant_id == ListingIssue.tenant_id,
+                HumanTask.id == ListingIssue.human_task_id,
+                HumanTask.kind.in_(tuple(task_kinds)),
+                HumanTask.status == "applied",
+            )
+        )
+        criterion = self._tenant_criterion(include_platform=False)
+        stmt = self._scoped_write(
+            update(ListingIssue)
+            .where(
+                criterion,
+                ListingIssue.listing_id == listing_id,
+                ListingIssue.dedupe_key.in_(list(keys)),
+                ListingIssue.status == OPEN,
+                done,
+            )
+            .values(
+                status=closed_status("human_answer"),
+                resolution="human_answer",
+                resolved_at=func.now(),
+            )
+        ).returning(ListingIssue.id)
+        return len((await self._run(stmt)).all())
+
     async def unresolved_auth(self, listing_ids: Sequence[uuid.UUID]) -> builtins.list[uuid.UUID]:
         """The open `AUTH_EXPIRED` issues of `listing_ids` that no `answered`/`applied` task
         covers (the 0004 publish gate's anti-loop rule would refuse their listing's publish)."""
