@@ -4,7 +4,8 @@ mapped from known canonical value").
 Each fixer takes a listing and one error item and returns a **copy** with only that item's slot
 changed plus the record of what it did, or None when it cannot fix the item safely. A fixer never
 invents a value: a trim keeps a prefix of the existing text cut at a word boundary (at most
-`TRIM_MAX_SHARE` of it, D5), a keyword fix drops whole terms, and a remap writes an allowed
+`TRIM_MAX_SHARE` of it, D5), a keyword fix drops whole terms (within that share too, except for the
+one value both keyword lists are sent as: `_fit_sent_keywords`), and a remap writes an allowed
 spelling that the existing value folds to, exactly one, on an AI-sourced, non-critical key (D6).
 No fix changes a path the seller locked (`FixContext.locked`).
 
@@ -256,8 +257,8 @@ def fix_reformat(
 ) -> tuple[CanonicalListing, FixRecord] | None:
     """A text slot: clean up, then cut at the last word boundary that fits. A keyword list:
     clean up, drop repeats, then drop whole terms from the end. The byte limit of the backend
-    keywords is met by both lists together (`_fit_sent_keywords`). Within the D5 share only; the
-    limit and unit come from the item's rule, never from its message."""
+    keywords is met by both lists together (`_fit_sent_keywords`), with no share. All else within the
+    D5 share only; the limit and unit come from the item's rule, never from its message."""
     path = item.field
     value = read_slot(listing, path)
     rule = _rule(ctx, item.rule_id)
@@ -347,8 +348,9 @@ def _fit_sent_keywords(
 ) -> tuple[CanonicalListing, FixRecord] | None:
     """Both keyword lists are sent as one value (`submitted_keywords`): clean each list, then drop
     whole terms from the end of the hidden terms, then of the search terms, until it fits. A
-    locked list stays as it is. The share is measured on the cleaned value, so repeats and
-    spacing never widen it."""
+    locked list stays as it is. No D5 share here: a cut title loses its meaning, but a term past the
+    limit is never read, and a longer value is refused as a whole, so fewer whole terms always
+    serve the seller better than a blocked draft or a paid rewrite."""
     fixed, trimmed, duplicates = listing, False, 0
     open_paths = [p for p in reversed(KEYWORD_FIELDS) if not ctx.holds(p)]  # hidden terms first
     for path in open_paths:
@@ -356,7 +358,6 @@ def _fit_sent_keywords(
         terms = _dedupe(cleaned)
         duplicates += len(cleaned) - len(terms)
         fixed = write_slot(fixed, path, terms)
-    whole = sent_keyword_bytes(fixed.keywords)
     for path in open_paths:
         terms = cast("list[str]", read_slot(fixed, path))
         while terms and sent_keyword_bytes(fixed.keywords) > limit:
@@ -365,7 +366,7 @@ def _fit_sent_keywords(
             trimmed = True
     after = sent_keyword_bytes(fixed.keywords)
     changed = [p for p in open_paths if read_slot(fixed, p) != read_slot(listing, p)]
-    if not changed or not 0 < after <= limit or not within_share(whole, after):
+    if not changed or not 0 < after <= limit:
         return None
     before = sent_keyword_bytes(listing.keywords)
     text = sent_keywords_action(

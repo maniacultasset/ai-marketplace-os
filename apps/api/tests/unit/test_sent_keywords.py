@@ -164,24 +164,23 @@ def test_both_lists_locked_stays_blocked() -> None:
     assert (out.listing, out.records) == (item, ()) and not out.report.passed
 
 
-@pytest.mark.parametrize(
-    ("hidden", "size", "fits"),
-    [
-        (["b" * 85, "c" * 43], 294, True),  # 44 of 294 bytes go: 14.97%
-        (["b" * 85, "c" * 44], 295, False),  # 45 of 295 bytes would go: 15.3%
-    ],
-)
-def test_the_share_cap_still_decides(hidden: list[str], size: int, fits: bool) -> None:
-    item = draft(["a" * 164], hidden)
-    assert sent(item) == size
+@pytest.mark.parametrize("count", [13, 30, 50])
+def test_any_length_is_fitted_with_whole_terms_from_the_front(count: int) -> None:
+    item = draft([*terms("s", 15), "s" * 13], terms("h", count))  # 293 bytes and far more
     out = fixed(item)
-    assert out.report.passed is fits
-    assert bool(out.records) is fits
-    if not fits:  # nothing is cut, and no Inbox question opens: the draft shows the problem
-        assert out.listing == item
-        (left,) = out.report.blocking
-        routing = route(left, source="rules_engine", critical_keys=frozenset())
-        assert ask_kind(routing) is None
+    assert out.report.passed
+    kept = out.listing.keywords
+    assert kept.search_terms == item.keywords.search_terms
+    assert kept.hidden_terms == item.keywords.hidden_terms[: len(kept.hidden_terms)]
+    assert 240 < sent(out.listing) <= 250  # not one term more than needed is dropped
+
+
+def test_a_locked_list_over_the_limit_alone_is_left_to_the_seller() -> None:
+    item = draft(terms("s", 26), terms("h", 3))  # 259 bytes are the seller's own
+    out = fixed(item, SEARCH)
+    assert (out.listing, out.records) == (item, ()) and not out.report.passed
+    (left,) = out.report.blocking  # no Inbox question opens: the draft shows the problem
+    assert ask_kind(route(left, source="rules_engine", critical_keys=frozenset())) is None
 
 
 # ---- the writing path ----
