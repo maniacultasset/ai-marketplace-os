@@ -18,10 +18,17 @@ invariant 9). No I/O.
   `blocked/marketplace_action_required` (an open submission `error MARKETPLACE_UNCONFIRMED`),
   except SI9 B3: every non-parent item `inactive` and read `not_buyable` (on the marketplace, no
   offer or stock) stays `published/inactive` with the submission still `accepted`, polled on the
-  bounded gaps, then daily and uncounted (never `sync_exhausted`);
+  bounded gaps, then daily and uncounted (never `sync_exhausted`). T44: a `published` listing's
+  item the marketplace does not sell because a field has an ERROR issue (`field_error`) is
+  `inactive` too, with or without a product page, and takes that same path: the seller acts next
+  and Kuinn keeps reading. In a family that holds unless a child is live or still waiting; beside
+  a rejected, inactive or removed child it neither stops the reads nor starts a resend (such a
+  family waited before);
   still processing → a counted poll, the 9th → `sync_exhausted` (blocked, submission
   `error MARKETPLACE_UNCONFIRMED`, `next_sync_at` NULL). On `failed/publish_partial` (D7) only the
-  items and `marketplace_state` change, polled on the same bounded schedule. Anything else (a
+  items and `marketplace_state` change, polled on the same bounded schedule; a field error stays
+  `processing` there, since a new marketplace state would allow the refused version again
+  (`publish_rules.choose_justification`). Anything else (a
   publish in flight, a blocked or paused listing) writes nothing.
 """
 
@@ -107,7 +114,8 @@ class ItemRead:
     # SI4 A16: the read's field errors (mapped by the adapter) and the paths it read
     errors: tuple[ErrorItem, ...] = ()
     fields: tuple[str, ...] = ()
-    # SI9 B3: the adapter read the product on the marketplace, not buyable yet
+    # SI9 B3: the adapter read the product on the marketplace, not buyable yet; with a state
+    # other than `inactive` a field's ERROR issue is what keeps it from being sold (`field_error`)
     not_buyable: bool = False
     # SI13: the product type the marketplace files the item under (the reassignment signal)
     product_type: str | None = None
@@ -130,9 +138,17 @@ class SyncDecision:
     not_buyable: bool = False
 
 
-def _item_state(read: ItemRead, previous: str | None) -> str:
+def field_error(read: ItemRead) -> bool:
+    """T44: the marketplace has the item and does not sell it because a field has an ERROR issue
+    (`partially_live` and `not_buyable` at the adapter; the job hands it over as `processing`)."""
+    return read.not_buyable and read.state != "inactive"
+
+
+def _item_state(read: ItemRead, previous: str | None, *, published: bool) -> str:
     if read.state is None:
         return "removed" if previous == "live" else "processing"
+    if published and field_error(read):
+        return "inactive"
     return read.state
 
 
@@ -149,7 +165,10 @@ def sync_decision(
     partial = status == "failed" and reason == "publish_partial"
     if status != "published" and not partial:
         return SyncDecision(poll_count=poll_count)
-    items = {r.seller_sku: _item_state(r, previous.get(r.seller_sku)) for r in reads}
+    items = {
+        r.seller_sku: _item_state(r, previous.get(r.seller_sku), published=not partial)
+        for r in reads
+    }
     states = [items[r.seller_sku] for r in reads if not r.parent] or list(items.values())
     agg = aggregate(states)
     if partial:
@@ -168,6 +187,9 @@ def sync_decision(
             stamp_live=True,
             submission_to="live" if submission_open and agg == "live" else None,
         )
+    considered = [r for r in reads if not r.parent] or list(reads)
+    if agg in ("rejected", "inactive") and any(field_error(r) for r in considered):
+        return _not_buyable(items, current_state, poll_count)
     if agg == "rejected" and _needs_permission(reads):
         return SyncDecision(
             items,
@@ -186,7 +208,6 @@ def sync_decision(
             reason="marketplace_rejected",
             submission_to="rejected" if submission_open else None,
         )
-    considered = [r for r in reads if not r.parent] or list(reads)
     if agg == "inactive" and all(
         r.not_buyable and items[r.seller_sku] == "inactive" for r in considered
     ):
@@ -239,7 +260,7 @@ def _needs_permission(reads: Sequence[ItemRead]) -> bool:
 
 
 def _not_buyable(items: Mapping[str, str], current_state: str, poll_count: int) -> SyncDecision:
-    """SI9 B3 (D3): published and re-checked. The bounded counted polls first (the offer may be
+    """SI9 B3 (D3), T44: published and re-checked. The bounded counted polls first (the offer may be
     on its way), then a daily uncounted poll, never `sync_exhausted`; the poll count stays within
     the 0..9 CHECK."""
     if poll_count < MAX_POLLS:
