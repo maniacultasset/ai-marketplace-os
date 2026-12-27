@@ -34,18 +34,20 @@ never writes to a marketplace, never touches a listing row and makes no AI call.
      `marketplace_access_pending` (stored, never retried); any other failure is the job's retry
      (`ReadFailed` -> `MARKETPLACE_UNAVAILABLE`, then `failed` after the policy's attempts, no
      row);
-   - the search: the query (`build_query`, at most 3 terms) with the anchor's browse node, one page;
-     when fewer than `MAX_COMPARABLES` survive the selection by type, brand and ASIN and a node was
-     used, one more page without the node (at most 2 search calls). What the product's own facts
-     leave out is not counted here: they never cause a second search. No target product type or no
-     query: no search. A failed search is the job's retry, as the catalog read;
+   - the search: the query (`build_query`, at most 3 terms) with the anchor's browse node, one
+     page; when fewer than `MAX_COMPARABLES` survive the selection by type, brand and ASIN and a
+     node was used, one more page without the node (at most 2 search calls). What the product's
+     own facts leave out is not counted here, unless they leave fewer than `MIN_PRICED`. No target
+     product type or no query: no search. A failed search is the job's retry, as the catalog read;
    - `select_comparables` with the product's own facts (at most 10, the most similar first;
      selection never uses a price, so it runs before pricing);
-   - the competitive prices of the own ASIN and the comparables, in calls of at most
-     `PRICE_BATCH` ASINs (one call for 11). `pricing_role_missing` ends the price reads with
-     `pricing: role_missing`; another gate reason ends them with `pricing: partial`; a failed
-     read (a 429 storm or a 5xx past the client's retries) or the budget ends them with `pricing:
-     partial` and the row's `partial: true`.
+   - the competitive prices of the own ASIN and the comparables, in calls of at most `PRICE_BATCH`
+     ASINs (one call for 11). The free places of the first call go to other sizes of the
+     comparables, one of each product before a second of any; a comparable without a price in the
+     listing's currency gives its row to its best placed size that has one. `pricing_role_missing`
+     ends the price reads with `pricing: role_missing`; another gate reason ends them with
+     `pricing: partial`; a failed read (a 429 storm or a 5xx past the client's retries) or the
+     budget ends them with `pricing: partial` and the row's `partial: true`.
    A gate reason (`marketplace_unsupported`, `marketplace_access_pending`) on any read is listed
    in the set's `cannot_measure`; the budget stopping any read sets `partial: true`.
 4. The price position (`price_position`, in the snapshot currency), unless the pricing role is
@@ -73,6 +75,7 @@ from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from decimal import Decimal
 from functools import partial
+from itertools import zip_longest
 from typing import Any, Final, Literal, get_args
 
 from mkos_schemas.codes import ErrorCode
@@ -103,6 +106,8 @@ from app.services.imports.runner import StaleAttempt
 from app.services.market_data.comparables import (
     CANNOT_MEASURE_ALWAYS,
     MAX_COMPARABLES,
+    MIN_PRICED,
+    Selection,
     anchor_item,
     build_query,
     price_position,
@@ -211,6 +216,8 @@ class Gathered:
     anchor: CatalogItemRead | None = None
     query: tuple[str, ...] = ()
     items: tuple[CatalogItemRead, ...] = ()
+    # the other sizes of each item, in the order of `items`: never rows of their own
+    spares: tuple[tuple[CatalogItemRead, ...], ...] = ()
     prices: dict[str, PriceRead] = field(default_factory=dict)
     pricing: PricingState = "ok"
     partial: bool = False
@@ -344,14 +351,18 @@ async def _search(
     node = found.anchor.browse_node if found.anchor is not None else None
     candidates: list[CatalogItemRead] = []
 
-    def selected(own: TitleFacts | None) -> tuple[CatalogItemRead, ...]:
+    def selected(own: TitleFacts | None) -> Selection:
         return select_comparables(
             candidates,
             own_asins=plan.own_asins,
             own_brand=plan.own_brand,
             product_type=product_type,
             own_facts=own,
-        ).items
+        )
+
+    def keep() -> None:
+        chosen = selected(plan.own_facts)
+        found.items, found.spares = chosen.items, chosen.spares
 
     first = _value(
         await _timed(
@@ -366,9 +377,10 @@ async def _search(
         found,
     )
     candidates += first or ()
-    found.items = selected(plan.own_facts)
-    # counted without the product's facts, so that they never cause a second search
-    if first is None or node is None or len(selected(None)) >= MAX_COMPARABLES:
+    keep()
+    # counted without the product's facts, unless they leave too few for a price range
+    enough = len(selected(None).items) >= MAX_COMPARABLES and len(found.items) >= MIN_PRICED
+    if first is None or node is None or enough:
         return
     second = _value(
         await _timed(
@@ -378,12 +390,29 @@ async def _search(
         found,
     )
     candidates += second or ()
-    found.items = selected(plan.own_facts)
+    keep()
+
+
+def _priced_sizes(plan: Plan, found: Gathered) -> tuple[CatalogItemRead, ...]:
+    """The items, each one without a price in the listing's currency replaced by its best placed
+    other size that has one. The whole item is replaced: a price is shown for its own ASIN only."""
+
+    def priced(item: CatalogItemRead) -> bool:
+        read = found.prices.get(item.asin)
+        return read is not None and read.price is not None and read.price.currency == plan.currency
+
+    return tuple(
+        next((size for size in (item, *spares) if priced(size)), item)
+        for item, spares in zip(found.items, found.spares or [()] * len(found.items), strict=True)
+    )
 
 
 async def _price(reader: MarketReaderView, plan: Plan, found: Gathered, deadline: float) -> None:
     own = [found.anchor.asin] if found.anchor is not None else []
     asins = list(dict.fromkeys([*own, *(i.asin for i in found.items)]))
+    # one more size of each product, then the next: only the free places of the first call
+    sizes = [s.asin for turn in zip_longest(*found.spares) for s in turn if s is not None]
+    asins += [a for a in sizes if a not in asins][: max(0, PRICE_BATCH - len(asins))]
     for start in range(0, len(asins), PRICE_BATCH):
         chunk = asins[start : start + PRICE_BATCH]
         try:
@@ -399,6 +428,7 @@ async def _price(reader: MarketReaderView, plan: Plan, found: Gathered, deadline
             found.pricing = "role_missing" if read.reason == "pricing_role_missing" else "partial"
             return
         found.prices.update(read.value or {})
+    found.items = _priced_sizes(plan, found)
 
 
 async def _read(reader: MarketReaderView, plan: Plan, deadline: float) -> Gathered | None:

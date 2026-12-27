@@ -7,13 +7,17 @@ facts and the other products' titles say. No marketplace call, no AI, no databas
 - `closest(items, own)`: the items most like the product first.
   1. An item for a clear other gender is out. An unknown gender, on either side, never puts an item
      out, and neither does `unisex`; `baby` is no clear other of `boys` or `girls` (`Baby Boys`).
-  2. The same gender comes first, then the unknown and the `unisex` ones.
+     Sellers write `Girls` on women's wear and `Boys` on men's: such an item stays for a women's or
+     a men's product, unless its title states an age. For a girls' or boys' product, women's and
+     men's wear is out.
+  2. The same gender comes first, then every other one that stays.
   3. Then the most shared facts of fit, fabric, sleeve and pattern. A fact one side does not say is
      not known: it is not shared, and never counted as different.
   4. Then the sales rank (none last), then the ASIN.
-  Items that differ only in their size are one product: the first of them in this order stays.
+  Items that differ only in their size are one product: the first of them in this order stands for
+  it, and the others follow it in the same tuple. Each ASIN is there once.
 - `family_key(brand, title)`: what two sizes of one product have in common: the brand and the title
-  without its size. None (never joined) with no brand, or when the title is only a size. A size is
+  without its size. None (never joined) with no brand (`Generic` is none), or when the title is only a size. A size is
   cut only at the end, in brackets or after the word `size`, and a bare number only after `size` or
   as a waist or chest size alone in brackets, so `Large Floral Print` and `Pack of 32` stay whole.
   When in doubt nothing is cut: two entries of one product do less harm than a hidden product.
@@ -22,8 +26,9 @@ facts and the other products' titles say. No marketplace call, no AI, no databas
 from __future__ import annotations
 
 import re
-from collections.abc import Iterable
+from collections.abc import Iterable, Mapping
 from operator import itemgetter
+from types import MappingProxyType
 from typing import Final
 
 from mkos_schemas.health import keyword_key
@@ -38,12 +43,16 @@ __all__ = ["brand_key", "closest", "family_key", "own_facts", "rank_order"]
 
 UNISEX: Final = "unisex"
 CHILDREN: Final = frozenset({"boys", "girls", "baby"})
+YOUNG_WORD: Final[Mapping[str, str]] = MappingProxyType({"women": "girls", "men": "boys"})
+NO_BRAND: Final = "generic"  # what the marketplace writes for a product without a brand
 SHARED: Final = ("fit", "fabric", "sleeve", "pattern")
 # the fabrics whose name already says that they are a mix
 MIXES: Final = frozenset({"cotton blend", "cotton lycra"})
+# beside a fabric these say nothing about which one it is
+NOT_THE_FABRIC: Final = frozenset({"pure", "premium", "fabric"})
 
 _LETTER: Final = (
-    r"(?:(?:extra |double |triple |x{1,3} ?|\d ?x )?(?:small|large)|medium"
+    r"(?:(?:extra |double |triple |x{1,3} ?|\dx )?(?:small|large)|medium"
     r"|x{0,3}s|m|x{0,5}l|\d{1,2}xl|(?:free|one) ?size)"
 )
 _AGE: Final = r"(?:\d{1,2} ?(?:to ?\d{1,2} ?)?(?:years?|yrs?|months?|mths?)(?: old)?)"
@@ -55,7 +64,11 @@ _AFTER_SIZE: Final = re.compile(
 _AT_END: Final = re.compile(rf"(?:^|(?<=[ ,;:|/])){_SIZE}(?: ?/ ?{_SIZE})*(?: size)?$")
 _BRACKETS: Final = re.compile(r"[(\[{]([^()\[\]{}]*)[)\]}]")
 _WAIST_OR_CHEST: Final = re.compile(r"2[4-9]|[345]\d|60")
-_RANGE: Final = re.compile(r"(?<=\d) ?[-\N{EN DASH}\N{EM DASH}] ?(?=\d)")
+# not after `of`: `Pack of 2-5 Years` is two of them, not an age from 2
+_RANGE: Final = re.compile(r"(?<!\bof \d)(?<=\d) ?[-\N{EN DASH}\N{EM DASH}] ?(?=\d)", re.IGNORECASE)
+_STATED_AGE: Final = re.compile(
+    rf"(?<![\w'])(?:{_AGE}|\d{{1,2}} ?(?:to ?\d{{1,2}} ?)?y){_WORD_END}"
+)
 _BETWEEN: Final = re.compile(r"[ ,;:|/()\[\]{}]+")
 _EDGES: Final = " ,;:|/"
 
@@ -67,7 +80,7 @@ def _fabric(value: object) -> str | None:
     said = plain_words(value)  # its shares are cut, and a very long value is left out
     if said is None or not isinstance(value, str):
         return None
-    fabric = fold(said)
+    fabric = " ".join(word for word in fold(said).split() if word not in NOT_THE_FABRIC)
     partly = "%" in "".join(value.split()).replace("100%", "")
     if fabric not in FABRICS or (partly and fabric not in MIXES):
         return None
@@ -100,6 +113,11 @@ def brand_key(brand: str | None) -> str | None:
     return key or None
 
 
+def _folded(title: str) -> str:
+    """`title` folded, a range of numbers kept as one (`5-6 Years` is `5 to 6 years`)."""
+    return fold(_RANGE.sub(" to ", title))
+
+
 def _cut_end(text: str) -> str:
     return _AT_END.sub("", text.strip(_EDGES)).strip(_EDGES)
 
@@ -114,9 +132,9 @@ def _bracket(found: re.Match[str]) -> str:
 def family_key(brand: str | None, title: str | None) -> tuple[str, str] | None:
     """What every size of one product has in common, or None (module docstring)."""
     own = brand_key(brand)
-    if own is None or not isinstance(title, str):
+    if own is None or own == NO_BRAND or not isinstance(title, str):
         return None
-    text = fold(_RANGE.sub(" to ", title)).replace("\N{RIGHT SINGLE QUOTATION MARK}", "'")
+    text = _folded(title).replace("\N{RIGHT SINGLE QUOTATION MARK}", "'")
     text = _BRACKETS.sub(_bracket, _AFTER_SIZE.sub(" ", text))
     text = _BETWEEN.sub(" ", _cut_end(" ".join(text.split()))).strip()
     return (own, text) if text else None
@@ -125,10 +143,12 @@ def family_key(brand: str | None, title: str | None) -> tuple[str, str] | None:
 # ---- the order ----
 
 
-def _other_gender(own: str | None, theirs: str | None) -> bool:
-    """True only when both are known and one clearly excludes the other."""
+def _other_gender(own: str | None, theirs: str | None, title: str | None) -> bool:
+    """True only when both are known and one clearly excludes the other (module docstring)."""
     if own is None or theirs is None or own == theirs or UNISEX in (own, theirs):
         return False
+    if YOUNG_WORD.get(own) == theirs:
+        return _STATED_AGE.search(_folded(title or "")) is not None
     return "baby" not in (own, theirs) or not {own, theirs} <= CHILDREN
 
 
@@ -145,23 +165,23 @@ def rank_order(item: CatalogItemRead) -> tuple[bool, int, str]:
     return (rank is None, rank or 0, item.asin)
 
 
-def closest(items: Iterable[CatalogItemRead], own: TitleFacts) -> list[CatalogItemRead]:
-    """The items most like `own` first, each product once (module docstring)."""
+def closest(items: Iterable[CatalogItemRead], own: TitleFacts) -> list[tuple[CatalogItemRead, ...]]:
+    """The products most like `own` first, each with its other sizes behind the one that stands
+    for it (module docstring)."""
     ranked = []
     for item in items:
         theirs = title_facts(item.title, item.brand)
-        if _other_gender(own.gender, theirs.gender):
+        if _other_gender(own.gender, theirs.gender, item.title):
             continue
         same = own.gender is not None and own.gender == theirs.gender
         ranked.append(((not same, -_shared(own, theirs), *rank_order(item)), item))
     ranked.sort(key=itemgetter(0))
-    out: list[CatalogItemRead] = []
-    seen: set[tuple[str, str]] = set()
+    products: dict[tuple[str, str], list[CatalogItemRead]] = {}
+    seen: set[str] = set()
     for _, item in ranked:
-        family = family_key(item.brand, item.title)
-        if family is not None and family in seen:
+        if item.asin in seen:
             continue
-        if family is not None:
-            seen.add(family)
-        out.append(item)
-    return out
+        seen.add(item.asin)
+        family = family_key(item.brand, item.title) or ("", item.asin)  # never joined
+        products.setdefault(family, []).append(item)
+    return [tuple(sizes) for sizes in products.values()]

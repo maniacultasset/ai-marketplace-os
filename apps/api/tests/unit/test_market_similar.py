@@ -25,9 +25,9 @@ def _item(
 
 
 def _order(own: TitleFacts, *items: CatalogItemRead) -> list[str]:
-    forward = [i.asin for i in closest(items, own)]
-    assert forward == [i.asin for i in closest(items[::-1], own)]  # never the order found in
-    return forward
+    forward = closest(items, own)
+    assert forward == closest(items[::-1], own)  # never the order found in
+    return [sizes[0].asin for sizes in forward]
 
 
 def _facts(
@@ -78,6 +78,12 @@ def test_a_gender_that_says_nothing_is_not_known(gender: str | None) -> None:
         ("95% Cotton, 5% Lycra", "cotton lycra"),
         # a part is not the pure fabric, and a mix we have no word for is not known
         ("60% Cotton", None),
+        ("60% Pure Cotton", None),
+        ("Cotton Silk", None),
+        ("Premium", None),
+        ("Pure Cotton", "cotton"),
+        ("100% Pure Cotton", "cotton"),
+        ("Premium Cotton Fabric", "cotton"),
         ("95% Cotton, 5% Elastane", None),
         ("Soft and airy", None),
         ("N/A", None),
@@ -122,7 +128,32 @@ def test_a_clear_other_gender_is_out_and_an_unknown_one_comes_after_the_same() -
         _item("B0UNISEX01", "Unisex Shirt", rank=3),
         _item("B0BOYS0001", "Boys Shirt", rank=4),
         _item("B0MEN00001", "Men's Shirt", rank=900),
-    ) == ["B0MEN00001", "B0UNKNOWN1", "B0UNISEX01"]
+    ) == ["B0MEN00001", "B0UNKNOWN1", "B0UNISEX01", "B0BOYS0001"]
+
+
+@pytest.mark.parametrize(
+    ("own", "young", "same", "other"),
+    [("women", "Girls", "Women's", "Men's"), ("men", "Boys", "Men's", "Women's")],
+)
+def test_girls_on_womens_wear_and_boys_on_mens_wear_stay(
+    own: str, young: str, same: str, other: str
+) -> None:
+    """Sellers write `Girls` on women's wear and `Boys` on men's. A stated age is children's."""
+    items = (
+        _item("B0YOUNG001", f"{young} Slim Jeans", rank=1),
+        _item("B0AGED0001", f"{young} Jeans 5-6 Years", rank=2),
+        _item("B0AGED0002", f"{young} Jeans (6 to 12 Months)", rank=3),
+        _item("B0AGED0003", f"{young} 8 Yrs Denim Jeans", rank=4),
+        _item("B0AGED0004", f"{young} Jeans 5-6Y", rank=5),
+        _item("B0OTHER001", f"{other} Jeans", rank=6),
+        _item("B0SAME0001", f"{same} Jeans", rank=900),
+    )
+    assert _order(TitleFacts(gender=own), *items) == ["B0SAME0001", "B0YOUNG001"]
+
+
+@pytest.mark.parametrize(("own", "title"), [("girls", "Women's Jeans"), ("boys", "Men's Jeans")])
+def test_grown_up_wear_is_out_for_children(own: str, title: str) -> None:
+    assert _order(TitleFacts(gender=own), _item("B0GROWN001", title)) == []
 
 
 @pytest.mark.parametrize("own", [TitleFacts(), TitleFacts(gender="unisex")])
@@ -163,6 +194,13 @@ def test_a_missing_fact_is_never_counted_as_different() -> None:
     assert _order(TitleFacts(gender="men"), silent, other) == ["B0SILENT01", "B0OTHER001"]
 
 
+def test_the_pattern_alone_can_decide_the_order() -> None:
+    own = TitleFacts(gender="men", pattern="striped")
+    solid = _item("B0SOLID001", "Men's Solid Shirt", rank=1)
+    striped = _item("B0STRIPE01", "Men's Striped Shirt", rank=900)
+    assert _order(own, solid, striped) == ["B0STRIPE01", "B0SOLID001"]
+
+
 def test_the_brands_own_name_is_not_a_fact() -> None:
     named = _item("B0NAMED001", "Cotton Barn Men's Shirt", brand="Cotton Barn", rank=1)
     real = _item("B0REAL0001", "Men's Cotton Shirt", rank=2)
@@ -181,6 +219,7 @@ def test_the_brands_own_name_is_not_a_fact() -> None:
         ("Men's Tee - Small", "Men's Tee - X-Large"),
         ("Men's Tee, M", "Men's Tee, Extra Large"),
         ("Men's Tee Black M", "Men's Tee Black Free Size"),
+        ("Men's Tee 3X-Large", "Men's Tee 2X Large"),
         ("Men's Tee S/M", "Men's Tee L/XL"),
         ("Men's Tee Size 38 Black", "Men's Tee Size 40 Black"),
         ("Men's Tee Size: M", "Men's Tee (Size-L)"),
@@ -206,7 +245,11 @@ def test_two_sizes_are_one_product(one: str, other: str) -> None:
         ("Men's Vest (Pack of 2)", "Men's Vest (Pack of 3)"),
         ("Men's Vest (2)", "Men's Vest (3)"),
         ("Men's Vest Pack of 2 XL", "Men's Vest Pack of 3 XL"),
+        ("Men's Vest Pack of 2 X-Large", "Men's Vest Pack of 5 X-Large"),
+        ("Men's Vest Set of 2 X Large", "Men's Vest Set of 3 X Large"),
+        ("Men's Vest Combo 2 X-Large", "Men's Vest Combo 3 X-Large"),
         ("Boys Vest Pack of 2 3 Years", "Boys Vest Pack of 3 3 Years"),
+        ("Boys Vest Pack of 2-5 Years", "Boys Vest Pack of 3-5 Years"),
         ("Men's Tee Style 38", "Men's Tee Style 40"),
         ("Men's Tee V-Neck", "Men's Tee"),
     ],
@@ -215,7 +258,7 @@ def test_two_products_stay_two(one: str, other: str) -> None:
     assert family_key("RiverTee", one) != family_key("RiverTee", other)
 
 
-@pytest.mark.parametrize("brand", [None, "", "  "])
+@pytest.mark.parametrize("brand", [None, "", "  ", "Generic", " GENERIC "])
 def test_no_brand_is_never_joined(brand: str | None) -> None:
     assert family_key(brand, "Men's Tee (Small)") is None
     items = (_item("B0A0000001", "Tee (S)", brand=brand), _item("B0A0000002", "Tee", brand=brand))
@@ -235,3 +278,9 @@ def test_the_best_one_of_the_sizes_stays_and_another_brand_is_another_product() 
         _item("B0SIZE0003", "Men's Tee (Large)"),
         _item("B0OTHER001", "Men's Tee (Medium)", brand="Hill", rank=11),
     ) == ["B0SIZE0002", "B0OTHER001"]
+
+
+def test_the_other_sizes_follow_the_one_that_stands_for_them_each_asin_once() -> None:
+    small, large = _item("B0SIZE0001", "Tee (S)", rank=2), _item("B0SIZE0002", "Tee (L)", rank=1)
+    again = _item("B0SIZE0001", "Tee (S)", rank=9)
+    assert closest([small, again, large], TitleFacts()) == [(large, small)]

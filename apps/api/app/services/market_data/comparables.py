@@ -24,7 +24,8 @@ read and stores what comes back. Every function is total and deterministic on it
   seller's own brand (NFKC, trimmed, case-folded; a candidate with no brand is kept), or repeats
   an ASIN. Order with the product's own facts (`own_facts`, `similar.closest`): an item for a
   clear other gender is out, then the same gender first, then the most shared facts, then the
-  sales rank, and the sizes of one product count once. Without them: sales rank in the anchor's
+  sales rank, and the sizes of one product count once; `spares` holds each kept item's other
+  sizes, best first, so that a priced one can stand for the product. Without them: sales rank in the anchor's
   node ascending (none last), then ASIN.
 - `price_position(own, prices, currency)`: the plain min, median and max of the comparables'
   prices in the listing's `currency` and where the seller's own price sits: `below` the min,
@@ -64,6 +65,7 @@ __all__ = [
     "CANNOT_MEASURE_ALWAYS",
     "MAX_COMPARABLES",
     "MAX_QUERY_TERMS",
+    "MIN_PRICED",
     "QUERY_RELEVANCE",
     "QUERY_TERM_MAX",
     "AnchorCandidate",
@@ -84,6 +86,7 @@ MAX_QUERY_TERMS: Final = 3
 # the keyword search takes a term of at most 100 characters (`SpApiClient.search_catalog_keywords`,
 # `KEYWORD_MAX_LENGTH`; pinned equal by test), with no comma and printable
 QUERY_TERM_MAX: Final = 100
+MIN_PRICED: Final = 2  # a price range needs this many priced comparables
 CANNOT_MEASURE_ALWAYS: Final[tuple[CannotMeasure, ...]] = ("reviews", "ratings")
 QUERY_RELEVANCE: Final = frozenset({"high", "medium"})
 PRIMARY_CLUSTER: Final = "primary"
@@ -189,6 +192,8 @@ def _terms(values: Iterable[object]) -> tuple[str, ...]:
 class Selection:
     items: tuple[CatalogItemRead, ...]
     cannot_measure: tuple[CannotMeasure, ...] = ()
+    # the other sizes of each item, in the order of `items` (only with the product's own facts)
+    spares: tuple[tuple[CatalogItemRead, ...], ...] = ()
 
 
 def select_comparables(
@@ -212,7 +217,10 @@ def select_comparables(
         if own is not None and brand_key(item.brand) == own:
             continue
         kept.append(item)
-    kept = sorted(kept, key=rank_order) if own_facts is None else closest(kept, own_facts)
+    if own_facts is not None:
+        products = closest(kept, own_facts)[:MAX_COMPARABLES]
+        return Selection(tuple(p[0] for p in products), spares=tuple(p[1:] for p in products))
+    kept.sort(key=rank_order)
     out: list[CatalogItemRead] = []
     seen: set[str] = set()
     for item in kept:
@@ -253,10 +261,10 @@ def price_position(
         found.append("price")
     if foreign:
         found.append("currency")
-    if len(priced) < 2:
+    if len(priced) < MIN_PRICED:
         found.append("too_few_prices")
     reasons = tuple(found)
-    if own is None or own.currency != currency or len(priced) < 2:
+    if own is None or own.currency != currency or len(priced) < MIN_PRICED:
         return None, reasons
     low, high = priced[0], priced[-1]
     median = priced[(len(priced) - 1) // 2]
