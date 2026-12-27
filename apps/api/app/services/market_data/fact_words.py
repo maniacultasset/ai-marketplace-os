@@ -26,7 +26,7 @@ from app.core.category_registry import is_general, registry, row
 from app.core.resolved_facts import ProductFacts, is_unconfirmed_ai
 from app.services.photo_facts import canonical
 
-__all__ = ["fact_terms"]
+__all__ = ["fact_terms", "plain_words", "said_attribute"]
 
 # a longer value is a sentence, not a search word; with it every term stays within the 100
 # characters the keyword search takes (the kind of product is at most 64: `ProductType`)
@@ -42,7 +42,7 @@ _SHARE: Final = re.compile(r"\d+(?:\.\d+)?\s*%")
 _NOT_A_WORD: Final = re.compile(r"[^\w\s'&/-]|_")
 
 
-def _words(value: object, limit: int = WORDS_MAX) -> str | None:
+def plain_words(value: object, limit: int = WORDS_MAX) -> str | None:
     """`value` as plain lower-case words, or None: not text, blank, a placeholder, in
     another script (Amazon's search takes English words here) or too long to be one."""
     if not isinstance(value, str) or len(value) > VALUE_MAX:
@@ -53,19 +53,20 @@ def _words(value: object, limit: int = WORDS_MAX) -> str | None:
     return text if len(text) <= limit else None
 
 
-def _attribute(facts: ProductFacts, key: str) -> object:
+def said_attribute(facts: ProductFacts, key: str) -> object:
+    """The product's value for `key`, or None: not given, or only read by the AI so far."""
     fact = facts.attributes.get(key)
     return None if fact is None or is_unconfirmed_ai(fact) else fact.resolved
 
 
 def _kind(facts: ProductFacts) -> str | None:
     if not is_unconfirmed_ai(facts.provenance.get("product_type")):
-        said = _words(facts.identity.product_type, KIND_MAX)
+        said = plain_words(facts.identity.product_type, KIND_MAX)
         if said is not None:
             return said
     slug = facts.classification.category
     found = row(registry(), slug)
-    return None if found is None or is_general(slug) else _words(found.label, KIND_MAX)
+    return None if found is None or is_general(slug) else plain_words(found.label, KIND_MAX)
 
 
 def fact_terms(facts: ProductFacts | None) -> tuple[str, ...]:
@@ -74,10 +75,10 @@ def fact_terms(facts: ProductFacts | None) -> tuple[str, ...]:
     if facts is None or kind is None:
         return ()
     guessed = is_unconfirmed_ai(facts.provenance.get("gender"))
-    gender = None if guessed else _words(facts.identity.gender)
-    fit = canonical("fit", _attribute(facts, "fit"))
-    fabric = _words(_attribute(facts, "fabric_type"))
-    colour = _words(_attribute(facts, "color"))
+    gender = None if guessed else plain_words(facts.identity.gender)
+    fit = canonical("fit", said_attribute(facts, "fit"))
+    fabric = plain_words(said_attribute(facts, "fabric_type"))
+    colour = plain_words(said_attribute(facts, "color"))
     wanted = [(gender, fit, fabric)]
     if colour is not None:
         wanted.append((gender, colour, None))

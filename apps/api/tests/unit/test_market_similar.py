@@ -1,0 +1,237 @@
+"""V2 week 2 T12: which found products are most like the seller's own (`similar`): who they are
+for, the facts they share, their sales rank, and one of each when only the size differs. All
+titles and brands are made up."""
+
+from __future__ import annotations
+
+import uuid
+from typing import Any
+
+import pytest
+from app.adapters.market import CatalogItemRead
+from app.core.resolved_facts import Classification, Identity, ProductFacts, ResolvedFact
+from app.services.market_data.similar import closest, family_key, own_facts
+from app.services.market_data.title_facts import TitleFacts
+
+OWN = TitleFacts(gender="men", fit="oversized", fabric="cotton", sleeve="short sleeve")
+
+
+def _item(
+    asin: str, title: str, *, brand: str | None = "RiverTee", rank: int | None = None
+) -> CatalogItemRead:
+    return CatalogItemRead(
+        asin=asin, title=title, brand=brand, product_type="SHIRT", sales_rank=rank
+    )
+
+
+def _order(own: TitleFacts, *items: CatalogItemRead) -> list[str]:
+    forward = [i.asin for i in closest(items, own)]
+    assert forward == [i.asin for i in closest(items[::-1], own)]  # never the order found in
+    return forward
+
+
+def _facts(
+    gender: str | None = "men", *, provenance: dict[str, ResolvedFact] | None = None, **values: Any
+) -> ProductFacts:
+    rows = {
+        k: v if isinstance(v, ResolvedFact) else ResolvedFact(key=k, value=v, source="seller")
+        for k, v in values.items()
+    }
+    return ProductFacts(
+        product_id=uuid.uuid4(),
+        sku="SKU-1",
+        level="standalone",
+        identity=Identity(gender=gender),
+        classification=Classification(category="tshirts"),
+        attributes=rows,
+        provenance=provenance or {},
+    )
+
+
+# ---- the seller's own facts ----
+
+
+def test_own_facts_have_the_words_a_title_is_read_in() -> None:
+    found = own_facts(
+        _facts(fit="Oversize", fabric_type="100% Cotton", sleeve_length="Half", pattern="Plain")
+    )
+    assert found == TitleFacts("men", "oversized", "cotton", "short sleeve", "solid")
+
+
+@pytest.mark.parametrize("gender", ["men", "women", "unisex", "boys", "girls", "baby"])
+def test_every_gender_a_product_can_have_is_known(gender: str) -> None:
+    assert own_facts(_facts(gender)).gender == gender
+
+
+@pytest.mark.parametrize("gender", [None, "", "N/A", "everyone"])
+def test_a_gender_that_says_nothing_is_not_known(gender: str | None) -> None:
+    assert own_facts(_facts(gender)).gender is None
+
+
+@pytest.mark.parametrize(
+    ("fabric", "want"),
+    [
+        ("Cotton", "cotton"),
+        ("Cotton 100 %", "cotton"),
+        ("Cotton Blend", "cotton blend"),
+        ("60% Cotton Blend", "cotton blend"),
+        ("95% Cotton, 5% Lycra", "cotton lycra"),
+        # a part is not the pure fabric, and a mix we have no word for is not known
+        ("60% Cotton", None),
+        ("95% Cotton, 5% Elastane", None),
+        ("Soft and airy", None),
+        ("N/A", None),
+        ("100% " * 60 + "Cotton", None),
+        (7, None),
+    ],
+)
+def test_the_own_fabric(fabric: object, want: str | None) -> None:
+    assert own_facts(_facts(fabric_type=fabric)).fabric == want
+
+
+def test_a_guess_nobody_confirmed_is_not_known() -> None:
+    def read(key: str, value: str, at: str | None = None) -> ResolvedFact:
+        return ResolvedFact(key=key, value=value, source="ai", confirmed_at=at)
+
+    guessed = own_facts(
+        _facts(
+            provenance={"gender": read("gender", "men")},
+            fit=read("fit", "oversized"),
+            fabric_type=read("fabric_type", "Cotton"),
+            sleeve_length=read("sleeve_length", "full sleeve"),
+            pattern=read("pattern", "solid"),
+        )
+    )
+    assert guessed == TitleFacts()
+    said = own_facts(_facts(fit=read("fit", "oversized", "2026-12-01T00:00:00Z")))
+    assert said.fit == "oversized"
+
+
+def test_no_facts_are_nothing_known() -> None:
+    assert own_facts(None) == TitleFacts()
+
+
+# ---- who it is for ----
+
+
+def test_a_clear_other_gender_is_out_and_an_unknown_one_comes_after_the_same() -> None:
+    assert _order(
+        OWN,
+        _item("B0WOMEN001", "Women's Shirt", rank=1),
+        _item("B0UNKNOWN1", "Shirt", rank=2),
+        _item("B0UNISEX01", "Unisex Shirt", rank=3),
+        _item("B0BOYS0001", "Boys Shirt", rank=4),
+        _item("B0MEN00001", "Men's Shirt", rank=900),
+    ) == ["B0MEN00001", "B0UNKNOWN1", "B0UNISEX01"]
+
+
+@pytest.mark.parametrize("own", [TitleFacts(), TitleFacts(gender="unisex")])
+def test_an_unknown_or_unisex_own_gender_puts_nobody_out(own: TitleFacts) -> None:
+    found = _order(own, _item("B0WOMEN001", "Women's Shirt"), _item("B0MEN00001", "Men's Shirt"))
+    assert found == ["B0MEN00001", "B0WOMEN001"]
+
+
+def test_a_baby_product_is_not_the_other_of_boys_or_girls() -> None:
+    items = (
+        _item("B0BABYBOY1", "Baby Boys Romper"),
+        _item("B0INFANT01", "Infant Romper"),
+        _item("B0WOMEN001", "Women Romper"),
+    )
+    assert _order(TitleFacts(gender="baby"), *items) == ["B0INFANT01", "B0BABYBOY1"]
+    assert _order(TitleFacts(gender="girls"), *items) == ["B0INFANT01"]
+
+
+# ---- what they share ----
+
+
+def test_more_shared_facts_come_before_a_better_rank() -> None:
+    assert _order(
+        OWN,
+        _item("B0NONE0001", "Men's Shirt", rank=1),
+        _item("B0ONE00001", "Men's Cotton Shirt", rank=50),
+        _item("B0THREE001", "Men's Oversized Cotton Shirt Half Sleeve", rank=900),
+        _item("B0THREE002", "Men's Oversized Cotton Shirt Short Sleeve"),
+    ) == ["B0THREE001", "B0THREE002", "B0ONE00001", "B0NONE0001"]
+
+
+def test_a_missing_fact_is_never_counted_as_different() -> None:
+    """Nothing said and something else said weigh the same: only what is shared counts."""
+    silent = _item("B0SILENT01", "Men's Cotton Shirt", rank=2)
+    other = _item("B0OTHER001", "Men's Slim Fit Cotton Shirt", rank=3)
+    assert _order(OWN, silent, other) == ["B0SILENT01", "B0OTHER001"]
+    # what the seller has not said is never held against a product
+    assert _order(TitleFacts(gender="men"), silent, other) == ["B0SILENT01", "B0OTHER001"]
+
+
+def test_the_brands_own_name_is_not_a_fact() -> None:
+    named = _item("B0NAMED001", "Cotton Barn Men's Shirt", brand="Cotton Barn", rank=1)
+    real = _item("B0REAL0001", "Men's Cotton Shirt", rank=2)
+    assert _order(OWN, named, real) == ["B0REAL0001", "B0NAMED001"]
+
+
+# ---- one of each when only the size differs ----
+
+
+@pytest.mark.parametrize(
+    ("one", "other"),
+    [
+        ("Men's Tee (Small)", "Men's Tee (Large)"),
+        ("Men's Tee (Black, L)", "Men's Tee (Black, XXL)"),
+        ("Men's Tee [Black/2XL]", "Men's Tee [Black/S]"),
+        ("Men's Tee - Small", "Men's Tee - X-Large"),
+        ("Men's Tee, M", "Men's Tee, Extra Large"),
+        ("Men's Tee Black M", "Men's Tee Black Free Size"),
+        ("Men's Tee S/M", "Men's Tee L/XL"),
+        ("Men's Tee Size 38 Black", "Men's Tee Size 40 Black"),
+        ("Men's Tee Size: M", "Men's Tee (Size-L)"),
+        ("Men's Jeans (32)", "Men's Jeans (34)"),
+        ("Boys Tee 2-3 Years", "Boys Tee 11 to 12 Years"),
+        ("Boys Tee (6-12 Months)", "Boys Tee"),
+        ("Men\u2019s Tee | L", "MEN'S  TEE"),
+    ],
+)
+def test_two_sizes_are_one_product(one: str, other: str) -> None:
+    assert family_key("RiverTee", one) == family_key(" rivertee ", other) is not None
+
+
+@pytest.mark.parametrize(
+    ("one", "other"),
+    [
+        ("Men's Tee (Black)", "Men's Tee (Navy)"),
+        ("Men's Tee Black M", "Men's Tee Navy M"),
+        ("Women's Kurta Large Floral Print", "Women's Kurta Small Floral Print"),
+        ("Women's Kurta (Large Floral Print)", "Women's Kurta (Small Floral Print)"),
+        ("Plus Size Large Check Shirt", "Plus Size Small Check Shirt"),
+        ("Men's Vest Pack of 32", "Men's Vest Pack of 34"),
+        ("Men's Vest (Pack of 2)", "Men's Vest (Pack of 3)"),
+        ("Men's Vest (2)", "Men's Vest (3)"),
+        ("Men's Vest Pack of 2 XL", "Men's Vest Pack of 3 XL"),
+        ("Boys Vest Pack of 2 3 Years", "Boys Vest Pack of 3 3 Years"),
+        ("Men's Tee Style 38", "Men's Tee Style 40"),
+        ("Men's Tee V-Neck", "Men's Tee"),
+    ],
+)
+def test_two_products_stay_two(one: str, other: str) -> None:
+    assert family_key("RiverTee", one) != family_key("RiverTee", other)
+
+
+@pytest.mark.parametrize("brand", [None, "", "  "])
+def test_no_brand_is_never_joined(brand: str | None) -> None:
+    assert family_key(brand, "Men's Tee (Small)") is None
+    items = (_item("B0A0000001", "Tee (S)", brand=brand), _item("B0A0000002", "Tee", brand=brand))
+    assert _order(TitleFacts(), *items) == ["B0A0000001", "B0A0000002"]
+
+
+@pytest.mark.parametrize("title", [None, "", "XL", "(Small)", "Size 32", " - "])
+def test_a_title_that_is_only_a_size_is_never_joined(title: str | None) -> None:
+    assert family_key("RiverTee", title) is None
+
+
+def test_the_best_one_of_the_sizes_stays_and_another_brand_is_another_product() -> None:
+    assert _order(
+        OWN,
+        _item("B0SIZE0001", "Men's Tee (Small)", rank=12),
+        _item("B0SIZE0002", "Men's Tee (Medium)", rank=10),
+        _item("B0SIZE0003", "Men's Tee (Large)"),
+        _item("B0OTHER001", "Men's Tee (Medium)", brand="Hill", rank=11),
+    ) == ["B0SIZE0002", "B0OTHER001"]
