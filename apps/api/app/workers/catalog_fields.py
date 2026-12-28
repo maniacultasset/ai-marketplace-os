@@ -240,12 +240,10 @@ class FieldsReport:
     def render(self, calls: int) -> str:
         lines: list[str] = []
         if self.search.asked:
-            none = self.search.answered and not self.found
-            lines += self.search.lines()
-            lines.append(
-                f"products found: {self.found}"
-                + (". Nothing to count, try other words." if none else "")
-            )
+            found = str(self.found) if self.search.answered else "not known"
+            if found == "0":
+                found += ". Nothing to count, try other words."
+            lines += [*self.search.lines(), f"products found: {found}"]
         lines += [line for kind in self.kinds if kind.asked for line in kind.lines()]
         if self.catalogue.asked:
             listed = self.catalogue.fields[("attributes", "list_price")]

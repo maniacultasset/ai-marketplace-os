@@ -38,7 +38,8 @@ the first run.
 
 Run it once for each clothing type, with two search words each, so each type gets its own table.
 One word reads its first 5 products, so two words read up to 10. A run takes 1 to 4 words, at most
-20 products. Use everyday words, no brand name: Google Cloud keeps the arguments of a run.
+20 products. Use everyday words, no brand name: Google Cloud keeps the arguments of a run. A word
+must not hold an apostrophe or a `|`: they break the command below.
 
 This runs the same job once with other arguments. The job itself does not change.
 
@@ -64,14 +65,15 @@ gcloud logging read 'resource.type="cloud_run_job" AND resource.labels.job_name=
 
 | Line | What it says |
 |---|---|
-| `products found: 9` | Fewer than 10 when two words find the same product. Add a word if T02 needs more. |
+| `products found: 9` | Fewer than 10 when two words find the same product. Add a word if T02 needs more. `not known` means that no search was answered. |
 | `attributes. ...` | Facts such as fabric, colour and fit |
 | `images. ...` | Photos |
 | `relationships. ...` | The product family |
 | `CompetitivePricing. ...`, `Summary. ...`, `Offers. ...` | Prices |
 | `maximum retail price, the three fields apart:` | `maximum_retail_price`, `list_price`, and `ListPrice` in the offers, one line each |
 
-A field that is not in the table was filled for none of the products. The three MRP lines are always
+A field that is not in the table was filled for none of the products that answered. Names go 3 levels
+deep (5 for prices): a deeper part is not listed, its parent is. The three MRP lines are always
 there, also at 0. A search can find a parent product, which has no price of its own, so the price
 counts can be a little low.
 
@@ -83,7 +85,7 @@ photo link stayed the same, because it prints no link: T02 checks that another w
 | Exit | What it says | What to do |
 |---|---|---|
 | 0 | Every read answered. "Nothing to count, try other words." is also 0. | |
-| 1 | A read failed, or the cap stopped the run | `PermissionDenied` on every line: the token may have run out. The regular token job renews it, then run again. Still there: a role is missing, and `amazon-check` shows it. |
+| 1 | A read failed, or the cap stopped the run | The first line of each block says how many answered: their counts are still good. One product with no price answer is enough for exit 1. `PermissionDenied` on every line: the token may have run out. The regular token job renews it, then run again. Still there: a role is missing, and `amazon-check` shows it. |
 | 2 | Bad arguments | Read the message. Nothing was opened. |
 | 3 | `This brand has no connected Amazon account with that id.` | Check the id, or connect Amazon. No call was sent. |
 | 4 | No such brand | Check the slug |

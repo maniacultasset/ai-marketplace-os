@@ -327,6 +327,7 @@ async def test_a_refused_search_is_not_asked_for_the_next_word(fake: Any) -> Non
     assert lines[0] == "search: 0 of 2 answered, PermissionDenied (ACCOUNT_PERMISSION_DENIED) 1"
     assert refuses.words == {WORD} and not report.complete
     assert "try other words" not in "".join(lines)  # not asked is not "nothing found"
+    assert lines[1] == "products found: not known"
     assert "catalogue: 1 of 1 answered" in lines  # the given product is still read
 
 
