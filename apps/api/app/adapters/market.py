@@ -17,8 +17,9 @@ and cut to the same caps. Their caps and reason names are pinned equal to the mo
   from a parsed `Decimal` or `int`, or answers None (a float, a bool, a negative, a non-finite,
   an exponent or an over-precise value is no amount: it is never rewritten to fit).
 - `CatalogItemRead {asin, title, brand, product_type, browse_node, sales_rank, attributes,
-  cannot_measure}`: one catalog item. `cannot_measure` names `product_type` or `sales_rank` when
-  the marketplace gave none.
+  cannot_measure, parent_asin}`: one catalog item. `cannot_measure` names `product_type` or
+  `sales_rank` when the marketplace gave none. `parent_asin` is the product family the item is a
+  size or colour of, when the marketplace says so: it joins found items and is never stored.
 - `PriceRead {asin, price, cannot_measure}`: one item's competitive price. No price is
   `cannot_measure: price`; a price in another currency than the listing's is kept as given with
   `cannot_measure: currency` (never compared).
@@ -137,10 +138,13 @@ class CatalogItemRead:
     sales_rank: int | None = None
     attributes: tuple[tuple[str, str], ...] = ()
     cannot_measure: tuple[CannotMeasure, ...] = field(default=())
+    parent_asin: str | None = None
 
     def __post_init__(self) -> None:
         if not ASIN_PATTERN.fullmatch(self.asin):
             raise ValueError("refused ASIN")
+        if self.parent_asin is not None and not ASIN_PATTERN.fullmatch(self.parent_asin):
+            raise ValueError("refused parent ASIN")
         if len(self.attributes) > MAX_ATTRIBUTES:
             raise ValueError("too many attributes")
 

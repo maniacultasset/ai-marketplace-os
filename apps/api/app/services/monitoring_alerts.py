@@ -5,7 +5,15 @@ It lives outside `app.services.monitoring` because it reads the adapter's snapsh
 
 - `list_alerts`, `get_alert`: `listing_issues` rows of an `ACKABLE_SOURCES` source (the
   monitor's own rows and the adapters' new-marketplace-error rows), never a dry run's row, each
-  with the derived `lifecycle` and `reraised`; any other row is 404 here.
+  with the derived `lifecycle` and `reraised`; any other row is 404 here. The `kind` filter
+  (V2 week 2 T45) is worked out from each row (`issue_kind.row_kind`), not in SQL, so there is one
+  rule; only the sources that can hold the kind are read (`_sources`). It reads at most
+  `KIND_READS` chunks of `KIND_CHUNK` rows for a page: a page can hold fewer rows than asked, or
+  none, while its cursor says that more follow.
+- The values of a change (`services.alert_changes`, T50) are in the answer of one alert only,
+  `get_alert` and `acknowledge` (a screen puts that answer in place of the one it read before).
+  The list and the timeline never carry them: they stay small, and the texts stay where one person
+  asked for one alert.
 - `acknowledge`: the set-once compare-and-set (`ListingIssueRepository.acknowledge`). The
   status stays `open`, so an acknowledged alert still dedupes and still closes on a fresh
   snapshot; a second call, or a closed alert, returns it as it is (200). Any active member may
@@ -29,24 +37,31 @@ from typing import TYPE_CHECKING, Any, Final
 
 from mkos_schemas.health import INSUFFICIENT_DATA
 
-from app.adapters.registry import snapshot_price
+from app.adapters.registry import snapshot_enforced, snapshot_price, snapshot_shown_keys
 from app.core.errors import NotFoundError
-from app.repositories.listing_issues import ACKABLE_SOURCES, PREVIEW_KEY_LIKE
+from app.repositories.listing_issues import (
+    ACKABLE_SOURCES,
+    INERT_ISSUE_SOURCES,
+    PREVIEW_KEY_LIKE,
+)
 from app.repositories.uow import tenant_uow
+from app.services.alert_changes import alert_changes
+from app.services.issue_kind import FOUND_KINDS, KINDS, OTHER, row_kind
 from app.services.monitoring.events import (
     MONITOR_PUBLISH_GRACE_S,
     MONITOR_SCORE_DROP,
     MonitorEvent,
-    classify,
-    publish_window,
+    classify_rows,
+    own_windows,
 )
-from app.services.monitoring.inbox import settle_drift, sku_from_key
+from app.services.monitoring.inbox import MONITOR_SOURCE, settle_drift, sku_from_key
 from app.services.monitoring.lifecycle import lifecycle, reraised
 from app.services.monitoring.score_drop import drop_of, score_drop_event
 
 if TYPE_CHECKING:
     from app.core.rbac import Principal
     from app.db.models.issues import ListingIssue
+    from app.repositories.uow import TenantUnitOfWork
 
 __all__ = [
     "acknowledge",
@@ -61,6 +76,9 @@ ALERT_ID: Final = "alert_id"
 PREVIEW_SUFFIX: Final = PREVIEW_KEY_LIKE.removeprefix("%")
 """A dry run's key suffix (`services.issues.PREVIEW_SUFFIX`)."""
 LISTING_ID: Final = "listing_id"
+KIND_READS: Final = 5
+KIND_CHUNK: Final = 200
+Keyset = tuple[datetime, uuid.UUID]
 
 
 def alert_out(row: ListingIssue) -> dict[str, Any]:
@@ -85,6 +103,7 @@ def alert_out(row: ListingIssue) -> dict[str, Any]:
         "acknowledged_by": row.acknowledged_by_user_id,
         "resolution": row.resolution,
         "resolved_at": row.resolved_at,
+        "kind": row_kind(row),
         "created_at": row.created_at,
     }
 
@@ -99,27 +118,84 @@ def _is_alert(row: ListingIssue | None) -> bool:
     )
 
 
+def _sources(kind: str) -> frozenset[str]:
+    """The alert sources that can hold a row of `kind`: `other` is in all of them."""
+    if kind == OTHER:
+        return ACKABLE_SOURCES
+    if kind in FOUND_KINDS:
+        return frozenset({MONITOR_SOURCE})
+    return ACKABLE_SOURCES - INERT_ISSUE_SOURCES
+
+
+async def _of_kind(
+    uow: TenantUnitOfWork,
+    kind: str,
+    *,
+    listing_id: uuid.UUID | None,
+    open_only: bool,
+    after: Keyset | None,
+    limit: int,
+) -> tuple[list[ListingIssue], Keyset | None]:
+    """One page of the alerts of `kind` and the next page's cursor (module docstring)."""
+    found: list[ListingIssue] = []
+    for _ in range(KIND_READS):
+        rows, more = await uow.listing_issues.alerts_page(
+            listing_id=listing_id,
+            open_only=open_only,
+            after=after,
+            limit=KIND_CHUNK,
+            sources=_sources(kind),
+        )
+        for index, row in enumerate(rows, start=1):
+            if row_kind(row) != kind:
+                continue
+            found.append(row)
+            if len(found) == limit:
+                rest = more or index < len(rows)
+                return found, (row.created_at, row.id) if rest else None
+        if not more:
+            return found, None
+        after = (rows[-1].created_at, rows[-1].id)
+    return found, after
+
+
 async def list_alerts(
     principal: Principal,
     *,
     listing_id: uuid.UUID | None,
     open_only: bool,
-    after: tuple[datetime, uuid.UUID] | None,
+    kind: str | None = None,
+    after: Keyset | None,
     limit: int,
-) -> tuple[list[dict[str, Any]], bool]:
+) -> tuple[list[dict[str, Any]], Keyset | None]:
+    """One page of alerts, newest first, and the next page's cursor (None at the end)."""
+    if kind is not None and kind not in KINDS:
+        return [], None
     async with tenant_uow(principal.tenant_id, user_id=principal.user_id) as uow:
-        rows, more = await uow.listing_issues.alerts_page(
-            listing_id=listing_id, open_only=open_only, after=after, limit=limit
-        )
-    return [alert_out(r) for r in rows], more
+        if kind is not None:
+            rows, cursor = await _of_kind(
+                uow, kind, listing_id=listing_id, open_only=open_only, after=after, limit=limit
+            )
+        else:
+            rows, more = await uow.listing_issues.alerts_page(
+                listing_id=listing_id, open_only=open_only, after=after, limit=limit
+            )
+            cursor = (rows[-1].created_at, rows[-1].id) if more and rows else None
+    return [alert_out(r) for r in rows], cursor
+
+
+async def _one_alert(uow: TenantUnitOfWork, row: ListingIssue) -> dict[str, Any]:
+    """`alert_out` with the values of its change (T50)."""
+    changes, cut = await alert_changes(uow, row)
+    return {**alert_out(row), "changes": changes, "changes_cut": cut}
 
 
 async def get_alert(principal: Principal, alert_id: uuid.UUID) -> dict[str, Any]:
     async with tenant_uow(principal.tenant_id, user_id=principal.user_id) as uow:
         row = await uow.listing_issues.get_by_id(alert_id)
-    if row is None or not _is_alert(row):
-        raise NotFoundError(ALERT_ID)
-    return alert_out(row)
+        if row is None or not _is_alert(row):
+            raise NotFoundError(ALERT_ID)
+        return await _one_alert(uow, row)
 
 
 async def acknowledge(principal: Principal, alert_id: uuid.UUID) -> dict[str, Any]:
@@ -128,9 +204,9 @@ async def acknowledge(principal: Principal, alert_id: uuid.UUID) -> dict[str, An
         if current is None or not _is_alert(current):
             raise NotFoundError(ALERT_ID)
         row = await uow.listing_issues.acknowledge(alert_id, principal.user_id)
-    if row is None:  # pragma: no cover - read above in the same transaction
-        raise NotFoundError(ALERT_ID)
-    return alert_out(row)
+        if row is None:  # pragma: no cover - read above in the same transaction
+            raise NotFoundError(ALERT_ID)
+        return await _one_alert(uow, row)
 
 
 def event_out(event: MonitorEvent) -> dict[str, Any]:
@@ -163,12 +239,14 @@ async def timeline(
         marketplace = str(listing.marketplace)
         price_of = partial(snapshot_price, marketplace)
         rows, more = await uow.listing_snapshots.pairs_for_listing(
-            listing_id, before=before, limit=limit, price_of=price_of
+            listing_id,
+            before=before,
+            limit=limit,
+            price_of=price_of,
+            enforced_of=partial(snapshot_enforced, marketplace),
+            shown_of=partial(snapshot_shown_keys, marketplace),
         )
-        windows = {
-            r.snapshot_id: (listing_id, *w) for r in rows if (w := publish_window(r)) is not None
-        }
-        own = await uow.job_runs.publishes_between(list(windows.values()))
+        own = await uow.job_runs.publishes_between(own_windows(rows))
         scans = await uow.health_scans.monitor_scans_since(None, listing_id=listing_id)
         published = (await uow.job_runs.last_publish_at([listing_id])).get(listing_id)
         baselines: dict[str, Any] = {}
@@ -179,10 +257,7 @@ async def timeline(
                     account_id, skus, price_of=price_of, landing_s=MONITOR_PUBLISH_GRACE_S
                 )
             )
-    events: list[MonitorEvent] = []
-    for row in rows:
-        mine = windows.get(row.snapshot_id)
-        events.extend(classify(row, published_in_window=mine is not None and mine in own))
+    events = classify_rows(rows, own)
     # the pass's rule: a drift back at the baseline is our own content returning
     events = settle_drift(events, {r.snapshot_id: r.new for r in rows}, baselines)
     newest = before[0] if before is not None else None

@@ -2,19 +2,27 @@
 
 from __future__ import annotations
 
-from datetime import timedelta
+import uuid
+from datetime import UTC, datetime, timedelta
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
+from app.services import status_sync_outcome as sso
+from app.services.issues import dedupe_key
 from app.services.status_sync import (
     DAILY,
+    GONE_AFTER,
+    GONE_RECHECK,
     MAX_POLLS,
     ItemRead,
     aggregate,
     next_slot,
     sync_decision,
+    waits_for_second_look,
+    watched,
 )
-from app.services.status_sync_outcome import _shows_no_error
+from app.services.status_sync_outcome import WatchMark, _shows_no_error, apply_watch
 from hypothesis import given
 from hypothesis import strategies as st
 from mkos_schemas.codes import ErrorCode
@@ -62,6 +70,7 @@ def _decide(
     polls: int = 0,
     previous: dict[str, str] | None = None,
     open_: bool = True,
+    missing_for: dict[str, timedelta] | None = None,
 ) -> Any:
     return sync_decision(
         status=status,
@@ -71,6 +80,7 @@ def _decide(
         reads=reads,
         previous=previous or {},
         submission_open=open_,
+        missing_for=missing_for or {},
     )
 
 
@@ -135,9 +145,8 @@ def test_status_sync_decision_invalid_attribute_stays_rejected() -> None:
     assert (d.listing_to, d.event) == ("failed", "marketplace_rejected")
 
 
-@pytest.mark.parametrize("state", ["inactive", None])
-def test_status_sync_decision_inactive_or_removed(state: str | None) -> None:
-    d = _decide([ItemRead("A", state)], previous={"A": "live"}, current="live")
+def test_status_sync_decision_inactive() -> None:
+    d = _decide([ItemRead("A", "inactive")], previous={"A": "live"}, current="live")
     assert (d.listing_to, d.reason, d.event) == (
         "blocked",
         "marketplace_action_required",
@@ -399,3 +408,636 @@ def test_field_error_on_a_partly_sent_listing_is_as_before() -> None:
         3,
     )
     assert d.listing_to is None and not d.not_buyable
+
+
+# ---- V2 week 2, T40: which listings the daily check goes on for ----
+
+
+def _state(status: str, reason: str | None = None, **kw: Any) -> Any:
+    base: dict[str, Any] = {
+        "status": status,
+        "status_reason": reason,
+        "live_confirmed_at": datetime(2026, 12, 1, tzinfo=UTC),
+        "paused_at": None,
+        "archived_at": None,
+    }
+    return SimpleNamespace(**{**base, **kw})
+
+
+@pytest.mark.parametrize(
+    ("listing", "expected"),
+    [
+        (_state("needs_review"), True),  # edited after it went live
+        (_state("validated"), True),
+        (_state("approved"), True),
+        (_state("generating"), True),
+        (_state("blocked", "marketplace_action_required"), True),
+        (_state("blocked", "validation_errors"), True),
+        (_state("failed", "marketplace_rejected"), True),
+        (_state("failed", "publish_failed"), True),
+        # these have their own reads, or a publish owns the listing
+        (_state("published"), False),
+        (_state("publishing"), False),
+        (_state("failed", "publish_partial"), False),
+        # never on the marketplace, or the seller stopped it
+        (_state("needs_review", live_confirmed_at=None), False),
+        (_state("needs_review", paused_at=datetime(2026, 12, 2, tzinfo=UTC)), False),
+        (_state("needs_review", archived_at=datetime(2026, 12, 2, tzinfo=UTC)), False),
+    ],
+)
+def test_watched(listing: Any, expected: bool) -> None:
+    assert watched(listing) is expected
+
+
+# ---- V2 week 2, T40: a watched read closes what Amazon no longer says, and opens nothing ----
+
+V1, V2 = uuid.uuid4(), uuid.uuid4()
+
+
+def _amazon(severity: Severity) -> ErrorItem:
+    return ErrorItem(
+        field="attributes.color",
+        error_code=ErrorCode.VALUE_NOT_ALLOWED,
+        severity=severity,
+        message="m",
+        source=ErrorSource.AMAZON_ADAPTER,
+        retryable=False,
+    )
+
+
+class _CloseOnly:
+    """Only closes, so opening or repeating a row would raise. One open health-scan row says that
+    the marketplace names an error (C02), and one is about another check."""
+
+    def __init__(self) -> None:
+        self.closed: list[tuple[Any, ...]] = []
+        self.scan_rows = [
+            SimpleNamespace(id=n, severity="error", dedupe_key=f"health|listing|X|sku:A|check:{n}")
+            for n in ("C02", "C05")
+        ]
+        self.scan_closed: list[tuple[str, str]] = []
+
+    async def open_for_source(self, listing_ids: Any, source: str) -> list[Any]:
+        assert source == "health"
+        return self.scan_rows
+
+    async def open_live_severities(self, listing_id: Any, sources: Any) -> set[str]:
+        assert tuple(sources) == ("amazon_adapter",)
+        return set()
+
+    async def close_open(self, issue_id: str, resolution: str) -> bool:
+        self.scan_closed.append((issue_id, resolution))
+        return True
+
+    async def close_missing(self, *args: Any, **kw: Any) -> int:
+        self.closed.append((args, kw))
+        return 1
+
+
+@pytest.mark.parametrize(
+    ("reads", "current", "closes"),
+    [
+        ([ItemRead("A", "live", fields=("attributes.color",))], V1, True),
+        # a warning stays open: Amazon still says it
+        ([ItemRead("A", "live", errors=(_amazon(Severity.WARNING),))], V1, True),
+        # the seller is editing: Amazon shows the older copy, not this draft
+        ([ItemRead("A", "live")], V2, False),
+        ([ItemRead("A", "live", errors=(_amazon(Severity.ERROR),))], V1, False),
+        ([ItemRead("A", "live"), ItemRead("B", None)], V1, False),  # one size not found
+        ([ItemRead("A", "live"), ItemRead("B", "inactive")], V1, False),
+        ([ItemRead("P", "processing", parent=True), ItemRead("A", "live")], V1, True),
+        ([], V1, False),
+    ],
+)
+@pytest.mark.parametrize("live", [V1, V2, None])
+async def test_a_watched_read_only_closes_amazon_rows_when_all_is_good(
+    reads: list[ItemRead], current: uuid.UUID, closes: bool, live: uuid.UUID | None
+) -> None:
+    listing = _state(
+        "failed",
+        "marketplace_rejected",
+        id=uuid.uuid4(),
+        marketplace="amazon",
+        current_version_id=current,
+        published_version_id=V1,
+        live_version_id=live,
+        last_published_at=None,
+        next_sync_at=None,
+    )
+
+    class _Listings:
+        async def get_for_update(self, listing_id: Any) -> Any:
+            return listing
+
+        async def set_columns(self, listing_id: Any, **values: Any) -> bool:
+            return True
+
+    issues = _CloseOnly()
+    uow: Any = SimpleNamespace(listings=_Listings(), listing_issues=issues)
+    assert await apply_watch(uow, listing.id, WatchMark.of(listing), reads) is True
+    # sent and accepted for a check, then refused: the good copy Amazon shows is the older version
+    assert bool(issues.closed) is (closes and live == V1)
+    # as after a normal sync: a scan's row about the marketplace's errors is over too
+    assert issues.scan_closed == ([("C02", "marketplace_cleared")] if issues.closed else [])
+    for (listing_id, source, keep, resolution), kw in issues.closed:
+        assert (listing_id, source, resolution) == (
+            listing.id,
+            "amazon_adapter",
+            "marketplace_cleared",
+        )
+        assert kw["field_paths"] == sorted(
+            {"listing"} | {f for r in reads for f in (*r.fields, *(e.field for e in r.errors))}
+        )
+        warned = [e for r in reads for e in r.errors]
+        assert keep == [dedupe_key("amazon_adapter", e) for e in warned]
+
+
+# ---- V2 week 2, T41: a read that did not find a size proves nothing about Amazon's errors ----
+
+
+@pytest.mark.parametrize(
+    ("states", "closes"), [(["live", "live"], True), (["live", None], False), ([None], False)]
+)
+async def test_a_not_found_read_closes_no_amazon_row(
+    monkeypatch: pytest.MonkeyPatch, states: list[str | None], closes: bool
+) -> None:
+    asked: list[bool] = []
+
+    async def issues(*args: Any, close: bool) -> None:
+        asked.append(close)
+
+    async def nothing(*args: Any, **kw: Any) -> None:
+        return None
+
+    for name in ("_settle", "_category_signal", "close_marketplace_row"):
+        monkeypatch.setattr(sso, name, nothing)
+    monkeypatch.setattr(sso, "_sync_read_issues", issues)
+    listing = _state(
+        "published",
+        id=uuid.uuid4(),
+        marketplace="amazon",
+        marketplace_state="live",
+        sync_poll_count=0,
+        published_version_id=V1,
+        approved_version_id=V1,
+        live_version_id=V1,
+        live_url="https://www.amazon.in/dp/B000000001",
+        external_id="B000000001",
+    )
+
+    class _Repo:
+        async def get_for_update(self, listing_id: Any) -> Any:
+            return listing
+
+        async def for_listing(self, listing_id: Any) -> list[Any]:
+            return []
+
+        async def open_for_listing(self, listing_id: Any) -> None:
+            return None
+
+        async def set_columns(self, listing_id: Any, **values: Any) -> bool:
+            return True
+
+        async def move(self, *args: Any, **kw: Any) -> None:
+            return None
+
+    repo = _Repo()
+    uow: Any = SimpleNamespace(
+        listings=repo, listing_items=repo, submissions=repo, listing_issues=repo
+    )
+    reads = [ItemRead(f"S{i}", state) for i, state in enumerate(states)]
+    await sso.apply_sync(uow, uuid.uuid4(), listing.id, reads)
+    assert asked == [closes]
+
+
+# ---- a live listing the marketplace does not find is looked for twice before it stops ----
+
+LATER = GONE_RECHECK + timedelta(minutes=1)
+BLOCKED = ("blocked", "marketplace_action_required", "marketplace_action_required")
+
+
+def _held(d: Any, *, current: str = "live", polls: int = 0) -> None:
+    """Nothing of the listing moves; only its items and the next look are written."""
+    assert (d.listing_to, d.event, d.reason, d.submission_to) == (None, None, None, None)
+    assert (d.marketplace_state, d.poll_count, d.counted, d.stamp_live) == (
+        current,
+        polls,
+        False,
+        False,
+    )
+
+
+def test_the_second_look_comes_within_the_planned_gaps() -> None:
+    assert timedelta(hours=3) < GONE_AFTER < GONE_RECHECK < DAILY
+    assert GONE_RECHECK in [next_slot(n) for n in range(MAX_POLLS)]
+
+
+@pytest.mark.parametrize("polls", [0, 3, MAX_POLLS])
+def test_one_not_found_does_not_stop_a_live_listing(polls: int) -> None:
+    d = _decide([ItemRead("A", None)], previous={"A": "live"}, current="live", polls=polls)
+    _held(d, polls=polls)
+    assert d.items == {"A": "removed"}  # the item remembers the first miss, and when
+    assert d.next_in == GONE_RECHECK
+
+
+@pytest.mark.parametrize(
+    ("ago", "left"), [(timedelta(minutes=5), 355), (GONE_AFTER - timedelta(seconds=1), 61)]
+)
+def test_a_look_soon_after_the_first_is_not_the_second_one(ago: timedelta, left: int) -> None:
+    """Somebody pressed Check status now: the planned second look keeps its time."""
+    d = _decide(
+        [ItemRead("A", None)], previous={"A": "removed"}, current="live", missing_for={"A": ago}
+    )
+    _held(d)
+    assert d.items == {"A": "removed"}
+    assert timedelta(minutes=left - 1) < d.next_in <= timedelta(minutes=left)
+
+
+@pytest.mark.parametrize("ago", [GONE_AFTER, LATER, timedelta(days=3)])
+def test_the_second_not_found_ends_as_before(ago: timedelta) -> None:
+    d = _decide(
+        [ItemRead("A", None)], previous={"A": "removed"}, current="live", missing_for={"A": ago}
+    )
+    assert (d.listing_to, d.reason, d.event) == BLOCKED
+    assert (d.marketplace_state, d.items, d.submission_to) == ("removed", {"A": "removed"}, "error")
+    assert d.next_in is None
+
+
+def test_found_again_at_the_second_look_is_live_with_no_event() -> None:
+    d = _decide([ItemRead("A", "live")], previous={"A": "removed"}, current="live", open_=False)
+    assert (d.marketplace_state, d.items["A"], d.event, d.listing_to) == (
+        "live",
+        "live",
+        None,
+        None,
+    )
+    assert d.next_in == DAILY
+    # and a later miss is a first one again
+    _held(_decide([ItemRead("A", None)], previous=dict(d.items), current="live"))
+
+
+def test_an_item_never_seen_live_waits_as_before() -> None:
+    d = _decide([ItemRead("A", None)], previous={"A": "processing"}, polls=2)
+    assert (d.marketplace_state, d.counted, d.poll_count, d.items["A"]) == (
+        "processing",
+        True,
+        3,
+        "processing",
+    )
+
+
+# families: P is the parent, which is never sold
+
+
+def _family(**states: str | None) -> list[ItemRead]:
+    return [ItemRead("P", "processing", parent=True), *(ItemRead(k, v) for k, v in states.items())]
+
+
+def test_one_size_missing_beside_a_live_one_is_as_before() -> None:
+    d = _decide(_family(S=None, M="live"), previous={"S": "live", "M": "live"}, current="live")
+    assert (d.marketplace_state, d.items["S"], d.listing_to, d.next_in, d.event) == (
+        "partially_live",
+        "removed",
+        None,
+        DAILY,
+        "sync",
+    )
+    again = _decide(
+        _family(S=None, M="live"),
+        previous={"S": "removed", "M": "live"},
+        current="partially_live",
+        missing_for={"S": timedelta(days=1)},
+    )
+    assert (again.marketplace_state, again.items["S"]) == ("partially_live", "processing")
+
+
+def test_all_sizes_missing_wait_and_then_stop() -> None:
+    first = _decide(_family(S=None, M=None), previous={"S": "live", "M": "live"}, current="live")
+    _held(first)
+    assert (first.items["S"], first.items["M"]) == ("removed", "removed")
+    second = _decide(
+        _family(S=None, M=None),
+        previous=dict(first.items),
+        current="live",
+        missing_for={"S": LATER, "M": LATER},
+    )
+    assert (second.listing_to, second.reason, second.event) == BLOCKED
+    assert second.marketplace_state == "removed"
+
+
+def test_the_last_size_to_go_missing_is_as_before() -> None:
+    """One size went missing beside a live one, days later the live one too: the counted polls go
+    on, and they never end by that one miss."""
+    ask: dict[str, Any] = {
+        "previous": {"S": "removed", "M": "live"},
+        "current": "partially_live",
+        "missing_for": {"S": timedelta(days=1)},
+    }
+    d = _decide(_family(S=None, M=None), polls=2, **ask)
+    assert (d.marketplace_state, d.items["S"], d.items["M"]) == (
+        "processing",
+        "processing",
+        "removed",
+    )
+    assert (d.listing_to, d.counted, d.poll_count) == (None, True, 3)
+    _held(
+        _decide(_family(S=None, M=None), polls=MAX_POLLS, **ask),
+        current="partially_live",
+        polls=MAX_POLLS,
+    )
+
+
+def test_one_size_found_at_the_second_look_keeps_the_listing() -> None:
+    d = _decide(
+        _family(S=None, M="live"),
+        previous={"S": "removed", "M": "removed"},
+        current="live",
+        missing_for={"S": LATER},
+    )
+    assert (d.marketplace_state, d.listing_to, d.items["S"], d.items["M"]) == (
+        "partially_live",
+        None,
+        "removed",
+        "live",
+    )
+
+
+@pytest.mark.parametrize(
+    ("other", "end"),
+    [
+        (_nb("M"), ("blocked", "inactive")),
+        (ItemRead("M", "inactive"), ("blocked", "inactive")),
+        (ItemRead("M", "rejected"), ("failed", "rejected")),
+    ],
+)
+def test_a_missing_size_beside_one_that_is_not_sold(other: ItemRead, end: tuple[str, str]) -> None:
+    """The missing size is what would stop the listing, so it gets its second look; the end is the
+    one of before."""
+    reads = [ItemRead("S", None), other]
+    was = {"S": "live", "M": str(other.state)}
+    first = _decide(reads, previous=was, current="partially_live")
+    _held(first, current="partially_live")
+    assert first.items == {"S": "removed", "M": other.state}
+    second = _decide(
+        reads, previous=dict(first.items), current="partially_live", missing_for={"S": LATER}
+    )
+    assert (second.listing_to, second.marketplace_state) == end
+
+
+@pytest.mark.parametrize("other", ["inactive", "rejected"])
+def test_every_size_missing_at_the_second_look_ends_removed_soon(other: str) -> None:
+    """One size missing, the other not for sale, then both missing: at most one more look for the
+    size that went missing last, never the days of counted polls."""
+    reads, previous = _family(S=None, M=None), {"S": "removed", "M": other}
+    second = _decide(reads, previous=previous, current="partially_live", missing_for={"S": LATER})
+    _held(second, current="partially_live")
+    assert (second.items["S"], second.items["M"]) == ("removed", "removed")
+    assert second.next_in == GONE_RECHECK
+    third = _decide(
+        reads,
+        previous=dict(second.items),
+        current="partially_live",
+        missing_for={"S": 2 * LATER, "M": LATER},
+    )
+    assert (third.listing_to, third.event, third.reason) == BLOCKED
+    assert third.marketplace_state == "removed"
+
+
+def test_a_size_still_worked_on_never_stops_by_one_miss() -> None:
+    """A listing parked at nine polls: the counted poll would end it at once."""
+    reads = [ItemRead("S", None), ItemRead("M", "processing")]
+    previous = {"S": "live", "M": "processing"}
+    d = _decide(reads, previous=previous, current="partially_live", polls=MAX_POLLS)
+    _held(d, current="partially_live", polls=MAX_POLLS)
+    counted = _decide(reads, previous=previous, current="partially_live", polls=2)
+    assert (counted.marketplace_state, counted.poll_count, counted.listing_to) == (
+        "processing",
+        3,
+        None,
+    )
+
+
+def test_a_size_gone_long_ago_changes_nothing_for_the_others() -> None:
+    """It waits (`processing`) from its second miss on, as before: a sibling that is out of stock
+    or refused later stops nothing by it."""
+    for other in (_nb("M"), ItemRead("M", "rejected")):
+        d = _decide(
+            [ItemRead("S", None), other],
+            previous={"S": "removed", "M": "live"},
+            current="partially_live",
+            missing_for={"S": timedelta(days=1)},
+        )
+        assert (d.marketplace_state, d.items["S"], d.listing_to) == (
+            "processing",
+            "processing",
+            None,
+        )
+
+
+def test_a_partly_sent_listing_has_no_second_look() -> None:
+    d = _decide(
+        [ItemRead("A", None)],
+        status="failed",
+        reason="publish_partial",
+        previous={"A": "live"},
+        current="live",
+    )
+    assert (d.marketplace_state, d.counted, d.listing_to) == ("processing", True, None)
+
+
+_STATE = st.sampled_from(["live", "removed", "inactive", "rejected", "processing"])
+_READ = st.sampled_from(["live", "inactive", "rejected", "processing", None])
+
+
+@given(
+    st.lists(st.tuples(_STATE, _READ), min_size=1, max_size=4),
+    st.sampled_from(["live", "partially_live", "processing", "inactive"]),
+    st.integers(0, MAX_POLLS),
+    st.integers(0, 72),
+)
+def test_a_first_miss_only_ever_defers_a_stop(
+    sizes: list[tuple[str, str | None]], current: str, polls: int, hours: int
+) -> None:
+    """Whatever the family: a listing that is kept keeps its state, and one whose misses are all
+    confirmed, or that misses nothing, is never kept."""
+    reads = [ItemRead(str(n), read) for n, (_before, read) in enumerate(sizes)]
+    previous = {str(n): before for n, (before, _read) in enumerate(sizes)}
+    ages = {k: timedelta(hours=hours) for k, v in previous.items() if v == "removed"}
+    d = _decide(reads, previous=previous, current=current, polls=polls, missing_for=ages)
+    if not d.held:
+        return
+    _held(d, current=current, polls=polls)
+    assert timedelta(0) < d.next_in <= GONE_RECHECK
+    missing = [r.seller_sku for r in reads if r.state is None]
+    assert any(ages.get(k, timedelta(0)) < GONE_AFTER for k in missing)
+    assert "live" not in [r.state for r in reads]
+
+
+def _first_stop(
+    sizes: list[list[str | None]], polls: int, *, second_look: bool, current: str = "live"
+) -> int | None:
+    """The read that ends a listing whose sizes were live, over a history of reads at the planned
+    times. What the hooks read from the stored rows must say the same as the decision."""
+    previous = {str(n): "live" for n in range(len(sizes[0]))}
+    since: dict[str, timedelta] = {}
+    clock = timedelta(0)
+    for at, states in enumerate(sizes):
+        ages = {k: clock - since[k] for k, v in previous.items() if v == "removed"}
+        if not second_look:
+            ages = dict.fromkeys(previous, GONE_AFTER)
+            previous = {k: v if v != "removed" else "processing" for k, v in previous.items()}
+        d = _decide(
+            [ItemRead(str(n), state) for n, state in enumerate(states)],
+            previous=previous,
+            current=current,
+            polls=polls,
+            missing_for=ages,
+        )
+        if d.held and not second_look:
+            return at  # the rule of before stops here
+        if d.listing_to is not None:
+            return at
+        since |= {k: clock for k, v in d.items.items() if v != previous[k]}
+        current, previous, polls = d.marketplace_state, dict(d.items), d.poll_count
+        if second_look:
+            rows = [
+                SimpleNamespace(item_role="child", marketplace_state=v) for v in previous.values()
+            ]
+            listing = SimpleNamespace(status="published", marketplace_state=current)
+            assert waits_for_second_look(listing, rows) is d.held
+        clock += d.next_in
+    return None
+
+
+@given(
+    st.integers(1, 3).flatmap(
+        lambda n: st.lists(st.lists(_READ, min_size=n, max_size=n), min_size=1, max_size=6)
+    ),
+    st.integers(0, MAX_POLLS),
+    st.sampled_from(["live", "processing"]),  # processing: just sent again
+)
+def test_no_history_stops_a_listing_sooner_than_before(
+    sizes: list[list[str | None]], polls: int, start: str
+) -> None:
+    before = _first_stop(sizes, polls, second_look=False, current=start)
+    now = _first_stop(sizes, polls, second_look=True, current=start)
+    assert now is None or (before is not None and before <= now)
+
+
+@pytest.mark.parametrize(
+    ("status", "state", "items", "waits"),
+    [
+        ("published", "live", ["removed"], True),
+        ("published", "partially_live", ["removed", "inactive"], True),
+        ("published", "processing", ["removed"], True),
+        ("published", "partially_live", ["removed", "live"], False),
+        ("published", "processing", ["removed", "processing"], False),
+        ("published", "live", ["live"], False),
+        ("published", "live", [], False),
+        ("blocked", "removed", ["removed"], False),
+        ("failed", "live", ["removed"], False),
+    ],
+)
+def test_which_listing_waits_for_its_second_look(
+    status: str, state: str, items: list[str], waits: bool
+) -> None:
+    rows = [SimpleNamespace(item_role="parent", marketplace_state="live")] if len(items) > 1 else []
+    rows += [SimpleNamespace(item_role="child", marketplace_state=i) for i in items]
+    listing = SimpleNamespace(status=status, marketplace_state=state)
+    assert waits_for_second_look(listing, rows) is waits
+
+
+class _Store:
+    """One listing and its items; the writes of a sync, in order."""
+
+    def __init__(self, state: str, changed: datetime | None, now: datetime) -> None:
+        self.listing = _state(
+            "published",
+            id=uuid.uuid4(),
+            marketplace="amazon",
+            marketplace_state="live",
+            sync_poll_count=1,
+            published_version_id=V1,
+            approved_version_id=V1,
+            live_version_id=V1,
+            live_url="https://www.amazon.in/dp/B000000001",
+            external_id="B000000001",
+        )
+        self.item = SimpleNamespace(
+            id=uuid.uuid4(),
+            seller_sku="A",
+            item_role="standalone",
+            marketplace_state=state,
+            state_changed_at=changed,
+            external_id="B000000001",
+            live_url="https://www.amazon.in/dp/B000000001",
+        )
+        self.now = now
+        self.moves: list[dict[str, Any]] = []
+        self.columns: list[dict[str, Any]] = []
+        self.items_written: list[dict[str, Any]] = []
+
+    async def get_for_update(self, listing_id: Any) -> Any:
+        return self.listing
+
+    async def for_listing(self, listing_id: Any) -> list[Any]:
+        return [self.item]
+
+    async def open_for_listing(self, listing_id: Any) -> None:
+        return None
+
+    async def db_now(self) -> datetime:
+        return self.now
+
+    async def write_state(self, item_id: Any, **values: Any) -> None:
+        self.items_written.append(values)
+
+    async def set_columns(self, listing_id: Any, **values: Any) -> bool:
+        self.columns.append(values)
+        return True
+
+    async def move(self, listing: Any, **values: Any) -> None:
+        self.moves.append(values)
+
+
+@pytest.mark.parametrize(
+    ("state", "ago", "stops"),
+    [
+        ("live", None, False),
+        ("removed", timedelta(minutes=10), False),
+        ("removed", LATER, True),
+    ],
+)
+async def test_the_sync_reads_the_first_miss_from_the_item(
+    monkeypatch: pytest.MonkeyPatch, state: str, ago: timedelta | None, stops: bool
+) -> None:
+    """The database's clock on both sides; a second miss does not move the time of the first."""
+
+    async def nothing(*args: Any, **kw: Any) -> None:
+        return None
+
+    for name in ("_settle", "_category_signal", "close_marketplace_row", "_sync_read_issues"):
+        monkeypatch.setattr(sso, name, nothing)
+    now = datetime(2020, 1, 1, tzinfo=UTC)  # not the clock of this machine
+    store = _Store(state, None if ago is None else now - ago, now)
+    uow: Any = SimpleNamespace(
+        listings=store, listing_items=store, submissions=store, job_runs=store
+    )
+    await sso.apply_sync(uow, uuid.uuid4(), store.listing.id, [ItemRead("A", None)])
+    (item,) = store.items_written
+    assert item.get("marketplace_state") == (None if state == "removed" else "removed")
+    if stops:
+        (move,) = store.moves
+        assert (move["to"], move["event"], move["columns"]["marketplace_state"]) == (
+            "blocked",
+            "marketplace_action_required",
+            "removed",
+        )
+        assert store.columns == []
+        return
+    assert store.moves == []
+    (columns,) = store.columns
+    assert columns.pop("event") is None
+    columns.pop("job_id")
+    assert set(columns) == {"last_synced_at", "sync_poll_count", "next_sync_at"}
+    assert timedelta(0) < columns["next_sync_at"].offset <= GONE_RECHECK

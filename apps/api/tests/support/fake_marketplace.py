@@ -73,7 +73,10 @@ confirmed at DW1): `PUT|PATCH|GET /listings/2021-08-01/items/{sellerId}/{sku}?ma
   `offers: [{marketplaceId, offerType: "B2C", price: {currencyCode: "INR", amount}}]`, the amount
   from `/__control spapi_offer {sku: "499.00"}` (sticky), else from the stored
   `purchasable_offer` `our_price` (none stored: `[]`); a GET without it has no `offers` key, as
-  today. `/__control spapi_enforcement {sku: {action, exemption}}` (sticky) adds an issue with
+  today. A GET that names `fulfillmentAvailability` adds the channels of `/__control spapi_stock
+  {sku: [5, null]}` (sticky; null: a channel with no quantity). `/__control spapi_shown
+  {sku: {title, image}}` (sticky) adds `itemName` and `mainImage` to the summary: what Amazon shows
+  a buyer, beside the seller's own attributes (none set: neither key, as today). `/__control spapi_enforcement {sku: {action, exemption}}` (sticky) adds an issue with
   `enforcements: {actions: [{action}], exemption: {status}}` (no `exemption`: the key is left out).
   `spapi_get {sku: buyable_only}` answers `[BUYABLE]` with no `DISCOVERABLE`. The reset by prefix
   clears both knobs.
@@ -130,13 +133,16 @@ confirmed at DW1): `PUT|PATCH|GET /listings/2021-08-01/items/{sellerId}/{sku}?ma
   JSON number text (so `499.50` is on the wire), from `/__control spapi_pricing {asin: {amount,
   currency, status}}` (sticky); an unscripted ASIN has no competitive price. Each entry carries
   a fake `sellerId` and `belongsToRequester`, so a test can prove they never reach a DTO.
-  `/__control spapi_market_fail {op: mode}` (op `catalog_item_get` or
-  `pricing_competitive_get`; sticky, or `{mode, times}` for the next n calls): `403`
+  `GET /products/pricing/v0/items/{asin}/offers` (getItemOffers; `MarketplaceId` and
+  `ItemCondition` required, else 400) answers `{payload}` as scripted by `/__control
+  spapi_item_offers {asin: payload}` (sticky), else one with an empty `Summary` and no offer.
+  `/__control spapi_market_fail {op: mode}` (op `catalog_item_get`, `pricing_competitive_get` or
+  `pricing_item_offers_get`; sticky, or `{mode, times}` for the next n calls): `403`
   (`Unauthorized`), `429` (`QuotaExceeded` with `Retry-After: 1`), `500` (`InternalFailure`),
   `client_error` (pricing: every item's `status` is `ClientError`; catalog: 400
   `InvalidInput`), `non_inr` (pricing: every amount in USD). `POST /__control/reset
-  {"market": true}` clears all three knobs. Both reads are recorded in `/__calls` and have
-  quota buckets (`QUOTAS`: 2/s burst 2, and 0.5/s burst 1).
+  {"market": true}` clears all four knobs. The reads are recorded in `/__calls` and have
+  quota buckets (`QUOTAS`: 2/s burst 2, and 0.5/s burst 1 for each pricing read).
 - The Amazon connection check: Sellers v1 `GET /sellers/v1/marketplaceParticipations` (no query)
   answers `{payload: [{marketplace: {id, countryCode, name, ...}, participation:
   {isParticipating, hasSuspendedListings}, storeName}]}` for the token's seller, with the
@@ -294,6 +300,8 @@ class FakeState:
     spapi_get: dict[str, str] = field(default_factory=dict)
     # ---- v2-1 T12: the snapshot read (offers and enforcements, both sticky) ----
     spapi_offer: dict[str, str] = field(default_factory=dict)
+    spapi_stock: dict[str, list[Any]] = field(default_factory=dict)
+    spapi_shown: dict[str, dict[str, Any]] = field(default_factory=dict)
     spapi_enforcement: dict[str, dict[str, str]] = field(default_factory=dict)
     # ---- SI11: the dry run and the scripted rejection scenarios ----
     spapi_preview_calls: int = 0
@@ -324,6 +332,7 @@ class FakeState:
     # ---- v2-6 W3CA-21: the competitor reads ----
     spapi_catalog_item: dict[str, dict[str, Any]] = field(default_factory=dict)
     spapi_pricing: dict[str, dict[str, str]] = field(default_factory=dict)
+    spapi_item_offers: dict[str, dict[str, Any]] = field(default_factory=dict)
     # op -> [mode, calls left] (None: sticky)
     spapi_market_fail: dict[str, list[Any]] = field(default_factory=dict)
     refresh_canary: str = "CANARYzq9-0000000000000000"
@@ -527,6 +536,7 @@ def build_fake(config: FakeConfig | None = None) -> Starlette:
         if isinstance(body, dict) and body.get("market") is True:
             state.spapi_catalog_item.clear()
             state.spapi_pricing.clear()
+            state.spapi_item_offers.clear()
             state.spapi_market_fail.clear()
             return JSONResponse({"reset": "market"})
         if not isinstance(body, dict) or not isinstance(body.get("prefix"), str):
@@ -600,6 +610,10 @@ def build_fake(config: FakeConfig | None = None) -> Starlette:
         _record(state, request)
         return _limited("pricing_competitive_get") or _competitive_price(state, request)
 
+    async def item_offers(request: Request) -> Response:
+        _record(state, request)
+        return _limited("pricing_item_offers_get") or _item_offers(state, request)
+
     app = Starlette(
         routes=[
             Route("/healthz", healthz, methods=["GET"]),
@@ -610,6 +624,7 @@ def build_fake(config: FakeConfig | None = None) -> Starlette:
             Route(CATALOG_ROUTE, catalog_quota, methods=["GET"]),
             Route(CATALOG_ITEM_ROUTE, catalog_item, methods=["GET"]),
             Route(COMPETITIVE_PRICE_ROUTE, competitive_price, methods=["GET"]),
+            Route(ITEM_OFFERS_ROUTE, item_offers, methods=["GET"]),
             Route(RESTRICTIONS_ROUTE, restrictions, methods=["GET"]),
             Route(PARTICIPATIONS_ROUTE, participations, methods=["GET"]),
             Route(LISTINGS_SEARCH_ROUTE, listings_search, methods=["GET"]),
@@ -687,6 +702,12 @@ def _spapi_control(state: FakeState, body: dict[str, Any]) -> None:
     offers = body.get("spapi_offer")
     if isinstance(offers, dict):
         state.spapi_offer.update({str(k): str(v) for k, v in offers.items()})
+    stock = body.get("spapi_stock")
+    if isinstance(stock, dict):
+        state.spapi_stock.update({str(k): list(v) for k, v in stock.items() if isinstance(v, list)})
+    shown = body.get("spapi_shown")
+    if isinstance(shown, dict):
+        state.spapi_shown.update({str(k): dict(v) for k, v in shown.items() if isinstance(v, dict)})
     enforcements = body.get("spapi_enforcement")
     if isinstance(enforcements, dict):
         state.spapi_enforcement.update(
@@ -731,6 +752,8 @@ def reset_prefix(state: FakeState, prefix: str) -> int:
         state.spapi_first_main,
         state.spapi_first_type,
         state.spapi_offer,
+        state.spapi_stock,
+        state.spapi_shown,
         state.spapi_enforcement,
     ):
         for sku in [s for s in table if s.startswith(prefix)]:
@@ -1032,7 +1055,9 @@ async def _spapi(state: FakeState, request: Request) -> Response:
     key = (seller, sku)
     if request.method == "GET":
         included = request.query_params.get("includedData", "").split(",")
-        return _spapi_get(state, key, offers="offers" in included)
+        return _spapi_get(
+            state, key, offers="offers" in included, stock="fulfillmentAvailability" in included
+        )
     query_mode = request.query_params.get("mode")
     if query_mode is not None and (query_mode != PREVIEW_MODE or request.method != "PUT"):
         return _errors("InvalidInput", f"mode {query_mode[:40]} is not supported here", 400)
@@ -1126,7 +1151,7 @@ def _spapi_patch(state: FakeState, key: tuple[str, str], body: dict[str, Any]) -
     return _accepted(state, key[1], issues, "ACCEPTED")
 
 
-def _spapi_get(state: FakeState, key: tuple[str, str], *, offers: bool = False) -> Response:
+def _spapi_get(state: FakeState, key: tuple[str, str], *, offers: bool = False, stock: bool = False) -> Response:  # fmt: skip
     stored = state.spapi_items.get(key)
     mode = state.spapi_get.get(key[1])
     if stored is None or mode == "gone":
@@ -1164,6 +1189,11 @@ def _spapi_get(state: FakeState, key: tuple[str, str], *, offers: bool = False) 
     }
     if mode == "no_asin":
         del summary["asin"]
+    shown = state.spapi_shown.get(key[1], {})
+    if "title" in shown:
+        summary["itemName"] = shown["title"]
+    if "image" in shown:
+        summary["mainImage"] = {"link": shown["image"], "height": 1500, "width": 1200}
     reply: dict[str, Any] = {
         "sku": key[1],
         "summaries": [] if mode == "no_summary" else [summary],
@@ -1172,6 +1202,11 @@ def _spapi_get(state: FakeState, key: tuple[str, str], *, offers: bool = False) 
     }
     if offers:
         reply["offers"] = _offers(state, key[1], stored["attributes"])
+    if stock and key[1] in state.spapi_stock:
+        reply["fulfillmentAvailability"] = [
+            {"fulfillmentChannelCode": "DEFAULT", **({} if n is None else {"quantity": n})}
+            for n in state.spapi_stock[key[1]]
+        ]
     return JSONResponse(reply)
 
 
@@ -1804,6 +1839,7 @@ QUOTAS: Final[Mapping[str, tuple[float, float]]] = {
     # v2-6 W3CA-21 (SP-API-FACTS §2.3-2.4)
     "catalog_item_get": (2.0, 2.0),
     "pricing_competitive_get": (0.5, 1.0),
+    "pricing_item_offers_get": (0.5, 1.0),
 }
 
 
@@ -1963,7 +1999,8 @@ def _listings_search(state: FakeState, request: Request) -> Response:
 
 def _catalog_keywords(state: FakeState, request: Request) -> Response:
     """searchCatalogItems by keywords: `keywords` XOR `identifiers`; `classificationIds` only
-    with keywords. Items come from `spapi_catalog_keywords {keyword: [items]}`."""
+    with keywords. Items come from `spapi_catalog_keywords {keyword: [items]}`; their
+    `relationships` are left out unless `includedData` names them."""
     params = request.query_params
     if "keywords" not in params:
         return _errors("InvalidInput", "classificationIds needs keywords", 400)
@@ -1975,6 +2012,8 @@ def _catalog_keywords(state: FakeState, request: Request) -> Response:
     items: list[dict[str, Any]] = []
     for word in words:
         items += state.spapi_catalog_keywords.get(word, [])
+    if "relationships" not in params.get("includedData", "").split(","):  # only when asked for
+        items = [{k: v for k, v in item.items() if k != "relationships"} for item in items]
     size_text = params.get("pageSize", "10")
     token = params.get("pageToken")
     if not size_text.isdigit() or not 1 <= int(size_text) <= 20:
@@ -2212,8 +2251,12 @@ def main(argv: list[str] | None = None) -> int:
 
 CATALOG_ITEM_ROUTE: Final = "/catalog/2022-04-01/items/{asin}"
 COMPETITIVE_PRICE_ROUTE: Final = "/products/pricing/v0/competitivePrice"
-MARKET_OPS: Final = frozenset({"catalog_item_get", "pricing_competitive_get"})
+ITEM_OFFERS_ROUTE: Final = "/products/pricing/v0/items/{asin}/offers"
+MARKET_OPS: Final = frozenset(
+    {"catalog_item_get", "pricing_competitive_get", "pricing_item_offers_get"}
+)
 MARKET_FAULTS: Final = frozenset({"403", "429", "500", "client_error", "non_inr"})
+ITEM_CONDITIONS: Final = frozenset({"New", "Used", "Collectible", "Refurbished", "Club"})
 FAKE_PRICE_SELLER: Final = "A3FAKEPRICESELLER"
 _FAKE_ASIN: Final = re.compile(r"[A-Z0-9]{10}", re.ASCII)
 # a JSON number's text (the fake writes amounts raw, so `499.50` reaches the client as is)
@@ -2231,6 +2274,11 @@ def _market_control(state: FakeState, body: dict[str, Any]) -> None:
         for asin, spec in pricing.items():
             if isinstance(spec, dict):
                 state.spapi_pricing[str(asin)] = {k: str(v) for k, v in spec.items()}
+    offers = body.get("spapi_item_offers")
+    if isinstance(offers, dict):
+        state.spapi_item_offers.update(
+            {str(k): dict(v) for k, v in offers.items() if isinstance(v, dict)}
+        )
     fails = body.get("spapi_market_fail")
     if isinstance(fails, dict):
         for op, spec in fails.items():
@@ -2281,6 +2329,32 @@ def _catalog_item_get(state: FakeState, request: Request) -> Response:
     if item is None:
         return _errors("NotFound", f"Requested item '{asin}' not found.", 404)
     return JSONResponse({"asin": asin, **item})
+
+
+def _item_offers(state: FakeState, request: Request) -> Response:
+    refused = _token_auth(state, request)
+    if refused is not None:
+        return refused
+    mode = _market_fault(state, "pricing_item_offers_get")
+    if (fault := _fault_reply(mode)) is not None:
+        return fault
+    params = request.query_params
+    asin = request.path_params.get("asin", "")
+    if not params.get("MarketplaceId") or params.get("ItemCondition") not in ITEM_CONDITIONS:
+        return _errors("InvalidInput", "MarketplaceId and ItemCondition are required", 400)
+    if mode == "client_error" or not _FAKE_ASIN.fullmatch(asin):
+        return _errors("InvalidInput", "Invalid ASIN.", 400)
+    payload = {
+        "marketplaceId": params["MarketplaceId"],
+        "ASIN": asin,
+        "ItemCondition": params["ItemCondition"],
+        "status": "Success",
+        "Identifier": {"MarketplaceId": params["MarketplaceId"], "ASIN": asin},
+        "Summary": {"TotalOfferCount": 0},
+        "Offers": [],
+        **state.spapi_item_offers.get(asin, {}),
+    }
+    return JSONResponse({"payload": payload})
 
 
 def _price_entry(asin: str, spec: Mapping[str, str] | None, *, mode: str | None) -> dict[str, Any]:

@@ -2,9 +2,10 @@
 
 - `input_digest(request)`: sha256 of the request's canonical JSON (sorted keys, no whitespace)
   without `request_id` and `as_of` (the evaluation clock moves on every call; reuse is bounded
-  to `DIGEST_REUSE_S` instead), so a re-scan of an unchanged target with unchanged definitions gives the
-  same digest and reuses the stored scan for `DIGEST_REUSE_S` (D11: the ref ids are included, so
-  reuse hits only a re-scan of the same target).
+  to `DIGEST_REUSE_S` instead) and with the fixed `DIGEST_CONTRACT_VERSION`, so a re-scan of an
+  unchanged target with unchanged definitions gives the same digest and reuses the stored scan for
+  `DIGEST_REUSE_S` (D11: the ref ids are included, so reuse hits only a re-scan of the same
+  target).
 - `store_report(uow, target, report, ...)`: one transaction (the job's fenced terminal one,
   `Outcome.persist`, as v2-0's scan body writes its row), append-only:
   1. replay guard: a row for the scan id already there -> nothing is written (False). The
@@ -78,11 +79,18 @@ StoreHook = Callable[["TenantUnitOfWork", uuid.UUID], Awaitable[None]]
 DISMISSED: Final = "dismissed"
 # the largest PG `integer` (`health_scans.category_pack_version`); a larger value stores NULL
 PG_INT_MAX: Final = 2_147_483_647
+# The contract version as `input_digest` hashes it, whatever version runs. A new contract version
+# does not change what a scan judges, so it must not make every stored scan stale (a new paid scan
+# before each fix or undo). Never move it with the contract: a new request field moves the digest
+# of the scans that carry it by itself.
+DIGEST_CONTRACT_VERSION: Final = "3.0.0"
 
 
 def input_digest(request: EvaluateRequest) -> bytes:
-    """32 bytes: the sha256 of the request without `request_id` and `as_of` (module docstring)."""
+    """32 bytes: the sha256 of the request without `request_id` and `as_of`, and with a fixed
+    `schema_version` (module docstring)."""
     body = request.model_dump(mode="json", exclude={"request_id", "as_of"})
+    body["schema_version"] = DIGEST_CONTRACT_VERSION
     # absent seller truth adds no key: a listing without it keeps the digest it had before
     for key in ("facts", "brand_profile", "product_name", "varies_by"):
         if body["listing"][key] is None:

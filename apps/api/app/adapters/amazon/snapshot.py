@@ -11,6 +11,9 @@
   is not suppression.
 - Issues: at most 100, each `{code, severity, categories, attributeNames, enforcement_actions,
   exemption, message}`, the message scrubbed of this session's tokens and cut to 1,000 chars.
+- What Amazon itself shows (V2 week 2, T53): the summary's `itemName` and `mainImage.link`, one more
+  entry of `offers` (`shown_values`), like the stock. Both can be missing: then they are unknown.
+  Not kept from a read without attributes, which cannot tell what the seller's own values are.
 - Offers: this marketplace's only, each `{marketplaceId, offerType, price{currencyCode,
   amount}}`, the amount a decimal string (dropped when not a finite number); `price` is the B2C
   INR amount.
@@ -29,15 +32,34 @@ import json
 import math
 import re
 import unicodedata
-from collections.abc import Mapping, Sequence
+from collections.abc import Iterable, Mapping, Sequence
 from decimal import Decimal, InvalidOperation
+from types import MappingProxyType
 from typing import Any, Final
+from urllib.parse import unquote, urlsplit
 
 from app.adapters.amazon import constants as c
+from app.adapters.amazon.aliases import COLOUR_ATTRIBUTES, SIZE_ATTRIBUTES
 from app.adapters.error_map import scrub
-from app.adapters.snapshots import SNAPSHOT_COLUMN_MAX_TEXT, SnapshotRead, SuppressedSignal
+from app.adapters.snapshots import (
+    SNAPSHOT_COLUMN_MAX_TEXT,
+    SnapshotRead,
+    SuppressedSignal,
+    value_digest,
+)
 
-__all__ = ["MAX_DEPTH", "MAX_ISSUES", "MAX_ISSUE_MESSAGE", "normalise_item", "offer_price"]
+__all__ = [
+    "MAX_DEPTH",
+    "MAX_ISSUES",
+    "MAX_ISSUE_MESSAGE",
+    "enforced_actions",
+    "fact_counts",
+    "normalise_item",
+    "offer_price",
+    "offer_stock",
+    "shown_keys",
+    "shown_values",
+]
 
 MAX_ISSUES: Final = 100
 MAX_ISSUE_MESSAGE: Final = 1_000
@@ -48,8 +70,40 @@ MAX_DEPTH: Final = 64
 PRODUCT_TYPE_READ: Final = re.compile(r"[A-Z0-9_]{1,64}", re.ASCII)
 SEARCH_SUPPRESSED: Final = "SEARCH_SUPPRESSED"
 LISTING_SUPPRESSED: Final = "LISTING_SUPPRESSED"
+ENFORCED_KINDS: Final[Mapping[str, str]] = MappingProxyType(
+    {
+        SEARCH_SUPPRESSED: "search_hidden",
+        LISTING_SUPPRESSED: "buying_stopped",
+        "CATALOG_ITEM_REMOVED": "catalog_removed",
+        "ATTRIBUTE_SUPPRESSED": "value_rejected",
+    }
+)
+"""T42: Amazon's four enforcement actions, in the words the monitoring rules know."""
+FACT_GROUPS: Final[Mapping[str, frozenset[str]]] = MappingProxyType(
+    {
+        "main_image": frozenset({c.MAIN_IMAGE}),
+        "other_images": frozenset(c.OTHER_IMAGES),
+        "barcode": frozenset({c.EXTERNAL_ID_ATTRIBUTE, c.EXEMPTION_ATTRIBUTE}),
+        "fabric": frozenset({"fabric_type", "material"}),
+        "size": SIZE_ATTRIBUTES,
+        "color": COLOUR_ATTRIBUTES,
+    }
+)
+"""V2 week 2 T51: the facts a listing must not lose, each with every attribute that can carry it."""
+COUNTED_FACTS: Final = frozenset({"other_images"})
 EXEMPTIONS: Final = frozenset({"EXEMPT", "EXEMPT_UNTIL_EXPIRY_DATE"})
 OFFER_TYPE_B2C: Final = "B2C"
+# T43: the stock is stored as one entry of `offers` (no column of its own). It is in no digest and
+# no write rule, so a stock change alone is never a content change.
+OFFER_TYPE_STOCK: Final = "STOCK"
+MAX_QUANTITY: Final = 1_000_000_000
+# T53: the same for what Amazon shows, so its first read is no change either
+OFFER_TYPE_SHOWN: Final = "SHOWN"
+MAX_SHOWN_TITLE: Final = 500
+MAX_SHOWN_LINK: Final = 2_048
+WEB_LINK: Final = re.compile(r"https?://", re.IGNORECASE)
+# the size and crop block of an Amazon image address: `71abc._AC_SL1500_.jpg` is `71abc.jpg`
+IMAGE_SIZE: Final = re.compile(r"\._[^/]*_(?=\.[A-Za-z0-9]+$)")
 # B2: the offer and stock attributes stay in `attributes` but out of the digest
 NOT_CONTENT: Final = frozenset({c.OFFER_ATTRIBUTE, "fulfillment_availability"})
 STATUSES: Final = (c.BUYABLE, c.DISCOVERABLE)
@@ -75,9 +129,15 @@ def normalise_item(
         for o in _list(item.get("offers"))
         if isinstance(o, Mapping) and o.get("marketplaceId") == marketplace_id
     ]
+    stock = _stock(item.get("fulfillmentAvailability"))
+    if stock is not None:  # first, so the size cap (which drops the last entries) keeps it
+        offers.insert(0, {"offerType": OFFER_TYPE_STOCK, "quantity": stock})
     attributes = _clean(item.get("attributes"))
     if not isinstance(attributes, dict):
         attributes = {}
+    shown = _shown(summary) if attributes else {}
+    if shown:
+        offers.insert(0, {"offerType": OFFER_TYPE_SHOWN, **shown})
     product_type = _product_type(summary.get("productType"))
     content = _content(attributes, marketplace_id, product_type)
     truncated: list[str] = []
@@ -112,11 +172,100 @@ def offer_price(offers: Any) -> Decimal | None:
     return _price([_offer(o) for o in _list(offers) if isinstance(o, Mapping)])
 
 
+def offer_stock(offers: Any) -> int | None:
+    """The stock `normalise_item` stored beside the offers: 0 when every channel is empty. None
+    when Amazon gave no number for a channel, or the row is older than T43. Never raises."""
+    for offer in _list(offers):
+        if isinstance(offer, Mapping) and offer.get("offerType") == OFFER_TYPE_STOCK:
+            return _quantity(offer.get("quantity"))
+    return None
+
+
+def shown_values(offers: Any) -> dict[str, str]:
+    """T53: `{title, image}` as Amazon showed them on a stored read; a missing one is not known.
+    Never raises."""
+    for offer in _list(offers):
+        if isinstance(offer, Mapping) and offer.get("offerType") == OFFER_TYPE_SHOWN:
+            return {k: v for k in ("title", "image") if isinstance(v := offer.get(k), str) and v}
+    return {}
+
+
+def shown_keys(offers: Any) -> dict[str, str]:
+    """T53: `shown_values` as two reads are compared on them. The title without its extra spaces,
+    so it is the digest of the seller's own title when Amazon shows that one. The image by its
+    path alone: another host, signature or size part is the same image."""
+    shown = shown_values(offers)
+    keys: dict[str, str] = {}
+    if "title" in shown:
+        keys["title"] = value_digest(" ".join(shown["title"].split()))
+    if "image" in shown:
+        keys["image"] = value_digest(_image_path(shown["image"]))
+    return keys
+
+
+def enforced_actions(issues: Any) -> dict[str, str]:
+    """T42: what Amazon does to the item, from a row's stored `issues`: each active action in
+    neutral words (`ENFORCED_KINDS`, that order) with the first reason text Amazon gave ("" when
+    it gave none). An exempt action is not active. Never raises."""
+    found: dict[str, str] = {}
+    for issue in _list(issues):
+        if not isinstance(issue, Mapping) or issue.get("exemption") in EXEMPTIONS:
+            continue
+        message = issue.get("message")
+        for action in _list(issue.get("enforcement_actions")):
+            kind = ENFORCED_KINDS.get(action) if isinstance(action, str) else None
+            if kind is not None and not found.get(kind):
+                found[kind] = message.strip() if isinstance(message, str) else ""
+    return {kind: found[kind] for kind in ENFORCED_KINDS.values() if kind in found}
+
+
+def fact_counts(names: Iterable[str]) -> dict[str, int]:
+    """T51: how much of each fact the attributes `names` carry: the number of extra photos, and 1
+    or 0 for any other fact (a size under another size attribute is still the size)."""
+    held = frozenset(names)
+    counts = {fact: len(members & held) for fact, members in FACT_GROUPS.items()}
+    return {fact: n if fact in COUNTED_FACTS else min(n, 1) for fact, n in counts.items()}
+
+
 # ---- reading ----
 
 
 def _list(value: Any) -> list[Any]:
     return list(value) if isinstance(value, list) else []
+
+
+def _quantity(value: Any) -> int | None:
+    if isinstance(value, bool) or not isinstance(value, int) or value < 0:
+        return None
+    return min(value, MAX_QUANTITY)
+
+
+def _stock(value: Any) -> int | None:
+    """The units over all fulfilment channels; None when any channel gives no usable number."""
+    rows = _list(value)
+    counts = [_quantity(r.get("quantity")) if isinstance(r, Mapping) else None for r in rows]
+    known = [n for n in counts if n is not None]
+    return min(sum(known), MAX_QUANTITY) if known and len(known) == len(counts) else None
+
+
+def _shown(summary: Mapping[str, Any]) -> dict[str, str]:
+    out: dict[str, str] = {}
+    title, image = summary.get("itemName"), summary.get("mainImage")
+    if isinstance(title, str) and (text := _text(title).strip()):
+        out["title"] = text[:MAX_SHOWN_TITLE]
+    link = image.get("link") if isinstance(image, Mapping) else None
+    address = _text(link).strip() if isinstance(link, str) else ""
+    if len(address) <= MAX_SHOWN_LINK and WEB_LINK.match(address):
+        out["image"] = address
+    return out
+
+
+def _image_path(link: str) -> str:
+    try:
+        path = urlsplit(link).path
+    except ValueError:
+        path = link.split("?", 1)[0]
+    return IMAGE_SIZE.sub("", unquote(path))
 
 
 def _summary(value: Any, marketplace_id: str) -> Mapping[str, Any]:

@@ -110,6 +110,16 @@ def test_a_listing_with_no_pack_version_keeps_its_digest(name: str) -> None:
     assert input_digest(request).hex() == PINNED[name]
 
 
+@pytest.mark.parametrize("version", ["3.0.0", "3.1.0", "4.0.0"])
+@pytest.mark.parametrize("name", sorted(PINNED))
+def test_the_contract_version_never_moves_the_digest(name: str, version: str) -> None:
+    """A release that only opens a new contract version asks no seller for a new paid scan: a
+    stored scan stays the base of a fix, of an undo and of the free reuse."""
+    request = _requests()[name].model_copy(update={"schema_version": version})
+    assert request.schema_version == version
+    assert input_digest(request).hex() == PINNED[name]
+
+
 @pytest.mark.parametrize("name", sorted(PINNED))
 def test_the_pack_version_moves_the_digest(name: str) -> None:
     request = _requests()[name]

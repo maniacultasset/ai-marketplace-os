@@ -13,7 +13,8 @@ type. Either is a category problem the seller fixes by recategorising, never ten
 
 `category_item` is one ERROR `CATEGORY_MISMATCH` at `facts.category`, source the Amazon adapter, no
 marketplace code, with a templated message. It is appended to the read's items, so SI11's
-`close_missing` closes it once neither signal holds (CP-D10).
+`close_missing` closes it once neither signal holds (CP-D10). `named_type` reads the type back from
+that message, so the daily pass leaves the same change to this item (V2 week 2, T54).
 """
 
 from __future__ import annotations
@@ -30,6 +31,7 @@ Signal = Literal["type_change", "burst"]
 REASSIGN_BURST: Final = 3
 CATEGORY_PATH: Final = "facts.category"
 PRODUCT_TYPE_RE: Final = re.compile(r"[A-Z0-9_]{1,64}", re.ASCII)
+TYPE_TEXT: Final = "Amazon now files this product as "
 LABEL_RE: Final = re.compile(r"[a-z0-9_]{1,64}", re.ASCII)
 
 
@@ -63,10 +65,17 @@ def label_of(category: str) -> str | None:
     return category.replace("_", " ") if LABEL_RE.fullmatch(category) else None
 
 
+def named_type(message: str) -> str | None:
+    """The product type a `category_item` message names; None for a burst, or any other text."""
+    if not message.startswith(TYPE_TEXT):
+        return None
+    return clean_type(message.removeprefix(TYPE_TEXT).split(".", 1)[0])
+
+
 def category_item(found: Signal, read_type: str | None, suggested: str | None) -> ErrorItem:
     shown = clean_type(read_type) if found == "type_change" else None
     if shown is not None:
-        message = f"Amazon now files this product as {shown}."
+        message = f"{TYPE_TEXT}{shown}."
     else:
         message = "Amazon now asks for the details of a different kind of product."
     message += " Choose the category that matches it, then regenerate the listing."

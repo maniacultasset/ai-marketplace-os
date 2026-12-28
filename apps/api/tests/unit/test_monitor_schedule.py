@@ -5,7 +5,7 @@ from __future__ import annotations
 
 import uuid
 from contextlib import asynccontextmanager
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from typing import Any, ClassVar
 
 import pytest
@@ -102,3 +102,97 @@ def test_monitoring_possible() -> None:
     assert not monitoring_possible(settings("pilot", "on", set()))  # no pilot tenant
     assert not monitoring_possible(settings("off", "on", {PILOT}))
     assert not monitoring_possible(settings("on", "off", {PILOT}))
+
+
+# ---- V2 week 2, T40: the sweep that gives a watched listing its missing slot ----
+
+
+class _WatchedListings:
+    found: ClassVar[list[tuple[uuid.UUID, uuid.UUID]]] = []
+    asked: ClassVar[list[dict[str, Any]]] = []
+    slots: ClassVar[dict[uuid.UUID, Any]] = {}
+    locked: ClassVar[set[uuid.UUID]] = set()
+    broken: ClassVar[set[uuid.UUID]] = set()
+
+    def __init__(self, session: Any, tenant_id: uuid.UUID) -> None:
+        self.tenant_id = tenant_id
+
+    async def lock_watched_without_slot(self, listing_id: uuid.UUID) -> Any:
+        if listing_id in self.broken:
+            raise RuntimeError("one bad listing")
+        return None if listing_id in self.locked else object()
+
+    async def set_columns(self, listing_id: uuid.UUID, **values: Any) -> bool:
+        assert set(values) == {"next_sync_at"}
+        self.slots[listing_id] = values["next_sync_at"].offset
+        return True
+
+
+def _install_sweep(
+    monkeypatch: pytest.MonkeyPatch, health: str, found: list[tuple[uuid.UUID, uuid.UUID]]
+) -> None:
+    from app.repositories import listings
+
+    _install(monkeypatch, "on")
+    settings = Settings(
+        _env_file=None,
+        app_env="local",
+        listing_health_enabled=health,
+        v2_pilot_tenant_ids={PILOT},
+    )
+    monkeypatch.setattr(periodic, "get_settings", lambda: settings)
+
+    async def without_slot(session: Any, **kw: Any) -> list[tuple[uuid.UUID, uuid.UUID]]:
+        _WatchedListings.asked.append(kw)
+        return found
+
+    monkeypatch.setattr(listings, "watched_without_slot", without_slot, raising=False)
+    monkeypatch.setattr(listings, "ListingRepository", _WatchedListings)
+    _WatchedListings.asked, _WatchedListings.slots = [], {}
+    _WatchedListings.locked, _WatchedListings.broken = set(), set()
+
+
+async def test_the_sweep_spreads_the_missing_slots_over_the_day(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    found = [(PILOT, uuid.uuid4()) for _ in range(20)]
+    _install_sweep(monkeypatch, "on", found)
+    _WatchedListings.locked = {found[0][1]}  # another transaction holds it, or it has a slot now
+    _WatchedListings.broken = {found[1][1]}  # one that fails never stops the others
+    assert await periodic.fill_watch_slots() == 18
+    slots = list(_WatchedListings.slots.values())
+    assert len(slots) == 18 and all(timedelta(0) <= s < timedelta(hours=24) for s in slots)
+    assert max(slots) - min(slots) > timedelta(hours=1)
+    (asked,) = _WatchedListings.asked
+    assert asked["limit"] == periodic.WATCH_BATCH and asked["tenants"] is None
+
+
+async def test_the_sweep_asks_only_for_the_brands_that_are_watched(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _install_sweep(monkeypatch, "pilot", [])
+    await periodic.fill_watch_slots()
+    assert [a["tenants"] for a in _WatchedListings.asked] == [frozenset({PILOT})]
+    _install_sweep(monkeypatch, "off", [])
+    assert await periodic.fill_watch_slots() == 0
+    assert _WatchedListings.asked == []  # off everywhere: no cross-tenant read
+
+
+async def test_a_broken_sweep_never_stops_the_scheduler(monkeypatch: pytest.MonkeyPatch) -> None:
+    from app.repositories import listings
+
+    _install_sweep(monkeypatch, "on", [])
+    calls: list[str] = []
+
+    async def broken() -> int:
+        calls.append("sweep")
+        raise RuntimeError("the sweep failed")
+
+    async def none_due(session: Any, **kw: Any) -> list[Any]:
+        calls.append("due")
+        return []
+
+    monkeypatch.setattr(periodic, "fill_watch_slots", broken)
+    monkeypatch.setattr(listings, "due_for_sync", none_due)
+    assert await periodic.schedule_status_sync() == 0
+    assert calls == ["due", "sweep"]

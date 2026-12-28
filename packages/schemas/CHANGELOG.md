@@ -18,6 +18,55 @@ as `"@mkos/schemas": "npm:@maniacultasset/schemas@<version>"`) share one version
   whose heading is still `(unreleased)`, and `make contracts` refuses contract changes at an
   already tagged version (`scripts/ci/schemas_version_check.sh`).
 
+## 3.1.0 (unreleased)
+
+Opened after `schemas-v3.0.0`. Additive only: optional fields and new operations. No new member of a closed vocabulary,
+error code or migration. Later week 2 work adds its fields under this heading.
+
+- **Compatibility.** The models of the AI seam do not change, only the default of their `schema_version`. An engine built
+  on 3.0.0 runs on it: it neither reads nor checks the version.
+- **Behaviour.** The fingerprint of a stored health scan keeps hashing `3.0.0` as the version
+  (`DIGEST_CONTRACT_VERSION`), so no stored scan becomes stale with this release and no listing needs a new paid scan
+  before a fix or an undo.
+
+- What kind of problem an issue or an alert is (T45 part B).
+  - **Public API.** `IssueOut` and `MonitoringAlertOut` gain `kind`, optional: `image`, `price`, `barcode`, `category`,
+    `approval`, `missing`, `wrong_value` or `other`. A finding of Kuinn's daily look has a kind of its own: `hidden` (hidden
+    from search), `not_for_sale` (buyers cannot buy it), `gone` (the marketplace no longer finds it or one of its
+    items), `changed` (its content, its product number, or a detail it lost), `score` (its health score fell) or `other`.
+    A finding of the health check is `other`. It is a documented text, not a closed list: read an unknown one as `other`.
+  - **Public API.** `GET /monitoring/alerts` takes `kind`: only the alerts of that kind. An unknown kind finds nothing.
+    With the filter a page can hold fewer alerts than `limit`, or none, while `has_more` is `true`.
+  - **FE notice.** Page on `has_more` and `next_cursor`, never on the number of rows.
+- One plain answer per live listing (T48).
+  - **Public API.** New `GET /monitoring/listings`: one line per listing the marketplace has shown live, newest first,
+    each with `answer`: `answer` (`good`, `needs_you` or `not_read_since`), `reason` and `kind` of the first problem
+    (`null` when it is not `needs_you`), and `last_read_at`. `501` while monitoring is off for the brand.
+  - **Public API.** `ListingStatusOut` gains `answer`, the same object, optional. It is `null` for a listing the marketplace
+    has never shown, while it still works on what was sent, and while monitoring is off.
+  - **FE notice.** The words are documented texts, not a closed list: read an unknown one as `not_read_since`. `answer`
+    speaks of what the marketplace shows, so a listing can be `good` while its own `status` is `blocked` or `failed`.
+  - **Text.** The description of `good` no longer says that no problem is open: a lower health score, or a warning of the
+    marketplace that stops nothing, can be open beside it. No value or field changes.
+- What changed, in the answer of one alert (T50).
+  - **Public API.** `MonitoringAlertOut` gains `changes` and `changes_cut`, optional. Each change has `field`, `label` (the
+    field in the seller's words), `kind` (`text`, `list` or `image`), `before` and `after`. A side has `state` (`known`,
+    `none` or `not_known`), `texts`, `cut` and `read_at`. The words of `kind` and `state` are documented texts, not closed
+    lists.
+  - **Behaviour.** The values are in the answers of `GET /monitoring/alerts/{alert_id}` and of its acknowledge call. In the
+    list `changes` is always `null`, and the alert text still names no value. They are read from what Kuinn stored, as it
+    was when the alert was last raised. A read that is no longer stored gives `not_known`.
+  - **Behaviour (T54).** A changed product type is one open alert. When the marketplace's own row names the new type, the
+    daily look opens no second one, and one opened earlier closes on the next read.
+  - **Behaviour (T53).** An alert can be about what Amazon itself shows: `field_path` `amazon_title` or
+    `amazon_main_image`, code `CONTENT_DRIFT`, kind `changed`. The timeline has two new event kinds,
+    `amazon_title_changed` and `amazon_image_changed`, with an empty `detail`. Event kinds stay documented texts.
+    A title or image that only follows another product number, or the seller's own change, opens no second alert. It
+    stays on the timeline. For now an image change opens no alert at all, only its timeline event: it is not known yet
+    whether the image address of a listing stays the same from day to day.
+  - **Behaviour.** A value holds at most 4,000 characters and 20 entries (`cut` marks more), an alert at most 50 changes
+    (`changes_cut` marks more).
+
 ## 3.0.0 (2026-12-27)
 
 - **Final, 27 Dec 2026.** The owner approved this contract as final. It is the owner's approval, not a check by a second

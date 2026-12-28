@@ -4,7 +4,7 @@
 # operator makes two products with a test SKU (`KTEST-` prefix), drafts them on the stub
 # pipeline, a second member (the reviewer) approves them, the operator publishes both and syncs
 # them, so each has its ASIN. The fake then answers the catalog item of each ASIN, 12 kurtas of
-# the same product type for the title's first word, and a price for each. Then:
+# the same product type for the search terms the product's facts give, and a price for each. Then:
 # - with the switch off for acme, both routes are 501 `NOT_IMPLEMENTED` (then a SKIP and exit 0);
 # - no token is 401; the reviewer's refresh is 403 (refresh needs product:import);
 # - before any refresh the read has `comparables: null`;
@@ -228,7 +228,8 @@ published() {
 }
 
 # script_market ASIN_A ASIN_B: the catalog item of each own ASIN (product type KURTA), 12 other
-# kurtas for the title's first word (the stub title starts with "Cotton") and a price for every
+# kurtas for the terms the product's own facts give (`PRODUCT_FACTS`: women, cotton, blue; the
+# stub draft has no search terms of its own) and a price for every
 # ASIN, as Amazon writes them.
 script_market() {
   python3 - "$market" "$1" "$2" > "$work/market.json" <<'PY'
@@ -247,7 +248,7 @@ others = [f"B0COMP{i:04d}" for i in range(12)]
 found = [{"asin": a, **item(a, i + 1, "Other Brand")} for i, a in enumerate(others)]
 print(json.dumps({
     "spapi_catalog_item": {a: item(a, 3, "Acme") for a in own},
-    "spapi_catalog_keywords": {"Cotton": found},
+    "spapi_catalog_keywords": {"women cotton kurta sets": found, "women blue kurta sets": found},
     "spapi_pricing": {a: {"amount": f"{400 + 25 * i}.00", "currency": "INR"}
                       for i, a in enumerate([*own, *others])},
 }))

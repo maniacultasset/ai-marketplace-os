@@ -32,7 +32,7 @@ mappings, never a client, a token or a socket (`.importlinter` `pure-mapping-no-
 
 from __future__ import annotations
 
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Iterable, Mapping
 from decimal import Decimal
 from typing import Any, Literal
 
@@ -106,6 +106,114 @@ def snapshot_price(marketplace: Marketplace | str, offers: Any) -> Decimal | Non
 
         return offer_price(offers)
     return None
+
+
+def snapshot_stock(marketplace: Marketplace | str, offers: Any) -> int | None:
+    """V2 week 2 T43: the units in stock a snapshot's stored `offers` carry, or None (not known)."""
+    if Marketplace(marketplace) is Marketplace.AMAZON:
+        from app.adapters.amazon.snapshot import offer_stock
+
+        return offer_stock(offers)
+    return None
+
+
+def snapshot_enforced(marketplace: Marketplace | str, issues: Any) -> dict[str, str]:
+    """V2 week 2 T42: what the marketplace does to a listing, from a snapshot's stored `issues`:
+    `{kind: reason}` in neutral words (`services.monitoring.events`), empty for nothing."""
+    if Marketplace(marketplace) is Marketplace.AMAZON:
+        from app.adapters.amazon.snapshot import enforced_actions
+
+        return enforced_actions(issues)
+    return {}
+
+
+def snapshot_fact_counts(marketplace: Marketplace | str, names: Iterable[str]) -> dict[str, int]:
+    """V2 week 2 T51: how much of each fact a listing must not lose the attributes `names` carry,
+    by a neutral fact name (`main_image`, `other_images`, `barcode`, `fabric`, `size`, `color`);
+    empty for a marketplace with no snapshot read."""
+    if Marketplace(marketplace) is Marketplace.AMAZON:
+        from app.adapters.amazon.snapshot import fact_counts
+
+        return fact_counts(names)
+    return {}
+
+
+def snapshot_shown(marketplace: Marketplace | str, offers: Any) -> dict[str, str]:
+    """V2 week 2 T53: the `title` and `image` the marketplace itself showed, from a snapshot's
+    stored `offers`; a missing one is not known."""
+    if Marketplace(marketplace) is Marketplace.AMAZON:
+        from app.adapters.amazon.snapshot import shown_values
+
+        return shown_values(offers)
+    return {}
+
+
+def snapshot_shown_keys(marketplace: Marketplace | str, offers: Any) -> dict[str, str]:
+    """T53: the same, as two reads are compared on them (no value leaves here)."""
+    if Marketplace(marketplace) is Marketplace.AMAZON:
+        from app.adapters.amazon.snapshot import shown_keys
+
+        return shown_keys(offers)
+    return {}
+
+
+def snapshot_own_paths(marketplace: Marketplace | str) -> Mapping[str, str]:
+    """T53: where the digests hold the seller's own value of each of them."""
+    if Marketplace(marketplace) is Marketplace.AMAZON:
+        from app.adapters.amazon.fields import OWN_PATHS
+
+        return OWN_PATHS
+    return {}
+
+
+def snapshot_compared(
+    marketplace: Marketplace | str, content: Any, attributes: Any
+) -> dict[str, Any]:
+    """V2 week 2 T50: what two stored reads are compared on, by the path the digests use; empty
+    for a marketplace with no snapshot read."""
+    if Marketplace(marketplace) is Marketplace.AMAZON:
+        from app.adapters.amazon.fields import compared_values
+
+        return compared_values(content, attributes)
+    return {}
+
+
+def snapshot_field(marketplace: Marketplace | str, path: str) -> tuple[str, str, str]:
+    """T50: `(Kuinn path, seller's word, text | list | image)` of such a path."""
+    if Marketplace(marketplace) is Marketplace.AMAZON:
+        from app.adapters.amazon.fields import field_of
+
+        return field_of(path)
+    return path, "Product detail", "text"
+
+
+def snapshot_twins(marketplace: Marketplace | str) -> Mapping[str, str]:
+    """T50: the paths that repeat a content path (Amazon: the attribute the title came from)."""
+    if Marketplace(marketplace) is Marketplace.AMAZON:
+        from app.adapters.amazon.fields import TWIN_OF
+
+        return TWIN_OF
+    return {}
+
+
+def snapshot_texts(marketplace: Marketplace | str, path: str, value: Any) -> list[str]:
+    """T50: a stored value of such a path as text, never as JSON; empty when it has none."""
+    if Marketplace(marketplace) is Marketplace.AMAZON:
+        from app.adapters.amazon.fields import texts_of
+
+        return texts_of(path, value)
+    return []
+
+
+def snapshot_fact(
+    marketplace: Marketplace | str, fact: str, attributes: Any
+) -> tuple[str, str, list[str]]:
+    """T50: `(seller's word, text | image, values)` of a fact of `snapshot_fact_counts`."""
+    if Marketplace(marketplace) is Marketplace.AMAZON:
+        from app.adapters.amazon.fields import fact_field, fact_texts
+
+        return *fact_field(fact), fact_texts(fact, attributes)
+    return "Product detail", "text", []
 
 
 def snapshot_currency(marketplace: Marketplace | str) -> str | None:

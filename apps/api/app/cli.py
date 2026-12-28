@@ -215,6 +215,20 @@ eligible, 5 STOP).
 | bad arguments (argparse)             | stderr | 2    |
 | no such tenant                       | stderr | 4    |
 
+`ops catalog-fields --tenant-slug S --account ID (--asin ASIN | --sku SKU) ... --confirm` (V2
+week 2 T01; docs/runbooks/DEPLOY-GCP.md) counts which fields the marketplace fills in its
+catalogue, offer, price and listing answers for 1 to 20 given products. It resolves the slug and
+replaces this process with `python -m app.workers.catalog_fields` (`os.execv`), which holds every
+guard: GET only, a hard cap on calls printed before the first one, counts and field names only,
+no answer stored. It runs only with `--account` and `--confirm`. No prod job runs it.
+
+| outcome                              | stream | exit |
+|--------------------------------------|--------|------|
+| handed over to the worker            | -      | the worker's |
+| any failure before the hand-over     | stderr | 1    |
+| bad arguments (argparse), no `--confirm` | stderr | 2 |
+| no such tenant                       | stderr | 4    |
+
 `images recheck (--tenant ID | --tenant-slug S | --seller-id ID) [--staff-email E]` queues the
 photo checks again for the tenant's live photos judged by the old photo rules, at most the free
 per-brand job cap per run (`DATABASE_URL`, tenant scope). The slug and the seller id resolve as in
@@ -1280,6 +1294,7 @@ _ASIN_RE: Final = re.compile(r"[A-Z0-9]{10}", re.ASCII)
 _SELLER_RE: Final = re.compile(r"[A-Z0-9]{6,32}", re.ASCII)
 AMAZON_CHECK_MODULE: Final = "app.workers.amazon_check"
 AMAZON_PREVIEW_MODULE: Final = "app.workers.amazon_preview"
+CATALOG_FIELDS_MODULE: Final = "app.workers.catalog_fields"
 
 
 def _ean(value: str) -> str:
@@ -1428,6 +1443,35 @@ def run_amazon_preview(args: argparse.Namespace) -> int:
     if isinstance(tenant_id, int):
         return tenant_id
     argv = amazon_preview_argv(args, tenant_id)
+    sys.stdout.flush()
+    sys.stderr.flush()
+    EXEC(argv[0], argv)
+    return EXIT_OK
+
+
+def catalog_fields_argv(args: argparse.Namespace, tenant_id: uuid.UUID) -> list[str]:
+    """The catalog fields report's command line. A product is one `--name=value` word, so a SKU
+    that starts with a dash stays a value."""
+    argv = [sys.executable, "-m", CATALOG_FIELDS_MODULE, "--tenant-id", str(tenant_id)]
+    argv += ["--account", str(args.account)]
+    argv += [f"--asin={asin}" for asin in args.asin]
+    argv += [f"--sku={sku}" for sku in args.sku]
+    if args.confirm:
+        argv.append("--confirm")
+    return argv
+
+
+def run_catalog_fields(args: argparse.Namespace) -> int:
+    """Resolve the tenant by slug (printing no id), then hand the process over to the worker."""
+    try:
+        tenant_id = asyncio.run(_tenant_by_slug(args.tenant_slug))
+    except Exception as exc:  # class and SQLSTATE only, never the message
+        sys.stderr.write(f"catalog fields: failed ({_describe(exc)})\n")
+        return EXIT_FAILED
+    if tenant_id is None:
+        sys.stderr.write("catalog fields: no such tenant\n")
+        return EXIT_NOT_ELIGIBLE
+    argv = catalog_fields_argv(args, tenant_id)
     sys.stdout.flush()
     sys.stderr.flush()
     EXEC(argv[0], argv)
@@ -3081,6 +3125,19 @@ def build_parser() -> argparse.ArgumentParser:
     preview.add_argument(
         "--precheck", action="store_true", help="also the catalog and restriction pre-check"
     )
+    fields = ops_commands.add_parser(
+        "catalog-fields",
+        help="which fields the marketplace fills for a few products (GET only, counts and names)",
+    )
+    fields.add_argument("--tenant-slug", type=_slug, required=True)
+    fields.add_argument(
+        "--account", type=uuid.UUID, required=True, help="the id of the tenant's Amazon account"
+    )
+    fields.add_argument("--asin", type=_asin, action="append", default=[], help="a product page")
+    fields.add_argument("--sku", action="append", default=[], help="the account's own listing")
+    fields.add_argument(
+        "--confirm", action="store_true", required=True, help="yes, read the live account"
+    )
     _add_onboarding(groups)
     return parser
 
@@ -3204,6 +3261,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         return asyncio.run(run_v2_reads(args.days))
     if args.group == "ops" and args.command == "amazon-preview":
         return run_amazon_preview(args)
+    if args.group == "ops" and args.command == "catalog-fields":
+        return run_catalog_fields(args)
     if args.group == "ops":
         return asyncio.run(run_photo_accuracy(args.days))
     return run_migrate(alembic_config())

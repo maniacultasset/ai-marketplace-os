@@ -768,6 +768,19 @@ class ListingIssueRepository(TenantScopedRepository[ListingIssue]):
         ).returning(ListingIssue.id)
         return len((await self._run(stmt)).all()) == 1
 
+    async def set_open_message(self, issue_id: uuid.UUID, message: str) -> bool:
+        """V2 week 2 T43: a new text on one open row, and nothing else: it is no new occurrence, so
+        `last_seen_at` (what the close rules compare with) stays. False for a closed row or
+        another tenant's id."""
+        self._own_session()
+        criterion = self._tenant_criterion(include_platform=False)
+        stmt = self._scoped_write(
+            update(ListingIssue)
+            .where(criterion, ListingIssue.id == issue_id, ListingIssue.status == OPEN)
+            .values(message=message)
+        ).returning(ListingIssue.id)
+        return len((await self._run(stmt)).all()) == 1
+
     async def close_auto_fixed(self, issue_id: uuid.UUID, action_taken: str) -> bool:
         """SI4 A10 (CP-D2): the compare-and-set that closes one open row the fix pass fixed,
         `auto_fixed` / `deterministic_fix` with the trail text; the system resolves it (no user).
@@ -874,17 +887,18 @@ class ListingIssueRepository(TenantScopedRepository[ListingIssue]):
         open_only: bool,
         after: tuple[datetime, uuid.UUID] | None,
         limit: int,
+        sources: Collection[str] = ACKABLE_SOURCES,
     ) -> tuple[builtins.list[ListingIssue], bool]:
         """v2-4 (V2-W2 design 5.5): the monitoring alerts, newest first by `(created_at, id)`
         (keyset below `after`): rows of an `ACKABLE_SOURCES` source (the monitor's own, and the
         adapters' new-marketplace-error rows), never a dry run's row (`PREVIEW_KEY_LIKE`: a
         pre-check finding, not a live alert, and never acknowledgeable), optionally one
-        listing's, optionally open only.
+        listing's, optionally open only, optionally only of some of those `sources`.
         At most `limit` rows, and whether more follow."""
         if not 1 <= limit <= PAGE_LIMIT_MAX:
             raise ValueError("limit out of range")
         stmt = self._select().where(
-            ListingIssue.source.in_(sorted(ACKABLE_SOURCES)),
+            ListingIssue.source.in_(sorted(ACKABLE_SOURCES.intersection(sources))),
             not_(ListingIssue.dedupe_key.like(PREVIEW_KEY_LIKE)),
             issue_in_inbox(),
         )
@@ -903,6 +917,42 @@ class ListingIssueRepository(TenantScopedRepository[ListingIssue]):
         )
         rows = builtins.list((await self.db.execute(stmt)).scalars())
         return rows[:limit], len(rows) > limit
+
+    async def open_alerts_of(self, listing_ids: Sequence[uuid.UUID]) -> builtins.list[ListingIssue]:
+        """V2 week 2 T48: every open alert (the rule of `alerts_page`) of the listings, in one
+        query."""
+        ids = sorted(set(listing_ids))
+        if not ids:
+            return []
+        stmt = (
+            self._select()
+            .where(
+                ListingIssue.listing_id.in_(ids),
+                ListingIssue.status == OPEN,
+                ListingIssue.source.in_(sorted(ACKABLE_SOURCES)),
+                not_(ListingIssue.dedupe_key.like(PREVIEW_KEY_LIKE)),
+                issue_in_inbox(),
+            )
+            .order_by(ListingIssue.created_at, ListingIssue.id)
+        )
+        return builtins.list((await self.db.execute(stmt)).scalars())
+
+    async def newest_of_codes(
+        self, listing_ids: Sequence[uuid.UUID], source: str, codes: Sequence[str]
+    ) -> builtins.list[ListingIssue]:
+        """V2 week 2 T48: the newest row (any status) of each key of the listings' rows of
+        `source` with one of `codes`, in one query."""
+        ids = sorted(set(listing_ids))
+        if not ids:
+            return []
+        t = ListingIssue
+        stmt = (
+            self._select()
+            .where(t.listing_id.in_(ids), t.source == source, t.error_code.in_(sorted(codes)))
+            .order_by(t.listing_id, t.dedupe_key, t.created_at.desc(), t.id.desc())
+            .distinct(t.listing_id, t.dedupe_key)
+        )
+        return builtins.list((await self.db.execute(stmt)).scalars())
 
     async def acknowledge(self, issue_id: uuid.UUID, user_id: uuid.UUID) -> ListingIssue | None:
         """0047 (v2-4): mark an open alert of an `ACKABLE_SOURCES` source as seen by `user_id`,

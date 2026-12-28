@@ -7,15 +7,25 @@ no longer submitted (a later publish owns it), else applies `sync_decision`: the
 columns, the close of a health scan's row about the marketplace's errors (once this read's own rows
 say it, or the error is gone: `mirror.close_marketplace_row`), and either an event (`sync` only
 when a state changed, so the daily reconciliation stays off the last-activity index) or a status
-move, and the open submission's settlement, all in one transaction. `count_failed_poll` is the
+move, and the open submission's settlement, all in one transaction. A held decision (the first
+"not found" of a live listing, `status_sync`) writes the items and the next look, no state, event or
+settlement of the listing. `count_failed_poll` is the
 terminal hook's part: a dead-lettered sync job still counts its poll and reschedules (or exhausts;
 SI9: a not-buyable listing never exhausts).
+
+`apply_watch(uow, listing_id, seen)` is the one write of a watched read (V2 week 2, T40;
+`status_sync.watched`): the next daily slot and the time of the read. It never moves a status and
+never writes an item, a submission or an event, and it opens no issue row. It closes only the old
+errors of the marketplace, its own rows and a health scan's row about them (C02), when the read
+proves them gone (`_close_old_errors`).
 """
 
 from __future__ import annotations
 
 import uuid
 from collections.abc import Mapping, Sequence
+from dataclasses import dataclass
+from datetime import datetime, timedelta
 from typing import Any, Final
 
 from mkos_schemas.codes import ErrorCode
@@ -23,22 +33,30 @@ from mkos_schemas.enums import ErrorSource, JobKind, Severity
 from mkos_schemas.errors import MAX_ERROR_ITEMS, ErrorItem, ErrorReport
 
 from app.adapters.registry import live_url
+from app.core.config import get_settings
+from app.core.flags import v2_feature_on
 from app.core.logging import get_logger
 from app.db.models.ops import JobRun
 from app.repositories.listings import DbNow, JobActor, ListingRepository
 from app.repositories.uow import TenantUnitOfWork, repositories_on
-from app.services.issues import adapter_source, dedupe_key, sync_issues
+from app.services.auto_fix.policy import fact_key
+from app.services.issues import adapter_source, dedupe_key, resolution_for, sync_issues
 from app.services.listing_health.mirror import close_marketplace_row
 from app.services.resolution import reassign
+from app.services.resolution.plan import PRICE_FACTS
 from app.services.resolution.reassign import CATEGORY_PATH
 from app.services.status_sync import (
     DAILY,
+    GONE_AFTER,
+    GONE_RECHECK,
     MAX_POLLS,
     ItemRead,
     SyncDecision,
     next_slot,
     spread,
     sync_decision,
+    waits_for_second_look,
+    watched,
 )
 from app.workers.registry import Outcome
 
@@ -161,6 +179,12 @@ def _shows_no_error(reads: Sequence[ItemRead]) -> bool:
     )
 
 
+def _missing_attribute(error_code: str, path: str) -> bool:
+    """A missing attribute that can point at another category. A missing price or MRP cannot:
+    every category needs one, and one Amazon issue can name both."""
+    return error_code == ErrorCode.MISSING_ATTRIBUTE.value and fact_key(path) not in PRICE_FACTS
+
+
 async def _category_signal(
     uow: TenantUnitOfWork, listing: Any, reads: Sequence[ItemRead], merged: Sequence[ErrorItem]
 ) -> ErrorItem | None:
@@ -180,12 +204,12 @@ async def _category_signal(
     missing_now = sum(
         1
         for e in merged
-        if e.error_code is ErrorCode.MISSING_ATTRIBUTE and e.severity is Severity.ERROR
+        if e.severity is Severity.ERROR and _missing_attribute(e.error_code.value, e.field)
     )
     held = await uow.listing_issues.open_errors(
         listing.id, [adapter_source(listing.marketplace)], channel="live"
     )
-    missing_before = sum(1 for r in held if r.error_code == ErrorCode.MISSING_ATTRIBUTE.value)
+    missing_before = sum(1 for r in held if _missing_attribute(r.error_code, r.field_path))
     item_open = any(
         r.error_code == ErrorCode.CATEGORY_MISMATCH.value and r.field_path == CATEGORY_PATH
         for r in held
@@ -207,6 +231,24 @@ async def _category_signal(
             suggested = options[0]
     log.info("sync.category_signal", listing_id=str(listing.id), signal=found)
     return reassign.category_item(found, read_type, suggested)
+
+
+async def _missing_for(
+    uow: TenantUnitOfWork, reads: Sequence[ItemRead], rows: Mapping[str, Any]
+) -> dict[str, timedelta]:
+    """How long each item this read did not find has been `removed`, both times on the database's
+    clock."""
+    since = {
+        r.seller_sku: rows[r.seller_sku].state_changed_at
+        for r in reads
+        if r.state is None
+        and r.seller_sku in rows
+        and rows[r.seller_sku].marketplace_state == "removed"
+    }
+    if not since:
+        return {}
+    now = await uow.job_runs.db_now()
+    return {sku: GONE_AFTER if at is None else now - at for sku, at in since.items()}
 
 
 async def apply_sync(
@@ -231,6 +273,7 @@ async def apply_sync(
         reads=reads,
         previous={sku: r.marketplace_state for sku, r in rows.items()},
         submission_open=open_row is not None and open_row.outcome == "accepted",
+        missing_for=await _missing_for(uow, reads, rows),
     )
     if decision.marketplace_state is None:
         return decision
@@ -269,7 +312,11 @@ async def apply_sync(
     if listing.marketplace == "amazon":
         scope = sorted({*scope, CATEGORY_PATH})  # so a read without the signal closes the item
     await _settle(uow, listing, decision, merged)
-    await _sync_read_issues(uow, job_id, listing, merged, item_ids, scope, close=published)
+    # T41: a SKU that was not found says nothing about its old errors, so nothing is closed
+    found = all(r.state is not None for r in reads)
+    await _sync_read_issues(
+        uow, job_id, listing, merged, item_ids, scope, close=published and found
+    )
     # a scan reads the marketplace live, so its C02 row can be older than this sync's rows
     await close_marketplace_row(
         uow,
@@ -320,8 +367,72 @@ async def apply_sync(
         marketplace_state=decision.marketplace_state,
         listing_event=decision.event,
         polls=decision.poll_count,
+        second_look=decision.held,
     )
     return decision
+
+
+@dataclass(frozen=True, slots=True)
+class WatchMark:
+    """What a watched read was made against: any other value at the write means the read may
+    describe an older state of the listing."""
+
+    status: str
+    current_version_id: uuid.UUID | None
+    last_published_at: datetime | None
+
+    @classmethod
+    def of(cls, listing: Any) -> WatchMark:
+        return cls(listing.status, listing.current_version_id, listing.last_published_at)
+
+
+async def _close_old_errors(uow: TenantUnitOfWork, listing: Any, reads: Sequence[ItemRead]) -> None:
+    """T40: a refused or blocked listing the marketplace sells again keeps no row that says it is
+    refused. Only when the listing still holds the version Kuinn sent and once read live (an edited
+    one is not what was read; for one refused after it was sent, the read shows the older copy),
+    and every item to be sold is live with no ERROR. A WARNING the read still names stays open.
+    Nothing is opened or repeated here, and no status moves."""
+    version = listing.current_version_id
+    if version is None or not (version == listing.published_version_id == listing.live_version_id):
+        return
+    if not _shows_no_error(reads):
+        return
+    if any(r.state != "live" for r in reads if not r.parent):
+        return
+    source = adapter_source(listing.marketplace)
+    still, _item_ids, scope = _merged_reads(listing, reads, {})
+    await uow.listing_issues.close_missing(
+        listing.id,
+        source,
+        [dedupe_key(source, e) for e in still],
+        resolution_for("status_sync"),
+        field_paths=scope,
+    )
+    # and the health scan's row about the marketplace's errors, as after a normal sync
+    await close_marketplace_row(uow, listing.id, sources=(source,), cleared=_shows_no_error(reads))
+
+
+async def apply_watch(
+    uow: TenantUnitOfWork,
+    listing_id: uuid.UUID,
+    seen: WatchMark | None,
+    reads: Sequence[ItemRead] = (),
+) -> bool:
+    """The write of a watched read, under the listing lock (module docstring). True when the read
+    still describes the listing, so its snapshots may be saved. A listing changed meanwhile (or a
+    skipped read, `seen` None) only gets its next daily slot; one that is published, publishing,
+    paused or archived by now is not written at all: its own schedule goes on."""
+    listing = await uow.listings.get_for_update(listing_id)
+    if listing is None or not watched(listing):
+        return False
+    slot = DbNow(spread(DAILY))
+    if seen is not None and WatchMark.of(listing) == seen:
+        await uow.listings.set_columns(listing_id, last_synced_at=DbNow(), next_sync_at=slot)
+        await _close_old_errors(uow, listing, reads)
+        return True
+    if listing.next_sync_at is None:
+        await uow.listings.set_columns(listing_id, next_sync_at=slot)
+    return False
 
 
 async def count_failed_poll(session: Any, job: JobRun, outcome: Outcome | None) -> None:
@@ -332,7 +443,17 @@ async def count_failed_poll(session: Any, job: JobRun, outcome: Outcome | None) 
         return
     uow = repositories_on(session, job.tenant_id)
     listing = await uow.listings.get_for_update(job.listing_id)
-    if listing is None or listing.status != "published" or listing.next_sync_at is not None:
+    if listing is None or listing.next_sync_at is not None:
+        return
+    if watched(listing):  # T40: a look that failed is tried again the next day, never counted
+        if v2_feature_on("LISTING_HEALTH_ENABLED", job.tenant_id, get_settings()):
+            await uow.listings.set_columns(listing.id, next_sync_at=DbNow(spread(DAILY)))
+        return
+    if listing.status != "published":
+        return
+    if waits_for_second_look(listing, await uow.listing_items.for_listing(listing.id)):
+        # no answer yet to "is it really gone?": the look is due again soon, and nothing is counted
+        await uow.listings.set_columns(listing.id, next_sync_at=DbNow(GONE_RECHECK))
         return
     if listing.marketplace_state in ("live", "partially_live"):
         await uow.listings.set_columns(listing.id, next_sync_at=DbNow(spread(DAILY)))

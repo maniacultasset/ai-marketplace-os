@@ -63,7 +63,11 @@ queue entry carries only `{"timestamp"}`, never tenant data.
   `platform_scope()` (ids only), then per listing in its tenant's `unit_of_work`: re-check under
   `FOR UPDATE SKIP LOCKED`, enqueue a `listing_status_sync` job (no user) and set `next_sync_at`
   NULL in the same transaction, so a slow job is never enqueued twice and two workers never
-  enqueue one slot twice. A listing that already has a live sync job is skipped.
+  enqueue one slot twice. A listing that already has a live sync job is skipped. Then
+  `fill_watch_slots` (V2 week 2, T40): at most `WATCH_BATCH` watched listings (live once, now
+  edited, refused or blocked; `services.status_sync.watched`) with no next read, of the brands the
+  listing snapshots are on for, get one at a moment in the next 24 hours; a failure there is
+  logged and never stops the scheduler.
 - `schedule_error_diagnosis` (every 10 min, SI13 T13; off unless
   `MARKETPLACE_ERROR_DIAGNOSIS_ENABLED`): up to 5 unmapped `unknown` marketplace codes with no
   proposal (or a retryable failed one) through `platform_scope()` (codes and ids only), each with
@@ -119,7 +123,7 @@ from app.core.alerts import (
     floor_window,
 )
 from app.core.config import Settings, get_settings
-from app.core.flags import enabled_marketplaces
+from app.core.flags import enabled_marketplaces, v2_feature_on, v2_pilot_tenants
 from app.core.logging import get_logger
 from app.core.model_prices import is_usable_openai_key
 from app.core.request_context import new_request_id, request_context
@@ -531,7 +535,56 @@ async def schedule_status_sync() -> int:
                 "sync.schedule_failed", listing_id=str(listing_id), error_class=type(exc).__name__
             )
     log.info("periodic.status_sync_scheduled", due=len(due), enqueued=enqueued)
+    try:
+        await fill_watch_slots()
+    except Exception as exc:  # the due reads above are queued; the next minute tries again
+        log.exception("sync.watch_sweep_failed", error_class=type(exc).__name__)
     return enqueued
+
+
+WATCH_BATCH: Final = 50
+
+
+async def fill_watch_slots() -> int:
+    """Give a watched listing with no next read one (module docstring); the count given. Nothing
+    is read from a marketplace and no job is queued here."""
+    from app.repositories.listings import DbNow, ListingRepository, watched_without_slot
+    from app.services.monitoring.gate import ANY_TENANT
+    from app.services.status_sync import any_time_today
+
+    settings = get_settings()
+    tenants: frozenset[Any] | None = None
+    if not v2_feature_on("LISTING_HEALTH_ENABLED", ANY_TENANT, settings):
+        tenants = frozenset(
+            t
+            for t in v2_pilot_tenants(settings)
+            if v2_feature_on("LISTING_HEALTH_ENABLED", t, settings)
+        )
+        if not tenants:
+            return 0
+    async with platform_scope() as session:
+        found = await watched_without_slot(
+            session,
+            limit=WATCH_BATCH,
+            marketplaces=enabled_marketplaces(settings),
+            tenants=tenants,
+        )
+    given = 0
+    for tenant_id, listing_id in found:
+        try:
+            async with unit_of_work(tenant_id) as session:
+                listings = ListingRepository(session, tenant_id)
+                if await listings.lock_watched_without_slot(listing_id) is None:
+                    continue
+                await listings.set_columns(listing_id, next_sync_at=DbNow(any_time_today()))
+                given += 1
+        except Exception as exc:  # one listing's failure never stops the others
+            log.exception(
+                "sync.watch_slot_failed", listing_id=str(listing_id), error_class=type(exc).__name__
+            )
+    if found:
+        log.info("periodic.watch_slots_filled", found=len(found), given=given)
+    return given
 
 
 DIAGNOSIS_BATCH: Final = 5

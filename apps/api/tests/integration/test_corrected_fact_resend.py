@@ -28,9 +28,17 @@ ORIGIN = ["country_of_origin"]
 
 
 def _refuse(amz: AmzWorld, made: Made, code: str, names: list[str]) -> None:
+    """`code` is a number, or `<number>:<group>` for a number Kuinn has no row for."""
     sku = _sku(amz.pub, made)
+    number, _, group = code.partition(":")
     amz.state.spapi_issues[sku] = [
-        {"code": code, "message": OWN_WORDS, "severity": "ERROR", "attributeNames": names}
+        {
+            "code": number,
+            "message": OWN_WORDS,
+            "severity": "ERROR",
+            "attributeNames": names,
+            "categories": [group] if group else [],
+        }
     ]
     amz.state.spapi_invalid.add(sku)
 
@@ -118,6 +126,8 @@ async def _send(api: httpx.AsyncClient, amz: AmzWorld, made: Made) -> None:
     ("code", "names", "patch", "paths"),
     [
         ("19038", [], {"selling_price": "899.00"}, ["facts.selling_price"]),
+        ("77777:INVALID_PRICE", [], {"selling_price": "899.00"}, ["facts.selling_price"]),
+        ("77777:MISSING_PRICE", OFFER, {"mrp": "1999.00"}, ["facts.mrp"]),
         ("90193", OFFER, {"mrp": "1999.00"}, ["facts.mrp"]),
         (
             "90193",
@@ -335,6 +345,38 @@ async def test_send_again_after_a_lost_answer_reads_and_writes_nothing_more(
     assert amz.pub.listing(fixed.listing_id)["status"] == "failed"
     await _send(api, amz, fixed)
     await _published_once(api, amz, fixed)
+
+
+async def test_a_removed_listing_whose_answer_is_lost_is_read_back_as_published(
+    api: httpx.AsyncClient, amz: AmzWorld
+) -> None:
+    """Its sizes were stored as removed: the edited version, approved again, takes that away."""
+    made = await approved(amz.pub)
+    await publish_and_run(api, amz.pub, made)
+    with amz.pub.conn.transaction():
+        amz.pub.conn.execute("SET LOCAL session_replication_role = replica")
+        amz.pub.conn.execute(
+            "UPDATE listing_items SET marketplace_state = 'removed' WHERE listing_id = %s",
+            [made.listing_id],
+        )
+        amz.pub.conn.execute(
+            "UPDATE listings SET status = 'blocked', marketplace_state = 'removed', "
+            "status_reason = 'marketplace_action_required' WHERE id = %s",
+            [made.listing_id],
+        )
+    again = await publish_one(api, amz.pub, made)
+    assert again["http_status"] == 409, again  # an accepted version never goes out twice
+    fresh = await edited(api, amz.world, made, email=OPERATOR)
+    assert (await _approve(api, amz, fresh))["http_status"] == 200
+    amz.state.spapi_drop_after_write.add(_sku(amz.pub, fresh))
+    sent = await publish_one(api, amz.pub, fresh)
+    assert sent["http_status"] == 202, sent
+    assert await _tolerant(sent["job_id"]) == "retry"
+    assert await _tolerant(sent["job_id"]) is None
+    assert amz.pub.job(sent["job_id"])["status"] == "succeeded"
+    row = amz.pub.listing(made.listing_id)
+    assert (row["status"], row["marketplace_state"]) == ("published", "processing")
+    assert amz.writes() == 3  # the same content and key once more, as for every lost update
 
 
 async def _state(api: httpx.AsyncClient, amz: AmzWorld, made: Made) -> dict[str, Any]:
