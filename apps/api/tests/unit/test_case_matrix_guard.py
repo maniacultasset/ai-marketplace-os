@@ -210,6 +210,7 @@ IMPLEMENTED: frozenset[str] = frozenset(
         "monitoring_alerts_get",
         "monitoring_alerts_acknowledge",
         "monitoring_listing_timeline",
+        "monitoring_listings_list",  # V2 week 2 T48
         "keywords_listing_get",  # v2-6
         "keywords_listing_apply",  # v2-6
         "listing_health_listings_refresh_snapshot",  # W1 audit P0-3

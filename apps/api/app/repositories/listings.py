@@ -591,6 +591,25 @@ class ListingRepository(TenantScopedRepository[Listing]):
         )
         return rows[:limit], len(rows) > limit
 
+    async def shown_page(
+        self, *, after: tuple[datetime, uuid.UUID] | None, limit: int
+    ) -> tuple[builtins.list[Listing], bool]:
+        """V2 week 2 T48: the listings the marketplace has shown live once (not archived), newest
+        first by `(created_at, id)`, which never moves while a caller pages; whether more follow."""
+        if isinstance(limit, bool) or not 1 <= limit <= PAGE_LIMIT_MAX:
+            raise ValueError(f"limit must be in 1..{PAGE_LIMIT_MAX}")
+        key = (Listing.created_at, Listing.id)
+        stmt = self._select().where(
+            Listing.archived_at.is_(None), Listing.live_confirmed_at.is_not(None)
+        )
+        if after is not None:
+            at, row_id = after
+            bound = tuple_(literal(at, key[0].type), literal(row_id, key[1].type))
+            stmt = stmt.where(tuple_(*key) < bound)
+        stmt = stmt.order_by(key[0].desc(), key[1].desc()).limit(limit + 1)
+        rows = builtins.list((await self.db.execute(stmt)).scalars())
+        return rows[:limit], len(rows) > limit
+
     async def get_by_pair_for_update(
         self, product_id: uuid.UUID, marketplace: str
     ) -> Listing | None:

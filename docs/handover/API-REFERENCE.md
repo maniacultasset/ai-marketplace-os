@@ -2,7 +2,7 @@
 
 > Generated from `packages/schemas/jsonschema/openapi.json` by `scripts/docs/gen_api_reference.py`. Do not edit by hand: change the code, export the contract, then run `make docs-handover`.
 
-This is the complete reference of the backend's HTTP API for the frontend and AI teams. It lists all 173 operations: what each one does, who may call it, what to send and what comes back. The same contract ships as generated TypeScript types in the npm package `@maniacultasset/schemas` (GitHub Packages), which the frontend installs under the alias `@mkos/schemas`, so never hand-write a request or response type.
+This is the complete reference of the backend's HTTP API for the frontend and AI teams. It lists all 174 operations: what each one does, who may call it, what to send and what comes back. The same contract ships as generated TypeScript types in the npm package `@maniacultasset/schemas` (GitHub Packages), which the frontend installs under the alias `@mkos/schemas`, so never hand-write a request or response type.
 
 - Read **Conventions** first: auth, tenants, idempotency, concurrency, paging, errors and jobs work the same everywhere.
 - Then use the **summary table** to find an operation, and its section for the details.
@@ -106,7 +106,7 @@ Each operation requires one **action** (shown as "Permission" in every operation
 | `product:import` | yes | - | yes | - | 31 |
 | `settings:manage` | yes | yes | - | - | 10 |
 | `team:manage` | yes | yes | - | - | 6 |
-| `tenant:read` | yes | yes | yes | yes | 65 |
+| `tenant:read` | yes | yes | yes | yes | 66 |
 
 Public operations (`x-mkos-action: public`) need no token. `/healthz` and `/readyz` carry no action at all. A role not in the table holds nothing. The sign-up queue (`x-mkos-action: platform:admin`, ADR-0019) is not in the table: it needs the caller's own `users.is_platform_admin` flag, whatever their role.
 
@@ -236,6 +236,7 @@ These operations are paginated:
 - [`GET /api/v1/listing-health/scans`](#get-apiv1listing-healthscans) (`listing_health_scans_list`)
 - [`GET /api/v1/listing-health/snapshots`](#get-apiv1listing-healthsnapshots) (`listing_health_snapshots_list`)
 - [`GET /api/v1/monitoring/alerts`](#get-apiv1monitoringalerts) (`monitoring_alerts_list`)
+- [`GET /api/v1/monitoring/listings`](#get-apiv1monitoringlistings) (`monitoring_listings_list`)
 - [`GET /api/v1/monitoring/listings/{listing_id}/timeline`](#get-apiv1monitoringlistingslisting_idtimeline) (`monitoring_listing_timeline`)
 
 <sub>Source: apps/api/app/api/pagination.py, apps/api/app/repositories/listings.py (QUEUE_STATUSES), apps/api/app/repositories/members.py, apps/api/app/repositories/rules.py, apps/api/app/repositories/imports.py</sub>
@@ -589,10 +590,11 @@ Auth: `yes` means a Bearer access token is required. Permission: the action the 
 | 167 | GET | [`/api/v1/monitoring/alerts`](#get-apiv1monitoringalerts) | Monitoring alerts, newest first | yes | `tenant:read`: owner, admin, operator, reviewer | yes (read-only) |
 | 168 | GET | [`/api/v1/monitoring/alerts/{alert_id}`](#get-apiv1monitoringalertsalert_id) | One monitoring alert and its lifecycle | yes | `tenant:read`: owner, admin, operator, reviewer | yes (read-only) |
 | 169 | POST | [`/api/v1/monitoring/alerts/{alert_id}/acknowledge`](#post-apiv1monitoringalertsalert_idacknowledge) | Acknowledge a monitoring alert | yes | `tenant:read`: owner, admin, operator, reviewer | no |
-| 170 | GET | [`/api/v1/monitoring/listings/{listing_id}/timeline`](#get-apiv1monitoringlistingslisting_idtimeline) | A listing's change events, newest first | yes | `tenant:read`: owner, admin, operator, reviewer | yes (read-only) |
-| 171 | POST | [`/api/v1/profit/calculate`](#post-apiv1profitcalculate) | Fees, payout and profit for a price (nothing is stored) | yes | `tenant:read`: owner, admin, operator, reviewer | no |
-| 172 | GET | [`/api/v1/profit/fee-tables`](#get-apiv1profitfee-tables) | The brand's fee tables, one per marketplace and category | yes | `tenant:read`: owner, admin, operator, reviewer | yes (read-only) |
-| 173 | PATCH | [`/api/v1/profit/fee-tables/{fee_table_id}`](#patch-apiv1profitfee-tablesfee_table_id) | Replace the brand's own rules for one fee table (If-Match: its etag) | yes | `settings:manage`: owner, admin | no (guarded by If-Match) |
+| 170 | GET | [`/api/v1/monitoring/listings`](#get-apiv1monitoringlistings) | One plain answer for each live listing, newest first | yes | `tenant:read`: owner, admin, operator, reviewer | yes (read-only) |
+| 171 | GET | [`/api/v1/monitoring/listings/{listing_id}/timeline`](#get-apiv1monitoringlistingslisting_idtimeline) | A listing's change events, newest first | yes | `tenant:read`: owner, admin, operator, reviewer | yes (read-only) |
+| 172 | POST | [`/api/v1/profit/calculate`](#post-apiv1profitcalculate) | Fees, payout and profit for a price (nothing is stored) | yes | `tenant:read`: owner, admin, operator, reviewer | no |
+| 173 | GET | [`/api/v1/profit/fee-tables`](#get-apiv1profitfee-tables) | The brand's fee tables, one per marketplace and category | yes | `tenant:read`: owner, admin, operator, reviewer | yes (read-only) |
+| 174 | PATCH | [`/api/v1/profit/fee-tables/{fee_table_id}`](#patch-apiv1profitfee-tablesfee_table_id) | Replace the brand's own rules for one fee table (If-Match: its etag) | yes | `settings:manage`: owner, admin | no (guarded by If-Match) |
 
 ## Auth
 
@@ -11221,6 +11223,11 @@ Every error status above answers with the [error envelope](#the-error-envelope).
 
 | Field | Type | Required | Description | Constraints |
 |---|---|---|---|---|
+| `answer` | ListingAnswerOut or null | no | What the marketplace shows of the listing, whatever `status` says of Kuinn's own draft. Null when the marketplace has never shown it, while it still works on what was sent, and while monitoring is off for the brand. |  |
+| `answer.answer` | string | yes | good: the marketplace shows it and buyers can buy it, and no problem is open. needs_you: a problem is open; `reason` is the first one. not_read_since: Kuinn cannot say, its last answered read (`last_read_at`) is too old, the listing is paused, or its account is not connected. Read an unknown answer as not_read_since. |  |
+| `answer.kind` | string or null | no | What kind of problem it is: image, price, barcode, category, approval, missing, wrong_value or other; read an unknown kind as other. Null for a finding of Kuinn's own monitoring or health check, whose message says what it is. |  |
+| `answer.last_read_at` | string (date-time) or null | no | When the marketplace last answered a read of this listing. |  |
+| `answer.reason` | string or null | no | The first problem, for `needs_you`. |  |
 | `listing_id` | string (uuid) | yes |  |  |
 | `marketplace_state` | MarketplaceState (enum) | yes |  | one of: `not_submitted`, `processing`, `pending_review`, `live`, `partially_live`, `inactive`, `rejected`, `removed` |
 | `status` | ListingStatus (enum) | yes |  | one of: `created`, `generating`, `validated`, `needs_review`, `approved`, `publishing`, `published`, `blocked`, `failed` |
@@ -20107,6 +20114,7 @@ Every error status above answers with the [error envelope](#the-error-envelope).
 | [`GET /api/v1/monitoring/alerts`](#get-apiv1monitoringalerts) | Monitoring alerts, newest first |
 | [`GET /api/v1/monitoring/alerts/{alert_id}`](#get-apiv1monitoringalertsalert_id) | One monitoring alert and its lifecycle |
 | [`POST /api/v1/monitoring/alerts/{alert_id}/acknowledge`](#post-apiv1monitoringalertsalert_idacknowledge) | Acknowledge a monitoring alert |
+| [`GET /api/v1/monitoring/listings`](#get-apiv1monitoringlistings) | One plain answer for each live listing, newest first |
 | [`GET /api/v1/monitoring/listings/{listing_id}/timeline`](#get-apiv1monitoringlistingslisting_idtimeline) | A listing's change events, newest first |
 
 ### GET /api/v1/monitoring/alerts
@@ -20420,6 +20428,118 @@ Every error status above answers with the [error envelope](#the-error-envelope).
   "severity": "warning",
   "source": "monitor",
   "status": "open"
+}
+```
+
+[Back to the summary](#all-operations)
+
+### GET /api/v1/monitoring/listings
+
+**One plain answer for each live listing, newest first.**
+
+One plain answer for each listing the marketplace has shown live, newest listing first.
+
+| | |
+|---|---|
+| Operation id | `monitoring_listings_list` |
+| Auth | Bearer access token |
+| Permission (roles that hold it) | `tenant:read`: owner, admin, operator, reviewer |
+| Idempotent | yes (read-only) |
+| Success | 200 `MonitoringListingPage` |
+
+#### Parameters
+
+| Name | In | Type | Required | Description | Constraints |
+|---|---|---|---|---|---|
+| `cursor` | query | string or null | no | Opaque `page.next_cursor` from the previous page. | min length 1; max length 512 |
+| `limit` | query | integer | no | Page size, 1..200 (default 50). | min 1; max 200; default `50` |
+
+#### Request body
+
+None.
+
+#### Example call
+
+```bash
+curl -X GET "http://localhost:8000/api/v1/monitoring/listings" \
+  -H "Authorization: Bearer <ACCESS_TOKEN>"
+```
+
+#### Responses
+
+| Status | Meaning | Body | Headers | Error codes |
+|---|---|---|---|---|
+| 200 | Success. | `MonitoringListingPage` |  |  |
+| 400 | The request could not be parsed. | `ErrorEnvelope` |  | `VALIDATION_FAILED` |
+| 401 | Authentication required. | `ErrorEnvelope` |  | `UNAUTHENTICATED` |
+| 413 | Request body too large. | `ErrorEnvelope` |  | `PAYLOAD_TOO_LARGE` |
+| 422 | Request validation failed. | `ErrorEnvelope` |  | `VALIDATION_FAILED` |
+| 429 | Too many requests. | `ErrorEnvelope` | `Retry-After` | `RATE_LIMITED` |
+| 501 | Not implemented yet. | `ErrorEnvelope` |  | `NOT_IMPLEMENTED` |
+| default | Any other failure, in the same envelope: 405 `METHOD_NOT_ALLOWED`, 500 `INTERNAL_ERROR`. | `ErrorEnvelope` |  |  |
+
+Every error status above answers with the [error envelope](#the-error-envelope).
+
+**200 body fields** (`application/json`):
+
+| Field | Type | Required | Description | Constraints |
+|---|---|---|---|---|
+| `data` | array of MonitoringListingOut | yes |  |  |
+| `data[].answer` | ListingAnswerOut or null | no | Null while the marketplace still works on what was sent. |  |
+| `data[].answer.answer` | string | yes | good: the marketplace shows it and buyers can buy it, and no problem is open. needs_you: a problem is open; `reason` is the first one. not_read_since: Kuinn cannot say, its last answered read (`last_read_at`) is too old, the listing is paused, or its account is not connected. Read an unknown answer as not_read_since. |  |
+| `data[].answer.kind` | string or null | no | What kind of problem it is: image, price, barcode, category, approval, missing, wrong_value or other; read an unknown kind as other. Null for a finding of Kuinn's own monitoring or health check, whose message says what it is. |  |
+| `data[].answer.last_read_at` | string (date-time) or null | no | When the marketplace last answered a read of this listing. |  |
+| `data[].answer.reason` | string or null | no | The first problem, for `needs_you`. |  |
+| `data[].listing_id` | string (uuid) | yes |  |  |
+| `data[].marketplace` | Marketplace (enum) | yes |  | one of: `amazon`, `flipkart`, `myntra`, `meesho`, `nykaa` |
+| `data[].product_id` | string (uuid) | yes |  |  |
+| `data[].product_title` | string or null | no |  |  |
+| `page` | PageInfo | yes |  |  |
+| `page.has_more` | boolean | yes |  |  |
+| `page.limit` | integer | yes |  | min 1; max 200 |
+| `page.next_cursor` | string or null | no |  | max length 512 |
+
+200 example:
+
+```json
+{
+  "data": [
+    {
+      "answer": {
+        "answer": "needs_you",
+        "last_read_at": "2026-12-24T04:00:00Z",
+        "reason": "This listing changed on Amazon, and the change did not come from Kuinn."
+      },
+      "listing_id": "0b1c2d3e-0000-4000-8000-0000000000c2",
+      "marketplace": "amazon",
+      "product_id": "0b1c2d3e-0000-4000-8000-0000000000c1",
+      "product_title": "Cotton straight kurta"
+    },
+    {
+      "answer": {
+        "answer": "good",
+        "last_read_at": "2026-12-24T03:30:00Z"
+      },
+      "listing_id": "0b1c2d3e-0000-4000-8000-0000000000d2",
+      "marketplace": "amazon",
+      "product_id": "0b1c2d3e-0000-4000-8000-0000000000d1",
+      "product_title": "Cotton straight kurta"
+    },
+    {
+      "answer": {
+        "answer": "not_read_since",
+        "last_read_at": "2026-12-20T21:00:00Z"
+      },
+      "listing_id": "0b1c2d3e-0000-4000-8000-0000000000e2",
+      "marketplace": "amazon",
+      "product_id": "0b1c2d3e-0000-4000-8000-0000000000e1",
+      "product_title": "Cotton straight kurta"
+    }
+  ],
+  "page": {
+    "has_more": false,
+    "limit": 50
+  }
 }
 ```
 
@@ -20965,7 +21085,7 @@ How to act on the retry class:
 | `IDENTIFIER_MISSING` | adapter | identifier_error | user_action |  |  |
 | `IMAGE_NON_COMPLIANT` | vision | media_error | user_action |  |  |
 | `IMPORT_FAILED` | summary |  | user_action |  | `imports_column_map_confirm`, `imports_sheet_read`, `products_bulk` |
-| `INTERNAL_ERROR` | system |  | system_failure |  | 171 operations |
+| `INTERNAL_ERROR` | system |  | system_failure |  | 172 operations |
 | `INVALID_STATUS_TRANSITION` | api |  | user_action |  | 39 operations |
 | `JOB_TIMEOUT` | system |  | system_failure |  |  |
 | `JSON_INVALID` | ai |  | auto_retry |  |  |
@@ -20982,20 +21102,20 @@ How to act on the retry class:
 | `MARKETPLACE_UNAVAILABLE` | adapter | marketplace_technical | auto_retry |  | `marketplaces_callback` |
 | `MARKETPLACE_UNCONFIRMED` | adapter | marketplace_technical | auto_retry |  |  |
 | `MARKETPLACE_UNKNOWN_ERROR` | adapter | unknown | user_action |  | `marketplaces_callback` |
-| `METHOD_NOT_ALLOWED` | api |  | user_action |  | 171 operations |
+| `METHOD_NOT_ALLOWED` | api |  | user_action |  | 172 operations |
 | `MFA_ENROLLMENT_REQUIRED` | api (2.0.0, DPP-1, ADR-0021) |  | user_action |  | `auth_google_unlink`, `auth_mfa_recovery_codes`, `invites_create`, `marketplaces_accounts_revoke`, `marketplaces_connect`, `members_password_reset`, `members_patch`, `tenants_create`, `tenants_me_update` |
 | `MFA_STEP_UP_REQUIRED` | api (2.0.0, DPP-1, ADR-0021) |  | user_action |  | `auth_google_unlink`, `auth_mfa_recovery_codes`, `auth_mfa_totp_confirm`, `auth_mfa_totp_enroll`, `invites_create`, `marketplaces_accounts_revoke`, `marketplaces_connect`, `members_password_reset`, `members_patch`, `tenants_create`, `tenants_me_update` |
 | `MISSING_ATTRIBUTE` | rules | missing_data | user_action |  |  |
 | `MODEL_UNAVAILABLE` | ai |  | auto_retry |  |  |
 | `NOT_FOUND` | api |  | user_action |  | 96 operations |
-| `NOT_IMPLEMENTED` | api |  | system_failure |  | 55 operations |
+| `NOT_IMPLEMENTED` | api |  | system_failure |  | 56 operations |
 | `OAUTH_STATE_INVALID` | api |  | user_action |  | `auth_google_complete`, `auth_google_link`, `invites_accept`, `marketplaces_callback`, `marketplaces_connect_confirm`, `signup_google` |
 | `PATTERN_MISMATCH` | rules | content_error | ai_correct |  |  |
-| `PAYLOAD_TOO_LARGE` | api |  | user_action |  | 171 operations |
+| `PAYLOAD_TOO_LARGE` | api |  | user_action |  | 172 operations |
 | `PERMISSION_DENIED` | api |  | user_action |  | 81 operations |
 | `PRICE_ABOVE_MRP` | facts | invalid_value | user_action |  |  |
 | `PUBLISH_FAILED` | summary |  | user_action |  |  |
-| `RATE_LIMITED` | adapter | marketplace_technical | auto_retry |  | 171 operations |
+| `RATE_LIMITED` | adapter | marketplace_technical | auto_retry |  | 172 operations |
 | `REQUIRED_FIELD_MISSING` | schema | missing_data | user_action |  |  |
 | `RETRY_EXHAUSTED` | system |  | system_failure |  |  |
 | `SCHEMA_INVALID` | schema | content_error | ai_correct |  |  |
@@ -21008,10 +21128,10 @@ How to act on the retry class:
 | `TENANT_SUSPENDED` | api (SI10) |  | user_action |  | `auth_google_complete`, `auth_login` |
 | `TIMEOUT` | api (SI10) |  | auto_retry |  |  |
 | `TOKEN_LIMIT` | api (SI10) |  | auto_retry |  |  |
-| `UNAUTHENTICATED` | api |  | user_action |  | 161 operations |
+| `UNAUTHENTICATED` | api |  | user_action |  | 162 operations |
 | `UNKNOWN_FACT_KEY` | facts | invalid_value | user_action |  | `products_create`, `products_update`, `tasks_answer` |
 | `UNSUPPORTED_CLAIM` | rules | content_error | ai_correct |  |  |
-| `VALIDATION_FAILED` | summary |  | user_action |  | 171 operations |
+| `VALIDATION_FAILED` | summary |  | user_action |  | 172 operations |
 | `VALUE_NOT_ALLOWED` | rules | invalid_value | user_action |  |  |
 | `VARIANT_MATRIX_INCOMPLETE` | facts | variation_error | user_action |  |  |
 | `VARIATION_INVALID` | adapter | variation_error | user_action | rebuild_variation | `products_size_run_create` |

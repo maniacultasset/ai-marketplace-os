@@ -36,6 +36,14 @@ error code or migration. Later week 2 work adds its fields under this heading.
   - **Public API.** `GET /monitoring/alerts` takes `kind`: only the marketplace problems of that kind. An unknown kind
     finds nothing. With the filter a page can hold fewer alerts than `limit`, or none, while `has_more` is `true`.
   - **FE notice.** Page on `has_more` and `next_cursor`, never on the number of rows.
+- One plain answer per live listing (T48).
+  - **Public API.** New `GET /monitoring/listings`: one line per listing the marketplace has shown live, newest first,
+    each with `answer`: `answer` (`good`, `needs_you` or `not_read_since`), `reason` and `kind` of the first problem, and
+    `last_read_at`. `501` while monitoring is off for the brand.
+  - **Public API.** `ListingStatusOut` gains `answer`, the same object, optional. It is `null` for a listing the marketplace
+    has never shown, while it still works on what was sent, and while monitoring is off.
+  - **FE notice.** The words are documented texts, not a closed list: read an unknown one as `not_read_since`. `answer`
+    speaks of what the marketplace shows, so a listing can be `good` while its own `status` is `blocked` or `failed`.
 
 ## 3.0.0 (2026-12-27)
 

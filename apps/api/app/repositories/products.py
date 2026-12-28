@@ -443,6 +443,18 @@ class ProductRepository(TenantScopedRepository[Product]):
         )
         return (await self.db.execute(stmt)).scalar_one_or_none()
 
+    async def titles(self, ids: Sequence[uuid.UUID]) -> dict[uuid.UUID, str]:
+        """V2 week 2 T48: the title of each product, in one query."""
+        wanted = sorted(set(ids))
+        if not wanted:
+            return {}
+        stmt = (
+            self._select()
+            .where(Product.id.in_(wanted))
+            .with_only_columns(Product.id, Product.title)
+        )
+        return {row[0]: row[1] for row in (await self.db.execute(stmt)).all()}
+
     async def id_of_sku(self, sku: str) -> uuid.UUID | None:
         stmt = self._select().where(Product.sku == sku).with_only_columns(Product.id)
         found: uuid.UUID | None = (await self.db.execute(stmt)).scalar_one_or_none()

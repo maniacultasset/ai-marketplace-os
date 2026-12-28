@@ -918,6 +918,42 @@ class ListingIssueRepository(TenantScopedRepository[ListingIssue]):
         rows = builtins.list((await self.db.execute(stmt)).scalars())
         return rows[:limit], len(rows) > limit
 
+    async def open_alerts_of(self, listing_ids: Sequence[uuid.UUID]) -> builtins.list[ListingIssue]:
+        """V2 week 2 T48: every open alert (the rule of `alerts_page`) of the listings, in one
+        query."""
+        ids = sorted(set(listing_ids))
+        if not ids:
+            return []
+        stmt = (
+            self._select()
+            .where(
+                ListingIssue.listing_id.in_(ids),
+                ListingIssue.status == OPEN,
+                ListingIssue.source.in_(sorted(ACKABLE_SOURCES)),
+                not_(ListingIssue.dedupe_key.like(PREVIEW_KEY_LIKE)),
+                issue_in_inbox(),
+            )
+            .order_by(ListingIssue.created_at, ListingIssue.id)
+        )
+        return builtins.list((await self.db.execute(stmt)).scalars())
+
+    async def newest_of_codes(
+        self, listing_ids: Sequence[uuid.UUID], source: str, codes: Sequence[str]
+    ) -> builtins.list[ListingIssue]:
+        """V2 week 2 T48: the newest row (any status) of each key of the listings' rows of
+        `source` with one of `codes`, in one query."""
+        ids = sorted(set(listing_ids))
+        if not ids:
+            return []
+        t = ListingIssue
+        stmt = (
+            self._select()
+            .where(t.listing_id.in_(ids), t.source == source, t.error_code.in_(sorted(codes)))
+            .order_by(t.listing_id, t.dedupe_key, t.created_at.desc(), t.id.desc())
+            .distinct(t.listing_id, t.dedupe_key)
+        )
+        return builtins.list((await self.db.execute(stmt)).scalars())
+
     async def acknowledge(self, issue_id: uuid.UUID, user_id: uuid.UUID) -> ListingIssue | None:
         """0047 (v2-4): mark an open alert of an `ACKABLE_SOURCES` source as seen by `user_id`,
         once per raise: a `RERAISABLE_SOURCE` row raised again after its acknowledgement

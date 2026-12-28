@@ -15,6 +15,7 @@ from pydantic_core import PydanticCustomError
 
 from app.api.pagination import Page
 from app.api.v1.schemas.batches import Instructions
+from app.api.v1.schemas.issues import KIND_TEXT
 from app.api.v1.schemas.listing_health import Fraction, Score
 from app.api.v1.schemas.resolution import RemoteCheckOut
 from app.core.text import CONTROL_CHAR_MESSAGE, has_control_char
@@ -283,12 +284,38 @@ class ListingVersionPage(Page[ListingVersionOut]):
     pass
 
 
+class ListingAnswerOut(WireModel):
+    """V2 week 2 T48: one plain answer for a listing the marketplace has shown live."""
+
+    answer: str = Field(
+        description=(
+            "good: the marketplace shows it and buyers can buy it, and no problem is open. "
+            "needs_you: a problem is open; `reason` is the first one. not_read_since: Kuinn cannot "
+            "say, its last answered read (`last_read_at`) is too old, the listing is paused, or "
+            "its account is not connected. Read an unknown answer as not_read_since."
+        )
+    )
+    reason: str | None = Field(default=None, description="The first problem, for `needs_you`.")
+    kind: str | None = Field(default=None, description=KIND_TEXT)
+    last_read_at: AwareDatetime | None = Field(
+        default=None, description="When the marketplace last answered a read of this listing."
+    )
+
+
 class ListingStatusOut(WireModel):
     listing_id: UUID
     status: ListingStatus
     status_reason: str | None = None
     marketplace_state: MarketplaceState
     status_changed_at: AwareDatetime
+    answer: ListingAnswerOut | None = Field(
+        default=None,
+        description=(
+            "What the marketplace shows of the listing, whatever `status` says of Kuinn's own "
+            "draft. Null when the marketplace has never shown it, while it still works on what "
+            "was sent, and while monitoring is off for the brand."
+        ),
+    )
 
 
 class ValidateRequest(StrictModel):

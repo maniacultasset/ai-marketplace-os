@@ -362,6 +362,21 @@ _ALERT: Final[dict[str, Any]] = {
     "kind": None,
     "created_at": "2026-12-23T21:00:05Z",
 }
+# V2 week 2 T48: the three answers of a live listing
+_LIVE_LISTINGS: Final[list[dict[str, Any]]] = [
+    {
+        "listing_id": f"0b1c2d3e-0000-4000-8000-0000000000{n}2",
+        "product_id": f"0b1c2d3e-0000-4000-8000-0000000000{n}1",
+        "product_title": "Cotton straight kurta",
+        "marketplace": "amazon",
+        "answer": {"answer": word, "reason": reason, "kind": None, "last_read_at": read_at},
+    }
+    for n, word, reason, read_at in (
+        ("c", "needs_you", _ALERT["message"], "2026-12-24T04:00:00Z"),
+        ("d", "good", None, "2026-12-24T03:30:00Z"),
+        ("e", "not_read_since", None, "2026-12-20T21:00:00Z"),
+    )
+]
 _TIMELINE: Final[dict[str, Any]] = {
     "data": [
         {
@@ -1602,6 +1617,7 @@ SUCCESS_EXAMPLES: Final[Mapping[str, Any]] = MappingProxyType(
             "status_reason": None,
             "marketplace_state": "not_submitted",
             "status_changed_at": T1,
+            "answer": None,  # not live yet
         },
         "listings_content_patch": {**_LISTING, "content": _CONTENT, "validation": None},
         "listings_regenerate": {**_JOB_ACCEPTED, "listing_id": LISTING},
@@ -2345,6 +2361,7 @@ SUCCESS_EXAMPLES: Final[Mapping[str, Any]] = MappingProxyType(
         "monitoring_alerts_list": {"data": [_ALERT], "page": _PAGE_END},
         "monitoring_alerts_get": _ALERT,
         "monitoring_alerts_acknowledge": _ALERT,
+        "monitoring_listings_list": {"data": _LIVE_LISTINGS, "page": _PAGE_END},
         "monitoring_listing_timeline": _TIMELINE,
         # v2-5 W2-C: bulk "fix selected", one answer per item in request order
         "listing_health_fixes_rollback": {

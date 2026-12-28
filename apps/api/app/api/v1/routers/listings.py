@@ -48,6 +48,7 @@ from app.api.v1.schemas.home import BUCKET_FILTER_DESCRIPTION, ListingBucketFilt
 from app.api.v1.schemas.issue_history import IssueHistoryOut
 from app.api.v1.schemas.listings import (
     AuditEventOut,
+    ListingAnswerOut,
     ListingContentPatch,
     ListingDetail,
     ListingHistoryPage,
@@ -72,6 +73,7 @@ from app.services import (
     listing_preview,
     listing_reads,
     listing_validate,
+    monitoring_listings,
     publish,
     review,
     submission_reads,
@@ -295,13 +297,14 @@ async def listings_requirements(
 @route(router, OPS["listings_status"])
 async def listings_status(listing_id: ListingId, principal: CurrentPrincipal) -> ListingStatusOut:
     """Status by listing id: a convenience alias; poll `/jobs/{job_id}` for progress."""
-    listing = await generation.read_status(principal, listing_id)
+    listing, answer = await monitoring_listings.status_with_answer(principal, listing_id)
     return ListingStatusOut(
         listing_id=listing.id,
         status=listing.status,
         status_reason=listing.status_reason,
         marketplace_state=listing.marketplace_state,
         status_changed_at=listing.status_changed_at,
+        answer=None if answer is None else ListingAnswerOut(**asdict(answer)),
     )
 
 

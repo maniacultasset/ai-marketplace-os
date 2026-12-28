@@ -143,6 +143,7 @@ from app.api.v1.schemas.marketplaces import (
 from app.api.v1.schemas.monitoring import (
     MonitoringAlertOut,
     MonitoringAlertPage,
+    MonitoringListingPage,
     MonitoringTimelinePage,
 )
 from app.api.v1.schemas.photo_links import PhotoLinksRetryOut
@@ -1257,6 +1258,11 @@ _ROWS: Final[tuple[Operation, ...]] = (
     Operation("monitoring_alerts_acknowledge", "POST", "/monitoring/alerts/{alert_id}/acknowledge",
               200, MonitoringAlertOut, "monitoring", "Acknowledge a monitoring alert", "v2-4",
               path_id="alert_id", extra_codes=_501, action=A.TENANT_READ),
+    # V2 week 2 T48: one line per listing the marketplace has shown live
+    Operation("monitoring_listings_list", "GET", "/monitoring/listings", 200,
+              MonitoringListingPage, "monitoring",
+              "One plain answer for each live listing, newest first", "v2-4",
+              query=("limit", "cursor"), extra_codes=_501, action=A.TENANT_READ),
     Operation("monitoring_listing_timeline", "GET", "/monitoring/listings/{listing_id}/timeline",
               200, MonitoringTimelinePage, "monitoring",
               "A listing's change events, newest first", "v2-4", path_id="listing_id",

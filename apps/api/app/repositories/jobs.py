@@ -710,6 +710,25 @@ class JobRunRepository(TenantScopedRepository[JobRun]):
         )
         return (await self.db.execute(stmt)).scalar_one_or_none()
 
+    async def live_listings(
+        self, kind: JobKind, listing_ids: Sequence[uuid.UUID]
+    ) -> set[uuid.UUID]:
+        """V2 week 2 T48: the listings among `listing_ids` with a live (`queued`/`running`) job of
+        `kind`, in one query over `ux_job_runs_live`."""
+        ids = sorted(set(listing_ids))
+        if not ids:
+            return set()
+        stmt = (
+            self._select()
+            .where(
+                JobRun.listing_id.in_(ids),
+                JobRun.kind == JobKind(kind).value,
+                JobRun.status.in_(LIVE),
+            )
+            .with_only_columns(JobRun.listing_id)
+        )
+        return {i for i in (await self.db.execute(stmt)).scalars() if i is not None}
+
     async def newest_for_entity(
         self, kind: JobKind, entity_type: str, entity_id: uuid.UUID
     ) -> JobRun | None:

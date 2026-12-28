@@ -47,6 +47,7 @@ from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 from decimal import Decimal
+from functools import partial
 from typing import Any, Final, NoReturn
 from uuid import UUID
 
@@ -816,6 +817,42 @@ class ListingSnapshotRepository(TenantScopedRepository[ListingSnapshot]):
             side = self._side(row[1:], price_of, stock_of, enforced_of)
             if side is not None:
                 out[str(row[0])] = side
+        return out
+
+    async def latest_sides_of(
+        self,
+        account_ids: Sequence[UUID],
+        skus: Sequence[str],
+        *,
+        stock_of: Callable[[str, Any], int | None],
+        enforced_of: Callable[[str, Any], dict[str, str]],
+    ) -> dict[tuple[UUID, str], SnapshotSide]:
+        """V2 week 2 T48: `latest_sides` over several accounts in one query over
+        `ix_listing_snapshots_sku`, by `(account, SKU)`, without the price; the two readers get
+        the row's marketplace first."""
+        accounts = sorted({_uuid("account_id", i) for i in account_ids})
+        wanted = sorted({sku for sku in skus if isinstance(sku, str)})
+        if not accounts or not wanted:
+            return {}
+        t = ListingSnapshot
+        key = (t.marketplace_account_id, t.seller_sku)
+        stmt = (
+            self._select()
+            .where(key[0].in_(accounts), key[1].in_(wanted))
+            .order_by(*key, t.fetched_at.desc(), t.id.desc())
+            .distinct(*key)
+            .with_only_columns(*key, t.marketplace, *self._side_columns(t, issues=True))
+        )
+        out: dict[tuple[UUID, str], SnapshotSide] = {}
+        for row in (await self.db.execute(stmt)).all():
+            side = self._side(
+                row[3:],
+                lambda _offers: None,
+                partial(stock_of, row[2]),
+                partial(enforced_of, row[2]),
+            )
+            if side is not None:
+                out[(row[0], str(row[1]))] = side
         return out
 
     async def asin_history(

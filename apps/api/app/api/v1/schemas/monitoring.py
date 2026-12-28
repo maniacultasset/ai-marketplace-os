@@ -21,12 +21,15 @@ from pydantic import AwareDatetime, Field
 
 from app.api.pagination import Page
 from app.api.v1.schemas.issues import KIND_TEXT, IssueResolution, IssueStatus
+from app.api.v1.schemas.listings import ListingAnswerOut
 
 __all__ = [
     "AlertLifecycle",
     "MonitoringAlertOut",
     "MonitoringAlertPage",
     "MonitoringEventOut",
+    "MonitoringListingOut",
+    "MonitoringListingPage",
     "MonitoringTimelinePage",
 ]
 
@@ -97,4 +100,21 @@ class MonitoringEventOut(WireModel):
 
 
 class MonitoringTimelinePage(Page[MonitoringEventOut]):
+    pass
+
+
+class MonitoringListingOut(WireModel):
+    """V2 week 2 T48: one line per listing the marketplace has shown live."""
+
+    listing_id: UUID
+    product_id: UUID
+    product_title: str | None = None
+    marketplace: Marketplace
+    answer: ListingAnswerOut | None = Field(
+        default=None,
+        description="Null while the marketplace still works on what was sent.",
+    )
+
+
+class MonitoringListingPage(Page[MonitoringListingOut]):
     pass
