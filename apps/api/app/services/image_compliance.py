@@ -17,10 +17,11 @@
    `pending`). A derive failure leaves the report as it is and stores no derivative.
 6. Another short unit of work: one UPDATE writes the reports, the worst-of status, the meta
    columns, `content_hash` = sha256 of the bytes read and the clean copy's hash and type.
-7. V1.1: when the clean copy was stored, `queue_photo_read` (its own short unit of work) may
-   queue the product's photo read on upload (a front, back or close-up photo, switch on), and
-   `queue_photo_match` (another) the photo's match against its product and colour (a product
-   photo that passed, switch on).
+7. V1.1: when the clean copy was stored, `queue_photo_match` (its own short unit of work) may
+   queue the photo's match against its product and colour (a product photo, whether it passed or
+   failed the image rules, switch on), and then `queue_photo_read` (another) the product's photo
+   read on upload (a front, back or close-up photo, switch on). The match goes first, so the
+   read knows a photo of another product and fills nothing from it.
 
 No model client and no `agent_runs` row (invariant 7). Logs carry ids and the status only.
 """
@@ -159,7 +160,21 @@ async def run_image_compliance(ctx: JobContext) -> Outcome:
         return Outcome("succeeded", {"skipped": "image_gone", "image_id": str(image_id)})
     log.info("image.checked", image_id=str(image_id), compliance_status=status)
     result: dict[str, Any] = {"image_id": str(image_id), "compliance_status": status}
-    if clean is not None:  # V1.1: a front, back or close-up photo queues its product's read
+    if clean is not None:
+        # V1.1: does the photo show this product in its colour, whatever its image rules said
+        try:
+            async with tenant_uow(ctx.tenant_id) as uow:
+                match_job = await queue_photo_match(uow, image_id)
+        except Exception as error:
+            # The photo check is stored; a failed queue never fails it. The photo is then
+            # simply not matched (the approval gate judges only a stored verdict).
+            log.warning(
+                "photo_match.queue_failed", image_id=str(image_id), error=type(error).__name__
+            )
+            match_job = None
+        if match_job is not None:
+            result["photo_match_job_id"] = str(match_job)
+        # a front, back or close-up photo queues its product's read
         try:
             async with tenant_uow(ctx.tenant_id) as uow:
                 read_job = await queue_photo_read(uow, image_id)
@@ -172,17 +187,4 @@ async def run_image_compliance(ctx: JobContext) -> Outcome:
             read_job = None
         if read_job is not None:
             result["photo_read_job_id"] = str(read_job)
-        if status == "passed":  # V1.1: does the photo show this product in its colour
-            try:
-                async with tenant_uow(ctx.tenant_id) as uow:
-                    match_job = await queue_photo_match(uow, image_id)
-            except Exception as error:
-                # The photo check is stored; a failed queue never fails it. The photo is then
-                # simply not matched (the approval gate judges only a stored verdict).
-                log.warning(
-                    "photo_match.queue_failed", image_id=str(image_id), error=type(error).__name__
-                )
-                match_job = None
-            if match_job is not None:
-                result["photo_match_job_id"] = str(match_job)
     return Outcome("succeeded", result)

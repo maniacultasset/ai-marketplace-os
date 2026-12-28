@@ -20,7 +20,9 @@ row lock, then its listings' locks in id order:
    regenerated; any other status is kept (none of them can be approved or published). An open
    missing-format issue of the old category is closed, so it no longer reads as waiting;
 5. one `product.recategorized` audit row (the category before and after under `provenance`, the
-   superseded listing ids in `reason`).
+   superseded listing ids in `reason`);
+6. the photos are checked against the product in its new category (`queue_product_photo_matches`,
+   a no-op while `PHOTO_MATCH_ENABLED` is off): the old verdicts were for the old one.
 
 SI13 T8 (P:A2, D9; CP-D7): a seen listing passes step 2 only when it is `failed`, was never live
 (`first_published_at` NULL) and has an open marketplace `CATEGORY_MISMATCH` row on its current
@@ -49,6 +51,7 @@ from app.repositories.listings import UserActor
 from app.repositories.uow import TenantUnitOfWork, tenant_uow
 from app.services.category_confirm import settle_on_category_write
 from app.services.category_gate import refuse_hidden
+from app.services.photo_match import queue_product_photo_matches
 from app.services.product_facts import seller_column_fact
 from app.services.products import ProductView, full_view
 
@@ -180,4 +183,5 @@ async def recategorize_product(
         )
         log.info("product.recategorized", product_id=str(row.id), listings=len(listings))
         await uow.session.refresh(row)
+        await queue_product_photo_matches(uow, row.id, category_changed=True)
         return await full_view(uow, row)

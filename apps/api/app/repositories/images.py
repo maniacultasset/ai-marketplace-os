@@ -132,6 +132,10 @@ class ListingImageRow:
     created_at: datetime
     # SI12: `back` | `close_up` on a secondary image
     role: str | None = None
+    # what the photo check's rules read (`app.services.photo_match`): the upload checks' status
+    # and the stored `metadata.photo_match`
+    compliance_status: str = "passed"
+    photo_match_raw: Mapping[str, Any] | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -891,6 +895,7 @@ class ImageRepository(TenantScopedRepository[Image]):
                 Image.metadata_,
                 Image.created_at,
                 Image.role,
+                Image.compliance_status,
             )
         )
         rows = (await self.db.execute(stmt)).all()
@@ -905,8 +910,11 @@ class ImageRepository(TenantScopedRepository[Image]):
             )
             positions = {cid: int(pos) for cid, pos in found.all()}
         out: builtins.list[ListingImageRow] = []
-        for image_id, owner, slot, colourway, position, clean, metadata, created, role in rows:
-            vision = metadata.get("vision") if isinstance(metadata, dict) else None
+        for (
+            image_id, owner, slot, colourway, position, clean, metadata, created, role, checked
+        ) in rows:  # fmt: skip
+            stored = metadata if isinstance(metadata, dict) else {}
+            vision, match = stored.get("vision"), stored.get("photo_match")
             out.append(
                 ListingImageRow(
                     image_id=image_id,
@@ -919,6 +927,8 @@ class ImageRepository(TenantScopedRepository[Image]):
                     colourway_position=None if colourway is None else positions.get(colourway),
                     created_at=created,
                     role=role,
+                    compliance_status=checked,
+                    photo_match_raw=match if isinstance(match, dict) else None,
                 )
             )
         return out

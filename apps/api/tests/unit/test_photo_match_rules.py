@@ -193,7 +193,7 @@ def test_kept_records_who_and_when() -> None:
         ("mismatch", True, "kept_mismatch"),
         ("unsure", True, None),
         ("match", False, None),
-        ("failed", False, None),
+        ("failed", False, "unchecked"),
         ("checking", False, "checking"),
     ],
 )
@@ -245,14 +245,19 @@ def test_an_unresolved_mismatch_blocks_and_unsure_warns() -> None:
     assert result.warnings[0].message == MATCH_MESSAGES["unsure"]
 
 
-def test_a_running_check_and_a_kept_mismatch_warn_and_never_block() -> None:
+def test_a_running_an_ended_check_and_a_kept_mismatch_warn_and_never_block() -> None:
     a, b, c = uuid.uuid4(), uuid.uuid4(), uuid.uuid4()
     stored = {i: _passed(i) for i in (a, b, c)}
     result = evaluate_image_gate(
-        _listing(a, b, c), stored, [], matches={b: "checking", c: "kept_mismatch"}
+        _listing(a, b, c), stored, [], matches={a: "unchecked", b: "checking", c: "kept_mismatch"}
     )
     assert result.blocking == ()
     assert [(i.field, i.message, i.source) for i in result.warnings] == [
+        (
+            "images[0]",
+            "This photo was not checked against the product.",
+            ErrorSource.VISION_MODEL,
+        ),
         ("images[1]", MATCH_MESSAGES["checking"], ErrorSource.VISION_MODEL),
         ("images[2]", MATCH_MESSAGES["kept_mismatch"], ErrorSource.VISION_MODEL),
     ]

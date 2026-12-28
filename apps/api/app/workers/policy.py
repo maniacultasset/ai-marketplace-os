@@ -53,16 +53,24 @@ POLICIES: Final[Mapping[JobKind, JobPolicy]] = MappingProxyType(
 # V1 hardening #8: procrastinate fetches the highest priority first within a queue. A publish
 # (always human-approved) shares the `publish` slots with the status syncs, so it jumps any
 # queued burst of daily syncs instead of waiting behind them. Every defer (enqueue, the reaper's
-# requeue, the orphan re-defer) derives the priority from the kind here.
+# requeue, the orphan re-defer) derives the priority from the kind and entity here.
 PUBLISH_PRIORITY: Final = 10
+# A generation waits for its Front photo's check (`app.workers.photo_wait`), and both run on the
+# `default` queue's few slots: the check goes first, so waiting generations never starve it. Its
+# tenant's AI lock follows the priority too, so it passes that tenant's other queued AI image jobs.
+PHOTO_MATCH_PRIORITY: Final = 5
 _PRIORITIES: Final[Mapping[JobKind, int]] = MappingProxyType(
     {JobKind.LISTING_PUBLISH: PUBLISH_PRIORITY}
 )
 
 
-def priority_for(kind: JobKind | str) -> int:
-    """The procrastinate priority of a queue entry of `kind` (0 unless listed above)."""
-    return _PRIORITIES.get(JobKind(kind), 0)
+def priority_for(kind: JobKind | str, entity_type: str | None = None) -> int:
+    """The procrastinate priority of a queue entry of `kind` about an `entity_type` (0 unless
+    listed above)."""
+    known = JobKind(kind)
+    if known is JobKind.IMAGE_COMPLIANCE and entity_type == PHOTO_MATCH_ENTITY:
+        return PHOTO_MATCH_PRIORITY
+    return _PRIORITIES.get(known, 0)
 
 
 # S17b: image_compliance jobs run under a procrastinate queueing lock. V1 hardening #9: the lock

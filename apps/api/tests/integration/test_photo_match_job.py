@@ -1,5 +1,5 @@
 """V1.1 (client feedback item 9): the variant photo match, as app_rw through the real wrapper and the
-stub pipeline. A product photo that passed its checks queues one check per image content and
+stub pipeline. A product photo whose upload checks ended queues one check per image content and
 colour; the verdict lands on the image; a mismatch or an unsure photo asks the seller; the
 seller's keep is recorded; an unresolved mismatch blocks approval and an unsure one warns. A check
 reads as running while its job is live, and a colour edit or a generate queues the due checks."""
@@ -39,11 +39,13 @@ def _switch(monkeypatch: pytest.MonkeyPatch, *, on: bool) -> None:
 @pytest.fixture
 async def pw(auth_db: Any, monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[PhotoWorld]:
     from app.db.queue import get_queue_app
-    from app.workers import photo_match
+    from app.workers import photo_match, photo_wait
 
     get_queue_app.cache_clear()
     world = await build_photo_world(auth_db, monkeypatch)
     monkeypatch.setattr(photo_match, "get_storage", lambda: world.store)
+    # these generations run before the checks they queued: nothing is waited for
+    monkeypatch.setattr(photo_wait, "WAIT_LIMIT_S", 0.0)
     _switch(monkeypatch, on=True)
     yield world
     get_queue_app.cache_clear()
@@ -265,9 +267,18 @@ async def test_a_new_colour_is_a_new_check(pw: PhotoWorld) -> None:
 
 async def test_only_checked_product_photos_queue(pw: PhotoWorld) -> None:
     assert await _queue(pw, pw.images["packaging_label"]) is None
-    pending = pw.add_image("secondary")
-    pw.conn.execute("UPDATE images SET compliance_status = 'failed' WHERE id = %s", [pending])
-    assert await _queue(pw, pending) is None
+    photo = pw.add_image("secondary")
+    pw.conn.execute("UPDATE images SET compliance_status = 'pending' WHERE id = %s", [photo])
+    assert await _queue(pw, photo) is None  # its upload checks queue it when they end
+    pw.conn.execute("UPDATE images SET compliance_status = 'failed' WHERE id = %s", [photo])
+    assert await _queue(pw, photo) is not None  # a broken image rule hides no wrong garment
+    corrupt = pw.add_image("secondary")
+    pw.conn.execute(
+        "UPDATE images SET compliance_status = 'failed', clean_content_hash = NULL, "
+        "clean_mime_type = NULL WHERE id = %s",
+        [corrupt],
+    )
+    assert await _queue(pw, corrupt) is None  # nothing readable to compare
 
 
 async def test_switch_off_queues_nothing_and_a_queued_check_makes_no_call(

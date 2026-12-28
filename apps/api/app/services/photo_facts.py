@@ -9,7 +9,9 @@ Pure: imports only `mkos_schemas` and `app.core`, no I/O, no clock. The worker c
 - `screen` after a trusted result: the pipeline's observations are suggestions. Each one is kept
   only when it names a target, equals one of its allowed values, cites a product photo of this
   context, and is the only observation for its key. A confident `fill` becomes an unconfirmed `ai`
-  fact; anything else can only become a question for the seller (at most `MAX_PHOTO_TASKS`).
+  fact; anything else can only become a question for the seller (at most `MAX_PHOTO_TASKS`). An
+  observation citing a photo the photo check says shows another product (`other_product`,
+  `photo_match.shows_other_product`) is dropped first: it fills and asks nothing.
 
 A photo value never overrides a seller, document or PIM value: a stored value makes the key a
 `check`, and a `check` can only open a `conflicting_facts` question.
@@ -18,6 +20,7 @@ A photo value never overrides a seller, document or PIM value: a stored value ma
 from __future__ import annotations
 
 import json
+import re
 import unicodedata
 from collections import Counter
 from collections.abc import Mapping, Sequence
@@ -57,6 +60,7 @@ __all__ = [
     "same_as_rejected",
     "screen",
     "template_spelling",
+    "title_colour",
     "with_photo_writes",
 ]
 
@@ -382,6 +386,36 @@ def canonical(key: str, value: object) -> str | None:
     if hit is not None:
         return hit
     return _FOLDED_SYNONYMS.get(key, {}).get(folded)
+
+
+# A synonym too loose to read out of a product name ("Multi Pocket Cargo" is no colour).
+_NOT_IN_A_TITLE: Final = frozenset({"multi"})
+_WORD: Final = re.compile(r"[^\W_]+")
+_COLOUR_WORDS: Final[Mapping[tuple[str, ...], str]] = {
+    tuple(_WORD.findall(text)): value
+    for text, value in {**_FOLDED_VOCAB["color"], **_FOLDED_SYNONYMS["color"]}.items()
+    if text not in _NOT_IN_A_TITLE
+}
+_LONGEST_COLOUR: Final = max(len(words) for words in _COLOUR_WORDS)
+
+
+def title_colour(title: str) -> str | None:
+    """The one colour (`VOCAB["color"]`) a product name says, or None when it says none or more
+    than one. Whole words, the longest match first: "navy blue" is one colour, not navy and
+    blue."""
+    words = _WORD.findall(fold(title))
+    found: set[str] = set()
+    at = 0
+    while at < len(words):
+        for length in range(min(_LONGEST_COLOUR, len(words) - at), 0, -1):
+            hit = _COLOUR_WORDS.get(tuple(words[at : at + length]))
+            if hit is not None:
+                found.add(hit)
+                at += length
+                break
+        else:
+            at += 1
+    return found.pop() if len(found) == 1 else None
 
 
 # ---- the dictionary cross-check (import time) ----
@@ -791,10 +825,13 @@ def screen(
     required: frozenset[str],
     rejected: Mapping[str, str],
     template: CategoryTemplate,
+    other_product: frozenset[UUID] = frozenset(),
 ) -> PhotoDecision:
     """Keep only what the module docstring allows; everything else lands in `dropped`. SI9: an
     observation equal to the key's rejected value (`rejected`, `products.photo_rejections`) is
-    dropped `rejected_before` before any write, question or conflict."""
+    dropped `rejected_before` before any write, question or conflict. One citing a photo in
+    `other_product` is dropped before the duplicate count, so it never costs a right photo's
+    value for the same key."""
     by_key = {t.key: t for t in targets}
     run_id = _photo_run(records)
     if run_id is None:
@@ -803,8 +840,13 @@ def screen(
         )
     photos = {image.image_id for image in images if image.slot in PHOTO_SLOTS}
     listed = _template_keys(template)
+    dropped = [
+        (_log_key(o.key, by_key), "other_product")
+        for o in observations
+        if o.image_id in other_product
+    ]
+    observations = [o for o in observations if o.image_id not in other_product]
     counts = Counter(o.key for o in observations)
-    dropped: list[tuple[str, str]] = []
     writes: list[PhotoWrite] = []
     tasks: list[PhotoTask] = []
     for obs in observations:

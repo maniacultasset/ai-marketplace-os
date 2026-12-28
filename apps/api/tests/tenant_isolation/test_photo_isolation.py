@@ -1,5 +1,6 @@
 """SI3 T12 AC15 (CANON.md:137): photo facts as `app_rw` on `mos_iso`. An observation naming another
-tenant's image writes nothing, and the skip rule never reads another tenant's photo set."""
+tenant's image writes nothing, and the skip rule never reads another tenant's photo set. A request
+naming another tenant's product or listing queues no check of its photos."""
 
 from __future__ import annotations
 
@@ -143,3 +144,33 @@ async def test_iso_photo_read_never_crosses_tenants(
         await products.get_product(them, pw.product_id)
     theirs = await products.get_product(them, pw.world.product("bharat", "KURTA-002"))
     assert theirs.photo_read is None
+
+
+async def test_iso_a_request_never_queues_another_tenants_photo_checks(
+    world: PhotoWorld, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from app.core.config import get_settings
+    from app.core.errors import NotFoundError
+    from app.services.generation import accept_generate, accept_regenerate
+    from mkos_schemas.enums import Marketplace
+    from mkos_schemas.jobs import GenerateListingRequest
+    from tests.integration.photo_support import OPERATOR
+
+    pw = world
+    monkeypatch.setenv("PHOTO_MATCH_ENABLED", "true")
+    get_settings.cache_clear()
+    theirs = _bharat_image(pw)
+    product = pw.world.product("bharat", "KURTA-002")
+    listing = f.listing(
+        pw.conn, pw.world.tenant("bharat"), product, category="ethnic_wear_kurta_sets"
+    )
+    me = pw.world.principal(OPERATOR)
+    body = GenerateListingRequest(product_id=product, marketplace=Marketplace.AMAZON)
+    with pytest.raises(NotFoundError):
+        await accept_generate(me, str(uuid.uuid4()), "/api/v1/listings/generate", body)
+    path = f"/api/v1/listings/{listing}/regenerate"
+    with pytest.raises(NotFoundError):
+        await accept_regenerate(me, str(uuid.uuid4()), path, listing, None)
+    assert pw.world.count("job_runs", "entity_type = 'photo_match'") == 0
+    stored = pw.world.scalar("SELECT metadata FROM images WHERE id = %s", [theirs])
+    assert "photo_match" not in stored
