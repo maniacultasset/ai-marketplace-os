@@ -10,9 +10,11 @@ its reads of the object store hold no transaction and its failure takes nothing 
 - a field an alert may tell (`SentField.alertable`) is different or missing on the newest read, not
   older than `MONITOR_FRESH_S`, and was so already on a read `CONFIRM_AFTER` or more before it; both
   stored after the marketplace took the send. One odd read raises nothing;
-- no other alert tells that field (`_told`): a content change or a lost detail of that item, open or
-  put away by the seller, raised after the send; an open row of the marketplace itself; a fix of
-  this very version that did not hold.
+- no other alert tells that field (`_is_told`): a content change or a lost detail of that item, open
+  or put away by the seller, raised after the send; an open row of the marketplace itself; a fix of
+  this very version that did not hold. A content alert tells the fields it names to the seller
+  (`alert_changes.content_named`) and no other: a value that was wrong on the first read after the
+  send already is not in it. When its reads are gone it tells the title at most.
 
 One alert per listing, on its first item with a difference, key `sent_version`, a fixed text and no
 value. While it is open nothing is written again, so an acknowledged one stays acknowledged. One
@@ -35,14 +37,15 @@ from typing import TYPE_CHECKING, Any, Final
 from mkos_schemas.codes import ErrorCode
 
 from app.adapters.error_map import adapter_source
-from app.adapters.registry import snapshot_fact_counts
+from app.adapters.registry import snapshot_fact_counts, snapshot_twins
 from app.adapters.snapshots import SentField
+from app.services.alert_changes import content_named
 from app.services.listing_health.mirror import MIRROR_SOURCE
 from app.services.listing_snapshots import CONFIRM_AFTER
 from app.services.monitoring.compare import ATTRIBUTE_PREFIX
 from app.services.monitoring.events import MONITOR_FRESH_S
 from app.services.monitoring.inbox import (
-    ATTRIBUTES_FIELD,
+    CONTENT_FIELDS,
     FACT_FIELDS,
     MONITOR_SOURCE,
     REVALIDATED_CLEAN,
@@ -100,7 +103,11 @@ class _Due:
     others: tuple[ListingIssue, ...]
 
 
-def _is_told(field: SentField, row: ListingIssue, sku: str, marketplace: str) -> bool:
+Named = Mapping[uuid.UUID, frozenset[str] | None]
+"""A content alert -> the paths it names (`content_named`)."""
+
+
+def _is_told(field: SentField, row: ListingIssue, sku: str, marketplace: str, named: Named) -> bool:
     """Whether the alert `row` tells the difference of `field` on `sku`."""
     if row.source != MONITOR_SOURCE:  # the marketplace's own row, or a fix that did not hold
         if row.source == MIRROR_SOURCE and row.field_path.startswith(TEXT_PATHS):
@@ -110,17 +117,22 @@ def _is_told(field: SentField, row: ListingIssue, sku: str, marketplace: str) ->
     if sku_from_key(row.dedupe_key) != sku:
         return False
     told = field_from_key(row.dedupe_key)
-    if told == TITLE_FIELD:
-        return TITLE_FIELD in field.covers
-    if told == ATTRIBUTES_FIELD:  # it names what changed, never what only went
-        return field.result == "different" and TITLE_FIELD not in field.covers
+    if told == TITLE_FIELD and TITLE_FIELD in field.covers:
+        return True
+    if told in CONTENT_FIELDS:
+        path = snapshot_twins(marketplace).get(field.path, field.path)
+        return path in (named.get(row.id) or ())
     name = field.path.removeprefix(ATTRIBUTE_PREFIX)
     facts = snapshot_fact_counts(marketplace, [name])
     return told in {FACT_FIELDS[fact] for fact, count in facts.items() if count}
 
 
 def _left(
-    fields: Iterable[SentField], others: Sequence[ListingIssue], sku: str, marketplace: str
+    fields: Iterable[SentField],
+    others: Sequence[ListingIssue],
+    sku: str,
+    marketplace: str,
+    named: Named,
 ) -> frozenset[str]:
     """The paths of the differences that are left to tell."""
     return frozenset(
@@ -128,7 +140,7 @@ def _left(
         for f in fields
         if f.alertable
         and f.result in PROBLEMS
-        and not any(_is_told(f, row, sku, marketplace) for row in others)
+        and not any(_is_told(f, row, sku, marketplace, named) for row in others)
     )
 
 
@@ -251,6 +263,7 @@ async def _one(
 ) -> tuple[int, int]:
     """`(opened, closed)` of one listing (module docstring)."""
     skus = [sku for sku in due.skus if sku in items]
+    named: dict[uuid.UUID, frozenset[str] | None] = {}
 
     def left(reads: Mapping[str, ListingSnapshot]) -> dict[str, frozenset[str]]:
         found = {
@@ -259,6 +272,7 @@ async def _one(
                 due.others,
                 sku,
                 marketplace,
+                named,
             )
             for sku, read in reads.items()
         }
@@ -267,6 +281,14 @@ async def _one(
     newest = await uow.listing_snapshots.reads_after(account_id, skus, after=due.sent_at)
     if not newest:
         return 0, 0
+    differ = left(newest)
+    for row in due.others:  # what a content alert names is read only for an item that differs
+        if (
+            row.source == MONITOR_SOURCE
+            and field_from_key(row.dedupe_key) in CONTENT_FIELDS
+            and sku_from_key(row.dedupe_key) in differ
+        ):
+            named[row.id] = await content_named(uow, row, account_id)
     if due.mine is not None and _open(due.mine):
         told = sku_from_key(due.mine.dedupe_key)
         own = newest.get(told) if told in skus and told is not None else None

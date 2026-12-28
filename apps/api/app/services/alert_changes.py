@@ -24,6 +24,7 @@ at `CHANGES_MAX` fields, each with a mark.
 
 One alert never repeats another: the `attributes` alert leaves the title to the title alert, and
 that one leaves the rest to an open `attributes` alert, unless nothing would be left to tell.
+`content_named` gives the paths a content alert names, for the check of what was sent (T61).
 """
 
 from __future__ import annotations
@@ -73,7 +74,7 @@ if TYPE_CHECKING:
     from app.db.models.listing_health import ListingSnapshot
     from app.repositories.uow import TenantUnitOfWork
 
-__all__ = ["CHANGES_MAX", "ITEMS_MAX", "TEXT_MAX", "alert_changes", "shown_value"]
+__all__ = ["CHANGES_MAX", "ITEMS_MAX", "TEXT_MAX", "alert_changes", "content_named", "shown_value"]
 
 log = get_logger(__name__)
 
@@ -161,6 +162,15 @@ def _told_once(marketplace: str, paths: Sequence[str]) -> list[str]:
     return sorted(once, key=lambda p: (place.get(p, len(place)), p))
 
 
+def _own_part(field: str, paths: list[str], *, title_only: bool) -> list[str]:
+    """What of `paths` this content alert names; the other one names the rest (module docstring)."""
+    if field == ATTRIBUTES_FIELD:
+        return [p for p in paths if p != TITLE] or paths
+    if title_only:
+        return [p for p in paths if p == TITLE] or paths
+    return paths
+
+
 def _content(
     marketplace: str, field: str, before: _Read | None, after: _Read, *, title_only: bool
 ) -> list[Change]:
@@ -172,11 +182,8 @@ def _content(
         noted = _told_once(marketplace, [p for p in after.noted if p in after.values])
         content = [p for p in noted if not p.startswith(ATTRIBUTE_PREFIX)]
         paths = content or noted or ([TITLE] if field == TITLE_FIELD else [])
-    if field == ATTRIBUTES_FIELD:
-        paths = [p for p in paths if p != TITLE] or paths
-    elif title_only:
-        paths = [p for p in paths if p == TITLE] or paths
-    return [_change(marketplace, path, before, after) for path in paths]
+    named = _own_part(field, paths, title_only=title_only)
+    return [_change(marketplace, path, before, after) for path in named]
 
 
 def _read(marketplace: str, row: ListingSnapshot) -> _Read:
@@ -189,13 +196,14 @@ def _read(marketplace: str, row: ListingSnapshot) -> _Read:
     return _Read(row.fetched_at, values, names)
 
 
-async def _content_changes(
+async def _content_reads(
     uow: TenantUnitOfWork, alert: ListingIssue, account_id: uuid.UUID, sku: str
-) -> list[Change]:
+) -> tuple[_Read | None, _Read, bool] | None:
+    """`(before, after, title_only)` of a content alert; None when no read is left."""
     snaps, until = uow.listing_snapshots, alert.last_seen_at
     new = await snaps.newest_read(account_id, sku, stored_until=until)
     if new is None:
-        return []
+        return None
     # a send after that read explains nothing in it, and no read follows it yet to start from
     published = await uow.job_runs.last_publish_at([alert.listing_id], until=new.created_at)
     baselines = await snaps.drift_baselines(
@@ -215,7 +223,43 @@ async def _content_changes(
         title_only = await uow.listing_issues.open_row(alert.listing_id, key) is not None
     market = str(alert.marketplace)
     before = None if old is None or not old.attributes else _read(market, old)
-    return _content(market, alert.field_path, before, _read(market, new), title_only=title_only)
+    return before, _read(market, new), title_only
+
+
+async def _content_changes(
+    uow: TenantUnitOfWork, alert: ListingIssue, account_id: uuid.UUID, sku: str
+) -> list[Change]:
+    reads = await _content_reads(uow, alert, account_id, sku)
+    if reads is None:
+        return []
+    before, after, title_only = reads
+    return _content(str(alert.marketplace), alert.field_path, before, after, title_only=title_only)
+
+
+async def content_named(
+    uow: TenantUnitOfWork, alert: ListingIssue, account_id: uuid.UUID
+) -> frozenset[str] | None:
+    """T61: the paths this content alert names, a repeated one (`snapshot_twins`) by its content
+    path; None when one of its two reads is gone or unreadable, so nobody can say."""
+    sku = sku_from_key(alert.dedupe_key)
+    if sku is None:
+        return None
+    market = str(alert.marketplace)
+    try:
+        reads = await _content_reads(uow, alert, account_id, sku)
+        if reads is None:
+            return None
+        before, after, title_only = reads
+        if before is None:
+            return None
+        paths = _told_once(market, _moved(before, after))
+    except (TypeError, ValueError, KeyError, AttributeError) as exc:
+        # the class only, as in `alert_changes`
+        log.warning("alert.changes_failed", alert_id=str(alert.id), error=type(exc).__name__)
+        return None
+    twins = snapshot_twins(market)
+    named = _own_part(alert.field_path, paths, title_only=title_only)
+    return frozenset(twins.get(p, p) for p in named)
 
 
 def _last(

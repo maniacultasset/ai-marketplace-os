@@ -153,6 +153,74 @@ async def test_a_send_from_before_the_record_is_not_compared(
     assert (view["state"], view["items"]) == ("not_recorded", [])
 
 
+def _sent_hours_ago(pub: PubWorld, listing: uuid.UUID, hours: int) -> datetime:
+    """The send moved back in time and no read since; the time it is now."""
+    now = datetime.now(UTC)
+    pub.conn.execute("DELETE FROM listing_snapshots WHERE listing_id = %s", [listing])
+    pub.conn.execute("SET session_replication_role = replica")
+    pub.conn.execute(
+        "UPDATE listing_submissions SET created_at = %s, sent_at = %s, responded_at = %s "
+        "WHERE listing_id = %s",
+        [*[now - timedelta(hours=hours)] * 3, listing],
+    )
+    pub.conn.execute("SET session_replication_role = origin")
+    return now
+
+
+@pytest.mark.parametrize("wrong_since_the_send", [False, True])
+async def test_a_content_alert_tells_only_what_it_names(
+    api: httpx.AsyncClient, pub: PubWorld, wrong_since_the_send: bool
+) -> None:
+    """T61 over the stored rows: a title and a description that changed together are told by the
+    title alert; a description that was wrong on the first read already is not."""
+    from app.repositories.uow import tenant_uow
+    from app.services.alert_changes import content_named
+    from app.services.sent_alerts import check_account
+
+    made = await approved(pub)
+    listing, tenant, account = made.listing_id, pub.world.tenant("acme"), pub.accounts["acme"]
+    item = await publish_and_run(api, pub, made)
+    await _sync(pub, listing)
+    sent = (await _record(pub, listing))["attributes"]
+    now = _sent_hours_ago(pub, listing, 200)
+
+    def text(value: str) -> list[dict[str, str]]:
+        return [{"value": value, "marketplace_id": "A21TJRUUN4KGV"}]
+
+    def read(hours: int, **changed: Any) -> None:
+        held, at = {**sent, **changed}, now - timedelta(hours=hours)
+        content = {
+            "title": held["item_name"][0]["value"],
+            "description": held["product_description"][0]["value"],
+        }
+        _read(pub, listing, held, content=content, created_at=at, fetched_at=at)
+
+    both = {"item_name": text("Another title"), "product_description": text("Another text")}
+    first = {"product_description": both["product_description"]} if wrong_since_the_send else {}
+    read(190, **first)
+    read(40, **both)
+    raised = now - timedelta(hours=39)
+    f.listing_issue(
+        pub.conn, tenant, listing, source="monitor", error_code="CONTENT_DRIFT", severity="warning",
+        dedupe_key=f"monitor|content.title|CONTENT_DRIFT|sku:{_sku(pub, listing)}",
+        created_at=raised, first_seen_at=raised, last_seen_at=raised,
+    )  # fmt: skip
+    read(2, **both)
+
+    async with tenant_uow(tenant) as uow:
+        (alert,) = await uow.listing_issues.newest_of_codes([listing], "monitor", ["CONTENT_DRIFT"])
+        named = await content_named(uow, alert, account)
+    assert named is not None
+    assert sorted(named) == (["title"] if wrong_since_the_send else ["description", "title"])
+    out = await check_account(
+        lambda: tenant_uow(tenant),
+        account_id=account,
+        marketplace="amazon",
+        job_id=uuid.UUID(item["job_id"]),
+    )
+    assert (out["sent_compared"], out["sent_opened"]) == (1, int(wrong_since_the_send))
+
+
 async def test_one_alert_after_72_hours_and_closed_when_equal(
     api: httpx.AsyncClient, pub: PubWorld, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -198,15 +266,7 @@ async def test_one_alert_after_72_hours_and_closed_when_equal(
     _read(pub, listing, wrong)
     assert await check() == (0, 0)  # hour 1
 
-    now = datetime.now(UTC)
-    pub.conn.execute("DELETE FROM listing_snapshots WHERE listing_id = %s", [listing])
-    pub.conn.execute("SET session_replication_role = replica")
-    pub.conn.execute(
-        "UPDATE listing_submissions SET created_at = %s, sent_at = %s, responded_at = %s "
-        "WHERE listing_id = %s",
-        [*[now - timedelta(hours=73)] * 3, listing],
-    )
-    pub.conn.execute("SET session_replication_role = origin")
+    now = _sent_hours_ago(pub, listing, 73)
     for hours in (30, 2):
         at = now - timedelta(hours=hours)
         _read(pub, listing, wrong, created_at=at, fetched_at=at)

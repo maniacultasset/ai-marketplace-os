@@ -9,9 +9,17 @@ from types import SimpleNamespace
 from typing import Any
 
 import pytest
+from app.adapters.amazon.snapshot import normalise_item
+from app.repositories.listing_health import (
+    ListingSnapshotRepository,
+    SnapshotEventRow,
+    SnapshotSide,
+    pick_drift_baseline,
+)
 from app.repositories.submissions import SendRow
-from app.services import sent_alerts, sent_check
-from app.services.monitoring.inbox import SENT_TEXT, monitor_key
+from app.services import alert_changes, listing_snapshots, sent_alerts, sent_check
+from app.services.monitoring.events import MonitorEventKind, classify
+from app.services.monitoring.inbox import SENT_TEXT, event_field, monitor_key
 from mkos_schemas.codes import ErrorCode
 
 SENT_AT = datetime(2026, 12, 20, 10, tzinfo=UTC)
@@ -19,11 +27,38 @@ ACCOUNT, LISTING, JOB, V1, V2 = (uuid.UUID(int=n) for n in (1, 2, 3, 11, 12))
 HERE = "A21TJRUUN4KGV"
 SKU = "ALR-1"
 KEY = f"monitor|sent_version|CONTENT_DRIFT|sku:{SKU}"
-RIGHT = {"item_name": "Cotton kurta", "material": "Cotton", "color": "Navy"}
+RIGHT = {
+    "item_name": "Cotton kurta",
+    "product_description": "A soft kurta",
+    "generic_keyword": "ethnic wear",
+    "material": "Cotton",
+    "color": "Navy",
+}
 
 
 def _attributes(values: dict[str, str]) -> dict[str, Any]:
     return {k: [{"value": v, "marketplace_id": HERE}] for k, v in values.items()}
+
+
+def _side(read: Any) -> SnapshotSide:
+    side = ListingSnapshotRepository._side(
+        [
+            read.id,
+            read.created_at,
+            read.fetched_at,
+            read.content_digest,
+            read.field_digests,
+            read.normalised_errors,
+            read.statuses,
+            read.suppressed,
+            read.offers,
+            read.asin,
+            None,
+        ],
+        lambda _offers: None,
+    )
+    assert side is not None
+    return side
 
 
 def _hours(n: float) -> datetime:
@@ -68,17 +103,17 @@ class _World:
     def read(self, at: datetime, *, sku: str | None = None, **changed: str | None) -> None:
         values = {k: v for k, v in {**RIGHT, **changed}.items() if v is not None}
         for one in [sku] if sku else self.skus:
-            self.reads.append(
-                SimpleNamespace(
-                    seller_sku=one,
-                    created_at=at,
-                    fetched_at=at,
-                    content={},
-                    product_type="KURTA",
-                    attributes=_attributes(values),
-                    offers=[],
-                )
+            summary = {"marketplaceId": HERE, "status": ["BUYABLE"], "productType": "KURTA"}
+            got = normalise_item(
+                {"sku": one, "summaries": [summary], "attributes": _attributes(values)},
+                marketplace_id=HERE,
+                secrets=(),
             )
+            assert got is not None
+            row = listing_snapshots._row(
+                got, LISTING, None, account_id=ACCOUNT, marketplace="amazon", origin="x", now=at
+            )
+            self.reads.append(SimpleNamespace(**{**row, "id": uuid.uuid4(), "created_at": at}))
 
     def daily(self, first: int, last: int, **changed: str | None) -> None:
         for day in range(first, last + 1):
@@ -89,6 +124,7 @@ class _World:
         row = SimpleNamespace(
             id=uuid.uuid4(),
             listing_id=LISTING,
+            marketplace="amazon",
             source=source,
             field_path=field,
             error_code=code,
@@ -103,6 +139,15 @@ class _World:
         vars(row).update(kw)
         self.issues.append(row)
         return row
+
+    def changed(self, at: datetime, status: str = "open") -> Any:
+        """The alert the pass raises at `at` for the newest read beside the one before it."""
+        before, new = [r for r in self.reads if r.created_at <= at][-2:]
+        row = SnapshotEventRow(ACCOUNT, new.seller_sku, LISTING, _side(new), _side(before))
+        (event,) = classify(row, published_in_window=False)
+        assert event.kind is MonitorEventKind.CONTENT_DRIFT
+        key = monitor_key(event_field(event), ErrorCode.CONTENT_DRIFT, new.seller_sku)
+        return self.issue(key, at, status)
 
     @property
     def mine(self) -> list[Any]:
@@ -178,6 +223,61 @@ class _Uow:
             ):
                 found[read.seller_sku] = read
         return found
+
+    async def newest_read(
+        self,
+        account_id: uuid.UUID,
+        seller_sku: str,
+        *,
+        stored_until: datetime | None = None,
+        fetched_before: datetime | None = None,
+    ) -> Any:
+        assert (account_id, fetched_before) == (ACCOUNT, None)
+        found = [
+            r
+            for r in self.w.reads
+            if r.seller_sku == seller_sku
+            and r.attributes
+            and (stored_until is None or r.created_at <= stored_until)
+        ]
+        return max(found, key=lambda r: r.fetched_at, default=None)
+
+    async def last_publish_at(
+        self, listing_ids: Any, *, until: datetime | None = None
+    ) -> dict[uuid.UUID, datetime]:
+        assert list(listing_ids) == [LISTING]
+        ends = [s.responded_at for s in self.w.sends if s.responded_at is not None]
+        ends = [at for at in ends if until is None or at <= until]
+        return {LISTING: max(ends)} if ends else {}
+
+    async def drift_baselines(
+        self,
+        account_id: uuid.UUID,
+        since: Any,
+        *,
+        price_of: Any,
+        landing_s: int,
+        until: datetime | None = None,
+    ) -> dict[str, SnapshotSide]:
+        assert account_id == ACCOUNT
+        out = {}
+        for sku, cut in since.items():
+            sides = [
+                _side(r)
+                for r in self.w.reads
+                if r.seller_sku == sku and (until is None or r.created_at <= until)
+            ]
+            picked = pick_drift_baseline(sides, cut, timedelta(seconds=landing_s))
+            if picked is not None:
+                out[sku] = picked
+        return out
+
+    async def get(self, snapshot_id: uuid.UUID) -> Any:
+        return next((r for r in self.w.reads if r.id == snapshot_id), None)
+
+    async def open_row(self, listing_id: uuid.UUID, dedupe_key: str) -> Any:
+        rows = [i for i in self.w.issues if i.dedupe_key == dedupe_key and i.status == "open"]
+        return rows[0] if rows else None
 
     async def open_for_listing(self, listing_id: uuid.UUID) -> Any:
         return self.w.fix
@@ -389,14 +489,100 @@ async def test_a_changed_title_told_by_the_title_alert() -> None:
     assert (await world.run(73))["sent_opened"] == 1
 
 
+TOGETHER: list[tuple[dict[str, str | None], str]] = [
+    ({"item_name": "Another title", "product_description": "Another text"}, "content.title"),
+    ({"item_name": "Another title", "color": "Red"}, "content.title"),
+    ({"product_description": "Another text"}, "attributes"),
+    ({"product_description": None}, "attributes"),
+    ({"generic_keyword": None}, "attributes"),
+]
+
+
+@pytest.mark.parametrize("status", ["open", "dismissed"])
+@pytest.mark.parametrize(("change", "field"), TOGETHER)
+async def test_one_change_on_amazon_is_one_alert(
+    change: dict[str, str | None], field: str, status: str
+) -> None:
+    world = _world()
+    world.daily(0, 4)
+    world.read(_hours(120), **change)
+    assert world.changed(_hours(121), status).field_path == field
+    assert (await world.run(121))["sent_opened"] == 0
+    world.read(_hours(144), **change)
+    assert await world.run(145) == {"sent_compared": 1, "sent_opened": 0, "sent_closed": 0}
+
+
+@pytest.mark.parametrize(("extra", "opened"), [({}, 0), ({"product_description": "New"}, 1)])
+async def test_a_title_alert_leaves_out_what_it_does_not_show(
+    extra: dict[str, str | None], opened: int
+) -> None:
+    """Beside an open `attributes` alert the title alert shows the title only: a text that changed
+    with the title, and that the other alert does not name, is told by none."""
+    world = _world()
+    world.daily(0, 3)
+    world.read(_hours(96), color="Red")
+    assert world.changed(_hours(97)).field_path == "attributes"
+    change = {"color": "Red", "item_name": "Another title", **extra}
+    world.read(_hours(120), **change)
+    assert world.changed(_hours(121)).field_path == "content.title"
+    world.read(_hours(144), **change)
+    assert (await world.run(145))["sent_opened"] == opened
+
+
 async def test_a_later_alert_that_tells_it_leaves_one() -> None:
     world = _world()
     world.daily(0, 3, color="Red")
     assert (await world.run(73))["sent_opened"] == 1
     world.read(_hours(96), color="Green")
-    world.issue(f"monitor|attributes|CONTENT_DRIFT|sku:{SKU}", _hours(97))
+    assert world.changed(_hours(97)).field_path == "attributes"
     assert (await world.run(97.5))["sent_closed"] == 1
     assert [i.field_path for i in world.issues if i.status == "open"] == ["attributes"]
+
+
+@pytest.mark.parametrize("gone", [None, "Text of Amazon"])
+async def test_an_alert_of_another_field_closes_nothing(gone: str | None) -> None:
+    world = _world()
+    world.daily(0, 3, product_description=gone)
+    assert (await world.run(73))["sent_opened"] == 1
+    world.read(_hours(96), product_description=gone, color="Red")
+    other = world.changed(_hours(97))
+    assert other.field_path == "attributes"
+    assert (await world.run(97))["sent_closed"] == 0
+    other.status = "dismissed"
+    world.daily(5, 18, product_description=gone, color="Red")
+    assert await world.run(433) == {"sent_compared": 1, "sent_opened": 0, "sent_closed": 0}
+    assert world.mine[0].status == "open"
+
+
+@pytest.mark.parametrize("status", ["open", "dismissed"])
+async def test_an_alert_of_another_field_keeps_none_away(status: str) -> None:
+    world = _world()
+    world.daily(0, 1, product_description="Text of Amazon")
+    world.read(_hours(48), product_description="Text of Amazon", color="Red")
+    assert world.changed(_hours(49), status).field_path == "attributes"
+    world.read(_hours(72), product_description="Text of Amazon", color="Red")
+    assert (await world.run(73))["sent_opened"] == 1
+
+
+@pytest.mark.parametrize("broken", [False, True])
+async def test_an_alert_whose_reads_are_gone_tells_nothing_more(
+    broken: bool, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """What it named cannot be known any more, so the open alert stays."""
+    world = _world()
+    world.daily(0, 3, product_description="Text of Amazon")
+    assert (await world.run(73))["sent_opened"] == 1
+    world.read(_hours(96), product_description="Other text")
+    world.changed(_hours(97))
+    if broken:
+
+        def unreadable(*_: Any) -> Any:
+            raise ValueError
+
+        monkeypatch.setattr(alert_changes, "_read", unreadable)
+    else:
+        world.reads = world.reads[-1:]
+    assert await world.run(97.5) == {"sent_compared": 1, "sent_opened": 0, "sent_closed": 0}
 
 
 # ---- what the seller did ----
