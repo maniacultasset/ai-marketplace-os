@@ -12,6 +12,7 @@ import pytest
 from app.core.config import get_settings
 from app.services import job_hooks, remote_preview
 from app.services import status_sync_outcome as sso
+from app.services.status_sync import GONE_RECHECK
 
 
 def _job(op: str | None) -> Any:
@@ -124,3 +125,76 @@ async def test_a_failed_watched_read_is_tried_again_the_next_day(
     for values in slots.writes:
         assert set(values) == {"next_sync_at"}  # no poll count, no status move
         assert timedelta(hours=24) <= values["next_sync_at"].offset < timedelta(hours=25)
+
+
+# ---- a live listing that waits for its second look ----
+
+
+def _family(*states: str) -> Any:
+    class _Items:
+        async def for_listing(self, listing_id: Any) -> list[Any]:
+            return [SimpleNamespace(item_role="child", marketplace_state=s) for s in states]
+
+    return _Items()
+
+
+@pytest.mark.parametrize(
+    ("status", "state", "items", "resolved"),
+    [
+        ("published", "live", ("removed",), 0),
+        ("published", "partially_live", ("removed", "rejected"), 0),
+        ("published", "partially_live", ("removed", "live"), 1),
+        ("published", "live", ("live",), 1),
+        ("blocked", "removed", ("removed",), 1),  # the second miss: as before
+    ],
+)
+async def test_a_first_miss_starts_no_resolution(
+    monkeypatch: pytest.MonkeyPatch, status: str, state: str, items: tuple[str, ...], resolved: int
+) -> None:
+    from app.repositories import uow as uow_module
+    from app.services.resolution import run
+
+    calls = 0
+
+    async def resolve(*args: Any, **kw: Any) -> None:
+        nonlocal calls
+        calls += 1
+
+    listing = SimpleNamespace(
+        id=uuid.uuid4(),
+        status=status,
+        status_reason="marketplace_action_required" if status == "blocked" else None,
+        marketplace_state=state,
+    )
+
+    class _Listings:
+        async def get(self, listing_id: Any) -> Any:
+            return listing
+
+    monkeypatch.setattr(run, "resolve", resolve)
+    monkeypatch.setattr(
+        uow_module,
+        "repositories_on",
+        lambda *_: SimpleNamespace(listings=_Listings(), listing_items=_family(*items)),
+    )
+    await job_hooks._read_entry(object(), _job(None))
+    assert calls == resolved
+
+
+@pytest.mark.parametrize(
+    ("items", "gap"), [(("removed",), GONE_RECHECK), (("live",), timedelta(hours=24))]
+)
+async def test_a_failed_second_look_is_tried_again_after_the_same_gap(
+    monkeypatch: pytest.MonkeyPatch, items: tuple[str, ...], gap: timedelta
+) -> None:
+    """A read that failed is no answer: nothing is counted, and the real answer comes soon."""
+    slots = _Slots(status="published", status_reason=None, marketplace_state="live")
+    monkeypatch.setattr(
+        sso,
+        "repositories_on",
+        lambda *_: SimpleNamespace(listings=slots, listing_items=_family(*items)),
+    )
+    await sso.count_failed_poll(object(), _job(None), None)
+    (values,) = slots.writes
+    assert set(values) == {"next_sync_at"}
+    assert gap <= values["next_sync_at"].offset < gap + timedelta(hours=1)

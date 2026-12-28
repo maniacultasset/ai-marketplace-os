@@ -37,6 +37,8 @@ that switch), a slot left behind is skipped with the same mark: no read, no step
 A SKU once read live that is not found, or answered with no product, is read a second time in the
 same job (T41). Two equal answers are believed, and a good second read counts as the read; when the
 second fails or says something else, the job is tried again and nothing is written.
+That is still one look: a live listing not found stays published until a look some hours later does
+not find it either (`status_sync`, "The second look").
 A SKU that is not found stores no snapshot. With monitoring on, `raise_gone` opens its alert
 here, on a normal and on a watched read.
 """

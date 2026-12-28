@@ -55,7 +55,9 @@ never compared with an issue time; a close can come a day late, never early):
 `HEALTH_SCORE_DROP` closes by the score-drop rule only (a fresh snapshot's scan).
 
 A SKU Amazon no longer finds (V2 week 2, T41) has no snapshot, so the pass cannot see it: the
-status read raises it (`raise_gone`), on the `LISTING_NOT_BUYABLE` key with its own text. The next
+status read raises it (`raise_gone`), on the `LISTING_NOT_BUYABLE` key with its own text. The first
+miss raises it, while the listing is still published (`status_sync`, "The second look"): the text
+says only what that read showed, a real removal is told at once, and a found read closes it. The next
 gone reads leave the open alert as it is, so an acknowledged one stays acknowledged, and one the
 seller dismissed stays away until Amazon showed the SKU again (a dismissed single size never
 silences the whole listing). An older not-buyable event never
