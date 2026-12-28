@@ -16,10 +16,11 @@
   empty while `PHOTO_VIEWS_ENABLED` is off), each kept at its own severity.
 - V1.1 (client feedback item 9): `matches` names what the photo match says of an image
   (`photo_match.unresolved`): an unresolved `mismatch` (the photo may not show this product in
-  this colour) adds a blocking item; an unresolved `unsure`, a check still running and a
-  `mismatch` the seller kept each add a warning (`source=vision_model`), so the approver sees a
-  questioned photo the seller kept (maker-checker). The seller resolves a question by keeping the
-  photo (recorded and audited) or removing it.
+  this colour) adds a blocking item; an unresolved `unsure`, a check still running, a check that
+  ended with no answer and a `mismatch` the seller kept each add a warning
+  (`source=vision_model`), so the approver sees a questioned photo the seller kept
+  (maker-checker). The seller resolves a question by keeping the photo (recorded and audited) or
+  removing it.
 
 Every blocking item is `Severity.ERROR` and every warning `Severity.WARNING`, so an `ErrorReport`
 built from both keeps only the gate's blocking items in `.blocking`. S19's `approve_batch` calls
@@ -44,6 +45,7 @@ MATCH_MESSAGES: Final = {
     "mismatch": "This photo may not show this product in this colour. Keep it or remove it.",
     "unsure": "We could not tell if this photo shows this product in this colour.",
     "checking": "We are still checking that this photo shows this product in this colour.",
+    "unchecked": "This photo was not checked against the product.",
     "kept_mismatch": "The seller kept this photo after the colour check questioned it.",
 }
 

@@ -780,10 +780,11 @@ async def _update_product(
                 reason="photo_value_rejected " + ",".join(closed),
             )
         await uow.session.refresh(row)
-        if "color" in change.attrs_set or "color" in change.attrs_clear:
-            # V1.1: the photos are checked against the new colour (the old verdict was for the
-            # old one); a no-op while PHOTO_MATCH_ENABLED is off
-            await queue_product_photo_matches(uow, row.id)
+        recategorized = change.typed_set.get("category") is not None
+        if recategorized or "color" in change.attrs_set or "color" in change.attrs_clear:
+            # V1.1: the photos are checked against the new colour and category (the old verdict
+            # was for the old ones); a no-op while PHOTO_MATCH_ENABLED is off
+            await queue_product_photo_matches(uow, row.id, category_changed=recategorized)
         if rejected:
             # SI9 B5 (D8): the listings that may still use the rejected value are re-checked in
             # this request (after the refresh, so the check reads the facts as written), and the
