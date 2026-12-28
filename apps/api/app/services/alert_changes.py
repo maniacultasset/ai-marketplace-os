@@ -7,8 +7,8 @@ The reads come through the caller's unit of work, so only through the brand's ow
 
 **The two reads.** An alert tells what was so when it was last raised (`last_seen_at`), open or
 closed, so a later send of ours never shows as the change:
-- content (`CONTENT_FIELDS`): before is the drift baseline of that time (the listing as Kuinn sent
-  or adopted it, `drift_baselines`), after the newest read of that time;
+- content (`CONTENT_FIELDS`): after is the newest read of that time, before the drift baseline of
+  that read (the listing as Kuinn last sent it before the read, or adopted it, `drift_baselines`);
 - what Amazon itself shows (T53): the same rule as the product number;
 - another product number: the number the alert moved away from (`events.asin_before_raise`);
 - a lost fact: the last read before it was first missing.
@@ -195,7 +195,8 @@ async def _content_changes(
     new = await snaps.newest_read(account_id, sku, stored_until=until)
     if new is None:
         return []
-    published = await uow.job_runs.last_publish_at([alert.listing_id], until=until)
+    # a send after that read explains nothing in it, and no read follows it yet to start from
+    published = await uow.job_runs.last_publish_at([alert.listing_id], until=new.created_at)
     baselines = await snaps.drift_baselines(
         account_id,
         {sku: published.get(alert.listing_id)},

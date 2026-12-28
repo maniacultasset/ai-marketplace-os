@@ -337,6 +337,33 @@ async def test_an_alert_tells_its_own_time_open_or_closed(store: _Store) -> None
     assert _short(await _told(alert)) == before != []
 
 
+@pytest.mark.parametrize("third_send", [False, True])
+async def test_a_send_after_the_newest_read_never_moves_the_old_value(
+    store: _Store, third_send: bool
+) -> None:
+    """The daily look can raise the alert after a send that no read shows yet. The old value is
+    still what the send before that read put there, and what only Kuinn changed is not named."""
+
+    def ours(text: str, *points: str) -> dict[str, Any]:
+        bullets = [e for p in points for e in _entry(p)]
+        return {"product_description": _entry(text), "bullet_point": bullets}
+
+    store.published = [T - 200 * DAY, T - 30 * DAY]
+    store.read(T - 199 * DAY, ours("v1 January", "Pure cotton", "Side pockets"))
+    store.read(T - 31 * DAY, ours("v1 January", "Pure cotton", "Side pockets"))
+    store.read(T - 29 * DAY, ours("v2 June", "June points"))
+    store.read(T - timedelta(hours=9), ours("changed by another", "June points"))
+    if third_send:
+        store.published.append(T - timedelta(hours=2))
+    alert = store.raised(T)
+    want = [("content.description", "Description", ["v2 June"], ["changed by another"])]
+    assert _short(await _told(alert)) == want
+    # and it stays so once the send shows and the alert is closed
+    store.read(T + timedelta(hours=20), ours("v3", "June points"))
+    alert.status, alert.resolution, alert.resolved_at = "resolved", "revalidated_clean", T + DAY
+    assert _short(await _told(alert)) == want
+
+
 async def test_an_old_read_no_longer_stored_is_said_to_be_not_known(store: _Store) -> None:
     store.read(T - 2 * DAY)
     store.read(T - timedelta(hours=1), {"product_description": _entry("Hard")})
