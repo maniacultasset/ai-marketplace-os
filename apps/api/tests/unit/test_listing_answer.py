@@ -9,6 +9,7 @@ from typing import Any
 
 import pytest
 from app.repositories.listing_health import SnapshotSide
+from app.services.issue_kind import row_kind
 from app.services.listing_answer import (
     GOOD,
     NEEDS_YOU,
@@ -134,10 +135,10 @@ def test_four_listings_four_answers() -> None:
     read = NOW - 3 * H
     assert _ask() == ListingAnswer(GOOD, None, None, read)
     assert _ask(open_rows=[_row(E.LISTING_SUPPRESSED)]) == ListingAnswer(
-        NEEDS_YOU, MESSAGES[E.LISTING_SUPPRESSED], None, read
+        NEEDS_YOU, MESSAGES[E.LISTING_SUPPRESSED], "hidden", read
     )
     assert _ask(open_rows=[_row(E.LISTING_NOT_BUYABLE, message=OUT_OF_STOCK)]) == ListingAnswer(
-        NEEDS_YOU, OUT_OF_STOCK, None, read
+        NEEDS_YOU, OUT_OF_STOCK, "not_for_sale", read
     )
     old = NOW - timedelta(days=3)
     assert _ask(_listing(read=old)) == ListingAnswer(NOT_READ_SINCE, None, None, old)
@@ -235,12 +236,16 @@ def test_the_first_reason_is_the_heaviest_one() -> None:
         _row(E.LISTING_SUPPRESSED),
         _row(E.LISTING_NOT_BUYABLE, message=gone_text()),
     ]
+    kinds: list[str | None] = []
     while rows:
         got = _ask(open_rows=rows)
         want = rows.pop()
+        kinds.append(None if got is None else got.kind)
         assert got is not None and got.reason == want.message
-        assert got.kind == ("price" if want.source == "amazon_adapter" else None)
+        assert got.kind == row_kind(want)
     assert _word(open_rows=[]) == GOOD
+    sale, changed = ["not_for_sale"] * 2, ["changed"] * 2
+    assert kinds == ["gone", "hidden", *sale, "price", *changed, "other", "changed"]
 
 
 def test_of_two_equal_problems_the_older_one_is_first() -> None:
@@ -274,19 +279,30 @@ def test_amazon_shows_it_good_whatever_kuinn_says(status: str) -> None:
 
 
 @pytest.mark.parametrize(
-    ("side", "reason"),
+    ("side", "reason", "code"),
     [
-        ({"suppressed": True}, MESSAGES[E.LISTING_SUPPRESSED]),
-        ({"statuses": (SHOW,), "stock": 0}, OUT_OF_STOCK),
-        ({"enforced": {"buying_stopped": ""}}, ACTION_TEXTS["buying_stopped"]),
-        ({"normalised_errors": ({"raw_code": "1", "severity": "error"},)}, PROBLEM),
+        ({"suppressed": True}, MESSAGES[E.LISTING_SUPPRESSED], E.LISTING_SUPPRESSED),
+        ({"statuses": (SHOW,), "stock": 0}, OUT_OF_STOCK, E.LISTING_NOT_BUYABLE),
+        (
+            {"enforced": {"buying_stopped": ""}},
+            ACTION_TEXTS["buying_stopped"],
+            E.LISTING_NOT_BUYABLE,
+        ),
+        (
+            {"suppressed": True, "enforced": {"buying_stopped": ""}},
+            ACTION_TEXTS["buying_stopped"],
+            E.LISTING_NOT_BUYABLE,
+        ),
+        ({"normalised_errors": ({"raw_code": "1", "severity": "error"},)}, PROBLEM, None),
     ],
 )
 def test_a_bad_fact_is_never_good_before_its_alert_is_there(
-    side: dict[str, Any], reason: str
+    side: dict[str, Any], reason: str, code: E | None
 ) -> None:
+    """Its kind is the one its alert will have; an unnamed problem is `other`."""
     got = _ask(_listing(status="blocked"), sides={A: _side(**side)})
     assert got is not None and (got.answer, got.reason) == (NEEDS_YOU, reason)
+    assert got.kind == ("other" if code is None else row_kind(_row(code, message=reason)))
 
 
 def test_an_error_on_a_published_listing_has_its_own_row() -> None:
@@ -299,6 +315,7 @@ def test_a_removed_item_stays_gone_until_a_newer_read_shows_it() -> None:
     item = _item(marketplace_state="removed", state_changed_at=NOW - 2 * H)
     got = _ask(listing, items=[item])
     assert got is not None and (got.answer, got.reason) == (NEEDS_YOU, gone_text())
+    assert got.kind == "gone"
     assert _word(listing, items=[item], sides={A: _side(created_at=NOW - H)}) == GOOD
 
 

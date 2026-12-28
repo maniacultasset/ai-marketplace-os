@@ -359,7 +359,7 @@ _ALERT: Final[dict[str, Any]] = {
     "acknowledged_by": "0b1c2d3e-0000-4000-8000-0000000000c3",
     "resolution": None,
     "resolved_at": None,
-    "kind": None,
+    "kind": "changed",
     "created_at": "2026-12-23T21:00:05Z",
 }
 # V2 week 2 T48: the three answers of a live listing
@@ -369,12 +369,12 @@ _LIVE_LISTINGS: Final[list[dict[str, Any]]] = [
         "product_id": f"0b1c2d3e-0000-4000-8000-0000000000{n}1",
         "product_title": "Cotton straight kurta",
         "marketplace": "amazon",
-        "answer": {"answer": word, "reason": reason, "kind": None, "last_read_at": read_at},
+        "answer": {"answer": word, "reason": reason, "kind": kind, "last_read_at": read_at},
     }
-    for n, word, reason, read_at in (
-        ("c", "needs_you", _ALERT["message"], "2026-12-24T04:00:00Z"),
-        ("d", "good", None, "2026-12-24T03:30:00Z"),
-        ("e", "not_read_since", None, "2026-12-20T21:00:00Z"),
+    for n, word, reason, kind, read_at in (
+        ("c", "needs_you", _ALERT["message"], _ALERT["kind"], "2026-12-24T04:00:00Z"),
+        ("d", "good", None, None, "2026-12-24T03:30:00Z"),
+        ("e", "not_read_since", None, None, "2026-12-20T21:00:00Z"),
     )
 ]
 _TIMELINE: Final[dict[str, Any]] = {

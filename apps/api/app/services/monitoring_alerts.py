@@ -7,8 +7,9 @@ It lives outside `app.services.monitoring` because it reads the adapter's snapsh
   monitor's own rows and the adapters' new-marketplace-error rows), never a dry run's row, each
   with the derived `lifecycle` and `reraised`; any other row is 404 here. The `kind` filter
   (V2 week 2 T45) is worked out from each row (`issue_kind.row_kind`), not in SQL, so there is one
-  rule. It reads at most `KIND_READS` chunks of `KIND_CHUNK` rows for a page: a page can hold
-  fewer rows than asked, or none, while its cursor says that more follow.
+  rule; only the sources that can hold the kind are read (`_sources`). It reads at most
+  `KIND_READS` chunks of `KIND_CHUNK` rows for a page: a page can hold fewer rows than asked, or
+  none, while its cursor says that more follow.
 - `acknowledge`: the set-once compare-and-set (`ListingIssueRepository.acknowledge`). The
   status stays `open`, so an acknowledged alert still dedupes and still closes on a fresh
   snapshot; a second call, or a closed alert, returns it as it is (200). Any active member may
@@ -40,7 +41,7 @@ from app.repositories.listing_issues import (
     PREVIEW_KEY_LIKE,
 )
 from app.repositories.uow import tenant_uow
-from app.services.issue_kind import KINDS, row_kind
+from app.services.issue_kind import FOUND_KINDS, KINDS, OTHER, row_kind
 from app.services.monitoring.events import (
     MONITOR_PUBLISH_GRACE_S,
     MONITOR_SCORE_DROP,
@@ -48,7 +49,7 @@ from app.services.monitoring.events import (
     classify_rows,
     own_windows,
 )
-from app.services.monitoring.inbox import settle_drift, sku_from_key
+from app.services.monitoring.inbox import MONITOR_SOURCE, settle_drift, sku_from_key
 from app.services.monitoring.lifecycle import lifecycle, reraised
 from app.services.monitoring.score_drop import drop_of, score_drop_event
 
@@ -112,6 +113,15 @@ def _is_alert(row: ListingIssue | None) -> bool:
     )
 
 
+def _sources(kind: str) -> frozenset[str]:
+    """The alert sources that can hold a row of `kind`: `other` is in all of them."""
+    if kind == OTHER:
+        return ACKABLE_SOURCES
+    if kind in FOUND_KINDS:
+        return frozenset({MONITOR_SOURCE})
+    return ACKABLE_SOURCES - INERT_ISSUE_SOURCES
+
+
 async def _of_kind(
     uow: TenantUnitOfWork,
     kind: str,
@@ -129,7 +139,7 @@ async def _of_kind(
             open_only=open_only,
             after=after,
             limit=KIND_CHUNK,
-            sources=ACKABLE_SOURCES - INERT_ISSUE_SOURCES,  # these have no kind
+            sources=_sources(kind),
         )
         for index, row in enumerate(rows, start=1):
             if row_kind(row) != kind:

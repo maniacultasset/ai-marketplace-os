@@ -623,8 +623,8 @@ async def test_missing_facts_history_of_the_asked_skus_of_one_account() -> None:
 
 
 async def test_the_alert_page_narrows_its_sources_and_never_widens_them() -> None:
-    """V2 week 2 T45: the kind filter leaves the monitor's rows out; a source that is no alert
-    stays out whatever is asked."""
+    """V2 week 2 T45: the kind filter reads only the sources that can hold the kind; a source that
+    is no alert stays out whatever is asked."""
     for asked, want in (
         (None, ["amazon_adapter", "flipkart_adapter", "monitor"]),
         (("amazon_adapter", "health"), ["amazon_adapter"]),

@@ -1225,7 +1225,7 @@ _ROWS: Final[tuple[Operation, ...]] = (
               "v2-5", path_id="fix_id", extra_codes=_501, action=A.TENANT_READ),
     Operation("listing_health_fixes_list", "GET", "/listing-health/fixes", 200, HealthFixPage,
               "listing_health", "Fixes, newest first", "v2-5",
-              query=("listing_id", "state", "kind", "limit", "cursor"), extra_codes=_501,
+              query=("listing_id", "state", "limit", "cursor"), extra_codes=_501,
               action=A.TENANT_READ),
     # Week 1 v1.1 (M5-02): the full fix history (DOC 2.13), tenant-scoped
     Operation("listing_health_fix_history", "GET", "/listing-health/fixes/{fix_id}/history", 200,

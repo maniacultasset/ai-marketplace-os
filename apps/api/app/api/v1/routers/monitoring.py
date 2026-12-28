@@ -5,8 +5,8 @@ when `MONITORING_ENABLED` **and** `LISTING_HEALTH_ENABLED` are on for it (`monit
 each switch read through `v2_feature_on`, never the setting itself).
 - `GET /monitoring/alerts?listing_id=&state=open|all&kind=&limit=&cursor=`: alerts (monitor rows
   and the adapters' new-marketplace-error rows), newest first, each with its derived `lifecycle`.
-  With `kind`, only that kind of marketplace problem; such a page can be short or empty while its
-  cursor says that more follow.
+  With `kind`, only the alerts of that kind; such a page can be short or empty while its cursor
+  says that more follow.
 - `GET /monitoring/alerts/{alert_id}`: one alert; 404 for an unknown or foreign id, or a row
   that is not an alert (a health mirror row, a rules row).
 - `POST /monitoring/alerts/{alert_id}/acknowledge`: mark it seen, once per raise. The status
@@ -51,7 +51,7 @@ from app.services.monitoring.gate import monitoring_on
 router = APIRouter()
 CurrentPrincipal = Annotated[Principal, Depends(get_current_principal)]
 KIND_FILTER = (
-    "Only the marketplace problems of one `kind` (see the alert's `kind`); an unknown one finds "
+    "Only the alerts of one `kind` (see the alert's `kind`); an unknown one finds "
     "nothing. A page can hold fewer alerts than `limit`, or none, while `has_more` is true: go on "
     "with `next_cursor`."
 )

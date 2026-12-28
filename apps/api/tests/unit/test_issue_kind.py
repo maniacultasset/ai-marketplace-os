@@ -16,10 +16,28 @@ from app.adapters.normalise import normalise
 from app.services import status_sync_outcome
 from app.services.auto_fix.text import staff_step
 from app.services.issue_kind import KINDS, issue_kind, row_kind
+from app.services.listing_health.mirror import DIMENSION_FIELD, FALLBACK_CODE, MIRROR_CODE
+from app.services.monitoring.inbox import (
+    ACTION_TEXTS,
+    ASIN_FIELD,
+    ASIN_TEXT,
+    CONTENT_FIELDS,
+    FACT_FIELDS,
+    FACT_TEXTS,
+    HAS_STOCK,
+    LISTING_FIELD,
+    OUT_OF_STOCK,
+    SEVERITY,
+    STOPS,
+    ListingRef,
+    gone_text,
+    monitor_issue,
+)
 from app.services.publish_ledger import route_result
 from app.services.resolution.plan import AUTOMATIC, IssueView, PlanContext, plan
 from app.services.resolution.read import seller_action
 from app.services.status_sync import ItemRead
+from mkos_schemas.codes import ErrorCode
 from mkos_schemas.enums import ErrorSource
 from mkos_schemas.errors import ErrorItem
 from tests.adapters.amazon_support import SELLER, amazon_adapter, template
@@ -135,8 +153,8 @@ def test_a_size_and_kuinns_own_checks_have_a_kind_too() -> None:
 
 
 @pytest.mark.parametrize("source", ["monitor", "health"])
-def test_a_row_of_the_monitor_or_the_health_scan_has_no_kind_here(source: str) -> None:
-    """Hidden, not for sale, changed: these have their own text. A wrong word is worse than none."""
+def test_a_marketplace_kind_is_never_given_to_a_row_of_kuinn(source: str) -> None:
+    """Hidden, not for sale, changed: these have their own kinds (`row_kind`)."""
     assert issue_kind(source, "VALUE_NOT_ALLOWED", "invalid_value", "attributes") == "other"
 
 
@@ -366,14 +384,65 @@ def _stored(source: str, **kw: Any) -> Any:
         "error_class": "invalid_value",
         "field_path": "facts.selling_price",
         "marketplace_code": None,
+        "message": "A text.",
     }
     return SimpleNamespace(**{**base, **kw})
 
 
-def test_a_stored_row_has_its_kind_and_kuinns_own_findings_have_none() -> None:
+def _found(code: ErrorCode, field: str = LISTING_FIELD, message: str | None = None) -> Any:
+    """The row the daily look really writes."""
+    ref = ListingRef(uuid.uuid4(), "amazon")
+    return monitor_issue(
+        ref, code=code, field_path=field, seller_sku="S", job_id=None, message=message
+    )
+
+
+def test_a_stored_row_has_its_kind() -> None:
     assert row_kind(_stored(AMAZON)) == "price"
     assert row_kind(_stored("rules_engine", field_path="attributes.color")) == "wrong_value"
-    assert row_kind(_stored("monitor")) is None and row_kind(_stored("health")) is None
+
+
+@pytest.mark.parametrize(
+    ("code", "field", "message", "kind"),
+    [
+        (ErrorCode.LISTING_SUPPRESSED, LISTING_FIELD, None, "hidden"),
+        (ErrorCode.LISTING_SUPPRESSED, LISTING_FIELD, ACTION_TEXTS["search_hidden"], "hidden"),
+        (ErrorCode.LISTING_NOT_BUYABLE, LISTING_FIELD, None, "not_for_sale"),
+        (ErrorCode.LISTING_NOT_BUYABLE, LISTING_FIELD, OUT_OF_STOCK, "not_for_sale"),
+        (ErrorCode.LISTING_NOT_BUYABLE, LISTING_FIELD, HAS_STOCK, "not_for_sale"),
+        *(
+            (code, LISTING_FIELD, f"{ACTION_TEXTS[stop]} Amazon says: x", "not_for_sale")
+            for stop in STOPS
+            # the open "hidden" row takes these words once only the buying is stopped
+            for code in (ErrorCode.LISTING_NOT_BUYABLE, ErrorCode.LISTING_SUPPRESSED)
+        ),
+        (ErrorCode.LISTING_NOT_BUYABLE, LISTING_FIELD, gone_text(), "gone"),
+        (ErrorCode.LISTING_NOT_BUYABLE, LISTING_FIELD, gone_text("S"), "gone"),
+        *((ErrorCode.CONTENT_DRIFT, f, None, "changed") for f in sorted(CONTENT_FIELDS)),
+        (ErrorCode.CONTENT_DRIFT, ASIN_FIELD, ASIN_TEXT, "changed"),
+        *((ErrorCode.CONTENT_DRIFT, f, FACT_TEXTS[f], "changed") for f in FACT_FIELDS.values()),
+        (ErrorCode.HEALTH_SCORE_DROP, LISTING_FIELD, None, "score"),
+        (ErrorCode.VALUE_NOT_ALLOWED, "attributes", None, "other"),
+    ],
+)
+def test_every_alert_of_the_daily_look_has_a_kind(
+    code: ErrorCode, field: str, message: str | None, kind: str
+) -> None:
+    assert row_kind(_found(code, field, message)) == kind
+    assert kind in KINDS
+
+
+def test_no_alert_of_the_daily_look_is_forgotten() -> None:
+    """A new alert code needs a kind of its own, or a decision that it is `other`."""
+    other = {code for code in SEVERITY if row_kind(_found(code)) == "other"}
+    assert other == {ErrorCode.VALUE_NOT_ALLOWED}
+
+
+def test_a_finding_of_the_health_scan_is_other() -> None:
+    codes = {*MIRROR_CODE.values(), FALLBACK_CODE, ErrorCode.FIX_VERIFY_FAILED}
+    for code in codes:
+        for field in DIMENSION_FIELD.values():
+            assert row_kind(_stored("health", error_code=code.value, field_path=field)) == "other"
 
 
 # ---- the words ----

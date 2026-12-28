@@ -31,15 +31,17 @@ error code or migration. Later week 2 work adds its fields under this heading.
 
 - What kind of problem an issue or an alert is (T45 part B).
   - **Public API.** `IssueOut` and `MonitoringAlertOut` gain `kind`, optional: `image`, `price`, `barcode`, `category`,
-    `approval`, `missing`, `wrong_value` or `other`. It is a documented text, not a closed list: read an unknown one as
-    `other`. It is `null` for a finding of Kuinn's own monitoring or health check, whose message says what it is.
-  - **Public API.** `GET /monitoring/alerts` takes `kind`: only the marketplace problems of that kind. An unknown kind
-    finds nothing. With the filter a page can hold fewer alerts than `limit`, or none, while `has_more` is `true`.
+    `approval`, `missing`, `wrong_value` or `other`. A finding of Kuinn's daily look has a kind of its own: `hidden` (hidden
+    from search), `not_for_sale` (buyers cannot buy it), `gone` (the marketplace no longer finds it or one of its
+    items), `changed` (its content, its product number, or a detail it lost), `score` (its health score fell) or `other`.
+    A finding of the health check is `other`. It is a documented text, not a closed list: read an unknown one as `other`.
+  - **Public API.** `GET /monitoring/alerts` takes `kind`: only the alerts of that kind. An unknown kind finds nothing.
+    With the filter a page can hold fewer alerts than `limit`, or none, while `has_more` is `true`.
   - **FE notice.** Page on `has_more` and `next_cursor`, never on the number of rows.
 - One plain answer per live listing (T48).
   - **Public API.** New `GET /monitoring/listings`: one line per listing the marketplace has shown live, newest first,
-    each with `answer`: `answer` (`good`, `needs_you` or `not_read_since`), `reason` and `kind` of the first problem, and
-    `last_read_at`. `501` while monitoring is off for the brand.
+    each with `answer`: `answer` (`good`, `needs_you` or `not_read_since`), `reason` and `kind` of the first problem
+    (`null` when it is not `needs_you`), and `last_read_at`. `501` while monitoring is off for the brand.
   - **Public API.** `ListingStatusOut` gains `answer`, the same object, optional. It is `null` for a listing the marketplace
     has never shown, while it still works on what was sent, and while monitoring is off.
   - **FE notice.** The words are documented texts, not a closed list: read an unknown one as `not_read_since`. `answer`

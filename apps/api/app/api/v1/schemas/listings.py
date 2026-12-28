@@ -296,7 +296,9 @@ class ListingAnswerOut(WireModel):
         )
     )
     reason: str | None = Field(default=None, description="The first problem, for `needs_you`.")
-    kind: str | None = Field(default=None, description=KIND_TEXT)
+    kind: str | None = Field(
+        default=None, description=f"{KIND_TEXT} Null when `answer` is not needs_you."
+    )
     last_read_at: AwareDatetime | None = Field(
         default=None, description="When the marketplace last answered a read of this listing."
     )

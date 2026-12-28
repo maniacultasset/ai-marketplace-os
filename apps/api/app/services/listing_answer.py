@@ -3,6 +3,8 @@
 `good`: the marketplace shows it and buyers can buy it. `needs_you`: a problem is open; `reason`
 is the first one. `not_read_since`: Kuinn cannot say, its last answered read (`last_read_at`) is
 old. None (no answer): the marketplace never showed the listing, or still works on what was sent.
+`kind` goes with `reason`: the open row's own (`issue_kind.row_kind`), and for a bad fact the one its
+alert will have (`_FACT_KIND`).
 
 The order of the rule:
 
@@ -38,7 +40,7 @@ from typing import TYPE_CHECKING, Final
 from mkos_schemas.codes import ErrorCode
 
 from app.core.seller_text import without_api_text
-from app.services.issue_kind import row_kind
+from app.services.issue_kind import GONE, HIDDEN, NOT_FOR_SALE, OTHER, row_kind
 from app.services.monitoring.compare import error_keys
 from app.services.monitoring.events import (
     BUYABLE,
@@ -46,12 +48,12 @@ from app.services.monitoring.events import (
     hidden,
 )
 from app.services.monitoring.inbox import (
-    ACTION_TEXTS,
     ASIN_FIELD,
     FACT_FIELDS,
     LISTING_FIELD,
     MESSAGES,
     MONITOR_SOURCE,
+    STOP_TEXTS,
     STOPS,
     gone_text,
     is_gone_text,
@@ -81,12 +83,13 @@ NEEDS_YOU: Final = "needs_you"
 NOT_READ_SINCE: Final = "not_read_since"
 OVERDUE: Final = timedelta(hours=2)
 FRESH: Final = timedelta(seconds=MONITOR_FRESH_S)
-STOP_TEXTS: Final = tuple(ACTION_TEXTS[action] for action in STOPS)
 PROBLEM: Final = (
     "Amazon reports a problem with this listing. Check it in your Amazon seller account."
 )
 PUT_AWAY_CODES: Final = (ErrorCode.LISTING_SUPPRESSED, ErrorCode.LISTING_NOT_BUYABLE)
 """The monitor alerts whose dismissal the facts respect."""
+_FACT_KIND: Final = {0: GONE, 1: HIDDEN, 3: NOT_FOR_SALE, 4: OTHER}
+"""The kind of a bad fact, by its place among the problems (`_fact`)."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -207,8 +210,8 @@ def _facts(
     items: Sequence[ListingItem],
     sides: Mapping[str, SnapshotSide],
     away: Mapping[str, ListingIssue],
-) -> tuple[str, str | None] | None:
-    """The answer of the marketplace's own facts and its reason; None when they give none."""
+) -> tuple[str, str | None, str | None] | None:
+    """The answer of the marketplace's own facts, its reason and kind; None when they give none."""
     sold = [i for i in items if i.item_role != "parent"]
     found = [
         fact
@@ -219,13 +222,13 @@ def _facts(
     on_sale = any(fact.bad is None for fact in found)
     bad = [fact.bad for fact in found if fact.bad is not None and not (on_sale and fact.put_away)]
     if not bad:
-        return (GOOD, None) if on_sale else None
+        return (GOOD, None, None) if on_sale else None
     if listing.status == "published" and listing.marketplace_state in WAITING:
         return None  # sent again, and the marketplace has not finished with it
-    reason = min(bad)[1]
+    first, reason = min(bad)
     if len(sold) == len(bad) and all(rank == 0 for rank, _text in bad):
         reason = gone_text()
-    return NEEDS_YOU, reason
+    return NEEDS_YOU, reason, _FACT_KIND[first]
 
 
 def listing_answer(
@@ -259,4 +262,4 @@ def listing_answer(
     ):
         return ListingAnswer(NOT_READ_SINCE, None, None, read_at)
     said = _facts(listing, items, sides, _away(newest, sold_at))
-    return None if said is None else ListingAnswer(said[0], said[1], None, read_at)
+    return None if said is None else ListingAnswer(*said, read_at)

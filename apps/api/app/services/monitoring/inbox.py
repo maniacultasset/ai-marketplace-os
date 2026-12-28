@@ -226,6 +226,7 @@ FACT_TEXTS: Final = MappingProxyType(
 )
 STOPS: Final = (CATALOG_REMOVED, BUYING_STOPPED)
 """The actions that end the buying; the first one active names the alert."""
+STOP_TEXTS: Final = tuple(ACTION_TEXTS[action] for action in STOPS)
 REASON: Final = " Amazon says: "
 CUT: Final = "..."
 # T43: the two reasons Amazon's own numbers prove, at the last stored read (a change of the stock

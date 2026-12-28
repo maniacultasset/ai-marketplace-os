@@ -11225,7 +11225,7 @@ Every error status above answers with the [error envelope](#the-error-envelope).
 |---|---|---|---|---|
 | `answer` | ListingAnswerOut or null | no | What the marketplace shows of the listing, whatever `status` says of Kuinn's own draft. Null when the marketplace has never shown it, while it still works on what was sent, and while monitoring is off for the brand. |  |
 | `answer.answer` | string | yes | good: the marketplace shows it and buyers can buy it, and no problem is open. needs_you: a problem is open; `reason` is the first one. not_read_since: Kuinn cannot say, its last answered read (`last_read_at`) is too old, the listing is paused, or its account is not connected. Read an unknown answer as not_read_since. |  |
-| `answer.kind` | string or null | no | What kind of problem it is: image, price, barcode, category, approval, missing, wrong_value or other; read an unknown kind as other. Null for a finding of Kuinn's own monitoring or health check, whose message says what it is. |  |
+| `answer.kind` | string or null | no | What kind of problem it is: image, price, barcode, category, approval, missing, wrong_value or other. A finding of Kuinn's daily look is hidden (hidden from search), not_for_sale (buyers cannot buy it), gone (the marketplace no longer finds it or one of its items), changed (its content, its product number, or a detail it lost), score (its health score fell) or other; a finding of the health check is other. Read an unknown kind as other. Null when `answer` is not needs_you. |  |
 | `answer.last_read_at` | string (date-time) or null | no | When the marketplace last answered a read of this listing. |  |
 | `answer.reason` | string or null | no | The first problem, for `needs_you`. |  |
 | `listing_id` | string (uuid) | yes |  |  |
@@ -11759,7 +11759,7 @@ Every error status above answers with the [error envelope](#the-error-envelope).
 | `data[].fix_action` | FixAction (enum) or null | no |  | one of: `remap_value`, `reformat`, `derive_field`, `rebuild_variation` |
 | `data[].human_task_id` | string (uuid) or null | no |  |  |
 | `data[].id` | string (uuid) | yes |  |  |
-| `data[].kind` | string or null | no | What kind of problem it is: image, price, barcode, category, approval, missing, wrong_value or other; read an unknown kind as other. Null for a finding of Kuinn's own monitoring or health check, whose message says what it is. |  |
+| `data[].kind` | string or null | no | What kind of problem it is: image, price, barcode, category, approval, missing, wrong_value or other. A finding of Kuinn's daily look is hidden (hidden from search), not_for_sale (buyers cannot buy it), gone (the marketplace no longer finds it or one of its items), changed (its content, its product number, or a detail it lost), score (its health score fell) or other; a finding of the health check is other. Read an unknown kind as other. |  |
 | `data[].lane` | string (enum) or null | no |  | one of: `auto_repair`, `auto_content`, `ai_field`, `seller`, `marketplace`, `retry`, `staff` |
 | `data[].last_seen_at` | string (date-time) | yes |  |  |
 | `data[].listing_id` | string (uuid) | yes |  |  |
@@ -11890,7 +11890,7 @@ Every error status above answers with the [error envelope](#the-error-envelope).
 | `fix_action` | FixAction (enum) or null | no |  | one of: `remap_value`, `reformat`, `derive_field`, `rebuild_variation` |
 | `human_task_id` | string (uuid) or null | no |  |  |
 | `id` | string (uuid) | yes |  |  |
-| `kind` | string or null | no | What kind of problem it is: image, price, barcode, category, approval, missing, wrong_value or other; read an unknown kind as other. Null for a finding of Kuinn's own monitoring or health check, whose message says what it is. |  |
+| `kind` | string or null | no | What kind of problem it is: image, price, barcode, category, approval, missing, wrong_value or other. A finding of Kuinn's daily look is hidden (hidden from search), not_for_sale (buyers cannot buy it), gone (the marketplace no longer finds it or one of its items), changed (its content, its product number, or a detail it lost), score (its health score fell) or other; a finding of the health check is other. Read an unknown kind as other. |  |
 | `lane` | string (enum) or null | no |  | one of: `auto_repair`, `auto_content`, `ai_field`, `seller`, `marketplace`, `retry`, `staff` |
 | `last_seen_at` | string (date-time) | yes |  |  |
 | `listing_id` | string (uuid) | yes |  |  |
@@ -16910,7 +16910,7 @@ Every error status above answers with the [error envelope](#the-error-envelope).
 | `groups[].sample_issue.fix_action` | FixAction (enum) or null | no |  | one of: `remap_value`, `reformat`, `derive_field`, `rebuild_variation` |
 | `groups[].sample_issue.human_task_id` | string (uuid) or null | no |  |  |
 | `groups[].sample_issue.id` | string (uuid) | yes |  |  |
-| `groups[].sample_issue.kind` | string or null | no | What kind of problem it is: image, price, barcode, category, approval, missing, wrong_value or other; read an unknown kind as other. Null for a finding of Kuinn's own monitoring or health check, whose message says what it is. |  |
+| `groups[].sample_issue.kind` | string or null | no | What kind of problem it is: image, price, barcode, category, approval, missing, wrong_value or other. A finding of Kuinn's daily look is hidden (hidden from search), not_for_sale (buyers cannot buy it), gone (the marketplace no longer finds it or one of its items), changed (its content, its product number, or a detail it lost), score (its health score fell) or other; a finding of the health check is other. Read an unknown kind as other. |  |
 | `groups[].sample_issue.lane` | string (enum) or null | no |  | one of: `auto_repair`, `auto_content`, `ai_field`, `seller`, `marketplace`, `retry`, `staff` |
 | `groups[].sample_issue.last_seen_at` | string (date-time) | yes |  |  |
 | `groups[].sample_issue.listing_id` | string (uuid) | yes |  |  |
@@ -20136,7 +20136,7 @@ Monitoring alerts, newest first (`state=open` by default: open and acknowledged)
 | Name | In | Type | Required | Description | Constraints |
 |---|---|---|---|---|---|
 | `cursor` | query | string or null | no | Opaque `page.next_cursor` from the previous page. | min length 1; max length 512 |
-| `kind` | query | string or null | no | Only the marketplace problems of one `kind` (see the alert's `kind`); an unknown one finds nothing. A page can hold fewer alerts than `limit`, or none, while `has_more` is true: go on with `next_cursor`. | max length 32 |
+| `kind` | query | string or null | no | Only the alerts of one `kind` (see the alert's `kind`); an unknown one finds nothing. A page can hold fewer alerts than `limit`, or none, while `has_more` is true: go on with `next_cursor`. | max length 32 |
 | `limit` | query | integer | no | Page size, 1..200 (default 50). | min 1; max 200; default `50` |
 | `listing_id` | query | string (uuid) or null | no |  |  |
 | `state` | query | string (enum) | no |  | one of: `open`, `all`; default `"open"` |
@@ -20179,7 +20179,7 @@ Every error status above answers with the [error envelope](#the-error-envelope).
 | `data[].field_path` | string | yes |  |  |
 | `data[].first_seen_at` | string (date-time) | yes |  |  |
 | `data[].id` | string (uuid) | yes |  |  |
-| `data[].kind` | string or null | no | What kind of problem it is: image, price, barcode, category, approval, missing, wrong_value or other; read an unknown kind as other. Null for a finding of Kuinn's own monitoring or health check, whose message says what it is. |  |
+| `data[].kind` | string or null | no | What kind of problem it is: image, price, barcode, category, approval, missing, wrong_value or other. A finding of Kuinn's daily look is hidden (hidden from search), not_for_sale (buyers cannot buy it), gone (the marketplace no longer finds it or one of its items), changed (its content, its product number, or a detail it lost), score (its health score fell) or other; a finding of the health check is other. Read an unknown kind as other. |  |
 | `data[].last_seen_at` | string (date-time) | yes |  |  |
 | `data[].lifecycle` | string (enum) | yes | open, acknowledged, resolved or dismissed. An acknowledged alert raised again reads open (see `reraised`). An alert resolves only when a fresh marketplace read verifies it. | one of: `open`, `acknowledged`, `resolved`, `dismissed` |
 | `data[].listing_id` | string (uuid) | yes |  |  |
@@ -20211,6 +20211,7 @@ Every error status above answers with the [error envelope](#the-error-envelope).
       "field_path": "content.title",
       "first_seen_at": "2026-12-23T21:00:05Z",
       "id": "0b1c2d3e-0000-4000-8000-0000000000c1",
+      "kind": "changed",
       "last_seen_at": "2026-12-23T21:00:05Z",
       "lifecycle": "acknowledged",
       "listing_id": "0b1c2d3e-0000-4000-8000-0000000000c2",
@@ -20291,7 +20292,7 @@ Every error status above answers with the [error envelope](#the-error-envelope).
 | `field_path` | string | yes |  |  |
 | `first_seen_at` | string (date-time) | yes |  |  |
 | `id` | string (uuid) | yes |  |  |
-| `kind` | string or null | no | What kind of problem it is: image, price, barcode, category, approval, missing, wrong_value or other; read an unknown kind as other. Null for a finding of Kuinn's own monitoring or health check, whose message says what it is. |  |
+| `kind` | string or null | no | What kind of problem it is: image, price, barcode, category, approval, missing, wrong_value or other. A finding of Kuinn's daily look is hidden (hidden from search), not_for_sale (buyers cannot buy it), gone (the marketplace no longer finds it or one of its items), changed (its content, its product number, or a detail it lost), score (its health score fell) or other; a finding of the health check is other. Read an unknown kind as other. |  |
 | `last_seen_at` | string (date-time) | yes |  |  |
 | `lifecycle` | string (enum) | yes | open, acknowledged, resolved or dismissed. An acknowledged alert raised again reads open (see `reraised`). An alert resolves only when a fresh marketplace read verifies it. | one of: `open`, `acknowledged`, `resolved`, `dismissed` |
 | `listing_id` | string (uuid) | yes |  |  |
@@ -20317,6 +20318,7 @@ Every error status above answers with the [error envelope](#the-error-envelope).
   "field_path": "content.title",
   "first_seen_at": "2026-12-23T21:00:05Z",
   "id": "0b1c2d3e-0000-4000-8000-0000000000c1",
+  "kind": "changed",
   "last_seen_at": "2026-12-23T21:00:05Z",
   "lifecycle": "acknowledged",
   "listing_id": "0b1c2d3e-0000-4000-8000-0000000000c2",
@@ -20391,7 +20393,7 @@ Every error status above answers with the [error envelope](#the-error-envelope).
 | `field_path` | string | yes |  |  |
 | `first_seen_at` | string (date-time) | yes |  |  |
 | `id` | string (uuid) | yes |  |  |
-| `kind` | string or null | no | What kind of problem it is: image, price, barcode, category, approval, missing, wrong_value or other; read an unknown kind as other. Null for a finding of Kuinn's own monitoring or health check, whose message says what it is. |  |
+| `kind` | string or null | no | What kind of problem it is: image, price, barcode, category, approval, missing, wrong_value or other. A finding of Kuinn's daily look is hidden (hidden from search), not_for_sale (buyers cannot buy it), gone (the marketplace no longer finds it or one of its items), changed (its content, its product number, or a detail it lost), score (its health score fell) or other; a finding of the health check is other. Read an unknown kind as other. |  |
 | `last_seen_at` | string (date-time) | yes |  |  |
 | `lifecycle` | string (enum) | yes | open, acknowledged, resolved or dismissed. An acknowledged alert raised again reads open (see `reraised`). An alert resolves only when a fresh marketplace read verifies it. | one of: `open`, `acknowledged`, `resolved`, `dismissed` |
 | `listing_id` | string (uuid) | yes |  |  |
@@ -20417,6 +20419,7 @@ Every error status above answers with the [error envelope](#the-error-envelope).
   "field_path": "content.title",
   "first_seen_at": "2026-12-23T21:00:05Z",
   "id": "0b1c2d3e-0000-4000-8000-0000000000c1",
+  "kind": "changed",
   "last_seen_at": "2026-12-23T21:00:05Z",
   "lifecycle": "acknowledged",
   "listing_id": "0b1c2d3e-0000-4000-8000-0000000000c2",
@@ -20487,7 +20490,7 @@ Every error status above answers with the [error envelope](#the-error-envelope).
 | `data` | array of MonitoringListingOut | yes |  |  |
 | `data[].answer` | ListingAnswerOut or null | no | Null while the marketplace still works on what was sent. |  |
 | `data[].answer.answer` | string | yes | good: the marketplace shows it and buyers can buy it, and no problem is open. needs_you: a problem is open; `reason` is the first one. not_read_since: Kuinn cannot say, its last answered read (`last_read_at`) is too old, the listing is paused, or its account is not connected. Read an unknown answer as not_read_since. |  |
-| `data[].answer.kind` | string or null | no | What kind of problem it is: image, price, barcode, category, approval, missing, wrong_value or other; read an unknown kind as other. Null for a finding of Kuinn's own monitoring or health check, whose message says what it is. |  |
+| `data[].answer.kind` | string or null | no | What kind of problem it is: image, price, barcode, category, approval, missing, wrong_value or other. A finding of Kuinn's daily look is hidden (hidden from search), not_for_sale (buyers cannot buy it), gone (the marketplace no longer finds it or one of its items), changed (its content, its product number, or a detail it lost), score (its health score fell) or other; a finding of the health check is other. Read an unknown kind as other. Null when `answer` is not needs_you. |  |
 | `data[].answer.last_read_at` | string (date-time) or null | no | When the marketplace last answered a read of this listing. |  |
 | `data[].answer.reason` | string or null | no | The first problem, for `needs_you`. |  |
 | `data[].listing_id` | string (uuid) | yes |  |  |
@@ -20507,6 +20510,7 @@ Every error status above answers with the [error envelope](#the-error-envelope).
     {
       "answer": {
         "answer": "needs_you",
+        "kind": "changed",
         "last_read_at": "2026-12-24T04:00:00Z",
         "reason": "This listing changed on Amazon, and the change did not come from Kuinn."
       },

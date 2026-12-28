@@ -172,12 +172,12 @@ async def test_alerts_show_and_filter_by_kind(api: httpx.AsyncClient, jobs_db: J
         str(_amazon_row(jobs_db, listing, "images[0]", "IMAGE_NON_COMPLIANT", "image_error")): (
             "image"
         ),
-        str(_monitor_row(jobs_db, listing)): None,
+        str(_monitor_row(jobs_db, listing)): "changed",
     }
     headers = as_member(jobs_db, OWNER)
     got = (await api.get(ALERTS, headers=headers)).json()["data"]
     assert {d["id"]: d["kind"] for d in got} == want
-    for kind in ("price", "wrong_value", "image", "barcode", "something_new"):
+    for kind in ("price", "wrong_value", "image", "changed", "barcode", "something_new"):
         page = await api.get(ALERTS, params={"kind": kind}, headers=headers)
         assert page.status_code == 200, page.text
         body = page.json()

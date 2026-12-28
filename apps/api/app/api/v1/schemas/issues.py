@@ -32,8 +32,10 @@ IssueResolution = Literal[
 
 KIND_TEXT = (
     "What kind of problem it is: image, price, barcode, category, approval, missing, wrong_value "
-    "or other; read an unknown kind as other. Null for a finding of Kuinn's own monitoring or "
-    "health check, whose message says what it is."
+    "or other. A finding of Kuinn's daily look is hidden (hidden from search), not_for_sale "
+    "(buyers cannot buy it), gone (the marketplace no longer finds it or one of its items), changed "
+    "(its content, its product number, or a detail it lost), score (its health score fell) or "
+    "other; a finding of the health check is other. Read an unknown kind as other."
 )
 
 

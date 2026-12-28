@@ -7733,7 +7733,7 @@ export interface components {
             id: string;
             /**
              * Kind
-             * @description What kind of problem it is: image, price, barcode, category, approval, missing, wrong_value or other; read an unknown kind as other. Null for a finding of Kuinn's own monitoring or health check, whose message says what it is.
+             * @description What kind of problem it is: image, price, barcode, category, approval, missing, wrong_value or other. A finding of Kuinn's daily look is hidden (hidden from search), not_for_sale (buyers cannot buy it), gone (the marketplace no longer finds it or one of its items), changed (its content, its product number, or a detail it lost), score (its health score fell) or other; a finding of the health check is other. Read an unknown kind as other.
              */
             kind?: string | null;
             /** Lane */
@@ -8105,7 +8105,7 @@ export interface components {
             answer: string;
             /**
              * Kind
-             * @description What kind of problem it is: image, price, barcode, category, approval, missing, wrong_value or other; read an unknown kind as other. Null for a finding of Kuinn's own monitoring or health check, whose message says what it is.
+             * @description What kind of problem it is: image, price, barcode, category, approval, missing, wrong_value or other. A finding of Kuinn's daily look is hidden (hidden from search), not_for_sale (buyers cannot buy it), gone (the marketplace no longer finds it or one of its items), changed (its content, its product number, or a detail it lost), score (its health score fell) or other; a finding of the health check is other. Read an unknown kind as other. Null when `answer` is not needs_you.
              */
             kind?: string | null;
             /**
@@ -8992,7 +8992,7 @@ export interface components {
             id: string;
             /**
              * Kind
-             * @description What kind of problem it is: image, price, barcode, category, approval, missing, wrong_value or other; read an unknown kind as other. Null for a finding of Kuinn's own monitoring or health check, whose message says what it is.
+             * @description What kind of problem it is: image, price, barcode, category, approval, missing, wrong_value or other. A finding of Kuinn's daily look is hidden (hidden from search), not_for_sale (buyers cannot buy it), gone (the marketplace no longer finds it or one of its items), changed (its content, its product number, or a detail it lost), score (its health score fell) or other; a finding of the health check is other. Read an unknown kind as other.
              */
             kind?: string | null;
             /**
@@ -59873,7 +59873,7 @@ export interface operations {
             query?: {
                 listing_id?: string | null;
                 state?: "open" | "all";
-                /** @description Only the marketplace problems of one `kind` (see the alert's `kind`); an unknown one finds nothing. A page can hold fewer alerts than `limit`, or none, while `has_more` is true: go on with `next_cursor`. */
+                /** @description Only the alerts of one `kind` (see the alert's `kind`); an unknown one finds nothing. A page can hold fewer alerts than `limit`, or none, while `has_more` is true: go on with `next_cursor`. */
                 kind?: string | null;
                 /** @description Page size, 1..200 (default 50). */
                 limit?: number;
@@ -59903,6 +59903,7 @@ export interface operations {
                      *           "field_path": "content.title",
                      *           "first_seen_at": "2026-12-23T21:00:05Z",
                      *           "id": "0b1c2d3e-0000-4000-8000-0000000000c1",
+                     *           "kind": "changed",
                      *           "last_seen_at": "2026-12-23T21:00:05Z",
                      *           "lifecycle": "acknowledged",
                      *           "listing_id": "0b1c2d3e-0000-4000-8000-0000000000c2",
@@ -60240,6 +60241,7 @@ export interface operations {
                      *       "field_path": "content.title",
                      *       "first_seen_at": "2026-12-23T21:00:05Z",
                      *       "id": "0b1c2d3e-0000-4000-8000-0000000000c1",
+                     *       "kind": "changed",
                      *       "last_seen_at": "2026-12-23T21:00:05Z",
                      *       "lifecycle": "acknowledged",
                      *       "listing_id": "0b1c2d3e-0000-4000-8000-0000000000c2",
@@ -60610,6 +60612,7 @@ export interface operations {
                      *       "field_path": "content.title",
                      *       "first_seen_at": "2026-12-23T21:00:05Z",
                      *       "id": "0b1c2d3e-0000-4000-8000-0000000000c1",
+                     *       "kind": "changed",
                      *       "last_seen_at": "2026-12-23T21:00:05Z",
                      *       "lifecycle": "acknowledged",
                      *       "listing_id": "0b1c2d3e-0000-4000-8000-0000000000c2",
@@ -60980,6 +60983,7 @@ export interface operations {
                      *         {
                      *           "answer": {
                      *             "answer": "needs_you",
+                     *             "kind": "changed",
                      *             "last_read_at": "2026-12-24T04:00:00Z",
                      *             "reason": "This listing changed on Amazon, and the change did not come from Kuinn."
                      *           },

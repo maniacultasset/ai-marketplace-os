@@ -14,6 +14,7 @@ from app.api.v1.schemas.monitoring import MonitoringAlertOut, MonitoringEventOut
 from app.repositories.listing_health import SnapshotEventRow, SnapshotSide
 from app.repositories.listing_issues import PAGE_LIMIT_MAX
 from app.services import monitoring_alerts
+from app.services.monitoring.inbox import gone_text
 from app.services.monitoring_alerts import _is_alert, alert_out
 
 T = datetime(2026, 12, 23, 21, 0, tzinfo=UTC)
@@ -71,10 +72,10 @@ def _price(**kw: Any) -> Any:
     return _row(**{**base, **kw})
 
 
-def test_an_alert_names_its_kind_and_a_monitor_one_has_none() -> None:
-    """V2 week 2 T45: a marketplace row has a kind; a monitor row has its own text instead."""
+def test_an_alert_names_its_kind() -> None:
+    """V2 week 2 T45: a marketplace row and a monitor row."""
     assert MonitoringAlertOut.model_validate(alert_out(_price())).kind == "price"
-    assert MonitoringAlertOut.model_validate(alert_out(_row())).kind is None
+    assert MonitoringAlertOut.model_validate(alert_out(_row())).kind == "hidden"
 
 
 class _Alerts:
@@ -150,6 +151,38 @@ async def test_a_rare_kind_ends_a_page_early_and_the_cursor_goes_on(
     assert [g["id"] for g in got] == [rows[-1].id] and after is None
 
 
+async def test_the_kind_filter_finds_the_alerts_of_the_daily_look(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Every kind finds exactly the rows that show it, behind more marketplace rows than one page
+    may read."""
+    before = [_price(created_at=T + timedelta(minutes=i)) for i in range(1, 1100)]
+    drop = {"error_code": "LISTING_NOT_BUYABLE", "severity": "warning"}
+    rows = [
+        *before[::-1],
+        _row(),
+        _row(**drop, message="Buyers cannot buy this listing on Amazon right now."),
+        _row(**drop, message=gone_text()),
+        _row(error_code="CONTENT_DRIFT", field_path="asin"),
+        _row(error_code="HEALTH_SCORE_DROP"),
+        _row(error_code="VALUE_NOT_ALLOWED", field_path="attributes"),
+        _price(error_code="MARKETPLACE_UNKNOWN_ERROR", error_class="unknown", field_path="x"),
+    ]
+    for i, row in enumerate(rows[len(before) :]):
+        row.created_at = T - timedelta(minutes=i)
+    for kind in ("hidden", "not_for_sale", "gone", "changed", "score"):
+        got, after, _repo = await _listed(monkeypatch, rows, kind=kind, limit=20, after=None)
+        assert [g["kind"] for g in got] == [kind] and after is None
+    found: list[str] = []
+    after = None
+    for _ in range(9):  # `other` can be a marketplace row or one of ours
+        got, after, _repo = await _listed(monkeypatch, rows, kind="other", limit=20, after=after)
+        found += [g["source"] for g in got]
+        if after is None:
+            break
+    assert after is None and found == ["monitor", "amazon_adapter"]
+
+
 async def test_an_unknown_kind_finds_nothing_and_reads_nothing(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -160,7 +193,7 @@ async def test_an_unknown_kind_finds_nothing_and_reads_nothing(
 async def test_no_filter_is_one_read_with_the_monitor_rows(monkeypatch: pytest.MonkeyPatch) -> None:
     rows = [_row(created_at=T), *_mixed(3, 2)[1:]]
     got, after, repo = await _listed(monkeypatch, rows, kind=None, limit=2, after=None)
-    assert [g["kind"] for g in got] == [None, "wrong_value"] and len(repo.asked) == 1
+    assert [g["kind"] for g in got] == ["hidden", "wrong_value"] and len(repo.asked) == 1
     assert after == (rows[1].created_at, rows[1].id)
 
 
