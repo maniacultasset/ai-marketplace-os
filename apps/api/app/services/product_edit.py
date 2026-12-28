@@ -84,7 +84,7 @@ from app.services.intake_values import PartyInput
 from app.services.listing_edit import resend_corrected
 from app.services.listing_validate import validate_listing
 from app.services.photo_facts import V1_KEYS
-from app.services.photo_match import queue_product_photo_matches, title_mark
+from app.services.photo_match import queue_product_photo_matches, title_mark, type_to_check
 from app.services.product_facts import (
     SIZE_CHART_KEY,
     SIZE_CHART_LEVELS,
@@ -703,6 +703,7 @@ async def _update_product(
         renamed = "title" in change.typed_set and (
             title_mark(change.typed_set["title"]) != title_mark(row.title)
         )
+        kind = type_to_check(row.category, row.product_type)
         for column, value in change.typed_set.items():
             await uow.facts.set_typed(row.id, column, value, column_fact)
         if change.typed_set.get("category") is not None:  # SI14: the seller chose a category
@@ -789,7 +790,9 @@ async def _update_product(
         # a cleared price is a correction only where the style's price takes its place
         inherited = {k for k in change.typed_clear if getattr(style, k, None) is not None}
         await resend_corrected(uow, principal, row, {*change.typed_set, *inherited})
-        recategorized = change.typed_set.get("category") is not None
+        recategorized = change.typed_set.get("category") is not None or (
+            type_to_check(row.category, row.product_type) != kind  # other own words
+        )
         recoloured = "color" in change.attrs_set or "color" in change.attrs_clear
         if recategorized or recoloured or renamed:
             # V1.1: the photos are checked against the new colour and category (the old verdict

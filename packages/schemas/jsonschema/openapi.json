@@ -15368,6 +15368,19 @@
             "title": "Form Id",
             "type": "string"
           },
+          "product_type": {
+            "anyOf": [
+              {
+                "maxLength": 64,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The seller's own words for the product, as in `ProductCreate`. With `other_clothing` the photo is checked against them; with any other category they are not read.",
+            "title": "Product Type"
+          },
           "storage_key": {
             "description": "The photo's key from `POST /images/upload-url`, after the upload.",
             "maxLength": 512,

@@ -9530,6 +9530,11 @@ export interface components {
              */
             form_id: string;
             /**
+             * Product Type
+             * @description The seller's own words for the product, as in `ProductCreate`. With `other_clothing` the photo is checked against them; with any other category they are not read.
+             */
+            product_type?: string | null;
+            /**
              * Storage Key
              * @description The photo's key from `POST /images/upload-url`, after the upload.
              */

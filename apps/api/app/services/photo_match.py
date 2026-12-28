@@ -10,8 +10,11 @@ stored a photo's clean copy (`app.services.image_compliance`). It queues at most
   its technical checks ended, passed or failed: a Front that breaks an image rule can still be
   the wrong garment, and the seller is asked about both;
 - its stored check is not about the same thing: the match key (the image, its clean copy's hash
-  and the colour it is checked against) and the product's category, stored beside the key. So one
-  image content, colour and category is checked once (invariant 10). A check stored before the
+  and the colour it is checked against) and the product's type, stored beside the key as
+  `category`. So one image content, colour and type is checked once (invariant 10). The type is
+  the category, or the seller's own words for a product of the general category
+  (`type_to_check`); a check stored with the general category itself, before the words were
+  read, answers until an edit changes the type. A check stored before the
   category was kept answers for the colour the older rule would check too, and for its category
   until an edit changes it (`category_changed`): nothing old is paid for twice. A new title
   alone makes a check due again only while its question about the product is open (`renamed`):
@@ -58,7 +61,7 @@ unresolved `unsure`, a check still running, a check that ended `failed` (nobody 
 photo) and a kept `mismatch` warn (`app.services.image_gate`). A photo whose product score is
 under `MISMATCH_BELOW` fills no detail, kept or not (`shows_other_product`).
 A Front the add form checked before the save (`app.services.photo_draft`) takes that answer when it
-is about the same pixels, colour, category and title rule: no job, no second call (`take_drafted`).
+is about the same pixels, colour, type and title rule: no job, no second call (`take_drafted`).
 
 A `checking` match reads by its job (`live_jobs`): running while the job is queued or running.
 
@@ -77,6 +80,7 @@ from typing import Any, Final, Literal
 from mkos_schemas.codes import ErrorCode
 from mkos_schemas.enums import JobKind
 
+from app.core.category_registry import is_general
 from app.core.config import get_settings
 from app.core.errors import ConflictError, NotFoundError
 from app.core.logging import get_logger
@@ -119,6 +123,8 @@ __all__ = [
     "take_drafted",
     "title_mark",
     "title_read",
+    "type_of",
+    "type_to_check",
     "unresolved",
 ]
 
@@ -171,6 +177,12 @@ def title_read(title: str) -> str:
 def title_mark(title: str) -> str:
     """64 hex naming the title a check read; case and spacing make no new title."""
     return hashlib.sha256(title_read(title).casefold().encode()).hexdigest()
+
+
+def type_to_check(category: str | None, product_type: str | None) -> str | None:
+    """What the photo is checked to be: the seller's own words (`product_type`, a slug) when the
+    category is the general one (`other_clothing`), which names nothing, else the category."""
+    return product_type if product_type and is_general(category) else category
 
 
 def colour_of(attributes: Any) -> str | None:
@@ -421,18 +433,31 @@ async def _colours(
     return colour_to_check(product.attributes, product.title), colour_of(product.attributes)
 
 
+async def type_of(uow: TenantUnitOfWork, product: Any) -> str | None:
+    """`type_to_check` of a product; a variant's own words are its style's."""
+    words = product.product_type
+    if words is None and product.parent_product_id is not None and is_general(product.category):
+        style = await uow.products.get_by_id(product.parent_product_id)
+        words = None if style is None else style.product_type
+    return type_to_check(product.category, words)
+
+
 def _same_check(
     current: Mapping[str, Any],
     keys: tuple[str, str],
-    category: str | None,
+    kind: str | None,
     *,
     category_changed: bool,
+    slug: str | None = None,
 ) -> bool:
-    """Whether the stored check is about the same pixels, colour and category (`keys`: today's
-    key and the older rule's). A check stored without its category is taken as unchanged unless
-    the caller has just changed the category."""
+    """Whether the stored check is about the same pixels, colour and type (`keys`: today's key
+    and the older rule's; `kind`: today's type, `slug`: the product's category). A check
+    stored without its type, or with the general category in place of the seller's own words, is
+    taken as unchanged unless the caller has just changed the type."""
     if "category" in current:
-        return current.get("key") == keys[0] and current["category"] == category
+        stored = current["category"]
+        older = stored == slug and is_general(slug) and not category_changed
+        return current.get("key") == keys[0] and (stored == kind or older)
     return current.get("key") in keys and not category_changed
 
 
@@ -464,7 +489,8 @@ async def take_drafted(
 
     if image.slot != FRONT or image.colourway_id is not None:
         return False
-    answer = await drafted_answer(uow, image, product, colours)
+    kind = await type_of(uow, product)
+    answer = await drafted_answer(uow, image, product, colours, kind)
     if answer is None:
         return False
     written = await uow.images.write_photo_match(
@@ -492,8 +518,8 @@ async def queue_photo_match(
     title_changed: bool = False,
 ) -> uuid.UUID | None:
     """The queued (or already queued) check's job id, or None when no check is due.
-    `category_changed`, `title_changed`: the caller has just changed the product's category or
-    title."""
+    `category_changed`, `title_changed`: the caller has just changed the product's type
+    (`type_to_check`) or title."""
     if not get_settings().photo_match_enabled:
         return None
     image = await uow.images.get_live(image_id)
@@ -507,11 +533,13 @@ async def queue_photo_match(
     colour, older = await _colours(uow, product, image.colourway_id)
     key = match_key(image.id, image.clean_content_hash, colour)
     keys = (key, match_key(image.id, image.clean_content_hash, older))
-    category = product.category
+    kind = await type_of(uow, product)
     current = (image.metadata_ or {}).get("photo_match")
     job_key = key
     if isinstance(current, Mapping):
-        if _same_check(current, keys, category, category_changed=category_changed):
+        if _same_check(
+            current, keys, kind, category_changed=category_changed, slug=product.category
+        ):
             mark = title_mark(product.title)
             if renamed(current, mark, title_changed=title_changed):
                 # derived from the check that asked, so a name typed before is a new check too
@@ -522,9 +550,9 @@ async def queue_photo_match(
                 # again, under a job key of its own
                 job_key = hashlib.sha256(f"{key}\n{current.get('job_id')}".encode()).hexdigest()
             else:
-                return None  # this content, colour and category is checked, or its check queued
-        elif current.get("key") == key:  # the same photo and colour, now in another category
-            job_key = hashlib.sha256(f"{key}\ncategory:{category}".encode()).hexdigest()
+                return None  # this content, colour and type is checked, or its check queued
+        elif current.get("key") == key:  # the same photo and colour, now of another type
+            job_key = hashlib.sha256(f"{key}\ncategory:{kind}".encode()).hexdigest()
     if await take_drafted(uow, image, product, (colour, older), key=key):
         return None  # answered before the product was saved
     tenant = uow.products.tenant_id
@@ -555,7 +583,7 @@ async def queue_photo_match(
             "key": key,
             "source_hash": image.clean_content_hash,
             "colour": colour,
-            "category": category,
+            "category": kind,
             "job_id": str(enqueued.job.id),
             "queued_at": datetime.now(UTC).isoformat(),
         },

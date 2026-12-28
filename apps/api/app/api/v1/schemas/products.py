@@ -42,7 +42,7 @@ from pydantic_core import PydanticCustomError
 from app.api.pagination import Page
 from app.api.v1.schemas.brand_profile import PartyIn, PartyOut
 from app.api.v1.schemas.catalog import CategoryGroup, PhotoViewRuleOut
-from app.api.v1.schemas.common import StorageKey
+from app.api.v1.schemas.common import OwnWords, StorageKey
 from app.api.v1.schemas.images import PhotoMatchOut
 from app.services.intake_values import (
     MAX_DIMENSION,
@@ -52,7 +52,6 @@ from app.services.intake_values import (
     check_dimension,
     check_hsn,
     normalize_country,
-    own_words,
     parse_money,
 )
 
@@ -212,14 +211,6 @@ def _country(value: str) -> str:
         raise PydanticCustomError("mkos_invalid", str(exc)) from None
 
 
-def _own_words(value: str) -> str:
-    try:
-        return own_words(value)
-    except ValueError as exc:
-        text = str(exc)
-        raise PydanticCustomError("mkos_invalid", f"{text[0].upper()}{text[1:]}.") from None
-
-
 def _dimension(value: Decimal) -> Decimal:
     try:
         return check_dimension(value)
@@ -247,9 +238,8 @@ CountryCode = Annotated[
     AfterValidator(_country),
 ]
 ProductType = Annotated[
-    str,
+    OwnWords,
     Field(
-        max_length=64,
         examples=["tank tops"],
         description=(
             "The seller's own words for what the product is, in English letters; Kuinn uses them "
@@ -257,7 +247,6 @@ ProductType = Annotated[
             "level only."
         ),
     ),
-    AfterValidator(_own_words),
 ]
 Dimension = Annotated[
     Decimal,

@@ -94,3 +94,15 @@ def records(jw: JobWorld, job: uuid.UUID) -> list[dict[str, Any]]:
     cur = jw.conn.execute("SELECT * FROM agent_runs WHERE job_id = %s", [job])
     names = [d.name for d in cur.description or ()]
     return [dict(zip(names, row, strict=True)) for row in cur.fetchall()]
+
+
+def blue_jeans(request: Any) -> dict[str, Any]:
+    """A photo of blue jeans, judged by the type and colour that were typed."""
+    jeans, blue = request.category == "jeans", request.colour.casefold() == "blue"
+    return {
+        "verdict": "match" if jeans and blue else "mismatch",
+        "product_match": 0.95 if jeans else 0.05,
+        "colour_match": 0.95 if blue else 0.04,
+        "seen_colour": "blue",
+        "reason": "The photo shows blue jeans.",
+    }

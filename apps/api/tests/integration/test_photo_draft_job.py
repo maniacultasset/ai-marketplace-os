@@ -21,6 +21,7 @@ from .photo_draft_support import (
     URL,
     DraftPhoto,
     ask,
+    blue_jeans,
     body_of,
     drafts,
     put_photo,
@@ -64,18 +65,6 @@ def _sees(monkeypatch: pytest.MonkeyPatch, change: Callable[[Any], dict[str, Any
         return (await real(request, credentials)).model_copy(update=change(request))
 
     monkeypatch.setattr(mkos_pipeline, "photo_match", see)
-
-
-def blue_jeans(request: Any) -> dict[str, Any]:
-    """A photo of blue jeans, judged by the type and colour that were typed."""
-    jeans, blue = request.category == "jeans", request.colour.casefold() == "blue"
-    return {
-        "verdict": "match" if jeans and blue else "mismatch",
-        "product_match": 0.95 if jeans else 0.05,
-        "colour_match": 0.95 if blue else 0.04,
-        "seen_colour": "blue",
-        "reason": "The photo shows blue jeans.",
-    }
 
 
 async def test_blue_jeans_typed_as_a_magenta_jacket_is_a_clash(

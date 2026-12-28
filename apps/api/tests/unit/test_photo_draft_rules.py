@@ -11,6 +11,7 @@ from app.services.photo_draft import (
     DraftCheck,
     answer_from_job,
     asked_of,
+    asked_type,
     draft_payload,
     still_answers,
     verdict_of,
@@ -83,6 +84,19 @@ def test_a_new_name_asks_again_only_while_the_product_is_in_question() -> None:
     assert not _still(_asked(), other_product, **renamed)
     # a photo the seller kept is kept under any name
     assert _still(_asked(), {**other_product, "kept_at": "2026-12-28T10:01:00+00:00"}, **renamed)
+
+
+def test_own_words_are_the_type_in_the_general_category_only() -> None:
+    general = {"category": "other_clothing"}
+    jacket = _asked(**general, product_type="jacket")
+    assert asked_type(jacket) == "jacket"
+    assert _still(jacket, _verdict("match"), category="jacket")
+    # other words are another type, whatever the category says
+    assert not _still(jacket, _verdict("match"), category="jeans")
+    assert not _still(jacket, _verdict("match"), category="other_clothing")
+    assert asked_type(_asked(**general)) == "other_clothing"
+    # a listed type is the type: words beside it change nothing
+    assert _asked(product_type="jacket") == _asked()
 
 
 # ---- what a stored job says ----

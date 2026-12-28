@@ -18,7 +18,7 @@ from mkos_schemas.marketplace_config import CategoryAvailability, SupportLevel
 from pydantic import AfterValidator, Field, StringConstraints
 from pydantic_core import PydanticCustomError
 
-from app.api.v1.schemas.common import StorageKey
+from app.api.v1.schemas.common import OwnWords, StorageKey
 from app.api.v1.schemas.images import PhotoMatchOut
 
 PhotoViewName = Literal["front", "back", "close_up", "size_chart", "lifestyle", "packaging_label"]
@@ -222,6 +222,13 @@ class PhotoCheckIn(StrictModel):
     title: Annotated[NonBlankStr, Field(max_length=500), NoNul]
     category: Slug
     colour: Annotated[NonBlankStr, Field(max_length=200), NoNul]
+    product_type: OwnWords | None = Field(
+        default=None,
+        description=(
+            "The seller's own words for the product, as in `ProductCreate`. With `other_clothing` "
+            "the photo is checked against them; with any other category they are not read."
+        ),
+    )
 
 
 class PhotoCheckOut(WireModel):

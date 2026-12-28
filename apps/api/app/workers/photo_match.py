@@ -8,7 +8,7 @@ payload says `photo_match` (`app.workers.image_jobs` dispatches). The upload che
    `failed` with `retry` (not checked; a later upload check may queue it again).
 2. One short read under the job's tenant: the live image whose stored match still names this
    job's key (else `superseded`: other pixels, another colour or a newer check), its product's
-   title and category, and the reference photo: the product's main photo every colour shares,
+   title and type (`type_of`), and the reference photo: the product's main photo every colour shares,
    when it is not the photo itself.
 3. The vision copies load with no transaction open.
 4. Reserve the check (`PHOTO_MATCH_RESERVATION_USD`, the brand and platform daily caps and the AI
@@ -19,7 +19,7 @@ payload says `photo_match` (`app.workers.image_jobs` dispatches). The upload che
    and stored in its own short unit first (invariant 7). An untrusted answer stores the check as
    `failed` and fails the job.
 7. In the terminal transaction (`persist`): the verdict, the two scores, the colour seen, the
-   reason, `checked_at`, the category and a hash of the title this check read (a later change
+   reason, `checked_at`, the type and a hash of the title this check read (a later change
    may make it due again) and (on `mismatch` or `unsure`) the seller's question are written to
    `metadata.photo_match`, fenced on the clean hash, the key and this job. A failed model call
    stores `failed` (not checked).
@@ -49,7 +49,14 @@ from app.repositories.images import ListingImageRow
 from app.repositories.uow import TenantUnitOfWork, tenant_uow
 from app.services.generation_images import load_context_images
 from app.services.image_edit_result import trust_records
-from app.services.photo_match import ASKS, question_for, take_drafted, title_mark, title_read
+from app.services.photo_match import (
+    ASKS,
+    question_for,
+    take_drafted,
+    title_mark,
+    title_read,
+    type_of,
+)
 from app.services.run_tagging import tag_records
 from app.workers.errors import JobFailed, RetryableJobError, system_report
 from app.workers.photo_match_seam import PhotoMatchAnswer, PhotoMatchRequest
@@ -156,7 +163,7 @@ async def _read(ctx: JobContext, image_id: uuid.UUID, key: str) -> _Read | str:
             reference=shared_main,
             product_id=product.id,
             title=product.title,
-            category=product.category,
+            category=await type_of(uow, product),
             colour=colour if isinstance(colour, str) and colour else None,
             source_hash=image.clean_content_hash,
             claim_started_at=(job.started_at if job else None) or datetime.now(UTC),

@@ -49,7 +49,7 @@ from app.repositories.uow import tenant_uow
 from app.services import image_runner
 from app.services.image_keys import parse_image_key
 from app.services.images import MAX_IMAGE_BYTES
-from app.services.photo_draft import asked_of
+from app.services.photo_draft import asked_of, asked_type
 from app.services.run_tagging import tag_records
 from app.workers.errors import RetryableJobError
 from app.workers.photo_match import ask_model, checked_answer, failed_job, stored_value
@@ -81,7 +81,8 @@ def _answer(status: str, **extra: Any) -> Outcome:
 async def _read(ctx: JobContext) -> _Ask | None:
     """What was asked, or None when a product has the photo by now."""
     asked = asked_of(ctx.payload) or {}
-    fields = {name: asked.get(name) for name in ("storage_key", "title", "category", "colour")}
+    fields = {name: asked.get(name) for name in ("storage_key", "title", "colour")}
+    fields["category"] = asked_type(asked)
     parsed = parse_image_key(str(fields["storage_key"]))
     if parsed is None or parsed.tenant_id != ctx.tenant_id:
         raise failed_job("the photo check has no key of its own tenant", ctx)

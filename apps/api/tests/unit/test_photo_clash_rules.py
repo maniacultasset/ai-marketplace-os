@@ -107,6 +107,34 @@ def test_a_stored_check_answers_for_one_colour_and_category(
     assert pm._same_check(stored, (NEW, OLD), "jackets", category_changed=changed) is same
 
 
+@pytest.mark.parametrize(
+    ("stored", "changed", "same"),
+    [
+        ("tank_tops", False, True),
+        ("jacket", False, False),
+        ("other_clothing", False, True),  # stored before the own words were read
+        ("other_clothing", True, False),  # the seller has just changed the words
+        ("jeans", False, False),
+    ],
+)
+def test_own_words_are_the_type_a_stored_check_answers_for(
+    stored: str, changed: bool, same: bool
+) -> None:
+    kind = pm.type_to_check("other_clothing", "tank_tops")
+    assert kind == "tank_tops"
+    current = {"key": NEW, "category": stored}
+    assert (
+        pm._same_check(current, (NEW, OLD), kind, category_changed=changed, slug="other_clothing")
+        is same
+    )
+
+
+def test_the_type_is_the_category_unless_it_is_the_general_one() -> None:
+    assert pm.type_to_check("jeans", "tank_tops") == "jeans"
+    assert pm.type_to_check("other_clothing", None) == "other_clothing"
+    assert pm.type_to_check(None, "tank_tops") is None
+
+
 JACKET, JEANS = pm.title_mark("Denim Jacket"), pm.title_mark("Denim Jeans")
 ASKED = {"status": "mismatch", "product_match": 0.05, "title": JACKET}
 UNTITLED = {"status": "mismatch", "product_match": 0.05}

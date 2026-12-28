@@ -69,7 +69,7 @@ error code or migration. Later week 2 work adds its fields under this heading.
 - The photo check before a product is saved.
   - **Public API.** New `POST /catalog/photo-checks` (owner, admin, operator) and `GET /catalog/photo-checks/{check_id}`:
     does the uploaded Front photo show the product being typed, in the colour typed? The ask takes `form_id`,
-    `storage_key`, `title`, `category` and `colour`, and saves nothing. It answers `202` `queued` with the id to read, or
+    `storage_key`, `title`, `category`, `colour` and, optional, `product_type`, and saves nothing. It answers `202` `queued` with the id to read, or
     `200`: the earlier answer of the same photo, colour and type, or `unavailable` when no check can run (switched off,
     past a limit, or a product has the photo). The read ends as `checked` with `photo_match` (the fields of
     `ImageOut.photo_match`), `unavailable` or `failed`. While AI is paused the ask is `503`; past the daily cap `429`.
@@ -81,6 +81,9 @@ error code or migration. Later week 2 work adds its fields under this heading.
     type is left out, and the product is still created.
   - **Behaviour.** The answer moves to the product at the save: the same photo, colour and type are not checked, or paid
     for, a second time.
+  - **Behaviour.** With `other_clothing` the type is the seller's own words (`product_type`), before the save and after
+    it: send them with the ask. Other words are another check. A photo already checked as `other_clothing` is not checked
+    again until its words change.
 
 ## 3.0.0 (2026-12-27)
 

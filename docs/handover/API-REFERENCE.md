@@ -16069,6 +16069,7 @@ Content type `application/json`, required. Schema: `PhotoCheckIn`.
 | `category` | string | yes |  | pattern `^[a-z0-9_]{2,64}$` |
 | `colour` | string | yes |  | min length 1; max length 200 |
 | `form_id` | string (uuid) | yes | One id per form: a form may ask for a few checks only. |  |
+| `product_type` | string or null | no | The seller's own words for the product, as in `ProductCreate`. With `other_clothing` the photo is checked against them; with any other category they are not read. | max length 64 |
 | `storage_key` | string | yes | The photo's key from `POST /images/upload-url`, after the upload. | min length 1; max length 512; pattern `^[A-Za-z0-9][A-Za-z0-9._/-]*$` |
 | `title` | string | yes |  | min length 1; max length 500 |
 
@@ -16079,6 +16080,7 @@ Example (built from the schema; values are placeholders):
   "category": "string",
   "colour": "string",
   "form_id": "00000000-0000-4000-8000-000000000000",
+  "product_type": "string",
   "storage_key": "string",
   "title": "string"
 }
@@ -16091,7 +16093,7 @@ curl -X POST "http://localhost:8000/api/v1/catalog/photo-checks" \
   -H "Authorization: Bearer <ACCESS_TOKEN>" \
   -H "Idempotency-Key: <UNIQUE_KEY>" \
   -H "Content-Type: application/json" \
-  -d '{"category":"string","colour":"string","form_id":"00000000-0000-4000-8000-000000000000","storage_key":"string","title":"string"}'
+  -d '{"category":"string","colour":"string","form_id":"00000000-0000-4000-8000-000000000000","product_type":"string","storage_key":"string","title":"string"}'
 ```
 
 #### Responses

@@ -211,6 +211,7 @@ async def catalog_photo_check_create(
         title=body.title,
         category=body.category,
         colour=body.colour,
+        product_type=body.product_type,
     )
     try:
         status, answer = await photo_draft.request_draft_check(

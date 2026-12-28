@@ -65,7 +65,7 @@ from app.services.images import (
 from app.services.intake_values import PartyInput, check_price_le_mrp
 from app.services.package_sense import package_errors, package_warnings
 from app.services.photo_draft import KEEP_KEY, keep_note
-from app.services.photo_match import colour_to_check, live_jobs, read_state
+from app.services.photo_match import colour_to_check, live_jobs, read_state, type_to_check
 from app.services.photo_views import SizeChartCheck, ViewState
 from app.services.product_facts import (
     SIZE_CHART_KEY,
@@ -931,7 +931,7 @@ async def _kept_on_the_form(
         cmd.kept_photo_check,
         image_id=front.image_id,
         colour=colour_to_check(facts, cmd.title),
-        category=cmd.category,
+        category=type_to_check(cmd.category, cmd.product_type),
     )
     return None if note is None else {KEEP_KEY: note}
 
