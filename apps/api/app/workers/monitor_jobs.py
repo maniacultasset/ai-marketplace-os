@@ -79,8 +79,10 @@ from app.services.monitoring.events import (
     SHOWN_KINDS,
     MonitorEvent,
     MonitorEventKind,
+    ShownRead,
     asin_before_raise,
     classify_rows,
+    follows_told_change,
     own_windows,
     photos_before_raise,
 )
@@ -242,6 +244,35 @@ def _own_change_told(
     return now is not None and sent is not None and now.get(path) != sent.get(path)
 
 
+async def _following(
+    uow: TenantUnitOfWork,
+    *,
+    account_id: uuid.UUID,
+    marketplace: str,
+    events: Sequence[MonitorEvent],
+    shown_rows: Mapping[str, Sequence[tuple[datetime, Mapping[str, str]]]],
+) -> frozenset[tuple[str, uuid.UUID | None, MonitorEventKind]]:
+    """T53: `(SKU, row, kind)` of each event of another shown title or image that only follows a
+    change the seller knows (`follows_told_change`), whatever became of the alert of that one."""
+    asked = [e for e in events if e.kind in SHOWN_KINDS and e.seller_sku in shown_rows]
+    skus = sorted({e.seller_sku for e in asked})
+    if not skus:
+        return frozenset()
+    owns = await uow.listing_snapshots.own_history(
+        account_id, skus, paths=snapshot_own_paths(marketplace)
+    )
+    found = set()
+    for event in asked:
+        sku, part = event.seller_sku, SHOWN_KINDS[event.kind]
+        history = []
+        for at, shown in shown_rows[sku]:
+            own, asin = owns.get(sku, {}).get(at, ({}, None))
+            history.append(ShownRead(at, shown.get(part), own.get(part), asin))
+        if follows_told_change(history, event.occurred_at):
+            found.add((sku, event.snapshot_id, event.kind))
+    return frozenset(found)
+
+
 def _put_right(
     part: str,
     history: Sequence[tuple[datetime, str | None]],
@@ -268,6 +299,7 @@ async def _restored(
     account_id: uuid.UUID,
     marketplace: str,
     raised: Mapping[AlertRef, datetime],
+    shown_rows: Mapping[str, Sequence[tuple[datetime, Mapping[str, str]]]],
     latest: Mapping[str, SnapshotSide],
     until: datetime,
     seen: Mapping[AlertRef, datetime],
@@ -278,21 +310,16 @@ async def _restored(
     The stored rows are read only for an ASIN or extra photos. An ASIN alert this pass may open
     (raised at `until`) has one more way back: the ASIN from before the SKU's last alert, which the
     seller knows as the right one, else the one from before a change nobody told. The title and the
-    image the marketplace shows (T53) follow the ASIN's rule, and `_put_right`; `seen` is when each
-    open alert was last raised."""
+    image the marketplace shows (T53, their rows in `shown_rows`) follow the ASIN's rule, and
+    `_put_right`; `seen` is when each open alert was last raised."""
     part_of = {field: part for part, field in SHOWN_FIELDS.items()}
-    shown = sorted({sku for _, sku, field in raised if field in part_of})
     asins = sorted({sku for _, sku, field in raised if field == ASIN_FIELD})
     photos = sorted({sku for _, sku, field in raised if field == FACT_FIELDS[OTHER_IMAGES]})
-    asin_rows, photo_rows, shown_rows, passes = {}, {}, {}, []
+    asin_rows, photo_rows, passes = {}, {}, []
     if asins:
         asin_rows = await uow.listing_snapshots.asin_history(account_id, asins)
     if photos:
         photo_rows = await uow.listing_snapshots.missing_facts_history(account_id, photos)
-    if shown:
-        shown_rows = await uow.listing_snapshots.shown_history(
-            account_id, shown, shown_of=partial(snapshot_shown_keys, marketplace)
-        )
     told: dict[AlertRef, datetime] = {}
     for ref in sorted(
         r for r, at in raised.items() if (r[2] == ASIN_FIELD or r[2] in part_of) and at == until
@@ -306,7 +333,7 @@ async def _restored(
         # what the marketplace showed before we sent the listing again is no longer the right one
         if ref[2] == ASIN_FIELD or sent is None or sent < last.first_seen_at:
             told[ref] = last.first_seen_at
-    if asins or photos or shown:
+    if asins or photos or shown_rows:
         since = min([*raised.values(), *told.values()]) - timedelta(
             days=MONITOR_STALE_DAYS
         )  # the longest window
@@ -490,11 +517,24 @@ async def monitor_account(
         if (field := field_from_key(row.dedupe_key)) in SHOWN_FIELDS.values()
         and (sku := sku_from_key(row.dedupe_key)) is not None
     }
+    raised = _first_raises(open_rows, events, kuinn_listings, until)
+    shown_skus = sorted({sku for _, sku, field in raised if field in SHOWN_FIELDS.values()})
+    shown_rows = (
+        await snaps.shown_history(account_id, shown_skus, shown_of=shown_of) if shown_skus else {}
+    )
+    following = await _following(
+        uow,
+        account_id=account_id,
+        marketplace=marketplace,
+        events=events,
+        shown_rows=shown_rows,
+    )
     restored = await _restored(
         uow,
         account_id=account_id,
         marketplace=marketplace,
-        raised=_first_raises(open_rows, events, kuinn_listings, until),
+        raised=raised,
+        shown_rows=shown_rows,
         latest=latest,
         until=until,
         seen=seen_shown,
@@ -514,6 +554,8 @@ async def monitor_account(
         if _loss_over(event, rows, marketplace):
             continue
         if _type_drift(event) and (event.listing_id, event.seller_sku) in type_told:
+            continue
+        if (event.seller_sku, event.snapshot_id, event.kind) in following:
             continue
         if _own_change_told(
             event,

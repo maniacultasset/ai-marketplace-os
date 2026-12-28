@@ -34,7 +34,8 @@ never a change. Kuinn sends no such number, so our own publish never explains on
 
 The two `amazon_*` kinds (V2 week 2, T53) compare what the marketplace shows a buyer, beside the
 seller's own fields. A value unknown on either side is never a change, and our own publish in the
-window explains one. They carry no detail: the values are in the answer of the alert only.
+window explains one. They carry no detail: the values are in the answer of the alert only. One that
+follows a change the seller knows already stays on the timeline (`follows_told_change`).
 
 `enforced` (V2 week 2, T42) is read from the stored issues of both rows, old ones too, so an action
 that both rows carry is no event. The stored `suppressed` column is also true when Amazon only
@@ -57,7 +58,7 @@ from datetime import datetime, timedelta
 from decimal import Decimal
 from enum import StrEnum
 from types import MappingProxyType
-from typing import Any, Final, Protocol
+from typing import Any, Final, NamedTuple, Protocol
 from uuid import UUID
 
 from app.repositories.listing_health import SnapshotEventRow, SnapshotSide
@@ -91,6 +92,7 @@ __all__ = [
     "asin_moved",
     "classify",
     "classify_rows",
+    "follows_told_change",
     "hidden",
     "loss_window",
     "own_windows",
@@ -413,6 +415,50 @@ def asin_before_raise(
                 untold = None
         known, gap = asin, False
     return _first_of_raise(moves, raised_at, passes) or (None, None)
+
+
+class ShownRead(NamedTuple):
+    """T53: one stored read of a part the marketplace shows (`SHOWN_KINDS`), each value None when it
+    is not known: the shown one, the seller's own one and the product number."""
+
+    at: datetime
+    shown: str | None
+    own: str | None
+    asin: str | None
+
+
+def follows_told_change(history: Iterable[ShownRead], at: datetime) -> bool:
+    """T53: is the other shown value on the row stored at `at` only the marketplace following a
+    change the seller knows, by our send or by its own alert: the seller's own value or the product
+    number moved?
+    `history` is every row of the SKU in pair order.
+
+    Like our own publish (`publish_window`), such a move explains a new shown value from
+    `MONITOR_PUBLISH_GRACE_S` before the row before it, there and back, and each move explains one.
+    An own value the marketplace already shows leaves nothing to follow. Later than that, only the
+    value it showed before beside the same own value and product number is explained. A move over an
+    unknown read counts for nothing: no alert told it."""
+    grace = timedelta(seconds=MONITOR_PUBLISH_GRACE_S)
+    beside: dict[tuple[str | None, str | None], str] = {}
+    moves: list[datetime] = []
+    settled: str | None = None
+    last: ShownRead | None = None
+    for read in history:
+        if last is not None:
+            own_moved, asin = asin_moved(last.own, read.own), asin_moved(last.asin, read.asin)
+            if own_moved or asin:
+                settled = beside.get((read.own, read.asin))
+                if asin or read.own != read.shown:
+                    moves.append(read.at)
+            if asin_moved(last.shown, read.shown):
+                moves = [move for move in moves if move > last.at - grace]
+                if read.at == at:
+                    return bool(moves) or read.shown == settled
+                moves, settled = moves[1:], None
+        if read.shown is not None:
+            beside[(read.own, read.asin)] = read.shown
+        last = read
+    return False
 
 
 def photos_before_raise(

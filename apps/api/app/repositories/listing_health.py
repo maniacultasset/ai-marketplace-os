@@ -969,6 +969,35 @@ class ListingSnapshotRepository(TenantScopedRepository[ListingSnapshot]):
             out.setdefault(str(sku), []).append((at, shown_of(offers)))
         return out
 
+    async def own_history(
+        self, account_id: UUID, skus: Sequence[str], *, paths: Mapping[str, str]
+    ) -> dict[str, dict[datetime, tuple[dict[str, str | None], str | None]]]:
+        """V2 week 2 T53: `created_at -> (own, asin)` of every stored row of each SKU: the digest
+        of the seller's own value at each of `paths` (by its name there), None when it is not
+        known, and the product number. A read without any attribute says nothing of the values
+        (`newest_read`). Only SKUs with a change of what the marketplace shows are asked."""
+        _uuid("account_id", account_id)
+        wanted = sorted({sku for sku in skus if isinstance(sku, str)})
+        if not wanted:
+            return {}
+        t = ListingSnapshot
+        stmt = (
+            self._select()
+            .where(t.marketplace_account_id == account_id, t.seller_sku.in_(wanted))
+            .with_only_columns(
+                t.seller_sku,
+                t.created_at,
+                t.asin,
+                t.attributes != literal({}, t.attributes.type),
+                *(t.field_digests[path].astext for path in paths.values()),
+            )
+        )
+        out: dict[str, dict[datetime, tuple[dict[str, str | None], str | None]]] = {}
+        for sku, at, asin, read, *digests in (await self.db.execute(stmt)).all():
+            own = dict(zip(paths, digests if read else [None] * len(paths), strict=True))
+            out.setdefault(str(sku), {})[at] = (own, asin or None)
+        return out
+
     async def missing_facts_history(
         self, account_id: UUID, skus: Sequence[str]
     ) -> dict[str, builtins.list[tuple[datetime, dict[str, Any]]]]:

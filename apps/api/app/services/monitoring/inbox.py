@@ -58,7 +58,8 @@ never compared with an issue time; a close can come a day late, never early):
   may also dismiss it (a warning; the existing guard allows it). On `attributes` also (3), V2 week
   2 T54: the product type is all that differs from the baseline, and status sync's own row
   (`facts.category`) names that type (the caller's `type_told`): one change, one alert. For the
-  same reason such a drift opens nothing (`only_type_moved`).
+  same reason such a drift opens nothing (`only_type_moved`). Nor does a shown title or image that
+  only follows the seller's own value or the product number (T53, `events.follows_told_change`).
 `HEALTH_SCORE_DROP` closes by the score-drop rule only (a fresh snapshot's scan).
 
 A SKU Amazon no longer finds (V2 week 2, T41) has no snapshot, so the pass cannot see it: the

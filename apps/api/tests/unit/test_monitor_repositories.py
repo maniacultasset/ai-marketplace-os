@@ -663,6 +663,31 @@ async def test_shown_history_of_the_asked_skus_of_one_account() -> None:
     assert len(session.statements) == 1
 
 
+async def test_own_history_of_the_asked_skus_of_one_account() -> None:
+    """The seller's own values as digests and the product number; a read without any attribute
+    says nothing of the values."""
+    session = _Session(
+        [("S", T0, "B0A", True, "d1", None), ("S", T0 + timedelta(days=1), None, False, "d2", "d3")]
+    )
+    repo = _repo(ListingSnapshotRepository, session)
+    paths = {"title": "title", "image": "attributes.main_image"}
+    assert await repo.own_history(ACCOUNT, ["S", "S"], paths=paths) == {
+        "S": {
+            T0: ({"title": "d1", "image": None}, "B0A"),
+            T0 + timedelta(days=1): ({"title": None, "image": None}, None),
+        }
+    }
+    asked = session.statements[0].compile(dialect=DIALECT)
+    sql = " ".join(str(asked).split())
+    assert "listing_snapshots.tenant_id = " in sql and "marketplace_account_id = " in sql
+    assert sql.count("listing_snapshots.field_digests ->> ") == 2
+    assert {TENANT, ACCOUNT, "title", "attributes.main_image"} <= {
+        v for v in asked.params.values() if isinstance(v, str | uuid.UUID)
+    }
+    assert await repo.own_history(ACCOUNT, [], paths=paths) == {}
+    assert len(session.statements) == 1
+
+
 async def test_the_alert_page_narrows_its_sources_and_never_widens_them() -> None:
     """V2 week 2 T45: the kind filter reads only the sources that can hold the kind; a source that
     is no alert stays out whatever is asked."""

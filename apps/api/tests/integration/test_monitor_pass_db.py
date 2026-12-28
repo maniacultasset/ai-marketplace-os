@@ -729,3 +729,59 @@ async def test_another_title_on_amazon_opens_one_row_and_closes_when_it_is_back(
     result = await k.run()
     assert result["inbox_closed"] == 1 and result["inbox_opened"] == 0
     assert k.count(SCAN_JOBS) == 0
+
+
+async def test_another_title_that_follows_a_told_change_opens_no_second_row(
+    jobs_db: JobWorld,
+) -> None:
+    """The product number moved with it, or the seller's own title moved a read before and its
+    alert is closed. The own values are read as digests, only of reads that hold any."""
+
+    def shown(title: str) -> Any:
+        return Jsonb([{"offerType": "SHOWN", "title": title}])
+
+    held = Jsonb({"item_name": [{"value": "x"}]})
+    k = _Kuinn(jobs_db)
+    k.snap(NOW - timedelta(hours=49), asin="B0AAAAAAAA", offers=shown("Mine"), attributes=held)
+    k.snap(NOW - timedelta(hours=2), asin="B0BBBBBBBB", offers=shown("Other"), attributes=held)
+    result = await k.run()
+    assert result["events"] == {"amazon_title_changed": 1, "asin_changed": 1}
+    assert result["inbox_opened"] == 1 and k.count(MONITOR_ROWS) == 1
+
+    k = _Kuinn(jobs_db, "bharat")
+    moved: dict[str, Any] = {
+        "digests": {**MAP, "title": H2},
+        "content_digest": b"theirs".ljust(32, b"\0"),
+        "attributes": held,
+    }
+    k.snap(NOW - timedelta(hours=49), offers=shown("Mine"), attributes=held)
+    k.snap(NOW - timedelta(hours=26), offers=shown("Mine"), **moved)
+    f.listing_issue(
+        jobs_db.conn,
+        k.tenant,
+        k.listing,
+        source="monitor",
+        field_path="content.title",
+        error_code="CONTENT_DRIFT",
+        error_class="content_error",
+        severity="warning",
+        status="resolved",
+        resolution="revalidated_clean",
+        resolved_at=NOW - timedelta(hours=20),
+        dedupe_key=f"monitor|content.title|CONTENT_DRIFT|sku:{k.sku}",
+        first_seen_at=NOW - timedelta(hours=24),
+        last_seen_at=NOW - timedelta(hours=24),
+    )
+    insert_job(
+        jobs_db.conn,
+        k.tenant,
+        kind="monitor_pass",
+        entity_type="monitor_pass",
+        entity_id=k.account,
+        status="succeeded",
+        finished_at=NOW - timedelta(hours=24),
+        result_json={"watermark": (NOW - timedelta(hours=24)).isoformat()},
+    )
+    k.snap(NOW - timedelta(hours=2), offers=shown("Mine by Brand"), **moved)
+    result = await k.run()
+    assert result["events"] == {"amazon_title_changed": 1} and result["inbox_opened"] == 0
