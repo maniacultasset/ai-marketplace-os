@@ -5,9 +5,11 @@ and Amazon product numbers in the search terms. Every Amazon RuleSet carries the
 
 from __future__ import annotations
 
+import uuid
 from typing import Any
 
 import pytest
+from app.core.resolved_facts import Identity, ProductFacts, for_rules
 from app.services.rules_engine import RuleRow, evaluate, resolve_ruleset
 from mkos_schemas.enums import Severity
 from mkos_schemas.rules import MaxLength, Rule, RuleSet
@@ -112,6 +114,22 @@ def test_a_title_symbol_is_an_error_unless_the_brand_holds_it(symbol: str) -> No
     assert title(f"{brand} cotton kurta for women", brand=brand) == set()
     assert title(f"{brand.upper()} cotton kurta for women", brand=brand) == set()
     assert title(f"{brand} cotton kurta {symbol} for women", brand=brand) == found
+
+
+def test_the_brand_is_read_where_a_draft_check_gives_it() -> None:
+    """`for_rules` is the product every check that can block a listing passes."""
+    facts = ProductFacts(
+        product_id=uuid.uuid4(), sku="S", level="standalone", identity=Identity(brand_name="Wow!")
+    )
+    rule_set = resolved(KURTA)
+    (symbols,) = [r for r in rule_set.rules if r.rule_def.pack == "title_symbols"]
+
+    def refused(text: str) -> bool:
+        report = evaluate(listing(content={"title": text}), rule_set, product=for_rules(facts))
+        return symbols.id in {e.rule_id for e in report.errors}
+
+    assert not refused("Wow! cotton kurta for women")
+    assert refused("Wow! cotton kurta for women!")
 
 
 @pytest.mark.parametrize("brand", [None, "", "Test Brand"])

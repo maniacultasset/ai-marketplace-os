@@ -26,7 +26,8 @@ from app.adapters.base import (
     party_secrets,
 )
 from app.core.redaction import redact
-from app.core.resolved_facts import Commercial, Compliance, PartyFacts, ProductFacts
+from app.core.resolved_facts import Classification, Commercial, Compliance, PartyFacts, ProductFacts
+from app.services.hsn_suggest import suggest_hsn
 from app.services.seller_facts import seller_facts
 from app.services.submission_store import snapshot_bytes
 from tests.adapters.amazon_support import (
@@ -343,6 +344,10 @@ def test_seller_facts_carry_the_hsn_code_and_the_packer() -> None:
     )
     empty = facts(compliance=Compliance(manufacturer=packer, packer=PartyFacts(address="9 Dock")))
     assert (empty.hsn_code, empty.packer_name, empty.packer_address) == (None, None, None)
+    # the heading Kuinn suggests for the category is shown, never sent
+    assert suggest_hsn("ethnic_wear_kurta_sets", None) is not None
+    unanswered = facts(classification=Classification(category="ethnic_wear_kurta_sets"))
+    assert unanswered.hsn_code is None
 
 
 def test_the_submission_snapshot_names_them_only_when_given() -> None:
