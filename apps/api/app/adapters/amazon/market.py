@@ -13,7 +13,9 @@ seller id, offer id or SKU ever reaches a DTO.
   (`PRODUCT_TYPE_PATTERN`, else none); the leaf browse node is the first `classificationId` in
   this marketplace's `classifications[].classifications[]` (each entry is a leaf, its ancestors
   nest in `parent`); the sales rank is this marketplace's `salesRanks[].classificationRanks[]`
-  entry for `rank_node` (default: the item's own leaf node), a positive integer, else none.
+  entry for `rank_node` (default: the item's own leaf node), a positive integer, else none;
+  the family's parent ASIN is the first readable `parentAsins[]` value of this marketplace's
+  `relationships[].relationships[]` entries of type `VARIATION` (never a package), else none.
   Attributes are not read (the `attributes` shape is not in the recorded model extracts), so
   `CATALOG_ITEM_INCLUDED` does not ask for them.
 - `parse_keyword_results(body, marketplace_id=, rank_node=)`: each item of a searchCatalogItems
@@ -58,6 +60,7 @@ BUY_BOX_NEW: Final = "1"  # MX-2: "1 - New Buy Box Price. 2 - Used Buy Box Price
 CONDITION_NEW: Final = "New"
 OFFER_B2C: Final = "B2C"
 STATUS_SUCCESS: Final = "Success"
+VARIATION: Final = "VARIATION"  # the other type, `PACKAGE_HIERARCHY`, is a box and its content
 MAX_ITEMS: Final = 100  # a keyword page holds at most 20 items; anything past this is dropped
 _PRODUCT_TYPE: Final = re.compile(c.PRODUCT_TYPE_PATTERN)
 
@@ -99,6 +102,17 @@ def _rank(item: Mapping[str, Any], marketplace_id: str, node: str | None) -> int
     return None
 
 
+def _parent(item: Mapping[str, Any], marketplace_id: str) -> str | None:
+    entry = _for_market(item.get("relationships"), marketplace_id) or {}
+    for row in _rows(entry.get("relationships")):
+        parents = row.get("parentAsins")
+        if row.get("type") == VARIATION and isinstance(parents, list):
+            for value in parents:
+                if (asin := _asin(value)) is not None:
+                    return asin
+    return None
+
+
 def parse_catalog_item(
     item: Any, *, marketplace_id: str, rank_node: str | None = None
 ) -> CatalogItemRead | None:
@@ -128,6 +142,7 @@ def parse_catalog_item(
         browse_node=node,
         sales_rank=rank,
         cannot_measure=tuple(reasons),
+        parent_asin=_parent(item, marketplace_id),
     )
 
 

@@ -16,8 +16,14 @@ facts and the other products' titles say. No marketplace call, no AI, no databas
   3. Then the most shared facts of fit, fabric, sleeve and pattern. A fact one side does not say is
      not known: it is not shared, and never counted as different.
   4. Then the sales rank (none last), then the ASIN.
-  Items that differ only in their size are one product: the first of them in this order stands for
-  it, and the others follow it in the same tuple. Each ASIN is there once.
+  The items of one product are joined: the first of them in this order stands for it, and the
+  others follow it in the same tuple. Each ASIN is there once. Which items are one product:
+  - the ones the marketplace files under one parent (`parent_asin`), every size and colour, and
+    the parent itself when it was found too. Only within one brand: under one parent, an item of
+    another brand, or of no brand beside a named one, is another product;
+  - an item the marketplace gives no parent for: the ones with its `family_key`. When some of
+    those have a parent, it joins the family of the first of them. Two families with one title
+    stay two.
 - `family_key(brand, title)`: what two sizes of one product have in common: the brand and the title
   without its size. None (never joined) with no brand (`Generic` is none), or when the title is only a size. A size is
   cut only at the end, in brackets or after the word `size`, and a bare number only after `size` or
@@ -28,7 +34,7 @@ facts and the other products' titles say. No marketplace call, no AI, no databas
 from __future__ import annotations
 
 import re
-from collections.abc import Iterable, Mapping
+from collections.abc import Iterable, Mapping, Sequence
 from operator import itemgetter
 from types import MappingProxyType
 from typing import Final
@@ -106,7 +112,7 @@ def own_facts(facts: ProductFacts | None) -> TitleFacts:
     )
 
 
-# ---- one of each when only the size differs ----
+# ---- one of each product ----
 
 
 def brand_key(brand: str | None) -> str | None:
@@ -171,9 +177,34 @@ def rank_order(item: CatalogItemRead) -> tuple[bool, int, str]:
     return (rank is None, rank or 0, item.asin)
 
 
+def _products(found: Sequence[CatalogItemRead]) -> list[tuple[CatalogItemRead, ...]]:
+    """`found` (each ASIN once, best first) by the product they are (module docstring)."""
+    parents = {(brand_key(i.brand), i.parent_asin) for i in found if i.parent_asin is not None}
+
+    def by_parent(item: CatalogItemRead) -> tuple[object, ...] | None:
+        brand = brand_key(item.brand)
+        parent = item.parent_asin or (item.asin if (brand, item.asin) in parents else None)
+        return None if parent is None else ("parent", brand, parent)
+
+    titled: dict[tuple[str, str], tuple[object, ...]] = {}
+    for item in found:
+        family, title = by_parent(item), family_key(item.brand, item.title)
+        if family is not None and title is not None:
+            titled.setdefault(title, family)
+    products: dict[tuple[object, ...], list[CatalogItemRead]] = {}
+    for item in found:
+        key = by_parent(item)
+        if key is None:
+            title = family_key(item.brand, item.title)
+            # with no title family it is never joined
+            key = ("item", item.asin) if title is None else titled.get(title, ("title", *title))
+        products.setdefault(key, []).append(item)
+    return [tuple(sizes) for sizes in products.values()]
+
+
 def closest(items: Iterable[CatalogItemRead], own: TitleFacts) -> list[tuple[CatalogItemRead, ...]]:
-    """The products most like `own` first, each with its other sizes behind the one that stands
-    for it (module docstring)."""
+    """The products most like `own` first, each with its other sizes and colours behind the one
+    that stands for it (module docstring)."""
     ranked = []
     for item in items:
         theirs = title_facts(item.title, item.brand)
@@ -182,12 +213,7 @@ def closest(items: Iterable[CatalogItemRead], own: TitleFacts) -> list[tuple[Cat
         same = own.gender is not None and own.gender == theirs.gender
         ranked.append(((not same, -_shared(own, theirs), *rank_order(item)), item))
     ranked.sort(key=itemgetter(0))
-    products: dict[tuple[str, str], list[CatalogItemRead]] = {}
-    seen: set[str] = set()
+    once: dict[str, CatalogItemRead] = {}
     for _, item in ranked:
-        if item.asin in seen:
-            continue
-        seen.add(item.asin)
-        family = family_key(item.brand, item.title) or ("", item.asin)  # never joined
-        products.setdefault(family, []).append(item)
-    return [tuple(sizes) for sizes in products.values()]
+        once.setdefault(item.asin, item)
+    return _products(list(once.values()))

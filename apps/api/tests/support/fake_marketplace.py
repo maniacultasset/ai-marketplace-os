@@ -1976,7 +1976,8 @@ def _listings_search(state: FakeState, request: Request) -> Response:
 
 def _catalog_keywords(state: FakeState, request: Request) -> Response:
     """searchCatalogItems by keywords: `keywords` XOR `identifiers`; `classificationIds` only
-    with keywords. Items come from `spapi_catalog_keywords {keyword: [items]}`."""
+    with keywords. Items come from `spapi_catalog_keywords {keyword: [items]}`; their
+    `relationships` are left out unless `includedData` names them."""
     params = request.query_params
     if "keywords" not in params:
         return _errors("InvalidInput", "classificationIds needs keywords", 400)
@@ -1988,6 +1989,8 @@ def _catalog_keywords(state: FakeState, request: Request) -> Response:
     items: list[dict[str, Any]] = []
     for word in words:
         items += state.spapi_catalog_keywords.get(word, [])
+    if "relationships" not in params.get("includedData", "").split(","):  # only when asked for
+        items = [{k: v for k, v in item.items() if k != "relationships"} for item in items]
     size_text = params.get("pageSize", "10")
     token = params.get("pageToken")
     if not size_text.isdigit() or not 1 <= int(size_text) <= 20:

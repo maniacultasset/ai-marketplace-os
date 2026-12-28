@@ -329,6 +329,11 @@ CATALOG_PATH: Final = f"/catalog/{CATALOG_API_VERSION}/items"
 # part of the reply that grows toward the client's 1 MiB cap.
 CATALOG_ITEM_PATH: Final = f"{CATALOG_PATH}/{{asin}}"
 CATALOG_ITEM_INCLUDED: Final = "summaries,classifications,salesRanks,productTypes"
+# V2 week 2 T12: the comparable search also asks which family an item belongs to, in the same
+# call. In Amazon's own sample this is about 0.2 KB more on about 1.4 KB an item (4 KB on a page
+# of 20). A parent lists its children, about 13 bytes each: a page of 20 parents with 2,000
+# children each stays under the client's 1 MiB cap (pinned by test).
+CATALOG_SEARCH_INCLUDED: Final = f"{CATALOG_ITEM_INCLUDED},relationships"
 PRICING_V0_VERSION: Final = "v0"
 COMPETITIVE_PRICE_PATH: Final = f"/products/pricing/{PRICING_V0_VERSION}/competitivePrice"
 # W3CA-17: Kuinn's own bound on the ASINs one getCompetitivePricing call carries (the reply's

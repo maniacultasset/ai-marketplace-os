@@ -17,10 +17,20 @@ OWN = TitleFacts(gender="men", fit="oversized", fabric="cotton", sleeve="short s
 
 
 def _item(
-    asin: str, title: str, *, brand: str | None = "RiverTee", rank: int | None = None
+    asin: str,
+    title: str,
+    *,
+    brand: str | None = "RiverTee",
+    rank: int | None = None,
+    parent: str | None = None,
 ) -> CatalogItemRead:
     return CatalogItemRead(
-        asin=asin, title=title, brand=brand, product_type="SHIRT", sales_rank=rank
+        asin=asin,
+        title=title,
+        brand=brand,
+        product_type="SHIRT",
+        sales_rank=rank,
+        parent_asin=parent,
     )
 
 
@@ -322,3 +332,79 @@ def test_the_other_sizes_follow_the_one_that_stands_for_them_each_asin_once() ->
     small, large = _item("B0SIZE0001", "Tee (S)", rank=2), _item("B0SIZE0002", "Tee (L)", rank=1)
     again = _item("B0SIZE0001", "Tee (S)", rank=9)
     assert closest([small, again, large], TitleFacts()) == [(large, small)]
+
+
+# ---- the marketplace's own families ----
+
+
+def _families(*items: CatalogItemRead) -> list[list[str]]:
+    forward = closest(items, TitleFacts())
+    assert forward == closest(items[::-1], TitleFacts())  # never the order found in
+    return [[i.asin for i in sizes] for sizes in forward]
+
+
+def test_sizes_and_colours_under_one_parent_are_one_product() -> None:
+    """Titles no rule could join: another colour, other words."""
+    assert _families(
+        _item("B0BLACK001", "Men's Tee Black", rank=3, parent="B0PARENT01"),
+        _item("B0NAVY0001", "Navy Everyday Tee for Men", rank=1, parent="B0PARENT01"),
+        _item("B0OTHER001", "Men's Polo", rank=2, parent="B0PARENT02"),
+    ) == [["B0NAVY0001", "B0BLACK001"], ["B0OTHER001"]]
+
+
+def test_the_parent_itself_is_the_same_product_when_it_was_found() -> None:
+    assert _families(
+        _item("B0PARENT01", "Everyday Tee", rank=1),
+        _item("B0NAVY0001", "Men's Tee Navy", rank=2, parent="B0PARENT01"),
+    ) == [["B0PARENT01", "B0NAVY0001"]]
+
+
+@pytest.mark.parametrize("other", ["Hill", None, "Generic"])
+def test_guard_two_brands_under_one_parent_stay_two(other: str | None) -> None:
+    """Guard: the title rule never joins two brands, and neither may the parent."""
+    assert _families(
+        _item("B0RIVER001", "Men's Tee", rank=1, parent="B0PARENT01"),
+        _item("B0OTHER001", "Men's Tee", rank=2, parent="B0PARENT01", brand=other),
+    ) == [["B0RIVER001"], ["B0OTHER001"]]
+    # nor when the parent itself carries the other brand
+    assert _families(
+        _item("B0PARENT01", "Men's Tee", rank=1, brand=other),
+        _item("B0RIVER001", "Men's Tee", rank=2, parent="B0PARENT01"),
+    ) == [["B0PARENT01"], ["B0RIVER001"]]
+
+
+@pytest.mark.parametrize("brand", [None, "Generic"])
+def test_items_without_a_brand_are_joined_by_their_parent_only(brand: str | None) -> None:
+    assert _families(
+        _item("B0SIZE0001", "Tee (S)", brand=brand, rank=1, parent="B0PARENT01"),
+        _item("B0SIZE0002", "Tee (M)", brand=brand, rank=2, parent="B0PARENT01"),
+        _item("B0SIZE0003", "Tee (L)", brand=brand, rank=3),
+    ) == [["B0SIZE0001", "B0SIZE0002"], ["B0SIZE0003"]]
+
+
+def test_a_size_without_a_parent_joins_the_family_that_has_its_title() -> None:
+    """The size with the best rank has no parent and only the black one has its title: all three
+    are one product, whatever the ranks are."""
+    assert _families(
+        _item("B0BLACK00S", "Men's Tee Black (S)", rank=1),
+        _item("B0NAVY0001", "Men's Tee Navy (M)", rank=2, parent="B0PARENT01"),
+        _item("B0BLACK00L", "Men's Tee Black (L)", rank=3, parent="B0PARENT01"),
+    ) == [["B0BLACK00S", "B0NAVY0001", "B0BLACK00L"]]
+
+
+def test_two_families_with_one_title_stay_two() -> None:
+    assert _families(
+        _item("B0FIRST001", "Men's Tee (S)", rank=2, parent="B0PARENT01"),
+        _item("B0SECOND01", "Men's Tee (M)", rank=3, parent="B0PARENT02"),
+        _item("B0LOOSE001", "Men's Tee (L)", rank=4),
+    ) == [["B0FIRST001", "B0LOOSE001"], ["B0SECOND01"]]
+
+
+def test_guard_with_no_parent_only_the_title_joins() -> None:
+    """Guard: what the rule gave before the marketplace was asked for families."""
+    assert _families(
+        _item("B0SIZE0001", "Men's Tee Black (S)", rank=3),
+        _item("B0SIZE0002", "Men's Tee Black (M)", rank=1),
+        _item("B0NAVY0001", "Men's Tee Navy (M)", rank=2),
+        _item("B0NOBRAND1", "Men's Tee Black (M)", brand=None, rank=4),
+    ) == [["B0SIZE0002", "B0SIZE0001"], ["B0NAVY0001"], ["B0NOBRAND1"]]

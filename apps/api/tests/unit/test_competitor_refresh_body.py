@@ -221,6 +221,25 @@ async def test_the_products_facts_choose_what_is_stored_and_priced() -> None:
     as_out(row)
 
 
+async def test_a_family_of_the_marketplace_is_one_row_and_its_parent_is_not_stored() -> None:
+    page = (
+        item("B0BLACK001", 1, title="Men's Shirt Black", parent_asin="B0PARENT01"),
+        item("B0NAVY0001", 2, title="Navy Shirt for Men", parent_asin="B0PARENT01"),
+        item("B0PLAIN001", 3, title="Men's Linen Shirt"),
+    )
+    reader = Reader(
+        anchor=MarketRead(item(ANCHOR, browse_node=None, parent_asin="B0OWNPAR01")),
+        searches=[MarketRead(page)],
+    )
+    p = plan(own_facts=TitleFacts(gender="men"))
+    row = job._row(ctx(), p, await gather(reader, p))
+    assert [i["asin"] for i in row.items] == ["B0BLACK001", "B0PLAIN001"]
+    assert reader.calls[-1] == ("pricing", (ANCHOR, "B0BLACK001", "B0PLAIN001", "B0NAVY0001"))
+    as_out(row)
+    stored = repr((row.own, row.items, row.query, row.cannot_measure))
+    assert "B0PARENT01" not in stored and "B0OWNPAR01" not in stored and "parent" not in stored
+
+
 def sized(asin: str, name: str, size: str, rank: int | None) -> CatalogItemRead:
     return item(asin, rank, title=f"Women's {name} Kurta ({size})")
 

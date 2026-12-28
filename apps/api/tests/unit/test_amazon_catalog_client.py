@@ -355,6 +355,8 @@ def test_competitor_read_paths_and_included_data() -> None:
     assert included == ["summaries", "classifications", "salesRanks", "productTypes"]
     assert "attributes" not in included
     assert len(set(included)) == len(included)
+    # V2 week 2 T12: only the search asks for the family; the own item's read stays as it was
+    assert c.CATALOG_SEARCH_INCLUDED.split(",") == [*included, "relationships"]
     # the keyword search's default set stays as it was: W3CA-18 lets a caller pass this one
     assert c.CATALOG_KEYWORD_INCLUDED == "summaries,classifications,salesRanks,attributes"
 
