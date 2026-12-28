@@ -23,6 +23,13 @@ the seller put away stays away until the listing is sent again.
 **Closed** (`revalidated_clean`) when a read newer than the alert shows, on every item sold, no
 difference that is left to tell: Amazon shows what was sent, or a newer alert tells it now. A new
 send alone closes nothing.
+
+**A content alert from before the send** (T66) ends here too, not in the pass: a read newer than
+the alert and the send shows every field it names as it was sent (`_holds`). While it is open it
+tells those fields, so no second alert rises for them. A named field that was never sent, or that
+Kuinn cannot compare, holds nothing; an alert whose reads are gone is held by any difference of its
+item. With no record of the send there is nothing to compare: such a read ends it, as before T66.
+An unread record (the store is down) or a send that is not settled ends nothing.
 """
 
 from __future__ import annotations
@@ -60,6 +67,7 @@ from app.services.monitoring.inbox import (
 from app.services.sent_check import (
     ALERT_AFTER,
     COMPARED,
+    NOT_RECORDED,
     PROBLEMS,
     Items,
     LastSend,
@@ -101,10 +109,15 @@ class _Due:
     mine: ListingIssue | None
     """The newest `sent_version` row, whatever became of it."""
     others: tuple[ListingIssue, ...]
+    older: tuple[ListingIssue, ...]
+    """The open content alerts from before the send (T66)."""
+    may_raise: bool
 
 
 Named = Mapping[uuid.UUID, frozenset[str] | None]
 """A content alert -> the paths it names (`content_named`)."""
+EVERY: Final = frozenset({"*"})
+"""T66: what an alert from before the send names once its own reads are gone."""
 
 
 def _is_told(field: SentField, row: ListingIssue, sku: str, marketplace: str, named: Named) -> bool:
@@ -121,7 +134,8 @@ def _is_told(field: SentField, row: ListingIssue, sku: str, marketplace: str, na
         return True
     if told in CONTENT_FIELDS:
         path = snapshot_twins(marketplace).get(field.path, field.path)
-        return path in (named.get(row.id) or ())
+        paths = named.get(row.id) or ()
+        return paths is EVERY or path in paths
     name = field.path.removeprefix(ATTRIBUTE_PREFIX)
     facts = snapshot_fact_counts(marketplace, [name])
     return told in {FACT_FIELDS[fact] for fact, count in facts.items() if count}
@@ -144,10 +158,26 @@ def _left(
     )
 
 
+def _older(row: ListingIssue, sent_at: datetime) -> bool:
+    """T66: an open content alert the send came after."""
+    return (
+        row.source == MONITOR_SOURCE
+        and row.status == OPEN
+        and field_from_key(row.dedupe_key) in CONTENT_FIELDS
+        and row.first_seen_at <= sent_at
+    )
+
+
+def _holds(field: SentField, named: frozenset[str] | None, marketplace: str) -> bool:
+    """T66: whether `field` keeps a content alert that names the paths `named` open."""
+    path = snapshot_twins(marketplace).get(field.path, field.path)
+    return field.result in PROBLEMS and (named is None or path in named)
+
+
 def _counts(row: ListingIssue, last: LastSend, sent_at: datetime) -> bool:
     """Whether an alert of another rule speaks of this send (module docstring)."""
     if row.source == MONITOR_SOURCE:
-        return (
+        return _older(row, sent_at) or (
             field_from_key(row.dedupe_key) != SENT_FIELD
             and row.status in (OPEN, DISMISSED)
             and row.first_seen_at > sent_at
@@ -178,7 +208,11 @@ async def _due(
         sorted(sends), MONITOR_SOURCE, [ErrorCode.CONTENT_DRIFT.value]
     )
     mine: dict[uuid.UUID, ListingIssue] = {}
+    older: dict[uuid.UUID, list[ListingIssue]] = {}
     for row in drift:
+        sent_at = sends[row.listing_id].at
+        if sent_at is not None and _older(row, sent_at):
+            older.setdefault(row.listing_id, []).append(row)
         if field_from_key(row.dedupe_key) != SENT_FIELD:
             continue
         held = mine.get(row.listing_id)
@@ -192,7 +226,11 @@ async def _due(
         listing_id
         for listing_id, last in sends.items()
         if last.at is not None
-        and (_open(mine.get(listing_id)) or _may_raise(mine.get(listing_id), last.at, now))
+        and (
+            _open(mine.get(listing_id))
+            or listing_id in older
+            or _may_raise(mine.get(listing_id), last.at, now)
+        )
     ]
     listings = {
         listing_id: row
@@ -235,6 +273,8 @@ async def _due(
                     for row in others
                     if row.listing_id == listing_id and _counts(row, last, last.at)
                 ),
+                tuple(older.get(listing_id, ())),
+                _may_raise(mine.get(listing_id), last.at, now),
             )
         )
     return now, out
@@ -249,6 +289,30 @@ def _may_raise(row: ListingIssue | None, sent_at: datetime, now: datetime) -> bo
     if now - sent_at < ALERT_AFTER:
         return False
     return row is None or row.status != DISMISSED or row.first_seen_at <= sent_at
+
+
+async def _close_older(
+    uow: TenantUnitOfWork, due: _Due, items: Items, *, account_id: uuid.UUID, marketplace: str
+) -> int:
+    """How many content alerts from before the send ended (module docstring); `items` is empty when
+    there is no record of the send."""
+    by_sku = {sku: row for row in due.older if (sku := sku_from_key(row.dedupe_key)) is not None}
+    if not by_sku:
+        return 0
+    reads = await uow.listing_snapshots.reads_after(account_id, sorted(by_sku), after=due.sent_at)
+    closed = 0
+    for row in due.older:
+        sku = sku_from_key(row.dedupe_key)
+        read = None if sku is None else reads.get(sku)
+        if sku is None or read is None or read.created_at <= row.last_seen_at:
+            continue
+        if sku in items:
+            named = await content_named(uow, row, account_id)
+            fields = judge(marketplace, items[sku], read, full=due.last.full)
+            if any(_holds(field, named, marketplace) for field in fields):
+                continue
+        closed += int(await uow.listing_issues.close_open(row.id, REVALIDATED_CLEAN))
+    return closed
 
 
 async def _one(
@@ -288,7 +352,8 @@ async def _one(
             and field_from_key(row.dedupe_key) in CONTENT_FIELDS
             and sku_from_key(row.dedupe_key) in differ
         ):
-            named[row.id] = await content_named(uow, row, account_id)
+            said = await content_named(uow, row, account_id)
+            named[row.id] = EVERY if said is None and _older(row, due.sent_at) else said
     if due.mine is not None and _open(due.mine):
         told = sku_from_key(due.mine.dedupe_key)
         own = newest.get(told) if told in skus and told is not None else None
@@ -296,6 +361,8 @@ async def _one(
         if len(newest) < len(skus) or max(times) <= due.mine.last_seen_at or left(newest):
             return 0, 0
         return 0, int(await uow.listing_issues.close_open(due.mine.id, REVALIDATED_CLEAN))
+    if not due.may_raise:
+        return 0, 0
     fresh = {sku: read for sku, read in newest.items() if now - read.created_at <= FRESH}
     wrong = left(fresh)
     if not wrong:
@@ -339,13 +406,18 @@ async def check_account(
         ready = []
         for one in chunk:
             state, items = added_up(one.last, records, one.refused)
-            if state == COMPARED:
+            if state == COMPARED or (state == NOT_RECORDED and one.older):
                 ready.append((one, items))
         if not ready:
             continue
-        compared += len(ready)
+        compared += sum(bool(items) for _, items in ready)
         async with scope() as uow:
             for one, items in ready:
+                closed += await _close_older(
+                    uow, one, items, account_id=account_id, marketplace=marketplace
+                )
+                if not items:
+                    continue
                 more, less = await _one(
                     uow,
                     one,

@@ -63,6 +63,9 @@ never compared with an issue time; a close can come a day late, never early):
   (`facts.category`) names that type (the caller's `type_told`): one change, one alert. For the
   same reason such a drift opens nothing (`only_type_moved`). Nor does a shown title or image that
   only follows the seller's own value or the product number (T53, `events.follows_told_change`).
+  T66: a row from before our newest send (the caller's `unproven`) ends by none of (1) and (2): a
+  send alone puts nothing right, and the row the baseline is picked from can still show the old
+  text. `services.sent_alerts` closes it once a newer row shows what was sent.
 `HEALTH_SCORE_DROP` closes by the score-drop rule only (a fresh snapshot's scan).
 
 A SKU Amazon no longer finds (V2 week 2, T41) has no snapshot, so the pass cannot see it: the
@@ -632,13 +635,15 @@ def _drift_closes(
     published_at: datetime | None,
     *,
     type_told: bool = False,
+    unproven: bool = False,
 ) -> bool:
-    if baseline is not None and content_matches(baseline, fresh):
+    if not unproven and baseline is not None and content_matches(baseline, fresh):
         return True
     if type_told and baseline is not None and only_type_moved(differing_paths(baseline, fresh)):
         return True
     return (
-        published_at is not None
+        not unproven
+        and published_at is not None
         and published_at > row.last_seen_at
         and fresh.created_at > published_at
     )
@@ -662,9 +667,11 @@ def plan_closes(
     last_publish_at: Mapping[uuid.UUID, datetime],
     restored: Collection[AlertRef] = frozenset(),
     type_told: Collection[tuple[uuid.UUID, str]] = frozenset(),
+    unproven: Collection[uuid.UUID] = frozenset(),
 ) -> list[tuple[uuid.UUID, str]]:
     """`(issue_id, resolution)` of each open `monitor` row whose close condition holds on a
-    fresh snapshot (module docstring). `latest_by_sku` is read in the Inbox unit of work."""
+    fresh snapshot (module docstring). `latest_by_sku` is read in the Inbox unit of work;
+    `unproven` names the content rows a comparison with what was sent has to end (T66)."""
     closes: list[tuple[uuid.UUID, str]] = []
     open_rows = list(open_rows)
     not_buyable = _not_buyable_keys(open_rows)
@@ -694,6 +701,7 @@ def plan_closes(
             baselines.get(sku),
             last_publish_at.get(row.listing_id),
             type_told=field == ATTRIBUTES_FIELD and (row.listing_id, sku) in type_told,
+            unproven=row.id in unproven,
         ):
             closes.append((row.id, REVALIDATED_CLEAN))
     return closes

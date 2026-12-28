@@ -485,7 +485,9 @@ async def test_a_changed_title_told_by_the_title_alert() -> None:
     world.daily(0, 3, item_name="Another title")
     row = world.issue(f"monitor|content.title|CONTENT_DRIFT|sku:{SKU}", _hours(30))
     assert (await world.run(73))["sent_opened"] == 0
-    row.first_seen_at = _hours(-5)  # it speaks of the listing before this send
+    row.first_seen_at = _hours(-5)  # from before this send, and still open: it waits for proof
+    assert (await world.run(73))["sent_opened"] == 0
+    row.status = "dismissed"  # put away before this send: it says nothing of it
     assert (await world.run(73))["sent_opened"] == 1
 
 
@@ -603,6 +605,96 @@ async def test_a_new_send_keeps_it_open_until_amazon_shows_it() -> None:
     assert len(world.mine) == 1
     world.read(_hours(106))
     assert (await world.run(121))["sent_closed"] == 1
+
+
+def _sent_again(world: _World, hours: float, **kw: Any) -> None:
+    """The seller sends the same values again."""
+    outcome, record = kw.get("outcome", "accepted"), kw.get("record", world.records["key-1"])
+    key = f"key-{len(world.sends) + 1}"
+    row = SendRow(uuid.uuid4(), LISTING, V2, "patch", outcome, key, _hours(hours))
+    world.sends.append(row)
+    world.records[key] = record
+
+
+@pytest.mark.parametrize(
+    ("change", "field"),
+    [({"item_name": "Another title"}, "content.title"), ({"color": "Red"}, "attributes")],
+)
+async def test_a_content_alert_stays_after_a_send_until_both_sides_are_equal(
+    change: dict[str, str | None], field: str
+) -> None:
+    world = _world()
+    world.daily(0, 4)
+    world.read(_hours(120), **change)
+    alert = world.changed(_hours(121))
+    assert alert.field_path == field
+    _sent_again(world, 122)
+    assert (await world.run(123))["sent_closed"] == 0  # not read since
+    world.read(_hours(144), **change)
+    assert await world.run(145.5) == {"sent_compared": 1, "sent_opened": 0, "sent_closed": 0}
+    world.daily(7, 9, **change)
+    assert await world.run(217) == {"sent_compared": 1, "sent_opened": 0, "sent_closed": 0}
+    assert (alert.status, len(world.issues)) == ("open", 1)  # one problem, still one alert
+    world.read(_hours(240))
+    assert (await world.run(241))["sent_closed"] == 1
+    assert (alert.status, alert.resolution) == ("resolved", "revalidated_clean")
+
+
+async def test_a_content_alert_is_held_by_the_fields_it_names_only() -> None:
+    world = _world()
+    world.daily(0, 4)
+    world.read(_hours(120), color="Red")
+    alert = world.changed(_hours(121))
+    _sent_again(world, 122)
+    world.read(_hours(144), product_description="Another text")
+    assert (await world.run(145.5))["sent_closed"] == 1
+    assert alert.status == "resolved"
+
+
+@pytest.mark.parametrize(
+    ("record", "status"),
+    [(None, "resolved"), ("gone", "open"), ({}, "resolved")],
+    ids=["no record is kept", "the store gave no answer", "the field was never sent"],
+)
+async def test_a_content_alert_that_cannot_be_compared(record: Any, status: str) -> None:
+    """Without a comparison a read after the send ends it, as before; an unread file does not."""
+    world = _world()
+    world.daily(0, 4)
+    world.read(_hours(120), color="Red")
+    alert = world.changed(_hours(121))
+    world.sends = []
+    _sent_again(world, 122, record=record)
+    if record == "gone":
+        world.records.clear()
+    assert (await world.run(123))["sent_closed"] == 0
+    world.read(_hours(144), color="Red")
+    await world.run(145.5)
+    assert alert.status == status
+
+
+async def test_a_content_alert_whose_reads_are_gone_is_held_by_any_difference() -> None:
+    world = _world()
+    world.daily(0, 4)
+    world.read(_hours(120), color="Red")
+    alert = world.changed(_hours(121))
+    _sent_again(world, 122)
+    world.reads.clear()
+    world.daily(6, 9, color="Red")
+    assert await world.run(217) == {"sent_compared": 1, "sent_opened": 0, "sent_closed": 0}
+    world.read(_hours(240))
+    assert (await world.run(241))["sent_closed"] == 1
+    assert alert.status == "resolved"
+
+
+async def test_a_partly_taken_send_ends_no_content_alert() -> None:
+    world = _world()
+    world.daily(0, 4)
+    world.read(_hours(120), color="Red")
+    alert = world.changed(_hours(121))
+    _sent_again(world, 122, outcome="partially_accepted")
+    world.read(_hours(144))
+    assert (await world.run(145.5))["sent_closed"] == 0
+    assert alert.status == "open"
 
 
 async def test_put_away_by_the_seller_it_stays_away_until_the_next_send() -> None:

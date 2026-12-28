@@ -31,7 +31,7 @@ Amazon account, on the `scan` queue.
 
 After that transaction, `services.sent_alerts.check_account` (V2 week 2 T61) compares what the seller
 sent with the newest reads, in units of work of its own; its failure is logged and leaves the pass
-as it is.
+as it is. It also ends the content alerts from before our newest send (T66, `_unproven`).
 
 The pass never writes `agent_runs` (the scans it enqueues tag their own, feature `health_scan`).
 One transaction: a failure rolls the pass back and the retry repeats it (opens dedupe by key,
@@ -439,6 +439,27 @@ async def _type_told(
     )
 
 
+async def _unproven(
+    uow: TenantUnitOfWork,
+    open_rows: Sequence[ListingIssue],
+    last_publish: Mapping[uuid.UUID, datetime],
+) -> frozenset[uuid.UUID]:
+    """T66: the open content alerts from before our newest send, which end only when a read shows
+    what was sent (`sent_alerts`). The sends are read only when there is such a row."""
+    asked = [
+        row
+        for row in open_rows
+        if row.error_code == ErrorCode.CONTENT_DRIFT.value
+        and field_from_key(row.dedupe_key) in CONTENT_FIELDS
+        and (sent := last_publish.get(row.listing_id)) is not None
+        and row.first_seen_at <= sent
+    ]
+    if not asked:
+        return frozenset()
+    sends = await uow.submissions.sends_of([row.listing_id for row in asked])
+    return frozenset(row.id for row in asked if row.listing_id in sends)
+
+
 async def monitor_account(
     uow: TenantUnitOfWork,
     *,
@@ -605,6 +626,7 @@ async def monitor_account(
         last_publish_at=last_publish,
         restored=restored,
         type_told=type_told,
+        unproven=await _unproven(uow, open_rows, last_publish),
     )
     closed = await apply_closes(uow, closes)
     await apply_texts(uow, plan_texts(open_rows, latest_by_sku=latest))
