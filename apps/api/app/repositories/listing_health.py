@@ -460,6 +460,30 @@ class ListingSnapshotRepository(TenantScopedRepository[ListingSnapshot]):
         )
         return (await self.db.execute(stmt)).scalar_one_or_none()
 
+    async def newest_read(
+        self,
+        account_id: UUID,
+        seller_sku: str,
+        *,
+        stored_until: datetime | None = None,
+        fetched_before: datetime | None = None,
+    ) -> ListingSnapshot | None:
+        """V2 week 2 T50: the SKU's newest row stored up to `stored_until` (the DB clock) and
+        fetched before `fetched_before`. A read without any attribute says nothing of what the
+        listing holds, so it is passed over."""
+        t = ListingSnapshot
+        stmt = self._select().where(
+            t.marketplace_account_id == _uuid("account_id", account_id),
+            t.seller_sku == seller_sku,
+            t.attributes != literal({}, t.attributes.type),
+        )
+        if stored_until is not None:
+            stmt = stmt.where(t.created_at <= stored_until)
+        if fetched_before is not None:
+            stmt = stmt.where(t.fetched_at < fetched_before)
+        stmt = stmt.order_by(t.fetched_at.desc(), t.id.desc()).limit(1)
+        return (await self.db.execute(stmt)).scalar_one_or_none()
+
     async def latest_for_listing(self, listing_id: UUID) -> ListingSnapshot | None:
         """v2-3 B6: the newest snapshot of one Kuinn listing, or None."""
         found = await self.latest_for_listings([_uuid("listing_id", listing_id)])
@@ -943,13 +967,15 @@ class ListingSnapshotRepository(TenantScopedRepository[ListingSnapshot]):
         *,
         price_of: Callable[[Any], Decimal | None],
         landing_s: int,
+        until: datetime | None = None,
     ) -> dict[str, SnapshotSide]:
         """Design 5.4 drift baseline of each SKU (`pick_drift_baseline` over the SKU's rows, with
         `since` the listing's last finished own publish and `landing_s` how long a publish may
         take to show on the marketplace). One query per call: every row of the SKUs is read in
         `(created_at, id)` order (bounded by snapshot retention, and only SKUs with a drift event
         or an open drift alert are asked), each with its adopt floor: the `first_published_at`
-        of an import-rooted listing of the SKU on the account (`adopted_rows`), else NULL."""
+        of an import-rooted listing of the SKU on the account (`adopted_rows`), else NULL. With
+        `until` only the rows stored up to then: the baseline as it was at that time (T50)."""
         _uuid("account_id", account_id)
         wanted = sorted({sku for sku in since if isinstance(sku, str)})
         if not wanted:
@@ -987,6 +1013,8 @@ class ListingSnapshotRepository(TenantScopedRepository[ListingSnapshot]):
             .order_by(t.seller_sku, t.created_at, t.id)
             .with_only_columns(t.seller_sku, floors.c.floor, *self._side_columns(t))
         )
+        if until is not None:
+            stmt = stmt.where(t.created_at <= until)
         by_sku: dict[str, builtins.list[SnapshotSide]] = {}
         floor_of: dict[str, datetime] = {}
         for row in (await self.db.execute(stmt)).all():

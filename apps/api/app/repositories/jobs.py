@@ -1481,9 +1481,12 @@ class JobRunRepository(TenantScopedRepository[JobRun]):
             if any(start < at <= end for at in finished.get(lid, ()))
         }
 
-    async def last_publish_at(self, listing_ids: Sequence[uuid.UUID]) -> dict[uuid.UUID, datetime]:
+    async def last_publish_at(
+        self, listing_ids: Sequence[uuid.UUID], *, until: datetime | None = None
+    ) -> dict[uuid.UUID, datetime]:
         """The newest `finished_at` of a well-ended live-content write of each listing (the
-        monitor's drift close and same-pass skip, CODE-PLAN B1); a listing with none is absent."""
+        monitor's drift close and same-pass skip, CODE-PLAN B1), up to `until` when given (T50);
+        a listing with none is absent."""
         wanted = sorted({i for i in listing_ids if isinstance(i, uuid.UUID)})
         if not wanted:
             return {}
@@ -1498,6 +1501,8 @@ class JobRunRepository(TenantScopedRepository[JobRun]):
             .with_only_columns(JobRun.listing_id, func.max(JobRun.finished_at))
             .group_by(JobRun.listing_id)
         )
+        if until is not None:
+            stmt = stmt.where(JobRun.finished_at <= until)
         return {row[0]: row[1] for row in (await self.db.execute(stmt)).all()}
 
     async def db_now(self) -> datetime:

@@ -138,6 +138,56 @@ def snapshot_fact_counts(marketplace: Marketplace | str, names: Iterable[str]) -
     return {}
 
 
+def snapshot_compared(
+    marketplace: Marketplace | str, content: Any, attributes: Any
+) -> dict[str, Any]:
+    """V2 week 2 T50: what two stored reads are compared on, by the path the digests use; empty
+    for a marketplace with no snapshot read."""
+    if Marketplace(marketplace) is Marketplace.AMAZON:
+        from app.adapters.amazon.fields import compared_values
+
+        return compared_values(content, attributes)
+    return {}
+
+
+def snapshot_field(marketplace: Marketplace | str, path: str) -> tuple[str, str, str]:
+    """T50: `(Kuinn path, seller's word, text | list | image)` of such a path."""
+    if Marketplace(marketplace) is Marketplace.AMAZON:
+        from app.adapters.amazon.fields import field_of
+
+        return field_of(path)
+    return path, "Product detail", "text"
+
+
+def snapshot_twins(marketplace: Marketplace | str) -> Mapping[str, str]:
+    """T50: the paths that repeat a content path (Amazon: the attribute the title came from)."""
+    if Marketplace(marketplace) is Marketplace.AMAZON:
+        from app.adapters.amazon.fields import TWIN_OF
+
+        return TWIN_OF
+    return {}
+
+
+def snapshot_texts(marketplace: Marketplace | str, path: str, value: Any) -> list[str]:
+    """T50: a stored value of such a path as text, never as JSON; empty when it has none."""
+    if Marketplace(marketplace) is Marketplace.AMAZON:
+        from app.adapters.amazon.fields import texts_of
+
+        return texts_of(path, value)
+    return []
+
+
+def snapshot_fact(
+    marketplace: Marketplace | str, fact: str, attributes: Any
+) -> tuple[str, str, list[str]]:
+    """T50: `(seller's word, text | image, values)` of a fact of `snapshot_fact_counts`."""
+    if Marketplace(marketplace) is Marketplace.AMAZON:
+        from app.adapters.amazon.fields import fact_field, fact_texts
+
+        return *fact_field(fact), fact_texts(fact, attributes)
+    return "Product detail", "text", []
+
+
 def snapshot_currency(marketplace: Marketplace | str) -> str | None:
     """v2-1 T28: the currency of `snapshot_price` (Amazon India: INR); None with no price."""
     if Marketplace(marketplace) is Marketplace.AMAZON:

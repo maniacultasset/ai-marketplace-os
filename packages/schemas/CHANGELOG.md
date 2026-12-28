@@ -46,6 +46,16 @@ error code or migration. Later week 2 work adds its fields under this heading.
     has never shown, while it still works on what was sent, and while monitoring is off.
   - **FE notice.** The words are documented texts, not a closed list: read an unknown one as `not_read_since`. `answer`
     speaks of what the marketplace shows, so a listing can be `good` while its own `status` is `blocked` or `failed`.
+- What changed, in the answer of one alert (T50).
+  - **Public API.** `MonitoringAlertOut` gains `changes` and `changes_cut`, optional. Each change has `field`, `label` (the
+    field in the seller's words), `kind` (`text`, `list` or `image`), `before` and `after`. A side has `state` (`known`,
+    `none` or `not_known`), `texts`, `cut` and `read_at`. The words of `kind` and `state` are documented texts, not closed
+    lists.
+  - **Behaviour.** The values are in the answers of `GET /monitoring/alerts/{alert_id}` and of its acknowledge call. In the
+    list `changes` is always `null`, and the alert text still names no value. They are read from what Kuinn stored, as it
+    was when the alert was last raised. A read that is no longer stored gives `not_known`.
+  - **Behaviour.** A value holds at most 4,000 characters and 20 entries (`cut` marks more), an alert at most 50 changes
+    (`changes_cut` marks more).
 
 ## 3.0.0 (2026-12-27)
 

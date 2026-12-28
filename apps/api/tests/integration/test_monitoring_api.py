@@ -196,6 +196,59 @@ async def test_get_one_alert(api: httpx.AsyncClient, jobs_db: JobWorld) -> None:
     assert got.json()["error_code"] == "CONTENT_DRIFT" and got.json()["status"] == "open"
 
 
+async def test_one_alert_carries_the_values_of_its_change(
+    api: httpx.AsyncClient, jobs_db: JobWorld
+) -> None:
+    """V2 week 2 T50, on real rows: the two stored reads of the alert's own time, on read and on
+    acknowledge, never in the list and never for another brand."""
+    tenant = jobs_db.tenant("acme")
+    account = f.marketplace_account(
+        jobs_db.conn, tenant, connected_by_user_id=jobs_db.owner("acme")
+    )
+    listing = f.listing(
+        jobs_db.conn, tenant, f.product(jobs_db.conn, tenant), marketplace_account_id=account
+    )
+    reads = ((50, "Soft", True), (3, "Hard", True), (2.5, "", False), (1, "Later", True))
+    for hours, text, whole in reads:
+        at = NOW - timedelta(hours=hours)
+        held = {"product_description": [{"value": text}], "fabric_type": [{"value": "Cotton"}]}
+        f.listing_snapshot(
+            jobs_db.conn,
+            tenant,
+            account,
+            seller_sku=SKU,
+            listing_id=listing,
+            content=Jsonb({"title": "Kurta", "description": text} if whole else {}),
+            attributes=Jsonb(held if whole else {}),
+            field_digests=Jsonb({"title": H1}),
+            created_at=at,
+            fetched_at=at,
+        )
+    drift = _monitor_row(
+        jobs_db,
+        listing,
+        field_path="attributes",
+        dedupe_key=f"monitor|attributes|CONTENT_DRIFT|sku:{SKU}",
+    )
+    who = as_member(jobs_db, OWNER)
+    got = await api.get(_alert(drift), headers=who)
+    assert got.status_code == 200, got.text
+    (one,) = got.json()["changes"]
+    assert (one["field"], one["label"], one["kind"]) == (
+        "content.description",
+        "Description",
+        "text",
+    )
+    assert (one["before"]["texts"], one["after"]["texts"]) == (["Soft"], ["Hard"])
+    assert one["before"]["read_at"] and one["after"]["read_at"]
+    seen = await api.post(_ack(drift), headers=who)
+    assert seen.json()["changes"] == got.json()["changes"]
+    (listed,) = (await api.get(ALERTS, headers=who)).json()["data"]
+    assert listed["changes"] is None and "Hard" not in str(listed)
+    other = await api.get(_alert(drift), headers=as_member(jobs_db, BHARAT))
+    assert other.status_code == 404 and "Hard" not in other.text
+
+
 @pytest.mark.endpoint("monitoring_alerts_acknowledge", case="success")
 async def test_acknowledge_is_set_once_and_keeps_the_alert_open(
     api: httpx.AsyncClient, jobs_db: JobWorld
