@@ -35,7 +35,8 @@ invariant 9). No I/O.
   item is written `removed`, the listing keeps its state, and the next read is `GONE_RECHECK` after
   the first miss. The item's own `removed` and `state_changed_at` are the memory of that miss. A
   read less than `GONE_AFTER` after it is still the first look, a found one ends the wait, and the
-  first not-found one after it gets the rule above. In a family a size on sale means there is
+  first not-found one after it gets the rule above. A size not for sale at the first look and
+  missing at the second gets one more look of its own. In a family a size on sale means there is
   nothing to wait for; a size that went missing beside one waits (`processing`) from its second
   miss on, as it always did.
 - `watched(listing)` (V2 week 2, T40): the listings that were live once and are read once a day
@@ -202,6 +203,8 @@ def sync_decision(
     if status == "published" and _waits(current_state, before):
         # the rule is asked as if the miss was new: only its first answer ends in `removed`
         previous = {sku: "live" if s == "removed" else s for sku, s in previous.items()}
+        if all_missing:  # also a size that was only not for sale at the first look: it is gone now
+            previous = {**previous, **{r.seller_sku: "live" for r in sold}}
     decision = _decide(
         status=status,
         reason=reason,

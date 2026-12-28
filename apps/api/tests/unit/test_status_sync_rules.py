@@ -784,6 +784,25 @@ def test_a_missing_size_beside_one_that_is_not_sold(other: ItemRead, end: tuple[
     assert (second.listing_to, second.marketplace_state) == end
 
 
+@pytest.mark.parametrize("other", ["inactive", "rejected"])
+def test_every_size_missing_at_the_second_look_ends_removed_soon(other: str) -> None:
+    """One size missing, the other not for sale, then both missing: at most one more look for the
+    size that went missing last, never the days of counted polls."""
+    reads, previous = _family(S=None, M=None), {"S": "removed", "M": other}
+    second = _decide(reads, previous=previous, current="partially_live", missing_for={"S": LATER})
+    _held(second, current="partially_live")
+    assert (second.items["S"], second.items["M"]) == ("removed", "removed")
+    assert second.next_in == GONE_RECHECK
+    third = _decide(
+        reads,
+        previous=dict(second.items),
+        current="partially_live",
+        missing_for={"S": 2 * LATER, "M": LATER},
+    )
+    assert (third.listing_to, third.event, third.reason) == BLOCKED
+    assert third.marketplace_state == "removed"
+
+
 def test_a_size_still_worked_on_never_stops_by_one_miss() -> None:
     """A listing parked at nine polls: the counted poll would end it at once."""
     reads = [ItemRead("S", None), ItemRead("M", "processing")]
