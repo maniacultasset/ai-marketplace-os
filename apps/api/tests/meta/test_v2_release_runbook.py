@@ -680,3 +680,13 @@ def test_s6_clears_the_slots_of_the_daily_look_with_the_owners_yes(repo_root: Pa
         "OR (status = 'failed' AND status_reason IS DISTINCT FROM 'publish_partial'));"
     ) in s6
     assert "needs the owner's yes" in s6
+
+
+def test_s6_turns_off_the_price_rows_before_an_older_image(repo_root: Path) -> None:
+    """T45: an older image reads the two rows without the rules that keep them on the price."""
+    s6 = _flat(_section((repo_root / DOC).read_text(encoding="utf-8"), "S6 "))
+    step = s6.split("6. ", 1)[1]
+    for group in ("INVALID_PRICE", "MISSING_PRICE"):
+        assert f"`{group}`" in step
+    assert "`enabled: false`" in step and "errors load" in step
+    assert "needs the owner's yes" in step

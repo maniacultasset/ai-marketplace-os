@@ -15,8 +15,8 @@ First match wins:
 | `other` | everything else |
 
 A conflict with a record in Amazon's catalogue (`plan.CATALOG_RECORD_CODES`, the DUPLICATE group)
-is `other`: it is no wrong barcode. So is a row of the monitor or of the health scan: it has its
-own text, and part B decides its kinds.
+is `other`, whatever field it names: it is no wrong barcode, price or image. So is a row of the
+monitor or of the health scan: it has its own text, and part B decides its kinds.
 """
 
 from __future__ import annotations
@@ -29,6 +29,7 @@ from mkos_schemas.enums import ErrorClass
 from app.services.auto_fix.policy import fact_key
 from app.services.resolution.plan import (
     CATALOG_RECORD_CODES,
+    CATALOG_RECORD_PAIR,
     IDENTIFIER_EDIT_CODES,
     INERT_SOURCES,
     PRICE_FACTS,
@@ -63,7 +64,9 @@ def issue_kind(
     marketplace_code: str | None = None,
 ) -> str:
     """The kind of one issue (module docstring); any text in gives one of `KINDS`."""
-    if source in INERT_SOURCES or marketplace_code in CATALOG_RECORD_CODES:
+    if source in INERT_SOURCES:
+        return OTHER
+    if marketplace_code in CATALOG_RECORD_CODES or (error_code, error_class) == CATALOG_RECORD_PAIR:
         return OTHER
     if error_code == ErrorCode.IMAGE_NON_COMPLIANT.value or field_path.startswith("images"):
         return IMAGE
