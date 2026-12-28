@@ -10,8 +10,8 @@ step, and its cause in `loc`. In order:
 2. `in_review`: the marketplace still works on the last send;
 3. `not_read`: Kuinn has not read the item since;
 4. `stopped`: the newest read, or a newer answer, says that the item is gone, hidden or cannot be
-   bought. Text does not solve that. An item that is only out of stock is refused too: the person
-   looks first;
+   bought. Text does not solve that. An item that is only out of stock cannot be bought either: the
+   person looks first;
 5. `product_changed`: a detail of the product changed since any of the sends that count, so the same
    text could carry it. A brought-in listing whose fields are all text carries none.
 

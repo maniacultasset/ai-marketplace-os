@@ -271,6 +271,27 @@ async def test_a_retry_carries_the_chosen_fields_only(
         assert "purchasable_offer" not in record[sku]["attributes"] and record[sku]["images"] == []
 
 
+@pytest.mark.parametrize(("how", "message"), [("hidden", "seller account"), ("price", "product")])
+async def test_a_retry_asks_the_rules_again(
+    api: httpx.AsyncClient, pub: PubWorld, how: str, message: str
+) -> None:
+    one, found = await wrong(api, pub)
+    ids = [found[x]["difference_id"] for x in (TITLE, FABRIC)]
+    made = copy_of(one, await ask(api, one, ids))
+    await approve(api, one, made)
+    pub.fake.set_fail_fields({TITLE: RL})
+    sent = await publish(api, one)
+    await run_job(uuid.UUID(sent["job_id"]))
+    pub.fake.set_fail_fields({})
+    _stop(one, how)
+    calls = len(pub.fake.calls)
+    again = await retry(api, pub, made)
+    assert again.status_code == 409, again.text
+    out = await publish(api, one)
+    assert out["http_status"] == 409 and message in out["error"]["errors"][0]["message"], out
+    assert len(pub.fake.calls) == calls
+
+
 # ---- refused, when it is asked for ----
 
 
