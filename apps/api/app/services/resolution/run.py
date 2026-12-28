@@ -94,6 +94,8 @@ from app.repositories.uow import TenantUnitOfWork
 from app.services.adapter_input import build_adapter_listing
 from app.services.auto_fix.text import marketplace_step, staff_step
 from app.services.issues import adapter_source
+from app.services.publish import Refused, require_keywords
+from app.services.publish_rules import Mode
 from app.services.remote_preview import request_preview
 from app.services.resolution.plan import (
     APPROVE_FIX,
@@ -452,7 +454,18 @@ async def _auto_resubmit(
     if previous is None:
         return None
     _prev, owner = previous
-    mode = "retry_fields" if await _on_marketplace(uow, listing) else "publish"
+    mode: Mode = "retry_fields" if await _on_marketplace(uow, listing) else "publish"
+    try:
+        await require_keywords(uow, listing, mode)
+    except Refused as refused:
+        # as a publish a person asks for: nothing is sent, the listing stays as it is, and its
+        # next publish says what to shorten
+        log.info(
+            "resolution.resubmit_refused",
+            listing_id=str(listing.id),
+            error_code=refused.code.value,
+        )
+        return None
     key = hashlib.sha256(f"auto_resubmit:{listing.id}:{version}:{count + 1}".encode()).hexdigest()
     spec = EnqueueSpec(
         kind=JobKind.LISTING_PUBLISH,

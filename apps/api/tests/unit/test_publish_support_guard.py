@@ -27,6 +27,11 @@ from tests.unit.test_publish_service import _listing, _Nested, _pinned, _princip
 NOW = datetime(2026, 12, 14, tzinfo=UTC)
 
 
+@pytest.fixture(autouse=True)
+def _keywords_fit(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(svc, "full_keywords", AsyncMock(return_value=None))
+
+
 def test_enforcement_is_off_and_pinned_off() -> None:
     """Q9/Q10: flip this only with the owner's Live-test records for Amazon T-shirts and kurta."""
     assert ca.ENFORCE_SUPPORT_LEVEL is False
