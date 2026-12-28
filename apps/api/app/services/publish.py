@@ -19,7 +19,9 @@ the approved one → 409 INVALID_STATUS_TRANSITION; the status has no publish ev
 INVALID_STATUS_TRANSITION; the approved version pinned a template of another category than the
 listing's (a recategorise after a rejection, SI13 T8, keeps `failed` until the regenerate) → 409
 INVALID_STATUS_TRANSITION at `facts.category`, so the old version is never resent; no active
-account → 409 AUTH_EXPIRED (D6); then, unless the latest
+account → 409 AUTH_EXPIRED (D6); a unit with no MRP → 409 CRITICAL_FACT_MISSING; the keyword value
+over its byte limit, when this publish would send it (`keywords_refusal`) → 422 VALIDATION_FAILED
+with the approve's own report; then, unless the latest
 submission is a `pending` row whose job ended (resolve-then-retry, CP1 (c): the new job reads the
 marketplace before anything else), 3 submissions of the version → 409
 SUBMISSION_ATTEMPTS_EXHAUSTED, and a retry with no justification (CP9) → 409
@@ -39,8 +41,11 @@ adapter is called in the request (invariant 1: only the job publishes).
 
 `retry_fields` is the single-listing field retry (409s raised, not per item; a switched-off
 marketplace is the whole-request 501, raised inside `idempotent`, so nothing is stored): status
-`failed/publish_partial|publish_failed`, the same account, cap, resolve-then-retry and
+`failed/publish_partial|publish_failed`, the same account, keyword, cap, resolve-then-retry and
 justification checks, a non-empty retry payload, mode `retry_fields`.
+
+A refusal moves nothing: the listing keeps its status, and every status a publish starts from takes
+an edit, whose new version is approved and published as usual.
 """
 
 from __future__ import annotations
@@ -57,7 +62,7 @@ from mkos_schemas.enums import ErrorSource, JobKind, JobState, RetryClass
 from mkos_schemas.errors import ErrorItem, ErrorReport
 
 from app.core.config import get_settings
-from app.core.errors import ConflictError, DomainError, NotFoundError
+from app.core.errors import ConflictError, DomainError, InputError, NotFoundError
 from app.core.flags import (
     PAUSED_REASON,
     MarketplaceNotEnabled,
@@ -78,10 +83,14 @@ from app.services.listing_health.adopt import is_adopted
 from app.services.publish_rules import (
     Mode,
     PreviousAttempt,
+    blocks_adopted,
     choose_justification,
     mode_for,
     publish_event,
+    resends_failed_only,
 )
+from app.services.review import adopted_changed, full_keywords
+from app.services.rules_loader import RuleLoadError
 from app.workers.payloads import PublishJobPayload, dump
 
 log = get_logger(__name__)
@@ -94,6 +103,7 @@ _STATUS: Final[Mapping[ErrorCode, int]] = {
     ErrorCode.NOT_FOUND: 404,
     ErrorCode.NOT_IMPLEMENTED: 501,
     ErrorCode.INTERNAL_ERROR: 500,
+    ErrorCode.VALIDATION_FAILED: 422,
 }
 _MESSAGES: Final[Mapping[ErrorCode, str]] = {
     ErrorCode.NOT_FOUND: "listing_id not found.",
@@ -117,10 +127,16 @@ _MESSAGES: Final[Mapping[ErrorCode, str]] = {
 
 class Refused(Exception):  # noqa: N818 - a per-item answer, not a fault
     def __init__(
-        self, code: ErrorCode, *, field: str = "listing", message: str | None = None
+        self,
+        code: ErrorCode,
+        *,
+        field: str = "listing",
+        message: str | None = None,
+        report: ErrorReport | None = None,
     ) -> None:
         super().__init__(code.value)
         self.code = code
+        self.refusal = report  # a check's own report, answered as it is
         self.status = _STATUS.get(code, 409)
         # SI1 CP10: a refusal may name the field and say what is missing (the MRP check)
         self.field = field
@@ -348,6 +364,49 @@ async def _require_version_category(uow: TenantUnitOfWork, listing: Any) -> None
         )
 
 
+async def keywords_refusal(uow: TenantUnitOfWork, listing: Any, mode: Mode) -> ErrorReport | None:
+    """The approve's byte-limit refusal of the approved version (`review.full_keywords`), or None
+    when the value fits or this publish does not send it. What is sent, as the job plans it
+    (`workers.publish._plan_new`):
+
+    - a create or a full update sends the whole listing, the keyword value included;
+    - a retry that resends only the failed fields sends the keywords when one of them failed;
+    - an adopted listing sends its published -> approved text diff, so older keywords that the
+      new version did not change never refuse it."""
+    version = await uow.listing_versions.get(listing.id, listing.approved_version_id)
+    report = await full_keywords(uow, listing, version)
+    if report is None or version is None:
+        return None
+    sent = await adopted_changed(uow, listing, version)
+    prev = await uow.submissions.last_for_version(listing.id, version.id)
+    if prev is not None and resends_failed_only(
+        mode,
+        prev.operation,
+        prev.outcome,
+        partly_applied=await uow.submissions.has_outcome(
+            listing.id, version.id, ("partially_accepted",)
+        ),
+    ):
+        payload = await uow.field_results.retry_payload(listing.id, version.id)
+        failed = frozenset(path for paths in payload.values() for path in paths)
+        if failed:
+            sent = failed if sent is None else sent & failed
+    if sent is None or any(blocks_adopted(item.field, sent) for item in report.blocking):
+        return report
+    return None
+
+
+async def require_keywords(uow: TenantUnitOfWork, listing: Any, mode: Mode = "publish") -> None:
+    """`keywords_refusal`, raised. The automatic resend (`resolution.run`) asks it too."""
+    try:
+        report = await keywords_refusal(uow, listing, mode)
+    except RuleLoadError:  # a stored rule broke: this item is not sent, the others go on
+        log.error("publish.rules_unreadable", listing_id=str(listing.id))
+        raise Refused(ErrorCode.INTERNAL_ERROR) from None
+    if report is not None:
+        raise Refused(ErrorCode.VALIDATION_FAILED, report=report)
+
+
 async def plan_publish(
     uow: TenantUnitOfWork, listing: Any, *, retry_fields_only: bool = False
 ) -> Plan:
@@ -363,6 +422,7 @@ async def plan_publish(
     await _require_version_category(uow, listing)
     await _account(uow, listing)
     await _require_mrp(uow, listing)
+    await require_keywords(uow, listing)
     parent = (
         await uow.listings.latest_job_id(listing.id, JobKind.LISTING_PUBLISH)
         if event != "publish"
@@ -511,8 +571,10 @@ async def _one(
         if code is ErrorCode.INTERNAL_ERROR:
             raise
         refusal = Refused(code)
-    report = item_report(
-        refusal.code, item.listing_id, field=refusal.field, message=refusal.message
+    report = (
+        item_report(refusal.code, item.listing_id, field=refusal.field, message=refusal.message)
+        if refusal.refusal is None
+        else refusal.refusal.model_copy(update={"listing_id": item.listing_id})
     )
     return ItemOutcome(item.listing_id, refusal.status, status, error=report)
 
@@ -599,6 +661,11 @@ async def retry_fields(
     except Disabled as disabled:
         raise MarketplaceNotEnabled(disabled.marketplace) from None
     except Refused as refused:
+        if refused.refusal is not None:
+            first = refused.refusal.errors[0]
+            raise InputError(
+                refused.code, first.field, first.message, report=refused.refusal
+            ) from None
         _raise(refused.code)
     except ConflictError as exc:
         if exc.code is ErrorCode.INTERNAL_ERROR:

@@ -77,6 +77,21 @@ def choose_operation(*, previously_accepted: bool, retry_paths: Sequence[str] = 
     return "update" if previously_accepted else "create"
 
 
+def resends_failed_only(
+    mode: Mode, last_operation: str | None, last_outcome: str | None, *, partly_applied: bool
+) -> bool:
+    """Whether the next attempt of a version sends only its failed fields, when it has any
+    (invariant 10, L12033): a field retry, the attempt after a patch, and any attempt once the
+    version is partly applied (`partly_applied`: an earlier attempt was partially accepted).
+    `last_*`: the version's last attempt, None without one."""
+    return (
+        mode == "retry_fields"
+        or last_operation == "patch"
+        or partly_applied
+        or last_outcome == "partially_accepted"
+    )
+
+
 def report_retryable(report: Mapping[str, Any] | None) -> bool:
     """The stored report's own flag and every blocking item retryable (0008 `ls_guard`)."""
     if not report or report.get("retryable") is not True:
