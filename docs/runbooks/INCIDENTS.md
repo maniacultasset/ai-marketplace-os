@@ -70,14 +70,26 @@ reconnects Amazon from the dashboard (Marketplaces, Reconnect). Publishes of tha
 on the task; nothing is lost. Many accounts at once: check `AMAZON_CLIENT_SECRET` and the LWA app
 status in Seller Central before asking brands.
 
-### Publish failures (`job_dead_lettered`)
+### Failed jobs and sends (`job_dead_lettered`)
 
-1. Sentry and the logs by `job_run_id` give the cause (`error_code`).
-2. Marketplace outage or throttling: wait, then requeue. Code bug: fix, release, then requeue.
-3. `python -m app.cli jobs dead-letter list [--tenant SLUG]` and
-   `python -m app.cli jobs requeue <job_id> --staff-email E --reason R`, run as the staff CLI in a
-   one-off job of the release image (`deploy.sh` has no subcommand for them yet: the `tenant`
-   subcommand shows how its job is built).
+1. `deploy.sh prod ops failed-jobs --days 1` lists the failed jobs of every brand: time, brand,
+   kind, status, listing, error code, job id. The report is in the job log and names brands: keep it
+   private.
+2. The cause: search the logs by `job_run_id`. The job's last line has `kind`, `listing_id` and
+   `reason`. Its `request_id` finds the `marketplace.call` lines of the same job: `issue_codes`,
+   `issue_fields` and `amazon_request_id`, the number Amazon's support asks for.
+3. `deploy.sh prod ops unknown-codes` lists the marketplace codes the error map does not know. A new
+   code needs a new error map row in a release.
+4. **A failed send** (kind `listing_publish`): never requeue a send. The command always refuses it
+   (exit 4). Marketplace outage or throttling: wait. Code bug: fix and release. Then the seller
+   opens the listing and presses **Send again**. Kuinn first reads what the marketplace has, so a
+   send that did arrive is not made again. If the listing shows another step first (a field to
+   correct, an account to reconnect), the seller does that step before the new send.
+5. **Other jobs.** The seller asks again on the page for a draft, a listing scan or a photo edit,
+   and the scheduler repeats a status read: the requeue command refuses these too. For a product
+   file import or a brand document, `python -m app.cli jobs requeue <job_id> --staff-email E
+   --reason R` makes a new job. `deploy.sh` has no subcommand for it: it runs as the staff CLI in a
+   one-off job of the release image (the `tenant` subcommand shows how its job is built).
 
 ### Scan spend near its cap (`scan_budget`)
 

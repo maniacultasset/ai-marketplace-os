@@ -1858,7 +1858,7 @@
     "marketplace": "amazon",
     "match_on": "code",
     "raw_value": "4005039",
-    "version": 1,
+    "version": 2,
     "error_code": "IDENTIFIER_DUPLICATE",
     "error_class": "identifier_error",
     "retry_class": "user_action",
@@ -1867,7 +1867,7 @@
     "fix_action": null,
     "field_hint": null,
     "plain_text": "Amazon holds more than one record for this item.",
-    "seller_action": "Contact Amazon seller support with the SKU and barcode so they can merge the records.",
+    "seller_action": "Read Amazon's message, then open a case with Amazon seller support and give them the SKU so they can correct their records.",
     "policy_ref": {
       "source": "sp-api-docs",
       "doc": "https://developer-docs.amazon.com/sp-api/docs/listings-items-api-issues-troubleshooting",
@@ -2120,6 +2120,48 @@
     "field_hint": null,
     "plain_text": "Amazon had an internal error while it processed this listing.",
     "seller_action": "Kuinn does not send it again by itself: make a small change to the listing, approve it and send it. If it happens again, ask Kuinn support.",
+    "policy_ref": {
+      "source": "sp-api-docs",
+      "doc": "https://developer-docs.amazon.com/sp-api/docs/listings-items-api-issues-troubleshooting",
+      "observed": false
+    },
+    "enabled": true
+  },
+  {
+    "marketplace": "amazon",
+    "match_on": "code",
+    "raw_value": "8571",
+    "version": 1,
+    "error_code": "ACCOUNT_PERMISSION_DENIED",
+    "error_class": "account_permission",
+    "retry_class": "user_action",
+    "severity": "error",
+    "auto_fixable": false,
+    "fix_action": null,
+    "field_hint": null,
+    "plain_text": "Amazon says this account reached its weekly limit for new products.",
+    "seller_action": "Wait until Sunday, 5:30 am India time, when Amazon starts a new week. Then close the task and send the listing again.",
+    "policy_ref": {
+      "source": "sp-api-docs",
+      "doc": "https://developer-docs.amazon.com/sp-api/docs/listings-items-api-issues-troubleshooting",
+      "observed": false
+    },
+    "enabled": true
+  },
+  {
+    "marketplace": "amazon",
+    "match_on": "code",
+    "raw_value": "18299",
+    "version": 1,
+    "error_code": "ACCOUNT_PERMISSION_DENIED",
+    "error_class": "account_permission",
+    "retry_class": "user_action",
+    "severity": "error",
+    "auto_fixable": false,
+    "fix_action": null,
+    "field_hint": null,
+    "plain_text": "Amazon says your account needs approval to sell this item.",
+    "seller_action": "Ask for approval to sell this item in Seller Central. When Amazon approves it, close the task and send the listing again.",
     "policy_ref": {
       "source": "sp-api-docs",
       "doc": "https://developer-docs.amazon.com/sp-api/docs/listings-items-api-issues-troubleshooting",

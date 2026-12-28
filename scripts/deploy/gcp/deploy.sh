@@ -19,7 +19,7 @@
 #   templates   refresh | promote-definition | align | check | diff: Amazon product type definitions (DW2; the last three read only);
 #               refresh ... --via-tenant SLUG: through an allow-listed tenant's connection (ADR-0033)
 #   categories  requests [--since DAYS]: the words sellers typed for a missing category (read only)
-#   ops         v2-reads [--days N] | fix-checks [--days N] | cost-report --from DATE --to DATE: staff reports over every brand (read only)
+#   ops         v2-reads [--days N] | fix-checks [--days N] | cost-report --from DATE --to DATE | failed-jobs [--days N] | unknown-codes: staff reports over every brand (read only)
 #   amazon-check  (--slug S | --seller-id ID) --staff-email E [--ean EAN] [--asin ASIN]: the read-only
 #               Amazon connection check of one tenant (GET only, worker identity, one-off job)
 #   amazon-preview  --slug S --listing-id L --staff-email E [--precheck]: the owner's one-off Amazon
@@ -2112,12 +2112,14 @@ cmd_categories() {
   read_job "-m|app.cli|categories|requests$flags" "categories requests: the list is in the job log"
 }
 
-# `ops v2-reads | fix-checks | cost-report`: the staff CLI's read-only reports over every brand.
+# `ops v2-reads | fix-checks | cost-report | failed-jobs | unknown-codes`: the staff CLI's read-only
+# reports over every brand.
 cmd_ops() {
   local action="${REST[0]-}" flags allowed
-  local usage_line="usage: ops v2-reads [--days N] | fix-checks [--days N] | cost-report --from YYYY-MM-DD --to YYYY-MM-DD"
+  local usage_line="usage: ops v2-reads [--days N] | fix-checks [--days N] | cost-report --from YYYY-MM-DD --to YYYY-MM-DD | failed-jobs [--days N] | unknown-codes"
   case "$action" in
-    v2-reads | fix-checks) allowed=" --days " ;;
+    v2-reads | fix-checks | failed-jobs) allowed=" --days " ;;
+    unknown-codes) allowed="" ;;
     cost-report) allowed=" --from --to " ;;
     *) die "$usage_line" ;;
   esac

@@ -150,10 +150,10 @@ async def _held_by_format(uow: TenantUnitOfWork, listing: Any) -> bool:
 
 async def is_stale(uow: TenantUnitOfWork, listing: Any) -> bool:
     """Whether a check now would differ from the stored verdict of the current version: no run
-    with today's pins, other "facts changed" items, other blocking photo-check items than the
+    with today's pins, other "facts changed" or keyword byte-limit items, other blocking photo-check items than the
     open `vision_model` rows, or other blocking marketplace-check items than the open `schema`
     rows."""
-    from app.services.adapter_check import adapter_check
+    from app.services.adapter_check import adapter_check, without_repeats
     from app.services.adopted_checks import adopted_scope, adopted_view
     from app.services.generation_context import previous_listing
     from app.services.listing_validate import (
@@ -184,7 +184,9 @@ async def is_stale(uow: TenantUnitOfWork, listing: Any) -> bool:
     adapter = await adapter_check(uow, listing.id)
     if adapter is not None and scope is not None:
         adapter = adopted_view(adapter, scope)
-    return adapter is not None and await schema_changed(uow, listing, adapter)
+    return adapter is not None and await schema_changed(
+        uow, listing, without_repeats(adapter, check.report)
+    )
 
 
 async def recheck_stale(

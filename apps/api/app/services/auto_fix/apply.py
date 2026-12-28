@@ -25,6 +25,7 @@ from mkos_schemas.listing import CanonicalListing
 from app.services.auto_fix.fixers import (
     FixContext,
     FixRecord,
+    fits_sent_keywords,
     fix_keyword_duplicates,
     fix_reformat,
     fix_remap_value,
@@ -74,6 +75,8 @@ def auto_fix(listing: CanonicalListing, evaluate: Evaluate, ctx: FixContext) -> 
         routing = route(item, source=SOURCE, critical_keys=ctx.critical_keys)
         if routing.route is not Route.DETERMINISTIC or routing.fix_action is None:
             continue
+        if ctx.holds(item.field) and not fits_sent_keywords(item, ctx):
+            continue  # the seller's locked edit
         key = item_key(item)
         if key not in {item_key(e) for e in report.errors}:
             continue  # an earlier fix on the same slot already cleared it

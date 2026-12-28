@@ -157,7 +157,7 @@ from app.workers.errors import system_report
 from app.workers.policy import LEASE_GRACE_S
 from app.workers.settings import PERIODIC_QUEUE, STALLED_WORKER_S
 from app.workers.token_refresh import REFRESH_MARGIN, refresh_account
-from app.workers.wrapper import alert_dead_letter
+from app.workers.wrapper import alert_dead_letter, last_line
 
 log = get_logger(__name__)
 REAPER_ID: Final = "reaper"
@@ -225,7 +225,8 @@ async def reap_once(job_manager: Any | None = None) -> ReapResult:
                 "cancelled": result.cancelled,
             }.get(reaped.action, result.skipped)
             bucket.append(job_id)
-            log.info("job.reaped", job_run_id=str(job_id), action=reaped.action)
+            facts = {} if reaped.job is None else last_line(reaped.job)
+            log.info("job.reaped", job_run_id=str(job_id), action=reaped.action, **facts)
         if job_manager is not None:
             result.pruned_workers = list(await job_manager.prune_stalled_workers(STALLED_WORKER_S))
         await _retire_finished_entries(result)
@@ -307,7 +308,8 @@ async def _reconcile_queued(result: ReapResult, request_id: str) -> None:
                 await alert_dead_letter(tenant_id, job_id, reaped.job.kind, reaped.job.error_code)
             else:
                 result.cancelled.append(job_id)
-            log.info("job.queue_lost", job_run_id=str(job_id), action=reaped.action)
+            facts = last_line(reaped.job)
+            log.info("job.queue_lost", job_run_id=str(job_id), action=reaped.action, **facts)
 
 
 async def _promote_waiting(result: ReapResult) -> None:

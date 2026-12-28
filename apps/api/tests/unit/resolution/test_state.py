@@ -125,6 +125,22 @@ def test_cycles_used_is_bounded_by_the_model() -> None:
         )
 
 
+@pytest.mark.parametrize("ready", [{}, {"answer_ready": True}, {"fix_ready": True}])
+def test_a_version_approved_before_never_offers_approve(ready: dict[str, Any]) -> None:
+    facts = ReadFacts(status="needs_review", approved_before=True, **ready)
+    step = next_step(state_of(facts), facts)
+    assert step["kind"] == "edit_content"
+    assert "cannot be approved again" in step["text"]
+    ResolutionOut.model_validate({"state": state_of(facts), "cycles_used": 0, "next_step": step})
+
+
+def test_a_family_accepted_only_in_part_says_so() -> None:
+    facts = ReadFacts(status="failed", status_reason="publish_partial", partly_sent=True)
+    step = next_step(state_of(facts), facts)
+    assert (step["kind"], "ask Kuinn support" in step["text"]) == ("none", True)
+    ResolutionOut.model_validate({"state": state_of(facts), "cycles_used": 0, "next_step": step})
+
+
 # ---- labels ----
 
 
@@ -393,6 +409,15 @@ def test_a_blocked_listing_with_every_question_answered_asks_for_a_regenerate() 
     assert step["kind"] == "regenerate" and "Generate the listing again" in step["text"]
     still_open = replace(facts, seller_tasks=(T(),))
     assert next_step(state_of(still_open), still_open)["kind"] == "answer"
+
+
+def test_a_skipped_question_offers_no_rewrite_and_a_waiting_one_is_still_asked() -> None:
+    facts = ReadFacts(status="blocked", status_reason="human_task_open", only_skipped=True)
+    assert state_of(facts) == "needs_you"
+    step = next_step("needs_you", facts)
+    assert step["kind"] == "edit_content" and "skipped" in step["text"]
+    waiting = replace(facts, seller_tasks=(T(),))
+    assert next_step(state_of(waiting), waiting)["kind"] == "answer"
 
 
 def test_a_checked_answer_version_after_a_refusal_waits_for_approval() -> None:

@@ -210,6 +210,95 @@ async def test_amazon_call_logging(log_lines: Any) -> None:
     assert len(lines) == 1  # httpx says nothing below WARNING
 
 
+def _call_lines(capture: Any) -> list[dict[str, Any]]:
+    return [one for one in capture.lines() if one.get("message") == "marketplace.call"]
+
+
+async def test_amazon_call_line_names_the_request_every_code_and_every_field(
+    log_lines: Any,
+) -> None:
+    """N09: what Amazon's support and our staff ask for is on the line: Amazon's request number,
+    each code and each field name once. No message text, value or SKU."""
+    app = build_fake()
+    capture = log_lines()
+    issues = [
+        {"code": "8541", "message": "msg-canary", "severity": "ERROR",
+         "attributeNames": ["externally_assigned_product_identifier", "item_name"]},
+        {"code": "90220", "message": "msg-canary", "severity": "ERROR",
+         "attributeNames": ["item_name"]},
+        {"code": "90220", "message": "msg-canary", "severity": "WARNING",
+         "attributeNames": ["color"]},
+    ]  # fmt: skip
+    await _control(app, spapi_issues={"SKU-1": issues})
+    await spapi_client(app).put("SKU-1", BODY)
+    (line,) = _call_lines(capture)
+    assert line["amazon_request_id"] == app.state.fake.spapi_request_ids[-1]
+    assert line["issue_codes"] == ["8541", "90220"]
+    assert line["issue_fields"] == [
+        "externally_assigned_product_identifier",
+        "item_name",
+        "color",
+    ]
+    assert line["issue_code"] == "8541"
+    # our own request id is another thing and keeps its own name
+    assert line.get("request_id") != line["amazon_request_id"]
+    text = capture.text()
+    assert "msg-canary" not in text and "SKU-1" not in text and SELLER not in text
+
+
+async def test_amazon_call_line_has_the_request_number_of_each_try(log_lines: Any) -> None:
+    app = build_fake()
+    capture = log_lines()
+    await _control(app, spapi_429=1)
+    await spapi_client(app).put("SKU-1", BODY)
+    lines = _call_lines(capture)
+    assert [one["amazon_request_id"] for one in lines] == app.state.fake.spapi_request_ids
+    assert [one["issue_codes"] for one in lines] == [["QuotaExceeded"], []]
+
+
+@pytest.mark.parametrize("shape", ["oversize", "html"])
+async def test_amazon_call_line_keeps_the_request_number_of_an_unreadable_reply(
+    log_lines: Any, shape: str
+) -> None:
+    from app.adapters.base import MarketplaceAmbiguous
+
+    app = build_fake()
+    capture = log_lines()
+    await _control(app, spapi_body=shape)
+    with pytest.raises(MarketplaceAmbiguous):
+        await spapi_client(app).put("SKU-1", BODY)
+    (line,) = _call_lines(capture)
+    assert line["amazon_request_id"] == app.state.fake.spapi_request_ids[-1]
+
+
+async def test_amazon_call_line_takes_names_and_codes_only(log_lines: Any) -> None:
+    """A reply of another shape never breaks a sent write and puts no value on the line."""
+    canary = "Asha Rao, 12 Mill Road"
+    reply = {
+        "status": "INVALID",
+        "issues": [
+            {"code": 8541, "attributeNames": ["size", canary, {"value": canary}, 7, "KTEST-1"]},
+            {"code": canary, "attributeNames": canary},
+            {"code": {"value": canary}, "attributeNames": None},
+            {"code": None},
+            canary,
+        ],
+        "errors": [{"code": "InvalidInput", "details": canary}],
+    }
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(200, json=reply, headers={"x-amzn-RequestId": canary})
+
+    capture = log_lines()
+    client = spapi_client(build_fake(), transport=httpx.MockTransport(handler))
+    assert (await client.put("SKU-1", BODY)).json == reply
+    (line,) = _call_lines(capture)
+    assert line["issue_codes"] == ["8541", "InvalidInput"]
+    assert line["issue_fields"] == ["size"]
+    assert line["amazon_request_id"] is None
+    assert "Asha" not in capture.text() and "KTEST" not in capture.text()
+
+
 async def test_amazon_tokens_never_leak(log_lines: Any, sentry_events: Any) -> None:
     from app.adapters.base import PermissionDenied
     from app.core.config import Settings

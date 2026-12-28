@@ -77,8 +77,11 @@ Lane = Literal["auto_repair", "auto_content", "ai_field", "seller", "marketplace
 Cause = Literal["seller_fact", "ai_content", "mapping", "image", "marketplace", "unknown"]
 AUTOMATIC: Final = frozenset({"auto_repair", "auto_content", "ai_field", "retry"})
 FIXED_RESOLUTIONS: Final = frozenset({"deterministic_fix", "ai_correction"})
-# 8542 is a catalog conflict on a matched barcode, not an approval: it takes the identifier lanes
-QUALIFICATION_CODES: Final = frozenset({"99320", "5665", "5461", "8541"})
+# 8542 is a catalog conflict on a matched barcode, not an approval: it takes the identifier lanes.
+# 8541 is on none of Amazon's public pages: a person reads Amazon's own words
+QUALIFICATION_CODES: Final = frozenset({"99320", "5665", "5461"})
+# A conflict with a record in Amazon's catalogue, not a wrong barcode: Amazon's message says what
+CATALOG_RECORD_CODES: Final = frozenset({"4005011", "4005039"})
 # SI13: Amazon's codes for a SKU whose identity is locked (F:62): a SKU cannot be renamed
 LOCKED_SKU_CODES: Final = frozenset({"4005013", "101168"})
 SKU_CODES: Final = frozenset({ErrorCode.SKU_CONFLICT.value, ErrorCode.SELLER_SKU_CONFLICT.value})
@@ -269,6 +272,8 @@ def _lane(issue: IssueView, ctx: PlanContext) -> tuple[Lane, str] | None:
         if ctx.recategorizable:
             return "seller", "recategorize"
         return "staff", "recategorize_review"
+    if adapter and issue.marketplace_code in CATALOG_RECORD_CODES:
+        return "staff", "catalog_record"
     if (
         adapter
         and issue.error_code in IDENTIFIER_EDIT_CODES

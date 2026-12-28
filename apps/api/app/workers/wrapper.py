@@ -31,7 +31,9 @@ Outcomes: `Outcome` → `succeeded`/`partial`; timeout → `failed` + `JOB_TIMEO
 `failed` with its report; `RetryableJobError` → `queued` and `RetryLater(backoff)` while attempts
 are left, else `dead_letter` + `RETRY_EXHAUSTED`; a shutdown abort (`CancelledError`) → back to
 `queued` uncounted, then re-raised; anything else → `failed` + `INTERNAL_ERROR` naming only the
-exception class. Log lines carry ids and codes only, never payload or cell values.
+exception class. Log lines carry ids and codes only, never payload or cell values. A job's last
+line (`job.finished`, or the reaper's `job.reaped`/`job.queue_lost` when its worker died) also
+names its kind, its listing and the reason (`last_line`).
 
 A body crash (that last branch) is a code bug, so it is also made debuggable (V1 hardening #6):
 the exception's class and frames go to Sentry with `capture_exception` inside the job's tagged
@@ -66,6 +68,7 @@ from app.core.request_context import bind_tenant, new_request_id, request_contex
 from app.core.traceparent import parse_traceparent
 from app.core.tracer import get_tracer
 from app.db.job_context import JobHead, resolve_job
+from app.db.models.ops import JobRun
 from app.db.session import unit_of_work
 from app.repositories.jobs import Claimed, JobRunRepository
 from app.repositories.uow import repositories_on
@@ -341,6 +344,17 @@ async def alert_dead_letter(
     )
 
 
+def last_line(job: JobRun, reason: ErrorCode | None = None) -> dict[str, str | None]:
+    """What a job's last log line adds to its id and status (N09): the kind, the listing (None for
+    a job on no listing) and why it ended, as an error code (None for a success). Never the
+    report's message, which may quote a value."""
+    return {
+        "kind": job.kind,
+        "listing_id": None if job.listing_id is None else str(job.listing_id),
+        "reason": job.error_code if reason is None else reason.value,
+    }
+
+
 class _BodyTimeoutError(Exception):
     """A `TimeoutError` the body raised itself (not our deadline): an ordinary failure."""
 
@@ -357,10 +371,12 @@ async def _finish(
     zero_reservation: bool = False,
     result: dict[str, Any] | None = None,
     alert_failure: bool = False,
+    reason: ErrorCode | None = None,
 ) -> None:
     """The one terminal transaction (module docstring, steps 5-6). `result` is the failure
     path's `result_json` (SI3; read after `persist` ran, so it may add keys; an empty dict is
-    stored as NULL); an `Outcome` carries its own."""
+    stored as NULL); an `Outcome` carries its own. `reason` is for the log line only, when it
+    says more than the stored code (a dead letter's last fault)."""
     report_json: dict[str, Any] | None = None if report is None else report.model_dump(mode="json")
     tenant = head.tenant_id
 
@@ -389,7 +405,8 @@ async def _finish(
             if outcome is not None and outcome.after is not None:
                 await outcome.after(repositories_on(session, tenant))
             await run_terminal_hook(session, job, outcome)
-        log.info("job.finished", job_run_id=str(job_id), status=status, attempt=attempt)
+        facts = last_line(job, reason)
+        log.info("job.finished", job_run_id=str(job_id), status=status, attempt=attempt, **facts)
         return True
 
     # a shutdown arriving during the terminal write never leaves it half done
@@ -461,7 +478,8 @@ async def _fallback_finish(head: JobHead, job_id: UUID, attempt: int) -> None:
             if job is None:
                 return
             await run_terminal_hook(session, job, None)
-        log.info("job.finished", job_run_id=str(job_id), status="failed", attempt=attempt)
+        facts = last_line(job)
+        log.info("job.finished", job_run_id=str(job_id), status="failed", attempt=attempt, **facts)
         await _free_slot(head)
     except Exception as exc:  # recorded; the reaper recovers the running row
         log.error(
@@ -500,7 +518,7 @@ async def _retry_or_dead_letter(
         log.info("job.retry_scheduled", job_run_id=str(job_id), attempt=attempt, code=exc.code)
         raise RetryLater(delay)
     report = failure(ErrorCode.RETRY_EXHAUSTED, f"retries exhausted after {exc.code.value}")
-    await _finish(head, job_id, attempt, "dead_letter", None, report)
+    await _finish(head, job_id, attempt, "dead_letter", None, report, reason=exc.code)
 
 
 async def _release_shutdown(head: JobHead, job_id: UUID, attempt: int) -> None:

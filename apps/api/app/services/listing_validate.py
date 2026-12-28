@@ -14,7 +14,8 @@ concurrent validates with equal pins write one run):
 4. on the current version, SI4 A13's questions (`ask_after_check`), then the
    `human_task_opened` move when one opened and the status allows it;
 4a. SI9 B5: equal pins with different "facts changed, regenerate" items (a photo value was
-   rejected since the stored run) write a new run, as different pins do;
+   rejected since the stored run), or with another verdict on the keywords' byte limit, write a
+   new run, as different pins do (`same_flags`);
 4b. SI9 B4 (CP-D4): on the current version, the marketplace check runs before the equal-pins
    return (the stored definition is not a pin). Its items sync under `schema` and block as a
    Rules block does. With equal pins, a check whose blocking set equals the open `schema` error
@@ -46,7 +47,7 @@ from app.core.logging import get_logger
 from app.core.rbac import Principal
 from app.repositories.listings import UserActor
 from app.repositories.uow import TenantUnitOfWork, tenant_uow
-from app.services.adapter_check import adapter_check
+from app.services.adapter_check import adapter_check, without_repeats
 from app.services.adopted_checks import adopted_scope, adopted_summary, adopted_view, edit_move
 from app.services.generation_context import previous_listing
 from app.services.generation_result import waits_for_format
@@ -98,6 +99,8 @@ async def validate_listing(
     # the whole check decides the move (`edit_move` counts what it drops); the view is synced
     checked = await adapter_check(uow, listing.id) if current else None
     adapter = checked if checked is None or scope is None else adopted_view(checked, scope)
+    if adapter is not None:
+        adapter = without_repeats(adapter, check.report)
     pins = check.pins
     same = await uow.validation_runs.find_equal_pins(
         version.id, pins.rules_version, pins.template_id, pins.template_version, pins.facts_digest
@@ -163,12 +166,22 @@ def _flags(report: ErrorReport) -> set[tuple[str, str, str]]:
     }
 
 
+def _full_keywords(report: ErrorReport) -> set[tuple[str, str]]:
+    return {
+        (item.field, str(item.rule_id))
+        for item in report.blocking
+        if item.error_code is ErrorCode.BYTE_BUDGET_EXCEEDED
+    }
+
+
 def same_flags(run: Any, report: ErrorReport) -> bool:
-    """SI9 B5: the rejected photo values are the one Rules input that is not a pin (CP-D12), so
+    """A run stored before the byte limit read both keyword lists as the one value that is sent
+    holds "passed" under the same rules version, so its byte-limit items are compared too.
+    SI9 B5: the rejected photo values are the one Rules input that is not a pin (CP-D12), so
     equal pins hold the same verdict only while the "facts changed" items are the same; after a
     reject the run is written again (the replay rule then holds for that run)."""
     stored = ErrorReport.model_validate(run.error_report_json)
-    return _flags(stored) == _flags(report)
+    return _flags(stored) == _flags(report) and _full_keywords(stored) == _full_keywords(report)
 
 
 async def schema_changed(uow: TenantUnitOfWork, listing: Any, adapter: ErrorReport) -> bool:

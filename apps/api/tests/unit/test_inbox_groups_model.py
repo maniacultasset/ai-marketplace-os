@@ -431,7 +431,7 @@ def test_a_missing_value_question_stays_in_the_plain_group() -> None:
 def test_the_manufacturer_question_names_the_brand_setting() -> None:
     question, _reason = question_for(ErrorCode.MISSING_ATTRIBUTE, "manufacturer", "manufacturer")
     assert question == (
-        "Add the manufacturer. Set it once for the brand in Settings > Compliance, or on this "
+        "Add the manufacturer. Set it once for the brand in Settings > Legal details, or on this "
         "product."
     )
     confirm, _ = question_for(ErrorCode.FACT_NEEDS_CONFIRMATION, "manufacturer", "manufacturer")
