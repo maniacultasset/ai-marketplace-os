@@ -44,11 +44,12 @@ FKS = (
     "fk_comparables_listing_id",
     "fk_comparables_marketplace_account_id",
     "fk_comparables_job_run_id",
+    "fk_comparables_product_id",  # 0054 (`test_0054_v2_product_research.py`)
 )
-HIDDEN = ("items", "own", "query", "pricing")
+HIDDEN = ("items", "own", "query", "pricing", "own_price")
 SHOWN = (
     "id", "tenant_id", "listing_id", "marketplace_account_id", "job_run_id", "anchor_sku",
-    "anchor_asin", "cannot_measure", "partial", "fetched_at", "created_at",
+    "anchor_asin", "cannot_measure", "partial", "fetched_at", "created_at", "product_id",
 )  # fmt: skip
 FORCE = "SELECT purge_marketplace_account(%s, %s, force => true)"
 
@@ -90,8 +91,9 @@ def test_chained_on_0048_single_head() -> None:
     from app.db.migrations import alembic_config
 
     script = ScriptDirectory.from_config(alembic_config())
-    # 0052_v2_fix_not_applied sits on top, then the Week 4 0051_v2_fee_tables
-    # (`test_0052_v2_fix_not_applied.py`, `test_0051_v2_fee_tables.py`)
+    # 0052_v2_fix_not_applied sits on top, then 0051_v2_fee_tables, then 0054_v2_product_research
+    # (`test_0052_v2_fix_not_applied.py`, `test_0051_v2_fee_tables.py`,
+    # `test_0054_v2_product_research.py`)
     assert len(script.get_heads()) == 1
     assert REVISION in {r.revision for r in script.walk_revisions()}
     rev = script.get_revision(REVISION)
@@ -116,7 +118,7 @@ def test_a_second_head_is_seen(tmp_path: Path) -> None:
     cfg = Config()
     cfg.set_main_option("script_location", str(copy))
     heads = set(ScriptDirectory.from_config(cfg).get_heads())
-    # 0048 loses its child; the head (0051, on 0052, on 0050) stays
+    # 0048 loses its child; the head (0054, on 0051, on 0052, on 0050) stays
     assert heads == {ScriptDirectory.from_config(alembic_config()).get_current_head(), PREVIOUS}
 
 
@@ -147,8 +149,8 @@ def test_upgrade_downgrade_upgrade(alembic_env: MakeConfig, scratch_db: ScratchD
     command.upgrade(cfg, REVISION)
     with psycopg.connect(scratch_db.libpq, autocommit=True) as conn:
         assert _shape(conn) == after
-    # `alembic check` compares at head; 0052 and then the Week 4 0051 sit on top and the ORM
-    # mirrors all three
+    # `alembic check` compares at head; 0052, 0051 and then 0054 (which changes this table) sit on
+    # top and the ORM mirrors them all
     command.upgrade(cfg, "head")
     command.check(cfg)  # the ORM mirrors the table, its keys, its FKs and its indexes
 
@@ -213,6 +215,7 @@ def test_every_constraint_and_index_is_valid(db: Conn) -> None:
         "uq_comparables_job_run_id",
         "ix_comparables_listing",
         "ix_comparables_marketplace_account",
+        "ix_comparables_product",  # 0054
     }
     fks = db.execute(
         "SELECT conname, confdeltype, confdelsetcols::text FROM pg_constraint "
@@ -229,6 +232,7 @@ def test_every_constraint_and_index_is_valid(db: Conn) -> None:
         "fk_comparables_listing_id": ("c", None),
         "fk_comparables_marketplace_account_id": ("a", None),
         "fk_comparables_job_run_id": ("n", "{" + str(job_col) + "}"),
+        "fk_comparables_product_id": ("c", None),  # 0054
     }
 
 

@@ -188,6 +188,8 @@ def _world(db: Conn) -> tuple[UUID, UUID]:
             db, side.tenant_id, side.listing_id, side.account_id,
             job_run_id=job_run(db, side.tenant_id),
         )  # fmt: skip
+        # 0054 (V2 Week 2): a stored research of the product itself
+        f.product_comparable(db, side.tenant_id, side.product_id, side.account_id)
         # 0051 (V2 Week 4): a brand's own fee table, saved by the owner
         f.fee_table(db, side.tenant_id, side.user_id)
         party = f.party(db, side.tenant_id)

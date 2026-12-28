@@ -1,7 +1,7 @@
-"""v2-6 T18 (0047, 0050, 0051): the thin keyword-set, comparable-set and fee-table repositories,
+"""v2-6 T18 (0047, 0050, 0051, 0054): the thin keyword-set, comparable-set and fee-table repositories,
 without a database. Every read and delete names the tenant; the writes refuse another tenant's unit of work
-(and a keyword set with no version); nothing issues an UPDATE; a comparable add prunes the listing
-to the newest 10 in the same session; a fee-table save is one statement fenced on the expected
+(and a keyword set with no version); nothing issues an UPDATE; a comparable add names one owner
+(a listing or a product) and prunes it to the newest 10 in the same session; a fee-table save is one statement fenced on the expected
 version; the unit of work carries all three."""
 
 from __future__ import annotations
@@ -169,7 +169,7 @@ def test_keep_is_the_plans_ten() -> None:
     assert KEEP_COMPARABLE_SETS == 10
 
 
-@pytest.mark.parametrize("method", ["get", "latest"])
+@pytest.mark.parametrize("method", ["get", "latest", "latest_for_product"])
 async def test_every_comparable_read_names_the_tenant(method: str) -> None:
     session = _Session()
     await getattr(_comparables(session), method)(uuid4())
@@ -219,6 +219,51 @@ async def test_add_comparable_prunes_the_listing_in_the_same_session() -> None:
     assert row.listing_id in params.values() and KEEP_COMPARABLE_SETS in params.values()
 
 
+# ---- a product as the owner (0054) ----
+
+
+async def test_a_set_names_one_owner() -> None:
+    session = _Session()
+    product = uuid4()
+    row = await _comparables(session).add(_new_comparable(listing_id=None, product_id=product))
+    assert row.tenant_id == TENANT and row.product_id == product and row.listing_id is None
+    assert session.added == [row]
+    for owners in ({"listing_id": None}, {"product_id": product}):  # none, then both
+        refused = _Session()
+        with pytest.raises(ValueError, match="one owner"):
+            await _comparables(refused).add(_new_comparable(**owners))
+        assert refused.added == [] and refused.executed == []
+
+
+async def test_add_for_a_product_prunes_that_product_only() -> None:
+    session = _Session()
+    row = await _comparables(session).add(_new_comparable(listing_id=None, product_id=uuid4()))
+    (stmt,) = session.executed
+    text, params = _sql(stmt)
+    assert text.startswith("DELETE FROM comparables WHERE comparables.tenant_id = ")
+    assert text.count("comparables.product_id = ") == 2
+    assert "comparables.listing_id = " not in text
+    assert row.product_id in params.values() and KEEP_COMPARABLE_SETS in params.values()
+
+
+async def test_latest_for_a_product_is_its_newest_set() -> None:
+    session = _Session()
+    product = uuid4()
+    assert await _comparables(session).latest_for_product(product) is None
+    text, params = _sql(session.executed[-1])
+    assert "comparables.product_id = " in text and product in params.values()
+    assert "ORDER BY comparables.fetched_at DESC, comparables.id DESC" in text
+    assert "LIMIT" in text
+
+
+@pytest.mark.parametrize("keep", [0, -1, True, 1.5])
+async def test_prune_of_a_product_always_keeps_the_newest(keep: Any) -> None:
+    session = _Session()
+    with pytest.raises(ValueError, match="keep"):
+        await _comparables(session).prune_product(uuid4(), keep=keep)
+    assert session.executed == []
+
+
 async def test_add_comparable_refuses_another_tenants_unit_of_work_and_rows() -> None:
     with pytest.raises(CrossTenantQueryError):
         await _comparables(_Session(OTHER)).add(_new_comparable())
@@ -233,7 +278,9 @@ async def test_no_comparable_update_is_ever_issued() -> None:
     assert session.executed == []
 
 
-@pytest.mark.parametrize("method", ["get", "latest", "prune"])
+@pytest.mark.parametrize(
+    "method", ["get", "latest", "prune", "latest_for_product", "prune_product"]
+)
 async def test_comparable_calls_refuse_a_non_uuid(method: str) -> None:
     with pytest.raises(ValueError, match="UUID"):
         await getattr(_comparables(_Session()), method)("x")

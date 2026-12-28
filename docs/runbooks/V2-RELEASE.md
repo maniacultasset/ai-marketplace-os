@@ -72,6 +72,7 @@ first, so 0047 chains on 0049.
 | 8 | `0050_v2_competitor_snapshots` | `0048_v2_category_registry` | R-W3 |
 | 9 | `0052_v2_fix_not_applied` | `0050_v2_competitor_snapshots` | #268 (prod fix) |
 | 10 | `0051_v2_fee_tables` | `0052_v2_fix_not_applied` | R-W4 |
+| 11 | `0054_v2_product_research` | `0051_v2_fee_tables` | Week 2 research (not yet released) |
 
 - 0043 and 0044 were never claimed and never appear (`docs/canon/CANON.md`, migration ledger).
 - **0047 ships in R-W2, before any W3 migration.** `0048_v2_category_registry` has
@@ -79,6 +80,21 @@ first, so 0047 chains on 0049.
   0047 reached prod with R-W2 (#259).
 - 0048 and 0050 reached prod with R-W3 (#267, S11), and 0051 with R-W4 (#270, S12). Prod is at
   `0051_v2_fee_tables` since 21 Dec.
+- **0054 only adds or loosens, on `comparables`.** A stored research can belong to a product with no
+  listing. If the lock on `products` or `comparables` is not free within 5 s, nothing changes: rerun
+  `migrate`. 0053 is a draft on another branch and is not in this chain; the one that merges second
+  is chained on the first.
+- **Way back from 0054.** Release the image before it and leave the schema: never downgrade prod. The
+  older image reads and writes `comparables` by `listing_id` and never meets a product's row. The
+  account purge lives in the database, so its correction stays. Once the product routes (T15) are
+  live, an older worker fails the waiting job of a product, so first let these finish or cancel
+  them (0 wanted):
+
+  ```sql
+  SELECT count(*) FROM job_runs
+   WHERE entity_type = 'competitor_refresh' AND status IN ('queued', 'running')
+     AND payload_json ? 'product_id';
+  ```
 - **0051 sits on 0052.** `0052_v2_fix_not_applied` reached prod with #268 (`a2fe6a60`, 18 Dec),
   chained on 0050. 0051 was chained on 0050 too; it was re-parented onto 0052 at the merge of
   `main` (d3b49394) because 0052 shipped first. The meta test
@@ -390,6 +406,10 @@ What is not a hazard here:
   restate DB functions (`purge_tenant_order`, `purge_marketplace_account`, `audit_allowlist`). An
   older image never reads the new tables, and the functions live in the database, so they stay
   current whatever image runs. The expand-only proof (S9) covers the old code on the new schema.
+- 0054 lets `comparables.listing_id` be NULL, adds two nullable columns there and restates
+  `purge_marketplace_account`. An older image names none of them and reads by `listing_id`, so a
+  product's row never reaches it. The one thing to look at is a waiting product job (S2, "Way back
+  from 0054").
 - 0047 only adds two nullable columns to `listing_issues`, with a both-or-neither CHECK.
 - 0052 (#268, `a2fe6a60`, on prod since 18 Dec) widens three CHECKs: the event `fix_not_applied`
   on `listings.last_event` and four new moves in `listing_status_transitions`. The code reads
