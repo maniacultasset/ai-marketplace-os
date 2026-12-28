@@ -2,7 +2,7 @@
 
 A photo match is an `image_compliance` job (`entity_type='photo_match'`, entity = the image) whose
 payload says `photo_match` (`app.workers.image_jobs` dispatches). The upload checks queue it
-(`app.services.photo_match.queue_photo_match`) once a product photo passed its technical checks.
+(`app.services.photo_match.queue_photo_match`) once a product photo's technical checks ended.
 
 1. `PHOTO_MATCH_ENABLED` off: `skipped`, no reservation, no call; the stored check is marked
    `failed` with `retry` (not checked; a later upload check may queue it again).
@@ -19,7 +19,8 @@ payload says `photo_match` (`app.workers.image_jobs` dispatches). The upload che
    and stored in its own short unit first (invariant 7). An untrusted answer stores the check as
    `failed` and fails the job.
 7. In the terminal transaction (`persist`): the verdict, the two scores, the colour seen, the
-   reason, `checked_at` and (on `mismatch` or `unsure`) the seller's question are written to
+   reason, `checked_at`, the category and a hash of the title this check read (a later change
+   may make it due again) and (on `mismatch` or `unsure`) the seller's question are written to
    `metadata.photo_match`, fenced on the clean hash, the key and this job. A failed model call
    stores `failed` (not checked).
 
@@ -48,7 +49,7 @@ from app.repositories.images import ListingImageRow
 from app.repositories.uow import TenantUnitOfWork, tenant_uow
 from app.services.generation_images import load_context_images
 from app.services.image_edit_result import trust_records
-from app.services.photo_match import ASKS, question_for
+from app.services.photo_match import ASKS, question_for, title_mark, title_read
 from app.services.run_tagging import tag_records
 from app.workers.errors import JobFailed, RetryableJobError, system_report
 from app.workers.photo_match_seam import PhotoMatchAnswer, PhotoMatchRequest
@@ -205,7 +206,7 @@ async def _call(
         request_id=ctx.request_id,
         image=images[read.image.image_id],
         reference=reference,
-        title=" ".join(read.title.split())[:200] or None,
+        title=title_read(read.title) or None,
         category=read.category,
         colour=read.colour,
     )
@@ -320,6 +321,7 @@ async def run_photo_match(ctx: JobContext) -> Outcome:
                 key_: stored.get(key_)
                 for key_ in ("key", "source_hash", "colour", "job_id", "queued_at")
             }
+            | {"category": read.category, "title": title_mark(read.title)}
             | value,
             source_hash=read.source_hash,
             expect_key=key,

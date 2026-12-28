@@ -150,6 +150,46 @@ async def test_candidate_lease_reaper_requeue_keeps_tenant_lock(jobs_db: JobWorl
     assert _lock(jobs_db, row["queue_job_id"]) == f"image_candidate:{tenant}"
 
 
+async def test_a_photo_check_keeps_its_priority_on_every_defer(jobs_db: JobWorld) -> None:
+    """A generation waits for its Front photo's check: the check outranks it on `default`, when
+    it is queued and again when its lost queue entry or its expired lease is re-deferred."""
+    from app.workers.policy import PHOTO_MATCH_PRIORITY
+
+    def priority(queue_job_id: str) -> int:
+        row = jobs_db.conn.execute(
+            "SELECT priority FROM procrastinate_jobs WHERE id = %s", [int(queue_job_id)]
+        ).fetchone()
+        assert row is not None
+        return int(row[0])
+
+    async with unit_of_work(jobs_db.tenant("acme")) as session:
+        done = await JobRunRepository(session, jobs_db.tenant("acme")).enqueue(
+            EnqueueSpec(
+                kind=JobKind.IMAGE_COMPLIANCE,
+                entity_type="photo_match",
+                entity_id=uuid.uuid4(),
+                created_by=None,
+                payload={"photo_match": True},
+            )
+        )
+    job, first = done.job.id, done.job.queue_job_id
+    assert first is not None and priority(first) == PHOTO_MATCH_PRIORITY > 0
+    lost = "UPDATE procrastinate_jobs SET status = 'doing', worker_id = NULL WHERE id = %s"
+    jobs_db.conn.execute(lost, [int(first)])
+    assert (await reap_once()).redeferred == [job]
+    second = job_row(jobs_db.conn, job)["queue_job_id"]
+    assert second != first and priority(second) == PHOTO_MATCH_PRIORITY
+    jobs_db.conn.execute(
+        "UPDATE job_runs SET status = 'running', attempt = 1, max_attempts = 3, "
+        "started_at = now(), lease_expires_at = now() - interval '1 second' WHERE id = %s",
+        [job],
+    )
+    jobs_db.conn.execute(lost, [int(second)])
+    await reap_once()
+    third = job_row(jobs_db.conn, job)["queue_job_id"]
+    assert third != second and priority(third) == PHOTO_MATCH_PRIORITY
+
+
 async def test_publish_entries_outrank_status_syncs(jobs_db: JobWorld) -> None:
     """V1 hardening #8: within the shared `publish` queue a publish entry carries a higher
     procrastinate priority than a status sync, so a burst of syncs never delays it."""

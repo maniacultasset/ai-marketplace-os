@@ -101,6 +101,7 @@ _REASONS: Final[Mapping[str, str]] = {
     ErrorCode.CRITICAL_FACT_MISSING.value: "A required product fact is missing.",
     ErrorCode.REQUIRED_FIELD_MISSING.value: "A required product fact is missing.",
     ErrorCode.VALIDATION_FAILED.value: "The product's data is not valid for drafting.",
+    ErrorCode.IMAGE_NON_COMPLIANT.value: "The photo and the product's details do not match.",
 }
 _FALLBACK_REASON: Final = "Drafting failed."
 _NEXT_STEPS: Final[Mapping[str, str]] = {
@@ -112,6 +113,7 @@ _NEXT_STEPS: Final[Mapping[str, str]] = {
     ErrorCode.CRITICAL_FACT_MISSING.value: "Add the missing fact to the product, then retry it.",
     ErrorCode.REQUIRED_FIELD_MISSING.value: "Add the missing fact to the product, then retry it.",
     ErrorCode.VALIDATION_FAILED.value: "Fix the product's data, then retry it.",
+    ErrorCode.IMAGE_NON_COMPLIANT.value: "Answer the question on the photo, then retry it.",
 }
 _TRANSIENT_STEP: Final = "Retry it; the problem was temporary."
 _FALLBACK_STEP: Final = "Retry it. If it fails again, contact Kuinn support."

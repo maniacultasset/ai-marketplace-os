@@ -3,6 +3,10 @@
 The only module that imports `mkos_pipeline` (the S14b stub locally and in CI; the AI team's tagged
 drop at deploy, T104). No session is open across the pipeline call. The steps:
 
+0. The Front photo and the typed details agree (`app.workers.photo_wait`): a whole or a section
+   generation waits a little for the photo check, and an open clash ends it `IMAGE_NON_COMPLIANT`
+   with nothing reserved, called or written; the terminal hook moves the listing to
+   `failed/generation_failed`, from where it can be regenerated. A fix job never waits.
 1. `budget.reserve` (T7): the claim-time reservation against the AI credit (SI10), the tenant and
    the global caps. A refusal → `JobFailed(BUDGET_EXCEEDED)`, or the pause's credit code; the
    terminal hook moves the listing to `failed/generation_failed`.
@@ -31,9 +35,10 @@ drop at deploy, T104). No session is open across the pipeline call. The steps:
 SI3 (photo facts): the read transaction also reads the product's newest recorded photo set; after
 the vision copies load, `build_targets` decides the `photo_targets` (none when the photo set is
 unchanged, so a second marketplace or a regeneration on the same photos makes no vision call).
-A trusted result's observations are screened (`screen`) and the decision rides on the persist
-plan of both the saved and the no-version path; the untrusted, timeout and exception paths carry
-none, so they record no photo set and the next run tries again. A failed photo call never fails
+A trusted result's observations are screened (`screen`; none citing a photo the photo check says
+shows another product) and the decision rides on the persist plan of both the saved and the
+no-version path; the untrusted, timeout and exception paths carry none, so they record no photo
+set and the next run tries again. A failed photo call never fails
 generation (`runs_failed_transiently` ignores photo records). The claim-time reservation covers
 the vision call.
 
@@ -111,6 +116,7 @@ from app.services.photo_facts import (
     screen,
     with_photo_writes,
 )
+from app.services.photo_match import CLASH_MESSAGE, shows_other_product
 from app.services.pipeline_deps import SeamPortError, build_pipeline_deps
 from app.services.resolution.merge import merge_targets
 from app.services.rules_engine.text import KEYWORD_FIELDS
@@ -123,6 +129,7 @@ from app.workers import budget, creation_gate
 from app.workers.creation_gate_rewrite import Rewrite
 from app.workers.errors import JobFailed
 from app.workers.payloads import AutoFixPayload, RunReason, SectionPayload
+from app.workers.photo_wait import clash_after_wait
 from app.workers.registry import JobContext, Outcome, register
 
 log = get_logger(__name__)
@@ -314,6 +321,8 @@ async def run_listing_generate(ctx: JobContext) -> Outcome:
     fix = AutoFixPayload.model_validate(ctx.payload) if mode == "ai_field" else None
     # client feedback 14: the seller's section regenerate (the same merge, a person's request)
     section = SectionPayload.model_validate(ctx.payload) if mode == "sections" else None
+    if fix is None and await clash_after_wait(ctx):  # step 0: before anything is spent
+        raise _fail(ctx, ErrorCode.IMAGE_NON_COMPLIANT, CLASH_MESSAGE, zero_reservation=True)
     settings = get_settings()
     tenant, job_id = ctx.tenant_id, ctx.job_run_id
     try:
@@ -620,6 +629,7 @@ async def run_listing_generate(ctx: JobContext) -> Outcome:
             required=frozenset(rules.template.required_attributes if rules.template else ()),
             rejected=rejections,
             template=rules.template,
+            other_product=shows_other_product(image_rows, now=now),
         )
         log.info(
             "generation.photo_screen",

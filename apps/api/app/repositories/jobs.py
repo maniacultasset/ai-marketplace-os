@@ -668,7 +668,7 @@ class JobRunRepository(TenantScopedRepository[JobRun]):
             queue=job.queue,
             job_run_id=job.id,
             lock=lock or lock_for(job.kind, job.entity_type, self.tenant_id),
-            priority=priority_for(job.kind),
+            priority=priority_for(job.kind, job.entity_type),
         )
         values: dict[str, Any] = {"queue_job_id": queue_job_id}
         if promoted:
@@ -1274,7 +1274,7 @@ class JobRunRepository(TenantScopedRepository[JobRun]):
                 queue=done.queue,
                 job_run_id=done.id,
                 lock=lock_for(done.kind, done.entity_type, done.tenant_id),
-                priority=priority_for(done.kind),
+                priority=priority_for(done.kind, done.entity_type),
             )
             await self.db.execute(
                 self._scoped_write(
@@ -1354,7 +1354,7 @@ class JobRunRepository(TenantScopedRepository[JobRun]):
             queue=job.queue,
             job_run_id=job.id,
             lock=lock_for(job.kind, job.entity_type, job.tenant_id),
-            priority=priority_for(job.kind),
+            priority=priority_for(job.kind, job.entity_type),
         )
         await self.db.execute(
             self._scoped_write(
