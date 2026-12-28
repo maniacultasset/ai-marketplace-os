@@ -196,8 +196,10 @@ def _side_cols(
     suppressed: bool = False,
     offers: Any = (),
     asin: Any = None,
+    missing: Any = None,
 ) -> tuple[Any, ...]:
-    return (snap, at, at, b"d", digests, errors, ["BUYABLE"], suppressed, list(offers), asin)
+    end = (list(offers), asin, missing)
+    return (snap, at, at, b"d", digests, errors, ["BUYABLE"], suppressed, *end)
 
 
 async def test_changed_since_reads_every_window_row_with_its_previous_side() -> None:
@@ -220,7 +222,7 @@ async def test_changed_since_reads_every_window_row_with_its_previous_side() -> 
     assert row.previous.field_digests is None and row.previous.normalised_errors is None
     sql = _sql(session.statements[0])
     # guard-must-fail: no `changes` prefilter (a new error on another field must still count)
-    assert "changes" not in sql
+    assert "changes" not in sql.split("WHERE", 1)[1]  # it is only read (T51)
     assert "LEFT OUTER JOIN LATERAL" in sql
     assert "listing_snapshots.created_at >" in sql and "listing_snapshots.created_at <=" in sql
     # the previous-row LATERAL names the tenant too
@@ -589,3 +591,32 @@ async def test_monitor_watermarks_of_the_finished_passes() -> None:
     assert f"job_runs.tenant_id = '{TENANT}'" in sql and "job_runs.kind = 'monitor_pass'" in sql
     assert f"job_runs.entity_id = '{ACCOUNT}'" in sql and "job_runs.status = 'succeeded'" in sql
     assert "job_runs.finished_at >=" in sql and "job_runs.result_json ? 'watermark'" in sql
+
+
+# ---- V2 week 2, T51: the facts the write rule noted as gone ----
+
+
+async def test_each_side_carries_its_missing_facts() -> None:
+    note = {"fabric": {"had": 1, "since": T0.isoformat(), "confirmed": True}}
+    new = _side_cols(uuid.uuid4(), T0, missing=note)
+    old = _side_cols(uuid.uuid4(), T0 - timedelta(days=1), missing="not a map")
+    session = _Session([(ACCOUNT, "S", None, *new, *old, "status_sync")])
+    repo = _repo(ListingSnapshotRepository, session)
+    (row,) = await repo.changed_since(ACCOUNT, T0, T0, price_of=_price)
+    assert row.new.missing_facts == note
+    assert row.previous is not None and row.previous.missing_facts == {}
+    assert "listing_snapshots.changes['missing_facts']" in _sql(session.statements[0])
+
+
+async def test_missing_facts_history_of_the_asked_skus_of_one_account() -> None:
+    note = {"other_images": {"had": 3}}
+    session = _Session([("S", T0, note), ("S", T0, None)])
+    repo = _repo(ListingSnapshotRepository, session)
+    assert await repo.missing_facts_history(ACCOUNT, ["S", "S"]) == {"S": [(T0, note), (T0, {})]}
+    sql = _sql(session.statements[0])
+    assert f"listing_snapshots.tenant_id = '{TENANT}'" in sql
+    assert f"listing_snapshots.marketplace_account_id = '{ACCOUNT}'" in sql
+    assert "listing_snapshots.changes ? 'missing_facts'" in sql
+    order = "listing_snapshots.seller_sku, listing_snapshots.fetched_at, listing_snapshots.id"
+    assert f"ORDER BY {order}" in sql
+    assert await repo.missing_facts_history(ACCOUNT, []) == {} and len(session.statements) == 1

@@ -29,12 +29,13 @@ import json
 import math
 import re
 import unicodedata
-from collections.abc import Mapping, Sequence
+from collections.abc import Iterable, Mapping, Sequence
 from decimal import Decimal, InvalidOperation
 from types import MappingProxyType
 from typing import Any, Final
 
 from app.adapters.amazon import constants as c
+from app.adapters.amazon.aliases import COLOUR_ATTRIBUTES, SIZE_ATTRIBUTES
 from app.adapters.error_map import scrub
 from app.adapters.snapshots import SNAPSHOT_COLUMN_MAX_TEXT, SnapshotRead, SuppressedSignal
 
@@ -43,6 +44,7 @@ __all__ = [
     "MAX_ISSUES",
     "MAX_ISSUE_MESSAGE",
     "enforced_actions",
+    "fact_counts",
     "normalise_item",
     "offer_price",
     "offer_stock",
@@ -66,6 +68,18 @@ ENFORCED_KINDS: Final[Mapping[str, str]] = MappingProxyType(
     }
 )
 """T42: Amazon's four enforcement actions, in the words the monitoring rules know."""
+FACT_GROUPS: Final[Mapping[str, frozenset[str]]] = MappingProxyType(
+    {
+        "main_image": frozenset({c.MAIN_IMAGE}),
+        "other_images": frozenset(c.OTHER_IMAGES),
+        "barcode": frozenset({c.EXTERNAL_ID_ATTRIBUTE, c.EXEMPTION_ATTRIBUTE}),
+        "fabric": frozenset({"fabric_type", "material"}),
+        "size": SIZE_ATTRIBUTES,
+        "color": COLOUR_ATTRIBUTES,
+    }
+)
+"""V2 week 2 T51: the facts a listing must not lose, each with every attribute that can carry it."""
+COUNTED_FACTS: Final = frozenset({"other_images"})
 EXEMPTIONS: Final = frozenset({"EXEMPT", "EXEMPT_UNTIL_EXPIRY_DATE"})
 OFFER_TYPE_B2C: Final = "B2C"
 # T43: the stock is stored as one entry of `offers` (no column of its own). It is in no digest and
@@ -160,6 +174,14 @@ def enforced_actions(issues: Any) -> dict[str, str]:
             if kind is not None and not found.get(kind):
                 found[kind] = message.strip() if isinstance(message, str) else ""
     return {kind: found[kind] for kind in ENFORCED_KINDS.values() if kind in found}
+
+
+def fact_counts(names: Iterable[str]) -> dict[str, int]:
+    """T51: how much of each fact the attributes `names` carry: the number of extra photos, and 1
+    or 0 for any other fact (a size under another size attribute is still the size)."""
+    held = frozenset(names)
+    counts = {fact: len(members & held) for fact, members in FACT_GROUPS.items()}
+    return {fact: n if fact in COUNTED_FACTS else min(n, 1) for fact, n in counts.items()}
 
 
 # ---- reading ----

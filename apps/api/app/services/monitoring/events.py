@@ -15,6 +15,7 @@ before it (`SnapshotEventRow`) into ranked events through `compare_snapshots`:
 | the same, with our own publish in the window (lane D6, B4) | `content_published` | low |
 | content moved but is no drift: a NULL map beside a different `content_digest`, or only attributes came or went | `content_changed` | low |
 | the marketplace shows the SKU under another product number, both known (`asin`, T52) | `asin_changed` | high |
+| a fact (photo, barcode, fabric, size, colour) is gone and a second daily read proves it (T51) | `fact_lost` | high |
 | `price` from != to | `price_change` | low |
 | a monitor re-score dropping by `MONITOR_SCORE_DROP` or more (`score_drop`) | `score_drop` | high |
 
@@ -33,13 +34,18 @@ never a change. Kuinn sends no such number, so our own publish never explains on
 that both rows carry is no event. The stored `suppressed` column is also true when Amazon only
 stopped the buying; `hidden` tells the two apart.
 
+`fact_lost` (V2 week 2, T51) is read from the note the write rule keeps on the row
+(`services.listing_snapshots.missing_facts`): one event per fact, on the read that confirms it.
+When our own publish can explain it (`loss_window`) there is no event: the day the fact left is on
+the timeline as a content change.
+
 `publish_window(row)` is B4's own-publish window: `(previous_created_at - MONITOR_PUBLISH_GRACE_S,
 created_at]` (a PATCH can show on Amazon after the next read).
 """
 
 from __future__ import annotations
 
-from collections.abc import Iterable, Mapping, Sequence
+from collections.abc import Collection, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 from decimal import Decimal
@@ -78,7 +84,11 @@ __all__ = [
     "asin_before_raise",
     "asin_moved",
     "classify",
+    "classify_rows",
     "hidden",
+    "loss_window",
+    "own_windows",
+    "photos_before_raise",
     "publish_window",
 ]
 
@@ -125,6 +135,7 @@ class MonitorEventKind(StrEnum):
     CONTENT_PUBLISHED = "content_published"
     CONTENT_CHANGED = "content_changed"
     ASIN_CHANGED = "asin_changed"
+    FACT_LOST = "fact_lost"
     PRICE_CHANGE = "price_change"
     SCORE_DROP = "score_drop"
 
@@ -145,6 +156,7 @@ EVENT_SEVERITY: Final = MappingProxyType(
         K.MARKETPLACE_ERROR: S.HIGH,
         K.CONTENT_DRIFT: S.HIGH,
         K.ASIN_CHANGED: S.HIGH,
+        K.FACT_LOST: S.HIGH,
         K.SCORE_DROP: S.HIGH,
         K.STATUS_CHANGE: S.MEDIUM,
         K.UNSUPPRESSED: S.LOW,
@@ -159,7 +171,8 @@ SEVERITY_RANK: Final = MappingProxyType({S.CRITICAL: 0, S.HIGH: 1, S.MEDIUM: 2, 
 # marketplace errors never move (they are compliance checks C01/C02), so a rescan for them is a
 # paid model call that cannot show a drop (DOC 2.14: unchanged content makes no model call).
 # Never `content_changed` either (an attribute Amazon merged across a catalog, or a NULL-era
-# pair, would otherwise re-score every SKU it touched), nor `asin_changed`: the text is the same.
+# pair, would otherwise re-score every SKU it touched), nor `asin_changed`: the text is the same;
+# nor `fact_lost`: the alert already says what to fix, and the next scan scores it.
 RESCORE_KINDS: Final = frozenset({K.CONTENT_DRIFT, K.CONTENT_PUBLISHED})
 _KIND_ORDER: Final = {kind: i for i, kind in enumerate(MonitorEventKind)}
 
@@ -291,6 +304,15 @@ def _asin(row: SnapshotEventRow, before: SnapshotSide) -> list[MonitorEvent]:
     return [_event(row, K.ASIN_CHANGED, {"from": before.asin, "to": row.new.asin})]
 
 
+def _confirmed(row: SnapshotEventRow) -> dict[str, Mapping[str, Any]]:
+    """T51: the facts whose loss this row confirms, with their notes."""
+    return {
+        fact: note
+        for fact, note in sorted(row.new.missing_facts.items())
+        if isinstance(note, Mapping) and note.get("confirmed") is True
+    }
+
+
 def _price(row: SnapshotEventRow, pair: SnapshotCompare) -> list[MonitorEvent]:
     before, after = pair.price
     if before == after:
@@ -302,6 +324,7 @@ def classify(
     row: SnapshotEventRow,
     *,
     published_in_window: bool,
+    loss_is_ours: bool = False,
 ) -> list[MonitorEvent]:
     """The events of one row (module docstring), in `MonitorEventKind` order."""
     if row.previous is None:
@@ -315,6 +338,7 @@ def classify(
         *_errors(row, pair),
         *_content(row, pair, published_in_window=published_in_window),
         *_asin(row, row.previous),
+        *([] if loss_is_ours else [_event(row, K.FACT_LOST, {"fact": f}) for f in _confirmed(row)]),
         *_price(row, pair),
     ]
     return sorted(
@@ -324,6 +348,7 @@ def classify(
             str(e.detail.get("raw_code") or ""),
             str(e.detail.get("field_hint") or ""),
             str(e.detail.get("action") or ""),
+            str(e.detail.get("fact") or ""),
         ),
     )
 
@@ -344,11 +369,40 @@ def asin_before_raise(
     order, `passes` the watermarks of the account's passes. The raising pass read the rows after
     the pass before it: of several changes in that window the first one counts (A, B, C is back
     only at A)."""
-    changes = [
+    moves = [
         (at, old)
         for (_, old), (at, new) in pairwise(history)
-        if asin_moved(old, new) and at <= raised_at
+        if old is not None and asin_moved(old, new)
     ]
+    return _first_of_raise(moves, raised_at, passes)
+
+
+def photos_before_raise(
+    history: Sequence[tuple[datetime, Mapping[str, Any]]],
+    *,
+    fact: str,
+    raised_at: datetime,
+    passes: Iterable[datetime],
+) -> int | None:
+    """T51: the count of a counted `fact` before the loss that first raised its alert, by the same
+    rule. `history` is every `(created_at, missing_facts)` of the SKU in pair order."""
+    notes = [(at, noted.get(fact)) for at, noted in history]
+    losses = [
+        (at, note["had"])
+        for at, note in notes
+        if isinstance(note, Mapping)
+        and note.get("confirmed") is True
+        and isinstance(note.get("had"), int)
+    ]
+    return _first_of_raise(losses, raised_at, passes)
+
+
+def _first_of_raise[T](
+    changes: Iterable[tuple[datetime, T]], raised_at: datetime, passes: Iterable[datetime]
+) -> T | None:
+    """The value before the first change of the window whose pass raised an alert at `raised_at`
+    (else before the newest change until then); None for no change."""
+    changes = [(at, old) for at, old in changes if at <= raised_at]
     if not changes:
         return None
     first_window = raised_at - timedelta(seconds=MONITOR_FIRST_WINDOW_S)
@@ -363,3 +417,55 @@ def publish_window(row: SnapshotEventRow) -> tuple[datetime, datetime] | None:
         return None
     grace = timedelta(seconds=MONITOR_PUBLISH_GRACE_S)
     return row.previous.created_at - grace, row.created_at
+
+
+Window = tuple[UUID, datetime, datetime]
+"""`(listing, start, end)` as `JobRunRepository.publishes_between` asks it."""
+
+
+def loss_window(row: SnapshotEventRow) -> tuple[datetime, datetime] | None:
+    """T51: the window in which our own publish explains a loss this row confirms: from B4's grace
+    before the last read that had the fact (at most a daily read before the first without it)."""
+    starts: list[datetime] = []
+    for note in _confirmed(row).values():
+        try:
+            at = datetime.fromisoformat(str(note.get("since")))
+        except ValueError:
+            continue
+        if at.tzinfo is not None:
+            starts.append(at)
+    if not starts:
+        return publish_window(row) if _confirmed(row) else None
+    grace = timedelta(seconds=MONITOR_PUBLISH_GRACE_S + MONITOR_FRESH_S)
+    return min(starts) - grace, row.created_at
+
+
+def own_windows(rows: Iterable[SnapshotEventRow]) -> list[Window]:
+    """Every window `classify_rows` needs an answer for (rows of a Kuinn listing only)."""
+    return [
+        (row.listing_id, *window)
+        for row in rows
+        if row.listing_id is not None
+        for window in (publish_window(row), loss_window(row))
+        if window is not None
+    ]
+
+
+def classify_rows(rows: Iterable[SnapshotEventRow], own: Collection[Window]) -> list[MonitorEvent]:
+    """The events of `rows`; `own` holds the `own_windows` in which we published. The pass and the
+    timeline both read their rows through here, so they never tell a row differently."""
+
+    def ours(row: SnapshotEventRow, window: tuple[datetime, datetime] | None) -> bool:
+        return (
+            row.listing_id is not None and window is not None and (row.listing_id, *window) in own
+        )
+
+    return [
+        event
+        for row in rows
+        for event in classify(
+            row,
+            published_in_window=ours(row, publish_window(row)),
+            loss_is_ours=ours(row, loss_window(row)),
+        )
+    ]

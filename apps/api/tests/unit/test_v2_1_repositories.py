@@ -114,6 +114,7 @@ class _Stored:
         self.id = UUID(int=1)
         self.seller_sku = sku
         self.asin = "B0AAAAAAAA"
+        self.changes: Any = {"missing_facts": {"size": {"had": 1}}}
         self.content_digest = memoryview(b"\x02" * 32)
         self.statuses = ["BUYABLE", "DISCOVERABLE"]
         self.suppressed = False
@@ -146,6 +147,7 @@ async def test_latest_for_skus_is_one_scoped_distinct_on_query() -> None:
     assert latest.statuses == ("BUYABLE", "DISCOVERABLE")
     assert latest.issue_codes == frozenset({"100"})
     assert latest.asin == "B0AAAAAAAA"  # V2 week 2 T52: the write rule compares it
+    assert latest.missing_facts == {"size": {"had": 1}}  # T51: and goes on from its note
     assert latest.price == Decimal("9") and seen == [[{"amount": "9"}]]
 
 

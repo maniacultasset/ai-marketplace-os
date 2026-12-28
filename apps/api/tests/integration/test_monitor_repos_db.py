@@ -755,3 +755,25 @@ async def test_asin_history_and_watermarks_of_one_account(jobs_db: JobWorld) -> 
         assert await jobs.monitor_watermarks(account, since=since) == [first]
         assert await jobs.monitor_watermarks(account, since=second) == []
         assert await jobs.monitor_watermarks(b_account, since=since) == []
+
+
+async def test_missing_facts_of_one_account(jobs_db: JobWorld) -> None:
+    """V2 week 2 T51: only the rows that carry a note, and never another brand's."""
+    tenant, account = _account(jobs_db)
+    b_tenant, b_account = _account(jobs_db, "bharat")
+    first, second = NOW - timedelta(days=2), NOW - timedelta(days=1)
+    note = {"other_images": {"had": 3, "since": first.isoformat(), "confirmed": False}}
+    _snap(jobs_db, tenant, account, "S", NOW - timedelta(days=3))
+    _snap(jobs_db, tenant, account, "S", first, changes=Jsonb({"missing_facts": note}))
+    _snap(jobs_db, tenant, account, "S", second, changes=Jsonb({"content_paths": ["title"]}))
+    _snap(jobs_db, b_tenant, b_account, "S", NOW, changes=Jsonb({"missing_facts": {"size": {}}}))
+    async with tenant_uow(tenant) as uow:
+        snaps = uow.listing_snapshots
+        assert await snaps.missing_facts_history(account, ["S"]) == {"S": [(first, note)]}
+        assert await snaps.missing_facts_history(b_account, ["S"]) == {}
+        since = NOW - timedelta(days=5)
+        rows = await snaps.changed_since(account, since, NOW, price_of=_price)
+        assert [r.new.missing_facts for r in rows] == [{}, note, {}]
+        assert rows[2].previous is not None and rows[2].previous.missing_facts == note
+        latest = await snaps.latest_for_skus(account, ["S"], price_of=_price)
+        assert latest["S"].missing_facts == {}

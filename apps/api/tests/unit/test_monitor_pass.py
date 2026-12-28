@@ -20,8 +20,15 @@ from types import SimpleNamespace
 from typing import Any
 
 import pytest
+from app.adapters.snapshots import SnapshotRead
 from app.core.config import Settings
-from app.repositories.listing_health import MonitoredSku, SnapshotEventRow, SnapshotSide
+from app.repositories.listing_health import (
+    LatestSnapshot,
+    MonitoredSku,
+    SnapshotEventRow,
+    SnapshotSide,
+)
+from app.services import listing_snapshots
 from app.workers import monitor_jobs
 from app.workers.registry import JobContext
 from mkos_schemas.enums import JobKind
@@ -97,6 +104,9 @@ class _World:
             "scanned_snapshot_ids": set(),
             "health_scan_spend": Decimal("0"),
             "count_live": 0,
+            "missing_facts_history": {
+                SKU: [(s.created_at, s.missing_facts) for s in self.history if s.missing_facts]
+            },
             "asin_history": {SKU: [(s.created_at, s.asin) for s in self.history]},
             "monitor_watermarks": self.passes,
             "scan_cap": Decimal("1.00"),
@@ -630,3 +640,286 @@ async def test_a_title_alert_and_an_asin_alert_close_on_their_own(
     # the baseline of the content is asked for the title alone
     world, _ = await _asin_pass(monkeypatch, (49, A1), (25, B1), (1, B1), alerts=(asin,))
     assert world.closed == []
+
+
+# ---- V2 week 2, T51: a fact of the listing is no longer on Amazon ----
+
+MAIN = "main_product_image_locator"
+PHOTOS = [f"other_product_image_locator_{i}" for i in range(1, 9)]
+BARCODE, EXEMPT = (
+    "externally_assigned_product_identifier",
+    "supplier_declared_has_product_identifier_exemption",
+)
+FULL = frozenset({"item_name", MAIN, *PHOTOS[:3], BARCODE, "fabric_type", "size", "color"})
+
+
+def _stored(
+    reads: list[tuple[float, frozenset[str]]], *, old: int, cut: tuple[int, ...]
+) -> list[SnapshotSide]:
+    """The rows the write rule stores for `reads` (hours before NOW, the attributes read); the
+    first `old` rows are of an image without T51."""
+    sides: list[SnapshotSide] = []
+    latest: LatestSnapshot | None = None
+    for i, (hours, names) in enumerate(reads):
+        at = NOW - timedelta(hours=hours)
+        attributes = {name: [{"value": name}] for name in sorted(names)}
+        content = {"title": "Kurta"}
+        read = SnapshotRead(
+            seller_sku=SKU,
+            asin=None,
+            product_type=None,
+            statuses=("BUYABLE",),
+            suppressed=False,
+            suppressed_signal=None,
+            attributes=attributes,
+            issues=[],
+            offers=[],
+            price=None,
+            content=content,
+            digest_basis={"content": content, "attributes": attributes},
+            truncated=("attributes",) if i in cut else (),
+        )
+        row = listing_snapshots._row(
+            read, LISTING, latest, account_id=ACCOUNT, marketplace="amazon", origin="x", now=at
+        )
+        noted = {} if i < old else (row["changes"] or {}).get("missing_facts", {})
+        sides.append(
+            _side(
+                at,
+                content_digest=row["content_digest"],
+                field_digests=row["field_digests"],
+                missing_facts=noted,
+            )
+        )
+        latest = LatestSnapshot(
+            id=uuid.uuid4(),
+            seller_sku=SKU,
+            content_digest=row["content_digest"],
+            statuses=("BUYABLE",),
+            suppressed=False,
+            issue_codes=frozenset(),
+            price=None,
+            fetched_at=at,
+            content=content,
+            attributes=attributes,
+            listing_id=LISTING,
+            missing_facts=noted,
+        )
+    return sides
+
+
+async def _facts_pass(
+    monkeypatch: pytest.MonkeyPatch,
+    *reads: tuple[float, frozenset[str]],
+    window: int = 1,
+    alerts: tuple[Any, ...] = (),
+    passes: tuple[float, ...] = (24, 48, 72, 96),
+    old: int = 0,
+    cut: tuple[int, ...] = (),
+    published: float | None = None,
+    baseline: int = 0,
+) -> tuple[_World, dict[str, Any]]:
+    """One pass over the rows of `reads`, the last `window` of them new. The drift baseline is
+    row `baseline`, always set, as on the live server."""
+    sides = _stored(list(reads), old=old, cut=cut)
+    first = len(sides) - window
+    rows = [_row(sides[i - 1] if i else None, sides[i]) for i in range(first, len(sides))]
+    world = _World(rows, sides[-1])
+    world.history = sides
+    world.passes = [NOW - timedelta(hours=h) for h in passes]
+    world.open_rows = list(alerts)
+    world.baselines = {SKU: sides[baseline]}
+    answer = world.answer
+
+    def answers(name: str, *args: Any, **kw: Any) -> Any:
+        if published is not None:
+            at = NOW - timedelta(hours=published)
+            if name == "last_publish_at":
+                return {LISTING: at}
+            if name == "publishes_between":
+                return {pair for pair in args[0] if pair[1] < at <= pair[2]}
+        return answer(name, *args, **kw)
+
+    monkeypatch.setattr(world, "answer", answers)
+    _install(monkeypatch, world)
+    outcome = await monitor_jobs.run_monitor_pass(_ctx())
+    assert outcome.result is not None
+    assert world.scans == [] and outcome.result["rescans_enqueued"] == 0
+    assert outcome.result["pending_rescans"] == []
+    return world, outcome.result
+
+
+LOSSES = [
+    ({MAIN}, "images[0]", "main photo"),
+    ({PHOTOS[1]}, "images", "fewer extra photos"),
+    ({BARCODE}, "facts.identifier", "barcode"),
+    ({"fabric_type"}, "attributes.fabric_type", "fabric"),
+    ({"size"}, "attributes.size", "size"),
+    ({"color"}, "attributes.color", "colour"),
+]
+
+
+@pytest.mark.parametrize(("lost", "field", "words"), LOSSES)
+async def test_a_lost_fact_opens_one_alert_and_keeps_it(
+    monkeypatch: pytest.MonkeyPatch, lost: set[str], field: str, words: str
+) -> None:
+    gone = FULL - lost
+    # the first read without it: one odd read may be Amazon's own, so nothing is said yet
+    world, result = await _facts_pass(monkeypatch, (49, FULL), (1, gone))
+    assert result["events"] == {"content_changed": 1} and world.upserts == []
+    # the second one, a day later
+    world, result = await _facts_pass(monkeypatch, (49, FULL), (25, gone), (1, gone))
+    assert result["events"] == {"fact_lost": 1}
+    (row,) = world.upserts
+    assert (row.error_code, row.field_path, row.severity) == ("CONTENT_DRIFT", field, "warning")
+    assert row.dedupe_key == f"monitor|{field}|CONTENT_DRIFT|sku:{SKU}"
+    assert words in row.message and "Check it in your Amazon seller account." in row.message
+    assert row.auto_fixable is False and world.closed == []
+    # the content baseline ignores an attribute that left, and our own send proves nothing
+    alert = _alert(field, NOW - timedelta(hours=24))
+    reads = ((73, FULL), (49, gone), (25, gone))
+    for more in ({}, {"published": 2.0, "baseline": 3}):
+        world, result = await _facts_pass(
+            monkeypatch, *reads, (1, gone), alerts=(alert,), **more  # type: ignore[arg-type]
+        )
+        assert result["events"] == {} and world.upserts == [] and world.closed == []
+    # back on a fresh read
+    world, _ = await _facts_pass(monkeypatch, *reads, (1, FULL), alerts=(alert,))
+    assert world.closed == [(alert.id, "revalidated_clean")] and world.upserts == []
+
+
+@pytest.mark.parametrize(
+    ("before", "after"),
+    [
+        (FULL, FULL | {"material"}),
+        (FULL, (FULL - {"fabric_type"}) | {"material"}),
+        (FULL, (FULL - {"size"}) | {"apparel_size"}),
+        (FULL, (FULL - {"color"}) | {"color_name"}),
+        (FULL, (FULL - {BARCODE}) | {EXEMPT}),
+        (FULL, (FULL - {PHOTOS[1]}) | {PHOTOS[5]}),
+        (FULL, frozenset()),  # a read with no attributes at all is unknown
+        (FULL - {MAIN}, FULL - {MAIN}),
+    ],
+)
+async def test_a_fact_that_is_still_there_in_another_form_is_not_lost(
+    monkeypatch: pytest.MonkeyPatch, before: frozenset[str], after: frozenset[str]
+) -> None:
+    world, result = await _facts_pass(monkeypatch, (49, before), (25, after), (1, after), window=2)
+    assert "fact_lost" not in result["events"] and world.upserts == []
+
+
+async def test_a_fact_missing_before_the_release_raises_nothing(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Release and rollback guard: lost long ago, or one read before the release; rows of an older
+    image carry no note. An open title alert still closes as today."""
+    bare = FULL - {"fabric_type", MAIN}
+    title = _alert("content.title", NOW - timedelta(hours=24))
+    for reads, old in (
+        (((73, FULL), (49, bare), (25, bare), (1, bare)), 3),
+        (((49, FULL), (25, bare), (1, bare)), 2),
+        (((49, FULL), (25, bare), (1, bare)), 3),
+    ):
+        world, result = await _facts_pass(monkeypatch, *reads, old=old, alerts=(title,))
+        assert result["events"] == {} and world.upserts == []
+        assert world.closed == [(title.id, "revalidated_clean")]
+
+
+async def test_our_own_send_that_leaves_a_fact_out_stays_on_the_timeline(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    gone = FULL - {"fabric_type"}
+    # sent just before the first read without it, and long before it (Amazon shows a send late)
+    for published in (26.0, 90.0):
+        world, result = await _facts_pass(
+            monkeypatch, (49, FULL), (25, gone), (1, gone), window=2, published=published
+        )
+        assert "fact_lost" not in result["events"] and world.upserts == []
+        assert sum(result["events"].values()) == 1  # the day it left is on the timeline
+    # an older send does not explain it
+    world, _ = await _facts_pass(
+        monkeypatch, (49, FULL), (25, gone), (1, gone), window=2, published=200.0
+    )
+    assert len(world.upserts) == 1
+
+
+async def test_a_cut_or_empty_read_neither_starts_nor_ends_a_loss(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    gone = FULL - {"fabric_type"}
+    # a read too large to store whole drops its largest attributes, every day again
+    world, _ = await _facts_pass(
+        monkeypatch, (73, FULL), (49, gone), (25, gone), (1, gone), window=3, cut=(1, 2, 3)
+    )
+    assert world.upserts == []
+    # an unknown read between two known ones: the loss waits, it is not forgotten
+    world, _ = await _facts_pass(
+        monkeypatch, (73, FULL), (49, gone), (25, frozenset()), (1, gone), window=2
+    )
+    assert [r.field_path for r in world.upserts] == ["attributes.fabric_type"]
+    alert = _alert("attributes.fabric_type", NOW - timedelta(hours=24))
+    world, _ = await _facts_pass(
+        monkeypatch, (73, FULL), (49, gone), (25, gone), (1, frozenset()), alerts=(alert,)
+    )
+    assert world.closed == []
+
+
+async def test_two_reads_within_a_day_are_not_two_days(monkeypatch: pytest.MonkeyPatch) -> None:
+    gone = FULL - {"color"}
+    world, _ = await _facts_pass(monkeypatch, (30, FULL), (6, gone), (5, gone), window=2)
+    assert world.upserts == []
+    world, _ = await _facts_pass(monkeypatch, (54, FULL), (26, gone), (25, gone), (1, gone))
+    assert [r.field_path for r in world.upserts] == ["attributes.color"]
+    # back before the second day: nothing was said and nothing is said
+    world, _ = await _facts_pass(
+        monkeypatch, (73, FULL), (49, gone), (25, FULL), (1, gone), window=3
+    )
+    assert world.upserts == []
+    # lost and back within one window
+    world, _ = await _facts_pass(
+        monkeypatch, (73, FULL), (49, gone), (25, gone), (1, FULL), window=3
+    )
+    assert world.upserts == []
+
+
+async def test_the_extra_photos_are_back_at_the_count_from_before_the_alert(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Three became two (the alert), then one: two is no way back, three is, on any slot. A newer
+    content baseline with fewer photos is no way back either."""
+    two, one = FULL - {PHOTOS[0]}, FULL - {PHOTOS[0], PHOTOS[1]}
+    alert = _alert("images", NOW - timedelta(hours=72), NOW - timedelta(hours=24))
+    reads = ((121, FULL), (97, two), (73, two), (49, one), (25, one))
+    moved = (FULL - {PHOTOS[0]}) | {PHOTOS[7]}
+    for names, closes in ((one, 0), (two, 0), (moved, 1), (FULL, 1)):
+        world, _ = await _facts_pass(
+            monkeypatch, *reads, (1, names), alerts=(alert,), baseline=3, published=60.0
+        )
+        assert len(world.closed) == closes, names
+    # the second loss repeats the same alert
+    alert = _alert("images", NOW - timedelta(hours=48))
+    world, _ = await _facts_pass(
+        monkeypatch, (97, FULL), (73, two), (49, two), (25, one), (1, one), alerts=(alert,)
+    )
+    assert [r.field_path for r in world.upserts] == ["images"] and world.closed == []
+
+
+async def test_two_lost_facts_are_two_alerts_that_close_on_their_own(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    gone = FULL - {MAIN, "size"}
+    world, _ = await _facts_pass(monkeypatch, (49, FULL), (25, gone), (1, gone))
+    assert [r.field_path for r in world.upserts] == ["attributes.size", "images[0]"]
+    main, size, details = (
+        _alert(field, NOW - timedelta(hours=24))
+        for field in ("images[0]", "attributes.size", "attributes")
+    )
+    world, _ = await _facts_pass(
+        monkeypatch,
+        (73, FULL),
+        (49, gone),
+        (25, gone),
+        (1, gone | {"size"}),
+        alerts=(main, size, details),
+    )
+    assert {i for i, _ in world.closed} == {size.id, details.id}

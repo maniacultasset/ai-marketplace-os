@@ -37,8 +37,8 @@ from app.services.monitoring.events import (
     MONITOR_PUBLISH_GRACE_S,
     MONITOR_SCORE_DROP,
     MonitorEvent,
-    classify,
-    publish_window,
+    classify_rows,
+    own_windows,
 )
 from app.services.monitoring.inbox import settle_drift, sku_from_key
 from app.services.monitoring.lifecycle import lifecycle, reraised
@@ -169,10 +169,7 @@ async def timeline(
             price_of=price_of,
             enforced_of=partial(snapshot_enforced, marketplace),
         )
-        windows = {
-            r.snapshot_id: (listing_id, *w) for r in rows if (w := publish_window(r)) is not None
-        }
-        own = await uow.job_runs.publishes_between(list(windows.values()))
+        own = await uow.job_runs.publishes_between(own_windows(rows))
         scans = await uow.health_scans.monitor_scans_since(None, listing_id=listing_id)
         published = (await uow.job_runs.last_publish_at([listing_id])).get(listing_id)
         baselines: dict[str, Any] = {}
@@ -183,10 +180,7 @@ async def timeline(
                     account_id, skus, price_of=price_of, landing_s=MONITOR_PUBLISH_GRACE_S
                 )
             )
-    events: list[MonitorEvent] = []
-    for row in rows:
-        mine = windows.get(row.snapshot_id)
-        events.extend(classify(row, published_in_window=mine is not None and mine in own))
+    events = classify_rows(rows, own)
     # the pass's rule: a drift back at the baseline is our own content returning
     events = settle_drift(events, {r.snapshot_id: r.new for r in rows}, baselines)
     newest = before[0] if before is not None else None

@@ -2442,7 +2442,8 @@ listing clears only it, `SET NULL (listing_id)`), `origin` (`status_sync|catalog
 fix_verify|scan_refresh`; `scan_refresh` from 0049: a scan of a published listing read it fresh), `product_type?`, `statuses text[]`, `suppressed` with `suppressed_signal?`
 (`search_suppressed|listing_suppressed|buyable_not_discoverable`, set exactly when suppressed),
 `attributes`, `issues`, `offers`, `content` (each jsonb ≤ 1 MiB), `content_digest bytea(32)`,
-`changes jsonb?` (the diff against the SKU's previous row). Indexes: `(tenant_id,
+`changes jsonb?` (the diff against the SKU's previous row; `missing_facts` in it notes a photo,
+barcode, fabric, size or colour that is gone, until a second daily read confirms it). Indexes: `(tenant_id,
 marketplace_account_id, seller_sku, fetched_at DESC)`, `(tenant_id, listing_id, fetched_at DESC)`,
 `(tenant_id, content_digest)`. `app_rw`: SELECT, INSERT only. The read roles see every column but
 the five jsonb ones (seller and marketplace text).

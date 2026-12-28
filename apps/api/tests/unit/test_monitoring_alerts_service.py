@@ -173,3 +173,71 @@ async def test_the_timeline_tells_an_asin_change_as_the_pass_does(
     assert (event.kind, event.severity) == ("asin_changed", "high")
     assert event.occurred_at == sides[3].created_at
     assert event.detail == {"from": "B0A", "to": "B0B"}
+
+
+async def test_the_timeline_tells_a_lost_fact_as_the_pass_does(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """V2 week 2 T51: on the read that proves it, and not when our own send explains it."""
+    account, day = uuid.uuid4(), timedelta(days=1)
+    first = T + day
+    note = {"had": 1, "since": first.isoformat()}
+    whole = {"title": "1", "attributes.size": "1"}
+    sides = [
+        SnapshotSide(
+            uuid.uuid4(),
+            T + i * day,
+            T + i * day,
+            b"c%d" % min(i, 1),
+            whole if i == 0 else {"title": "1"},
+            (),
+            ("BUYABLE",),
+            False,
+            None,
+            missing_facts={} if i == 0 else {"size": {**note, "confirmed": i == 2}},
+        )
+        for i in range(3)
+    ]
+    sent: list[datetime] = []
+
+    class _Repo:
+        async def get(self, listing_id: uuid.UUID) -> Any:
+            return SimpleNamespace(marketplace="amazon")
+
+        async def pairs_for_listing(self, listing_id: uuid.UUID, **kw: Any) -> Any:
+            rows = [
+                SnapshotEventRow(account, "S", listing_id, new, old) for old, new in pairwise(sides)
+            ]
+            return rows[::-1], False
+
+        async def drift_baselines(self, *args: Any, **kw: Any) -> Any:
+            return {"S": sides[0]}
+
+        async def publishes_between(self, pairs: Any) -> Any:
+            return {p for p in pairs if any(p[1] < at <= p[2] for at in sent)}
+
+        def __getattr__(self, name: str) -> Any:
+            async def nothing(*args: Any, **kw: Any) -> Any:
+                return {} if name == "last_publish_at" else []
+
+            return nothing
+
+    repo = _Repo()
+
+    @asynccontextmanager
+    async def uow(*args: Any, **kw: Any) -> Any:
+        yield SimpleNamespace(
+            listings=repo, listing_snapshots=repo, job_runs=repo, health_scans=repo
+        )
+
+    monkeypatch.setattr(monitoring_alerts, "tenant_uow", uow)
+    principal: Any = SimpleNamespace(tenant_id=uuid.uuid4(), user_id=uuid.uuid4())
+    listing = uuid.uuid4()
+    events, _next = await monitoring_alerts.timeline(principal, listing, before=None, limit=9)
+    lost, left = [MonitoringEventOut.model_validate(e) for e in events]
+    assert (lost.kind, lost.severity, lost.detail) == ("fact_lost", "high", {"fact": "size"})
+    assert lost.occurred_at == sides[2].created_at
+    assert (left.kind, left.occurred_at) == ("content_changed", first)
+    sent.append(first - timedelta(hours=60))
+    events, _next = await monitoring_alerts.timeline(principal, listing, before=None, limit=9)
+    assert [e["kind"] for e in events] == ["content_changed"]

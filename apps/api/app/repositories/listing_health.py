@@ -44,7 +44,7 @@ from __future__ import annotations
 
 import builtins
 from collections.abc import Callable, Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 from decimal import Decimal
 from typing import Any, Final, NoReturn
@@ -184,6 +184,8 @@ class LatestSnapshot:
     listing_id: UUID | None = None
     # V2 week 2 (T52): None is unknown, never a change
     asin: str | None = None
+    # T51: the row's `changes.missing_facts` (`services.listing_snapshots.missing_facts`)
+    missing_facts: dict[str, Any] = field(default_factory=dict)
 
 
 @dataclass(frozen=True, slots=True)
@@ -208,6 +210,8 @@ class SnapshotListRow:
     fetched_at: datetime
 
 
+MISSING_FACTS: Final = "missing_facts"
+"""T51: the key of `listing_snapshots.changes` with the facts gone from the listing."""
 EnforcedOf = Callable[[Any], dict[str, str]]
 """Reads a stored `issues` value (the caller passes `registry.snapshot_enforced`)."""
 
@@ -221,7 +225,8 @@ class SnapshotSide:
     `price` is the row's B2C price as text, read by the caller's `price_of`; `stock` the units it
     recorded, only when the caller passes `stock_of` (None: not known); `enforced` what the
     marketplace does to the listing (`{kind: reason}`, T42), only when it passes `enforced_of`;
-    `asin` the marketplace's own product number as read (T52; None: not known)."""
+    `asin` the marketplace's own product number as read (T52; None: not known); `missing_facts`
+    what the write rule noted as gone from the listing (T51; empty on every older row)."""
 
     snapshot_id: UUID
     created_at: datetime
@@ -235,6 +240,7 @@ class SnapshotSide:
     stock: int | None = None
     enforced: dict[str, str] | None = None
     asin: str | None = None
+    missing_facts: dict[str, Any] = field(default_factory=dict)
 
 
 @dataclass(frozen=True, slots=True)
@@ -272,6 +278,11 @@ def _digests(value: object) -> dict[str, str] | None:
     if not all(isinstance(k, str) and isinstance(v, str) for k, v in value.items()):
         return None
     return dict(value)
+
+
+def _facts(value: object) -> dict[str, Any]:
+    """A stored `changes.missing_facts` map; empty for a row without one."""
+    return dict(value) if isinstance(value, dict) else {}
 
 
 def _errors(value: object) -> tuple[dict[str, Any], ...] | None:
@@ -508,6 +519,7 @@ class ListingSnapshotRepository(TenantScopedRepository[ListingSnapshot]):
                 attributes=dict(row.attributes or {}),
                 listing_id=row.listing_id,
                 asin=row.asin,
+                missing_facts=_facts((row.changes or {}).get(MISSING_FACTS)),
             )
             for row in rows
         }
@@ -667,6 +679,7 @@ class ListingSnapshotRepository(TenantScopedRepository[ListingSnapshot]):
             t.suppressed,
             t.offers,
             t.asin,
+            t.changes[MISSING_FACTS].label(MISSING_FACTS),
             *((t.issues,) if issues else ()),
         ]
 
@@ -691,7 +704,8 @@ class ListingSnapshotRepository(TenantScopedRepository[ListingSnapshot]):
             price=_price_text(price_of(values[8])),
             stock=None if stock_of is None else stock_of(values[8]),
             asin=values[9] or None,
-            enforced=None if enforced_of is None else enforced_of(values[10]),
+            missing_facts=_facts(values[10]),
+            enforced=None if enforced_of is None else enforced_of(values[11]),
         )
 
     async def changed_since(
@@ -824,6 +838,31 @@ class ListingSnapshotRepository(TenantScopedRepository[ListingSnapshot]):
         out: dict[str, builtins.list[tuple[datetime, str | None]]] = {}
         for sku, at, asin in (await self.db.execute(stmt)).all():
             out.setdefault(str(sku), []).append((at, asin or None))
+        return out
+
+    async def missing_facts_history(
+        self, account_id: UUID, skus: Sequence[str]
+    ) -> dict[str, builtins.list[tuple[datetime, dict[str, Any]]]]:
+        """V2 week 2 T51: `(created_at, missing_facts)` of every row of each SKU that noted one, in
+        `asin_history`'s order. Only SKUs with a loss or an open alert of extra photos are asked."""
+        _uuid("account_id", account_id)
+        wanted = sorted({sku for sku in skus if isinstance(sku, str)})
+        if not wanted:
+            return {}
+        t = ListingSnapshot
+        stmt = (
+            self._select()
+            .where(
+                t.marketplace_account_id == account_id,
+                t.seller_sku.in_(wanted),
+                t.changes.has_key(MISSING_FACTS),
+            )
+            .order_by(t.seller_sku, t.fetched_at, t.id)
+            .with_only_columns(t.seller_sku, t.created_at, t.changes[MISSING_FACTS])
+        )
+        out: dict[str, builtins.list[tuple[datetime, dict[str, Any]]]] = {}
+        for sku, at, noted in (await self.db.execute(stmt)).all():
+            out.setdefault(str(sku), []).append((at, _facts(noted)))
         return out
 
     async def drift_baselines(

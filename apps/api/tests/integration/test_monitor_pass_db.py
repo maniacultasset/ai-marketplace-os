@@ -588,3 +588,47 @@ async def test_a_changed_asin_opens_one_row_and_closes_when_the_old_one_is_back(
     ).fetchone()
     assert row is not None and tuple(row) == ("resolved", "revalidated_clean")
     assert k.count(SCAN_JOBS) == 0
+
+
+# ---- V2 week 2, T51: a fact of the listing is no longer on Amazon ----
+
+
+async def test_a_lost_photo_opens_one_row_and_closes_at_the_count_from_before(
+    jobs_db: JobWorld,
+) -> None:
+    def photos(count: int) -> dict[str, str]:
+        return {f"attributes.other_product_image_locator_{i}": H1 for i in range(1, count + 1)}
+
+    def noted(since: datetime, *, confirmed: bool) -> Jsonb:
+        note = {"had": 3, "since": since.isoformat(), "confirmed": confirmed}
+        return Jsonb({"missing_facts": {"other_images": note}})
+
+    k = _Kuinn(jobs_db)
+    first, second = NOW - timedelta(hours=25), NOW - timedelta(hours=1)
+    k.snap(NOW - timedelta(hours=49), digests={**MAP, **photos(3)})
+    k.snap(first, digests={**MAP, **photos(2)}, changes=noted(first, confirmed=False))
+    k.snap(second, digests={**MAP, **photos(2)}, changes=noted(first, confirmed=True))
+    result = await k.run()
+    assert result["events"] == {"content_changed": 1, "fact_lost": 1}
+    assert result["inbox_opened"] == 1 and result["rescans_enqueued"] == 0
+    key = f"monitor|images|CONTENT_DRIFT|sku:{k.sku}"
+    status = "SELECT status, resolution FROM listing_issues WHERE dedupe_key = %s"
+    row = jobs_db.conn.execute(status, (key,)).fetchone()
+    assert row is not None and tuple(row) == ("open", None)
+    insert_job(
+        jobs_db.conn,
+        k.tenant,
+        kind="monitor_pass",
+        entity_type="monitor_pass",
+        entity_id=k.account,
+        status="succeeded",
+        finished_at=datetime.now(UTC),
+        result_json=result,
+    )
+    for seconds, count, closed in ((1, 2, 0), (2, 3, 1)):
+        k.snap(datetime.now(UTC) + timedelta(seconds=seconds), digests={**MAP, **photos(count)})
+        result = await k.run()
+        assert result["inbox_closed"] == closed and k.count(MONITOR_ROWS) == 1
+    row = jobs_db.conn.execute(status, (key,)).fetchone()
+    assert row is not None and tuple(row) == ("resolved", "revalidated_clean")
+    assert k.count(SCAN_JOBS) == 0

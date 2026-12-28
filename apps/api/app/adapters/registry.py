@@ -32,7 +32,7 @@ mappings, never a client, a token or a socket (`.importlinter` `pure-mapping-no-
 
 from __future__ import annotations
 
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Iterable, Mapping
 from decimal import Decimal
 from typing import Any, Literal
 
@@ -124,6 +124,17 @@ def snapshot_enforced(marketplace: Marketplace | str, issues: Any) -> dict[str, 
         from app.adapters.amazon.snapshot import enforced_actions
 
         return enforced_actions(issues)
+    return {}
+
+
+def snapshot_fact_counts(marketplace: Marketplace | str, names: Iterable[str]) -> dict[str, int]:
+    """V2 week 2 T51: how much of each fact a listing must not lose the attributes `names` carry,
+    by a neutral fact name (`main_image`, `other_images`, `barcode`, `fabric`, `size`, `color`);
+    empty for a marketplace with no snapshot read."""
+    if Marketplace(marketplace) is Marketplace.AMAZON:
+        from app.adapters.amazon.snapshot import fact_counts
+
+        return fact_counts(names)
     return {}
 
 

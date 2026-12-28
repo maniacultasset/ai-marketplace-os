@@ -43,7 +43,7 @@ from __future__ import annotations
 import hashlib
 import uuid
 from collections import Counter
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from datetime import UTC, date, datetime, timedelta
 from decimal import Decimal
 from functools import partial
@@ -51,14 +51,20 @@ from typing import TYPE_CHECKING, Any, Final
 
 from mkos_schemas.codes import ErrorCode
 
-from app.adapters.registry import snapshot_enforced, snapshot_price, snapshot_stock
+from app.adapters.registry import (
+    snapshot_enforced,
+    snapshot_fact_counts,
+    snapshot_price,
+    snapshot_stock,
+)
 from app.core.config import get_settings
 from app.core.logging import get_logger
 from app.repositories.jobs import MONITOR_ENTITY, MONITOR_PENDING, MONITOR_WATERMARK
-from app.repositories.listing_health import SnapshotEventRow
+from app.repositories.listing_health import SnapshotEventRow, SnapshotSide
 from app.repositories.uow import TenantUnitOfWork, tenant_uow
 from app.services.budget import BudgetExceededError
 from app.services.listing_health.scans import ScanTargetIn, request_scans
+from app.services.monitoring.compare import ATTRIBUTE_PREFIX
 from app.services.monitoring.events import (
     MONITOR_FIRST_WINDOW_S,
     MONITOR_FRESH_S,
@@ -69,13 +75,17 @@ from app.services.monitoring.events import (
     MonitorEvent,
     MonitorEventKind,
     asin_before_raise,
-    classify,
-    publish_window,
+    classify_rows,
+    own_windows,
+    photos_before_raise,
 )
 from app.services.monitoring.gate import monitoring_gate
 from app.services.monitoring.inbox import (
     ASIN_FIELD,
+    CONTENT_FIELDS,
+    FACT_FIELDS,
     MONITOR_SOURCE,
+    AlertRef,
     ListingRef,
     apply_closes,
     apply_monitor_items,
@@ -148,34 +158,86 @@ def _with_first_rows(
     return [*rows, *(r for r in suppressed if r.snapshot_id not in seen)]
 
 
-async def _asins_before(
-    uow: TenantUnitOfWork,
-    account_id: uuid.UUID,
+OTHER_IMAGES: Final = "other_images"
+"""T51: the one counted fact: its way back is the count from before the alert."""
+
+
+def _first_raises(
     open_rows: Sequence[ListingIssue],
     events: Sequence[MonitorEvent],
     kuinn_listings: frozenset[uuid.UUID],
     until: datetime,
-) -> dict[tuple[uuid.UUID, str], str | None]:
-    """V2 week 2 T52: per open ASIN alert, and per ASIN change this pass may open one for, the
-    ASIN from before it was first raised (`asin_before_raise`). Nothing is read without one."""
-    raised = {
-        (row.listing_id, sku): row.first_seen_at
-        for row in open_rows
-        if field_from_key(row.dedupe_key) == ASIN_FIELD
-        and (sku := sku_from_key(row.dedupe_key)) is not None
-    }
+) -> dict[AlertRef, datetime]:
+    """V2 week 2 T52, T51: when each open ASIN or lost-fact alert was first raised, and `until` for
+    each one this pass may open."""
+    own_rule = {ASIN_FIELD, *FACT_FIELDS.values()}
+    raised: dict[AlertRef, datetime] = {}
+    for row in open_rows:
+        field, sku = field_from_key(row.dedupe_key), sku_from_key(row.dedupe_key)
+        if field in own_rule and sku is not None:
+            raised[(row.listing_id, sku, field)] = row.first_seen_at
     for event in events:
-        if event.kind is MonitorEventKind.ASIN_CHANGED and event.listing_id in kuinn_listings:
-            raised.setdefault((event.listing_id, event.seller_sku), until)
-    if not raised:
-        return {}
-    history = await uow.listing_snapshots.asin_history(account_id, sorted({s for _, s in raised}))
-    since = min(raised.values()) - timedelta(days=MONITOR_STALE_DAYS)  # the longest window
-    passes = await uow.job_runs.monitor_watermarks(account_id, since=since)
-    return {
-        (listing, sku): asin_before_raise(history.get(sku, []), raised_at=at, passes=passes)
-        for (listing, sku), at in raised.items()
-    }
+        listing = event.listing_id
+        if (
+            event.kind in (MonitorEventKind.ASIN_CHANGED, MonitorEventKind.FACT_LOST)
+            and listing is not None
+            and listing in kuinn_listings
+        ):
+            raised.setdefault((listing, event.seller_sku, event_field(event)), until)
+    return raised
+
+
+async def _restored(
+    uow: TenantUnitOfWork,
+    *,
+    account_id: uuid.UUID,
+    marketplace: str,
+    raised: Mapping[AlertRef, datetime],
+    latest: Mapping[str, SnapshotSide],
+) -> frozenset[AlertRef]:
+    """The alerts of `raised` whose value from before the raise is on the SKU's newest row: the
+    ASIN itself (`asin_before_raise`), the count of extra photos, or any member of another fact.
+    The stored rows are read only for an ASIN or extra photos."""
+    asins = sorted({sku for _, sku, field in raised if field == ASIN_FIELD})
+    photos = sorted({sku for _, sku, field in raised if field == FACT_FIELDS[OTHER_IMAGES]})
+    asin_rows, photo_rows, passes = {}, {}, []
+    if asins:
+        asin_rows = await uow.listing_snapshots.asin_history(account_id, asins)
+    if photos:
+        photo_rows = await uow.listing_snapshots.missing_facts_history(account_id, photos)
+    if asins or photos:
+        since = min(raised.values()) - timedelta(days=MONITOR_STALE_DAYS)  # the longest window
+        passes = await uow.job_runs.monitor_watermarks(account_id, since=since)
+    fact_of = {field: fact for fact, field in FACT_FIELDS.items()}
+    found: set[AlertRef] = set()
+    for ref, at in raised.items():
+        _, sku, field = ref
+        newest = latest.get(sku)
+        if newest is None:
+            continue
+        if field == ASIN_FIELD:
+            asin = asin_before_raise(asin_rows.get(sku, []), raised_at=at, passes=passes)
+            if asin is not None and newest.asin == asin:
+                found.add(ref)
+            continue
+        if newest.field_digests is None:  # not recorded: unknown, never back
+            continue
+        fact, count = fact_of[field], 1
+        if fact == OTHER_IMAGES:
+            before = photos_before_raise(
+                photo_rows.get(sku, []), fact=fact, raised_at=at, passes=passes
+            )
+            if before is None:
+                continue
+            count = before
+        names = [
+            path.removeprefix(ATTRIBUTE_PREFIX)
+            for path in newest.field_digests
+            if path.startswith(ATTRIBUTE_PREFIX)
+        ]
+        if snapshot_fact_counts(marketplace, names).get(fact, 0) >= count:
+            found.add(ref)
+    return frozenset(found)
 
 
 async def monitor_account(
@@ -215,16 +277,8 @@ async def monitor_account(
     )
 
     # 3. events
-    pairs = {
-        r.snapshot_id: (r.listing_id, *window)
-        for r in rows
-        if r.listing_id is not None and (window := publish_window(r)) is not None
-    }
-    own = await uow.job_runs.publishes_between(list(pairs.values()))
-    events: list[MonitorEvent] = []
-    for row in rows:
-        pair = pairs.get(row.snapshot_id)
-        events.extend(classify(row, published_in_window=pair is not None and pair in own))
+    own = await uow.job_runs.publishes_between(own_windows(rows))
+    events = classify_rows(rows, own)
 
     # 4. Inbox (Kuinn listings only); a drift back at the baseline is our content returning
     latest = await snaps.latest_sides(
@@ -240,7 +294,7 @@ async def monitor_account(
         sku: last_publish.get(row.listing_id)
         for row in open_rows
         if row.error_code == ErrorCode.CONTENT_DRIFT.value
-        and field_from_key(row.dedupe_key) != ASIN_FIELD
+        and field_from_key(row.dedupe_key) in CONTENT_FIELDS
         and (sku := sku_from_key(row.dedupe_key)) is not None
     }
     for event in events:
@@ -250,7 +304,13 @@ async def monitor_account(
         account_id, since, price_of=price_of, landing_s=MONITOR_PUBLISH_GRACE_S
     )
     events = settle_drift(events, {r.snapshot_id: r.new for r in rows}, baselines)
-    asins_before = await _asins_before(uow, account_id, open_rows, events, kuinn_listings, until)
+    restored = await _restored(
+        uow,
+        account_id=account_id,
+        marketplace=marketplace,
+        raised=_first_raises(open_rows, events, kuinn_listings, until),
+        latest=latest,
+    )
     opened = 0
     by_listing: dict[uuid.UUID, list[MonitorEvent]] = {}
     for event in events:
@@ -274,7 +334,7 @@ async def monitor_account(
             last_publish_at=last_publish.get(listing_id),
             job_id=job_id,
             baselines=baselines,
-            asins_before=asins_before,
+            restored=restored,
         )
         opened += await apply_monitor_items(uow, planned)
     # re-read: this pass's own upserts moved `last_seen_at` of the rows they repeated
@@ -284,7 +344,7 @@ async def monitor_account(
         latest_by_sku=latest,
         baselines=baselines,
         last_publish_at=last_publish,
-        asins_before=asins_before,
+        restored=restored,
     )
     closed = await apply_closes(uow, closes)
     await apply_texts(uow, plan_texts(open_rows, latest_by_sku=latest))
