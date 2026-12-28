@@ -188,6 +188,8 @@ class LatestSnapshot:
     asin: str | None = None
     # T51: the row's `changes.missing_facts` (`services.listing_snapshots.missing_facts`)
     missing_facts: dict[str, Any] = field(default_factory=dict)
+    # V2 week 2: on the database's clock, to compare with the time an item was not found
+    created_at: datetime | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -522,6 +524,7 @@ class ListingSnapshotRepository(TenantScopedRepository[ListingSnapshot]):
                 listing_id=row.listing_id,
                 asin=row.asin,
                 missing_facts=_facts((row.changes or {}).get(MISSING_FACTS)),
+                created_at=row.created_at,
             )
             for row in rows
         }

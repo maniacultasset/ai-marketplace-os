@@ -10,6 +10,8 @@ Pure rules plus one async writer, shared by the status sync (and later the catal
   changed, or the latest row is more than 24 h old. v2-5 W2-B (CR6): also when the read names a
   Kuinn listing the latest row does
   not (a SKU just brought into Kuinn), so its next read is recorded against the new listing.
+  V2 week 2: also the first read after the SKU was not found (`missed_at`), when no row is newer
+  than that miss: it proves the SKU is back, and the "gone" alert closes only on a newer row.
 - `changes(new, latest)`: what moved since the latest row, `{content_paths, statuses,
   suppressed, issues_added, issues_cleared, price}` with unchanged parts left out; None on a
   SKU's first row.
@@ -108,6 +110,7 @@ def should_insert(
     now: datetime,
     *,
     listing_id: uuid.UUID | None = None,
+    missed_at: datetime | None = None,
 ) -> bool:
     if latest is None:
         return True
@@ -120,6 +123,11 @@ def should_insert(
         or new.price != latest.price
         or (None not in (new.asin, latest.asin) and new.asin != latest.asin)
         or now - latest.fetched_at > REFRESH_AFTER
+        or (
+            missed_at is not None
+            and latest.created_at is not None
+            and latest.created_at <= missed_at
+        )
     )
 
 
@@ -265,9 +273,10 @@ async def record(
     items: Sequence[tuple[SnapshotRead, uuid.UUID | None]],
     now: datetime,
     force: bool = False,
+    missed_at: Mapping[str, datetime] | None = None,
 ) -> RecordCounts:
     """Insert the rows of `items` that pass `should_insert` (module docstring). A SKU named twice
-    keeps its first read. v2-5 CR6: `force` (origin `fix_verify` only) inserts even an unchanged,
+    keeps its first read. `missed_at`: when a SKU was last known to be not found, by SKU. v2-5 CR6: `force` (origin `fix_verify` only) inserts even an unchanged,
     young read, so a fix's verify always has its own row."""
     if force and origin != FIX_VERIFY:
         raise ValueError("only a fix_verify read is forced")
@@ -281,7 +290,9 @@ async def record(
     rows: list[dict[str, Any]] = []
     for sku, (snapshot, listing_id) in firsts.items():
         latest = prior.get(sku)
-        if not force and not should_insert(snapshot, latest, now, listing_id=listing_id):
+        if not force and not should_insert(
+            snapshot, latest, now, listing_id=listing_id, missed_at=(missed_at or {}).get(sku)
+        ):
             skipped += 1
             continue
         rows.append(
