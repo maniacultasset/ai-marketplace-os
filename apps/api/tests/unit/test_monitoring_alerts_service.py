@@ -12,6 +12,7 @@ from typing import Any
 import pytest
 from app.api.v1.schemas.monitoring import MonitoringAlertOut, MonitoringEventOut
 from app.repositories.listing_health import SnapshotEventRow, SnapshotSide
+from app.repositories.listing_issues import PAGE_LIMIT_MAX
 from app.services import monitoring_alerts
 from app.services.monitoring_alerts import _is_alert, alert_out
 
@@ -84,6 +85,7 @@ class _Alerts:
         self.asked: list[dict[str, Any]] = []
 
     async def alerts_page(self, *, after: Any, limit: int, **kw: Any) -> Any:
+        assert 1 <= limit <= PAGE_LIMIT_MAX  # the real one refuses more
         self.asked.append(kw)
         left = [r for r in self.rows if after is None or (r.created_at, r.id) < after]
         if kw.get("sources") is not None:
