@@ -360,7 +360,33 @@ _ALERT: Final[dict[str, Any]] = {
     "resolution": None,
     "resolved_at": None,
     "kind": "changed",
+    "changes": None,
+    "changes_cut": None,
     "created_at": "2026-12-23T21:00:05Z",
+}
+# V2 week 2 T50: the answer of one alert also holds what changed, the list never does
+_ONE_ALERT: Final[dict[str, Any]] = {
+    **_ALERT,
+    "changes": [
+        {
+            "field": "content.title",
+            "label": "Title",
+            "kind": "text",
+            "before": {
+                "state": "known",
+                "texts": ["Cotton straight kurta for women"],
+                "cut": False,
+                "read_at": "2026-12-21T18:40:00Z",
+            },
+            "after": {
+                "state": "known",
+                "texts": ["Straight kurta"],
+                "cut": False,
+                "read_at": "2026-12-23T18:42:11Z",
+            },
+        }
+    ],
+    "changes_cut": False,
 }
 # V2 week 2 T48: the three answers of a live listing
 _LIVE_LISTINGS: Final[list[dict[str, Any]]] = [
@@ -2359,8 +2385,8 @@ SUCCESS_EXAMPLES: Final[Mapping[str, Any]] = MappingProxyType(
         "listing_health_listing_fix_history": _FIX_HISTORY,
         # v2-4 PR-3: continuous monitoring
         "monitoring_alerts_list": {"data": [_ALERT], "page": _PAGE_END},
-        "monitoring_alerts_get": _ALERT,
-        "monitoring_alerts_acknowledge": _ALERT,
+        "monitoring_alerts_get": _ONE_ALERT,
+        "monitoring_alerts_acknowledge": _ONE_ALERT,
         "monitoring_listings_list": {"data": _LIVE_LISTINGS, "page": _PAGE_END},
         "monitoring_listing_timeline": _TIMELINE,
         # v2-5 W2-C: bulk "fix selected", one answer per item in request order

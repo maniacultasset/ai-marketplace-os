@@ -55,6 +55,7 @@ __all__ = [
     "canonical_json",
     "field_digests",
     "fit_normalised_errors",
+    "value_digest",
 ]
 
 SuppressedSignal = Literal["search_suppressed", "listing_suppressed", "buyable_not_discoverable"]
@@ -129,7 +130,8 @@ def canonical_json(value: Any) -> str:
     return json.dumps(_canonical(value), sort_keys=True, separators=(",", ":"), ensure_ascii=False)
 
 
-def _hex(value: Any) -> str:
+def value_digest(value: Any) -> str:
+    """The digest `field_digests` gives one value."""
     return hashlib.sha256(canonical_json(value).encode("utf-8")).hexdigest()
 
 
@@ -144,15 +146,15 @@ def field_digests(snapshot: SnapshotRead) -> dict[str, str] | None:
     for key, value in sorted(content.items()):
         if key == "bullets":
             continue
-        out[key] = _hex(value)
+        out[key] = value_digest(value)
     bullets = content.get("bullets")
     for i, bullet in enumerate(bullets if isinstance(bullets, list) else []):
-        out[f"bullets[{i}]"] = _hex(bullet)
+        out[f"bullets[{i}]"] = value_digest(bullet)
     basis = snapshot.digest_basis.get("attributes")
     for name, value in sorted((basis if isinstance(basis, Mapping) else {}).items()):
-        out[f"attributes.{name}"] = _hex(value)
-    out["price"] = _hex(None if snapshot.price is None else format(snapshot.price, "f"))
-    out["status"] = _hex(
+        out[f"attributes.{name}"] = value_digest(value)
+    out["price"] = value_digest(None if snapshot.price is None else format(snapshot.price, "f"))
+    out["status"] = value_digest(
         {
             "statuses": sorted(snapshot.statuses),
             "suppressed": snapshot.suppressed,

@@ -8973,6 +8973,16 @@ export interface components {
             /** Acknowledged By */
             acknowledged_by?: string | null;
             /**
+             * Changes
+             * @description What changed, for an alert about a change: each field before and at the time the alert was last raised. Only in the answer of one alert, always null in the list. Null too for any other alert, and when no stored read is left to tell it from. `before` is the listing as Kuinn last sent or adopted it, so after two changes by others it is not the step between them.
+             */
+            changes?: components["schemas"]["MonitoringChangeOut"][] | null;
+            /**
+             * Changes Cut
+             * @description More fields changed than `changes` holds; null without it.
+             */
+            changes_cut?: boolean | null;
+            /**
              * Created At
              * Format: date-time
              */
@@ -9044,6 +9054,29 @@ export interface components {
             data: components["schemas"]["MonitoringAlertOut"][];
             page: components["schemas"]["PageInfo"];
         };
+        /**
+         * MonitoringChangeOut
+         * @description V2 week 2 T50: one changed field of a listing, before and now.
+         */
+        MonitoringChangeOut: {
+            after: components["schemas"]["MonitoringValueOut"];
+            before: components["schemas"]["MonitoringValueOut"];
+            /**
+             * Field
+             * @description The field's path, for example `content.description`; `label` names it.
+             */
+            field: string;
+            /**
+             * Kind
+             * @description How to show the two values: `text`, `list` (one entry per line) or `image` (each entry is an image address). Read an unknown kind as `text`.
+             */
+            kind: string;
+            /**
+             * Label
+             * @description The field in the seller's words, for example `Bullet points`.
+             */
+            label: string;
+        };
         /** MonitoringEventOut */
         MonitoringEventOut: {
             /**
@@ -9055,7 +9088,7 @@ export interface components {
             };
             /**
              * Kind
-             * @description suppressed, unsuppressed, buyable_lost, status_change, marketplace_error, content_drift, content_published, content_changed, price_change or score_drop; read an unknown kind as a generic change.
+             * @description suppressed, unsuppressed, buyable_lost, status_change, marketplace_error, content_drift, content_published, content_changed, enforced, asin_changed, amazon_title_changed, amazon_image_changed, fact_lost, price_change or score_drop; read an unknown kind as a generic change.
              */
             kind: string;
             /**
@@ -9112,6 +9145,35 @@ export interface components {
             /** Data */
             data: components["schemas"]["MonitoringEventOut"][];
             page: components["schemas"]["PageInfo"];
+        };
+        /**
+         * MonitoringValueOut
+         * @description V2 week 2 T50: one side of a change, as the marketplace showed it. The words are the
+         *     brand's own; they are in the answer of one alert only. No limit is a rule of this model: a
+         *     refused answer would put the text into the error.
+         */
+        MonitoringValueOut: {
+            /**
+             * Cut
+             * @description The value is longer than what is shown here.
+             * @default false
+             */
+            cut: boolean;
+            /**
+             * Read At
+             * @description When Kuinn read it on the marketplace; null when not known.
+             */
+            read_at?: string | null;
+            /**
+             * State
+             * @description `known`: `texts` holds it. `none`: the listing had no such value. `not_known`: that read is no longer stored, or Kuinn cannot show the value as text. Read an unknown word as `not_known`.
+             */
+            state: string;
+            /**
+             * Texts
+             * @description The value, one entry per bullet point, image address or other value.
+             */
+            texts?: string[];
         };
         /** MovedImageOut */
         MovedImageOut: {
@@ -60236,6 +60298,30 @@ export interface operations {
                      * @example {
                      *       "acknowledged_at": "2026-12-24T04:10:00Z",
                      *       "acknowledged_by": "0b1c2d3e-0000-4000-8000-0000000000c3",
+                     *       "changes": [
+                     *         {
+                     *           "after": {
+                     *             "cut": false,
+                     *             "read_at": "2026-12-23T18:42:11Z",
+                     *             "state": "known",
+                     *             "texts": [
+                     *               "Straight kurta"
+                     *             ]
+                     *           },
+                     *           "before": {
+                     *             "cut": false,
+                     *             "read_at": "2026-12-21T18:40:00Z",
+                     *             "state": "known",
+                     *             "texts": [
+                     *               "Cotton straight kurta for women"
+                     *             ]
+                     *           },
+                     *           "field": "content.title",
+                     *           "kind": "text",
+                     *           "label": "Title"
+                     *         }
+                     *       ],
+                     *       "changes_cut": false,
                      *       "created_at": "2026-12-23T21:00:05Z",
                      *       "error_code": "CONTENT_DRIFT",
                      *       "field_path": "content.title",
@@ -60607,6 +60693,30 @@ export interface operations {
                      * @example {
                      *       "acknowledged_at": "2026-12-24T04:10:00Z",
                      *       "acknowledged_by": "0b1c2d3e-0000-4000-8000-0000000000c3",
+                     *       "changes": [
+                     *         {
+                     *           "after": {
+                     *             "cut": false,
+                     *             "read_at": "2026-12-23T18:42:11Z",
+                     *             "state": "known",
+                     *             "texts": [
+                     *               "Straight kurta"
+                     *             ]
+                     *           },
+                     *           "before": {
+                     *             "cut": false,
+                     *             "read_at": "2026-12-21T18:40:00Z",
+                     *             "state": "known",
+                     *             "texts": [
+                     *               "Cotton straight kurta for women"
+                     *             ]
+                     *           },
+                     *           "field": "content.title",
+                     *           "kind": "text",
+                     *           "label": "Title"
+                     *         }
+                     *       ],
+                     *       "changes_cut": false,
                      *       "created_at": "2026-12-23T21:00:05Z",
                      *       "error_code": "CONTENT_DRIFT",
                      *       "field_path": "content.title",

@@ -20174,6 +20174,21 @@ Every error status above answers with the [error envelope](#the-error-envelope).
 | `data` | array of MonitoringAlertOut | yes |  |  |
 | `data[].acknowledged_at` | string (date-time) or null | no |  |  |
 | `data[].acknowledged_by` | string (uuid) or null | no |  |  |
+| `data[].changes` | array of MonitoringChangeOut or null | no | What changed, for an alert about a change: each field before and at the time the alert was last raised. Only in the answer of one alert, always null in the list. Null too for any other alert, and when no stored read is left to tell it from. `before` is the listing as Kuinn last sent or adopted it, so after two changes by others it is not the step between them. |  |
+| `data[].changes[].after` | MonitoringValueOut | yes | V2 week 2 T50: one side of a change, as the marketplace showed it. The words are the brand's own; they are in the answer of one alert only. No limit is a rule of this model: a refused answer would put the text into the error. |  |
+| `data[].changes[].after.cut` | boolean | no | The value is longer than what is shown here. | default `false` |
+| `data[].changes[].after.read_at` | string (date-time) or null | no | When Kuinn read it on the marketplace; null when not known. |  |
+| `data[].changes[].after.state` | string | yes | `known`: `texts` holds it. `none`: the listing had no such value. `not_known`: that read is no longer stored, or Kuinn cannot show the value as text. Read an unknown word as `not_known`. |  |
+| `data[].changes[].after.texts` | array of string | no | The value, one entry per bullet point, image address or other value. |  |
+| `data[].changes[].before` | MonitoringValueOut | yes | V2 week 2 T50: one side of a change, as the marketplace showed it. The words are the brand's own; they are in the answer of one alert only. No limit is a rule of this model: a refused answer would put the text into the error. |  |
+| `data[].changes[].before.cut` | boolean | no | The value is longer than what is shown here. | default `false` |
+| `data[].changes[].before.read_at` | string (date-time) or null | no | When Kuinn read it on the marketplace; null when not known. |  |
+| `data[].changes[].before.state` | string | yes | `known`: `texts` holds it. `none`: the listing had no such value. `not_known`: that read is no longer stored, or Kuinn cannot show the value as text. Read an unknown word as `not_known`. |  |
+| `data[].changes[].before.texts` | array of string | no | The value, one entry per bullet point, image address or other value. |  |
+| `data[].changes[].field` | string | yes | The field's path, for example `content.description`; `label` names it. |  |
+| `data[].changes[].kind` | string | yes | How to show the two values: `text`, `list` (one entry per line) or `image` (each entry is an image address). Read an unknown kind as `text`. |  |
+| `data[].changes[].label` | string | yes | The field in the seller's words, for example `Bullet points`. |  |
+| `data[].changes_cut` | boolean or null | no | More fields changed than `changes` holds; null without it. |  |
 | `data[].created_at` | string (date-time) | yes |  |  |
 | `data[].error_code` | ErrorCode (enum) | yes |  | one of the [error codes](#error-codes) |
 | `data[].field_path` | string | yes |  |  |
@@ -20287,6 +20302,21 @@ Every error status above answers with the [error envelope](#the-error-envelope).
 |---|---|---|---|---|
 | `acknowledged_at` | string (date-time) or null | no |  |  |
 | `acknowledged_by` | string (uuid) or null | no |  |  |
+| `changes` | array of MonitoringChangeOut or null | no | What changed, for an alert about a change: each field before and at the time the alert was last raised. Only in the answer of one alert, always null in the list. Null too for any other alert, and when no stored read is left to tell it from. `before` is the listing as Kuinn last sent or adopted it, so after two changes by others it is not the step between them. |  |
+| `changes[].after` | MonitoringValueOut | yes | V2 week 2 T50: one side of a change, as the marketplace showed it. The words are the brand's own; they are in the answer of one alert only. No limit is a rule of this model: a refused answer would put the text into the error. |  |
+| `changes[].after.cut` | boolean | no | The value is longer than what is shown here. | default `false` |
+| `changes[].after.read_at` | string (date-time) or null | no | When Kuinn read it on the marketplace; null when not known. |  |
+| `changes[].after.state` | string | yes | `known`: `texts` holds it. `none`: the listing had no such value. `not_known`: that read is no longer stored, or Kuinn cannot show the value as text. Read an unknown word as `not_known`. |  |
+| `changes[].after.texts` | array of string | no | The value, one entry per bullet point, image address or other value. |  |
+| `changes[].before` | MonitoringValueOut | yes | V2 week 2 T50: one side of a change, as the marketplace showed it. The words are the brand's own; they are in the answer of one alert only. No limit is a rule of this model: a refused answer would put the text into the error. |  |
+| `changes[].before.cut` | boolean | no | The value is longer than what is shown here. | default `false` |
+| `changes[].before.read_at` | string (date-time) or null | no | When Kuinn read it on the marketplace; null when not known. |  |
+| `changes[].before.state` | string | yes | `known`: `texts` holds it. `none`: the listing had no such value. `not_known`: that read is no longer stored, or Kuinn cannot show the value as text. Read an unknown word as `not_known`. |  |
+| `changes[].before.texts` | array of string | no | The value, one entry per bullet point, image address or other value. |  |
+| `changes[].field` | string | yes | The field's path, for example `content.description`; `label` names it. |  |
+| `changes[].kind` | string | yes | How to show the two values: `text`, `list` (one entry per line) or `image` (each entry is an image address). Read an unknown kind as `text`. |  |
+| `changes[].label` | string | yes | The field in the seller's words, for example `Bullet points`. |  |
+| `changes_cut` | boolean or null | no | More fields changed than `changes` holds; null without it. |  |
 | `created_at` | string (date-time) | yes |  |  |
 | `error_code` | ErrorCode (enum) | yes |  | one of the [error codes](#error-codes) |
 | `field_path` | string | yes |  |  |
@@ -20313,6 +20343,30 @@ Every error status above answers with the [error envelope](#the-error-envelope).
 {
   "acknowledged_at": "2026-12-24T04:10:00Z",
   "acknowledged_by": "0b1c2d3e-0000-4000-8000-0000000000c3",
+  "changes": [
+    {
+      "after": {
+        "cut": false,
+        "read_at": "2026-12-23T18:42:11Z",
+        "state": "known",
+        "texts": [
+          "Straight kurta"
+        ]
+      },
+      "before": {
+        "cut": false,
+        "read_at": "2026-12-21T18:40:00Z",
+        "state": "known",
+        "texts": [
+          "Cotton straight kurta for women"
+        ]
+      },
+      "field": "content.title",
+      "kind": "text",
+      "label": "Title"
+    }
+  ],
+  "changes_cut": false,
   "created_at": "2026-12-23T21:00:05Z",
   "error_code": "CONTENT_DRIFT",
   "field_path": "content.title",
@@ -20388,6 +20442,21 @@ Every error status above answers with the [error envelope](#the-error-envelope).
 |---|---|---|---|---|
 | `acknowledged_at` | string (date-time) or null | no |  |  |
 | `acknowledged_by` | string (uuid) or null | no |  |  |
+| `changes` | array of MonitoringChangeOut or null | no | What changed, for an alert about a change: each field before and at the time the alert was last raised. Only in the answer of one alert, always null in the list. Null too for any other alert, and when no stored read is left to tell it from. `before` is the listing as Kuinn last sent or adopted it, so after two changes by others it is not the step between them. |  |
+| `changes[].after` | MonitoringValueOut | yes | V2 week 2 T50: one side of a change, as the marketplace showed it. The words are the brand's own; they are in the answer of one alert only. No limit is a rule of this model: a refused answer would put the text into the error. |  |
+| `changes[].after.cut` | boolean | no | The value is longer than what is shown here. | default `false` |
+| `changes[].after.read_at` | string (date-time) or null | no | When Kuinn read it on the marketplace; null when not known. |  |
+| `changes[].after.state` | string | yes | `known`: `texts` holds it. `none`: the listing had no such value. `not_known`: that read is no longer stored, or Kuinn cannot show the value as text. Read an unknown word as `not_known`. |  |
+| `changes[].after.texts` | array of string | no | The value, one entry per bullet point, image address or other value. |  |
+| `changes[].before` | MonitoringValueOut | yes | V2 week 2 T50: one side of a change, as the marketplace showed it. The words are the brand's own; they are in the answer of one alert only. No limit is a rule of this model: a refused answer would put the text into the error. |  |
+| `changes[].before.cut` | boolean | no | The value is longer than what is shown here. | default `false` |
+| `changes[].before.read_at` | string (date-time) or null | no | When Kuinn read it on the marketplace; null when not known. |  |
+| `changes[].before.state` | string | yes | `known`: `texts` holds it. `none`: the listing had no such value. `not_known`: that read is no longer stored, or Kuinn cannot show the value as text. Read an unknown word as `not_known`. |  |
+| `changes[].before.texts` | array of string | no | The value, one entry per bullet point, image address or other value. |  |
+| `changes[].field` | string | yes | The field's path, for example `content.description`; `label` names it. |  |
+| `changes[].kind` | string | yes | How to show the two values: `text`, `list` (one entry per line) or `image` (each entry is an image address). Read an unknown kind as `text`. |  |
+| `changes[].label` | string | yes | The field in the seller's words, for example `Bullet points`. |  |
+| `changes_cut` | boolean or null | no | More fields changed than `changes` holds; null without it. |  |
 | `created_at` | string (date-time) | yes |  |  |
 | `error_code` | ErrorCode (enum) | yes |  | one of the [error codes](#error-codes) |
 | `field_path` | string | yes |  |  |
@@ -20414,6 +20483,30 @@ Every error status above answers with the [error envelope](#the-error-envelope).
 {
   "acknowledged_at": "2026-12-24T04:10:00Z",
   "acknowledged_by": "0b1c2d3e-0000-4000-8000-0000000000c3",
+  "changes": [
+    {
+      "after": {
+        "cut": false,
+        "read_at": "2026-12-23T18:42:11Z",
+        "state": "known",
+        "texts": [
+          "Straight kurta"
+        ]
+      },
+      "before": {
+        "cut": false,
+        "read_at": "2026-12-21T18:40:00Z",
+        "state": "known",
+        "texts": [
+          "Cotton straight kurta for women"
+        ]
+      },
+      "field": "content.title",
+      "kind": "text",
+      "label": "Title"
+    }
+  ],
+  "changes_cut": false,
   "created_at": "2026-12-23T21:00:05Z",
   "error_code": "CONTENT_DRIFT",
   "field_path": "content.title",
@@ -20604,7 +20697,7 @@ Every error status above answers with the [error envelope](#the-error-envelope).
 |---|---|---|---|---|
 | `data` | array of MonitoringEventOut | yes |  |  |
 | `data[].detail` | object (free-form) | no | Field paths, error codes, statuses, prices or scores; never listing text. |  |
-| `data[].kind` | string | yes | suppressed, unsuppressed, buyable_lost, status_change, marketplace_error, content_drift, content_published, content_changed, price_change or score_drop; read an unknown kind as a generic change. |  |
+| `data[].kind` | string | yes | suppressed, unsuppressed, buyable_lost, status_change, marketplace_error, content_drift, content_published, content_changed, enforced, asin_changed, amazon_title_changed, amazon_image_changed, fact_lost, price_change or score_drop; read an unknown kind as a generic change. |  |
 | `data[].marketplace_account_id` | string (uuid) | yes |  |  |
 | `data[].occurred_at` | string (date-time) | yes |  |  |
 | `data[].scan_id` | string (uuid) or null | no |  |  |

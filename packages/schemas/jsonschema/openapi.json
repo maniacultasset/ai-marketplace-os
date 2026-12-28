@@ -14106,6 +14106,33 @@
             ],
             "title": "Acknowledged By"
           },
+          "changes": {
+            "anyOf": [
+              {
+                "items": {
+                  "$ref": "#/components/schemas/MonitoringChangeOut"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "What changed, for an alert about a change: each field before and at the time the alert was last raised. Only in the answer of one alert, always null in the list. Null too for any other alert, and when no stored read is left to tell it from. `before` is the listing as Kuinn last sent or adopted it, so after two changes by others it is not the step between them.",
+            "title": "Changes"
+          },
+          "changes_cut": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "More fields changed than `changes` holds; null without it.",
+            "title": "Changes Cut"
+          },
           "created_at": {
             "format": "date-time",
             "title": "Created At",
@@ -14279,6 +14306,41 @@
         "title": "MonitoringAlertPage",
         "type": "object"
       },
+      "MonitoringChangeOut": {
+        "description": "V2 week 2 T50: one changed field of a listing, before and now.",
+        "properties": {
+          "after": {
+            "$ref": "#/components/schemas/MonitoringValueOut"
+          },
+          "before": {
+            "$ref": "#/components/schemas/MonitoringValueOut"
+          },
+          "field": {
+            "description": "The field's path, for example `content.description`; `label` names it.",
+            "title": "Field",
+            "type": "string"
+          },
+          "kind": {
+            "description": "How to show the two values: `text`, `list` (one entry per line) or `image` (each entry is an image address). Read an unknown kind as `text`.",
+            "title": "Kind",
+            "type": "string"
+          },
+          "label": {
+            "description": "The field in the seller's words, for example `Bullet points`.",
+            "title": "Label",
+            "type": "string"
+          }
+        },
+        "required": [
+          "field",
+          "label",
+          "kind",
+          "before",
+          "after"
+        ],
+        "title": "MonitoringChangeOut",
+        "type": "object"
+      },
       "MonitoringEventOut": {
         "properties": {
           "detail": {
@@ -14288,7 +14350,7 @@
             "type": "object"
           },
           "kind": {
-            "description": "suppressed, unsuppressed, buyable_lost, status_change, marketplace_error, content_drift, content_published, content_changed, price_change or score_drop; read an unknown kind as a generic change.",
+            "description": "suppressed, unsuppressed, buyable_lost, status_change, marketplace_error, content_drift, content_published, content_changed, enforced, asin_changed, amazon_title_changed, amazon_image_changed, fact_lost, price_change or score_drop; read an unknown kind as a generic change.",
             "title": "Kind",
             "type": "string"
           },
@@ -14431,6 +14493,48 @@
           "page"
         ],
         "title": "MonitoringTimelinePage",
+        "type": "object"
+      },
+      "MonitoringValueOut": {
+        "description": "V2 week 2 T50: one side of a change, as the marketplace showed it. The words are the\nbrand's own; they are in the answer of one alert only. No limit is a rule of this model: a\nrefused answer would put the text into the error.",
+        "properties": {
+          "cut": {
+            "default": false,
+            "description": "The value is longer than what is shown here.",
+            "title": "Cut",
+            "type": "boolean"
+          },
+          "read_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "When Kuinn read it on the marketplace; null when not known.",
+            "title": "Read At"
+          },
+          "state": {
+            "description": "`known`: `texts` holds it. `none`: the listing had no such value. `not_known`: that read is no longer stored, or Kuinn cannot show the value as text. Read an unknown word as `not_known`.",
+            "title": "State",
+            "type": "string"
+          },
+          "texts": {
+            "description": "The value, one entry per bullet point, image address or other value.",
+            "items": {
+              "type": "string"
+            },
+            "title": "Texts",
+            "type": "array"
+          }
+        },
+        "required": [
+          "state"
+        ],
+        "title": "MonitoringValueOut",
         "type": "object"
       },
       "MovedImageOut": {
@@ -72813,6 +72917,30 @@
                 "example": {
                   "acknowledged_at": "2026-12-24T04:10:00Z",
                   "acknowledged_by": "0b1c2d3e-0000-4000-8000-0000000000c3",
+                  "changes": [
+                    {
+                      "after": {
+                        "cut": false,
+                        "read_at": "2026-12-23T18:42:11Z",
+                        "state": "known",
+                        "texts": [
+                          "Straight kurta"
+                        ]
+                      },
+                      "before": {
+                        "cut": false,
+                        "read_at": "2026-12-21T18:40:00Z",
+                        "state": "known",
+                        "texts": [
+                          "Cotton straight kurta for women"
+                        ]
+                      },
+                      "field": "content.title",
+                      "kind": "text",
+                      "label": "Title"
+                    }
+                  ],
+                  "changes_cut": false,
                   "created_at": "2026-12-23T21:00:05Z",
                   "error_code": "CONTENT_DRIFT",
                   "field_path": "content.title",
@@ -73197,6 +73325,30 @@
                 "example": {
                   "acknowledged_at": "2026-12-24T04:10:00Z",
                   "acknowledged_by": "0b1c2d3e-0000-4000-8000-0000000000c3",
+                  "changes": [
+                    {
+                      "after": {
+                        "cut": false,
+                        "read_at": "2026-12-23T18:42:11Z",
+                        "state": "known",
+                        "texts": [
+                          "Straight kurta"
+                        ]
+                      },
+                      "before": {
+                        "cut": false,
+                        "read_at": "2026-12-21T18:40:00Z",
+                        "state": "known",
+                        "texts": [
+                          "Cotton straight kurta for women"
+                        ]
+                      },
+                      "field": "content.title",
+                      "kind": "text",
+                      "label": "Title"
+                    }
+                  ],
+                  "changes_cut": false,
                   "created_at": "2026-12-23T21:00:05Z",
                   "error_code": "CONTENT_DRIFT",
                   "field_path": "content.title",

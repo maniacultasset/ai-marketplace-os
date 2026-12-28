@@ -160,7 +160,7 @@ class _FailingSnapshots:
     def __init__(self, log: list[str], *, on_latest: Exception | None, on_add: Exception | None):
         self.log, self.on_latest, self.on_add = log, on_latest, on_add
 
-    async def latest_for_skus(self, account_id: uuid.UUID, skus: Any, *, price_of: Any) -> Any:
+    async def latest_for_skus(self, account_id: uuid.UUID, skus: Any, **readers: Any) -> Any:
         self.log.append("latest_for_skus")
         if self.on_latest is not None:
             raise self.on_latest

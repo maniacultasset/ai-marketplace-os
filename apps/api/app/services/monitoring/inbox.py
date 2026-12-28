@@ -10,6 +10,8 @@ Kuinn listings only. An event opens a row:
 | `enforced`: a value rejected (T42) | `VALUE_NOT_ALLOWED` | warning | `attributes` |
 | `content_drift` | `CONTENT_DRIFT` | warning | `content.title` when `title` changed, else `attributes` |
 | `asin_changed` (T52) | `CONTENT_DRIFT` | warning | `asin` |
+| `amazon_title_changed` (T53) | `CONTENT_DRIFT` | warning | `amazon_title` |
+| `amazon_image_changed` (T53), once out of `TIMELINE_ONLY` | `CONTENT_DRIFT` | warning | `amazon_main_image` |
 | `fact_lost` (T51) | `CONTENT_DRIFT` | warning | the fact's own field (`FACT_FIELDS`) |
 | `score_drop` (the score-drop rule) | `HEALTH_SCORE_DROP` | warning | `listing` |
 
@@ -45,13 +47,20 @@ never compared with an issue time; a close can come a day late, never early):
   rows): that product number, the fact in any of its forms, that many extra photos. Never by the
   drift baseline or an own publish: neither says that it is right again. A row already back opens
   and repeats nothing;
+- `CONTENT_DRIFT` on what Amazon itself shows (T53), `revalidated_clean`: by the same rule of the
+  value from before; also a title that is the seller's own again; also, after an own publish, any
+  value but the one the alert told (Amazon gives an image sent again a new address);
 - `CONTENT_DRIFT` on any other field (`revalidated_clean`): (1) the fresh row's content
   equals the SKU's drift
   baseline (`compare.content_matches`; the baseline is the first row after the listing's last
   own publish that shows the publish landed, else the first row after it, else the oldest row:
   `repositories.listing_health.pick_drift_baseline`), or (2) an own publish finished after `last_seen_at` and the
   fresh row was written after that publish (`job_runs.finished_at` is DB `now()` too). The seller
-  may also dismiss it (a warning; the existing guard allows it).
+  may also dismiss it (a warning; the existing guard allows it). On `attributes` also (3), V2 week
+  2 T54: the product type is all that differs from the baseline, and status sync's own row
+  (`facts.category`) names that type (the caller's `type_told`): one change, one alert. For the
+  same reason such a drift opens nothing (`only_type_moved`). Nor does a shown title or image that
+  only follows the seller's own value or the product number (T53, `events.follows_told_change`).
 `HEALTH_SCORE_DROP` closes by the score-drop rule only (a fresh snapshot's scan).
 
 A SKU Amazon no longer finds (V2 week 2, T41) has no snapshot, so the pass cannot see it: the
@@ -75,13 +84,19 @@ from mkos_schemas.codes import ERROR_CODE_META, ErrorCode
 
 from app.core.seller_text import without_api_text
 from app.repositories.listing_issues import NewIssue
-from app.services.monitoring.compare import SnapshotLike, content_matches, error_keys
+from app.services.monitoring.compare import (
+    SnapshotLike,
+    content_matches,
+    differing_paths,
+    error_keys,
+)
 from app.services.monitoring.events import (
     BUYABLE,
     BUYING_STOPPED,
     CATALOG_REMOVED,
     EVENT_SEVERITY,
     SEARCH_HIDDEN,
+    SHOWN_KINDS,
     VALUE_REJECTED,
     MonitorEvent,
     MonitorEventKind,
@@ -97,6 +112,7 @@ __all__ = [
     "FACT_FIELDS",
     "MONITOR_CODE",
     "MONITOR_SOURCE",
+    "SHOWN_FIELDS",
     "ListingRef",
     "OpenRow",
     "SkuState",
@@ -109,6 +125,7 @@ __all__ = [
     "is_gone_text",
     "monitor_issue",
     "monitor_key",
+    "only_type_moved",
     "plan_closes",
     "plan_monitor_items",
     "plan_texts",
@@ -124,7 +141,10 @@ TITLE_FIELD: Final = "content.title"
 ATTRIBUTES_FIELD: Final = "attributes"
 CONTENT_FIELDS: Final = frozenset({TITLE_FIELD, ATTRIBUTES_FIELD})
 """The `CONTENT_DRIFT` fields that close by the drift baseline or an own publish."""
+PRODUCT_TYPE_PATH: Final = "product_type"
 ASIN_FIELD: Final = "asin"
+SHOWN_FIELDS: Final = MappingProxyType({"title": "amazon_title", "image": "amazon_main_image"})
+"""T53: a part of `SnapshotSide.shown` -> the field of its alert."""
 # T51: fact (`registry.snapshot_fact_counts`) -> the field of its alert
 FACT_FIELDS: Final = MappingProxyType(
     {
@@ -136,11 +156,13 @@ FACT_FIELDS: Final = MappingProxyType(
         "color": "attributes.color",
     }
 )
-# T52, T51: the kind of problem the Inbox names for a field of `CONTENT_DRIFT` that is no text.
+# T52, T51, T53: the kind of problem the Inbox names for a field of `CONTENT_DRIFT` that is no text.
 # Nothing in Kuinn corrects such a row, so its next step is a person's (`user_action`).
 FIELD_CLASS: Final = MappingProxyType(
     {
         ASIN_FIELD: "marketplace_technical",
+        SHOWN_FIELDS["title"]: "content_error",
+        SHOWN_FIELDS["image"]: "media_error",
         FACT_FIELDS["main_image"]: "media_error",
         FACT_FIELDS["other_images"]: "media_error",
         FACT_FIELDS["barcode"]: "identifier_error",
@@ -157,10 +179,16 @@ MONITOR_CODE: Final = MappingProxyType(
         K.BUYABLE_LOST: ErrorCode.LISTING_NOT_BUYABLE,
         K.CONTENT_DRIFT: ErrorCode.CONTENT_DRIFT,
         K.ASIN_CHANGED: ErrorCode.CONTENT_DRIFT,
+        K.SHOWN_TITLE: ErrorCode.CONTENT_DRIFT,
+        K.SHOWN_IMAGE: ErrorCode.CONTENT_DRIFT,
         K.FACT_LOST: ErrorCode.CONTENT_DRIFT,
         K.SCORE_DROP: ErrorCode.HEALTH_SCORE_DROP,
     }
 )
+TIMELINE_ONLY: Final = frozenset({K.SHOWN_IMAGE})
+"""T53: kinds that have an alert and open none yet. Nobody has seen on a real listing whether the
+marketplace's image address stays the same from day to day, and an address that moves by itself would
+be a false alert. Take the kind out here once real reads show that it does."""
 SEVERITY: Final = MappingProxyType(
     {
         ErrorCode.LISTING_SUPPRESSED: "error",
@@ -224,6 +252,15 @@ FACT_TEXTS: Final = MappingProxyType(
         }.items()
     }
 )
+SHOWN_TEXTS: Final = MappingProxyType(
+    {
+        SHOWN_FIELDS[part]: (
+            f"Amazon now shows another {what} for this listing, and the change did not come from "
+            "Kuinn. Check the listing on Amazon."
+        )
+        for part, what in {"title": "title", "image": "main image"}.items()
+    }
+)
 STOPS: Final = (CATALOG_REMOVED, BUYING_STOPPED)
 """The actions that end the buying; the first one active names the alert."""
 STOP_TEXTS: Final = tuple(ACTION_TEXTS[action] for action in STOPS)
@@ -284,7 +321,7 @@ class OpenRow(Protocol):
 
 
 AlertRef = tuple[uuid.UUID, str, str]
-"""T52, T51: `(listing, SKU, field)` of an alert that closes by its own rule."""
+"""T52, T51, T53: `(listing, SKU, field)` of an alert that closes by its own rule."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -317,6 +354,8 @@ def event_code(event: MonitorEvent) -> ErrorCode | None:
     if event.kind is K.ENFORCED:
         rejected = event.detail.get("action") == VALUE_REJECTED
         return ErrorCode.VALUE_NOT_ALLOWED if rejected else ErrorCode.LISTING_NOT_BUYABLE
+    if event.kind in TIMELINE_ONLY:
+        return None
     return MONITOR_CODE.get(event.kind)
 
 
@@ -325,12 +364,19 @@ def event_field(event: MonitorEvent) -> str:
         return ATTRIBUTES_FIELD
     if event.kind is K.ASIN_CHANGED:
         return ASIN_FIELD
+    if event.kind in SHOWN_KINDS:
+        return SHOWN_FIELDS[SHOWN_KINDS[event.kind]]
     if event.kind is K.FACT_LOST:
         return FACT_FIELDS[str(event.detail["fact"])]
     if event.kind is K.CONTENT_DRIFT:
         paths = event.detail.get("paths")
         return TITLE_FIELD if isinstance(paths, list) and "title" in paths else ATTRIBUTES_FIELD
     return LISTING_FIELD
+
+
+def only_type_moved(paths: object) -> bool:
+    """T54: are these the paths of a changed product type and nothing else?"""
+    return paths == [PRODUCT_TYPE_PATH]
 
 
 def _error_class(code: ErrorCode) -> str:
@@ -384,7 +430,7 @@ def _event_text(code: ErrorCode, field_path: str, latest: SkuState | None) -> st
     if field_path == ASIN_FIELD:
         return ASIN_TEXT
     if code is ErrorCode.CONTENT_DRIFT:
-        return FACT_TEXTS.get(field_path)
+        return SHOWN_TEXTS.get(field_path) or FACT_TEXTS.get(field_path)
     if code is ErrorCode.LISTING_NOT_BUYABLE:
         return not_buyable_text(latest)
     if code is ErrorCode.LISTING_SUPPRESSED:
@@ -571,8 +617,12 @@ def _drift_closes(
     fresh: SkuState,
     baseline: SnapshotLike | None,
     published_at: datetime | None,
+    *,
+    type_told: bool = False,
 ) -> bool:
     if baseline is not None and content_matches(baseline, fresh):
+        return True
+    if type_told and baseline is not None and only_type_moved(differing_paths(baseline, fresh)):
         return True
     return (
         published_at is not None
@@ -598,6 +648,7 @@ def plan_closes(
     baselines: Mapping[str, SnapshotLike],
     last_publish_at: Mapping[uuid.UUID, datetime],
     restored: Collection[AlertRef] = frozenset(),
+    type_told: Collection[tuple[uuid.UUID, str]] = frozenset(),
 ) -> list[tuple[uuid.UUID, str]]:
     """`(issue_id, resolution)` of each open `monitor` row whose close condition holds on a
     fresh snapshot (module docstring). `latest_by_sku` is read in the Inbox unit of work."""
@@ -625,7 +676,11 @@ def plan_closes(
             if (row.listing_id, sku, field) in restored:
                 closes.append((row.id, REVALIDATED_CLEAN))
         elif code == ErrorCode.CONTENT_DRIFT.value and _drift_closes(
-            row, fresh, baselines.get(sku), last_publish_at.get(row.listing_id)
+            row,
+            fresh,
+            baselines.get(sku),
+            last_publish_at.get(row.listing_id),
+            type_told=field == ATTRIBUTES_FIELD and (row.listing_id, sku) in type_told,
         ):
             closes.append((row.id, REVALIDATED_CLEAN))
     return closes
