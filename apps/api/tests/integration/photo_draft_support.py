@@ -34,6 +34,7 @@ def storage(monkeypatch: pytest.MonkeyPatch) -> FakeStorage:
         "app.services.images",
         "app.services.image_compliance",
         "app.services.photo_draft",
+        "app.workers.photo_draft",
         "app.workers.photo_match",
     ):
         monkeypatch.setattr(importlib.import_module(name), "get_storage", lambda: store)

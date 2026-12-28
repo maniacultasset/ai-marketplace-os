@@ -35,7 +35,7 @@ import asyncio
 import uuid
 from dataclasses import dataclass
 from datetime import UTC, datetime
-from typing import Any, Final
+from typing import Any, Final, Protocol
 
 from mkos_schemas.codes import ErrorCode
 from mkos_schemas.enums import JobKind
@@ -74,10 +74,29 @@ class _Read:
     claim_started_at: datetime
 
 
-def _failed(message: str, ctx: JobContext) -> JobFailed:
+class Checked(Protocol):
+    """What the answer's checks and the stored value need to know of the ask. The check before a
+    save has no product (`app.workers.photo_draft`)."""
+
+    @property
+    def product_id(self) -> uuid.UUID | None: ...
+
+    @property
+    def claim_started_at(self) -> datetime: ...
+
+    @property
+    def title(self) -> str: ...
+
+    @property
+    def colour(self) -> str | None: ...
+
+
+def failed_job(
+    message: str, ctx: JobContext, code: ErrorCode = ErrorCode.INTERNAL_ERROR
+) -> JobFailed:
     return JobFailed(
         system_report(
-            ErrorCode.INTERNAL_ERROR,
+            code,
             message,
             attempt=ctx.attempt,
             max_attempts=POLICIES[JobKind.IMAGE_COMPLIANCE].max_attempts,
@@ -91,9 +110,9 @@ def _payload(ctx: JobContext) -> tuple[uuid.UUID, str]:
         image_id = uuid.UUID(str(ctx.payload["image_id"]))
         key = str(ctx.payload["match_key"])
     except (KeyError, ValueError):
-        raise _failed("the photo match job has no image id or key", ctx) from None
+        raise failed_job("the photo match job has no image id or key", ctx) from None
     if len(key) != 64:
-        raise _failed("the photo match job has no image id or key", ctx)
+        raise failed_job("the photo match job has no image id or key", ctx)
     return image_id, key
 
 
@@ -164,7 +183,7 @@ async def _settle(ctx: JobContext, ids: tuple[uuid.UUID, str], value: dict[str, 
         )
 
 
-def _checked(ctx: JobContext, read: _Read, result: object) -> PhotoMatchAnswer | str:
+def checked_answer(ctx: JobContext, read: Checked, result: object) -> PhotoMatchAnswer | str:
     """The answer re-validated through JSON with its records trusted and restamped, or the name
     of the check it failed."""
     dump = getattr(result, "model_dump_json", None)
@@ -193,11 +212,19 @@ def _checked(ctx: JobContext, read: _Read, result: object) -> PhotoMatchAnswer |
     return checked.model_copy(update={"agent_runs": list(records)})
 
 
+async def ask_model(request: PhotoMatchRequest, credentials: Any) -> object | None:
+    """One seam call under its hard deadline."""
+    from app.workers import photo_match_seam
+
+    return await asyncio.wait_for(
+        photo_match_seam.call_photo_match(request, credentials),
+        timeout=credentials.timeout_seconds + SEAM_GRACE_S,
+    )
+
+
 async def _call(
     ctx: JobContext, read: _Read, images: dict[uuid.UUID, ContextImage], credentials: Any
 ) -> object | None:
-    from app.workers import photo_match_seam
-
     reference = images.get(read.reference.image_id) if read.reference is not None else None
     request = PhotoMatchRequest(
         tenant_id=ctx.tenant_id,
@@ -210,13 +237,10 @@ async def _call(
         category=read.category,
         colour=read.colour,
     )
-    return await asyncio.wait_for(
-        photo_match_seam.call_photo_match(request, credentials),
-        timeout=credentials.timeout_seconds + SEAM_GRACE_S,
-    )
+    return await ask_model(request, credentials)
 
 
-def stored_value(answer: PhotoMatchAnswer, read: _Read, now: datetime) -> dict[str, Any]:
+def stored_value(answer: PhotoMatchAnswer, read: Checked, now: datetime) -> dict[str, Any]:
     """The fields of `metadata.photo_match` a finished check writes (beside its key, hash, colour
     and job)."""
     if answer.status != "ok" or answer.verdict is None:
@@ -268,7 +292,7 @@ async def run_photo_match(ctx: JobContext) -> Outcome:
         await _settle(ctx, ids, {"retry": True})
         return _done(image_id, "budget")
     if not reserved:  # the fence moved: a newer attempt owns the row
-        raise _failed("the photo match job lost its claim", ctx)
+        raise failed_job("the photo match job lost its claim", ctx)
     try:
         result = await _call(ctx, read, images, credentials)
     except Exception as error:  # a timeout or a pipeline bug: the job policy retries
@@ -282,7 +306,7 @@ async def run_photo_match(ctx: JobContext) -> Outcome:
     if result is None:  # the installed pipeline has no photo_match: no call was made
         await _settle(ctx, ids, {"retry": True})
         return _done(image_id, "unavailable")
-    checked = _checked(ctx, read, result)
+    checked = checked_answer(ctx, read, result)
     if isinstance(checked, str):
         log.info(
             "photo_match.untrusted",
@@ -291,7 +315,7 @@ async def run_photo_match(ctx: JobContext) -> Outcome:
             check=checked,
         )
         await _settle(ctx, ids, {})
-        raise _failed("the photo match answer was not trusted", ctx)
+        raise failed_job("the photo match answer was not trusted", ctx)
     async with tenant_uow(ctx.tenant_id) as uow:  # invariant 7: the records first
         for record in await tag_records(
             uow, checked.agent_runs, feature=HELPER_FEATURE["photo_match"]
