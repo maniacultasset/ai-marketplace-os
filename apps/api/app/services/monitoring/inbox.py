@@ -10,7 +10,8 @@ Kuinn listings only. An event opens a row:
 | `enforced`: a value rejected (T42) | `VALUE_NOT_ALLOWED` | warning | `attributes` |
 | `content_drift` | `CONTENT_DRIFT` | warning | `content.title` when `title` changed, else `attributes` |
 | `asin_changed` (T52) | `CONTENT_DRIFT` | warning | `asin` |
-| `amazon_title_changed`, `amazon_image_changed` (T53) | `CONTENT_DRIFT` | warning | `amazon_title`, `amazon_main_image` |
+| `amazon_title_changed` (T53) | `CONTENT_DRIFT` | warning | `amazon_title` |
+| `amazon_image_changed` (T53), once out of `TIMELINE_ONLY` | `CONTENT_DRIFT` | warning | `amazon_main_image` |
 | `fact_lost` (T51) | `CONTENT_DRIFT` | warning | the fact's own field (`FACT_FIELDS`) |
 | `score_drop` (the score-drop rule) | `HEALTH_SCORE_DROP` | warning | `listing` |
 
@@ -184,6 +185,10 @@ MONITOR_CODE: Final = MappingProxyType(
         K.SCORE_DROP: ErrorCode.HEALTH_SCORE_DROP,
     }
 )
+TIMELINE_ONLY: Final = frozenset({K.SHOWN_IMAGE})
+"""T53: kinds that have an alert and open none yet. Nobody has seen on a real listing whether the
+marketplace's image address stays the same from day to day, and an address that moves by itself would
+be a false alert. Take the kind out here once real reads show that it does."""
 SEVERITY: Final = MappingProxyType(
     {
         ErrorCode.LISTING_SUPPRESSED: "error",
@@ -349,6 +354,8 @@ def event_code(event: MonitorEvent) -> ErrorCode | None:
     if event.kind is K.ENFORCED:
         rejected = event.detail.get("action") == VALUE_REJECTED
         return ErrorCode.VALUE_NOT_ALLOWED if rejected else ErrorCode.LISTING_NOT_BUYABLE
+    if event.kind in TIMELINE_ONLY:
+        return None
     return MONITOR_CODE.get(event.kind)
 
 

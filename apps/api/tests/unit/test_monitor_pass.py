@@ -34,6 +34,7 @@ from app.repositories.listing_health import (
     pick_drift_baseline,
 )
 from app.services import listing_snapshots
+from app.services.monitoring import inbox
 from app.services.resolution.reassign import category_item
 from app.workers import monitor_jobs
 from app.workers.registry import JobContext
@@ -1330,6 +1331,22 @@ async def _shown_pass(
     return world, outcome.result
 
 
+async def test_an_image_change_is_told_on_the_timeline_only(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Until real image addresses were seen to stay the same from day to day (`TIMELINE_ONLY`)."""
+    world, result = await _shown_pass(monkeypatch, "image", (25, MINE), (1, OTHER))
+    assert result["events"] == {"amazon_image_changed": 1}
+    assert world.upserts == [] and world.scans == []
+
+
+@pytest.fixture
+def image_alert(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The alert of an image change switched on, as it will be: its rules stay under test."""
+    monkeypatch.setattr(inbox, "TIMELINE_ONLY", frozenset())
+
+
+@pytest.mark.usefixtures("image_alert")
 @pytest.mark.parametrize(
     ("part", "event", "words"),
     [
@@ -1364,6 +1381,7 @@ async def test_amazons_own_title_or_image_changed_opens_one_alert(
     assert world.closed == [(alert.id, "revalidated_clean")] and world.upserts == []
 
 
+@pytest.mark.usefixtures("image_alert")
 @pytest.mark.parametrize("part", ["title", "image"])
 async def test_the_first_read_with_amazons_values_raises_nothing(
     monkeypatch: pytest.MonkeyPatch, part: str
@@ -1402,6 +1420,7 @@ async def test_a_title_that_follows_the_sellers_own_is_no_second_alert(
     assert [r.field_path for r in world.upserts] == ["amazon_title"]
 
 
+@pytest.mark.usefixtures("image_alert")
 async def test_an_image_the_seller_changed_is_no_second_alert(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -1419,6 +1438,7 @@ async def test_an_image_the_seller_changed_is_no_second_alert(
     assert [r.field_path for r in world.upserts] == ["amazon_main_image"]
 
 
+@pytest.mark.usefixtures("image_alert")
 @pytest.mark.parametrize("part", ["title", "image"])
 async def test_our_own_send_explains_the_change(monkeypatch: pytest.MonkeyPatch, part: str) -> None:
     world, result = await _shown_pass(
@@ -1526,6 +1546,7 @@ OWN_FIELD = {"title": "content.title", "image": "attributes"}
 A, B = ("Mine", "Brand Mine", A1), ("Other", "Brand Other", A1)
 
 
+@pytest.mark.usefixtures("image_alert")
 @pytest.mark.parametrize("part", ["title", "image"])
 @pytest.mark.parametrize("days", [(B, A), (B, B, B, B, B, A)])
 async def test_the_seller_changes_it_and_puts_it_back(
@@ -1538,6 +1559,7 @@ async def test_the_seller_changes_it_and_puts_it_back(
     assert len(story.alerts) == 1
 
 
+@pytest.mark.usefixtures("image_alert")
 @pytest.mark.parametrize("part", ["title", "image"])
 @pytest.mark.parametrize("late", [1, 2, 6])
 async def test_amazon_shows_the_way_back_later(
@@ -1549,6 +1571,7 @@ async def test_amazon_shows_the_way_back_later(
     assert len(story.alerts) == 1
 
 
+@pytest.mark.usefixtures("image_alert")
 @pytest.mark.parametrize("part", ["title", "image"])
 @pytest.mark.parametrize("late", [1, 2])
 async def test_a_dismissed_content_alert_told_what_amazon_shows_later(
@@ -1561,6 +1584,7 @@ async def test_a_dismissed_content_alert_told_what_amazon_shows_later(
     assert told == [[], [OWN_FIELD[part]], *[[]] * (late + 1)] and len(story.alerts) == 1
 
 
+@pytest.mark.usefixtures("image_alert")
 @pytest.mark.parametrize("part", ["title", "image"])
 async def test_another_persons_change_after_the_sellers_own_is_still_told(
     monkeypatch: pytest.MonkeyPatch, part: str
@@ -1581,6 +1605,7 @@ async def test_another_persons_change_after_the_sellers_own_is_still_told(
     assert told == [[], [own], *[[]] * 4, [field]]
 
 
+@pytest.mark.usefixtures("image_alert")
 @pytest.mark.parametrize("part", ["title", "image"])
 async def test_a_read_with_a_hole_explains_nothing(
     monkeypatch: pytest.MonkeyPatch, part: str
@@ -1593,6 +1618,7 @@ async def test_a_read_with_a_hole_explains_nothing(
     assert SHOWN_FIELDS[part] in told[-1]
 
 
+@pytest.mark.usefixtures("image_alert")
 @pytest.mark.parametrize("part", ["title", "image"])
 async def test_another_product_number_brings_its_own_title_and_image(
     monkeypatch: pytest.MonkeyPatch, part: str
@@ -1611,6 +1637,7 @@ async def test_another_product_number_brings_its_own_title_and_image(
     assert told == [[], ["asin"], sorted(["asin", SHOWN_FIELDS[part]])]
 
 
+@pytest.mark.usefixtures("image_alert")
 async def test_one_read_with_another_number_title_and_image_is_one_alert(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -1631,6 +1658,7 @@ async def test_one_read_with_another_number_title_and_image_is_one_alert(
     }
 
 
+@pytest.mark.usefixtures("image_alert")
 @pytest.mark.parametrize("part", ["title", "image"])
 async def test_what_only_follows_the_seller_or_the_number_never_opens_an_alert(
     monkeypatch: pytest.MonkeyPatch, part: str

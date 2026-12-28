@@ -60,7 +60,8 @@ error code or migration. Later week 2 work adds its fields under this heading.
     `amazon_main_image`, code `CONTENT_DRIFT`, kind `changed`. The timeline has two new event kinds,
     `amazon_title_changed` and `amazon_image_changed`, with an empty `detail`. Event kinds stay documented texts.
     A title or image that only follows another product number, or the seller's own change, opens no second alert. It
-    stays on the timeline.
+    stays on the timeline. For now an image change opens no alert at all, only its timeline event: it is not known yet
+    whether the image address of a listing stays the same from day to day.
   - **Behaviour.** A value holds at most 4,000 characters and 20 entries (`cut` marks more), an alert at most 50 changes
     (`changes_cut` marks more).
 
