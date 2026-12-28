@@ -6,7 +6,8 @@
   of a listing is refused by `ux_ls_open` → 409 SUBMISSION_IN_FLIGHT), `mark_sent`, the fenced
   `resolve` (only a `pending` row, and only the given job's when `job_id` is passed), the sync's
   `accepted → …` move (`settle_accepted`), `supersede_open_accepted` (a newer version's attempt 1),
-  `count_for_version`, `latest` and the keyset `page` (newest first by `(created_at, id)`).
+  `count_for_version`, `latest`, `sends_of` (every send of some listings, for the comparison with
+  the marketplace) and the keyset `page` (newest first by `(created_at, id)`).
 - `PublishFieldResultRepository`: append-only field verdicts and the retry payload of DATABASE.md
   :887: `DISTINCT ON (listing_item_id, field)` newest first over the approved version's rows,
   **then** filtered to `failed` (filtering first would resend a field that later succeeded).
@@ -42,6 +43,19 @@ TERMINAL_OUTCOMES: Final = frozenset(
 
 
 _log = get_logger(__name__)
+
+
+@dataclass(frozen=True, slots=True)
+class SendRow:
+    """V2 week 2 T60: one send of a listing as the comparison with the marketplace reads it."""
+
+    id: uuid.UUID
+    listing_id: uuid.UUID
+    version_id: uuid.UUID
+    operation: str
+    outcome: str
+    payload_key: str
+    responded_at: datetime | None
 
 
 @dataclass(frozen=True, slots=True)
@@ -158,6 +172,43 @@ class ListingSubmissionRepository(TenantScopedRepository[ListingSubmission]):
             .execution_options(populate_existing=True)
         )
         return (await self.db.execute(stmt)).scalar_one_or_none()
+
+    async def sends_of(
+        self, listing_ids: Sequence[uuid.UUID]
+    ) -> dict[uuid.UUID, builtins.list[SendRow]]:
+        """V2 week 2 T60: every send of each listing, oldest first, in one query; a listing never
+        sent is absent."""
+        ids = sorted(set(listing_ids))
+        if not ids:
+            return {}
+        t = ListingSubmission
+        stmt = (
+            self._select()
+            .where(t.listing_id.in_(ids))
+            .order_by(t.listing_id, t.created_at, t.attempt)
+            .with_only_columns(
+                t.id,
+                t.listing_id,
+                t.listing_version_id,
+                t.operation,
+                t.outcome,
+                t.payload_storage_key,
+                t.responded_at,
+            )
+        )
+        out: dict[uuid.UUID, builtins.list[SendRow]] = {}
+        for row in (await self.db.execute(stmt)).all():
+            out.setdefault(row[1], []).append(SendRow(*row))
+        return out
+
+    async def facts_digests(self, ids: Sequence[uuid.UUID]) -> dict[uuid.UUID, bytes]:
+        """V2 week 2 T66: the facts digest each send was approved with, in one query."""
+        wanted = sorted(set(ids))
+        if not wanted:
+            return {}
+        t = ListingSubmission
+        stmt = self._select().where(t.id.in_(wanted)).with_only_columns(t.id, t.facts_digest)
+        return {row[0]: row[1] for row in (await self.db.execute(stmt)).all()}
 
     async def open_for_listing(self, listing_id: uuid.UUID) -> ListingSubmission | None:
         stmt = self._select().where(

@@ -4,7 +4,7 @@ This guide is for the web team. It explains how the dashboard talks to the AI Ma
 backend: where the API lives, how to sign in, how errors and retries work, and which endpoints each
 screen uses. You do not need to read the backend code to follow it.
 
-The contract is the OpenAPI file `packages/schemas/jsonschema/openapi.json` (version **3.1.0**, 172
+The contract is the OpenAPI file `packages/schemas/jsonschema/openapi.json` (version **3.1.0**, 173
 operations under `/api/v1`, plus `/healthz` and `/readyz`). When this guide and that file disagree,
 the file wins. Outside production, the running API also serves it at `/openapi.json` with an
 interactive Swagger page at `/docs`.
@@ -957,6 +957,7 @@ Show each one only while its capability is `true` (section 14). Every endpoint's
 | Monitoring (`/monitoring`) | Alerts, one alert, acknowledge | `GET /monitoring/alerts`, `GET /monitoring/alerts/{alert_id}`, `POST /monitoring/alerts/{alert_id}/acknowledge` |
 | Monitoring | One plain answer per live listing | `GET /monitoring/listings`: `answer.answer` `good`, `needs_you` (with `reason`) or `not_read_since` (with `last_read_at`); `answer` is null while Amazon still works on what was sent. The same object is `answer` on `GET /listings/{listing_id}/status` |
 | Monitoring | A listing's changes | `GET /monitoring/listings/{listing_id}/timeline` |
+| Monitoring | What was sent beside what Amazon shows | `GET /monitoring/listings/{listing_id}/sent`: only `state` `compared` has `items`, one per size or colour, each field with a `result`. `only_on_amazon` and `not_known` are no fault: show them plainly. Before `alert_after` say that Amazon may still be working on it |
 | Bulk drafting | Draft every product of an import | `POST /imports/{import_id}/draft` (key), then `GET /batches/{batch_id}` (`items.drafted_blocked`: drafts whose listing is blocked now and needs a person); failed rows: `GET /batches/{batch_id}/failed-items` and `POST /batches/{batch_id}/retry-failed` (key) |
 | Add products (`/add`) | "My category isn't here" | `POST /catalog/category-requests` `{words, product_id?}` (key), 201 |
 | AI spend (`/ai-spend`) | Today against the caps, and per day | `GET /analytics/ai-spend?from=&to=`: default the last 7 days, at most 31, starting fewer than 90 days back |

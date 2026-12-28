@@ -12,6 +12,7 @@ An error inside the diff still blocks.
 
 from __future__ import annotations
 
+from collections.abc import Iterable
 from typing import Any
 
 from mkos_schemas.enums import Severity
@@ -25,19 +26,22 @@ from app.services.generation_context import previous_listing
 from app.services.generation_result import BLOCKED, NEEDS_REVIEW, VALIDATED, Move
 from app.services.listing_health.adopt import is_adopted
 from app.services.listings import human_move
-from app.services.publish_rules import blocks_adopted, keep_published_text
+from app.services.publish_rules import blocks_adopted, keep_published_text, resend_paths
 from app.services.review import adopted_paths
 
 
 async def adopted_scope(
-    uow: TenantUnitOfWork, listing: Any, new: CanonicalListing | None
+    uow: TenantUnitOfWork,
+    listing: Any,
+    new: CanonicalListing | None,
+    changed_paths: Iterable[str] | None = None,
 ) -> frozenset[str] | None:
     """None for a Kuinn listing; for an adopted one, the text paths its publish would send for
     `new` (the published -> `new` diff, as the approve reads it; `new` unreadable: every text
-    path)."""
+    path), and the ones its version sends again (`changed_paths`, T66)."""
     if not await is_adopted(uow, listing.id):
         return None
-    return await adopted_paths(uow, listing, new)
+    return await adopted_paths(uow, listing, new) | resend_paths(changed_paths)
 
 
 async def adopted_generated(

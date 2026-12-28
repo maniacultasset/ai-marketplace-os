@@ -131,6 +131,11 @@ _JSON_BODIES: dict[str, dict[str, Any]] = {
         "based_on_version_id": VERSION_ID,
         "terms": ["summer shirt"],
     },
+    "monitoring_listing_sent_resend": {
+        "listing_version_id": VERSION_ID,
+        "difference_ids": ["0" * 32],
+    },
+    "monitoring_listing_sent_keep": {"difference_ids": ["0" * 32]},  # V2 week 2 T66
     "listing_health_fixes_create": {"items": [{"scan_id": ID}]},  # v2-5 W2-C
     # W4-P1 (v2-6 profit): synthetic values that pass the provisional models, not real fees
     "profit_calculate": {

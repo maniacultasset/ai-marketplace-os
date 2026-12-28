@@ -28,11 +28,15 @@ mappings, never a client, a token or a socket (`.importlinter` `pure-mapping-no-
 - `snapshot_schema_items(marketplace, attributes, schema, index)` (v2-3 T8): the product type
   schema errors of a stored snapshot's raw attributes (Amazon: `schema_check.check_item`;
   others: none), so listing health imports no Amazon module.
+- `sent_record(marketplace, item, operation, fields)` (v2 week 2 T60): what one send puts on the
+  marketplace, per SKU, to be kept with the submission (Amazon; others: None, nothing recorded).
+- `sent_compare(marketplace, sent, content, attributes, offers, full)` (T60): one SKU of that
+  record beside a stored read, field by field (Amazon; others: empty).
 """
 
 from __future__ import annotations
 
-from collections.abc import Callable, Iterable, Mapping
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from decimal import Decimal
 from typing import Any, Literal
 
@@ -43,6 +47,7 @@ from mkos_schemas.jobs import CategoryTemplate
 from app.adapters.amazon import mapping as amazon_mapping
 from app.adapters.base import AdapterListing, AdapterPreview, ProductTypeSchema
 from app.adapters.flipkart import mapping as flipkart_mapping
+from app.adapters.snapshots import SentField
 from app.core.flags import MarketplaceNotEnabled
 
 Previewer = Callable[[AdapterListing], AdapterPreview]
@@ -287,4 +292,39 @@ def snapshot_schema_items(
         from app.adapters.amazon.schema_check import check_item
 
         return check_item(attributes, schema, index)
+    return []
+
+
+def sent_record(
+    marketplace: Marketplace | str,
+    item: AdapterListing,
+    *,
+    operation: str,
+    fields: Mapping[str, Sequence[str]] | None,
+) -> dict[str, Any] | None:
+    """What one send of `item` puts on the marketplace, per seller SKU; None where it is not
+    recorded."""
+    if Marketplace(marketplace) is Marketplace.AMAZON:
+        from app.adapters.amazon.sent import sent_record as record
+
+        return record(item, operation=operation, fields=fields)
+    return None
+
+
+def sent_compare(
+    marketplace: Marketplace | str,
+    sent: Any,
+    *,
+    content: Any,
+    attributes: Any,
+    offers: Any,
+    full: bool,
+) -> list[SentField]:
+    """T60: one SKU of a `sent_record` beside a stored read of it, in the order a seller reads a
+    listing. `full` is False when Kuinn sent only a part (then what else Amazon holds is not
+    listed)."""
+    if Marketplace(marketplace) is Marketplace.AMAZON:
+        from app.adapters.amazon.sent import compare
+
+        return compare(sent, content=content, attributes=attributes, offers=offers, full=full)
     return []

@@ -493,6 +493,32 @@ class ListingSnapshotRepository(TenantScopedRepository[ListingSnapshot]):
         stmt = stmt.order_by(t.fetched_at.desc(), t.id.desc()).limit(1)
         return (await self.db.execute(stmt)).scalar_one_or_none()
 
+    async def reads_after(
+        self,
+        account_id: UUID,
+        skus: Sequence[str],
+        *,
+        after: datetime,
+        fetched_before: datetime | None = None,
+    ) -> dict[str, ListingSnapshot]:
+        """V2 week 2 T60: each SKU's newest read with an attribute (as `newest_read`) among the
+        ones stored after `after` (the DB clock) and fetched before `fetched_before`."""
+        _uuid("account_id", account_id)
+        wanted = sorted({sku for sku in skus if isinstance(sku, str)})
+        if not wanted:
+            return {}
+        t = ListingSnapshot
+        stmt = self._select().where(
+            t.marketplace_account_id == account_id,
+            t.seller_sku.in_(wanted),
+            t.created_at > after,
+            t.attributes != literal({}, t.attributes.type),
+        )
+        if fetched_before is not None:
+            stmt = stmt.where(t.fetched_at <= fetched_before)
+        stmt = stmt.order_by(t.seller_sku, t.fetched_at.desc(), t.id.desc()).distinct(t.seller_sku)
+        return {row.seller_sku: row for row in (await self.db.execute(stmt)).scalars()}
+
     async def latest_for_listing(self, listing_id: UUID) -> ListingSnapshot | None:
         """v2-3 B6: the newest snapshot of one Kuinn listing, or None."""
         found = await self.latest_for_listings([_uuid("listing_id", listing_id)])

@@ -319,7 +319,23 @@ def _closes(rows: list[_Open], latest: dict[str, _Latest], **kw: Any) -> list[An
         latest_by_sku=latest,
         baselines=kw.get("baselines", {}),
         last_publish_at=kw.get("last_publish_at", {}),
+        unproven=kw.get("unproven", ()),
+        type_told=kw.get("type_told", ()),
     )
+
+
+def test_a_content_alert_from_before_a_send_waits_for_the_comparison() -> None:
+    """V2 week 2 T66: neither the send nor a row equal to the baseline ends it; `sent_alerts`
+    does, once the row shows what was sent."""
+    row = _row(ErrorCode.CONTENT_DRIFT, "attributes")
+    now = {SKU: _Latest(content_digest=b"now", field_digests={"title": "a", "product_type": "x"})}
+    sent = {LISTING.id: B + timedelta(hours=1)}
+    same = {"baselines": {SKU: now[SKU]}, "last_publish_at": sent}
+    assert _closes([row], now, **same) == [(row.id, "revalidated_clean")]
+    assert _closes([row], now, **same, unproven={row.id}) == []
+    other = {SKU: _Latest(field_digests={"title": "a", "product_type": "y"})}
+    told = {"baselines": other, "unproven": {row.id}, "type_told": {(LISTING.id, SKU)}}
+    assert _closes([row], now, **told) == [(row.id, "revalidated_clean")]
 
 
 def test_close_truth_table() -> None:

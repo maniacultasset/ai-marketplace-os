@@ -11,13 +11,13 @@ closed-vocabulary change.
 
 from __future__ import annotations
 
-from typing import Any, Literal
+from typing import Annotated, Any, Final, Literal
 from uuid import UUID
 
-from mkos_schemas.base import WireModel
+from mkos_schemas.base import StrictModel, WireModel
 from mkos_schemas.codes import ErrorCode
 from mkos_schemas.enums import ErrorSource, Marketplace, Severity
-from pydantic import AwareDatetime, Field
+from pydantic import AwareDatetime, Field, StringConstraints
 
 from app.api.pagination import Page
 from app.api.v1.schemas.issues import KIND_TEXT, IssueResolution, IssueStatus
@@ -31,6 +31,15 @@ __all__ = [
     "MonitoringEventOut",
     "MonitoringListingOut",
     "MonitoringListingPage",
+    "MonitoringResendFieldOut",
+    "MonitoringResendOut",
+    "MonitoringSentFieldOut",
+    "MonitoringSentItemOut",
+    "MonitoringSentKeepIn",
+    "MonitoringSentKeptOut",
+    "MonitoringSentOut",
+    "MonitoringSentResendIn",
+    "MonitoringSentResentOut",
     "MonitoringTimelinePage",
     "MonitoringValueOut",
 ]
@@ -173,3 +182,148 @@ class MonitoringListingOut(WireModel):
 
 class MonitoringListingPage(Page[MonitoringListingOut]):
     pass
+
+
+class MonitoringSentFieldOut(WireModel):
+    """V2 week 2 T60: one field as it was sent and as the marketplace shows it."""
+
+    field: str = Field(
+        description="The field's path, for example `content.description`; `label` names it."
+    )
+    label: str = Field(description="The field in the seller's words, for example `Fabric`.")
+    kind: str = Field(description="As the `kind` of a change: `text`, `list` or `image`.")
+    result: str = Field(
+        description=(
+            "`same`. `different`: another value. `missing_on_amazon`: sent, and not there. "
+            "`only_on_amazon`: there, and not sent by Kuinn; not a fault. `not_known`: Kuinn "
+            "cannot compare it, for example a photo, which has an address of its own there. Read "
+            "an unknown word as `not_known`."
+        )
+    )
+    sent: MonitoringValueOut
+    amazon: MonitoringValueOut
+    difference_id: str | None = Field(
+        default=None,
+        description=(
+            "Names this difference in an answer to it; null when the two sides do not differ. "
+            "Another value on either side, or another send, is another difference."
+        ),
+    )
+    can_resend: bool = Field(
+        default=False,
+        description="The version that was sent can be sent again for this field alone.",
+    )
+    can_keep: bool = Field(
+        default=False, description="The seller may keep the marketplace's version of this field."
+    )
+    kept_at: AwareDatetime | None = Field(
+        default=None,
+        description="The seller kept the marketplace's version then; no alert tells this difference.",
+    )
+
+
+class MonitoringSentItemOut(WireModel):
+    seller_sku: str
+    read_at: AwareDatetime | None = Field(
+        default=None,
+        description="When Kuinn read this item; null (and no `fields`) when not since the send.",
+    )
+    fields: list[MonitoringSentFieldOut] = Field(default_factory=list)
+    cut: bool = Field(
+        default=False,
+        description="It has more fields than `fields` holds. Fields with a difference are kept first.",
+    )
+
+
+class MonitoringResendOut(WireModel):
+    """V2 week 2 T66: a send again that the seller asked for and that is not done yet."""
+
+    state: str = Field(
+        default="none",
+        description=(
+            "`none`. `waiting_for_approval`, then `approved` until a person publishes it, then "
+            "`sending`. `rejected`: a person turned it down; it can be asked for again. "
+            "`not_sent`: it was approved and did not go through. Read an unknown word as `none`."
+        ),
+    )
+    listing_version_id: UUID | None = Field(
+        default=None, description="The version to approve and publish; null for `none`."
+    )
+
+
+class MonitoringSentOut(WireModel):
+    """V2 week 2 T61: what was sent beside the newest marketplace read, for each item that is
+    sold (a size or a colour, never the parent)."""
+
+    state: str = Field(
+        description=(
+            "`compared`: `items` holds the comparison. Else `items` is empty. `not_sent`: Kuinn "
+            "never sent this listing. `not_recorded`: it was sent before Kuinn kept what it "
+            "sends. `waiting`: the marketplace still works on it, or Kuinn has not read it since. "
+            "`last_send_unfinished`: the newest send is running, was refused or was taken only "
+            "in part. `not_available`: try again later. Read an unknown word as `waiting`."
+        )
+    )
+    sent_at: AwareDatetime | None = Field(
+        default=None, description="When the marketplace answered the newest send."
+    )
+    read_at: AwareDatetime | None = Field(
+        default=None, description="The newest read among `items`."
+    )
+    alert_after: AwareDatetime | None = Field(
+        default=None,
+        description="A difference is no alert before this time: the marketplace may need days.",
+    )
+    unsent_edits: bool = Field(
+        default=False,
+        description="The listing has a newer version that was not sent; it is not compared.",
+    )
+    listing_version_id: UUID | None = Field(
+        default=None, description="The version that was sent last: the one a send again repeats."
+    )
+    resend: MonitoringResendOut = Field(default_factory=MonitoringResendOut)
+    items: list[MonitoringSentItemOut] = Field(default_factory=list)
+
+
+DifferenceId = Annotated[str, StringConstraints(pattern=r"^[0-9a-f]{32}$")]
+DIFFERENCES_MAX: Final = 200
+
+
+class MonitoringSentKeepIn(StrictModel):
+    """V2 week 2 T66: keep the marketplace's version of the named differences."""
+
+    difference_ids: list[DifferenceId] = Field(min_length=1, max_length=DIFFERENCES_MAX)
+
+
+class MonitoringSentResendIn(StrictModel):
+    """V2 week 2 T66: ask for the last sent version to go out again for the named differences."""
+
+    listing_version_id: UUID = Field(description="`listing_version_id` of `sent`.")
+    difference_ids: list[DifferenceId] = Field(min_length=1, max_length=DIFFERENCES_MAX)
+
+
+class MonitoringResendFieldOut(WireModel):
+    seller_sku: str
+    field: str
+    label: str
+    difference_id: str
+
+
+class MonitoringSentResentOut(WireModel):
+    """V2 week 2 T66: a version that waits for a person's approval. Nothing was sent."""
+
+    listing_id: UUID
+    listing_version_id: UUID = Field(description="The version to approve and publish.")
+    status: str = Field(description="The listing's status now.")
+    fields: list[MonitoringResendFieldOut] = Field(description="All that goes out.")
+    price_sent: bool = Field(description="Always false: the price does not go out with it.")
+    note: str = Field(description="What happens next, in the seller's words.")
+
+
+class MonitoringSentKeptOut(WireModel):
+    """V2 week 2 T66: the differences are accepted. Nothing was sent."""
+
+    listing_id: UUID
+    difference_ids: list[str]
+    alerts_closed: int = Field(description="The open alerts that told kept differences only.")
+    note: str = Field(description="What a later full send does, in the seller's words.")

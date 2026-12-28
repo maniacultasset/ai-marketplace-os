@@ -948,6 +948,57 @@ def item_index(
     return dict(sorted(out.items()))
 
 
+def expand_paths(
+    paths: Sequence[str], index: Mapping[str, tuple[str, ...]], carried: Sequence[str]
+) -> list[str]:
+    """`paths` plus every path that feeds the same Amazon attribute (C6)."""
+    out = set(paths)
+    for feeds in index.values():
+        if out & set(feeds):
+            out |= {p for p in feeds if p in carried}
+    return sorted(out)
+
+
+@dataclass(frozen=True)
+class PatchChoice:
+    """What a PATCH of some field paths sends for one item."""
+
+    scope: list[str]
+    """Every path the PATCH answers for (`expand_paths`)."""
+    blocked: dict[str, ErrorItem]
+    names: list[str]
+    """The attributes it replaces, sorted."""
+
+
+def patch_choice(
+    listing: AdapterListing,
+    one: MappedItem,
+    index: Mapping[str, tuple[str, ...]],
+    errors: Sequence[ErrorItem],
+    paths: Sequence[str],
+) -> PatchChoice:
+    """The one rule of which attributes a PATCH of `paths` carries: the adapter sends them, and the
+    record of what was sent (`sent.sent_record`) names the same ones."""
+    own = item_index(index, one)
+    scope = expand_paths(paths, own, one.paths)
+    blocked = {e.field: e for e in errors if e.field in scope}
+    attributes = one.payload["attributes"]
+    # SI11 (T10): a repaired attribute rides with its field path; a dropped one (`drop_locked`)
+    # is simply not in the payload, so no `delete` op is sent
+    repaired_ids = {rid for rid, _path, _from, _to in one.repaired}
+    repaired = {
+        r.attribute
+        for r in listing.repairs
+        if r.id in repaired_ids and r.field_path in scope and r.value is not None
+    }
+    names = {
+        name
+        for name, feeds in own.items()
+        if name in attributes and any(p in scope and p not in blocked for p in feeds)
+    }
+    return PatchChoice(scope, blocked, sorted(names | (repaired & set(attributes))))
+
+
 def reverse_index(template: CategoryTemplate | None) -> Mapping[str, tuple[str, ...]]:
     """Amazon attribute -> the field paths that feed it (sorted)."""
     index: dict[str, set[str]] = {}

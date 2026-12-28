@@ -506,6 +506,45 @@ async def test_market_fail_client_error_and_non_inr() -> None:
     assert (await _get(app, ITEM_PATH, ITEM_QUERY)).status_code == 400
 
 
+async def test_edit_changes_a_stored_item_until_the_next_write_of_it() -> None:
+    app = build_fake()
+    title = {"value": "Kurta", "language_tag": "en_IN", "marketplace_id": "A21TJRUUN4KGV"}
+    _store(app, "SKU-1", {"item_name": [title], "color": [{"value": "Blue"}]})
+    _store(app, "SKU-2")
+    await _control(app, spapi_edit={"SKU-1": {"item_name": "Their kurta", "color": None}})
+
+    async def read(sku: str) -> Any:
+        return (await _get(app, f"{ITEMS}/{sku}", V1_QUERY)).json()["attributes"]
+
+    # Only the text is another one: the entry keeps its language and marketplace.
+    assert await read("SKU-1") == {"item_name": [{**title, "value": "Their kurta"}]}
+    assert await read("SKU-2") == {"item_name": [{"value": "Kurta"}]}
+
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app), base_url="http://fake.test"
+    ) as client:
+        patch = {"op": "replace", "path": "/attributes/item_name", "value": [title]}
+        response = await client.patch(
+            f"{ITEMS}/SKU-1",
+            params={"marketplaceIds": "A21TJRUUN4KGV"},
+            json={"productType": "KURTA", "patches": [patch]},
+            headers={"x-amz-access-token": issue_token(app)},
+        )
+        assert response.json()["status"] == "ACCEPTED"
+    assert await read("SKU-1") == {"item_name": [title]}
+
+
+async def test_edit_of_a_new_attribute_and_of_an_item_that_is_not_there() -> None:
+    app = build_fake()
+    _store(app, "SKU-1")
+    await _control(app, spapi_edit={"SKU-1": {"product_description": "Soft"}, "SKU-9": {"a": "b"}})
+    fake = app.state.fake
+    assert fake.spapi_items[(SELLER, "SKU-1")]["attributes"]["product_description"] == [
+        {"value": "Soft"}
+    ]
+    assert (SELLER, "SKU-9") not in fake.spapi_items
+
+
 async def test_market_reset_clears_the_knobs() -> None:
     app = build_fake()
     await _control(
