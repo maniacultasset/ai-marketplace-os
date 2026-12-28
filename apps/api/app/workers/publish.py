@@ -48,6 +48,11 @@ an error it now carries fails the job `VALIDATION_FAILED` at that field, and no 
 `STALE_VERSION`, before any adapter call; either way the listing goes back to `needs_review`
 with its approval voided. A Kuinn listing plans as before.
 
+**A send again** (V2 week 2 T66): an approved version that `sent_resend` made carries the chosen
+fields in its `changed_paths`. Every attempt is a `patch` of these fields on their own items, for a
+Kuinn listing and an adopted one, and `_require_resend` compares the record of the send with them
+before the write-ahead. It never carries a price.
+
 6. **Route** (`publish_ledger`): every ledger write happens in the wrapper's terminal transaction
    (`persist`), fenced on this job's `pending` row; a definitive RATE_LIMITED first writes the
    `error` row in its own transaction and raises `RetryableJobError`; an ambiguous or connect
@@ -70,6 +75,7 @@ from mkos_schemas.errors import ErrorReport
 from mkos_schemas.publish import ListingResult
 
 from app.adapters.base import (
+    PRICE_PATHS,
     AdapterError,
     AdapterListing,
     AdapterRepair,
@@ -118,6 +124,7 @@ from app.services.publish_rules import (
     blocks_adopted,
     choose_justification,
     choose_operation,
+    resend_only,
     resends_failed_only,
     submission_key,
 )
@@ -214,6 +221,18 @@ class Prepared:
     adopted_paths: tuple[str, ...] = ()
     # the text the approved version removes (`adopted_removed_paths`): refused, never sent
     adopted_removed: tuple[str, ...] = ()
+    # V2 week 2 T66: the only fields a send again of the last version may carry, by seller SKU
+    # (`publish_rules.resend_only` of the approved version); empty for any other version
+    resend: dict[str, tuple[str, ...]] = field(default_factory=dict)
+
+    @property
+    def only(self) -> dict[str, tuple[str, ...]] | None:
+        """The only paths this job may send, by seller SKU; None: the whole listing."""
+        if self.resend:
+            return self.resend
+        if self.adopted:
+            return {self.adopted_sku or self.source.product.sku: self.adopted_paths}
+        return None
 
 
 def _fail(
@@ -265,6 +284,8 @@ async def _read(ctx: JobContext, payload: PublishJobPayload) -> Prepared:
             facts=None if family is None else listing_facts_digest(*family),
             family_facts=family,
         )
+        approved = await uow.listing_versions.get(listing.id, version)
+        prep.resend = resend_only(getattr(approved, "changed_paths", None))
         pinned = source.template
         prep.ptd, prep.ptd_parent = await current_schemas(
             uow,
@@ -348,7 +369,12 @@ async def _read_adopted(uow: TenantUnitOfWork, prep: Prepared, approved: Any) ->
     )
     prep.adopted = True
     prep.adopted_sku = source.product.sku
-    prep.adopted_paths = adopted_patch_paths(published, approved)
+    # T66: a send again has the published text, so its difference is the chosen fields
+    prep.adopted_paths = (
+        prep.resend.get(source.product.sku, ())
+        if prep.resend
+        else adopted_patch_paths(published, approved)
+    )
     prep.adopted_removed = adopted_removed_paths(published, approved)
 
 
@@ -722,22 +748,31 @@ ADOPTED_RECHECK_MESSAGE: Final = (
 )
 
 
-def _adopted_recorded(
-    prep: Prepared, narrow: Mapping[str, Sequence[str]] | None
+def _only_recorded(
+    prep: Prepared,
+    only: Mapping[str, Sequence[str]],
+    narrow: Mapping[str, Sequence[str]] | None,
 ) -> dict[str, tuple[str, ...]]:
-    """v2-5 W2-A: the paths an adopted row answers for when it is only resolved, never sent:
-    the diff (inside the failed paths, if any), never the whole item's image and fact paths.
-    Does not refuse, unlike `_adopted_per_sku`."""
-    diff = set(prep.adopted_paths)
-    paths = diff if not narrow else diff & {p for ps in narrow.values() for p in ps}
-    return {prep.adopted_sku or prep.source.product.sku: tuple(sorted(paths))}
+    """v2-5 W2-A, T66: the paths a row that may send `only` answers for when it is only resolved,
+    never sent: these paths (inside the failed ones, if any), never the whole item's image and
+    fact paths. Does not refuse, unlike `_only_per_sku`."""
+    if not narrow:
+        return {sku: tuple(sorted(paths)) for sku, paths in only.items()}
+    # an adopted listing has one item, whatever name the failed paths are kept under
+    every = {p for ps in narrow.values() for p in ps}
+    return {
+        sku: tuple(sorted(set(paths) & (every if prep.adopted else set(narrow.get(sku, ())))))
+        for sku, paths in only.items()
+    }
 
 
-def _adopted_per_sku(
-    prep: Prepared, narrow: Mapping[str, Sequence[str]] | None
+def _only_per_sku(
+    prep: Prepared,
+    only: Mapping[str, Sequence[str]],
+    narrow: Mapping[str, Sequence[str]] | None,
 ) -> dict[str, tuple[str, ...]]:
-    """v2-5 W2-A: the one SKU's paths for an adopted listing: the diff, or (a retry) the failed
-    paths inside the diff. Empty -> the job fails before any adapter call (CD5). A removal
+    """v2-5 W2-A, T66: the paths of a listing that may send `only`: these, or (a retry) the failed
+    ones among them. Empty -> the job fails before any adapter call (CD5). A removal
     (`adopted_removed`) fails it first: a PATCH cannot remove text (review finding 2)."""
     if prep.adopted_removed:
         raise _fail(
@@ -745,12 +780,40 @@ def _adopted_per_sku(
             ADOPTED_REMOVAL_MESSAGE,
             field_path=prep.adopted_removed[0],
         )
-    if prep.adopted_sku is None:
-        raise _fail(ErrorCode.DUPLICATE_SUBMISSION_BLOCKED, EMPTY_DIFF_MESSAGE)
-    per_sku = _adopted_recorded(prep, narrow)
-    if not per_sku[prep.adopted_sku]:
+    per_sku = {sku: paths for sku, paths in _only_recorded(prep, only, narrow).items() if paths}
+    if not per_sku:
         raise _fail(ErrorCode.DUPLICATE_SUBMISSION_BLOCKED, EMPTY_DIFF_MESSAGE)
     return per_sku
+
+
+RESEND_MESSAGE: Final = (
+    "Kuinn can no longer send only the fields that were chosen, so nothing was sent. Edit the "
+    "listing, then approve and publish it."
+)
+
+
+def _require_resend(
+    prep: Prepared,
+    per_sku: Mapping[str, Sequence[str]] | None,
+    record: Mapping[str, Any] | None,
+) -> None:
+    """T66, before the write-ahead: what a send again puts on the marketplace is exactly the
+    chosen fields of the chosen items, and no price."""
+    if not prep.resend:
+        return
+    items = (record or {}).get("items") or {}
+    carried = {
+        sku: {path for feeds in (one.get("paths") or {}).values() for path in feeds}
+        for sku, one in items.items()
+    }
+    wanted = {sku: set(paths) for sku, paths in (per_sku or {}).items()}
+    if (
+        not wanted
+        or carried.keys() != wanted.keys()
+        or any(not paths <= carried[sku] for sku, paths in wanted.items())
+        or any(paths.intersection(PRICE_PATHS) for paths in carried.values())
+    ):
+        raise _fail(ErrorCode.INVALID_STATUS_TRANSITION, RESEND_MESSAGE)
 
 
 def _plan_new(ctx: JobContext, prep: Prepared, payload: PublishJobPayload) -> Attempt:
@@ -784,14 +847,15 @@ def _plan_new(ctx: JobContext, prep: Prepared, payload: PublishJobPayload) -> At
         for sku, path, _before, _after in prep.trail:
             merged.setdefault(sku, set()).add(path)
         per_sku = {sku: tuple(sorted(paths)) for sku, paths in merged.items()}
-    if prep.adopted:
-        # v2-5 W2-A (D6, CD14): always a PATCH of the diff, whatever was published or retried
+    only = prep.only
+    if only is not None:
+        # v2-5 W2-A (D6, CD14), T66: always a PATCH of `only`, whatever was published or retried
         return Attempt(
             submission_id=uuid.uuid4(),
             attempt=attempt,
             operation="patch",
             key="",
-            per_sku=_adopted_per_sku(prep, per_sku),
+            per_sku=_only_per_sku(prep, only, per_sku),
             justification=justification,
             previous_id=previous,
         )
@@ -962,20 +1026,20 @@ async def _publish(
     snapshot_item = _adapter_listing(
         prep, image_refs={}, idempotency_key="pending", attempt=plan.attempt
     )
+    # T60: from an item with its photo links, or its photo slots would be missing
+    record = _sent_record(
+        prep.listing.marketplace,
+        _adapter_listing(prep, image_refs=urls, idempotency_key="pending", attempt=plan.attempt),
+        plan.operation,
+        plan.per_sku,
+    )
+    _require_resend(prep, plan.per_sku, record)
     snapshot = snapshot_bytes(
         snapshot_item,
         operation=plan.operation,
         field_paths=plan.per_sku,
         image_tags=_image_tags(prep),
-        # T60: from an item with its photo links, or its photo slots would be missing
-        sent=_sent_record(
-            prep.listing.marketplace,
-            _adapter_listing(
-                prep, image_refs=urls, idempotency_key="pending", attempt=plan.attempt
-            ),
-            plan.operation,
-            plan.per_sku,
-        ),
+        sent=record,
     )
     digest = hashlib.sha256(snapshot).digest()
     key = submission_key(
@@ -1023,8 +1087,13 @@ async def _call(
     *,
     fence_job: bool = True,
 ) -> Outcome:
-    if prep.adopted and (operation != "patch" or not per_sku):
-        # v2-5 W2-A backstop: an adopted listing never falls back to a whole send
+    only = prep.only
+    if only is not None and (
+        operation != "patch"
+        or not per_sku
+        or any(not set(paths) <= set(only.get(sku, ())) for sku, paths in per_sku.items())
+    ):
+        # v2-5 W2-A, T66 backstop: never a whole send, nor a field outside `only`
         raise _fail(ErrorCode.DUPLICATE_SUBMISSION_BLOCKED, EMPTY_DIFF_MESSAGE)
     attempt_ctx = _ctx_for(ctx, prep, submission_id, item, per_sku, fence_job=fence_job)
     await _mark_sent(ctx, prep, submission_id)
@@ -1141,7 +1210,7 @@ async def _resolve_open(
         # the same row and key, uncounted (T19): PUT/PATCH are idempotent (D8). v2-5 W2-A: an
         # adopted resend carries the diff again (inside the failed paths, if any); it is read
         # here only, so a refusal never leaves an ended job's row unresolved
-        resend = _adopted_per_sku(prep, per_sku) if prep.adopted else per_sku
+        resend = per_sku if prep.only is None else _only_per_sku(prep, prep.only, per_sku)
         return await _call(
             ctx,
             prep,
@@ -1170,7 +1239,7 @@ async def _resolve_open(
         )
     log.info("publish.read_not_applied", job_run_id=str(ctx.job_run_id), attempt=row.attempt)
     if row.attempt >= MAX_SUBMISSIONS:
-        recorded = _adopted_recorded(prep, per_sku) if prep.adopted else per_sku
+        recorded = per_sku if prep.only is None else _only_recorded(prep, prep.only, per_sku)
         attempt_ctx = _ctx_for(ctx, prep, row.id, item, recorded, fence_job=False)
         decision = Decision(
             outcome="error",
