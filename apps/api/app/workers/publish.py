@@ -118,6 +118,7 @@ from app.services.publish_rules import (
     blocks_adopted,
     choose_justification,
     choose_operation,
+    resends_failed_only,
     submission_key,
 )
 from app.services.repair_input import adapter_repairs
@@ -751,16 +752,14 @@ def _plan_new(ctx: JobContext, prep: Prepared, payload: PublishJobPayload) -> At
         justification, previous = prep.justification, prep.prev.id
     # a field retry, the next attempt after an unapplied patch, and any attempt (`resume`, or
     # `publish` after `publish_failed`) once this version is partly applied resend only the
-    # failed fields (invariant 10, L12033); with nothing failed left it is a full update
-    keep_patch = prep.prev is not None and prep.prev.operation == "patch"
-    partly_applied = prep.applied_before or (
-        prep.prev is not None and prep.prev.outcome == "partially_accepted"
+    # failed fields (`resends_failed_only`); with nothing failed left it is a full update
+    failed_only = resends_failed_only(
+        payload.mode,
+        None if prep.prev is None else prep.prev.operation,
+        None if prep.prev is None else prep.prev.outcome,
+        partly_applied=prep.applied_before,
     )
-    per_sku = (
-        dict(prep.retry_paths)
-        if (payload.mode == "retry_fields" or keep_patch or partly_applied) and prep.retry_paths
-        else None
-    )
+    per_sku = dict(prep.retry_paths) if failed_only and prep.retry_paths else None
     if prep.trigger == "resolution" and payload.mode == "retry_fields" and prep.trail:
         # CP-D12: the failed paths plus the repaired ones, per SKU
         merged: dict[str, set[str]] = {sku: set(paths) for sku, paths in (per_sku or {}).items()}

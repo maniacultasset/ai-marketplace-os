@@ -5,6 +5,7 @@ a new send and never the barcode step."""
 from __future__ import annotations
 
 import uuid
+from types import SimpleNamespace
 from typing import Any, Final
 
 import pytest
@@ -12,11 +13,13 @@ from app.adapters.amazon.mapping import reverse_index
 from app.adapters.base import RawIssue
 from app.adapters.error_map import ErrorMapper
 from app.adapters.normalise import normalise
+from app.services import status_sync_outcome
 from app.services.auto_fix.text import staff_step
 from app.services.issue_kind import KINDS, issue_kind
 from app.services.publish_ledger import route_result
 from app.services.resolution.plan import AUTOMATIC, IssueView, PlanContext, plan
 from app.services.resolution.read import seller_action
+from app.services.status_sync import ItemRead
 from mkos_schemas.enums import ErrorSource
 from mkos_schemas.errors import ErrorItem
 from tests.adapters.amazon_support import SELLER, amazon_adapter, template
@@ -88,6 +91,11 @@ def test_every_amazon_group_has_a_kind(group: str, kind: str) -> None:
     assert _kind(_item(group)) == kind
 
 
+@pytest.mark.parametrize("field", ["facts.selling_price", "images[0]", "facts.identifier"])
+def test_a_duplicate_is_other_whatever_field_it_names(field: str) -> None:
+    assert _kind(_item("DUPLICATE", field)) == "other"
+
+
 def test_an_unknown_group_is_other() -> None:
     assert _kind(_item("SOMETHING_NEW")) == "other"
     assert issue_kind("", "NOT_A_CODE", "not_a_class", "") == "other"
@@ -145,8 +153,14 @@ def test_a_price_group_is_a_persons_step_and_the_correction_is_the_way_back(grou
     question, reason = staff_step(step.action)
     words = f"{question} {reason}"
     # true for a price: the seller can set it, and the product page is where
-    assert "on the product" in question and "approve" in question and "cannot" not in words
-    assert "close this task" in question and "\u2014" not in words
+    assert "on the product" in question and "cannot" not in words
+    assert "price limits" in question and "close this task" in question
+    assert "\u2014" not in words
+    # a live listing and a partly taken family get no new version, and the one who corrected the
+    # price may or may not be the one who approves it
+    assert "If a new version appears, it needs approval" in question
+    assert "If none appears" in question and "in your seller account" in question
+    assert "send the listing again" not in words and "teammate" not in words
 
 
 @pytest.mark.parametrize("path", ["facts.mrp", "variants[A-1].facts.selling_price"])
@@ -191,6 +205,83 @@ def test_a_possible_duplicate_is_never_the_barcode_step(field: str | None) -> No
     assert seller_action([row], {view.id: ("seller", "seller_fact")}) != "edit_identifier"
     words = f"{item.message} {item.suggestion} {' '.join(staff_step(step.action))}".lower()
     assert "barcode" not in words and "exemption" not in words
+    # a listing that is still live cannot be sent again: each "send" has its condition
+    assert words.count("send it again") == words.count("if amazon refused the whole listing, send")
+    assert words.count("send it again") == 2 and "send the listing again." not in words
+
+
+# ---- one issue with two groups: the older group decides ----
+
+
+@pytest.mark.parametrize("late", NEW_GROUPS)
+@pytest.mark.parametrize("flip", [False, True])
+def test_a_new_group_never_takes_the_step_of_an_older_one(late: str, flip: bool) -> None:
+    def step(older: str, field: str | None) -> tuple[str, str]:
+        groups = [older, late] if flip else [late, older]
+        item = ErrorMapper(_rows()).to_item(
+            raw_code=UNKNOWN_NUMBER, raw_message=OWN_WORDS, field=field, categories=groups
+        )
+        (found,) = plan([_view(item)], PlanContext(ai_allowed=True))
+        return found.lane, found.action
+
+    assert step("QUALIFICATION_REQUIRED", None) == ("marketplace", "permission")
+    assert step("MISSING_ATTRIBUTE", "attributes.color") == ("seller", "ask")
+    assert step("LISTING", None)[0] == "staff"
+
+
+@pytest.mark.parametrize("group", PRICE_GROUPS)
+async def test_a_colour_missing_beside_a_price_keeps_its_question(group: str) -> None:
+    issue = {**_raw(group, "color"), "categories": [group, "MISSING_ATTRIBUTE"]}
+    (error,) = (await _written(issue)).error.errors
+    assert error.field == "attributes.color"
+
+
+# ---- a missing price is no sign of a wrong category ----
+
+
+async def _signal(errors: list[ErrorItem], held: tuple[str, ...] = ()) -> ErrorItem | None:
+    listing: Any = SimpleNamespace(
+        id=uuid.uuid4(),
+        marketplace="amazon",
+        published_version_id=None,
+        current_version_id=None,
+        category="kurtas",
+    )
+
+    class Issues:
+        async def open_errors(self, *args: Any, **kwargs: Any) -> list[Any]:
+            return [
+                SimpleNamespace(error_code="MISSING_ATTRIBUTE", field_path=path) for path in held
+            ]
+
+    reads = [ItemRead("A", "live", errors=tuple(errors))]
+    merged, _ids, _scope = status_sync_outcome._merged_reads(listing, reads, {})
+    assert len(merged) == len(errors)
+    uow: Any = SimpleNamespace(listing_issues=Issues())
+    return await status_sync_outcome._category_signal(uow, listing, reads, merged)
+
+
+def _missing(*attributes: str) -> list[ErrorItem]:
+    return [_item("MISSING_ATTRIBUTE", f"attributes.{name}") for name in attributes]
+
+
+async def test_a_missing_price_never_tells_the_seller_to_change_the_category() -> None:
+    first = await _read(_raw("MISSING_PRICE", OFFER))
+    second = await _read({**_raw("MISSING_PRICE", OFFER), "code": "77778"})
+    assert len(first) == len(second) == 2  # the MRP and the selling price
+    assert await _signal([*first, *_missing("color")]) is None
+    assert await _signal([*first, *second]) is None
+
+
+async def test_a_real_burst_is_still_seen_beside_a_missing_price() -> None:
+    burst = _missing("color", "material", "style")
+    # the price rows open before are no long-standing gaps of the category either
+    held = ("facts.mrp", "variants[A-1].facts.selling_price", "attributes.color")
+    found = await _signal(burst, held)
+    assert found is not None and found.field == "facts.category"
+    # a guard: three real gaps from before are still no new burst
+    old = ("attributes.color", "attributes.material", "attributes.style")
+    assert await _signal(burst, old) is None
 
 
 # ---- nothing starts by itself ----
@@ -270,7 +361,7 @@ def test_the_words_are_short_and_name_a_step(group: str) -> None:
     (row,) = [r for r in _rows() if (r.match_on, r.raw_value) == ("category", group)]
     text = f"{row.plain_text} {row.seller_action}"
     assert "\u2014" not in text and len(row.plain_text) <= 120
-    assert "Amazon" in row.plain_text and "then" in (row.seller_action or "")
+    assert "Amazon" in row.plain_text and "send the listing again" not in text
     low = text.lower()
     for promise in ("team", "we will", "soon", "hours", "days", "kuinn"):
         assert promise not in low

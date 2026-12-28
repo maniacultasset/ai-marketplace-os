@@ -159,7 +159,7 @@
     "fix_action": null,
     "field_hint": "facts.selling_price",
     "plain_text": "Amazon does not accept a price in this listing.",
-    "seller_action": "Check the selling price and the MRP on the product, and the price limits in Seller Central, then send the listing again.",
+    "seller_action": "Correct the selling price or the MRP on the product, and check the price limits in Seller Central. If no new version of the listing appears, correct the price in Seller Central.",
     "policy_ref": {
       "source": "sp-api-docs",
       "doc": "https://developer-docs.amazon.com/sp-api/reference/getlistingsitem",
@@ -180,7 +180,7 @@
     "fix_action": null,
     "field_hint": "facts.selling_price",
     "plain_text": "Amazon needs a price that this listing does not have.",
-    "seller_action": "Check that the product has a selling price and an MRP, then send the listing again.",
+    "seller_action": "Check that the product has a selling price and an MRP. If no new version of the listing appears, set the price in Seller Central.",
     "policy_ref": {
       "source": "sp-api-docs",
       "doc": "https://developer-docs.amazon.com/sp-api/reference/getlistingsitem",
@@ -201,7 +201,7 @@
     "fix_action": null,
     "field_hint": null,
     "plain_text": "Amazon says this item may be a duplicate of another product in its catalogue.",
-    "seller_action": "Read Amazon's message. If yours is a different product, open a case with Amazon seller support, then send the listing again.",
+    "seller_action": "Read Amazon's message. If yours is a different product, open a case with Amazon seller support. If Amazon refused the whole listing, send it again once that is settled.",
     "policy_ref": {
       "source": "sp-api-docs",
       "doc": "https://developer-docs.amazon.com/sp-api/reference/getlistingsitem",

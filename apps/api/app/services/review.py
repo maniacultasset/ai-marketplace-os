@@ -374,18 +374,16 @@ async def _adapter_gate(ctx: _Ctx, listing: Any, changed: frozenset[str] | None 
     raise Refused(ErrorCode.VALIDATION_FAILED, report)
 
 
-async def _keywords_gate(
-    ctx: _Ctx, listing: Any, version: Any, changed: frozenset[str] | None = None
-) -> None:
-    """The byte limit of the one keyword value that is sent, asked again at the approve with or
-    without a stored marketplace definition: a run stored before that limit read both lists
-    still says "passed" under the same pins, and an approve needs no read first."""
+async def full_keywords(uow: Any, listing: Any, version: Any) -> ErrorReport | None:
+    """The refusal of `version` for the byte limit of the one keyword value that is sent, or None
+    when it fits (or the version is unreadable). Read by the approve and by the publish, each of
+    which then asks whether it would send the keywords."""
     canonical = previous_listing(listing, version)
     if canonical is None:
-        return
+        return None
     ruleset = (
         await load_rules(
-            ctx.uow,
+            uow,
             tenant_id=listing.tenant_id,
             marketplace=listing.marketplace,
             category=listing.category,
@@ -393,11 +391,20 @@ async def _keywords_gate(
     ).ruleset
     limits = [rule for rule in ruleset.rules if limits_sent_keywords(rule)]
     report = evaluate(canonical, ruleset.model_copy(update={"rules": limits}))
-    if _blocking(report.blocking, changed):
-        raise Refused(
-            ErrorCode.VALIDATION_FAILED,
-            report.model_copy(update={"request_id": current_request_id()}),
-        )
+    if not report.blocking:
+        return None
+    return report.model_copy(update={"request_id": current_request_id()})
+
+
+async def _keywords_gate(
+    ctx: _Ctx, listing: Any, version: Any, changed: frozenset[str] | None = None
+) -> None:
+    """The byte limit of the one keyword value that is sent, asked again at the approve with or
+    without a stored marketplace definition: a run stored before that limit read both lists
+    still says "passed" under the same pins, and an approve needs no read first."""
+    report = await full_keywords(ctx.uow, listing, version)
+    if report is not None and _blocking(report.blocking, changed):
+        raise Refused(ErrorCode.VALIDATION_FAILED, report)
 
 
 async def _preview_gate(ctx: _Ctx, listing: Any, changed: frozenset[str] | None = None) -> None:

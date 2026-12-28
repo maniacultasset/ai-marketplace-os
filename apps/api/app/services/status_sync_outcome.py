@@ -37,9 +37,11 @@ from app.core.logging import get_logger
 from app.db.models.ops import JobRun
 from app.repositories.listings import DbNow, JobActor, ListingRepository
 from app.repositories.uow import TenantUnitOfWork, repositories_on
+from app.services.auto_fix.policy import fact_key
 from app.services.issues import adapter_source, dedupe_key, resolution_for, sync_issues
 from app.services.listing_health.mirror import close_marketplace_row
 from app.services.resolution import reassign
+from app.services.resolution.plan import PRICE_FACTS
 from app.services.resolution.reassign import CATEGORY_PATH
 from app.services.status_sync import (
     DAILY,
@@ -172,6 +174,12 @@ def _shows_no_error(reads: Sequence[ItemRead]) -> bool:
     )
 
 
+def _missing_attribute(error_code: str, path: str) -> bool:
+    """A missing attribute that can point at another category. A missing price or MRP cannot:
+    every category needs one, and one Amazon issue can name both."""
+    return error_code == ErrorCode.MISSING_ATTRIBUTE.value and fact_key(path) not in PRICE_FACTS
+
+
 async def _category_signal(
     uow: TenantUnitOfWork, listing: Any, reads: Sequence[ItemRead], merged: Sequence[ErrorItem]
 ) -> ErrorItem | None:
@@ -191,12 +199,12 @@ async def _category_signal(
     missing_now = sum(
         1
         for e in merged
-        if e.error_code is ErrorCode.MISSING_ATTRIBUTE and e.severity is Severity.ERROR
+        if e.severity is Severity.ERROR and _missing_attribute(e.error_code.value, e.field)
     )
     held = await uow.listing_issues.open_errors(
         listing.id, [adapter_source(listing.marketplace)], channel="live"
     )
-    missing_before = sum(1 for r in held if r.error_code == ErrorCode.MISSING_ATTRIBUTE.value)
+    missing_before = sum(1 for r in held if _missing_attribute(r.error_code, r.field_path))
     item_open = any(
         r.error_code == ErrorCode.CATEGORY_MISMATCH.value and r.field_path == CATEGORY_PATH
         for r in held

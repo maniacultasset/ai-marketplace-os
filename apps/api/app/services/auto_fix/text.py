@@ -384,9 +384,10 @@ _STAFF_STEPS: Final[Mapping[str, tuple[str, str]]] = {
         "checks the mapping.",
     ),
     "refused_price": (
-        "Correct the selling price or the MRP on the product. When a new version is ready, approve "
-        "it and send it. If the price is right, check the price limits in your seller account on "
-        "the marketplace, then close this task and send the listing again.",
+        "Correct the selling price or the MRP on the product. If a new version appears, it needs "
+        "approval, then it can be sent. If none appears, correct the price in your seller account "
+        "on the marketplace. If the price is right, check the price limits there, then close this "
+        "task.",
         "The marketplace refused a price of this listing, or needs a price it did not get; Kuinn "
         "does not change a price by itself.",
     ),
@@ -402,7 +403,7 @@ _STAFF_STEPS: Final[Mapping[str, tuple[str, str]]] = {
     ),
     "catalog_record": (
         "Read Amazon's message on this listing and follow it, or open a case with Amazon seller "
-        "support. Then close this task and send the listing again.",
+        "support. Then close this task. If Amazon refused the whole listing, send it again.",
         "Amazon says this item conflicts with a record in its own catalogue, which Kuinn cannot "
         "change; Kuinn does not send the listing again until a person closes this task.",
     ),

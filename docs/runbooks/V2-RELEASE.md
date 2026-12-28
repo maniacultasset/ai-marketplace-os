@@ -234,6 +234,9 @@ Pick the smallest step that removes the problem. The schema never goes down in p
 
    A `published` listing and a partly published one keep their own reads. When this code is live
    again with the switch on, it gives the cleared listings a new slot within a day.
+6. **The price rows of the error map, before an image without T45.** Set the Amazon rows
+   `INVALID_PRICE` and `MISSING_PRICE` to `enabled: false` with `errors load --file` (as `migrator`;
+   change nothing else in the file). It writes to prod, so it needs the owner's yes (S7).
 
 ## S7 Owner OK points
 
