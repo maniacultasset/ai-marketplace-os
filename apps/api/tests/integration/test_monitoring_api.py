@@ -169,7 +169,7 @@ async def test_alerts_show_and_filter_by_kind(api: httpx.AsyncClient, jobs_db: J
     want = {
         str(_amazon_row(jobs_db, listing, "facts.selling_price", *bad)): "price",
         str(_amazon_row(jobs_db, listing, "attributes.color", *bad)): "wrong_value",
-        str(_amazon_row(jobs_db, listing, "images[0]", "IMAGE_NON_COMPLIANT", "image_error")): (
+        str(_amazon_row(jobs_db, listing, "images[0]", "IMAGE_NON_COMPLIANT", "media_error")): (
             "image"
         ),
         str(_monitor_row(jobs_db, listing)): "changed",
