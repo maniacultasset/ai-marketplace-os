@@ -103,7 +103,9 @@ error code or migration. Later week 2 work adds its fields under this heading.
   - **Behaviour.** Keep sends nothing and changes no text of the seller. An alert that tells kept differences only closes
     (`human_answer`). Another value on the marketplace, or a new send of the field, is told as before.
   - **Behaviour.** An alert about changed content that was open when the listing was sent again closes only when a read
-    shows what was sent. Before, any later read closed it.
+    shows, for every field it names, what was sent or the value from before the change, or the seller kept the field. A
+    photo is answered by a new send of that photo. Any other named field keeps the alert open. Before, any later read
+    closed it.
 
 ## 3.0.0 (2026-12-27)
 

@@ -27,6 +27,7 @@ ACCOUNT, LISTING, JOB, V1, V2 = (uuid.UUID(int=n) for n in (1, 2, 3, 11, 12))
 HERE = "A21TJRUUN4KGV"
 SKU = "ALR-1"
 KEY = f"monitor|sent_version|CONTENT_DRIFT|sku:{SKU}"
+PHOTO = "main_product_image_locator"
 RIGHT = {
     "item_name": "Cotton kurta",
     "product_description": "A soft kurta",
@@ -114,6 +115,15 @@ class _World:
                 got, LISTING, None, account_id=ACCOUNT, marketplace="amazon", origin="x", now=at
             )
             self.reads.append(SimpleNamespace(**{**row, "id": uuid.uuid4(), "created_at": at}))
+
+    def photo(self, link: str) -> None:
+        """The main photo of the newest read of each item."""
+        for sku in self.skus:
+            newest = [r for r in self.reads if r.seller_sku == sku][-1]
+            newest.attributes = {
+                **newest.attributes,
+                PHOTO: [{"media_location": link, "marketplace_id": HERE}],
+            }
 
     def daily(self, first: int, last: int, **changed: str | None) -> None:
         for day in range(first, last + 1):
@@ -653,11 +663,24 @@ async def test_a_content_alert_is_held_by_the_fields_it_names_only() -> None:
 
 @pytest.mark.parametrize(
     ("record", "status"),
-    [(None, "resolved"), ("gone", "open"), ({}, "resolved")],
-    ids=["no record is kept", "the store gave no answer", "the field was never sent"],
+    [
+        (None, "resolved"),
+        ("gone", "open"),
+        ({}, "open"),
+        ({SKU: {"attributes": _attributes({"material": "Cotton"})}}, "open"),
+        ({"ALR-2": {"attributes": _attributes({"color": "Red"})}}, "open"),
+    ],
+    ids=[
+        "no record is kept",
+        "the store gave no answer",
+        "nothing of it was sent",
+        "the field was never sent",
+        "the field of another size was sent",
+    ],
 )
 async def test_a_content_alert_that_cannot_be_compared(record: Any, status: str) -> None:
-    """Without a comparison a read after the send ends it, as before; an unread file does not."""
+    """With no record of the send a read after it ends the alert, as before; an unread file, or a
+    record that does not hold the field, does not."""
     world = _world()
     world.daily(0, 4)
     world.read(_hours(120), color="Red")
@@ -670,6 +693,158 @@ async def test_a_content_alert_that_cannot_be_compared(record: Any, status: str)
     world.read(_hours(144), color="Red")
     await world.run(145.5)
     assert alert.status == status
+
+
+def _part_of(world: _World, *names: str, images: tuple[str, ...] = ()) -> dict[str, Any]:
+    """The record of a send of these attributes only."""
+    record = world.records["key-1"][SKU]
+    sent = {n: record["attributes"][n] for n in names}
+    return {SKU: {**record, "attributes": sent, "images": list(images)}}
+
+
+async def _named(world: _World, alert: Any) -> set[str]:
+    uow: Any = _Uow(world)
+    return set(await alert_changes.content_named(uow, alert, ACCOUNT) or ())
+
+
+BOTH: dict[str, str | None] = {
+    "item_name": "Another title",
+    "product_description": "Another text",
+}
+
+
+async def _title_and_text(world: _World) -> Any:
+    world.daily(0, 4)
+    world.read(_hours(120), **BOTH)
+    alert = world.changed(_hours(121))
+    assert await _named(world, alert) == {"title", "description"}
+    return alert
+
+
+@pytest.mark.parametrize("recorded", [True, False], ids=["only patched", "created unrecorded"])
+async def test_a_named_field_kuinn_never_sent_keeps_the_alert_open(recorded: bool) -> None:
+    world = _world()
+    title = _part_of(world, "item_name")
+    if recorded:
+        world.sends = [SendRow(uuid.uuid4(), LISTING, V1, "patch", "live", "key-1", SENT_AT)]
+        world.records = {"key-1": title}
+    else:
+        world.records = {"key-1": None}
+    alert = await _title_and_text(world)
+    _sent_again(world, 122, record=title)
+    for day in range(6, 13):
+        world.read(_hours(24 * day), product_description="Another text")
+        done = await world.run(24 * day + 1)
+        assert (done["sent_opened"], done["sent_closed"]) == (0, 0)
+    assert (alert.status, len(world.issues)) == ("open", 1)
+    world.read(_hours(24 * 13))  # the text is back at what it was before the alert
+    assert (await world.run(24 * 13 + 1))["sent_closed"] == 1
+    assert (alert.status, alert.resolution) == ("resolved", "revalidated_clean")
+
+
+async def test_a_named_field_that_is_gone_is_not_back() -> None:
+    world = _world()
+    world.sends = [SendRow(uuid.uuid4(), LISTING, V1, "patch", "live", "key-1", SENT_AT)]
+    world.records = {"key-1": _part_of(world, "item_name")}
+    world.daily(0, 4)
+    world.read(_hours(120), color="Red")
+    alert = world.changed(_hours(121))
+    _sent_again(world, 122)
+    world.read(_hours(144), color=None)
+    assert (await world.run(145.5))["sent_closed"] == 0
+    assert alert.status == "open"
+
+
+async def test_a_title_that_moved_in_another_part_is_not_back() -> None:
+    """The alert calls it the title; the title text itself never moved."""
+    world = _world()
+    world.sends = [SendRow(uuid.uuid4(), LISTING, V1, "patch", "live", "key-1", SENT_AT)]
+    world.records = {"key-1": _part_of(world, "color")}
+    world.daily(0, 4)
+    more = [{"value": "Kurta", "language_tag": "hi_IN", "marketplace_id": HERE}]
+    for hours in (120, 144):
+        world.read(_hours(hours))
+        newest = world.reads[-1]
+        assert newest.content["title"] == RIGHT["item_name"]
+        newest.attributes = {
+            **newest.attributes,
+            "item_name": [*newest.attributes["item_name"], *more],
+        }
+    alert = world.issue(f"monitor|attributes|CONTENT_DRIFT|sku:{SKU}", _hours(121))
+    assert await _named(world, alert) == {"title"}
+    _sent_again(world, 122)
+    assert (await world.run(145.5))["sent_closed"] == 0
+    assert alert.status == "open"
+
+
+async def _title_and_photo(world: _World) -> Any:
+    world.records["key-1"][SKU]["images"] = [PHOTO]
+    for day in range(5):
+        world.read(_hours(24 * day))
+        world.photo("https://images.example/ours.jpg")
+    world.read(_hours(120), item_name="Another title")
+    world.photo("https://images.example/other.jpg")
+    alert = world.issue(f"monitor|content.title|CONTENT_DRIFT|sku:{SKU}", _hours(121))
+    assert await _named(world, alert) == {"title", f"attributes.{PHOTO}"}
+    return alert
+
+
+@pytest.mark.parametrize(
+    ("images", "status"), [((), "open"), ((PHOTO,), "resolved")], ids=["title", "title and photo"]
+)
+async def test_a_photo_ends_the_alert_only_when_it_was_sent_after_it(
+    images: tuple[str, ...], status: str
+) -> None:
+    """A filled place cannot be compared: the send of that very photo answers it."""
+    world = _world()
+    alert = await _title_and_photo(world)
+    _sent_again(world, 122, record=_part_of(world, "item_name", images=images))
+    world.read(_hours(144))
+    world.photo("https://images.example/other.jpg")
+    await world.run(145.5)
+    assert alert.status == status
+
+
+async def test_a_photo_that_is_back_ends_the_alert() -> None:
+    world = _world()
+    alert = await _title_and_photo(world)
+    _sent_again(world, 122, record=_part_of(world, "item_name"))
+    world.read(_hours(144))
+    world.photo("https://images.example/ours.jpg")
+    assert (await world.run(145.5))["sent_closed"] == 1
+    assert (alert.status, alert.resolution) == ("resolved", "revalidated_clean")
+
+
+async def test_a_photo_that_moved_again_after_its_send_is_not_answered() -> None:
+    world = _world()
+    alert = await _title_and_photo(world)
+    _sent_again(world, 122)
+    world.read(_hours(144))
+    world.photo("https://images.example/hosted.jpg")
+    world.read(_hours(168), item_name="Third title")
+    world.photo("https://images.example/third.jpg")
+    alert.last_seen_at = _hours(169)  # the pass raises the open alert again
+    assert await _named(world, alert) == {"title", f"attributes.{PHOTO}"}
+    world.read(_hours(192))
+    world.photo("https://images.example/third.jpg")
+    assert (await world.run(193))["sent_closed"] == 0
+    assert alert.status == "open"
+
+
+async def test_a_sent_field_that_is_never_shown_does_not_hold_the_alert() -> None:
+    """How the family is wired up goes out with a full send and has no line in the comparison."""
+    world = _world()
+    name = "variation_theme"
+    record = world.records["key-1"][SKU]
+    record["attributes"] |= {name: [{"name": "SIZE/COLOR"}]}
+    for day, theme in [*((d, "SIZE/COLOR") for d in range(5)), (5, "COLOR"), (6, "SIZE")]:
+        world.read(_hours(24 * day))
+        world.reads[-1].attributes = {**world.reads[-1].attributes, name: [{"name": theme}]}
+    alert = world.issue(f"monitor|attributes|CONTENT_DRIFT|sku:{SKU}", _hours(121))
+    assert await _named(world, alert) == {f"attributes.{name}"}
+    _sent_again(world, 122)
+    assert (await world.run(145.5))["sent_closed"] == 1
+    assert alert.status == "resolved"
 
 
 async def test_a_content_alert_whose_reads_are_gone_is_held_by_any_difference() -> None:

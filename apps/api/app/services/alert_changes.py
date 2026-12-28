@@ -24,7 +24,8 @@ at `CHANGES_MAX` fields, each with a mark.
 
 One alert never repeats another: the `attributes` alert leaves the title to the title alert, and
 that one leaves the rest to an open `attributes` alert, unless nothing would be left to tell.
-`content_named` gives the paths a content alert names, for the check of what was sent (T61).
+`content_named` gives the paths a content alert names, for the check of what was sent (T61), and
+`content_left` the ones a later read does not show at their value from before the alert (T66).
 """
 
 from __future__ import annotations
@@ -74,7 +75,15 @@ if TYPE_CHECKING:
     from app.db.models.listing_health import ListingSnapshot
     from app.repositories.uow import TenantUnitOfWork
 
-__all__ = ["CHANGES_MAX", "ITEMS_MAX", "TEXT_MAX", "alert_changes", "content_named", "shown_value"]
+__all__ = [
+    "CHANGES_MAX",
+    "ITEMS_MAX",
+    "TEXT_MAX",
+    "alert_changes",
+    "content_left",
+    "content_named",
+    "shown_value",
+]
 
 log = get_logger(__name__)
 
@@ -236,11 +245,10 @@ async def _content_changes(
     return _content(str(alert.marketplace), alert.field_path, before, after, title_only=title_only)
 
 
-async def content_named(
+async def _named(
     uow: TenantUnitOfWork, alert: ListingIssue, account_id: uuid.UUID
-) -> frozenset[str] | None:
-    """T61: the paths this content alert names, a repeated one (`snapshot_twins`) by its content
-    path; None when one of its two reads is gone or unreadable, so nobody can say."""
+) -> tuple[frozenset[str], _Read] | None:
+    """`content_named`, with the read from before the alert."""
     sku = sku_from_key(alert.dedupe_key)
     if sku is None:
         return None
@@ -259,7 +267,40 @@ async def content_named(
         return None
     twins = snapshot_twins(market)
     named = _own_part(alert.field_path, paths, title_only=title_only)
-    return frozenset(twins.get(p, p) for p in named)
+    return frozenset(twins.get(p, p) for p in named), before
+
+
+async def content_named(
+    uow: TenantUnitOfWork, alert: ListingIssue, account_id: uuid.UUID
+) -> frozenset[str] | None:
+    """T61: the paths this content alert names, a repeated one (`snapshot_twins`) by its content
+    path; None when one of its two reads is gone or unreadable, so nobody can say."""
+    found = await _named(uow, alert, account_id)
+    return None if found is None else found[0]
+
+
+async def content_left(
+    uow: TenantUnitOfWork, alert: ListingIssue, account_id: uuid.UUID, later: ListingSnapshot
+) -> frozenset[str] | None:
+    """T66: of the paths `content_named` gives, the ones `later` does not show at their value from
+    before the alert. A value that is gone is not back; a repeated one is back in both places."""
+    found = await _named(uow, alert, account_id)
+    if found is None:
+        return None
+    named, before = found
+    market = str(alert.marketplace)
+    try:
+        old, new = before.values, _read(market, later).values
+        moved = {
+            path
+            for path in old.keys() | new.keys()
+            if canonical_json(old.get(path)) != canonical_json(new.get(path))
+        }
+    except (TypeError, ValueError, KeyError, AttributeError) as exc:
+        log.warning("alert.changes_failed", alert_id=str(alert.id), error=type(exc).__name__)
+        return named  # nothing is known to be back
+    twins = snapshot_twins(market)
+    return named & {twins.get(path, path) for path in moved}
 
 
 def _last(

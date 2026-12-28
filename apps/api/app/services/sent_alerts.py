@@ -25,11 +25,15 @@ difference that is left to tell: Amazon shows what was sent, or a newer alert te
 send alone closes nothing.
 
 **A content alert from before the send** (T66) ends here too, not in the pass: a read newer than
-the alert and the send shows every field it names as it was sent (`_holds`). While it is open it
-tells those fields, so no second alert rises for them. A named field that was never sent, or that
-Kuinn cannot compare, holds nothing; an alert whose reads are gone is held by any difference of its
-item. With no record of the send there is nothing to compare: such a read ends it, as before T66.
-An unread record (the store is down) or a send that is not settled ends nothing.
+the alert and the send answers every field it names (`_holding`). A field is answered when it shows
+what was sent or its value from before the alert, or when the seller kept it; one that Kuinn cannot
+compare (a photo) only when that very field was sent after the alert was last raised. A named field
+that was never sent keeps the alert open; the seller can put it away. While it is open it tells the
+fields it names, so no second alert rises for them. An alert whose reads are gone is held by any
+difference of its item, and by an item the record does not hold. With no record of the newest send
+there is nothing to compare: such a read ends it, as before T66. When only an earlier send has no
+record, the later ones are compared (`_recorded`). An unread record (the store is down) or a send
+that is not settled ends nothing.
 
 **A difference the seller kept** (T66, `services.sent_kept`) is not told while it stays the same.
 An open alert of the monitor ends (`human_answer`, `close_kept`) when all it tells was kept; the
@@ -42,7 +46,7 @@ from __future__ import annotations
 import uuid
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from contextlib import AbstractAsyncContextManager
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime, timedelta
 from typing import TYPE_CHECKING, Any, Final
 
@@ -51,7 +55,7 @@ from mkos_schemas.codes import ErrorCode
 from app.adapters.error_map import adapter_source
 from app.adapters.registry import snapshot_fact_counts, snapshot_twins
 from app.adapters.snapshots import SentField
-from app.services.alert_changes import content_named
+from app.services.alert_changes import content_left, content_named
 from app.services.listing_health.mirror import MIRROR_SOURCE
 from app.services.listing_snapshots import CONFIRM_AFTER
 from app.services.monitoring.compare import ATTRIBUTE_PREFIX
@@ -60,6 +64,7 @@ from app.services.monitoring.inbox import (
     CONTENT_FIELDS,
     FACT_FIELDS,
     MONITOR_SOURCE,
+    PRODUCT_TYPE_PATH,
     REVALIDATED_CLEAN,
     SENT_FIELD,
     SENT_TEXT,
@@ -181,10 +186,33 @@ def _older(row: ListingIssue, sent_at: datetime) -> bool:
     )
 
 
-def _holds(field: SentField, named: frozenset[str] | None, marketplace: str) -> bool:
-    """T66: whether `field` keeps a content alert that names the paths `named` open."""
-    path = snapshot_twins(marketplace).get(field.path, field.path)
-    return field.result in PROBLEMS and (named is None or path in named)
+def _holding(
+    row: ListingIssue,
+    names: frozenset[str] | None,
+    fields: Sequence[SentField],
+    sku: str,
+    item: Mapping[str, Any] | None,
+    kept: Kept,
+    marketplace: str,
+) -> bool:
+    """T66: whether a field keeps the content alert `row` open (module docstring). `names` are the
+    paths it names and that are not back (`content_left`), `item` what was sent of the SKU."""
+    if item is None:
+        return names is None or bool(names)
+    accepted = {f.path for f in fields if kept_at(f, sku, item, kept) is not None}
+    if names is None:
+        return any(f.result in PROBLEMS and f.path not in accepted for f in fields)
+    twins = snapshot_twins(marketplace)
+    answered = {f.path for f in fields if f.result == "same"} | accepted
+    # sent since, and no comparison says a word on it: not known, or a field that has no line
+    compared = {f.path for f in fields if f.result != "not_known"}
+    paths = {
+        name if name == PRODUCT_TYPE_PATH else f"{ATTRIBUTE_PREFIX}{name}"
+        for name, at in item["since"].items()
+        if at is not None and at > row.last_seen_at
+    }
+    answered |= paths - compared
+    return not names <= {twins.get(path, path) for path in answered}
 
 
 def _counts(row: ListingIssue, last: LastSend, sent_at: datetime) -> bool:
@@ -322,14 +350,28 @@ def _may_raise(row: ListingIssue | None, sent_at: datetime, now: datetime) -> bo
     return row is None or row.status != DISMISSED or row.first_seen_at <= sent_at
 
 
+def _recorded(last: LastSend, records: Mapping[str, Items | None]) -> LastSend | None:
+    """T66: the sends of `last` after the newest one without a record; None when that is the newest
+    send. What an unrecorded send held is not known, and a later one still proves its own fields."""
+    gap = max((n for n, s in enumerate(last.used) if records[s.payload_key] is None), default=-1)
+    used = last.used[gap + 1 :]
+    return replace(last, used=used) if used else None
+
+
 async def _close_older(
-    uow: TenantUnitOfWork, due: _Due, items: Items, *, account_id: uuid.UUID, marketplace: str
+    uow: TenantUnitOfWork,
+    due: _Due,
+    records: Mapping[str, Items | None],
+    *,
+    account_id: uuid.UUID,
+    marketplace: str,
 ) -> int:
-    """How many content alerts from before the send ended (module docstring); `items` is empty when
-    there is no record of the send."""
+    """How many content alerts from before the send ended (module docstring)."""
     by_sku = {sku: row for row in due.older if (sku := sku_from_key(row.dedupe_key)) is not None}
     if not by_sku:
         return 0
+    sent = _recorded(due.last, records)
+    items = {} if sent is None else added_up(sent, records, due.refused)[1]
     reads = await uow.listing_snapshots.reads_after(account_id, sorted(by_sku), after=due.sent_at)
     closed = 0
     for row in due.older:
@@ -337,14 +379,11 @@ async def _close_older(
         read = None if sku is None else reads.get(sku)
         if sku is None or read is None or read.created_at <= row.last_seen_at:
             continue
-        if sku in items:
-            named = await content_named(uow, row, account_id)
-            fields = judge(marketplace, items[sku], read, full=due.last.full)
-            if any(
-                _holds(field, named, marketplace)
-                and kept_at(field, sku, items[sku], due.kept) is None
-                for field in fields
-            ):
+        if sent is not None:
+            item = items.get(sku)
+            names = await content_left(uow, row, account_id, read)
+            fields = [] if item is None else judge(marketplace, item, read, full=sent.full)
+            if _holding(row, names, fields, sku, item, due.kept, marketplace):
                 continue
         closed += int(await uow.listing_issues.close_open(row.id, REVALIDATED_CLEAN))
     return closed
@@ -576,7 +615,7 @@ async def check_account(
         async with scope() as uow:
             for one, items in ready:
                 closed += await _close_older(
-                    uow, one, items, account_id=account_id, marketplace=marketplace
+                    uow, one, records, account_id=account_id, marketplace=marketplace
                 )
                 if not items:
                     continue
