@@ -14475,6 +14475,153 @@
         "title": "MonitoringListingPage",
         "type": "object"
       },
+      "MonitoringSentFieldOut": {
+        "description": "V2 week 2 T60: one field as it was sent and as the marketplace shows it.",
+        "properties": {
+          "amazon": {
+            "$ref": "#/components/schemas/MonitoringValueOut"
+          },
+          "field": {
+            "description": "The field's path, for example `content.description`; `label` names it.",
+            "title": "Field",
+            "type": "string"
+          },
+          "kind": {
+            "description": "As the `kind` of a change: `text`, `list` or `image`.",
+            "title": "Kind",
+            "type": "string"
+          },
+          "label": {
+            "description": "The field in the seller's words, for example `Fabric`.",
+            "title": "Label",
+            "type": "string"
+          },
+          "result": {
+            "description": "`same`. `different`: another value. `missing_on_amazon`: sent, and not there. `only_on_amazon`: there, and not sent by Kuinn; not a fault. `not_known`: Kuinn cannot compare it, for example a photo, which has an address of its own there. Read an unknown word as `not_known`.",
+            "title": "Result",
+            "type": "string"
+          },
+          "sent": {
+            "$ref": "#/components/schemas/MonitoringValueOut"
+          }
+        },
+        "required": [
+          "field",
+          "label",
+          "kind",
+          "result",
+          "sent",
+          "amazon"
+        ],
+        "title": "MonitoringSentFieldOut",
+        "type": "object"
+      },
+      "MonitoringSentItemOut": {
+        "properties": {
+          "cut": {
+            "default": false,
+            "description": "It has more fields than `fields` holds. Fields with a difference are kept first.",
+            "title": "Cut",
+            "type": "boolean"
+          },
+          "fields": {
+            "items": {
+              "$ref": "#/components/schemas/MonitoringSentFieldOut"
+            },
+            "title": "Fields",
+            "type": "array"
+          },
+          "read_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "When Kuinn read this item; null (and no `fields`) when not since the send.",
+            "title": "Read At"
+          },
+          "seller_sku": {
+            "title": "Seller Sku",
+            "type": "string"
+          }
+        },
+        "required": [
+          "seller_sku"
+        ],
+        "title": "MonitoringSentItemOut",
+        "type": "object"
+      },
+      "MonitoringSentOut": {
+        "description": "V2 week 2 T61: what was sent beside the newest marketplace read, for each item that is\nsold (a size or a colour, never the parent).",
+        "properties": {
+          "alert_after": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "A difference is no alert before this time: the marketplace may need days.",
+            "title": "Alert After"
+          },
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/MonitoringSentItemOut"
+            },
+            "title": "Items",
+            "type": "array"
+          },
+          "read_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The newest read among `items`.",
+            "title": "Read At"
+          },
+          "sent_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "When the marketplace answered the newest send.",
+            "title": "Sent At"
+          },
+          "state": {
+            "description": "`compared`: `items` holds the comparison. Else `items` is empty. `not_sent`: Kuinn never sent this listing. `not_recorded`: it was sent before Kuinn kept what it sends. `waiting`: the marketplace still works on it, or Kuinn has not read it since. `last_send_unfinished`: the newest send is running, was refused or was taken only in part. `not_available`: try again later. Read an unknown word as `waiting`.",
+            "title": "State",
+            "type": "string"
+          },
+          "unsent_edits": {
+            "default": false,
+            "description": "The listing has a newer version that was not sent; it is not compared.",
+            "title": "Unsent Edits",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "state"
+        ],
+        "title": "MonitoringSentOut",
+        "type": "object"
+      },
       "MonitoringTimelinePage": {
         "properties": {
           "data": {
@@ -74093,6 +74240,427 @@
           }
         ],
         "summary": "One plain answer for each live listing, newest first",
+        "tags": [
+          "monitoring"
+        ],
+        "x-mkos-action": "tenant:read"
+      }
+    },
+    "/api/v1/monitoring/listings/{listing_id}/sent": {
+      "get": {
+        "description": "What the seller sent beside what the marketplace shows on Kuinn's newest read, for each\nitem that is sold. Nothing is read on the marketplace for it.",
+        "operationId": "monitoring_listing_sent",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "listing_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Listing Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "example": {
+                  "alert_after": "2026-12-23T18:40:00Z",
+                  "items": [
+                    {
+                      "cut": false,
+                      "fields": [
+                        {
+                          "amazon": {
+                            "cut": false,
+                            "read_at": "2026-12-24T04:00:00Z",
+                            "state": "known",
+                            "texts": [
+                              "Cotton straight kurta for women"
+                            ]
+                          },
+                          "field": "content.title",
+                          "kind": "text",
+                          "label": "Title",
+                          "result": "same",
+                          "sent": {
+                            "cut": false,
+                            "read_at": "2026-12-20T18:40:00Z",
+                            "state": "known",
+                            "texts": [
+                              "Cotton straight kurta for women"
+                            ]
+                          }
+                        },
+                        {
+                          "amazon": {
+                            "cut": false,
+                            "read_at": "2026-12-24T04:00:00Z",
+                            "state": "none",
+                            "texts": []
+                          },
+                          "field": "attributes.fabric_type",
+                          "kind": "text",
+                          "label": "Fabric",
+                          "result": "missing_on_amazon",
+                          "sent": {
+                            "cut": false,
+                            "read_at": "2026-12-20T18:40:00Z",
+                            "state": "known",
+                            "texts": [
+                              "100% Cotton"
+                            ]
+                          }
+                        }
+                      ],
+                      "read_at": "2026-12-24T04:00:00Z",
+                      "seller_sku": "KURTA-RED-M"
+                    }
+                  ],
+                  "read_at": "2026-12-24T04:00:00Z",
+                  "sent_at": "2026-12-20T18:40:00Z",
+                  "state": "compared",
+                  "unsent_edits": false
+                },
+                "schema": {
+                  "$ref": "#/components/schemas/MonitoringSentOut"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "example": {
+                  "error": {
+                    "correlation_id": "req-example-0001",
+                    "error_report": {
+                      "attempts_used": 0,
+                      "error_code": "VALIDATION_FAILED",
+                      "errors": [
+                        {
+                          "auto_fixable": false,
+                          "error_code": "VALIDATION_FAILED",
+                          "field": "request",
+                          "message": "The request could not be parsed.",
+                          "retryable": false,
+                          "severity": "error",
+                          "source": "system"
+                        }
+                      ],
+                      "max_attempts": 3,
+                      "request_id": "req-example-0001",
+                      "retryable": false,
+                      "schema_version": "3.1.0",
+                      "status": "failed"
+                    },
+                    "message": "The request could not be parsed.",
+                    "status": 400,
+                    "type": "VALIDATION_FAILED"
+                  }
+                },
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "The request could not be parsed. Codes: `VALIDATION_FAILED`."
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "example": {
+                  "error": {
+                    "correlation_id": "req-example-0001",
+                    "error_report": {
+                      "attempts_used": 0,
+                      "error_code": "UNAUTHENTICATED",
+                      "errors": [
+                        {
+                          "auto_fixable": false,
+                          "error_code": "UNAUTHENTICATED",
+                          "field": "request",
+                          "message": "Authentication required.",
+                          "retryable": false,
+                          "severity": "error",
+                          "source": "system"
+                        }
+                      ],
+                      "max_attempts": 3,
+                      "request_id": "req-example-0001",
+                      "retryable": false,
+                      "schema_version": "3.1.0",
+                      "status": "failed"
+                    },
+                    "message": "Authentication required.",
+                    "status": 401,
+                    "type": "UNAUTHENTICATED"
+                  }
+                },
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Authentication required. Codes: `UNAUTHENTICATED`."
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "example": {
+                  "error": {
+                    "correlation_id": "req-example-0001",
+                    "error_report": {
+                      "attempts_used": 0,
+                      "error_code": "NOT_FOUND",
+                      "errors": [
+                        {
+                          "auto_fixable": false,
+                          "error_code": "NOT_FOUND",
+                          "field": "request",
+                          "message": "Not found.",
+                          "retryable": false,
+                          "severity": "error",
+                          "source": "system"
+                        }
+                      ],
+                      "max_attempts": 3,
+                      "request_id": "req-example-0001",
+                      "retryable": false,
+                      "schema_version": "3.1.0",
+                      "status": "failed"
+                    },
+                    "message": "Not found.",
+                    "status": 404,
+                    "type": "NOT_FOUND"
+                  }
+                },
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Not found. Codes: `NOT_FOUND`."
+          },
+          "413": {
+            "content": {
+              "application/json": {
+                "example": {
+                  "error": {
+                    "correlation_id": "req-example-0001",
+                    "error_report": {
+                      "attempts_used": 0,
+                      "error_code": "PAYLOAD_TOO_LARGE",
+                      "errors": [
+                        {
+                          "auto_fixable": false,
+                          "error_code": "PAYLOAD_TOO_LARGE",
+                          "field": "request",
+                          "message": "Request body too large.",
+                          "retryable": false,
+                          "severity": "error",
+                          "source": "system"
+                        }
+                      ],
+                      "max_attempts": 3,
+                      "request_id": "req-example-0001",
+                      "retryable": false,
+                      "schema_version": "3.1.0",
+                      "status": "failed"
+                    },
+                    "message": "Request body too large.",
+                    "status": 413,
+                    "type": "PAYLOAD_TOO_LARGE"
+                  }
+                },
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Request body too large. Codes: `PAYLOAD_TOO_LARGE`."
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "example": {
+                  "error": {
+                    "correlation_id": "req-example-0001",
+                    "details": [
+                      {
+                        "loc": [
+                          "body",
+                          "field"
+                        ],
+                        "msg": "Field required"
+                      }
+                    ],
+                    "error_report": {
+                      "attempts_used": 0,
+                      "error_code": "VALIDATION_FAILED",
+                      "errors": [
+                        {
+                          "auto_fixable": false,
+                          "error_code": "VALIDATION_FAILED",
+                          "field": "request",
+                          "message": "Request validation failed.",
+                          "retryable": false,
+                          "severity": "error",
+                          "source": "system"
+                        }
+                      ],
+                      "max_attempts": 3,
+                      "request_id": "req-example-0001",
+                      "retryable": false,
+                      "schema_version": "3.1.0",
+                      "status": "failed"
+                    },
+                    "message": "Request validation failed.",
+                    "status": 422,
+                    "type": "VALIDATION_FAILED"
+                  }
+                },
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Request validation failed. Codes: `VALIDATION_FAILED`."
+          },
+          "429": {
+            "content": {
+              "application/json": {
+                "example": {
+                  "error": {
+                    "correlation_id": "req-example-0001",
+                    "error_report": {
+                      "attempts_used": 0,
+                      "error_code": "RATE_LIMITED",
+                      "errors": [
+                        {
+                          "auto_fixable": false,
+                          "error_code": "RATE_LIMITED",
+                          "field": "request",
+                          "message": "Too many requests.",
+                          "retryable": true,
+                          "severity": "error",
+                          "source": "system"
+                        }
+                      ],
+                      "max_attempts": 3,
+                      "request_id": "req-example-0001",
+                      "retryable": true,
+                      "schema_version": "3.1.0",
+                      "status": "failed"
+                    },
+                    "message": "Too many requests.",
+                    "status": 429,
+                    "type": "RATE_LIMITED"
+                  }
+                },
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Too many requests. Codes: `RATE_LIMITED`.",
+            "headers": {
+              "Retry-After": {
+                "description": "Whole seconds to wait before retrying. Every 429 carries it: the limiter's window, the rest of a per-listing window, or a fixed hint for a per-tenant cap.",
+                "example": 30,
+                "schema": {
+                  "minimum": 1,
+                  "type": "integer"
+                }
+              }
+            }
+          },
+          "501": {
+            "content": {
+              "application/json": {
+                "example": {
+                  "error": {
+                    "correlation_id": "req-example-0001",
+                    "error_report": {
+                      "attempts_used": 0,
+                      "error_code": "NOT_IMPLEMENTED",
+                      "errors": [
+                        {
+                          "auto_fixable": false,
+                          "error_code": "NOT_IMPLEMENTED",
+                          "field": "request",
+                          "message": "Not implemented yet.",
+                          "retryable": false,
+                          "severity": "error",
+                          "source": "system"
+                        }
+                      ],
+                      "max_attempts": 3,
+                      "request_id": "req-example-0001",
+                      "retryable": false,
+                      "schema_version": "3.1.0",
+                      "status": "failed"
+                    },
+                    "message": "Not implemented yet.",
+                    "status": 501,
+                    "type": "NOT_IMPLEMENTED"
+                  }
+                },
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Not implemented yet. Codes: `NOT_IMPLEMENTED`."
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "example": {
+                  "error": {
+                    "correlation_id": "req-example-0001",
+                    "error_report": {
+                      "attempts_used": 0,
+                      "error_code": "INTERNAL_ERROR",
+                      "errors": [
+                        {
+                          "auto_fixable": false,
+                          "error_code": "INTERNAL_ERROR",
+                          "field": "request",
+                          "message": "Internal server error.",
+                          "retryable": false,
+                          "severity": "error",
+                          "source": "system"
+                        }
+                      ],
+                      "max_attempts": 3,
+                      "request_id": "req-example-0001",
+                      "retryable": false,
+                      "schema_version": "3.1.0",
+                      "status": "failed"
+                    },
+                    "message": "Internal server error.",
+                    "status": 500,
+                    "type": "INTERNAL_ERROR"
+                  }
+                },
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Any other failure, in the same envelope: 405 `METHOD_NOT_ALLOWED`, 500 `INTERNAL_ERROR`."
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "What was sent beside what the marketplace shows",
         "tags": [
           "monitoring"
         ],

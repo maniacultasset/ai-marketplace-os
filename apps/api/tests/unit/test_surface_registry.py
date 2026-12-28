@@ -216,6 +216,7 @@ FROZEN: tuple[tuple[str, str, str], ...] = (
     # V2 week 2 T48 (171 + 1)
     ("monitoring_listings_list", "GET", "/monitoring/listings"),
     ("monitoring_listing_timeline", "GET", "/monitoring/listings/{listing_id}/timeline"),
+    ("monitoring_listing_sent", "GET", "/monitoring/listings/{listing_id}/sent"),
     # v2-2 (143 + 4): bulk listing
     ("imports_sheet_read", "POST", "/imports/sheet-read"),
     ("imports_draft", "POST", "/imports/{import_id}/draft"),
@@ -615,7 +616,7 @@ def test_operation_count() -> None:
     # W3 SPEND-06 adds the brand's AI spend view; W3C-38 the category request
     # W3CA-29 adds the competitor read and refresh; W4-P1 the 3 profit stubs
     # v2-2 (bulk report from any device) adds the brand's imports
-    assert len(OPS) == 172
+    assert len(OPS) == 173
 
 
 def test_error_codes_per_d2() -> None:

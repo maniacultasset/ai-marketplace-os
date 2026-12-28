@@ -14,6 +14,8 @@ It lives outside `app.services.monitoring` because it reads the adapter's snapsh
   `get_alert` and `acknowledge` (a screen puts that answer in place of the one it read before).
   The list and the timeline never carry them: they stay small, and the texts stay where one person
   asked for one alert.
+  The alert on what was sent (T61, `sent_version`) takes them from `services.sent_check`: `before`
+  is what was sent, `after` what the marketplace shows now.
 - `acknowledge`: the set-once compare-and-set (`ListingIssueRepository.acknowledge`). The
   status stays `open`, so an acknowledged alert still dedupes and still closes on a fresh
   snapshot; a second call, or a closed alert, returns it as it is (200). Any active member may
@@ -45,6 +47,7 @@ from app.repositories.listing_issues import (
     PREVIEW_KEY_LIKE,
 )
 from app.repositories.uow import tenant_uow
+from app.services import sent_check
 from app.services.alert_changes import alert_changes
 from app.services.issue_kind import FOUND_KINDS, KINDS, OTHER, row_kind
 from app.services.monitoring.events import (
@@ -190,12 +193,22 @@ async def _one_alert(uow: TenantUnitOfWork, row: ListingIssue) -> dict[str, Any]
     return {**alert_out(row), "changes": changes, "changes_cut": cut}
 
 
+async def _with_sent(body: dict[str, Any], sent: sent_check.Gathered | None) -> dict[str, Any]:
+    """T61: the alert on what was sent gets its values from the record of the send, which the
+    object store holds: read once the transaction is over."""
+    if sent is None:
+        return body
+    changes, cut = await sent_check.told_changes(sent, body["seller_sku"])
+    return {**body, "changes": changes, "changes_cut": cut}
+
+
 async def get_alert(principal: Principal, alert_id: uuid.UUID) -> dict[str, Any]:
     async with tenant_uow(principal.tenant_id, user_id=principal.user_id) as uow:
         row = await uow.listing_issues.get_by_id(alert_id)
         if row is None or not _is_alert(row):
             raise NotFoundError(ALERT_ID)
-        return await _one_alert(uow, row)
+        body, sent = await _one_alert(uow, row), await sent_check.gather_alert(uow, row)
+    return await _with_sent(body, sent)
 
 
 async def acknowledge(principal: Principal, alert_id: uuid.UUID) -> dict[str, Any]:
@@ -206,7 +219,8 @@ async def acknowledge(principal: Principal, alert_id: uuid.UUID) -> dict[str, An
         row = await uow.listing_issues.acknowledge(alert_id, principal.user_id)
         if row is None:  # pragma: no cover - read above in the same transaction
             raise NotFoundError(ALERT_ID)
-        return await _one_alert(uow, row)
+        body, sent = await _one_alert(uow, row), await sent_check.gather_alert(uow, row)
+    return await _with_sent(body, sent)
 
 
 def event_out(event: MonitorEvent) -> dict[str, Any]:

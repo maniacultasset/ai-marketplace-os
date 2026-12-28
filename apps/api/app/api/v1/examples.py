@@ -403,6 +403,50 @@ _LIVE_LISTINGS: Final[list[dict[str, Any]]] = [
         ("e", "not_read_since", None, None, "2026-12-20T21:00:00Z"),
     )
 ]
+_SENT: Final[dict[str, Any]] = {
+    "state": "compared",
+    "sent_at": "2026-12-20T18:40:00Z",
+    "read_at": "2026-12-24T04:00:00Z",
+    "alert_after": "2026-12-23T18:40:00Z",
+    "unsent_edits": False,
+    "items": [
+        {
+            "seller_sku": "KURTA-RED-M",
+            "read_at": "2026-12-24T04:00:00Z",
+            "fields": [
+                {
+                    "field": field,
+                    "label": label,
+                    "kind": "text",
+                    "result": result,
+                    "sent": {
+                        "state": "known",
+                        "texts": [sent],
+                        "cut": False,
+                        "read_at": "2026-12-20T18:40:00Z",
+                    },
+                    "amazon": {
+                        "state": "known" if amazon else "none",
+                        "texts": amazon,
+                        "cut": False,
+                        "read_at": "2026-12-24T04:00:00Z",
+                    },
+                }
+                for field, label, result, sent, amazon in (
+                    (
+                        "content.title",
+                        "Title",
+                        "same",
+                        "Cotton straight kurta for women",
+                        ["Cotton straight kurta for women"],
+                    ),
+                    ("attributes.fabric_type", "Fabric", "missing_on_amazon", "100% Cotton", []),
+                )
+            ],
+            "cut": False,
+        }
+    ],
+}
 _TIMELINE: Final[dict[str, Any]] = {
     "data": [
         {
@@ -2389,6 +2433,7 @@ SUCCESS_EXAMPLES: Final[Mapping[str, Any]] = MappingProxyType(
         "monitoring_alerts_acknowledge": _ONE_ALERT,
         "monitoring_listings_list": {"data": _LIVE_LISTINGS, "page": _PAGE_END},
         "monitoring_listing_timeline": _TIMELINE,
+        "monitoring_listing_sent": _SENT,
         # v2-5 W2-C: bulk "fix selected", one answer per item in request order
         "listing_health_fixes_rollback": {
             "fix": {**_FIX, "id": ROLLBACK_FIX, "rollback_of": FIX},

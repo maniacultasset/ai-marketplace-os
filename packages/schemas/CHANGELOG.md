@@ -66,6 +66,20 @@ error code or migration. Later week 2 work adds its fields under this heading.
     whether the image address of a listing stays the same from day to day.
   - **Behaviour.** A value holds at most 4,000 characters and 20 entries (`cut` marks more), an alert at most 50 changes
     (`changes_cut` marks more).
+- What was sent beside what the marketplace shows (T60, T61).
+  - **Public API.** New `GET /monitoring/listings/{listing_id}/sent`. `state` is `compared`, `not_sent`, `not_recorded`,
+    `waiting`, `last_send_unfinished` or `not_available`; only `compared` has `items`, one per size or colour that is
+    sold. Each field has `field`, `label`, `kind`, `result` (`same`, `different`, `missing_on_amazon`, `only_on_amazon` or
+    `not_known`), `sent` and `amazon` (a side of T50). Also `sent_at`, `read_at`, `alert_after` and `unsent_edits`. `404`
+    for another brand's listing, `501` while monitoring is off. The words are documented texts, not closed lists.
+  - **Behaviour.** Each send now keeps what it put on the marketplace in its own private file. A listing sent before this
+    release is `not_recorded` until it is sent again.
+  - **Behaviour.** A new alert: `field_path` `sent_version`, code `CONTENT_DRIFT`, kind `changed`. It opens at the
+    earliest 72 hours after the send, once per listing, when a field is still different or missing on two reads 20 hours
+    apart. It closes when the marketplace shows what was sent, or when a newer alert tells the same thing. In the answer of
+    this alert `before` is what was sent and `after` what the marketplace shows now; `changes` is `null` once it is closed.
+  - **FE notice.** `only_on_amazon` and `not_known` are no fault. A photo is `not_known` when its place is filled: the
+    marketplace gives it an address of its own.
 
 ## 3.0.0 (2026-12-27)
 

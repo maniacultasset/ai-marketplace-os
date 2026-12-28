@@ -31,6 +31,9 @@ __all__ = [
     "MonitoringEventOut",
     "MonitoringListingOut",
     "MonitoringListingPage",
+    "MonitoringSentFieldOut",
+    "MonitoringSentItemOut",
+    "MonitoringSentOut",
     "MonitoringTimelinePage",
     "MonitoringValueOut",
 ]
@@ -173,3 +176,66 @@ class MonitoringListingOut(WireModel):
 
 class MonitoringListingPage(Page[MonitoringListingOut]):
     pass
+
+
+class MonitoringSentFieldOut(WireModel):
+    """V2 week 2 T60: one field as it was sent and as the marketplace shows it."""
+
+    field: str = Field(
+        description="The field's path, for example `content.description`; `label` names it."
+    )
+    label: str = Field(description="The field in the seller's words, for example `Fabric`.")
+    kind: str = Field(description="As the `kind` of a change: `text`, `list` or `image`.")
+    result: str = Field(
+        description=(
+            "`same`. `different`: another value. `missing_on_amazon`: sent, and not there. "
+            "`only_on_amazon`: there, and not sent by Kuinn; not a fault. `not_known`: Kuinn "
+            "cannot compare it, for example a photo, which has an address of its own there. Read "
+            "an unknown word as `not_known`."
+        )
+    )
+    sent: MonitoringValueOut
+    amazon: MonitoringValueOut
+
+
+class MonitoringSentItemOut(WireModel):
+    seller_sku: str
+    read_at: AwareDatetime | None = Field(
+        default=None,
+        description="When Kuinn read this item; null (and no `fields`) when not since the send.",
+    )
+    fields: list[MonitoringSentFieldOut] = Field(default_factory=list)
+    cut: bool = Field(
+        default=False,
+        description="It has more fields than `fields` holds. Fields with a difference are kept first.",
+    )
+
+
+class MonitoringSentOut(WireModel):
+    """V2 week 2 T61: what was sent beside the newest marketplace read, for each item that is
+    sold (a size or a colour, never the parent)."""
+
+    state: str = Field(
+        description=(
+            "`compared`: `items` holds the comparison. Else `items` is empty. `not_sent`: Kuinn "
+            "never sent this listing. `not_recorded`: it was sent before Kuinn kept what it "
+            "sends. `waiting`: the marketplace still works on it, or Kuinn has not read it since. "
+            "`last_send_unfinished`: the newest send is running, was refused or was taken only "
+            "in part. `not_available`: try again later. Read an unknown word as `waiting`."
+        )
+    )
+    sent_at: AwareDatetime | None = Field(
+        default=None, description="When the marketplace answered the newest send."
+    )
+    read_at: AwareDatetime | None = Field(
+        default=None, description="The newest read among `items`."
+    )
+    alert_after: AwareDatetime | None = Field(
+        default=None,
+        description="A difference is no alert before this time: the marketplace may need days.",
+    )
+    unsent_edits: bool = Field(
+        default=False,
+        description="The listing has a newer version that was not sent; it is not compared.",
+    )
+    items: list[MonitoringSentItemOut] = Field(default_factory=list)

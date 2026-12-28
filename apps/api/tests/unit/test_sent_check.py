@@ -1,0 +1,217 @@
+"""V2 week 2 T60, T61: which send counts, what it adds up to and what the screen gets."""
+
+from __future__ import annotations
+
+import json
+import uuid
+from datetime import UTC, datetime, timedelta
+from types import SimpleNamespace
+from typing import Any
+
+import pytest
+from app.adapters.storage import StorageNotFound, StorageUnavailable
+from app.repositories.submissions import SendRow
+from app.services import sent_check
+from app.services.sent_check import Gathered, added_up, last_send
+
+T0 = datetime(2026, 12, 20, 10, tzinfo=UTC)
+LISTING, V1, V2 = uuid.UUID(int=1), uuid.UUID(int=11), uuid.UUID(int=12)
+HERE = "A21TJRUUN4KGV"
+SKU = "CHK-1"
+
+
+def _send(n: int, operation: str, outcome: str, version: uuid.UUID = V1) -> SendRow:
+    at = None if outcome == "pending" else T0 + timedelta(hours=n)
+    return SendRow(uuid.UUID(int=100 + n), LISTING, version, operation, outcome, f"key-{n}", at)
+
+
+def _item(images: tuple[str, ...] = (), **attributes: Any) -> dict[str, Any]:
+    return {
+        "product_type": "KURTA",
+        "attributes": {k: [{"value": v, "marketplace_id": HERE}] for k, v in attributes.items()},
+        "images": list(images),
+        "paths": {"material": ["attributes.fabric_type"], "item_name": ["content.title"]},
+    }
+
+
+def _values(items: dict[str, Any], sku: str = SKU) -> dict[str, Any]:
+    return {k: v[0]["value"] for k, v in items[sku]["attributes"].items()}
+
+
+# ---- which send ----
+
+
+@pytest.mark.parametrize(
+    ("sends", "state", "used"),
+    [
+        ([], "not_sent", []),
+        ([(1, "create", "live")], "compared", [1]),
+        ([(1, "create", "live"), (2, "update", "accepted")], "compared", [2]),
+        ([(1, "create", "live"), (2, "update", "pending")], "last_send_unfinished", []),
+        ([(1, "create", "live"), (2, "update", "rejected")], "last_send_unfinished", []),
+        ([(1, "create", "live"), (2, "update", "error")], "last_send_unfinished", []),
+        ([(1, "create", "partially_accepted")], "last_send_unfinished", []),
+        ([(1, "create", "partially_accepted"), (2, "patch", "live")], "compared", [1, 2]),
+        ([(1, "patch", "superseded"), (2, "patch", "live")], "compared", [1, 2]),
+        ([(1, "patch", "rejected"), (2, "patch", "live")], "compared", [2]),
+    ],
+)
+def test_the_last_send(sends: list[Any], state: str, used: list[int]) -> None:
+    found = last_send([_send(*one) for one in sends])
+    assert found.state == state
+    assert [s.payload_key for s in found.used] == [f"key-{n}" for n in used]
+
+
+# ---- what it adds up to ----
+
+
+def test_a_corrected_field_replaces_the_refused_one() -> None:
+    sends = [_send(1, "create", "partially_accepted"), _send(2, "patch", "live")]
+    records = {
+        "key-1": {SKU: _item(item_name="Kurta", material="Coton", pattern="Solid")},
+        "key-2": {SKU: _item(material="Cotton")},
+    }
+    refused = {(sends[0].id, SKU): frozenset({"attributes.fabric_type"})}
+    state, items = added_up(last_send(sends), records, refused)
+    assert state == "compared"
+    assert _values(items) == {"item_name": "Kurta", "material": "Cotton", "pattern": "Solid"}
+
+
+def test_a_refused_field_that_was_not_sent_again_is_not_compared() -> None:
+    sends = [_send(1, "create", "partially_accepted"), _send(2, "patch", "live")]
+    records = {
+        "key-1": {SKU: _item(item_name="Kurta", material="Coton"), "CHK-2": _item(material="x")},
+        "key-2": {SKU: _item(item_name="Kurta set")},
+    }
+    refused = {(sends[0].id, SKU): frozenset({"attributes.fabric_type"})}
+    _state, items = added_up(last_send(sends), records, refused)
+    assert _values(items) == {"item_name": "Kurta set"}
+    assert set(items) == {SKU}  # nothing is known of what Amazon took of the other size
+
+
+def test_a_send_without_a_record_is_not_compared() -> None:
+    full = last_send([_send(1, "create", "live")])
+    assert added_up(full, {"key-1": None}, {})[0] == "not_recorded"
+    assert added_up(full, {}, {})[0] == "not_available"
+    later = last_send([_send(1, "create", "partially_accepted"), _send(2, "patch", "live")])
+    assert added_up(later, {"key-1": {SKU: _item()}, "key-2": None}, {})[0] == "not_recorded"
+
+
+def test_a_listing_kuinn_only_patched_has_the_patched_text() -> None:
+    last = last_send([_send(n, "patch", "live") for n in (1, 2, 3)])
+    records = {
+        "key-1": {SKU: _item(item_name="Old")},
+        "key-2": None,
+        "key-3": {SKU: _item(product_description="New")},
+    }
+    state, items = added_up(last, records, {})
+    assert (state, last.full) == ("compared", False)
+    assert _values(items) == {"product_description": "New"}  # the title may have moved in 2
+    assert added_up(last, {**records, "key-3": None}, {})[0] == "not_recorded"
+
+
+# ---- one listing ----
+
+
+class _Store:
+    def __init__(self, files: dict[str, Any]) -> None:
+        self.files = files
+
+    async def get(self, bucket: str, key: str, *, max_bytes: int | None = None) -> bytes:
+        assert max_bytes
+        found = self.files.get(key)
+        if isinstance(found, Exception):
+            raise found
+        if found is None:
+            raise StorageNotFound(key)
+        return found if isinstance(found, bytes) else json.dumps(found).encode()
+
+
+def _store(monkeypatch: pytest.MonkeyPatch, **files: Any) -> None:
+    store = _Store({k.replace("_", "-"): v for k, v in files.items()})
+    monkeypatch.setattr(sent_check, "get_storage", lambda: store)
+    monkeypatch.setattr("app.services.submission_store.submissions_bucket", lambda: "b")
+
+
+def _read(sku: str = SKU, at: datetime = T0 + timedelta(days=1), **attributes: Any) -> Any:
+    return SimpleNamespace(
+        seller_sku=sku,
+        content={},
+        product_type="KURTA",
+        attributes={k: [{"value": v, "marketplace_id": HERE}] for k, v in attributes.items()},
+        offers=[],
+        created_at=at,
+        fetched_at=at,
+    )
+
+
+def _gathered(state: str = "compared", **reads: Any) -> Gathered:
+    last = last_send([_send(1, "create", "live")])
+    return Gathered("amazon", last, state, reads={r.seller_sku: r for r in reads.values()})
+
+
+async def test_the_fabric_amazon_dropped(monkeypatch: pytest.MonkeyPatch) -> None:
+    items = {SKU: _item(item_name="Kurta", material="Cotton"), "CHK-2": _item(item_name="Kurta")}
+    _store(monkeypatch, key_1={"sent": {"version": 1, "items": items}})
+    state, found = await sent_check.settle(_gathered(a=_read(item_name="Kurta")))
+    assert state == "compared"
+    results = {f.field: f.result for f in found[SKU]}
+    assert results["content.title"] == "same"
+    assert results["attributes.material"] == "missing_on_amazon"
+    assert found["CHK-2"] == []  # not read since the send
+
+
+@pytest.mark.parametrize(
+    ("file", "state"),
+    [
+        (None, "not_recorded"),
+        ({"listing": {}}, "not_recorded"),
+        (b"not json", "not_recorded"),
+        ({"sent": {"items": [1]}}, "not_recorded"),
+        (StorageUnavailable("down"), "not_available"),
+    ],
+)
+async def test_no_record(monkeypatch: pytest.MonkeyPatch, file: Any, state: str) -> None:
+    _store(monkeypatch, **({} if file is None else {"key_1": file}))
+    assert await sent_check.settle(_gathered(a=_read(item_name="Kurta"))) == (state, {})
+
+
+async def test_waiting_until_amazon_is_done(monkeypatch: pytest.MonkeyPatch) -> None:
+    _store(monkeypatch, key_1={"sent": {"version": 1, "items": {SKU: _item(item_name="K")}}})
+    assert await sent_check.settle(_gathered("waiting", a=_read(item_name="x"))) == ("waiting", {})
+
+
+def test_a_long_item_keeps_its_differences() -> None:
+    from app.adapters.snapshots import SentField
+
+    def field(n: int, result: Any) -> SentField:
+        return SentField(f"p{n}", f"p{n}", "L", "text", result, (), (), True, frozenset())
+
+    fields = [field(n, "same") for n in range(60)] + [field(60, "different")]
+    kept, cut = sent_check._shown(fields)
+    assert cut and len(kept) == 50
+    assert kept[0].path == "p0" and kept[-1].path == "p60"
+
+
+def test_what_changed_tells_only_the_differences_an_alert_may_tell() -> None:
+    from app.adapters.registry import sent_compare
+
+    fields = sent_compare(
+        "amazon",
+        _item(("main_product_image_locator",), item_name="Kurta", material="Cotton", brand="B"),
+        content={},
+        attributes={
+            "item_name": [{"value": "Shirt", "marketplace_id": HERE}],
+            "brand": [{"value": "C", "marketplace_id": HERE}],
+        },
+        offers=[],
+        full=True,
+    )
+    read = _read()
+    told = sent_check.problem_changes(_gathered(a=read), {SKU: fields}, SKU)
+    assert [(c["label"], c["before"]["texts"], c["after"]["state"]) for c in told] == [
+        ("Title", ["Kurta"], "known"),
+        ("Material", ["Cotton"], "none"),
+        ("Main image", [], "none"),
+    ]
+    assert told[2]["before"]["state"] == "not_known"  # its own address is not kept

@@ -16,6 +16,7 @@
   bucket, `<tenant_id>/submissions/<submission_id>/{payload.json,raw.jsonl}`. The raw file is one
   JSON line per marketplace answer `{seller_sku, operation, body}` in call order; its sha256 is
   `raw_response_sha256`.
+- `read_sent`: the `sent` part of a stored snapshot.
 - `BufferedSink`: the adapter's `RawResponseSink`, buffering in memory until the call returns.
 """
 
@@ -29,11 +30,17 @@ from dataclasses import dataclass
 from typing import Any, Final
 
 from app.adapters.base import AdapterListing, SellerFacts, composition_text
-from app.adapters.storage import ObjectStorage, submissions_bucket
+from app.adapters.storage import (
+    ObjectStorage,
+    StorageNotFound,
+    StorageObjectTooLarge,
+    submissions_bucket,
+)
 
 SNAPSHOT_TYPE: Final = "application/json"
 RAW_TYPE: Final = "application/x-ndjson"
 RAW_BODY_MAX: Final = 256 * 1024
+SNAPSHOT_READ_MAX: Final = 16 * 1024 * 1024
 
 
 def snapshot_key(tenant_id: uuid.UUID, submission_id: uuid.UUID) -> str:
@@ -134,6 +141,18 @@ async def write_snapshot(
     key = snapshot_key(tenant_id, submission_id)
     await storage.put(submissions_bucket(), key, data, SNAPSHOT_TYPE)
     return key, hashlib.sha256(data).digest()
+
+
+async def read_sent(storage: ObjectStorage, key: str) -> dict[str, Any] | None:
+    """T60: `{seller_sku: what was sent}` of the snapshot at `key`; None when it holds no such
+    record (an older send, a purged or unreadable file). A store that is down raises."""
+    try:
+        body = json.loads(await storage.get(submissions_bucket(), key, max_bytes=SNAPSHOT_READ_MAX))
+    except (StorageNotFound, StorageObjectTooLarge, ValueError):
+        return None
+    sent = body.get("sent") if isinstance(body, dict) else None
+    items = sent.get("items") if isinstance(sent, dict) else None
+    return items if isinstance(items, dict) else None
 
 
 @dataclass

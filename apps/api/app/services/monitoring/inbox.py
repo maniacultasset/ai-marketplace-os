@@ -13,6 +13,7 @@ Kuinn listings only. An event opens a row:
 | `amazon_title_changed` (T53) | `CONTENT_DRIFT` | warning | `amazon_title` |
 | `amazon_image_changed` (T53), once out of `TIMELINE_ONLY` | `CONTENT_DRIFT` | warning | `amazon_main_image` |
 | `fact_lost` (T51) | `CONTENT_DRIFT` | warning | the fact's own field (`FACT_FIELDS`) |
+| none: what was sent is not what Amazon shows (T61, `services.sent_alerts`) | `CONTENT_DRIFT` | warning | `sent_version` |
 | `score_drop` (the score-drop rule) | `HEALTH_SCORE_DROP` | warning | `listing` |
 
 Every other event (a `marketplace_error`; Medium and Low events) stays on the timeline. For a
@@ -50,6 +51,7 @@ never compared with an issue time; a close can come a day late, never early):
 - `CONTENT_DRIFT` on what Amazon itself shows (T53), `revalidated_clean`: by the same rule of the
   value from before; also a title that is the seller's own again; also, after an own publish, any
   value but the one the alert told (Amazon gives an image sent again a new address);
+- `CONTENT_DRIFT` on `sent_version` (T61): never here; `services.sent_alerts` opens and closes it;
 - `CONTENT_DRIFT` on any other field (`revalidated_clean`): (1) the fresh row's content
   equals the SKU's drift
   baseline (`compare.content_matches`; the baseline is the first row after the listing's last
@@ -114,6 +116,8 @@ __all__ = [
     "FACT_FIELDS",
     "MONITOR_CODE",
     "MONITOR_SOURCE",
+    "SENT_FIELD",
+    "SENT_TEXT",
     "SHOWN_FIELDS",
     "ListingRef",
     "OpenRow",
@@ -147,6 +151,8 @@ PRODUCT_TYPE_PATH: Final = "product_type"
 ASIN_FIELD: Final = "asin"
 SHOWN_FIELDS: Final = MappingProxyType({"title": "amazon_title", "image": "amazon_main_image"})
 """T53: a part of `SnapshotSide.shown` -> the field of its alert."""
+SENT_FIELD: Final = "sent_version"
+"""T61: the field of the one alert that says that the listing is not as it was sent."""
 # T51: fact (`registry.snapshot_fact_counts`) -> the field of its alert
 FACT_FIELDS: Final = MappingProxyType(
     {
@@ -163,6 +169,7 @@ FACT_FIELDS: Final = MappingProxyType(
 FIELD_CLASS: Final = MappingProxyType(
     {
         ASIN_FIELD: "marketplace_technical",
+        SENT_FIELD: "content_error",
         SHOWN_FIELDS["title"]: "content_error",
         SHOWN_FIELDS["image"]: "media_error",
         FACT_FIELDS["main_image"]: "media_error",
@@ -240,6 +247,10 @@ ACTION_TEXTS: Final = MappingProxyType(
 )
 ASIN_TEXT: Final = (
     "Amazon now shows this SKU under another product number (ASIN). Check the listing on Amazon."
+)
+SENT_TEXT: Final = (
+    "Amazon still shows this listing differently from what you sent. "
+    "Open the listing to see both side by side."
 )
 FACT_TEXTS: Final = MappingProxyType(
     {

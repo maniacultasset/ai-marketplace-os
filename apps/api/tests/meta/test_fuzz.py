@@ -147,6 +147,7 @@ V2_SWITCH_OPS: dict[str, frozenset[str]] = {
             "monitoring_alerts_get",
             "monitoring_alerts_acknowledge",
             "monitoring_listing_timeline",
+            "monitoring_listing_sent",
             "monitoring_listings_list",  # V2 week 2 T48
         }
     ),

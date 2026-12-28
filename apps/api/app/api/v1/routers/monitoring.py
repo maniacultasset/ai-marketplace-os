@@ -18,6 +18,8 @@ each switch read through `v2_feature_on`, never the setting itself).
 - `GET /monitoring/listings/{listing_id}/timeline?limit=&cursor=`: the listing's change events,
   newest first (one page of its stored snapshot rows, each compared with the row before it,
   plus its monitor scans' score drops); 404 for an unknown or foreign listing.
+- `GET /monitoring/listings/{listing_id}/sent`: what was sent beside the newest stored read, field
+  by field (`services.sent_check`); 404 for an unknown or foreign listing.
 Alerts never block a publish or move a listing status. Routes import no `sqlalchemy` or `app.db`.
 """
 
@@ -39,13 +41,14 @@ from app.api.v1.schemas.monitoring import (
     MonitoringEventOut,
     MonitoringListingOut,
     MonitoringListingPage,
+    MonitoringSentOut,
     MonitoringTimelinePage,
 )
 from app.api.v1.surface import OPS, route
 from app.core.config import get_settings
 from app.core.rbac import Principal
 from app.services import monitoring_alerts as alerts
-from app.services import monitoring_listings
+from app.services import monitoring_listings, sent_check
 from app.services.monitoring.gate import monitoring_on
 
 router = APIRouter()
@@ -146,3 +149,13 @@ async def monitoring_listing_timeline(
         data=data,
         page=PageInfo(next_cursor=cursor, has_more=next_at is not None, limit=page.limit),
     )
+
+
+@route(router, OPS["monitoring_listing_sent"])
+async def monitoring_listing_sent(
+    listing_id: UUID, principal: CurrentPrincipal
+) -> MonitoringSentOut:
+    """What the seller sent beside what the marketplace shows on Kuinn's newest read, for each
+    item that is sold. Nothing is read on the marketplace for it."""
+    _gate(principal, "monitoring_listing_sent")
+    return MonitoringSentOut.model_validate(await sent_check.sent_view(principal, listing_id))

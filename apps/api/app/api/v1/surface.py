@@ -144,6 +144,7 @@ from app.api.v1.schemas.monitoring import (
     MonitoringAlertOut,
     MonitoringAlertPage,
     MonitoringListingPage,
+    MonitoringSentOut,
     MonitoringTimelinePage,
 )
 from app.api.v1.schemas.photo_links import PhotoLinksRetryOut
@@ -1267,6 +1268,11 @@ _ROWS: Final[tuple[Operation, ...]] = (
               200, MonitoringTimelinePage, "monitoring",
               "A listing's change events, newest first", "v2-4", path_id="listing_id",
               query=("limit", "cursor"), extra_codes=_501, action=A.TENANT_READ),
+    # V2 week 2 T61
+    Operation("monitoring_listing_sent", "GET", "/monitoring/listings/{listing_id}/sent", 200,
+              MonitoringSentOut, "monitoring",
+              "What was sent beside what the marketplace shows", "v2-4", path_id="listing_id",
+              extra_codes=_501, action=A.TENANT_READ),
     # ---- V2 (v2-2): bulk listing; 501 while the V2 switch is off for the caller's tenant ----
     # B15: one XLSX parse per tenant at a time (429); nothing is stored, so not idempotent
     Operation("imports_sheet_read", "POST", "/imports/sheet-read", 200, SheetRead, "imports",

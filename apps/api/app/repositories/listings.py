@@ -281,6 +281,14 @@ class ListingRepository(TenantScopedRepository[Listing]):
     async def get(self, listing_id: uuid.UUID) -> Listing | None:
         return await self.get_by_id(listing_id)
 
+    async def get_many(self, ids: Sequence[uuid.UUID]) -> dict[uuid.UUID, Listing]:
+        """The listings among `ids` of this tenant, in one SELECT, not locked."""
+        wanted = sorted({_uuid(i) for i in ids})
+        if not wanted:
+            return {}
+        stmt = self._select().where(Listing.id.in_(wanted))
+        return {row.id: row for row in (await self.db.execute(stmt)).scalars()}
+
     async def product_ids(self, listing_ids: Sequence[uuid.UUID]) -> dict[uuid.UUID, uuid.UUID]:
         """listing id -> its product id, for the given listings of this tenant."""
         if not listing_ids:

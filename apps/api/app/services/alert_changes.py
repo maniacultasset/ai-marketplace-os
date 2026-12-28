@@ -12,6 +12,7 @@ closed, so a later send of ours never shows as the change:
 - what Amazon itself shows (T53): the same rule as the product number;
 - another product number: the number the alert moved away from (`events.asin_before_raise`);
 - a lost fact: the last read before it was first missing.
+What was sent against what is shown (T61) is no pair of reads: `services.sent_check` tells it.
 A read without any attribute is no read (`newest_read`). A change is one the alert rule counts too
 (`compare.SnapshotCompare.drift_paths`): an attribute that only came or went is not named. The
 price is named when it moved as well; it raises no alert of its own.
@@ -72,7 +73,7 @@ if TYPE_CHECKING:
     from app.db.models.listing_health import ListingSnapshot
     from app.repositories.uow import TenantUnitOfWork
 
-__all__ = ["CHANGES_MAX", "ITEMS_MAX", "TEXT_MAX", "alert_changes"]
+__all__ = ["CHANGES_MAX", "ITEMS_MAX", "TEXT_MAX", "alert_changes", "shown_value"]
 
 log = get_logger(__name__)
 
@@ -100,7 +101,7 @@ class _Read:
     noted: Sequence[str]
 
 
-def _value(texts: Sequence[str] | None, at: datetime | None) -> dict[str, Any]:
+def shown_value(texts: Sequence[str] | None, at: datetime | None) -> dict[str, Any]:
     """One side of a change (module docstring); `texts` None is not known, empty is none."""
     if texts is None:
         return {"state": NOT_KNOWN, "texts": [], "cut": False, "read_at": at}
@@ -133,8 +134,8 @@ def _change(marketplace: str, path: str, before: _Read | None, after: _Read) -> 
         "field": field,
         "label": label,
         "kind": kind,
-        "before": _value(old, None if before is None else before.at),
-        "after": _value(new, after.at),
+        "before": shown_value(old, None if before is None else before.at),
+        "after": shown_value(new, after.at),
     }
 
 
@@ -243,8 +244,8 @@ async def _asin_change(
             "field": ASIN_FIELD,
             "label": "Product number (ASIN)",
             "kind": "text",
-            "before": _value(None if before is None else [before], old_at),
-            "after": _value(None if after is None else [after], new_at),
+            "before": shown_value(None if before is None else [before], old_at),
+            "after": shown_value(None if after is None else [after], new_at),
         }
     ]
 
@@ -274,7 +275,7 @@ async def _shown_change(
     sides = []
     for at, one in (before, _last(keys, alert.last_seen_at)):
         raw = None if at is None else raws.get((at, one))
-        sides.append(_value(None if raw is None else [raw], at))
+        sides.append(shown_value(None if raw is None else [raw], at))
     label, kind = SHOWN_LABELS[part]
     return [
         {
@@ -315,8 +316,10 @@ async def _fact_change(
             "field": alert.field_path,
             "label": label,
             "kind": kind,
-            "before": _value(had or None, None if old is None else old.fetched_at),
-            "after": _value(None if new is None else left, None if new is None else new.fetched_at),
+            "before": shown_value(had or None, None if old is None else old.fetched_at),
+            "after": shown_value(
+                None if new is None else left, None if new is None else new.fetched_at
+            ),
         }
     ]
 
