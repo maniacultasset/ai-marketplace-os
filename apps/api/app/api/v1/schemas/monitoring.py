@@ -20,18 +20,62 @@ from mkos_schemas.enums import ErrorSource, Marketplace, Severity
 from pydantic import AwareDatetime, Field
 
 from app.api.pagination import Page
-from app.api.v1.schemas.issues import IssueResolution, IssueStatus
+from app.api.v1.schemas.issues import KIND_TEXT, IssueResolution, IssueStatus
+from app.api.v1.schemas.listings import ListingAnswerOut
 
 __all__ = [
     "AlertLifecycle",
     "MonitoringAlertOut",
     "MonitoringAlertPage",
+    "MonitoringChangeOut",
     "MonitoringEventOut",
+    "MonitoringListingOut",
+    "MonitoringListingPage",
     "MonitoringTimelinePage",
+    "MonitoringValueOut",
 ]
 
 AlertLifecycle = Literal["open", "acknowledged", "resolved", "dismissed"]
 AlertState = Literal["open", "all"]
+
+
+class MonitoringValueOut(WireModel):
+    """V2 week 2 T50: one side of a change, as the marketplace showed it. The words are the
+    brand's own; they are in the answer of one alert only. No limit is a rule of this model: a
+    refused answer would put the text into the error."""
+
+    state: str = Field(
+        description=(
+            "`known`: `texts` holds it. `none`: the listing had no such value. `not_known`: that "
+            "read is no longer stored, or Kuinn cannot show the value as text. Read an unknown "
+            "word as `not_known`."
+        )
+    )
+    texts: list[str] = Field(
+        default_factory=list,
+        description="The value, one entry per bullet point, image address or other value.",
+    )
+    cut: bool = Field(default=False, description="The value is longer than what is shown here.")
+    read_at: AwareDatetime | None = Field(
+        default=None, description="When Kuinn read it on the marketplace; null when not known."
+    )
+
+
+class MonitoringChangeOut(WireModel):
+    """V2 week 2 T50: one changed field of a listing, before and now."""
+
+    field: str = Field(
+        description="The field's path, for example `content.description`; `label` names it."
+    )
+    label: str = Field(description="The field in the seller's words, for example `Bullet points`.")
+    kind: str = Field(
+        description=(
+            "How to show the two values: `text`, `list` (one entry per line) or `image` (each "
+            "entry is an image address). Read an unknown kind as `text`."
+        )
+    )
+    before: MonitoringValueOut
+    after: MonitoringValueOut
 
 
 class MonitoringAlertOut(WireModel):
@@ -68,6 +112,20 @@ class MonitoringAlertOut(WireModel):
     acknowledged_by: UUID | None = None
     resolution: IssueResolution | None = None
     resolved_at: AwareDatetime | None = None
+    kind: str | None = Field(default=None, description=KIND_TEXT)
+    changes: list[MonitoringChangeOut] | None = Field(
+        default=None,
+        description=(
+            "What changed, for an alert about a change: each field before and at the time the alert "
+            "was last raised. Only in the answer of one alert, always null in the list. Null too "
+            "for any other alert, and when no stored read is left to tell it from. `before` is the "
+            "listing as Kuinn last sent or adopted it, so after two changes by others it is not "
+            "the step between them."
+        ),
+    )
+    changes_cut: bool | None = Field(
+        default=None, description="More fields changed than `changes` holds; null without it."
+    )
     created_at: AwareDatetime
 
 
@@ -79,7 +137,8 @@ class MonitoringEventOut(WireModel):
     kind: str = Field(
         description=(
             "suppressed, unsuppressed, buyable_lost, status_change, marketplace_error, "
-            "content_drift, content_published, content_changed, price_change or score_drop; "
+            "content_drift, content_published, content_changed, enforced, asin_changed, "
+            "amazon_title_changed, amazon_image_changed, fact_lost, price_change or score_drop; "
             "read an unknown kind as a generic change."
         )
     )
@@ -96,4 +155,21 @@ class MonitoringEventOut(WireModel):
 
 
 class MonitoringTimelinePage(Page[MonitoringEventOut]):
+    pass
+
+
+class MonitoringListingOut(WireModel):
+    """V2 week 2 T48: one line per listing the marketplace has shown live."""
+
+    listing_id: UUID
+    product_id: UUID
+    product_title: str | None = None
+    marketplace: Marketplace
+    answer: ListingAnswerOut | None = Field(
+        default=None,
+        description="Null while the marketplace still works on what was sent.",
+    )
+
+
+class MonitoringListingPage(Page[MonitoringListingOut]):
     pass

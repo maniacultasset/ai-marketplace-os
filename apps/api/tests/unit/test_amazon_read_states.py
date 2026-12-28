@@ -20,7 +20,8 @@ from .test_amazon_adapter import _five
         # SI9 B3 (CP-D6): a summary with an ASIN, no BUYABLE and no ERROR is on Amazon, not buyable
         ("discoverable", "inactive", "published", True),
         ("inactive", "inactive", "published", True),
-        ("no_asin", "inactive", "published", False),
+        # the ASIN can come later: no ASIN and no ERROR is still working, not a refusal
+        ("no_asin", "processing", "published", False),
         ("no_summary", "processing", "published", False),
         ("rejected", "rejected", "failed", False),
     ],

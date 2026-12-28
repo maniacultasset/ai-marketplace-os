@@ -269,6 +269,7 @@ def test_list_ops_are_the_page_models() -> None:
         # v2-4 PR-3: the monitoring alerts and a listing's timeline
         "monitoring_alerts_list",
         "monitoring_listing_timeline",
+        "monitoring_listings_list",
         # Week 1 item 5: a bulk draft run's failed rows
         "batches_failed_items",
     }

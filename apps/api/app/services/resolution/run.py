@@ -92,8 +92,10 @@ from app.repositories.listings import JobActor
 from app.repositories.repairs import NewRepair
 from app.repositories.uow import TenantUnitOfWork
 from app.services.adapter_input import build_adapter_listing
-from app.services.auto_fix.text import seller_central_step, staff_step
+from app.services.auto_fix.text import marketplace_step, staff_step
 from app.services.issues import adapter_source
+from app.services.publish import Refused, require_keywords
+from app.services.publish_rules import Mode
 from app.services.remote_preview import request_preview
 from app.services.resolution.plan import (
     APPROVE_FIX,
@@ -452,7 +454,18 @@ async def _auto_resubmit(
     if previous is None:
         return None
     _prev, owner = previous
-    mode = "retry_fields" if await _on_marketplace(uow, listing) else "publish"
+    mode: Mode = "retry_fields" if await _on_marketplace(uow, listing) else "publish"
+    try:
+        await require_keywords(uow, listing, mode)
+    except Refused as refused:
+        # as a publish a person asks for: nothing is sent, the listing stays as it is, and its
+        # next publish says what to shorten
+        log.info(
+            "resolution.resubmit_refused",
+            listing_id=str(listing.id),
+            error_code=refused.code.value,
+        )
+        return None
     key = hashlib.sha256(f"auto_resubmit:{listing.id}:{version}:{count + 1}".encode()).hexdigest()
     spec = EnqueueSpec(
         kind=JobKind.LISTING_PUBLISH,
@@ -643,7 +656,6 @@ async def _audit(
 
 
 STAFF_TARGETS: Final[Mapping[str, str]] = {"review": "account.error_review"}
-PERMISSION_TARGET: Final = "account.category_approvals"
 
 
 def staff_target(action: str) -> str:
@@ -706,7 +718,8 @@ async def _human_steps(
     account_steps: dict[tuple[str, str], list[Step]] = {}
     for step in steps:
         if step.lane == "marketplace":
-            target = f"{PERMISSION_TARGET}.{listing.category}"[:120]
+            code = by_issue[step.issue_id].marketplace_code
+            target = marketplace_step(code, listing.category)[0]
             account_steps.setdefault(("permission_decision", target), []).append(step)
         elif step.lane == "staff":
             target = staff_target(step.action)
@@ -727,7 +740,7 @@ async def _human_steps(
             # SI13: a brand restriction found by the pre-check carries Amazon's Seller Central
             # link on its own line; only an allowed https host passes (CP-D13)
             link = link_in(row.raw_message) or link_in(row.message)
-            question, reason = seller_central_step(row.marketplace_code, listing.category, link)
+            _, question, reason = marketplace_step(row.marketplace_code, listing.category, link)
         else:
             question, reason = staff_step(group[0].action)
         task_id = await uow.human_tasks.open_account_task(

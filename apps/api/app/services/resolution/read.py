@@ -42,6 +42,7 @@ from app.core.rbac import Principal
 from app.core.seller_text import without_api_text
 from app.repositories.resolution import FIX_JOB_STATUSES, LinkedTask, VersionRow
 from app.repositories.uow import TenantUnitOfWork, tenant_uow
+from app.services.publish_rules import report_retryable
 from app.services.resolution.plan import (
     ADAPTER_SOURCES,
     INERT_SOURCES,
@@ -57,6 +58,7 @@ MAX_CYCLES: Final = 3
 MAX_ATTEMPTS: Final = 10
 MAX_ITEMS: Final = 50
 LIVE_TASK: Final = frozenset({"open", "answered"})
+ANSWERED: Final = frozenset({"answered", "applied"})
 LIVE_JOB: Final = frozenset({"queued", "running"})
 SELLER_TASKS: Final = frozenset({"missing_fact", "conflicting_facts", "image_replacement"})
 FIX_MODE_LANES: Final[Mapping[str, Lane]] = {"auto_fix": "auto_content", "ai_field": "ai_field"}
@@ -89,6 +91,14 @@ SELLER_ACTION_TEXT: Final[Mapping[str, str]] = {
     "edit_content": "This text does not pass the marketplace's rules, for example a title that "
     "is too long. Edit the listing to fix it, then save a new version.",
 }
+APPROVED_BEFORE_TEXT: Final = (
+    "This version was approved before, so it cannot be approved again. Edit the text and save it "
+    "as a new version."
+)
+PARTLY_SENT_TEXT: Final = (
+    "The marketplace accepted only a part of this listing. Kuinn cannot send the rest again yet. "
+    "Fix it in your seller account on the marketplace, or ask Kuinn support."
+)
 
 
 # ---- labels ----
@@ -372,6 +382,13 @@ class ReadFacts:
     answer_ready: bool = False
     """The current version is a seller's own fact answer or edit made after a refused or failed
     send, checked and not approved: a teammate approves and resends it."""
+    approved_before: bool = False
+    """The current version was approved once and that approval no longer stands (a detail changed
+    before the send): no version is approved twice, so only a new one goes on."""
+    partly_sent: bool = False
+    """A `failed` family the marketplace accepted only a part of, with nothing Kuinn can retry."""
+    only_skipped: bool = False
+    """Every closed question behind the open ERROR rows was skipped: no answer to use."""
 
 
 def state_of(f: ReadFacts) -> str:
@@ -398,9 +415,11 @@ def state_of(f: ReadFacts) -> str:
     if f.seller_tasks or f.seller_action:
         return "needs_you"
     if f.status == "blocked" and f.status_reason == "human_task_open":
-        return "needs_you"  # every question answered: only a regenerate uses the answers
+        return "needs_you"  # every question closed: a regenerate uses the answers, if any
     if f.status == "failed" and f.status_reason == "generation_failed" and f.open_blocking:
         return "stopped"  # a fix job ended with no version: never `idle` with nobody told
+    if f.approved_before:
+        return "needs_you"
     if f.fix_ready or f.answer_ready:
         return "fix_ready"
     return "idle"
@@ -440,15 +459,23 @@ def next_step(state: str, f: ReadFacts) -> dict[str, Any]:
         return {
             "kind": "marketplace",
             "task_ids": list(f.marketplace_tasks)[:20],
-            "text": "The marketplace must approve this brand or category first (see the task).",
+            "text": "This needs a step outside Kuinn first. The task says what to do.",
         }
     if state == "needs_you" and f.seller_action is not None and not f.seller_tasks:
         return {"kind": f.seller_action, "text": SELLER_ACTION_TEXT[f.seller_action]}
     if state == "needs_you" and not f.seller_tasks and f.status_reason == "human_task_open":
+        if f.only_skipped:  # nothing was saved: a new text would cost and change nothing
+            return {
+                "kind": "edit_content",
+                "text": "The question was skipped, so nothing changed. Edit the listing to go on. "
+                "If the detail is still missing, the question comes back.",
+            }
         return {
             "kind": "regenerate",
             "text": "Your answers are saved. Generate the listing again to use them.",
         }
+    if state == "needs_you" and not f.seller_tasks and f.approved_before:
+        return {"kind": "edit_content", "text": APPROVED_BEFORE_TEXT}
     if state == "needs_you":
         return {
             "kind": "answer",
@@ -466,6 +493,8 @@ def next_step(state: str, f: ReadFacts) -> dict[str, Any]:
             "kind": "approve",
             "text": "Kuinn prepared a fix. Another team member approves and resends it.",
         }
+    if f.partly_sent:
+        return {"kind": "none", "text": PARTLY_SENT_TEXT}
     return {"kind": "none"}
 
 
@@ -617,7 +646,7 @@ def attempts(
         for task in tasks:
             if task.kind not in SELLER_TASKS or task.task_id in seen:
                 continue
-            if task.status not in ("answered", "applied") or not task.has_value:
+            if task.status not in ANSWERED or not task.has_value:
                 continue  # still open, or skipped: nothing on the product changed
             if not _within(task.answered_at, attempt.start, end):
                 continue
@@ -651,6 +680,20 @@ def attempts(
 # ---- the read ----
 
 
+async def part_of_family_refused(uow: TenantUnitOfWork, listing: Any) -> bool:
+    """A family (several items) the marketplace took only in part, now or at any send before it
+    accepted the whole. Every later send is a change, and a change cannot make a size the
+    marketplace never made. Read from the submissions: the status sync puts an unseen size back
+    to `processing`."""
+    if len(await uow.listing_items.for_listing(listing.id)) < 2:
+        return False
+    if listing.status_reason == "publish_partial":
+        return True
+    return listing.published_version_id is None and await uow.submissions.listing_has_outcome(
+        listing.id, ("partially_accepted",)
+    )
+
+
 def _is_fix_job(job: Any) -> bool:
     return (
         job.kind == "listing_generate" and (job.payload_json or {}).get("trigger") == "resolution"
@@ -682,6 +725,12 @@ async def build(uow: TenantUnitOfWork, listing: Any) -> dict[str, Any]:
     )
     live_tasks = {t.task_id: t.kind for t in tasks if t.status in LIVE_TASK}
     open_errors = blocking_errors(issues)
+    open_ids = {i.id for i in open_errors}
+    closed_asks = [
+        t.has_value
+        for t in tasks
+        if t.issue_id in open_ids and t.kind in SELLER_TASKS and t.status in ANSWERED
+    ]
     fix_job_ids = {j.id for j in jobs if _is_fix_job(j)}
     current = versions.get(listing.current_version_id) if listing.current_version_id else None
     latest = submissions[0] if submissions else None
@@ -725,6 +774,19 @@ async def build(uow: TenantUnitOfWork, listing: Any) -> dict[str, Any]:
             and latest.listing_version_id != listing.current_version_id
             and latest.outcome in ("rejected", "error")
         ),
+        approved_before=(
+            current is not None
+            and current.approved_at is not None
+            and listing.approved_version_id != listing.current_version_id
+            and listing.status in ("validated", "needs_review")
+        ),
+        partly_sent=(
+            listing.status == "failed"
+            and latest is not None
+            and not report_retryable(latest.error_report_json)
+            and await part_of_family_refused(uow, listing)
+        ),
+        only_skipped=bool(closed_asks) and not any(closed_asks),
     )
     state = state_of(facts)
     return {

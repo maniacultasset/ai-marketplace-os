@@ -201,7 +201,8 @@ or a client answer. When you fix an item, delete its row and cite the ADR or com
   marketplace token in a new job path, shares the publish rate limit and needs fake-server support. Trigger: after
   the first real create shows what the local map and definition check miss.
 - **The Amazon error map is doc-sourced (SI9 D4, LOW).** `error_map.amazon.json` holds codes 90220 and 18027 and the
-  five `Issue.categories` rows from Amazon's public SP-API model (`policy_ref.observed false`); 8541, 8572 and 18028
+  eight `Issue.categories` rows from Amazon's public SP-API pages (`policy_ref.observed false`; `PRODUCT` and
+  `LISTING` have none and stay unknown); 8541, 8572 and 18028
   are still left out and reach the seller through the category rows or as `MARKETPLACE_UNKNOWN_ERROR` (99010, 8560,
   8105, 8542, 5665 and 5461 now have rows: see the prod-codes bullet below). Replace with observed version 2 rows once the prod issue codes
   are pulled (checklist §6 item 8).
@@ -209,8 +210,9 @@ or a client answer. When you fix an item, delete its row and cite the ADR or com
   lane), and 8542, 8560, 99010, 8105, whose Amazon help needs a Seller Central login. Those four use generic seller
   text from the meaning the public integrator guides agree on (`policy_ref.source` `public-integrator-docs`, with a
   `note`), and Amazon's own message is still shown after it. 8542 left the planner's qualification codes: it is a
-  catalog conflict on a matched barcode, so it takes the identifier lanes. 8541 stays unmapped on purpose,
-  and 8541 is still in the qualification codes. Replace any of these with an observed version 2 row when the real
+  catalog conflict on a matched barcode, so it takes the identifier lanes. 8541 stays unmapped on purpose
+  (none of Amazon's public pages explains it) and left the qualification codes too: a person reads Amazon's own
+  words. Replace any of these with an observed version 2 row when the real
   prod issue text says otherwise.
 - **GTIN exemption and barcode refusals (client feedback item 13, doc-sourced, version 1):** 90188 (an invalid
   check digit, Amazon's SP-API troubleshooting page), 8572 (a barcode that does not match the brand or product,

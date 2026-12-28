@@ -210,6 +210,95 @@ async def test_amazon_call_logging(log_lines: Any) -> None:
     assert len(lines) == 1  # httpx says nothing below WARNING
 
 
+def _call_lines(capture: Any) -> list[dict[str, Any]]:
+    return [one for one in capture.lines() if one.get("message") == "marketplace.call"]
+
+
+async def test_amazon_call_line_names_the_request_every_code_and_every_field(
+    log_lines: Any,
+) -> None:
+    """N09: what Amazon's support and our staff ask for is on the line: Amazon's request number,
+    each code and each field name once. No message text, value or SKU."""
+    app = build_fake()
+    capture = log_lines()
+    issues = [
+        {"code": "8541", "message": "msg-canary", "severity": "ERROR",
+         "attributeNames": ["externally_assigned_product_identifier", "item_name"]},
+        {"code": "90220", "message": "msg-canary", "severity": "ERROR",
+         "attributeNames": ["item_name"]},
+        {"code": "90220", "message": "msg-canary", "severity": "WARNING",
+         "attributeNames": ["color"]},
+    ]  # fmt: skip
+    await _control(app, spapi_issues={"SKU-1": issues})
+    await spapi_client(app).put("SKU-1", BODY)
+    (line,) = _call_lines(capture)
+    assert line["amazon_request_id"] == app.state.fake.spapi_request_ids[-1]
+    assert line["issue_codes"] == ["8541", "90220"]
+    assert line["issue_fields"] == [
+        "externally_assigned_product_identifier",
+        "item_name",
+        "color",
+    ]
+    assert line["issue_code"] == "8541"
+    # our own request id is another thing and keeps its own name
+    assert line.get("request_id") != line["amazon_request_id"]
+    text = capture.text()
+    assert "msg-canary" not in text and "SKU-1" not in text and SELLER not in text
+
+
+async def test_amazon_call_line_has_the_request_number_of_each_try(log_lines: Any) -> None:
+    app = build_fake()
+    capture = log_lines()
+    await _control(app, spapi_429=1)
+    await spapi_client(app).put("SKU-1", BODY)
+    lines = _call_lines(capture)
+    assert [one["amazon_request_id"] for one in lines] == app.state.fake.spapi_request_ids
+    assert [one["issue_codes"] for one in lines] == [["QuotaExceeded"], []]
+
+
+@pytest.mark.parametrize("shape", ["oversize", "html"])
+async def test_amazon_call_line_keeps_the_request_number_of_an_unreadable_reply(
+    log_lines: Any, shape: str
+) -> None:
+    from app.adapters.base import MarketplaceAmbiguous
+
+    app = build_fake()
+    capture = log_lines()
+    await _control(app, spapi_body=shape)
+    with pytest.raises(MarketplaceAmbiguous):
+        await spapi_client(app).put("SKU-1", BODY)
+    (line,) = _call_lines(capture)
+    assert line["amazon_request_id"] == app.state.fake.spapi_request_ids[-1]
+
+
+async def test_amazon_call_line_takes_names_and_codes_only(log_lines: Any) -> None:
+    """A reply of another shape never breaks a sent write and puts no value on the line."""
+    canary = "Asha Rao, 12 Mill Road"
+    reply = {
+        "status": "INVALID",
+        "issues": [
+            {"code": 8541, "attributeNames": ["size", canary, {"value": canary}, 7, "KTEST-1"]},
+            {"code": canary, "attributeNames": canary},
+            {"code": {"value": canary}, "attributeNames": None},
+            {"code": None},
+            canary,
+        ],
+        "errors": [{"code": "InvalidInput", "details": canary}],
+    }
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(200, json=reply, headers={"x-amzn-RequestId": canary})
+
+    capture = log_lines()
+    client = spapi_client(build_fake(), transport=httpx.MockTransport(handler))
+    assert (await client.put("SKU-1", BODY)).json == reply
+    (line,) = _call_lines(capture)
+    assert line["issue_codes"] == ["8541", "InvalidInput"]
+    assert line["issue_fields"] == ["size"]
+    assert line["amazon_request_id"] is None
+    assert "Asha" not in capture.text() and "KTEST" not in capture.text()
+
+
 async def test_amazon_tokens_never_leak(log_lines: Any, sentry_events: Any) -> None:
     from app.adapters.base import PermissionDenied
     from app.core.config import Settings
@@ -256,15 +345,16 @@ async def test_amazon_used_secrets() -> None:
 # ---- v2-1 Week 1 (T3, T9; AC4; D3): the snapshot read asks for offers too ----
 
 
-def test_snapshot_included_data_is_the_v1_set_plus_offers() -> None:
-    """T3: the snapshot read adds `offers` to the V1 set and nothing else (D3: no
-    fulfillmentAvailability); the V1 constant stays as it is."""
+def test_snapshot_included_data_is_the_v1_set_plus_offers_and_stock() -> None:
+    """T3: the snapshot read adds `offers` to the V1 set; the V1 constant stays as it is. V2 week 2
+    T43 (in place of D3): the single-listing read asks for the stock too, the search does not."""
     from app.adapters.amazon import constants as c
     from app.adapters.amazon.client import GET_INCLUDED
 
     assert GET_INCLUDED == "summaries,attributes,issues"
     assert c.LISTINGS_INCLUDED_SNAPSHOT == "summaries,attributes,issues,offers"
     assert c.LISTINGS_INCLUDED_SNAPSHOT == GET_INCLUDED + ",offers"
+    assert c.LISTING_INCLUDED_SNAPSHOT == GET_INCLUDED + ",offers,fulfillmentAvailability"
 
 
 V1_GET_RAW = (
@@ -286,11 +376,11 @@ async def test_get_default_raw_path_is_byte_identical_to_v1() -> None:
     assert [(c["method"], _raw(c)) for c in _calls(app)] == [("GET", V1_GET_RAW)] * 2
 
 
-async def test_get_with_offers_adds_offers_to_included_data() -> None:
+async def test_get_with_offers_adds_offers_and_stock_to_included_data() -> None:
     app = build_fake()
     await spapi_client(app).get("SKU-1", offers=True)
     (call,) = _calls(app)
-    assert _raw(call) == V1_GET_RAW + "%2Coffers"
+    assert _raw(call) == V1_GET_RAW + "%2Coffers%2CfulfillmentAvailability"
 
 
 async def test_get_with_and_without_offers_count_on_the_get_op() -> None:

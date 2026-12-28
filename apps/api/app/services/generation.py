@@ -71,7 +71,7 @@ from app.core.rbac import Principal
 from app.core.text import has_control_char
 from app.repositories.jobs import EnqueueSpec
 from app.repositories.listings import UserActor
-from app.repositories.uow import TenantUnitOfWork, repositories_on, tenant_uow
+from app.repositories.uow import TenantUnitOfWork, repositories_on
 from app.services.category_gate import category_enabled
 from app.services.generation_backlog import promote
 from app.services.photo_match import queue_ahead, queue_photo_matches, refuse_open_clash
@@ -443,14 +443,6 @@ async def accept_regenerate(
 
     _status, stored = await idempotent(principal, key, "POST", path, payload, handler)
     return stored
-
-
-async def read_status(principal: Principal, listing_id: uuid.UUID) -> Any:
-    async with tenant_uow(principal.tenant_id, user_id=principal.user_id) as uow:
-        listing = await uow.listings.get(listing_id)
-    if listing is None:
-        raise NotFoundError("listing_id")
-    return listing
 
 
 def accepted_body(accepted: ItemAccepted) -> dict[str, Any]:

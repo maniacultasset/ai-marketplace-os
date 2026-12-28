@@ -18,8 +18,8 @@
    `mismatch` blocks and `unsure` warns); a blocking marketplace check on
    the version (SI9 B4, `adapter_check`: mapping and the stored definition) → 422
    `VALIDATION_FAILED` with its items, so a stale verdict never approves what the adapter would
-   refuse; no passed `rules_engine` run
-   with the currently resolved pins → 409 `STALE_VERSION` (G9); the approver in the contributor
+   refuse; the keyword value over its byte limit (`_keywords_gate`) → the same 422; no passed
+   `rules_engine` run with the currently resolved pins → 409 `STALE_VERSION` (G9); the approver in the contributor
    chain, or not an active reviewer or owner (read `FOR SHARE`; an account whose email is
    unverified, made from a copied invite link, counts as not active: V1 hardening #12) → audit
    `listing.approve_denied`, item 403 `MAKER_CHECKER_VIOLATION`. ADR-0031: with the brand's
@@ -99,6 +99,9 @@ from app.services.publish_rules import (
     adopted_removed_paths,
     blocks_adopted,
 )
+from app.services.rules_engine import evaluate
+from app.services.rules_engine.text import limits_sent_keywords
+from app.services.rules_loader import load_rules
 
 log = get_logger(__name__)
 
@@ -376,6 +379,39 @@ async def _adapter_gate(ctx: _Ctx, listing: Any, changed: frozenset[str] | None 
     raise Refused(ErrorCode.VALIDATION_FAILED, report)
 
 
+async def full_keywords(uow: Any, listing: Any, version: Any) -> ErrorReport | None:
+    """The refusal of `version` for the byte limit of the one keyword value that is sent, or None
+    when it fits (or the version is unreadable). Read by the approve and by the publish, each of
+    which then asks whether it would send the keywords."""
+    canonical = previous_listing(listing, version)
+    if canonical is None:
+        return None
+    ruleset = (
+        await load_rules(
+            uow,
+            tenant_id=listing.tenant_id,
+            marketplace=listing.marketplace,
+            category=listing.category,
+        )
+    ).ruleset
+    limits = [rule for rule in ruleset.rules if limits_sent_keywords(rule)]
+    report = evaluate(canonical, ruleset.model_copy(update={"rules": limits}))
+    if not report.blocking:
+        return None
+    return report.model_copy(update={"request_id": current_request_id()})
+
+
+async def _keywords_gate(
+    ctx: _Ctx, listing: Any, version: Any, changed: frozenset[str] | None = None
+) -> None:
+    """The byte limit of the one keyword value that is sent, asked again at the approve with or
+    without a stored marketplace definition: a run stored before that limit read both lists
+    still says "passed" under the same pins, and an approve needs no read first."""
+    report = await full_keywords(ctx.uow, listing, version)
+    if report is not None and _blocking(report.blocking, changed):
+        raise Refused(ErrorCode.VALIDATION_FAILED, report)
+
+
 async def _preview_gate(ctx: _Ctx, listing: Any, changed: frozenset[str] | None = None) -> None:
     """SI11 T8 (P:A3, D6): an open ERROR of the marketplace's dry run on the current version
     refuses the item 422 `VALIDATION_FAILED` with those rows as items. A check that is pending or
@@ -509,6 +545,7 @@ async def _approve_one(ctx: _Ctx, listing: Any, item: ReviewItem) -> ItemOutcome
     changed = await adopted_changed(ctx.uow, listing, version)  # v2-5 W2-A: None = Kuinn
     await _image_gate(ctx, listing, version, changed)
     await _adapter_gate(ctx, listing, changed)
+    await _keywords_gate(ctx, listing, version, changed)
     await _preview_gate(ctx, listing, changed)
     await _removal_gate(ctx, listing, version, changed)
     digest = await _pins_digest(ctx, listing, version, changed)

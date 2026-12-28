@@ -10,18 +10,23 @@ read and stores what comes back. Every function is total and deterministic on it
   a `parent` never.
 - `target_product_type(anchor_type, template_type)`: the anchor ASIN's product type, else the
   listing's current Amazon template product type, else None.
-- `build_query(clusters, search_terms, title)`: at most `MAX_QUERY_TERMS` (3) search terms: the
-  listing's `search_terms`, else the `high` and `medium` terms of the keyword set's `primary`
+- `build_query(clusters, search_terms, title, facts=())`: at most `MAX_QUERY_TERMS` (3) search
+  terms: the listing's `search_terms`, else the terms its product's own facts give (`facts`,
+  `fact_words.fact_terms`), else the `high` and `medium` terms of the keyword set's `primary`
   cluster, else the title's words. AC6 put the cluster first; its terms are the category's bare
   names (`jeans`, `shorts`), which name no gender, so they would compare a women's listing with
   men's products. Each cleaned (`clean_market_text`) and kept once by its case-folded key
   (`keyword_key`).
-- `select_comparables(candidates, own_asins, own_brand, product_type)`: at most
+- `select_comparables(candidates, own_asins, own_brand, product_type, own_facts=None)`: at most
   `MAX_COMPARABLES` (10). With no target product type nothing is kept and the reasons name
   `product_type` (the filter is never skipped). A candidate is dropped when it has no title, no
   product type or another one, is the seller's own (the anchor or own ASIN), carries the
   seller's own brand (NFKC, trimmed, case-folded; a candidate with no brand is kept), or repeats
-  an ASIN. Order: sales rank in the anchor's node ascending (none last), then ASIN.
+  an ASIN. Order with the product's own facts (`own_facts`, `similar.closest`): an item for a
+  clear other gender is out, then the same gender first, then the most shared facts, then the
+  sales rank, and the sizes of one product (and its colours, when the marketplace files them as
+  one family) count once; `spares` holds each kept item's other ones, best first, so that a priced one can stand for the product. Without them: sales rank in the anchor's
+  node ascending (none last), then ASIN.
 - `price_position(own, prices, currency)`: the plain min, median and max of the comparables'
   prices in the listing's `currency` and where the seller's own price sits: `below` the min,
   `above` the max, else `within` (equal to an end is `within`). No band, threshold, fee or
@@ -53,11 +58,14 @@ from app.adapters.market import (
     MarketAmount,
     clean_market_text,
 )
+from app.services.market_data.similar import brand_key, closest, rank_order
+from app.services.market_data.title_facts import TitleFacts
 
 __all__ = [
     "CANNOT_MEASURE_ALWAYS",
     "MAX_COMPARABLES",
     "MAX_QUERY_TERMS",
+    "MIN_PRICED",
     "QUERY_RELEVANCE",
     "QUERY_TERM_MAX",
     "AnchorCandidate",
@@ -78,6 +86,7 @@ MAX_QUERY_TERMS: Final = 3
 # the keyword search takes a term of at most 100 characters (`SpApiClient.search_catalog_keywords`,
 # `KEYWORD_MAX_LENGTH`; pinned equal by test), with no comma and printable
 QUERY_TERM_MAX: Final = 100
+MIN_PRICED: Final = 2  # a price range needs this many priced comparables
 CANNOT_MEASURE_ALWAYS: Final[tuple[CannotMeasure, ...]] = ("reviews", "ratings")
 QUERY_RELEVANCE: Final = frozenset({"high", "medium"})
 PRIMARY_CLUSTER: Final = "primary"
@@ -128,10 +137,11 @@ def build_query(
     clusters: Sequence[Mapping[str, Any]] | None,
     search_terms: Sequence[object] | None,
     title: str | None,
+    facts: Sequence[str] = (),
 ) -> tuple[str, ...]:
     """At most 3 terms (each one the keyword search takes, `_pieces`): the listing's search terms,
-    else the primary cluster's high and medium terms, else the title's words (the first source
-    that gives any term wins)."""
+    else the product's own facts, else the primary cluster's high and medium terms, else the
+    title's words (the first source that gives any term wins)."""
     primary: list[object] = []
     for cluster in clusters or ():
         if not isinstance(cluster, Mapping) or cluster.get("kind") != PRIMARY_CLUSTER:
@@ -141,7 +151,7 @@ def build_query(
             if isinstance(term, Mapping) and term.get("relevance") in QUERY_RELEVANCE:
                 primary.append(term.get("term"))
     words: list[object] = list(title.split()) if isinstance(title, str) else []
-    for source in (list(search_terms or ()), primary, words):
+    for source in (list(search_terms or ()), list(facts), primary, words):
         picked = _terms(source)
         if picked:
             return picked
@@ -178,18 +188,12 @@ def _terms(values: Iterable[object]) -> tuple[str, ...]:
     return tuple(out)
 
 
-def brand_key(brand: str | None) -> str | None:
-    """The form two brands are compared by (`NIKE` and ` nike ` are one brand), or None."""
-    if not isinstance(brand, str):
-        return None
-    key = " ".join(keyword_key(brand).split())
-    return key or None
-
-
 @dataclass(frozen=True, slots=True)
 class Selection:
     items: tuple[CatalogItemRead, ...]
     cannot_measure: tuple[CannotMeasure, ...] = ()
+    # the other sizes of each item, in the order of `items` (only with the product's own facts)
+    spares: tuple[tuple[CatalogItemRead, ...], ...] = ()
 
 
 def select_comparables(
@@ -198,8 +202,10 @@ def select_comparables(
     own_asins: Iterable[str | None],
     own_brand: str | None,
     product_type: str | None,
+    own_facts: TitleFacts | None = None,
 ) -> Selection:
-    """At most 10 other sellers' products of the same product type, best sales rank first."""
+    """At most 10 other sellers' products of the same product type: the most similar to
+    `own_facts` first, each product once; without `own_facts`, best sales rank first."""
     if product_type is None:
         return Selection((), ("product_type",))
     mine = {a for a in own_asins if a}
@@ -211,7 +217,10 @@ def select_comparables(
         if own is not None and brand_key(item.brand) == own:
             continue
         kept.append(item)
-    kept.sort(key=_rank_order)
+    if own_facts is not None:
+        products = closest(kept, own_facts)[:MAX_COMPARABLES]
+        return Selection(tuple(p[0] for p in products), spares=tuple(p[1:] for p in products))
+    kept.sort(key=rank_order)
     out: list[CatalogItemRead] = []
     seen: set[str] = set()
     for item in kept:
@@ -222,11 +231,6 @@ def select_comparables(
         if len(out) == MAX_COMPARABLES:
             break
     return Selection(tuple(out))
-
-
-def _rank_order(item: CatalogItemRead) -> tuple[bool, int, str]:
-    rank = item.sales_rank
-    return (rank is None, rank or 0, item.asin)
 
 
 @dataclass(frozen=True, slots=True)
@@ -257,10 +261,10 @@ def price_position(
         found.append("price")
     if foreign:
         found.append("currency")
-    if len(priced) < 2:
+    if len(priced) < MIN_PRICED:
         found.append("too_few_prices")
     reasons = tuple(found)
-    if own is None or own.currency != currency or len(priced) < 2:
+    if own is None or own.currency != currency or len(priced) < MIN_PRICED:
         return None, reasons
     low, high = priced[0], priced[-1]
     median = priced[(len(priced) - 1) // 2]

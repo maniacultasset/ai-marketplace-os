@@ -21,7 +21,7 @@ Pure: no I/O, no clock, no adapter (the `resolution-plan-pure` import contract).
    marketplace error); RETRY -> `retry`; OPS -> `staff`.
 6. a `seller` step only where the inbox can ask (`seller_answers`: one image, or a fact key it
    answers, CP-D25); otherwise `staff`: `content_review` on a content or keyword path, `mapping`
-   on `listing`, else `unanswerable_fact`.
+   on `listing`, `refused_price` on a price or an MRP, else `unanswerable_fact`.
 
 Client feedback 14 adds, before rule 5: a DETERMINISTIC or AI_FIELD issue on a path the seller
 locked (`ctx.locked_paths`, `sections.covered`) -> `seller` `edit_content`.
@@ -34,7 +34,9 @@ SI13 (T7; CP-D8) adds, after rule 2 and before rule 3:
   `staff` `recategorize_review`;
 - an adapter `IDENTIFIER_DUPLICATE`, `IDENTIFIER_INVALID` or `IDENTIFIER_MISSING` (item 13: a
   barcode of another brand, an invalid barcode, or no barcode and no approved GTIN exemption) on
-  exactly `facts.identifier` or `variants[<sku>].facts.identifier` -> `seller` `edit_identifier`.
+  exactly `facts.identifier` or `variants[<sku>].facts.identifier` -> `seller` `edit_identifier`;
+- before that, a conflict with a record in Amazon's catalogue (`CATALOG_RECORD_CODES`, or Amazon's
+  DUPLICATE group, `CATALOG_RECORD_PAIR`) -> `staff` `catalog_record`, whatever field it names.
 The two seller actions open no inbox question: the issue row is the seller's signal and the action
 is on the listing (`SELLER_ACTIONS`). And a plan-level hold: while an adapter `CATEGORY_MISMATCH`
 ERROR is planned, adapter `MISSING_ATTRIBUTE` rows get no step (one ask, not ten).
@@ -77,8 +79,17 @@ Lane = Literal["auto_repair", "auto_content", "ai_field", "seller", "marketplace
 Cause = Literal["seller_fact", "ai_content", "mapping", "image", "marketplace", "unknown"]
 AUTOMATIC: Final = frozenset({"auto_repair", "auto_content", "ai_field", "retry"})
 FIXED_RESOLUTIONS: Final = frozenset({"deterministic_fix", "ai_correction"})
-# 8542 is a catalog conflict on a matched barcode, not an approval: it takes the identifier lanes
-QUALIFICATION_CODES: Final = frozenset({"99320", "5665", "5461", "8541"})
+# 8542 is a catalog conflict on a matched barcode, not an approval: it takes the identifier lanes.
+# 8541 is on none of Amazon's public pages: a person reads Amazon's own words
+QUALIFICATION_CODES: Final = frozenset({"99320", "5665", "5461"})
+# A conflict with a record in Amazon's catalogue, not a wrong barcode: Amazon's message says what
+CATALOG_RECORD_CODES: Final = frozenset({"4005011", "4005039"})
+# Amazon's DUPLICATE group (V2 week 2, T45) is the same kind of conflict under any other number. A
+# stored issue keeps no group, so its map row has a pair of code and class no other row has
+CATALOG_RECORD_PAIR: Final = (
+    ErrorCode.API_REJECTED_PARTIAL.value,
+    ErrorClass.IDENTIFIER_ERROR.value,
+)
 # SI13: Amazon's codes for a SKU whose identity is locked (F:62): a SKU cannot be renamed
 LOCKED_SKU_CODES: Final = frozenset({"4005013", "101168"})
 SKU_CODES: Final = frozenset({ErrorCode.SKU_CONFLICT.value, ErrorCode.SELLER_SKU_CONFLICT.value})
@@ -98,6 +109,7 @@ IDENTIFIER_EDIT_CODES: Final = frozenset(
         ErrorCode.IDENTIFIER_MISSING.value,
     }
 )
+PRICE_FACTS: Final = frozenset({"mrp", "selling_price"})
 ANSWERABLE_FACTS: Final = ("facts.gender", "facts.brand_name")
 ADAPTER_SOURCES: Final = frozenset({"amazon_adapter", "flipkart_adapter"})
 # v2-3 (AC11): advisory rows the planner never takes (the listing-health Inbox mirror; v2-4 D8:
@@ -243,6 +255,8 @@ def staff_action(path: str) -> str:
         return "mapping"  # no canonical path fed the attribute: our mapping, staff looks
     if path.startswith(_CONTENT_ROOTS):
         return "content_review"
+    if fact_key(path) in PRICE_FACTS:
+        return "refused_price"  # the seller corrects it on the product, not in the inbox
     return "unanswerable_fact"
 
 
@@ -269,6 +283,11 @@ def _lane(issue: IssueView, ctx: PlanContext) -> tuple[Lane, str] | None:
         if ctx.recategorizable:
             return "seller", "recategorize"
         return "staff", "recategorize_review"
+    if adapter and (
+        issue.marketplace_code in CATALOG_RECORD_CODES
+        or (issue.error_code, issue.error_class) == CATALOG_RECORD_PAIR
+    ):
+        return "staff", "catalog_record"
     if (
         adapter
         and issue.error_code in IDENTIFIER_EDIT_CODES

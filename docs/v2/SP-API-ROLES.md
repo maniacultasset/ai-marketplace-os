@@ -56,6 +56,7 @@ stays exactly `report_create`, `apps/api/app/adapters/amazon/constants.py` `POST
 | `getCatalogItem` | 2022-04-01 | `GET /catalog/2022-04-01/items/{asin}` | `catalog_item_get` | 2/s (2) | 1/s | Product Listing | no | used (the anchor ASIN's product type and browse node) |
 | `getCompetitivePricing` | v0 | `GET /products/pricing/v0/competitivePrice` | `pricing_competitive_get` | 0.5/s (1) | 1 call per 3 s, sent at its window end | Pricing or Product Listing | no | used (Kuinn sends at most 20 ASINs a call, W3CA-17; Amazon's per-call maximum is not recorded here) |
 | `getCompetitiveSummary` | 2022-05-01 | `POST /batches/products/pricing/2022-05-01/items/competitiveSummary` | none | 0.033/s (1) | none | **Pricing only** | **yes**, brands connected before 5 Nov | left out: a POST, needs its own owner OK (breakdown Q4) |
+| `getItemOffers` | v0 | `GET /products/pricing/v0/items/{asin}/offers` | `pricing_item_offers_get` | 0.5/s (1) | 1 call per 3 s, sent at its window end | Pricing or Product Listing | no | not used; only the staff report `ops catalog-fields` calls it (V2 week 2 T01; Amazon's reference page read 2026-12-28) |
 | `getItemOffersBatch` | v0 | `POST /batches/products/pricing/v0/itemOffers` | none | 0.1/s (1) | none | Pricing or Product Listing | no | not used |
 
 Sources, with the dates they were read:

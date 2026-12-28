@@ -28,6 +28,9 @@ The check job, in order:
    fix's `request` row recorded it (status, reason, approval pointer; not paused or archived),
    with this job its newest generate job. Any mismatch -> `GENERATION_FAILED` "The listing
    changed. Try again." before any reservation.
+   A fix of a keyword list whose other list, which it may not change, already fills more than the
+   byte limit of the one value both are sent as -> `GENERATION_FAILED` with that list's size
+   (`_no_room`), before any reservation: no proposal could pass the deterministic check.
 2. **Reserve** the generation amount (V1 refusals and messages).
 3. **Rounds** (at most `MAX_FIX_ROUNDS`): the seam `propose_fix` under a timeout (timeout ->
    `JOB_TIMEOUT`, keeping the reservation as spend because no run record came back; raise ->
@@ -37,9 +40,10 @@ The check job, in order:
    committed first (CD3, invariant 7). An answer with no changes at all ends the rounds at once:
    its round is recorded and the fix fails with `NO_CHANGE` (no retry is
    paid for). Otherwise the four checks in order (DOC 2.13):
-   deterministic (trust, merge, the Rules Engine re-check on the changed paths, critical facts,
-   unbacked claims), marketplace (`fix_market.marketplace_validate`, on the fix version against
-   its base: only a blocking marketplace item the fix adds fails it; one already on the base is
+   deterministic (trust, merge, the fix without AI on the keyword lists the answer changed
+   (`_fitted`: whole terms dropped, the lists it did not change and the seller's locks kept), the
+   Rules Engine re-check on the changed paths, critical facts, unbacked claims),
+   marketplace (`fix_market.marketplace_validate`, on the fix version against its base: only a blocking marketplace item the fix adds fails it; one already on the base is
    noted and the check is `not_validated`), re-score (the unsaved merged
    draft through `evaluate_listing`, trusted by `check_report`, with the findings a draft scan
    of it would send: the rules report and the marketplace check, `market_findings`) and
@@ -127,11 +131,11 @@ from collections.abc import Callable, Collection, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
 from decimal import Decimal
-from typing import Any, Final
+from typing import Any, Final, cast
 
 from mkos_schemas.agent import AgentRunRecord
 from mkos_schemas.codes import ErrorCode
-from mkos_schemas.enums import JobKind, Marketplace
+from mkos_schemas.enums import JobKind, Marketplace, Severity
 from mkos_schemas.health import (
     EvaluateRequest,
     FixChange,
@@ -142,6 +146,7 @@ from mkos_schemas.health import (
     ProposeFixResult,
 )
 from mkos_schemas.listing import CanonicalListing
+from mkos_schemas.rules import MaxLength
 from pydantic import ValidationError
 
 from app.core.config import get_settings
@@ -154,6 +159,9 @@ from app.repositories.listings import JobActor, SourceVersion
 from app.repositories.uow import TenantUnitOfWork, tenant_uow
 from app.services import category_pack_index as packs
 from app.services.ai_credit import REASON_CODE
+from app.services.auto_fix.apply import auto_fix
+from app.services.auto_fix.fixers import FixContext, FixRecord
+from app.services.auto_fix.text import field_label
 from app.services.budget import CREDIT_MESSAGES
 from app.services.generation_context import previous_listing
 from app.services.generation_persist import PersistPlan, Pins, make_persist
@@ -191,7 +199,12 @@ from app.services.listing_health.seller_truth import (
 from app.services.listing_health.store import ScanTarget, input_digest, store_report
 from app.services.listing_health.trust import check_report, stamp_health_record
 from app.services.listings import rules_report as run_rules
-from app.services.publish_rules import keep_published_text
+from app.services.publish_rules import adopted_removed_paths, keep_published_text
+from app.services.rules_engine.text import (
+    KEYWORD_FIELDS,
+    limits_sent_keywords,
+    sent_keyword_bytes,
+)
 from app.services.rules_loader import RuleLoadError, load_rules
 from app.services.run_tagging import product_sku
 from app.services.sections import covered, edited_paths
@@ -222,6 +235,11 @@ UNSCORED: Final = "Kuinn could not check this fix, so it was not saved."
 # the deterministic check's reasons for an answer the backend refused before any rule ran
 OFF_CONTRACT: Final = "Kuinn's rewrite did not keep to the fields and text it was asked to fix."
 OVER_CAP: Final = "Kuinn's rewrite is over a field's length or count limit."
+# `_no_room`: the one list this fix may not change is over the limit alone
+NO_ROOM: Final = (
+    "The {field} alone are {size} bytes and this fix may not change them. The limit is {limit}"
+    " bytes for both keyword lists together. Shorten them in Review, then scan and fix again."
+)
 REPEATED: Final = "Kuinn proposed the same changes as a round that already failed."
 MAX_EVENT_JSON: Final = 900 * 1024  # a margin under the 0046 CHECKs (1 MiB)
 # the reason code of the apply job's passing event: it repeats the check job's verdict
@@ -790,6 +808,7 @@ class _Round:
     changes: tuple[FixChange, ...] = ()
     merged: CanonicalListing | None = None
     paths: tuple[str, ...] = ()
+    fixes: tuple[FixRecord, ...] = ()  # what the fix without AI dropped to fit (`_fitted`)
     rules_report: Any = None
     score: _Score | None = None
     final: bool = False  # no retry: the re-score or the marketplace check cannot run
@@ -818,6 +837,61 @@ def _merged(loaded: _Loaded, changes: Sequence[FixChange]) -> CanonicalListing:
     if loaded.published is None:
         return merged
     return keep_published_text(loaded.published, merged)
+
+
+def _fitted(
+    loaded: _Loaded, changes: Sequence[FixChange]
+) -> tuple[CanonicalListing, tuple[FixRecord, ...]]:
+    """`_merged` with the keyword lists the changes wrote fitted by the fix a generation runs
+    (`auto_fix`), and its records. A list they did not write or the seller locked stays as it is.
+    On an adopted listing a list the fix would empty is held too: the save gives it its published
+    text back (`keep_published_text`), so the text checked here stays the text that is saved. The
+    check job and the apply job both read it, a rollback's too, so both have the same text."""
+    merged = _merged(loaded, changes)
+    written = [c.field_path for c in changes if c.field_path in KEYWORD_FIELDS]
+    if not written:
+        return merged, ()
+    from app.workers.generation import held_by_scope  # an import cycle at module level
+
+    held = held_by_scope(written, loaded.locked)
+    for _ in KEYWORD_FIELDS:  # at most one pass more for each list held back
+        out = auto_fix(
+            merged,
+            lambda one: _rules(loaded, one),
+            FixContext(
+                ruleset=loaded.rules.ruleset,
+                template=loaded.rules.template,
+                critical_keys=loaded.critical,
+                locked=held,
+            ),
+        )
+        emptied = adopted_removed_paths(loaded.published, out.listing)
+        if not emptied:
+            return out.listing, out.records
+        held = held | set(emptied)
+    return merged, ()
+
+
+def _no_room(loaded: _Loaded, targets: Sequence[str]) -> str | None:
+    """What the seller reads when the keyword list this fix may not change (locked, or not asked
+    for) is over the limit alone: whatever is written in the other one, the value stays too long.
+    A fix with other targets as well is refused too: every targeted issue must be solved, and no
+    change of its keyword list can be."""
+    kept = [p for p in KEYWORD_FIELDS if not touches(p, targets)]
+    if len(kept) != 1:  # no keyword target, or both lists may change
+        return None
+    limits = [
+        cast("MaxLength", rule.rule_def).limit
+        for rule in loaded.rules.ruleset.rules
+        if rule.enabled and rule.severity is Severity.ERROR and limits_sent_keywords(rule)
+    ]
+    others: dict[str, list[str]] = {
+        p.removeprefix("keywords."): [] for p in KEYWORD_FIELDS if p not in kept
+    }
+    size = sent_keyword_bytes(loaded.base.keywords.model_copy(update=others))
+    if not limits or size <= min(limits):
+        return None
+    return NO_ROOM.format(field=field_label(kept[0]), size=size, limit=min(limits))
 
 
 def _rules(loaded: _Loaded, merged: CanonicalListing) -> Any:
@@ -910,19 +984,21 @@ async def _check_changes(
         return _Round(fc.validation_of([check]), version_id, cost, **kw)
 
     try:
-        merged = _merged(loaded, changes)
+        merged, fixes = _fitted(loaded, changes)
     except (ValidationError, ValueError):
         log.info("health_fix.untrusted", job_run_id=str(ctx.job_run_id), check="caps")
         return stop(fc.failed("deterministic", [OVER_CAP]), changes=changes)
     paths = tuple(changed_paths(loaded.base, merged, [c.field_path for c in changes]))
     if not paths:
         log.info("health_fix.no_change", job_run_id=str(ctx.job_run_id))
-        return stop(fc.failed("deterministic", [NO_CHANGE]), changes=changes)
+        # an answer that only added terms past the limit: a retry would pay for the same
+        return stop(fc.failed("deterministic", [NO_CHANGE]), changes=changes, empty=bool(fixes))
     rules_report = _rules(loaded, merged)
     made: dict[str, Any] = {
         "changes": changes,
         "merged": merged,
         "paths": paths,
+        "fixes": fixes,
         "rules_report": rules_report,
     }
     det = deterministic(loaded, merged, rules_report, paths)
@@ -1153,6 +1229,7 @@ class _Draft:
     event_cost: Decimal  # the passing event's cost: the round's, or 0 when the check job kept it
     blocked: bool = False  # the apply job's deterministic re-check no longer passes
     reason_code: str | None = None  # `APPLIED` on the apply job's event
+    fixes: tuple[FixRecord, ...] = ()
 
 
 def _draft(ctx: JobContext, loaded: _Loaded, payload: HealthFixPayload, draft: _Draft) -> Outcome:
@@ -1191,6 +1268,7 @@ def _draft(ctx: JobContext, loaded: _Loaded, payload: HealthFixPayload, draft: _
         ),
         listing=draft.merged,
         recheck=draft.rules_report,
+        fixes=draft.fixes,  # the trail: the version's review says what was dropped
         version_id=version_id,
         result=out,
         template=rules.template,
@@ -1380,7 +1458,7 @@ async def _run_apply(ctx: JobContext, payload: HealthFixPayload) -> Outcome:
         validation = FixValidation.model_validate(event.validation)
         changes = tuple(FixChange.model_validate(c) for c in event.changes or ())
         report = HealthReport.model_validate(event.report)
-        merged = _merged(loaded, changes)
+        merged, fixes = _fitted(loaded, changes)
     except (ValidationError, ValueError, TypeError):
         raise _fail(ctx, ErrorCode.GENERATION_FAILED, CHANGED) from None
     paths = tuple(changed_paths(loaded.base, merged, [c.field_path for c in changes]))
@@ -1422,6 +1500,7 @@ async def _run_apply(ctx: JobContext, payload: HealthFixPayload) -> Outcome:
         Decimal("0"),
         blocked=blocked,
         reason_code=APPLIED,
+        fixes=fixes,
     )
     return _draft(ctx, loaded, payload, draft)
 
@@ -1471,6 +1550,9 @@ async def run_health_fix(ctx: JobContext) -> Outcome:
         )
     except ValidationError:  # every target locked since the request, or an issue gone
         raise _fail(ctx, ErrorCode.GENERATION_FAILED, CHANGED) from None
+    full = _no_room(loaded, targets)
+    if full is not None:
+        raise _fail(ctx, ErrorCode.GENERATION_FAILED, full)
     # 2. reserve, 3. the rounds of proposal and checks
     await _reserve(ctx)
     rnd, number = await _checked(ctx, loaded, payload, request, credentials)
@@ -1495,5 +1577,6 @@ def _passed(
         number,
         rnd.changes,
         rnd.cost,
+        fixes=rnd.fixes,
     )
     return _draft(ctx, loaded, payload, draft)

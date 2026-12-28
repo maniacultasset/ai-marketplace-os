@@ -6,12 +6,22 @@ Pure rules plus one async writer, shared by the status sync (and later the catal
   keys, NFC, trimmed strings, compact). A title or attribute change moves it; price, stock,
   statuses, issues and fetch time do not (B2).
 - `should_insert(new, latest, now)` (D5): a new row when there is none yet, or the digest, the
-  statuses, `suppressed`, the set of issue codes or the price changed, or the latest row is more
-  than 24 h old. v2-5 W2-B (CR6): also when the read names a Kuinn listing the latest row does
+  statuses, `suppressed`, the set of issue codes, the price, the known ASIN (V2 week 2, T52) or
+  the title or image the marketplace itself shows (T53, both known) changed, or the latest row is
+  more than 24 h old. v2-5 W2-B (CR6): also when the read names a
+  Kuinn listing the latest row does
   not (a SKU just brought into Kuinn), so its next read is recorded against the new listing.
+  V2 week 2: also the first read after the SKU was not found (`missed_at`), when no row is newer
+  than that miss: it proves the SKU is back, and the "gone" alert closes only on a newer row.
 - `changes(new, latest)`: what moved since the latest row, `{content_paths, statuses,
   suppressed, issues_added, issues_cleared, price}` with unchanged parts left out; None on a
   SKU's first row.
+- `missing_facts(new, latest, now)` (V2 week 2, T51), kept as `changes.missing_facts` while a fact
+  is gone: `{fact: {had, since, confirmed}}`, with the count before it left. It is `confirmed` once,
+  by the first known read `CONFIRM_AFTER` or more after the one that missed it first: Amazon may
+  leave a detail out for a day. A read with no attributes, or one cut to fit its column, starts and
+  confirms nothing; an open note waits. A row of an older image has no note, so what was missing
+  before is never news.
 - Week 1 item 6 (design 2.3): each row also carries `field_digests` (`adapters.snapshots.
   field_digests`, the same canonical JSON as `content_digest`) and the adapter's
   `normalised_errors`; either is SQL NULL when not recorded.
@@ -34,15 +44,16 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta
 from decimal import Decimal
 from functools import partial
+from types import MappingProxyType
 from typing import TYPE_CHECKING, Any, Final
 
 from sqlalchemy.exc import SQLAlchemyError
 
-from app.adapters.registry import snapshot_price
+from app.adapters.registry import snapshot_fact_counts, snapshot_price, snapshot_shown_keys
 from app.adapters.snapshots import SnapshotRead, canonical_json, field_digests
 from app.core.logging import get_logger
 from app.db.guard import CrossTenantQueryError
-from app.repositories.listing_health import LatestSnapshot
+from app.repositories.listing_health import MISSING_FACTS, LatestSnapshot
 
 if TYPE_CHECKING:
     from app.repositories.uow import TenantUnitOfWork
@@ -52,6 +63,7 @@ __all__ = [
     "RecordCounts",
     "changes",
     "content_digest",
+    "missing_facts",
     "record",
     "should_insert",
 ]
@@ -63,6 +75,10 @@ REFRESH_AFTER: Final = timedelta(hours=24)
 
 
 FIX_VERIFY: Final = "fix_verify"
+
+CONFIRM_AFTER: Final = timedelta(hours=20)
+"""T51: a fact is lost when it is still gone this long after the first read without it: the next
+daily read, never a second read of the same day."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -96,7 +112,10 @@ def should_insert(
     now: datetime,
     *,
     listing_id: uuid.UUID | None = None,
+    shown: Mapping[str, str] = MappingProxyType({}),
+    missed_at: datetime | None = None,
 ) -> bool:
+    """`shown`: the compare keys of `new` (`registry.snapshot_shown_keys`), as `latest.shown`."""
     if latest is None:
         return True
     return (
@@ -106,7 +125,14 @@ def should_insert(
         or new.suppressed != latest.suppressed
         or _codes(new.issues) != latest.issue_codes
         or new.price != latest.price
+        or (None not in (new.asin, latest.asin) and new.asin != latest.asin)
+        or any(latest.shown.get(part, key) != key for part, key in shown.items())
         or now - latest.fetched_at > REFRESH_AFTER
+        or (
+            missed_at is not None
+            and latest.created_at is not None
+            and latest.created_at <= missed_at
+        )
     )
 
 
@@ -155,6 +181,41 @@ def changes(new: SnapshotRead, latest: LatestSnapshot | None) -> dict[str, Any] 
     return out
 
 
+# ---- the facts gone from the listing (T51) ----
+
+
+def _waiting(note: Any) -> tuple[datetime | None, Any]:
+    """`(since, had)` of a note no read has confirmed yet; `(None, None)` for anything else."""
+    if not isinstance(note, Mapping) or note.get("confirmed"):
+        return None, None
+    try:
+        at = datetime.fromisoformat(str(note.get("since")))
+    except ValueError:
+        return None, None
+    return (at if at.tzinfo is not None else None), note.get("had")
+
+
+def missing_facts(
+    new: SnapshotRead, latest: LatestSnapshot | None, now: datetime, *, marketplace: str
+) -> dict[str, dict[str, Any]]:
+    """The facts `new` lacks that the listing had (module docstring), by fact name."""
+    if latest is None:
+        return {}
+    had = snapshot_fact_counts(marketplace, latest.attributes)
+    known = bool(new.attributes) and "attributes" not in new.truncated
+    out: dict[str, dict[str, Any]] = {}
+    for fact, count in snapshot_fact_counts(marketplace, new.attributes).items():
+        since, before = _waiting(latest.missing_facts.get(fact))
+        if since is None or not isinstance(before, int):
+            if not known:
+                continue
+            since, before = now, had.get(fact, 0)
+        if count < before:
+            confirmed = known and now - since >= CONFIRM_AFTER
+            out[fact] = {"had": before, "since": since.isoformat(), "confirmed": confirmed}
+    return out
+
+
 # ---- the writer (B7) ----
 
 
@@ -178,6 +239,10 @@ def _row(
     origin: str,
     now: datetime,
 ) -> dict[str, Any]:
+    moved = changes(snapshot, latest)
+    missing = missing_facts(snapshot, latest, now, marketplace=marketplace)
+    if moved is not None and missing:
+        moved[MISSING_FACTS] = missing
     return {
         "marketplace_account_id": account_id,
         "marketplace": marketplace,
@@ -194,7 +259,7 @@ def _row(
         "offers": snapshot.offers,
         "content": snapshot.content,
         "content_digest": content_digest(snapshot),
-        "changes": changes(snapshot, latest),
+        "changes": moved,
         "fetched_at": now,
         # Week 1 item 6 (design 2.3): None is SQL NULL ("not recorded"), never JSON null
         "field_digests": _field_digests(snapshot),
@@ -213,9 +278,10 @@ async def record(
     items: Sequence[tuple[SnapshotRead, uuid.UUID | None]],
     now: datetime,
     force: bool = False,
+    missed_at: Mapping[str, datetime] | None = None,
 ) -> RecordCounts:
     """Insert the rows of `items` that pass `should_insert` (module docstring). A SKU named twice
-    keeps its first read. v2-5 CR6: `force` (origin `fix_verify` only) inserts even an unchanged,
+    keeps its first read. `missed_at`: when a SKU was last known to be not found, by SKU. v2-5 CR6: `force` (origin `fix_verify` only) inserts even an unchanged,
     young read, so a fix's verify always has its own row."""
     if force and origin != FIX_VERIFY:
         raise ValueError("only a fix_verify read is forced")
@@ -224,12 +290,23 @@ async def record(
         firsts.setdefault(snapshot.seller_sku, (snapshot, listing_id))
     skipped = len(items) - len(firsts)
     prior = await uow.listing_snapshots.latest_for_skus(
-        account_id, list(firsts), price_of=partial(snapshot_price, marketplace)
+        account_id,
+        list(firsts),
+        price_of=partial(snapshot_price, marketplace),
+        shown_of=partial(snapshot_shown_keys, marketplace),
     )
     rows: list[dict[str, Any]] = []
     for sku, (snapshot, listing_id) in firsts.items():
         latest = prior.get(sku)
-        if not force and not should_insert(snapshot, latest, now, listing_id=listing_id):
+        shown = snapshot_shown_keys(marketplace, snapshot.offers)
+        if not force and not should_insert(
+            snapshot,
+            latest,
+            now,
+            listing_id=listing_id,
+            shown=shown,
+            missed_at=(missed_at or {}).get(sku),
+        ):
             skipped += 1
             continue
         rows.append(

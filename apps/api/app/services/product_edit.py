@@ -29,7 +29,9 @@ reject also cancels (`superseded`) the key's live photo question, with one `huma
 audit row on the product (`reason` names the cancelled targets), so the Inbox stops asking. The
 same request re-validates the product's `validated|needs_review|approved` listings (skipping one
 another transaction holds), so a listing that still uses the value is flagged at once. A seller write of a key
-cancels any live fact question on it (`superseded`, CP-D11).
+cancels any live fact question on it (`superseded`, CP-D11). A price, an MRP or a country of
+origin the marketplace refused, corrected here, gives that `failed` listing a new version with the
+same text to approve and send (`listing_edit.resend_corrected`).
 
 SI8: `brand_name` must be one of the tenant's own brand names (`products.checked_brand`, CP-D9;
 422 VALUE_NOT_ALLOWED otherwise) and is stored in that name's spelling; `null` clears it back to
@@ -79,6 +81,7 @@ from app.services import product_identifier
 from app.services.category_confirm import settle_on_category_write
 from app.services.category_gate import refuse_hidden
 from app.services.intake_values import PartyInput
+from app.services.listing_edit import resend_corrected
 from app.services.listing_validate import validate_listing
 from app.services.photo_facts import V1_KEYS
 from app.services.photo_match import queue_product_photo_matches, title_mark
@@ -783,6 +786,9 @@ async def _update_product(
                 reason="photo_value_rejected " + ",".join(closed),
             )
         await uow.session.refresh(row)
+        # a cleared price is a correction only where the style's price takes its place
+        inherited = {k for k in change.typed_clear if getattr(style, k, None) is not None}
+        await resend_corrected(uow, principal, row, {*change.typed_set, *inherited})
         recategorized = change.typed_set.get("category") is not None
         recoloured = "color" in change.attrs_set or "color" in change.attrs_clear
         if recategorized or recoloured or renamed:

@@ -564,6 +564,18 @@ class ListingItemRepository(TenantScopedRepository[ListingItem]):
         )
         return builtins.list((await self.db.execute(stmt)).scalars())
 
+    async def for_listings(self, listing_ids: Sequence[uuid.UUID]) -> builtins.list[ListingItem]:
+        """V2 week 2 T48: the items of the listings, by listing and SKU, in one query."""
+        ids = sorted(set(listing_ids))
+        if not ids:
+            return []
+        stmt = (
+            self._select()
+            .where(ListingItem.listing_id.in_(ids))
+            .order_by(ListingItem.listing_id, ListingItem.seller_sku)
+        )
+        return builtins.list((await self.db.execute(stmt)).scalars())
+
     async def write_state(
         self, item_id: uuid.UUID, *, job_id: uuid.UUID | None = None, **values: Any
     ) -> None:

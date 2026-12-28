@@ -214,6 +214,29 @@ Pick the smallest step that removes the problem. The schema never goes down in p
 4. **Older images.** An image that predates a stored value cannot read it. Count the rows that hold
    the value first, and use the image only when the count is 0 (`docs/v2/RELEASE-W1.md`, Rollback,
    step 3).
+5. **The daily look, before an image without it.** Since Week 2 (T40) a listing that was live once
+   and is now refused or blocked holds a next read (`listings.next_sync_at`). This code only looks
+   at it, and with `LISTING_HEALTH_ENABLED=false` it does not read it. An older image takes the
+   slot as a normal read, and its resolution step can then send a refused listing again. So before
+   a code rollback below T40:
+   - do step 1 for `LISTING_HEALTH_ENABLED` on the current image first, else it fills the slots
+     again, and wait until no `listing_status_sync` job is `queued` or `running` (H01);
+   - then a person runs this once, as `migrator`. **It writes to prod, so it needs the owner's yes
+     (S7).** It stops reads only: no status, approval or listing content changes.
+
+     ```sql
+     UPDATE listings SET next_sync_at = NULL
+     WHERE next_sync_at IS NOT NULL
+       AND live_confirmed_at IS NOT NULL
+       AND (status = 'blocked'
+            OR (status = 'failed' AND status_reason IS DISTINCT FROM 'publish_partial'));
+     ```
+
+   A `published` listing and a partly published one keep their own reads. When this code is live
+   again with the switch on, it gives the cleared listings a new slot within a day.
+6. **The price rows of the error map, before an image without T45.** Set the Amazon rows
+   `INVALID_PRICE` and `MISSING_PRICE` to `enabled: false` with `errors load --file` (as `migrator`;
+   change nothing else in the file). It writes to prod, so it needs the owner's yes (S7).
 
 ## S7 Owner OK points
 
@@ -598,9 +621,10 @@ brand, by a scan whose engine sends a keyword part.
   follows the same switch: it reads the newest set's clusters only while keywords are on for the
   brand, and uses them only for a listing with no search terms of its own.
 - **What the switch changes in Competitors.** Only the search of a listing with no search terms of its
-  own. A refresh searches with at most 3 terms: the listing's own search terms, else the high and
-  medium terms of the newest set's `primary` cluster, else the title's words (`build_query` in
-  `comparables.py`). Kuinn writes search terms on every draft, so for nearly every listing the flip
+  own. A refresh searches with at most 3 terms: the listing's own search terms, else the terms
+  the product's facts give (gender, fit, fabric, colour and what it is: `fact_words.py`), else the
+  high and medium terms of the newest set's `primary` cluster, else the title's words
+  (`build_query` in `comparables.py`). Kuinn writes search terms on every draft, so for nearly every listing the flip
   changes nothing here. The primary terms are the category's bare names (`jeans`, `shorts`, `kurta
   set`) and name no gender, and no rule filters by one: used first, they would compare a women's
   listing with men's products. Turning keywords off on this image brings the title's words back at the
@@ -744,8 +768,9 @@ Alerts raised:  <WORKER> AND jsonPayload.message=~"^alert\\."
 Job kinds run:  <WORKER> AND jsonPayload.message="job.claimed"
 ```
 
-`job.finished` carries the job id and status but not the kind, so a filter on kind there finds
-nothing. Count outcomes per kind in the database instead:
+`job.finished` carries the job id, the status, the kind, the listing (`listing_id`) and the reason
+(`reason`, an error code; null for a success). Lines written before N09 have no kind, so a filter
+on kind misses them. To count outcomes per kind, use the database:
 
 ```sql
 SELECT kind, status, count(*) FROM job_runs

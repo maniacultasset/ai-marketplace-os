@@ -168,6 +168,59 @@ def test_product_type_must_fit_the_pattern(value: Any) -> None:
     assert _item(item).product_type is None
 
 
+def family(*rows: Any, market: str = MARKET) -> list[dict[str, Any]]:
+    return [{"marketplaceId": market, "relationships": list(rows)}]
+
+
+def variation(*parents: Any, **over: Any) -> dict[str, Any]:
+    return {"type": "VARIATION", "parentAsins": list(parents), **over}
+
+
+def test_the_parent_of_a_size_or_colour() -> None:
+    theme = {"attributes": ["color", "size"], "theme": "SIZE/COLOR"}
+    item = catalog_item(
+        relationships=[
+            *family(variation("B0WRONGMKT"), market=OTHER_MARKET),
+            *family(
+                {"type": "PACKAGE_HIERARCHY", "parentAsins": ["B0THEBOX01"]},
+                variation("not an asin", "B0PARENT01", "B0PARENT02", variationTheme=theme),
+            ),
+        ]
+    )
+    assert _item(item).parent_asin == "B0PARENT01"
+    # and nothing else of the read changes
+    assert dataclasses.replace(_item(item), parent_asin=None) == _item(catalog_item())
+
+
+@pytest.mark.parametrize(
+    "relationships",
+    [
+        None,
+        "x",
+        [],
+        [None, 3],
+        family(),
+        family(None, "x"),
+        [{"marketplaceId": MARKET, "relationships": "x"}],
+        family(variation("B0PARENT01"), market=OTHER_MARKET),
+        family({"type": "PACKAGE_HIERARCHY", "parentAsins": ["B0THEBOX01"]}),
+        family({"parentAsins": ["B0PARENT01"]}),
+        family({"type": "VARIATION", "childAsins": ["B0CHILD001"]}),
+        family({"type": "VARIATION", "parentAsins": "B0PARENT01"}),
+        family(variation(None, 7, "b0parent01", "B0PARENT012")),
+    ],
+)
+def test_guard_no_readable_parent_is_todays_item(relationships: Any) -> None:
+    """Guard: true before the family was read too. Anything but a variation parent of this
+    marketplace gives exactly the item without relationships, and never raises."""
+    assert _item(catalog_item(relationships=relationships)) == _item(catalog_item())
+
+
+def test_a_bad_parent_is_refused() -> None:
+    with pytest.raises(ValueError, match="refused parent ASIN"):
+        m.CatalogItemRead(asin=ASIN, title="Kurta", parent_asin="b0parent01")
+
+
 def test_leaf_node_not_the_parent() -> None:
     read = parse_catalog_item(catalog_item(), marketplace_id=MARKET)
     assert read is not None and read.browse_node == "1968255031"

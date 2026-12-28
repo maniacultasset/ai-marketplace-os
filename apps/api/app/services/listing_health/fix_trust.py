@@ -16,20 +16,24 @@ merged listing are checked when the merged `CanonicalListing` validates (the job
 from __future__ import annotations
 
 import unicodedata
-from collections.abc import Iterable
+from collections.abc import Collection, Iterable
 from dataclasses import dataclass
 from typing import Final
 
+from mkos_schemas.codes import ErrorCode
+from mkos_schemas.errors import ErrorItem
 from mkos_schemas.health import ProposeFixRequest, ProposeFixResult, path_covers
 from mkos_schemas.listing import CanonicalListing
 
 from app.services.listing_health import report_fields as rf
+from app.services.rules_engine.text import KEYWORD_FIELDS
 from app.services.sections import covered
 
 __all__ = [
     "FIX_AGENT",
     "FIX_TRIGGER",
     "TrustVerdict",
+    "blamed_path",
     "check_fix",
     "normalised",
     "overlaps",
@@ -58,6 +62,17 @@ def overlaps(a: str, b: str) -> bool:
 def touches(field: str, paths: Iterable[str]) -> bool:
     """Whether `field` overlaps any of `paths`."""
     return any(overlaps(field, p) for p in paths)
+
+
+def blamed_path(item: ErrorItem, paths: Collection[str]) -> str | None:
+    """Where a change of `paths` meets the fault `item` names, or None when it does not. Both
+    keyword lists are sent as one value, so a full value is met by a change of either list,
+    whichever one the item is on."""
+    if touches(item.field, paths):
+        return item.field
+    if item.error_code is ErrorCode.BYTE_BUDGET_EXCEEDED and item.field in KEYWORD_FIELDS:
+        return next((p for p in paths if touches(p, KEYWORD_FIELDS)), None)
+    return None
 
 
 def _bullet_index(path: str) -> int | None:

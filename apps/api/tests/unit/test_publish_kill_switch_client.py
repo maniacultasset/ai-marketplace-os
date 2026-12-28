@@ -139,6 +139,7 @@ OP_TABLE = {
     "catalog_keyword_search": ("search_catalog_keywords", "read"),
     "catalog_item_get": ("get_catalog_item", "read"),  # v2-6 W3CA-16
     "pricing_competitive_get": ("get_competitive_pricing", "read"),  # v2-6 W3CA-16
+    "pricing_item_offers_get": ("get_item_offers", "read"),  # V2 week 2 T01
 }
 # An op whose client method has not landed yet (the classification test goes red as soon as a
 # method exists while its op is still listed here). W3CA-17 added the two competitor reads.
@@ -161,6 +162,7 @@ def _templates() -> list[str]:
         c.LISTINGS_SEARCH_PATH,
         c.CATALOG_ITEM_PATH,
         c.COMPETITIVE_PRICE_PATH,
+        c.ITEM_OFFERS_PATH,
     ]
 
 

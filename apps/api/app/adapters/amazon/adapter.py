@@ -23,9 +23,8 @@ invariants 1, 4, 8, 9, 10; S20 T11, T12).
   attribute ERROR issues and no BUYABLE -> partially live (S20) with `not_buyable` (Amazon does
   not sell it until the field is fixed, with or without an ASIN); a summary with an ASIN and none
   of those -> inactive with `not_buyable` (SI9 B3: Amazon has the product page, the offer or stock
-  is missing; DISCOVERABLE-only and an empty status alike); a summary without an ASIN and no
-  DISCOVERABLE ->
-  inactive; else (no summary yet) processing; 404 -> `ListingNotFound`.
+  is missing; DISCOVERABLE-only and an empty status alike); else (no summary yet, or one with no
+  ASIN yet) processing; 404 -> `ListingNotFound`.
 - Reply shape (audit JOBS-3): a 200 reply whose structure cannot be read (not an object, `status`
   not a string, `issues`/`summaries`/`summaries[].status` not lists, a summary not an object,
   `attributes` not an object) is `MarketplaceAmbiguous` after a write (read before any resend)
@@ -93,6 +92,7 @@ from app.adapters.amazon.precheck import PrecheckResult
 from app.adapters.amazon.snapshot import normalise_item
 from app.adapters.base import (
     MARKET_ACCESS_PENDING,
+    PRICE_PATHS,
     PRICING_ROLE_MISSING,
     AdapterError,
     AdapterItem,
@@ -299,6 +299,16 @@ class AmazonAdapter(MarketplaceAdapter):
 
     # ---- issues -> field results ----
 
+    def _named(self, issue: Mapping[str, Any]) -> list[str]:
+        """The attributes an issue names. An issue Kuinn knows only by its price group (a group row
+        with a price as its field) is about the price: any other attribute it names is left out,
+        so no repair of a colour or a text starts, and no new send, for a refused price."""
+        names = _names(issue.get("attributeNames"))
+        row = self._map.lookup(str(issue.get("code", "")).strip(), _names(issue.get("categories")))
+        if row is None or row.match_on != "category" or row.field_hint not in PRICE_PATHS:
+            return names
+        return [n for n in names if n == c.OFFER_ATTRIBUTE]
+
     def _issue_items(
         self,
         response: SpApiResponse,
@@ -322,7 +332,7 @@ class AmazonAdapter(MarketplaceAdapter):
             severity = str(issue.get("severity", "ERROR")).upper()
             if severity == "INFO":
                 continue
-            names = _names(issue.get("attributeNames"))
+            names, said = self._named(issue), _names(issue.get("attributeNames"))
             categories = _names(issue.get("categories"))
             found: Sequence[str | None] = sorted(
                 {p for n in names for p in index.get(n, ()) if p in in_scope}
@@ -340,7 +350,7 @@ class AmazonAdapter(MarketplaceAdapter):
                     continue
                 kept = self._map.to_item(
                     raw_code=str(issue.get("code", "")),
-                    raw_message=issue_text(str(issue.get("message", "")), names, index, secrets),
+                    raw_message=issue_text(str(issue.get("message", "")), said, index, secrets),
                     field=unsent_path,
                     value=None,
                     categories=categories,
@@ -352,7 +362,7 @@ class AmazonAdapter(MarketplaceAdapter):
             for path in found or [None]:
                 one = self._map.to_item(
                     raw_code=str(issue.get("code", "")),
-                    raw_message=issue_text(str(issue.get("message", "")), names, index, secrets),
+                    raw_message=issue_text(str(issue.get("message", "")), said, index, secrets),
                     field=path,
                     value=values.get(path) if path else None,
                     categories=categories,
@@ -394,7 +404,10 @@ class AmazonAdapter(MarketplaceAdapter):
             else:
                 results.append(FieldResult(field=path, status="succeeded", error=warned.get(path)))
         for one in loose:
-            if all(r.field != one.field for r in results):
+            # an item-level refusal whose row names a field in the scope fails that field: left as
+            # skipped or succeeded there, the refusal would be lost
+            if all(r.field != one.field or r.status != "failed" for r in results):
+                results = [r for r in results if r.field != one.field]
                 results.append(FieldResult(field=one.field, status="failed", error=one))
         if invalid and not any(r.status == "failed" for r in results):
             fallback = (
@@ -756,7 +769,7 @@ class AmazonAdapter(MarketplaceAdapter):
         if response.status != 200:
             raise _unavailable("Amazon did not return the listing.")
         try:
-            summaries, summary, states, attributes, issues = _read_listing(response.json)
+            _, summary, states, attributes, issues = _read_listing(response.json)
         except _UnreadableReplyError:
             raise _unavailable("Amazon returned a listing it could not read.") from None
         index = _read_index(attributes)
@@ -766,8 +779,8 @@ class AmazonAdapter(MarketplaceAdapter):
             for i in issues
             if isinstance(i, dict) and str(i.get("severity", "")).upper() == "ERROR"
         ]
-        # S21 CP6: BUYABLE -> live; an ERROR issue and no BUYABLE -> rejected; neither BUYABLE nor
-        # DISCOVERABLE -> inactive (e.g. search suppression); else processing ("Submitted")
+        # S21 CP6: BUYABLE -> live; an ERROR issue and no BUYABLE -> rejected; an ASIN and no
+        # BUYABLE -> inactive; no ASIN and no error -> processing: Amazon is still working on it
         # an ERROR issue naming attributes is a partial item (S20 contract: a partial create reads
         # back partially live), not buyable until it is fixed; one naming none refuses the item as
         # a whole
@@ -785,8 +798,6 @@ class AmazonAdapter(MarketplaceAdapter):
         elif asin:
             # SI9 B3: the product page exists, the offer or stock does not
             state, not_buyable = MarketplaceState.INACTIVE, True
-        elif summaries and c.DISCOVERABLE not in states:
-            state = MarketplaceState.INACTIVE
         else:
             state = MarketplaceState.PROCESSING
         read_fields, read_errors = self._read_fields(paths, issues, index)
@@ -842,7 +853,7 @@ class AmazonAdapter(MarketplaceAdapter):
         index = _read_index(snapshot.attributes)
         raws = []
         for issue in snapshot.issues:
-            names = issue.get("attributeNames") or []
+            names = self._named(issue)
             paths = sorted({p for n in names for p in index.get(n, ()) if p != "variants"})
             raws.append(
                 RawIssue(
@@ -1025,7 +1036,7 @@ class AmazonAdapter(MarketplaceAdapter):
             severity = str(issue.get("severity", "")).upper()
             if severity not in ("ERROR", "WARNING"):
                 continue
-            names = _names(issue.get("attributeNames"))
+            names = self._named(issue)
             found: Sequence[str | None] = sorted(
                 {p for n in names for p in index.get(n, ()) if p != "variants"}
             )
@@ -1083,8 +1094,9 @@ class AmazonAdapter(MarketplaceAdapter):
         rank_node: str | None = None,
     ) -> MarketRead[tuple[CatalogItemRead, ...]]:
         """One page (`max_pages=1`) of searchCatalogItems by keywords, asking for the product
-        type (`CATALOG_ITEM_INCLUDED`), once the `catalog_search` cell is usable. A 403 after
-        the fresh token is `marketplace_access_pending`, as for `read_catalog_item`."""
+        type and the family (`CATALOG_SEARCH_INCLUDED`), once the `catalog_search` cell is
+        usable. A 403 after the fresh token is `marketplace_access_pending`, as for `read_catalog_item`.
+        """
         reason = market_gate(self.marketplace, capabilities, "catalog_search")
         if reason is not None:
             return MarketRead(reason=reason)
@@ -1093,7 +1105,7 @@ class AmazonAdapter(MarketplaceAdapter):
             response = await self._client.search_catalog_keywords(
                 keywords,
                 classification_ids=classes,
-                included=c.CATALOG_ITEM_INCLUDED,
+                included=c.CATALOG_SEARCH_INCLUDED,
                 max_pages=1,
             )
         except PermissionDenied:

@@ -44,9 +44,10 @@ from __future__ import annotations
 
 import builtins
 from collections.abc import Callable, Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 from decimal import Decimal
+from functools import partial
 from typing import Any, Final, NoReturn
 from uuid import UUID
 
@@ -55,6 +56,7 @@ from sqlalchemy import (
     Text,
     Uuid,
     and_,
+    any_,
     exists,
     func,
     insert,
@@ -182,6 +184,14 @@ class LatestSnapshot:
     attributes: dict[str, Any]
     # v2-5 W2-B (CR6): the Kuinn listing the row names, so a newly adopted SKU gets a new row
     listing_id: UUID | None = None
+    # V2 week 2 (T52): None is unknown, never a change
+    asin: str | None = None
+    # T51: the row's `changes.missing_facts` (`services.listing_snapshots.missing_facts`)
+    missing_facts: dict[str, Any] = field(default_factory=dict)
+    # T53: what the marketplace itself showed, as compare keys; a missing one is not known
+    shown: dict[str, str] = field(default_factory=dict)
+    # V2 week 2: on the database's clock, to compare with the time an item was not found
+    created_at: datetime | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -206,13 +216,27 @@ class SnapshotListRow:
     fetched_at: datetime
 
 
+MISSING_FACTS: Final = "missing_facts"
+"""T51: the key of `listing_snapshots.changes` with the facts gone from the listing."""
+EnforcedOf = Callable[[Any], dict[str, str]]
+"""Reads a stored `issues` value (the caller passes `registry.snapshot_enforced`)."""
+ShownOf = Callable[[Any], dict[str, str]]
+"""T53: compare keys from stored offers (the caller passes `registry.snapshot_shown_keys`)."""
+
+
 @dataclass(frozen=True, slots=True)
 class SnapshotSide:
     """V2-W2 design 5.2: one `listing_snapshots` row as `compare_snapshots` reads it. `created_at`
     is the DB clock (the freshness rule, 5.4); `fetched_at` the app clock, never compared with an
     issue time. `field_digests` and `normalised_errors` are None when the row did not record them
     (every row before the Week 1 train, or an oversize map): None means unknown, never changed.
-    `price` is the row's B2C price as text, read by the caller's `price_of`."""
+    `price` is the row's B2C price as text, read by the caller's `price_of`; `stock` the units it
+    recorded, only when the caller passes `stock_of` (None: not known); `enforced` what the
+    marketplace does to the listing (`{kind: reason}`, T42), only when it passes `enforced_of`;
+    `asin` the marketplace's own product number as read (T52; None: not known); `missing_facts`
+    what the write rule noted as gone from the listing (T51; empty on every older row); `shown`
+    the title and image the marketplace itself showed, as compare keys, only when the caller
+    passes `shown_of` (T53; a missing one is not known)."""
 
     snapshot_id: UUID
     created_at: datetime
@@ -223,6 +247,11 @@ class SnapshotSide:
     statuses: tuple[str, ...]
     suppressed: bool
     price: str | None
+    stock: int | None = None
+    enforced: dict[str, str] | None = None
+    asin: str | None = None
+    missing_facts: dict[str, Any] = field(default_factory=dict)
+    shown: dict[str, str] = field(default_factory=dict)
 
 
 @dataclass(frozen=True, slots=True)
@@ -230,13 +259,15 @@ class SnapshotEventRow:
     """V2-W2 design 6.4: one `listing_snapshots` row with the SKU's row before it (by
     `(fetched_at, id)`, the `ix_listing_snapshots_sku` order; None on a SKU's first row and on the
     B7 "already suppressed" rows `latest_suppressed` returns). `new.created_at` is the event
-    time."""
+    time. `origin` is the read that stored the row, when the caller loads it (`changed_since`):
+    `monitor` is a watched read (V2 week 2 T40), for which the pass starts no paid scan."""
 
     account_id: UUID
     seller_sku: str
     listing_id: UUID | None
     new: SnapshotSide
     previous: SnapshotSide | None
+    origin: str | None = None
 
     @property
     def snapshot_id(self) -> UUID:
@@ -258,6 +289,11 @@ def _digests(value: object) -> dict[str, str] | None:
     if not all(isinstance(k, str) and isinstance(v, str) for k, v in value.items()):
         return None
     return dict(value)
+
+
+def _facts(value: object) -> dict[str, Any]:
+    """A stored `changes.missing_facts` map; empty for a row without one."""
+    return dict(value) if isinstance(value, dict) else {}
 
 
 def _errors(value: object) -> tuple[dict[str, Any], ...] | None:
@@ -433,6 +469,30 @@ class ListingSnapshotRepository(TenantScopedRepository[ListingSnapshot]):
         )
         return (await self.db.execute(stmt)).scalar_one_or_none()
 
+    async def newest_read(
+        self,
+        account_id: UUID,
+        seller_sku: str,
+        *,
+        stored_until: datetime | None = None,
+        fetched_before: datetime | None = None,
+    ) -> ListingSnapshot | None:
+        """V2 week 2 T50: the SKU's newest row stored up to `stored_until` (the DB clock) and
+        fetched before `fetched_before`. A read without any attribute says nothing of what the
+        listing holds, so it is passed over."""
+        t = ListingSnapshot
+        stmt = self._select().where(
+            t.marketplace_account_id == _uuid("account_id", account_id),
+            t.seller_sku == seller_sku,
+            t.attributes != literal({}, t.attributes.type),
+        )
+        if stored_until is not None:
+            stmt = stmt.where(t.created_at <= stored_until)
+        if fetched_before is not None:
+            stmt = stmt.where(t.fetched_at < fetched_before)
+        stmt = stmt.order_by(t.fetched_at.desc(), t.id.desc()).limit(1)
+        return (await self.db.execute(stmt)).scalar_one_or_none()
+
     async def latest_for_listing(self, listing_id: UUID) -> ListingSnapshot | None:
         """v2-3 B6: the newest snapshot of one Kuinn listing, or None."""
         found = await self.latest_for_listings([_uuid("listing_id", listing_id)])
@@ -460,6 +520,7 @@ class ListingSnapshotRepository(TenantScopedRepository[ListingSnapshot]):
         skus: Sequence[str],
         *,
         price_of: Callable[[Any], Decimal | None],
+        shown_of: ShownOf | None = None,
     ) -> dict[str, LatestSnapshot]:
         """v2-1 T18: the newest row of each SKU on the account, in one `DISTINCT ON
         (seller_sku)` query over `ix_listing_snapshots_sku`. `price_of` reads a row's stored
@@ -493,6 +554,10 @@ class ListingSnapshotRepository(TenantScopedRepository[ListingSnapshot]):
                 content=dict(row.content or {}),
                 attributes=dict(row.attributes or {}),
                 listing_id=row.listing_id,
+                asin=row.asin,
+                missing_facts=_facts((row.changes or {}).get(MISSING_FACTS)),
+                shown={} if shown_of is None else shown_of(row.offers),
+                created_at=row.created_at,
             )
             for row in rows
         }
@@ -639,7 +704,8 @@ class ListingSnapshotRepository(TenantScopedRepository[ListingSnapshot]):
         )
         return ordered[: max(limit, 0)]
 
-    def _side_columns(self, t: Any) -> builtins.list[Any]:
+    def _side_columns(self, t: Any, issues: bool = False) -> builtins.list[Any]:
+        """The columns `_side` reads, by position; `issues` (large) last, only when asked for."""
         return [
             t.id,
             t.created_at,
@@ -650,11 +716,18 @@ class ListingSnapshotRepository(TenantScopedRepository[ListingSnapshot]):
             t.statuses,
             t.suppressed,
             t.offers,
+            t.asin,
+            t.changes[MISSING_FACTS].label(MISSING_FACTS),
+            *((t.issues,) if issues else ()),
         ]
 
     @staticmethod
     def _side(
-        values: Sequence[Any], price_of: Callable[[Any], Decimal | None]
+        values: Sequence[Any],
+        price_of: Callable[[Any], Decimal | None],
+        stock_of: Callable[[Any], int | None] | None = None,
+        enforced_of: EnforcedOf | None = None,
+        shown_of: ShownOf | None = None,
     ) -> SnapshotSide | None:
         if values[0] is None:
             return None
@@ -668,6 +741,11 @@ class ListingSnapshotRepository(TenantScopedRepository[ListingSnapshot]):
             statuses=tuple(values[6] or ()),
             suppressed=bool(values[7]),
             price=_price_text(price_of(values[8])),
+            stock=None if stock_of is None else stock_of(values[8]),
+            asin=values[9] or None,
+            missing_facts=_facts(values[10]),
+            enforced=None if enforced_of is None else enforced_of(values[11]),
+            shown={} if shown_of is None else shown_of(values[8]),
         )
 
     async def changed_since(
@@ -677,19 +755,23 @@ class ListingSnapshotRepository(TenantScopedRepository[ListingSnapshot]):
         until: datetime,
         *,
         price_of: Callable[[Any], Decimal | None],
+        enforced_of: EnforcedOf | None = None,
+        shown_of: ShownOf | None = None,
     ) -> builtins.list[SnapshotEventRow]:
         """Every row of the account inserted in `(after, until]` (`created_at`, the DB clock;
         `ix_listing_snapshots_account_created`), oldest first, each with the SKU's row before it
         (a LATERAL on `(fetched_at, id)`, `ix_listing_snapshots_sku`). No `changes` prefilter:
         a new error with a known code on another field, or a field-digest change the stored
         `changes` did not name, must still reach `classify` (about one row per SKU a day).
-        `price_of` reads stored offers (the caller passes `registry.snapshot_price`)."""
+        `price_of` reads stored offers (the caller passes `registry.snapshot_price`),
+        `enforced_of` stored issues (`registry.snapshot_enforced`)."""
         t = ListingSnapshot
-        stmt = self.changed_since_statement(account_id, after, until)
+        issues = enforced_of is not None
+        stmt = self.changed_since_statement(account_id, after, until, issues=issues)
         out: builtins.list[SnapshotEventRow] = []
-        width = len(self._side_columns(t))
+        width = len(self._side_columns(t, issues))
         for row in (await self.db.execute(stmt)).all():
-            new = self._side(row[3 : 3 + width], price_of)
+            new = self._side(row[3 : 3 + width], price_of, None, enforced_of, shown_of)
             if new is None:  # pragma: no cover - the row's own id is NOT NULL
                 continue
             out.append(
@@ -698,18 +780,23 @@ class ListingSnapshotRepository(TenantScopedRepository[ListingSnapshot]):
                     seller_sku=row[1],
                     listing_id=row[2],
                     new=new,
-                    previous=self._side(row[3 + width :], price_of),
+                    previous=self._side(
+                        row[3 + width : 3 + 2 * width], price_of, None, enforced_of, shown_of
+                    ),
+                    origin=row[3 + 2 * width],
                 )
             )
         return out
 
-    def changed_since_statement(self, account_id: UUID, after: datetime, until: datetime) -> Any:
+    def changed_since_statement(
+        self, account_id: UUID, after: datetime, until: datetime, *, issues: bool = False
+    ) -> Any:
         """`changed_since`'s statement, tenant-scoped (the DB test EXPLAINs this very statement
         to prove it uses `ix_listing_snapshots_account_created`, design 6.4)."""
         _uuid("account_id", account_id)
         t, p = ListingSnapshot, aliased(ListingSnapshot)
         previous = (
-            select(*self._side_columns(p))
+            select(*self._side_columns(p, issues))
             .where(
                 p.tenant_id == self.tenant_id,
                 p.tenant_id == t.tenant_id,
@@ -734,8 +821,9 @@ class ListingSnapshotRepository(TenantScopedRepository[ListingSnapshot]):
                 t.marketplace_account_id,
                 t.seller_sku,
                 t.listing_id,
-                *self._side_columns(t),
+                *self._side_columns(t, issues),
                 *previous.c,
+                t.origin,
             )
         )
         return stmt
@@ -746,9 +834,13 @@ class ListingSnapshotRepository(TenantScopedRepository[ListingSnapshot]):
         skus: Sequence[str],
         *,
         price_of: Callable[[Any], Decimal | None],
+        stock_of: Callable[[Any], int | None] | None = None,
+        enforced_of: EnforcedOf | None = None,
+        shown_of: ShownOf | None = None,
     ) -> dict[str, SnapshotSide]:
         """The newest row of each SKU on the account (by `(fetched_at, id)`), as a
-        `SnapshotSide`: the close rules read its `created_at` (freshness) and its digests."""
+        `SnapshotSide`: the close rules read its `created_at` (freshness) and its digests, the
+        "not buyable" text its `stock` and `enforced`."""
         _uuid("account_id", account_id)
         wanted = sorted({sku for sku in skus if isinstance(sku, str)})
         if not wanted:
@@ -759,13 +851,179 @@ class ListingSnapshotRepository(TenantScopedRepository[ListingSnapshot]):
             .where(t.marketplace_account_id == account_id, t.seller_sku.in_(wanted))
             .order_by(t.seller_sku, t.fetched_at.desc(), t.id.desc())
             .distinct(t.seller_sku)
-            .with_only_columns(t.seller_sku, *self._side_columns(t))
+            .with_only_columns(t.seller_sku, *self._side_columns(t, enforced_of is not None))
         )
         out: dict[str, SnapshotSide] = {}
         for row in (await self.db.execute(stmt)).all():
-            side = self._side(row[1:], price_of)
+            side = self._side(row[1:], price_of, stock_of, enforced_of, shown_of)
             if side is not None:
                 out[str(row[0])] = side
+        return out
+
+    async def latest_sides_of(
+        self,
+        account_ids: Sequence[UUID],
+        skus: Sequence[str],
+        *,
+        stock_of: Callable[[str, Any], int | None],
+        enforced_of: Callable[[str, Any], dict[str, str]],
+    ) -> dict[tuple[UUID, str], SnapshotSide]:
+        """V2 week 2 T48: `latest_sides` over several accounts in one query over
+        `ix_listing_snapshots_sku`, by `(account, SKU)`, without the price; the two readers get
+        the row's marketplace first."""
+        accounts = sorted({_uuid("account_id", i) for i in account_ids})
+        wanted = sorted({sku for sku in skus if isinstance(sku, str)})
+        if not accounts or not wanted:
+            return {}
+        t = ListingSnapshot
+        key = (t.marketplace_account_id, t.seller_sku)
+        stmt = (
+            self._select()
+            .where(key[0].in_(accounts), key[1].in_(wanted))
+            .order_by(*key, t.fetched_at.desc(), t.id.desc())
+            .distinct(*key)
+            .with_only_columns(*key, t.marketplace, *self._side_columns(t, issues=True))
+        )
+        out: dict[tuple[UUID, str], SnapshotSide] = {}
+        for row in (await self.db.execute(stmt)).all():
+            side = self._side(
+                row[3:],
+                lambda _offers: None,
+                partial(stock_of, row[2]),
+                partial(enforced_of, row[2]),
+            )
+            if side is not None:
+                out[(row[0], str(row[1]))] = side
+        return out
+
+    async def last_on_sale(
+        self,
+        account_ids: Sequence[UUID],
+        skus: Sequence[str],
+        *,
+        sold_status: str,
+        after: datetime,
+    ) -> dict[tuple[UUID, str], datetime]:
+        """V2 week 2 T48: when a row stored after `after` last showed each SKU on sale
+        (`sold_status` among its statuses, and not `suppressed`), by `(account, SKU)`; a SKU
+        without one is absent. One query. A row with `sold_status` whose catalogue page alone is
+        removed counts as on sale: only its `issues` (large, not read here) would tell."""
+        accounts = sorted({_uuid("account_id", i) for i in account_ids})
+        wanted = sorted({sku for sku in skus if isinstance(sku, str)})
+        if not accounts or not wanted:
+            return {}
+        t = ListingSnapshot
+        key = (t.marketplace_account_id, t.seller_sku)
+        stmt = (
+            self._select()
+            .where(
+                key[0].in_(accounts),
+                key[1].in_(wanted),
+                t.created_at > after,
+                literal(sold_status, Text) == any_(t.statuses),
+                t.suppressed.is_(False),
+            )
+            .group_by(*key)
+            .with_only_columns(*key, func.max(t.created_at))
+        )
+        rows = (await self.db.execute(stmt)).all()
+        return {(account, str(sku)): at for account, sku, at in rows}
+
+    async def asin_history(
+        self, account_id: UUID, skus: Sequence[str]
+    ) -> dict[str, builtins.list[tuple[datetime, str | None]]]:
+        """V2 week 2 T52: `(created_at, asin)` of every stored row of each SKU on the account, in
+        the order `changed_since` pairs them (`(fetched_at, id)`). One query, and only SKUs with
+        an ASIN change or an open alert of one are asked."""
+        _uuid("account_id", account_id)
+        wanted = sorted({sku for sku in skus if isinstance(sku, str)})
+        if not wanted:
+            return {}
+        t = ListingSnapshot
+        stmt = (
+            self._select()
+            .where(t.marketplace_account_id == account_id, t.seller_sku.in_(wanted))
+            .order_by(t.seller_sku, t.fetched_at, t.id)
+            .with_only_columns(t.seller_sku, t.created_at, t.asin)
+        )
+        out: dict[str, builtins.list[tuple[datetime, str | None]]] = {}
+        for sku, at, asin in (await self.db.execute(stmt)).all():
+            out.setdefault(str(sku), []).append((at, asin or None))
+        return out
+
+    async def shown_history[T](
+        self, account_id: UUID, skus: Sequence[str], *, shown_of: Callable[[Any], T]
+    ) -> dict[str, builtins.list[tuple[datetime, T]]]:
+        """V2 week 2 T53: `(created_at, shown_of(offers))` of every stored row of each SKU, in
+        `asin_history`'s order. Only SKUs with such a change or an open alert of one are asked."""
+        _uuid("account_id", account_id)
+        wanted = sorted({sku for sku in skus if isinstance(sku, str)})
+        if not wanted:
+            return {}
+        t = ListingSnapshot
+        stmt = (
+            self._select()
+            .where(t.marketplace_account_id == account_id, t.seller_sku.in_(wanted))
+            .order_by(t.seller_sku, t.fetched_at, t.id)
+            .with_only_columns(t.seller_sku, t.created_at, t.offers)
+        )
+        out: dict[str, builtins.list[tuple[datetime, T]]] = {}
+        for sku, at, offers in (await self.db.execute(stmt)).all():
+            out.setdefault(str(sku), []).append((at, shown_of(offers)))
+        return out
+
+    async def own_history(
+        self, account_id: UUID, skus: Sequence[str], *, paths: Mapping[str, str]
+    ) -> dict[str, dict[datetime, tuple[dict[str, str | None], str | None]]]:
+        """V2 week 2 T53: `created_at -> (own, asin)` of every stored row of each SKU: the digest
+        of the seller's own value at each of `paths` (by its name there), None when it is not
+        known, and the product number. A read without any attribute says nothing of the values
+        (`newest_read`). Only SKUs with a change of what the marketplace shows are asked."""
+        _uuid("account_id", account_id)
+        wanted = sorted({sku for sku in skus if isinstance(sku, str)})
+        if not wanted:
+            return {}
+        t = ListingSnapshot
+        stmt = (
+            self._select()
+            .where(t.marketplace_account_id == account_id, t.seller_sku.in_(wanted))
+            .with_only_columns(
+                t.seller_sku,
+                t.created_at,
+                t.asin,
+                t.attributes != literal({}, t.attributes.type),
+                *(t.field_digests[path].astext for path in paths.values()),
+            )
+        )
+        out: dict[str, dict[datetime, tuple[dict[str, str | None], str | None]]] = {}
+        for sku, at, asin, read, *digests in (await self.db.execute(stmt)).all():
+            own = dict(zip(paths, digests if read else [None] * len(paths), strict=True))
+            out.setdefault(str(sku), {})[at] = (own, asin or None)
+        return out
+
+    async def missing_facts_history(
+        self, account_id: UUID, skus: Sequence[str]
+    ) -> dict[str, builtins.list[tuple[datetime, dict[str, Any]]]]:
+        """V2 week 2 T51: `(created_at, missing_facts)` of every row of each SKU that noted one, in
+        `asin_history`'s order. Only SKUs with a loss or an open alert of extra photos are asked."""
+        _uuid("account_id", account_id)
+        wanted = sorted({sku for sku in skus if isinstance(sku, str)})
+        if not wanted:
+            return {}
+        t = ListingSnapshot
+        stmt = (
+            self._select()
+            .where(
+                t.marketplace_account_id == account_id,
+                t.seller_sku.in_(wanted),
+                t.changes.has_key(MISSING_FACTS),
+            )
+            .order_by(t.seller_sku, t.fetched_at, t.id)
+            .with_only_columns(t.seller_sku, t.created_at, t.changes[MISSING_FACTS])
+        )
+        out: dict[str, builtins.list[tuple[datetime, dict[str, Any]]]] = {}
+        for sku, at, noted in (await self.db.execute(stmt)).all():
+            out.setdefault(str(sku), []).append((at, _facts(noted)))
         return out
 
     async def drift_baselines(
@@ -775,13 +1033,15 @@ class ListingSnapshotRepository(TenantScopedRepository[ListingSnapshot]):
         *,
         price_of: Callable[[Any], Decimal | None],
         landing_s: int,
+        until: datetime | None = None,
     ) -> dict[str, SnapshotSide]:
         """Design 5.4 drift baseline of each SKU (`pick_drift_baseline` over the SKU's rows, with
         `since` the listing's last finished own publish and `landing_s` how long a publish may
         take to show on the marketplace). One query per call: every row of the SKUs is read in
         `(created_at, id)` order (bounded by snapshot retention, and only SKUs with a drift event
         or an open drift alert are asked), each with its adopt floor: the `first_published_at`
-        of an import-rooted listing of the SKU on the account (`adopted_rows`), else NULL."""
+        of an import-rooted listing of the SKU on the account (`adopted_rows`), else NULL. With
+        `until` only the rows stored up to then: the baseline as it was at that time (T50)."""
         _uuid("account_id", account_id)
         wanted = sorted({sku for sku in since if isinstance(sku, str)})
         if not wanted:
@@ -819,6 +1079,8 @@ class ListingSnapshotRepository(TenantScopedRepository[ListingSnapshot]):
             .order_by(t.seller_sku, t.created_at, t.id)
             .with_only_columns(t.seller_sku, floors.c.floor, *self._side_columns(t))
         )
+        if until is not None:
+            stmt = stmt.where(t.created_at <= until)
         by_sku: dict[str, builtins.list[SnapshotSide]] = {}
         floor_of: dict[str, datetime] = {}
         for row in (await self.db.execute(stmt)).all():
@@ -846,14 +1108,17 @@ class ListingSnapshotRepository(TenantScopedRepository[ListingSnapshot]):
         before: tuple[datetime, UUID] | None,
         limit: int,
         price_of: Callable[[Any], Decimal | None],
+        enforced_of: EnforcedOf | None = None,
+        shown_of: ShownOf | None = None,
     ) -> tuple[builtins.list[SnapshotEventRow], bool]:
         """v2-4 timeline: a Kuinn listing's rows, newest first by `(created_at, id)` (keyset
         below `before`), each with its SKU's previous row (the `changed_since` LATERAL); at most
         `limit`, and whether more follow."""
         _uuid("listing_id", listing_id)
         t, p = ListingSnapshot, aliased(ListingSnapshot)
+        issues = enforced_of is not None
         previous = (
-            select(*self._side_columns(p))
+            select(*self._side_columns(p, issues))
             .where(
                 p.tenant_id == self.tenant_id,
                 p.tenant_id == t.tenant_id,
@@ -876,14 +1141,14 @@ class ListingSnapshotRepository(TenantScopedRepository[ListingSnapshot]):
                 t.marketplace_account_id,
                 t.seller_sku,
                 t.listing_id,
-                *self._side_columns(t),
+                *self._side_columns(t, issues),
                 *previous.c,
             )
         )
-        width = len(self._side_columns(t))
+        width = len(self._side_columns(t, issues))
         out: builtins.list[SnapshotEventRow] = []
         for row in (await self.db.execute(stmt)).all():
-            new = self._side(row[3 : 3 + width], price_of)
+            new = self._side(row[3 : 3 + width], price_of, None, enforced_of, shown_of)
             if new is None:  # pragma: no cover - the row's own id is NOT NULL
                 continue
             out.append(
@@ -892,13 +1157,17 @@ class ListingSnapshotRepository(TenantScopedRepository[ListingSnapshot]):
                     seller_sku=row[1],
                     listing_id=row[2],
                     new=new,
-                    previous=self._side(row[3 + width :], price_of),
+                    previous=self._side(row[3 + width :], price_of, None, enforced_of, shown_of),
                 )
             )
         return out[:limit], len(out) > limit
 
     async def latest_suppressed(
-        self, account_id: UUID, *, price_of: Callable[[Any], Decimal | None]
+        self,
+        account_id: UUID,
+        *,
+        price_of: Callable[[Any], Decimal | None],
+        enforced_of: EnforcedOf | None = None,
     ) -> builtins.list[SnapshotEventRow]:
         """B7: each SKU's newest row of the account when it is suppressed, as a first row (no
         previous side), so a listing already suppressed before the first window still reaches
@@ -910,7 +1179,9 @@ class ListingSnapshotRepository(TenantScopedRepository[ListingSnapshot]):
             .where(t.marketplace_account_id == account_id)
             .order_by(t.seller_sku, t.fetched_at.desc(), t.id.desc())
             .distinct(t.seller_sku)
-            .with_only_columns(t.seller_sku, t.listing_id, *self._side_columns(t))
+            .with_only_columns(
+                t.seller_sku, t.listing_id, *self._side_columns(t, enforced_of is not None)
+            )
             .subquery()
         )
         stmt = self._scoped_outer(
@@ -919,7 +1190,7 @@ class ListingSnapshotRepository(TenantScopedRepository[ListingSnapshot]):
         )
         out: builtins.list[SnapshotEventRow] = []
         for row in (await self.db.execute(stmt)).all():
-            side = self._side(row[2:], price_of)
+            side = self._side(row[2:], price_of, None, enforced_of)
             if side is not None:
                 out.append(
                     SnapshotEventRow(

@@ -296,13 +296,14 @@ def test_watch_queries_name_only_real_log_events(repo_root: Path) -> None:
     for prefix in prefixes:
         assert prefix == "auth" or prefix == "alert", prefix
     assert 'log.warning(f"alert.{kind}"' in alerts
-    # job.finished carries no kind, so the doc never filters on one there
+    # N09: every job.finished line carries `last_line` (kind, listing, reason), as the doc says
     wrapper = _read(repo_root, f"{APP}/workers/wrapper.py")
     calls = re.findall(r'log\.info\("job\.finished",.*$', wrapper, re.M)
-    assert calls
+    assert len(calls) == 2
     for call in calls:
-        assert "kind" not in call, call
-    assert 'job.finished" AND jsonPayload.kind' not in text
+        assert "**facts" in call, call
+    assert "`job.finished` carries the job id, the status, the kind, the listing" in text
+    assert "`job.finished` carries the job id and status but not the kind" not in text
 
 
 def test_watch_queries_use_the_deployed_names_and_no_tenant_id(repo_root: Path) -> None:
@@ -664,3 +665,28 @@ def test_ga_table_states_every_switch_with_its_committed_value(repo_root: Path) 
     assert "Q28" in flat
     if PILOT_WORD not in rows.values() and _env(repo_root, "V2_PILOT_TENANT_IDS") == "":
         assert "No switch is `pilot` today" in flat
+
+
+# ---- V2 week 2, T40: the daily look and a code rollback ----
+
+
+def test_s6_clears_the_slots_of_the_daily_look_with_the_owners_yes(repo_root: Path) -> None:
+    """An older image would read these listings as normal ones, and could send one again. The
+    statement itself runs in `tests/integration/test_status_sync_watch.py`."""
+    s6 = _flat(_section((repo_root / DOC).read_text(encoding="utf-8"), "S6 "))
+    assert (
+        "UPDATE listings SET next_sync_at = NULL WHERE next_sync_at IS NOT NULL "
+        "AND live_confirmed_at IS NOT NULL AND (status = 'blocked' "
+        "OR (status = 'failed' AND status_reason IS DISTINCT FROM 'publish_partial'));"
+    ) in s6
+    assert "needs the owner's yes" in s6
+
+
+def test_s6_turns_off_the_price_rows_before_an_older_image(repo_root: Path) -> None:
+    """T45: an older image reads the two rows without the rules that keep them on the price."""
+    s6 = _flat(_section((repo_root / DOC).read_text(encoding="utf-8"), "S6 "))
+    step = s6.split("6. ", 1)[1]
+    for group in ("INVALID_PRICE", "MISSING_PRICE"):
+        assert f"`{group}`" in step
+    assert "`enabled: false`" in step and "errors load" in step
+    assert "needs the owner's yes" in step

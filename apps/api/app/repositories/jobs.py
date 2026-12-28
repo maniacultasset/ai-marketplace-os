@@ -240,6 +240,39 @@ async def list_dead_letters(
     return [DeadLetter(*row) for row in (await session.execute(stmt)).all()]
 
 
+@dataclass(frozen=True, slots=True)
+class EndedJob:
+    finished_at: Any
+    tenant_slug: str
+    kind: str
+    status: str
+    listing_id: uuid.UUID | None
+    error_code: str | None
+    job_id: uuid.UUID
+
+
+async def list_failed_jobs(session: Any, since: Any, *, limit: int) -> list[EndedJob]:
+    """The newest jobs that ended `failed` or `dead_letter` since `since`, ids and codes only
+    (never payloads or reports). A send the marketplace refused ends `failed`, so the dead letters
+    alone miss it. Cross-tenant: run it only in `platform_scope()` (the staff CLI)."""
+    stmt = (
+        select(
+            JobRun.finished_at,
+            Tenant.slug,
+            JobRun.kind,
+            JobRun.status,
+            JobRun.listing_id,
+            JobRun.error_code,
+            JobRun.id,
+        )
+        .join(Tenant, Tenant.id == JobRun.tenant_id)
+        .where(JobRun.status.in_(("failed", "dead_letter")), JobRun.finished_at >= since)
+        .order_by(JobRun.finished_at.desc(), JobRun.id)
+        .limit(limit)
+    )
+    return [EndedJob(*row) for row in (await session.execute(stmt)).all()]
+
+
 async def expired_running(session: Any, *, limit: int = 500) -> list[tuple[uuid.UUID, uuid.UUID]]:
     """`(id, tenant_id)` of every `running` row whose lease has expired, oldest lease first.
     Cross-tenant: run it only in `platform_scope()` (the reaper, DATABASE.md:1028)."""
@@ -415,6 +448,17 @@ async def tenants_with_waiting_generations(session: Any, *, limit: int = 500) ->
 
 def _payload_bytes(payload: dict[str, Any]) -> int:
     return len(json.dumps(payload, separators=(",", ":"), sort_keys=True).encode("utf-8"))
+
+
+def _iso_time(raw: object) -> datetime | None:
+    """A stored ISO time (UTC when it names no zone), or None for anything else."""
+    if not isinstance(raw, str):
+        return None
+    try:
+        at = datetime.fromisoformat(raw)
+    except ValueError:
+        return None
+    return at if at.tzinfo is not None else at.replace(tzinfo=UTC)
 
 
 class JobRunRepository(TenantScopedRepository[JobRun]):
@@ -665,6 +709,25 @@ class JobRunRepository(TenantScopedRepository[JobRun]):
             .limit(1)
         )
         return (await self.db.execute(stmt)).scalar_one_or_none()
+
+    async def live_listings(
+        self, kind: JobKind, listing_ids: Sequence[uuid.UUID]
+    ) -> set[uuid.UUID]:
+        """V2 week 2 T48: the listings among `listing_ids` with a live (`queued`/`running`) job of
+        `kind`, in one query over `ux_job_runs_live`."""
+        ids = sorted(set(listing_ids))
+        if not ids:
+            return set()
+        stmt = (
+            self._select()
+            .where(
+                JobRun.listing_id.in_(ids),
+                JobRun.kind == JobKind(kind).value,
+                JobRun.status.in_(LIVE),
+            )
+            .with_only_columns(JobRun.listing_id)
+        )
+        return {i for i in (await self.db.execute(stmt)).scalars() if i is not None}
 
     async def newest_for_entity(
         self, kind: JobKind, entity_type: str, entity_id: uuid.UUID
@@ -1418,9 +1481,12 @@ class JobRunRepository(TenantScopedRepository[JobRun]):
             if any(start < at <= end for at in finished.get(lid, ()))
         }
 
-    async def last_publish_at(self, listing_ids: Sequence[uuid.UUID]) -> dict[uuid.UUID, datetime]:
+    async def last_publish_at(
+        self, listing_ids: Sequence[uuid.UUID], *, until: datetime | None = None
+    ) -> dict[uuid.UUID, datetime]:
         """The newest `finished_at` of a well-ended live-content write of each listing (the
-        monitor's drift close and same-pass skip, CODE-PLAN B1); a listing with none is absent."""
+        monitor's drift close and same-pass skip, CODE-PLAN B1), up to `until` when given (T50);
+        a listing with none is absent."""
         wanted = sorted({i for i in listing_ids if isinstance(i, uuid.UUID)})
         if not wanted:
             return {}
@@ -1435,6 +1501,8 @@ class JobRunRepository(TenantScopedRepository[JobRun]):
             .with_only_columns(JobRun.listing_id, func.max(JobRun.finished_at))
             .group_by(JobRun.listing_id)
         )
+        if until is not None:
+            stmt = stmt.where(JobRun.finished_at <= until)
         return {row[0]: row[1] for row in (await self.db.execute(stmt)).all()}
 
     async def db_now(self) -> datetime:
@@ -1486,11 +1554,24 @@ class JobRunRepository(TenantScopedRepository[JobRun]):
             .order_by(JobRun.finished_at.desc().nulls_last(), JobRun.id.desc())
             .limit(1)
         )
-        raw = (await self.db.execute(stmt)).scalar_one_or_none()
-        if not isinstance(raw, str):
-            return None
-        try:
-            at = datetime.fromisoformat(raw)
-        except ValueError:
-            return None
-        return at if at.tzinfo is not None else at.replace(tzinfo=UTC)
+        return _iso_time((await self.db.execute(stmt)).scalar_one_or_none())
+
+    async def monitor_watermarks(self, account_id: uuid.UUID, *, since: datetime) -> list[datetime]:
+        """V2 week 2 T52: the `watermark` of each `succeeded` monitor pass of the account that
+        finished at or after `since`, so an old alert's own window can be read again."""
+        if not isinstance(account_id, uuid.UUID):
+            raise ValueError("account_id must be a UUID")
+        stmt = (
+            self._select()
+            .where(
+                JobRun.kind == JobKind.MONITOR_PASS.value,
+                JobRun.entity_type == MONITOR_ENTITY,
+                JobRun.entity_id == account_id,
+                JobRun.status == "succeeded",
+                JobRun.finished_at >= since,
+                JobRun.result_json.has_key(MONITOR_WATERMARK),
+            )
+            .with_only_columns(JobRun.result_json[MONITOR_WATERMARK].astext)
+        )
+        found = [_iso_time(raw) for (raw,) in (await self.db.execute(stmt)).all()]
+        return [at for at in found if at is not None]

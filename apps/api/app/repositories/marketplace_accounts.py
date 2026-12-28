@@ -282,6 +282,19 @@ class MarketplaceAccountRepository(TenantScopedRepository[MarketplaceAccount]):
         found: str | None = (await self.db.execute(stmt)).scalar_one_or_none()
         return found
 
+    async def active_among(self, account_ids: Sequence[uuid.UUID]) -> set[uuid.UUID]:
+        """V2 week 2 T48: the accounts among `account_ids` Kuinn can read with, in one query."""
+        ids = sorted(set(account_ids))
+        if not ids:
+            return set()
+        model = MarketplaceAccount
+        stmt = (
+            self._select()
+            .where(model.id.in_(ids), model.status == "active")
+            .with_only_columns(model.id)
+        )
+        return set((await self.db.execute(stmt)).scalars())
+
     async def active_by_id(self, account_id: uuid.UUID) -> AccountState | None:
         """The tenant's account `account_id` in any status (the caller refuses one that is not
         active), or None, also for another tenant's id. Never selects `token_enc`."""

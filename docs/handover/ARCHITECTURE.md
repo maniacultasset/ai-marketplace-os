@@ -487,7 +487,9 @@ How to read it:
 - Only a `queued` job can be cancelled. A `running` job answers 409 `INVALID_STATUS_TRANSITION`.
 - Retry backoff is 1 s doubling to a 60 s cap, with jitter (50 to 100 percent of the step).
 - `dead_letter` means "gave up after retries". Staff can requeue it with
-  `python -m app.cli jobs requeue`; there is no API route for it. Each dead letter raises an alert.
+  `python -m app.cli jobs requeue`, but never a send: the command refuses it, and the seller presses
+  **Send again** (`docs/runbooks/INCIDENTS.md`). There is no API route for it. Each dead letter
+  raises an alert.
 
 Failures **around** the job body (a database blip while claiming or finishing) are retried by
 the queue itself, up to 20 times with backoff. Past that, the reaper ends the row as
@@ -503,7 +505,7 @@ and then do the work in each tenant's own transaction.
 | Task | Schedule (cron, UTC) | What it does |
 |---|---|---|
 | `reaper` | every minute | Expired `running` jobs: requeue, or `dead_letter` + `JOB_TIMEOUT`, or `cancelled` when the tenant is stopped. Prunes dead workers. Reconciles queue entries with `job_runs` (orphaned or lost entries). |
-| `schedule_status_sync` | every minute | Finds listings whose `next_sync_at` is due and enqueues one `listing_status_sync` each, under `FOR UPDATE SKIP LOCKED`, so a slot is never enqueued twice. |
+| `schedule_status_sync` | every minute | Finds listings whose `next_sync_at` is due and enqueues one `listing_status_sync` each, under `FOR UPDATE SKIP LOCKED`, so a slot is never enqueued twice. Then gives a listing that was live once and is now edited, refused or blocked its daily look (at most 50 a pass, spread over 24 hours). |
 | `marketplace_token_refresh` | every 5 min | Refreshes marketplace tokens that expire within 15 minutes (at most 500 a pass). A refused refresh sets the account `needs_reconnect` and opens a `reconnect_account` human task. |
 | `check_alerts` | every 5 min | Job error rate, daily model spend against budget, queue latency, dead-letter storms (section 7). |
 | `prune_rate_limits` | every 5 min | Deletes rate-limit counters older than 5 minutes. |

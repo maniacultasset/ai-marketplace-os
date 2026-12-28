@@ -215,6 +215,20 @@ eligible, 5 STOP).
 | bad arguments (argparse)             | stderr | 2    |
 | no such tenant                       | stderr | 4    |
 
+`ops catalog-fields --tenant-slug S --account ID (--asin ASIN | --sku SKU) ... --confirm` (V2
+week 2 T01; docs/runbooks/DEPLOY-GCP.md) counts which fields the marketplace fills in its
+catalogue, offer, price and listing answers for 1 to 20 given products. It resolves the slug and
+replaces this process with `python -m app.workers.catalog_fields` (`os.execv`), which holds every
+guard: GET only, a hard cap on calls printed before the first one, counts and field names only,
+no answer stored. It runs only with `--account` and `--confirm`. No prod job runs it.
+
+| outcome                              | stream | exit |
+|--------------------------------------|--------|------|
+| handed over to the worker            | -      | the worker's |
+| any failure before the hand-over     | stderr | 1    |
+| bad arguments (argparse), no `--confirm` | stderr | 2 |
+| no such tenant                       | stderr | 4    |
+
 `images recheck (--tenant ID | --tenant-slug S | --seller-id ID) [--staff-email E]` queues the
 photo checks again for the tenant's live photos judged by the old photo rules, at most the free
 per-brand job cap per run (`DATABASE_URL`, tenant scope). The slug and the seller id resolve as in
@@ -296,7 +310,15 @@ brand and SKU, with the run counts and the untagged amount. Read-only; at most 3
 today. It names brands by slug and SKUs by their text, so its output stays private. Exits 0, 1
 (class only), 2.
 
-In prod the last three run through `deploy.sh prod ops ...` (the read-only job `aimos-ptd-read`).
+`ops failed-jobs [--days N]` (N10) prints the jobs that ended `failed` or `dead_letter` in the last
+N days (default 7, 1..365), every brand, one tab-separated line each: time, brand slug, kind,
+status, listing, error code, job id. At most the newest 500, the newest last (the log command shows
+the last line first). It names brands by slug, so its output stays private. `ops unknown-codes`
+(N10) prints the marketplace codes seen that no row of the error map knows now: marketplace, code,
+class, issues, brands, first and last seen, the most seen last. `errors catalog --unmapped` has the
+suggested map rows. Both are read-only, print no message text, and exit 0, 1 (class only) or 2.
+
+In prod the last five run through `deploy.sh prod ops ...` (the read-only job `aimos-ptd-read`).
 
 `templates align --product-type T [--requirements R] [--version V [--digest PREFIX]]
 [--from-file PATH]` (W3C-30) says, per Amazon category template of the type, which names the
@@ -1060,6 +1082,82 @@ async def run_v2_reads(days: int, *, now: datetime | None = None) -> int:
     return EXIT_FAILED if wrong else EXIT_OK
 
 
+REPORT_ROWS_MAX: Final = 500
+
+
+async def run_failed_jobs(days: int, *, now: datetime | None = None) -> int:
+    """`ops failed-jobs [--days N]` (N10): the jobs of every brand that ended `failed` or
+    `dead_letter` in the last `days` days, the newest last. Read-only: ids, codes and times, never
+    a payload or a report. It names brands by slug: keep the output private.
+
+    | outcome         | stream               | exit |
+    |-----------------|----------------------|------|
+    | read            | stdout (+ a summary) | 0    |
+    | any failure     | stderr (class only)  | 1    |
+    | bad arguments   | stderr (argparse)    | 2    |
+    """
+    from app.core.request_context import new_request_id
+    from app.core.request_context import request_context as request_scope
+    from app.db.session import dispose_engine, platform_scope
+    from app.repositories.jobs import list_failed_jobs
+
+    since = (now or datetime.now(UTC)) - timedelta(days=days)
+    try:
+        with request_scope(new_request_id()):
+            async with platform_scope() as session:
+                rows = await list_failed_jobs(session, since, limit=REPORT_ROWS_MAX + 1)
+    except Exception as exc:  # class and SQLSTATE only, never the message
+        sys.stderr.write(f"ops failed-jobs: failed ({_describe(exc)})\n")
+        return EXIT_FAILED
+    finally:
+        await dispose_engine()
+    shown = rows[:REPORT_ROWS_MAX]
+    for row in reversed(shown):
+        sys.stdout.write(
+            f"{row.finished_at.isoformat()}\t{row.tenant_slug}\t{row.kind}\t{row.status}\t"
+            f"{row.listing_id or '-'}\t{row.error_code or '-'}\t{row.job_id}\n"
+        )
+    found = f"{len(shown)} job(s) over {days} day(s)"
+    if len(rows) > len(shown):
+        found = f"more than {found}, only the newest shown"
+    sys.stderr.write(f"ops failed-jobs: {found}\n")
+    return EXIT_OK
+
+
+async def run_unknown_codes() -> int:
+    """`ops unknown-codes` (N10): the marketplace codes seen that no row of the error map knows, the
+    most seen last, at most `REPORT_ROWS_MAX` (it says when there are more). A code whose row was
+    loaded after it was seen is left out, and so are our own pre-check codes and issues with no
+    code (`error_catalog.unknown_codes`). Read-only, plain text lines: codes, counts and dates, no
+    brand and no message. Exits as `run_failed_jobs`."""
+    from app.core.request_context import new_request_id
+    from app.core.request_context import request_context as request_scope
+    from app.db.session import dispose_engine, platform_scope
+    from app.repositories.error_catalog import unknown_codes
+
+    try:
+        with request_scope(new_request_id()):
+            async with platform_scope() as session:
+                rows = await unknown_codes(session, limit=REPORT_ROWS_MAX + 1)
+    except Exception as exc:  # class and SQLSTATE only, never the message
+        sys.stderr.write(f"ops unknown-codes: failed ({_describe(exc)})\n")
+        return EXIT_FAILED
+    finally:
+        await dispose_engine()
+    shown = rows[:REPORT_ROWS_MAX]
+    for row in reversed(shown):
+        sys.stdout.write(
+            f"{row.marketplace}\t{row.marketplace_code}\t{row.error_class}\t"
+            f"{row.issues} issue(s)\t{row.tenants} brand(s)\t"
+            f"{row.first_seen.isoformat()}\t{row.last_seen.isoformat()}\n"
+        )
+    found = f"{len(shown)} code(s)"
+    if len(rows) > len(shown):
+        found = f"more than {found}, only the most seen shown"
+    sys.stderr.write(f"ops unknown-codes: {found}\n")
+    return EXIT_OK
+
+
 def _utc_date(value: str) -> date:
     try:
         return datetime.strptime(value, "%Y-%m-%d").replace(tzinfo=UTC).date()
@@ -1196,6 +1294,7 @@ _ASIN_RE: Final = re.compile(r"[A-Z0-9]{10}", re.ASCII)
 _SELLER_RE: Final = re.compile(r"[A-Z0-9]{6,32}", re.ASCII)
 AMAZON_CHECK_MODULE: Final = "app.workers.amazon_check"
 AMAZON_PREVIEW_MODULE: Final = "app.workers.amazon_preview"
+CATALOG_FIELDS_MODULE: Final = "app.workers.catalog_fields"
 
 
 def _ean(value: str) -> str:
@@ -1344,6 +1443,35 @@ def run_amazon_preview(args: argparse.Namespace) -> int:
     if isinstance(tenant_id, int):
         return tenant_id
     argv = amazon_preview_argv(args, tenant_id)
+    sys.stdout.flush()
+    sys.stderr.flush()
+    EXEC(argv[0], argv)
+    return EXIT_OK
+
+
+def catalog_fields_argv(args: argparse.Namespace, tenant_id: uuid.UUID) -> list[str]:
+    """The catalog fields report's command line. A product is one `--name=value` word, so a SKU
+    that starts with a dash stays a value."""
+    argv = [sys.executable, "-m", CATALOG_FIELDS_MODULE, "--tenant-id", str(tenant_id)]
+    argv += ["--account", str(args.account)]
+    argv += [f"--asin={asin}" for asin in args.asin]
+    argv += [f"--sku={sku}" for sku in args.sku]
+    if args.confirm:
+        argv.append("--confirm")
+    return argv
+
+
+def run_catalog_fields(args: argparse.Namespace) -> int:
+    """Resolve the tenant by slug (printing no id), then hand the process over to the worker."""
+    try:
+        tenant_id = asyncio.run(_tenant_by_slug(args.tenant_slug))
+    except Exception as exc:  # class and SQLSTATE only, never the message
+        sys.stderr.write(f"catalog fields: failed ({_describe(exc)})\n")
+        return EXIT_FAILED
+    if tenant_id is None:
+        sys.stderr.write("catalog fields: no such tenant\n")
+        return EXIT_NOT_ELIGIBLE
+    argv = catalog_fields_argv(args, tenant_id)
     sys.stdout.flush()
     sys.stderr.flush()
     EXEC(argv[0], argv)
@@ -2948,6 +3076,13 @@ def build_parser() -> argparse.ArgumentParser:
         help="the counts the V2 runbooks ask for: product types, fee tables, fixes, keyword sets",
     )
     v2_reads.add_argument("--days", type=_days, default=60)
+    failed_jobs = ops_commands.add_parser(
+        "failed-jobs", help="the jobs that failed or were given up, every brand (names slugs)"
+    )
+    failed_jobs.add_argument("--days", type=_days, default=7)
+    ops_commands.add_parser(
+        "unknown-codes", help="the marketplace codes seen that the error map does not know"
+    )
     cost = ops_commands.add_parser(
         "cost-report",
         help="the AI spend of a range of UTC days, every brand (names slugs and SKUs)",
@@ -2989,6 +3124,19 @@ def build_parser() -> argparse.ArgumentParser:
     preview.add_argument("--staff-email", type=_staff_email, required=True)
     preview.add_argument(
         "--precheck", action="store_true", help="also the catalog and restriction pre-check"
+    )
+    fields = ops_commands.add_parser(
+        "catalog-fields",
+        help="which fields the marketplace fills for a few products (GET only, counts and names)",
+    )
+    fields.add_argument("--tenant-slug", type=_slug, required=True)
+    fields.add_argument(
+        "--account", type=uuid.UUID, required=True, help="the id of the tenant's Amazon account"
+    )
+    fields.add_argument("--asin", type=_asin, action="append", default=[], help="a product page")
+    fields.add_argument("--sku", action="append", default=[], help="the account's own listing")
+    fields.add_argument(
+        "--confirm", action="store_true", required=True, help="yes, read the live account"
     )
     _add_onboarding(groups)
     return parser
@@ -3099,6 +3247,10 @@ def main(argv: Sequence[str] | None = None) -> int:
         return run_health_export(args)
     if args.group == "ops" and args.command == "fix-checks":
         return asyncio.run(run_fix_checks(args.days))
+    if args.group == "ops" and args.command == "failed-jobs":
+        return asyncio.run(run_failed_jobs(args.days))
+    if args.group == "ops" and args.command == "unknown-codes":
+        return asyncio.run(run_unknown_codes())
     if args.group == "ops" and args.command == "cost-report":
         today = datetime.now(UTC).date()
         bad = _bad_range(args.start, args.end, today)
@@ -3109,6 +3261,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         return asyncio.run(run_v2_reads(args.days))
     if args.group == "ops" and args.command == "amazon-preview":
         return run_amazon_preview(args)
+    if args.group == "ops" and args.command == "catalog-fields":
+        return run_catalog_fields(args)
     if args.group == "ops":
         return asyncio.run(run_photo_accuracy(args.days))
     return run_migrate(alembic_config())

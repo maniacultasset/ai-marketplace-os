@@ -101,6 +101,7 @@ def test_a_return_to_our_new_content_closes_without_a_reraise() -> None:
         error_code = "CONTENT_DRIFT"
         dedupe_key = f"monitor|content.title|CONTENT_DRIFT|sku:{SKU}"
         last_seen_at = PUBLISHED + timedelta(days=5)
+        message = ""
 
     closes = plan_closes(
         [_Open()], latest_by_sku={SKU: back}, baselines={SKU: baseline}, last_publish_at={}

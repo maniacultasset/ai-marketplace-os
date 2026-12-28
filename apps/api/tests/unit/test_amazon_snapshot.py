@@ -6,6 +6,9 @@ the digest basis. It never raises, and every jsonb column fits under the 896 KiB
 from __future__ import annotations
 
 import json
+import uuid
+from dataclasses import replace
+from datetime import UTC, datetime
 from decimal import Decimal
 from typing import Any
 
@@ -13,9 +16,16 @@ import pytest
 from app.adapters.amazon.snapshot import (
     MAX_ISSUE_MESSAGE,
     MAX_ISSUES,
+    enforced_actions,
     normalise_item,
+    offer_price,
+    offer_stock,
+    shown_keys,
+    shown_values,
 )
-from app.adapters.snapshots import SNAPSHOT_COLUMN_MAX_TEXT, SnapshotRead
+from app.adapters.snapshots import SNAPSHOT_COLUMN_MAX_TEXT, SnapshotRead, field_digests
+from app.repositories.listing_health import LatestSnapshot
+from app.services.listing_snapshots import changes, content_digest, should_insert
 from hypothesis import HealthCheck, given, settings
 from hypothesis import strategies as st
 
@@ -385,8 +395,9 @@ _json = st.recursive(
     | st.integers()
     | st.floats(allow_nan=True, allow_infinity=True)
     | st.text(),
-    lambda children: st.lists(children, max_size=5)
-    | st.dictionaries(st.text(max_size=12), children, max_size=5),
+    lambda children: (
+        st.lists(children, max_size=5) | st.dictionaries(st.text(max_size=12), children, max_size=5)
+    ),
     max_leaves=40,
 )
 _known = st.sampled_from(
@@ -410,8 +421,10 @@ _known = st.sampled_from(
 )
 _shaped = st.recursive(
     _json,
-    lambda children: st.lists(children, max_size=4)
-    | st.dictionaries(_known | st.text(max_size=6), children, max_size=6),
+    lambda children: (
+        st.lists(children, max_size=4)
+        | st.dictionaries(_known | st.text(max_size=6), children, max_size=6)
+    ),
     max_leaves=60,
 )
 
@@ -453,3 +466,236 @@ def test_many_issues_with_huge_codes_are_cut_exactly() -> None:
     out = _norm(_item(issues=issues))
     assert out.truncated == ("issues",)
     assert SNAPSHOT_COLUMN_MAX_TEXT - 25_000 < _size(out.issues) <= SNAPSHOT_COLUMN_MAX_TEXT
+
+
+# ---- V2 week 2, T43: the stock rides beside the offers ----
+
+B2C_499 = {
+    "marketplaceId": IN,
+    "offerType": "B2C",
+    "price": {"currencyCode": "INR", "amount": "499.00"},
+}
+
+
+def _stocked(*quantities: Any, **kw: Any) -> dict[str, Any]:
+    """One item whose channels answer these quantities (None: a channel with no quantity)."""
+    rows = [
+        {"fulfillmentChannelCode": f"CH{n}", **({} if q is None else {"quantity": q})}
+        for n, q in enumerate(quantities)
+    ]
+    return {**_item("DISCOVERABLE", offers=[B2C_499], **kw), "fulfillmentAvailability": rows}
+
+
+@pytest.mark.parametrize(
+    ("quantities", "stock"),
+    [
+        ((0,), 0),
+        ((5,), 5),
+        ((0, 0), 0),
+        ((0, 3), 3),
+        ((0, None), None),  # one channel unknown: never "out of stock"
+        ((), None),
+        ((-1,), None),
+        ((True,), None),
+        (("5",), None),
+        ((2.5,), None),
+    ],
+)
+def test_stock_is_kept_beside_the_offers(quantities: tuple[Any, ...], stock: int | None) -> None:
+    read = _norm(_stocked(*quantities))
+    assert offer_stock(read.offers) == stock
+    assert read.price == Decimal("499.00") == offer_price(read.offers)
+
+
+@pytest.mark.parametrize("stored", [None, "x", {}, [], [None], [B2C_499]])
+def test_no_stored_stock_is_unknown(stored: Any) -> None:
+    assert offer_stock(stored) is None
+
+
+def test_stock_never_looks_like_a_change() -> None:
+    """The first read after the release adds the stock to every row: the digests, the price and
+    the write rule must not move, or it would read as a content change and start paid scans."""
+    plain = _norm({k: v for k, v in _stocked(5).items() if k != "fulfillmentAvailability"})
+    now = datetime(2026, 12, 28, tzinfo=UTC)
+    latest = LatestSnapshot(
+        id=uuid.uuid4(),
+        seller_sku="SKU-1",
+        content_digest=content_digest(plain),
+        statuses=plain.statuses,
+        suppressed=plain.suppressed,
+        issue_codes=frozenset(),
+        price=plain.price,
+        fetched_at=now,
+        content=plain.content,
+        attributes=plain.attributes,
+    )
+    for quantity in (0, 5, None):
+        read = _norm(_stocked(quantity))
+        assert read.digest_basis == plain.digest_basis
+        assert content_digest(read) == content_digest(plain)
+        assert field_digests(read) == field_digests(plain)
+        assert should_insert(read, latest, now) is False
+        assert changes(read, latest) == changes(plain, latest)
+
+
+def test_stock_survives_offers_that_are_too_long() -> None:
+    many = [{**B2C_499, "offerType": "B2B" + "x" * 5_000} for _ in range(200)]
+    read = _norm({**_stocked(0), "offers": many})
+    assert "offers" in read.truncated and offer_stock(read.offers) == 0
+
+
+# ---- V2 week 2, T53: Amazon's own title and main image ----
+
+LINK = "https://m.media-amazon.com/images/I/71abcDEF+L.jpg"
+
+
+def _shown(title: Any = "Amazon title", image: Any = LINK) -> dict[str, Any]:
+    item = _stocked(5)
+    summary = {**item["summaries"][0], "itemName": title, "mainImage": {"link": image}}
+    return {**item, "summaries": [summary], "attributes": {"color": [{"value": "Red"}]}}
+
+
+def test_amazons_title_and_image_are_kept() -> None:
+    read = _norm(_shown(" Amazon title "))
+    assert shown_values(read.offers) == {"title": "Amazon title", "image": LINK}
+    assert offer_stock(read.offers) == 5 and offer_price(read.offers) == Decimal("499.00")
+    many = [{**B2C_499, "offerType": "B2B" + "x" * 5_000} for _ in range(200)]
+    cut = _norm({**_shown(), "offers": many})
+    assert "offers" in cut.truncated and offer_stock(cut.offers) == 5
+    assert shown_values(cut.offers) == {"title": "Amazon title", "image": LINK}
+    assert len(shown_values(_norm(_shown("t" * 900)).offers)["title"]) == 500
+
+
+@pytest.mark.parametrize(
+    ("title", "image"),
+    [(None, None), ("  ", ""), (7, ["x"]), ({}, "javascript:x"), ([], "https://x/" + "y" * 9_000)],
+)
+def test_what_amazon_does_not_show_is_unknown(title: Any, image: Any) -> None:
+    read = _norm(_shown(title, image))
+    assert shown_values(read.offers) == {} == shown_keys(read.offers)
+
+
+def test_a_read_without_details_keeps_no_title_of_amazon() -> None:
+    """A partial read cannot tell whether the seller's own title moved too."""
+    assert shown_values(_norm({**_shown(), "attributes": {}}).offers) == {}
+
+
+@pytest.mark.parametrize("stored", [None, "x", {}, [], [None], [B2C_499], [{"offerType": "SHOWN"}]])
+def test_an_older_row_shows_nothing(stored: Any) -> None:
+    assert shown_values(stored) == {} == shown_keys(stored)
+
+
+def test_amazons_title_never_looks_like_a_change() -> None:
+    """The first read after the release adds them to every row: nothing the scans and the drift
+    rules read may move, and the write rule must not either."""
+    plain = _norm(_shown(None, None))
+    now = datetime(2026, 12, 28, tzinfo=UTC)
+    latest = LatestSnapshot(
+        id=uuid.uuid4(),
+        seller_sku="SKU-1",
+        content_digest=content_digest(plain),
+        statuses=plain.statuses,
+        suppressed=plain.suppressed,
+        issue_codes=frozenset(),
+        price=plain.price,
+        fetched_at=now,
+        content=plain.content,
+        attributes=plain.attributes,
+        shown=shown_keys(plain.offers),
+    )
+    read = _norm(_shown())
+    assert read.digest_basis == plain.digest_basis and read.price == plain.price
+    assert field_digests(read) == field_digests(plain)
+    known = replace(latest, shown=shown_keys(read.offers))
+    for new, old in ((read, latest), (plain, known), (read, known)):
+        assert should_insert(new, old, now, shown=shown_keys(new.offers)) is False
+        assert changes(new, old) == {}
+    for other in (_shown("Other title"), _shown(image=LINK.replace("71", "72"))):
+        new = _norm(other)
+        assert should_insert(new, known, now, shown=shown_keys(new.offers)) is True
+
+
+@pytest.mark.parametrize(
+    ("link", "same"),
+    [
+        (LINK + "?X-Amz-Signature=abc&Expires=1", True),
+        (LINK.replace("L.jpg", "L._SL1500_.jpg"), True),
+        (LINK.replace("L.jpg", "L._AC_SR100,100_.jpg"), True),
+        (LINK.replace("+", "%2B"), True),
+        (LINK.replace("m.media", "images-eu.ssl-images"), True),
+        (LINK.replace("71abc", "81xyz"), False),
+    ],
+)
+def test_a_signature_or_a_size_is_not_another_image(link: str, same: bool) -> None:
+    keys = [shown_keys(_norm(_shown(image=one)).offers)["image"] for one in (LINK, link)]
+    assert (keys[0] == keys[1]) is same
+
+
+def test_a_title_is_the_same_whatever_its_spaces_and_equals_the_sellers_own() -> None:
+    read = _norm({**_shown("Red  kurta "), "attributes": {"item_name": [{"value": "Red kurta"}]}})
+    digests = field_digests(read)
+    assert digests is not None and shown_keys(read.offers)["title"] == digests["title"]
+
+
+# ---- V2 week 2, T42: the actions a saved row carries ----
+
+
+@pytest.mark.parametrize(
+    ("action", "kind"),
+    [
+        ("SEARCH_SUPPRESSED", "search_hidden"),
+        ("LISTING_SUPPRESSED", "buying_stopped"),
+        ("CATALOG_ITEM_REMOVED", "catalog_removed"),
+        ("ATTRIBUTE_SUPPRESSED", "value_rejected"),
+    ],
+)
+def test_a_saved_action_is_read_back_with_its_reason(action: str, kind: str) -> None:
+    got = normalise_item(
+        _item("BUYABLE", "DISCOVERABLE", issues=[_enforced(action)]), marketplace_id=IN, secrets=()
+    )
+    assert got is not None
+    assert enforced_actions(got.issues) == {kind: "Suppressed."}
+
+
+@pytest.mark.parametrize("exemption", ["EXEMPT", "EXEMPT_UNTIL_EXPIRY_DATE"])
+def test_an_exempt_action_gives_no_alert(exemption: str) -> None:
+    got = normalise_item(
+        _item("BUYABLE", "DISCOVERABLE", issues=[_enforced("LISTING_SUPPRESSED", exemption)]),
+        marketplace_id=IN,
+        secrets=(),
+    )
+    assert got is not None and enforced_actions(got.issues) == {}
+
+
+def test_saved_actions_never_raise_and_keep_the_first_reason() -> None:
+    def issue(message: Any, *actions: Any, **kw: Any) -> dict[str, Any]:
+        return {"enforcement_actions": list(actions), "message": message, **kw}
+
+    listed = [
+        issue("", "LISTING_SUPPRESSED"),
+        issue("First", "LISTING_SUPPRESSED", "SEARCH_SUPPRESSED"),
+        issue("Second", "LISTING_SUPPRESSED", "UNKNOWN", 7),
+    ]
+    assert enforced_actions(listed) == {"search_hidden": "First", "buying_stopped": "First"}
+    junk: list[Any] = [
+        None,
+        "x",
+        7,
+        {},
+        [None, 7, "x", {"enforcement_actions": "LISTING_SUPPRESSED"}],
+    ]
+    for bad in junk:
+        assert enforced_actions(bad) == {}
+    assert enforced_actions([issue(None, "CATALOG_ITEM_REMOVED")]) == {"catalog_removed": ""}
+
+
+def test_the_actions_are_the_ones_the_alerts_know() -> None:
+    from app.adapters.amazon.snapshot import ENFORCED_KINDS
+    from app.services.monitoring import events
+
+    assert set(ENFORCED_KINDS.values()) == {
+        events.SEARCH_HIDDEN,
+        events.BUYING_STOPPED,
+        events.CATALOG_REMOVED,
+        events.VALUE_REJECTED,
+    }
