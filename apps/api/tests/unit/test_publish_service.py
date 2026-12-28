@@ -22,6 +22,13 @@ from app.services import publish as svc
 from mkos_schemas.codes import ErrorCode
 from mkos_schemas.enums import ErrorSource, JobKind, JobState
 
+
+@pytest.fixture(autouse=True)
+def _keywords_fit(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Every version's keywords fit; the refusal is in `test_sent_keywords_publish.py`."""
+    monkeypatch.setattr(svc, "full_keywords", AsyncMock(return_value=None))
+
+
 T0 = datetime(2026, 10, 1, 12, 0, tzinfo=UTC)
 VERSION = uuid.UUID(int=7)
 JOB = uuid.UUID(int=99)

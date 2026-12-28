@@ -1,7 +1,8 @@
 """Both keyword lists are sent as one value of at most 250 bytes: a fresh draft, a regenerate with
 a locked list and a section rewrite are saved within it, and a draft whose stored check passed
 before the check read both lists is refused at the approve and blocked on its next read, once
-per fault. The rule itself: `tests/unit/test_sent_keywords.py`."""
+per fault. A version approved before then is refused at the publish, until its keywords are edited
+and approved again. The rule itself: `tests/unit/test_sent_keywords.py`."""
 
 from __future__ import annotations
 
@@ -14,7 +15,9 @@ import pytest
 
 from .conftest import LOCAL_HOSTS
 from .generation_support import GenWorld, gen_world
+from .products_support import bearer_for
 from .ptd_support import store
+from .publish_support import PubWorld, approved, post_publish, pub, publish_and_run
 from .review_support import (
     OPERATOR,
     OWNER,
@@ -29,7 +32,7 @@ from .review_support import (
 from .test_section_regenerate import _content, _lock, _regenerate
 
 pytestmark = pytest.mark.allow_hosts(LOCAL_HOSTS)
-__all__ = ["gen_world"]
+__all__ = ["gen_world", "pub"]
 SEARCH = [f"kurta{i:02d}xx" for i in range(14)]  # 139 bytes joined
 HIDDEN = [f"cotton{i:02d}x" for i in range(13)]  # 129 bytes joined; both together 269
 
@@ -146,3 +149,43 @@ async def test_an_approved_listing_is_left_alone_on_read(
     _overfill(gen_world, made)
     read = await api.get(f"/api/v1/listings/{made.listing_id}", headers=gen_world.headers(OWNER))
     assert read.json()["status"] == "approved"
+
+
+async def test_an_older_approval_is_refused_at_the_publish_until_it_is_edited(
+    api: httpx.AsyncClient, pub: PubWorld
+) -> None:
+    old, fine = await approved(pub), await approved(pub)
+    _overfill(pub.world, old)
+    response = await post_publish(
+        api, pub, OPERATOR, [{"listing_id": str(one.listing_id)} for one in (old, fine)]
+    )
+    assert response.status_code == 202, response.text
+    refused, sent = response.json()["items"]
+    assert (sent["http_status"], sent["listing_status"]) == (202, "publishing")
+    assert (refused["http_status"], refused["listing_status"]) == (422, "approved")
+    assert [(e["field"], e["error_code"]) for e in refused["error"]["errors"]] == [
+        ("keywords.hidden_terms", "BYTE_BUDGET_EXCEEDED")
+    ]
+    assert "269 bytes" in refused["error"]["errors"][0]["message"]
+    row = pub.listing(old.listing_id)
+    assert (row["status"], row["approved_version_id"]) == ("approved", old.version_id)
+    assert pub.submissions(old.listing_id) == []
+    # the way on: shorten the keywords, approve again, publish
+    edit = await api.patch(
+        f"/api/v1/listings/{old.listing_id}/content",
+        headers={**bearer_for(pub.world, OWNER), "If-Match": f'"{old.version_id}"'},
+        json={
+            "content": {
+                "title": "Cotton Kurta Set",
+                "bullets": ["Soft cotton fabric"],
+                "description": "A cotton kurta set with a straight fit.",
+            },
+            "keywords": {"search_terms": SEARCH, "hidden_terms": HIDDEN[:-2]},
+        },
+    )
+    assert edit.status_code == 200, edit.text
+    new = Made(old.listing_id, uuid.UUID(edit.json()["current_version_id"]), old.job_id)
+    got = only_item(await post_approve(api, pub.world, REVIEWER, [item(new)]))
+    assert got["http_status"] == 200, got
+    await publish_and_run(api, pub, new)
+    assert len(pub.submissions(old.listing_id)) == 1
