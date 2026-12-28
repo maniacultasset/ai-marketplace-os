@@ -37,6 +37,7 @@ from typing import TYPE_CHECKING, Any, Final
 
 from mkos_schemas.codes import ErrorCode
 
+from app.adapters.base import PRICE_PATHS
 from app.adapters.registry import sent_compare
 from app.adapters.snapshots import SentField, value_digest
 from app.adapters.storage import get_storage
@@ -46,7 +47,9 @@ from app.repositories.submissions import SendRow
 from app.repositories.uow import tenant_uow
 from app.services.alert_changes import CHANGES_MAX, shown_value
 from app.services.listing_health.verify import VERIFY_WINDOW_S
+from app.services.monitoring.compare import ATTRIBUTE_PREFIX
 from app.services.monitoring.inbox import MONITOR_SOURCE, SENT_FIELD, field_from_key
+from app.services.publish_rules import resend_only
 from app.services.sent_kept import Kept, can_keep, kept_at, kept_of
 from app.services.submission_store import read_sent
 
@@ -54,7 +57,7 @@ if TYPE_CHECKING:
     from app.core.rbac import Principal
     from app.db.models.issues import ListingIssue
     from app.db.models.listing_health import ListingSnapshot
-    from app.db.models.listings import Listing
+    from app.db.models.listings import Listing, ListingVersion
     from app.repositories.uow import TenantUnitOfWork
 
 __all__ = [
@@ -63,6 +66,7 @@ __all__ = [
     "PROBLEMS",
     "Gathered",
     "LastSend",
+    "Resend",
     "difference_id",
     "fields_of",
     "gather",
@@ -72,6 +76,8 @@ __all__ = [
     "load_sent",
     "problem_changes",
     "refused_fields",
+    "resend_of",
+    "sendable_paths",
     "sent_view",
     "settle",
     "settle_items",
@@ -246,14 +252,22 @@ class Gathered:
     reads: Mapping[str, ListingSnapshot] = field(default_factory=dict)
     parents: frozenset[str] = frozenset()
     kept: Kept = field(default_factory=dict)
+    resend: Resend | None = None
 
 
 async def gather(uow: TenantUnitOfWork, listing: Listing) -> Gathered:
     last = last_send((await uow.submissions.sends_of([listing.id])).get(listing.id, []))
     market, state = str(listing.marketplace), last.state
-    edits = bool(last.used) and listing.current_version_id != last.used[-1].version_id
+    current = await uow.listing_versions.current(listing) if last.used else None
+    again = resend_of(listing, current)
+    edits = (
+        bool(last.used)
+        and again is None  # it holds the text that was sent
+        and listing.current_version_id != last.used[-1].version_id
+    )
     if state != COMPARED or last.at is None or listing.marketplace_account_id is None:
-        return Gathered(market, last, state if state != COMPARED else NOT_SENT, edits)
+        state = state if state != COMPARED else NOT_SENT
+        return Gathered(market, last, state, edits, resend=again)
     items = await uow.listing_items.for_listing(listing.id)
     reads = await uow.listing_snapshots.reads_after(
         listing.marketplace_account_id, [i.seller_sku for i in items], after=last.at
@@ -271,6 +285,7 @@ async def gather(uow: TenantUnitOfWork, listing: Listing) -> Gathered:
                 [listing.id], MONITOR_SOURCE, [ErrorCode.CONTENT_DRIFT.value]
             )
         ),
+        again,
     )
 
 
@@ -302,6 +317,45 @@ def fields_of(found: Gathered, items: Items) -> dict[str, list[SentField]]:
         for sku, one in sorted(items.items())
         if sku not in found.parents
     }
+
+
+@dataclass(frozen=True, slots=True)
+class Resend:
+    """T66: the current version is a copy that sends chosen fields of the last version again."""
+
+    state: str
+    """`waiting_for_approval`, `approved`, `sending`, `rejected` or `not_sent` (a try that did not
+    go through, or a stop after the approval)."""
+    version_id: uuid.UUID
+    only: dict[str, tuple[str, ...]]
+
+
+_RESEND_STATES: Final = {
+    "needs_review": "waiting_for_approval",
+    "validated": "waiting_for_approval",
+    "approved": "approved",
+    "publishing": "sending",
+}
+
+
+def resend_of(listing: Listing, current: ListingVersion | None) -> Resend | None:
+    """The send again that is on its way; None when there is none, or it went through."""
+    only = resend_only(None if current is None else current.changed_paths)
+    if current is None or not only or listing.status == "published":
+        return None
+    if listing.status == "blocked" and listing.status_reason == "rejected":
+        return Resend("rejected", current.id, only)
+    return Resend(_RESEND_STATES.get(listing.status, "not_sent"), current.id, only)
+
+
+def sendable_paths(one: SentField, item: Mapping[str, Any]) -> tuple[str, ...]:
+    """T66: the field paths a send of this difference alone names, from the record of the send;
+    empty when it cannot be sent alone: no difference an alert may tell, no path, or a price."""
+    if one.result not in PROBLEMS or not one.alertable:
+        return ()
+    named = _part(item, "paths", dict).get(one.path.removeprefix(ATTRIBUTE_PREFIX))
+    paths = tuple(sorted(p for p in named if isinstance(p, str))) if named else ()
+    return () if set(paths).intersection(PRICE_PATHS) else paths
 
 
 def difference_id(last: LastSend, sku: str, one: SentField) -> str:
@@ -359,6 +413,7 @@ async def sent_view(principal: Principal, listing_id: uuid.UUID) -> dict[str, An
                     "difference_id": (
                         difference_id(found.last, sku, one) if one.result in PROBLEMS else None
                     ),
+                    "can_resend": bool(sendable_paths(one, sent[sku])),
                     "can_keep": can_keep(one),
                     "kept_at": kept_at(one, sku, sent[sku], found.kept),
                 }
@@ -371,6 +426,11 @@ async def sent_view(principal: Principal, listing_id: uuid.UUID) -> dict[str, An
         "read_at": max(times, default=None),
         "alert_after": None if sent_at is None or not found.last.used else sent_at + ALERT_AFTER,
         "unsent_edits": found.unsent_edits,
+        "listing_version_id": found.last.used[-1].version_id if found.last.used else None,
+        "resend": {
+            "state": "none" if found.resend is None else found.resend.state,
+            "listing_version_id": None if found.resend is None else found.resend.version_id,
+        },
         "items": items,
     }
 

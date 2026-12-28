@@ -146,6 +146,7 @@ from app.api.v1.schemas.monitoring import (
     MonitoringListingPage,
     MonitoringSentKeptOut,
     MonitoringSentOut,
+    MonitoringSentResentOut,
     MonitoringTimelinePage,
 )
 from app.api.v1.schemas.photo_links import PhotoLinksRetryOut
@@ -1278,7 +1279,12 @@ _ROWS: Final[tuple[Operation, ...]] = (
               MonitoringSentOut, "monitoring",
               "What was sent beside what the marketplace shows", "v2-4", path_id="listing_id",
               extra_codes=_501, action=A.TENANT_READ),
-    # V2 week 2 T66: the seller answers a difference
+    # V2 week 2 T66: the seller answers a difference. A send again writes a version for approval
+    Operation("monitoring_listing_sent_resend", "POST",
+              "/monitoring/listings/{listing_id}/sent/resend", 200, MonitoringSentResentOut,
+              "monitoring", "Ask to send the last version again for a difference (nothing is sent)",
+              "v2-4", path_id="listing_id", has_body=True, idempotency=True,
+              conflict_code=E.STALE_VERSION, extra_codes=_KEYWORD_APPLY, action=A.LISTING_EDIT),
     Operation("monitoring_listing_sent_keep", "POST", "/monitoring/listings/{listing_id}/sent/keep",
               200, MonitoringSentKeptOut, "monitoring",
               "Keep the marketplace's version of a difference", "v2-4", path_id="listing_id",

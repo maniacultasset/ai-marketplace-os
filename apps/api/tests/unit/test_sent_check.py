@@ -291,3 +291,64 @@ def test_the_price_is_never_a_difference_to_keep() -> None:
     rows: list[Any] = [row, SimpleNamespace(dedupe_key=key, resolved_at=None)]
     ((sku, path, _digest),) = kept_of(rows)
     assert (sku, path) == ("a|b|c", "attributes.color")
+
+
+# ---- T66: a send again ----
+
+
+def _current(*marks: str) -> Any:
+    return SimpleNamespace(id=V2, changed_paths=list(marks))
+
+
+@pytest.mark.parametrize(
+    ("status", "reason", "state"),
+    [
+        ("needs_review", None, "waiting_for_approval"),
+        ("validated", None, "waiting_for_approval"),
+        ("approved", None, "approved"),
+        ("publishing", None, "sending"),
+        ("blocked", "rejected", "rejected"),
+        ("blocked", "validation_errors", "not_sent"),
+        ("failed", "publish_failed", "not_sent"),
+    ],
+)
+def test_where_a_send_again_stands(status: str, reason: str | None, state: str) -> None:
+    listing: Any = SimpleNamespace(status=status, status_reason=reason)
+    found = sent_check.resend_of(listing, _current(f"resend|content.title|{SKU}"))
+    assert found is not None
+    assert (found.state, found.version_id) == (state, V2)
+    assert found.only == {SKU: ("content.title",)}
+
+
+def test_an_edit_or_a_sent_copy_is_no_send_again() -> None:
+    waits: Any = SimpleNamespace(status="needs_review", status_reason=None)
+    done: Any = SimpleNamespace(status="published", status_reason=None)
+    assert sent_check.resend_of(waits, _current("content.title")) is None
+    assert sent_check.resend_of(waits, None) is None
+    assert sent_check.resend_of(done, _current(f"resend|content.title|{SKU}")) is None
+
+
+def _field(path: str, result: str = "different", alertable: bool = True) -> Any:
+    return SimpleNamespace(path=path, result=result, alertable=alertable)
+
+
+def test_only_a_difference_with_its_own_field_can_be_sent_alone() -> None:
+    item = {
+        "paths": {
+            "material": ["attributes.fabric_type"],
+            "purchasable_offer": ["facts.selling_price", "facts.mrp"],
+            "list_price": ["facts.mrp"],
+        }
+    }
+    paths = sent_check.sendable_paths
+    assert paths(_field("attributes.material"), item) == ("attributes.fabric_type",)
+    assert paths(_field("attributes.material", "missing_on_amazon"), item)
+    for refused in (
+        _field("attributes.material", "same"),
+        _field("attributes.material", "not_known"),
+        _field("attributes.material", alertable=False),
+        _field("attributes.purchasable_offer"),
+        _field("attributes.list_price"),
+        _field("attributes.color"),
+    ):
+        assert paths(refused, item) == (), refused

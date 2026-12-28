@@ -330,10 +330,12 @@ async def save_edit(
     *,
     action: str = "listing.edited",
     refuse_paths: Sequence[str] = (),
+    reason_text: str | None = None,
 ) -> dict[str, Any]:
     """Steps 4-7 of the module docstring: the `edit` version, its checks, the move and the
     questions. SI11 T17's fact-only version (`fact_edit`) goes through the same steps, audited
-    as `listing.fact_answered` (no text changed, so the history never calls it a text edit)."""
+    as `listing.fact_answered` (no text changed, so the history never calls it a text edit).
+    `reason_text` is the audit row's reason (names of fields, never a value)."""
     from_status = listing.status
     number = await uow.listing_versions.next_version(listing.id)
     check = await rules_check(uow, listing, new)
@@ -346,7 +348,7 @@ async def save_edit(
         version=SourceVersion(new_id, number, new.model_dump(mode="json"), pin),
     )
     refuse_blocking((check.report, without_repeats(adapter, check.report)), refuse_paths)
-    scope = await adopted_scope(uow, listing, new)
+    scope = await adopted_scope(uow, listing, new, changed)
     to, reason = edit_move(check.report, adapter, scope)
     stored = new.model_copy(
         update={"version": number, "status": ListingStatus(to), "created_at": None}
@@ -420,6 +422,7 @@ async def save_edit(
         entity_id=listing.id,
         before=json.dumps({"status": from_status}),
         after=json.dumps({"status": to, "status_reason": reason}),
+        reason=reason_text,
     )
     log.info(
         action,

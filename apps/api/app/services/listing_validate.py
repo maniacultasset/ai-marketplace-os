@@ -95,7 +95,7 @@ async def validate_listing(
     check = await rules_check(uow, listing, canonical)
     current = version.id == listing.current_version_id
     # v2-5 W2-A: an adopted listing is judged by what its PATCH would send (`adopted_checks`)
-    scope = await adopted_scope(uow, listing, canonical) if current else None
+    scope = await adopted_scope(uow, listing, canonical, version.changed_paths) if current else None
     # the whole check decides the move (`edit_move` counts what it drops); the view is synced
     checked = await adapter_check(uow, listing.id) if current else None
     adapter = checked if checked is None or scope is None else adopted_view(checked, scope)

@@ -405,6 +405,8 @@ _LIVE_LISTINGS: Final[list[dict[str, Any]]] = [
 ]
 _DIFFERENCE: Final = "5f2c9f0d3b7e4a61b8c4d2e6f7a90132"
 _SENT: Final[dict[str, Any]] = {
+    "listing_version_id": "0b1c2d3e-0000-4000-8000-0000000000c1",
+    "resend": {"state": "none", "listing_version_id": None},
     "state": "compared",
     "sent_at": "2026-12-20T18:40:00Z",
     "read_at": "2026-12-24T04:00:00Z",
@@ -433,6 +435,7 @@ _SENT: Final[dict[str, Any]] = {
                         "read_at": "2026-12-24T04:00:00Z",
                     },
                     "difference_id": None if result == "same" else _DIFFERENCE,
+                    "can_resend": result != "same",
                     "can_keep": result != "same",
                     "kept_at": None,
                 }
@@ -2438,6 +2441,25 @@ SUCCESS_EXAMPLES: Final[Mapping[str, Any]] = MappingProxyType(
         "monitoring_listings_list": {"data": _LIVE_LISTINGS, "page": _PAGE_END},
         "monitoring_listing_timeline": _TIMELINE,
         "monitoring_listing_sent": _SENT,
+        "monitoring_listing_sent_resend": {
+            "listing_id": LISTING,
+            "listing_version_id": "0b1c2d3e-0000-4000-8000-0000000000c4",
+            "status": "needs_review",
+            "fields": [
+                {
+                    "seller_sku": "KURTA-RED-M",
+                    "field": "attributes.fabric_type",
+                    "label": "Fabric",
+                    "difference_id": _DIFFERENCE,
+                }
+            ],
+            "price_sent": False,
+            "note": (
+                "Nothing is sent yet. Once a reviewer or an owner has approved it and it is"
+                " published, only these fields go out, as you last sent them. The price is not"
+                " sent."
+            ),
+        },
         "monitoring_listing_sent_keep": {
             "listing_id": LISTING,
             "difference_ids": [_DIFFERENCE],

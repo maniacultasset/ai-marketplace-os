@@ -86,8 +86,20 @@ error code or migration. Later week 2 work adds its fields under this heading.
   - **Public API.** New `POST /monitoring/listings/{listing_id}/sent/keep` with `difference_ids` and an `Idempotency-Key`,
     for a reviewer or an owner: the marketplace's version of these fields is accepted. The answer has `alerts_closed` and
     `note`, a sentence for the seller on what a later full send does. `409 STALE_VERSION`: a difference is not there any
-    more, read `sent` again. `409 INVALID_STATUS_TRANSITION` says why in its message (`details.loc`: `not_compared` or
-    `price`).
+    more, read `sent` again. `409 INVALID_STATUS_TRANSITION` says why in its message (`details.loc`: `not_compared`,
+    `price` or `resend_waiting`).
+  - **Public API.** `GET /monitoring/listings/{listing_id}/sent` gains `listing_version_id` (the version that was sent),
+    `resend` with `state` (`none`, `waiting_for_approval`, `approved`, `sending`, `rejected`, `not_sent`) and
+    `listing_version_id`, and `can_resend` per field, all optional.
+  - **Public API.** New `POST /monitoring/listings/{listing_id}/sent/resend` with `listing_version_id`, `difference_ids`
+    and an `Idempotency-Key`, for an operator or an owner. It sends nothing: it writes a version with the text that was
+    sent, which goes through `POST /listings/approve` and then `POST /listings/publish`. The answer has that version's id,
+    `fields` (all that goes out), `price_sent` (always `false`) and `note`. The same request again answers with the
+    version that waits. `409 STALE_VERSION`: read `sent` again. `409 INVALID_STATUS_TRANSITION` says why and what to do
+    in its message (`details.loc`: `unsent_change`, `not_published`, `in_review`, `not_compared`, `not_read`, `stopped`,
+    `product_changed`, `not_sendable`, `resend_waiting` or `resend_not_sent`). `422`: today's checks stop this version.
+  - **Behaviour.** `POST /listings/publish` of such a version sends the chosen fields only and asks the same rules again.
+    The alert stays open until a read shows what was sent.
   - **Behaviour.** Keep sends nothing and changes no text of the seller. An alert that tells kept differences only closes
     (`human_answer`). Another value on the marketplace, or a new send of the field, is told as before.
   - **Behaviour.** An alert about changed content that was open when the listing was sent again closes only when a read

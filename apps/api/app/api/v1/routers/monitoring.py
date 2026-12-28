@@ -20,6 +20,9 @@ each switch read through `v2_feature_on`, never the setting itself).
   plus its monitor scans' score drops); 404 for an unknown or foreign listing.
 - `GET /monitoring/listings/{listing_id}/sent`: what was sent beside the newest stored read, field
   by field (`services.sent_check`); 404 for an unknown or foreign listing.
+- `POST /monitoring/listings/{listing_id}/sent/resend`: the seller asks for chosen fields of the
+  last sent version to go out again (`services.sent_resend`). It writes a version that waits for
+  approval; nothing is sent.
 - `POST /monitoring/listings/{listing_id}/sent/keep`: the seller accepts chosen differences
   (`services.sent_keep`). Nothing is sent.
 Alerts never block a publish or move a listing status. Routes import no `sqlalchemy` or `app.db`.
@@ -47,6 +50,8 @@ from app.api.v1.schemas.monitoring import (
     MonitoringSentKeepIn,
     MonitoringSentKeptOut,
     MonitoringSentOut,
+    MonitoringSentResendIn,
+    MonitoringSentResentOut,
     MonitoringTimelinePage,
 )
 from app.api.v1.surface import OPS, route
@@ -54,7 +59,7 @@ from app.core.config import get_settings
 from app.core.errors import ConflictError
 from app.core.rbac import Principal
 from app.services import monitoring_alerts as alerts
-from app.services import monitoring_listings, sent_check, sent_keep
+from app.services import monitoring_listings, sent_check, sent_keep, sent_resend
 from app.services.monitoring.gate import monitoring_on
 from app.services.sent_answer import SentRefusedError
 
@@ -184,6 +189,40 @@ def _refused(exc: ConflictError) -> Exception:
     return exc
 
 
+@route(router, OPS["monitoring_listing_sent_resend"])
+async def monitoring_listing_sent_resend(
+    listing_id: UUID,
+    body: MonitoringSentResendIn,
+    idempotency_key: IdempotencyKey,
+    principal: CurrentPrincipal,
+    request: Request,
+) -> MonitoringSentResentOut:
+    """Ask for the named fields of the last sent version to go out again (operator or owner).
+    **Nothing is sent.** It writes a version with the text that was sent, which a person who may
+    approve approves (`POST /listings/approve`) and then publishes (`POST /listings/publish`). Only
+    the named fields go out, never the price. The same request again answers with the version that
+    waits.
+
+    409 `STALE_VERSION`: another send or read since, read `sent` again. 409
+    `INVALID_STATUS_TRANSITION` says why and what to do in `message`, with `details.loc`:
+    `listing`, then `unsent_change`, `not_published`, `in_review`, `not_compared`, `not_read`,
+    `stopped`, `product_changed`, `not_sendable`, `resend_waiting` or `resend_not_sent`. 422: today's
+    checks stop this version; the listing stays as it is."""
+    _gate(principal, "monitoring_listing_sent_resend")
+    try:
+        out = await sent_resend.accept_resend(
+            principal,
+            idempotency_key,
+            request.url.path,
+            listing_id,
+            body.listing_version_id,
+            body.difference_ids,
+        )
+    except ConflictError as exc:
+        raise _refused(exc) from None
+    return MonitoringSentResentOut.model_validate(out)
+
+
 @route(router, OPS["monitoring_listing_sent_keep"])
 async def monitoring_listing_sent_keep(
     listing_id: UUID,
@@ -198,7 +237,7 @@ async def monitoring_listing_sent_keep(
 
     409 `STALE_VERSION`: a named difference is not there any more, read `sent` again. 409
     `INVALID_STATUS_TRANSITION` says why in `message`, with `details.loc`: `listing`, then
-    `not_compared` or `price`."""
+    `not_compared`, `price` or `resend_waiting`."""
     _gate(principal, "monitoring_listing_sent_keep")
     try:
         out = await sent_keep.accept_keep(

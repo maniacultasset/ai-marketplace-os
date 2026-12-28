@@ -94,7 +94,7 @@ from app.repositories.uow import TenantUnitOfWork
 from app.services.adapter_input import build_adapter_listing
 from app.services.auto_fix.text import marketplace_step, staff_step
 from app.services.issues import adapter_source
-from app.services.publish import Refused, require_keywords
+from app.services.publish import Refused, require_keywords, require_resend
 from app.services.publish_rules import Mode
 from app.services.remote_preview import request_preview
 from app.services.resolution.plan import (
@@ -457,6 +457,7 @@ async def _auto_resubmit(
     mode: Mode = "retry_fields" if await _on_marketplace(uow, listing) else "publish"
     try:
         await require_keywords(uow, listing, mode)
+        await require_resend(uow, listing)  # V2 week 2 T66
     except Refused as refused:
         # as a publish a person asks for: nothing is sent, the listing stays as it is, and its
         # next publish says what to shorten

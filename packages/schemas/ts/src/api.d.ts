@@ -2952,9 +2952,39 @@ export interface paths {
          *
          *     409 `STALE_VERSION`: a named difference is not there any more, read `sent` again. 409
          *     `INVALID_STATUS_TRANSITION` says why in `message`, with `details.loc`: `listing`, then
-         *     `not_compared` or `price`.
+         *     `not_compared`, `price` or `resend_waiting`.
          */
         post: operations["monitoring_listing_sent_keep"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/monitoring/listings/{listing_id}/sent/resend": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Ask to send the last version again for a difference (nothing is sent)
+         * @description Ask for the named fields of the last sent version to go out again (operator or owner).
+         *     **Nothing is sent.** It writes a version with the text that was sent, which a person who may
+         *     approve approves (`POST /listings/approve`) and then publishes (`POST /listings/publish`). Only
+         *     the named fields go out, never the price. The same request again answers with the version that
+         *     waits.
+         *
+         *     409 `STALE_VERSION`: another send or read since, read `sent` again. 409
+         *     `INVALID_STATUS_TRANSITION` says why and what to do in `message`, with `details.loc`:
+         *     `listing`, then `unsent_change`, `not_published`, `in_review`, `not_compared`, `not_read`,
+         *     `stopped`, `product_changed`, `not_sendable`, `resend_waiting` or `resend_not_sent`. 422: today's
+         *     checks stop this version; the listing stays as it is.
+         */
+        post: operations["monitoring_listing_sent_resend"];
         delete?: never;
         options?: never;
         head?: never;
@@ -9187,6 +9217,34 @@ export interface components {
             data: components["schemas"]["MonitoringListingOut"][];
             page: components["schemas"]["PageInfo"];
         };
+        /** MonitoringResendFieldOut */
+        MonitoringResendFieldOut: {
+            /** Difference Id */
+            difference_id: string;
+            /** Field */
+            field: string;
+            /** Label */
+            label: string;
+            /** Seller Sku */
+            seller_sku: string;
+        };
+        /**
+         * MonitoringResendOut
+         * @description V2 week 2 T66: a send again that the seller asked for and that is not done yet.
+         */
+        MonitoringResendOut: {
+            /**
+             * Listing Version Id
+             * @description The version to approve and publish; null for `none`.
+             */
+            listing_version_id?: string | null;
+            /**
+             * State
+             * @description `none`. `waiting_for_approval`, then `approved` until a person publishes it, then `sending`. `rejected`: a person turned it down; it can be asked for again. `not_sent`: it was approved and did not go through. Read an unknown word as `none`.
+             * @default none
+             */
+            state: string;
+        };
         /**
          * MonitoringSentFieldOut
          * @description V2 week 2 T60: one field as it was sent and as the marketplace shows it.
@@ -9199,6 +9257,12 @@ export interface components {
              * @default false
              */
             can_keep: boolean;
+            /**
+             * Can Resend
+             * @description The version that was sent can be sent again for this field alone.
+             * @default false
+             */
+            can_resend: boolean;
             /**
              * Difference Id
              * @description Names this difference in an answer to it; null when the two sides do not differ. Another value on either side, or another send, is another difference.
@@ -9294,10 +9358,16 @@ export interface components {
             /** Items */
             items?: components["schemas"]["MonitoringSentItemOut"][];
             /**
+             * Listing Version Id
+             * @description The version that was sent last: the one a send again repeats.
+             */
+            listing_version_id?: string | null;
+            /**
              * Read At
              * @description The newest read among `items`.
              */
             read_at?: string | null;
+            resend?: components["schemas"]["MonitoringResendOut"];
             /**
              * Sent At
              * @description When the marketplace answered the newest send.
@@ -9314,6 +9384,57 @@ export interface components {
              * @default false
              */
             unsent_edits: boolean;
+        };
+        /**
+         * MonitoringSentResendIn
+         * @description V2 week 2 T66: ask for the last sent version to go out again for the named differences.
+         */
+        MonitoringSentResendIn: {
+            /** Difference Ids */
+            difference_ids: string[];
+            /**
+             * Listing Version Id
+             * Format: uuid
+             * @description `listing_version_id` of `sent`.
+             */
+            listing_version_id: string;
+        };
+        /**
+         * MonitoringSentResentOut
+         * @description V2 week 2 T66: a version that waits for a person's approval. Nothing was sent.
+         */
+        MonitoringSentResentOut: {
+            /**
+             * Fields
+             * @description All that goes out.
+             */
+            fields: components["schemas"]["MonitoringResendFieldOut"][];
+            /**
+             * Listing Id
+             * Format: uuid
+             */
+            listing_id: string;
+            /**
+             * Listing Version Id
+             * Format: uuid
+             * @description The version to approve and publish.
+             */
+            listing_version_id: string;
+            /**
+             * Note
+             * @description What happens next, in the seller's words.
+             */
+            note: string;
+            /**
+             * Price Sent
+             * @description Always false: the price does not go out with it.
+             */
+            price_sent: boolean;
+            /**
+             * Status
+             * @description The listing's status now.
+             */
+            status: string;
         };
         /** MonitoringTimelinePage */
         MonitoringTimelinePage: {
@@ -61630,6 +61751,7 @@ export interface operations {
                      *                 ]
                      *               },
                      *               "can_keep": false,
+                     *               "can_resend": false,
                      *               "field": "content.title",
                      *               "kind": "text",
                      *               "label": "Title",
@@ -61651,6 +61773,7 @@ export interface operations {
                      *                 "texts": []
                      *               },
                      *               "can_keep": true,
+                     *               "can_resend": true,
                      *               "difference_id": "5f2c9f0d3b7e4a61b8c4d2e6f7a90132",
                      *               "field": "attributes.fabric_type",
                      *               "kind": "text",
@@ -61670,7 +61793,11 @@ export interface operations {
                      *           "seller_sku": "KURTA-RED-M"
                      *         }
                      *       ],
+                     *       "listing_version_id": "0b1c2d3e-0000-4000-8000-0000000000c1",
                      *       "read_at": "2026-12-24T04:00:00Z",
+                     *       "resend": {
+                     *         "state": "none"
+                     *       },
                      *       "sent_at": "2026-12-20T18:40:00Z",
                      *       "state": "compared",
                      *       "unsent_edits": false
@@ -62201,6 +62328,456 @@ export interface operations {
                 };
             };
             /** @description The request conflicts with the current state. Codes: `IDEMPOTENCY_KEY_REUSED`, `STALE_VERSION`, `INVALID_STATUS_TRANSITION`, `LISTING_ARCHIVED`. */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    /**
+                     * @example {
+                     *       "error": {
+                     *         "correlation_id": "req-example-0001",
+                     *         "error_report": {
+                     *           "attempts_used": 0,
+                     *           "error_code": "IDEMPOTENCY_KEY_REUSED",
+                     *           "errors": [
+                     *             {
+                     *               "auto_fixable": false,
+                     *               "error_code": "IDEMPOTENCY_KEY_REUSED",
+                     *               "field": "request",
+                     *               "message": "The request conflicts with the current state.",
+                     *               "retryable": false,
+                     *               "severity": "error",
+                     *               "source": "system"
+                     *             }
+                     *           ],
+                     *           "max_attempts": 3,
+                     *           "request_id": "req-example-0001",
+                     *           "retryable": false,
+                     *           "schema_version": "3.1.0",
+                     *           "status": "failed"
+                     *         },
+                     *         "message": "The request conflicts with the current state.",
+                     *         "status": 409,
+                     *         "type": "IDEMPOTENCY_KEY_REUSED"
+                     *       }
+                     *     }
+                     */
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Request body too large. Codes: `PAYLOAD_TOO_LARGE`. */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    /**
+                     * @example {
+                     *       "error": {
+                     *         "correlation_id": "req-example-0001",
+                     *         "error_report": {
+                     *           "attempts_used": 0,
+                     *           "error_code": "PAYLOAD_TOO_LARGE",
+                     *           "errors": [
+                     *             {
+                     *               "auto_fixable": false,
+                     *               "error_code": "PAYLOAD_TOO_LARGE",
+                     *               "field": "request",
+                     *               "message": "Request body too large.",
+                     *               "retryable": false,
+                     *               "severity": "error",
+                     *               "source": "system"
+                     *             }
+                     *           ],
+                     *           "max_attempts": 3,
+                     *           "request_id": "req-example-0001",
+                     *           "retryable": false,
+                     *           "schema_version": "3.1.0",
+                     *           "status": "failed"
+                     *         },
+                     *         "message": "Request body too large.",
+                     *         "status": 413,
+                     *         "type": "PAYLOAD_TOO_LARGE"
+                     *       }
+                     *     }
+                     */
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Request validation failed. Codes: `VALIDATION_FAILED`. */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    /**
+                     * @example {
+                     *       "error": {
+                     *         "correlation_id": "req-example-0001",
+                     *         "details": [
+                     *           {
+                     *             "loc": [
+                     *               "body",
+                     *               "field"
+                     *             ],
+                     *             "msg": "Field required"
+                     *           }
+                     *         ],
+                     *         "error_report": {
+                     *           "attempts_used": 0,
+                     *           "error_code": "VALIDATION_FAILED",
+                     *           "errors": [
+                     *             {
+                     *               "auto_fixable": false,
+                     *               "error_code": "VALIDATION_FAILED",
+                     *               "field": "request",
+                     *               "message": "Request validation failed.",
+                     *               "retryable": false,
+                     *               "severity": "error",
+                     *               "source": "system"
+                     *             }
+                     *           ],
+                     *           "max_attempts": 3,
+                     *           "request_id": "req-example-0001",
+                     *           "retryable": false,
+                     *           "schema_version": "3.1.0",
+                     *           "status": "failed"
+                     *         },
+                     *         "message": "Request validation failed.",
+                     *         "status": 422,
+                     *         "type": "VALIDATION_FAILED"
+                     *       }
+                     *     }
+                     */
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Too many requests. Codes: `RATE_LIMITED`. */
+            429: {
+                headers: {
+                    /**
+                     * @description Whole seconds to wait before retrying. Every 429 carries it: the limiter's window, the rest of a per-listing window, or a fixed hint for a per-tenant cap.
+                     * @example 30
+                     */
+                    "Retry-After"?: number;
+                    [name: string]: unknown;
+                };
+                content: {
+                    /**
+                     * @example {
+                     *       "error": {
+                     *         "correlation_id": "req-example-0001",
+                     *         "error_report": {
+                     *           "attempts_used": 0,
+                     *           "error_code": "RATE_LIMITED",
+                     *           "errors": [
+                     *             {
+                     *               "auto_fixable": false,
+                     *               "error_code": "RATE_LIMITED",
+                     *               "field": "request",
+                     *               "message": "Too many requests.",
+                     *               "retryable": true,
+                     *               "severity": "error",
+                     *               "source": "system"
+                     *             }
+                     *           ],
+                     *           "max_attempts": 3,
+                     *           "request_id": "req-example-0001",
+                     *           "retryable": true,
+                     *           "schema_version": "3.1.0",
+                     *           "status": "failed"
+                     *         },
+                     *         "message": "Too many requests.",
+                     *         "status": 429,
+                     *         "type": "RATE_LIMITED"
+                     *       }
+                     *     }
+                     */
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Not implemented yet. Codes: `NOT_IMPLEMENTED`. */
+            501: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    /**
+                     * @example {
+                     *       "error": {
+                     *         "correlation_id": "req-example-0001",
+                     *         "error_report": {
+                     *           "attempts_used": 0,
+                     *           "error_code": "NOT_IMPLEMENTED",
+                     *           "errors": [
+                     *             {
+                     *               "auto_fixable": false,
+                     *               "error_code": "NOT_IMPLEMENTED",
+                     *               "field": "request",
+                     *               "message": "Not implemented yet.",
+                     *               "retryable": false,
+                     *               "severity": "error",
+                     *               "source": "system"
+                     *             }
+                     *           ],
+                     *           "max_attempts": 3,
+                     *           "request_id": "req-example-0001",
+                     *           "retryable": false,
+                     *           "schema_version": "3.1.0",
+                     *           "status": "failed"
+                     *         },
+                     *         "message": "Not implemented yet.",
+                     *         "status": 501,
+                     *         "type": "NOT_IMPLEMENTED"
+                     *       }
+                     *     }
+                     */
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Any other failure, in the same envelope: 405 `METHOD_NOT_ALLOWED`, 500 `INTERNAL_ERROR`. */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    /**
+                     * @example {
+                     *       "error": {
+                     *         "correlation_id": "req-example-0001",
+                     *         "error_report": {
+                     *           "attempts_used": 0,
+                     *           "error_code": "INTERNAL_ERROR",
+                     *           "errors": [
+                     *             {
+                     *               "auto_fixable": false,
+                     *               "error_code": "INTERNAL_ERROR",
+                     *               "field": "request",
+                     *               "message": "Internal server error.",
+                     *               "retryable": false,
+                     *               "severity": "error",
+                     *               "source": "system"
+                     *             }
+                     *           ],
+                     *           "max_attempts": 3,
+                     *           "request_id": "req-example-0001",
+                     *           "retryable": false,
+                     *           "schema_version": "3.1.0",
+                     *           "status": "failed"
+                     *         },
+                     *         "message": "Internal server error.",
+                     *         "status": 500,
+                     *         "type": "INTERNAL_ERROR"
+                     *       }
+                     *     }
+                     */
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    monitoring_listing_sent_resend: {
+        parameters: {
+            query?: never;
+            header: {
+                /** @description 1-255 visible ASCII characters. The same key with the same body replays the stored response; with a different body it is 409 IDEMPOTENCY_KEY_REUSED (24 h). */
+                "Idempotency-Key": string;
+            };
+            path: {
+                listing_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["MonitoringSentResendIn"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    /**
+                     * @example {
+                     *       "fields": [
+                     *         {
+                     *           "difference_id": "5f2c9f0d3b7e4a61b8c4d2e6f7a90132",
+                     *           "field": "attributes.fabric_type",
+                     *           "label": "Fabric",
+                     *           "seller_sku": "KURTA-RED-M"
+                     *         }
+                     *       ],
+                     *       "listing_id": "0b1c2d3e-0000-4000-8000-000000000201",
+                     *       "listing_version_id": "0b1c2d3e-0000-4000-8000-0000000000c4",
+                     *       "note": "Nothing is sent yet. Once a reviewer or an owner has approved it and it is published, only these fields go out, as you last sent them. The price is not sent.",
+                     *       "price_sent": false,
+                     *       "status": "needs_review"
+                     *     }
+                     */
+                    "application/json": components["schemas"]["MonitoringSentResentOut"];
+                };
+            };
+            /** @description The request could not be parsed. Codes: `VALIDATION_FAILED`. */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    /**
+                     * @example {
+                     *       "error": {
+                     *         "correlation_id": "req-example-0001",
+                     *         "error_report": {
+                     *           "attempts_used": 0,
+                     *           "error_code": "VALIDATION_FAILED",
+                     *           "errors": [
+                     *             {
+                     *               "auto_fixable": false,
+                     *               "error_code": "VALIDATION_FAILED",
+                     *               "field": "request",
+                     *               "message": "The request could not be parsed.",
+                     *               "retryable": false,
+                     *               "severity": "error",
+                     *               "source": "system"
+                     *             }
+                     *           ],
+                     *           "max_attempts": 3,
+                     *           "request_id": "req-example-0001",
+                     *           "retryable": false,
+                     *           "schema_version": "3.1.0",
+                     *           "status": "failed"
+                     *         },
+                     *         "message": "The request could not be parsed.",
+                     *         "status": 400,
+                     *         "type": "VALIDATION_FAILED"
+                     *       }
+                     *     }
+                     */
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Authentication required. Codes: `UNAUTHENTICATED`. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    /**
+                     * @example {
+                     *       "error": {
+                     *         "correlation_id": "req-example-0001",
+                     *         "error_report": {
+                     *           "attempts_used": 0,
+                     *           "error_code": "UNAUTHENTICATED",
+                     *           "errors": [
+                     *             {
+                     *               "auto_fixable": false,
+                     *               "error_code": "UNAUTHENTICATED",
+                     *               "field": "request",
+                     *               "message": "Authentication required.",
+                     *               "retryable": false,
+                     *               "severity": "error",
+                     *               "source": "system"
+                     *             }
+                     *           ],
+                     *           "max_attempts": 3,
+                     *           "request_id": "req-example-0001",
+                     *           "retryable": false,
+                     *           "schema_version": "3.1.0",
+                     *           "status": "failed"
+                     *         },
+                     *         "message": "Authentication required.",
+                     *         "status": 401,
+                     *         "type": "UNAUTHENTICATED"
+                     *       }
+                     *     }
+                     */
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Permission denied. Codes: `PERMISSION_DENIED`. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    /**
+                     * @example {
+                     *       "error": {
+                     *         "correlation_id": "req-example-0001",
+                     *         "error_report": {
+                     *           "attempts_used": 0,
+                     *           "error_code": "PERMISSION_DENIED",
+                     *           "errors": [
+                     *             {
+                     *               "auto_fixable": false,
+                     *               "error_code": "PERMISSION_DENIED",
+                     *               "field": "request",
+                     *               "message": "Permission denied.",
+                     *               "retryable": false,
+                     *               "severity": "error",
+                     *               "source": "system"
+                     *             }
+                     *           ],
+                     *           "max_attempts": 3,
+                     *           "request_id": "req-example-0001",
+                     *           "retryable": false,
+                     *           "schema_version": "3.1.0",
+                     *           "status": "failed"
+                     *         },
+                     *         "message": "Permission denied.",
+                     *         "status": 403,
+                     *         "type": "PERMISSION_DENIED"
+                     *       }
+                     *     }
+                     */
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Not found. Codes: `NOT_FOUND`. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    /**
+                     * @example {
+                     *       "error": {
+                     *         "correlation_id": "req-example-0001",
+                     *         "error_report": {
+                     *           "attempts_used": 0,
+                     *           "error_code": "NOT_FOUND",
+                     *           "errors": [
+                     *             {
+                     *               "auto_fixable": false,
+                     *               "error_code": "NOT_FOUND",
+                     *               "field": "request",
+                     *               "message": "Not found.",
+                     *               "retryable": false,
+                     *               "severity": "error",
+                     *               "source": "system"
+                     *             }
+                     *           ],
+                     *           "max_attempts": 3,
+                     *           "request_id": "req-example-0001",
+                     *           "retryable": false,
+                     *           "schema_version": "3.1.0",
+                     *           "status": "failed"
+                     *         },
+                     *         "message": "Not found.",
+                     *         "status": 404,
+                     *         "type": "NOT_FOUND"
+                     *       }
+                     *     }
+                     */
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description The request conflicts with the current state. Codes: `IDEMPOTENCY_KEY_REUSED`, `STALE_VERSION`, `LISTING_BUSY`, `LISTING_PAUSED`, `LISTING_ARCHIVED`, `INVALID_STATUS_TRANSITION`. */
             409: {
                 headers: {
                     [name: string]: unknown;

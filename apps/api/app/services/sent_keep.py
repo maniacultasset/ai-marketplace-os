@@ -10,7 +10,9 @@ the listing's lock (`services.sent_answer`):
 
 The answer is about this value: another value on the marketplace is told again, and so is this one
 once the field was sent again. A reviewer or an owner decides it, as for a dismissed warning
-(`listing_issues_guard`). The price is not kept here: no alert of this kind tells it.
+(`listing_issues_guard`). A field that waits to be sent again (`sent_resend`) is refused: the two
+answers say the opposite, and that one was asked for first. The price is not kept here: no alert of
+this kind tells it.
 """
 
 from __future__ import annotations
@@ -36,6 +38,7 @@ from app.services.sent_answer import (
     lock,
     pick,
 )
+from app.services.sent_check import sendable_paths
 from app.services.sent_kept import can_keep, kept_at, kept_issue, with_kept
 
 if TYPE_CHECKING:
@@ -51,6 +54,13 @@ NOTE: Final = (
     " goes out and replaces what the marketplace shows."
 )
 NO_KEEP: Final = "The price is not kept here. Change it on the product, then publish the listing."
+
+
+GOING: Final = (
+    "Your own version of this field waits to be sent again. Reject that or edit the listing first,"
+    " then keep the marketplace's version."
+)
+ON_ITS_WAY: Final = frozenset({"waiting_for_approval", "approved", "sending", "not_sent"})
 
 
 async def _record(
@@ -85,6 +95,11 @@ async def keep(
     chosen = pick(seen, ids)
     if not all(can_keep(one.field) for one in chosen.values()):
         raise SentRefusedError("price", NO_KEEP)
+    if now.resend is not None and now.resend.state in ON_ITS_WAY:
+        for one in chosen.values():
+            going = now.resend.only.get(one.sku, ())
+            if set(sendable_paths(one.field, seen.items[one.sku])).intersection(going):
+                raise SentRefusedError("resend_waiting", GOING)
     new = [
         one
         for one in chosen.values()

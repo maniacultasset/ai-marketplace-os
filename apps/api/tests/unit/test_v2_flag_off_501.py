@@ -93,7 +93,8 @@ GATED: frozenset[str] = frozenset(
         "monitoring_alerts_acknowledge",
         "monitoring_listing_timeline",
         "monitoring_listing_sent",
-        "monitoring_listing_sent_keep",  # V2 week 2 T66
+        "monitoring_listing_sent_resend",  # V2 week 2 T66
+        "monitoring_listing_sent_keep",
         "monitoring_listings_list",  # V2 week 2 T48
         # Week 2 keywords (v2-6): KEYWORDS_ENABLED and the health switch
         "keywords_listing_get",

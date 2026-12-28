@@ -39,7 +39,9 @@ class Shown:
         held = {k: v for k, v in {**self.sent, **changed}.items() if v is not None}
         at = self.now - timedelta(hours=hours)
         content = {"title": held["item_name"][0]["value"]}
-        _read(self.pub, self.listing, held, content=content, created_at=at, fetched_at=at)
+        buyable = ["BUYABLE", "DISCOVERABLE"]
+        times = {"created_at": at, "fetched_at": at}
+        _read(self.pub, self.listing, held, content=content, statuses=buyable, **times)
 
     async def check(self) -> tuple[int, int]:
         from app.repositories.uow import tenant_uow

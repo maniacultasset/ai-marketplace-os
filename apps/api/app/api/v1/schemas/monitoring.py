@@ -31,11 +31,15 @@ __all__ = [
     "MonitoringEventOut",
     "MonitoringListingOut",
     "MonitoringListingPage",
+    "MonitoringResendFieldOut",
+    "MonitoringResendOut",
     "MonitoringSentFieldOut",
     "MonitoringSentItemOut",
     "MonitoringSentKeepIn",
     "MonitoringSentKeptOut",
     "MonitoringSentOut",
+    "MonitoringSentResendIn",
+    "MonitoringSentResentOut",
     "MonitoringTimelinePage",
     "MonitoringValueOut",
 ]
@@ -205,6 +209,10 @@ class MonitoringSentFieldOut(WireModel):
             "Another value on either side, or another send, is another difference."
         ),
     )
+    can_resend: bool = Field(
+        default=False,
+        description="The version that was sent can be sent again for this field alone.",
+    )
     can_keep: bool = Field(
         default=False, description="The seller may keep the marketplace's version of this field."
     )
@@ -224,6 +232,22 @@ class MonitoringSentItemOut(WireModel):
     cut: bool = Field(
         default=False,
         description="It has more fields than `fields` holds. Fields with a difference are kept first.",
+    )
+
+
+class MonitoringResendOut(WireModel):
+    """V2 week 2 T66: a send again that the seller asked for and that is not done yet."""
+
+    state: str = Field(
+        default="none",
+        description=(
+            "`none`. `waiting_for_approval`, then `approved` until a person publishes it, then "
+            "`sending`. `rejected`: a person turned it down; it can be asked for again. "
+            "`not_sent`: it was approved and did not go through. Read an unknown word as `none`."
+        ),
+    )
+    listing_version_id: UUID | None = Field(
+        default=None, description="The version to approve and publish; null for `none`."
     )
 
 
@@ -254,6 +278,10 @@ class MonitoringSentOut(WireModel):
         default=False,
         description="The listing has a newer version that was not sent; it is not compared.",
     )
+    listing_version_id: UUID | None = Field(
+        default=None, description="The version that was sent last: the one a send again repeats."
+    )
+    resend: MonitoringResendOut = Field(default_factory=MonitoringResendOut)
     items: list[MonitoringSentItemOut] = Field(default_factory=list)
 
 
@@ -265,6 +293,31 @@ class MonitoringSentKeepIn(StrictModel):
     """V2 week 2 T66: keep the marketplace's version of the named differences."""
 
     difference_ids: list[DifferenceId] = Field(min_length=1, max_length=DIFFERENCES_MAX)
+
+
+class MonitoringSentResendIn(StrictModel):
+    """V2 week 2 T66: ask for the last sent version to go out again for the named differences."""
+
+    listing_version_id: UUID = Field(description="`listing_version_id` of `sent`.")
+    difference_ids: list[DifferenceId] = Field(min_length=1, max_length=DIFFERENCES_MAX)
+
+
+class MonitoringResendFieldOut(WireModel):
+    seller_sku: str
+    field: str
+    label: str
+    difference_id: str
+
+
+class MonitoringSentResentOut(WireModel):
+    """V2 week 2 T66: a version that waits for a person's approval. Nothing was sent."""
+
+    listing_id: UUID
+    listing_version_id: UUID = Field(description="The version to approve and publish.")
+    status: str = Field(description="The listing's status now.")
+    fields: list[MonitoringResendFieldOut] = Field(description="All that goes out.")
+    price_sent: bool = Field(description="Always false: the price does not go out with it.")
+    note: str = Field(description="What happens next, in the seller's words.")
 
 
 class MonitoringSentKeptOut(WireModel):

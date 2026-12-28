@@ -201,6 +201,15 @@ class ListingSubmissionRepository(TenantScopedRepository[ListingSubmission]):
             out.setdefault(row[1], []).append(SendRow(*row))
         return out
 
+    async def facts_digests(self, ids: Sequence[uuid.UUID]) -> dict[uuid.UUID, bytes]:
+        """V2 week 2 T66: the facts digest each send was approved with, in one query."""
+        wanted = sorted(set(ids))
+        if not wanted:
+            return {}
+        t = ListingSubmission
+        stmt = self._select().where(t.id.in_(wanted)).with_only_columns(t.id, t.facts_digest)
+        return {row[0]: row[1] for row in (await self.db.execute(stmt)).all()}
+
     async def open_for_listing(self, listing_id: uuid.UUID) -> ListingSubmission | None:
         stmt = self._select().where(
             ListingSubmission.listing_id == listing_id,

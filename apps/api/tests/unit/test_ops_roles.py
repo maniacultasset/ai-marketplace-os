@@ -150,6 +150,7 @@ Q7: dict[str, str] = {
     "monitoring_alerts_acknowledge": "tenant:read",
     "monitoring_listing_timeline": "tenant:read",
     "monitoring_listing_sent": "tenant:read",
+    "monitoring_listing_sent_resend": "listing:edit",  # V2 week 2 T66: it writes a version, as an edit
     # V2 week 2 T66: as the dismissal of a warning
     "monitoring_listing_sent_keep": "listing:approve",
     "monitoring_listings_list": "tenant:read",  # V2 week 2 T48
