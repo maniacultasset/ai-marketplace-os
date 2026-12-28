@@ -19,6 +19,24 @@
       "source": "rules_engine",
       "suggestion": null,
       "value_submitted": "Cotton Kurta Set for Women with Straight Fit and Round Neck Cotton Kurta Set for Women with Straight Fit and Round Neck Cotton Kurta Set for Women with Straight Fit and Round Neck Cotton Kurta Set for Women with Straight."
+    },
+    {
+      "auto_fixable": false,
+      "error_class": "content_error",
+      "error_code": "FIELD_TOO_LONG",
+      "field": "content.title",
+      "fix_action": null,
+      "gate": null,
+      "marketplace": "amazon",
+      "message": "title longer than the 75 characters Amazon asks for",
+      "raw_code": null,
+      "retry_class": "ai_correct",
+      "retryable": true,
+      "rule_id": "5eed0000-0000-4000-8000-000100010015",
+      "severity": "warning",
+      "source": "rules_engine",
+      "suggestion": "Shorten the title to 75 characters or fewer, or Amazon may split or replace it. Keep the brand, the product and what sets it apart.",
+      "value_submitted": "Cotton Kurta Set for Women with Straight Fit and Round Neck Cotton Kurta Set for Women with Straight Fit and Round Neck Cotton Kurta Set for Women with Straight Fit and Round Neck Cotton Kurta Set for Women with Straight."
     }
   ],
   "listing_id": "8d0f6f4e-14b2-4f8e-9d1a-221221221221",
