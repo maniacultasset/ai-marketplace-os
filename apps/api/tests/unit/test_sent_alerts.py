@@ -1,0 +1,448 @@
+"""V2 week 2 T61: one alert when Amazon does not show what was sent, and when it ends."""
+
+from __future__ import annotations
+
+import uuid
+from contextlib import asynccontextmanager
+from datetime import UTC, datetime, timedelta
+from types import SimpleNamespace
+from typing import Any
+
+import pytest
+from app.repositories.submissions import SendRow
+from app.services import sent_alerts, sent_check
+from app.services.monitoring.inbox import SENT_TEXT, monitor_key
+from mkos_schemas.codes import ErrorCode
+
+SENT_AT = datetime(2026, 12, 20, 10, tzinfo=UTC)
+ACCOUNT, LISTING, JOB, V1, V2 = (uuid.UUID(int=n) for n in (1, 2, 3, 11, 12))
+HERE = "A21TJRUUN4KGV"
+SKU = "ALR-1"
+KEY = f"monitor|sent_version|CONTENT_DRIFT|sku:{SKU}"
+RIGHT = {"item_name": "Cotton kurta", "material": "Cotton", "color": "Navy"}
+
+
+def _attributes(values: dict[str, str]) -> dict[str, Any]:
+    return {k: [{"value": v, "marketplace_id": HERE}] for k, v in values.items()}
+
+
+def _hours(n: float) -> datetime:
+    return SENT_AT + timedelta(hours=n)
+
+
+class _World:
+    """The rows one account has, in memory, and a clock the test moves."""
+
+    def __init__(self, skus: tuple[str, ...] = (SKU,)) -> None:
+        self.now = SENT_AT
+        self.skus = skus
+        self.listing = SimpleNamespace(
+            id=LISTING,
+            status="published",
+            marketplace_state="live",
+            archived_at=None,
+            paused_at=None,
+        )
+        self.sends = [SendRow(uuid.uuid4(), LISTING, V1, "create", "live", "key-1", SENT_AT)]
+        self.records: dict[str, Any] = {
+            "key-1": {
+                sku: {
+                    "product_type": "KURTA",
+                    "attributes": _attributes(RIGHT),
+                    "images": [],
+                    "paths": {
+                        "item_name": ["content.title"],
+                        "material": ["attributes.fabric_type"],
+                    },
+                }
+                for sku in skus
+            }
+        }
+        self.reads: list[Any] = []
+        self.issues: list[Any] = []
+        self.fix: Any = None
+        self.asked: list[str] = []
+
+    # what the tests do
+
+    def read(self, at: datetime, *, sku: str | None = None, **changed: str | None) -> None:
+        values = {k: v for k, v in {**RIGHT, **changed}.items() if v is not None}
+        for one in [sku] if sku else self.skus:
+            self.reads.append(
+                SimpleNamespace(
+                    seller_sku=one,
+                    created_at=at,
+                    fetched_at=at,
+                    content={},
+                    product_type="KURTA",
+                    attributes=_attributes(values),
+                    offers=[],
+                )
+            )
+
+    def daily(self, first: int, last: int, **changed: str | None) -> None:
+        for day in range(first, last + 1):
+            self.read(_hours(24 * day), **changed)
+
+    def issue(self, key: str, at: datetime, status: str = "open", **kw: Any) -> Any:
+        source, field, code, _rest = key.split("|", 3)
+        row = SimpleNamespace(
+            id=uuid.uuid4(),
+            listing_id=LISTING,
+            source=source,
+            field_path=field,
+            error_code=code,
+            dedupe_key=key,
+            status=status,
+            first_seen_at=at,
+            last_seen_at=at,
+            occurrences=1,
+            listing_version_id=None,
+            message="",
+        )
+        vars(row).update(kw)
+        self.issues.append(row)
+        return row
+
+    @property
+    def mine(self) -> list[Any]:
+        return [i for i in self.issues if i.field_path == "sent_version"]
+
+    async def run(self, hours: float) -> dict[str, Any]:
+        self.now = _hours(hours)
+
+        @asynccontextmanager
+        async def scope() -> Any:
+            yield _Uow(self)
+
+        return await sent_alerts.check_account(
+            scope, account_id=ACCOUNT, marketplace="amazon", job_id=JOB
+        )
+
+
+class _Uow:
+    """Every repository of the unit of work in one."""
+
+    def __init__(self, world: _World) -> None:
+        self.w = world
+        for name in (
+            "job_runs",
+            "listing_items",
+            "submissions",
+            "listing_issues",
+            "listings",
+            "listing_snapshots",
+            "field_results",
+            "optimization_versions",
+        ):
+            setattr(self, name, self)
+
+    async def db_now(self) -> datetime:
+        return self.w.now
+
+    async def published_skus(self, account_id: uuid.UUID) -> dict[str, uuid.UUID]:
+        assert account_id == ACCOUNT
+        return dict.fromkeys(self.w.skus, LISTING)
+
+    async def sends_of(self, ids: Any) -> dict[uuid.UUID, list[SendRow]]:
+        return {LISTING: self.w.sends} if self.w.sends else {}
+
+    async def get_many(self, ids: Any) -> dict[uuid.UUID, Any]:
+        return dict.fromkeys(ids, self.w.listing)
+
+    async def for_listings(self, ids: Any) -> list[Any]:
+        return [
+            SimpleNamespace(id=n, listing_id=LISTING, seller_sku=sku, item_role="child")
+            for n, sku in enumerate(self.w.skus)
+        ]
+
+    async def newest_of_codes(self, ids: Any, source: str, codes: Any) -> list[Any]:
+        newest: dict[str, Any] = {}
+        for row in self.w.issues:
+            if row.source == source and row.error_code in codes:
+                newest[row.dedupe_key] = row
+        return list(newest.values())
+
+    async def open_for_source(self, ids: Any, source: str) -> list[Any]:
+        return [i for i in self.w.issues if i.source == source and i.status == "open"]
+
+    async def reads_after(
+        self, account_id: uuid.UUID, skus: Any, *, after: datetime, fetched_before: Any = None
+    ) -> dict[str, Any]:
+        found: dict[str, Any] = {}
+        for read in sorted(self.w.reads, key=lambda r: r.fetched_at):
+            if (
+                read.seller_sku in skus
+                and after < read.created_at <= self.w.now
+                and (fetched_before is None or read.fetched_at <= fetched_before)
+            ):
+                found[read.seller_sku] = read
+        return found
+
+    async def open_for_listing(self, listing_id: uuid.UUID) -> Any:
+        return self.w.fix
+
+    async def for_submissions(self, ids: Any) -> list[Any]:
+        return []
+
+    async def upsert_open(self, new: Any) -> None:
+        assert not [
+            i for i in self.w.issues if i.dedupe_key == new.dedupe_key and i.status == "open"
+        ]
+        row = self.w.issue(new.dedupe_key, self.w.now)
+        row.message, row.new = new.message, new
+
+    async def close_open(self, issue_id: uuid.UUID, resolution: str) -> bool:
+        (row,) = [i for i in self.w.issues if i.id == issue_id and i.status == "open"]
+        row.status, row.resolution = "resolved", resolution
+        return True
+
+
+@pytest.fixture(autouse=True)
+def _records(monkeypatch: pytest.MonkeyPatch) -> None:
+    async def load(keys: Any) -> dict[str, Any]:
+        return {k: _CURRENT[0].records[k] for k in keys if k in _CURRENT[0].records}
+
+    monkeypatch.setattr(sent_alerts, "load_sent", load)
+
+
+_CURRENT: list[Any] = []
+
+
+def _world(*skus: str) -> _World:
+    world = _World(skus or (SKU,))
+    _CURRENT[:] = [world]
+    return world
+
+
+def _hidden_fabric(world: _World, days: int = 3) -> None:
+    world.read(_hours(1), material=None)
+    world.daily(1, days, material=None)
+
+
+# ---- the acceptance ----
+
+
+async def test_no_alert_in_hour_one_one_after_72_hours_closed_when_equal() -> None:
+    world = _world()
+    _hidden_fabric(world)
+    assert (await world.run(1))["sent_opened"] == 0
+    for hours in (25, 49, 71.9):
+        assert (await world.run(hours))["sent_opened"] == 0
+    assert world.issues == []
+    assert await world.run(72) == {"sent_compared": 1, "sent_opened": 1, "sent_closed": 0}
+    (alert,) = world.mine
+    assert (alert.dedupe_key, alert.message) == (KEY, SENT_TEXT)
+    assert (alert.new.severity, alert.new.auto_fixable, alert.new.value_submitted) == (
+        "warning",
+        False,
+        None,
+    )
+
+    world.read(_hours(96), material=None)
+    assert (await world.run(97))["sent_opened"] == 0  # still the one, and not raised again
+    assert (len(world.mine), alert.last_seen_at) == (1, _hours(72))
+
+    world.read(_hours(120))
+    assert (await world.run(121))["sent_closed"] == 1
+    assert (alert.status, alert.resolution) == ("resolved", "revalidated_clean")
+    assert (await world.run(145))["sent_opened"] == 0
+
+
+async def test_everything_as_sent_is_no_alert() -> None:
+    world = _world()
+    world.daily(0, 4)
+    assert await world.run(97) == {"sent_compared": 1, "sent_opened": 0, "sent_closed": 0}
+
+
+# ---- the fewest false alerts ----
+
+
+async def test_one_odd_read_is_no_alert() -> None:
+    world = _world()
+    world.daily(0, 3)
+    world.read(_hours(95), material=None)
+    assert (await world.run(96))["sent_opened"] == 0
+    world.read(_hours(110), material=None)  # only 15 hours after
+    assert (await world.run(111))["sent_opened"] == 0
+    world.read(_hours(116), material=None)
+    assert (await world.run(117))["sent_opened"] == 1
+
+
+async def test_another_field_on_each_read_is_no_alert() -> None:
+    world = _world()
+    world.read(_hours(48), material=None)
+    world.read(_hours(72), color="Red")
+    assert (await world.run(73))["sent_opened"] == 0
+
+
+async def test_a_read_from_before_the_send_says_nothing() -> None:
+    world = _world()
+    world.read(_hours(-24), material=None)
+    world.read(_hours(72), material=None)
+    assert (await world.run(73))["sent_opened"] == 0
+
+
+async def test_an_old_read_says_nothing_of_today() -> None:
+    world = _world()
+    _hidden_fabric(world)
+    assert (await world.run(24 * 3 + 27))["sent_opened"] == 0
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        {"paused_at": SENT_AT},
+        {"archived_at": SENT_AT},
+        {"status": "publishing"},
+        {"marketplace_state": "processing"},
+    ],
+)
+async def test_a_listing_that_rests_or_moves_has_no_new_alert(change: dict[str, Any]) -> None:
+    world = _world()
+    _hidden_fabric(world)
+    vars(world.listing).update(change)
+    assert (await world.run(73))["sent_opened"] == 0
+
+
+@pytest.mark.parametrize("outcome", ["pending", "rejected", "error", "partially_accepted"])
+async def test_an_unfinished_send_has_no_new_alert(outcome: str) -> None:
+    world = _world()
+    _hidden_fabric(world)
+    world.sends.append(SendRow(uuid.uuid4(), LISTING, V2, "update", outcome, "key-2", _hours(2)))
+    assert (await world.run(73))["sent_opened"] == 0
+
+
+async def test_a_send_without_a_record_has_no_alert() -> None:
+    world = _world()
+    _hidden_fabric(world)
+    world.records = {"key-1": None}
+    assert await world.run(73) == {"sent_compared": 0, "sent_opened": 0, "sent_closed": 0}
+
+
+async def test_a_fix_still_being_checked_tells_first() -> None:
+    world = _world()
+    _hidden_fabric(world)
+    world.fix = SimpleNamespace(state="published")
+    assert (await world.run(73))["sent_opened"] == 0
+    world.fix = SimpleNamespace(state="proposed")
+    assert (await world.run(73))["sent_opened"] == 1
+
+
+# ---- one problem, one alert ----
+
+
+async def test_twelve_sizes_give_one_alert_on_the_first_one() -> None:
+    world = _world(*(f"ALR-{n:02}" for n in range(12)))
+    _hidden_fabric(world)
+    assert (await world.run(73))["sent_opened"] == 1
+    assert [a.new.dedupe_key for a in world.mine] == [
+        monitor_key("sent_version", ErrorCode.CONTENT_DRIFT, "ALR-00")
+    ]
+    world.read(_hours(96))
+    world.read(_hours(96.5), sku="ALR-07", material=None)
+    assert (await world.run(97))["sent_closed"] == 0  # one size is still wrong
+    world.read(_hours(120))
+    assert (await world.run(121))["sent_closed"] == 1
+
+
+@pytest.mark.parametrize(
+    ("key", "status", "extra", "opened"),
+    [
+        (f"monitor|attributes.fabric_type|CONTENT_DRIFT|sku:{SKU}", "open", {}, 0),
+        (f"monitor|attributes.fabric_type|CONTENT_DRIFT|sku:{SKU}", "dismissed", {}, 0),
+        (f"monitor|attributes.fabric_type|CONTENT_DRIFT|sku:{SKU}", "resolved", {}, 1),
+        ("monitor|attributes.fabric_type|CONTENT_DRIFT|sku:OTHER", "open", {}, 1),
+        (f"monitor|content.title|CONTENT_DRIFT|sku:{SKU}", "open", {}, 1),
+        (f"monitor|attributes|CONTENT_DRIFT|sku:{SKU}", "open", {}, 1),
+        ("amazon_adapter|attributes.fabric_type|MISSING_ATTRIBUTE|1", "open", {}, 0),
+        ("amazon_adapter|attributes.fabric_type|MISSING_ATTRIBUTE|1", "resolved", {}, 1),
+        (
+            "health|attributes.fabric_type|FIX_VERIFY_FAILED|fix:1",
+            "open",
+            {"listing_version_id": V1},
+            0,
+        ),
+        (
+            "health|attributes.fabric_type|FIX_VERIFY_FAILED|fix:1",
+            "open",
+            {"listing_version_id": V2},
+            1,
+        ),
+    ],
+)
+async def test_what_another_alert_tells_is_not_told_twice(
+    key: str, status: str, extra: dict[str, Any], opened: int
+) -> None:
+    world = _world()
+    _hidden_fabric(world)
+    world.issue(key, _hours(30), status, **extra)
+    assert (await world.run(73))["sent_opened"] == opened
+
+
+async def test_a_changed_title_told_by_the_title_alert() -> None:
+    world = _world()
+    world.daily(0, 3, item_name="Another title")
+    row = world.issue(f"monitor|content.title|CONTENT_DRIFT|sku:{SKU}", _hours(30))
+    assert (await world.run(73))["sent_opened"] == 0
+    row.first_seen_at = _hours(-5)  # it speaks of the listing before this send
+    assert (await world.run(73))["sent_opened"] == 1
+
+
+async def test_a_later_alert_that_tells_it_leaves_one() -> None:
+    world = _world()
+    world.daily(0, 3, color="Red")
+    assert (await world.run(73))["sent_opened"] == 1
+    world.read(_hours(96), color="Green")
+    world.issue(f"monitor|attributes|CONTENT_DRIFT|sku:{SKU}", _hours(97))
+    assert (await world.run(97.5))["sent_closed"] == 1
+    assert [i.field_path for i in world.issues if i.status == "open"] == ["attributes"]
+
+
+# ---- what the seller did ----
+
+
+async def test_a_new_send_keeps_it_open_until_amazon_shows_it() -> None:
+    world = _world()
+    _hidden_fabric(world)
+    await world.run(73)
+    world.sends = [
+        world.sends[0],
+        SendRow(uuid.uuid4(), LISTING, V2, "update", "accepted", "key-2", _hours(80)),
+    ]
+    world.records["key-2"] = world.records["key-1"]
+    assert (await world.run(81))["sent_closed"] == 0
+    world.read(_hours(82), material=None)
+    assert (await world.run(97))["sent_closed"] == 0
+    assert len(world.mine) == 1
+    world.read(_hours(106))
+    assert (await world.run(121))["sent_closed"] == 1
+
+
+async def test_put_away_by_the_seller_it_stays_away_until_the_next_send() -> None:
+    world = _world()
+    _hidden_fabric(world)
+    await world.run(73)
+    world.mine[0].status = "dismissed"
+    world.daily(4, 6, material=None)
+    assert (await world.run(145))["sent_opened"] == 0
+    world.sends.append(SendRow(uuid.uuid4(), LISTING, V2, "update", "live", "key-2", _hours(150)))
+    world.records["key-2"] = world.records["key-1"]
+    world.daily(7, 10, material=None)
+    assert (await world.run(221))["sent_opened"] == 0  # 71 hours after that send
+    assert (await world.run(241))["sent_opened"] == 1
+
+
+async def test_a_partly_read_family_does_not_close_it() -> None:
+    world = _world("ALR-1", "ALR-2")
+    _hidden_fabric(world)
+    await world.run(73)
+    world.sends = [SendRow(uuid.uuid4(), LISTING, V2, "update", "live", "key-1", _hours(80))]
+    world.read(_hours(96), sku="ALR-1")
+    assert (await world.run(97))["sent_closed"] == 0
+    world.read(_hours(98), sku="ALR-2")
+    assert (await world.run(121))["sent_closed"] == 1
+
+
+def test_the_wait_is_the_one_of_a_fix() -> None:
+    assert timedelta(hours=72) == sent_check.ALERT_AFTER

@@ -29,6 +29,10 @@ Amazon account, on the `scan` queue.
    watched read (V2 week 2 T40: an edited, refused or blocked listing) opens and closes alerts
    like any other, but its change is never re-scored.
 
+After that transaction, `services.sent_alerts.check_account` (V2 week 2 T61) compares what the seller
+sent with the newest reads, in units of work of its own; its failure is logged and leaves the pass
+as it is.
+
 The pass never writes `agent_runs` (the scans it enqueues tag their own, feature `health_scan`).
 One transaction: a failure rolls the pass back and the retry repeats it (opens dedupe by key,
 closes are compare-and-set, a live scan is returned, not queued again).
@@ -66,6 +70,7 @@ from app.core.logging import get_logger
 from app.repositories.jobs import MONITOR_ENTITY, MONITOR_PENDING, MONITOR_WATERMARK
 from app.repositories.listing_health import SnapshotEventRow, SnapshotSide
 from app.repositories.uow import TenantUnitOfWork, tenant_uow
+from app.services import sent_alerts
 from app.services.budget import BudgetExceededError
 from app.services.listing_health.scans import ScanTargetIn, request_scans
 from app.services.monitoring.compare import ATTRIBUTE_PREFIX, differing_paths
@@ -674,6 +679,24 @@ async def monitor_account(
     }
 
 
+async def _sent_alerts(ctx: JobContext, account_id: uuid.UUID, marketplace: str) -> dict[str, Any]:
+    """T61, after the pass (module docstring): the counts for the job's result."""
+    try:
+        return await sent_alerts.check_account(
+            lambda: tenant_uow(ctx.tenant_id),
+            account_id=account_id,
+            marketplace=marketplace,
+            job_id=ctx.job_run_id,
+        )
+    except Exception as exc:  # the class only: the error could carry the brand's text
+        log.warning(
+            "monitor.sent_check_failed",
+            job_run_id=str(ctx.job_run_id),
+            error_class=type(exc).__name__,
+        )
+        return {"sent_check_failed": True}
+
+
 async def run_monitor_pass(ctx: JobContext) -> Outcome:
     """The pass body (module docstring)."""
     settings = get_settings()
@@ -696,6 +719,7 @@ async def run_monitor_pass(ctx: JobContext) -> Outcome:
             job_id=ctx.job_run_id,
             settings=settings,
         )
+    result |= await _sent_alerts(ctx, account.id, account.marketplace)
     log.info(
         "monitor.pass_done",
         job_run_id=str(ctx.job_run_id),
@@ -704,6 +728,8 @@ async def run_monitor_pass(ctx: JobContext) -> Outcome:
         inbox_closed=result["inbox_closed"],
         rescans_enqueued=result["rescans_enqueued"],
         skus_stale=result["skus_stale"],
+        sent_opened=result.get("sent_opened"),
+        sent_closed=result.get("sent_closed"),
     )
     return Outcome("succeeded", result)
 

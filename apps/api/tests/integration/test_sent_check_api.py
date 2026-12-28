@@ -153,6 +153,75 @@ async def test_a_send_from_before_the_record_is_not_compared(
     assert (view["state"], view["items"]) == ("not_recorded", [])
 
 
+async def test_one_alert_after_72_hours_and_closed_when_equal(
+    api: httpx.AsyncClient, pub: PubWorld
+) -> None:
+    """T61 over the real rows: none in hour 1, one after 72 hours with both values in its own
+    answer, still one the next day, closed when Amazon shows what was sent."""
+    from app.repositories.uow import tenant_uow
+    from app.services.sent_alerts import check_account
+
+    made = await approved(pub)
+    listing, tenant = made.listing_id, pub.world.tenant("acme")
+    item = await publish_and_run(api, pub, made)
+    await _sync(pub, listing)
+    sent = (await _record(pub, listing))["attributes"]
+    wrong = {k: v for k, v in sent.items() if k not in ("material", "fabric_type")}
+
+    async def check() -> tuple[int, int]:
+        got = await check_account(
+            lambda: tenant_uow(tenant),
+            account_id=pub.accounts["acme"],
+            marketplace="amazon",
+            job_id=uuid.UUID(item["job_id"]),
+        )
+        return got["sent_opened"], got["sent_closed"]
+
+    def alerts() -> list[tuple[Any, ...]]:
+        return pub.rows(
+            "SELECT id, status, occurrences FROM listing_issues WHERE listing_id = %s "
+            "AND field_path = 'sent_version'",
+            [listing],
+        )
+
+    _read(pub, listing, wrong)
+    assert await check() == (0, 0)  # hour 1
+
+    now = datetime.now(UTC)
+    pub.conn.execute("DELETE FROM listing_snapshots WHERE listing_id = %s", [listing])
+    pub.conn.execute("SET session_replication_role = replica")
+    pub.conn.execute(
+        "UPDATE listing_submissions SET created_at = %s, sent_at = %s, responded_at = %s "
+        "WHERE listing_id = %s",
+        [*[now - timedelta(hours=73)] * 3, listing],
+    )
+    pub.conn.execute("SET session_replication_role = origin")
+    for hours in (30, 2):
+        at = now - timedelta(hours=hours)
+        _read(pub, listing, wrong, created_at=at, fetched_at=at)
+    assert await check() == (1, 0)
+    assert await check() == (0, 0)
+    ((alert_id, status, occurrences),) = alerts()
+    assert (status, occurrences) == ("open", 1)
+
+    headers = pub.world.headers(OPERATOR)
+    got = await api.get(f"{PREFIX}/monitoring/alerts/{alert_id}", headers=headers)
+    assert got.status_code == 200, got.text
+    body = got.json()
+    assert (body["field_path"], body["kind"]) == ("sent_version", "changed")
+    material = {c["field"]: c for c in body["changes"]}["attributes.material"]
+    assert material["before"]["texts"] and material["after"]["state"] == "none"
+    listed = (await api.get(f"{PREFIX}/monitoring/alerts", headers=headers)).json()["data"]
+    assert [a["changes"] for a in listed if a["id"] == str(alert_id)] == [None]
+
+    _read(pub, listing, sent)
+    assert await check() == (0, 1)
+    ((_, status, _),) = alerts()
+    assert status == "resolved"
+    closed = await api.get(f"{PREFIX}/monitoring/alerts/{alert_id}", headers=headers)
+    assert closed.json()["changes"] is None
+
+
 async def test_a_retry_with_a_record_after_a_send_without_one_is_no_new_input(
     api: httpx.AsyncClient, pub: PubWorld, monkeypatch: pytest.MonkeyPatch
 ) -> None:
