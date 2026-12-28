@@ -111,6 +111,8 @@ Q7: dict[str, str] = {
     "catalog_categories_list": "tenant:read",
     "catalog_category_suggest": "product:import",
     "catalog_category_suggestion_get": "tenant:read",
+    "catalog_photo_check_create": "product:import",  # 3.1.0
+    "catalog_photo_check_get": "tenant:read",  # 3.1.0
     "skus_availability": "tenant:read",
     "skus_availability_check": "tenant:read",
     "skus_suggest": "product:import",

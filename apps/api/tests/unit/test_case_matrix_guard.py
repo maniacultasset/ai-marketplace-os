@@ -97,6 +97,8 @@ IMPLEMENTED: frozenset[str] = frozenset(
         "catalog_categories_list",
         "catalog_category_suggest",
         "catalog_category_suggestion_get",
+        "catalog_photo_check_create",  # 3.1.0
+        "catalog_photo_check_get",
         "skus_availability",
         "skus_availability_check",
         "skus_suggest",

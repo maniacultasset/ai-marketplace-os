@@ -164,6 +164,9 @@ FROZEN: tuple[tuple[str, str, str], ...] = (
         "GET",
         "/catalog/category-suggestions/{suggestion_id}",
     ),
+    # 3.1.0: the photo check before save
+    ("catalog_photo_check_create", "POST", "/catalog/photo-checks"),
+    ("catalog_photo_check_get", "GET", "/catalog/photo-checks/{check_id}"),
     ("skus_availability", "GET", "/skus/availability"),
     ("skus_availability_check", "POST", "/skus/availability-check"),  # item 3: the batch
     ("skus_suggest", "POST", "/skus/suggestion"),
@@ -388,6 +391,7 @@ D9_IDEMPOTENT = {
     "imports_column_map_confirm",  # SI14
     "products_size_run_create",  # V1.1
     "catalog_category_suggest",  # client feedback 11 Nov
+    "catalog_photo_check_create",  # 3.1.0
     "catalog_category_requests_create",  # W3C-38
     "competitors_listing_refresh",  # W3CA-29
     "skus_suggest",  # client feedback 11 Nov
@@ -615,7 +619,7 @@ def test_operation_count() -> None:
     # W3 SPEND-06 adds the brand's AI spend view; W3C-38 the category request
     # W3CA-29 adds the competitor read and refresh; W4-P1 the 3 profit stubs
     # v2-2 (bulk report from any device) adds the brand's imports
-    assert len(OPS) == 172
+    assert len(OPS) == 174
 
 
 def test_error_codes_per_d2() -> None:
@@ -758,6 +762,7 @@ def test_error_codes_per_d2() -> None:
         "size_chart_read_create",
         "products_category_suggest",  # SI14
         "catalog_category_suggest",  # client feedback 11 Nov
+        "catalog_photo_check_create",  # 3.1.0: one paid photo check
         "listing_health_scans_create",  # v2-0: a paid judge call per scan (v2-3)
         "listing_health_scans_fix",  # v2-0: a paid propose_fix call (v2-5)
         "listing_health_fixes_create",  # v2-5 W2-C: a paid propose_fix call per item

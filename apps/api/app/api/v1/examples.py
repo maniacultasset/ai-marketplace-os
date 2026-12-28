@@ -2050,6 +2050,28 @@ SUCCESS_EXAMPLES: Final[Mapping[str, Any]] = MappingProxyType(
                 }
             ],
         },
+        "catalog_photo_check_create": {  # 3.1.0: the photo check before save
+            "check_id": JOB,
+            "status": "queued",
+            "photo_match": None,
+        },
+        "catalog_photo_check_get": {
+            "check_id": JOB,
+            "status": "checked",
+            "photo_match": {
+                "status": "mismatch",
+                "colour": "Green",
+                "product_match": 0.93,
+                "colour_match": 0.08,
+                "seen_colour": "red",
+                "reason": "Same kurta design, but the photo shows a red kurta.",
+                "question": "Is this photo the Green Cotton Kurta?",
+                "checked_at": T1,
+                "kept": False,
+                "kept_at": None,
+                "kept_by_user_id": None,
+            },
+        },
         "skus_availability": {
             "sku": "ACME-KUR-0007",
             "available": False,

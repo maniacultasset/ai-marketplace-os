@@ -14,7 +14,7 @@ stored a photo's clean copy (`app.services.image_compliance`). It queues at most
   image content, colour and category is checked once (invariant 10). A check stored before the
   category was kept answers for the colour the older rule would check too, and for its category
   until an edit changes it (`category_changed`): nothing old is paid for twice. A new title
-  alone makes a check due again only while its question about the product is open (`_renamed`):
+  alone makes a check due again only while its question about the product is open (`renamed`):
   the model judges the product by its title, so a corrected name must be able to answer it. A
   match, a kept photo and a clash of the colour alone are not paid for again. A check that
   ended with no call (`retry`: the switch went off, no entry point, a budget refusal) may be
@@ -110,6 +110,7 @@ __all__ = [
     "queue_product_photo_matches",
     "read_state",
     "refuse_open_clash",
+    "renamed",
     "shows_other_product",
     "state_fields",
     "title_mark",
@@ -431,7 +432,7 @@ def _same_check(
     return current.get("key") in keys and not category_changed
 
 
-def _renamed(current: Mapping[str, Any], mark: str, *, title_changed: bool) -> bool:
+def renamed(current: Mapping[str, Any], mark: str, *, title_changed: bool) -> bool:
     """Whether the stored check asks an open question about the product (an unkept `mismatch` or
     `unsure` with the product score under the band) under another title than today's (`mark`). A
     check stored without its title is taken as unchanged unless the caller has just changed it."""
@@ -472,7 +473,7 @@ async def queue_photo_match(
     if isinstance(current, Mapping):
         if _same_check(current, keys, category, category_changed=category_changed):
             mark = title_mark(product.title)
-            if _renamed(current, mark, title_changed=title_changed):
+            if renamed(current, mark, title_changed=title_changed):
                 # derived from the check that asked, so a name typed before is a new check too
                 body = f"{key}\ntitle:{mark}\n{current.get('job_id')}"
                 job_key = hashlib.sha256(body.encode()).hexdigest()

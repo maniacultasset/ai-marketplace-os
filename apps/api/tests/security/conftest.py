@@ -164,6 +164,17 @@ def _side(conn: Any, world: World, slug: str) -> Side:
         status="succeeded", started_at="2026-10-06T00:00:00Z",
         finished_at="2026-10-06T00:00:01Z", attempt=1, created_by=operator,
     )  # fmt: skip
+    # 3.1.0: an answered photo check made before a product was saved
+    check_id = ops_support.job_run(
+        conn, t, kind="image_compliance", entity_type="photo_match",
+        payload_json={"photo_draft": {"title": f"{canary} kurta", "category": "kurtas",
+                                      "colour": "Green"}},
+        result_json={"status": "checked", "sha256": "e" * 64, "photo_match": {
+            "status": "mismatch", "reason": f"{canary} photo", "product_match": 0.9,
+            "colour_match": 0.05, "seen_colour": "red"}},
+        status="succeeded", started_at="2026-10-06T00:00:00Z",
+        finished_at="2026-10-06T00:00:01Z", attempt=1, created_by=operator,
+    )  # fmt: skip
     ops_support.import_row(conn, t, import_id)
     image_id = f.image(conn, t, product_id)
     # SI7: the live main with a clean copy (a candidate's source) and a ready candidate of it
@@ -265,6 +276,7 @@ def _side(conn: Any, world: World, slug: str) -> Side:
         "product_id": product_id,
         "map_id": map_id,
         "suggestion_id": suggestion_id,
+        "check_id": check_id,
         "account_id": account_id,
         "marketplace_account_id": account_id,  # Week 2: the catalog import body
         "listing_id": listing_id,

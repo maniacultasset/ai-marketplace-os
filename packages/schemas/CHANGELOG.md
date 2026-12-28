@@ -66,6 +66,16 @@ error code or migration. Later week 2 work adds its fields under this heading.
     whether the image address of a listing stays the same from day to day.
   - **Behaviour.** A value holds at most 4,000 characters and 20 entries (`cut` marks more), an alert at most 50 changes
     (`changes_cut` marks more).
+- The photo check before a product is saved.
+  - **Public API.** New `POST /catalog/photo-checks` (owner, admin, operator) and `GET /catalog/photo-checks/{check_id}`:
+    does the uploaded Front photo show the product being typed, in the colour typed? The ask takes `form_id`,
+    `storage_key`, `title`, `category` and `colour`, and saves nothing. It answers `202` `queued` with the id to read, or
+    `200`: the earlier answer of the same photo, colour and type, or `unavailable` when no check can run (switched off,
+    past a limit, or a product has the photo). The read ends as `checked` with `photo_match` (the fields of
+    `ImageOut.photo_match`), `unavailable` or `failed`. While AI is paused the ask is `503`; past the daily cap `429`.
+  - **FE notice.** Only `checked` says anything about the photo. On every other answer go on without a word: the
+    product's own check follows after the save. Ask when the seller leaves the step, never on each key: a form may ask
+    for 6 checks, a brand for 100 in 24 hours.
 
 ## 3.0.0 (2026-12-27)
 

@@ -110,6 +110,9 @@ PHOTO_FACTS_READ_ENTITY: Final = "photo_facts_read"
 # V1.1 (client feedback item 9): a photo match is an `image_compliance` job about a `photo_match`
 # (entity = the image); it takes the same per-tenant AI lock.
 PHOTO_MATCH_ENTITY: Final = "photo_match"
+# The same check before the product is saved is a `photo_match` job on the image id the save will
+# register, whose payload names this key (`app.services.photo_draft`).
+PHOTO_DRAFT_PAYLOAD: Final = "photo_draft"
 # G2: a sheet photo download is an `image_compliance` job about `photo_links` (entity = the target
 # product). Every one runs under one platform-wide lock, so at most one download job runs at a
 # time across all tenants (it holds one of the 4 `default` slots for at most 240 s), a waiting

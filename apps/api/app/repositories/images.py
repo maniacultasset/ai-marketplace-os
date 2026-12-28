@@ -40,6 +40,7 @@ from app.db.models.catalog import ProductColourway
 from app.db.models.catalog_assets import Image
 from app.db.models.ops import JobRun
 from app.repositories.base import TenantScopedRepository
+from app.workers.policy import PHOTO_DRAFT_PAYLOAD
 
 ComplianceStatus = Literal["pending", "passed", "failed"]
 LIVE_JOB_STATES: Final = ("queued", "running")
@@ -189,13 +190,15 @@ class _ImageJobs(TenantScopedRepository[JobRun]):
     async def count_live(self) -> int:
         """G2: a sheet photo download job (`photo_links`) is left out: thousands may wait under
         their own lock, and they must never refuse a seller's upload. The images they store are
-        counted through their own checks."""
+        counted through their own checks. The photo check before a save (`photo_draft`) is left
+        out too: it has limits of its own, and it must not refuse the save it helps."""
         stmt = (
             self._select()
             .where(
                 JobRun.kind == "image_compliance",
                 JobRun.status.in_(LIVE_JOB_STATES),
                 JobRun.entity_type != "photo_links",
+                ~JobRun.payload_json.has_key(PHOTO_DRAFT_PAYLOAD),
             )
             .with_only_columns(func.count(JobRun.id))
         )

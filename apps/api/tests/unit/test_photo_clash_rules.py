@@ -131,7 +131,7 @@ UNTITLED = {"status": "mismatch", "product_match": 0.05}
 def test_a_new_name_reopens_only_an_open_question_about_the_product(
     stored: dict[str, Any], changed: bool, due: bool
 ) -> None:
-    assert pm._renamed(stored, JEANS, title_changed=changed) is due
+    assert pm.renamed(stored, JEANS, title_changed=changed) is due
 
 
 def test_the_title_mark_is_of_the_words_the_model_reads() -> None:

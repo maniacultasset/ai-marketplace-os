@@ -2,7 +2,8 @@
 the photo views the category's checklist asks for. Client feedback 11 Nov: the category picker
 (`GET /catalog/categories`) and the suggestion before save (`POST /catalog/category-suggestions`,
 `GET /catalog/category-suggestions/{suggestion_id}`). v2-7 P4 (3.0.0): the seller's own words for
-a category Kuinn does not offer (`CategoryRequestIn`, `CategoryRequestOut`)."""
+a category Kuinn does not offer (`CategoryRequestIn`, `CategoryRequestOut`). 3.1.0: the photo check
+before save (`POST /catalog/photo-checks`, `GET /catalog/photo-checks/{check_id}`)."""
 
 from __future__ import annotations
 
@@ -16,6 +17,9 @@ from mkos_schemas.enums import ImageRole, ImageSlot, Marketplace
 from mkos_schemas.marketplace_config import CategoryAvailability, SupportLevel
 from pydantic import AfterValidator, Field, StringConstraints
 from pydantic_core import PydanticCustomError
+
+from app.api.v1.schemas.common import StorageKey
+from app.api.v1.schemas.images import PhotoMatchOut
 
 PhotoViewName = Literal["front", "back", "close_up", "size_chart", "lifestyle", "packaging_label"]
 PhotoViewRequirement = Literal["required", "recommended", "optional"]
@@ -203,6 +207,32 @@ class CategoryDraftSuggestionOut(WireModel):
     looks_like: CategoryGroup | None = None
     """The group the seller's own words name when the top candidate sits in another one (the
     candidates are then guesses)."""
+
+
+# ---- 3.1.0: the photo check before save ----
+
+
+class PhotoCheckIn(StrictModel):
+    """The Front photo and the details typed so far, on the form of a product that is not saved."""
+
+    form_id: UUID = Field(description="One id per form: a form may ask for a few checks only.")
+    storage_key: StorageKey = Field(
+        description="The photo's key from `POST /images/upload-url`, after the upload."
+    )
+    title: Annotated[NonBlankStr, Field(max_length=500), NoNul]
+    category: Slug
+    colour: Annotated[NonBlankStr, Field(max_length=200), NoNul]
+
+
+class PhotoCheckOut(WireModel):
+    """202 `queued` with the id to read; 200 `unavailable` when no check can run (switched off,
+    past a limit, or the photo belongs to a product by now): no id, nothing spent. The read
+    answers `queued`, `checked` with `photo_match`, `unavailable` or `failed`. Only `checked`
+    says anything about the photo."""
+
+    check_id: UUID | None = None
+    status: Literal["queued", "checked", "unavailable", "failed"]
+    photo_match: PhotoMatchOut | None = None
 
 
 # ---- v2-7 P4 (3.0.0): "My category isn't here" ----
