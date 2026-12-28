@@ -450,6 +450,17 @@ def _payload_bytes(payload: dict[str, Any]) -> int:
     return len(json.dumps(payload, separators=(",", ":"), sort_keys=True).encode("utf-8"))
 
 
+def _iso_time(raw: object) -> datetime | None:
+    """A stored ISO time (UTC when it names no zone), or None for anything else."""
+    if not isinstance(raw, str):
+        return None
+    try:
+        at = datetime.fromisoformat(raw)
+    except ValueError:
+        return None
+    return at if at.tzinfo is not None else at.replace(tzinfo=UTC)
+
+
 class JobRunRepository(TenantScopedRepository[JobRun]):
     model = JobRun
 
@@ -1519,11 +1530,24 @@ class JobRunRepository(TenantScopedRepository[JobRun]):
             .order_by(JobRun.finished_at.desc().nulls_last(), JobRun.id.desc())
             .limit(1)
         )
-        raw = (await self.db.execute(stmt)).scalar_one_or_none()
-        if not isinstance(raw, str):
-            return None
-        try:
-            at = datetime.fromisoformat(raw)
-        except ValueError:
-            return None
-        return at if at.tzinfo is not None else at.replace(tzinfo=UTC)
+        return _iso_time((await self.db.execute(stmt)).scalar_one_or_none())
+
+    async def monitor_watermarks(self, account_id: uuid.UUID, *, since: datetime) -> list[datetime]:
+        """V2 week 2 T52: the `watermark` of each `succeeded` monitor pass of the account that
+        finished at or after `since`, so an old alert's own window can be read again."""
+        if not isinstance(account_id, uuid.UUID):
+            raise ValueError("account_id must be a UUID")
+        stmt = (
+            self._select()
+            .where(
+                JobRun.kind == JobKind.MONITOR_PASS.value,
+                JobRun.entity_type == MONITOR_ENTITY,
+                JobRun.entity_id == account_id,
+                JobRun.status == "succeeded",
+                JobRun.finished_at >= since,
+                JobRun.result_json.has_key(MONITOR_WATERMARK),
+            )
+            .with_only_columns(JobRun.result_json[MONITOR_WATERMARK].astext)
+        )
+        found = [_iso_time(raw) for (raw,) in (await self.db.execute(stmt)).all()]
+        return [at for at in found if at is not None]

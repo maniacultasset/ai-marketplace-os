@@ -536,3 +536,55 @@ async def test_old_rows_with_an_action_give_no_alert(jobs_db: JobWorld) -> None:
     k.snap(NOW - timedelta(hours=1), issues=issues)
     assert (await k.run())["events"] == {}
     assert _monitor_rows(jobs_db, k.listing) == []
+
+
+# ---- V2 week 2, T52: another product number (ASIN) ----
+
+
+async def test_a_changed_asin_opens_one_row_and_closes_when_the_old_one_is_back(
+    jobs_db: JobWorld,
+) -> None:
+    """The way back is read from the stored rows: the other brand's rows of the same SKU, with
+    another number, never count."""
+    k, other = _Kuinn(jobs_db), _Kuinn(jobs_db, "bharat")
+    other.sku = k.sku
+    for hours in (50, 26, 2):
+        other.snap(NOW - timedelta(hours=hours), asin="B0OTHERS01")
+    k.snap(NOW - timedelta(hours=49), asin="B0AAAAAAAA")
+    k.snap(NOW - timedelta(hours=2), asin="B0BBBBBBBB")
+    result = await k.run()
+    assert result["events"] == {"asin_changed": 1}
+    assert result["inbox_opened"] == 1 and result["rescans_enqueued"] == 0
+    assert k.count(SCAN_JOBS) == 0 and other.count(MONITOR_ROWS) == 0
+    row = jobs_db.conn.execute(
+        "SELECT error_code, field_path, dedupe_key, severity, status FROM listing_issues "
+        "WHERE tenant_id = %s AND source = 'monitor'",
+        (k.tenant,),
+    ).fetchone()
+    key = f"monitor|asin|CONTENT_DRIFT|sku:{k.sku}"
+    assert row is not None
+    assert tuple(row) == ("CONTENT_DRIFT", "asin", key, "warning", "open")
+
+    insert_job(
+        jobs_db.conn,
+        k.tenant,
+        kind="monitor_pass",
+        entity_type="monitor_pass",
+        entity_id=k.account,
+        status="succeeded",
+        finished_at=datetime.now(UTC),
+        result_json=result,
+    )
+
+    # the next unchanged read keeps it, whatever the content baseline says
+    k.snap(datetime.now(UTC) + timedelta(seconds=1), asin="B0BBBBBBBB")
+    result = await k.run()
+    assert result["inbox_closed"] == 0 and k.count(MONITOR_ROWS) == 1
+    k.snap(datetime.now(UTC) + timedelta(seconds=2), asin="B0AAAAAAAA")
+    result = await k.run()
+    assert result["inbox_closed"] == 1 and result["inbox_opened"] == 0
+    row = jobs_db.conn.execute(
+        "SELECT status, resolution FROM listing_issues WHERE dedupe_key = %s", (key,)
+    ).fetchone()
+    assert row is not None and tuple(row) == ("resolved", "revalidated_clean")
+    assert k.count(SCAN_JOBS) == 0

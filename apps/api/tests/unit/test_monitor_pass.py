@@ -76,6 +76,8 @@ class _World:
         self.seen: dict[str, datetime] = {}
         self.platform_committed = Decimal(0)
         self.pending: Any = None
+        self.history: list[SnapshotSide] = []  # every stored row of the SKU, oldest first
+        self.passes: list[datetime] = []  # the watermarks of the earlier passes
 
     def answer(self, name: str, *args: Any, **kw: Any) -> Any:
         answers: dict[str, Any] = {
@@ -95,6 +97,8 @@ class _World:
             "scanned_snapshot_ids": set(),
             "health_scan_spend": Decimal("0"),
             "count_live": 0,
+            "asin_history": {SKU: [(s.created_at, s.asin) for s in self.history]},
+            "monitor_watermarks": self.passes,
             "scan_cap": Decimal("1.00"),
             "active_by_id": type(
                 "A", (), {"id": ACCOUNT, "marketplace": "amazon", "status": self.account_status}
@@ -451,3 +455,178 @@ async def test_a_scan_owed_from_before_the_edit_never_reads_a_watched_row(
     outcome = await monitor_jobs.run_monitor_pass(_ctx())
     assert outcome.result is not None
     assert world.scans == [] and outcome.result["pending_rescans"] == []
+
+
+# ---- V2 week 2, T52: Amazon shows the SKU under another product number (ASIN) ----
+
+ASIN_KEY = f"monitor|asin|CONTENT_DRIFT|sku:{SKU}"
+A1, B1, C1 = "B0AAAAAAAA", "B0BBBBBBBB", "B0CCCCCCCC"
+Read = tuple[float, str | None]  # hours before NOW, the ASIN read
+
+
+def _alert(field: str, raised_at: datetime, seen_at: datetime | None = None) -> Any:
+    return SimpleNamespace(
+        id=uuid.uuid4(),
+        listing_id=LISTING,
+        error_code="CONTENT_DRIFT",
+        dedupe_key=f"monitor|{field}|CONTENT_DRIFT|sku:{SKU}",
+        first_seen_at=raised_at,
+        last_seen_at=seen_at or raised_at,
+        message="",
+    )
+
+
+async def _asin_pass(
+    monkeypatch: pytest.MonkeyPatch,
+    *reads: Read,
+    window: int = 1,
+    alerts: tuple[Any, ...] = (),
+    passes: tuple[float, ...] = (24,),
+    baseline: str | None = A1,
+    published: float | None = None,
+) -> tuple[_World, dict[str, Any]]:
+    """One pass over the SKU's stored `reads`, of which the last `window` are in its window. Every
+    read has the same content; the drift baseline is always set, as on the live server."""
+    sides = [_side(NOW - timedelta(hours=h), asin=asin) for h, asin in reads]
+    rows = [_row(sides[i - 1], sides[i]) for i in range(len(sides) - window, len(sides)) if i > 0]
+    world = _World(rows, sides[-1])
+    world.history = sides
+    world.passes = [NOW - timedelta(hours=h) for h in passes]
+    world.open_rows = list(alerts)
+    world.baselines = {SKU: _side(NOW - timedelta(days=30), asin=baseline)}
+    if published is not None:
+        at = NOW - timedelta(hours=published)
+        answer = world.answer
+        monkeypatch.setattr(
+            world,
+            "answer",
+            lambda name, *a, **kw: (
+                {LISTING: at}
+                if name == "last_publish_at"
+                else set(a[0]) if name == "publishes_between" else answer(name, *a, **kw)
+            ),
+        )
+    _install(monkeypatch, world)
+    outcome = await monitor_jobs.run_monitor_pass(_ctx())
+    assert outcome.result is not None
+    # never a paid step, whatever the reads say
+    assert world.scans == [] and outcome.result["rescans_enqueued"] == 0
+    assert outcome.result["pending_rescans"] == []
+    return world, outcome.result
+
+
+@pytest.mark.parametrize("published", [None, 2.0])
+async def test_a_changed_asin_opens_one_alert_and_no_scan(
+    monkeypatch: pytest.MonkeyPatch, published: float | None
+) -> None:
+    """Also after our own publish: Kuinn sends no ASIN, so the change is never ours."""
+    world, result = await _asin_pass(monkeypatch, (25, A1), (1, B1), published=published)
+    assert result["events"] == {"asin_changed": 1}
+    (row,) = world.upserts
+    assert (row.error_code, row.field_path, row.dedupe_key) == ("CONTENT_DRIFT", "asin", ASIN_KEY)
+    assert (row.severity, row.auto_fixable, row.fix_action) == ("warning", False, None)
+    assert "Check the listing on Amazon." in row.message
+    assert A1 not in row.message and B1 not in row.message
+    assert world.closed == []
+
+
+async def test_a_changed_asin_stays_open_until_the_old_one_is_back(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    alert = _alert("asin", NOW - timedelta(hours=24))
+    first: tuple[Read, ...] = ((49, A1), (25, B1))
+    world, result = await _asin_pass(monkeypatch, *first, (1, B1), alerts=(alert,))
+    assert result["events"] == {} and world.closed == [] and world.upserts == []
+    # an unknown one says nothing about the old one
+    world, _ = await _asin_pass(monkeypatch, *first, (1, None), alerts=(alert,))
+    assert world.closed == [] and world.upserts == []
+    # our own publish proves nothing: the drift baseline moves, the ASIN is still the wrong one
+    world, _ = await _asin_pass(
+        monkeypatch, *first, (1, B1), alerts=(alert,), baseline=B1, published=2
+    )
+    assert world.closed == [] and world.upserts == []
+    # a third one is one more change of the same alert
+    world, _ = await _asin_pass(monkeypatch, *first, (1, C1), alerts=(alert,))
+    assert world.closed == [] and [r.dedupe_key for r in world.upserts] == [ASIN_KEY]
+    # back: closed, and the way back raises nothing, whatever the baseline holds
+    for baseline in (A1, B1, None):
+        world, result = await _asin_pass(
+            monkeypatch, *first, (1, A1), alerts=(alert,), baseline=baseline
+        )
+        assert world.closed == [(alert.id, "revalidated_clean")] and world.upserts == []
+        assert result["inbox_closed"] == 1 and result["inbox_opened"] == 0
+
+
+async def test_the_asin_from_before_the_first_raise_closes_it(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A to B raised it, B to C repeated it: B is no way back, A is."""
+    alert = _alert("asin", NOW - timedelta(hours=48), NOW - timedelta(hours=24))
+    reads: tuple[Read, ...] = ((73, A1), (49, B1), (25, C1))
+    ask: dict[str, Any] = {"alerts": (alert,), "passes": (72, 48, 24)}
+    world, _ = await _asin_pass(monkeypatch, *reads, (1, B1), **ask)
+    assert world.closed == []
+    world, _ = await _asin_pass(monkeypatch, *reads, (1, A1), **ask)
+    assert world.closed == [(alert.id, "revalidated_clean")]
+
+
+async def test_two_changes_before_one_pass_go_back_to_the_first_asin(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # there and back before any pass saw it: nothing to tell
+    world, result = await _asin_pass(monkeypatch, (25, A1), (5, B1), (1, A1), window=2)
+    assert result["events"] == {"asin_changed": 2} and world.upserts == []
+    # two new ones in one window are one alert, and only A closes it later
+    world, _ = await _asin_pass(monkeypatch, (25, A1), (5, B1), (1, C1), window=2)
+    assert [r.dedupe_key for r in world.upserts] == [ASIN_KEY]
+    alert = _alert("asin", NOW - timedelta(hours=24))
+    reads: tuple[Read, ...] = ((49, A1), (29, B1), (25, C1))
+    for asin, closes in ((B1, 0), (A1, 1)):
+        world, _ = await _asin_pass(
+            monkeypatch, *reads, (1, asin), alerts=(alert,), passes=(48, 24)
+        )
+        assert len(world.closed) == closes
+        # the first pass of an account has no pass before it
+        world, _ = await _asin_pass(monkeypatch, *reads, (1, asin), alerts=(alert,), passes=(24,))
+        assert len(world.closed) == closes
+
+
+async def test_an_older_change_is_not_the_one_that_raised_the_alert(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """C, B and A came one after the other, then B again: that raise moved away from A, although
+    the change to A lies only a little more than a day before it."""
+    alert = _alert("asin", NOW - timedelta(hours=24))
+    reads: tuple[Read, ...] = ((97, C1), (73, B1), (49.5, A1), (25, B1))
+    ask: dict[str, Any] = {"alerts": (alert,), "passes": (72, 48, 24)}
+    world, _ = await _asin_pass(monkeypatch, *reads, (1, B1), **ask)
+    assert world.closed == []
+    world, _ = await _asin_pass(monkeypatch, *reads, (1, A1), **ask)
+    assert world.closed == [(alert.id, "revalidated_clean")]
+
+
+async def test_an_unknown_asin_is_never_a_change(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Release and rollback guard: old rows without the value, new rows with it, the other way
+    round, and an old baseline with another ASIN beside two equal reads."""
+    for before, after, baseline in ((None, A1, B1), (A1, None, B1), (A1, A1, B1), (None, None, A1)):
+        title = _alert("content.title", NOW - timedelta(hours=24))
+        details = _alert("attributes", NOW - timedelta(hours=24))
+        world, result = await _asin_pass(
+            monkeypatch, (25, before), (1, after), alerts=(title, details), baseline=baseline
+        )
+        assert result["events"] == {} and world.upserts == []
+        # an open title or details alert still closes at the baseline
+        assert {i for i, _ in world.closed} == {title.id, details.id}
+        assert "asin_history" not in world.calls  # and no extra read
+
+
+async def test_a_title_alert_and_an_asin_alert_close_on_their_own(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    title = _alert("content.title", NOW - timedelta(hours=24))
+    asin = _alert("asin", NOW - timedelta(hours=24))
+    world, _ = await _asin_pass(monkeypatch, (49, A1), (25, B1), (1, B1), alerts=(title, asin))
+    assert world.closed == [(title.id, "revalidated_clean")]
+    # the baseline of the content is asked for the title alone
+    world, _ = await _asin_pass(monkeypatch, (49, A1), (25, B1), (1, B1), alerts=(asin,))
+    assert world.closed == []

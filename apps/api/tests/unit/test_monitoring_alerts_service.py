@@ -5,11 +5,12 @@ from __future__ import annotations
 import uuid
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime, timedelta
+from itertools import pairwise
 from types import SimpleNamespace
 from typing import Any
 
 import pytest
-from app.api.v1.schemas.monitoring import MonitoringAlertOut
+from app.api.v1.schemas.monitoring import MonitoringAlertOut, MonitoringEventOut
 from app.repositories.listing_health import SnapshotEventRow, SnapshotSide
 from app.services import monitoring_alerts
 from app.services.monitoring_alerts import _is_alert, alert_out
@@ -121,3 +122,54 @@ async def test_the_timeline_tells_a_stop_from_a_hidden_listing(
     assert [e["detail"] for e in events if e["kind"] == "enforced"] == [
         {"action": "buying_stopped"}
     ]
+
+
+async def test_the_timeline_tells_an_asin_change_as_the_pass_does(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """V2 week 2 T52: a known ASIN that became another one, never an unknown one, and not hidden
+    by a baseline with the same content."""
+    day = timedelta(days=1)
+    asins = ["B0A", None, "B0A", "B0B", "B0B"]
+    sides = [
+        SnapshotSide(
+            uuid.uuid4(), T + i * day, T + i * day, b"c", {}, (), ("BUYABLE",), False, None, asin=a
+        )
+        for i, a in enumerate(asins)
+    ]
+    account = uuid.uuid4()
+
+    class _Repo:
+        async def get(self, listing_id: uuid.UUID) -> Any:
+            return SimpleNamespace(marketplace="amazon")
+
+        async def pairs_for_listing(self, listing_id: uuid.UUID, **kw: Any) -> Any:
+            rows = [
+                SnapshotEventRow(account, "S", listing_id, new, old) for old, new in pairwise(sides)
+            ]
+            return rows[::-1], False
+
+        async def drift_baselines(self, *args: Any, **kw: Any) -> Any:
+            return {"S": sides[0]}
+
+        def __getattr__(self, name: str) -> Any:
+            async def nothing(*args: Any, **kw: Any) -> Any:
+                return {} if name == "last_publish_at" else []
+
+            return nothing
+
+    repo = _Repo()
+
+    @asynccontextmanager
+    async def uow(*args: Any, **kw: Any) -> Any:
+        yield SimpleNamespace(
+            listings=repo, listing_snapshots=repo, job_runs=repo, health_scans=repo
+        )
+
+    monkeypatch.setattr(monitoring_alerts, "tenant_uow", uow)
+    principal: Any = SimpleNamespace(tenant_id=uuid.uuid4(), user_id=uuid.uuid4())
+    events, _next = await monitoring_alerts.timeline(principal, uuid.uuid4(), before=None, limit=9)
+    (event,) = [MonitoringEventOut.model_validate(e) for e in events]
+    assert (event.kind, event.severity) == ("asin_changed", "high")
+    assert event.occurred_at == sides[3].created_at
+    assert event.detail == {"from": "B0A", "to": "B0B"}

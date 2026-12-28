@@ -50,6 +50,7 @@ class _Latest:
     price: str | None = None
     stock: int | None = None
     enforced: dict[str, str] | None = None
+    asin: str | None = None
 
 
 @dataclass(frozen=True)

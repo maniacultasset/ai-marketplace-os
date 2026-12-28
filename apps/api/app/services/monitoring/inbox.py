@@ -9,6 +9,7 @@ Kuinn listings only. An event opens a row:
 | `enforced`: buying stopped, or the product removed (T42) | `LISTING_NOT_BUYABLE` | warning | `listing` |
 | `enforced`: a value rejected (T42) | `VALUE_NOT_ALLOWED` | warning | `attributes` |
 | `content_drift` | `CONTENT_DRIFT` | warning | `content.title` when `title` changed, else `attributes` |
+| `asin_changed` (T52) | `CONTENT_DRIFT` | warning | `asin` |
 | `score_drop` (the score-drop rule) | `HEALTH_SCORE_DROP` | warning | `listing` |
 
 Every other event (a `marketplace_error`; Medium and Low events) stays on the timeline. For a
@@ -37,7 +38,12 @@ never compared with an issue time; a close can come a day late, never early):
   SKU; alone it stays and `plan_texts` gives it the right words (T42);
 - `LISTING_NOT_BUYABLE`: the fresh row is `BUYABLE` and Amazon stops nothing (`marketplace_cleared`);
 - `VALUE_NOT_ALLOWED`: the fresh row no longer carries the rejected value (`marketplace_cleared`);
-- `CONTENT_DRIFT` (`revalidated_clean`): (1) the fresh row's content equals the SKU's drift
+- `CONTENT_DRIFT` on `asin` (T52, `revalidated_clean`): the fresh row shows the product number from
+  before the alert was first raised (`events.asin_before_raise`, from the stored rows). Never by the
+  drift baseline or an own publish: neither says that the number is right again. A row already
+  back at it opens and repeats nothing;
+- `CONTENT_DRIFT` on any other field (`revalidated_clean`): (1) the fresh row's content
+  equals the SKU's drift
   baseline (`compare.content_matches`; the baseline is the first row after the listing's last
   own publish that shows the publish landed, else the first row after it, else the oldest row:
   `repositories.listing_health.pick_drift_baseline`), or (2) an own publish finished after `last_seen_at` and the
@@ -83,6 +89,7 @@ if TYPE_CHECKING:
     from app.repositories.uow import TenantUnitOfWork
 
 __all__ = [
+    "ASIN_FIELD",
     "MONITOR_CODE",
     "MONITOR_SOURCE",
     "ListingRef",
@@ -92,6 +99,7 @@ __all__ = [
     "apply_monitor_items",
     "event_code",
     "event_field",
+    "field_from_key",
     "gone_text",
     "is_gone_text",
     "monitor_issue",
@@ -109,6 +117,7 @@ KEY_SKU: Final = "sku:"
 LISTING_FIELD: Final = "listing"
 TITLE_FIELD: Final = "content.title"
 ATTRIBUTES_FIELD: Final = "attributes"
+ASIN_FIELD: Final = "asin"
 MESSAGE_MAX: Final = 400
 K = MonitorEventKind
 MONITOR_CODE: Final = MappingProxyType(
@@ -116,6 +125,7 @@ MONITOR_CODE: Final = MappingProxyType(
         K.SUPPRESSED: ErrorCode.LISTING_SUPPRESSED,
         K.BUYABLE_LOST: ErrorCode.LISTING_NOT_BUYABLE,
         K.CONTENT_DRIFT: ErrorCode.CONTENT_DRIFT,
+        K.ASIN_CHANGED: ErrorCode.CONTENT_DRIFT,
         K.SCORE_DROP: ErrorCode.HEALTH_SCORE_DROP,
     }
 )
@@ -166,6 +176,9 @@ ACTION_TEXTS: Final = MappingProxyType(
         VALUE_REJECTED: MESSAGES[ErrorCode.VALUE_NOT_ALLOWED],
     }
 )
+ASIN_TEXT: Final = (
+    "Amazon now shows this SKU under another product number (ASIN). Check the listing on Amazon."
+)
 STOPS: Final = (CATALOG_REMOVED, BUYING_STOPPED)
 """The actions that end the buying; the first one active names the alert."""
 REASON: Final = " Amazon says: "
@@ -201,6 +214,9 @@ class SkuState(SnapshotLike, Protocol):
     @property
     def enforced(self) -> Mapping[str, str] | None: ...
 
+    @property
+    def asin(self) -> str | None: ...
+
 
 class OpenRow(Protocol):
     """An open `monitor` row as the close rules read it (`ListingIssue` fits)."""
@@ -224,6 +240,11 @@ class OpenRow(Protocol):
     def message(self) -> str: ...
 
 
+AsinsBefore = Mapping[tuple[uuid.UUID, str], str | None]
+"""T52: `(listing, SKU)` -> the product number from before its alert (`asin_before_raise`)."""
+NO_ASINS: Final[AsinsBefore] = MappingProxyType({})
+
+
 @dataclass(frozen=True, slots=True)
 class ListingRef:
     id: uuid.UUID
@@ -244,6 +265,11 @@ def sku_from_key(key: str) -> str | None:
     return parts[3][len(KEY_SKU) :]
 
 
+def field_from_key(key: str) -> str:
+    """The field of a monitor key (`monitor|<field>|...`)."""
+    return key.split("|", 2)[1]
+
+
 def event_code(event: MonitorEvent) -> ErrorCode | None:
     """The alert an event raises; None for a timeline-only one."""
     if event.kind is K.ENFORCED:
@@ -255,6 +281,8 @@ def event_code(event: MonitorEvent) -> ErrorCode | None:
 def event_field(event: MonitorEvent) -> str:
     if event_code(event) is ErrorCode.VALUE_NOT_ALLOWED:
         return ATTRIBUTES_FIELD
+    if event.kind is K.ASIN_CHANGED:
+        return ASIN_FIELD
     if event.kind is K.CONTENT_DRIFT:
         paths = event.detail.get("paths")
         return TITLE_FIELD if isinstance(paths, list) and "title" in paths else ATTRIBUTES_FIELD
@@ -307,8 +335,10 @@ def _value_ok(latest: SkuState) -> bool:
     return latest.enforced is not None and VALUE_REJECTED not in latest.enforced
 
 
-def _event_text(code: ErrorCode, latest: SkuState | None) -> str | None:
+def _event_text(code: ErrorCode, field_path: str, latest: SkuState | None) -> str | None:
     """The text of a row on the newest read; None for the code's fixed text."""
+    if field_path == ASIN_FIELD:
+        return ASIN_TEXT
     if code is ErrorCode.LISTING_NOT_BUYABLE:
         return not_buyable_text(latest)
     if code is ErrorCode.LISTING_SUPPRESSED:
@@ -438,6 +468,7 @@ def plan_monitor_items(
     last_publish_at: datetime | None,
     job_id: uuid.UUID | None,
     baselines: Mapping[str, SnapshotLike] | None = None,
+    asins_before: AsinsBefore = NO_ASINS,
 ) -> list[NewIssue]:
     """The rows one pass opens or repeats on one Kuinn listing (module docstring), by key."""
     newest: dict[str, tuple[MonitorEvent, ErrorCode, str]] = {}
@@ -465,6 +496,10 @@ def plan_monitor_items(
         latest = latest_by_sku.get(event.seller_sku)
         if _cleared(event, latest, last_publish_at, baseline):
             continue
+        if field_path == ASIN_FIELD and _asin_back(
+            latest, asins_before.get((listing.id, event.seller_sku))
+        ):
+            continue
         rows.append(
             monitor_issue(
                 listing,
@@ -472,7 +507,7 @@ def plan_monitor_items(
                 field_path=field_path,
                 seller_sku=event.seller_sku,
                 job_id=job_id,
-                message=_event_text(code, latest),
+                message=_event_text(code, field_path, latest),
             )
         )
     return rows
@@ -500,6 +535,11 @@ def _drift_closes(
     )
 
 
+def _asin_back(latest: SkuState | None, before: str | None) -> bool:
+    """T52: does the newest row show the product number from before the alert?"""
+    return latest is not None and before is not None and latest.asin == before
+
+
 def _not_buyable_keys(open_rows: Iterable[OpenRow]) -> set[tuple[uuid.UUID, str]]:
     """The `(listing, SKU)` of each open "not buyable" row."""
     return {
@@ -516,6 +556,7 @@ def plan_closes(
     latest_by_sku: Mapping[str, SkuState],
     baselines: Mapping[str, SnapshotLike],
     last_publish_at: Mapping[uuid.UUID, datetime],
+    asins_before: AsinsBefore = NO_ASINS,
 ) -> list[tuple[uuid.UUID, str]]:
     """`(issue_id, resolution)` of each open `monitor` row whose close condition holds on a
     fresh snapshot (module docstring). `latest_by_sku` is read in the Inbox unit of work."""
@@ -539,6 +580,9 @@ def plan_closes(
         elif code == ErrorCode.VALUE_NOT_ALLOWED.value:
             if _value_ok(fresh):
                 closes.append((row.id, MARKETPLACE_CLEARED))
+        elif field_from_key(row.dedupe_key) == ASIN_FIELD:
+            if _asin_back(fresh, asins_before.get((row.listing_id, sku))):
+                closes.append((row.id, REVALIDATED_CLEAN))
         elif code == ErrorCode.CONTENT_DRIFT.value and _drift_closes(
             row, fresh, baselines.get(sku), last_publish_at.get(row.listing_id)
         ):

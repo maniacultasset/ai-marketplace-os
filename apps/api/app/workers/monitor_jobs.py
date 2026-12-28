@@ -43,10 +43,11 @@ from __future__ import annotations
 import hashlib
 import uuid
 from collections import Counter
+from collections.abc import Sequence
 from datetime import UTC, date, datetime, timedelta
 from decimal import Decimal
 from functools import partial
-from typing import Any, Final
+from typing import TYPE_CHECKING, Any, Final
 
 from mkos_schemas.codes import ErrorCode
 
@@ -67,11 +68,13 @@ from app.services.monitoring.events import (
     MONITOR_WINDOW_OVERLAP_S,
     MonitorEvent,
     MonitorEventKind,
+    asin_before_raise,
     classify,
     publish_window,
 )
 from app.services.monitoring.gate import monitoring_gate
 from app.services.monitoring.inbox import (
+    ASIN_FIELD,
     MONITOR_SOURCE,
     ListingRef,
     apply_closes,
@@ -79,6 +82,7 @@ from app.services.monitoring.inbox import (
     apply_texts,
     event_code,
     event_field,
+    field_from_key,
     monitor_key,
     plan_closes,
     plan_monitor_items,
@@ -94,6 +98,9 @@ from app.services.monitoring.rescore import (
     rescan_headroom,
 )
 from app.workers.registry import JobContext, Outcome
+
+if TYPE_CHECKING:
+    from app.db.models.issues import ListingIssue
 
 log = get_logger(__name__)
 
@@ -139,6 +146,36 @@ def _with_first_rows(
 ) -> list[SnapshotEventRow]:
     seen = {r.snapshot_id for r in rows}
     return [*rows, *(r for r in suppressed if r.snapshot_id not in seen)]
+
+
+async def _asins_before(
+    uow: TenantUnitOfWork,
+    account_id: uuid.UUID,
+    open_rows: Sequence[ListingIssue],
+    events: Sequence[MonitorEvent],
+    kuinn_listings: frozenset[uuid.UUID],
+    until: datetime,
+) -> dict[tuple[uuid.UUID, str], str | None]:
+    """V2 week 2 T52: per open ASIN alert, and per ASIN change this pass may open one for, the
+    ASIN from before it was first raised (`asin_before_raise`). Nothing is read without one."""
+    raised = {
+        (row.listing_id, sku): row.first_seen_at
+        for row in open_rows
+        if field_from_key(row.dedupe_key) == ASIN_FIELD
+        and (sku := sku_from_key(row.dedupe_key)) is not None
+    }
+    for event in events:
+        if event.kind is MonitorEventKind.ASIN_CHANGED and event.listing_id in kuinn_listings:
+            raised.setdefault((event.listing_id, event.seller_sku), until)
+    if not raised:
+        return {}
+    history = await uow.listing_snapshots.asin_history(account_id, sorted({s for _, s in raised}))
+    since = min(raised.values()) - timedelta(days=MONITOR_STALE_DAYS)  # the longest window
+    passes = await uow.job_runs.monitor_watermarks(account_id, since=since)
+    return {
+        (listing, sku): asin_before_raise(history.get(sku, []), raised_at=at, passes=passes)
+        for (listing, sku), at in raised.items()
+    }
 
 
 async def monitor_account(
@@ -203,6 +240,7 @@ async def monitor_account(
         sku: last_publish.get(row.listing_id)
         for row in open_rows
         if row.error_code == ErrorCode.CONTENT_DRIFT.value
+        and field_from_key(row.dedupe_key) != ASIN_FIELD
         and (sku := sku_from_key(row.dedupe_key)) is not None
     }
     for event in events:
@@ -212,6 +250,7 @@ async def monitor_account(
         account_id, since, price_of=price_of, landing_s=MONITOR_PUBLISH_GRACE_S
     )
     events = settle_drift(events, {r.snapshot_id: r.new for r in rows}, baselines)
+    asins_before = await _asins_before(uow, account_id, open_rows, events, kuinn_listings, until)
     opened = 0
     by_listing: dict[uuid.UUID, list[MonitorEvent]] = {}
     for event in events:
@@ -235,12 +274,17 @@ async def monitor_account(
             last_publish_at=last_publish.get(listing_id),
             job_id=job_id,
             baselines=baselines,
+            asins_before=asins_before,
         )
         opened += await apply_monitor_items(uow, planned)
     # re-read: this pass's own upserts moved `last_seen_at` of the rows they repeated
     open_rows = await uow.listing_issues.open_for_source(sorted(kuinn_listings), MONITOR_SOURCE)
     closes = plan_closes(
-        open_rows, latest_by_sku=latest, baselines=baselines, last_publish_at=last_publish
+        open_rows,
+        latest_by_sku=latest,
+        baselines=baselines,
+        last_publish_at=last_publish,
+        asins_before=asins_before,
     )
     closed = await apply_closes(uow, closes)
     await apply_texts(uow, plan_texts(open_rows, latest_by_sku=latest))

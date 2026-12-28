@@ -182,6 +182,8 @@ class LatestSnapshot:
     attributes: dict[str, Any]
     # v2-5 W2-B (CR6): the Kuinn listing the row names, so a newly adopted SKU gets a new row
     listing_id: UUID | None = None
+    # V2 week 2 (T52): None is unknown, never a change
+    asin: str | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -218,7 +220,8 @@ class SnapshotSide:
     (every row before the Week 1 train, or an oversize map): None means unknown, never changed.
     `price` is the row's B2C price as text, read by the caller's `price_of`; `stock` the units it
     recorded, only when the caller passes `stock_of` (None: not known); `enforced` what the
-    marketplace does to the listing (`{kind: reason}`, T42), only when it passes `enforced_of`."""
+    marketplace does to the listing (`{kind: reason}`, T42), only when it passes `enforced_of`;
+    `asin` the marketplace's own product number as read (T52; None: not known)."""
 
     snapshot_id: UUID
     created_at: datetime
@@ -231,6 +234,7 @@ class SnapshotSide:
     price: str | None
     stock: int | None = None
     enforced: dict[str, str] | None = None
+    asin: str | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -503,6 +507,7 @@ class ListingSnapshotRepository(TenantScopedRepository[ListingSnapshot]):
                 content=dict(row.content or {}),
                 attributes=dict(row.attributes or {}),
                 listing_id=row.listing_id,
+                asin=row.asin,
             )
             for row in rows
         }
@@ -661,6 +666,7 @@ class ListingSnapshotRepository(TenantScopedRepository[ListingSnapshot]):
             t.statuses,
             t.suppressed,
             t.offers,
+            t.asin,
             *((t.issues,) if issues else ()),
         ]
 
@@ -684,7 +690,8 @@ class ListingSnapshotRepository(TenantScopedRepository[ListingSnapshot]):
             suppressed=bool(values[7]),
             price=_price_text(price_of(values[8])),
             stock=None if stock_of is None else stock_of(values[8]),
-            enforced=None if enforced_of is None else enforced_of(values[9]),
+            asin=values[9] or None,
+            enforced=None if enforced_of is None else enforced_of(values[10]),
         )
 
     async def changed_since(
@@ -795,6 +802,28 @@ class ListingSnapshotRepository(TenantScopedRepository[ListingSnapshot]):
             side = self._side(row[1:], price_of, stock_of, enforced_of)
             if side is not None:
                 out[str(row[0])] = side
+        return out
+
+    async def asin_history(
+        self, account_id: UUID, skus: Sequence[str]
+    ) -> dict[str, builtins.list[tuple[datetime, str | None]]]:
+        """V2 week 2 T52: `(created_at, asin)` of every stored row of each SKU on the account, in
+        the order `changed_since` pairs them (`(fetched_at, id)`). One query, and only SKUs with
+        an ASIN change or an open alert of one are asked."""
+        _uuid("account_id", account_id)
+        wanted = sorted({sku for sku in skus if isinstance(sku, str)})
+        if not wanted:
+            return {}
+        t = ListingSnapshot
+        stmt = (
+            self._select()
+            .where(t.marketplace_account_id == account_id, t.seller_sku.in_(wanted))
+            .order_by(t.seller_sku, t.fetched_at, t.id)
+            .with_only_columns(t.seller_sku, t.created_at, t.asin)
+        )
+        out: dict[str, builtins.list[tuple[datetime, str | None]]] = {}
+        for sku, at, asin in (await self.db.execute(stmt)).all():
+            out.setdefault(str(sku), []).append((at, asin or None))
         return out
 
     async def drift_baselines(

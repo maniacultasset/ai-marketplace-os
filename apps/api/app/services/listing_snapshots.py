@@ -6,8 +6,9 @@ Pure rules plus one async writer, shared by the status sync (and later the catal
   keys, NFC, trimmed strings, compact). A title or attribute change moves it; price, stock,
   statuses, issues and fetch time do not (B2).
 - `should_insert(new, latest, now)` (D5): a new row when there is none yet, or the digest, the
-  statuses, `suppressed`, the set of issue codes or the price changed, or the latest row is more
-  than 24 h old. v2-5 W2-B (CR6): also when the read names a Kuinn listing the latest row does
+  statuses, `suppressed`, the set of issue codes, the price or the known ASIN (V2 week 2, T52)
+  changed, or the latest row is more than 24 h old. v2-5 W2-B (CR6): also when the read names a
+  Kuinn listing the latest row does
   not (a SKU just brought into Kuinn), so its next read is recorded against the new listing.
 - `changes(new, latest)`: what moved since the latest row, `{content_paths, statuses,
   suppressed, issues_added, issues_cleared, price}` with unchanged parts left out; None on a
@@ -106,6 +107,7 @@ def should_insert(
         or new.suppressed != latest.suppressed
         or _codes(new.issues) != latest.issue_codes
         or new.price != latest.price
+        or (None not in (new.asin, latest.asin) and new.asin != latest.asin)
         or now - latest.fetched_at > REFRESH_AFTER
     )
 

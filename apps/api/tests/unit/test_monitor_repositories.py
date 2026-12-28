@@ -195,8 +195,9 @@ def _side_cols(
     errors: Any = None,
     suppressed: bool = False,
     offers: Any = (),
+    asin: Any = None,
 ) -> tuple[Any, ...]:
-    return (snap, at, at, b"d", digests, errors, ["BUYABLE"], suppressed, list(offers))
+    return (snap, at, at, b"d", digests, errors, ["BUYABLE"], suppressed, list(offers), asin)
 
 
 async def test_changed_since_reads_every_window_row_with_its_previous_side() -> None:
@@ -539,3 +540,52 @@ async def test_the_saved_actions_are_loaded_only_when_asked() -> None:
     assert (await repo.latest_sides(ACCOUNT, ["S"], price_of=_price))["S"].enforced is None
     asked = ["listing_snapshots.issues" in _sql(s) for s in session.statements]
     assert asked == [True, True, True, True, False]
+
+
+# ---- V2 week 2, T52: the ASIN of a row, and its history ----
+
+
+async def test_each_side_carries_the_asin_of_its_row() -> None:
+    new = _side_cols(uuid.uuid4(), T0, asin="B0NEW")
+    old = _side_cols(uuid.uuid4(), T0 - timedelta(days=1), asin="B0OLD")
+    session = _Session(
+        [(ACCOUNT, "S", None, *new, *old, "status_sync")],
+        [("S", *new)],
+        [(ACCOUNT, "S", None, *new, *old)],
+    )
+    repo = _repo(ListingSnapshotRepository, session)
+    (row,) = await repo.changed_since(ACCOUNT, T0, T0, price_of=_price)
+    assert row.previous is not None and (row.previous.asin, row.new.asin) == ("B0OLD", "B0NEW")
+    assert (await repo.latest_sides(ACCOUNT, ["S"], price_of=_price))["S"].asin == "B0NEW"
+    (pair,), _more = await repo.pairs_for_listing(
+        uuid.uuid4(), before=None, limit=5, price_of=_price
+    )
+    assert pair.previous is not None and (pair.previous.asin, pair.new.asin) == ("B0OLD", "B0NEW")
+
+
+async def test_asin_history_of_the_asked_skus_of_one_account() -> None:
+    day = timedelta(days=1)
+    session = _Session([("S", T0 - day, "B0A"), ("S", T0, None), ("T", T0, "B0T")])
+    repo = _repo(ListingSnapshotRepository, session)
+    got = await repo.asin_history(ACCOUNT, ["T", "S", "S"])
+    assert got == {"S": [(T0 - day, "B0A"), (T0, None)], "T": [(T0, "B0T")]}
+    sql = _sql(session.statements[0])
+    assert f"listing_snapshots.tenant_id = '{TENANT}'" in sql
+    assert f"listing_snapshots.marketplace_account_id = '{ACCOUNT}'" in sql
+    assert "listing_snapshots.seller_sku IN ('S', 'T')" in sql
+    # the order in which each row finds the row before it
+    order = "listing_snapshots.seller_sku, listing_snapshots.fetched_at, listing_snapshots.id"
+    assert f"ORDER BY {order}" in sql
+    assert await repo.asin_history(ACCOUNT, []) == {} and len(session.statements) == 1
+
+
+async def test_monitor_watermarks_of_the_finished_passes() -> None:
+    session = _Session([(T0.isoformat(),), ("not a time",), ("2026-12-19T21:00:00",)])
+    got = await _repo(JobRunRepository, session).monitor_watermarks(
+        ACCOUNT, since=T0 - timedelta(days=2)
+    )
+    assert got == [T0, T0 - timedelta(days=1)]
+    sql = _sql(session.statements[0])
+    assert f"job_runs.tenant_id = '{TENANT}'" in sql and "job_runs.kind = 'monitor_pass'" in sql
+    assert f"job_runs.entity_id = '{ACCOUNT}'" in sql and "job_runs.status = 'succeeded'" in sql
+    assert "job_runs.finished_at >=" in sql and "job_runs.result_json ? 'watermark'" in sql

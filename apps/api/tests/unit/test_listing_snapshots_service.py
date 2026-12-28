@@ -75,6 +75,7 @@ def latest(
         fetched_at=NOW - age,
         content=new.content,
         attributes=new.attributes,
+        asin=new.asin,
     )
     return dataclasses.replace(base, **over)
 
@@ -467,3 +468,16 @@ async def test_force_is_only_for_a_fix_verify_read() -> None:
             now=NOW,
             force=True,
         )
+
+
+# ---- V2 week 2, T52: another ASIN is written at once ----
+
+
+@pytest.mark.parametrize(
+    ("before", "after", "written"),
+    [("B0A", "B0B", True), ("B0A", "B0A", False), (None, "B0B", False), ("B0A", None, False)],
+)
+def test_a_changed_asin_is_written(before: str | None, after: str | None, written: bool) -> None:
+    """An unknown one is no change: such a read waits for the daily row, as before."""
+    new = snap(asin=after)
+    assert svc.should_insert(new, latest(new, asin=before), NOW) is written

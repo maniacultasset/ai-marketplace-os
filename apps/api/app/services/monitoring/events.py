@@ -14,6 +14,7 @@ before it (`SnapshotEventRow`) into ranked events through `compare_snapshots`:
 | a drift path (`SnapshotCompare.drift_paths`: a `CONTENT_PATHS` key changed, or a non-attribute one added or removed) | `content_drift` | high |
 | the same, with our own publish in the window (lane D6, B4) | `content_published` | low |
 | content moved but is no drift: a NULL map beside a different `content_digest`, or only attributes came or went | `content_changed` | low |
+| the marketplace shows the SKU under another product number, both known (`asin`, T52) | `asin_changed` | high |
 | `price` from != to | `price_change` | low |
 | a monitor re-score dropping by `MONITOR_SCORE_DROP` or more (`score_drop`) | `score_drop` | high |
 
@@ -22,7 +23,11 @@ release boundary. A SKU's first row gives no event except "already suppressed" (
 and NULL error lists are unknown, so a pair across the release boundary gives no content or
 error event (a quiet day, never an alert storm). `classify` never raises on any stored JSON. One
 row can give several events, in `MonitorEventKind` order; the same input gives the same output.
-`detail` carries field paths, codes, statuses and prices only, never attribute or error text.
+`detail` carries field paths, codes, statuses, prices and product numbers only, never attribute or
+error text.
+
+`asin_changed` (V2 week 2, T52) compares two neighbour rows. An unknown number on either side is
+never a change. Kuinn sends no such number, so our own publish never explains one.
 
 `enforced` (V2 week 2, T42) is read from the stored issues of both rows, old ones too, so an action
 that both rows carry is no event. The stored `suppressed` column is also true when Amazon only
@@ -34,11 +39,12 @@ created_at]` (a PATCH can show on Amazon after the next read).
 
 from __future__ import annotations
 
-from collections.abc import Mapping
+from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 from decimal import Decimal
 from enum import StrEnum
+from itertools import pairwise
 from types import MappingProxyType
 from typing import Any, Final, Protocol
 from uuid import UUID
@@ -69,6 +75,8 @@ __all__ = [
     "MonitorEvent",
     "MonitorEventKind",
     "Severity",
+    "asin_before_raise",
+    "asin_moved",
     "classify",
     "hidden",
     "publish_window",
@@ -116,6 +124,7 @@ class MonitorEventKind(StrEnum):
     CONTENT_DRIFT = "content_drift"
     CONTENT_PUBLISHED = "content_published"
     CONTENT_CHANGED = "content_changed"
+    ASIN_CHANGED = "asin_changed"
     PRICE_CHANGE = "price_change"
     SCORE_DROP = "score_drop"
 
@@ -135,6 +144,7 @@ EVENT_SEVERITY: Final = MappingProxyType(
         K.ENFORCED: S.HIGH,
         K.MARKETPLACE_ERROR: S.HIGH,
         K.CONTENT_DRIFT: S.HIGH,
+        K.ASIN_CHANGED: S.HIGH,
         K.SCORE_DROP: S.HIGH,
         K.STATUS_CHANGE: S.MEDIUM,
         K.UNSUPPRESSED: S.LOW,
@@ -149,7 +159,7 @@ SEVERITY_RANK: Final = MappingProxyType({S.CRITICAL: 0, S.HIGH: 1, S.MEDIUM: 2, 
 # marketplace errors never move (they are compliance checks C01/C02), so a rescan for them is a
 # paid model call that cannot show a drop (DOC 2.14: unchanged content makes no model call).
 # Never `content_changed` either (an attribute Amazon merged across a catalog, or a NULL-era
-# pair, would otherwise re-score every SKU it touched).
+# pair, would otherwise re-score every SKU it touched), nor `asin_changed`: the text is the same.
 RESCORE_KINDS: Final = frozenset({K.CONTENT_DRIFT, K.CONTENT_PUBLISHED})
 _KIND_ORDER: Final = {kind: i for i, kind in enumerate(MonitorEventKind)}
 
@@ -275,6 +285,12 @@ def _content(
     return [_event(row, K.CONTENT_CHANGED, detail)]
 
 
+def _asin(row: SnapshotEventRow, before: SnapshotSide) -> list[MonitorEvent]:
+    if not asin_moved(before.asin, row.new.asin):
+        return []
+    return [_event(row, K.ASIN_CHANGED, {"from": before.asin, "to": row.new.asin})]
+
+
 def _price(row: SnapshotEventRow, pair: SnapshotCompare) -> list[MonitorEvent]:
     before, after = pair.price
     if before == after:
@@ -298,6 +314,7 @@ def classify(
         *_enforcements(row),
         *_errors(row, pair),
         *_content(row, pair, published_in_window=published_in_window),
+        *_asin(row, row.previous),
         *_price(row, pair),
     ]
     return sorted(
@@ -309,6 +326,34 @@ def classify(
             str(e.detail.get("action") or ""),
         ),
     )
+
+
+def asin_moved(before: str | None, after: str | None) -> bool:
+    """T52: another product number; an unknown one on either side is never a change."""
+    return before is not None and after is not None and before != after
+
+
+def asin_before_raise(
+    history: Sequence[tuple[datetime, str | None]],
+    *,
+    raised_at: datetime,
+    passes: Iterable[datetime],
+) -> str | None:
+    """T52: the product number an alert first raised at `raised_at` moved away from; None when
+    the stored rows do not show it. `history` is every `(created_at, asin)` of the SKU in pair
+    order, `passes` the watermarks of the account's passes. The raising pass read the rows after
+    the pass before it: of several changes in that window the first one counts (A, B, C is back
+    only at A)."""
+    changes = [
+        (at, old)
+        for (_, old), (at, new) in pairwise(history)
+        if asin_moved(old, new) and at <= raised_at
+    ]
+    if not changes:
+        return None
+    first_window = raised_at - timedelta(seconds=MONITOR_FIRST_WINDOW_S)
+    start = max((at for at in passes if at < raised_at), default=first_window)
+    return next((old for at, old in changes if at > start), changes[-1][1])
 
 
 def publish_window(row: SnapshotEventRow) -> tuple[datetime, datetime] | None:

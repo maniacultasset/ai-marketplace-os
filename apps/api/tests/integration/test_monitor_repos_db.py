@@ -724,3 +724,34 @@ async def test_by_job_returns_the_scan_a_job_wrote(jobs_db: JobWorld) -> None:
         assert await uow.health_scans.by_job(uuid.uuid4()) is None
     async with tenant_uow(jobs_db.tenant("bharat")) as uow:
         assert await uow.health_scans.by_job(job) is None
+
+
+async def test_asin_history_and_watermarks_of_one_account(jobs_db: JobWorld) -> None:
+    """V2 week 2 T52: brand A never reads brand B's rows of the same SKU, nor its passes."""
+    tenant, account = _account(jobs_db)
+    b_tenant, b_account = _account(jobs_db, "bharat")
+    first, second = NOW - timedelta(days=2), NOW - timedelta(days=1)
+    _snap(jobs_db, tenant, account, "S", second, asin=None)
+    _snap(jobs_db, tenant, account, "S", first, asin="B0AAAAAAAA")
+    _snap(jobs_db, b_tenant, b_account, "S", NOW, asin="B0OTHERS01")
+    for owner, of, at in ((tenant, account, first), (b_tenant, b_account, second)):
+        insert_job(
+            jobs_db.conn,
+            owner,
+            kind="monitor_pass",
+            entity_type="monitor_pass",
+            entity_id=of,
+            status="succeeded",
+            finished_at=at,
+            result_json={"watermark": at.isoformat()},
+        )
+    since = NOW - timedelta(days=30)
+    async with tenant_uow(tenant) as uow:
+        snaps, jobs = uow.listing_snapshots, uow.job_runs
+        assert await snaps.asin_history(account, ["S"]) == {
+            "S": [(first, "B0AAAAAAAA"), (second, None)]
+        }
+        assert await snaps.asin_history(b_account, ["S"]) == {}
+        assert await jobs.monitor_watermarks(account, since=since) == [first]
+        assert await jobs.monitor_watermarks(account, since=second) == []
+        assert await jobs.monitor_watermarks(b_account, since=since) == []
