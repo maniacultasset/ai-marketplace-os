@@ -149,6 +149,7 @@ Q7: dict[str, str] = {
     "monitoring_alerts_get": "tenant:read",
     "monitoring_alerts_acknowledge": "tenant:read",
     "monitoring_listing_timeline": "tenant:read",
+    "monitoring_listings_list": "tenant:read",  # V2 week 2 T48
     "listing_health_fixes_create": "listing:regenerate",  # v2-5 W2-C (CD16)
     "listing_health_fixes_rollback": "listing:regenerate",  # DOC 2.13: who asks for a fix
     "imports_sheet_read": "product:import",  # v2-2

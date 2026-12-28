@@ -201,7 +201,8 @@ or a client answer. When you fix an item, delete its row and cite the ADR or com
   marketplace token in a new job path, shares the publish rate limit and needs fake-server support. Trigger: after
   the first real create shows what the local map and definition check miss.
 - **The Amazon error map is doc-sourced (SI9 D4, LOW).** `error_map.amazon.json` holds codes 90220 and 18027 and the
-  five `Issue.categories` rows from Amazon's public SP-API model (`policy_ref.observed false`); 8541, 8572 and 18028
+  eight `Issue.categories` rows from Amazon's public SP-API pages (`policy_ref.observed false`; `PRODUCT` and
+  `LISTING` have none and stay unknown); 8541, 8572 and 18028
   are still left out and reach the seller through the category rows or as `MARKETPLACE_UNKNOWN_ERROR` (99010, 8560,
   8105, 8542, 5665 and 5461 now have rows: see the prod-codes bullet below). Replace with observed version 2 rows once the prod issue codes
   are pulled (checklist §6 item 8).

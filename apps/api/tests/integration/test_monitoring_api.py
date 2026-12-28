@@ -21,6 +21,7 @@ from typing import Any
 import httpx
 import pytest
 from app.core.config import get_settings
+from app.services import monitoring_listings
 from psycopg.types.json import Jsonb
 
 from . import factories as f
@@ -34,6 +35,7 @@ pytestmark = pytest.mark.allow_hosts(LOCAL_HOSTS)
 NOW = datetime.now(UTC)
 OWNER, ADMIN, BHARAT = "owner@acme.test", "admin@acme.test", "owner@bharat.test"
 ALERTS = f"{PREFIX}/monitoring/alerts"
+LISTINGS = f"{PREFIX}/monitoring/listings"
 SKU = "KURTA-RED-M"
 H1, H2 = "1" * 64, "2" * 64
 
@@ -50,6 +52,21 @@ def _timeline(listing_id: uuid.UUID | str) -> str:
     return f"{PREFIX}/monitoring/listings/{listing_id}/timeline"
 
 
+def _amazon_row(
+    jw: JobWorld, listing: uuid.UUID, field: str, code: str, klass: str, **kw: Any
+) -> uuid.UUID:
+    values: dict[str, Any] = {
+        "source": "amazon_adapter",
+        "field_path": field,
+        "error_code": code,
+        "error_class": klass,
+        "retry_class": "user_action",
+        "dedupe_key": f"amazon_adapter|{field}|{code}|1",
+        **kw,
+    }
+    return f.listing_issue(jw.conn, jw.tenant("acme"), listing, **values)
+
+
 def _switch(monkeypatch: pytest.MonkeyPatch, monitoring: str, health: str = "on") -> None:
     import app.api.v1.routers.monitoring as routes
 
@@ -57,6 +74,7 @@ def _switch(monkeypatch: pytest.MonkeyPatch, monitoring: str, health: str = "on"
         update={"monitoring_enabled": monitoring, "listing_health_enabled": health}
     )
     monkeypatch.setattr(routes, "get_settings", lambda: settings)
+    monkeypatch.setattr(monitoring_listings, "get_settings", lambda: settings)
 
 
 @pytest.fixture(autouse=True)
@@ -144,12 +162,91 @@ async def test_list_reaches_monitor_and_adapter_rows_only(
     assert one.json()["page"]["has_more"] is True
 
 
+async def test_alerts_show_and_filter_by_kind(api: httpx.AsyncClient, jobs_db: JobWorld) -> None:
+    """V2 week 2 T45 part B."""
+    listing = _listing(jobs_db)
+    bad = ("VALUE_NOT_ALLOWED", "invalid_value")
+    want = {
+        str(_amazon_row(jobs_db, listing, "facts.selling_price", *bad)): "price",
+        str(_amazon_row(jobs_db, listing, "attributes.color", *bad)): "wrong_value",
+        str(_amazon_row(jobs_db, listing, "images[0]", "IMAGE_NON_COMPLIANT", "media_error")): (
+            "image"
+        ),
+        str(_monitor_row(jobs_db, listing)): "changed",
+    }
+    headers = as_member(jobs_db, OWNER)
+    got = (await api.get(ALERTS, headers=headers)).json()["data"]
+    assert {d["id"]: d["kind"] for d in got} == want
+    for kind in ("price", "wrong_value", "image", "changed", "barcode", "something_new"):
+        page = await api.get(ALERTS, params={"kind": kind}, headers=headers)
+        assert page.status_code == 200, page.text
+        body = page.json()
+        assert [d["id"] for d in body["data"]] == [i for i, k in want.items() if k == kind]
+        assert body["page"]["has_more"] is False
+    issues = await api.get(f"{PREFIX}/issues", headers=headers)
+    kinds = {d["id"]: d["kind"] for d in issues.json()["data"]}
+    assert {i: kinds[i] for i in want} == want
+
+
 @pytest.mark.endpoint("monitoring_alerts_get", case="success")
 async def test_get_one_alert(api: httpx.AsyncClient, jobs_db: JobWorld) -> None:
     drift = _monitor_row(jobs_db, _listing(jobs_db))
     got = await api.get(_alert(drift), headers=as_member(jobs_db, ADMIN))
     assert got.status_code == 200, got.text
     assert got.json()["error_code"] == "CONTENT_DRIFT" and got.json()["status"] == "open"
+
+
+async def test_one_alert_carries_the_values_of_its_change(
+    api: httpx.AsyncClient, jobs_db: JobWorld
+) -> None:
+    """V2 week 2 T50, on real rows: the two stored reads of the alert's own time, on read and on
+    acknowledge, never in the list and never for another brand."""
+    tenant = jobs_db.tenant("acme")
+    account = f.marketplace_account(
+        jobs_db.conn, tenant, connected_by_user_id=jobs_db.owner("acme")
+    )
+    listing = f.listing(
+        jobs_db.conn, tenant, f.product(jobs_db.conn, tenant), marketplace_account_id=account
+    )
+    reads = ((50, "Soft", True), (3, "Hard", True), (2.5, "", False), (1, "Later", True))
+    for hours, text, whole in reads:
+        at = NOW - timedelta(hours=hours)
+        held = {"product_description": [{"value": text}], "fabric_type": [{"value": "Cotton"}]}
+        f.listing_snapshot(
+            jobs_db.conn,
+            tenant,
+            account,
+            seller_sku=SKU,
+            listing_id=listing,
+            content=Jsonb({"title": "Kurta", "description": text} if whole else {}),
+            attributes=Jsonb(held if whole else {}),
+            field_digests=Jsonb({"title": H1}),
+            created_at=at,
+            fetched_at=at,
+        )
+    drift = _monitor_row(
+        jobs_db,
+        listing,
+        field_path="attributes",
+        dedupe_key=f"monitor|attributes|CONTENT_DRIFT|sku:{SKU}",
+    )
+    who = as_member(jobs_db, OWNER)
+    got = await api.get(_alert(drift), headers=who)
+    assert got.status_code == 200, got.text
+    (one,) = got.json()["changes"]
+    assert (one["field"], one["label"], one["kind"]) == (
+        "content.description",
+        "Description",
+        "text",
+    )
+    assert (one["before"]["texts"], one["after"]["texts"]) == (["Soft"], ["Hard"])
+    assert one["before"]["read_at"] and one["after"]["read_at"]
+    seen = await api.post(_ack(drift), headers=who)
+    assert seen.json()["changes"] == got.json()["changes"]
+    (listed,) = (await api.get(ALERTS, headers=who)).json()["data"]
+    assert listed["changes"] is None and "Hard" not in str(listed)
+    other = await api.get(_alert(drift), headers=as_member(jobs_db, BHARAT))
+    assert other.status_code == 404 and "Hard" not in other.text
 
 
 @pytest.mark.endpoint("monitoring_alerts_acknowledge", case="success")
@@ -301,6 +398,88 @@ async def test_timeline_classifies_stored_pairs(api: httpx.AsyncClient, jobs_db:
     assert got.json()["data"][0]["detail"] == {"from": ["BUYABLE"], "to": ["DISCOVERABLE"]}
 
 
+def _live(jw: JobWorld, account: uuid.UUID, slug: str = "acme", **kw: Any) -> uuid.UUID:
+    """A listing Amazon has shown, read 3 h ago, with one item and its stored read."""
+    tenant = jw.tenant(slug)
+    product = f.product(jw.conn, tenant)
+    read = kw.pop("read", NOW - timedelta(hours=3))
+    side = kw.pop("side", {})
+    listing = f.listing(
+        jw.conn,
+        tenant,
+        product,
+        marketplace_account_id=account,
+        live_confirmed_at=NOW - timedelta(days=9),
+        last_synced_at=read,
+        **kw,
+    )
+    item = f.listing_item(jw.conn, tenant, listing, product)
+    row = jw.conn.execute("SELECT seller_sku FROM listing_items WHERE id = %s", [item]).fetchone()
+    assert row is not None
+    f.listing_snapshot(
+        jw.conn,
+        tenant,
+        account,
+        listing_id=listing,
+        seller_sku=row[0],
+        created_at=read,
+        fetched_at=read,
+        **{"statuses": ["BUYABLE", "DISCOVERABLE"], **side},
+    )
+    return listing
+
+
+@pytest.mark.endpoint("monitoring_listings_list", case="success")
+@pytest.mark.endpoint("monitoring_listings_list", case="wrong_tenant")
+async def test_listings_answers(api: httpx.AsyncClient, jobs_db: JobWorld) -> None:
+    """V2 week 2 T48: four listings, their answers, page by page; a never shown one has no line,
+    and another brand sees only its own."""
+    account = f.marketplace_account(jobs_db.conn, jobs_db.tenant("acme"))
+    old = NOW - timedelta(days=3)
+    good = _live(jobs_db, account)
+    drifted = _live(jobs_db, account)
+    _monitor_row(jobs_db, drifted)
+    empty = _live(jobs_db, account, side={"statuses": ["DISCOVERABLE"]})
+    late = _live(jobs_db, account, read=old)
+    never = _listing(jobs_db)
+    foreign = f.marketplace_account(jobs_db.conn, jobs_db.tenant("bharat"))
+    theirs = _live(jobs_db, foreign, "bharat")
+    headers = as_member(jobs_db, OWNER)
+    seen: dict[str, Any] = {}
+    cursor: str | None = None
+    for _ in range(5):
+        params: dict[str, Any] = {"limit": 1} | ({"cursor": cursor} if cursor else {})
+        page = await api.get(LISTINGS, params=params, headers=headers)
+        assert page.status_code == 200, page.text
+        seen |= {d["listing_id"]: d["answer"] for d in page.json()["data"]}
+        cursor = page.json()["page"]["next_cursor"]
+        if cursor is None:
+            break
+    assert cursor is None
+    assert {k: v["answer"] for k, v in seen.items()} == {
+        str(good): "good",
+        str(drifted): "needs_you",
+        str(empty): "needs_you",
+        str(late): "not_read_since",
+    }
+    assert "did not come from Kuinn" in seen[str(drifted)]["reason"]
+    assert datetime.fromisoformat(seen[str(late)]["last_read_at"]) == old
+    other = await api.get(LISTINGS, headers=as_member(jobs_db, BHARAT))
+    assert [d["listing_id"] for d in other.json()["data"]] == [str(theirs)]
+    for listing, want in ((good, seen[str(good)]), (never, None)):
+        got = await api.get(f"{PREFIX}/listings/{listing}/status", headers=headers)
+        assert got.status_code == 200 and got.json()["answer"] == want
+
+
+async def test_a_status_has_no_answer_while_monitoring_is_off(
+    api: httpx.AsyncClient, jobs_db: JobWorld, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    listing = _live(jobs_db, f.marketplace_account(jobs_db.conn, jobs_db.tenant("acme")))
+    _switch(monkeypatch, "off")
+    got = await api.get(f"{PREFIX}/listings/{listing}/status", headers=as_member(jobs_db, OWNER))
+    assert got.status_code == 200 and got.json()["answer"] is None
+
+
 # ---- the switch ----
 
 
@@ -316,6 +495,7 @@ async def test_switch_off_is_501(
     _switch(monkeypatch, monitoring, health)
     headers = as_member(jobs_db, OWNER)
     assert (await api.get(ALERTS, headers=headers)).status_code == 501
+    assert (await api.get(LISTINGS, headers=headers)).status_code == 501
     assert (await api.get(_alert(drift), headers=headers)).status_code == 501
     assert (await api.post(_ack(drift), headers=headers)).status_code == 501
     assert (await api.get(_timeline(uuid.uuid4()), headers=headers)).status_code == 501
@@ -358,11 +538,13 @@ async def test_another_tenants_alerts_are_404(api: httpx.AsyncClient, jobs_db: J
 @pytest.mark.endpoint("monitoring_alerts_get", case="missing_auth")
 @pytest.mark.endpoint("monitoring_alerts_acknowledge", case="missing_auth")
 @pytest.mark.endpoint("monitoring_listing_timeline", case="missing_auth")
+@pytest.mark.endpoint("monitoring_listings_list", case="missing_auth")
 async def test_missing_auth(api: httpx.AsyncClient) -> None:
     assert (await api.get(ALERTS)).status_code == 401
     assert (await api.get(_alert(uuid.uuid4()))).status_code == 401
     assert (await api.post(_ack(uuid.uuid4()))).status_code == 401
     assert (await api.get(_timeline(uuid.uuid4()))).status_code == 401
+    assert (await api.get(LISTINGS)).status_code == 401
 
 
 @pytest.mark.endpoint("monitoring_alerts_list", case="invalid_token", variant="expired")
@@ -379,6 +561,9 @@ async def test_missing_auth(api: httpx.AsyncClient) -> None:
 @pytest.mark.endpoint("monitoring_listing_timeline", case="invalid_token", variant="expired")
 @pytest.mark.endpoint("monitoring_listing_timeline", case="invalid_token", variant="bad_signature")
 @pytest.mark.endpoint("monitoring_listing_timeline", case="invalid_token", variant="wrong_typ")
+@pytest.mark.endpoint("monitoring_listings_list", case="invalid_token", variant="expired")
+@pytest.mark.endpoint("monitoring_listings_list", case="invalid_token", variant="bad_signature")
+@pytest.mark.endpoint("monitoring_listings_list", case="invalid_token", variant="wrong_typ")
 @pytest.mark.parametrize("variant", ["expired", "bad_signature", "wrong_typ"])
 async def test_invalid_token(api: httpx.AsyncClient, jobs_db: JobWorld, variant: str) -> None:
     shim = types.SimpleNamespace(world=jobs_db.world, tenant=jobs_db.tenant)
@@ -387,6 +572,7 @@ async def test_invalid_token(api: httpx.AsyncClient, jobs_db: JobWorld, variant:
     assert (await api.get(_alert(uuid.uuid4()), headers=headers)).status_code == 401
     assert (await api.post(_ack(uuid.uuid4()), headers=headers)).status_code == 401
     assert (await api.get(_timeline(uuid.uuid4()), headers=headers)).status_code == 401
+    assert (await api.get(LISTINGS, headers=headers)).status_code == 401
 
 
 # ---- validation ----
@@ -396,12 +582,20 @@ async def test_invalid_token(api: httpx.AsyncClient, jobs_db: JobWorld, variant:
 @pytest.mark.endpoint("monitoring_alerts_get", case="validation")
 @pytest.mark.endpoint("monitoring_alerts_acknowledge", case="validation")
 @pytest.mark.endpoint("monitoring_listing_timeline", case="validation")
+@pytest.mark.endpoint("monitoring_listings_list", case="validation")
 async def test_bad_input_is_422(api: httpx.AsyncClient, jobs_db: JobWorld) -> None:
     headers = as_member(jobs_db, OWNER)
-    for params in ({"state": "closed"}, {"listing_id": "nope"}, {"limit": 0}, {"cursor": "!"}):
+    for params in (
+        {"state": "closed"},
+        {"listing_id": "nope"},
+        {"limit": 0},
+        {"cursor": "!"},
+        {"kind": "k" * 33},
+    ):
         got = await api.get(ALERTS, params=params, headers=headers)
         assert got.status_code == 422, params
         assert got.json()["error"]["type"] == "VALIDATION_FAILED"
     assert (await api.get(_alert("not-a-uuid"), headers=headers)).status_code == 422
     assert (await api.post(_ack("not-a-uuid"), headers=headers)).status_code == 422
     assert (await api.get(_timeline("not-a-uuid"), headers=headers)).status_code == 422
+    assert (await api.get(LISTINGS, params={"limit": 0}, headers=headers)).status_code == 422

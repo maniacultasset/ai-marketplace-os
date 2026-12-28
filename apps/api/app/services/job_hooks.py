@@ -97,26 +97,39 @@ async def on_sync_terminal(session: Any, job: JobRun, outcome: Outcome | None) -
         await remote_preview.on_terminal(session, job, outcome)
     else:
         await count_failed_poll(session, job, outcome)
-        if job.status == "succeeded":
+        if job.status == "succeeded" and not _only_looked(job):
             await _read_entry(session, job)
     await remote_preview.enqueue_pending(session, job)
+
+
+def _only_looked(job: JobRun) -> bool:
+    """V2 week 2 T40: a watched read (`status_sync.watched`) never starts the resolution engine,
+    which can start a paid fix or send the listing again on its own."""
+    result = job.result_json
+    return isinstance(result, dict) and result.get("watch") is True
 
 
 async def _read_entry(session: Any, job: JobRun) -> None:
     """SI11 T13: a status read that left adapter issues open on a `failed` (rejected) or
     `published` (sold, or not sold for them) listing runs the resolution engine; so does one the
     read moved to `blocked/marketplace_action_required` (T18: the marketplace lane opens the
-    Seller Central step; it never enqueues a job)."""
+    Seller Central step; it never enqueues a job). A listing not found once waits for its second
+    look (`status_sync.waits_for_second_look`): no step starts on that read."""
     from app.repositories.uow import repositories_on
     from app.services.resolution.run import resolve
+    from app.services.status_sync import waits_for_second_look
 
     if job.listing_id is None:
         return
     uow = repositories_on(session, job.tenant_id)
     listing = await uow.listings.get(job.listing_id)
-    if listing is not None and (
-        listing.status in ("failed", "published")
-        or (listing.status == "blocked" and listing.status_reason == "marketplace_action_required")
+    if listing is None or (
+        listing.status == "published"
+        and waits_for_second_look(listing, await uow.listing_items.for_listing(listing.id))
+    ):
+        return
+    if listing.status in ("failed", "published") or (
+        listing.status == "blocked" and listing.status_reason == "marketplace_action_required"
     ):
         await resolve(uow, listing, entry="read", job=job)
 

@@ -1,8 +1,8 @@
-# AI Marketplace OS API reference (v3.0.0)
+# AI Marketplace OS API reference (v3.1.0)
 
 > Generated from `packages/schemas/jsonschema/openapi.json` by `scripts/docs/gen_api_reference.py`. Do not edit by hand: change the code, export the contract, then run `make docs-handover`.
 
-This is the complete reference of the backend's HTTP API for the frontend and AI teams. It lists all 173 operations: what each one does, who may call it, what to send and what comes back. The same contract ships as generated TypeScript types in the npm package `@maniacultasset/schemas` (GitHub Packages), which the frontend installs under the alias `@mkos/schemas`, so never hand-write a request or response type.
+This is the complete reference of the backend's HTTP API for the frontend and AI teams. It lists all 174 operations: what each one does, who may call it, what to send and what comes back. The same contract ships as generated TypeScript types in the npm package `@maniacultasset/schemas` (GitHub Packages), which the frontend installs under the alias `@mkos/schemas`, so never hand-write a request or response type.
 
 - Read **Conventions** first: auth, tenants, idempotency, concurrency, paging, errors and jobs work the same everywhere.
 - Then use the **summary table** to find an operation, and its section for the details.
@@ -106,7 +106,7 @@ Each operation requires one **action** (shown as "Permission" in every operation
 | `product:import` | yes | - | yes | - | 31 |
 | `settings:manage` | yes | yes | - | - | 10 |
 | `team:manage` | yes | yes | - | - | 6 |
-| `tenant:read` | yes | yes | yes | yes | 65 |
+| `tenant:read` | yes | yes | yes | yes | 66 |
 
 Public operations (`x-mkos-action: public`) need no token. `/healthz` and `/readyz` carry no action at all. A role not in the table holds nothing. The sign-up queue (`x-mkos-action: platform:admin`, ADR-0019) is not in the table: it needs the caller's own `users.is_platform_admin` flag, whatever their role.
 
@@ -236,6 +236,7 @@ These operations are paginated:
 - [`GET /api/v1/listing-health/scans`](#get-apiv1listing-healthscans) (`listing_health_scans_list`)
 - [`GET /api/v1/listing-health/snapshots`](#get-apiv1listing-healthsnapshots) (`listing_health_snapshots_list`)
 - [`GET /api/v1/monitoring/alerts`](#get-apiv1monitoringalerts) (`monitoring_alerts_list`)
+- [`GET /api/v1/monitoring/listings`](#get-apiv1monitoringlistings) (`monitoring_listings_list`)
 - [`GET /api/v1/monitoring/listings/{listing_id}/timeline`](#get-apiv1monitoringlistingslisting_idtimeline) (`monitoring_listing_timeline`)
 
 <sub>Source: apps/api/app/api/pagination.py, apps/api/app/repositories/listings.py (QUEUE_STATUSES), apps/api/app/repositories/members.py, apps/api/app/repositories/rules.py, apps/api/app/repositories/imports.py</sub>
@@ -274,7 +275,7 @@ Every non-2xx answer on every `/api/v1` route (including 404 for an unknown path
       "max_attempts": 3,
       "request_id": "req-example-0001",
       "retryable": false,
-      "schema_version": "3.0.0",
+      "schema_version": "3.1.0",
       "status": "failed"
     },
     "message": "Request validation failed.",
@@ -589,10 +590,11 @@ Auth: `yes` means a Bearer access token is required. Permission: the action the 
 | 167 | GET | [`/api/v1/monitoring/alerts`](#get-apiv1monitoringalerts) | Monitoring alerts, newest first | yes | `tenant:read`: owner, admin, operator, reviewer | yes (read-only) |
 | 168 | GET | [`/api/v1/monitoring/alerts/{alert_id}`](#get-apiv1monitoringalertsalert_id) | One monitoring alert and its lifecycle | yes | `tenant:read`: owner, admin, operator, reviewer | yes (read-only) |
 | 169 | POST | [`/api/v1/monitoring/alerts/{alert_id}/acknowledge`](#post-apiv1monitoringalertsalert_idacknowledge) | Acknowledge a monitoring alert | yes | `tenant:read`: owner, admin, operator, reviewer | no |
-| 170 | GET | [`/api/v1/monitoring/listings/{listing_id}/timeline`](#get-apiv1monitoringlistingslisting_idtimeline) | A listing's change events, newest first | yes | `tenant:read`: owner, admin, operator, reviewer | yes (read-only) |
-| 171 | POST | [`/api/v1/profit/calculate`](#post-apiv1profitcalculate) | Fees, payout and profit for a price (nothing is stored) | yes | `tenant:read`: owner, admin, operator, reviewer | no |
-| 172 | GET | [`/api/v1/profit/fee-tables`](#get-apiv1profitfee-tables) | The brand's fee tables, one per marketplace and category | yes | `tenant:read`: owner, admin, operator, reviewer | yes (read-only) |
-| 173 | PATCH | [`/api/v1/profit/fee-tables/{fee_table_id}`](#patch-apiv1profitfee-tablesfee_table_id) | Replace the brand's own rules for one fee table (If-Match: its etag) | yes | `settings:manage`: owner, admin | no (guarded by If-Match) |
+| 170 | GET | [`/api/v1/monitoring/listings`](#get-apiv1monitoringlistings) | One plain answer for each live listing, newest first | yes | `tenant:read`: owner, admin, operator, reviewer | yes (read-only) |
+| 171 | GET | [`/api/v1/monitoring/listings/{listing_id}/timeline`](#get-apiv1monitoringlistingslisting_idtimeline) | A listing's change events, newest first | yes | `tenant:read`: owner, admin, operator, reviewer | yes (read-only) |
+| 172 | POST | [`/api/v1/profit/calculate`](#post-apiv1profitcalculate) | Fees, payout and profit for a price (nothing is stored) | yes | `tenant:read`: owner, admin, operator, reviewer | no |
+| 173 | GET | [`/api/v1/profit/fee-tables`](#get-apiv1profitfee-tables) | The brand's fee tables, one per marketplace and category | yes | `tenant:read`: owner, admin, operator, reviewer | yes (read-only) |
+| 174 | PATCH | [`/api/v1/profit/fee-tables/{fee_table_id}`](#patch-apiv1profitfee-tablesfee_table_id) | Replace the brand's own rules for one fee table (If-Match: its etag) | yes | `settings:manage`: owner, admin | no (guarded by If-Match) |
 
 ## Auth
 
@@ -7493,7 +7495,7 @@ Every error status above answers with the [error envelope](#the-error-envelope).
 | `rows[].row_number` | integer | yes |  | min 2 |
 | `rows[].sku` | string or null | no |  |  |
 | `rows[].status` | string (enum) | yes |  | one of: `imported`, `failed` |
-| `schema_version` | string | no |  | default `"3.0.0"` |
+| `schema_version` | string | no |  | default `"3.1.0"` |
 | `total_rows` | integer | yes |  | min 0 |
 
 200 example:
@@ -8574,7 +8576,7 @@ Every error status above answers with the [error envelope](#the-error-envelope).
 | `reports.amazon.model_used` | string or null | no |  |  |
 | `reports.amazon.pass` | boolean | yes |  |  |
 | `reports.amazon.processed_at` | string (date-time) | yes |  |  |
-| `reports.amazon.schema_version` | string | no |  | default `"3.0.0"` |
+| `reports.amazon.schema_version` | string | no |  | default `"3.1.0"` |
 | `reports.amazon.slot` | ImageSlot (enum) | yes |  | one of: `main`, `secondary`, `lifestyle`, `size_chart`, `packaging_label` |
 | `reports.flipkart` | ImageReport or null | no |  |  |
 | `reports.flipkart.agent_run_id` | string (uuid) or null | no |  |  |
@@ -8593,7 +8595,7 @@ Every error status above answers with the [error envelope](#the-error-envelope).
 | `reports.flipkart.model_used` | string or null | no |  |  |
 | `reports.flipkart.pass` | boolean | yes |  |  |
 | `reports.flipkart.processed_at` | string (date-time) | yes |  |  |
-| `reports.flipkart.schema_version` | string | no |  | default `"3.0.0"` |
+| `reports.flipkart.schema_version` | string | no |  | default `"3.1.0"` |
 | `reports.flipkart.slot` | ImageSlot (enum) | yes |  | one of: `main`, `secondary`, `lifestyle`, `size_chart`, `packaging_label` |
 
 200 example:
@@ -9591,7 +9593,7 @@ Every error status above answers with the [error envelope](#the-error-envelope).
 | `listing_version_id` | string (uuid) or null | no |  |  |
 | `passed` | boolean | yes |  |  |
 | `request_id` | string or null | no |  |  |
-| `schema_version` | string | no |  | default `"3.0.0"` |
+| `schema_version` | string | no |  | default `"3.1.0"` |
 | `stages` | array of ValidationResult | no |  |  |
 | `stages[].attempt` | integer | no |  | min 1; default `1` |
 | `stages[].created_at` | string (date-time) | yes |  |  |
@@ -9602,7 +9604,7 @@ Every error status above answers with the [error envelope](#the-error-envelope).
 | `stages[].passed` | boolean | yes |  |  |
 | `stages[].report` | ErrorReport | yes | Fields: see [ErrorReport](#errorreport). |  |
 | `stages[].rules_version` | integer or null | no |  |  |
-| `stages[].schema_version` | string | no |  | default `"3.0.0"` |
+| `stages[].schema_version` | string | no |  | default `"3.1.0"` |
 | `stages[].source` | ErrorSource (enum) | yes |  | one of: `schema`, `rules_engine`, `vision_model`, `ai_model`, `amazon_adapter`, `flipkart_adapter`, `system`, `health`, `monitor` |
 | `stages[].tenant_id` | string (uuid) | yes |  |  |
 | `stages[].validation_run_id` | string (uuid) or null | no |  |  |
@@ -9753,7 +9755,7 @@ Header `ETag` on 200: The current version (of the profile or the listing), a quo
 | `content.locale` | const "en-IN" | no |  | default `"en-IN"` |
 | `content.marketplace` | Marketplace (enum) | yes |  | one of: `amazon`, `flipkart`, `myntra`, `meesho`, `nykaa` |
 | `content.product_id` | string (uuid) | yes |  |  |
-| `content.schema_version` | string | no |  | default `"3.0.0"` |
+| `content.schema_version` | string | no |  | default `"3.1.0"` |
 | `content.status` | ListingStatus (enum) | no |  | one of: `created`, `generating`, `validated`, `needs_review`, `approved`, `publishing`, `published`, `blocked`, `failed`; default `"created"` |
 | `content.version` | integer | no |  | min 1; default `1` |
 | `created_at` | string (date-time) | yes |  |  |
@@ -9790,7 +9792,7 @@ Header `ETag` on 200: The current version (of the profile or the listing), a quo
 | `validation.listing_version_id` | string (uuid) or null | no |  |  |
 | `validation.passed` | boolean | yes |  |  |
 | `validation.request_id` | string or null | no |  |  |
-| `validation.schema_version` | string | no |  | default `"3.0.0"` |
+| `validation.schema_version` | string | no |  | default `"3.1.0"` |
 | `validation.stages` | array of ValidationResult | no |  |  |
 | `validation.stages[].attempt` | integer | no |  | min 1; default `1` |
 | `validation.stages[].created_at` | string (date-time) | yes |  |  |
@@ -9801,7 +9803,7 @@ Header `ETag` on 200: The current version (of the profile or the listing), a quo
 | `validation.stages[].passed` | boolean | yes |  |  |
 | `validation.stages[].report` | ErrorReport | yes | Fields: see [ErrorReport](#errorreport). |  |
 | `validation.stages[].rules_version` | integer or null | no |  |  |
-| `validation.stages[].schema_version` | string | no |  | default `"3.0.0"` |
+| `validation.stages[].schema_version` | string | no |  | default `"3.1.0"` |
 | `validation.stages[].source` | ErrorSource (enum) | yes |  | one of: `schema`, `rules_engine`, `vision_model`, `ai_model`, `amazon_adapter`, `flipkart_adapter`, `system`, `health`, `monitor` |
 | `validation.stages[].tenant_id` | string (uuid) | yes |  |  |
 | `validation.stages[].validation_run_id` | string (uuid) or null | no |  |  |
@@ -10050,7 +10052,7 @@ Header `ETag` on 200: The current version (of the profile or the listing), a quo
 | `content.locale` | const "en-IN" | no |  | default `"en-IN"` |
 | `content.marketplace` | Marketplace (enum) | yes |  | one of: `amazon`, `flipkart`, `myntra`, `meesho`, `nykaa` |
 | `content.product_id` | string (uuid) | yes |  |  |
-| `content.schema_version` | string | no |  | default `"3.0.0"` |
+| `content.schema_version` | string | no |  | default `"3.1.0"` |
 | `content.status` | ListingStatus (enum) | no |  | one of: `created`, `generating`, `validated`, `needs_review`, `approved`, `publishing`, `published`, `blocked`, `failed`; default `"created"` |
 | `content.version` | integer | no |  | min 1; default `1` |
 | `created_at` | string (date-time) | yes |  |  |
@@ -10087,7 +10089,7 @@ Header `ETag` on 200: The current version (of the profile or the listing), a quo
 | `validation.listing_version_id` | string (uuid) or null | no |  |  |
 | `validation.passed` | boolean | yes |  |  |
 | `validation.request_id` | string or null | no |  |  |
-| `validation.schema_version` | string | no |  | default `"3.0.0"` |
+| `validation.schema_version` | string | no |  | default `"3.1.0"` |
 | `validation.stages` | array of ValidationResult | no |  |  |
 | `validation.stages[].attempt` | integer | no |  | min 1; default `1` |
 | `validation.stages[].created_at` | string (date-time) | yes |  |  |
@@ -10098,7 +10100,7 @@ Header `ETag` on 200: The current version (of the profile or the listing), a quo
 | `validation.stages[].passed` | boolean | yes |  |  |
 | `validation.stages[].report` | ErrorReport | yes | Fields: see [ErrorReport](#errorreport). |  |
 | `validation.stages[].rules_version` | integer or null | no |  |  |
-| `validation.stages[].schema_version` | string | no |  | default `"3.0.0"` |
+| `validation.stages[].schema_version` | string | no |  | default `"3.1.0"` |
 | `validation.stages[].source` | ErrorSource (enum) | yes |  | one of: `schema`, `rules_engine`, `vision_model`, `ai_model`, `amazon_adapter`, `flipkart_adapter`, `system`, `health`, `monitor` |
 | `validation.stages[].tenant_id` | string (uuid) | yes |  |  |
 | `validation.stages[].validation_run_id` | string (uuid) or null | no |  |  |
@@ -10580,7 +10582,7 @@ Every error status above answers with the [error envelope](#the-error-envelope).
 | `marketplace` | Marketplace (enum) | yes |  | one of: `amazon`, `flipkart`, `myntra`, `meesho`, `nykaa` |
 | `product_type` | string or null | no |  | max length 128 |
 | `report` | ErrorReport | yes | Fields: see [ErrorReport](#errorreport). |  |
-| `schema_version` | string | no |  | default `"3.0.0"` |
+| `schema_version` | string | no |  | default `"3.1.0"` |
 | `version` | integer | yes |  | min 1 |
 
 200 example:
@@ -11221,6 +11223,11 @@ Every error status above answers with the [error envelope](#the-error-envelope).
 
 | Field | Type | Required | Description | Constraints |
 |---|---|---|---|---|
+| `answer` | ListingAnswerOut or null | no | What the marketplace shows of the listing, whatever `status` says of Kuinn's own draft. Null when the marketplace has never shown it, while it still works on what was sent, and while monitoring is off for the brand. |  |
+| `answer.answer` | string | yes | good: the marketplace shows it and buyers can buy it, and none of its open alerts is a problem to solve. A lower health score, or a warning of the marketplace that stops nothing, can still be open. needs_you: a problem is open; `reason` is the first one. not_read_since: Kuinn cannot say, its last answered read (`last_read_at`) is too old, the listing is paused, or its account is not connected. Read an unknown answer as not_read_since. |  |
+| `answer.kind` | string or null | no | What kind of problem it is: image, price, barcode, category, approval, missing, wrong_value or other. A finding of Kuinn's daily look is hidden (hidden from search), not_for_sale (buyers cannot buy it), gone (the marketplace no longer finds it or one of its items), changed (its content, its product number, or a detail it lost), score (its health score fell) or other; a finding of the health check is other. Read an unknown kind as other. Null when `answer` is not needs_you. |  |
+| `answer.last_read_at` | string (date-time) or null | no | When the marketplace last answered a read of this listing. |  |
+| `answer.reason` | string or null | no | The first problem, for `needs_you`. |  |
 | `listing_id` | string (uuid) | yes |  |  |
 | `marketplace_state` | MarketplaceState (enum) | yes |  | one of: `not_submitted`, `processing`, `pending_review`, `live`, `partially_live`, `inactive`, `rejected`, `removed` |
 | `status` | ListingStatus (enum) | yes |  | one of: `created`, `generating`, `validated`, `needs_review`, `approved`, `publishing`, `published`, `blocked`, `failed` |
@@ -11555,7 +11562,7 @@ Every error status above answers with the [error envelope](#the-error-envelope).
 | `queued_at` | string (date-time) | yes |  |  |
 | `request_id` | string | yes |  | min length 1; max length 128 |
 | `result_url` | string or null | no |  |  |
-| `schema_version` | string | no |  | default `"3.0.0"` |
+| `schema_version` | string | no |  | default `"3.1.0"` |
 | `stage` | PipelineStage (enum) or null | no |  | one of: `load_context`, `retrieve_brand`, `content_agent`, `keyword_agent`, `attribute_agent`, `image_agent`, `merge_outputs`, `validate_schema`, `validate_rules`, `validate_vision`, `correct`, `quality_check` |
 | `started_at` | string (date-time) or null | no |  |  |
 | `status` | JobState (enum) | yes |  | one of: `queued`, `running`, `succeeded`, `partial`, `failed`, `cancelled`, `dead_letter` |
@@ -11648,7 +11655,7 @@ Every error status above answers with the [error envelope](#the-error-envelope).
 | `queued_at` | string (date-time) | yes |  |  |
 | `request_id` | string | yes |  | min length 1; max length 128 |
 | `result_url` | string or null | no |  |  |
-| `schema_version` | string | no |  | default `"3.0.0"` |
+| `schema_version` | string | no |  | default `"3.1.0"` |
 | `stage` | PipelineStage (enum) or null | no |  | one of: `load_context`, `retrieve_brand`, `content_agent`, `keyword_agent`, `attribute_agent`, `image_agent`, `merge_outputs`, `validate_schema`, `validate_rules`, `validate_vision`, `correct`, `quality_check` |
 | `started_at` | string (date-time) or null | no |  |  |
 | `status` | JobState (enum) | yes |  | one of: `queued`, `running`, `succeeded`, `partial`, `failed`, `cancelled`, `dead_letter` |
@@ -11752,6 +11759,7 @@ Every error status above answers with the [error envelope](#the-error-envelope).
 | `data[].fix_action` | FixAction (enum) or null | no |  | one of: `remap_value`, `reformat`, `derive_field`, `rebuild_variation` |
 | `data[].human_task_id` | string (uuid) or null | no |  |  |
 | `data[].id` | string (uuid) | yes |  |  |
+| `data[].kind` | string or null | no | What kind of problem it is: image, price, barcode, category, approval, missing, wrong_value or other. A finding of Kuinn's daily look is hidden (hidden from search), not_for_sale (buyers cannot buy it), gone (the marketplace no longer finds it or one of its items), changed (its content, its product number, or a detail it lost), score (its health score fell) or other; a finding of the health check is other. Read an unknown kind as other. |  |
 | `data[].lane` | string (enum) or null | no |  | one of: `auto_repair`, `auto_content`, `ai_field`, `seller`, `marketplace`, `retry`, `staff` |
 | `data[].last_seen_at` | string (date-time) | yes |  |  |
 | `data[].listing_id` | string (uuid) | yes |  |  |
@@ -11793,6 +11801,7 @@ Every error status above answers with the [error envelope](#the-error-envelope).
       "field_path": "content.title",
       "first_seen_at": "2026-10-05T09:30:00Z",
       "id": "0b1c2d3e-0000-4000-8000-000000001001",
+      "kind": "wrong_value",
       "last_seen_at": "2026-10-05T09:30:00Z",
       "listing_id": "0b1c2d3e-0000-4000-8000-000000000201",
       "listing_version_id": "0b1c2d3e-0000-4000-8000-000000000202",
@@ -11881,6 +11890,7 @@ Every error status above answers with the [error envelope](#the-error-envelope).
 | `fix_action` | FixAction (enum) or null | no |  | one of: `remap_value`, `reformat`, `derive_field`, `rebuild_variation` |
 | `human_task_id` | string (uuid) or null | no |  |  |
 | `id` | string (uuid) | yes |  |  |
+| `kind` | string or null | no | What kind of problem it is: image, price, barcode, category, approval, missing, wrong_value or other. A finding of Kuinn's daily look is hidden (hidden from search), not_for_sale (buyers cannot buy it), gone (the marketplace no longer finds it or one of its items), changed (its content, its product number, or a detail it lost), score (its health score fell) or other; a finding of the health check is other. Read an unknown kind as other. |  |
 | `lane` | string (enum) or null | no |  | one of: `auto_repair`, `auto_content`, `ai_field`, `seller`, `marketplace`, `retry`, `staff` |
 | `last_seen_at` | string (date-time) | yes |  |  |
 | `listing_id` | string (uuid) | yes |  |  |
@@ -11916,6 +11926,7 @@ Every error status above answers with the [error envelope](#the-error-envelope).
   "field_path": "content.title",
   "first_seen_at": "2026-10-05T09:30:00Z",
   "id": "0b1c2d3e-0000-4000-8000-000000001001",
+  "kind": "wrong_value",
   "last_seen_at": "2026-10-05T09:30:00Z",
   "listing_id": "0b1c2d3e-0000-4000-8000-000000000201",
   "listing_version_id": "0b1c2d3e-0000-4000-8000-000000000202",
@@ -12890,7 +12901,7 @@ Content type `application/json`, required. Schema: `DryRunRequest`.
 | `listing.locale` | const "en-IN" | no |  | default `"en-IN"` |
 | `listing.marketplace` | Marketplace (enum) | yes |  | one of: `amazon`, `flipkart`, `myntra`, `meesho`, `nykaa` |
 | `listing.product_id` | string (uuid) | yes |  |  |
-| `listing.schema_version` | string | no |  | default `"3.0.0"` |
+| `listing.schema_version` | string | no |  | default `"3.1.0"` |
 | `listing.status` | ListingStatus (enum) | no |  | one of: `created`, `generating`, `validated`, `needs_review`, `approved`, `publishing`, `published`, `blocked`, `failed`; default `"created"` |
 | `listing.version` | integer | no |  | min 1; default `1` |
 
@@ -12958,7 +12969,7 @@ Example (built from the schema; values are placeholders):
     "locale": "en-IN",
     "marketplace": "amazon",
     "product_id": "00000000-0000-4000-8000-000000000000",
-    "schema_version": "3.0.0",
+    "schema_version": "3.1.0",
     "status": "created",
     "version": 1
   }
@@ -12971,7 +12982,7 @@ Example (built from the schema; values are placeholders):
 curl -X POST "http://localhost:8000/api/v1/rules/dry-run" \
   -H "Authorization: Bearer <ACCESS_TOKEN>" \
   -H "Content-Type: application/json" \
-  -d '{"listing":{"attribute_sources":{"example_key":"string"},"attributes":{"example_key":"string"},"category":"string","claims":[{"fact_keys":["string"],"id":"00000000-0000-4000-8000-000000000000","status":"supported","text_path":"string"}],"confidence_score":0.5,"content":{"bullets":["string"],"description":"string","title":"string"},"created_at":"2026-10-05T09:30:00Z","generated_by_agent_run_id":"00000000-0000-4000-8000-000000000000","images":[{"image_id":"00000000-0000-4000-8000-000000000000","position":0,"slot":"main"}],"keyword_reasons":[{"fact_keys":["string"],"reason":"string","source":"product_facts","term":"string","used_in":["title"]}],"keywords":{"hidden_terms":["string"],"search_terms":["string"]},"listing_id":"00000000-0000-4000-8000-000000000000","locale":"en-IN","marketplace":"amazon","product_id":"00000000-0000-4000-8000-000000000000","schema_version":"3.0.0","status":"created","version":1}}'
+  -d '{"listing":{"attribute_sources":{"example_key":"string"},"attributes":{"example_key":"string"},"category":"string","claims":[{"fact_keys":["string"],"id":"00000000-0000-4000-8000-000000000000","status":"supported","text_path":"string"}],"confidence_score":0.5,"content":{"bullets":["string"],"description":"string","title":"string"},"created_at":"2026-10-05T09:30:00Z","generated_by_agent_run_id":"00000000-0000-4000-8000-000000000000","images":[{"image_id":"00000000-0000-4000-8000-000000000000","position":0,"slot":"main"}],"keyword_reasons":[{"fact_keys":["string"],"reason":"string","source":"product_facts","term":"string","used_in":["title"]}],"keywords":{"hidden_terms":["string"],"search_terms":["string"]},"listing_id":"00000000-0000-4000-8000-000000000000","locale":"en-IN","marketplace":"amazon","product_id":"00000000-0000-4000-8000-000000000000","schema_version":"3.1.0","status":"created","version":1}}'
 ```
 
 #### Responses
@@ -13002,7 +13013,7 @@ Every error status above answers with the [error envelope](#the-error-envelope).
 | `passed` | boolean | yes |  |  |
 | `report` | ErrorReport | yes | Fields: see [ErrorReport](#errorreport). |  |
 | `rules_version` | integer or null | no |  |  |
-| `schema_version` | string | no |  | default `"3.0.0"` |
+| `schema_version` | string | no |  | default `"3.1.0"` |
 | `source` | ErrorSource (enum) | yes |  | one of: `schema`, `rules_engine`, `vision_model`, `ai_model`, `amazon_adapter`, `flipkart_adapter`, `system`, `health`, `monitor` |
 | `tenant_id` | string (uuid) | yes |  |  |
 | `validation_run_id` | string (uuid) or null | no |  |  |
@@ -16899,6 +16910,7 @@ Every error status above answers with the [error envelope](#the-error-envelope).
 | `groups[].sample_issue.fix_action` | FixAction (enum) or null | no |  | one of: `remap_value`, `reformat`, `derive_field`, `rebuild_variation` |
 | `groups[].sample_issue.human_task_id` | string (uuid) or null | no |  |  |
 | `groups[].sample_issue.id` | string (uuid) | yes |  |  |
+| `groups[].sample_issue.kind` | string or null | no | What kind of problem it is: image, price, barcode, category, approval, missing, wrong_value or other. A finding of Kuinn's daily look is hidden (hidden from search), not_for_sale (buyers cannot buy it), gone (the marketplace no longer finds it or one of its items), changed (its content, its product number, or a detail it lost), score (its health score fell) or other; a finding of the health check is other. Read an unknown kind as other. |  |
 | `groups[].sample_issue.lane` | string (enum) or null | no |  | one of: `auto_repair`, `auto_content`, `ai_field`, `seller`, `marketplace`, `retry`, `staff` |
 | `groups[].sample_issue.last_seen_at` | string (date-time) | yes |  |  |
 | `groups[].sample_issue.listing_id` | string (uuid) | yes |  |  |
@@ -19343,7 +19355,7 @@ Every error status above answers with the [error envelope](#the-error-envelope).
 | `report.model_versions` | map of string to string | no |  | max keys 40 |
 | `report.not_measured` | array of string | no |  | max items 60 |
 | `report.overall` | string (enum) | yes |  | one of: `healthy`, `needs_work`, `at_risk`, `critical`, `insufficient_data` |
-| `report.schema_version` | string | no |  | default `"3.0.0"` |
+| `report.schema_version` | string | no |  | default `"3.1.0"` |
 | `score` | number or string or null | no | The report's Content Quality score (T S A K only). |  |
 | `score_change` | integer or null | no | How many points `score` moved since the listing's previous scored scan of the same kind: a scan of the live listing is compared with the live scan before it, a draft scan with the draft scan before it (both scores as whole numbers). Null when there is no such scan, either scan had too little data to rate, or the two were scored with other checks or another engine version. |  |
 | `snapshot_id` | string (uuid) or null | no |  |  |
@@ -19716,7 +19728,7 @@ Every error status above answers with the [error envelope](#the-error-envelope).
       "commercial signals"
     ],
     "overall": "needs_work",
-    "schema_version": "3.0.0"
+    "schema_version": "3.1.0"
   },
   "score": "72.5",
   "status": "succeeded"
@@ -20102,6 +20114,7 @@ Every error status above answers with the [error envelope](#the-error-envelope).
 | [`GET /api/v1/monitoring/alerts`](#get-apiv1monitoringalerts) | Monitoring alerts, newest first |
 | [`GET /api/v1/monitoring/alerts/{alert_id}`](#get-apiv1monitoringalertsalert_id) | One monitoring alert and its lifecycle |
 | [`POST /api/v1/monitoring/alerts/{alert_id}/acknowledge`](#post-apiv1monitoringalertsalert_idacknowledge) | Acknowledge a monitoring alert |
+| [`GET /api/v1/monitoring/listings`](#get-apiv1monitoringlistings) | One plain answer for each live listing, newest first |
 | [`GET /api/v1/monitoring/listings/{listing_id}/timeline`](#get-apiv1monitoringlistingslisting_idtimeline) | A listing's change events, newest first |
 
 ### GET /api/v1/monitoring/alerts
@@ -20123,6 +20136,7 @@ Monitoring alerts, newest first (`state=open` by default: open and acknowledged)
 | Name | In | Type | Required | Description | Constraints |
 |---|---|---|---|---|---|
 | `cursor` | query | string or null | no | Opaque `page.next_cursor` from the previous page. | min length 1; max length 512 |
+| `kind` | query | string or null | no | Only the alerts of one `kind` (see the alert's `kind`); an unknown one finds nothing. A page can hold fewer alerts than `limit`, or none, while `has_more` is true: go on with `next_cursor`. | max length 32 |
 | `limit` | query | integer | no | Page size, 1..200 (default 50). | min 1; max 200; default `50` |
 | `listing_id` | query | string (uuid) or null | no |  |  |
 | `state` | query | string (enum) | no |  | one of: `open`, `all`; default `"open"` |
@@ -20160,11 +20174,27 @@ Every error status above answers with the [error envelope](#the-error-envelope).
 | `data` | array of MonitoringAlertOut | yes |  |  |
 | `data[].acknowledged_at` | string (date-time) or null | no |  |  |
 | `data[].acknowledged_by` | string (uuid) or null | no |  |  |
+| `data[].changes` | array of MonitoringChangeOut or null | no | What changed, for an alert about a change: each field before and at the time the alert was last raised. Only in the answer of one alert, always null in the list. Null too for any other alert, and when no stored read is left to tell it from. `before` is the listing as Kuinn last sent or adopted it, so after two changes by others it is not the step between them. |  |
+| `data[].changes[].after` | MonitoringValueOut | yes | V2 week 2 T50: one side of a change, as the marketplace showed it. The words are the brand's own; they are in the answer of one alert only. No limit is a rule of this model: a refused answer would put the text into the error. |  |
+| `data[].changes[].after.cut` | boolean | no | The value is longer than what is shown here. | default `false` |
+| `data[].changes[].after.read_at` | string (date-time) or null | no | When Kuinn read it on the marketplace; null when not known. |  |
+| `data[].changes[].after.state` | string | yes | `known`: `texts` holds it. `none`: the listing had no such value. `not_known`: that read is no longer stored, or Kuinn cannot show the value as text. Read an unknown word as `not_known`. |  |
+| `data[].changes[].after.texts` | array of string | no | The value, one entry per bullet point, image address or other value. |  |
+| `data[].changes[].before` | MonitoringValueOut | yes | V2 week 2 T50: one side of a change, as the marketplace showed it. The words are the brand's own; they are in the answer of one alert only. No limit is a rule of this model: a refused answer would put the text into the error. |  |
+| `data[].changes[].before.cut` | boolean | no | The value is longer than what is shown here. | default `false` |
+| `data[].changes[].before.read_at` | string (date-time) or null | no | When Kuinn read it on the marketplace; null when not known. |  |
+| `data[].changes[].before.state` | string | yes | `known`: `texts` holds it. `none`: the listing had no such value. `not_known`: that read is no longer stored, or Kuinn cannot show the value as text. Read an unknown word as `not_known`. |  |
+| `data[].changes[].before.texts` | array of string | no | The value, one entry per bullet point, image address or other value. |  |
+| `data[].changes[].field` | string | yes | The field's path, for example `content.description`; `label` names it. |  |
+| `data[].changes[].kind` | string | yes | How to show the two values: `text`, `list` (one entry per line) or `image` (each entry is an image address). Read an unknown kind as `text`. |  |
+| `data[].changes[].label` | string | yes | The field in the seller's words, for example `Bullet points`. |  |
+| `data[].changes_cut` | boolean or null | no | More fields changed than `changes` holds; null without it. |  |
 | `data[].created_at` | string (date-time) | yes |  |  |
 | `data[].error_code` | ErrorCode (enum) | yes |  | one of the [error codes](#error-codes) |
 | `data[].field_path` | string | yes |  |  |
 | `data[].first_seen_at` | string (date-time) | yes |  |  |
 | `data[].id` | string (uuid) | yes |  |  |
+| `data[].kind` | string or null | no | What kind of problem it is: image, price, barcode, category, approval, missing, wrong_value or other. A finding of Kuinn's daily look is hidden (hidden from search), not_for_sale (buyers cannot buy it), gone (the marketplace no longer finds it or one of its items), changed (its content, its product number, or a detail it lost), score (its health score fell) or other; a finding of the health check is other. Read an unknown kind as other. |  |
 | `data[].last_seen_at` | string (date-time) | yes |  |  |
 | `data[].lifecycle` | string (enum) | yes | open, acknowledged, resolved or dismissed. An acknowledged alert raised again reads open (see `reraised`). An alert resolves only when a fresh marketplace read verifies it. | one of: `open`, `acknowledged`, `resolved`, `dismissed` |
 | `data[].listing_id` | string (uuid) | yes |  |  |
@@ -20196,6 +20226,7 @@ Every error status above answers with the [error envelope](#the-error-envelope).
       "field_path": "content.title",
       "first_seen_at": "2026-12-23T21:00:05Z",
       "id": "0b1c2d3e-0000-4000-8000-0000000000c1",
+      "kind": "changed",
       "last_seen_at": "2026-12-23T21:00:05Z",
       "lifecycle": "acknowledged",
       "listing_id": "0b1c2d3e-0000-4000-8000-0000000000c2",
@@ -20271,11 +20302,27 @@ Every error status above answers with the [error envelope](#the-error-envelope).
 |---|---|---|---|---|
 | `acknowledged_at` | string (date-time) or null | no |  |  |
 | `acknowledged_by` | string (uuid) or null | no |  |  |
+| `changes` | array of MonitoringChangeOut or null | no | What changed, for an alert about a change: each field before and at the time the alert was last raised. Only in the answer of one alert, always null in the list. Null too for any other alert, and when no stored read is left to tell it from. `before` is the listing as Kuinn last sent or adopted it, so after two changes by others it is not the step between them. |  |
+| `changes[].after` | MonitoringValueOut | yes | V2 week 2 T50: one side of a change, as the marketplace showed it. The words are the brand's own; they are in the answer of one alert only. No limit is a rule of this model: a refused answer would put the text into the error. |  |
+| `changes[].after.cut` | boolean | no | The value is longer than what is shown here. | default `false` |
+| `changes[].after.read_at` | string (date-time) or null | no | When Kuinn read it on the marketplace; null when not known. |  |
+| `changes[].after.state` | string | yes | `known`: `texts` holds it. `none`: the listing had no such value. `not_known`: that read is no longer stored, or Kuinn cannot show the value as text. Read an unknown word as `not_known`. |  |
+| `changes[].after.texts` | array of string | no | The value, one entry per bullet point, image address or other value. |  |
+| `changes[].before` | MonitoringValueOut | yes | V2 week 2 T50: one side of a change, as the marketplace showed it. The words are the brand's own; they are in the answer of one alert only. No limit is a rule of this model: a refused answer would put the text into the error. |  |
+| `changes[].before.cut` | boolean | no | The value is longer than what is shown here. | default `false` |
+| `changes[].before.read_at` | string (date-time) or null | no | When Kuinn read it on the marketplace; null when not known. |  |
+| `changes[].before.state` | string | yes | `known`: `texts` holds it. `none`: the listing had no such value. `not_known`: that read is no longer stored, or Kuinn cannot show the value as text. Read an unknown word as `not_known`. |  |
+| `changes[].before.texts` | array of string | no | The value, one entry per bullet point, image address or other value. |  |
+| `changes[].field` | string | yes | The field's path, for example `content.description`; `label` names it. |  |
+| `changes[].kind` | string | yes | How to show the two values: `text`, `list` (one entry per line) or `image` (each entry is an image address). Read an unknown kind as `text`. |  |
+| `changes[].label` | string | yes | The field in the seller's words, for example `Bullet points`. |  |
+| `changes_cut` | boolean or null | no | More fields changed than `changes` holds; null without it. |  |
 | `created_at` | string (date-time) | yes |  |  |
 | `error_code` | ErrorCode (enum) | yes |  | one of the [error codes](#error-codes) |
 | `field_path` | string | yes |  |  |
 | `first_seen_at` | string (date-time) | yes |  |  |
 | `id` | string (uuid) | yes |  |  |
+| `kind` | string or null | no | What kind of problem it is: image, price, barcode, category, approval, missing, wrong_value or other. A finding of Kuinn's daily look is hidden (hidden from search), not_for_sale (buyers cannot buy it), gone (the marketplace no longer finds it or one of its items), changed (its content, its product number, or a detail it lost), score (its health score fell) or other; a finding of the health check is other. Read an unknown kind as other. |  |
 | `last_seen_at` | string (date-time) | yes |  |  |
 | `lifecycle` | string (enum) | yes | open, acknowledged, resolved or dismissed. An acknowledged alert raised again reads open (see `reraised`). An alert resolves only when a fresh marketplace read verifies it. | one of: `open`, `acknowledged`, `resolved`, `dismissed` |
 | `listing_id` | string (uuid) | yes |  |  |
@@ -20296,11 +20343,36 @@ Every error status above answers with the [error envelope](#the-error-envelope).
 {
   "acknowledged_at": "2026-12-24T04:10:00Z",
   "acknowledged_by": "0b1c2d3e-0000-4000-8000-0000000000c3",
+  "changes": [
+    {
+      "after": {
+        "cut": false,
+        "read_at": "2026-12-23T18:42:11Z",
+        "state": "known",
+        "texts": [
+          "Straight kurta"
+        ]
+      },
+      "before": {
+        "cut": false,
+        "read_at": "2026-12-21T18:40:00Z",
+        "state": "known",
+        "texts": [
+          "Cotton straight kurta for women"
+        ]
+      },
+      "field": "content.title",
+      "kind": "text",
+      "label": "Title"
+    }
+  ],
+  "changes_cut": false,
   "created_at": "2026-12-23T21:00:05Z",
   "error_code": "CONTENT_DRIFT",
   "field_path": "content.title",
   "first_seen_at": "2026-12-23T21:00:05Z",
   "id": "0b1c2d3e-0000-4000-8000-0000000000c1",
+  "kind": "changed",
   "last_seen_at": "2026-12-23T21:00:05Z",
   "lifecycle": "acknowledged",
   "listing_id": "0b1c2d3e-0000-4000-8000-0000000000c2",
@@ -20370,11 +20442,27 @@ Every error status above answers with the [error envelope](#the-error-envelope).
 |---|---|---|---|---|
 | `acknowledged_at` | string (date-time) or null | no |  |  |
 | `acknowledged_by` | string (uuid) or null | no |  |  |
+| `changes` | array of MonitoringChangeOut or null | no | What changed, for an alert about a change: each field before and at the time the alert was last raised. Only in the answer of one alert, always null in the list. Null too for any other alert, and when no stored read is left to tell it from. `before` is the listing as Kuinn last sent or adopted it, so after two changes by others it is not the step between them. |  |
+| `changes[].after` | MonitoringValueOut | yes | V2 week 2 T50: one side of a change, as the marketplace showed it. The words are the brand's own; they are in the answer of one alert only. No limit is a rule of this model: a refused answer would put the text into the error. |  |
+| `changes[].after.cut` | boolean | no | The value is longer than what is shown here. | default `false` |
+| `changes[].after.read_at` | string (date-time) or null | no | When Kuinn read it on the marketplace; null when not known. |  |
+| `changes[].after.state` | string | yes | `known`: `texts` holds it. `none`: the listing had no such value. `not_known`: that read is no longer stored, or Kuinn cannot show the value as text. Read an unknown word as `not_known`. |  |
+| `changes[].after.texts` | array of string | no | The value, one entry per bullet point, image address or other value. |  |
+| `changes[].before` | MonitoringValueOut | yes | V2 week 2 T50: one side of a change, as the marketplace showed it. The words are the brand's own; they are in the answer of one alert only. No limit is a rule of this model: a refused answer would put the text into the error. |  |
+| `changes[].before.cut` | boolean | no | The value is longer than what is shown here. | default `false` |
+| `changes[].before.read_at` | string (date-time) or null | no | When Kuinn read it on the marketplace; null when not known. |  |
+| `changes[].before.state` | string | yes | `known`: `texts` holds it. `none`: the listing had no such value. `not_known`: that read is no longer stored, or Kuinn cannot show the value as text. Read an unknown word as `not_known`. |  |
+| `changes[].before.texts` | array of string | no | The value, one entry per bullet point, image address or other value. |  |
+| `changes[].field` | string | yes | The field's path, for example `content.description`; `label` names it. |  |
+| `changes[].kind` | string | yes | How to show the two values: `text`, `list` (one entry per line) or `image` (each entry is an image address). Read an unknown kind as `text`. |  |
+| `changes[].label` | string | yes | The field in the seller's words, for example `Bullet points`. |  |
+| `changes_cut` | boolean or null | no | More fields changed than `changes` holds; null without it. |  |
 | `created_at` | string (date-time) | yes |  |  |
 | `error_code` | ErrorCode (enum) | yes |  | one of the [error codes](#error-codes) |
 | `field_path` | string | yes |  |  |
 | `first_seen_at` | string (date-time) | yes |  |  |
 | `id` | string (uuid) | yes |  |  |
+| `kind` | string or null | no | What kind of problem it is: image, price, barcode, category, approval, missing, wrong_value or other. A finding of Kuinn's daily look is hidden (hidden from search), not_for_sale (buyers cannot buy it), gone (the marketplace no longer finds it or one of its items), changed (its content, its product number, or a detail it lost), score (its health score fell) or other; a finding of the health check is other. Read an unknown kind as other. |  |
 | `last_seen_at` | string (date-time) | yes |  |  |
 | `lifecycle` | string (enum) | yes | open, acknowledged, resolved or dismissed. An acknowledged alert raised again reads open (see `reraised`). An alert resolves only when a fresh marketplace read verifies it. | one of: `open`, `acknowledged`, `resolved`, `dismissed` |
 | `listing_id` | string (uuid) | yes |  |  |
@@ -20395,11 +20483,36 @@ Every error status above answers with the [error envelope](#the-error-envelope).
 {
   "acknowledged_at": "2026-12-24T04:10:00Z",
   "acknowledged_by": "0b1c2d3e-0000-4000-8000-0000000000c3",
+  "changes": [
+    {
+      "after": {
+        "cut": false,
+        "read_at": "2026-12-23T18:42:11Z",
+        "state": "known",
+        "texts": [
+          "Straight kurta"
+        ]
+      },
+      "before": {
+        "cut": false,
+        "read_at": "2026-12-21T18:40:00Z",
+        "state": "known",
+        "texts": [
+          "Cotton straight kurta for women"
+        ]
+      },
+      "field": "content.title",
+      "kind": "text",
+      "label": "Title"
+    }
+  ],
+  "changes_cut": false,
   "created_at": "2026-12-23T21:00:05Z",
   "error_code": "CONTENT_DRIFT",
   "field_path": "content.title",
   "first_seen_at": "2026-12-23T21:00:05Z",
   "id": "0b1c2d3e-0000-4000-8000-0000000000c1",
+  "kind": "changed",
   "last_seen_at": "2026-12-23T21:00:05Z",
   "lifecycle": "acknowledged",
   "listing_id": "0b1c2d3e-0000-4000-8000-0000000000c2",
@@ -20411,6 +20524,119 @@ Every error status above answers with the [error envelope](#the-error-envelope).
   "severity": "warning",
   "source": "monitor",
   "status": "open"
+}
+```
+
+[Back to the summary](#all-operations)
+
+### GET /api/v1/monitoring/listings
+
+**One plain answer for each live listing, newest first.**
+
+One plain answer for each listing the marketplace has shown live, newest listing first.
+
+| | |
+|---|---|
+| Operation id | `monitoring_listings_list` |
+| Auth | Bearer access token |
+| Permission (roles that hold it) | `tenant:read`: owner, admin, operator, reviewer |
+| Idempotent | yes (read-only) |
+| Success | 200 `MonitoringListingPage` |
+
+#### Parameters
+
+| Name | In | Type | Required | Description | Constraints |
+|---|---|---|---|---|---|
+| `cursor` | query | string or null | no | Opaque `page.next_cursor` from the previous page. | min length 1; max length 512 |
+| `limit` | query | integer | no | Page size, 1..200 (default 50). | min 1; max 200; default `50` |
+
+#### Request body
+
+None.
+
+#### Example call
+
+```bash
+curl -X GET "http://localhost:8000/api/v1/monitoring/listings" \
+  -H "Authorization: Bearer <ACCESS_TOKEN>"
+```
+
+#### Responses
+
+| Status | Meaning | Body | Headers | Error codes |
+|---|---|---|---|---|
+| 200 | Success. | `MonitoringListingPage` |  |  |
+| 400 | The request could not be parsed. | `ErrorEnvelope` |  | `VALIDATION_FAILED` |
+| 401 | Authentication required. | `ErrorEnvelope` |  | `UNAUTHENTICATED` |
+| 413 | Request body too large. | `ErrorEnvelope` |  | `PAYLOAD_TOO_LARGE` |
+| 422 | Request validation failed. | `ErrorEnvelope` |  | `VALIDATION_FAILED` |
+| 429 | Too many requests. | `ErrorEnvelope` | `Retry-After` | `RATE_LIMITED` |
+| 501 | Not implemented yet. | `ErrorEnvelope` |  | `NOT_IMPLEMENTED` |
+| default | Any other failure, in the same envelope: 405 `METHOD_NOT_ALLOWED`, 500 `INTERNAL_ERROR`. | `ErrorEnvelope` |  |  |
+
+Every error status above answers with the [error envelope](#the-error-envelope).
+
+**200 body fields** (`application/json`):
+
+| Field | Type | Required | Description | Constraints |
+|---|---|---|---|---|
+| `data` | array of MonitoringListingOut | yes |  |  |
+| `data[].answer` | ListingAnswerOut or null | no | Null while the marketplace still works on what was sent. |  |
+| `data[].answer.answer` | string | yes | good: the marketplace shows it and buyers can buy it, and none of its open alerts is a problem to solve. A lower health score, or a warning of the marketplace that stops nothing, can still be open. needs_you: a problem is open; `reason` is the first one. not_read_since: Kuinn cannot say, its last answered read (`last_read_at`) is too old, the listing is paused, or its account is not connected. Read an unknown answer as not_read_since. |  |
+| `data[].answer.kind` | string or null | no | What kind of problem it is: image, price, barcode, category, approval, missing, wrong_value or other. A finding of Kuinn's daily look is hidden (hidden from search), not_for_sale (buyers cannot buy it), gone (the marketplace no longer finds it or one of its items), changed (its content, its product number, or a detail it lost), score (its health score fell) or other; a finding of the health check is other. Read an unknown kind as other. Null when `answer` is not needs_you. |  |
+| `data[].answer.last_read_at` | string (date-time) or null | no | When the marketplace last answered a read of this listing. |  |
+| `data[].answer.reason` | string or null | no | The first problem, for `needs_you`. |  |
+| `data[].listing_id` | string (uuid) | yes |  |  |
+| `data[].marketplace` | Marketplace (enum) | yes |  | one of: `amazon`, `flipkart`, `myntra`, `meesho`, `nykaa` |
+| `data[].product_id` | string (uuid) | yes |  |  |
+| `data[].product_title` | string or null | no |  |  |
+| `page` | PageInfo | yes |  |  |
+| `page.has_more` | boolean | yes |  |  |
+| `page.limit` | integer | yes |  | min 1; max 200 |
+| `page.next_cursor` | string or null | no |  | max length 512 |
+
+200 example:
+
+```json
+{
+  "data": [
+    {
+      "answer": {
+        "answer": "needs_you",
+        "kind": "changed",
+        "last_read_at": "2026-12-24T04:00:00Z",
+        "reason": "This listing changed on Amazon, and the change did not come from Kuinn."
+      },
+      "listing_id": "0b1c2d3e-0000-4000-8000-0000000000c2",
+      "marketplace": "amazon",
+      "product_id": "0b1c2d3e-0000-4000-8000-0000000000c1",
+      "product_title": "Cotton straight kurta"
+    },
+    {
+      "answer": {
+        "answer": "good",
+        "last_read_at": "2026-12-24T03:30:00Z"
+      },
+      "listing_id": "0b1c2d3e-0000-4000-8000-0000000000d2",
+      "marketplace": "amazon",
+      "product_id": "0b1c2d3e-0000-4000-8000-0000000000d1",
+      "product_title": "Cotton straight kurta"
+    },
+    {
+      "answer": {
+        "answer": "not_read_since",
+        "last_read_at": "2026-12-20T21:00:00Z"
+      },
+      "listing_id": "0b1c2d3e-0000-4000-8000-0000000000e2",
+      "marketplace": "amazon",
+      "product_id": "0b1c2d3e-0000-4000-8000-0000000000e1",
+      "product_title": "Cotton straight kurta"
+    }
+  ],
+  "page": {
+    "has_more": false,
+    "limit": 50
+  }
 }
 ```
 
@@ -20471,7 +20697,7 @@ Every error status above answers with the [error envelope](#the-error-envelope).
 |---|---|---|---|---|
 | `data` | array of MonitoringEventOut | yes |  |  |
 | `data[].detail` | object (free-form) | no | Field paths, error codes, statuses, prices or scores; never listing text. |  |
-| `data[].kind` | string | yes | suppressed, unsuppressed, buyable_lost, status_change, marketplace_error, content_drift, content_published, content_changed, price_change or score_drop; read an unknown kind as a generic change. |  |
+| `data[].kind` | string | yes | suppressed, unsuppressed, buyable_lost, status_change, marketplace_error, content_drift, content_published, content_changed, enforced, asin_changed, amazon_title_changed, amazon_image_changed, fact_lost, price_change or score_drop; read an unknown kind as a generic change. |  |
 | `data[].marketplace_account_id` | string (uuid) | yes |  |  |
 | `data[].occurred_at` | string (date-time) | yes |  |  |
 | `data[].scan_id` | string (uuid) or null | no |  |  |
@@ -20900,7 +21126,7 @@ Objects that appear inside many answers. Operation tables link here instead of r
 | `max_attempts` | integer | no |  | min 1; max 3; default `3` |
 | `request_id` | string or null | no |  | min length 1; max length 128 |
 | `retryable` | boolean | no |  | default `false` |
-| `schema_version` | string | no |  | default `"3.0.0"` |
+| `schema_version` | string | no |  | default `"3.1.0"` |
 | `status` | string (enum) | yes |  | one of: `passed`, `failed`, `partial` |
 
 ## Error codes
@@ -20956,7 +21182,7 @@ How to act on the retry class:
 | `IDENTIFIER_MISSING` | adapter | identifier_error | user_action |  |  |
 | `IMAGE_NON_COMPLIANT` | vision | media_error | user_action |  |  |
 | `IMPORT_FAILED` | summary |  | user_action |  | `imports_column_map_confirm`, `imports_sheet_read`, `products_bulk` |
-| `INTERNAL_ERROR` | system |  | system_failure |  | 171 operations |
+| `INTERNAL_ERROR` | system |  | system_failure |  | 172 operations |
 | `INVALID_STATUS_TRANSITION` | api |  | user_action |  | 39 operations |
 | `JOB_TIMEOUT` | system |  | system_failure |  |  |
 | `JSON_INVALID` | ai |  | auto_retry |  |  |
@@ -20973,20 +21199,20 @@ How to act on the retry class:
 | `MARKETPLACE_UNAVAILABLE` | adapter | marketplace_technical | auto_retry |  | `marketplaces_callback` |
 | `MARKETPLACE_UNCONFIRMED` | adapter | marketplace_technical | auto_retry |  |  |
 | `MARKETPLACE_UNKNOWN_ERROR` | adapter | unknown | user_action |  | `marketplaces_callback` |
-| `METHOD_NOT_ALLOWED` | api |  | user_action |  | 171 operations |
+| `METHOD_NOT_ALLOWED` | api |  | user_action |  | 172 operations |
 | `MFA_ENROLLMENT_REQUIRED` | api (2.0.0, DPP-1, ADR-0021) |  | user_action |  | `auth_google_unlink`, `auth_mfa_recovery_codes`, `invites_create`, `marketplaces_accounts_revoke`, `marketplaces_connect`, `members_password_reset`, `members_patch`, `tenants_create`, `tenants_me_update` |
 | `MFA_STEP_UP_REQUIRED` | api (2.0.0, DPP-1, ADR-0021) |  | user_action |  | `auth_google_unlink`, `auth_mfa_recovery_codes`, `auth_mfa_totp_confirm`, `auth_mfa_totp_enroll`, `invites_create`, `marketplaces_accounts_revoke`, `marketplaces_connect`, `members_password_reset`, `members_patch`, `tenants_create`, `tenants_me_update` |
 | `MISSING_ATTRIBUTE` | rules | missing_data | user_action |  |  |
 | `MODEL_UNAVAILABLE` | ai |  | auto_retry |  |  |
 | `NOT_FOUND` | api |  | user_action |  | 96 operations |
-| `NOT_IMPLEMENTED` | api |  | system_failure |  | 55 operations |
+| `NOT_IMPLEMENTED` | api |  | system_failure |  | 56 operations |
 | `OAUTH_STATE_INVALID` | api |  | user_action |  | `auth_google_complete`, `auth_google_link`, `invites_accept`, `marketplaces_callback`, `marketplaces_connect_confirm`, `signup_google` |
 | `PATTERN_MISMATCH` | rules | content_error | ai_correct |  |  |
-| `PAYLOAD_TOO_LARGE` | api |  | user_action |  | 171 operations |
+| `PAYLOAD_TOO_LARGE` | api |  | user_action |  | 172 operations |
 | `PERMISSION_DENIED` | api |  | user_action |  | 81 operations |
 | `PRICE_ABOVE_MRP` | facts | invalid_value | user_action |  |  |
 | `PUBLISH_FAILED` | summary |  | user_action |  |  |
-| `RATE_LIMITED` | adapter | marketplace_technical | auto_retry |  | 171 operations |
+| `RATE_LIMITED` | adapter | marketplace_technical | auto_retry |  | 172 operations |
 | `REQUIRED_FIELD_MISSING` | schema | missing_data | user_action |  |  |
 | `RETRY_EXHAUSTED` | system |  | system_failure |  |  |
 | `SCHEMA_INVALID` | schema | content_error | ai_correct |  |  |
@@ -20999,10 +21225,10 @@ How to act on the retry class:
 | `TENANT_SUSPENDED` | api (SI10) |  | user_action |  | `auth_google_complete`, `auth_login` |
 | `TIMEOUT` | api (SI10) |  | auto_retry |  |  |
 | `TOKEN_LIMIT` | api (SI10) |  | auto_retry |  |  |
-| `UNAUTHENTICATED` | api |  | user_action |  | 161 operations |
+| `UNAUTHENTICATED` | api |  | user_action |  | 162 operations |
 | `UNKNOWN_FACT_KEY` | facts | invalid_value | user_action |  | `products_create`, `products_update`, `tasks_answer` |
 | `UNSUPPORTED_CLAIM` | rules | content_error | ai_correct |  |  |
-| `VALIDATION_FAILED` | summary |  | user_action |  | 171 operations |
+| `VALIDATION_FAILED` | summary |  | user_action |  | 172 operations |
 | `VALUE_NOT_ALLOWED` | rules | invalid_value | user_action |  |  |
 | `VARIANT_MATRIX_INCOMPLETE` | facts | variation_error | user_action |  |  |
 | `VARIATION_INVALID` | adapter | variation_error | user_action | rebuild_variation | `products_size_run_create` |

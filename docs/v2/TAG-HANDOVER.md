@@ -61,14 +61,14 @@ Things Ashish needs to know first:
   `schemas-v2.1.0` tag. It was reworded on 27 Dec 2026, so neither tag is needed.
 - **A tag at either candidate publishes nothing.** The push starts `publish-schemas.yml` at the
   tagged commit, and `publish_schemas.sh` refuses a heading that still reads "(unreleased)". Both
-  candidates have one. A later commit cannot close it for them, because `main` is at 3.0.0 and the
+  candidates have one. A later commit cannot close it for them, because `main` is past them and the
   tag, the package and the heading must agree. So a 2.0.0 or 2.1.0 tag only marks the baseline, with
   a failed publish run beside it. Rewording the CHANGELOG avoids that.
 - **3.0.0 is final since 27 Dec 2026.** The owner approved it and MKT-10 is decided (no new member). It is not a
   check by a second developer. The fee rules (Q47) are not approved yet: the profit shapes stay as they are, switched
   off, and a change of them is a later version.
 - Every version pin (`pyproject.toml`, `ts/package.json`, `SCHEMA_VERSION`, each fixture's
-  `schema_version`) reads 3.0.0, the same as the tag.
+  `schema_version`) read 3.0.0 at the tag. 3.1.0 is open since then and has no tag yet.
 
 ## 3. Week gate tags (this repo)
 

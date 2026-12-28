@@ -359,8 +359,50 @@ _ALERT: Final[dict[str, Any]] = {
     "acknowledged_by": "0b1c2d3e-0000-4000-8000-0000000000c3",
     "resolution": None,
     "resolved_at": None,
+    "kind": "changed",
+    "changes": None,
+    "changes_cut": None,
     "created_at": "2026-12-23T21:00:05Z",
 }
+# V2 week 2 T50: the answer of one alert also holds what changed, the list never does
+_ONE_ALERT: Final[dict[str, Any]] = {
+    **_ALERT,
+    "changes": [
+        {
+            "field": "content.title",
+            "label": "Title",
+            "kind": "text",
+            "before": {
+                "state": "known",
+                "texts": ["Cotton straight kurta for women"],
+                "cut": False,
+                "read_at": "2026-12-21T18:40:00Z",
+            },
+            "after": {
+                "state": "known",
+                "texts": ["Straight kurta"],
+                "cut": False,
+                "read_at": "2026-12-23T18:42:11Z",
+            },
+        }
+    ],
+    "changes_cut": False,
+}
+# V2 week 2 T48: the three answers of a live listing
+_LIVE_LISTINGS: Final[list[dict[str, Any]]] = [
+    {
+        "listing_id": f"0b1c2d3e-0000-4000-8000-0000000000{n}2",
+        "product_id": f"0b1c2d3e-0000-4000-8000-0000000000{n}1",
+        "product_title": "Cotton straight kurta",
+        "marketplace": "amazon",
+        "answer": {"answer": word, "reason": reason, "kind": kind, "last_read_at": read_at},
+    }
+    for n, word, reason, kind, read_at in (
+        ("c", "needs_you", _ALERT["message"], _ALERT["kind"], "2026-12-24T04:00:00Z"),
+        ("d", "good", None, None, "2026-12-24T03:30:00Z"),
+        ("e", "not_read_since", None, None, "2026-12-20T21:00:00Z"),
+    )
+]
 _TIMELINE: Final[dict[str, Any]] = {
     "data": [
         {
@@ -648,6 +690,7 @@ _ISSUE: Final = {
     "resolved_by_user_id": None,
     "human_task_id": None,
     "recurrence_of_id": None,
+    "kind": "wrong_value",
     "created_at": T0,
     "updated_at": T0,
 }
@@ -1600,6 +1643,7 @@ SUCCESS_EXAMPLES: Final[Mapping[str, Any]] = MappingProxyType(
             "status_reason": None,
             "marketplace_state": "not_submitted",
             "status_changed_at": T1,
+            "answer": None,  # not live yet
         },
         "listings_content_patch": {**_LISTING, "content": _CONTENT, "validation": None},
         "listings_regenerate": {**_JOB_ACCEPTED, "listing_id": LISTING},
@@ -2341,8 +2385,9 @@ SUCCESS_EXAMPLES: Final[Mapping[str, Any]] = MappingProxyType(
         "listing_health_listing_fix_history": _FIX_HISTORY,
         # v2-4 PR-3: continuous monitoring
         "monitoring_alerts_list": {"data": [_ALERT], "page": _PAGE_END},
-        "monitoring_alerts_get": _ALERT,
-        "monitoring_alerts_acknowledge": _ALERT,
+        "monitoring_alerts_get": _ONE_ALERT,
+        "monitoring_alerts_acknowledge": _ONE_ALERT,
+        "monitoring_listings_list": {"data": _LIVE_LISTINGS, "page": _PAGE_END},
         "monitoring_listing_timeline": _TIMELINE,
         # v2-5 W2-C: bulk "fix selected", one answer per item in request order
         "listing_health_fixes_rollback": {

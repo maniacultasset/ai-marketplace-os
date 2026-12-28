@@ -24,6 +24,7 @@ from app.adapters.base import (
 from app.adapters.capabilities import CapabilityMatrix
 from app.adapters.market import CatalogItemRead, MarketAmount, MarketRead, PriceRead
 from app.api.v1.schemas.competitors import ComparableSetOut
+from app.services.market_data.title_facts import TitleFacts
 from app.workers import market_data as job
 from app.workers.market_readers import (
     AccountInactive,
@@ -196,6 +197,181 @@ async def test_fewer_than_10_after_the_node_search_runs_one_search_without_it() 
     searches = [c for c in reader.calls if c[0] == "search"]
     assert searches == [("search", NODE), ("search", None)]  # at most 2 searches
     assert len(found.items) == 10
+
+
+OWN_FACTS = TitleFacts(gender="men", fit="oversized", fabric="cotton")
+
+
+async def test_the_products_facts_choose_what_is_stored_and_priced() -> None:
+    """V2 week 2 T12: the most similar first, no other gender, one of each product's sizes."""
+    found_items = (
+        item("B0WOMEN001", 1, title="Women's Oversized Cotton Shirt"),
+        item("B0PLAIN001", 2, title="Men's Shirt"),
+        item("B0SIZE0001", 30, title="Men's Oversized Cotton Shirt (M)"),
+        item("B0SIZE0002", 31, title="Men's Oversized Cotton Shirt (L)"),
+    )
+    reader = Reader(
+        anchor=MarketRead(item(ANCHOR, browse_node=None)), searches=[MarketRead(found_items)]
+    )
+    p = plan(own_facts=OWN_FACTS)
+    row = job._row(ctx(), p, await gather(reader, p))
+    assert [i["asin"] for i in row.items] == ["B0SIZE0001", "B0PLAIN001"]
+    # the other size is asked for in the same call, in case the first has no price
+    assert reader.calls[-1] == ("pricing", (ANCHOR, "B0SIZE0001", "B0PLAIN001", "B0SIZE0002"))
+    as_out(row)
+
+
+async def test_a_family_of_the_marketplace_is_one_row_and_its_parent_is_not_stored() -> None:
+    page = (
+        item("B0BLACK001", 1, title="Men's Shirt Black", parent_asin="B0PARENT01"),
+        item("B0NAVY0001", 2, title="Navy Shirt for Men", parent_asin="B0PARENT01"),
+        item("B0PLAIN001", 3, title="Men's Linen Shirt"),
+    )
+    reader = Reader(
+        anchor=MarketRead(item(ANCHOR, browse_node=None, parent_asin="B0OWNPAR01")),
+        searches=[MarketRead(page)],
+    )
+    p = plan(own_facts=TitleFacts(gender="men"))
+    row = job._row(ctx(), p, await gather(reader, p))
+    assert [i["asin"] for i in row.items] == ["B0BLACK001", "B0PLAIN001"]
+    assert reader.calls[-1] == ("pricing", (ANCHOR, "B0BLACK001", "B0PLAIN001", "B0NAVY0001"))
+    as_out(row)
+    stored = repr((row.own, row.items, row.query, row.cannot_measure))
+    assert "B0PARENT01" not in stored and "B0OWNPAR01" not in stored and "parent" not in stored
+
+
+def sized(asin: str, name: str, size: str, rank: int | None) -> CatalogItemRead:
+    return item(asin, rank, title=f"Women's {name} Kurta ({size})")
+
+
+def only(prices: dict[str, str], currency: str = INR) -> Any:
+    """The pricing script: these ASINs have a price, every other one has none."""
+
+    async def script(codes: Sequence[str]) -> Any:
+        return MarketRead(
+            {
+                a: (
+                    PriceRead(a, MarketAmount(prices[a], currency))
+                    if a in prices
+                    else PriceRead(a, None, ("price",))
+                )
+                for a in codes
+            }
+        )
+
+    return script
+
+
+async def _facts_row(found_items: Sequence[CatalogItemRead], pricing: Any) -> tuple[Any, Reader]:
+    reader = Reader(
+        anchor=MarketRead(item(ANCHOR, browse_node=None)),
+        searches=[MarketRead(tuple(found_items))],
+        pricing=pricing,
+    )
+    p = plan(own_facts=TitleFacts(gender="women"))
+    row = job._row(ctx(), p, await gather(reader, p))
+    as_out(row)
+    return row, reader
+
+
+async def test_a_product_keeps_the_price_any_of_its_sizes_has() -> None:
+    """The best placed size has no price: the next size that has one stands for the product, in
+    its place, with its own ASIN and price. No size becomes a row of its own."""
+    names = ("Blue", "Red", "Green")
+    page = [
+        sized(f"B0KURTA{k}0{s}", name, size, 10 * k + s + 1)
+        for k, name in enumerate(names)
+        for s, size in enumerate(("S", "M", "L", "XL"))
+    ]
+    prices = {
+        "B0KURTA002": "799", "B0KURTA003": "899",
+        "B0KURTA101": "999", "B0KURTA203": "1299",
+    }  # fmt: skip
+    row, reader = await _facts_row(page, only(prices))
+    assert [(i["asin"], i["price"]["amount"]) for i in row.items] == [
+        ("B0KURTA002", "799"),
+        ("B0KURTA101", "999"),
+        ("B0KURTA203", "1299"),
+    ]
+    assert row.items[0]["title"] == "Women's Blue Kurta (L)"
+    assert "too_few_prices" not in row.cannot_measure
+    assert [k for k, _ in reader.calls] == ["catalog_item", "search", "pricing"]
+
+
+async def test_an_entry_without_a_price_gives_way_to_a_size_that_has_one() -> None:
+    page = [
+        item("B0PARENT01", 7, title="Women's Blue Kurta"),
+        sized("B0SIZE0001", "Blue", "M", 7),
+        sized("B0SIZE0002", "Red", "M", 8),
+    ]
+    row, _ = await _facts_row(page, only({"B0SIZE0001": "799"}))
+    assert [i["asin"] for i in row.items] == ["B0SIZE0001", "B0SIZE0002"]
+    assert "price" not in row.items[1]  # no size of it has a price: it stays, unpriced
+
+
+async def test_a_priced_product_is_never_swapped_for_another_size() -> None:
+    page = [sized("B0SIZE0001", "Blue", "M", 1), sized("B0SIZE0002", "Blue", "L", 2)]
+    row, _ = await _facts_row(page, only({"B0SIZE0001": "799", "B0SIZE0002": "99"}))
+    assert [i["asin"] for i in row.items] == ["B0SIZE0001"]
+
+
+async def test_a_size_priced_in_another_currency_does_not_stand_for_the_product() -> None:
+    page = [sized("B0SIZE0001", "Blue", "M", 1), sized("B0SIZE0002", "Blue", "L", 2)]
+    row, _ = await _facts_row(page, only({"B0SIZE0002": "9"}, "USD"))
+    assert [i["asin"] for i in row.items] == ["B0SIZE0001"] and "price" not in row.items[0]
+    assert "currency" not in row.cannot_measure
+
+
+async def test_spare_sizes_fill_only_the_free_places_of_the_one_price_read() -> None:
+    """The own ASIN and 10 products leave 9 places: one more size of each of the first nine,
+    never a third size of one product before a second size of the next."""
+    page = [
+        sized(f"B0KURTA{k}0{s}", f"No {k}", size, 10 * k + s + 1)
+        for k in range(10)
+        for s, size in enumerate(("S", "M", "L"))
+    ]
+    row, reader = await _facts_row(page, None)
+    codes = [c[1] for c in reader.calls if c[0] == "pricing"]
+    kept = tuple(f"B0KURTA{k}00" for k in range(10))
+    assert codes == [(ANCHOR, *kept, *(f"B0KURTA{k}01" for k in range(9)))]
+    assert len(codes[0]) == job.PRICE_BATCH
+    assert [i["asin"] for i in row.items] == list(kept)
+
+
+async def test_too_few_products_after_the_facts_run_the_second_search() -> None:
+    """A full page of the other gender leaves too few for a price range: the search without the
+    node is run, once, and only when there was a node."""
+    page = tuple(item(a, i + 1, title=f"Women Shirt {a}") for i, a in enumerate(asins(11)))
+    man = item("B0MAN00001", 50, title="Men Shirt")
+    more = MarketRead(tuple(item(a, title=f"Men Shirt {a}") for a in asins(3, "B0MORE")))
+    reader = Reader(searches=[MarketRead((*page, man)), more, more])
+    found = await gather(reader, plan(own_facts=OWN_FACTS))
+    searches = [c for c in reader.calls if c[0] == "search"]
+    assert searches == [("search", NODE), ("search", None)]
+    assert [i.asin for i in found.items] == [*asins(3, "B0MORE"), "B0MAN00001"]
+    # still too few after the second search: never a third
+    reader = Reader(searches=[MarketRead((*page, man))] * 3)
+    found = await gather(reader, plan(own_facts=OWN_FACTS))
+    assert [k for k, _ in reader.calls] == ["catalog_item", "search", "search", "pricing"]
+    # no node: one search
+    reader = Reader(
+        anchor=MarketRead(item(ANCHOR, browse_node=None)), searches=[MarketRead((*page, man))]
+    )
+    await gather(reader, plan(own_facts=OWN_FACTS))
+    assert [k for k, _ in reader.calls] == ["catalog_item", "search", "pricing"]
+
+
+async def test_the_products_facts_add_no_search() -> None:
+    """A page with 10 comparable products is enough, also when the facts keep fewer of them: the
+    second search stands for a page that found too little, not for one that found others."""
+    page = tuple(
+        item(a, i + 1, title=f"{'Women' if i % 2 else 'Men'} Shirt {a}")
+        for i, a in enumerate(asins(12))
+    )
+    reader = Reader(searches=[MarketRead(page)])
+    found = await gather(reader, plan(own_facts=OWN_FACTS))
+    assert [k for k, _ in reader.calls] == ["catalog_item", "search", "pricing"]
+    assert [i.asin for i in found.items] == asins(12)[::2]
 
 
 async def test_no_node_means_one_search_only() -> None:

@@ -1,5 +1,5 @@
 {
-  "schema_version": "3.0.0",
+  "schema_version": "3.1.0",
   "request_id": "health-req-0001",
   "tenant_id": "3f1d2c4b-5a6e-4f70-8a9b-0c1d2e3f4a5b",
   "as_of": "2026-12-01T10:00:00Z",

@@ -148,6 +148,69 @@
   },
   {
     "marketplace": "amazon",
+    "match_on": "category",
+    "raw_value": "INVALID_PRICE",
+    "version": 1,
+    "error_code": "VALUE_NOT_ALLOWED",
+    "error_class": "invalid_value",
+    "retry_class": "user_action",
+    "severity": "error",
+    "auto_fixable": false,
+    "fix_action": null,
+    "field_hint": "facts.selling_price",
+    "plain_text": "Amazon does not accept a price in this listing.",
+    "seller_action": "Correct the selling price or the MRP on the product, and check the price limits in Seller Central. If no new version of the listing appears, correct the price in Seller Central.",
+    "policy_ref": {
+      "source": "sp-api-docs",
+      "doc": "https://developer-docs.amazon.com/sp-api/reference/getlistingsitem",
+      "observed": false
+    },
+    "enabled": true
+  },
+  {
+    "marketplace": "amazon",
+    "match_on": "category",
+    "raw_value": "MISSING_PRICE",
+    "version": 1,
+    "error_code": "MISSING_ATTRIBUTE",
+    "error_class": "missing_data",
+    "retry_class": "user_action",
+    "severity": "error",
+    "auto_fixable": false,
+    "fix_action": null,
+    "field_hint": "facts.selling_price",
+    "plain_text": "Amazon needs a price that this listing does not have.",
+    "seller_action": "Check that the product has a selling price and an MRP. If no new version of the listing appears, set the price in Seller Central.",
+    "policy_ref": {
+      "source": "sp-api-docs",
+      "doc": "https://developer-docs.amazon.com/sp-api/reference/getlistingsitem",
+      "observed": false
+    },
+    "enabled": true
+  },
+  {
+    "marketplace": "amazon",
+    "match_on": "category",
+    "raw_value": "DUPLICATE",
+    "version": 1,
+    "error_code": "API_REJECTED_PARTIAL",
+    "error_class": "identifier_error",
+    "retry_class": "user_action",
+    "severity": "error",
+    "auto_fixable": false,
+    "fix_action": null,
+    "field_hint": null,
+    "plain_text": "Amazon says this item may be a duplicate of another product in its catalogue.",
+    "seller_action": "Read Amazon's message. If yours is a different product, open a case with Amazon seller support. If Amazon refused the whole listing, send it again once that is settled.",
+    "policy_ref": {
+      "source": "sp-api-docs",
+      "doc": "https://developer-docs.amazon.com/sp-api/reference/getlistingsitem",
+      "observed": false
+    },
+    "enabled": true
+  },
+  {
+    "marketplace": "amazon",
     "match_on": "code",
     "raw_value": "4000003",
     "version": 1,

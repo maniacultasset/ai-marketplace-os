@@ -567,6 +567,41 @@ async def test_open_for_source_and_seen_at(jobs_db: JobWorld) -> None:
 # ---- tenant isolation: the same SKU strings and times in a second tenant ----
 
 
+async def test_stock_side_and_the_text_of_an_open_alert(jobs_db: JobWorld) -> None:
+    """V2 week 2 T43 as app_rw: the newest side carries the stored stock, and a new reason moves
+    the text of the open alert alone. A closed alert and another tenant's stay as they are."""
+    from app.adapters.registry import snapshot_stock
+
+    tenant, account = _account(jobs_db)
+    listing, sku = _kuinn(jobs_db, tenant, account)
+    stock = [{"offerType": "STOCK", "quantity": 0}]
+    _snap(jobs_db, tenant, account, sku, NOW, offers=Jsonb(stock))
+    key = f"monitor|listing|LISTING_SUPPRESSED|sku:{sku}"
+    alert = _suppressed_issue(jobs_db, tenant, listing, key)
+
+    def row() -> Any:
+        return jobs_db.conn.execute(
+            "SELECT message, occurrences, last_seen_at FROM listing_issues WHERE id = %s", (alert,)
+        ).fetchone()
+
+    before = row()
+    async with tenant_uow(tenant) as uow:
+        sides = await uow.listing_snapshots.latest_sides(
+            account, [sku], price_of=_price, stock_of=lambda o: snapshot_stock("amazon", o)
+        )
+        assert sides[sku].stock == 0
+        plain = await uow.listing_snapshots.latest_sides(account, [sku], price_of=_price)
+        assert plain[sku].stock is None
+        assert await uow.listing_issues.set_open_message(alert, "Out of stock.") is True
+    assert row() == ("Out of stock.", *before[1:])
+    async with tenant_uow(jobs_db.tenant("bharat")) as uow:
+        assert await uow.listing_issues.set_open_message(alert, "Not yours.") is False
+    async with tenant_uow(tenant) as uow:
+        assert await uow.listing_issues.close_open(alert, "marketplace_cleared") is True
+        assert await uow.listing_issues.set_open_message(alert, "Too late.") is False
+    assert row()[0] == "Out of stock."
+
+
 def _scan(
     jw: JobWorld, tenant: uuid.UUID, snapshot: uuid.UUID, score: str, at: datetime, **columns: Any
 ) -> uuid.UUID:
@@ -689,3 +724,76 @@ async def test_by_job_returns_the_scan_a_job_wrote(jobs_db: JobWorld) -> None:
         assert await uow.health_scans.by_job(uuid.uuid4()) is None
     async with tenant_uow(jobs_db.tenant("bharat")) as uow:
         assert await uow.health_scans.by_job(job) is None
+
+
+async def test_asin_history_and_watermarks_of_one_account(jobs_db: JobWorld) -> None:
+    """V2 week 2 T52: brand A never reads brand B's rows of the same SKU, nor its passes."""
+    tenant, account = _account(jobs_db)
+    b_tenant, b_account = _account(jobs_db, "bharat")
+    first, second = NOW - timedelta(days=2), NOW - timedelta(days=1)
+    _snap(jobs_db, tenant, account, "S", second, asin=None)
+    _snap(jobs_db, tenant, account, "S", first, asin="B0AAAAAAAA")
+    _snap(jobs_db, b_tenant, b_account, "S", NOW, asin="B0OTHERS01")
+    for owner, of, at in ((tenant, account, first), (b_tenant, b_account, second)):
+        insert_job(
+            jobs_db.conn,
+            owner,
+            kind="monitor_pass",
+            entity_type="monitor_pass",
+            entity_id=of,
+            status="succeeded",
+            finished_at=at,
+            result_json={"watermark": at.isoformat()},
+        )
+    since = NOW - timedelta(days=30)
+    async with tenant_uow(tenant) as uow:
+        snaps, jobs = uow.listing_snapshots, uow.job_runs
+        assert await snaps.asin_history(account, ["S"]) == {
+            "S": [(first, "B0AAAAAAAA"), (second, None)]
+        }
+        assert await snaps.asin_history(b_account, ["S"]) == {}
+        assert await jobs.monitor_watermarks(account, since=since) == [first]
+        assert await jobs.monitor_watermarks(account, since=second) == []
+        assert await jobs.monitor_watermarks(b_account, since=since) == []
+
+
+async def test_missing_facts_of_one_account(jobs_db: JobWorld) -> None:
+    """V2 week 2 T51: only the rows that carry a note, and never another brand's."""
+    tenant, account = _account(jobs_db)
+    b_tenant, b_account = _account(jobs_db, "bharat")
+    first, second = NOW - timedelta(days=2), NOW - timedelta(days=1)
+    note = {"other_images": {"had": 3, "since": first.isoformat(), "confirmed": False}}
+    _snap(jobs_db, tenant, account, "S", NOW - timedelta(days=3))
+    _snap(jobs_db, tenant, account, "S", first, changes=Jsonb({"missing_facts": note}))
+    _snap(jobs_db, tenant, account, "S", second, changes=Jsonb({"content_paths": ["title"]}))
+    _snap(jobs_db, b_tenant, b_account, "S", NOW, changes=Jsonb({"missing_facts": {"size": {}}}))
+    async with tenant_uow(tenant) as uow:
+        snaps = uow.listing_snapshots
+        assert await snaps.missing_facts_history(account, ["S"]) == {"S": [(first, note)]}
+        assert await snaps.missing_facts_history(b_account, ["S"]) == {}
+        since = NOW - timedelta(days=5)
+        rows = await snaps.changed_since(account, since, NOW, price_of=_price)
+        assert [r.new.missing_facts for r in rows] == [{}, note, {}]
+        assert rows[2].previous is not None and rows[2].previous.missing_facts == note
+        latest = await snaps.latest_for_skus(account, ["S"], price_of=_price)
+        assert latest["S"].missing_facts == {}
+
+
+async def test_last_on_sale_of_one_brand(jobs_db: JobWorld) -> None:
+    """V2 week 2 T48: the newest row after the bound that shows the SKU on sale, never a stopped
+    or hidden one, and never another brand's."""
+    tenant, account = _account(jobs_db)
+    b_tenant, b_account = _account(jobs_db, "bharat")
+    both = ["BUYABLE", "DISCOVERABLE"]
+    days = [NOW - timedelta(days=n) for n in range(5)]
+    _snap(jobs_db, tenant, account, "S", days[4], statuses=both)
+    _snap(jobs_db, tenant, account, "S", days[3], statuses=both)
+    _snap(jobs_db, tenant, account, "S", days[2], statuses=both, suppressed=True)
+    _snap(jobs_db, tenant, account, "S", days[1], statuses=["DISCOVERABLE"])
+    _snap(jobs_db, b_tenant, b_account, "S", days[0], statuses=both)
+    async with tenant_uow(tenant) as uow:
+        ask = uow.listing_snapshots.last_on_sale
+        accounts = [account, b_account]
+        got = await ask(accounts, ["S", "T"], sold_status="BUYABLE", after=days[4])
+        assert got == {(account, "S"): days[3]}
+        assert await ask(accounts, ["S"], sold_status="BUYABLE", after=days[3]) == {}

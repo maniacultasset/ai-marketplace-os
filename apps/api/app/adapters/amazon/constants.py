@@ -242,6 +242,10 @@ VARIATION_ATTRIBUTES: Final = (THEME_ATTRIBUTE, PARENTAGE_ATTRIBUTE, RELATIONSHI
 # - `pricing_competitive_get`: getCompetitivePricing (Product Pricing v0), Amazon publishes
 #   0.5 req/s burst 1; 1 call per 3 s per account, `spaced` (each sent at its window's end), so
 #   two sends are at least 3 s apart from any phase and with some network jitter (W3CA-27).
+#
+# V2 week 2 T01, the staff report `ops catalog-fields` only (GET):
+# - `pricing_item_offers_get`: getItemOffers (Product Pricing v0), one ASIN a call, Amazon
+#   publishes 0.5 req/s burst 1; paced as `pricing_competitive_get`, in its own bucket.
 OPERATIONS: Final = (
     "put",
     "patch",
@@ -256,6 +260,7 @@ OPERATIONS: Final = (
     "catalog_keyword_search",
     "catalog_item_get",
     "pricing_competitive_get",
+    "pricing_item_offers_get",
 )
 RATES: Final[Mapping[str, int | Rate]] = MappingProxyType(
     {
@@ -272,11 +277,15 @@ RATES: Final[Mapping[str, int | Rate]] = MappingProxyType(
         "catalog_keyword_search": 1,
         "catalog_item_get": 1,
         "pricing_competitive_get": Rate(1, 3, spaced=True),
+        "pricing_item_offers_get": Rate(1, 3, spaced=True),
     }
 )
-# v2-1 (D3): the listing snapshot read is the V1 item GET plus `offers` (getListingsItem
+# v2-1: the listing snapshot read is the V1 item GET plus `offers` (getListingsItem
 # `includedData`); only a sync the worker asks for a snapshot sends it, on the same `get` op.
 LISTINGS_INCLUDED_SNAPSHOT: Final = "summaries,attributes,issues,offers"
+# V2 week 2 T43 (in place of v2-1 D3): the read of one listing asks for its stock too, so an alert
+# can say "out of stock". The search read (`LISTINGS_INCLUDED_SNAPSHOT`) does not.
+LISTING_INCLUDED_SNAPSHOT: Final = f"{LISTINGS_INCLUDED_SNAPSHOT},fulfillmentAvailability"
 # v2-1 T3: searchListingsItems by SKU (the seller in the path, at most 20 SKUs a call, one page of
 # 20; the reply carries attributes and offers, so it gets its own 4 MiB body cap)
 LISTINGS_SEARCH_PATH: Final = f"{ITEMS_PATH}/{{sellerId}}"
@@ -336,6 +345,11 @@ CATALOG_PATH: Final = f"/catalog/{CATALOG_API_VERSION}/items"
 # part of the reply that grows toward the client's 1 MiB cap.
 CATALOG_ITEM_PATH: Final = f"{CATALOG_PATH}/{{asin}}"
 CATALOG_ITEM_INCLUDED: Final = "summaries,classifications,salesRanks,productTypes"
+# V2 week 2 T12: the comparable search also asks which family an item belongs to, in the same
+# call. In Amazon's own sample this is about 0.2 KB more on about 1.4 KB an item (4 KB on a page
+# of 20). A parent lists its children, about 13 bytes each: a page of 20 parents with 2,000
+# children each stays under the client's 1 MiB cap (pinned by test).
+CATALOG_SEARCH_INCLUDED: Final = f"{CATALOG_ITEM_INCLUDED},relationships"
 PRICING_V0_VERSION: Final = "v0"
 COMPETITIVE_PRICE_PATH: Final = f"/products/pricing/{PRICING_V0_VERSION}/competitivePrice"
 # W3CA-17: Kuinn's own bound on the ASINs one getCompetitivePricing call carries (the reply's
@@ -343,6 +357,10 @@ COMPETITIVE_PRICE_PATH: Final = f"/products/pricing/{PRICING_V0_VERSION}/competi
 # not recorded in docs/v2/SP-API-ROLES.md). The item type is always `Asin`: no SKU is ever sent.
 COMPETITIVE_PRICE_MAX_ASINS: Final = 20
 COMPETITIVE_PRICE_ITEM_TYPE: Final = "Asin"
+# V2 week 2 T01: getItemOffers for one ASIN, new condition
+# https://developer-docs.amazon.com/sp-api/reference/getitemoffers (read 2026-12-28)
+ITEM_OFFERS_PATH: Final = f"/products/pricing/{PRICING_V0_VERSION}/items/{{asin}}/offers"
+ITEM_OFFERS_CONDITION: Final = "New"
 RESTRICTIONS_PATH: Final = f"/listings/{API_VERSION}/restrictions"
 CATALOG_MAX_IDENTIFIERS: Final = 20  # searchCatalogItems takes up to 20 identifiers per call
 CATALOG_INCLUDED: Final = "summaries,identifiers"

@@ -105,6 +105,11 @@ def scrub(text: str, secrets: Iterable[str] = ()) -> str:
     return redact_text(text)
 
 
+# Amazon groups tried after the others: an issue that is also an approval or a missing colour keeps
+# that group's step, which a price or a possible duplicate would hide
+LAST_GROUPS: Final = frozenset({"INVALID_PRICE", "MISSING_PRICE", "DUPLICATE"})
+
+
 class ErrorMapper:
     def __init__(self, rows: Iterable[ErrorMapRow]) -> None:
         self._best: dict[tuple[str, str], ErrorMapRow] = {}
@@ -124,7 +129,7 @@ class ErrorMapper:
         row = self._best.get(("code", code))
         if row is not None:
             return row
-        for category in categories:
+        for category in sorted(categories, key=LAST_GROUPS.__contains__):  # stable
             row = self._best.get(("category", category))
             if row is not None:
                 return row

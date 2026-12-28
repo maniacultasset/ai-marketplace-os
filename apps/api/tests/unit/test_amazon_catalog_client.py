@@ -336,9 +336,15 @@ def test_competitor_read_ops_are_gets_with_their_own_rates() -> None:
     from app.adapters.rates import Rate
 
     assert tuple(c.RATES) == c.OPERATIONS
-    assert c.OPERATIONS[-2:] == ("catalog_item_get", "pricing_competitive_get")
+    assert c.OPERATIONS[-3:] == (
+        "catalog_item_get",
+        "pricing_competitive_get",
+        "pricing_item_offers_get",
+    )
     assert c.RATES["catalog_item_get"] == 1  # Amazon publishes 2 req/s, burst 2
     assert c.RATES["pricing_competitive_get"] == Rate(1, 3, spaced=True)  # Amazon: 0.5/s, burst 1
+    # V2 week 2 T01, a staff report only; Amazon: 0.5/s, burst 1
+    assert c.RATES["pricing_item_offers_get"] == Rate(1, 3, spaced=True)
     # no POST op: the kill switch's POST allow-list is still createReport alone
     assert {op for op, _, _ in c.POST_READ_ROUTES} == {"report_create"}
     assert not {"pricing_competitive_summary", "fees_estimate_sku"} & set(c.OPERATIONS)
@@ -355,6 +361,8 @@ def test_competitor_read_paths_and_included_data() -> None:
     assert included == ["summaries", "classifications", "salesRanks", "productTypes"]
     assert "attributes" not in included
     assert len(set(included)) == len(included)
+    # V2 week 2 T12: only the search asks for the family; the own item's read stays as it was
+    assert c.CATALOG_SEARCH_INCLUDED.split(",") == [*included, "relationships"]
     # the keyword search's default set stays as it was: W3CA-18 lets a caller pass this one
     assert c.CATALOG_KEYWORD_INCLUDED == "summaries,classifications,salesRanks,attributes"
 

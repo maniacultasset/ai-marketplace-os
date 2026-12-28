@@ -1179,7 +1179,9 @@ sequenceDiagram
         W->>DB: failed with marketplace_rejected
     else on the marketplace but not sold (no offer or stock, or a field has an error)
         W->>DB: published with marketplace_state inactive, the submission stays accepted, read again on the schedule and then daily
-    else inactive or removed
+    else not found for the first time (it was live)
+        W->>DB: still published, the SKU is removed, read again 6 hours after the first miss
+    else inactive, or removed at the second look
         W->>DB: blocked with marketplace_action_required
     else still processing
         W->>DB: next counted poll, and the 9th still waiting is event sync_exhausted, blocked/marketplace_action_required
@@ -1190,6 +1192,12 @@ How to read it: the periodic sync polls on a fixed schedule after an accept (+2 
 +30 min, +1 h, +3 h, +6 h, +12 h, +24 h, +72 h). Refresh-status lets a user check now, at most once
 per 5 minutes per listing. A live listing is polled once a day. A sync of a `failed/publish_partial` listing only updates
 its SKU states and `marketplace_state`; it never moves the status.
+
+One read that does not find a live listing does not stop it. It stays `published` with its
+`marketplace_state`, its SKUs read `removed`, and it is read again 6 hours after that first miss. If
+it is found then, it goes on as before. If it is not, it is `blocked` with
+`marketplace_action_required`. The alert and the plain answer of the listing say from the first miss
+on that the marketplace does not show it.
 
 A listing the marketplace has but does not sell (`published` with `marketplace_state = inactive`) is
 read again on the same schedule, then once a day, and never runs out of polls. With an open blocking

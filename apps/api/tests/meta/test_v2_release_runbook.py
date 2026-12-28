@@ -665,3 +665,28 @@ def test_ga_table_states_every_switch_with_its_committed_value(repo_root: Path) 
     assert "Q28" in flat
     if PILOT_WORD not in rows.values() and _env(repo_root, "V2_PILOT_TENANT_IDS") == "":
         assert "No switch is `pilot` today" in flat
+
+
+# ---- V2 week 2, T40: the daily look and a code rollback ----
+
+
+def test_s6_clears_the_slots_of_the_daily_look_with_the_owners_yes(repo_root: Path) -> None:
+    """An older image would read these listings as normal ones, and could send one again. The
+    statement itself runs in `tests/integration/test_status_sync_watch.py`."""
+    s6 = _flat(_section((repo_root / DOC).read_text(encoding="utf-8"), "S6 "))
+    assert (
+        "UPDATE listings SET next_sync_at = NULL WHERE next_sync_at IS NOT NULL "
+        "AND live_confirmed_at IS NOT NULL AND (status = 'blocked' "
+        "OR (status = 'failed' AND status_reason IS DISTINCT FROM 'publish_partial'));"
+    ) in s6
+    assert "needs the owner's yes" in s6
+
+
+def test_s6_turns_off_the_price_rows_before_an_older_image(repo_root: Path) -> None:
+    """T45: an older image reads the two rows without the rules that keep them on the price."""
+    s6 = _flat(_section((repo_root / DOC).read_text(encoding="utf-8"), "S6 "))
+    step = s6.split("6. ", 1)[1]
+    for group in ("INVALID_PRICE", "MISSING_PRICE"):
+        assert f"`{group}`" in step
+    assert "`enabled: false`" in step and "errors load" in step
+    assert "needs the owner's yes" in step

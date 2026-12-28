@@ -30,6 +30,15 @@ IssueResolution = Literal[
 ]
 
 
+KIND_TEXT = (
+    "What kind of problem it is: image, price, barcode, category, approval, missing, wrong_value "
+    "or other. A finding of Kuinn's daily look is hidden (hidden from search), not_for_sale "
+    "(buyers cannot buy it), gone (the marketplace no longer finds it or one of its items), changed "
+    "(its content, its product number, or a detail it lost), score (its health score fell) or "
+    "other; a finding of the health check is other. Read an unknown kind as other."
+)
+
+
 class IssueOut(WireModel):
     id: UUID
     listing_id: UUID
@@ -68,6 +77,7 @@ class IssueOut(WireModel):
     # SI11: who handles it (Kuinn, the seller, the marketplace or staff) and whose value it was
     lane: Lane | None = None
     cause: Cause | None = None
+    kind: str | None = Field(default=None, description=KIND_TEXT)
     created_at: AwareDatetime
     updated_at: AwareDatetime
 
