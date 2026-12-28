@@ -50,7 +50,6 @@ from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 from decimal import Decimal
 from enum import StrEnum
-from itertools import pairwise
 from types import MappingProxyType
 from typing import Any, Final, Protocol
 from uuid import UUID
@@ -363,18 +362,30 @@ def asin_before_raise(
     *,
     raised_at: datetime,
     passes: Iterable[datetime],
-) -> str | None:
+) -> tuple[str | None, str | None]:
     """T52: the product number an alert first raised at `raised_at` moved away from; None when
     the stored rows do not show it. `history` is every `(created_at, asin)` of the SKU in pair
     order, `passes` the watermarks of the account's passes. The raising pass read the rows after
     the pass before it: of several changes in that window the first one counts (A, B, C is back
-    only at A)."""
-    moves = [
-        (at, old)
-        for (_, old), (at, new) in pairwise(history)
-        if old is not None and asin_moved(old, new)
-    ]
-    return _first_of_raise(moves, raised_at, passes)
+    only at A). Beside it the number from before an unknown read, when that one followed it: such
+    a change is never told, so to the seller the older number is still the last one (A, unknown,
+    C, then a change: C and A)."""
+    moves: list[tuple[datetime, tuple[str, str | None]]] = []
+    known: str | None = None
+    untold: str | None = None
+    gap = False
+    for at, asin in history:
+        if asin is None:
+            gap = True
+            continue
+        if known is not None and asin != known:
+            if gap:
+                untold = untold or known
+            else:
+                moves.append((at, (known, untold)))
+                untold = None
+        known, gap = asin, False
+    return _first_of_raise(moves, raised_at, passes) or (None, None)
 
 
 def photos_before_raise(
@@ -400,14 +411,23 @@ def photos_before_raise(
 def _first_of_raise[T](
     changes: Iterable[tuple[datetime, T]], raised_at: datetime, passes: Iterable[datetime]
 ) -> T | None:
-    """The value before the first change of the window whose pass raised an alert at `raised_at`
-    (else before the newest change until then); None for no change."""
+    """The value before the first change of the window whose pass raised an alert at `raised_at`;
+    None for no change. With no change since the pass before it, the raising pass read one from the
+    overlap again: then the window is the one of the pass that should have read it first."""
     changes = [(at, old) for at, old in changes if at <= raised_at]
     if not changes:
         return None
-    first_window = raised_at - timedelta(seconds=MONITOR_FIRST_WINDOW_S)
-    start = max((at for at in passes if at < raised_at), default=first_window)
-    return next((old for at, old in changes if at > start), changes[-1][1])
+    passes = list(passes)
+
+    def since(end: datetime) -> datetime:
+        first_window = end - timedelta(seconds=MONITOR_FIRST_WINDOW_S)
+        return max((at for at in passes if at < end), default=first_window)
+
+    newest = changes[-1][0]
+    start = since(raised_at)
+    if newest <= start:
+        start = since(newest)
+    return next(old for at, old in changes if at > start)
 
 
 def publish_window(row: SnapshotEventRow) -> tuple[datetime, datetime] | None:

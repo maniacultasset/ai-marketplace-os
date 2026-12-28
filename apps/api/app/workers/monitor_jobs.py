@@ -187,6 +187,31 @@ def _first_raises(
     return raised
 
 
+def _fact_count(marketplace: str, side: SnapshotSide, fact: str) -> int:
+    """How many members of `fact` the row has; 0 when its attributes are not recorded: unknown is
+    never back."""
+    names = [
+        path.removeprefix(ATTRIBUTE_PREFIX)
+        for path in side.field_digests or {}
+        if path.startswith(ATTRIBUTE_PREFIX)
+    ]
+    return snapshot_fact_counts(marketplace, names).get(fact, 0)
+
+
+def _loss_over(event: MonitorEvent, rows: Sequence[SnapshotEventRow], marketplace: str) -> bool:
+    """T51: a later row of the window (`rows`, oldest first) has the lost fact back. If it is
+    missing again on the newest row, that is a new loss, which waits for its own second read."""
+    if event.kind is not MonitorEventKind.FACT_LOST:
+        return False
+    fact = str(event.detail["fact"])
+    mine = [r.new for r in rows if r.seller_sku == event.seller_sku]
+    at = next(i for i, side in enumerate(mine) if side.snapshot_id == event.snapshot_id)
+    had = mine[at].missing_facts[fact].get("had")
+    return isinstance(had, int) and any(
+        _fact_count(marketplace, side, fact) >= had for side in mine[at + 1 :]
+    )
+
+
 async def _restored(
     uow: TenantUnitOfWork,
     *,
@@ -194,10 +219,13 @@ async def _restored(
     marketplace: str,
     raised: Mapping[AlertRef, datetime],
     latest: Mapping[str, SnapshotSide],
+    until: datetime,
 ) -> frozenset[AlertRef]:
     """The alerts of `raised` whose value from before the raise is on the SKU's newest row: the
     ASIN itself (`asin_before_raise`), the count of extra photos, or any member of another fact.
-    The stored rows are read only for an ASIN or extra photos."""
+    The stored rows are read only for an ASIN or extra photos. An ASIN alert this pass may open
+    (raised at `until`) has one more way back: the ASIN from before the SKU's last alert, which the
+    seller knows as the right one, else the one from before a change nobody told."""
     asins = sorted({sku for _, sku, field in raised if field == ASIN_FIELD})
     photos = sorted({sku for _, sku, field in raised if field == FACT_FIELDS[OTHER_IMAGES]})
     asin_rows, photo_rows, passes = {}, {}, []
@@ -205,8 +233,17 @@ async def _restored(
         asin_rows = await uow.listing_snapshots.asin_history(account_id, asins)
     if photos:
         photo_rows = await uow.listing_snapshots.missing_facts_history(account_id, photos)
+    told: dict[AlertRef, datetime] = {}
+    for ref in sorted(r for r, at in raised.items() if r[2] == ASIN_FIELD and at == until):
+        last = await uow.listing_issues.latest_closed(
+            ref[0], monitor_key(ASIN_FIELD, ErrorCode.CONTENT_DRIFT, ref[1])
+        )
+        if last is not None:
+            told[ref] = last.first_seen_at
     if asins or photos:
-        since = min(raised.values()) - timedelta(days=MONITOR_STALE_DAYS)  # the longest window
+        since = min([*raised.values(), *told.values()]) - timedelta(
+            days=MONITOR_STALE_DAYS
+        )  # the longest window
         passes = await uow.job_runs.monitor_watermarks(account_id, since=since)
     fact_of = {field: fact for fact, field in FACT_FIELDS.items()}
     found: set[AlertRef] = set()
@@ -216,11 +253,17 @@ async def _restored(
         if newest is None:
             continue
         if field == ASIN_FIELD:
-            asin = asin_before_raise(asin_rows.get(sku, []), raised_at=at, passes=passes)
-            if asin is not None and newest.asin == asin:
+            history = asin_rows.get(sku, [])
+            asin_before, untold = asin_before_raise(history, raised_at=at, passes=passes)
+            right = {asin_before}
+            if ref in told:
+                right.add(asin_before_raise(history, raised_at=told[ref], passes=passes)[0])
+            elif at == until:
+                right.add(untold)
+            # an unknown read says nothing, so the last known ASIN counts
+            shown = next((asin for _, asin in reversed(history) if asin is not None), None)
+            if shown is not None and shown in right:
                 found.add(ref)
-            continue
-        if newest.field_digests is None:  # not recorded: unknown, never back
             continue
         fact, count = fact_of[field], 1
         if fact == OTHER_IMAGES:
@@ -230,12 +273,7 @@ async def _restored(
             if before is None:
                 continue
             count = before
-        names = [
-            path.removeprefix(ATTRIBUTE_PREFIX)
-            for path in newest.field_digests
-            if path.startswith(ATTRIBUTE_PREFIX)
-        ]
-        if snapshot_fact_counts(marketplace, names).get(fact, 0) >= count:
+        if _fact_count(marketplace, newest, fact) >= count:
             found.add(ref)
     return frozenset(found)
 
@@ -310,10 +348,13 @@ async def monitor_account(
         marketplace=marketplace,
         raised=_first_raises(open_rows, events, kuinn_listings, until),
         latest=latest,
+        until=until,
     )
     opened = 0
     by_listing: dict[uuid.UUID, list[MonitorEvent]] = {}
     for event in events:
+        if _loss_over(event, rows, marketplace):
+            continue
         if event.listing_id in kuinn_listings and event.listing_id is not None:
             by_listing.setdefault(event.listing_id, []).append(event)
     for listing_id, mine in sorted(by_listing.items(), key=lambda kv: str(kv[0])):

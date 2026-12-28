@@ -11,11 +11,14 @@
 
 from __future__ import annotations
 
+import os
+import random
 import uuid
 from contextlib import asynccontextmanager
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
+from itertools import pairwise
 from types import SimpleNamespace
 from typing import Any
 
@@ -107,6 +110,7 @@ class _World:
             "missing_facts_history": {
                 SKU: [(s.created_at, s.missing_facts) for s in self.history if s.missing_facts]
             },
+            "latest_closed": None,
             "asin_history": {SKU: [(s.created_at, s.asin) for s in self.history]},
             "monitor_watermarks": self.passes,
             "scan_cap": Decimal("1.00"),
@@ -923,3 +927,224 @@ async def test_two_lost_facts_are_two_alerts_that_close_on_their_own(
         alerts=(main, size, details),
     )
     assert {i for i, _ in world.closed} == {size.id, details.id}
+
+
+# ---- V2 week 2, T51 and T52: whole histories, pass after pass ----
+
+
+class _Story(_World):
+    """Stored rows, passes and alerts that carry on from pass to pass, on the DB clock `now`.
+    `late` rows were committed just after the pass that should have read them."""
+
+    def __init__(self, sides: list[SnapshotSide], late: tuple[int, ...] = ()) -> None:
+        super().__init__([], sides[0])
+        self.sides, self.now = sides, NOW
+        self.alerts: list[Any] = []
+        self.late = {sides[i].snapshot_id for i in late}
+        self.missed: set[uuid.UUID] = set()
+
+    async def run(self, monkeypatch: pytest.MonkeyPatch, hours: float) -> bool:
+        """One pass, `hours` before NOW; True when an alert is open after it."""
+        self.now = NOW - timedelta(hours=hours)
+        stored = [s for s in self.sides if s.created_at <= self.now]
+        self.missed = {s.snapshot_id for s in stored} & self.late
+        self.history = [s for s in stored if s.snapshot_id not in self.missed]
+        self.late -= self.missed
+        self.latest = self.history[-1]
+        _install(monkeypatch, self)
+        outcome = await monitor_jobs.run_monitor_pass(_ctx())
+        assert outcome.result is not None and self.scans == []
+        self.passes.append(self.now)
+        assert len(self.opened()) <= 1
+        return bool(self.opened())
+
+    def opened(self) -> list[Any]:
+        return [a for a in self.alerts if a.status == "open"]
+
+    def dismiss(self) -> None:
+        for row in self.opened():
+            row.status, row.resolved_at = "dismissed", self.now
+
+    def answer(self, name: str, *args: Any, **kw: Any) -> Any:
+        if name == "db_now":
+            return self.now
+        if name == "latest_monitor_watermark":
+            return self.passes[-1] if self.passes else None
+        if name == "changed_since":
+            pairs = zip([None, *self.history], self.history, strict=False)
+            return [_row(old, new) for old, new in pairs if args[1] < new.created_at <= args[2]]
+        if name == "monitor_watermarks":
+            return [at for at in self.passes if at >= kw["since"]]
+        if name == "open_for_source":
+            return self.opened()
+        if name == "drift_baselines":
+            return {SKU: self.sides[0]}
+        if name == "seen_at":
+            return {a.dedupe_key: a.last_seen_at for a in self.alerts if a.dedupe_key in args[1]}
+        if name == "latest_closed":
+            closed = [a for a in self.alerts if a.dedupe_key == args[1] and a.status != "open"]
+            return closed[-1] if closed else None
+        if name == "upsert_open":
+            for row in self.opened():
+                if row.dedupe_key == args[0].dedupe_key:
+                    row.last_seen_at = self.now
+                    return row, False
+            row = _alert(args[0].field_path, self.now)
+            row.status = "open"
+            self.alerts.append(row)
+            return row, True
+        if name == "close_open":
+            (row,) = (a for a in self.alerts if a.id == args[0])
+            row.status, row.resolved_at = "resolved", self.now
+            return True
+        return super().answer(name, *args, **kw)
+
+
+STORIES = int(os.environ.get("MONITOR_STORIES", "25"))
+SOON = 5 / 60  # five minutes before a pass: the next pass reads that row again
+
+
+async def _asin_story(
+    monkeypatch: pytest.MonkeyPatch, *reads: Read, dismiss: int | None = None, late: int = 0
+) -> tuple[list[bool], _Story]:
+    """The passes 72, 48, 24 and 0 hours before NOW over `reads`: open after each one. `dismiss`:
+    the seller puts the alert away after that pass."""
+    sides = [_side(NOW - timedelta(hours=h), asin=asin) for h, asin in reads]
+    story = _Story(sides, (late,) if late else ())
+    told = []
+    for i, hours in enumerate((72, 48, 24, 0)):
+        told.append(await story.run(monkeypatch, hours))
+        if i == dismiss:
+            story.dismiss()
+    return told, story
+
+
+async def test_the_right_asin_back_just_before_a_pass_raises_nothing_later(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # told of B, and A is back five minutes before the pass that closes it
+    told, story = await _asin_story(monkeypatch, (90, A1), (50, B1), (24 + SOON, A1), (1, A1))
+    assert told == [False, True, False, False] and len(story.alerts) == 1
+    # there and back before one pass: never told at all
+    told, story = await _asin_story(monkeypatch, (90, A1), (29, B1), (24 + SOON, A1), (1, A1))
+    assert told == [False] * 4 and story.alerts == []
+    # and a real change after it is told
+    told, _ = await _asin_story(monkeypatch, (90, A1), (50, B1), (24 + SOON, A1), (1, B1))
+    assert told == [False, True, False, True]
+
+
+async def test_a_change_the_last_pass_could_not_see_is_still_told(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A guard: the overlap exists for a row that was committed after the pass had read."""
+    told, _ = await _asin_story(monkeypatch, (90, A1), (24 + SOON, B1), (1, B1), late=1)
+    assert told == [False, False, False, True]
+
+
+async def test_an_unknown_read_after_the_right_asin_raises_nothing(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    told, _ = await _asin_story(monkeypatch, (90, A1), (5, B1), (3, A1), (1, None))
+    assert told == [False] * 4
+
+
+async def test_the_way_back_from_an_asin_the_seller_never_heard_of_is_no_alert(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    told, _ = await _asin_story(monkeypatch, (90, A1), (60, None), (40, C1), (5, A1))
+    assert told == [False] * 4
+    # another one than A is news
+    told, _ = await _asin_story(monkeypatch, (90, A1), (60, None), (40, C1), (5, B1))
+    assert told == [False, False, False, True]
+
+
+async def test_the_first_asin_back_after_a_dismissed_alert_is_no_alert(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    told, _ = await _asin_story(monkeypatch, (90, A1), (50, B1), (5, A1), dismiss=1)
+    assert told == [False, True, False, False]
+    told, _ = await _asin_story(monkeypatch, (90, A1), (50, B1), (5, C1), dismiss=1)
+    assert told == [False, True, False, True]
+
+
+def _times(rng: random.Random, days: int) -> list[float]:
+    """Read times in hours before NOW, oldest first: many in the ten minutes before a pass."""
+    hours = [24.0 * days - 4]
+    for day in range(days):
+        for _ in range(rng.randint(0, 3)):
+            before = rng.uniform(0.01, 0.16) if rng.random() < 0.6 else rng.uniform(0.2, 23.8)
+            hours.append(24 * day + before)
+    return [hours[0], *sorted((h for h in hours[1:] if h < hours[0]), reverse=True)]
+
+
+async def test_random_asin_histories_open_and_close_when_they_should(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The seller's own view: `known` is the ASIN last taken as right, an alert is open while
+    another one shows, and an alert put away takes the new one as right too."""
+    for seed in range(STORIES):
+        rng = random.Random(seed)  # noqa: S311 - a seeded story, no secret
+        reads = [(h, rng.choice((A1, B1, C1))) for h in _times(rng, 6)]
+        story = _Story([_side(NOW - timedelta(hours=h), asin=asin) for h, asin in reads])
+        known, before, expect = reads[0][1], None, False
+        for day in range(5, -1, -1):
+            shown = [asin for h, asin in reads if h >= 24 * day][-1]
+            if shown in (known, before) and not expect:
+                known = shown
+            else:
+                expect = shown != known
+                before = known
+            assert await story.run(monkeypatch, 24 * day) is expect, (seed, day)
+            if expect and seed % 2 and rng.random() < 0.4:
+                story.dismiss()
+                known, expect = shown, False
+
+
+async def test_random_asin_histories_with_unknown_reads(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Only a direct change is one, so a new ASIN after an unknown read is never told; and the
+    first ASIN back is never news. One ASIN a day: a there and back within one day after an untold
+    change is a known limit."""
+    for seed in range(STORIES):
+        rng = random.Random(seed)  # noqa: S311 - a seeded story, no secret
+        times = _times(rng, 6)
+        of_day = [rng.choice((A1, B1)) for _ in range(6)]
+        reads: list[Read] = [(times[0], A1)]
+        reads += [(h, None if rng.random() < 0.3 else of_day[int(h // 24)]) for h in times[1:]]
+        story = _Story([_side(NOW - timedelta(hours=h), asin=asin) for h, asin in reads])
+        expect, last = False, A1
+        for day in range(5, -1, -1):
+            seen = [r for r in reads if r[0] >= 24 * day]
+            shown = [asin for _, asin in seen if asin][-1]
+            moved = any(
+                old == A1 and new == B1 and h < 24 * (day + 1)
+                for (_, old), (h, new) in pairwise(seen)
+            )
+            expect = shown == B1 and (expect or (moved and last == A1))
+            last = shown
+            assert await story.run(monkeypatch, 24 * day) is expect, (seed, day)
+
+
+@pytest.mark.parametrize("lost", [{MAIN}, {PHOTOS[1]}])
+async def test_random_losses_open_and_close_when_they_should(
+    monkeypatch: pytest.MonkeyPatch, lost: set[str]
+) -> None:
+    """A loss is told once two reads 20 hours apart miss the fact, and until it is back."""
+    for seed in range(STORIES):
+        rng = random.Random(seed)  # noqa: S311 - a seeded story, no secret
+        gone = False
+        times = _times(rng, 7)
+        reads = [(times[0], FULL)]
+        for h in times[1:]:
+            gone = gone if rng.random() < 0.6 else not gone
+            reads.append((h, FULL - lost if gone else FULL))
+        story = _Story(_stored(reads, old=0, cut=()))
+        expect = False
+        for day in range(6, -1, -1):
+            seen = [r for r in reads if r[0] >= 24 * day]
+            run = len(seen)
+            while run and seen[run - 1][1] != FULL:
+                run -= 1
+            missing = seen[run:]
+            confirmed = bool(missing) and missing[0][0] - missing[-1][0] >= 20
+            expect = bool(missing) and (expect or confirmed)
+            assert await story.run(monkeypatch, 24 * day) is expect, (seed, day)
