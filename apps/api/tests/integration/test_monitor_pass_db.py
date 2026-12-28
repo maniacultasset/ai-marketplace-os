@@ -22,9 +22,11 @@ from decimal import Decimal
 from typing import Any
 
 import pytest
+from app.adapters.snapshots import value_digest
 from app.core.config import get_settings
 from app.repositories.uow import tenant_uow
 from app.services.monitoring import score_drop
+from app.services.resolution.reassign import category_item
 from app.workers.monitor_jobs import monitor_account
 from psycopg.types.json import Jsonb
 
@@ -632,3 +634,55 @@ async def test_a_lost_photo_opens_one_row_and_closes_at_the_count_from_before(
     row = jobs_db.conn.execute(status, (key,)).fetchone()
     assert row is not None and tuple(row) == ("resolved", "revalidated_clean")
     assert k.count(SCAN_JOBS) == 0
+
+
+# ---- V2 week 2, T54: one change of the product type is one alert ----
+
+
+async def test_a_changed_product_type_is_one_open_alert_over_both_sources(
+    jobs_db: JobWorld,
+) -> None:
+    k = _Kuinn(jobs_db)
+    ours, theirs = ({**MAP, "product_type": value_digest(t)} for t in ("KURTA", "SHIRT"))
+    k.snap(NOW - timedelta(hours=49), digests=ours)
+    k.snap(NOW - timedelta(hours=2), digests=theirs, content_digest=b"theirs".ljust(32, b"\0"))
+    f.listing_issue(
+        jobs_db.conn,
+        k.tenant,
+        k.listing,
+        source="amazon_adapter",
+        field_path="facts.category",
+        error_code="CATEGORY_MISMATCH",
+        error_class="category_mismatch",
+        retry_class="user_action",
+        message=category_item("type_change", "SHIRT", None).message,
+        dedupe_key="amazon_adapter|facts.category|CATEGORY_MISMATCH|1",
+    )
+    result = await k.run()
+    assert result["events"] == {"content_drift": 1} and result["inbox_opened"] == 0
+    assert k.count(MONITOR_ROWS) == 0
+    # an alert the pass opened before this rule closes on the next fresh read
+    f.listing_issue(
+        jobs_db.conn,
+        k.tenant,
+        k.listing,
+        source="monitor",
+        field_path="attributes",
+        error_code="CONTENT_DRIFT",
+        error_class="content_error",
+        severity="warning",
+        dedupe_key=f"monitor|attributes|CONTENT_DRIFT|sku:{k.sku}",
+        first_seen_at=NOW - timedelta(hours=1),
+        last_seen_at=NOW - timedelta(hours=1),
+    )
+    k.snap(
+        datetime.now(UTC) + timedelta(seconds=1),
+        digests=theirs,
+        content_digest=b"theirs".ljust(32, b"\0"),
+    )
+    result = await k.run()
+    assert result["inbox_closed"] == 1 and result["inbox_opened"] == 0
+    left = jobs_db.conn.execute(
+        "SELECT source FROM listing_issues WHERE tenant_id = %s AND status = 'open'", (k.tenant,)
+    ).fetchall()
+    assert [tuple(r) for r in left] == [("amazon_adapter",)]

@@ -51,12 +51,14 @@ from typing import TYPE_CHECKING, Any, Final
 
 from mkos_schemas.codes import ErrorCode
 
+from app.adapters.error_map import adapter_source
 from app.adapters.registry import (
     snapshot_enforced,
     snapshot_fact_counts,
     snapshot_price,
     snapshot_stock,
 )
+from app.adapters.snapshots import value_digest
 from app.core.config import get_settings
 from app.core.logging import get_logger
 from app.repositories.jobs import MONITOR_ENTITY, MONITOR_PENDING, MONITOR_WATERMARK
@@ -64,7 +66,7 @@ from app.repositories.listing_health import SnapshotEventRow, SnapshotSide
 from app.repositories.uow import TenantUnitOfWork, tenant_uow
 from app.services.budget import BudgetExceededError
 from app.services.listing_health.scans import ScanTargetIn, request_scans
-from app.services.monitoring.compare import ATTRIBUTE_PREFIX
+from app.services.monitoring.compare import ATTRIBUTE_PREFIX, differing_paths
 from app.services.monitoring.events import (
     MONITOR_FIRST_WINDOW_S,
     MONITOR_FRESH_S,
@@ -82,9 +84,11 @@ from app.services.monitoring.events import (
 from app.services.monitoring.gate import monitoring_gate
 from app.services.monitoring.inbox import (
     ASIN_FIELD,
+    ATTRIBUTES_FIELD,
     CONTENT_FIELDS,
     FACT_FIELDS,
     MONITOR_SOURCE,
+    PRODUCT_TYPE_PATH,
     AlertRef,
     ListingRef,
     apply_closes,
@@ -94,6 +98,7 @@ from app.services.monitoring.inbox import (
     event_field,
     field_from_key,
     monitor_key,
+    only_type_moved,
     plan_closes,
     plan_monitor_items,
     plan_texts,
@@ -107,6 +112,7 @@ from app.services.monitoring.rescore import (
     pick_rescans,
     rescan_headroom,
 )
+from app.services.resolution.reassign import CATEGORY_PATH, named_type
 from app.workers.registry import JobContext, Outcome
 
 if TYPE_CHECKING:
@@ -278,6 +284,57 @@ async def _restored(
     return frozenset(found)
 
 
+def _type_drift(event: MonitorEvent) -> bool:
+    return event.kind is MonitorEventKind.CONTENT_DRIFT and only_type_moved(
+        event.detail.get("paths")
+    )
+
+
+async def _type_told(
+    uow: TenantUnitOfWork,
+    *,
+    marketplace: str,
+    events: Sequence[MonitorEvent],
+    open_rows: Sequence[ListingIssue],
+    latest: Mapping[str, SnapshotSide],
+    baselines: Mapping[str, SnapshotSide],
+) -> frozenset[tuple[uuid.UUID, str]]:
+    """V2 week 2 T54: each `(listing, SKU)` whose product type of the newest row is the one that
+    status sync's open category row names. That row says what to do about it, so the pass tells
+    nothing a second time. Without such a row (a watched listing, a type we never sent, another
+    size) the pass is the one that tells. Read only when a product type is all that moved."""
+    asked = {(e.listing_id, e.seller_sku) for e in events if _type_drift(e)}
+    for row in open_rows:
+        sku = sku_from_key(row.dedupe_key)
+        if (
+            sku is not None
+            and row.error_code == ErrorCode.CONTENT_DRIFT.value
+            and field_from_key(row.dedupe_key) == ATTRIBUTES_FIELD
+            and sku in latest
+            and sku in baselines
+            and only_type_moved(differing_paths(baselines[sku], latest[sku]))
+        ):
+            asked.add((row.listing_id, sku))
+    listings = sorted({listing for listing, _ in asked if listing is not None})
+    if not listings:
+        return frozenset()
+    told = await uow.listing_issues.open_for_source(listings, adapter_source(marketplace).value)
+    named = {
+        row.listing_id: value_digest(kind)
+        for row in told
+        if row.error_code == ErrorCode.CATEGORY_MISMATCH.value
+        and row.field_path == CATEGORY_PATH
+        and (kind := named_type(row.message)) is not None
+    }
+    return frozenset(
+        (listing, sku)
+        for listing, sku in asked
+        if listing in named
+        and sku in latest
+        and (latest[sku].field_digests or {}).get(PRODUCT_TYPE_PATH) == named[listing]
+    )
+
+
 async def monitor_account(
     uow: TenantUnitOfWork,
     *,
@@ -350,10 +407,20 @@ async def monitor_account(
         latest=latest,
         until=until,
     )
+    type_told = await _type_told(
+        uow,
+        marketplace=marketplace,
+        events=events,
+        open_rows=open_rows,
+        latest=latest,
+        baselines=baselines,
+    )
     opened = 0
     by_listing: dict[uuid.UUID, list[MonitorEvent]] = {}
     for event in events:
         if _loss_over(event, rows, marketplace):
+            continue
+        if _type_drift(event) and (event.listing_id, event.seller_sku) in type_told:
             continue
         if event.listing_id in kuinn_listings and event.listing_id is not None:
             by_listing.setdefault(event.listing_id, []).append(event)
@@ -386,6 +453,7 @@ async def monitor_account(
         baselines=baselines,
         last_publish_at=last_publish,
         restored=restored,
+        type_told=type_told,
     )
     closed = await apply_closes(uow, closes)
     await apply_texts(uow, plan_texts(open_rows, latest_by_sku=latest))

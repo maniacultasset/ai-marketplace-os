@@ -2,12 +2,15 @@
 
 from __future__ import annotations
 
+from typing import Any
+
 import pytest
 from app.services.resolution.reassign import (
     REASSIGN_BURST,
     category_item,
     clean_type,
     label_of,
+    named_type,
     signal,
 )
 from mkos_schemas.enums import Severity
@@ -70,3 +73,19 @@ def test_label_refuses_odd_keys() -> None:
     assert label_of("ethnic_wear_kurta_sets") == "ethnic wear kurta sets"
     assert label_of("<script>") is None
     assert "Suggested" not in category_item("type_change", "PANTS", "Bad Key!").message
+
+
+@pytest.mark.parametrize(
+    ("found", "read", "suggested", "want"),
+    [
+        ("type_change", "SHIRT", "shirts", "SHIRT"),
+        ("type_change", "SHIRT", None, "SHIRT"),
+        ("burst", "SHIRT", None, None),
+    ],
+)
+def test_the_message_names_its_type_for_the_daily_pass(
+    found: Any, read: str, suggested: str | None, want: str | None
+) -> None:
+    """V2 week 2 T54."""
+    assert named_type(category_item(found, read, suggested).message) == want
+    assert named_type(f"Amazon said {read}.") is None

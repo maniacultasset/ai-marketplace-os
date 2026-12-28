@@ -48,6 +48,7 @@ __all__ = [
     "SnapshotLike",
     "compare_snapshots",
     "content_matches",
+    "differing_paths",
     "error_keys",
     "is_content_path",
 ]
@@ -209,12 +210,18 @@ def compare_snapshots(previous: SnapshotLike, new: SnapshotLike) -> SnapshotComp
     )
 
 
-def content_matches(baseline: SnapshotLike, fresh: SnapshotLike) -> bool:
-    """Close rule 1 (module docstring): is `fresh`'s content back to `baseline`'s?"""
+def differing_paths(baseline: SnapshotLike, fresh: SnapshotLike) -> list[str] | None:
+    """The content paths that differ and count (`drift_paths`' rule), sorted; None when a map is
+    missing and the digests differ, so nobody can say which."""
     if bytes(baseline.content_digest) == bytes(fresh.content_digest):
-        return True
+        return []
     old_map, new_map = baseline.field_digests, fresh.field_digests
     if old_map is None or new_map is None:
-        return False
+        return None
     changes = _path_changes(_content_keys(old_map), _content_keys(new_map))
-    return not any(_differs(path, change) for path, change in changes.items())
+    return sorted(path for path, change in changes.items() if _differs(path, change))
+
+
+def content_matches(baseline: SnapshotLike, fresh: SnapshotLike) -> bool:
+    """Close rule 1 (module docstring): is `fresh`'s content back to `baseline`'s?"""
+    return differing_paths(baseline, fresh) == []

@@ -24,6 +24,7 @@ from typing import Any
 
 import pytest
 from app.adapters.snapshots import SnapshotRead
+from app.adapters.snapshots import value_digest as _hex
 from app.core.config import Settings
 from app.repositories.listing_health import (
     LatestSnapshot,
@@ -32,6 +33,7 @@ from app.repositories.listing_health import (
     SnapshotSide,
 )
 from app.services import listing_snapshots
+from app.services.resolution.reassign import category_item
 from app.workers import monitor_jobs
 from app.workers.registry import JobContext
 from mkos_schemas.enums import JobKind
@@ -102,7 +104,6 @@ class _World:
             "latest_sides": {SKU: self.latest},
             "last_publish_at": {},
             "seen_at": self.seen,
-            "open_for_source": self.open_rows,
             "drift_baselines": self.baselines,
             "scanned_snapshot_ids": set(),
             "health_scan_spend": Decimal("0"),
@@ -127,6 +128,8 @@ class _World:
         if name == "set_open_message":
             self.texts.append((args[0], args[1]))
             return True
+        if name == "open_for_source":
+            return [r for r in self.open_rows if getattr(r, "source", "monitor") == args[1]]
         return answers[name]
 
 
@@ -1148,3 +1151,103 @@ async def test_random_losses_open_and_close_when_they_should(
             confirmed = bool(missing) and missing[0][0] - missing[-1][0] >= 20
             expect = bool(missing) and (expect or confirmed)
             assert await story.run(monkeypatch, 24 * day) is expect, (seed, day)
+
+
+# ---- V2 week 2, T54: one change of the product type is one alert ----
+
+
+def _typed(at: datetime, kind: str, **moved: str) -> SnapshotSide:
+    digests = {**MAP, "product_type": _hex(kind), **moved}
+    return _side(at, content_digest=repr(sorted(digests.items())).encode(), field_digests=digests)
+
+
+def _category_row(message: str) -> Any:
+    """The row status sync opens when Amazon files the product under another type."""
+    return SimpleNamespace(
+        id=uuid.uuid4(),
+        listing_id=LISTING,
+        source="amazon_adapter",
+        error_code="CATEGORY_MISMATCH",
+        field_path="facts.category",
+        dedupe_key="amazon_adapter|facts.category|CATEGORY_MISMATCH|1",
+        last_seen_at=NOW,
+        message=message,
+    )
+
+
+NOW_SHIRT = category_item("type_change", "SHIRT", "shirts").message
+
+
+async def _type_pass(
+    monkeypatch: pytest.MonkeyPatch, now: SnapshotSide, *open_rows: Any
+) -> tuple[_World, dict[str, Any]]:
+    before = _typed(NOW - timedelta(days=1, hours=1), "KURTA")
+    world = _World([_row(before, now)], now)
+    world.baselines[SKU] = before
+    world.open_rows = list(open_rows)
+    _install(monkeypatch, world)
+    outcome = await monitor_jobs.run_monitor_pass(_ctx())
+    assert outcome.result is not None
+    return world, outcome.result
+
+
+async def test_a_changed_product_type_is_one_open_alert(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Counted over both sources. The event stays on the timeline and is re-scored as before."""
+    now = _typed(NOW - timedelta(hours=1), "SHIRT")
+    world, result = await _type_pass(monkeypatch, now, _category_row(NOW_SHIRT))
+    assert [r.field_path for r in [*world.open_rows, *world.upserts]] == ["facts.category"]
+    assert result["events"] == {"content_drift": 1} and result["rescans_enqueued"] == 1
+    # the row of the other source is never closed by the pass
+    assert world.closed == []
+
+
+@pytest.mark.parametrize(
+    "message",
+    [
+        None,  # a watched listing, or one whose sent type is not known, has no such row
+        category_item("type_change", "SAREE", None).message,  # it speaks of another size
+        category_item("burst", None, None).message,
+    ],
+)
+async def test_a_product_type_nobody_else_tells_keeps_its_alert(
+    monkeypatch: pytest.MonkeyPatch, message: str | None
+) -> None:
+    now = _typed(NOW - timedelta(hours=1), "SHIRT")
+    rows = [] if message is None else [_category_row(message)]
+    world, _ = await _type_pass(monkeypatch, now, *rows)
+    assert [r.field_path for r in world.upserts] == ["attributes"]
+
+
+async def test_a_text_changed_beside_the_product_type_keeps_its_alert(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    now = _typed(NOW - timedelta(hours=1), "SHIRT", description=H2)
+    world, _ = await _type_pass(monkeypatch, now, _category_row(NOW_SHIRT))
+    assert [r.field_path for r in world.upserts] == ["attributes"]
+
+
+@pytest.mark.parametrize(
+    ("moved", "raised_hours_ago", "closes"),
+    [({}, 24, True), ({"description": H2}, 24, False), ({}, 0.5, False)],
+)
+async def test_the_second_alert_of_a_product_type_closes_on_a_fresh_read(
+    monkeypatch: pytest.MonkeyPatch, moved: dict[str, str], raised_hours_ago: float, closes: bool
+) -> None:
+    """Both were open before the release, or the monitor told it first. It closes only when the
+    product type is all that differs from what the seller sent, on a read after the raise."""
+    alert = _alert("attributes", NOW - timedelta(hours=raised_hours_ago))
+    first = _typed(NOW - timedelta(hours=25), "SHIRT", **moved)
+    daily = _typed(NOW - timedelta(hours=1), "SHIRT", **moved)
+    world = _World([_row(first, daily)], daily)
+    world.baselines[SKU] = _typed(NOW - timedelta(days=9), "KURTA")
+    world.open_rows = [alert, _category_row(NOW_SHIRT)]
+    _install(monkeypatch, world)
+    await monitor_jobs.run_monitor_pass(_ctx())
+    assert world.closed == ([(alert.id, "revalidated_clean")] if closes else [])
+    assert world.upserts == [] and world.scans == []
+
+
+async def test_a_quiet_day_asks_for_no_other_rows(monkeypatch: pytest.MonkeyPatch) -> None:
+    daily = _typed(NOW - timedelta(hours=1), "KURTA")
+    world, _ = await _type_pass(monkeypatch, daily)
+    assert world.calls.count("open_for_source") == 2  # the monitor's own, before and after

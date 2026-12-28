@@ -51,7 +51,10 @@ never compared with an issue time; a close can come a day late, never early):
   own publish that shows the publish landed, else the first row after it, else the oldest row:
   `repositories.listing_health.pick_drift_baseline`), or (2) an own publish finished after `last_seen_at` and the
   fresh row was written after that publish (`job_runs.finished_at` is DB `now()` too). The seller
-  may also dismiss it (a warning; the existing guard allows it).
+  may also dismiss it (a warning; the existing guard allows it). On `attributes` also (3), V2 week
+  2 T54: the product type is all that differs from the baseline, and status sync's own row
+  (`facts.category`) names that type (the caller's `type_told`): one change, one alert. For the
+  same reason such a drift opens nothing (`only_type_moved`).
 `HEALTH_SCORE_DROP` closes by the score-drop rule only (a fresh snapshot's scan).
 
 A SKU Amazon no longer finds (V2 week 2, T41) has no snapshot, so the pass cannot see it: the
@@ -75,7 +78,12 @@ from mkos_schemas.codes import ERROR_CODE_META, ErrorCode
 
 from app.core.seller_text import without_api_text
 from app.repositories.listing_issues import NewIssue
-from app.services.monitoring.compare import SnapshotLike, content_matches, error_keys
+from app.services.monitoring.compare import (
+    SnapshotLike,
+    content_matches,
+    differing_paths,
+    error_keys,
+)
 from app.services.monitoring.events import (
     BUYABLE,
     BUYING_STOPPED,
@@ -109,6 +117,7 @@ __all__ = [
     "is_gone_text",
     "monitor_issue",
     "monitor_key",
+    "only_type_moved",
     "plan_closes",
     "plan_monitor_items",
     "plan_texts",
@@ -124,6 +133,7 @@ TITLE_FIELD: Final = "content.title"
 ATTRIBUTES_FIELD: Final = "attributes"
 CONTENT_FIELDS: Final = frozenset({TITLE_FIELD, ATTRIBUTES_FIELD})
 """The `CONTENT_DRIFT` fields that close by the drift baseline or an own publish."""
+PRODUCT_TYPE_PATH: Final = "product_type"
 ASIN_FIELD: Final = "asin"
 # T51: fact (`registry.snapshot_fact_counts`) -> the field of its alert
 FACT_FIELDS: Final = MappingProxyType(
@@ -331,6 +341,11 @@ def event_field(event: MonitorEvent) -> str:
         paths = event.detail.get("paths")
         return TITLE_FIELD if isinstance(paths, list) and "title" in paths else ATTRIBUTES_FIELD
     return LISTING_FIELD
+
+
+def only_type_moved(paths: object) -> bool:
+    """T54: are these the paths of a changed product type and nothing else?"""
+    return paths == [PRODUCT_TYPE_PATH]
 
 
 def _error_class(code: ErrorCode) -> str:
@@ -571,8 +586,12 @@ def _drift_closes(
     fresh: SkuState,
     baseline: SnapshotLike | None,
     published_at: datetime | None,
+    *,
+    type_told: bool = False,
 ) -> bool:
     if baseline is not None and content_matches(baseline, fresh):
+        return True
+    if type_told and baseline is not None and only_type_moved(differing_paths(baseline, fresh)):
         return True
     return (
         published_at is not None
@@ -598,6 +617,7 @@ def plan_closes(
     baselines: Mapping[str, SnapshotLike],
     last_publish_at: Mapping[uuid.UUID, datetime],
     restored: Collection[AlertRef] = frozenset(),
+    type_told: Collection[tuple[uuid.UUID, str]] = frozenset(),
 ) -> list[tuple[uuid.UUID, str]]:
     """`(issue_id, resolution)` of each open `monitor` row whose close condition holds on a
     fresh snapshot (module docstring). `latest_by_sku` is read in the Inbox unit of work."""
@@ -625,7 +645,11 @@ def plan_closes(
             if (row.listing_id, sku, field) in restored:
                 closes.append((row.id, REVALIDATED_CLEAN))
         elif code == ErrorCode.CONTENT_DRIFT.value and _drift_closes(
-            row, fresh, baselines.get(sku), last_publish_at.get(row.listing_id)
+            row,
+            fresh,
+            baselines.get(sku),
+            last_publish_at.get(row.listing_id),
+            type_told=field == ATTRIBUTES_FIELD and (row.listing_id, sku) in type_told,
         ):
             closes.append((row.id, REVALIDATED_CLEAN))
     return closes
