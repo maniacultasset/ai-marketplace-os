@@ -476,7 +476,11 @@ async def test_guard_only_an_active_amazon_account_is_read(
     world.accounts = _Accounts(**over)
     assert await _run("--asin", FULL) == job.EXIT_REFUSED
     out, err = capsys.readouterr()
-    assert "refused" in err and str(ACCOUNT) not in out + err
+    assert err == (
+        "catalog fields: refused. This brand has no connected Amazon account with that id. "
+        "Connect Amazon for the brand, then run again.\n"
+    )
+    assert str(ACCOUNT) not in out + err
     assert world.accounts.asked == [ACCOUNT]
     assert world.tokens == 0 and fake.state.fake.calls == []
 
@@ -529,12 +533,15 @@ def handed(monkeypatch: pytest.MonkeyPatch) -> list[list[str]]:
 def test_the_cli_hands_over_what_the_worker_reads(
     handed: list[list[str]], capsys: pytest.CaptureFixture[str]
 ) -> None:
-    assert cli.main([*CLI, "--asin", FULL, "--sku=-DASH", "--confirm"]) == cli.EXIT_OK
+    words = ["--word", WORD, "--word=-kurta set"]
+    argv = [*CLI, *words, "--asin", FULL, "--sku=-DASH", "--confirm"]
+    assert cli.main(argv) == cli.EXIT_OK
     ((_, module, name, *argv),) = handed
     assert (module, name) == ("-m", "app.workers.catalog_fields")
     args = job.build_parser().parse_args(argv)
     assert (args.tenant_id, args.account) == (TENANT, ACCOUNT)
     assert (args.asin, args.sku, args.confirm) == ([FULL], ["-DASH"], True)
+    assert args.word == [WORD, "-kurta set"]
     assert str(TENANT) not in capsys.readouterr().out
 
 

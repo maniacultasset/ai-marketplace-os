@@ -485,7 +485,10 @@ async def _main(
                 client, asins, skus, words, marketplace_id=get_settings().amazon_marketplace_id
             )
     except AccountRefused:
-        sys.stderr.write(f"{LABEL}: refused (not an active Amazon account of this tenant)\n")
+        sys.stderr.write(
+            f"{LABEL}: refused. This brand has no connected Amazon account with that id. "
+            "Connect Amazon for the brand, then run again.\n"
+        )
         return EXIT_REFUSED
     except Exception as exc:  # the class only, never the message
         sys.stderr.write(f"{LABEL}: failed ({type(exc).__name__})\n")
