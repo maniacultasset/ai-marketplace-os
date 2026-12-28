@@ -2347,17 +2347,17 @@
         "0920bd0401ca3fcbc076498352d183e88a8256604edb600b36f168d9bf9a31c4"
       ]
     ],
-    "rules.seed.json": "459f585c346290e58926c3ee1d8a8c38e69c2770189e843fcc175310a9ce24a8",
+    "rules.seed.json": "c8db4a76deb7092df09430be553e328735539a0ec3d347d950600dd30750a260",
     "rule_sets": [
       [
         "amazon:ethnic_wear_kurta_sets",
         44,
-        "60a9ab1c24759ae83976d26171531cad231adca32147609145a1c1aa0fe190cc"
+        "759295c668ea1918d371fd7adcf51fe5a6341759056f5a44cfec14c473d96684"
       ],
       [
         "amazon:home_decor_lamps",
         18,
-        "f07f73a6b6031b95d371c5732eec927914ece70a1b7e192d690252f4b84dc0af"
+        "2609ff94eee2d36fc47f4f63617a0020447803c921d79c43cce6bf213420f941"
       ],
       [
         "flipkart:ethnic_wear_kurta_sets",
@@ -2372,7 +2372,7 @@
       [
         "amazon:tshirts",
         22,
-        "6eeaf87bf3c96ec5efe599599ff9e741211bd00644931b8faeb23af4918b3a97"
+        "0f8c8051eece605683e3a77ddc94db16f0c6efe641bfaba7bfa68018af19bff2"
       ],
       [
         "flipkart:tshirts",
@@ -2382,27 +2382,27 @@
       [
         "amazon:jeans",
         22,
-        "f813c33d737678d70762a4c7a70cdda2be845f6c979b5f649fd65bedf49dd30b"
+        "64ada4f6ded378c26cb1a290a145e6333b7315b6e6299e1e5e82a81e8afb2daa"
       ],
       [
         "amazon:trousers",
         22,
-        "e4994d900211ec3356baf4abce3c56ae3a5360f129c9c375d29c0c025be8ba30"
+        "58dd25fe072489ce7956d2c333bad73f74b037a8f5d00bd81b79d45e02fb4798"
       ],
       [
         "amazon:track_pants",
         22,
-        "7a57bc004202d5f139ddb19d0df52f132ef9152ad6c40d720621dc58c106f7aa"
+        "138bc2ede5d2270b6cdf950c1674e45275ff2e4f7af9500364a716cb3e059921"
       ],
       [
         "amazon:shorts",
         22,
-        "5e5f15ff5e43a53cd84edd2f7ef494cbd9dfe60593bd5c7ffd5a664e928b3fb8"
+        "0cc8bd4c78a8844673b059a9d777e4efcdc02abdfb5a3e0f1c6a34e73c0f49f7"
       ],
       [
         "amazon:skirts",
         22,
-        "4acbe6ab5e22a19bc4a0676e5e2ddf44fad89986d4ea8459da4d44de93b85199"
+        "d24f3079dad449a43a7d4411f71c209bba8bb700a9ff373c1c0dd3353bf9e2d0"
       ],
       [
         "flipkart:jeans",
@@ -2432,7 +2432,7 @@
       [
         "amazon:other_clothing",
         19,
-        "1435e6a792e123f90a9325335672fdb0da86d3a649985eaacea1a44a20cf4a78"
+        "54e91493020ba94c322128c656d673570a95af7bf67413c1cfe5397423b21607"
       ],
       [
         "flipkart:other_clothing",

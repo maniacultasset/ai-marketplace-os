@@ -6,6 +6,7 @@ from __future__ import annotations
 import hashlib
 import importlib.util
 import json
+import re
 import sys
 from pathlib import Path
 from typing import Any
@@ -174,6 +175,16 @@ def test_rules_seed_flipkart_title_v2_150() -> None:
         title_rows = [r for r in amazon.rules if r.field == "content.title"]
         limits = [r for r in title_rows if r.rule_def.type == "max_length"]
         assert [(r.version, r.rule_def.limit) for r in limits] == [(1, 200), (1, 75)]  # type: ignore[union-attr]
+
+
+def test_rules_seed_pattern_names_and_packs_fit_the_rules_table() -> None:
+    """`rules_subject_matches` and `rules_pack_matches` refuse the whole load otherwise: a pattern's
+    name is its row's subject."""
+    for rule_set in _load():
+        for r in rule_set.rules:
+            assert re.fullmatch(r"[a-z_]{1,32}", r.rule_def.pack), r.id
+            if r.rule_def.type == "pattern":
+                assert re.fullmatch(r"[a-z0-9_:*]{1,96}", r.rule_def.name), r.id
 
 
 def test_rules_seed_ids_unique() -> None:

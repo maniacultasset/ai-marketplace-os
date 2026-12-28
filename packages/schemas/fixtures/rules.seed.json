@@ -1539,7 +1539,7 @@
           "retry_class": null,
           "gate": null,
           "type": "pattern",
-          "name": "title symbols",
+          "name": "title_symbols",
           "regex": "[!$?_{}^¬¦]",
           "must": "not_match",
           "flags": []
@@ -1656,7 +1656,7 @@
           "retry_class": null,
           "gate": null,
           "type": "pattern",
-          "name": "bullet emoji",
+          "name": "bullet_emoji",
           "regex": "[☀-☄☎☑☔☕☘☝☠☢☣☦☪☮☯☸-☺♀♂♈-♓♟♠♣♥♦♨♻♾♿⚒-⚗⚙⚛⚜⚠⚡⚧⚪⚫⚰⚱⚽⚾⛄⛅⛈⛎⛏⛑⛓⛔⛩⛪⛰-⛵⛷-⛺⛽✂✅✈-✍✏✒✔✖✝✡✨✳✴❄❇❌❎❓-❕❗❣❤➕-➗➰➿⌚⌛⏏⏩-⏳⏸-⏺⬛⬜⭐⭕\\u20e3\\U0001f000-\\U0001faff]",
           "must": "not_match",
           "flags": []
@@ -1687,7 +1687,7 @@
           "retry_class": null,
           "gate": null,
           "type": "pattern",
-          "name": "amazon product number",
+          "name": "amazon_product_number",
           "regex": "\\bB0[0-9A-Z]{8}\\b",
           "must": "not_match",
           "flags": [
@@ -1720,7 +1720,7 @@
           "retry_class": null,
           "gate": null,
           "type": "pattern",
-          "name": "amazon product number",
+          "name": "amazon_product_number",
           "regex": "\\bB0[0-9A-Z]{8}\\b",
           "must": "not_match",
           "flags": [
@@ -2242,7 +2242,7 @@
           "retry_class": null,
           "gate": null,
           "type": "pattern",
-          "name": "title symbols",
+          "name": "title_symbols",
           "regex": "[!$?_{}^¬¦]",
           "must": "not_match",
           "flags": []
@@ -2359,7 +2359,7 @@
           "retry_class": null,
           "gate": null,
           "type": "pattern",
-          "name": "bullet emoji",
+          "name": "bullet_emoji",
           "regex": "[☀-☄☎☑☔☕☘☝☠☢☣☦☪☮☯☸-☺♀♂♈-♓♟♠♣♥♦♨♻♾♿⚒-⚗⚙⚛⚜⚠⚡⚧⚪⚫⚰⚱⚽⚾⛄⛅⛈⛎⛏⛑⛓⛔⛩⛪⛰-⛵⛷-⛺⛽✂✅✈-✍✏✒✔✖✝✡✨✳✴❄❇❌❎❓-❕❗❣❤➕-➗➰➿⌚⌛⏏⏩-⏳⏸-⏺⬛⬜⭐⭕\\u20e3\\U0001f000-\\U0001faff]",
           "must": "not_match",
           "flags": []
@@ -2390,7 +2390,7 @@
           "retry_class": null,
           "gate": null,
           "type": "pattern",
-          "name": "amazon product number",
+          "name": "amazon_product_number",
           "regex": "\\bB0[0-9A-Z]{8}\\b",
           "must": "not_match",
           "flags": [
@@ -2423,7 +2423,7 @@
           "retry_class": null,
           "gate": null,
           "type": "pattern",
-          "name": "amazon product number",
+          "name": "amazon_product_number",
           "regex": "\\bB0[0-9A-Z]{8}\\b",
           "must": "not_match",
           "flags": [
@@ -4604,7 +4604,7 @@
           "retry_class": null,
           "gate": null,
           "type": "pattern",
-          "name": "title symbols",
+          "name": "title_symbols",
           "regex": "[!$?_{}^¬¦]",
           "must": "not_match",
           "flags": []
@@ -4721,7 +4721,7 @@
           "retry_class": null,
           "gate": null,
           "type": "pattern",
-          "name": "bullet emoji",
+          "name": "bullet_emoji",
           "regex": "[☀-☄☎☑☔☕☘☝☠☢☣☦☪☮☯☸-☺♀♂♈-♓♟♠♣♥♦♨♻♾♿⚒-⚗⚙⚛⚜⚠⚡⚧⚪⚫⚰⚱⚽⚾⛄⛅⛈⛎⛏⛑⛓⛔⛩⛪⛰-⛵⛷-⛺⛽✂✅✈-✍✏✒✔✖✝✡✨✳✴❄❇❌❎❓-❕❗❣❤➕-➗➰➿⌚⌛⏏⏩-⏳⏸-⏺⬛⬜⭐⭕\\u20e3\\U0001f000-\\U0001faff]",
           "must": "not_match",
           "flags": []
@@ -4752,7 +4752,7 @@
           "retry_class": null,
           "gate": null,
           "type": "pattern",
-          "name": "amazon product number",
+          "name": "amazon_product_number",
           "regex": "\\bB0[0-9A-Z]{8}\\b",
           "must": "not_match",
           "flags": [
@@ -4785,7 +4785,7 @@
           "retry_class": null,
           "gate": null,
           "type": "pattern",
-          "name": "amazon product number",
+          "name": "amazon_product_number",
           "regex": "\\bB0[0-9A-Z]{8}\\b",
           "must": "not_match",
           "flags": [
@@ -5854,7 +5854,7 @@
           "retry_class": null,
           "gate": null,
           "type": "pattern",
-          "name": "title symbols",
+          "name": "title_symbols",
           "regex": "[!$?_{}^¬¦]",
           "must": "not_match",
           "flags": []
@@ -5971,7 +5971,7 @@
           "retry_class": null,
           "gate": null,
           "type": "pattern",
-          "name": "bullet emoji",
+          "name": "bullet_emoji",
           "regex": "[☀-☄☎☑☔☕☘☝☠☢☣☦☪☮☯☸-☺♀♂♈-♓♟♠♣♥♦♨♻♾♿⚒-⚗⚙⚛⚜⚠⚡⚧⚪⚫⚰⚱⚽⚾⛄⛅⛈⛎⛏⛑⛓⛔⛩⛪⛰-⛵⛷-⛺⛽✂✅✈-✍✏✒✔✖✝✡✨✳✴❄❇❌❎❓-❕❗❣❤➕-➗➰➿⌚⌛⏏⏩-⏳⏸-⏺⬛⬜⭐⭕\\u20e3\\U0001f000-\\U0001faff]",
           "must": "not_match",
           "flags": []
@@ -6002,7 +6002,7 @@
           "retry_class": null,
           "gate": null,
           "type": "pattern",
-          "name": "amazon product number",
+          "name": "amazon_product_number",
           "regex": "\\bB0[0-9A-Z]{8}\\b",
           "must": "not_match",
           "flags": [
@@ -6035,7 +6035,7 @@
           "retry_class": null,
           "gate": null,
           "type": "pattern",
-          "name": "amazon product number",
+          "name": "amazon_product_number",
           "regex": "\\bB0[0-9A-Z]{8}\\b",
           "must": "not_match",
           "flags": [
@@ -6673,7 +6673,7 @@
           "retry_class": null,
           "gate": null,
           "type": "pattern",
-          "name": "title symbols",
+          "name": "title_symbols",
           "regex": "[!$?_{}^¬¦]",
           "must": "not_match",
           "flags": []
@@ -6790,7 +6790,7 @@
           "retry_class": null,
           "gate": null,
           "type": "pattern",
-          "name": "bullet emoji",
+          "name": "bullet_emoji",
           "regex": "[☀-☄☎☑☔☕☘☝☠☢☣☦☪☮☯☸-☺♀♂♈-♓♟♠♣♥♦♨♻♾♿⚒-⚗⚙⚛⚜⚠⚡⚧⚪⚫⚰⚱⚽⚾⛄⛅⛈⛎⛏⛑⛓⛔⛩⛪⛰-⛵⛷-⛺⛽✂✅✈-✍✏✒✔✖✝✡✨✳✴❄❇❌❎❓-❕❗❣❤➕-➗➰➿⌚⌛⏏⏩-⏳⏸-⏺⬛⬜⭐⭕\\u20e3\\U0001f000-\\U0001faff]",
           "must": "not_match",
           "flags": []
@@ -6821,7 +6821,7 @@
           "retry_class": null,
           "gate": null,
           "type": "pattern",
-          "name": "amazon product number",
+          "name": "amazon_product_number",
           "regex": "\\bB0[0-9A-Z]{8}\\b",
           "must": "not_match",
           "flags": [
@@ -6854,7 +6854,7 @@
           "retry_class": null,
           "gate": null,
           "type": "pattern",
-          "name": "amazon product number",
+          "name": "amazon_product_number",
           "regex": "\\bB0[0-9A-Z]{8}\\b",
           "must": "not_match",
           "flags": [
@@ -7492,7 +7492,7 @@
           "retry_class": null,
           "gate": null,
           "type": "pattern",
-          "name": "title symbols",
+          "name": "title_symbols",
           "regex": "[!$?_{}^¬¦]",
           "must": "not_match",
           "flags": []
@@ -7609,7 +7609,7 @@
           "retry_class": null,
           "gate": null,
           "type": "pattern",
-          "name": "bullet emoji",
+          "name": "bullet_emoji",
           "regex": "[☀-☄☎☑☔☕☘☝☠☢☣☦☪☮☯☸-☺♀♂♈-♓♟♠♣♥♦♨♻♾♿⚒-⚗⚙⚛⚜⚠⚡⚧⚪⚫⚰⚱⚽⚾⛄⛅⛈⛎⛏⛑⛓⛔⛩⛪⛰-⛵⛷-⛺⛽✂✅✈-✍✏✒✔✖✝✡✨✳✴❄❇❌❎❓-❕❗❣❤➕-➗➰➿⌚⌛⏏⏩-⏳⏸-⏺⬛⬜⭐⭕\\u20e3\\U0001f000-\\U0001faff]",
           "must": "not_match",
           "flags": []
@@ -7640,7 +7640,7 @@
           "retry_class": null,
           "gate": null,
           "type": "pattern",
-          "name": "amazon product number",
+          "name": "amazon_product_number",
           "regex": "\\bB0[0-9A-Z]{8}\\b",
           "must": "not_match",
           "flags": [
@@ -7673,7 +7673,7 @@
           "retry_class": null,
           "gate": null,
           "type": "pattern",
-          "name": "amazon product number",
+          "name": "amazon_product_number",
           "regex": "\\bB0[0-9A-Z]{8}\\b",
           "must": "not_match",
           "flags": [
@@ -8311,7 +8311,7 @@
           "retry_class": null,
           "gate": null,
           "type": "pattern",
-          "name": "title symbols",
+          "name": "title_symbols",
           "regex": "[!$?_{}^¬¦]",
           "must": "not_match",
           "flags": []
@@ -8428,7 +8428,7 @@
           "retry_class": null,
           "gate": null,
           "type": "pattern",
-          "name": "bullet emoji",
+          "name": "bullet_emoji",
           "regex": "[☀-☄☎☑☔☕☘☝☠☢☣☦☪☮☯☸-☺♀♂♈-♓♟♠♣♥♦♨♻♾♿⚒-⚗⚙⚛⚜⚠⚡⚧⚪⚫⚰⚱⚽⚾⛄⛅⛈⛎⛏⛑⛓⛔⛩⛪⛰-⛵⛷-⛺⛽✂✅✈-✍✏✒✔✖✝✡✨✳✴❄❇❌❎❓-❕❗❣❤➕-➗➰➿⌚⌛⏏⏩-⏳⏸-⏺⬛⬜⭐⭕\\u20e3\\U0001f000-\\U0001faff]",
           "must": "not_match",
           "flags": []
@@ -8459,7 +8459,7 @@
           "retry_class": null,
           "gate": null,
           "type": "pattern",
-          "name": "amazon product number",
+          "name": "amazon_product_number",
           "regex": "\\bB0[0-9A-Z]{8}\\b",
           "must": "not_match",
           "flags": [
@@ -8492,7 +8492,7 @@
           "retry_class": null,
           "gate": null,
           "type": "pattern",
-          "name": "amazon product number",
+          "name": "amazon_product_number",
           "regex": "\\bB0[0-9A-Z]{8}\\b",
           "must": "not_match",
           "flags": [
@@ -9130,7 +9130,7 @@
           "retry_class": null,
           "gate": null,
           "type": "pattern",
-          "name": "title symbols",
+          "name": "title_symbols",
           "regex": "[!$?_{}^¬¦]",
           "must": "not_match",
           "flags": []
@@ -9247,7 +9247,7 @@
           "retry_class": null,
           "gate": null,
           "type": "pattern",
-          "name": "bullet emoji",
+          "name": "bullet_emoji",
           "regex": "[☀-☄☎☑☔☕☘☝☠☢☣☦☪☮☯☸-☺♀♂♈-♓♟♠♣♥♦♨♻♾♿⚒-⚗⚙⚛⚜⚠⚡⚧⚪⚫⚰⚱⚽⚾⛄⛅⛈⛎⛏⛑⛓⛔⛩⛪⛰-⛵⛷-⛺⛽✂✅✈-✍✏✒✔✖✝✡✨✳✴❄❇❌❎❓-❕❗❣❤➕-➗➰➿⌚⌛⏏⏩-⏳⏸-⏺⬛⬜⭐⭕\\u20e3\\U0001f000-\\U0001faff]",
           "must": "not_match",
           "flags": []
@@ -9278,7 +9278,7 @@
           "retry_class": null,
           "gate": null,
           "type": "pattern",
-          "name": "amazon product number",
+          "name": "amazon_product_number",
           "regex": "\\bB0[0-9A-Z]{8}\\b",
           "must": "not_match",
           "flags": [
@@ -9311,7 +9311,7 @@
           "retry_class": null,
           "gate": null,
           "type": "pattern",
-          "name": "amazon product number",
+          "name": "amazon_product_number",
           "regex": "\\bB0[0-9A-Z]{8}\\b",
           "must": "not_match",
           "flags": [
@@ -12017,7 +12017,7 @@
           "retry_class": null,
           "gate": null,
           "type": "pattern",
-          "name": "title symbols",
+          "name": "title_symbols",
           "regex": "[!$?_{}^¬¦]",
           "must": "not_match",
           "flags": []
@@ -12134,7 +12134,7 @@
           "retry_class": null,
           "gate": null,
           "type": "pattern",
-          "name": "bullet emoji",
+          "name": "bullet_emoji",
           "regex": "[☀-☄☎☑☔☕☘☝☠☢☣☦☪☮☯☸-☺♀♂♈-♓♟♠♣♥♦♨♻♾♿⚒-⚗⚙⚛⚜⚠⚡⚧⚪⚫⚰⚱⚽⚾⛄⛅⛈⛎⛏⛑⛓⛔⛩⛪⛰-⛵⛷-⛺⛽✂✅✈-✍✏✒✔✖✝✡✨✳✴❄❇❌❎❓-❕❗❣❤➕-➗➰➿⌚⌛⏏⏩-⏳⏸-⏺⬛⬜⭐⭕\\u20e3\\U0001f000-\\U0001faff]",
           "must": "not_match",
           "flags": []
@@ -12165,7 +12165,7 @@
           "retry_class": null,
           "gate": null,
           "type": "pattern",
-          "name": "amazon product number",
+          "name": "amazon_product_number",
           "regex": "\\bB0[0-9A-Z]{8}\\b",
           "must": "not_match",
           "flags": [
@@ -12198,7 +12198,7 @@
           "retry_class": null,
           "gate": null,
           "type": "pattern",
-          "name": "amazon product number",
+          "name": "amazon_product_number",
           "regex": "\\bB0[0-9A-Z]{8}\\b",
           "must": "not_match",
           "flags": [
