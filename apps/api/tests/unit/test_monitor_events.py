@@ -16,6 +16,7 @@ from app.services.monitoring.events import (
     MonitorEventKind,
     Severity,
     classify,
+    classify_rows,
     publish_window,
 )
 
@@ -67,6 +68,12 @@ def _kinds(row: SnapshotEventRow, **kw: Any) -> list[MonitorEventKind]:
 
 def test_an_unchanged_daily_row_gives_no_event() -> None:
     assert _kinds(_row(PREV)) == []
+
+
+def test_the_row_of_a_listing_found_again_unchanged_gives_no_event() -> None:
+    """V2 week 2: hours after the row before it, and stored only to say the listing is back."""
+    back = _row(_side(created_at=T0 - timedelta(hours=6)))
+    assert classify_rows([back], []) == []
 
 
 def test_a_first_row_raises_only_already_suppressed() -> None:

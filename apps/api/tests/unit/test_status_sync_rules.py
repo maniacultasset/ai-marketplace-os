@@ -854,9 +854,12 @@ def test_a_first_miss_only_ever_defers_a_stop(
     assert "live" not in [r.state for r in reads]
 
 
-def _first_stop(sizes: list[list[str | None]], polls: int, *, second_look: bool) -> int | None:
-    """The read that ends a live listing, over a history of reads at the planned times."""
-    current, previous = "live", {str(n): "live" for n in range(len(sizes[0]))}
+def _first_stop(
+    sizes: list[list[str | None]], polls: int, *, second_look: bool, current: str = "live"
+) -> int | None:
+    """The read that ends a listing whose sizes were live, over a history of reads at the planned
+    times. What the hooks read from the stored rows must say the same as the decision."""
+    previous = {str(n): "live" for n in range(len(sizes[0]))}
     since: dict[str, timedelta] = {}
     clock = timedelta(0)
     for at, states in enumerate(sizes):
@@ -877,6 +880,12 @@ def _first_stop(sizes: list[list[str | None]], polls: int, *, second_look: bool)
             return at
         since |= {k: clock for k, v in d.items.items() if v != previous[k]}
         current, previous, polls = d.marketplace_state, dict(d.items), d.poll_count
+        if second_look:
+            rows = [
+                SimpleNamespace(item_role="child", marketplace_state=v) for v in previous.values()
+            ]
+            listing = SimpleNamespace(status="published", marketplace_state=current)
+            assert waits_for_second_look(listing, rows) is d.held
         clock += d.next_in
     return None
 
@@ -886,12 +895,13 @@ def _first_stop(sizes: list[list[str | None]], polls: int, *, second_look: bool)
         lambda n: st.lists(st.lists(_READ, min_size=n, max_size=n), min_size=1, max_size=6)
     ),
     st.integers(0, MAX_POLLS),
+    st.sampled_from(["live", "processing"]),  # processing: just sent again
 )
 def test_no_history_stops_a_listing_sooner_than_before(
-    sizes: list[list[str | None]], polls: int
+    sizes: list[list[str | None]], polls: int, start: str
 ) -> None:
-    before = _first_stop(sizes, polls, second_look=False)
-    now = _first_stop(sizes, polls, second_look=True)
+    before = _first_stop(sizes, polls, second_look=False, current=start)
+    now = _first_stop(sizes, polls, second_look=True, current=start)
     assert now is None or (before is not None and before <= now)
 
 
