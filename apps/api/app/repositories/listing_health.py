@@ -56,6 +56,7 @@ from sqlalchemy import (
     Text,
     Uuid,
     and_,
+    any_,
     exists,
     func,
     insert,
@@ -854,6 +855,39 @@ class ListingSnapshotRepository(TenantScopedRepository[ListingSnapshot]):
             if side is not None:
                 out[(row[0], str(row[1]))] = side
         return out
+
+    async def last_on_sale(
+        self,
+        account_ids: Sequence[UUID],
+        skus: Sequence[str],
+        *,
+        sold_status: str,
+        after: datetime,
+    ) -> dict[tuple[UUID, str], datetime]:
+        """V2 week 2 T48: when a row stored after `after` last showed each SKU on sale
+        (`sold_status` among its statuses, and not `suppressed`), by `(account, SKU)`; a SKU
+        without one is absent. One query. A row with `sold_status` whose catalogue page alone is
+        removed counts as on sale: only its `issues` (large, not read here) would tell."""
+        accounts = sorted({_uuid("account_id", i) for i in account_ids})
+        wanted = sorted({sku for sku in skus if isinstance(sku, str)})
+        if not accounts or not wanted:
+            return {}
+        t = ListingSnapshot
+        key = (t.marketplace_account_id, t.seller_sku)
+        stmt = (
+            self._select()
+            .where(
+                key[0].in_(accounts),
+                key[1].in_(wanted),
+                t.created_at > after,
+                literal(sold_status, Text) == any_(t.statuses),
+                t.suppressed.is_(False),
+            )
+            .group_by(*key)
+            .with_only_columns(*key, func.max(t.created_at))
+        )
+        rows = (await self.db.execute(stmt)).all()
+        return {(account, str(sku)): at for account, sku, at in rows}
 
     async def asin_history(
         self, account_id: UUID, skus: Sequence[str]

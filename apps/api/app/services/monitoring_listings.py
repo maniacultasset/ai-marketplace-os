@@ -2,8 +2,9 @@
 `listing_answer.listing_answer`.
 
 `answers` reads for a whole page of listings in a fixed number of queries (accounts, items,
-snapshots, open alerts, newest monitor rows, running reads), never one per listing. Every read is
-of the caller's own brand (`tenant_uow`). Nothing here calls a marketplace.
+snapshots, open alerts, newest monitor rows, running reads; one more when an alert was put away),
+never one per listing. Every read is of the caller's own brand (`tenant_uow`). Nothing here calls a
+marketplace.
 """
 
 from __future__ import annotations
@@ -22,8 +23,9 @@ from app.core.errors import NotFoundError
 from app.core.rbac import Principal
 from app.repositories.uow import TenantUnitOfWork, tenant_uow
 from app.services.listing_answer import PUT_AWAY_CODES, ListingAnswer, listing_answer
+from app.services.monitoring.events import BUYABLE
 from app.services.monitoring.gate import monitoring_on
-from app.services.monitoring.inbox import MONITOR_SOURCE
+from app.services.monitoring.inbox import MONITOR_SOURCE, sku_from_key
 
 if TYPE_CHECKING:
     from app.db.models.issues import ListingIssue
@@ -58,6 +60,15 @@ async def answers(
         ids, MONITOR_SOURCE, [code.value for code in PUT_AWAY_CODES]
     ):
         newest[row.listing_id].append(row)
+    away = [row for rows in newest.values() for row in rows if row.status == "dismissed"]
+    sold_at: dict[tuple[uuid.UUID, str], datetime] = {}
+    if away:
+        sold_at = await uow.listing_snapshots.last_on_sale(
+            accounts,
+            [sku for row in away if (sku := sku_from_key(row.dedupe_key)) is not None],
+            sold_status=BUYABLE,
+            after=min(row.last_seen_at for row in away),
+        )
     reading = await uow.job_runs.live_listings(JobKind.LISTING_STATUS_SYNC, ids)
     at = now or datetime.now(UTC)
     out: dict[uuid.UUID, ListingAnswer | None] = {}
@@ -75,6 +86,11 @@ async def answers(
             account_active=account in active,
             open_rows=open_rows[listing.id],
             newest=newest[listing.id],
+            sold_at={
+                i.seller_sku: sold_at[(account, i.seller_sku)]
+                for i in own
+                if account is not None and (account, i.seller_sku) in sold_at
+            },
             reading=listing.id in reading,
             now=at,
         )

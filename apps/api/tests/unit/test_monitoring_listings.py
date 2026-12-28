@@ -62,6 +62,10 @@ class _Session:
         text = str(stmt.compile(dialect=DIALECT, compile_kwargs={"literal_binds": True}))
         self.sql.append(text)
         table = text.split("\nFROM ", 1)[1].split()[0].strip(",")
+        if "max(listing_snapshots" in text:
+            table = "on_sale"
+        elif "listing_issues.status = 'open'" in text and "open_alerts" in self.tables:
+            table = "open_alerts"
         return _Result(self.tables.get(table, []))
 
 
@@ -114,6 +118,19 @@ def _snapshot(n: int, statuses: list[str], account: uuid.UUID = ACCOUNT) -> tupl
 
 
 BOTH = ["BUYABLE", "DISCOVERABLE"]
+READ_GAP = timedelta(days=1)
+
+
+def _put_away(n: int, raised: datetime) -> Any:
+    return SimpleNamespace(
+        listing_id=uuid.UUID(int=100 + n),
+        source="monitor",
+        error_code="LISTING_NOT_BUYABLE",
+        message="Out of stock.",
+        dedupe_key=f"monitor|listing|LISTING_NOT_BUYABLE|sku:SKU-{n}",
+        status="dismissed",
+        last_seen_at=raised,
+    )
 
 
 def _tables(count: int) -> dict[str, list[Any]]:
@@ -229,6 +246,31 @@ async def test_each_listing_gets_its_own_rows(use: Any) -> None:
         "needs_you",
         "needs_you",
     ]
+
+
+async def test_a_dismissal_asks_once_when_the_size_was_last_on_sale(use: Any) -> None:
+    """Only an alert the seller put away costs the extra read, one for the whole page."""
+    raised = NOW - timedelta(days=10)
+    for sold, want in ((None, "good"), (NOW - timedelta(days=1), "needs_you")):
+        tables = _tables(3)
+        tables["listing_items"].append(_item(1))
+        tables["listing_items"][-1].seller_sku = "SKU-1B"
+        tables["listing_snapshots"].append((ACCOUNT, "SKU-1B", *_snapshot(1, BOTH)[2:]))
+        tables["listing_snapshots"][0] = _snapshot(1, ["DISCOVERABLE"])
+        tables["listing_issues"] = [_put_away(1, raised), _put_away(2, raised - READ_GAP)]
+        tables["open_alerts"] = []
+        # the same SKU on another account is not this listing's
+        tables["on_sale"] = [(OTHER, "SKU-1", NOW), *([(ACCOUNT, "SKU-1", sold)] if sold else [])]
+        session = use(tables)
+        data, _cursor = await monitoring_listings.list_answers(PRINCIPAL, after=None, limit=50)
+        assert [d["answer"].answer for d in data] == [want, "good", "good"]
+        assert len(session.sql) == 9
+        (sql,) = [one for one in session.sql if "max(" in one]
+        assert f"listing_snapshots.tenant_id = '{TENANT}'" in sql
+        assert "listing_snapshots.seller_sku IN ('SKU-1', 'SKU-2')" in sql
+        assert f"listing_snapshots.created_at > '{raised - READ_GAP}'" in sql
+        assert "'BUYABLE' = ANY (listing_snapshots.statuses)" in sql
+        assert "listing_snapshots.suppressed IS false" in sql and "issues" not in sql
 
 
 async def test_an_empty_page_asks_nothing_more(use: Any) -> None:

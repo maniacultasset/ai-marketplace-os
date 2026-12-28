@@ -777,3 +777,23 @@ async def test_missing_facts_of_one_account(jobs_db: JobWorld) -> None:
         assert rows[2].previous is not None and rows[2].previous.missing_facts == note
         latest = await snaps.latest_for_skus(account, ["S"], price_of=_price)
         assert latest["S"].missing_facts == {}
+
+
+async def test_last_on_sale_of_one_brand(jobs_db: JobWorld) -> None:
+    """V2 week 2 T48: the newest row after the bound that shows the SKU on sale, never a stopped
+    or hidden one, and never another brand's."""
+    tenant, account = _account(jobs_db)
+    b_tenant, b_account = _account(jobs_db, "bharat")
+    both = ["BUYABLE", "DISCOVERABLE"]
+    days = [NOW - timedelta(days=n) for n in range(5)]
+    _snap(jobs_db, tenant, account, "S", days[4], statuses=both)
+    _snap(jobs_db, tenant, account, "S", days[3], statuses=both)
+    _snap(jobs_db, tenant, account, "S", days[2], statuses=both, suppressed=True)
+    _snap(jobs_db, tenant, account, "S", days[1], statuses=["DISCOVERABLE"])
+    _snap(jobs_db, b_tenant, b_account, "S", days[0], statuses=both)
+    async with tenant_uow(tenant) as uow:
+        ask = uow.listing_snapshots.last_on_sale
+        accounts = [account, b_account]
+        got = await ask(accounts, ["S", "T"], sold_status="BUYABLE", after=days[4])
+        assert got == {(account, "S"): days[3]}
+        assert await ask(accounts, ["S"], sold_status="BUYABLE", after=days[3]) == {}

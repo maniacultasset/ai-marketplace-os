@@ -16,7 +16,9 @@ The order of the rule:
 4. nothing is open, so the marketplace's own facts decide (`_facts`: the newest stored read of each
    item), never Kuinn's status: a blocked, refused or edited listing the marketplace sells is
    `good`. A bad fact is `needs_you` before its alert is raised, unless the seller put that alert
-   away and another item is on sale. No item on sale is never `good`.
+   away and another item is on sale. That ends once a stored read after the alert's last raise
+   showed the item on sale (`_away`): what stops it now is a new problem, and the next daily pass
+   raises it. No item on sale is never `good`.
 
 **Late.** Reads after a send are planned up to 48 h apart (`status_sync.DELTAS`), else daily. A
 planned read more than `OVERDUE` ago is late. Else a read of the last `MONITOR_FRESH_S` is in time.
@@ -55,6 +57,7 @@ from app.services.monitoring.inbox import (
     is_gone_text,
     monitor_key,
     not_buyable_text,
+    sku_from_key,
 )
 from app.services.status_sync import DAILY, SYNC_JITTER, WAITING, next_slot
 
@@ -138,6 +141,21 @@ def _late(listing: Listing, *, reading: bool, now: datetime) -> bool:
     return not reading or now - last > gap + OVERDUE
 
 
+def _away(
+    newest: Sequence[ListingIssue], sold_at: Mapping[str, datetime]
+) -> dict[str, ListingIssue]:
+    """The dismissed rows that still count, by key. `last_seen_at`, not the time of the dismissal,
+    is the cut: the daily pass compares with it too (`ListingIssueRepository.seen_at`). A gone
+    alert stays: it can speak of other items too, and `_gone` compares it with each item's read."""
+    out: dict[str, ListingIssue] = {}
+    for row in newest:
+        sold = sold_at.get(sku_from_key(row.dedupe_key) or "")
+        ended = sold is not None and sold > row.last_seen_at and not is_gone_text(row.message)
+        if row.status == "dismissed" and not ended:
+            out[row.dedupe_key] = row
+    return out
+
+
 def _gone(item: ListingItem, side: SnapshotSide | None, told: Collection[ListingIssue]) -> bool:
     """Did the newest answer not find the item? No stored read is newer than that answer."""
     since = [row.last_seen_at for row in told]
@@ -188,11 +206,10 @@ def _facts(
     listing: Listing,
     items: Sequence[ListingItem],
     sides: Mapping[str, SnapshotSide],
-    newest: Sequence[ListingIssue],
+    away: Mapping[str, ListingIssue],
 ) -> tuple[str, str | None] | None:
     """The answer of the marketplace's own facts and its reason; None when they give none."""
     sold = [i for i in items if i.item_role != "parent"]
-    away = {row.dedupe_key: row for row in newest if row.status == "dismissed"}
     found = [
         fact
         for item in sold
@@ -219,13 +236,15 @@ def listing_answer(
     account_active: bool,
     open_rows: Sequence[ListingIssue],
     newest: Sequence[ListingIssue],
+    sold_at: Mapping[str, datetime],
     reading: bool,
     now: datetime,
 ) -> ListingAnswer | None:
     """The answer of one listing (module docstring). `sides`: the newest stored read of each SKU
     on the listing's account; `open_rows`: its open alerts; `newest`: the newest monitor row of
-    each key of `PUT_AWAY_CODES`, whatever its status; `reading`: a status read is in the queue or
-    runs."""
+    each key of `PUT_AWAY_CODES`, whatever its status; `sold_at`: when a stored read last showed a
+    SKU on sale, needed only for the SKUs of dismissed rows; `reading`: a status read is in the
+    queue or runs."""
     if listing.live_confirmed_at is None or listing.archived_at is not None:
         return None
     read_at = listing.last_synced_at
@@ -239,5 +258,5 @@ def listing_answer(
         or _late(listing, reading=reading, now=now)
     ):
         return ListingAnswer(NOT_READ_SINCE, None, None, read_at)
-    said = _facts(listing, items, sides, newest)
+    said = _facts(listing, items, sides, _away(newest, sold_at))
     return None if said is None else ListingAnswer(said[0], said[1], None, read_at)

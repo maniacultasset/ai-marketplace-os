@@ -118,6 +118,7 @@ def _ask(listing: Any = None, **kw: Any) -> ListingAnswer | None:
         "account_active": True,
         "open_rows": [],
         "newest": [],
+        "sold_at": {},
         "reading": False,
         "now": NOW,
     }
@@ -315,6 +316,45 @@ def test_an_alert_put_away_does_not_hold_the_other_sizes() -> None:
     assert got is not None and (got.answer, got.reason) == (NEEDS_YOU, OUT_OF_STOCK)
 
 
+@pytest.mark.parametrize(
+    ("code", "side", "reason"),
+    [
+        (E.LISTING_NOT_BUYABLE, {"statuses": (SHOW,), "stock": 0}, OUT_OF_STOCK),
+        (
+            E.LISTING_NOT_BUYABLE,
+            {"suppressed": True, "enforced": {"buying_stopped": ""}},
+            ACTION_TEXTS["buying_stopped"],
+        ),
+        (E.LISTING_SUPPRESSED, {"suppressed": True}, MESSAGES[E.LISTING_SUPPRESSED]),
+    ],
+)
+def test_an_alert_put_away_ends_when_the_size_was_on_sale_again(
+    code: E, side: dict[str, Any], reason: str
+) -> None:
+    """Dismissed, on sale again, out again: a new problem, said before the daily pass opens its
+    row. The dismissal counts from the last raise (`last_seen_at`), as in that pass: a sale before
+    the seller put it away, but after the raise, ends it too."""
+    raised = NOW - timedelta(days=11)
+    away = _row(
+        code,
+        status="dismissed",
+        message=reason,
+        last_seen_at=raised,
+        resolved_at=NOW - timedelta(days=10),
+    )
+    ask: dict[str, Any] = {
+        "items": [_item(A), _item(B)],
+        "sides": {A: _side(**side), B: _side()},
+        "newest": [away],
+    }
+    for sold in (NOW - timedelta(days=1), raised + H):
+        got = _ask(**ask, sold_at={A: sold})
+        assert got is not None and (got.answer, got.reason) == (NEEDS_YOU, reason)
+    # the same problem since the raise; another size on sale is no news of this one
+    for held in ({}, {A: raised}, {A: raised - H}, {B: NOW - H}):
+        assert _word(**ask, sold_at=held) == GOOD
+
+
 def test_a_gone_listing_put_away_is_still_gone() -> None:
     away = _row(E.LISTING_NOT_BUYABLE, status="dismissed", message=gone_text(), last_seen_at=NOW)
     two = [_item(A), _item(B)]
@@ -322,6 +362,12 @@ def test_a_gone_listing_put_away_is_still_gone() -> None:
     assert got is not None and (got.answer, got.reason) == (NEEDS_YOU, gone_text())
     one = _row(E.LISTING_NOT_BUYABLE, status="dismissed", message=gone_text(A), last_seen_at=NOW)
     assert _word(items=two, sides={A: _side(), B: _side()}, newest=[one]) == GOOD
+    # one size is found and sold again: the alert of the whole listing still tells of the other
+    away.last_seen_at = NOW - 5 * H
+    sides = {A: _side(), B: _side(created_at=NOW - 9 * H)}
+    for sold_at in ({}, {A: NOW - 3 * H}):
+        got = _ask(items=two, sides=sides, newest=[away], sold_at=sold_at)
+        assert got is not None and (got.answer, got.reason) == (NEEDS_YOU, gone_text(B))
 
 
 def test_a_size_amazon_never_showed_does_not_count_against_the_listing() -> None:
