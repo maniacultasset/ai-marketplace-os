@@ -1094,8 +1094,9 @@ class AmazonAdapter(MarketplaceAdapter):
         rank_node: str | None = None,
     ) -> MarketRead[tuple[CatalogItemRead, ...]]:
         """One page (`max_pages=1`) of searchCatalogItems by keywords, asking for the product
-        type (`CATALOG_ITEM_INCLUDED`), once the `catalog_search` cell is usable. A 403 after
-        the fresh token is `marketplace_access_pending`, as for `read_catalog_item`."""
+        type and the family (`CATALOG_SEARCH_INCLUDED`), once the `catalog_search` cell is
+        usable. A 403 after the fresh token is `marketplace_access_pending`, as for `read_catalog_item`.
+        """
         reason = market_gate(self.marketplace, capabilities, "catalog_search")
         if reason is not None:
             return MarketRead(reason=reason)
@@ -1104,7 +1105,7 @@ class AmazonAdapter(MarketplaceAdapter):
             response = await self._client.search_catalog_keywords(
                 keywords,
                 classification_ids=classes,
-                included=c.CATALOG_ITEM_INCLUDED,
+                included=c.CATALOG_SEARCH_INCLUDED,
                 max_pages=1,
             )
         except PermissionDenied:

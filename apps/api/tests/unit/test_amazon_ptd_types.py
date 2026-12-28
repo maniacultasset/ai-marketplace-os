@@ -97,6 +97,7 @@ def test_ptd_constants() -> None:
         "catalog_keyword_search",  # v2-1 T3: searchCatalogItems by keywords
         "catalog_item_get",  # v2-6 W3CA-16: getCatalogItem (GET)
         "pricing_competitive_get",  # v2-6 W3CA-16: getCompetitivePricing (GET)
+        "pricing_item_offers_get",  # V2 week 2 T01: getItemOffers (GET)
     )
     assert dict(c.RATES) == {
         "put": 1,
@@ -112,6 +113,7 @@ def test_ptd_constants() -> None:
         "catalog_keyword_search": 1,
         "catalog_item_get": 1,
         "pricing_competitive_get": Rate(1, 3, spaced=True),
+        "pricing_item_offers_get": Rate(1, 3, spaced=True),
     }
     pattern = re.compile(c.PRODUCT_TYPE_PATTERN)
     assert pattern.fullmatch("KURTA") and pattern.fullmatch("A" * 64)

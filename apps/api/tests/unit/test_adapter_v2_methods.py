@@ -1080,7 +1080,7 @@ async def test_comparable_search_is_one_page_with_product_types() -> None:
     ((_, keywords, kw),) = client.calls
     assert keywords == ["kurta", "cotton"]
     assert kw["max_pages"] == 1 and "productTypes" in kw["included"].split(",")
-    assert kw["included"] == c.CATALOG_ITEM_INCLUDED
+    assert kw["included"] == c.CATALOG_SEARCH_INCLUDED
     assert list(kw["classification_ids"]) == ["1968255031"]
 
 

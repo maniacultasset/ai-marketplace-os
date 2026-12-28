@@ -88,6 +88,39 @@ async def test_competitive_pricing_exact_path_query_and_op() -> None:
     assert client._limiter.calls == ["pricing_competitive_get"]
 
 
+async def test_item_offers_exact_path_query_and_op() -> None:
+    stub = Stub()
+    client = _client(stub)
+    await client.get_item_offers(ASIN)
+    (request,) = stub.requests
+    assert request.method == "GET" and request.content == b""
+    assert _target(request) == (
+        f"/products/pricing/v0/items/{ASIN}/offers?MarketplaceId={MARKET}&ItemCondition=New"
+    )
+    assert client._limiter.calls == ["pricing_item_offers_get"]
+
+
+@pytest.mark.parametrize("asin", [None, "", "b0abcdef12", "B0ABCDEF1", "B0ABCDEF1/", "../../../.."])
+async def test_item_offers_refused_before_anything(asin: Any) -> None:
+    stub = Stub()
+    client = _client(stub)
+    with pytest.raises(ValueError, match="refused ASIN"):
+        await client.get_item_offers(asin)
+    assert stub.requests == [] and client._limiter.calls == []
+
+
+async def test_catalog_item_takes_other_included_data() -> None:
+    stub = Stub()
+    client = _client(stub)
+    await client.get_catalog_item(ASIN, included="attributes,images")
+    (request,) = stub.requests
+    assert request.url.params["includedData"] == "attributes,images"
+    for bad in ("", "attributes,attributes", "prices", None):
+        with pytest.raises(ValueError, match="refused included data"):
+            await client.get_catalog_item(ASIN, included=bad)
+    assert len(stub.requests) == 1
+
+
 async def test_twenty_asins_fit_one_call() -> None:
     stub = Stub()
     client = _client(stub)
@@ -414,3 +447,107 @@ async def test_fake_catalog_item_404_reaches_the_adapter_as_unavailable() -> Non
     with pytest.raises(MarketplaceUnavailable):
         await adapter.read_catalog_item(ASIN, capabilities=matrix)
     await adapter.aclose()
+
+
+# ---- V2 week 2 T12: the family of a found item, in the same search ----
+
+
+def _search_item(n: int, **relationship: Any) -> dict[str, Any]:
+    """One item of a search page, about as long as the one in Amazon's own sample."""
+    node = {"displayName": "Clothing", "classificationId": "1571271031"}
+    for name in ("Men", "Western Wear", "T-Shirts and Polos", "T-Shirts"):
+        node = {"displayName": name, "classificationId": "1968024031", "parent": node}  # type: ignore[dict-item]
+    item: dict[str, Any] = {
+        "asin": f"B0{n:08d}",
+        "summaries": [
+            {
+                "marketplaceId": MARKET,
+                "adultProduct": False,
+                "brand": "Acme",
+                "browseClassification": {k: v for k, v in node.items() if k != "parent"},
+                "color": "Navy Blue",
+                "itemClassification": "BASE_PRODUCT",
+                "itemName": f"Men's Cotton Tee {n} " + "Regular Fit " * 12,
+                "size": "XL",
+                "websiteDisplayGroup": "apparel_display_on_website",
+            }
+        ],
+        "classifications": [{"marketplaceId": MARKET, "classifications": [node]}],
+        "salesRanks": [
+            {
+                "marketplaceId": MARKET,
+                "classificationRanks": [
+                    {"classificationId": "1968024031", "title": "T-Shirts", "rank": n + 1}
+                ],
+            }
+        ],
+        "productTypes": [{"marketplaceId": MARKET, "productType": "SHIRT"}],
+    }
+    if relationship:
+        item["relationships"] = [
+            {
+                "marketplaceId": MARKET,
+                "relationships": [
+                    {
+                        "type": "VARIATION",
+                        "variationTheme": {
+                            "attributes": ["color", "size"],
+                            "theme": "SIZE_NAME/COLOR_NAME",
+                        },
+                        **relationship,
+                    }
+                ],
+            }
+        ]
+    return item
+
+
+async def _search(items: list[dict[str, Any]]) -> tuple[tuple[Any, ...], int, list[dict[str, Any]]]:
+    """The found items, the size of the reply in bytes and the calls the fake saw."""
+    from app.adapters.capabilities import CapabilityMatrix
+    from mkos_schemas.enums import Marketplace
+    from mkos_schemas.marketplace_config import CapabilityRow
+    from tests.adapters.amazon_support import amazon_adapter
+
+    app = build_fake()
+    await _fake_control(app, spapi_catalog_keywords={"tee": items})
+    sizes: list[int] = []
+
+    class Sized(httpx.ASGITransport):
+        async def handle_async_request(self, request: httpx.Request) -> httpx.Response:
+            response = await super().handle_async_request(request)
+            body = await response.aread()
+            sizes.append(len(body))
+            return httpx.Response(response.status_code, headers=response.headers, content=body)
+
+    cell = CapabilityRow(capability="catalog_search", access="yes", status="api_validated")
+    adapter = amazon_adapter(app, transport=Sized(app))
+    read = await adapter.search_comparables(
+        ["tee"], capabilities=CapabilityMatrix(Marketplace.AMAZON, {"catalog_search": cell})
+    )
+    await adapter.aclose()
+    assert read.value is not None
+    return read.value, sum(sizes), app.state.fake.calls
+
+
+async def test_the_family_comes_with_the_one_search_call() -> None:
+    items = [_search_item(1, parentAsins=["B0PARENT01"]), _search_item(2)]
+    found, _, calls = await _search(items)
+    assert [i.parent_asin for i in found] == ["B0PARENT01", None]
+    assert [c["path"] for c in calls] == ["/catalog/2022-04-01/items"]
+
+
+async def test_the_family_makes_a_page_of_twenty_a_little_longer() -> None:
+    _, plain, _ = await _search([_search_item(n) for n in range(20)])
+    found, more, _ = await _search([_search_item(n, parentAsins=["B0PARENT01"]) for n in range(20)])
+    assert len(found) == 20 and all(i.parent_asin == "B0PARENT01" for i in found)
+    assert 0 < more - plain < 5_000 and more < 1.25 * plain
+
+
+async def test_twenty_parents_with_two_thousand_children_fit_the_clients_cap() -> None:
+    from app.adapters.amazon.client import MAX_BODY
+
+    children = [f"B0{n:08d}" for n in range(2_000)]
+    found, size, calls = await _search([_search_item(n, childAsins=children) for n in range(20)])
+    assert len(found) == 20 and len(calls) == 1
+    assert 500_000 < size < 0.6 * MAX_BODY

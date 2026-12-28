@@ -49,10 +49,18 @@ SEARCH = "/catalog/2022-04-01/items"
 PRICING = "/products/pricing/v0/competitivePrice"
 
 
-def raw_item(asin: str, rank: int, *, brand: str = "Other", ptype: str = "SHIRT") -> dict[str, Any]:
+def raw_item(
+    asin: str,
+    rank: int,
+    *,
+    brand: str = "Other",
+    ptype: str = "SHIRT",
+    title: str | None = None,
+) -> dict[str, Any]:
+    name = title or f"Linen shirt {asin}"
     return {
         "asin": asin,
-        "summaries": [{"marketplaceId": MARKET, "itemName": f"Linen shirt {asin}", "brand": brand}],
+        "summaries": [{"marketplaceId": MARKET, "itemName": name, "brand": brand}],
         "productTypes": [{"marketplaceId": MARKET, "productType": ptype}],
         "classifications": [
             {
@@ -583,3 +591,73 @@ async def test_a_listing_without_search_terms_is_searched_by_the_product_facts(
     await run_job(await enqueue(tenant, account, listing))
     (row,) = sets(jobs_db, listing)
     assert row["query"] == ["men oversized cotton t-shirts", "men black t-shirts"]
+
+
+async def test_the_products_facts_choose_the_similar_products(
+    jobs_db: JobWorld, competitors_on: None
+) -> None:
+    """V2 week 2 T12: the product's facts, read from its row, put the most similar product first,
+    leave out the other gender and keep one of two sizes. At most the 4 reads of any refresh."""
+    found = {
+        "B0WOMEN001": (1, "Women's Oversized Cotton Shirt"),
+        "B0PLAIN001": (2, "Men's Shirt"),
+        "B0SIZE0001": (30, "Men's Oversized Cotton Shirt (M)"),
+        "B0SIZE0002": (31, "Men's Oversized Cotton Shirt (L)"),
+    }
+    app = await scripted()
+    await control(
+        app,
+        spapi_catalog_keywords={"linen": [raw_item(a, r, title=t) for a, (r, t) in found.items()]},
+        spapi_pricing={a: {"amount": "499.00"} for a in found},
+    )
+    use(app)
+    tenant, account, listing = world(
+        jobs_db,
+        category="tshirts",
+        gender="men",
+        attributes={
+            "fit": f.fact(value="Oversized"),
+            "fabric_type": f.fact(value="100% Cotton"),
+        },
+    )
+    await run_job(await enqueue(tenant, account, listing))
+    (row,) = sets(jobs_db, listing)
+    assert [i["asin"] for i in row["items"]] == ["B0SIZE0001", "B0PLAIN001"]
+    assert all(i["price"] == {"amount": "499.00", "currency": "INR"} for i in row["items"])
+    seen = await calls(app)
+    assert [c["method"] for c in seen] == ["GET"] * 4
+    as_out(row)
+
+
+async def test_a_product_keeps_the_price_any_of_its_sizes_has(
+    jobs_db: JobWorld, competitors_on: None
+) -> None:
+    """V2 week 2 T12: the best placed size of each shirt has no price. The size that has one takes
+    the row, with its own ASIN, title and price, from the one price read there is."""
+    rows = [
+        raw_item(f"B0SHIRT{k}0{s}", 10 * k + s + 1, title=f"Linen Shirt {name} ({size})")
+        for k, name in enumerate(("Blue", "Red", "Green"))
+        for s, size in enumerate(("S", "M", "L", "XL"))
+    ]
+    app = await scripted(pricing=False)
+    await control(
+        app,
+        spapi_catalog_keywords={"linen": rows},
+        spapi_pricing={
+            "B0SHIRT002": {"amount": "799"},
+            "B0SHIRT101": {"amount": "999"},
+            "B0SHIRT203": {"amount": "1299"},
+        },
+    )
+    use(app)
+    tenant, account, listing = world(jobs_db)
+    await run_job(await enqueue(tenant, account, listing))
+    (row,) = sets(jobs_db, listing)
+    assert [(i["asin"], i["title"], i["price"]["amount"]) for i in row["items"]] == [
+        ("B0SHIRT002", "Linen Shirt Blue (L)", "799"),
+        ("B0SHIRT101", "Linen Shirt Red (M)", "999"),
+        ("B0SHIRT203", "Linen Shirt Green (XL)", "1299"),
+    ]
+    assert "too_few_prices" not in row["cannot_measure"]
+    assert len([c for c in await calls(app) if c["path"] == PRICING]) == 1
+    as_out(row)
