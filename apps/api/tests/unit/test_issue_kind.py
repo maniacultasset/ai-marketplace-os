@@ -161,6 +161,9 @@ def test_a_price_group_is_a_persons_step_and_the_correction_is_the_way_back(grou
     assert "If a new version appears, it needs approval" in question
     assert "If none appears" in question and "in your seller account" in question
     assert "send the listing again" not in words and "teammate" not in words
+    # a refusal of the whole listing stays refused until a person sends it; a live one does not
+    assert question.endswith("If the marketplace refused the whole listing, send it again.")
+    assert words.count("send it again") == 1 and len(question) <= 500
 
 
 @pytest.mark.parametrize("path", ["facts.mrp", "variants[A-1].facts.selling_price"])

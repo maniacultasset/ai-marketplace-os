@@ -387,7 +387,7 @@ _STAFF_STEPS: Final[Mapping[str, tuple[str, str]]] = {
         "Correct the selling price or the MRP on the product. If a new version appears, it needs "
         "approval, then it can be sent. If none appears, correct the price in your seller account "
         "on the marketplace. If the price is right, check the price limits there, then close this "
-        "task.",
+        "task. If the marketplace refused the whole listing, send it again.",
         "The marketplace refused a price of this listing, or needs a price it did not get; Kuinn "
         "does not change a price by itself.",
     ),
