@@ -179,7 +179,7 @@
           "type": "string"
         },
         "schema_version": {
-          "default": "3.0.0",
+          "default": "3.1.0",
           "title": "Schema Version",
           "type": "string"
         },
@@ -390,7 +390,7 @@
           "type": "string"
         },
         "schema_version": {
-          "default": "3.0.0",
+          "default": "3.1.0",
           "title": "Schema Version",
           "type": "string"
         },
@@ -1095,7 +1095,7 @@
           "type": "boolean"
         },
         "schema_version": {
-          "default": "3.0.0",
+          "default": "3.1.0",
           "title": "Schema Version",
           "type": "string"
         },
@@ -1620,7 +1620,7 @@
           "type": "string"
         },
         "schema_version": {
-          "default": "3.0.0",
+          "default": "3.1.0",
           "title": "Schema Version",
           "type": "string"
         }
@@ -2110,7 +2110,7 @@
       "type": "string"
     },
     "schema_version": {
-      "default": "3.0.0",
+      "default": "3.1.0",
       "title": "Schema Version",
       "type": "string"
     },

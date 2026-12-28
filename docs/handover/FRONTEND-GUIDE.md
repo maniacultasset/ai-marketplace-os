@@ -4,7 +4,7 @@ This guide is for the web team. It explains how the dashboard talks to the AI Ma
 backend: where the API lives, how to sign in, how errors and retries work, and which endpoints each
 screen uses. You do not need to read the backend code to follow it.
 
-The contract is the OpenAPI file `packages/schemas/jsonschema/openapi.json` (version **3.0.0**, 169
+The contract is the OpenAPI file `packages/schemas/jsonschema/openapi.json` (version **3.1.0**, 171
 operations under `/api/v1`, plus `/healthz` and `/readyz`). When this guide and that file disagree,
 the file wins. Outside production, the running API also serves it at `/openapi.json` with an
 interactive Swagger page at `/docs`.

@@ -121,7 +121,7 @@ def test_request_fixture_is_internally_unique_and_consistent() -> None:
 
 @pytest.mark.parametrize("name", ["EvaluateRequest", "HealthListing", "HealthReport", "FixRequest"])
 def test_fixture_schema_version_is_the_package_version(name: str) -> None:
-    assert _load(name).get("schema_version", SCHEMA_VERSION) == SCHEMA_VERSION == "3.0.0"
+    assert _load(name).get("schema_version", SCHEMA_VERSION) == SCHEMA_VERSION == "3.1.0"
 
 
 @pytest.mark.parametrize("name", REPORTS)

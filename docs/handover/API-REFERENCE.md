@@ -1,4 +1,4 @@
-# AI Marketplace OS API reference (v3.0.0)
+# AI Marketplace OS API reference (v3.1.0)
 
 > Generated from `packages/schemas/jsonschema/openapi.json` by `scripts/docs/gen_api_reference.py`. Do not edit by hand: change the code, export the contract, then run `make docs-handover`.
 
@@ -274,7 +274,7 @@ Every non-2xx answer on every `/api/v1` route (including 404 for an unknown path
       "max_attempts": 3,
       "request_id": "req-example-0001",
       "retryable": false,
-      "schema_version": "3.0.0",
+      "schema_version": "3.1.0",
       "status": "failed"
     },
     "message": "Request validation failed.",
@@ -7493,7 +7493,7 @@ Every error status above answers with the [error envelope](#the-error-envelope).
 | `rows[].row_number` | integer | yes |  | min 2 |
 | `rows[].sku` | string or null | no |  |  |
 | `rows[].status` | string (enum) | yes |  | one of: `imported`, `failed` |
-| `schema_version` | string | no |  | default `"3.0.0"` |
+| `schema_version` | string | no |  | default `"3.1.0"` |
 | `total_rows` | integer | yes |  | min 0 |
 
 200 example:
@@ -8574,7 +8574,7 @@ Every error status above answers with the [error envelope](#the-error-envelope).
 | `reports.amazon.model_used` | string or null | no |  |  |
 | `reports.amazon.pass` | boolean | yes |  |  |
 | `reports.amazon.processed_at` | string (date-time) | yes |  |  |
-| `reports.amazon.schema_version` | string | no |  | default `"3.0.0"` |
+| `reports.amazon.schema_version` | string | no |  | default `"3.1.0"` |
 | `reports.amazon.slot` | ImageSlot (enum) | yes |  | one of: `main`, `secondary`, `lifestyle`, `size_chart`, `packaging_label` |
 | `reports.flipkart` | ImageReport or null | no |  |  |
 | `reports.flipkart.agent_run_id` | string (uuid) or null | no |  |  |
@@ -8593,7 +8593,7 @@ Every error status above answers with the [error envelope](#the-error-envelope).
 | `reports.flipkart.model_used` | string or null | no |  |  |
 | `reports.flipkart.pass` | boolean | yes |  |  |
 | `reports.flipkart.processed_at` | string (date-time) | yes |  |  |
-| `reports.flipkart.schema_version` | string | no |  | default `"3.0.0"` |
+| `reports.flipkart.schema_version` | string | no |  | default `"3.1.0"` |
 | `reports.flipkart.slot` | ImageSlot (enum) | yes |  | one of: `main`, `secondary`, `lifestyle`, `size_chart`, `packaging_label` |
 
 200 example:
@@ -9591,7 +9591,7 @@ Every error status above answers with the [error envelope](#the-error-envelope).
 | `listing_version_id` | string (uuid) or null | no |  |  |
 | `passed` | boolean | yes |  |  |
 | `request_id` | string or null | no |  |  |
-| `schema_version` | string | no |  | default `"3.0.0"` |
+| `schema_version` | string | no |  | default `"3.1.0"` |
 | `stages` | array of ValidationResult | no |  |  |
 | `stages[].attempt` | integer | no |  | min 1; default `1` |
 | `stages[].created_at` | string (date-time) | yes |  |  |
@@ -9602,7 +9602,7 @@ Every error status above answers with the [error envelope](#the-error-envelope).
 | `stages[].passed` | boolean | yes |  |  |
 | `stages[].report` | ErrorReport | yes | Fields: see [ErrorReport](#errorreport). |  |
 | `stages[].rules_version` | integer or null | no |  |  |
-| `stages[].schema_version` | string | no |  | default `"3.0.0"` |
+| `stages[].schema_version` | string | no |  | default `"3.1.0"` |
 | `stages[].source` | ErrorSource (enum) | yes |  | one of: `schema`, `rules_engine`, `vision_model`, `ai_model`, `amazon_adapter`, `flipkart_adapter`, `system`, `health`, `monitor` |
 | `stages[].tenant_id` | string (uuid) | yes |  |  |
 | `stages[].validation_run_id` | string (uuid) or null | no |  |  |
@@ -9753,7 +9753,7 @@ Header `ETag` on 200: The current version (of the profile or the listing), a quo
 | `content.locale` | const "en-IN" | no |  | default `"en-IN"` |
 | `content.marketplace` | Marketplace (enum) | yes |  | one of: `amazon`, `flipkart`, `myntra`, `meesho`, `nykaa` |
 | `content.product_id` | string (uuid) | yes |  |  |
-| `content.schema_version` | string | no |  | default `"3.0.0"` |
+| `content.schema_version` | string | no |  | default `"3.1.0"` |
 | `content.status` | ListingStatus (enum) | no |  | one of: `created`, `generating`, `validated`, `needs_review`, `approved`, `publishing`, `published`, `blocked`, `failed`; default `"created"` |
 | `content.version` | integer | no |  | min 1; default `1` |
 | `created_at` | string (date-time) | yes |  |  |
@@ -9790,7 +9790,7 @@ Header `ETag` on 200: The current version (of the profile or the listing), a quo
 | `validation.listing_version_id` | string (uuid) or null | no |  |  |
 | `validation.passed` | boolean | yes |  |  |
 | `validation.request_id` | string or null | no |  |  |
-| `validation.schema_version` | string | no |  | default `"3.0.0"` |
+| `validation.schema_version` | string | no |  | default `"3.1.0"` |
 | `validation.stages` | array of ValidationResult | no |  |  |
 | `validation.stages[].attempt` | integer | no |  | min 1; default `1` |
 | `validation.stages[].created_at` | string (date-time) | yes |  |  |
@@ -9801,7 +9801,7 @@ Header `ETag` on 200: The current version (of the profile or the listing), a quo
 | `validation.stages[].passed` | boolean | yes |  |  |
 | `validation.stages[].report` | ErrorReport | yes | Fields: see [ErrorReport](#errorreport). |  |
 | `validation.stages[].rules_version` | integer or null | no |  |  |
-| `validation.stages[].schema_version` | string | no |  | default `"3.0.0"` |
+| `validation.stages[].schema_version` | string | no |  | default `"3.1.0"` |
 | `validation.stages[].source` | ErrorSource (enum) | yes |  | one of: `schema`, `rules_engine`, `vision_model`, `ai_model`, `amazon_adapter`, `flipkart_adapter`, `system`, `health`, `monitor` |
 | `validation.stages[].tenant_id` | string (uuid) | yes |  |  |
 | `validation.stages[].validation_run_id` | string (uuid) or null | no |  |  |
@@ -10050,7 +10050,7 @@ Header `ETag` on 200: The current version (of the profile or the listing), a quo
 | `content.locale` | const "en-IN" | no |  | default `"en-IN"` |
 | `content.marketplace` | Marketplace (enum) | yes |  | one of: `amazon`, `flipkart`, `myntra`, `meesho`, `nykaa` |
 | `content.product_id` | string (uuid) | yes |  |  |
-| `content.schema_version` | string | no |  | default `"3.0.0"` |
+| `content.schema_version` | string | no |  | default `"3.1.0"` |
 | `content.status` | ListingStatus (enum) | no |  | one of: `created`, `generating`, `validated`, `needs_review`, `approved`, `publishing`, `published`, `blocked`, `failed`; default `"created"` |
 | `content.version` | integer | no |  | min 1; default `1` |
 | `created_at` | string (date-time) | yes |  |  |
@@ -10087,7 +10087,7 @@ Header `ETag` on 200: The current version (of the profile or the listing), a quo
 | `validation.listing_version_id` | string (uuid) or null | no |  |  |
 | `validation.passed` | boolean | yes |  |  |
 | `validation.request_id` | string or null | no |  |  |
-| `validation.schema_version` | string | no |  | default `"3.0.0"` |
+| `validation.schema_version` | string | no |  | default `"3.1.0"` |
 | `validation.stages` | array of ValidationResult | no |  |  |
 | `validation.stages[].attempt` | integer | no |  | min 1; default `1` |
 | `validation.stages[].created_at` | string (date-time) | yes |  |  |
@@ -10098,7 +10098,7 @@ Header `ETag` on 200: The current version (of the profile or the listing), a quo
 | `validation.stages[].passed` | boolean | yes |  |  |
 | `validation.stages[].report` | ErrorReport | yes | Fields: see [ErrorReport](#errorreport). |  |
 | `validation.stages[].rules_version` | integer or null | no |  |  |
-| `validation.stages[].schema_version` | string | no |  | default `"3.0.0"` |
+| `validation.stages[].schema_version` | string | no |  | default `"3.1.0"` |
 | `validation.stages[].source` | ErrorSource (enum) | yes |  | one of: `schema`, `rules_engine`, `vision_model`, `ai_model`, `amazon_adapter`, `flipkart_adapter`, `system`, `health`, `monitor` |
 | `validation.stages[].tenant_id` | string (uuid) | yes |  |  |
 | `validation.stages[].validation_run_id` | string (uuid) or null | no |  |  |
@@ -10580,7 +10580,7 @@ Every error status above answers with the [error envelope](#the-error-envelope).
 | `marketplace` | Marketplace (enum) | yes |  | one of: `amazon`, `flipkart`, `myntra`, `meesho`, `nykaa` |
 | `product_type` | string or null | no |  | max length 128 |
 | `report` | ErrorReport | yes | Fields: see [ErrorReport](#errorreport). |  |
-| `schema_version` | string | no |  | default `"3.0.0"` |
+| `schema_version` | string | no |  | default `"3.1.0"` |
 | `version` | integer | yes |  | min 1 |
 
 200 example:
@@ -11555,7 +11555,7 @@ Every error status above answers with the [error envelope](#the-error-envelope).
 | `queued_at` | string (date-time) | yes |  |  |
 | `request_id` | string | yes |  | min length 1; max length 128 |
 | `result_url` | string or null | no |  |  |
-| `schema_version` | string | no |  | default `"3.0.0"` |
+| `schema_version` | string | no |  | default `"3.1.0"` |
 | `stage` | PipelineStage (enum) or null | no |  | one of: `load_context`, `retrieve_brand`, `content_agent`, `keyword_agent`, `attribute_agent`, `image_agent`, `merge_outputs`, `validate_schema`, `validate_rules`, `validate_vision`, `correct`, `quality_check` |
 | `started_at` | string (date-time) or null | no |  |  |
 | `status` | JobState (enum) | yes |  | one of: `queued`, `running`, `succeeded`, `partial`, `failed`, `cancelled`, `dead_letter` |
@@ -11648,7 +11648,7 @@ Every error status above answers with the [error envelope](#the-error-envelope).
 | `queued_at` | string (date-time) | yes |  |  |
 | `request_id` | string | yes |  | min length 1; max length 128 |
 | `result_url` | string or null | no |  |  |
-| `schema_version` | string | no |  | default `"3.0.0"` |
+| `schema_version` | string | no |  | default `"3.1.0"` |
 | `stage` | PipelineStage (enum) or null | no |  | one of: `load_context`, `retrieve_brand`, `content_agent`, `keyword_agent`, `attribute_agent`, `image_agent`, `merge_outputs`, `validate_schema`, `validate_rules`, `validate_vision`, `correct`, `quality_check` |
 | `started_at` | string (date-time) or null | no |  |  |
 | `status` | JobState (enum) | yes |  | one of: `queued`, `running`, `succeeded`, `partial`, `failed`, `cancelled`, `dead_letter` |
@@ -12890,7 +12890,7 @@ Content type `application/json`, required. Schema: `DryRunRequest`.
 | `listing.locale` | const "en-IN" | no |  | default `"en-IN"` |
 | `listing.marketplace` | Marketplace (enum) | yes |  | one of: `amazon`, `flipkart`, `myntra`, `meesho`, `nykaa` |
 | `listing.product_id` | string (uuid) | yes |  |  |
-| `listing.schema_version` | string | no |  | default `"3.0.0"` |
+| `listing.schema_version` | string | no |  | default `"3.1.0"` |
 | `listing.status` | ListingStatus (enum) | no |  | one of: `created`, `generating`, `validated`, `needs_review`, `approved`, `publishing`, `published`, `blocked`, `failed`; default `"created"` |
 | `listing.version` | integer | no |  | min 1; default `1` |
 
@@ -12958,7 +12958,7 @@ Example (built from the schema; values are placeholders):
     "locale": "en-IN",
     "marketplace": "amazon",
     "product_id": "00000000-0000-4000-8000-000000000000",
-    "schema_version": "3.0.0",
+    "schema_version": "3.1.0",
     "status": "created",
     "version": 1
   }
@@ -12971,7 +12971,7 @@ Example (built from the schema; values are placeholders):
 curl -X POST "http://localhost:8000/api/v1/rules/dry-run" \
   -H "Authorization: Bearer <ACCESS_TOKEN>" \
   -H "Content-Type: application/json" \
-  -d '{"listing":{"attribute_sources":{"example_key":"string"},"attributes":{"example_key":"string"},"category":"string","claims":[{"fact_keys":["string"],"id":"00000000-0000-4000-8000-000000000000","status":"supported","text_path":"string"}],"confidence_score":0.5,"content":{"bullets":["string"],"description":"string","title":"string"},"created_at":"2026-10-05T09:30:00Z","generated_by_agent_run_id":"00000000-0000-4000-8000-000000000000","images":[{"image_id":"00000000-0000-4000-8000-000000000000","position":0,"slot":"main"}],"keyword_reasons":[{"fact_keys":["string"],"reason":"string","source":"product_facts","term":"string","used_in":["title"]}],"keywords":{"hidden_terms":["string"],"search_terms":["string"]},"listing_id":"00000000-0000-4000-8000-000000000000","locale":"en-IN","marketplace":"amazon","product_id":"00000000-0000-4000-8000-000000000000","schema_version":"3.0.0","status":"created","version":1}}'
+  -d '{"listing":{"attribute_sources":{"example_key":"string"},"attributes":{"example_key":"string"},"category":"string","claims":[{"fact_keys":["string"],"id":"00000000-0000-4000-8000-000000000000","status":"supported","text_path":"string"}],"confidence_score":0.5,"content":{"bullets":["string"],"description":"string","title":"string"},"created_at":"2026-10-05T09:30:00Z","generated_by_agent_run_id":"00000000-0000-4000-8000-000000000000","images":[{"image_id":"00000000-0000-4000-8000-000000000000","position":0,"slot":"main"}],"keyword_reasons":[{"fact_keys":["string"],"reason":"string","source":"product_facts","term":"string","used_in":["title"]}],"keywords":{"hidden_terms":["string"],"search_terms":["string"]},"listing_id":"00000000-0000-4000-8000-000000000000","locale":"en-IN","marketplace":"amazon","product_id":"00000000-0000-4000-8000-000000000000","schema_version":"3.1.0","status":"created","version":1}}'
 ```
 
 #### Responses
@@ -13002,7 +13002,7 @@ Every error status above answers with the [error envelope](#the-error-envelope).
 | `passed` | boolean | yes |  |  |
 | `report` | ErrorReport | yes | Fields: see [ErrorReport](#errorreport). |  |
 | `rules_version` | integer or null | no |  |  |
-| `schema_version` | string | no |  | default `"3.0.0"` |
+| `schema_version` | string | no |  | default `"3.1.0"` |
 | `source` | ErrorSource (enum) | yes |  | one of: `schema`, `rules_engine`, `vision_model`, `ai_model`, `amazon_adapter`, `flipkart_adapter`, `system`, `health`, `monitor` |
 | `tenant_id` | string (uuid) | yes |  |  |
 | `validation_run_id` | string (uuid) or null | no |  |  |
@@ -19343,7 +19343,7 @@ Every error status above answers with the [error envelope](#the-error-envelope).
 | `report.model_versions` | map of string to string | no |  | max keys 40 |
 | `report.not_measured` | array of string | no |  | max items 60 |
 | `report.overall` | string (enum) | yes |  | one of: `healthy`, `needs_work`, `at_risk`, `critical`, `insufficient_data` |
-| `report.schema_version` | string | no |  | default `"3.0.0"` |
+| `report.schema_version` | string | no |  | default `"3.1.0"` |
 | `score` | number or string or null | no | The report's Content Quality score (T S A K only). |  |
 | `score_change` | integer or null | no | How many points `score` moved since the listing's previous scored scan of the same kind: a scan of the live listing is compared with the live scan before it, a draft scan with the draft scan before it (both scores as whole numbers). Null when there is no such scan, either scan had too little data to rate, or the two were scored with other checks or another engine version. |  |
 | `snapshot_id` | string (uuid) or null | no |  |  |
@@ -19716,7 +19716,7 @@ Every error status above answers with the [error envelope](#the-error-envelope).
       "commercial signals"
     ],
     "overall": "needs_work",
-    "schema_version": "3.0.0"
+    "schema_version": "3.1.0"
   },
   "score": "72.5",
   "status": "succeeded"
@@ -20900,7 +20900,7 @@ Objects that appear inside many answers. Operation tables link here instead of r
 | `max_attempts` | integer | no |  | min 1; max 3; default `3` |
 | `request_id` | string or null | no |  | min length 1; max length 128 |
 | `retryable` | boolean | no |  | default `false` |
-| `schema_version` | string | no |  | default `"3.0.0"` |
+| `schema_version` | string | no |  | default `"3.1.0"` |
 | `status` | string (enum) | yes |  | one of: `passed`, `failed`, `partial` |
 
 ## Error codes

@@ -18,6 +18,17 @@ as `"@mkos/schemas": "npm:@maniacultasset/schemas@<version>"`) share one version
   whose heading is still `(unreleased)`, and `make contracts` refuses contract changes at an
   already tagged version (`scripts/ci/schemas_version_check.sh`).
 
+## 3.1.0 (unreleased)
+
+Opened after `schemas-v3.0.0`. Additive only: optional fields and new operations. No new member of a closed vocabulary,
+error code or migration. Later week 2 work adds its fields under this heading.
+
+- **Compatibility.** The models of the AI seam do not change, only the default of their `schema_version`. An engine built
+  on 3.0.0 runs on it: it neither reads nor checks the version.
+- **Behaviour.** The fingerprint of a stored health scan keeps hashing `3.0.0` as the version
+  (`DIGEST_CONTRACT_VERSION`), so no stored scan becomes stale with this release and no listing needs a new paid scan
+  before a fix or an undo.
+
 ## 3.0.0 (2026-12-27)
 
 - **Final, 27 Dec 2026.** The owner approved this contract as final. It is the owner's approval, not a check by a second
