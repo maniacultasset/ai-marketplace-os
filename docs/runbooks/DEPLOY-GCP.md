@@ -45,15 +45,19 @@ hazards) follow `docs/runbooks/V2-RELEASE.md`. Read it before a prod release or 
 `--sha <12 hex>` points `db-init`, `migrate`, `deploy`, `smoke`, `tenant` and the one-off jobs
 (`templates`, `amazon-check`, `amazon-preview`, `images`, `checks`) at an image other than `HEAD`'s.
 
-### Which fields the marketplace fills (`ops catalog-fields`, no job yet)
+### Which fields the marketplace fills (`ops catalog-fields`)
 
-`python -m app.cli ops catalog-fields --tenant-slug S --account ID (--asin ASIN | --sku SKU) ...
---confirm` (V2 week 2 T01) counts which fields Amazon fills for 1 to 20 products, so research relies
-only on what is there. `deploy.sh` has no subcommand for it: a person runs it as the worker identity
-where the settings and the database are, and only after the owner's yes for that account.
+`python -m app.cli ops catalog-fields --tenant-slug S --account ID (--word W | --asin ASIN |
+--sku SKU) ... --confirm` (V2 week 2 T01) counts which fields Amazon fills for the products a few
+search words find, or for given ones, at most 20, so research relies only on what is there.
+`deploy.sh` has no subcommand for it: a person runs the `amazon-check` job once with other
+arguments, and only after the owner's yes for that account. The steps are in
+[AMAZON-FILL-COUNT.md](AMAZON-FILL-COUNT.md).
 
-- `--account` is the id of the tenant's Amazon account, never guessed. `--asin` is any product page,
-  `--sku` one of the account's own listings. Without `--account` or `--confirm` it does not start.
+- `--account` is the id of the tenant's Amazon account, never guessed. `--word` is one search (1 to
+  4 a run, one searchCatalogItems each); its first 5 products are read as if given with `--asin`.
+  `--asin` is any product page, `--sku` one of the account's own listings. Without `--account` or
+  `--confirm` it does not start.
 - For each ASIN it sends one getCatalogItem and one getItemOffers, for each 20 ASINs one
   getCompetitivePricing, and for each SKU one getListingsItem. The first line says how many calls
   are planned and the hard cap: the plan plus 10 for repeats after a throttle. 10 ASINs and 2 SKUs
@@ -65,8 +69,8 @@ where the settings and the database are, and only after the owner's yes for that
   account lacks a role; `amazon-check` tells the two apart.
 - It prints counts and field names (`attributes.list_price: 3 of 10`), and the three fields that may
   hold a maximum retail price apart: `maximum_retail_price` and `list_price` in the catalogue, and
-  `ListPrice` in the offers. No title, price, product, SKU or seller id is printed, and no answer is
-  stored. The audit log gets its usual row that the account's token was used.
+  `ListPrice` in the offers. No search word, title, price, product, SKU or seller id is printed, and
+  no answer is stored. The audit log gets its usual row that the account's token was used.
 - It exits 0 when every read answered, 1 when a read failed or the cap stopped it, 2 for bad
   arguments, 3 when the account is not an active Amazon account of the tenant, 4 for an unknown
   tenant.
