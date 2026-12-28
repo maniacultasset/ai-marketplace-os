@@ -190,6 +190,8 @@ class LatestSnapshot:
     missing_facts: dict[str, Any] = field(default_factory=dict)
     # T53: what the marketplace itself showed, as compare keys; a missing one is not known
     shown: dict[str, str] = field(default_factory=dict)
+    # V2 week 2: on the database's clock, to compare with the time an item was not found
+    created_at: datetime | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -555,6 +557,7 @@ class ListingSnapshotRepository(TenantScopedRepository[ListingSnapshot]):
                 asin=row.asin,
                 missing_facts=_facts((row.changes or {}).get(MISSING_FACTS)),
                 shown={} if shown_of is None else shown_of(row.offers),
+                created_at=row.created_at,
             )
             for row in rows
         }

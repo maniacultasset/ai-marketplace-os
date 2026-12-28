@@ -217,6 +217,17 @@ def test_each_trigger_alone_inserts(prior: dict[str, Any]) -> None:
     assert svc.should_insert(new, latest(new, **prior), NOW) is True
 
 
+def test_the_first_read_after_a_miss_counts_and_the_next_one_does_not() -> None:
+    """Unchanged and young, but the newest row is older than the time the item was not found: the
+    read is the proof that it is back. Once it is stored, the normal rule goes on."""
+    new, missed = snap(), NOW - timedelta(hours=6)
+    before = latest(new, created_at=missed - timedelta(minutes=1))
+    assert svc.should_insert(new, before, NOW) is False
+    assert svc.should_insert(new, before, NOW, missed_at=missed) is True
+    after = latest(new, created_at=missed + timedelta(minutes=1))
+    assert svc.should_insert(new, after, NOW, missed_at=missed) is False
+
+
 def test_status_order_is_not_a_change() -> None:
     new = snap()
     assert svc.should_insert(new, latest(new, statuses=("DISCOVERABLE", "BUYABLE")), NOW) is False
@@ -513,3 +524,22 @@ async def test_what_amazon_shows_is_written_when_it_changed(
 
     counts = await _record(FakeUow(Snapshots()), [(new, None)])
     assert counts.inserted == written and "shown_of" in seen
+
+
+async def test_record_stores_only_the_sku_that_was_missed() -> None:
+    a, b = snap("A"), snap("B")
+    missed = NOW - timedelta(hours=1)
+    old = {s.seller_sku: latest(s, created_at=NOW - timedelta(hours=2)) for s in (a, b)}
+    uow = FakeUow(FakeSnapshots(prior=old))
+    counts = await svc.record(
+        uow,  # type: ignore[arg-type]
+        account_id=ACCOUNT,
+        marketplace="amazon",
+        origin="status_sync",
+        items=[(a, None), (b, None)],
+        now=NOW,
+        missed_at={"A": missed},
+    )
+    assert (counts.inserted, counts.skipped) == (1, 1)
+    (row,) = uow.listing_snapshots.rows
+    assert row["seller_sku"] == "A" and row["changes"] == {}  # back as it was: no event from it

@@ -37,14 +37,17 @@ that switch), a slot left behind is skipped with the same mark: no read, no step
 A SKU once read live that is not found, or answered with no product, is read a second time in the
 same job (T41). Two equal answers are believed, and a good second read counts as the read; when the
 second fails or says something else, the job is tried again and nothing is written.
-A SKU that is not found stores no snapshot. With monitoring on, `raise_gone` opens its alert
+That is still one look: a live listing not found stays published until a look some hours later does
+not find it either (`status_sync`, "The second look").
+A SKU that is not found stores no snapshot; the first read that finds it again always stores one
+(`_missed_at`), also when it shows nothing new. With monitoring on, `raise_gone` opens its alert
 here, on a normal and on a watched read.
 """
 
 from __future__ import annotations
 
 import uuid
-from collections.abc import Collection
+from collections.abc import Collection, Mapping
 from datetime import UTC, datetime
 from typing import Any, Final, Literal
 
@@ -113,10 +116,16 @@ async def run_listing_status_sync(ctx: JobContext) -> Outcome:
             log.info("sync.account_not_active", listing_id=str(listing.id))
             return Outcome("succeeded", result=skipped, persist=_keep_due(listing.id))
         mark = WatchMark.of(listing) if watch else None
+        rows = await uow.listing_items.for_listing(listing.id)
         items = [
             (row.seller_sku, row.item_role == "parent", row.live_confirmed_at is not None)
-            for row in await uow.listing_items.for_listing(listing.id)
+            for row in rows
         ]
+        missed_at = {
+            row.seller_sku: at
+            for row in rows
+            if (at := _missed_at(row, listing.last_published_at)) is not None
+        }
     if not items:
         return Outcome(
             "succeeded", result=skipped, persist=_next_look(payload.listing_id) if watch else None
@@ -170,6 +179,7 @@ async def run_listing_status_sync(ctx: JobContext) -> Outcome:
                 listing_id=payload.listing_id,
                 reads=reads,
                 fetched_at=fetched_at,
+                missed_at=missed_at,
                 watch=watch,
             )
         missing = frozenset(r.seller_sku for r in reads if r.state is None and not r.parent)
@@ -211,6 +221,20 @@ def _absent(got: ListingResult | None) -> Literal["not_found", "empty"] | None:
     return None
 
 
+def _missed_at(item: Any, sent_at: datetime | None) -> datetime | None:
+    """When the marketplace stopped showing an item that was live, from its stored state: `removed`,
+    or `processing` since a read (a size missed twice beside a live one). An item that only waits
+    since the last send was not missed. None for any other."""
+    if item.live_confirmed_at is None or item.state_changed_at is None:
+        return None
+    at: datetime = item.state_changed_at
+    if item.marketplace_state == "removed":
+        return at
+    if item.marketplace_state == "processing" and (sent_at is None or at > sent_at):
+        return at
+    return None
+
+
 async def _record_snapshots(
     uow: TenantUnitOfWork,
     job_run_id: uuid.UUID,
@@ -220,6 +244,7 @@ async def _record_snapshots(
     listing_id: uuid.UUID,
     reads: list[ItemRead],
     fetched_at: datetime,
+    missed_at: Mapping[str, datetime],
     watch: bool = False,
 ) -> None:
     """v2-1 T19 (B7): the reads' snapshots, after the sync's own writes. Those are flushed
@@ -252,6 +277,7 @@ async def _record_snapshots(
                 origin="monitor" if watch else "status_sync",
                 items=rest,
                 now=fetched_at,
+                missed_at=missed_at,
             )
     except CrossTenantQueryError:
         raise

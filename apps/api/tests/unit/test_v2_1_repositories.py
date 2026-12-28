@@ -121,6 +121,7 @@ class _Stored:
         self.issues = [{"code": "100"}, {"code": None}, "junk"]
         self.offers = [{"amount": "9"}]
         self.fetched_at = NOW
+        self.created_at = NOW
         self.content = {"title": "K"}
         self.attributes: dict[str, Any] = {"color": []}
         self.listing_id: UUID | None = None

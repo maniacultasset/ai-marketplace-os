@@ -347,6 +347,38 @@ async def test_send_again_after_a_lost_answer_reads_and_writes_nothing_more(
     await _published_once(api, amz, fixed)
 
 
+async def test_a_removed_listing_whose_answer_is_lost_is_read_back_as_published(
+    api: httpx.AsyncClient, amz: AmzWorld
+) -> None:
+    """Its sizes were stored as removed: the edited version, approved again, takes that away."""
+    made = await approved(amz.pub)
+    await publish_and_run(api, amz.pub, made)
+    with amz.pub.conn.transaction():
+        amz.pub.conn.execute("SET LOCAL session_replication_role = replica")
+        amz.pub.conn.execute(
+            "UPDATE listing_items SET marketplace_state = 'removed' WHERE listing_id = %s",
+            [made.listing_id],
+        )
+        amz.pub.conn.execute(
+            "UPDATE listings SET status = 'blocked', marketplace_state = 'removed', "
+            "status_reason = 'marketplace_action_required' WHERE id = %s",
+            [made.listing_id],
+        )
+    again = await publish_one(api, amz.pub, made)
+    assert again["http_status"] == 409, again  # an accepted version never goes out twice
+    fresh = await edited(api, amz.world, made, email=OPERATOR)
+    assert (await _approve(api, amz, fresh))["http_status"] == 200
+    amz.state.spapi_drop_after_write.add(_sku(amz.pub, fresh))
+    sent = await publish_one(api, amz.pub, fresh)
+    assert sent["http_status"] == 202, sent
+    assert await _tolerant(sent["job_id"]) == "retry"
+    assert await _tolerant(sent["job_id"]) is None
+    assert amz.pub.job(sent["job_id"])["status"] == "succeeded"
+    row = amz.pub.listing(made.listing_id)
+    assert (row["status"], row["marketplace_state"]) == ("published", "processing")
+    assert amz.writes() == 3  # the same content and key once more, as for every lost update
+
+
 async def _state(api: httpx.AsyncClient, amz: AmzWorld, made: Made) -> dict[str, Any]:
     """The step the listing shows, and whether the teammate's Approve is offered."""
     url = f"/api/v1/listings/{made.listing_id}"

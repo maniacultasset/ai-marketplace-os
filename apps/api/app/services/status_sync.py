@@ -30,6 +30,15 @@ invariant 9). No I/O.
   `processing` there, since a new marketplace state would allow the refused version again
   (`publish_rules.choose_justification`). Anything else (a
   publish in flight, a blocked or paused listing) writes nothing.
+- **The second look.** One "not found" never stops a `published` listing. When a SKU that was live
+  is missing and the rule above would end in `blocked` or `failed`, the decision is `held`: the
+  item is written `removed`, the listing keeps its state, and the next read is `GONE_RECHECK` after
+  the first miss. The item's own `removed` and `state_changed_at` are the memory of that miss. A
+  read less than `GONE_AFTER` after it is still the first look, a found one ends the wait, and the
+  first not-found one after it gets the rule above. A size not for sale at the first look and
+  missing at the second gets one more look of its own. In a family a size on sale means there is
+  nothing to wait for; a size that went missing beside one waits (`processing`) from its second
+  miss on, as it always did.
 - `watched(listing)` (V2 week 2, T40): the listings that were live once and are read once a day
   only to look (`status_sync_outcome.apply_watch`).
 """
@@ -48,6 +57,11 @@ from mkos_schemas.errors import ErrorItem
 from app.adapters.snapshots import SnapshotRead
 
 MAX_POLLS: Final = 9
+# One "not found" can be a slip of the marketplace that lasts longer than one job. Six hours is a gap
+# the polls after a publish have too (`DELTAS`): long enough to outlive a slip, and a real removal
+# still ends the same day. The hour between the two is for a read that runs a little early.
+GONE_RECHECK: Final = timedelta(hours=6)
+GONE_AFTER: Final = timedelta(hours=5)
 DELTAS: Final[tuple[timedelta, ...]] = (
     timedelta(minutes=2),
     timedelta(minutes=8),
@@ -79,6 +93,7 @@ def spread(delta: timedelta, rand: float | None = None) -> timedelta:
 
 ORDER: Final = ("processing", "pending_review", "rejected", "inactive")
 WAITING: Final = frozenset({"processing", "pending_review"})
+ON_SALE: Final = frozenset({"live", "partially_live"})
 
 Event = Literal["sync", "marketplace_rejected", "marketplace_action_required", "sync_exhausted"]
 SubmissionTo = Literal["live", "rejected", "error"]
@@ -138,6 +153,7 @@ class SyncDecision:
     stamp_live: bool = False
     submission_to: SubmissionTo | None = None
     not_buyable: bool = False
+    held: bool = False
 
 
 def field_error(read: ItemRead) -> bool:
@@ -154,7 +170,69 @@ def _item_state(read: ItemRead, previous: str | None, *, published: bool) -> str
     return read.state
 
 
+def _waits(current_state: str, states: Sequence[str]) -> bool:
+    """Do these stored states of the sizes to be sold say that a second look is due? Only a held
+    decision leaves a published listing on sale with no size on sale, or with every size removed."""
+    if "removed" not in states or "live" in states:
+        return False
+    return current_state in ON_SALE or all(s == "removed" for s in states)
+
+
+def waits_for_second_look(listing: Any, items: Sequence[Any]) -> bool:
+    """Was this listing not found once, with the second look still to come (module docstring)?"""
+    states = [i.marketplace_state for i in items if i.item_role != "parent"]
+    return listing.status == "published" and _waits(listing.marketplace_state, states)
+
+
 def sync_decision(
+    *,
+    status: str,
+    reason: str | None,
+    current_state: str,
+    poll_count: int,
+    reads: Sequence[ItemRead],
+    previous: Mapping[str, str],
+    submission_open: bool,
+    missing_for: Mapping[str, timedelta] | None = None,
+) -> SyncDecision:
+    """What one sync writes (module docstring). `missing_for`: how long ago each item that is
+    `removed` now became so."""
+    sold = [r for r in reads if not r.parent] or list(reads)
+    all_missing = bool(sold) and all(r.state is None for r in sold)
+    before = [previous.get(r.seller_sku, "") for r in sold]
+    if status == "published" and _waits(current_state, before):
+        # the rule is asked as if the miss was new: only its first answer ends in `removed`
+        previous = {sku: "live" if s == "removed" else s for sku, s in previous.items()}
+        if all_missing:  # also a size that was only not for sale at the first look: it is gone now
+            previous = {**previous, **{r.seller_sku: "live" for r in sold}}
+    decision = _decide(
+        status=status,
+        reason=reason,
+        current_state=current_state,
+        poll_count=poll_count,
+        reads=reads,
+        previous=previous,
+        submission_open=submission_open,
+    )
+    if decision.listing_to is None or not (all_missing or current_state in ON_SALE):
+        return decision
+    ages = [
+        (missing_for or {}).get(r.seller_sku, timedelta(0))
+        for r in sold
+        if r.state is None and decision.items[r.seller_sku] == "removed"
+    ]
+    if not ages or min(ages) >= GONE_AFTER:
+        return decision
+    return SyncDecision(
+        decision.items,
+        current_state,
+        poll_count=poll_count,
+        next_in=GONE_RECHECK - min(ages),
+        held=True,
+    )
+
+
+def _decide(
     *,
     status: str,
     reason: str | None,

@@ -34,7 +34,7 @@ from app.core.config import Settings
 from app.repositories.listing_health import LatestSnapshot
 from app.services import listing_snapshots
 from app.services.listing_snapshots import RecordCounts
-from app.services.status_sync import ItemRead, sync_decision
+from app.services.status_sync import GONE_RECHECK, ItemRead, sync_decision
 from app.workers import scan_refresh, snapshot_reader
 from app.workers.health_jobs import SEAM_GRACE_S
 from app.workers.policy import POLICIES
@@ -561,7 +561,7 @@ async def test_a_scan_and_the_status_sync_agree_on_a_gone_listing(
     monkeypatch: pytest.MonkeyPatch, scanned: str, there: set[str]
 ) -> None:
     """From the same reads of a live family: whichever SKU's row is scanned, a SKU not found means
-    the listing is gone exactly when the sync says `removed`."""
+    the listing is gone exactly when the sync, at its second look, says `removed`."""
     roles = {"P": "parent", "M": "child", "S": "child"}
 
     class Reads:
@@ -595,8 +595,9 @@ async def test_a_scan_and_the_status_sync_agree_on_a_gone_listing(
             ItemRead(sku, "live" if sku in there else None, parent=role == "parent")
             for sku, role in roles.items()
         ],
-        previous=dict.fromkeys(roles, "live"),
+        previous=dict.fromkeys(roles, "removed"),
         submission_open=False,
+        missing_for=dict.fromkeys(roles, GONE_RECHECK),
     )
     gone = got.missing is not None and got.missing.seller_sku is None
     assert gone == (synced.marketplace_state == "removed")

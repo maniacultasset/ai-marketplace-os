@@ -47,6 +47,24 @@ async def _sync(pub: PubWorld, listing_id: uuid.UUID) -> Any:
     return job
 
 
+def first_miss_ago(pub: PubWorld, listing_id: uuid.UUID, hours: int) -> None:
+    """The items not found yet were first not found `hours` ago."""
+    pub.conn.execute(
+        "UPDATE listing_items SET state_changed_at = now() - make_interval(hours => %s) "
+        "WHERE listing_id = %s AND marketplace_state = 'removed'",
+        [hours, listing_id],
+    )
+
+
+def _hours_to_next_read(pub: PubWorld, listing_id: uuid.UUID) -> float:
+    return float(
+        pub.scalar(
+            "SELECT extract(epoch FROM next_sync_at - now()) / 3600 FROM listings WHERE id = %s",
+            [listing_id],
+        )
+    )
+
+
 async def test_published_not_live_until_sync(api: httpx.AsyncClient, pub: PubWorld) -> None:
     made = await approved(pub)
     await publish_and_run(api, pub, made)
@@ -126,12 +144,27 @@ async def test_status_sync_rejected_failed(api: httpx.AsyncClient, pub: PubWorld
 
 
 async def test_status_sync_removed_blocked(api: httpx.AsyncClient, pub: PubWorld) -> None:
+    """One "not found" only sets the next look; the one some hours later ends the listing."""
     made = await approved(pub)
     await publish_and_run(api, pub, made)
     sku = _sku(pub, made.listing_id)
     pub.fake.read_states[sku] = "live"
     await _sync(pub, made.listing_id)
+    before = pub.listing(made.listing_id)
     pub.fake.read_states[sku] = "gone"
+    jobs = pub.scalar("SELECT count(*) FROM job_runs WHERE kind <> 'listing_status_sync'")
+    calls = len(pub.fake.calls)
+    may_move = {"last_synced_at", "next_sync_at", "updated_at"}
+    for hours in (0, 1):  # the first miss, then somebody looks again an hour later
+        first_miss_ago(pub, made.listing_id, hours)
+        await _sync(pub, made.listing_id)
+        row = pub.listing(made.listing_id)
+        assert {k for k in row if row[k] != before[k]} <= may_move
+        assert (row["status"], row["marketplace_state"]) == ("published", "live")
+        assert 5.5 - hours < _hours_to_next_read(pub, made.listing_id) <= 6 - hours
+        states = "SELECT marketplace_state FROM listing_items WHERE listing_id = %s"
+        assert pub.rows(states, [made.listing_id]) == [("removed",)]
+    first_miss_ago(pub, made.listing_id, 6)
     await _sync(pub, made.listing_id)
     row = pub.listing(made.listing_id)
     assert (row["status"], row["status_reason"], row["marketplace_state"]) == (
@@ -139,6 +172,56 @@ async def test_status_sync_removed_blocked(api: httpx.AsyncClient, pub: PubWorld
         "marketplace_action_required",
         "removed",
     )
+    # nothing was sent, and no other job started
+    assert len(pub.fake.calls) == calls
+    now = pub.scalar("SELECT count(*) FROM job_runs WHERE kind <> 'listing_status_sync'")
+    assert now == jobs
+
+
+async def test_status_sync_found_again_goes_on(api: httpx.AsyncClient, pub: PubWorld) -> None:
+    made = await approved(pub)
+    await publish_and_run(api, pub, made)
+    sku = _sku(pub, made.listing_id)
+    pub.fake.read_states[sku] = "live"
+    await _sync(pub, made.listing_id)
+    pub.fake.read_states[sku] = "gone"
+    await _sync(pub, made.listing_id)
+    first_miss_ago(pub, made.listing_id, 6)
+    pub.fake.read_states[sku] = "live"
+    await _sync(pub, made.listing_id)
+    row = pub.listing(made.listing_id)
+    assert (row["status"], row["marketplace_state"]) == ("published", "live")
+    assert _hours_to_next_read(pub, made.listing_id) > 23
+    pub.fake.read_states[sku] = "gone"  # and this one is a first miss again
+    await _sync(pub, made.listing_id)
+    assert pub.listing(made.listing_id)["status"] == "published"
+    assert len(pub.submissions(made.listing_id)) == 1
+
+
+async def test_status_sync_a_family_not_found_once_goes_on(
+    api: httpx.AsyncClient, pub: PubWorld
+) -> None:
+    made = await approved(pub, sku="KURTA-FAM-01")
+    await publish_and_run(api, pub, made)
+    skus = [
+        str(r[0])
+        for r in pub.rows(
+            "SELECT seller_sku FROM listing_items WHERE listing_id = %s ORDER BY seller_sku",
+            [made.listing_id],
+        )
+    ]
+    for sku in skus:
+        pub.fake.read_states[sku] = "live"
+    await _sync(pub, made.listing_id)
+    for sku in skus:
+        pub.fake.read_states[sku] = "gone"
+    await _sync(pub, made.listing_id)
+    row = pub.listing(made.listing_id)
+    assert (row["status"], row["marketplace_state"]) == ("published", "live")
+    first_miss_ago(pub, made.listing_id, 6)
+    await _sync(pub, made.listing_id)
+    row = pub.listing(made.listing_id)
+    assert (row["status"], row["marketplace_state"]) == ("blocked", "removed")
 
 
 async def test_status_sync_partial_listing_items_synced(

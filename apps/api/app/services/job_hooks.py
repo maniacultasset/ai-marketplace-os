@@ -113,17 +113,23 @@ async def _read_entry(session: Any, job: JobRun) -> None:
     """SI11 T13: a status read that left adapter issues open on a `failed` (rejected) or
     `published` (sold, or not sold for them) listing runs the resolution engine; so does one the
     read moved to `blocked/marketplace_action_required` (T18: the marketplace lane opens the
-    Seller Central step; it never enqueues a job)."""
+    Seller Central step; it never enqueues a job). A listing not found once waits for its second
+    look (`status_sync.waits_for_second_look`): no step starts on that read."""
     from app.repositories.uow import repositories_on
     from app.services.resolution.run import resolve
+    from app.services.status_sync import waits_for_second_look
 
     if job.listing_id is None:
         return
     uow = repositories_on(session, job.tenant_id)
     listing = await uow.listings.get(job.listing_id)
-    if listing is not None and (
-        listing.status in ("failed", "published")
-        or (listing.status == "blocked" and listing.status_reason == "marketplace_action_required")
+    if listing is None or (
+        listing.status == "published"
+        and waits_for_second_look(listing, await uow.listing_items.for_listing(listing.id))
+    ):
+        return
+    if listing.status in ("failed", "published") or (
+        listing.status == "blocked" and listing.status_reason == "marketplace_action_required"
     ):
         await resolve(uow, listing, entry="read", job=job)
 

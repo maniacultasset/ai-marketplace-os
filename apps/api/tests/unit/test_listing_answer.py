@@ -319,6 +319,39 @@ def test_a_removed_item_stays_gone_until_a_newer_read_shows_it() -> None:
     assert _word(listing, items=[item], sides={A: _side(created_at=NOW - H)}) == GOOD
 
 
+@pytest.mark.parametrize("alert", ["open", "dismissed", None])
+def test_a_listing_not_found_once_is_never_good(alert: str | None) -> None:
+    """Still `published` and `live` until the second look: the answer follows the item, with its
+    alert open, put away, or not there (monitoring just switched on)."""
+    missed = NOW - 2 * H
+    listing = _listing(read=missed, next_sync_at=missed + 6 * H)
+    item = _item(marketplace_state="removed", state_changed_at=missed)
+    row = _row(
+        E.LISTING_NOT_BUYABLE, message=gone_text(), status=alert or "open", last_seen_at=missed
+    )
+    rows = {
+        "open_rows": [row] if alert == "open" else [],
+        "newest": [] if alert is None else [row],
+    }
+    got = _ask(listing, items=[item], **rows)
+    assert got is not None and (got.answer, got.reason, got.kind) == (
+        NEEDS_YOU,
+        gone_text(),
+        "gone",
+    )
+    # found again: the item is live, its read is stored, and the daily pass closed the alert
+    row.status = "resolved" if alert == "open" else row.status
+    assert (
+        _word(
+            _listing(read=NOW - H),
+            items=[_item(state_changed_at=NOW - H)],
+            sides={A: _side(created_at=NOW - H)},
+            newest=rows["newest"],
+        )
+        == GOOD
+    )
+
+
 def test_an_alert_put_away_does_not_hold_the_other_sizes() -> None:
     away = _row(E.LISTING_NOT_BUYABLE, status="dismissed", message=OUT_OF_STOCK)
     out = _side(statuses=(SHOW,), stock=0)

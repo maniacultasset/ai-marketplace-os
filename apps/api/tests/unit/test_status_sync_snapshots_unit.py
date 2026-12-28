@@ -65,6 +65,8 @@ class _Item:
     seller_sku: str
     item_role: str
     live_confirmed_at: datetime | None = None
+    marketplace_state: str = "live"
+    state_changed_at: datetime | None = None
 
 
 class _NoListings:
@@ -96,11 +98,13 @@ class _Accounts:
 
 
 class _Items:
-    def __init__(self, skus: list[tuple[str, str]], live: datetime | None) -> None:
-        self.skus, self.live = skus, live
+    def __init__(
+        self, skus: list[tuple[str, str]], live: datetime | None, state: tuple[str, Any]
+    ) -> None:
+        self.skus, self.live, self.state = skus, live, state
 
     async def for_listing(self, listing_id: uuid.UUID) -> list[_Item]:
-        return [_Item(sku, role, self.live) for sku, role in self.skus]
+        return [_Item(sku, role, self.live, *self.state) for sku, role in self.skus]
 
 
 class _Session:
@@ -133,6 +137,7 @@ class World:
     listing: _Listing = field(default_factory=_Listing)
     account_status: str = "active"
     items_live_at: datetime | None = None
+    items_state: tuple[str, Any] = ("live", None)
     record_error: BaseException | None = None
 
     def queries(self) -> list[str]:
@@ -164,7 +169,7 @@ def world(monkeypatch: pytest.MonkeyPatch) -> World:
             {
                 "listings": _Listings(w.listing),
                 "marketplace_accounts": _Accounts(w.account_status),
-                "listing_items": _Items(w.skus, w.items_live_at),
+                "listing_items": _Items(w.skus, w.items_live_at, w.items_state),
             },
         )()
 
@@ -731,3 +736,40 @@ async def test_a_sku_never_read_live_is_asked_once(
     _answers(monkeypatch, world, "gone")
     await _watch(world)
     assert [r.state for r in world.reads] == [None]
+
+
+@pytest.mark.parametrize("watch", [True, False])
+@pytest.mark.parametrize(
+    ("live_at", "state", "changed", "missed"),
+    [
+        (LIVE_AT, "removed", 3, True),
+        (LIVE_AT, "processing", 3, True),  # a size missed twice beside a live one
+        (LIVE_AT, "processing", 0, False),  # it only waits since the last send
+        (LIVE_AT, "live", 3, False),
+        (LIVE_AT, "inactive", 3, False),
+        (None, "processing", 3, False),  # never seen live: nothing was lost
+    ],
+)
+async def test_a_found_again_sku_says_when_it_was_missed(
+    world: World,
+    monkeypatch: pytest.MonkeyPatch,
+    watch: bool,
+    live_at: datetime | None,
+    state: str,
+    changed: int,
+    missed: bool,
+) -> None:
+    """`record` stores the read even when nothing changed, so the alert can close."""
+    _switch(monkeypatch, "on")
+    _one_live_sku(world)
+    world.items_live_at = live_at
+    at = LIVE_AT + timedelta(days=changed)
+    world.items_state = (state, at)
+    world.listing = _Listing(
+        status="blocked" if watch else "published",
+        live_confirmed_at=LIVE_AT,
+        last_published_at=LIVE_AT,
+    )
+    await _watch(world)
+    (call,) = world.recorded
+    assert call["missed_at"] == ({"SKU-C": at} if missed else {})

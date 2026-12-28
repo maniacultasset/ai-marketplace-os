@@ -7,7 +7,9 @@ no longer submitted (a later publish owns it), else applies `sync_decision`: the
 columns, the close of a health scan's row about the marketplace's errors (once this read's own rows
 say it, or the error is gone: `mirror.close_marketplace_row`), and either an event (`sync` only
 when a state changed, so the daily reconciliation stays off the last-activity index) or a status
-move, and the open submission's settlement, all in one transaction. `count_failed_poll` is the
+move, and the open submission's settlement, all in one transaction. A held decision (the first
+"not found" of a live listing, `status_sync`) writes the items and the next look, no state, event or
+settlement of the listing. `count_failed_poll` is the
 terminal hook's part: a dead-lettered sync job still counts its poll and reschedules (or exhausts;
 SI9: a not-buyable listing never exhausts).
 
@@ -23,7 +25,7 @@ from __future__ import annotations
 import uuid
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import datetime, timedelta
 from typing import Any, Final
 
 from mkos_schemas.codes import ErrorCode
@@ -45,12 +47,15 @@ from app.services.resolution.plan import PRICE_FACTS
 from app.services.resolution.reassign import CATEGORY_PATH
 from app.services.status_sync import (
     DAILY,
+    GONE_AFTER,
+    GONE_RECHECK,
     MAX_POLLS,
     ItemRead,
     SyncDecision,
     next_slot,
     spread,
     sync_decision,
+    waits_for_second_look,
     watched,
 )
 from app.workers.registry import Outcome
@@ -228,6 +233,24 @@ async def _category_signal(
     return reassign.category_item(found, read_type, suggested)
 
 
+async def _missing_for(
+    uow: TenantUnitOfWork, reads: Sequence[ItemRead], rows: Mapping[str, Any]
+) -> dict[str, timedelta]:
+    """How long each item this read did not find has been `removed`, both times on the database's
+    clock."""
+    since = {
+        r.seller_sku: rows[r.seller_sku].state_changed_at
+        for r in reads
+        if r.state is None
+        and r.seller_sku in rows
+        and rows[r.seller_sku].marketplace_state == "removed"
+    }
+    if not since:
+        return {}
+    now = await uow.job_runs.db_now()
+    return {sku: GONE_AFTER if at is None else now - at for sku, at in since.items()}
+
+
 async def apply_sync(
     uow: TenantUnitOfWork, job_id: uuid.UUID, listing_id: uuid.UUID, reads: Sequence[ItemRead]
 ) -> SyncDecision | None:
@@ -250,6 +273,7 @@ async def apply_sync(
         reads=reads,
         previous={sku: r.marketplace_state for sku, r in rows.items()},
         submission_open=open_row is not None and open_row.outcome == "accepted",
+        missing_for=await _missing_for(uow, reads, rows),
     )
     if decision.marketplace_state is None:
         return decision
@@ -343,6 +367,7 @@ async def apply_sync(
         marketplace_state=decision.marketplace_state,
         listing_event=decision.event,
         polls=decision.poll_count,
+        second_look=decision.held,
     )
     return decision
 
@@ -425,6 +450,10 @@ async def count_failed_poll(session: Any, job: JobRun, outcome: Outcome | None) 
             await uow.listings.set_columns(listing.id, next_sync_at=DbNow(spread(DAILY)))
         return
     if listing.status != "published":
+        return
+    if waits_for_second_look(listing, await uow.listing_items.for_listing(listing.id)):
+        # no answer yet to "is it really gone?": the look is due again soon, and nothing is counted
+        await uow.listings.set_columns(listing.id, next_sync_at=DbNow(GONE_RECHECK))
         return
     if listing.marketplace_state in ("live", "partially_live"):
         await uow.listings.set_columns(listing.id, next_sync_at=DbNow(spread(DAILY)))

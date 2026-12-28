@@ -8100,7 +8100,7 @@ export interface components {
         ListingAnswerOut: {
             /**
              * Answer
-             * @description good: the marketplace shows it and buyers can buy it, and no problem is open. needs_you: a problem is open; `reason` is the first one. not_read_since: Kuinn cannot say, its last answered read (`last_read_at`) is too old, the listing is paused, or its account is not connected. Read an unknown answer as not_read_since.
+             * @description good: the marketplace shows it and buyers can buy it, and none of its open alerts is a problem to solve. A lower health score, or a warning of the marketplace that stops nothing, can still be open. needs_you: a problem is open; `reason` is the first one. not_read_since: Kuinn cannot say, its last answered read (`last_read_at`) is too old, the listing is paused, or its account is not connected. Read an unknown answer as not_read_since.
              */
             answer: string;
             /**
