@@ -23,6 +23,7 @@ from mkos_schemas.enums import ErrorSource, Marketplace
 from mkos_schemas.errors import ErrorReport
 from mkos_schemas.jobs import CategoryTemplate
 from mkos_schemas.listing import CanonicalListing
+from mkos_schemas.rules import RuleSet
 from mkos_schemas.validation import ValidationResult, ValidationSummary
 
 from app.core.errors import NotFoundError
@@ -42,6 +43,7 @@ BLOCKED_REASON: Final = "validation_errors"
 class Check:
     report: ErrorReport
     pins: Pins
+    ruleset: RuleSet  # the one `report` was made with
     template: CategoryTemplate | None = None  # SI9: the questions' template subset
 
 
@@ -155,6 +157,7 @@ async def rules_check(
     report = rules_report(canonical, family[0], rules, rejections=rejections)
     return Check(
         template=rules.template,
+        ruleset=rules.ruleset,
         report=report,
         pins=Pins(
             rules_version=rules.ruleset.rules_version,

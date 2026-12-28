@@ -95,6 +95,7 @@ from app.services.listing_health.findings import (
     Missing,
     SnapshotSignals,
     draft_findings,
+    for_health,
     missing_in,
     normalised_issues,
     snapshot_findings,
@@ -127,18 +128,6 @@ log = get_logger(__name__)
 
 # the placeholder product of the rules view: never stored, never sent
 VIEW_PRODUCT_ID: Final = uuid.UUID(int=0)
-# The Amazon text rules read on 28 December 2026. They judge a draft, never a live listing: it was
-# published before them, nothing rewrites it, and a stored scan must not turn into a failed check.
-PACKS_NOT_ON_LIVE: Final = frozenset(
-    {
-        "title_target",
-        "title_symbols",
-        "bullet_claims",
-        "bullet_refund",
-        "bullet_emoji",
-        "search_asin",
-    }
-)
 # `listing_items.item_role` of a family's main listing
 PARENT_ROLE: Final = "parent"
 
@@ -261,8 +250,8 @@ def rules_view(
     title, a bullet or a description, or the engine refuses (fail closed to `no_data`, D13).
     `family`: the product of a family's main listing (`_family_of_row`). Only its variants are
     read; the facts beside them are the live listing's own attributes, so a claim is judged on
-    what the listing shows, with a family or without one. The packs of `PACKS_NOT_ON_LIVE` are
-    left out."""
+    what the listing shows, with a family or without one. The rules a health report never
+    scores are left out (`findings.for_health`)."""
     if listing.title is None or not listing.bullets or listing.description is None:
         return None
     attributes = {k: v for k, v in listing.attributes.items() if _attribute_value(v)}
@@ -280,9 +269,8 @@ def rules_view(
         product: dict[str, object] | None = None
         if family is not None:
             product = {k: family.get(k) for k in ("level", "family")} | {"attributes": attributes}
-        kept = [r for r in rules.ruleset.rules if r.rule_def.pack not in PACKS_NOT_ON_LIVE]
-        ruleset = rules.ruleset.model_copy(update={"rules": kept})
-        return evaluate(view, ruleset, template=rules.template, product=product)
+        report = evaluate(view, rules.ruleset, template=rules.template, product=product)
+        return for_health(report, rules.ruleset)
     except Exception as exc:  # D13: any construction or engine error -> no_data, logged
         log.info("health_scan.rules_view_failed", error=type(exc).__name__)
         return None
@@ -447,7 +435,7 @@ async def unsaved_draft_inputs(
             if family is None
             else await rules_check(uow, listing, canonical, family=family)
         )
-        report = check.report
+        report = for_health(check.report, check.ruleset)
     except (RuleLoadError, NotFoundError) as exc:
         log.info("health_scan.rules_unloaded", listing_id=str(listing.id), error=type(exc).__name__)
         report = None

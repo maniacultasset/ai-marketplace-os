@@ -304,7 +304,7 @@ def test_rules_view_runs_the_real_engine_on_stored_content() -> None:
 
 
 def test_a_live_listing_is_not_judged_by_the_rules_added_on_28_december() -> None:
-    """The rows read on 28 December (`PACKS_NOT_ON_LIVE`) stay out of a live listing's report: it
+    """The rows read on 28 December (`PACKS_NOT_IN_HEALTH`) stay out of a live listing's report: it
     was published before them and nothing rewrites it. A draft with the same text is judged by
     them, and an older rule still counts on a live one."""
     from app.services.rules_engine import evaluate
