@@ -18,9 +18,10 @@ published listing status sync already opened the error's own adapter row. A watc
 T40) has no such row: an error that stops nothing is told on its timeline only, until T45 and T48.
 
 Key `monitor|<field>|<code>|sku:<seller_sku>`, so a repeat repeats and never duplicates. The rows
-are advisory (D8): `retry_class` `ai_correct`, no `fix_action`, never auto-fixable, no rule or
-marketplace code (never through `issues.classify`, so no auto-fix, question or resolution run starts
-from one).
+are advisory (D8): `retry_class` `ai_correct` (`user_action` on another ASIN or a lost fact, which
+no text corrects: `FIELD_CLASS`; a warning on no version, so the publish gate never counts it), no
+`fix_action`, never auto-fixable, no rule or marketplace code (never through `issues.classify`, so
+no auto-fix, question or resolution run starts from one).
 
 Dedupe by event time (B1), with `seen` = each key's `last_seen_at` (its open row, else its newest
 closed row; never `resolved_at`): several events of one key collapse to the newest time `t`; the
@@ -133,6 +134,19 @@ FACT_FIELDS: Final = MappingProxyType(
         "fabric": "attributes.fabric_type",
         "size": "attributes.size",
         "color": "attributes.color",
+    }
+)
+# T52, T51: the kind of problem the Inbox names for a field of `CONTENT_DRIFT` that is no text.
+# Nothing in Kuinn corrects such a row, so its next step is a person's (`user_action`).
+FIELD_CLASS: Final = MappingProxyType(
+    {
+        ASIN_FIELD: "marketplace_technical",
+        FACT_FIELDS["main_image"]: "media_error",
+        FACT_FIELDS["other_images"]: "media_error",
+        FACT_FIELDS["barcode"]: "identifier_error",
+        FACT_FIELDS["fabric"]: "missing_data",
+        FACT_FIELDS["size"]: "variation_error",
+        FACT_FIELDS["color"]: "variation_error",
     }
 )
 MESSAGE_MAX: Final = 400
@@ -404,15 +418,17 @@ def monitor_issue(
     message: str | None = None,
 ) -> NewIssue:
     """One advisory `monitor` row (module docstring); shared by the pass and the score-drop rule."""
+    own_class = FIELD_CLASS.get(field_path) if code is ErrorCode.CONTENT_DRIFT else None
+    # advisory (D8), whatever the code says of an adapter's own row
+    retry_class = "ai_correct" if code is ErrorCode.VALUE_NOT_ALLOWED else _retry_class(code)
     return NewIssue(
         listing_id=listing.id,
         marketplace=listing.marketplace,
         source=MONITOR_SOURCE,
         field_path=field_path,
         error_code=code.value,
-        error_class=_error_class(code),
-        # advisory (D8), whatever the code says of an adapter's own row
-        retry_class="ai_correct" if code is ErrorCode.VALUE_NOT_ALLOWED else _retry_class(code),
+        error_class=own_class or _error_class(code),
+        retry_class="user_action" if own_class else retry_class,
         severity=SEVERITY[code],
         message=(message or MESSAGES[code])[:MESSAGE_MAX],
         dedupe_key=monitor_key(field_path, code, seller_sku),

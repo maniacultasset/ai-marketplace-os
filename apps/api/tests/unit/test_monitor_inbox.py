@@ -169,6 +169,34 @@ def test_rows_are_advisory() -> None:
         assert len(row.message) <= MESSAGE_MAX and SKU not in row.message
 
 
+@pytest.mark.parametrize(
+    ("event", "named"),
+    [
+        (_event(K.ASIN_CHANGED), "marketplace_technical"),
+        (_event(K.FACT_LOST, fact="main_image"), "media_error"),
+        (_event(K.FACT_LOST, fact="other_images"), "media_error"),
+        (_event(K.FACT_LOST, fact="barcode"), "identifier_error"),
+        (_event(K.FACT_LOST, fact="fabric"), "missing_data"),
+        (_event(K.FACT_LOST, fact="size"), "variation_error"),
+        (_event(K.FACT_LOST, fact="color"), "variation_error"),
+    ],
+)
+def test_no_text_correction_is_offered_for_an_asin_or_a_lost_fact(
+    event: MonitorEvent, named: str
+) -> None:
+    """The Inbox words the two fields: a content error with `ai_correct` reads there as a text
+    problem that a correction and a new approval settle, which is not true of these."""
+    (row,) = _plan([event])
+    assert (row.error_code, row.error_class, row.retry_class) == (
+        "CONTENT_DRIFT",
+        named,
+        "user_action",
+    )
+    # still inert: the publish gate counts an error on the approved version, never this
+    assert row.severity == "warning" and row.listing_version_id is None
+    assert row.auto_fixable is False and row.fix_action is None
+
+
 # ---- B1 dedupe ----
 
 
