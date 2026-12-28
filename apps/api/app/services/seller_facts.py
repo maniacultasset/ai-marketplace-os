@@ -8,7 +8,8 @@ attribute is never the AI's guess. Two paths carry the seller's facts to an adap
   box's sides and weight) as one `SellerFacts` per item, reported at `facts.<key>`. Client items
   15 and 8 (12 Nov) add the product's own size and weight (`product_dimensions` written as
   `L x B x H cm`, `product_weight_g`) and the item's row of the style's size chart, which an
-  adapter maps only where the marketplace's stored definition has a field for it.
+  adapter maps only where the marketplace's stored definition has a field for it. So do the
+  seller's own HSN code and packer (28 December).
 - `seller_overlay(listing, facts, template)`: the canonical listing with every factual attribute
   set from the seller's own value, or dropped when the seller gave none. The keys `SellerFacts`
   carries (`FACT_ONLY_KEYS`) leave `attributes`, so no marketplace field has two sources. The one
@@ -164,6 +165,10 @@ def seller_facts(facts: ProductFacts) -> SellerFacts:
     commercial = facts.commercial
     party = facts.compliance.manufacturer
     name = None if party is None or not (party.legal_name or "").strip() else party.legal_name
+    packer = facts.compliance.packer
+    packed_by = (
+        None if packer is None or not (packer.legal_name or "").strip() else packer.legal_name
+    )
     composition = facts.attributes.get("fiber_composition")
     text: str | None = None
     parts: object | None = None
@@ -206,6 +211,9 @@ def seller_facts(facts: ProductFacts) -> SellerFacts:
         size_chart_unit=chart_unit,
         size_chart_basis=chart_basis,
         size_measures=measures,
+        hsn_code=commercial.hsn_code,
+        packer_name=packed_by,
+        packer_address=None if packed_by is None or packer is None else packer.address,
     )
 
 

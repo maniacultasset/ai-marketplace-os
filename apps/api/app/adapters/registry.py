@@ -132,9 +132,14 @@ def snapshot_index(
     marketplace: Marketplace | str, template: CategoryTemplate | None
 ) -> Mapping[str, tuple[str, ...]]:
     """v2-1 T30 (B2): raw marketplace attribute -> the Kuinn paths it feeds under `template`, so
-    a snapshot is mapped at build time (its digest never depends on a template)."""
+    a snapshot is mapped at build time (its digest never depends on a template). The packer, the
+    HSN code and the second manufacturer name are not read back: a contact must not enter a scan's
+    request, and a new key in it would make every stored scan of a live listing a new paid one."""
     if Marketplace(marketplace) is Marketplace.AMAZON:
-        return amazon_mapping.reverse_index(template)
+        from app.adapters.amazon.constants import COMPLIANCE_ATTRIBUTES
+
+        index = amazon_mapping.reverse_index(template)
+        return {name: paths for name, paths in index.items() if name not in COMPLIANCE_ATTRIBUTES}
     return {}
 
 

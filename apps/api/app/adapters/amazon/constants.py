@@ -73,6 +73,16 @@ BROWSE_NODE_ATTRIBUTE: Final = "recommended_browse_nodes"
 BROWSE_NODE_PATTERN: Final = r"^[0-9]{1,20}$"
 # SI2 T8: the second Amazon field the one manufacturer fact feeds (name and address)
 MANUFACTURER_CONTACT: Final = "manufacturer_contact_information"
+# 28 December: Amazon.in asks for the manufacturer contact, the packer contact and the HSN code on
+# every listing. No Amazon page we read names the attributes: the names come from integration guides
+# and sheet templates, so each is sent only where the stored definition declares it (`compliance`).
+# The manufacturer contact is also seen under the second name; the definition says which one it is.
+RTIP_MANUFACTURER_CONTACT: Final = "rtip_manufacturer_contact_information"
+PACKER_CONTACT: Final = "packer_contact_information"
+EXTERNAL_PRODUCT_INFORMATION: Final = "external_product_information"
+COMPLIANCE_ATTRIBUTES: Final = frozenset(
+    {RTIP_MANUFACTURER_CONTACT, PACKER_CONTACT, EXTERNAL_PRODUCT_INFORMATION}
+)
 # SI5 B2 (PLAN §2.7): a sellable item's barcode, or the seller's GTIN exemption (never both,
 # never on a parent). Our identifier type -> Amazon's `type` spelling.
 EXTERNAL_ID_ATTRIBUTE: Final = "externally_assigned_product_identifier"

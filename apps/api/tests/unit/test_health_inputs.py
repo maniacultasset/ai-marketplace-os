@@ -17,6 +17,7 @@ import pytest
 from app.adapters.amazon.constants import (
     AUDIENCE,
     AUDIENCE_ATTRIBUTES,
+    COMPLIANCE_ATTRIBUTES,
 )
 from app.adapters.amazon.mapping import reverse_index
 from app.adapters.registry import snapshot_index
@@ -129,8 +130,12 @@ def test_an_amazon_error_on_any_audience_attribute_still_names_the_gender() -> N
 
 def test_snapshot_index_by_marketplace() -> None:
     kurta = template().template
-    assert snapshot_index("amazon", kurta) == reverse_index(kurta)
-    assert snapshot_index("amazon", None) == reverse_index(None)
+    for one in (kurta, None):
+        index = reverse_index(one)
+        # the packer, the HSN code and the second manufacturer name are never read back
+        assert set(index) >= COMPLIANCE_ATTRIBUTES
+        read = {name: paths for name, paths in index.items() if name not in COMPLIANCE_ATTRIBUTES}
+        assert snapshot_index("amazon", one) == read
     assert snapshot_index("flipkart", kurta) == {}
 
 

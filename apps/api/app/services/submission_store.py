@@ -10,6 +10,7 @@
   and holds the manufacturer's address exactly as the marketplace payload does (DPDP note).
   SI8: `facts` also carry the brand, gender and style number, and `colour_images` maps each
   colour key to its image ids, so a brand, audience or child image change moves the sha256.
+  The HSN code and the packer's name and address are there only when the seller gave them.
 - `write_snapshot` / `write_raw`: one object each under the tenant prefix of the submissions
   bucket, `<tenant_id>/submissions/<submission_id>/{payload.json,raw.jsonl}`. The raw file is one
   JSON line per marketplace answer `{seller_sku, operation, body}` in call order; its sha256 is
@@ -66,6 +67,16 @@ def _facts(item: AdapterListing) -> dict[str, Any]:
             "brand_name": f.brand_name,
             "gender": f.gender,
             "style_number": f.style_number,
+            # left out when not given, so every other listing keeps its sha256
+            **{
+                key: value
+                for key, value in (
+                    ("hsn_code", f.hsn_code),
+                    ("packer_name", f.packer_name),
+                    ("packer_address", f.packer_address),
+                )
+                if value is not None
+            },
         }
         for product_id, f in sorted(item.unit_facts.items(), key=lambda kv: str(kv[0]))
     }

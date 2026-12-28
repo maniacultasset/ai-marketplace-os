@@ -82,6 +82,9 @@ DENY_KEYS: Final[frozenset[str]] = frozenset(
         "manufacturer_address",
         "manufacturer_contact_information",
         "manufacturer_details",
+        "rtip_manufacturer_contact_information",
+        "packer_address",
+        "packer_contact_information",
         # DPP-1 (ADR-0021): MFA secrets, codes and the sign-in challenge. `code` itself stays
         # query-only (below): as a dict key it is an error or rule code across the app. A TOTP
         # code travels only in request bodies, which nothing logs (the access line has no body,
