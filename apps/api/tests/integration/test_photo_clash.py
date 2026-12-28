@@ -91,6 +91,11 @@ def _stored(pw: PhotoWorld, image_id: uuid.UUID) -> dict[str, Any]:
     return dict((row[0] or {}).get("photo_match") or {})
 
 
+def _title(pw: PhotoWorld, title: str) -> None:
+    """The name as another writer than the product edit stores it: no check is queued."""
+    pw.conn.execute("UPDATE products SET title = %s WHERE id = %s", [title, pw.product_id])
+
+
 async def _run_checks(pw: PhotoWorld) -> int:
     """Run every queued photo check of the product, in queue order; how many ran."""
     rows = pw.conn.execute(
@@ -273,6 +278,95 @@ async def test_a_photo_of_trousers_in_jackets_is_asked_about_and_the_category_an
     assert await _ask(pw)
 
 
+async def test_correcting_the_name_answers_a_product_clash_when_a_colour_is_typed(
+    pw: PhotoWorld, answers: dict[uuid.UUID, dict[str, Any]]
+) -> None:
+    front = pw.images["main"]
+    pw.put_fact("color", seller_fact("Blue"))
+    _title(pw, "Denim Jacket")
+    await _clash(pw, answers, OTHER_GARMENT)
+    await _refused(pw)
+    before = _stored(pw, front)
+    assert before["question"] == "Is this photo the Blue Denim Jacket?"
+    answers.clear()  # the photo shows jeans
+    await seller_patch(pw, {"title": "Denim Jeans"})
+    after = _stored(pw, front)
+    assert after["status"] == "checking" and "question" not in after  # the old one is gone
+    assert after["key"] == before["key"] and after["job_id"] != before["job_id"]
+    job_id = await _ask(pw)
+    await _run_checks(pw)
+    assert _stored(pw, front)["status"] == "match" and _checks(pw, front) == 2
+    await _written(pw, job_id)
+
+
+async def test_each_corrected_name_is_checked_once_while_the_question_is_open(
+    pw: PhotoWorld, answers: dict[uuid.UUID, dict[str, Any]]
+) -> None:
+    front, back = pw.images["main"], pw.images["secondary"]
+    pw.put_fact("color", seller_fact("Blue"))
+    names = ["Denim Jacket", "Denim Coat"]
+    _title(pw, names[0])
+    await _clash(pw, answers, OTHER_GARMENT)
+    for number in range(1, 11):  # to and fro: a name that was wrong before is asked again
+        await seller_patch(pw, {"title": names[number % 2]})
+        assert _stored(pw, front)["status"] == "checking"
+        await _run_checks(pw)
+        await _refused(pw)  # still another garment, and the same name is not paid for again
+        assert _checks(pw, front) == number + 1
+    assert _checks(pw, back) == 1  # its check was a match
+
+
+async def test_a_name_changed_by_another_path_is_checked_with_the_next_request(
+    pw: PhotoWorld, answers: dict[uuid.UUID, dict[str, Any]]
+) -> None:
+    front = pw.images["main"]
+    pw.put_fact("color", seller_fact("Blue"))
+    await _clash(pw, answers, OTHER_GARMENT)
+    answers.clear()
+    _title(pw, "Denim Jeans")
+    job_id = await _ask(pw)  # accepted: the question was about the old name
+    assert _stored(pw, front)["status"] == "checking"
+    await _run_checks(pw)
+    await _written(pw, job_id)
+
+
+async def test_the_check_records_the_title_it_read(
+    pw: PhotoWorld, answers: dict[uuid.UUID, dict[str, Any]]
+) -> None:
+    front = pw.images["main"]
+    pw.put_fact("color", seller_fact("Blue"))
+    _title(pw, "Denim Jacket")
+    answers[front] = OTHER_GARMENT
+    await _uploaded(pw, "main")
+    await seller_patch(pw, {"title": "Denim Coat"})  # its check has not started: it reads this
+    await _run_checks(pw)
+    assert _stored(pw, front)["question"] == "Is this photo the Blue Denim Coat?"
+    await _refused(pw)
+    assert _checks(pw, front) == 1
+
+
+@pytest.mark.parametrize("stored", ["colour clash", "kept", "match"])
+async def test_a_new_name_pays_for_no_check_that_is_not_about_the_product(
+    pw: PhotoWorld, answers: dict[uuid.UUID, dict[str, Any]], stored: str
+) -> None:
+    pw.put_fact("color", seller_fact("Blue"))
+    if stored == "match":
+        for slot in ("main", "secondary", "lifestyle"):
+            await _uploaded(pw, slot)
+        await _run_checks(pw)
+    else:
+        await _clash(pw, answers, BLUE_FRONT if stored == "colour clash" else OTHER_GARMENT)
+    if stored == "kept":
+        await _keep(pw, pw.images["main"])
+    await seller_patch(pw, {"title": "Denim Jeans"})
+    if stored == "colour clash":
+        await _refused(pw)
+    else:
+        await _ask(pw)
+    photos = ("main", "secondary", "lifestyle")
+    assert [_checks(pw, pw.images[slot]) for slot in photos] == [1, 1, 1]
+
+
 async def test_the_check_records_the_category_it_read(pw: PhotoWorld) -> None:
     front = pw.images["main"]
     await _uploaded(pw, "main")
@@ -308,6 +402,24 @@ async def test_a_check_stored_before_this_rule_is_not_paid_for_again(pw: PhotoWo
     await _refused(pw)  # its question is still open
     await seller_patch(pw, {"category": "tshirts"})
     assert _checks(pw, front) == 1 and _stored(pw, front)["status"] == "checking"
+
+
+async def test_a_check_stored_without_its_title_is_due_only_by_the_edit_of_the_title(
+    pw: PhotoWorld, answers: dict[uuid.UUID, dict[str, Any]]
+) -> None:
+    front = pw.images["main"]
+    pw.put_fact("color", seller_fact("Blue"))
+    await _clash(pw, answers, OTHER_GARMENT)
+    pw.conn.execute(
+        "UPDATE images SET metadata = metadata #- '{photo_match,title}' WHERE id = %s", [front]
+    )
+    _title(pw, "Denim Jacket")
+    await _refused(pw)  # nobody knows which name it read: nothing old is paid for twice
+    assert _checks(pw, front) == 1
+    await seller_patch(pw, {"title": "DENIM  jacket"})  # the same words
+    assert _checks(pw, front) == 1
+    await seller_patch(pw, {"title": "Denim Jeans"})
+    assert _checks(pw, front) == 2 and _stored(pw, front)["status"] == "checking"
 
 
 # ---- cases 3 to 5: the answers ----

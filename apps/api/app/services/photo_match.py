@@ -13,14 +13,17 @@ stored a photo's clean copy (`app.services.image_compliance`). It queues at most
   and the colour it is checked against) and the product's category, stored beside the key. So one
   image content, colour and category is checked once (invariant 10). A check stored before the
   category was kept answers for the colour the older rule would check too, and for its category
-  until an edit changes it (`category_changed`): nothing old is paid for twice. A check that
+  until an edit changes it (`category_changed`): nothing old is paid for twice. A new title
+  alone makes a check due again only while its question about the product is open (`_renamed`):
+  the model judges the product by its title, so a corrected name must be able to answer it. A
+  match, a kept photo and a clash of the colour alone are not paid for again. A check that
   ended with no call (`retry`: the switch went off, no entry point, a budget refusal) may be
   queued again. A key whose job already ended (the colour changed back) takes a fresh job key
   derived from that job.
 
 Besides the upload, `queue_product_photo_matches` queues a product's due checks when the seller
-edits the colour fact or the category and when a listing is asked for: a check left with no call,
-a changed colour, and a photo uploaded before the switch went on are checked then. Fronts are
+edits the colour fact, the category or the title and when a listing is asked for: a check left with
+no call, a changed colour, and a photo uploaded before the switch went on are checked then. Fronts are
 queued first, across every product of a bulk chunk (`queue_photo_matches`), because the writing
 waits for them. A request queues them in a unit of work of its own (`queue_ahead`), so they stay
 queued when the request is refused.
@@ -109,6 +112,8 @@ __all__ = [
     "refuse_open_clash",
     "shows_other_product",
     "state_fields",
+    "title_mark",
+    "title_read",
     "unresolved",
 ]
 
@@ -136,6 +141,8 @@ CHECKING_STALE: Final = timedelta(hours=6)
 # How many already-finished jobs one queue walks past for a fresh job key (a colour changed back)
 FRESH_KEY_TRIES: Final = 8
 TITLE_WORDS: Final = 60
+# How much of the title the model reads.
+TITLE_READ: Final = 200
 # The never-checked sweep (F4): how far back it looks, and how many photos one tenant queues a pass
 SWEEP_DAYS: Final = 30
 SWEEP_BATCH: Final = 25
@@ -149,6 +156,16 @@ def match_key(image_id: uuid.UUID, clean_hash: str, colour: str | None) -> str:
     """64 hex: one check per image content and colour."""
     body = "\n".join([KEY_VERSION, str(image_id), clean_hash, fold_colour(colour)])
     return hashlib.sha256(body.encode()).hexdigest()
+
+
+def title_read(title: str) -> str:
+    """The title as the model reads it."""
+    return " ".join(title.split())[:TITLE_READ]
+
+
+def title_mark(title: str) -> str:
+    """64 hex naming the title a check read; case and spacing make no new title."""
+    return hashlib.sha256(title_read(title).casefold().encode()).hexdigest()
 
 
 def colour_of(attributes: Any) -> str | None:
@@ -414,11 +431,28 @@ def _same_check(
     return current.get("key") in keys and not category_changed
 
 
+def _renamed(current: Mapping[str, Any], mark: str, *, title_changed: bool) -> bool:
+    """Whether the stored check asks an open question about the product (an unkept `mismatch` or
+    `unsure` with the product score under the band) under another title than today's (`mark`). A
+    check stored without its title is taken as unchanged unless the caller has just changed it."""
+    if current.get("status") not in ASKS or current.get("kept_at") is not None:
+        return False
+    score = _score(current.get("product_match"))
+    if score is None or score >= MISMATCH_BELOW:
+        return False
+    return current["title"] != mark if "title" in current else title_changed
+
+
 async def queue_photo_match(
-    uow: TenantUnitOfWork, image_id: uuid.UUID, *, category_changed: bool = False
+    uow: TenantUnitOfWork,
+    image_id: uuid.UUID,
+    *,
+    category_changed: bool = False,
+    title_changed: bool = False,
 ) -> uuid.UUID | None:
     """The queued (or already queued) check's job id, or None when no check is due.
-    `category_changed`: the caller has just changed the product's category."""
+    `category_changed`, `title_changed`: the caller has just changed the product's category or
+    title."""
     if not get_settings().photo_match_enabled:
         return None
     image = await uow.images.get_live(image_id)
@@ -437,11 +471,17 @@ async def queue_photo_match(
     job_key = key
     if isinstance(current, Mapping):
         if _same_check(current, keys, category, category_changed=category_changed):
-            if current.get("retry") is not True:
+            mark = title_mark(product.title)
+            if _renamed(current, mark, title_changed=title_changed):
+                # derived from the check that asked, so a name typed before is a new check too
+                body = f"{key}\ntitle:{mark}\n{current.get('job_id')}"
+                job_key = hashlib.sha256(body.encode()).hexdigest()
+            elif current.get("retry") is True:
+                # a check that ended with no call (switch off, no entry point, budget) may run
+                # again, under a job key of its own
+                job_key = hashlib.sha256(f"{key}\n{current.get('job_id')}".encode()).hexdigest()
+            else:
                 return None  # this content, colour and category is checked, or its check queued
-            # a check that ended with no call (switch off, no entry point, budget) may run
-            # again, under a job key of its own
-            job_key = hashlib.sha256(f"{key}\n{current.get('job_id')}".encode()).hexdigest()
         elif current.get("key") == key:  # the same photo and colour, now in another category
             job_key = hashlib.sha256(f"{key}\ncategory:{category}".encode()).hexdigest()
     tenant = uow.products.tenant_id
@@ -488,11 +528,15 @@ async def queue_photo_match(
 
 
 async def queue_photo_matches(
-    uow: TenantUnitOfWork, product_ids: Iterable[uuid.UUID], *, category_changed: bool = False
+    uow: TenantUnitOfWork,
+    product_ids: Iterable[uuid.UUID],
+    *,
+    category_changed: bool = False,
+    title_changed: bool = False,
 ) -> int:
     """Queue the due checks of these products' live photos (`queue_photo_match` decides each): a
-    colour or category that changed, a check that ended with no call (`retry`), or a photo
-    uploaded before the switch went on. Every product's Fronts first, then by id, so two
+    colour or category that changed, a new title under an open question about the product, a
+    check that ended with no call (`retry`), or a photo uploaded before the switch went on. Every product's Fronts first, then by id, so two
     requests lock the photos in one order. Each photo in its own savepoint: a failed queue never
     fails the caller. The number of checks queued."""
     if not get_settings().photo_match_enabled:
@@ -508,7 +552,10 @@ async def queue_photo_matches(
         try:
             async with uow.session.begin_nested():
                 found = await queue_photo_match(
-                    uow, row.image_id, category_changed=category_changed
+                    uow,
+                    row.image_id,
+                    category_changed=category_changed,
+                    title_changed=title_changed,
                 )
                 if found is not None:
                     queued += 1
@@ -520,10 +567,16 @@ async def queue_photo_matches(
 
 
 async def queue_product_photo_matches(
-    uow: TenantUnitOfWork, product_id: uuid.UUID, *, category_changed: bool = False
+    uow: TenantUnitOfWork,
+    product_id: uuid.UUID,
+    *,
+    category_changed: bool = False,
+    title_changed: bool = False,
 ) -> int:
     """`queue_photo_matches` for one product."""
-    return await queue_photo_matches(uow, [product_id], category_changed=category_changed)
+    return await queue_photo_matches(
+        uow, [product_id], category_changed=category_changed, title_changed=title_changed
+    )
 
 
 async def queue_ahead(

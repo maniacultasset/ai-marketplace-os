@@ -6,8 +6,8 @@ or a section generation calls `clash_after_wait(ctx)` before it reserves any bud
 
 - an open clash (`front_look`): True. The job ends with nothing written and nothing spent, and the
   listing may be asked for again once the seller has answered. A clash is looked at twice: the due
-  checks are queued first, so an answer that queued no check of its own (a new title) is not
-  judged by the old question;
+  checks are queued first, so an answer that queued no check of its own (a colour or a title
+  changed by another path than the product edit) is not judged by the old question;
 - a check still running, or a photo whose upload checks still run: wait, at most `WAIT_LIMIT_S` in
   all, one short read every `POLL_S` with no transaction open between them. The wait counts
   inside the job's own timeout, and a shutdown cancels the sleep like any other await (the wrapper

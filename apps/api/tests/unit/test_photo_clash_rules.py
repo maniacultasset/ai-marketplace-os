@@ -107,6 +107,39 @@ def test_a_stored_check_answers_for_one_colour_and_category(
     assert pm._same_check(stored, (NEW, OLD), "jackets", category_changed=changed) is same
 
 
+JACKET, JEANS = pm.title_mark("Denim Jacket"), pm.title_mark("Denim Jeans")
+ASKED = {"status": "mismatch", "product_match": 0.05, "title": JACKET}
+UNTITLED = {"status": "mismatch", "product_match": 0.05}
+
+
+@pytest.mark.parametrize(
+    ("stored", "changed", "due"),
+    [
+        (ASKED, False, True),
+        ({**ASKED, "status": "unsure"}, False, True),
+        ({**ASKED, "title": JEANS}, True, False),  # already checked under this name
+        ({**ASKED, "product_match": pm.MISMATCH_BELOW}, True, False),  # not about the product
+        ({**ASKED, "product_match": None}, True, False),
+        ({**ASKED, "kept_at": "2026-12-28T00:00:00Z"}, True, False),
+        ({**ASKED, "status": "match"}, True, False),
+        ({**ASKED, "status": "checking"}, True, False),  # it reads the name when it runs
+        ({**ASKED, "status": "failed"}, True, False),
+        (UNTITLED, False, False),  # stored before the title was kept
+        (UNTITLED, True, True),
+    ],
+)
+def test_a_new_name_reopens_only_an_open_question_about_the_product(
+    stored: dict[str, Any], changed: bool, due: bool
+) -> None:
+    assert pm._renamed(stored, JEANS, title_changed=changed) is due
+
+
+def test_the_title_mark_is_of_the_words_the_model_reads() -> None:
+    assert pm.title_mark("  DENIM   jacket ") == JACKET != JEANS
+    long = "word " * 40  # 200 characters: what follows is never sent
+    assert pm.title_mark(long + "one") == pm.title_mark(long + "two")
+
+
 # ---- the open clash ----
 
 

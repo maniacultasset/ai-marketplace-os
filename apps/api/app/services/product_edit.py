@@ -81,7 +81,7 @@ from app.services.category_gate import refuse_hidden
 from app.services.intake_values import PartyInput
 from app.services.listing_validate import validate_listing
 from app.services.photo_facts import V1_KEYS
-from app.services.photo_match import queue_product_photo_matches
+from app.services.photo_match import queue_product_photo_matches, title_mark
 from app.services.product_facts import (
     SIZE_CHART_KEY,
     SIZE_CHART_LEVELS,
@@ -697,6 +697,9 @@ async def _update_product(
                 product_identifier.IDENTIFIER_KEY
             )
             await product_identifier.apply(uow.facts, row.id, id_change, column_fact)
+        renamed = "title" in change.typed_set and (
+            title_mark(change.typed_set["title"]) != title_mark(row.title)
+        )
         for column, value in change.typed_set.items():
             await uow.facts.set_typed(row.id, column, value, column_fact)
         if change.typed_set.get("category") is not None:  # SI14: the seller chose a category
@@ -781,10 +784,14 @@ async def _update_product(
             )
         await uow.session.refresh(row)
         recategorized = change.typed_set.get("category") is not None
-        if recategorized or "color" in change.attrs_set or "color" in change.attrs_clear:
+        recoloured = "color" in change.attrs_set or "color" in change.attrs_clear
+        if recategorized or recoloured or renamed:
             # V1.1: the photos are checked against the new colour and category (the old verdict
-            # was for the old ones); a no-op while PHOTO_MATCH_ENABLED is off
-            await queue_product_photo_matches(uow, row.id, category_changed=recategorized)
+            # was for the old ones), and against a new name while a question about the product
+            # is open; a no-op while PHOTO_MATCH_ENABLED is off
+            await queue_product_photo_matches(
+                uow, row.id, category_changed=recategorized, title_changed=renamed
+            )
         if rejected:
             # SI9 B5 (D8): the listings that may still use the rejected value are re-checked in
             # this request (after the refresh, so the check reads the facts as written), and the
