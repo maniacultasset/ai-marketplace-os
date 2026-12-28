@@ -169,6 +169,7 @@ async def test_the_fabric_amazon_dropped(monkeypatch: pytest.MonkeyPatch) -> Non
         (b"not json", "not_recorded"),
         ({"sent": {"items": [1]}}, "not_recorded"),
         (StorageUnavailable("down"), "not_available"),
+        (PermissionError("no right to read, with a key in it"), "not_available"),
     ],
 )
 async def test_no_record(monkeypatch: pytest.MonkeyPatch, file: Any, state: str) -> None:
@@ -215,3 +216,18 @@ def test_what_changed_tells_only_the_differences_an_alert_may_tell() -> None:
         ("Main image", [], "none"),
     ]
     assert told[2]["before"]["state"] == "not_known"  # its own address is not kept
+
+
+async def test_an_alert_opens_without_its_values_when_they_cannot_be_told(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from app.services import monitoring_alerts
+
+    body = {"id": 1, "seller_sku": SKU, "changes": None, "changes_cut": None}
+    found = _gathered(a=_read(item_name="Shirt"))
+
+    async def broken(*_a: Any) -> Any:
+        raise RuntimeError("a value that must not be logged")
+
+    monkeypatch.setattr(sent_check, "settle", broken)
+    assert await monitoring_alerts._with_sent(body, found) == body

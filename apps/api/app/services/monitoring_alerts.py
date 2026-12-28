@@ -41,6 +41,7 @@ from mkos_schemas.health import INSUFFICIENT_DATA
 
 from app.adapters.registry import snapshot_enforced, snapshot_price, snapshot_shown_keys
 from app.core.errors import NotFoundError
+from app.core.logging import get_logger
 from app.repositories.listing_issues import (
     ACKABLE_SOURCES,
     INERT_ISSUE_SOURCES,
@@ -79,6 +80,7 @@ ALERT_ID: Final = "alert_id"
 PREVIEW_SUFFIX: Final = PREVIEW_KEY_LIKE.removeprefix("%")
 """A dry run's key suffix (`services.issues.PREVIEW_SUFFIX`)."""
 LISTING_ID: Final = "listing_id"
+log = get_logger(__name__)
 KIND_READS: Final = 5
 KIND_CHUNK: Final = 200
 Keyset = tuple[datetime, uuid.UUID]
@@ -198,7 +200,11 @@ async def _with_sent(body: dict[str, Any], sent: sent_check.Gathered | None) -> 
     object store holds: read once the transaction is over."""
     if sent is None:
         return body
-    changes, cut = await sent_check.told_changes(sent, body["seller_sku"])
+    try:
+        changes, cut = await sent_check.told_changes(sent, body["seller_sku"])
+    except Exception as exc:  # the alert itself must open; the class only: no text of the brand
+        log.warning("alert.sent_changes_failed", error=type(exc).__name__)
+        return body
     return {**body, "changes": changes, "changes_cut": cut}
 
 

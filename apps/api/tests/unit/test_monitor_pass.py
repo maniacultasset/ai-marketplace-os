@@ -11,6 +11,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import os
 import random
 import uuid
@@ -1721,3 +1722,19 @@ async def test_a_failing_sent_check_leaves_the_pass_as_it_is(
     assert outcome.status == "succeeded" and outcome.result is not None
     assert outcome.result["sent_check_failed"] is True
     assert "must not be logged" not in str(outcome.result)
+
+
+async def test_a_sent_check_that_takes_too_long_ends_before_the_job_does(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    world = _World([], _side(NOW - timedelta(hours=1)))
+    _install(monkeypatch, world)
+
+    async def slow(*_a: Any, **_k: Any) -> Any:
+        await asyncio.sleep(30)
+
+    monkeypatch.setattr(sent_alerts, "check_account", slow)
+    monkeypatch.setattr(monitor_jobs, "SENT_CHECK_MAX_S", 0.01)
+    outcome = await monitor_jobs.run_monitor_pass(_ctx())
+    assert outcome.status == "succeeded" and outcome.result is not None
+    assert outcome.result["sent_check_failed"] is True

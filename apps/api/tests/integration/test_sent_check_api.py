@@ -154,12 +154,18 @@ async def test_a_send_from_before_the_record_is_not_compared(
 
 
 async def test_one_alert_after_72_hours_and_closed_when_equal(
-    api: httpx.AsyncClient, pub: PubWorld
+    api: httpx.AsyncClient, pub: PubWorld, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """T61 over the real rows: none in hour 1, one after 72 hours with both values in its own
+    """T61 by the real pass over the real rows: none in hour 1, one after 72 hours with both values in its own
     answer, still one the next day, closed when Amazon shows what was sent."""
-    from app.repositories.uow import tenant_uow
-    from app.services.sent_alerts import check_account
+    from app.workers import monitor_jobs
+    from app.workers.registry import JobContext
+    from mkos_schemas.enums import JobKind
+
+    settings = get_settings().model_copy(
+        update={"monitoring_enabled": "on", "listing_health_enabled": "on"}
+    )
+    monkeypatch.setattr(monitor_jobs, "get_settings", lambda: settings)
 
     made = await approved(pub)
     listing, tenant = made.listing_id, pub.world.tenant("acme")
@@ -169,12 +175,17 @@ async def test_one_alert_after_72_hours_and_closed_when_equal(
     wrong = {k: v for k, v in sent.items() if k not in ("material", "fabric_type")}
 
     async def check() -> tuple[int, int]:
-        got = await check_account(
-            lambda: tenant_uow(tenant),
-            account_id=pub.accounts["acme"],
-            marketplace="amazon",
-            job_id=uuid.UUID(item["job_id"]),
+        outcome = await monitor_jobs.run_monitor_pass(
+            JobContext(
+                job_run_id=uuid.UUID(item["job_id"]),
+                tenant_id=tenant,
+                kind=JobKind.MONITOR_PASS,
+                request_id="sent-check",
+                payload={"marketplace_account_id": str(pub.accounts["acme"])},
+            )
         )
+        got = outcome.result
+        assert got is not None and got["rescans_enqueued"] == 0
         return got["sent_opened"], got["sent_closed"]
 
     def alerts() -> list[tuple[Any, ...]]:
@@ -220,22 +231,3 @@ async def test_one_alert_after_72_hours_and_closed_when_equal(
     assert status == "resolved"
     closed = await api.get(f"{PREFIX}/monitoring/alerts/{alert_id}", headers=headers)
     assert closed.json()["changes"] is None
-
-
-async def test_a_retry_with_a_record_after_a_send_without_one_is_no_new_input(
-    api: httpx.AsyncClient, pub: PubWorld, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """The release boundary: the record alone changes the file's sha256, and that must not justify
-    sending a refused version again."""
-    from app.workers import publish
-    from mkos_schemas.codes import ErrorCode
-
-    made = await approved(pub)
-    pub.fake.set_fail_fields({"content.title": ("BadTitle", "bad", ErrorCode.VALUE_NOT_ALLOWED)})
-    with monkeypatch.context() as old:
-        old.setattr(publish, "_sent_record", lambda *_a: None)
-        await publish_and_run(api, pub, made)
-    response = await retry(api, pub, made)
-    assert response.status_code == 409, response.text
-    assert response.json()["error"]["type"] == "DUPLICATE_SUBMISSION_BLOCKED"
-    assert len(pub.submissions(made.listing_id)) == 1

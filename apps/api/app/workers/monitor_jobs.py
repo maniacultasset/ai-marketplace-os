@@ -44,6 +44,7 @@ closes are compare-and-set, a live scan is returned, not queued again).
 
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import uuid
 from collections import Counter
@@ -135,6 +136,8 @@ __all__ = ["ACCOUNT_INACTIVE", "monitor_account", "monitor_job_key", "run_monito
 
 ACCOUNT_INACTIVE: Final = "account_inactive"
 ACTIVE: Final = "active"
+SENT_CHECK_MAX_S: Final[float] = 300
+"""T61: the most time the check of what was sent takes of the job's own limit."""
 WATCH_ORIGIN: Final = "monitor"
 """The `listing_snapshots.origin` of a watched read (`app.workers.status_sync`, T40)."""
 
@@ -682,12 +685,13 @@ async def monitor_account(
 async def _sent_alerts(ctx: JobContext, account_id: uuid.UUID, marketplace: str) -> dict[str, Any]:
     """T61, after the pass (module docstring): the counts for the job's result."""
     try:
-        return await sent_alerts.check_account(
-            lambda: tenant_uow(ctx.tenant_id),
-            account_id=account_id,
-            marketplace=marketplace,
-            job_id=ctx.job_run_id,
-        )
+        async with asyncio.timeout(SENT_CHECK_MAX_S):
+            return await sent_alerts.check_account(
+                lambda: tenant_uow(ctx.tenant_id),
+                account_id=account_id,
+                marketplace=marketplace,
+                job_id=ctx.job_run_id,
+            )
     except Exception as exc:  # the class only: the error could carry the brand's text
         log.warning(
             "monitor.sent_check_failed",

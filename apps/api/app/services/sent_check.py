@@ -34,7 +34,7 @@ from typing import TYPE_CHECKING, Any, Final
 
 from app.adapters.registry import sent_compare
 from app.adapters.snapshots import SentField
-from app.adapters.storage import StorageUnavailable, get_storage
+from app.adapters.storage import get_storage
 from app.core.errors import NotFoundError
 from app.core.logging import get_logger
 from app.repositories.submissions import SendRow
@@ -157,7 +157,7 @@ async def load_sent(keys: Sequence[str]) -> dict[str, Items | None]:
         async with gate:
             try:
                 return key, await read_sent(storage, key)
-            except StorageUnavailable as exc:
+            except Exception as exc:  # down, or no right to read: the class only
                 log.warning("sent_check.record_unavailable", error_class=type(exc).__name__)
                 return None
 
