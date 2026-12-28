@@ -86,7 +86,7 @@ from app.adapters.base import (
     fact_paths,
     submitted_fields,
 )
-from app.adapters.registry import family_has_parent, repairer
+from app.adapters.registry import family_has_parent, repairer, sent_record
 from app.adapters.storage import (
     StorageNotFound,
     StorageObjectTooLarge,
@@ -669,13 +669,31 @@ async def _mark_sent(ctx: JobContext, prep: Prepared, submission_id: uuid.UUID) 
         await uow.submissions.mark_sent(submission_id)
 
 
+def _patched(item: AdapterListing, per_sku: Any) -> Mapping[str, Sequence[str]]:
+    """The paths an update sends, by SKU: the planned ones, else every path of the item."""
+    return per_sku if per_sku else _fields_for(item)
+
+
 async def _send(
     adapter: MarketplaceAdapter, item: AdapterListing, operation: str, per_sku: Any
 ) -> ListingResult:
     if operation == "create":
         return await adapter.create_listing(item)
-    fields: Mapping[str, Sequence[str]] = per_sku if per_sku else _fields_for(item)
-    return await adapter.update_listing(item, fields=fields)
+    return await adapter.update_listing(item, fields=_patched(item, per_sku))
+
+
+def _sent_record(
+    marketplace: str, item: AdapterListing, operation: str, per_sku: Any
+) -> dict[str, Any] | None:
+    """T60: what this send puts on the marketplace, kept in its private file so the next read can
+    be compared with it. It never stops a send: on an error nothing is recorded, and only the
+    error's class is logged (the message may hold a seller's value)."""
+    try:
+        fields = None if operation == "create" else _patched(item, per_sku)
+        return sent_record(marketplace, item, operation=operation, fields=fields)
+    except Exception as exc:
+        log.warning("publish.sent_not_recorded", error_class=type(exc).__name__)
+        return None
 
 
 async def _read_all_found(adapter: MarketplaceAdapter, item: AdapterListing) -> bool:
@@ -949,6 +967,15 @@ async def _publish(
         operation=plan.operation,
         field_paths=plan.per_sku,
         image_tags=_image_tags(prep),
+        # T60: from an item with its photo links, or its photo slots would be missing
+        sent=_sent_record(
+            prep.listing.marketplace,
+            _adapter_listing(
+                prep, image_refs=urls, idempotency_key="pending", attempt=plan.attempt
+            ),
+            plan.operation,
+            plan.per_sku,
+        ),
     )
     digest = hashlib.sha256(snapshot).digest()
     key = submission_key(

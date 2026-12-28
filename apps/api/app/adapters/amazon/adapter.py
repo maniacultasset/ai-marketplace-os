@@ -75,10 +75,12 @@ from app.adapters.amazon.mapping import (
     MappedItem,
     build,
     error,
+    expand_paths,
     fact_path,
     is_mapped,
     issue_index,
     item_index,
+    patch_choice,
     preview,
     reverse_index,
     seller_paths,
@@ -625,25 +627,8 @@ class AmazonAdapter(MarketplaceAdapter):
         ordered = [m for m in mapped if m.unit.seller_sku in per_sku]
         for position, one in enumerate(ordered):
             own = item_index(index, one)  # SI8 CP-D4: this item's own image slots
-            scope = _expand(per_sku[one.unit.seller_sku], own, one.paths)
-            blocked = {e.field: e for e in errors if e.field in scope}
-            # SI11 (T10): a repaired attribute rides with its field path; a dropped one
-            # (`drop_locked`) is simply not in the payload, so no `delete` op is sent
-            repaired_ids = {rid for rid, _path, _from, _to in one.repaired}
-            repaired = {
-                r.attribute
-                for r in item.repairs
-                if r.id in repaired_ids and r.field_path in scope and r.value is not None
-            }
-            names = sorted(
-                {
-                    name
-                    for name, feeds in own.items()
-                    if name in one.payload["attributes"]
-                    and any(p in scope and p not in blocked for p in feeds)
-                }
-                | (repaired & set(one.payload["attributes"]))
-            )
+            choice = patch_choice(item, one, index, errors, per_sku[one.unit.seller_sku])
+            scope, blocked, names = choice.scope, choice.blocked, choice.names
             sent = [p for p in scope if p in one.submitted and p not in blocked]
             if not names:
                 results.append(_local_item(one.unit, scope, blocked))
@@ -663,7 +648,8 @@ class AmazonAdapter(MarketplaceAdapter):
                 results.append(self._failed_item(one.unit, sent, exc.report))
                 results += [
                     self._skipped_item(
-                        m.unit, _expand(per_sku[m.unit.seller_sku], item_index(index, m), m.paths)
+                        m.unit,
+                        expand_paths(per_sku[m.unit.seller_sku], item_index(index, m), m.paths),
                     )
                     for m in ordered[position + 1 :]
                 ]
@@ -1287,17 +1273,6 @@ def _dedupe(results: Iterable[FieldResult]) -> list[FieldResult]:
 def _aggregate(items: Iterable[ItemResult]) -> list[FieldResult]:
     """One result per path over every item: failed wins, then succeeded, then skipped."""
     return _dedupe(f for one in items for f in one.fields)
-
-
-def _expand(
-    paths: Sequence[str], index: Mapping[str, tuple[str, ...]], carried: Sequence[str]
-) -> list[str]:
-    """`paths` plus every path that feeds the same Amazon attribute (C6)."""
-    out = set(paths)
-    for feeds in index.values():
-        if out & set(feeds):
-            out |= {p for p in feeds if p in carried}
-    return sorted(out)
 
 
 def _local_item(

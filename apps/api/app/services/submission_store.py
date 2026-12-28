@@ -10,6 +10,8 @@
   and holds the manufacturer's address exactly as the marketplace payload does (DPDP note).
   SI8: `facts` also carry the brand, gender and style number, and `colour_images` maps each
   colour key to its image ids, so a brand, audience or child image change moves the sha256.
+  V2 week 2 T60: `sent` is what the request carries per SKU (`registry.sent_record`; a photo by
+  its slot name, never a link), left out when it could not be recorded.
 - `write_snapshot` / `write_raw`: one object each under the tenant prefix of the submissions
   bucket, `<tenant_id>/submissions/<submission_id>/{payload.json,raw.jsonl}`. The raw file is one
   JSON line per marketplace answer `{seller_sku, operation, body}` in call order; its sha256 is
@@ -77,6 +79,7 @@ def snapshot_bytes(
     operation: str,
     field_paths: Mapping[str, Sequence[str]] | None,
     image_tags: Mapping[uuid.UUID, str],
+    sent: Mapping[str, Any] | None = None,
 ) -> bytes:
     listing = item.listing.model_dump(mode="json")
     body: dict[str, Any] = {
@@ -120,6 +123,8 @@ def snapshot_bytes(
             ),
             key=lambda r: r["id"],
         )
+    if sent is not None:
+        body["sent"] = sent
     return json.dumps(body, sort_keys=True, separators=(",", ":"), ensure_ascii=False).encode()
 
 
