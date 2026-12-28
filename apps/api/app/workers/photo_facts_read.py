@@ -4,7 +4,8 @@ A photo read on upload is an `image_compliance` job (`entity_type='photo_facts_r
 the product) whose payload says `photo_facts_read` (`app.workers.image_jobs` dispatches). The
 upload checks queue it (`app.services.photo_read_upload`) when a front, back or close-up photo of
 a style or standalone product has its vision copy. It is the generation's SI3 photo read on its
-own: the same targets (`build_targets`), the same screening (`screen`) and the same guarded store
+own: the same targets (`build_targets`), the same screening (`screen`, which keeps nothing from a
+photo the photo check says shows another product) and the same guarded store
 (`apply_photo_decision`), so a value read here is an unconfirmed `ai` fact or a question, never a
 seller fact, and never a critical key.
 
@@ -69,6 +70,7 @@ from app.services.photo_facts import (
     screen,
 )
 from app.services.photo_facts_store import apply_photo_decision
+from app.services.photo_match import shows_other_product
 from app.services.rules_loader import RuleLoadError, load_rules
 from app.services.run_tagging import tag_records
 from app.workers.errors import JobFailed, RetryableJobError, system_report
@@ -312,6 +314,7 @@ async def run_photo_facts_read(ctx: JobContext) -> Outcome:
         required=frozenset(read.template.required_attributes),
         rejected=read.rejections,
         template=read.template,
+        other_product=shows_other_product(read.rows, now=datetime.now(UTC)),
     )
     log.info(
         "photo_read.screened",
