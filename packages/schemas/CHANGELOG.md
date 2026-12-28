@@ -76,6 +76,11 @@ error code or migration. Later week 2 work adds its fields under this heading.
   - **FE notice.** Only `checked` says anything about the photo. On every other answer go on without a word: the
     product's own check follows after the save. Ask when the seller leaves the step, never on each key: a form may ask
     for 6 checks, a brand for 100 in 24 hours.
+  - **Public API.** `ProductCreate` gains `kept_photo_check`, optional: the `check_id` whose question about the Front
+    the seller answered with a keep. The photo stays kept on the product. One that is not about this photo, colour and
+    type is left out, and the product is still created.
+  - **Behaviour.** The answer moves to the product at the save: the same photo, colour and type are not checked, or paid
+    for, a second time.
 
 ## 3.0.0 (2026-12-27)
 

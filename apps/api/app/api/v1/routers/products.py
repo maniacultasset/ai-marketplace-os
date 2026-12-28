@@ -280,6 +280,7 @@ async def products_create(
                 CreateUpload(storage_key=u.storage_key, slot=u.slot, role=u.role)
                 for u in body.image_uploads
             ),
+            kept_photo_check=body.kept_photo_check,
             product_identifier=(
                 None
                 if body.product_identifier is None

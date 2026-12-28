@@ -57,6 +57,9 @@ with who and when, and audited) or removes it. At approval an unresolved `mismat
 unresolved `unsure`, a check still running, a check that ended `failed` (nobody compared the
 photo) and a kept `mismatch` warn (`app.services.image_gate`). A photo whose product score is
 under `MISMATCH_BELOW` fills no detail, kept or not (`shows_other_product`).
+A Front the add form checked before the save (`app.services.photo_draft`) takes that answer when it
+is about the same pixels, colour, category and title rule: no job, no second call (`take_drafted`).
+
 A `checking` match reads by its job (`live_jobs`): running while the job is queued or running.
 
 Pure helpers here read and shape the stored value; nothing here calls a model.
@@ -113,6 +116,7 @@ __all__ = [
     "renamed",
     "shows_other_product",
     "state_fields",
+    "take_drafted",
     "title_mark",
     "title_read",
     "unresolved",
@@ -444,6 +448,42 @@ def renamed(current: Mapping[str, Any], mark: str, *, title_changed: bool) -> bo
     return current["title"] != mark if "title" in current else title_changed
 
 
+async def take_drafted(
+    uow: TenantUnitOfWork,
+    image: Any,
+    product: Any,
+    colours: tuple[str | None, str | None],
+    *,
+    key: str,
+    job_id: uuid.UUID | None = None,
+) -> bool:
+    """Store the answer the add form already paid for (`app.services.photo_draft`) as this Front's
+    own; False when there is none, or the image moved on. `job_id`: the check that is about to
+    ask, which must still be the stored one."""
+    from app.services.photo_draft import drafted_answer
+
+    if image.slot != FRONT or image.colourway_id is not None:
+        return False
+    answer = await drafted_answer(uow, image, product, colours)
+    if answer is None:
+        return False
+    written = await uow.images.write_photo_match(
+        image.id,
+        {
+            "key": key,
+            "source_hash": image.clean_content_hash,
+            "colour": colours[0],
+            **answer,
+        },
+        source_hash=image.clean_content_hash,
+        expect_key=None if job_id is None else key,
+        expect_job=None if job_id is None else str(job_id),
+    )
+    if written:
+        log.info("photo_match.drafted", image_id=str(image.id), job_id=answer["job_id"])
+    return written
+
+
 async def queue_photo_match(
     uow: TenantUnitOfWork,
     image_id: uuid.UUID,
@@ -485,6 +525,8 @@ async def queue_photo_match(
                 return None  # this content, colour and category is checked, or its check queued
         elif current.get("key") == key:  # the same photo and colour, now in another category
             job_key = hashlib.sha256(f"{key}\ncategory:{category}".encode()).hexdigest()
+    if await take_drafted(uow, image, product, (colour, older), key=key):
+        return None  # answered before the product was saved
     tenant = uow.products.tenant_id
     for _ in range(FRESH_KEY_TRIES):
         enqueued = await uow.job_runs.enqueue(

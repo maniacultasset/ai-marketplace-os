@@ -49,7 +49,7 @@ from app.repositories.images import ListingImageRow
 from app.repositories.uow import TenantUnitOfWork, tenant_uow
 from app.services.generation_images import load_context_images
 from app.services.image_edit_result import trust_records
-from app.services.photo_match import ASKS, question_for, title_mark, title_read
+from app.services.photo_match import ASKS, question_for, take_drafted, title_mark, title_read
 from app.services.run_tagging import tag_records
 from app.workers.errors import JobFailed, RetryableJobError, system_report
 from app.workers.photo_match_seam import PhotoMatchAnswer, PhotoMatchRequest
@@ -163,6 +163,21 @@ async def _read(ctx: JobContext, image_id: uuid.UUID, key: str) -> _Read | str:
         )
 
 
+async def _drafted(ctx: JobContext, image_id: uuid.UUID, key: str) -> bool:
+    """Whether the check the add form asked, still running when the product was saved, answered
+    by now: its answer is stored and nothing is asked."""
+    async with tenant_uow(ctx.tenant_id) as uow:
+        image = await uow.images.get_live(image_id)
+        product = await uow.products.get_by_id(image.product_id) if image is not None else None
+        stored = (image.metadata_ or {}).get("photo_match") if image is not None else None
+        if image is None or product is None or not isinstance(stored, dict):
+            return False
+        colour = stored.get("colour")
+        return await take_drafted(
+            uow, image, product, (colour, colour), key=key, job_id=ctx.job_run_id
+        )
+
+
 async def _settle(ctx: JobContext, ids: tuple[uuid.UUID, str], value: dict[str, Any]) -> None:
     """Store a check that ended with no verdict (`failed`; with `retry` when no call was made),
     fenced on this job, in its own short unit."""
@@ -272,6 +287,8 @@ async def run_photo_match(ctx: JobContext) -> Outcome:
     if isinstance(read, str):
         log.info("photo_match.ended", image_id=str(image_id), status=read)
         return _done(image_id, read)
+    if await _drafted(ctx, image_id, key):
+        return _done(image_id, "drafted")
     picked = [read.image] if read.reference is None else [read.reference, read.image]
     loaded = await load_context_images(get_storage(), ctx.tenant_id, picked)
     images = {image.image_id: image for image in loaded}

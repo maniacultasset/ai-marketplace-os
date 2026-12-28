@@ -69,6 +69,8 @@ class NewImage:
     candidate_id: UUID | None = None
     # SI12: `back` | `close_up` on a secondary image
     role: str | None = None
+    # what the row starts with beside the checks' own keys
+    metadata: Mapping[str, Any] | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -279,6 +281,7 @@ class ImageRepository(TenantScopedRepository[Image]):
                 parent_image_id=new.parent_image_id,
                 candidate_id=new.candidate_id,
                 role=new.role,
+                **({} if new.metadata is None else {"metadata_": dict(new.metadata)}),
             )
             .on_conflict_do_nothing(index_elements=[Image.tenant_id, Image.storage_key])
             .returning(Image)

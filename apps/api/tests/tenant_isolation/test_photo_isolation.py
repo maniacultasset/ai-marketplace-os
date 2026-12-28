@@ -5,12 +5,14 @@ naming another tenant's product or listing queues no check of its photos."""
 from __future__ import annotations
 
 import uuid
+from datetime import UTC, datetime
 from typing import Any
 
 import psycopg
 import pytest
 from psycopg.types.json import Jsonb
 from tests.integration import factories as f
+from tests.integration import ops_support
 from tests.integration.photo_support import PhotoWorld, build_photo_world, generate, spy_pipeline
 
 pytestmark = pytest.mark.usefixtures("iso_settings")
@@ -174,3 +176,65 @@ async def test_iso_a_request_never_queues_another_tenants_photo_checks(
     assert pw.world.count("job_runs", "entity_type = 'photo_match'") == 0
     stored = pw.world.scalar("SELECT metadata FROM images WHERE id = %s", [theirs])
     assert "photo_match" not in stored
+
+
+async def test_iso_a_photo_check_before_a_save_never_crosses_tenants(
+    world: PhotoWorld, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Tenant B cannot ask about A's photo, read A's check, or carry A's keep into its own save."""
+    from app.core.config import get_settings
+    from app.core.errors import NotFoundError
+    from app.repositories.uow import tenant_uow
+    from app.services import photo_draft
+    from app.services.image_keys import image_object_key
+    from tests.integration.images_support import FakeStorage
+    from tests.integration.photo_support import OPERATOR
+
+    pw = world
+    monkeypatch.setenv("PHOTO_MATCH_ENABLED", "true")
+    get_settings.cache_clear()
+    store = FakeStorage()
+    monkeypatch.setattr(photo_draft, "get_storage", lambda: store)
+    acme, bharat = pw.world.tenant("acme"), pw.world.tenant("bharat")
+    image_id = uuid.uuid4()
+    key = image_object_key(acme, uuid.uuid4(), image_id)
+    store.objects[key] = (b"photo", "image/jpeg", datetime.now(UTC))
+    draft = photo_draft.DraftCheck(uuid.uuid4(), key, "Slim jeans", "jeans", "Magenta")
+    me, them = pw.world.principal(OPERATOR), pw.world.principal("operator@bharat.test")
+    path = "/api/v1/catalog/photo-checks"
+    status, body = await photo_draft.request_draft_check(me, str(uuid.uuid4()), path, draft)
+    assert status == 202
+    check = uuid.UUID(body["check_id"])
+    with pytest.raises(NotFoundError):
+        await photo_draft.request_draft_check(them, str(uuid.uuid4()), path, draft)
+    with pytest.raises(NotFoundError):
+        await photo_draft.read_draft_check(them, check)
+    check = ops_support.job_run(
+        pw.conn,
+        acme,
+        kind="image_compliance",
+        entity_type="photo_match",
+        entity_id=image_id,
+        payload_json={"photo_draft": photo_draft.draft_payload(draft)},
+        result_json={
+            "status": "checked",
+            "sha256": "e" * 64,
+            "photo_match": {"status": "mismatch", "product_match": 0.9},
+        },
+        status="succeeded",
+        started_at=datetime.now(UTC),
+        finished_at=datetime.now(UTC),
+        attempt=1,
+    )
+    with pytest.raises(NotFoundError):
+        await photo_draft.read_draft_check(them, check)
+    assert (await photo_draft.read_draft_check(me, check))["status"] == "checked"
+    details: dict[str, Any] = {"image_id": image_id, "colour": "Magenta", "category": "jeans"}
+    async with tenant_uow(bharat, user_id=them.user_id) as uow:
+        assert (
+            await uow.job_runs.with_payload("photo_match", image_id, "photo_draft", limit=5) == []
+        )
+        assert await uow.job_runs.count_with_payload("photo_match", "photo_draft") == 0
+        assert await photo_draft.keep_note(uow, them, check, **details) is None
+    async with tenant_uow(acme, user_id=me.user_id) as uow:
+        assert await photo_draft.keep_note(uow, me, check, **details) is not None

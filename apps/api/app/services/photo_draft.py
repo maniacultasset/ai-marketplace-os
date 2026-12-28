@@ -21,6 +21,12 @@ seller answers on the form. The ask follows the category suggestion (`category_d
    on the photo's own image id, with the payload key `photo_draft`. `app.workers.photo_draft` runs
    it; its answer is the job's `result_json`.
 
+Paid once: the save registers the photo under the same image id, so the product's own check looks
+the answer up by it (`drafted_answer`) and stores it on the image instead of asking the model again,
+when it is about the same pixels, colour and type. A draft check still queued when the product is
+saved ends with no call. A photo the seller kept on the form is noted on the image by the create
+(`keep_note`), and stays kept when the answer moves.
+
 The jobs are the tenant's own rows: another tenant's check, and any other job, read as missing
 (404). Log lines carry ids and statuses only.
 """
@@ -50,7 +56,9 @@ from app.services.idempotency import idempotent
 from app.services.image_keys import parse_image_key
 from app.services.images import MAX_IMAGE_BYTES, REGISTER_WINDOW, ImageTooLargeError
 from app.services.photo_match import (
+    ASKS,
     fold_colour,
+    question_for,
     read_state,
     renamed,
     state_fields,
@@ -64,11 +72,14 @@ from app.workers.policy import PHOTO_MATCH_ENTITY, lock_for
 __all__ = [
     "DRAFT_KEY",
     "FORM_LIMIT",
+    "KEEP_KEY",
     "TENANT_LIMIT",
     "DraftCheck",
     "answer_from_job",
     "asked_of",
     "draft_payload",
+    "drafted_answer",
+    "keep_note",
     "read_draft_check",
     "request_draft_check",
     "still_answers",
@@ -86,6 +97,8 @@ TENANT_WINDOW: Final = timedelta(hours=24)
 # How many of one photo's checks are looked at: more than one form can ask.
 LOOK_BACK: Final = 20
 COLOUR_CHARS: Final = 60
+# The image metadata key of a keep given on the form, until its answer moves (`keep_note`).
+KEEP_KEY: Final = "photo_match_keep"
 
 
 @dataclass(frozen=True, slots=True)
@@ -301,3 +314,82 @@ async def read_draft_check(principal: Principal, check_id: uuid.UUID) -> dict[st
         if job is None or job.entity_type != PHOTO_MATCH_ENTITY or asked is None:
             raise NotFoundError("check_id")
         return answer_from_job(job.id, job.status, asked, job.result_json)
+
+
+# ---- the save ----
+
+
+async def keep_note(
+    uow: TenantUnitOfWork,
+    principal: Principal,
+    check_id: uuid.UUID,
+    *,
+    image_id: uuid.UUID,
+    colour: str | None,
+    category: str | None,
+) -> dict[str, Any] | None:
+    """What the create stores on its Front when the seller kept the photo on the form: which
+    check asked, who kept it and when. None, and the save goes on, unless `check_id` is this
+    tenant's own check of this photo, colour and type, and it asked. Audited as the keep of a
+    saved photo is (`photo_match.keep_photo`)."""
+    job = await uow.job_runs.get_by_id(check_id)
+    asked = asked_of(job.payload_json) if job is not None else None
+    found = verdict_of(job.status, job.result_json) if job is not None else None
+    if (
+        job is None
+        or asked is None
+        or found is None
+        or job.entity_id != image_id
+        or found[1]["status"] not in ASKS
+        or not _same_details(asked, colour, category)
+    ):
+        log.info("photo_draft.keep_not_taken", image_id=str(image_id))
+        return None
+    await uow.audit.write(
+        tenant_id=principal.tenant_id,
+        actor_type="user",
+        actor_user_id=principal.user_id,
+        action="image.photo_match_kept",
+        entity_type="image",
+        entity_id=image_id,
+        reason=f"photo match {found[1]['status']}",
+    )
+    return {
+        "check_id": str(check_id),
+        "kept_by": str(principal.user_id),
+        "kept_at": datetime.now(UTC).isoformat(),
+    }
+
+
+async def drafted_answer(
+    uow: TenantUnitOfWork, image: Any, product: Any, colours: tuple[str | None, str | None]
+) -> dict[str, Any] | None:
+    """The answer a check before the save gave about this image row and this product, as the fields
+    of `metadata.photo_match` (without its key, hash and colour); None when there is none.
+    `colours`: the colour the photo is checked against today, and the older rule's."""
+    note = (image.metadata_ or {}).get(KEEP_KEY)
+    for job in await uow.job_runs.with_payload(
+        PHOTO_MATCH_ENTITY, image.id, DRAFT_KEY, limit=LOOK_BACK
+    ):
+        asked, found = asked_of(job.payload_json), verdict_of(job.status, job.result_json)
+        if asked is None or found is None or found[0] != image.content_hash:
+            continue
+        verdict = found[1]
+        if isinstance(note, Mapping) and note.get("check_id") == str(job.id):
+            verdict |= {"kept_by": note.get("kept_by"), "kept_at": note.get("kept_at")}
+        if not any(
+            still_answers(
+                asked, verdict, colour=colour, category=product.category, title=product.title
+            )
+            for colour in dict.fromkeys(colours)
+        ):
+            continue
+        asks = verdict["status"] in ASKS
+        return verdict | {
+            "question": question_for(colours[0], product.title) if asks else None,
+            "category": product.category,
+            "title": title_mark(str(asked.get("title") or "")),
+            "job_id": str(job.id),
+            "queued_at": job.queued_at.isoformat(),
+        }
+    return None

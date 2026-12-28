@@ -9886,6 +9886,11 @@ export interface components {
             images?: string[];
             /** @description Client item 15: the product itself (not the packed box), in cm and grams. */
             item?: components["schemas"]["ItemSizeIn"] | null;
+            /**
+             * Kept Photo Check
+             * @description The `check_id` of `POST /catalog/photo-checks` whose question about the Front the seller answered with a keep: the photo stays kept on the product. One that is not about this photo, colour and type is left out, and the product is still created.
+             */
+            kept_photo_check?: string | null;
             /** @description Only when it differs from the brand default. */
             manufacturer?: components["schemas"]["PartyIn"] | null;
             /** Mrp */

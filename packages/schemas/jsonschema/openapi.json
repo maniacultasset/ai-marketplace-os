@@ -16356,6 +16356,19 @@
             ],
             "description": "Client item 15: the product itself (not the packed box), in cm and grams."
           },
+          "kept_photo_check": {
+            "anyOf": [
+              {
+                "format": "uuid",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The `check_id` of `POST /catalog/photo-checks` whose question about the Front the seller answered with a keep: the photo stays kept on the product. One that is not about this photo, colour and type is left out, and the product is still created.",
+            "title": "Kept Photo Check"
+          },
           "manufacturer": {
             "anyOf": [
               {

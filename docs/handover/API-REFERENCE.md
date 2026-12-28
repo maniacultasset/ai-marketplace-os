@@ -4182,6 +4182,7 @@ Content type `application/json`, required. Schema: `ProductCreate`.
 | `item.height_cm` | number or string or null | no |  |  |
 | `item.length_cm` | number or string or null | no |  |  |
 | `item.weight_g` | integer or null | no |  | min 1; max 2000000 |
+| `kept_photo_check` | string (uuid) or null | no | The `check_id` of `POST /catalog/photo-checks` whose question about the Front the seller answered with a keep: the photo stays kept on the product. One that is not about this photo, colour and type is left out, and the product is still created. |  |
 | `manufacturer` | PartyIn or null | no | Only when it differs from the brand default. |  |
 | `manufacturer.address_line1` | string | yes |  | min length 1; max length 300 |
 | `manufacturer.address_line2` | string or null | no |  | min length 1; max length 300 |
@@ -4250,6 +4251,7 @@ Example (built from the schema; values are placeholders):
     "length_cm": "30.00",
     "weight_g": 450
   },
+  "kept_photo_check": "00000000-0000-4000-8000-000000000000",
   "manufacturer": {
     "address_line1": "string",
     "address_line2": "string",
@@ -4303,7 +4305,7 @@ Example (built from the schema; values are placeholders):
 curl -X POST "http://localhost:8000/api/v1/products" \
   -H "Authorization: Bearer <ACCESS_TOKEN>" \
   -H "Content-Type: application/json" \
-  -d '{"attributes":{"example_key":"string"},"brand_name":"string","category":"string","country_of_origin":"IN","gender":"women","hsn_code":"6109","id":"00000000-0000-4000-8000-000000000000","identifier_exemption":false,"image_uploads":[{"role":"back","slot":"main","storage_key":"string"}],"images":["string"],"item":{"breadth_cm":"30.00","height_cm":"30.00","length_cm":"30.00","weight_g":450},"manufacturer":{"address_line1":"string","address_line2":"string","city":"string","country_code":"IN","email":"user@example.com","gstin":"string","legal_name":"string","phone":"string","postal_code":"string","state_code":"string"},"mrp":"1299.00","package":{"breadth_cm":"30.00","height_cm":"30.00","length_cm":"30.00","weight_g":450},"product_identifier":{"type":"gtin","value":"4006381333931"},"product_type":"tank tops","selling_price":"1299.00","size_chart":{"basis":"garment","rows":[{"chest":0.5,"hip":0.5,"inseam":0.5,"length":0.5,"shoulder":0.5,"size":"string","sleeve":0.5,"waist":0.5}],"unit":"cm"},"sku":"SKU-001","style_number":"string","title":"string"}'
+  -d '{"attributes":{"example_key":"string"},"brand_name":"string","category":"string","country_of_origin":"IN","gender":"women","hsn_code":"6109","id":"00000000-0000-4000-8000-000000000000","identifier_exemption":false,"image_uploads":[{"role":"back","slot":"main","storage_key":"string"}],"images":["string"],"item":{"breadth_cm":"30.00","height_cm":"30.00","length_cm":"30.00","weight_g":450},"kept_photo_check":"00000000-0000-4000-8000-000000000000","manufacturer":{"address_line1":"string","address_line2":"string","city":"string","country_code":"IN","email":"user@example.com","gstin":"string","legal_name":"string","phone":"string","postal_code":"string","state_code":"string"},"mrp":"1299.00","package":{"breadth_cm":"30.00","height_cm":"30.00","length_cm":"30.00","weight_g":450},"product_identifier":{"type":"gtin","value":"4006381333931"},"product_type":"tank tops","selling_price":"1299.00","size_chart":{"basis":"garment","rows":[{"chest":0.5,"hip":0.5,"inseam":0.5,"length":0.5,"shoulder":0.5,"size":"string","sleeve":0.5,"waist":0.5}],"unit":"cm"},"sku":"SKU-001","style_number":"string","title":"string"}'
 ```
 
 #### Responses

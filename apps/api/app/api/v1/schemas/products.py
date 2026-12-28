@@ -417,6 +417,14 @@ class ProductCreate(StrictModel):
     image_uploads: Annotated[list[ImageUploadIn], Field(max_length=MAX_IMAGE_UPLOADS)] = Field(
         default_factory=list
     )
+    kept_photo_check: UUID | None = Field(
+        default=None,
+        description=(
+            "The `check_id` of `POST /catalog/photo-checks` whose question about the Front the "
+            "seller answered with a keep: the photo stays kept on the product. One that is not "
+            "about this photo, colour and type is left out, and the product is still created."
+        ),
+    )
     product_identifier: ProductIdentifierIn | None = None
     identifier_exemption: StrictBool | None = Field(default=None, description=IDENTIFIER_DOC)
 
