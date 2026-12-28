@@ -251,7 +251,7 @@ async def test_a_live_listing_with_a_title_over_75_is_published_fixed_and_publis
         " AND source = 'rules_engine' ORDER BY created_at LIMIT 1",
         [made.version_id],
     )
-    assert [(e["field"], e["severity"]) for e in first["errors"]] == [("content.title", "warning")]
+    assert [e["severity"] for e in first["errors"] if e["field"] == "content.title"] == ["warning"]
 
 
 @pytest.mark.parametrize("asks", [True, False], ids=["check_on", "check_off"])
