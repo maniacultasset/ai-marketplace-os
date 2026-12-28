@@ -47,6 +47,20 @@ def test_lengths_counts_and_banned_words_per_field() -> None:
     assert got["keywords.hidden_terms"].max_chars is None
 
 
+def test_a_length_that_only_warns_is_an_aim_never_the_limit() -> None:
+    fields, _ = summarise(
+        ruleset(
+            rule({"type": "max_length", "limit": 200}),
+            rule({"type": "max_length", "limit": 75}, severity="warning"),
+            rule({"type": "max_length", "limit": 30, "unit": "words"}, severity="warning"),
+        ),
+        None,
+    )
+    (title,) = fields
+    assert title.max_chars == 200 and title.max_words is None
+    assert title.rules == ["Aim for 75 characters or fewer.", "Aim for 30 words or fewer."]
+
+
 def test_regex_lists_become_one_plain_line_and_never_leak() -> None:
     fields, _ = summarise(
         ruleset(
@@ -194,6 +208,13 @@ def test_seeded_amazon_kurta_rules_summarise() -> None:
     fields, attributes = summarise(ruleset(*rules), None)
     got = _by_path(fields)
     assert got["content.title"].max_chars == 200 and got["content.title"].min_chars == 5
+    assert got["content.title"].rules == [
+        "Aim for 75 characters or fewer.",
+        "No ! $ ? _ { } ^ ¬ ¦, unless the brand name has it.",
+    ]
+    assert got["content.bullets[*]"].rules == ["No emojis."]
+    assert got["keywords.search_terms"].rules == ["No Amazon product numbers (ASIN)."]
+    assert "No Amazon product numbers (ASIN)." in got["keywords.hidden_terms"].rules
     assert "best" in got["content.title"].banned_terms
     assert got["content.bullets"].max_items == 5
     assert got["content.bullets[*]"].max_chars == 500

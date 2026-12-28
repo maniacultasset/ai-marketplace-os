@@ -12,6 +12,7 @@ Not evaluated: ``image_requirement`` (S17a/S17b, ImageReport) and ``fact_source`
 
 from __future__ import annotations
 
+import re
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from typing import Final, cast
@@ -407,12 +408,30 @@ def _pattern_slots(rule: Rule, ctx: Ctx) -> list[tuple[str, str]]:
     return slots
 
 
+BRAND_EXEMPT_PACK: Final = "title_symbols"
+"""The pack whose symbols may stay where the product's own brand name holds them."""
+
+
+def _without_brand(text: str, ctx: Ctx) -> str:
+    """``text`` with every whole brand name of the product cut out (any case and spacing). With no
+    product or no brand nothing is cut, so a symbol then counts: every check that can block a
+    listing passes the product; only the dry runs do not."""
+    identity = None if ctx.product is None else ctx.product.get("identity")
+    brand = identity.get("brand_name") if isinstance(identity, Mapping) else None
+    words = brand.split() if isinstance(brand, str) else []
+    if not words:
+        return text
+    name = r"\s+".join(map(re.escape, words))
+    return re.sub(rf"(?<!\w){name}(?!\w)", " ", text, flags=re.IGNORECASE)
+
+
 def _pattern(rule: Rule, ctx: Ctx) -> list[Draft]:
     rule_def = cast("Pattern", rule.rule_def)
     regex = compiled_rule_regex(rule_def.regex, ignore_case="i" in rule_def.flags)
     out: list[Draft] = []
     for path, text in _pattern_slots(rule, ctx):
-        matched = regex.search(text) is not None
+        read = _without_brand(text, ctx) if rule_def.pack == BRAND_EXEMPT_PACK else text
+        matched = regex.search(read) is not None
         if matched != (rule_def.must == "match"):
             out.append(_draft(rule, path, text, value=text))
     return out

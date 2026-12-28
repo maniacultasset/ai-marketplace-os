@@ -1484,6 +1484,249 @@
           },
           "issue_code": "IMAGE_NON_COMPLIANT"
         }
+      },
+      {
+        "id": "5eed0000-0000-4000-8000-000100010015",
+        "tenant_id": null,
+        "marketplace": "amazon",
+        "category": "ethnic_wear_kurta_sets",
+        "field": "content.title",
+        "severity": "warning",
+        "version": 1,
+        "enabled": true,
+        "rule_def": {
+          "message": "title longer than the {limit} characters Amazon asks for",
+          "suggestion": "Shorten the title to {limit} characters or fewer, or Amazon may split or replace it. Keep the brand, the product and what sets it apart.",
+          "error_code": "FIELD_TOO_LONG",
+          "pack": "title_target",
+          "policy_ref": {
+            "source": "amazon_policy",
+            "title": "Amazon notice on 75-character product titles",
+            "url": "https://sellercentral.amazon.in/seller-forums/discussions/t/cd6a14da-a5c7-4f62-b886-7ead97407b3c",
+            "section": "India store; in force from 27 July 2026; up to 200 characters are still accepted",
+            "retrieved_on": "2026-12-28"
+          },
+          "error_class": null,
+          "retry_class": null,
+          "gate": null,
+          "type": "max_length",
+          "limit": 75,
+          "unit": "chars"
+        }
+      },
+      {
+        "id": "5eed0000-0000-4000-8000-000100010016",
+        "tenant_id": null,
+        "marketplace": "amazon",
+        "category": "ethnic_wear_kurta_sets",
+        "field": "content.title",
+        "severity": "error",
+        "version": 1,
+        "enabled": true,
+        "rule_def": {
+          "message": "title contains a symbol Amazon does not allow",
+          "suggestion": "Remove ! $ ? _ { } ^ ¬ ¦ from the title. They may stay only inside the brand name.",
+          "error_code": "PATTERN_MISMATCH",
+          "pack": "title_symbols",
+          "policy_ref": {
+            "source": "amazon_policy",
+            "title": "Amazon notice on product title requirements",
+            "url": "https://sellercentral.amazon.in/seller-forums/discussions/t/6cae8579-d09f-484d-98ca-a2b057c175a2",
+            "section": "India store; in force from 21 January 2025",
+            "retrieved_on": "2026-12-28"
+          },
+          "error_class": null,
+          "retry_class": null,
+          "gate": null,
+          "type": "pattern",
+          "name": "title symbols",
+          "regex": "[!$?_{}^¬¦]",
+          "must": "not_match",
+          "flags": []
+        }
+      },
+      {
+        "id": "5eed0000-0000-4000-8000-000100010017",
+        "tenant_id": null,
+        "marketplace": "amazon",
+        "category": "ethnic_wear_kurta_sets",
+        "field": "content.bullets[*]",
+        "severity": "error",
+        "version": 1,
+        "enabled": true,
+        "rule_def": {
+          "message": "'{term}' is not allowed in Amazon bullet points, even with a certificate",
+          "suggestion": "Remove '{term}' and state a plain fact instead, such as the fabric or how to wash it.",
+          "error_code": "BANNED_TERM",
+          "pack": "bullet_claims",
+          "policy_ref": {
+            "source": "amazon_policy",
+            "title": "Amazon staff reply on restricted bullet point claims",
+            "url": "https://sellercentral.amazon.com/seller-forums/discussions/t/d0fc474f-7d0f-4016-9b36-f2a24b257142",
+            "section": "US store; an India store thread (af3290b0-6c3f-400c-89d7-c44c255e9f85) names the eco and all-natural words",
+            "retrieved_on": "2026-12-28"
+          },
+          "error_class": null,
+          "retry_class": null,
+          "gate": null,
+          "type": "banned_terms",
+          "terms": [
+            "eco-friendly",
+            "eco friendly",
+            "ecofriendly",
+            "environmentally friendly",
+            "environmentally-friendly",
+            "environment friendly",
+            "environment-friendly",
+            "ecologically friendly",
+            "ecologically-friendly",
+            "all-natural",
+            "all natural",
+            "anti-bacterial",
+            "anti bacterial",
+            "antibacterial",
+            "anti-microbial",
+            "anti microbial",
+            "antimicrobial"
+          ],
+          "match": "word",
+          "case_sensitive": false
+        }
+      },
+      {
+        "id": "5eed0000-0000-4000-8000-000100010018",
+        "tenant_id": null,
+        "marketplace": "amazon",
+        "category": "ethnic_wear_kurta_sets",
+        "field": "content.bullets[*]",
+        "severity": "error",
+        "version": 1,
+        "enabled": true,
+        "rule_def": {
+          "message": "'{term}' is a refund promise, which Amazon does not allow in bullet points",
+          "suggestion": "Remove '{term}'. Amazon shows its own return terms on the page.",
+          "error_code": "BANNED_TERM",
+          "pack": "bullet_refund",
+          "policy_ref": {
+            "source": "amazon_policy",
+            "title": "Amazon notice on bullet point requirements",
+            "url": "https://sellercentral.amazon.com/seller-forums/discussions/t/65f8e647-977d-49ac-9036-2049b96720b2",
+            "section": "US store; in force from 15 August 2024",
+            "retrieved_on": "2026-12-28"
+          },
+          "error_class": null,
+          "retry_class": null,
+          "gate": null,
+          "type": "banned_terms",
+          "terms": [
+            "money back",
+            "money-back",
+            "moneyback",
+            "full refund",
+            "refund guarantee",
+            "refund guaranteed",
+            "guaranteed refund"
+          ],
+          "match": "word",
+          "case_sensitive": false
+        }
+      },
+      {
+        "id": "5eed0000-0000-4000-8000-000100010019",
+        "tenant_id": null,
+        "marketplace": "amazon",
+        "category": "ethnic_wear_kurta_sets",
+        "field": "content.bullets[*]",
+        "severity": "error",
+        "version": 1,
+        "enabled": true,
+        "rule_def": {
+          "message": "bullet contains an emoji, which Amazon removes",
+          "suggestion": "Remove the emoji and keep the words.",
+          "error_code": "PATTERN_MISMATCH",
+          "pack": "bullet_emoji",
+          "policy_ref": {
+            "source": "amazon_policy",
+            "title": "Amazon notice on bullet point requirements",
+            "url": "https://sellercentral.amazon.com/seller-forums/discussions/t/65f8e647-977d-49ac-9036-2049b96720b2",
+            "section": "US store; in force from 15 August 2024",
+            "retrieved_on": "2026-12-28"
+          },
+          "error_class": null,
+          "retry_class": null,
+          "gate": null,
+          "type": "pattern",
+          "name": "bullet emoji",
+          "regex": "[☀-☄☎☑☔☕☘☝☠☢☣☦☪☮☯☸-☺♀♂♈-♓♟♠♣♥♦♨♻♾♿⚒-⚗⚙⚛⚜⚠⚡⚧⚪⚫⚰⚱⚽⚾⛄⛅⛈⛎⛏⛑⛓⛔⛩⛪⛰-⛵⛷-⛺⛽✂✅✈-✍✏✒✔✖✝✡✨✳✴❄❇❌❎❓-❕❗❣❤➕-➗➰➿⌚⌛⏏⏩-⏳⏸-⏺⬛⬜⭐⭕\\u20e3\\U0001f000-\\U0001faff]",
+          "must": "not_match",
+          "flags": []
+        }
+      },
+      {
+        "id": "5eed0000-0000-4000-8000-00010001001a",
+        "tenant_id": null,
+        "marketplace": "amazon",
+        "category": "ethnic_wear_kurta_sets",
+        "field": "keywords.search_terms",
+        "severity": "error",
+        "version": 1,
+        "enabled": true,
+        "rule_def": {
+          "message": "search terms contain an Amazon product number (ASIN)",
+          "suggestion": "Remove the product number and use the words shoppers search for.",
+          "error_code": "PATTERN_MISMATCH",
+          "pack": "search_asin",
+          "policy_ref": {
+            "source": "amazon_policy",
+            "title": "Amazon staff reply on prohibited search terms",
+            "url": "https://sellercentral.amazon.com/seller-forums/discussions/t/99595995-e4db-4797-aa77-861cbefe2f94",
+            "section": "US store; no India store page read for product numbers",
+            "retrieved_on": "2026-12-28"
+          },
+          "error_class": null,
+          "retry_class": null,
+          "gate": null,
+          "type": "pattern",
+          "name": "amazon product number",
+          "regex": "\\bB0[0-9A-Z]{8}\\b",
+          "must": "not_match",
+          "flags": [
+            "i"
+          ]
+        }
+      },
+      {
+        "id": "5eed0000-0000-4000-8000-00010001001b",
+        "tenant_id": null,
+        "marketplace": "amazon",
+        "category": "ethnic_wear_kurta_sets",
+        "field": "keywords.hidden_terms",
+        "severity": "error",
+        "version": 1,
+        "enabled": true,
+        "rule_def": {
+          "message": "search terms contain an Amazon product number (ASIN)",
+          "suggestion": "Remove the product number and use the words shoppers search for.",
+          "error_code": "PATTERN_MISMATCH",
+          "pack": "search_asin",
+          "policy_ref": {
+            "source": "amazon_policy",
+            "title": "Amazon staff reply on prohibited search terms",
+            "url": "https://sellercentral.amazon.com/seller-forums/discussions/t/99595995-e4db-4797-aa77-861cbefe2f94",
+            "section": "US store; no India store page read for product numbers",
+            "retrieved_on": "2026-12-28"
+          },
+          "error_class": null,
+          "retry_class": null,
+          "gate": null,
+          "type": "pattern",
+          "name": "amazon product number",
+          "regex": "\\bB0[0-9A-Z]{8}\\b",
+          "must": "not_match",
+          "flags": [
+            "i"
+          ]
+        }
       }
     ],
     "rules_version": 0,
@@ -1943,6 +2186,249 @@
               "hand-stitched"
             ]
           }
+        }
+      },
+      {
+        "id": "5eed0000-0000-4000-8000-000100020015",
+        "tenant_id": null,
+        "marketplace": "amazon",
+        "category": "home_decor_lamps",
+        "field": "content.title",
+        "severity": "warning",
+        "version": 1,
+        "enabled": true,
+        "rule_def": {
+          "message": "title longer than the {limit} characters Amazon asks for",
+          "suggestion": "Shorten the title to {limit} characters or fewer, or Amazon may split or replace it. Keep the brand, the product and what sets it apart.",
+          "error_code": "FIELD_TOO_LONG",
+          "pack": "title_target",
+          "policy_ref": {
+            "source": "amazon_policy",
+            "title": "Amazon notice on 75-character product titles",
+            "url": "https://sellercentral.amazon.in/seller-forums/discussions/t/cd6a14da-a5c7-4f62-b886-7ead97407b3c",
+            "section": "India store; in force from 27 July 2026; up to 200 characters are still accepted",
+            "retrieved_on": "2026-12-28"
+          },
+          "error_class": null,
+          "retry_class": null,
+          "gate": null,
+          "type": "max_length",
+          "limit": 75,
+          "unit": "chars"
+        }
+      },
+      {
+        "id": "5eed0000-0000-4000-8000-000100020016",
+        "tenant_id": null,
+        "marketplace": "amazon",
+        "category": "home_decor_lamps",
+        "field": "content.title",
+        "severity": "error",
+        "version": 1,
+        "enabled": true,
+        "rule_def": {
+          "message": "title contains a symbol Amazon does not allow",
+          "suggestion": "Remove ! $ ? _ { } ^ ¬ ¦ from the title. They may stay only inside the brand name.",
+          "error_code": "PATTERN_MISMATCH",
+          "pack": "title_symbols",
+          "policy_ref": {
+            "source": "amazon_policy",
+            "title": "Amazon notice on product title requirements",
+            "url": "https://sellercentral.amazon.in/seller-forums/discussions/t/6cae8579-d09f-484d-98ca-a2b057c175a2",
+            "section": "India store; in force from 21 January 2025",
+            "retrieved_on": "2026-12-28"
+          },
+          "error_class": null,
+          "retry_class": null,
+          "gate": null,
+          "type": "pattern",
+          "name": "title symbols",
+          "regex": "[!$?_{}^¬¦]",
+          "must": "not_match",
+          "flags": []
+        }
+      },
+      {
+        "id": "5eed0000-0000-4000-8000-000100020017",
+        "tenant_id": null,
+        "marketplace": "amazon",
+        "category": "home_decor_lamps",
+        "field": "content.bullets[*]",
+        "severity": "error",
+        "version": 1,
+        "enabled": true,
+        "rule_def": {
+          "message": "'{term}' is not allowed in Amazon bullet points, even with a certificate",
+          "suggestion": "Remove '{term}' and state a plain fact instead, such as the fabric or how to wash it.",
+          "error_code": "BANNED_TERM",
+          "pack": "bullet_claims",
+          "policy_ref": {
+            "source": "amazon_policy",
+            "title": "Amazon staff reply on restricted bullet point claims",
+            "url": "https://sellercentral.amazon.com/seller-forums/discussions/t/d0fc474f-7d0f-4016-9b36-f2a24b257142",
+            "section": "US store; an India store thread (af3290b0-6c3f-400c-89d7-c44c255e9f85) names the eco and all-natural words",
+            "retrieved_on": "2026-12-28"
+          },
+          "error_class": null,
+          "retry_class": null,
+          "gate": null,
+          "type": "banned_terms",
+          "terms": [
+            "eco-friendly",
+            "eco friendly",
+            "ecofriendly",
+            "environmentally friendly",
+            "environmentally-friendly",
+            "environment friendly",
+            "environment-friendly",
+            "ecologically friendly",
+            "ecologically-friendly",
+            "all-natural",
+            "all natural",
+            "anti-bacterial",
+            "anti bacterial",
+            "antibacterial",
+            "anti-microbial",
+            "anti microbial",
+            "antimicrobial"
+          ],
+          "match": "word",
+          "case_sensitive": false
+        }
+      },
+      {
+        "id": "5eed0000-0000-4000-8000-000100020018",
+        "tenant_id": null,
+        "marketplace": "amazon",
+        "category": "home_decor_lamps",
+        "field": "content.bullets[*]",
+        "severity": "error",
+        "version": 1,
+        "enabled": true,
+        "rule_def": {
+          "message": "'{term}' is a refund promise, which Amazon does not allow in bullet points",
+          "suggestion": "Remove '{term}'. Amazon shows its own return terms on the page.",
+          "error_code": "BANNED_TERM",
+          "pack": "bullet_refund",
+          "policy_ref": {
+            "source": "amazon_policy",
+            "title": "Amazon notice on bullet point requirements",
+            "url": "https://sellercentral.amazon.com/seller-forums/discussions/t/65f8e647-977d-49ac-9036-2049b96720b2",
+            "section": "US store; in force from 15 August 2024",
+            "retrieved_on": "2026-12-28"
+          },
+          "error_class": null,
+          "retry_class": null,
+          "gate": null,
+          "type": "banned_terms",
+          "terms": [
+            "money back",
+            "money-back",
+            "moneyback",
+            "full refund",
+            "refund guarantee",
+            "refund guaranteed",
+            "guaranteed refund"
+          ],
+          "match": "word",
+          "case_sensitive": false
+        }
+      },
+      {
+        "id": "5eed0000-0000-4000-8000-000100020019",
+        "tenant_id": null,
+        "marketplace": "amazon",
+        "category": "home_decor_lamps",
+        "field": "content.bullets[*]",
+        "severity": "error",
+        "version": 1,
+        "enabled": true,
+        "rule_def": {
+          "message": "bullet contains an emoji, which Amazon removes",
+          "suggestion": "Remove the emoji and keep the words.",
+          "error_code": "PATTERN_MISMATCH",
+          "pack": "bullet_emoji",
+          "policy_ref": {
+            "source": "amazon_policy",
+            "title": "Amazon notice on bullet point requirements",
+            "url": "https://sellercentral.amazon.com/seller-forums/discussions/t/65f8e647-977d-49ac-9036-2049b96720b2",
+            "section": "US store; in force from 15 August 2024",
+            "retrieved_on": "2026-12-28"
+          },
+          "error_class": null,
+          "retry_class": null,
+          "gate": null,
+          "type": "pattern",
+          "name": "bullet emoji",
+          "regex": "[☀-☄☎☑☔☕☘☝☠☢☣☦☪☮☯☸-☺♀♂♈-♓♟♠♣♥♦♨♻♾♿⚒-⚗⚙⚛⚜⚠⚡⚧⚪⚫⚰⚱⚽⚾⛄⛅⛈⛎⛏⛑⛓⛔⛩⛪⛰-⛵⛷-⛺⛽✂✅✈-✍✏✒✔✖✝✡✨✳✴❄❇❌❎❓-❕❗❣❤➕-➗➰➿⌚⌛⏏⏩-⏳⏸-⏺⬛⬜⭐⭕\\u20e3\\U0001f000-\\U0001faff]",
+          "must": "not_match",
+          "flags": []
+        }
+      },
+      {
+        "id": "5eed0000-0000-4000-8000-00010002001a",
+        "tenant_id": null,
+        "marketplace": "amazon",
+        "category": "home_decor_lamps",
+        "field": "keywords.search_terms",
+        "severity": "error",
+        "version": 1,
+        "enabled": true,
+        "rule_def": {
+          "message": "search terms contain an Amazon product number (ASIN)",
+          "suggestion": "Remove the product number and use the words shoppers search for.",
+          "error_code": "PATTERN_MISMATCH",
+          "pack": "search_asin",
+          "policy_ref": {
+            "source": "amazon_policy",
+            "title": "Amazon staff reply on prohibited search terms",
+            "url": "https://sellercentral.amazon.com/seller-forums/discussions/t/99595995-e4db-4797-aa77-861cbefe2f94",
+            "section": "US store; no India store page read for product numbers",
+            "retrieved_on": "2026-12-28"
+          },
+          "error_class": null,
+          "retry_class": null,
+          "gate": null,
+          "type": "pattern",
+          "name": "amazon product number",
+          "regex": "\\bB0[0-9A-Z]{8}\\b",
+          "must": "not_match",
+          "flags": [
+            "i"
+          ]
+        }
+      },
+      {
+        "id": "5eed0000-0000-4000-8000-00010002001b",
+        "tenant_id": null,
+        "marketplace": "amazon",
+        "category": "home_decor_lamps",
+        "field": "keywords.hidden_terms",
+        "severity": "error",
+        "version": 1,
+        "enabled": true,
+        "rule_def": {
+          "message": "search terms contain an Amazon product number (ASIN)",
+          "suggestion": "Remove the product number and use the words shoppers search for.",
+          "error_code": "PATTERN_MISMATCH",
+          "pack": "search_asin",
+          "policy_ref": {
+            "source": "amazon_policy",
+            "title": "Amazon staff reply on prohibited search terms",
+            "url": "https://sellercentral.amazon.com/seller-forums/discussions/t/99595995-e4db-4797-aa77-861cbefe2f94",
+            "section": "US store; no India store page read for product numbers",
+            "retrieved_on": "2026-12-28"
+          },
+          "error_class": null,
+          "retry_class": null,
+          "gate": null,
+          "type": "pattern",
+          "name": "amazon product number",
+          "regex": "\\bB0[0-9A-Z]{8}\\b",
+          "must": "not_match",
+          "flags": [
+            "i"
+          ]
         }
       }
     ],
@@ -4063,6 +4549,249 @@
           "limit": 2000,
           "unit": "chars"
         }
+      },
+      {
+        "id": "5eed0000-0000-4000-8000-000100030015",
+        "tenant_id": null,
+        "marketplace": "amazon",
+        "category": "tshirts",
+        "field": "content.title",
+        "severity": "warning",
+        "version": 1,
+        "enabled": true,
+        "rule_def": {
+          "message": "title longer than the {limit} characters Amazon asks for",
+          "suggestion": "Shorten the title to {limit} characters or fewer, or Amazon may split or replace it. Keep the brand, the product and what sets it apart.",
+          "error_code": "FIELD_TOO_LONG",
+          "pack": "title_target",
+          "policy_ref": {
+            "source": "amazon_policy",
+            "title": "Amazon notice on 75-character product titles",
+            "url": "https://sellercentral.amazon.in/seller-forums/discussions/t/cd6a14da-a5c7-4f62-b886-7ead97407b3c",
+            "section": "India store; in force from 27 July 2026; up to 200 characters are still accepted",
+            "retrieved_on": "2026-12-28"
+          },
+          "error_class": null,
+          "retry_class": null,
+          "gate": null,
+          "type": "max_length",
+          "limit": 75,
+          "unit": "chars"
+        }
+      },
+      {
+        "id": "5eed0000-0000-4000-8000-000100030016",
+        "tenant_id": null,
+        "marketplace": "amazon",
+        "category": "tshirts",
+        "field": "content.title",
+        "severity": "error",
+        "version": 1,
+        "enabled": true,
+        "rule_def": {
+          "message": "title contains a symbol Amazon does not allow",
+          "suggestion": "Remove ! $ ? _ { } ^ ¬ ¦ from the title. They may stay only inside the brand name.",
+          "error_code": "PATTERN_MISMATCH",
+          "pack": "title_symbols",
+          "policy_ref": {
+            "source": "amazon_policy",
+            "title": "Amazon notice on product title requirements",
+            "url": "https://sellercentral.amazon.in/seller-forums/discussions/t/6cae8579-d09f-484d-98ca-a2b057c175a2",
+            "section": "India store; in force from 21 January 2025",
+            "retrieved_on": "2026-12-28"
+          },
+          "error_class": null,
+          "retry_class": null,
+          "gate": null,
+          "type": "pattern",
+          "name": "title symbols",
+          "regex": "[!$?_{}^¬¦]",
+          "must": "not_match",
+          "flags": []
+        }
+      },
+      {
+        "id": "5eed0000-0000-4000-8000-000100030017",
+        "tenant_id": null,
+        "marketplace": "amazon",
+        "category": "tshirts",
+        "field": "content.bullets[*]",
+        "severity": "error",
+        "version": 1,
+        "enabled": true,
+        "rule_def": {
+          "message": "'{term}' is not allowed in Amazon bullet points, even with a certificate",
+          "suggestion": "Remove '{term}' and state a plain fact instead, such as the fabric or how to wash it.",
+          "error_code": "BANNED_TERM",
+          "pack": "bullet_claims",
+          "policy_ref": {
+            "source": "amazon_policy",
+            "title": "Amazon staff reply on restricted bullet point claims",
+            "url": "https://sellercentral.amazon.com/seller-forums/discussions/t/d0fc474f-7d0f-4016-9b36-f2a24b257142",
+            "section": "US store; an India store thread (af3290b0-6c3f-400c-89d7-c44c255e9f85) names the eco and all-natural words",
+            "retrieved_on": "2026-12-28"
+          },
+          "error_class": null,
+          "retry_class": null,
+          "gate": null,
+          "type": "banned_terms",
+          "terms": [
+            "eco-friendly",
+            "eco friendly",
+            "ecofriendly",
+            "environmentally friendly",
+            "environmentally-friendly",
+            "environment friendly",
+            "environment-friendly",
+            "ecologically friendly",
+            "ecologically-friendly",
+            "all-natural",
+            "all natural",
+            "anti-bacterial",
+            "anti bacterial",
+            "antibacterial",
+            "anti-microbial",
+            "anti microbial",
+            "antimicrobial"
+          ],
+          "match": "word",
+          "case_sensitive": false
+        }
+      },
+      {
+        "id": "5eed0000-0000-4000-8000-000100030018",
+        "tenant_id": null,
+        "marketplace": "amazon",
+        "category": "tshirts",
+        "field": "content.bullets[*]",
+        "severity": "error",
+        "version": 1,
+        "enabled": true,
+        "rule_def": {
+          "message": "'{term}' is a refund promise, which Amazon does not allow in bullet points",
+          "suggestion": "Remove '{term}'. Amazon shows its own return terms on the page.",
+          "error_code": "BANNED_TERM",
+          "pack": "bullet_refund",
+          "policy_ref": {
+            "source": "amazon_policy",
+            "title": "Amazon notice on bullet point requirements",
+            "url": "https://sellercentral.amazon.com/seller-forums/discussions/t/65f8e647-977d-49ac-9036-2049b96720b2",
+            "section": "US store; in force from 15 August 2024",
+            "retrieved_on": "2026-12-28"
+          },
+          "error_class": null,
+          "retry_class": null,
+          "gate": null,
+          "type": "banned_terms",
+          "terms": [
+            "money back",
+            "money-back",
+            "moneyback",
+            "full refund",
+            "refund guarantee",
+            "refund guaranteed",
+            "guaranteed refund"
+          ],
+          "match": "word",
+          "case_sensitive": false
+        }
+      },
+      {
+        "id": "5eed0000-0000-4000-8000-000100030019",
+        "tenant_id": null,
+        "marketplace": "amazon",
+        "category": "tshirts",
+        "field": "content.bullets[*]",
+        "severity": "error",
+        "version": 1,
+        "enabled": true,
+        "rule_def": {
+          "message": "bullet contains an emoji, which Amazon removes",
+          "suggestion": "Remove the emoji and keep the words.",
+          "error_code": "PATTERN_MISMATCH",
+          "pack": "bullet_emoji",
+          "policy_ref": {
+            "source": "amazon_policy",
+            "title": "Amazon notice on bullet point requirements",
+            "url": "https://sellercentral.amazon.com/seller-forums/discussions/t/65f8e647-977d-49ac-9036-2049b96720b2",
+            "section": "US store; in force from 15 August 2024",
+            "retrieved_on": "2026-12-28"
+          },
+          "error_class": null,
+          "retry_class": null,
+          "gate": null,
+          "type": "pattern",
+          "name": "bullet emoji",
+          "regex": "[☀-☄☎☑☔☕☘☝☠☢☣☦☪☮☯☸-☺♀♂♈-♓♟♠♣♥♦♨♻♾♿⚒-⚗⚙⚛⚜⚠⚡⚧⚪⚫⚰⚱⚽⚾⛄⛅⛈⛎⛏⛑⛓⛔⛩⛪⛰-⛵⛷-⛺⛽✂✅✈-✍✏✒✔✖✝✡✨✳✴❄❇❌❎❓-❕❗❣❤➕-➗➰➿⌚⌛⏏⏩-⏳⏸-⏺⬛⬜⭐⭕\\u20e3\\U0001f000-\\U0001faff]",
+          "must": "not_match",
+          "flags": []
+        }
+      },
+      {
+        "id": "5eed0000-0000-4000-8000-00010003001a",
+        "tenant_id": null,
+        "marketplace": "amazon",
+        "category": "tshirts",
+        "field": "keywords.search_terms",
+        "severity": "error",
+        "version": 1,
+        "enabled": true,
+        "rule_def": {
+          "message": "search terms contain an Amazon product number (ASIN)",
+          "suggestion": "Remove the product number and use the words shoppers search for.",
+          "error_code": "PATTERN_MISMATCH",
+          "pack": "search_asin",
+          "policy_ref": {
+            "source": "amazon_policy",
+            "title": "Amazon staff reply on prohibited search terms",
+            "url": "https://sellercentral.amazon.com/seller-forums/discussions/t/99595995-e4db-4797-aa77-861cbefe2f94",
+            "section": "US store; no India store page read for product numbers",
+            "retrieved_on": "2026-12-28"
+          },
+          "error_class": null,
+          "retry_class": null,
+          "gate": null,
+          "type": "pattern",
+          "name": "amazon product number",
+          "regex": "\\bB0[0-9A-Z]{8}\\b",
+          "must": "not_match",
+          "flags": [
+            "i"
+          ]
+        }
+      },
+      {
+        "id": "5eed0000-0000-4000-8000-00010003001b",
+        "tenant_id": null,
+        "marketplace": "amazon",
+        "category": "tshirts",
+        "field": "keywords.hidden_terms",
+        "severity": "error",
+        "version": 1,
+        "enabled": true,
+        "rule_def": {
+          "message": "search terms contain an Amazon product number (ASIN)",
+          "suggestion": "Remove the product number and use the words shoppers search for.",
+          "error_code": "PATTERN_MISMATCH",
+          "pack": "search_asin",
+          "policy_ref": {
+            "source": "amazon_policy",
+            "title": "Amazon staff reply on prohibited search terms",
+            "url": "https://sellercentral.amazon.com/seller-forums/discussions/t/99595995-e4db-4797-aa77-861cbefe2f94",
+            "section": "US store; no India store page read for product numbers",
+            "retrieved_on": "2026-12-28"
+          },
+          "error_class": null,
+          "retry_class": null,
+          "gate": null,
+          "type": "pattern",
+          "name": "amazon product number",
+          "regex": "\\bB0[0-9A-Z]{8}\\b",
+          "must": "not_match",
+          "flags": [
+            "i"
+          ]
+        }
       }
     ],
     "rules_version": 0,
@@ -5070,6 +5799,249 @@
           "limit": 2000,
           "unit": "chars"
         }
+      },
+      {
+        "id": "5eed0000-0000-4000-8000-000100040015",
+        "tenant_id": null,
+        "marketplace": "amazon",
+        "category": "jeans",
+        "field": "content.title",
+        "severity": "warning",
+        "version": 1,
+        "enabled": true,
+        "rule_def": {
+          "message": "title longer than the {limit} characters Amazon asks for",
+          "suggestion": "Shorten the title to {limit} characters or fewer, or Amazon may split or replace it. Keep the brand, the product and what sets it apart.",
+          "error_code": "FIELD_TOO_LONG",
+          "pack": "title_target",
+          "policy_ref": {
+            "source": "amazon_policy",
+            "title": "Amazon notice on 75-character product titles",
+            "url": "https://sellercentral.amazon.in/seller-forums/discussions/t/cd6a14da-a5c7-4f62-b886-7ead97407b3c",
+            "section": "India store; in force from 27 July 2026; up to 200 characters are still accepted",
+            "retrieved_on": "2026-12-28"
+          },
+          "error_class": null,
+          "retry_class": null,
+          "gate": null,
+          "type": "max_length",
+          "limit": 75,
+          "unit": "chars"
+        }
+      },
+      {
+        "id": "5eed0000-0000-4000-8000-000100040016",
+        "tenant_id": null,
+        "marketplace": "amazon",
+        "category": "jeans",
+        "field": "content.title",
+        "severity": "error",
+        "version": 1,
+        "enabled": true,
+        "rule_def": {
+          "message": "title contains a symbol Amazon does not allow",
+          "suggestion": "Remove ! $ ? _ { } ^ ¬ ¦ from the title. They may stay only inside the brand name.",
+          "error_code": "PATTERN_MISMATCH",
+          "pack": "title_symbols",
+          "policy_ref": {
+            "source": "amazon_policy",
+            "title": "Amazon notice on product title requirements",
+            "url": "https://sellercentral.amazon.in/seller-forums/discussions/t/6cae8579-d09f-484d-98ca-a2b057c175a2",
+            "section": "India store; in force from 21 January 2025",
+            "retrieved_on": "2026-12-28"
+          },
+          "error_class": null,
+          "retry_class": null,
+          "gate": null,
+          "type": "pattern",
+          "name": "title symbols",
+          "regex": "[!$?_{}^¬¦]",
+          "must": "not_match",
+          "flags": []
+        }
+      },
+      {
+        "id": "5eed0000-0000-4000-8000-000100040017",
+        "tenant_id": null,
+        "marketplace": "amazon",
+        "category": "jeans",
+        "field": "content.bullets[*]",
+        "severity": "error",
+        "version": 1,
+        "enabled": true,
+        "rule_def": {
+          "message": "'{term}' is not allowed in Amazon bullet points, even with a certificate",
+          "suggestion": "Remove '{term}' and state a plain fact instead, such as the fabric or how to wash it.",
+          "error_code": "BANNED_TERM",
+          "pack": "bullet_claims",
+          "policy_ref": {
+            "source": "amazon_policy",
+            "title": "Amazon staff reply on restricted bullet point claims",
+            "url": "https://sellercentral.amazon.com/seller-forums/discussions/t/d0fc474f-7d0f-4016-9b36-f2a24b257142",
+            "section": "US store; an India store thread (af3290b0-6c3f-400c-89d7-c44c255e9f85) names the eco and all-natural words",
+            "retrieved_on": "2026-12-28"
+          },
+          "error_class": null,
+          "retry_class": null,
+          "gate": null,
+          "type": "banned_terms",
+          "terms": [
+            "eco-friendly",
+            "eco friendly",
+            "ecofriendly",
+            "environmentally friendly",
+            "environmentally-friendly",
+            "environment friendly",
+            "environment-friendly",
+            "ecologically friendly",
+            "ecologically-friendly",
+            "all-natural",
+            "all natural",
+            "anti-bacterial",
+            "anti bacterial",
+            "antibacterial",
+            "anti-microbial",
+            "anti microbial",
+            "antimicrobial"
+          ],
+          "match": "word",
+          "case_sensitive": false
+        }
+      },
+      {
+        "id": "5eed0000-0000-4000-8000-000100040018",
+        "tenant_id": null,
+        "marketplace": "amazon",
+        "category": "jeans",
+        "field": "content.bullets[*]",
+        "severity": "error",
+        "version": 1,
+        "enabled": true,
+        "rule_def": {
+          "message": "'{term}' is a refund promise, which Amazon does not allow in bullet points",
+          "suggestion": "Remove '{term}'. Amazon shows its own return terms on the page.",
+          "error_code": "BANNED_TERM",
+          "pack": "bullet_refund",
+          "policy_ref": {
+            "source": "amazon_policy",
+            "title": "Amazon notice on bullet point requirements",
+            "url": "https://sellercentral.amazon.com/seller-forums/discussions/t/65f8e647-977d-49ac-9036-2049b96720b2",
+            "section": "US store; in force from 15 August 2024",
+            "retrieved_on": "2026-12-28"
+          },
+          "error_class": null,
+          "retry_class": null,
+          "gate": null,
+          "type": "banned_terms",
+          "terms": [
+            "money back",
+            "money-back",
+            "moneyback",
+            "full refund",
+            "refund guarantee",
+            "refund guaranteed",
+            "guaranteed refund"
+          ],
+          "match": "word",
+          "case_sensitive": false
+        }
+      },
+      {
+        "id": "5eed0000-0000-4000-8000-000100040019",
+        "tenant_id": null,
+        "marketplace": "amazon",
+        "category": "jeans",
+        "field": "content.bullets[*]",
+        "severity": "error",
+        "version": 1,
+        "enabled": true,
+        "rule_def": {
+          "message": "bullet contains an emoji, which Amazon removes",
+          "suggestion": "Remove the emoji and keep the words.",
+          "error_code": "PATTERN_MISMATCH",
+          "pack": "bullet_emoji",
+          "policy_ref": {
+            "source": "amazon_policy",
+            "title": "Amazon notice on bullet point requirements",
+            "url": "https://sellercentral.amazon.com/seller-forums/discussions/t/65f8e647-977d-49ac-9036-2049b96720b2",
+            "section": "US store; in force from 15 August 2024",
+            "retrieved_on": "2026-12-28"
+          },
+          "error_class": null,
+          "retry_class": null,
+          "gate": null,
+          "type": "pattern",
+          "name": "bullet emoji",
+          "regex": "[☀-☄☎☑☔☕☘☝☠☢☣☦☪☮☯☸-☺♀♂♈-♓♟♠♣♥♦♨♻♾♿⚒-⚗⚙⚛⚜⚠⚡⚧⚪⚫⚰⚱⚽⚾⛄⛅⛈⛎⛏⛑⛓⛔⛩⛪⛰-⛵⛷-⛺⛽✂✅✈-✍✏✒✔✖✝✡✨✳✴❄❇❌❎❓-❕❗❣❤➕-➗➰➿⌚⌛⏏⏩-⏳⏸-⏺⬛⬜⭐⭕\\u20e3\\U0001f000-\\U0001faff]",
+          "must": "not_match",
+          "flags": []
+        }
+      },
+      {
+        "id": "5eed0000-0000-4000-8000-00010004001a",
+        "tenant_id": null,
+        "marketplace": "amazon",
+        "category": "jeans",
+        "field": "keywords.search_terms",
+        "severity": "error",
+        "version": 1,
+        "enabled": true,
+        "rule_def": {
+          "message": "search terms contain an Amazon product number (ASIN)",
+          "suggestion": "Remove the product number and use the words shoppers search for.",
+          "error_code": "PATTERN_MISMATCH",
+          "pack": "search_asin",
+          "policy_ref": {
+            "source": "amazon_policy",
+            "title": "Amazon staff reply on prohibited search terms",
+            "url": "https://sellercentral.amazon.com/seller-forums/discussions/t/99595995-e4db-4797-aa77-861cbefe2f94",
+            "section": "US store; no India store page read for product numbers",
+            "retrieved_on": "2026-12-28"
+          },
+          "error_class": null,
+          "retry_class": null,
+          "gate": null,
+          "type": "pattern",
+          "name": "amazon product number",
+          "regex": "\\bB0[0-9A-Z]{8}\\b",
+          "must": "not_match",
+          "flags": [
+            "i"
+          ]
+        }
+      },
+      {
+        "id": "5eed0000-0000-4000-8000-00010004001b",
+        "tenant_id": null,
+        "marketplace": "amazon",
+        "category": "jeans",
+        "field": "keywords.hidden_terms",
+        "severity": "error",
+        "version": 1,
+        "enabled": true,
+        "rule_def": {
+          "message": "search terms contain an Amazon product number (ASIN)",
+          "suggestion": "Remove the product number and use the words shoppers search for.",
+          "error_code": "PATTERN_MISMATCH",
+          "pack": "search_asin",
+          "policy_ref": {
+            "source": "amazon_policy",
+            "title": "Amazon staff reply on prohibited search terms",
+            "url": "https://sellercentral.amazon.com/seller-forums/discussions/t/99595995-e4db-4797-aa77-861cbefe2f94",
+            "section": "US store; no India store page read for product numbers",
+            "retrieved_on": "2026-12-28"
+          },
+          "error_class": null,
+          "retry_class": null,
+          "gate": null,
+          "type": "pattern",
+          "name": "amazon product number",
+          "regex": "\\bB0[0-9A-Z]{8}\\b",
+          "must": "not_match",
+          "flags": [
+            "i"
+          ]
+        }
       }
     ],
     "rules_version": 0,
@@ -5645,6 +6617,249 @@
           "type": "max_length",
           "limit": 2000,
           "unit": "chars"
+        }
+      },
+      {
+        "id": "5eed0000-0000-4000-8000-000100050015",
+        "tenant_id": null,
+        "marketplace": "amazon",
+        "category": "trousers",
+        "field": "content.title",
+        "severity": "warning",
+        "version": 1,
+        "enabled": true,
+        "rule_def": {
+          "message": "title longer than the {limit} characters Amazon asks for",
+          "suggestion": "Shorten the title to {limit} characters or fewer, or Amazon may split or replace it. Keep the brand, the product and what sets it apart.",
+          "error_code": "FIELD_TOO_LONG",
+          "pack": "title_target",
+          "policy_ref": {
+            "source": "amazon_policy",
+            "title": "Amazon notice on 75-character product titles",
+            "url": "https://sellercentral.amazon.in/seller-forums/discussions/t/cd6a14da-a5c7-4f62-b886-7ead97407b3c",
+            "section": "India store; in force from 27 July 2026; up to 200 characters are still accepted",
+            "retrieved_on": "2026-12-28"
+          },
+          "error_class": null,
+          "retry_class": null,
+          "gate": null,
+          "type": "max_length",
+          "limit": 75,
+          "unit": "chars"
+        }
+      },
+      {
+        "id": "5eed0000-0000-4000-8000-000100050016",
+        "tenant_id": null,
+        "marketplace": "amazon",
+        "category": "trousers",
+        "field": "content.title",
+        "severity": "error",
+        "version": 1,
+        "enabled": true,
+        "rule_def": {
+          "message": "title contains a symbol Amazon does not allow",
+          "suggestion": "Remove ! $ ? _ { } ^ ¬ ¦ from the title. They may stay only inside the brand name.",
+          "error_code": "PATTERN_MISMATCH",
+          "pack": "title_symbols",
+          "policy_ref": {
+            "source": "amazon_policy",
+            "title": "Amazon notice on product title requirements",
+            "url": "https://sellercentral.amazon.in/seller-forums/discussions/t/6cae8579-d09f-484d-98ca-a2b057c175a2",
+            "section": "India store; in force from 21 January 2025",
+            "retrieved_on": "2026-12-28"
+          },
+          "error_class": null,
+          "retry_class": null,
+          "gate": null,
+          "type": "pattern",
+          "name": "title symbols",
+          "regex": "[!$?_{}^¬¦]",
+          "must": "not_match",
+          "flags": []
+        }
+      },
+      {
+        "id": "5eed0000-0000-4000-8000-000100050017",
+        "tenant_id": null,
+        "marketplace": "amazon",
+        "category": "trousers",
+        "field": "content.bullets[*]",
+        "severity": "error",
+        "version": 1,
+        "enabled": true,
+        "rule_def": {
+          "message": "'{term}' is not allowed in Amazon bullet points, even with a certificate",
+          "suggestion": "Remove '{term}' and state a plain fact instead, such as the fabric or how to wash it.",
+          "error_code": "BANNED_TERM",
+          "pack": "bullet_claims",
+          "policy_ref": {
+            "source": "amazon_policy",
+            "title": "Amazon staff reply on restricted bullet point claims",
+            "url": "https://sellercentral.amazon.com/seller-forums/discussions/t/d0fc474f-7d0f-4016-9b36-f2a24b257142",
+            "section": "US store; an India store thread (af3290b0-6c3f-400c-89d7-c44c255e9f85) names the eco and all-natural words",
+            "retrieved_on": "2026-12-28"
+          },
+          "error_class": null,
+          "retry_class": null,
+          "gate": null,
+          "type": "banned_terms",
+          "terms": [
+            "eco-friendly",
+            "eco friendly",
+            "ecofriendly",
+            "environmentally friendly",
+            "environmentally-friendly",
+            "environment friendly",
+            "environment-friendly",
+            "ecologically friendly",
+            "ecologically-friendly",
+            "all-natural",
+            "all natural",
+            "anti-bacterial",
+            "anti bacterial",
+            "antibacterial",
+            "anti-microbial",
+            "anti microbial",
+            "antimicrobial"
+          ],
+          "match": "word",
+          "case_sensitive": false
+        }
+      },
+      {
+        "id": "5eed0000-0000-4000-8000-000100050018",
+        "tenant_id": null,
+        "marketplace": "amazon",
+        "category": "trousers",
+        "field": "content.bullets[*]",
+        "severity": "error",
+        "version": 1,
+        "enabled": true,
+        "rule_def": {
+          "message": "'{term}' is a refund promise, which Amazon does not allow in bullet points",
+          "suggestion": "Remove '{term}'. Amazon shows its own return terms on the page.",
+          "error_code": "BANNED_TERM",
+          "pack": "bullet_refund",
+          "policy_ref": {
+            "source": "amazon_policy",
+            "title": "Amazon notice on bullet point requirements",
+            "url": "https://sellercentral.amazon.com/seller-forums/discussions/t/65f8e647-977d-49ac-9036-2049b96720b2",
+            "section": "US store; in force from 15 August 2024",
+            "retrieved_on": "2026-12-28"
+          },
+          "error_class": null,
+          "retry_class": null,
+          "gate": null,
+          "type": "banned_terms",
+          "terms": [
+            "money back",
+            "money-back",
+            "moneyback",
+            "full refund",
+            "refund guarantee",
+            "refund guaranteed",
+            "guaranteed refund"
+          ],
+          "match": "word",
+          "case_sensitive": false
+        }
+      },
+      {
+        "id": "5eed0000-0000-4000-8000-000100050019",
+        "tenant_id": null,
+        "marketplace": "amazon",
+        "category": "trousers",
+        "field": "content.bullets[*]",
+        "severity": "error",
+        "version": 1,
+        "enabled": true,
+        "rule_def": {
+          "message": "bullet contains an emoji, which Amazon removes",
+          "suggestion": "Remove the emoji and keep the words.",
+          "error_code": "PATTERN_MISMATCH",
+          "pack": "bullet_emoji",
+          "policy_ref": {
+            "source": "amazon_policy",
+            "title": "Amazon notice on bullet point requirements",
+            "url": "https://sellercentral.amazon.com/seller-forums/discussions/t/65f8e647-977d-49ac-9036-2049b96720b2",
+            "section": "US store; in force from 15 August 2024",
+            "retrieved_on": "2026-12-28"
+          },
+          "error_class": null,
+          "retry_class": null,
+          "gate": null,
+          "type": "pattern",
+          "name": "bullet emoji",
+          "regex": "[☀-☄☎☑☔☕☘☝☠☢☣☦☪☮☯☸-☺♀♂♈-♓♟♠♣♥♦♨♻♾♿⚒-⚗⚙⚛⚜⚠⚡⚧⚪⚫⚰⚱⚽⚾⛄⛅⛈⛎⛏⛑⛓⛔⛩⛪⛰-⛵⛷-⛺⛽✂✅✈-✍✏✒✔✖✝✡✨✳✴❄❇❌❎❓-❕❗❣❤➕-➗➰➿⌚⌛⏏⏩-⏳⏸-⏺⬛⬜⭐⭕\\u20e3\\U0001f000-\\U0001faff]",
+          "must": "not_match",
+          "flags": []
+        }
+      },
+      {
+        "id": "5eed0000-0000-4000-8000-00010005001a",
+        "tenant_id": null,
+        "marketplace": "amazon",
+        "category": "trousers",
+        "field": "keywords.search_terms",
+        "severity": "error",
+        "version": 1,
+        "enabled": true,
+        "rule_def": {
+          "message": "search terms contain an Amazon product number (ASIN)",
+          "suggestion": "Remove the product number and use the words shoppers search for.",
+          "error_code": "PATTERN_MISMATCH",
+          "pack": "search_asin",
+          "policy_ref": {
+            "source": "amazon_policy",
+            "title": "Amazon staff reply on prohibited search terms",
+            "url": "https://sellercentral.amazon.com/seller-forums/discussions/t/99595995-e4db-4797-aa77-861cbefe2f94",
+            "section": "US store; no India store page read for product numbers",
+            "retrieved_on": "2026-12-28"
+          },
+          "error_class": null,
+          "retry_class": null,
+          "gate": null,
+          "type": "pattern",
+          "name": "amazon product number",
+          "regex": "\\bB0[0-9A-Z]{8}\\b",
+          "must": "not_match",
+          "flags": [
+            "i"
+          ]
+        }
+      },
+      {
+        "id": "5eed0000-0000-4000-8000-00010005001b",
+        "tenant_id": null,
+        "marketplace": "amazon",
+        "category": "trousers",
+        "field": "keywords.hidden_terms",
+        "severity": "error",
+        "version": 1,
+        "enabled": true,
+        "rule_def": {
+          "message": "search terms contain an Amazon product number (ASIN)",
+          "suggestion": "Remove the product number and use the words shoppers search for.",
+          "error_code": "PATTERN_MISMATCH",
+          "pack": "search_asin",
+          "policy_ref": {
+            "source": "amazon_policy",
+            "title": "Amazon staff reply on prohibited search terms",
+            "url": "https://sellercentral.amazon.com/seller-forums/discussions/t/99595995-e4db-4797-aa77-861cbefe2f94",
+            "section": "US store; no India store page read for product numbers",
+            "retrieved_on": "2026-12-28"
+          },
+          "error_class": null,
+          "retry_class": null,
+          "gate": null,
+          "type": "pattern",
+          "name": "amazon product number",
+          "regex": "\\bB0[0-9A-Z]{8}\\b",
+          "must": "not_match",
+          "flags": [
+            "i"
+          ]
         }
       }
     ],
@@ -6222,6 +7437,249 @@
           "limit": 2000,
           "unit": "chars"
         }
+      },
+      {
+        "id": "5eed0000-0000-4000-8000-000100060015",
+        "tenant_id": null,
+        "marketplace": "amazon",
+        "category": "track_pants",
+        "field": "content.title",
+        "severity": "warning",
+        "version": 1,
+        "enabled": true,
+        "rule_def": {
+          "message": "title longer than the {limit} characters Amazon asks for",
+          "suggestion": "Shorten the title to {limit} characters or fewer, or Amazon may split or replace it. Keep the brand, the product and what sets it apart.",
+          "error_code": "FIELD_TOO_LONG",
+          "pack": "title_target",
+          "policy_ref": {
+            "source": "amazon_policy",
+            "title": "Amazon notice on 75-character product titles",
+            "url": "https://sellercentral.amazon.in/seller-forums/discussions/t/cd6a14da-a5c7-4f62-b886-7ead97407b3c",
+            "section": "India store; in force from 27 July 2026; up to 200 characters are still accepted",
+            "retrieved_on": "2026-12-28"
+          },
+          "error_class": null,
+          "retry_class": null,
+          "gate": null,
+          "type": "max_length",
+          "limit": 75,
+          "unit": "chars"
+        }
+      },
+      {
+        "id": "5eed0000-0000-4000-8000-000100060016",
+        "tenant_id": null,
+        "marketplace": "amazon",
+        "category": "track_pants",
+        "field": "content.title",
+        "severity": "error",
+        "version": 1,
+        "enabled": true,
+        "rule_def": {
+          "message": "title contains a symbol Amazon does not allow",
+          "suggestion": "Remove ! $ ? _ { } ^ ¬ ¦ from the title. They may stay only inside the brand name.",
+          "error_code": "PATTERN_MISMATCH",
+          "pack": "title_symbols",
+          "policy_ref": {
+            "source": "amazon_policy",
+            "title": "Amazon notice on product title requirements",
+            "url": "https://sellercentral.amazon.in/seller-forums/discussions/t/6cae8579-d09f-484d-98ca-a2b057c175a2",
+            "section": "India store; in force from 21 January 2025",
+            "retrieved_on": "2026-12-28"
+          },
+          "error_class": null,
+          "retry_class": null,
+          "gate": null,
+          "type": "pattern",
+          "name": "title symbols",
+          "regex": "[!$?_{}^¬¦]",
+          "must": "not_match",
+          "flags": []
+        }
+      },
+      {
+        "id": "5eed0000-0000-4000-8000-000100060017",
+        "tenant_id": null,
+        "marketplace": "amazon",
+        "category": "track_pants",
+        "field": "content.bullets[*]",
+        "severity": "error",
+        "version": 1,
+        "enabled": true,
+        "rule_def": {
+          "message": "'{term}' is not allowed in Amazon bullet points, even with a certificate",
+          "suggestion": "Remove '{term}' and state a plain fact instead, such as the fabric or how to wash it.",
+          "error_code": "BANNED_TERM",
+          "pack": "bullet_claims",
+          "policy_ref": {
+            "source": "amazon_policy",
+            "title": "Amazon staff reply on restricted bullet point claims",
+            "url": "https://sellercentral.amazon.com/seller-forums/discussions/t/d0fc474f-7d0f-4016-9b36-f2a24b257142",
+            "section": "US store; an India store thread (af3290b0-6c3f-400c-89d7-c44c255e9f85) names the eco and all-natural words",
+            "retrieved_on": "2026-12-28"
+          },
+          "error_class": null,
+          "retry_class": null,
+          "gate": null,
+          "type": "banned_terms",
+          "terms": [
+            "eco-friendly",
+            "eco friendly",
+            "ecofriendly",
+            "environmentally friendly",
+            "environmentally-friendly",
+            "environment friendly",
+            "environment-friendly",
+            "ecologically friendly",
+            "ecologically-friendly",
+            "all-natural",
+            "all natural",
+            "anti-bacterial",
+            "anti bacterial",
+            "antibacterial",
+            "anti-microbial",
+            "anti microbial",
+            "antimicrobial"
+          ],
+          "match": "word",
+          "case_sensitive": false
+        }
+      },
+      {
+        "id": "5eed0000-0000-4000-8000-000100060018",
+        "tenant_id": null,
+        "marketplace": "amazon",
+        "category": "track_pants",
+        "field": "content.bullets[*]",
+        "severity": "error",
+        "version": 1,
+        "enabled": true,
+        "rule_def": {
+          "message": "'{term}' is a refund promise, which Amazon does not allow in bullet points",
+          "suggestion": "Remove '{term}'. Amazon shows its own return terms on the page.",
+          "error_code": "BANNED_TERM",
+          "pack": "bullet_refund",
+          "policy_ref": {
+            "source": "amazon_policy",
+            "title": "Amazon notice on bullet point requirements",
+            "url": "https://sellercentral.amazon.com/seller-forums/discussions/t/65f8e647-977d-49ac-9036-2049b96720b2",
+            "section": "US store; in force from 15 August 2024",
+            "retrieved_on": "2026-12-28"
+          },
+          "error_class": null,
+          "retry_class": null,
+          "gate": null,
+          "type": "banned_terms",
+          "terms": [
+            "money back",
+            "money-back",
+            "moneyback",
+            "full refund",
+            "refund guarantee",
+            "refund guaranteed",
+            "guaranteed refund"
+          ],
+          "match": "word",
+          "case_sensitive": false
+        }
+      },
+      {
+        "id": "5eed0000-0000-4000-8000-000100060019",
+        "tenant_id": null,
+        "marketplace": "amazon",
+        "category": "track_pants",
+        "field": "content.bullets[*]",
+        "severity": "error",
+        "version": 1,
+        "enabled": true,
+        "rule_def": {
+          "message": "bullet contains an emoji, which Amazon removes",
+          "suggestion": "Remove the emoji and keep the words.",
+          "error_code": "PATTERN_MISMATCH",
+          "pack": "bullet_emoji",
+          "policy_ref": {
+            "source": "amazon_policy",
+            "title": "Amazon notice on bullet point requirements",
+            "url": "https://sellercentral.amazon.com/seller-forums/discussions/t/65f8e647-977d-49ac-9036-2049b96720b2",
+            "section": "US store; in force from 15 August 2024",
+            "retrieved_on": "2026-12-28"
+          },
+          "error_class": null,
+          "retry_class": null,
+          "gate": null,
+          "type": "pattern",
+          "name": "bullet emoji",
+          "regex": "[☀-☄☎☑☔☕☘☝☠☢☣☦☪☮☯☸-☺♀♂♈-♓♟♠♣♥♦♨♻♾♿⚒-⚗⚙⚛⚜⚠⚡⚧⚪⚫⚰⚱⚽⚾⛄⛅⛈⛎⛏⛑⛓⛔⛩⛪⛰-⛵⛷-⛺⛽✂✅✈-✍✏✒✔✖✝✡✨✳✴❄❇❌❎❓-❕❗❣❤➕-➗➰➿⌚⌛⏏⏩-⏳⏸-⏺⬛⬜⭐⭕\\u20e3\\U0001f000-\\U0001faff]",
+          "must": "not_match",
+          "flags": []
+        }
+      },
+      {
+        "id": "5eed0000-0000-4000-8000-00010006001a",
+        "tenant_id": null,
+        "marketplace": "amazon",
+        "category": "track_pants",
+        "field": "keywords.search_terms",
+        "severity": "error",
+        "version": 1,
+        "enabled": true,
+        "rule_def": {
+          "message": "search terms contain an Amazon product number (ASIN)",
+          "suggestion": "Remove the product number and use the words shoppers search for.",
+          "error_code": "PATTERN_MISMATCH",
+          "pack": "search_asin",
+          "policy_ref": {
+            "source": "amazon_policy",
+            "title": "Amazon staff reply on prohibited search terms",
+            "url": "https://sellercentral.amazon.com/seller-forums/discussions/t/99595995-e4db-4797-aa77-861cbefe2f94",
+            "section": "US store; no India store page read for product numbers",
+            "retrieved_on": "2026-12-28"
+          },
+          "error_class": null,
+          "retry_class": null,
+          "gate": null,
+          "type": "pattern",
+          "name": "amazon product number",
+          "regex": "\\bB0[0-9A-Z]{8}\\b",
+          "must": "not_match",
+          "flags": [
+            "i"
+          ]
+        }
+      },
+      {
+        "id": "5eed0000-0000-4000-8000-00010006001b",
+        "tenant_id": null,
+        "marketplace": "amazon",
+        "category": "track_pants",
+        "field": "keywords.hidden_terms",
+        "severity": "error",
+        "version": 1,
+        "enabled": true,
+        "rule_def": {
+          "message": "search terms contain an Amazon product number (ASIN)",
+          "suggestion": "Remove the product number and use the words shoppers search for.",
+          "error_code": "PATTERN_MISMATCH",
+          "pack": "search_asin",
+          "policy_ref": {
+            "source": "amazon_policy",
+            "title": "Amazon staff reply on prohibited search terms",
+            "url": "https://sellercentral.amazon.com/seller-forums/discussions/t/99595995-e4db-4797-aa77-861cbefe2f94",
+            "section": "US store; no India store page read for product numbers",
+            "retrieved_on": "2026-12-28"
+          },
+          "error_class": null,
+          "retry_class": null,
+          "gate": null,
+          "type": "pattern",
+          "name": "amazon product number",
+          "regex": "\\bB0[0-9A-Z]{8}\\b",
+          "must": "not_match",
+          "flags": [
+            "i"
+          ]
+        }
       }
     ],
     "rules_version": 0,
@@ -6798,6 +8256,249 @@
           "limit": 2000,
           "unit": "chars"
         }
+      },
+      {
+        "id": "5eed0000-0000-4000-8000-000100070015",
+        "tenant_id": null,
+        "marketplace": "amazon",
+        "category": "shorts",
+        "field": "content.title",
+        "severity": "warning",
+        "version": 1,
+        "enabled": true,
+        "rule_def": {
+          "message": "title longer than the {limit} characters Amazon asks for",
+          "suggestion": "Shorten the title to {limit} characters or fewer, or Amazon may split or replace it. Keep the brand, the product and what sets it apart.",
+          "error_code": "FIELD_TOO_LONG",
+          "pack": "title_target",
+          "policy_ref": {
+            "source": "amazon_policy",
+            "title": "Amazon notice on 75-character product titles",
+            "url": "https://sellercentral.amazon.in/seller-forums/discussions/t/cd6a14da-a5c7-4f62-b886-7ead97407b3c",
+            "section": "India store; in force from 27 July 2026; up to 200 characters are still accepted",
+            "retrieved_on": "2026-12-28"
+          },
+          "error_class": null,
+          "retry_class": null,
+          "gate": null,
+          "type": "max_length",
+          "limit": 75,
+          "unit": "chars"
+        }
+      },
+      {
+        "id": "5eed0000-0000-4000-8000-000100070016",
+        "tenant_id": null,
+        "marketplace": "amazon",
+        "category": "shorts",
+        "field": "content.title",
+        "severity": "error",
+        "version": 1,
+        "enabled": true,
+        "rule_def": {
+          "message": "title contains a symbol Amazon does not allow",
+          "suggestion": "Remove ! $ ? _ { } ^ ¬ ¦ from the title. They may stay only inside the brand name.",
+          "error_code": "PATTERN_MISMATCH",
+          "pack": "title_symbols",
+          "policy_ref": {
+            "source": "amazon_policy",
+            "title": "Amazon notice on product title requirements",
+            "url": "https://sellercentral.amazon.in/seller-forums/discussions/t/6cae8579-d09f-484d-98ca-a2b057c175a2",
+            "section": "India store; in force from 21 January 2025",
+            "retrieved_on": "2026-12-28"
+          },
+          "error_class": null,
+          "retry_class": null,
+          "gate": null,
+          "type": "pattern",
+          "name": "title symbols",
+          "regex": "[!$?_{}^¬¦]",
+          "must": "not_match",
+          "flags": []
+        }
+      },
+      {
+        "id": "5eed0000-0000-4000-8000-000100070017",
+        "tenant_id": null,
+        "marketplace": "amazon",
+        "category": "shorts",
+        "field": "content.bullets[*]",
+        "severity": "error",
+        "version": 1,
+        "enabled": true,
+        "rule_def": {
+          "message": "'{term}' is not allowed in Amazon bullet points, even with a certificate",
+          "suggestion": "Remove '{term}' and state a plain fact instead, such as the fabric or how to wash it.",
+          "error_code": "BANNED_TERM",
+          "pack": "bullet_claims",
+          "policy_ref": {
+            "source": "amazon_policy",
+            "title": "Amazon staff reply on restricted bullet point claims",
+            "url": "https://sellercentral.amazon.com/seller-forums/discussions/t/d0fc474f-7d0f-4016-9b36-f2a24b257142",
+            "section": "US store; an India store thread (af3290b0-6c3f-400c-89d7-c44c255e9f85) names the eco and all-natural words",
+            "retrieved_on": "2026-12-28"
+          },
+          "error_class": null,
+          "retry_class": null,
+          "gate": null,
+          "type": "banned_terms",
+          "terms": [
+            "eco-friendly",
+            "eco friendly",
+            "ecofriendly",
+            "environmentally friendly",
+            "environmentally-friendly",
+            "environment friendly",
+            "environment-friendly",
+            "ecologically friendly",
+            "ecologically-friendly",
+            "all-natural",
+            "all natural",
+            "anti-bacterial",
+            "anti bacterial",
+            "antibacterial",
+            "anti-microbial",
+            "anti microbial",
+            "antimicrobial"
+          ],
+          "match": "word",
+          "case_sensitive": false
+        }
+      },
+      {
+        "id": "5eed0000-0000-4000-8000-000100070018",
+        "tenant_id": null,
+        "marketplace": "amazon",
+        "category": "shorts",
+        "field": "content.bullets[*]",
+        "severity": "error",
+        "version": 1,
+        "enabled": true,
+        "rule_def": {
+          "message": "'{term}' is a refund promise, which Amazon does not allow in bullet points",
+          "suggestion": "Remove '{term}'. Amazon shows its own return terms on the page.",
+          "error_code": "BANNED_TERM",
+          "pack": "bullet_refund",
+          "policy_ref": {
+            "source": "amazon_policy",
+            "title": "Amazon notice on bullet point requirements",
+            "url": "https://sellercentral.amazon.com/seller-forums/discussions/t/65f8e647-977d-49ac-9036-2049b96720b2",
+            "section": "US store; in force from 15 August 2024",
+            "retrieved_on": "2026-12-28"
+          },
+          "error_class": null,
+          "retry_class": null,
+          "gate": null,
+          "type": "banned_terms",
+          "terms": [
+            "money back",
+            "money-back",
+            "moneyback",
+            "full refund",
+            "refund guarantee",
+            "refund guaranteed",
+            "guaranteed refund"
+          ],
+          "match": "word",
+          "case_sensitive": false
+        }
+      },
+      {
+        "id": "5eed0000-0000-4000-8000-000100070019",
+        "tenant_id": null,
+        "marketplace": "amazon",
+        "category": "shorts",
+        "field": "content.bullets[*]",
+        "severity": "error",
+        "version": 1,
+        "enabled": true,
+        "rule_def": {
+          "message": "bullet contains an emoji, which Amazon removes",
+          "suggestion": "Remove the emoji and keep the words.",
+          "error_code": "PATTERN_MISMATCH",
+          "pack": "bullet_emoji",
+          "policy_ref": {
+            "source": "amazon_policy",
+            "title": "Amazon notice on bullet point requirements",
+            "url": "https://sellercentral.amazon.com/seller-forums/discussions/t/65f8e647-977d-49ac-9036-2049b96720b2",
+            "section": "US store; in force from 15 August 2024",
+            "retrieved_on": "2026-12-28"
+          },
+          "error_class": null,
+          "retry_class": null,
+          "gate": null,
+          "type": "pattern",
+          "name": "bullet emoji",
+          "regex": "[☀-☄☎☑☔☕☘☝☠☢☣☦☪☮☯☸-☺♀♂♈-♓♟♠♣♥♦♨♻♾♿⚒-⚗⚙⚛⚜⚠⚡⚧⚪⚫⚰⚱⚽⚾⛄⛅⛈⛎⛏⛑⛓⛔⛩⛪⛰-⛵⛷-⛺⛽✂✅✈-✍✏✒✔✖✝✡✨✳✴❄❇❌❎❓-❕❗❣❤➕-➗➰➿⌚⌛⏏⏩-⏳⏸-⏺⬛⬜⭐⭕\\u20e3\\U0001f000-\\U0001faff]",
+          "must": "not_match",
+          "flags": []
+        }
+      },
+      {
+        "id": "5eed0000-0000-4000-8000-00010007001a",
+        "tenant_id": null,
+        "marketplace": "amazon",
+        "category": "shorts",
+        "field": "keywords.search_terms",
+        "severity": "error",
+        "version": 1,
+        "enabled": true,
+        "rule_def": {
+          "message": "search terms contain an Amazon product number (ASIN)",
+          "suggestion": "Remove the product number and use the words shoppers search for.",
+          "error_code": "PATTERN_MISMATCH",
+          "pack": "search_asin",
+          "policy_ref": {
+            "source": "amazon_policy",
+            "title": "Amazon staff reply on prohibited search terms",
+            "url": "https://sellercentral.amazon.com/seller-forums/discussions/t/99595995-e4db-4797-aa77-861cbefe2f94",
+            "section": "US store; no India store page read for product numbers",
+            "retrieved_on": "2026-12-28"
+          },
+          "error_class": null,
+          "retry_class": null,
+          "gate": null,
+          "type": "pattern",
+          "name": "amazon product number",
+          "regex": "\\bB0[0-9A-Z]{8}\\b",
+          "must": "not_match",
+          "flags": [
+            "i"
+          ]
+        }
+      },
+      {
+        "id": "5eed0000-0000-4000-8000-00010007001b",
+        "tenant_id": null,
+        "marketplace": "amazon",
+        "category": "shorts",
+        "field": "keywords.hidden_terms",
+        "severity": "error",
+        "version": 1,
+        "enabled": true,
+        "rule_def": {
+          "message": "search terms contain an Amazon product number (ASIN)",
+          "suggestion": "Remove the product number and use the words shoppers search for.",
+          "error_code": "PATTERN_MISMATCH",
+          "pack": "search_asin",
+          "policy_ref": {
+            "source": "amazon_policy",
+            "title": "Amazon staff reply on prohibited search terms",
+            "url": "https://sellercentral.amazon.com/seller-forums/discussions/t/99595995-e4db-4797-aa77-861cbefe2f94",
+            "section": "US store; no India store page read for product numbers",
+            "retrieved_on": "2026-12-28"
+          },
+          "error_class": null,
+          "retry_class": null,
+          "gate": null,
+          "type": "pattern",
+          "name": "amazon product number",
+          "regex": "\\bB0[0-9A-Z]{8}\\b",
+          "must": "not_match",
+          "flags": [
+            "i"
+          ]
+        }
       }
     ],
     "rules_version": 0,
@@ -7373,6 +9074,249 @@
           "type": "max_length",
           "limit": 2000,
           "unit": "chars"
+        }
+      },
+      {
+        "id": "5eed0000-0000-4000-8000-000100080015",
+        "tenant_id": null,
+        "marketplace": "amazon",
+        "category": "skirts",
+        "field": "content.title",
+        "severity": "warning",
+        "version": 1,
+        "enabled": true,
+        "rule_def": {
+          "message": "title longer than the {limit} characters Amazon asks for",
+          "suggestion": "Shorten the title to {limit} characters or fewer, or Amazon may split or replace it. Keep the brand, the product and what sets it apart.",
+          "error_code": "FIELD_TOO_LONG",
+          "pack": "title_target",
+          "policy_ref": {
+            "source": "amazon_policy",
+            "title": "Amazon notice on 75-character product titles",
+            "url": "https://sellercentral.amazon.in/seller-forums/discussions/t/cd6a14da-a5c7-4f62-b886-7ead97407b3c",
+            "section": "India store; in force from 27 July 2026; up to 200 characters are still accepted",
+            "retrieved_on": "2026-12-28"
+          },
+          "error_class": null,
+          "retry_class": null,
+          "gate": null,
+          "type": "max_length",
+          "limit": 75,
+          "unit": "chars"
+        }
+      },
+      {
+        "id": "5eed0000-0000-4000-8000-000100080016",
+        "tenant_id": null,
+        "marketplace": "amazon",
+        "category": "skirts",
+        "field": "content.title",
+        "severity": "error",
+        "version": 1,
+        "enabled": true,
+        "rule_def": {
+          "message": "title contains a symbol Amazon does not allow",
+          "suggestion": "Remove ! $ ? _ { } ^ ¬ ¦ from the title. They may stay only inside the brand name.",
+          "error_code": "PATTERN_MISMATCH",
+          "pack": "title_symbols",
+          "policy_ref": {
+            "source": "amazon_policy",
+            "title": "Amazon notice on product title requirements",
+            "url": "https://sellercentral.amazon.in/seller-forums/discussions/t/6cae8579-d09f-484d-98ca-a2b057c175a2",
+            "section": "India store; in force from 21 January 2025",
+            "retrieved_on": "2026-12-28"
+          },
+          "error_class": null,
+          "retry_class": null,
+          "gate": null,
+          "type": "pattern",
+          "name": "title symbols",
+          "regex": "[!$?_{}^¬¦]",
+          "must": "not_match",
+          "flags": []
+        }
+      },
+      {
+        "id": "5eed0000-0000-4000-8000-000100080017",
+        "tenant_id": null,
+        "marketplace": "amazon",
+        "category": "skirts",
+        "field": "content.bullets[*]",
+        "severity": "error",
+        "version": 1,
+        "enabled": true,
+        "rule_def": {
+          "message": "'{term}' is not allowed in Amazon bullet points, even with a certificate",
+          "suggestion": "Remove '{term}' and state a plain fact instead, such as the fabric or how to wash it.",
+          "error_code": "BANNED_TERM",
+          "pack": "bullet_claims",
+          "policy_ref": {
+            "source": "amazon_policy",
+            "title": "Amazon staff reply on restricted bullet point claims",
+            "url": "https://sellercentral.amazon.com/seller-forums/discussions/t/d0fc474f-7d0f-4016-9b36-f2a24b257142",
+            "section": "US store; an India store thread (af3290b0-6c3f-400c-89d7-c44c255e9f85) names the eco and all-natural words",
+            "retrieved_on": "2026-12-28"
+          },
+          "error_class": null,
+          "retry_class": null,
+          "gate": null,
+          "type": "banned_terms",
+          "terms": [
+            "eco-friendly",
+            "eco friendly",
+            "ecofriendly",
+            "environmentally friendly",
+            "environmentally-friendly",
+            "environment friendly",
+            "environment-friendly",
+            "ecologically friendly",
+            "ecologically-friendly",
+            "all-natural",
+            "all natural",
+            "anti-bacterial",
+            "anti bacterial",
+            "antibacterial",
+            "anti-microbial",
+            "anti microbial",
+            "antimicrobial"
+          ],
+          "match": "word",
+          "case_sensitive": false
+        }
+      },
+      {
+        "id": "5eed0000-0000-4000-8000-000100080018",
+        "tenant_id": null,
+        "marketplace": "amazon",
+        "category": "skirts",
+        "field": "content.bullets[*]",
+        "severity": "error",
+        "version": 1,
+        "enabled": true,
+        "rule_def": {
+          "message": "'{term}' is a refund promise, which Amazon does not allow in bullet points",
+          "suggestion": "Remove '{term}'. Amazon shows its own return terms on the page.",
+          "error_code": "BANNED_TERM",
+          "pack": "bullet_refund",
+          "policy_ref": {
+            "source": "amazon_policy",
+            "title": "Amazon notice on bullet point requirements",
+            "url": "https://sellercentral.amazon.com/seller-forums/discussions/t/65f8e647-977d-49ac-9036-2049b96720b2",
+            "section": "US store; in force from 15 August 2024",
+            "retrieved_on": "2026-12-28"
+          },
+          "error_class": null,
+          "retry_class": null,
+          "gate": null,
+          "type": "banned_terms",
+          "terms": [
+            "money back",
+            "money-back",
+            "moneyback",
+            "full refund",
+            "refund guarantee",
+            "refund guaranteed",
+            "guaranteed refund"
+          ],
+          "match": "word",
+          "case_sensitive": false
+        }
+      },
+      {
+        "id": "5eed0000-0000-4000-8000-000100080019",
+        "tenant_id": null,
+        "marketplace": "amazon",
+        "category": "skirts",
+        "field": "content.bullets[*]",
+        "severity": "error",
+        "version": 1,
+        "enabled": true,
+        "rule_def": {
+          "message": "bullet contains an emoji, which Amazon removes",
+          "suggestion": "Remove the emoji and keep the words.",
+          "error_code": "PATTERN_MISMATCH",
+          "pack": "bullet_emoji",
+          "policy_ref": {
+            "source": "amazon_policy",
+            "title": "Amazon notice on bullet point requirements",
+            "url": "https://sellercentral.amazon.com/seller-forums/discussions/t/65f8e647-977d-49ac-9036-2049b96720b2",
+            "section": "US store; in force from 15 August 2024",
+            "retrieved_on": "2026-12-28"
+          },
+          "error_class": null,
+          "retry_class": null,
+          "gate": null,
+          "type": "pattern",
+          "name": "bullet emoji",
+          "regex": "[☀-☄☎☑☔☕☘☝☠☢☣☦☪☮☯☸-☺♀♂♈-♓♟♠♣♥♦♨♻♾♿⚒-⚗⚙⚛⚜⚠⚡⚧⚪⚫⚰⚱⚽⚾⛄⛅⛈⛎⛏⛑⛓⛔⛩⛪⛰-⛵⛷-⛺⛽✂✅✈-✍✏✒✔✖✝✡✨✳✴❄❇❌❎❓-❕❗❣❤➕-➗➰➿⌚⌛⏏⏩-⏳⏸-⏺⬛⬜⭐⭕\\u20e3\\U0001f000-\\U0001faff]",
+          "must": "not_match",
+          "flags": []
+        }
+      },
+      {
+        "id": "5eed0000-0000-4000-8000-00010008001a",
+        "tenant_id": null,
+        "marketplace": "amazon",
+        "category": "skirts",
+        "field": "keywords.search_terms",
+        "severity": "error",
+        "version": 1,
+        "enabled": true,
+        "rule_def": {
+          "message": "search terms contain an Amazon product number (ASIN)",
+          "suggestion": "Remove the product number and use the words shoppers search for.",
+          "error_code": "PATTERN_MISMATCH",
+          "pack": "search_asin",
+          "policy_ref": {
+            "source": "amazon_policy",
+            "title": "Amazon staff reply on prohibited search terms",
+            "url": "https://sellercentral.amazon.com/seller-forums/discussions/t/99595995-e4db-4797-aa77-861cbefe2f94",
+            "section": "US store; no India store page read for product numbers",
+            "retrieved_on": "2026-12-28"
+          },
+          "error_class": null,
+          "retry_class": null,
+          "gate": null,
+          "type": "pattern",
+          "name": "amazon product number",
+          "regex": "\\bB0[0-9A-Z]{8}\\b",
+          "must": "not_match",
+          "flags": [
+            "i"
+          ]
+        }
+      },
+      {
+        "id": "5eed0000-0000-4000-8000-00010008001b",
+        "tenant_id": null,
+        "marketplace": "amazon",
+        "category": "skirts",
+        "field": "keywords.hidden_terms",
+        "severity": "error",
+        "version": 1,
+        "enabled": true,
+        "rule_def": {
+          "message": "search terms contain an Amazon product number (ASIN)",
+          "suggestion": "Remove the product number and use the words shoppers search for.",
+          "error_code": "PATTERN_MISMATCH",
+          "pack": "search_asin",
+          "policy_ref": {
+            "source": "amazon_policy",
+            "title": "Amazon staff reply on prohibited search terms",
+            "url": "https://sellercentral.amazon.com/seller-forums/discussions/t/99595995-e4db-4797-aa77-861cbefe2f94",
+            "section": "US store; no India store page read for product numbers",
+            "retrieved_on": "2026-12-28"
+          },
+          "error_class": null,
+          "retry_class": null,
+          "gate": null,
+          "type": "pattern",
+          "name": "amazon product number",
+          "regex": "\\bB0[0-9A-Z]{8}\\b",
+          "must": "not_match",
+          "flags": [
+            "i"
+          ]
         }
       }
     ],
@@ -10017,6 +11961,249 @@
           "type": "max_length",
           "limit": 2000,
           "unit": "chars"
+        }
+      },
+      {
+        "id": "5eed0000-0000-4000-8000-000100090015",
+        "tenant_id": null,
+        "marketplace": "amazon",
+        "category": "other_clothing",
+        "field": "content.title",
+        "severity": "warning",
+        "version": 1,
+        "enabled": true,
+        "rule_def": {
+          "message": "title longer than the {limit} characters Amazon asks for",
+          "suggestion": "Shorten the title to {limit} characters or fewer, or Amazon may split or replace it. Keep the brand, the product and what sets it apart.",
+          "error_code": "FIELD_TOO_LONG",
+          "pack": "title_target",
+          "policy_ref": {
+            "source": "amazon_policy",
+            "title": "Amazon notice on 75-character product titles",
+            "url": "https://sellercentral.amazon.in/seller-forums/discussions/t/cd6a14da-a5c7-4f62-b886-7ead97407b3c",
+            "section": "India store; in force from 27 July 2026; up to 200 characters are still accepted",
+            "retrieved_on": "2026-12-28"
+          },
+          "error_class": null,
+          "retry_class": null,
+          "gate": null,
+          "type": "max_length",
+          "limit": 75,
+          "unit": "chars"
+        }
+      },
+      {
+        "id": "5eed0000-0000-4000-8000-000100090016",
+        "tenant_id": null,
+        "marketplace": "amazon",
+        "category": "other_clothing",
+        "field": "content.title",
+        "severity": "error",
+        "version": 1,
+        "enabled": true,
+        "rule_def": {
+          "message": "title contains a symbol Amazon does not allow",
+          "suggestion": "Remove ! $ ? _ { } ^ ¬ ¦ from the title. They may stay only inside the brand name.",
+          "error_code": "PATTERN_MISMATCH",
+          "pack": "title_symbols",
+          "policy_ref": {
+            "source": "amazon_policy",
+            "title": "Amazon notice on product title requirements",
+            "url": "https://sellercentral.amazon.in/seller-forums/discussions/t/6cae8579-d09f-484d-98ca-a2b057c175a2",
+            "section": "India store; in force from 21 January 2025",
+            "retrieved_on": "2026-12-28"
+          },
+          "error_class": null,
+          "retry_class": null,
+          "gate": null,
+          "type": "pattern",
+          "name": "title symbols",
+          "regex": "[!$?_{}^¬¦]",
+          "must": "not_match",
+          "flags": []
+        }
+      },
+      {
+        "id": "5eed0000-0000-4000-8000-000100090017",
+        "tenant_id": null,
+        "marketplace": "amazon",
+        "category": "other_clothing",
+        "field": "content.bullets[*]",
+        "severity": "error",
+        "version": 1,
+        "enabled": true,
+        "rule_def": {
+          "message": "'{term}' is not allowed in Amazon bullet points, even with a certificate",
+          "suggestion": "Remove '{term}' and state a plain fact instead, such as the fabric or how to wash it.",
+          "error_code": "BANNED_TERM",
+          "pack": "bullet_claims",
+          "policy_ref": {
+            "source": "amazon_policy",
+            "title": "Amazon staff reply on restricted bullet point claims",
+            "url": "https://sellercentral.amazon.com/seller-forums/discussions/t/d0fc474f-7d0f-4016-9b36-f2a24b257142",
+            "section": "US store; an India store thread (af3290b0-6c3f-400c-89d7-c44c255e9f85) names the eco and all-natural words",
+            "retrieved_on": "2026-12-28"
+          },
+          "error_class": null,
+          "retry_class": null,
+          "gate": null,
+          "type": "banned_terms",
+          "terms": [
+            "eco-friendly",
+            "eco friendly",
+            "ecofriendly",
+            "environmentally friendly",
+            "environmentally-friendly",
+            "environment friendly",
+            "environment-friendly",
+            "ecologically friendly",
+            "ecologically-friendly",
+            "all-natural",
+            "all natural",
+            "anti-bacterial",
+            "anti bacterial",
+            "antibacterial",
+            "anti-microbial",
+            "anti microbial",
+            "antimicrobial"
+          ],
+          "match": "word",
+          "case_sensitive": false
+        }
+      },
+      {
+        "id": "5eed0000-0000-4000-8000-000100090018",
+        "tenant_id": null,
+        "marketplace": "amazon",
+        "category": "other_clothing",
+        "field": "content.bullets[*]",
+        "severity": "error",
+        "version": 1,
+        "enabled": true,
+        "rule_def": {
+          "message": "'{term}' is a refund promise, which Amazon does not allow in bullet points",
+          "suggestion": "Remove '{term}'. Amazon shows its own return terms on the page.",
+          "error_code": "BANNED_TERM",
+          "pack": "bullet_refund",
+          "policy_ref": {
+            "source": "amazon_policy",
+            "title": "Amazon notice on bullet point requirements",
+            "url": "https://sellercentral.amazon.com/seller-forums/discussions/t/65f8e647-977d-49ac-9036-2049b96720b2",
+            "section": "US store; in force from 15 August 2024",
+            "retrieved_on": "2026-12-28"
+          },
+          "error_class": null,
+          "retry_class": null,
+          "gate": null,
+          "type": "banned_terms",
+          "terms": [
+            "money back",
+            "money-back",
+            "moneyback",
+            "full refund",
+            "refund guarantee",
+            "refund guaranteed",
+            "guaranteed refund"
+          ],
+          "match": "word",
+          "case_sensitive": false
+        }
+      },
+      {
+        "id": "5eed0000-0000-4000-8000-000100090019",
+        "tenant_id": null,
+        "marketplace": "amazon",
+        "category": "other_clothing",
+        "field": "content.bullets[*]",
+        "severity": "error",
+        "version": 1,
+        "enabled": true,
+        "rule_def": {
+          "message": "bullet contains an emoji, which Amazon removes",
+          "suggestion": "Remove the emoji and keep the words.",
+          "error_code": "PATTERN_MISMATCH",
+          "pack": "bullet_emoji",
+          "policy_ref": {
+            "source": "amazon_policy",
+            "title": "Amazon notice on bullet point requirements",
+            "url": "https://sellercentral.amazon.com/seller-forums/discussions/t/65f8e647-977d-49ac-9036-2049b96720b2",
+            "section": "US store; in force from 15 August 2024",
+            "retrieved_on": "2026-12-28"
+          },
+          "error_class": null,
+          "retry_class": null,
+          "gate": null,
+          "type": "pattern",
+          "name": "bullet emoji",
+          "regex": "[☀-☄☎☑☔☕☘☝☠☢☣☦☪☮☯☸-☺♀♂♈-♓♟♠♣♥♦♨♻♾♿⚒-⚗⚙⚛⚜⚠⚡⚧⚪⚫⚰⚱⚽⚾⛄⛅⛈⛎⛏⛑⛓⛔⛩⛪⛰-⛵⛷-⛺⛽✂✅✈-✍✏✒✔✖✝✡✨✳✴❄❇❌❎❓-❕❗❣❤➕-➗➰➿⌚⌛⏏⏩-⏳⏸-⏺⬛⬜⭐⭕\\u20e3\\U0001f000-\\U0001faff]",
+          "must": "not_match",
+          "flags": []
+        }
+      },
+      {
+        "id": "5eed0000-0000-4000-8000-00010009001a",
+        "tenant_id": null,
+        "marketplace": "amazon",
+        "category": "other_clothing",
+        "field": "keywords.search_terms",
+        "severity": "error",
+        "version": 1,
+        "enabled": true,
+        "rule_def": {
+          "message": "search terms contain an Amazon product number (ASIN)",
+          "suggestion": "Remove the product number and use the words shoppers search for.",
+          "error_code": "PATTERN_MISMATCH",
+          "pack": "search_asin",
+          "policy_ref": {
+            "source": "amazon_policy",
+            "title": "Amazon staff reply on prohibited search terms",
+            "url": "https://sellercentral.amazon.com/seller-forums/discussions/t/99595995-e4db-4797-aa77-861cbefe2f94",
+            "section": "US store; no India store page read for product numbers",
+            "retrieved_on": "2026-12-28"
+          },
+          "error_class": null,
+          "retry_class": null,
+          "gate": null,
+          "type": "pattern",
+          "name": "amazon product number",
+          "regex": "\\bB0[0-9A-Z]{8}\\b",
+          "must": "not_match",
+          "flags": [
+            "i"
+          ]
+        }
+      },
+      {
+        "id": "5eed0000-0000-4000-8000-00010009001b",
+        "tenant_id": null,
+        "marketplace": "amazon",
+        "category": "other_clothing",
+        "field": "keywords.hidden_terms",
+        "severity": "error",
+        "version": 1,
+        "enabled": true,
+        "rule_def": {
+          "message": "search terms contain an Amazon product number (ASIN)",
+          "suggestion": "Remove the product number and use the words shoppers search for.",
+          "error_code": "PATTERN_MISMATCH",
+          "pack": "search_asin",
+          "policy_ref": {
+            "source": "amazon_policy",
+            "title": "Amazon staff reply on prohibited search terms",
+            "url": "https://sellercentral.amazon.com/seller-forums/discussions/t/99595995-e4db-4797-aa77-861cbefe2f94",
+            "section": "US store; no India store page read for product numbers",
+            "retrieved_on": "2026-12-28"
+          },
+          "error_class": null,
+          "retry_class": null,
+          "gate": null,
+          "type": "pattern",
+          "name": "amazon product number",
+          "regex": "\\bB0[0-9A-Z]{8}\\b",
+          "must": "not_match",
+          "flags": [
+            "i"
+          ]
         }
       }
     ],

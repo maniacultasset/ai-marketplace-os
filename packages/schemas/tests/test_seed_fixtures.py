@@ -100,7 +100,7 @@ def test_rules_seed_banned_terms_listed() -> None:
         by_type = {
             r.rule_def.type: r.rule_def
             for r in rule_set.rules
-            if r.version == 1 and r.field == "content.title"
+            if r.version == 1 and r.field == "content.title" and r.rule_def.pack == "core"
         }
         tops = rule_set.category in ("tshirts", *BOTTOMWEAR, GENERAL)
         title_max = 150 if tops and _is_flipkart(rule_set) else 200
@@ -172,7 +172,8 @@ def test_rules_seed_flipkart_title_v2_150() -> None:
     for category in ("ethnic_wear_kurta_sets", "home_decor_lamps"):
         amazon = _by_scope()[("amazon", category)]
         title_rows = [r for r in amazon.rules if r.field == "content.title"]
-        assert [r.version for r in title_rows if r.rule_def.type == "max_length"] == [1]
+        limits = [r for r in title_rows if r.rule_def.type == "max_length"]
+        assert [(r.version, r.rule_def.limit) for r in limits] == [(1, 200), (1, 75)]  # type: ignore[union-attr]
 
 
 def test_rules_seed_ids_unique() -> None:
@@ -226,7 +227,9 @@ def test_rules_seed_bottomwear_rulesets_copy_tshirts() -> None:
 
 def test_rules_seed_canonical_json() -> None:
     dumped = TypeAdapter(list[RuleSet]).dump_python(_load(), by_alias=True, mode="json")
-    assert SEED.read_text(encoding="utf-8") == json.dumps(dumped, indent=2) + "\n"
+    # as `app.db.seed_rules.render_rule_sets` writes it: UTF-8, no escapes
+    text = json.dumps(dumped, indent=2, ensure_ascii=False) + "\n"
+    assert SEED.read_text(encoding="utf-8") == text
 
 
 def _module(path: Path, name: str) -> object:
@@ -339,22 +342,24 @@ PHOTO_RULES_2_1_IDS = {
 RETIRED_PHOTO_RULE_IDS = {"5eed0000-0000-4000-8000-000702000005"}
 
 
-def test_rules_seed_count_255() -> None:
+def test_rules_seed_count_318() -> None:
     """78 rows, plus SI8's six Amazon bullet and description limits, plus the eight
     secondary and lifestyle resolution rows (QA 2026-11-09), plus SI14's four photo QA
     warnings (text overlay and watermark, Amazon and Flipkart main), plus the twelve photo
     rules 2.1.0 rows, plus five bottomwear copies of the tshirts RuleSets (14 + 10 rows each),
     plus the Amazon `style` requirement on the seven apparel RuleSets (18 Nov), plus the twelve
-    and eight text rows of `other_clothing`."""
-    assert sum(len(s.rules) for s in _load()) == 108 + 5 * (14 + 10) + 7 + (12 + 8)
+    and eight text rows of `other_clothing`, plus the seven Amazon text rows read on 28 December
+    on each of the nine Amazon RuleSets."""
+    assert sum(len(s.rules) for s in _load()) == 108 + 5 * (14 + 10) + 7 + (12 + 8) + 9 * 7
     ids = {str(r.id) for s in _load() for r in s.rules}
     assert ids >= EXTRA_PHOTO_RULE_IDS | SI14_PHOTO_QA_RULE_IDS | PHOTO_RULES_2_1_IDS
+    assert ids >= AMAZON_TEXT_RULE_IDS
     retired = [r for s in _load() for r in s.rules if str(r.id) in RETIRED_PHOTO_RULE_IDS]
     assert [r.enabled for r in retired] == [False]
 
 
 def test_rules_seed_hidden_terms_byte_rule_amazon_only() -> None:
-    """One `keywords.hidden_terms` row per Amazon RuleSet: 250 UTF-8 bytes, the stored shape
+    """One `keywords.hidden_terms` length row per Amazon RuleSet: 250 UTF-8 bytes, the stored shape
     `{"type": "max_length", "limit": 250, "unit": "bytes"}` with BYTE_BUDGET_EXCEEDED. Flipkart
     has no backend keywords (spec L9840-9844), so no Flipkart row."""
     found: dict[str, Rule] = {}
@@ -363,7 +368,8 @@ def test_rules_seed_hidden_terms_byte_rule_amazon_only() -> None:
         if rule_set.marketplace.value == "flipkart":
             assert rows == [], rule_set.category
             continue
-        (row,) = rows
+        (row,) = [r for r in rows if r.rule_def.type == "max_length"]
+        assert {r.rule_def.pack for r in rows if r is not row} == {"search_asin"}
         found[rule_set.category] = row
     assert {c: str(r.id) for c, r in found.items()} == BYTE_RULE_IDS
     for category, row in found.items():
@@ -385,8 +391,8 @@ def test_rules_seed_hidden_terms_byte_rule_amazon_only() -> None:
 
 
 def test_rules_seed_apparel_unchanged_but_the_byte_rows() -> None:
-    """Kurta and tshirts keep every pre-A2 row exactly; only the byte, contact and claim rows are
-    new.
+    """Kurta and tshirts keep every pre-A2 row exactly; only the byte, contact and claim rows and
+    the later ones named below are new.
 
     The 1.2.0 `gate` key and the 2.1.0 image `params.side` key (null on every older row) are
     additive defaults and are left out of the digest; a seed row that sets one changes it.
@@ -401,6 +407,7 @@ def test_rules_seed_apparel_unchanged_but_the_byte_rows() -> None:
         | EXTRA_PHOTO_RULE_IDS
         | PHOTO_RULES_2_1_IDS
         | STYLE_RULE_IDS
+        | AMAZON_TEXT_RULE_IDS
     )
 
     def pre_gate(rule: dict[str, Any]) -> dict[str, Any]:
@@ -430,6 +437,15 @@ SI14_PHOTO_QA_RULE_IDS = {
     "5eed0000-0000-4000-8000-00070100000c",
     "5eed0000-0000-4000-8000-00070200000c",
     "5eed0000-0000-4000-8000-00070200000d",
+}
+
+
+# 28 December: the title target and symbols, the bullet claims, refund promises and emojis, and the
+# product numbers in both keyword lists, on every Amazon RuleSet
+AMAZON_TEXT_RULE_IDS = {
+    f"5eed0000-0000-4000-8000-0001000{c}{n}"
+    for c in CATEGORY_CODES
+    for n in ("0015", "0016", "0017", "0018", "0019", "001a", "001b")
 }
 
 
