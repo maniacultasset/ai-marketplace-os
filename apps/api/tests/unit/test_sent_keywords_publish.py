@@ -11,6 +11,7 @@ from typing import Any
 from unittest.mock import AsyncMock
 
 import pytest
+from app.api.v1.schemas.batches import BatchAccepted
 from app.core.errors import ConflictError, InputError
 from app.services import publish as svc
 from app.services import review
@@ -87,7 +88,8 @@ async def test_a_bulk_publish_refuses_only_the_listing_that_is_over() -> None:
     uow.listings.lock_many = AsyncMock(return_value={over.id: over, fits.id: fits})
     uow.session = SimpleNamespace(begin_nested=_Nested)
     items = [svc.PublishItemIn(over.id), svc.PublishItemIn(fits.id)]
-    _, (refused, sent) = await svc.publish_batch(uow, _principal(), items, http_key="k")
+    batch, outcomes = await svc.publish_batch(uow, _principal(), items, http_key="k")
+    refused, sent = outcomes
     assert (sent.http_status, sent.listing_status) == (202, "publishing")
     # refused where it stands: no job, no move, so the seller edits it and approves again
     assert (refused.http_status, refused.listing_status, refused.job_id) == (422, "approved", None)
@@ -102,6 +104,8 @@ async def test_a_bulk_publish_refuses_only_the_listing_that_is_over() -> None:
     assert (found.field, found.error_code) == (HIDDEN, FULL)
     assert "269 bytes" in found.message and "at least 19 fewer" in str(found.suggestion)
     assert refused.error.listing_id == over.id
+    body = BatchAccepted.model_validate(svc.batch_body(batch, outcomes))  # the route's answer
+    assert [i.http_status for i in body.items] == [422, 202]
 
 
 async def test_a_full_update_of_a_live_listing_sends_the_keywords_and_is_refused() -> None:
