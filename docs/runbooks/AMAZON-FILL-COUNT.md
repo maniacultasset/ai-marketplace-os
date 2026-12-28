@@ -27,8 +27,10 @@ the first run.
    scripts/deploy/gcp/deploy.sh prod amazon-check --slug <slug> --staff-email <you>
    ```
 
-   The first line of its log is `amazon check: tenant ... account <account id>`. Keep that id for
-   the next step. `account -` means that no Amazon account is connected: stop and connect it first.
+   Read its log with the command it prints at the end. Find the line
+   `amazon check: tenant <brand id> account <account id>` and keep the id after the word `account`,
+   not the brand id. `account -` means that no Amazon account is connected: stop and connect it
+   first.
    This step also leaves the job `aimos-amazon-check` on the current image, with the identity and
    the secrets the count needs.
 

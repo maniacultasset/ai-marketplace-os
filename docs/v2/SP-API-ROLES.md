@@ -52,7 +52,7 @@ stays exactly `report_create`, `apps/api/app/adapters/amazon/constants.py` `POST
 
 | Operation | Version | Method and path | Kuinn op | Amazon rate (burst) | Kuinn rate per account | Role that is enough | Re-authorise | Week 3 |
 |---|---|---|---|---|---|---|---|---|
-| `searchCatalogItems` (keywords) | 2022-04-01 | `GET /catalog/2022-04-01/items` | `catalog_keyword_search` (v2-1) | 2/s (2) | 1/s | Product Listing | no | used (comparable search) |
+| `searchCatalogItems` (keywords) | 2022-04-01 | `GET /catalog/2022-04-01/items` | `catalog_keyword_search` (v2-1) | 2/s (2) | 1/s | Product Listing | no | used (comparable search; the staff report `ops catalog-fields`) |
 | `getCatalogItem` | 2022-04-01 | `GET /catalog/2022-04-01/items/{asin}` | `catalog_item_get` | 2/s (2) | 1/s | Product Listing | no | used (the anchor ASIN's product type and browse node) |
 | `getCompetitivePricing` | v0 | `GET /products/pricing/v0/competitivePrice` | `pricing_competitive_get` | 0.5/s (1) | 1 call per 3 s, sent at its window end | Pricing or Product Listing | no | used (Kuinn sends at most 20 ASINs a call, W3CA-17; Amazon's per-call maximum is not recorded here) |
 | `getCompetitiveSummary` | 2022-05-01 | `POST /batches/products/pricing/2022-05-01/items/competitiveSummary` | none | 0.033/s (1) | none | **Pricing only** | **yes**, brands connected before 5 Nov | left out: a POST, needs its own owner OK (breakdown Q4) |
