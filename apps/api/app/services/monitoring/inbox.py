@@ -10,6 +10,7 @@ Kuinn listings only. An event opens a row:
 | `enforced`: a value rejected (T42) | `VALUE_NOT_ALLOWED` | warning | `attributes` |
 | `content_drift` | `CONTENT_DRIFT` | warning | `content.title` when `title` changed, else `attributes` |
 | `asin_changed` (T52) | `CONTENT_DRIFT` | warning | `asin` |
+| `amazon_title_changed`, `amazon_image_changed` (T53) | `CONTENT_DRIFT` | warning | `amazon_title`, `amazon_main_image` |
 | `fact_lost` (T51) | `CONTENT_DRIFT` | warning | the fact's own field (`FACT_FIELDS`) |
 | `score_drop` (the score-drop rule) | `HEALTH_SCORE_DROP` | warning | `listing` |
 
@@ -45,6 +46,9 @@ never compared with an issue time; a close can come a day late, never early):
   rows): that product number, the fact in any of its forms, that many extra photos. Never by the
   drift baseline or an own publish: neither says that it is right again. A row already back opens
   and repeats nothing;
+- `CONTENT_DRIFT` on what Amazon itself shows (T53), `revalidated_clean`: by the same rule of the
+  value from before; also a title that is the seller's own again; also, after an own publish, any
+  value but the one the alert told (Amazon gives an image sent again a new address);
 - `CONTENT_DRIFT` on any other field (`revalidated_clean`): (1) the fresh row's content
   equals the SKU's drift
   baseline (`compare.content_matches`; the baseline is the first row after the listing's last
@@ -90,6 +94,7 @@ from app.services.monitoring.events import (
     CATALOG_REMOVED,
     EVENT_SEVERITY,
     SEARCH_HIDDEN,
+    SHOWN_KINDS,
     VALUE_REJECTED,
     MonitorEvent,
     MonitorEventKind,
@@ -105,6 +110,7 @@ __all__ = [
     "FACT_FIELDS",
     "MONITOR_CODE",
     "MONITOR_SOURCE",
+    "SHOWN_FIELDS",
     "ListingRef",
     "OpenRow",
     "SkuState",
@@ -135,6 +141,8 @@ CONTENT_FIELDS: Final = frozenset({TITLE_FIELD, ATTRIBUTES_FIELD})
 """The `CONTENT_DRIFT` fields that close by the drift baseline or an own publish."""
 PRODUCT_TYPE_PATH: Final = "product_type"
 ASIN_FIELD: Final = "asin"
+SHOWN_FIELDS: Final = MappingProxyType({"title": "amazon_title", "image": "amazon_main_image"})
+"""T53: a part of `SnapshotSide.shown` -> the field of its alert."""
 # T51: fact (`registry.snapshot_fact_counts`) -> the field of its alert
 FACT_FIELDS: Final = MappingProxyType(
     {
@@ -146,11 +154,13 @@ FACT_FIELDS: Final = MappingProxyType(
         "color": "attributes.color",
     }
 )
-# T52, T51: the kind of problem the Inbox names for a field of `CONTENT_DRIFT` that is no text.
+# T52, T51, T53: the kind of problem the Inbox names for a field of `CONTENT_DRIFT` that is no text.
 # Nothing in Kuinn corrects such a row, so its next step is a person's (`user_action`).
 FIELD_CLASS: Final = MappingProxyType(
     {
         ASIN_FIELD: "marketplace_technical",
+        SHOWN_FIELDS["title"]: "content_error",
+        SHOWN_FIELDS["image"]: "media_error",
         FACT_FIELDS["main_image"]: "media_error",
         FACT_FIELDS["other_images"]: "media_error",
         FACT_FIELDS["barcode"]: "identifier_error",
@@ -167,6 +177,8 @@ MONITOR_CODE: Final = MappingProxyType(
         K.BUYABLE_LOST: ErrorCode.LISTING_NOT_BUYABLE,
         K.CONTENT_DRIFT: ErrorCode.CONTENT_DRIFT,
         K.ASIN_CHANGED: ErrorCode.CONTENT_DRIFT,
+        K.SHOWN_TITLE: ErrorCode.CONTENT_DRIFT,
+        K.SHOWN_IMAGE: ErrorCode.CONTENT_DRIFT,
         K.FACT_LOST: ErrorCode.CONTENT_DRIFT,
         K.SCORE_DROP: ErrorCode.HEALTH_SCORE_DROP,
     }
@@ -234,6 +246,15 @@ FACT_TEXTS: Final = MappingProxyType(
         }.items()
     }
 )
+SHOWN_TEXTS: Final = MappingProxyType(
+    {
+        SHOWN_FIELDS[part]: (
+            f"Amazon now shows another {what} for this listing, and the change did not come from "
+            "Kuinn. Check the listing on Amazon."
+        )
+        for part, what in {"title": "title", "image": "main image"}.items()
+    }
+)
 STOPS: Final = (CATALOG_REMOVED, BUYING_STOPPED)
 """The actions that end the buying; the first one active names the alert."""
 STOP_TEXTS: Final = tuple(ACTION_TEXTS[action] for action in STOPS)
@@ -294,7 +315,7 @@ class OpenRow(Protocol):
 
 
 AlertRef = tuple[uuid.UUID, str, str]
-"""T52, T51: `(listing, SKU, field)` of an alert that closes by its own rule."""
+"""T52, T51, T53: `(listing, SKU, field)` of an alert that closes by its own rule."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -335,6 +356,8 @@ def event_field(event: MonitorEvent) -> str:
         return ATTRIBUTES_FIELD
     if event.kind is K.ASIN_CHANGED:
         return ASIN_FIELD
+    if event.kind in SHOWN_KINDS:
+        return SHOWN_FIELDS[SHOWN_KINDS[event.kind]]
     if event.kind is K.FACT_LOST:
         return FACT_FIELDS[str(event.detail["fact"])]
     if event.kind is K.CONTENT_DRIFT:
@@ -399,7 +422,7 @@ def _event_text(code: ErrorCode, field_path: str, latest: SkuState | None) -> st
     if field_path == ASIN_FIELD:
         return ASIN_TEXT
     if code is ErrorCode.CONTENT_DRIFT:
-        return FACT_TEXTS.get(field_path)
+        return SHOWN_TEXTS.get(field_path) or FACT_TEXTS.get(field_path)
     if code is ErrorCode.LISTING_NOT_BUYABLE:
         return not_buyable_text(latest)
     if code is ErrorCode.LISTING_SUPPRESSED:

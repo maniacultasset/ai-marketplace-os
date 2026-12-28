@@ -37,7 +37,7 @@ from typing import TYPE_CHECKING, Any, Final
 
 from mkos_schemas.health import INSUFFICIENT_DATA
 
-from app.adapters.registry import snapshot_enforced, snapshot_price
+from app.adapters.registry import snapshot_enforced, snapshot_price, snapshot_shown_keys
 from app.core.errors import NotFoundError
 from app.repositories.listing_issues import (
     ACKABLE_SOURCES,
@@ -244,6 +244,7 @@ async def timeline(
             limit=limit,
             price_of=price_of,
             enforced_of=partial(snapshot_enforced, marketplace),
+            shown_of=partial(snapshot_shown_keys, marketplace),
         )
         own = await uow.job_runs.publishes_between(own_windows(rows))
         scans = await uow.health_scans.monitor_scans_since(None, listing_id=listing_id)

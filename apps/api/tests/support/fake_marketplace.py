@@ -74,7 +74,9 @@ confirmed at DW1): `PUT|PATCH|GET /listings/2021-08-01/items/{sellerId}/{sku}?ma
   from `/__control spapi_offer {sku: "499.00"}` (sticky), else from the stored
   `purchasable_offer` `our_price` (none stored: `[]`); a GET without it has no `offers` key, as
   today. A GET that names `fulfillmentAvailability` adds the channels of `/__control spapi_stock
-  {sku: [5, null]}` (sticky; null: a channel with no quantity). `/__control spapi_enforcement {sku: {action, exemption}}` (sticky) adds an issue with
+  {sku: [5, null]}` (sticky; null: a channel with no quantity). `/__control spapi_shown
+  {sku: {title, image}}` (sticky) adds `itemName` and `mainImage` to the summary: what Amazon shows
+  a buyer, beside the seller's own attributes (none set: neither key, as today). `/__control spapi_enforcement {sku: {action, exemption}}` (sticky) adds an issue with
   `enforcements: {actions: [{action}], exemption: {status}}` (no `exemption`: the key is left out).
   `spapi_get {sku: buyable_only}` answers `[BUYABLE]` with no `DISCOVERABLE`. The reset by prefix
   clears both knobs.
@@ -296,6 +298,7 @@ class FakeState:
     # ---- v2-1 T12: the snapshot read (offers and enforcements, both sticky) ----
     spapi_offer: dict[str, str] = field(default_factory=dict)
     spapi_stock: dict[str, list[Any]] = field(default_factory=dict)
+    spapi_shown: dict[str, dict[str, Any]] = field(default_factory=dict)
     spapi_enforcement: dict[str, dict[str, str]] = field(default_factory=dict)
     # ---- SI11: the dry run and the scripted rejection scenarios ----
     spapi_preview_calls: int = 0
@@ -692,6 +695,9 @@ def _spapi_control(state: FakeState, body: dict[str, Any]) -> None:
     stock = body.get("spapi_stock")
     if isinstance(stock, dict):
         state.spapi_stock.update({str(k): list(v) for k, v in stock.items() if isinstance(v, list)})
+    shown = body.get("spapi_shown")
+    if isinstance(shown, dict):
+        state.spapi_shown.update({str(k): dict(v) for k, v in shown.items() if isinstance(v, dict)})
     enforcements = body.get("spapi_enforcement")
     if isinstance(enforcements, dict):
         state.spapi_enforcement.update(
@@ -737,6 +743,7 @@ def reset_prefix(state: FakeState, prefix: str) -> int:
         state.spapi_first_type,
         state.spapi_offer,
         state.spapi_stock,
+        state.spapi_shown,
         state.spapi_enforcement,
     ):
         for sku in [s for s in table if s.startswith(prefix)]:
@@ -1172,6 +1179,11 @@ def _spapi_get(state: FakeState, key: tuple[str, str], *, offers: bool = False, 
     }
     if mode == "no_asin":
         del summary["asin"]
+    shown = state.spapi_shown.get(key[1], {})
+    if "title" in shown:
+        summary["itemName"] = shown["title"]
+    if "image" in shown:
+        summary["mainImage"] = {"link": shown["image"], "height": 1500, "width": 1200}
     reply: dict[str, Any] = {
         "sku": key[1],
         "summaries": [] if mode == "no_summary" else [summary],

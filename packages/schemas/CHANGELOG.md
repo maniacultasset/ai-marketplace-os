@@ -56,6 +56,9 @@ error code or migration. Later week 2 work adds its fields under this heading.
     was when the alert was last raised. A read that is no longer stored gives `not_known`.
   - **Behaviour (T54).** A changed product type is one open alert. When the marketplace's own row names the new type, the
     daily look opens no second one, and one opened earlier closes on the next read.
+  - **Behaviour (T53).** An alert can be about what Amazon itself shows: `field_path` `amazon_title` or
+    `amazon_main_image`, code `CONTENT_DRIFT`, kind `changed`. The timeline has two new event kinds,
+    `amazon_title_changed` and `amazon_image_changed`, with an empty `detail`. Event kinds stay documented texts.
   - **Behaviour.** A value holds at most 4,000 characters and 20 entries (`cut` marks more), an alert at most 50 changes
     (`changes_cut` marks more).
 

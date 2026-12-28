@@ -55,7 +55,9 @@ from app.adapters.error_map import adapter_source
 from app.adapters.registry import (
     snapshot_enforced,
     snapshot_fact_counts,
+    snapshot_own_paths,
     snapshot_price,
+    snapshot_shown_keys,
     snapshot_stock,
 )
 from app.adapters.snapshots import value_digest
@@ -74,6 +76,7 @@ from app.services.monitoring.events import (
     MONITOR_PUBLISH_GRACE_S,
     MONITOR_STALE_DAYS,
     MONITOR_WINDOW_OVERLAP_S,
+    SHOWN_KINDS,
     MonitorEvent,
     MonitorEventKind,
     asin_before_raise,
@@ -89,6 +92,7 @@ from app.services.monitoring.inbox import (
     FACT_FIELDS,
     MONITOR_SOURCE,
     PRODUCT_TYPE_PATH,
+    SHOWN_FIELDS,
     AlertRef,
     ListingRef,
     apply_closes,
@@ -174,9 +178,9 @@ def _first_raises(
     kuinn_listings: frozenset[uuid.UUID],
     until: datetime,
 ) -> dict[AlertRef, datetime]:
-    """V2 week 2 T52, T51: when each open ASIN or lost-fact alert was first raised, and `until` for
-    each one this pass may open."""
-    own_rule = {ASIN_FIELD, *FACT_FIELDS.values()}
+    """V2 week 2 T52, T51, T53: when each open alert on an ASIN, a lost fact or what the marketplace
+    shows was first raised, and `until` for each one this pass may open."""
+    own_rule = {ASIN_FIELD, *FACT_FIELDS.values(), *SHOWN_FIELDS.values()}
     raised: dict[AlertRef, datetime] = {}
     for row in open_rows:
         field, sku = field_from_key(row.dedupe_key), sku_from_key(row.dedupe_key)
@@ -185,7 +189,7 @@ def _first_raises(
     for event in events:
         listing = event.listing_id
         if (
-            event.kind in (MonitorEventKind.ASIN_CHANGED, MonitorEventKind.FACT_LOST)
+            event.kind in (MonitorEventKind.ASIN_CHANGED, MonitorEventKind.FACT_LOST, *SHOWN_KINDS)
             and listing is not None
             and listing in kuinn_listings
         ):
@@ -218,6 +222,46 @@ def _loss_over(event: MonitorEvent, rows: Sequence[SnapshotEventRow], marketplac
     )
 
 
+def _own_change_told(
+    event: MonitorEvent,
+    *,
+    told: frozenset[tuple[uuid.UUID | None, str]],
+    latest: Mapping[str, SnapshotSide],
+    baselines: Mapping[str, SnapshotSide],
+    own_paths: Mapping[str, str],
+) -> bool:
+    """T53: the marketplace shows another title or image because the seller's own one changed
+    outside Kuinn. When an open content alert (`told`) already says so, this is no second one."""
+    part, sku = SHOWN_KINDS.get(event.kind), event.seller_sku
+    if part is None or (event.listing_id, sku) not in told:
+        return False
+    path = own_paths.get(part)
+    if path is None or sku not in latest or sku not in baselines:
+        return False
+    now, sent = latest[sku].field_digests, baselines[sku].field_digests
+    return now is not None and sent is not None and now.get(path) != sent.get(path)
+
+
+def _put_right(
+    part: str,
+    history: Sequence[tuple[datetime, str | None]],
+    newest: SnapshotSide,
+    seen_at: datetime | None,
+    published_at: datetime | None,
+) -> bool:
+    """T53: the shown value is right though it is not the one from before: a title that is the
+    seller's own, or, after our own publish, any value but the one the open alert told."""
+    shown = newest.shown.get(part)
+    if shown is None:
+        return False
+    if part == "title" and shown == (newest.field_digests or {}).get("title"):
+        return True
+    if seen_at is None or published_at is None or not seen_at < published_at < newest.created_at:
+        return False
+    told = next((v for at, v in reversed(history) if at <= seen_at and v is not None), None)
+    return told is not None and shown != told
+
+
 async def _restored(
     uow: TenantUnitOfWork,
     *,
@@ -226,27 +270,43 @@ async def _restored(
     raised: Mapping[AlertRef, datetime],
     latest: Mapping[str, SnapshotSide],
     until: datetime,
+    seen: Mapping[AlertRef, datetime],
+    last_publish: Mapping[uuid.UUID, datetime],
 ) -> frozenset[AlertRef]:
     """The alerts of `raised` whose value from before the raise is on the SKU's newest row: the
     ASIN itself (`asin_before_raise`), the count of extra photos, or any member of another fact.
     The stored rows are read only for an ASIN or extra photos. An ASIN alert this pass may open
     (raised at `until`) has one more way back: the ASIN from before the SKU's last alert, which the
-    seller knows as the right one, else the one from before a change nobody told."""
+    seller knows as the right one, else the one from before a change nobody told. The title and the
+    image the marketplace shows (T53) follow the ASIN's rule, and `_put_right`; `seen` is when each
+    open alert was last raised."""
+    part_of = {field: part for part, field in SHOWN_FIELDS.items()}
+    shown = sorted({sku for _, sku, field in raised if field in part_of})
     asins = sorted({sku for _, sku, field in raised if field == ASIN_FIELD})
     photos = sorted({sku for _, sku, field in raised if field == FACT_FIELDS[OTHER_IMAGES]})
-    asin_rows, photo_rows, passes = {}, {}, []
+    asin_rows, photo_rows, shown_rows, passes = {}, {}, {}, []
     if asins:
         asin_rows = await uow.listing_snapshots.asin_history(account_id, asins)
     if photos:
         photo_rows = await uow.listing_snapshots.missing_facts_history(account_id, photos)
-    told: dict[AlertRef, datetime] = {}
-    for ref in sorted(r for r, at in raised.items() if r[2] == ASIN_FIELD and at == until):
-        last = await uow.listing_issues.latest_closed(
-            ref[0], monitor_key(ASIN_FIELD, ErrorCode.CONTENT_DRIFT, ref[1])
+    if shown:
+        shown_rows = await uow.listing_snapshots.shown_history(
+            account_id, shown, shown_of=partial(snapshot_shown_keys, marketplace)
         )
-        if last is not None:
+    told: dict[AlertRef, datetime] = {}
+    for ref in sorted(
+        r for r, at in raised.items() if (r[2] == ASIN_FIELD or r[2] in part_of) and at == until
+    ):
+        last = await uow.listing_issues.latest_closed(
+            ref[0], monitor_key(ref[2], ErrorCode.CONTENT_DRIFT, ref[1])
+        )
+        if last is None:
+            continue
+        sent = last_publish.get(ref[0])
+        # what the marketplace showed before we sent the listing again is no longer the right one
+        if ref[2] == ASIN_FIELD or sent is None or sent < last.first_seen_at:
             told[ref] = last.first_seen_at
-    if asins or photos:
+    if asins or photos or shown:
         since = min([*raised.values(), *told.values()]) - timedelta(
             days=MONITOR_STALE_DAYS
         )  # the longest window
@@ -258,8 +318,17 @@ async def _restored(
         newest = latest.get(sku)
         if newest is None:
             continue
-        if field == ASIN_FIELD:
-            history = asin_rows.get(sku, [])
+        if field == ASIN_FIELD or field in part_of:
+            part = part_of.get(field)
+            history: Sequence[tuple[datetime, str | None]]
+            if part is None:
+                history = asin_rows.get(sku, [])
+            else:
+                history = [(t, keys.get(part)) for t, keys in shown_rows.get(sku, [])]
+                sent = last_publish.get(ref[0])
+                if _put_right(part, history, newest, seen.get(ref), sent):
+                    found.add(ref)
+                    continue
             asin_before, untold = asin_before_raise(history, raised_at=at, passes=passes)
             right = {asin_before}
             if ref in told:
@@ -267,8 +336,8 @@ async def _restored(
             elif at == until:
                 right.add(untold)
             # an unknown read says nothing, so the last known ASIN counts
-            shown = next((asin for _, asin in reversed(history) if asin is not None), None)
-            if shown is not None and shown in right:
+            now = next((asin for _, asin in reversed(history) if asin is not None), None)
+            if now is not None and now in right:
                 found.add(ref)
             continue
         fact, count = fact_of[field], 1
@@ -348,12 +417,13 @@ async def monitor_account(
 
     price_of = partial(snapshot_price, marketplace)
     enforced_of = partial(snapshot_enforced, marketplace)
+    shown_of = partial(snapshot_shown_keys, marketplace)
     until = await uow.job_runs.db_now()
     watermark = await uow.job_runs.latest_monitor_watermark(account_id)
     after, until = _window(watermark, until)
     snaps = uow.listing_snapshots
     rows = await snaps.changed_since(
-        account_id, after, until, price_of=price_of, enforced_of=enforced_of
+        account_id, after, until, price_of=price_of, enforced_of=enforced_of, shown_of=shown_of
     )
     if watermark is None:
         rows = _with_first_rows(
@@ -382,6 +452,7 @@ async def monitor_account(
         price_of=price_of,
         stock_of=partial(snapshot_stock, marketplace),
         enforced_of=enforced_of,
+        shown_of=shown_of,
     )
     last_publish = await uow.job_runs.last_publish_at(sorted(kuinn_listings))
     open_rows = await uow.listing_issues.open_for_source(sorted(kuinn_listings), MONITOR_SOURCE)
@@ -399,6 +470,26 @@ async def monitor_account(
         account_id, since, price_of=price_of, landing_s=MONITOR_PUBLISH_GRACE_S
     )
     events = settle_drift(events, {r.snapshot_id: r.new for r in rows}, baselines)
+    content_told = frozenset(
+        {
+            (e.listing_id, e.seller_sku)
+            for e in events
+            if e.kind is MonitorEventKind.CONTENT_DRIFT and e.listing_id is not None
+        }
+        | {
+            (row.listing_id, sku)
+            for row in open_rows
+            if row.error_code == ErrorCode.CONTENT_DRIFT.value
+            and field_from_key(row.dedupe_key) in CONTENT_FIELDS
+            and (sku := sku_from_key(row.dedupe_key)) is not None
+        }
+    )
+    seen_shown = {
+        (row.listing_id, sku, field): row.last_seen_at
+        for row in open_rows
+        if (field := field_from_key(row.dedupe_key)) in SHOWN_FIELDS.values()
+        and (sku := sku_from_key(row.dedupe_key)) is not None
+    }
     restored = await _restored(
         uow,
         account_id=account_id,
@@ -406,6 +497,8 @@ async def monitor_account(
         raised=_first_raises(open_rows, events, kuinn_listings, until),
         latest=latest,
         until=until,
+        seen=seen_shown,
+        last_publish=last_publish,
     )
     type_told = await _type_told(
         uow,
@@ -421,6 +514,14 @@ async def monitor_account(
         if _loss_over(event, rows, marketplace):
             continue
         if _type_drift(event) and (event.listing_id, event.seller_sku) in type_told:
+            continue
+        if _own_change_told(
+            event,
+            told=content_told,
+            latest=latest,
+            baselines=baselines,
+            own_paths=snapshot_own_paths(marketplace),
+        ):
             continue
         if event.listing_id in kuinn_listings and event.listing_id is not None:
             by_listing.setdefault(event.listing_id, []).append(event)

@@ -20697,7 +20697,7 @@ Every error status above answers with the [error envelope](#the-error-envelope).
 |---|---|---|---|---|
 | `data` | array of MonitoringEventOut | yes |  |  |
 | `data[].detail` | object (free-form) | no | Field paths, error codes, statuses, prices or scores; never listing text. |  |
-| `data[].kind` | string | yes | suppressed, unsuppressed, buyable_lost, status_change, marketplace_error, content_drift, content_published, content_changed, price_change or score_drop; read an unknown kind as a generic change. |  |
+| `data[].kind` | string | yes | suppressed, unsuppressed, buyable_lost, status_change, marketplace_error, content_drift, content_published, content_changed, enforced, asin_changed, amazon_title_changed, amazon_image_changed, fact_lost, price_change or score_drop; read an unknown kind as a generic change. |  |
 | `data[].marketplace_account_id` | string (uuid) | yes |  |  |
 | `data[].occurred_at` | string (date-time) | yes |  |  |
 | `data[].scan_id` | string (uuid) or null | no |  |  |

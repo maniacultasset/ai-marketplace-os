@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import json
 import uuid
+from dataclasses import replace
 from datetime import UTC, datetime
 from decimal import Decimal
 from typing import Any
@@ -19,6 +20,8 @@ from app.adapters.amazon.snapshot import (
     normalise_item,
     offer_price,
     offer_stock,
+    shown_keys,
+    shown_values,
 )
 from app.adapters.snapshots import SNAPSHOT_COLUMN_MAX_TEXT, SnapshotRead, field_digests
 from app.repositories.listing_health import LatestSnapshot
@@ -539,6 +542,99 @@ def test_stock_survives_offers_that_are_too_long() -> None:
     many = [{**B2C_499, "offerType": "B2B" + "x" * 5_000} for _ in range(200)]
     read = _norm({**_stocked(0), "offers": many})
     assert "offers" in read.truncated and offer_stock(read.offers) == 0
+
+
+# ---- V2 week 2, T53: Amazon's own title and main image ----
+
+LINK = "https://m.media-amazon.com/images/I/71abcDEF+L.jpg"
+
+
+def _shown(title: Any = "Amazon title", image: Any = LINK) -> dict[str, Any]:
+    item = _stocked(5)
+    summary = {**item["summaries"][0], "itemName": title, "mainImage": {"link": image}}
+    return {**item, "summaries": [summary], "attributes": {"color": [{"value": "Red"}]}}
+
+
+def test_amazons_title_and_image_are_kept() -> None:
+    read = _norm(_shown(" Amazon title "))
+    assert shown_values(read.offers) == {"title": "Amazon title", "image": LINK}
+    assert offer_stock(read.offers) == 5 and offer_price(read.offers) == Decimal("499.00")
+    many = [{**B2C_499, "offerType": "B2B" + "x" * 5_000} for _ in range(200)]
+    cut = _norm({**_shown(), "offers": many})
+    assert "offers" in cut.truncated and offer_stock(cut.offers) == 5
+    assert shown_values(cut.offers) == {"title": "Amazon title", "image": LINK}
+    assert len(shown_values(_norm(_shown("t" * 900)).offers)["title"]) == 500
+
+
+@pytest.mark.parametrize(
+    ("title", "image"),
+    [(None, None), ("  ", ""), (7, ["x"]), ({}, "javascript:x"), ([], "https://x/" + "y" * 9_000)],
+)
+def test_what_amazon_does_not_show_is_unknown(title: Any, image: Any) -> None:
+    read = _norm(_shown(title, image))
+    assert shown_values(read.offers) == {} == shown_keys(read.offers)
+
+
+def test_a_read_without_details_keeps_no_title_of_amazon() -> None:
+    """A partial read cannot tell whether the seller's own title moved too."""
+    assert shown_values(_norm({**_shown(), "attributes": {}}).offers) == {}
+
+
+@pytest.mark.parametrize("stored", [None, "x", {}, [], [None], [B2C_499], [{"offerType": "SHOWN"}]])
+def test_an_older_row_shows_nothing(stored: Any) -> None:
+    assert shown_values(stored) == {} == shown_keys(stored)
+
+
+def test_amazons_title_never_looks_like_a_change() -> None:
+    """The first read after the release adds them to every row: nothing the scans and the drift
+    rules read may move, and the write rule must not either."""
+    plain = _norm(_shown(None, None))
+    now = datetime(2026, 12, 28, tzinfo=UTC)
+    latest = LatestSnapshot(
+        id=uuid.uuid4(),
+        seller_sku="SKU-1",
+        content_digest=content_digest(plain),
+        statuses=plain.statuses,
+        suppressed=plain.suppressed,
+        issue_codes=frozenset(),
+        price=plain.price,
+        fetched_at=now,
+        content=plain.content,
+        attributes=plain.attributes,
+        shown=shown_keys(plain.offers),
+    )
+    read = _norm(_shown())
+    assert read.digest_basis == plain.digest_basis and read.price == plain.price
+    assert field_digests(read) == field_digests(plain)
+    known = replace(latest, shown=shown_keys(read.offers))
+    for new, old in ((read, latest), (plain, known), (read, known)):
+        assert should_insert(new, old, now, shown=shown_keys(new.offers)) is False
+        assert changes(new, old) == {}
+    for other in (_shown("Other title"), _shown(image=LINK.replace("71", "72"))):
+        new = _norm(other)
+        assert should_insert(new, known, now, shown=shown_keys(new.offers)) is True
+
+
+@pytest.mark.parametrize(
+    ("link", "same"),
+    [
+        (LINK + "?X-Amz-Signature=abc&Expires=1", True),
+        (LINK.replace("L.jpg", "L._SL1500_.jpg"), True),
+        (LINK.replace("L.jpg", "L._AC_SR100,100_.jpg"), True),
+        (LINK.replace("+", "%2B"), True),
+        (LINK.replace("m.media", "images-eu.ssl-images"), True),
+        (LINK.replace("71abc", "81xyz"), False),
+    ],
+)
+def test_a_signature_or_a_size_is_not_another_image(link: str, same: bool) -> None:
+    keys = [shown_keys(_norm(_shown(image=one)).offers)["image"] for one in (LINK, link)]
+    assert (keys[0] == keys[1]) is same
+
+
+def test_a_title_is_the_same_whatever_its_spaces_and_equals_the_sellers_own() -> None:
+    read = _norm({**_shown("Red  kurta "), "attributes": {"item_name": [{"value": "Red kurta"}]}})
+    digests = field_digests(read)
+    assert digests is not None and shown_keys(read.offers)["title"] == digests["title"]
 
 
 # ---- V2 week 2, T42: the actions a saved row carries ----

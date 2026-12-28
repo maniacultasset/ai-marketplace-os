@@ -53,12 +53,13 @@ BASE: dict[str, Any] = {
 }
 
 
-def _item(attributes: dict[str, Any], *, asin: str | None, kind: str, price: str) -> dict[str, Any]:
+def _item(
+    attributes: dict[str, Any], *, asin: str | None, kind: str, price: str, shown: dict[str, Any]
+) -> dict[str, Any]:
+    summary = {"marketplaceId": IN, "status": ["BUYABLE"], "productType": kind, "asin": asin}
     return {
         "sku": SKU,
-        "summaries": [
-            {"marketplaceId": IN, "status": ["BUYABLE"], "productType": kind, "asin": asin}
-        ],
+        "summaries": [{**summary, **shown}],
         "attributes": attributes,
         "offers": [
             {
@@ -89,11 +90,14 @@ class _Store:
         kind: str = "KURTA",
         price: str = "499.00",
         whole: bool = True,
+        shown: dict[str, Any] | None = None,
     ) -> Any:
         attributes = {**(BASE if whole else {}), **(changed or {})}
         attributes = {k: v for k, v in attributes.items() if v is not None}
         got = normalise_item(
-            _item(attributes, asin=asin, kind=kind, price=price), marketplace_id=IN, secrets=()
+            _item(attributes, asin=asin, kind=kind, price=price, shown=shown or {}),
+            marketplace_id=IN,
+            secrets=(),
         )
         assert got is not None
         last = self.rows[-1] if self.rows else None
@@ -207,6 +211,9 @@ class _Store:
 
     async def asin_history(self, account: Any, skus: Any) -> Any:
         return {SKU: [(r.created_at, r.asin) for r in self.rows]}
+
+    async def shown_history(self, account: Any, skus: Any, *, shown_of: Any) -> Any:
+        return {SKU: [(r.created_at, shown_of(r.offers)) for r in self.rows]}
 
     async def missing_facts_history(self, account: Any, skus: Any) -> Any:
         noted = [(r.created_at, (r.changes or {}).get("missing_facts")) for r in self.rows]
@@ -443,6 +450,42 @@ async def test_a_lost_fact_shows_what_it_was(
     assert out.changes[0].after.read_at == T - timedelta(hours=1)
     del store.rows[0]
     assert _short(await _told(alert))[0][2] == "not_known"
+
+
+@pytest.mark.parametrize(
+    ("field", "label", "kind", "old", "new"),
+    [
+        ("amazon_title", "Title on Amazon", "text", "Kurta", "Kurta by Brand"),
+        (
+            "amazon_main_image",
+            "Main image on Amazon",
+            "image",
+            "https://img.example/I/71a._SL1500_.jpg?sig=1",
+            "https://img.example/I/72b.jpg",
+        ),
+    ],
+)
+async def test_what_amazon_shows_itself_before_and_after(
+    store: _Store, field: str, label: str, kind: str, old: str, new: str
+) -> None:
+    """V2 week 2 T53. The seller's own title and image did not move."""
+
+    def shown(value: str) -> dict[str, Any]:
+        return {"itemName": value} if kind == "text" else {"mainImage": {"link": value}}
+
+    store.passes = [T - DAY]
+    store.read(T - 3 * DAY)
+    store.read(T - 2 * DAY, shown=shown(old))
+    store.read(T - timedelta(hours=1), shown=shown(new))
+    alert = store.raised(T, field)
+    store.read(T + timedelta(hours=9), shown=shown("https://img.example/I/later.jpg"))
+    out = await _told(alert)
+    assert _short(out) == [(field, label, [old], [new])]
+    assert out.changes is not None and out.changes[0].kind == kind
+    assert out.changes[0].before.read_at == T - 2 * DAY
+    assert out.changes[0].after.read_at == T - timedelta(hours=1)
+    del store.rows[:2]
+    assert _short(await _told(alert))[0][2:] == ("not_known", [new])
 
 
 async def test_only_the_answer_of_one_alert_carries_the_values(store: _Store) -> None:

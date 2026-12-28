@@ -9,6 +9,7 @@ The reads come through the caller's unit of work, so only through the brand's ow
 closed, so a later send of ours never shows as the change:
 - content (`CONTENT_FIELDS`): before is the drift baseline of that time (the listing as Kuinn sent
   or adopted it, `drift_baselines`), after the newest read of that time;
+- what Amazon itself shows (T53): the same rule as the product number;
 - another product number: the number the alert moved away from (`events.asin_before_raise`);
 - a lost fact: the last read before it was first missing.
 A read without any attribute is no read (`newest_read`). A change is one the alert rule counts too
@@ -41,6 +42,8 @@ from app.adapters.registry import (
     snapshot_fact,
     snapshot_field,
     snapshot_price,
+    snapshot_shown,
+    snapshot_shown_keys,
     snapshot_texts,
     snapshot_twins,
 )
@@ -58,6 +61,7 @@ from app.services.monitoring.inbox import (
     CONTENT_FIELDS,
     FACT_FIELDS,
     MONITOR_SOURCE,
+    SHOWN_FIELDS,
     TITLE_FIELD,
     monitor_key,
     sku_from_key,
@@ -80,6 +84,10 @@ KNOWN, NONE, NOT_KNOWN = "known", "none", "not_known"
 TITLE: Final = "title"
 PRICE: Final = "price"
 _ORDER: Final = (TITLE, "bullets", "description", "backend_terms", "brand", "product_type", PRICE)
+SHOWN_LABELS: Final[Mapping[str, tuple[str, str]]] = {
+    "title": ("Title on Amazon", "text"),
+    "image": ("Main image on Amazon", "image"),
+}
 Change = dict[str, Any]
 
 
@@ -240,6 +248,44 @@ async def _asin_change(
     ]
 
 
+async def _shown_change(
+    uow: TenantUnitOfWork, alert: ListingIssue, account_id: uuid.UUID, sku: str, part: str
+) -> list[Change]:
+    raised, market = alert.first_seen_at, str(alert.marketplace)
+    rows = (
+        await uow.listing_snapshots.shown_history(
+            account_id,
+            [sku],
+            shown_of=lambda offers: (
+                snapshot_shown_keys(market, offers).get(part),
+                snapshot_shown(market, offers).get(part),
+            ),
+        )
+    ).get(sku, [])
+    # one key can come with more than one text (another size of the image): the newest one counts
+    keys = [(at, key) for at, (key, _raw) in rows]
+    raws = {(at, key): raw for at, (key, raw) in rows}
+    passes = await uow.job_runs.monitor_watermarks(
+        account_id, since=raised - timedelta(days=MONITOR_STALE_DAYS)
+    )
+    key, _untold = asin_before_raise(keys, raised_at=raised, passes=passes)
+    before = (None, None) if key is None else _last(keys, raised, key)
+    sides = []
+    for at, one in (before, _last(keys, alert.last_seen_at)):
+        raw = None if at is None else raws.get((at, one))
+        sides.append(_value(None if raw is None else [raw], at))
+    label, kind = SHOWN_LABELS[part]
+    return [
+        {
+            "field": alert.field_path,
+            "label": label,
+            "kind": kind,
+            "before": sides[0],
+            "after": sides[1],
+        }
+    ]
+
+
 def _missing_since(notes: Sequence[tuple[datetime, Mapping[str, Any]]], fact: str) -> datetime | None:  # fmt: skip
     """When the newest confirmed loss of `fact` among `notes` was read first."""
     for _at, noted in reversed(notes):
@@ -288,8 +334,11 @@ async def alert_changes(
     if listing is None or listing.marketplace_account_id is None:
         return None, None
     fact = {field: name for name, field in FACT_FIELDS.items()}.get(alert.field_path)
+    part = {field: name for name, field in SHOWN_FIELDS.items()}.get(alert.field_path)
     if alert.field_path in CONTENT_FIELDS:
         tell = _content_changes
+    elif part is not None:
+        tell = partial(_shown_change, part=part)
     elif alert.field_path == ASIN_FIELD:
         tell = _asin_change
     elif fact is not None:

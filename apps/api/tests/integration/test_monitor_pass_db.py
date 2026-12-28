@@ -686,3 +686,46 @@ async def test_a_changed_product_type_is_one_open_alert_over_both_sources(
         "SELECT source FROM listing_issues WHERE tenant_id = %s AND status = 'open'", (k.tenant,)
     ).fetchall()
     assert [tuple(r) for r in left] == [("amazon_adapter",)]
+
+
+# ---- V2 week 2, T53: Amazon's own title ----
+
+
+async def test_another_title_on_amazon_opens_one_row_and_closes_when_it_is_back(
+    jobs_db: JobWorld,
+) -> None:
+    """The seller's own content never moved. The other brand's rows of the SKU never count."""
+
+    def shown(title: str) -> Any:
+        return Jsonb([{"offerType": "SHOWN", "title": title}])
+
+    k, other = _Kuinn(jobs_db), _Kuinn(jobs_db, "bharat")
+    other.sku = k.sku
+    other.snap(NOW - timedelta(hours=50), offers=shown("Theirs"))
+    k.snap(NOW - timedelta(hours=73))  # a row from before the release
+    k.snap(NOW - timedelta(hours=49), offers=shown("Mine"))
+    k.snap(NOW - timedelta(hours=2), offers=shown("Other title"))
+    result = await k.run()
+    assert result["events"] == {"amazon_title_changed": 1}
+    assert result["inbox_opened"] == 1 and result["rescans_enqueued"] == 0
+    row = jobs_db.conn.execute(
+        "SELECT field_path, error_class, status, message FROM listing_issues "
+        "WHERE tenant_id = %s AND source = 'monitor'",
+        (k.tenant,),
+    ).fetchone()
+    assert row is not None and tuple(row[:3]) == ("amazon_title", "content_error", "open")
+    assert "Other title" not in row[3] and other.count(MONITOR_ROWS) == 0
+    insert_job(
+        jobs_db.conn,
+        k.tenant,
+        kind="monitor_pass",
+        entity_type="monitor_pass",
+        entity_id=k.account,
+        status="succeeded",
+        finished_at=datetime.now(UTC),
+        result_json=result,
+    )
+    k.snap(datetime.now(UTC) + timedelta(seconds=1), offers=shown("Mine"))
+    result = await k.run()
+    assert result["inbox_closed"] == 1 and result["inbox_opened"] == 0
+    assert k.count(SCAN_JOBS) == 0

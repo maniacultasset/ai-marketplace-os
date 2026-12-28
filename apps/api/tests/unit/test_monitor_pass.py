@@ -113,6 +113,7 @@ class _World:
             },
             "latest_closed": None,
             "asin_history": {SKU: [(s.created_at, s.asin) for s in self.history]},
+            "shown_history": {SKU: [(s.created_at, s.shown) for s in self.history]},
             "monitor_watermarks": self.passes,
             "scan_cap": Decimal("1.00"),
             "active_by_id": type(
@@ -1251,3 +1252,200 @@ async def test_a_quiet_day_asks_for_no_other_rows(monkeypatch: pytest.MonkeyPatc
     daily = _typed(NOW - timedelta(hours=1), "KURTA")
     world, _ = await _type_pass(monkeypatch, daily)
     assert world.calls.count("open_for_source") == 2  # the monitor's own, before and after
+
+
+# ---- V2 week 2, T53: Amazon's own title and main image ----
+
+MINE, OTHER, THIRD = "Mine", "Other title", "Third title"
+OWN_IMAGE = "attributes.main_product_image_locator"
+SHOWN_FIELDS = {"title": "amazon_title", "image": "amazon_main_image"}
+View = tuple[float, str | None]  # hours before NOW, the value Amazon showed
+
+
+async def _shown_pass(
+    monkeypatch: pytest.MonkeyPatch,
+    part: str,
+    *reads: View,
+    own: tuple[str, ...] = (),
+    alerts: tuple[Any, ...] = (),
+    window: int = 1,
+    passes: tuple[float, ...] = (24,),
+    published: float | None = None,
+    in_window: bool = False,
+) -> tuple[_World, dict[str, Any]]:
+    """One pass over the stored `reads`. `own`: the seller's own value of each read (default: it
+    never moved); the drift baseline is the first one, as on the live server."""
+    path = "title" if part == "title" else OWN_IMAGE
+    owns = own or (MINE,) * len(reads)
+    sides = []
+    for (hours, value), mine in zip(reads, owns, strict=True):
+        digests = {**MAP, OWN_IMAGE: H1, path: _hex(mine)}
+        sides.append(
+            _side(
+                NOW - timedelta(hours=hours),
+                content_digest=mine.encode(),
+                field_digests=digests,
+                shown={} if value is None else {part: _hex(value)},
+            )
+        )
+    rows = [_row(sides[i - 1], sides[i]) for i in range(len(sides) - window, len(sides))]
+    world = _World(rows, sides[-1])
+    world.history = sides
+    world.passes = [NOW - timedelta(hours=h) for h in passes]
+    world.open_rows = list(alerts)
+    world.baselines = {SKU: replace(sides[0], shown={}, created_at=NOW - timedelta(days=30))}
+    if published is not None:
+        at, answer = NOW - timedelta(hours=published), world.answer
+        monkeypatch.setattr(
+            world,
+            "answer",
+            lambda name, *a, **kw: (
+                {LISTING: at}
+                if name == "last_publish_at"
+                else (
+                    set(a[0])
+                    if name == "publishes_between" and in_window
+                    else answer(name, *a, **kw)
+                )
+            ),
+        )
+    _install(monkeypatch, world)
+    outcome = await monitor_jobs.run_monitor_pass(_ctx())
+    assert outcome.result is not None
+    return world, outcome.result
+
+
+@pytest.mark.parametrize(
+    ("part", "event", "words"),
+    [
+        ("title", "amazon_title_changed", "title"),
+        ("image", "amazon_image_changed", "main image"),
+    ],
+)
+async def test_amazons_own_title_or_image_changed_opens_one_alert(
+    monkeypatch: pytest.MonkeyPatch, part: str, event: str, words: str
+) -> None:
+    world, result = await _shown_pass(monkeypatch, part, (25, MINE), (1, OTHER))
+    assert result["events"] == {event: 1}
+    (row,) = world.upserts
+    field = SHOWN_FIELDS[part]
+    assert (row.error_code, row.field_path) == ("CONTENT_DRIFT", field)
+    assert row.dedupe_key == f"monitor|{field}|CONTENT_DRIFT|sku:{SKU}"
+    assert (row.severity, row.auto_fixable, row.retry_class) == ("warning", False, "user_action")
+    assert words in row.message and OTHER not in row.message
+    # never a paid step
+    assert world.scans == [] and result["pending_rescans"] == []
+    # the next unchanged read keeps it, an unknown one too, and a third one is the same alert
+    alert = _alert(field, NOW - timedelta(hours=24))
+    for value, repeats in ((OTHER, 0), (None, 0), (THIRD, 1)):
+        world, _ = await _shown_pass(
+            monkeypatch, part, (49, MINE), (25, OTHER), (1, value), alerts=(alert,)
+        )
+        assert world.closed == [] and len(world.upserts) == repeats
+    # back: closed, and the way back raises nothing
+    world, _ = await _shown_pass(
+        monkeypatch, part, (49, MINE), (25, OTHER), (1, MINE), alerts=(alert,)
+    )
+    assert world.closed == [(alert.id, "revalidated_clean")] and world.upserts == []
+
+
+@pytest.mark.parametrize("part", ["title", "image"])
+async def test_the_first_read_with_amazons_values_raises_nothing(
+    monkeypatch: pytest.MonkeyPatch, part: str
+) -> None:
+    """Release and rollback guard: old rows without the value, new ones with it, and back. An alert
+    open before the release still closes at the baseline and is not opened under another name."""
+    for before, after in ((None, OTHER), (OTHER, None), (None, None), (OTHER, OTHER)):
+        title, details = (
+            _alert(f, NOW - timedelta(hours=24)) for f in ("content.title", "attributes")
+        )
+        world, result = await _shown_pass(
+            monkeypatch, part, (25, before), (1, after), alerts=(title, details)
+        )
+        assert result["events"] == {} and world.upserts == [] and world.scans == []
+        assert {i for i, _ in world.closed} == {title.id, details.id}
+        assert "shown_history" not in world.calls  # and no extra read
+
+
+async def test_a_title_that_follows_the_sellers_own_is_no_second_alert(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The seller changed the title outside Kuinn: Amazon shows it with that read or a day later."""
+    world, _ = await _shown_pass(monkeypatch, "title", (25, MINE), (1, OTHER), own=(MINE, OTHER))
+    assert [r.field_path for r in world.upserts] == ["content.title"]
+    told = _alert("content.title", NOW - timedelta(hours=24))
+    own = (MINE, OTHER, OTHER)
+    for shown in (OTHER, "Other title by Brand"):  # as sent, or in Amazon's own form
+        world, _ = await _shown_pass(
+            monkeypatch, "title", (49, MINE), (25, MINE), (1, shown), own=own, alerts=(told,)
+        )
+        assert world.upserts == [] and world.closed == []
+    # with no open alert of it, another title of Amazon is news
+    world, _ = await _shown_pass(
+        monkeypatch, "title", (49, OTHER), (25, OTHER), (1, THIRD), own=own
+    )
+    assert [r.field_path for r in world.upserts] == ["amazon_title"]
+
+
+async def test_an_image_the_seller_changed_is_no_second_alert(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    world, _ = await _shown_pass(monkeypatch, "image", (25, MINE), (1, OTHER), own=(MINE, OTHER))
+    assert [r.field_path for r in world.upserts] == ["attributes"]
+    told = _alert("attributes", NOW - timedelta(hours=24))
+    reads: tuple[View, ...] = ((49, MINE), (25, MINE), (1, OTHER))
+    world, _ = await _shown_pass(
+        monkeypatch, "image", *reads, own=(MINE, OTHER, OTHER), alerts=(told,)
+    )
+    assert world.upserts == []
+    # an open alert about something else says nothing of the image
+    title = _alert("content.title", NOW - timedelta(hours=24))
+    world, _ = await _shown_pass(monkeypatch, "image", *reads, alerts=(title,))
+    assert [r.field_path for r in world.upserts] == ["amazon_main_image"]
+
+
+@pytest.mark.parametrize("part", ["title", "image"])
+async def test_our_own_send_explains_the_change(monkeypatch: pytest.MonkeyPatch, part: str) -> None:
+    world, result = await _shown_pass(
+        monkeypatch, part, (25, MINE), (1, OTHER), published=5, in_window=True
+    )
+    assert result["events"] == {} and world.upserts == []
+
+
+@pytest.mark.parametrize(
+    ("part", "shown", "own", "published", "closes"),
+    [
+        ("image", THIRD, MINE, 5, True),  # sent again: Amazon gives the image a new address
+        ("image", OTHER, MINE, 5, False),  # sent, and Amazon still shows the other one
+        ("image", None, MINE, 5, False),
+        ("image", OTHER, MINE, None, False),
+        ("title", OTHER, OTHER, None, True),  # the seller took Amazon's title
+    ],
+)
+async def test_an_alert_about_what_amazon_shows_can_be_put_right(
+    monkeypatch: pytest.MonkeyPatch,
+    part: str,
+    shown: str | None,
+    own: str,
+    published: float | None,
+    closes: bool,
+) -> None:
+    alert = _alert(SHOWN_FIELDS[part], NOW - timedelta(hours=24))
+    world, _ = await _shown_pass(
+        monkeypatch,
+        part,
+        (49, MINE),
+        (25, OTHER),
+        (1, shown),
+        own=(MINE, MINE, own),
+        alerts=(alert,),
+        published=published,
+        in_window=True,
+    )
+    assert [i for i, _ in world.closed] == ([alert.id] if closes else [])
+    assert [r for r in world.upserts if r.field_path == SHOWN_FIELDS[part]] == []
+
+
+async def test_there_and_back_before_a_pass_tells_nothing(monkeypatch: pytest.MonkeyPatch) -> None:
+    world, _ = await _shown_pass(monkeypatch, "image", (25, MINE), (5, OTHER), (1, MINE), window=2)
+    assert world.upserts == []

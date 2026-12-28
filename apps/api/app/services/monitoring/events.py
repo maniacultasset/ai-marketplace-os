@@ -15,6 +15,8 @@ before it (`SnapshotEventRow`) into ranked events through `compare_snapshots`:
 | the same, with our own publish in the window (lane D6, B4) | `content_published` | low |
 | content moved but is no drift: a NULL map beside a different `content_digest`, or only attributes came or went | `content_changed` | low |
 | the marketplace shows the SKU under another product number, both known (`asin`, T52) | `asin_changed` | high |
+| the marketplace itself shows another title, both known and not the seller's own (T53) | `amazon_title_changed` | medium |
+| the marketplace itself shows another main image, both known (T53) | `amazon_image_changed` | medium |
 | a fact (photo, barcode, fabric, size, colour) is gone and a second daily read proves it (T51) | `fact_lost` | high |
 | `price` from != to | `price_change` | low |
 | a monitor re-score dropping by `MONITOR_SCORE_DROP` or more (`score_drop`) | `score_drop` | high |
@@ -29,6 +31,10 @@ error text.
 
 `asin_changed` (V2 week 2, T52) compares two neighbour rows. An unknown number on either side is
 never a change. Kuinn sends no such number, so our own publish never explains one.
+
+The two `amazon_*` kinds (V2 week 2, T53) compare what the marketplace shows a buyer, beside the
+seller's own fields. A value unknown on either side is never a change, and our own publish in the
+window explains one. They carry no detail: the values are in the answer of the alert only.
 
 `enforced` (V2 week 2, T42) is read from the stored issues of both rows, old ones too, so an action
 that both rows carry is no event. The stored `suppressed` column is also true when Amazon only
@@ -76,6 +82,7 @@ __all__ = [
     "RESCORE_KINDS",
     "SEARCH_HIDDEN",
     "SEVERITY_RANK",
+    "SHOWN_KINDS",
     "VALUE_REJECTED",
     "MonitorEvent",
     "MonitorEventKind",
@@ -134,6 +141,8 @@ class MonitorEventKind(StrEnum):
     CONTENT_PUBLISHED = "content_published"
     CONTENT_CHANGED = "content_changed"
     ASIN_CHANGED = "asin_changed"
+    SHOWN_TITLE = "amazon_title_changed"
+    SHOWN_IMAGE = "amazon_image_changed"
     FACT_LOST = "fact_lost"
     PRICE_CHANGE = "price_change"
     SCORE_DROP = "score_drop"
@@ -158,6 +167,8 @@ EVENT_SEVERITY: Final = MappingProxyType(
         K.FACT_LOST: S.HIGH,
         K.SCORE_DROP: S.HIGH,
         K.STATUS_CHANGE: S.MEDIUM,
+        K.SHOWN_TITLE: S.MEDIUM,
+        K.SHOWN_IMAGE: S.MEDIUM,
         K.UNSUPPRESSED: S.LOW,
         K.CONTENT_PUBLISHED: S.LOW,
         K.CONTENT_CHANGED: S.LOW,
@@ -171,8 +182,11 @@ SEVERITY_RANK: Final = MappingProxyType({S.CRITICAL: 0, S.HIGH: 1, S.MEDIUM: 2, 
 # paid model call that cannot show a drop (DOC 2.14: unchanged content makes no model call).
 # Never `content_changed` either (an attribute Amazon merged across a catalog, or a NULL-era
 # pair, would otherwise re-score every SKU it touched), nor `asin_changed`: the text is the same;
-# nor `fact_lost`: the alert already says what to fix, and the next scan scores it.
+# nor `fact_lost`: the alert already says what to fix, and the next scan scores it. Nor what the
+# marketplace itself shows (T53): the seller's own fields, which the scan scores, did not move.
 RESCORE_KINDS: Final = frozenset({K.CONTENT_DRIFT, K.CONTENT_PUBLISHED})
+SHOWN_KINDS: Final = MappingProxyType({K.SHOWN_TITLE: "title", K.SHOWN_IMAGE: "image"})
+"""T53: the kind of each part of `SnapshotSide.shown`."""
 _KIND_ORDER: Final = {kind: i for i, kind in enumerate(MonitorEventKind)}
 
 
@@ -303,6 +317,17 @@ def _asin(row: SnapshotEventRow, before: SnapshotSide) -> list[MonitorEvent]:
     return [_event(row, K.ASIN_CHANGED, {"from": before.asin, "to": row.new.asin})]
 
 
+def _shown(row: SnapshotEventRow, before: SnapshotSide) -> list[MonitorEvent]:
+    """T53. A title that is now the seller's own is no news: that one has its own event."""
+    own_title = (row.new.field_digests or {}).get("title")
+    return [
+        _event(row, kind, {})
+        for kind, part in SHOWN_KINDS.items()
+        if asin_moved(before.shown.get(part), row.new.shown.get(part))
+        and not (part == "title" and row.new.shown[part] == own_title)
+    ]
+
+
 def _confirmed(row: SnapshotEventRow) -> dict[str, Mapping[str, Any]]:
     """T51: the facts whose loss this row confirms, with their notes."""
     return {
@@ -337,6 +362,7 @@ def classify(
         *_errors(row, pair),
         *_content(row, pair, published_in_window=published_in_window),
         *_asin(row, row.previous),
+        *([] if published_in_window else _shown(row, row.previous)),
         *([] if loss_is_ours else [_event(row, K.FACT_LOST, {"fact": f}) for f in _confirmed(row)]),
         *_price(row, pair),
     ]
@@ -353,7 +379,8 @@ def classify(
 
 
 def asin_moved(before: str | None, after: str | None) -> bool:
-    """T52: another product number; an unknown one on either side is never a change."""
+    """T52: another product number; an unknown one on either side is never a change. T53: the same
+    for a title or an image key."""
     return before is not None and after is not None and before != after
 
 
@@ -369,7 +396,7 @@ def asin_before_raise(
     the pass before it: of several changes in that window the first one counts (A, B, C is back
     only at A). Beside it the number from before an unknown read, when that one followed it: such
     a change is never told, so to the seller the older number is still the last one (A, unknown,
-    C, then a change: C and A)."""
+    C, then a change: C and A). T53 asks the same of the title and the image keys."""
     moves: list[tuple[datetime, tuple[str, str | None]]] = []
     known: str | None = None
     untold: str | None = None

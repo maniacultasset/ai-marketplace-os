@@ -49,6 +49,7 @@ class SnapshotReads:
     def __init__(self, pub: PubWorld, monkeypatch: pytest.MonkeyPatch) -> None:
         import app.workers.status_sync as worker
 
+        self.shown: dict[str, str] = {}
         self.titles: dict[str, str] = {}
         self.override: dict[str, SnapshotRead] = {}
         self.on_read: Any = None
@@ -80,6 +81,7 @@ class SnapshotReads:
                     "asin": "B0SNAP0001",
                     "productType": "KURTA",
                     "status": ["BUYABLE", "DISCOVERABLE"],
+                    **({"itemName": self.shown[sku]} if sku in self.shown else {}),
                 }
             ],
             "attributes": {"item_name": [{"value": self.titles.get(sku, "Kurta")}]},
@@ -125,6 +127,28 @@ async def test_one_row_then_none_then_a_title_change(
     rows = _snapshots(pub, made.listing_id)
     assert len(rows) == 2
     assert rows[1]["changes"] == {"content_paths": ["attributes.item_name", "title"]}
+
+
+async def test_amazons_own_title_is_stored_and_only_a_change_of_it_is_a_new_row(
+    api: httpx.AsyncClient, pub: PubWorld, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """V2 week 2 T53: the content digest never moves, so it is no change of the seller's text."""
+    reads = SnapshotReads(pub, monkeypatch)
+    made = await _published(api, pub)
+    sku = _sku(pub, made.listing_id)
+    reads.shown[sku] = "Kurta"
+    await _sync(pub, made.listing_id)
+    await _sync(pub, made.listing_id)
+    assert len(_snapshots(pub, made.listing_id)) == 1
+    reads.shown[sku] = "Another title"
+    await _sync(pub, made.listing_id)
+    digests = pub.conn.execute(
+        "SELECT content_digest, offers -> 0 ->> 'title', changes FROM listing_snapshots "
+        "WHERE listing_id = %s ORDER BY fetched_at, created_at",
+        [made.listing_id],
+    ).fetchall()
+    assert [row[1] for row in digests] == ["Kurta", "Another title"]
+    assert digests[0][0] == digests[1][0] and digests[1][2] == {}
 
 
 async def test_a_reaped_attempt_writes_no_snapshot(

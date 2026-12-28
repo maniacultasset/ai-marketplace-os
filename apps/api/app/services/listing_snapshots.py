@@ -6,8 +6,8 @@ Pure rules plus one async writer, shared by the status sync (and later the catal
   keys, NFC, trimmed strings, compact). A title or attribute change moves it; price, stock,
   statuses, issues and fetch time do not (B2).
 - `should_insert(new, latest, now)` (D5): a new row when there is none yet, or the digest, the
-  statuses, `suppressed`, the set of issue codes, the price or the known ASIN (V2 week 2, T52)
-  changed, or the latest row is more than 24 h old. v2-5 W2-B (CR6): also when the read names a
+  statuses, `suppressed`, the set of issue codes, the price, the known ASIN (V2 week 2, T52) or
+  the title or image the marketplace itself shows (T53, both known) changed, or the latest row is more than 24 h old. v2-5 W2-B (CR6): also when the read names a
   Kuinn listing the latest row does
   not (a SKU just brought into Kuinn), so its next read is recorded against the new listing.
 - `changes(new, latest)`: what moved since the latest row, `{content_paths, statuses,
@@ -41,11 +41,12 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta
 from decimal import Decimal
 from functools import partial
+from types import MappingProxyType
 from typing import TYPE_CHECKING, Any, Final
 
 from sqlalchemy.exc import SQLAlchemyError
 
-from app.adapters.registry import snapshot_fact_counts, snapshot_price
+from app.adapters.registry import snapshot_fact_counts, snapshot_price, snapshot_shown_keys
 from app.adapters.snapshots import SnapshotRead, canonical_json, field_digests
 from app.core.logging import get_logger
 from app.db.guard import CrossTenantQueryError
@@ -108,7 +109,9 @@ def should_insert(
     now: datetime,
     *,
     listing_id: uuid.UUID | None = None,
+    shown: Mapping[str, str] = MappingProxyType({}),
 ) -> bool:
+    """`shown`: the compare keys of `new` (`registry.snapshot_shown_keys`), as `latest.shown`."""
     if latest is None:
         return True
     return (
@@ -119,6 +122,7 @@ def should_insert(
         or _codes(new.issues) != latest.issue_codes
         or new.price != latest.price
         or (None not in (new.asin, latest.asin) and new.asin != latest.asin)
+        or any(latest.shown.get(part, key) != key for part, key in shown.items())
         or now - latest.fetched_at > REFRESH_AFTER
     )
 
@@ -276,12 +280,18 @@ async def record(
         firsts.setdefault(snapshot.seller_sku, (snapshot, listing_id))
     skipped = len(items) - len(firsts)
     prior = await uow.listing_snapshots.latest_for_skus(
-        account_id, list(firsts), price_of=partial(snapshot_price, marketplace)
+        account_id,
+        list(firsts),
+        price_of=partial(snapshot_price, marketplace),
+        shown_of=partial(snapshot_shown_keys, marketplace),
     )
     rows: list[dict[str, Any]] = []
     for sku, (snapshot, listing_id) in firsts.items():
         latest = prior.get(sku)
-        if not force and not should_insert(snapshot, latest, now, listing_id=listing_id):
+        shown = snapshot_shown_keys(marketplace, snapshot.offers)
+        if not force and not should_insert(
+            snapshot, latest, now, listing_id=listing_id, shown=shown
+        ):
             skipped += 1
             continue
         rows.append(

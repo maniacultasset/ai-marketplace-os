@@ -622,6 +622,47 @@ async def test_missing_facts_history_of_the_asked_skus_of_one_account() -> None:
     assert await repo.missing_facts_history(ACCOUNT, []) == {} and len(session.statements) == 1
 
 
+# ---- V2 week 2, T53: what the marketplace itself shows ----
+
+
+async def test_what_the_marketplace_shows_is_read_only_when_asked() -> None:
+    new = _side_cols(uuid.uuid4(), T0, offers=["B"])
+    old = _side_cols(uuid.uuid4(), T0 - timedelta(days=1), offers=["A"])
+
+    def shown_of(offers: Any) -> dict[str, str]:
+        return {"title": offers[0]}
+
+    session = _Session(
+        [(ACCOUNT, "S", None, *new, *old, "status_sync")],
+        [("S", *new)],
+        [(ACCOUNT, "S", None, *new, *old)],
+        [("S", *new)],
+    )
+    repo = _repo(ListingSnapshotRepository, session)
+    ask: dict[str, Any] = {"price_of": lambda _o: None, "shown_of": shown_of}
+    (row,) = await repo.changed_since(ACCOUNT, T0, T0, **ask)
+    assert row.previous is not None
+    assert (row.previous.shown, row.new.shown) == ({"title": "A"}, {"title": "B"})
+    assert (await repo.latest_sides(ACCOUNT, ["S"], **ask))["S"].shown == {"title": "B"}
+    (pair,), _more = await repo.pairs_for_listing(uuid.uuid4(), before=None, limit=5, **ask)
+    assert pair.previous is not None and pair.previous.shown == {"title": "A"}
+    plain = await repo.latest_sides(ACCOUNT, ["S"], price_of=lambda _o: None)
+    assert plain["S"].shown == {}
+
+
+async def test_shown_history_of_the_asked_skus_of_one_account() -> None:
+    session = _Session([("S", T0, ["A"]), ("S", T0, [])])
+    repo = _repo(ListingSnapshotRepository, session)
+    assert await repo.shown_history(ACCOUNT, ["S", "S"], shown_of=len) == {"S": [(T0, 1), (T0, 0)]}
+    sql = _sql(session.statements[0])
+    assert f"listing_snapshots.tenant_id = '{TENANT}'" in sql
+    assert f"listing_snapshots.marketplace_account_id = '{ACCOUNT}'" in sql
+    order = "listing_snapshots.seller_sku, listing_snapshots.fetched_at, listing_snapshots.id"
+    assert f"ORDER BY {order}" in sql
+    assert await repo.shown_history(ACCOUNT, [], shown_of=len) == {}
+    assert len(session.statements) == 1
+
+
 async def test_the_alert_page_narrows_its_sources_and_never_widens_them() -> None:
     """V2 week 2 T45: the kind filter reads only the sources that can hold the kind; a source that
     is no alert stays out whatever is asked."""

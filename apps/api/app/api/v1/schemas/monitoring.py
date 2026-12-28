@@ -137,7 +137,8 @@ class MonitoringEventOut(WireModel):
     kind: str = Field(
         description=(
             "suppressed, unsuppressed, buyable_lost, status_change, marketplace_error, "
-            "content_drift, content_published, content_changed, price_change or score_drop; "
+            "content_drift, content_published, content_changed, enforced, asin_changed, "
+            "amazon_title_changed, amazon_image_changed, fact_lost, price_change or score_drop; "
             "read an unknown kind as a generic change."
         )
     )

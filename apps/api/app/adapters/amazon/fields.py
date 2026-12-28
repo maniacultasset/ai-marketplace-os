@@ -10,6 +10,7 @@ answer, nothing raises and nothing is logged.
   its address. A value with no text gives none: the caller says that it is not known.
 - `fact_texts(fact, attributes)`: the values of a fact of `snapshot.FACT_GROUPS`, whatever
   attribute carries them.
+- `OWN_PATHS`: the seller's own title and main image, by the names of `snapshot.shown_values`.
 - `TWIN_OF`: the attributes that hold a content value too, so one change is told once.
 """
 
@@ -27,6 +28,7 @@ from app.adapters.amazon.snapshot import FACT_GROUPS, NOT_CONTENT
 
 __all__ = [
     "DETAIL",
+    "OWN_PATHS",
     "TWIN_OF",
     "compared_values",
     "fact_field",
@@ -60,6 +62,10 @@ TWIN_OF: Final[Mapping[str, str]] = MappingProxyType(
         ATTRIBUTE + c.BRAND_ATTRIBUTE: "brand",
     }
 )
+OWN_PATHS: Final[Mapping[str, str]] = MappingProxyType(
+    {"title": "title", "image": ATTRIBUTE + c.MAIN_IMAGE}
+)
+"""T53: the seller's own value beside each one Amazon shows (`snapshot.shown_values`)."""
 _LABELS: Final[Mapping[str, str]] = MappingProxyType(
     {
         **dict.fromkeys(SIZE_ATTRIBUTES, "Size"),

@@ -138,6 +138,34 @@ def snapshot_fact_counts(marketplace: Marketplace | str, names: Iterable[str]) -
     return {}
 
 
+def snapshot_shown(marketplace: Marketplace | str, offers: Any) -> dict[str, str]:
+    """V2 week 2 T53: the `title` and `image` the marketplace itself showed, from a snapshot's
+    stored `offers`; a missing one is not known."""
+    if Marketplace(marketplace) is Marketplace.AMAZON:
+        from app.adapters.amazon.snapshot import shown_values
+
+        return shown_values(offers)
+    return {}
+
+
+def snapshot_shown_keys(marketplace: Marketplace | str, offers: Any) -> dict[str, str]:
+    """T53: the same, as two reads are compared on them (no value leaves here)."""
+    if Marketplace(marketplace) is Marketplace.AMAZON:
+        from app.adapters.amazon.snapshot import shown_keys
+
+        return shown_keys(offers)
+    return {}
+
+
+def snapshot_own_paths(marketplace: Marketplace | str) -> Mapping[str, str]:
+    """T53: where the digests hold the seller's own value of each of them."""
+    if Marketplace(marketplace) is Marketplace.AMAZON:
+        from app.adapters.amazon.fields import OWN_PATHS
+
+        return OWN_PATHS
+    return {}
+
+
 def snapshot_compared(
     marketplace: Marketplace | str, content: Any, attributes: Any
 ) -> dict[str, Any]:

@@ -313,7 +313,7 @@ class FakeSnapshots:
         self.price_of: Any = None
 
     async def latest_for_skus(
-        self, account_id: uuid.UUID, skus: Sequence[str], *, price_of: Any
+        self, account_id: uuid.UUID, skus: Sequence[str], *, price_of: Any, shown_of: Any
     ) -> dict[str, LatestSnapshot]:
         assert account_id == ACCOUNT
         self.price_of = price_of
@@ -481,3 +481,35 @@ def test_a_changed_asin_is_written(before: str | None, after: str | None, writte
     """An unknown one is no change: such a read waits for the daily row, as before."""
     new = snap(asin=after)
     assert svc.should_insert(new, latest(new, asin=before), NOW) is written
+
+
+# ---- V2 week 2, T53: another title or image of Amazon is written at once ----
+
+
+@pytest.mark.parametrize(
+    ("before", "after", "written"),
+    [("A", "B", 1), ("A", "A", 0), (None, "B", 0), ("A", None, 0)],
+)
+async def test_what_amazon_shows_is_written_when_it_changed(
+    before: str | None, after: str | None, written: int
+) -> None:
+    """Both known: the first read after the release waits for the daily row."""
+
+    def offers(title: str | None) -> list[dict[str, Any]]:
+        return [] if title is None else [{"offerType": "SHOWN", "title": title}]
+
+    new = snap(offers=offers(after))
+    seen: dict[str, Any] = {}
+
+    class Snapshots(FakeSnapshots):
+        async def latest_for_skus(self, *args: Any, **readers: Any) -> dict[str, LatestSnapshot]:
+            seen.update(readers)
+            shown = readers["shown_of"](offers(before))
+            return {
+                new.seller_sku: dataclasses.replace(
+                    latest(new), shown=shown, fetched_at=datetime.now(UTC)
+                )
+            }
+
+    counts = await _record(FakeUow(Snapshots()), [(new, None)])
+    assert counts.inserted == written and "shown_of" in seen
