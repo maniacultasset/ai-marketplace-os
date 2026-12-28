@@ -161,7 +161,7 @@ async def test_one_field_goes_out_again_after_an_approval(
     actions = pub.rows(
         "SELECT action, reason FROM audit_log WHERE entity_id = %s AND action IN "
         "('listing.resend_requested', 'listing.approved', 'listing.publish_requested') "
-        "ORDER BY created_at DESC, id DESC LIMIT 3",
+        "ORDER BY occurred_at DESC, id DESC LIMIT 3",
         [one.listing],
     )
     assert {a for a, _r in actions} == {
@@ -221,7 +221,9 @@ async def test_pressed_twice_and_from_two_tabs_is_one_copy(
     assert (busy.status_code, busy.json()["error"]["type"]) == (409, "LISTING_BUSY")
     await run_job(uuid.UUID(sent["job_id"]))
     await _sync(pub, one.listing)
-    # the page from before the send
+    # the page from before the send: nothing is known since, and after a read it is another one
+    assert cause(await ask(api, one, [title])) == "not_compared"
+    one.read(-0.2, **WRONG)
     late = await ask(api, one, [title])
     assert (late.status_code, late.json()["error"]["type"]) == (409, "STALE_VERSION"), late.text
     assert versions(one) == before + 1
@@ -314,8 +316,8 @@ def _stop(one: Shown, how: str) -> None:
             conn.execute(
                 "UPDATE listings SET marketplace_state = 'processing' WHERE id = %s", params
             )
-        elif how == "removed":
-            conn.execute("UPDATE listings SET marketplace_state = 'removed' WHERE id = %s", params)
+        elif how == "inactive":
+            conn.execute("UPDATE listings SET marketplace_state = 'inactive' WHERE id = %s", params)
         elif how == "item_removed":
             conn.execute(
                 "UPDATE listing_items SET marketplace_state = 'removed' WHERE listing_id = %s",
@@ -323,7 +325,8 @@ def _stop(one: Shown, how: str) -> None:
             )
         elif how == "hidden":
             conn.execute(
-                "UPDATE listing_snapshots SET suppressed = true, statuses = '{BUYABLE}' "
+                "UPDATE listing_snapshots SET suppressed = true, statuses = '{BUYABLE}', "
+                "suppressed_signal = 'buyable_not_discoverable' "
                 "WHERE listing_id = %s",
                 params,
             )
@@ -342,7 +345,7 @@ def _stop(one: Shown, how: str) -> None:
 
 STOPS = [
     ("in_review", "in_review"),
-    ("removed", "stopped"),
+    ("inactive", "stopped"),
     ("item_removed", "stopped"),
     ("hidden", "stopped"),
     ("not_for_sale", "stopped"),
@@ -375,6 +378,20 @@ async def test_refused_again_when_it_is_published(
     assert out["http_status"] == 409, out
     assert out["error"]["errors"][0]["message"].endswith("."), why
     assert (len(pub.fake.calls), jobs(one)) == (calls, 1)
+
+
+async def test_a_listing_that_was_taken_down(api: httpx.AsyncClient, pub: PubWorld) -> None:
+    one, found = await wrong(api, pub)
+    before = versions(one)
+    with pub.conn.transaction():
+        pub.conn.execute("SET LOCAL session_replication_role = replica")
+        pub.conn.execute(
+            "UPDATE listings SET marketplace_state = 'removed', status = 'failed', "
+            "status_reason = 'publish_failed' WHERE id = %s",
+            [one.listing],
+        )
+    assert cause(await ask(api, one, [found[TITLE]["difference_id"]])) == "not_published"
+    assert versions(one) == before
 
 
 @pytest.mark.parametrize(

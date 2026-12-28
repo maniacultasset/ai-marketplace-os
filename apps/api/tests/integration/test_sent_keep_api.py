@@ -141,8 +141,8 @@ async def test_keep_one_then_the_other(api: httpx.AsyncClient, pub: PubWorld) ->
         assert after[name] == before[name]
     assert len(pub.submissions(one.listing)) == 1
     audit = pub.rows(
-        "SELECT reason, after_json->>'status' FROM audit_log WHERE action = 'listing_issue.kept'"
-        " ORDER BY created_at, id"
+        "SELECT reason, after->>'status' FROM audit_log WHERE action = 'listing_issue.kept'"
+        " ORDER BY occurred_at, id"
     )
     sku = _sku(pub, one.listing)
     assert sorted(audit) == sorted(
