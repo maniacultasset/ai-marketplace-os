@@ -407,6 +407,15 @@ def call_for(op: Operation, world: World2, slug: str) -> Call:
             # W3C-38: the valid body leaves the optional product out (tests/api_requests.py), so
             # the side's product is named here and a foreign call sends a foreign product_id
             body["product_id"] = str(side.ids["product_id"])
+        if op.op_id == "catalog_photo_check_create":  # 3.1.0: a photo of the side's tenant
+            body["storage_key"] = "/".join(
+                (
+                    str(side.tenant_id),
+                    str(side.ids["product_id"]),
+                    "images",
+                    str(side.ids["image_id"]),
+                )
+            )
         for name in (
             "product_id",
             "listing_id",
