@@ -50,6 +50,21 @@ def _timeline(listing_id: uuid.UUID | str) -> str:
     return f"{PREFIX}/monitoring/listings/{listing_id}/timeline"
 
 
+def _amazon_row(
+    jw: JobWorld, listing: uuid.UUID, field: str, code: str, klass: str, **kw: Any
+) -> uuid.UUID:
+    values: dict[str, Any] = {
+        "source": "amazon_adapter",
+        "field_path": field,
+        "error_code": code,
+        "error_class": klass,
+        "retry_class": "user_action",
+        "dedupe_key": f"amazon_adapter|{field}|{code}|1",
+        **kw,
+    }
+    return f.listing_issue(jw.conn, jw.tenant("acme"), listing, **values)
+
+
 def _switch(monkeypatch: pytest.MonkeyPatch, monitoring: str, health: str = "on") -> None:
     import app.api.v1.routers.monitoring as routes
 
@@ -142,6 +157,32 @@ async def test_list_reaches_monitor_and_adapter_rows_only(
         ALERTS, params={"listing_id": str(listing), "limit": 1}, headers=as_member(jobs_db, OWNER)
     )
     assert one.json()["page"]["has_more"] is True
+
+
+async def test_alerts_show_and_filter_by_kind(api: httpx.AsyncClient, jobs_db: JobWorld) -> None:
+    """V2 week 2 T45 part B."""
+    listing = _listing(jobs_db)
+    bad = ("VALUE_NOT_ALLOWED", "invalid_value")
+    want = {
+        str(_amazon_row(jobs_db, listing, "facts.selling_price", *bad)): "price",
+        str(_amazon_row(jobs_db, listing, "attributes.color", *bad)): "wrong_value",
+        str(_amazon_row(jobs_db, listing, "images[0]", "IMAGE_NON_COMPLIANT", "image_error")): (
+            "image"
+        ),
+        str(_monitor_row(jobs_db, listing)): None,
+    }
+    headers = as_member(jobs_db, OWNER)
+    got = (await api.get(ALERTS, headers=headers)).json()["data"]
+    assert {d["id"]: d["kind"] for d in got} == want
+    for kind in ("price", "wrong_value", "image", "barcode", "something_new"):
+        page = await api.get(ALERTS, params={"kind": kind}, headers=headers)
+        assert page.status_code == 200, page.text
+        body = page.json()
+        assert [d["id"] for d in body["data"]] == [i for i, k in want.items() if k == kind]
+        assert body["page"]["has_more"] is False
+    issues = await api.get(f"{PREFIX}/issues", headers=headers)
+    kinds = {d["id"]: d["kind"] for d in issues.json()["data"]}
+    assert {i: kinds[i] for i in want} == want
 
 
 @pytest.mark.endpoint("monitoring_alerts_get", case="success")
@@ -398,7 +439,13 @@ async def test_invalid_token(api: httpx.AsyncClient, jobs_db: JobWorld, variant:
 @pytest.mark.endpoint("monitoring_listing_timeline", case="validation")
 async def test_bad_input_is_422(api: httpx.AsyncClient, jobs_db: JobWorld) -> None:
     headers = as_member(jobs_db, OWNER)
-    for params in ({"state": "closed"}, {"listing_id": "nope"}, {"limit": 0}, {"cursor": "!"}):
+    for params in (
+        {"state": "closed"},
+        {"listing_id": "nope"},
+        {"limit": 0},
+        {"cursor": "!"},
+        {"kind": "k" * 33},
+    ):
         got = await api.get(ALERTS, params=params, headers=headers)
         assert got.status_code == 422, params
         assert got.json()["error"]["type"] == "VALIDATION_FAILED"

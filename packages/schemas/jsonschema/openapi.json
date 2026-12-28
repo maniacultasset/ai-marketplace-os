@@ -10758,6 +10758,18 @@
             "title": "Id",
             "type": "string"
           },
+          "kind": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "What kind of problem it is: image, price, barcode, category, approval, missing, wrong_value or other; read an unknown kind as other. Null for a finding of Kuinn's own monitoring or health check, whose message says what it is.",
+            "title": "Kind"
+          },
           "lane": {
             "anyOf": [
               {
@@ -14052,6 +14064,18 @@
             "format": "uuid",
             "title": "Id",
             "type": "string"
+          },
+          "kind": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "What kind of problem it is: image, price, barcode, category, approval, missing, wrong_value or other; read an unknown kind as other. Null for a finding of Kuinn's own monitoring or health check, whose message says what it is.",
+            "title": "Kind"
           },
           "last_seen_at": {
             "format": "date-time",
@@ -51574,6 +51598,7 @@
                       "field_path": "content.title",
                       "first_seen_at": "2026-10-05T09:30:00Z",
                       "id": "0b1c2d3e-0000-4000-8000-000000001001",
+                      "kind": "wrong_value",
                       "last_seen_at": "2026-10-05T09:30:00Z",
                       "listing_id": "0b1c2d3e-0000-4000-8000-000000000201",
                       "listing_version_id": "0b1c2d3e-0000-4000-8000-000000000202",
@@ -51900,6 +51925,7 @@
                   "field_path": "content.title",
                   "first_seen_at": "2026-10-05T09:30:00Z",
                   "id": "0b1c2d3e-0000-4000-8000-000000001001",
+                  "kind": "wrong_value",
                   "last_seen_at": "2026-10-05T09:30:00Z",
                   "listing_id": "0b1c2d3e-0000-4000-8000-000000000201",
                   "listing_version_id": "0b1c2d3e-0000-4000-8000-000000000202",
@@ -72240,6 +72266,25 @@
               ],
               "title": "State",
               "type": "string"
+            }
+          },
+          {
+            "description": "Only the marketplace problems of one `kind` (see the alert's `kind`); an unknown one finds nothing. A page can hold fewer alerts than `limit`, or none, while `has_more` is true: go on with `next_cursor`.",
+            "in": "query",
+            "name": "kind",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "maxLength": 32,
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Only the marketplace problems of one `kind` (see the alert's `kind`); an unknown one finds nothing. A page can hold fewer alerts than `limit`, or none, while `has_more` is true: go on with `next_cursor`.",
+              "title": "Kind"
             }
           },
           {

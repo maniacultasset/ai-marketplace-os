@@ -3,8 +3,10 @@
 Every op answers 501 `NOT_IMPLEMENTED` while monitoring is off for the caller's tenant: on only
 when `MONITORING_ENABLED` **and** `LISTING_HEALTH_ENABLED` are on for it (`monitoring_gate`,
 each switch read through `v2_feature_on`, never the setting itself).
-- `GET /monitoring/alerts?listing_id=&state=open|all&limit=&cursor=`: alerts (monitor rows and
-  the adapters' new-marketplace-error rows), newest first, each with its derived `lifecycle`.
+- `GET /monitoring/alerts?listing_id=&state=open|all&kind=&limit=&cursor=`: alerts (monitor rows
+  and the adapters' new-marketplace-error rows), newest first, each with its derived `lifecycle`.
+  With `kind`, only that kind of marketplace problem; such a page can be short or empty while its
+  cursor says that more follow.
 - `GET /monitoring/alerts/{alert_id}`: one alert; 404 for an unknown or foreign id, or a row
   that is not an alert (a health mirror row, a rules row).
 - `POST /monitoring/alerts/{alert_id}/acknowledge`: mark it seen, once per raise. The status
@@ -42,6 +44,11 @@ from app.services.monitoring.gate import monitoring_on
 
 router = APIRouter()
 CurrentPrincipal = Annotated[Principal, Depends(get_current_principal)]
+KIND_FILTER = (
+    "Only the marketplace problems of one `kind` (see the alert's `kind`); an unknown one finds "
+    "nothing. A page can hold fewer alerts than `limit`, or none, while `has_more` is true: go on "
+    "with `next_cursor`."
+)
 
 
 def _gate(principal: Principal, op_id: str) -> None:
@@ -55,20 +62,23 @@ async def monitoring_alerts_list(
     page: Annotated[PageParams, Depends()],
     listing_id: Annotated[UUID | None, Query()] = None,
     state: Annotated[AlertState, Query()] = "open",
+    kind: Annotated[str | None, Query(max_length=32, description=KIND_FILTER)] = None,
 ) -> MonitoringAlertPage:
     """Monitoring alerts, newest first (`state=open` by default: open and acknowledged)."""
     _gate(principal, "monitoring_alerts_list")
-    rows, more = await alerts.list_alerts(
+    rows, next_at = await alerts.list_alerts(
         principal,
         listing_id=listing_id,
         open_only=state == "open",
+        kind=kind,
         after=page.after,
         limit=page.limit,
     )
     data = [MonitoringAlertOut.model_validate(r) for r in rows]
-    cursor = encode_cursor(data[-1].created_at, data[-1].id) if more and data else None
+    cursor = None if next_at is None else encode_cursor(*next_at)
     return MonitoringAlertPage(
-        data=data, page=PageInfo(next_cursor=cursor, has_more=more, limit=page.limit)
+        data=data,
+        page=PageInfo(next_cursor=cursor, has_more=next_at is not None, limit=page.limit),
     )
 
 

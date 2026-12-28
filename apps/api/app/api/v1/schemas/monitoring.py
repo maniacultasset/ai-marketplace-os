@@ -20,7 +20,7 @@ from mkos_schemas.enums import ErrorSource, Marketplace, Severity
 from pydantic import AwareDatetime, Field
 
 from app.api.pagination import Page
-from app.api.v1.schemas.issues import IssueResolution, IssueStatus
+from app.api.v1.schemas.issues import KIND_TEXT, IssueResolution, IssueStatus
 
 __all__ = [
     "AlertLifecycle",
@@ -68,6 +68,7 @@ class MonitoringAlertOut(WireModel):
     acknowledged_by: UUID | None = None
     resolution: IssueResolution | None = None
     resolved_at: AwareDatetime | None = None
+    kind: str | None = Field(default=None, description=KIND_TEXT)
     created_at: AwareDatetime
 
 

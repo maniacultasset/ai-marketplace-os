@@ -11752,6 +11752,7 @@ Every error status above answers with the [error envelope](#the-error-envelope).
 | `data[].fix_action` | FixAction (enum) or null | no |  | one of: `remap_value`, `reformat`, `derive_field`, `rebuild_variation` |
 | `data[].human_task_id` | string (uuid) or null | no |  |  |
 | `data[].id` | string (uuid) | yes |  |  |
+| `data[].kind` | string or null | no | What kind of problem it is: image, price, barcode, category, approval, missing, wrong_value or other; read an unknown kind as other. Null for a finding of Kuinn's own monitoring or health check, whose message says what it is. |  |
 | `data[].lane` | string (enum) or null | no |  | one of: `auto_repair`, `auto_content`, `ai_field`, `seller`, `marketplace`, `retry`, `staff` |
 | `data[].last_seen_at` | string (date-time) | yes |  |  |
 | `data[].listing_id` | string (uuid) | yes |  |  |
@@ -11793,6 +11794,7 @@ Every error status above answers with the [error envelope](#the-error-envelope).
       "field_path": "content.title",
       "first_seen_at": "2026-10-05T09:30:00Z",
       "id": "0b1c2d3e-0000-4000-8000-000000001001",
+      "kind": "wrong_value",
       "last_seen_at": "2026-10-05T09:30:00Z",
       "listing_id": "0b1c2d3e-0000-4000-8000-000000000201",
       "listing_version_id": "0b1c2d3e-0000-4000-8000-000000000202",
@@ -11881,6 +11883,7 @@ Every error status above answers with the [error envelope](#the-error-envelope).
 | `fix_action` | FixAction (enum) or null | no |  | one of: `remap_value`, `reformat`, `derive_field`, `rebuild_variation` |
 | `human_task_id` | string (uuid) or null | no |  |  |
 | `id` | string (uuid) | yes |  |  |
+| `kind` | string or null | no | What kind of problem it is: image, price, barcode, category, approval, missing, wrong_value or other; read an unknown kind as other. Null for a finding of Kuinn's own monitoring or health check, whose message says what it is. |  |
 | `lane` | string (enum) or null | no |  | one of: `auto_repair`, `auto_content`, `ai_field`, `seller`, `marketplace`, `retry`, `staff` |
 | `last_seen_at` | string (date-time) | yes |  |  |
 | `listing_id` | string (uuid) | yes |  |  |
@@ -11916,6 +11919,7 @@ Every error status above answers with the [error envelope](#the-error-envelope).
   "field_path": "content.title",
   "first_seen_at": "2026-10-05T09:30:00Z",
   "id": "0b1c2d3e-0000-4000-8000-000000001001",
+  "kind": "wrong_value",
   "last_seen_at": "2026-10-05T09:30:00Z",
   "listing_id": "0b1c2d3e-0000-4000-8000-000000000201",
   "listing_version_id": "0b1c2d3e-0000-4000-8000-000000000202",
@@ -16899,6 +16903,7 @@ Every error status above answers with the [error envelope](#the-error-envelope).
 | `groups[].sample_issue.fix_action` | FixAction (enum) or null | no |  | one of: `remap_value`, `reformat`, `derive_field`, `rebuild_variation` |
 | `groups[].sample_issue.human_task_id` | string (uuid) or null | no |  |  |
 | `groups[].sample_issue.id` | string (uuid) | yes |  |  |
+| `groups[].sample_issue.kind` | string or null | no | What kind of problem it is: image, price, barcode, category, approval, missing, wrong_value or other; read an unknown kind as other. Null for a finding of Kuinn's own monitoring or health check, whose message says what it is. |  |
 | `groups[].sample_issue.lane` | string (enum) or null | no |  | one of: `auto_repair`, `auto_content`, `ai_field`, `seller`, `marketplace`, `retry`, `staff` |
 | `groups[].sample_issue.last_seen_at` | string (date-time) | yes |  |  |
 | `groups[].sample_issue.listing_id` | string (uuid) | yes |  |  |
@@ -20123,6 +20128,7 @@ Monitoring alerts, newest first (`state=open` by default: open and acknowledged)
 | Name | In | Type | Required | Description | Constraints |
 |---|---|---|---|---|---|
 | `cursor` | query | string or null | no | Opaque `page.next_cursor` from the previous page. | min length 1; max length 512 |
+| `kind` | query | string or null | no | Only the marketplace problems of one `kind` (see the alert's `kind`); an unknown one finds nothing. A page can hold fewer alerts than `limit`, or none, while `has_more` is true: go on with `next_cursor`. | max length 32 |
 | `limit` | query | integer | no | Page size, 1..200 (default 50). | min 1; max 200; default `50` |
 | `listing_id` | query | string (uuid) or null | no |  |  |
 | `state` | query | string (enum) | no |  | one of: `open`, `all`; default `"open"` |
@@ -20165,6 +20171,7 @@ Every error status above answers with the [error envelope](#the-error-envelope).
 | `data[].field_path` | string | yes |  |  |
 | `data[].first_seen_at` | string (date-time) | yes |  |  |
 | `data[].id` | string (uuid) | yes |  |  |
+| `data[].kind` | string or null | no | What kind of problem it is: image, price, barcode, category, approval, missing, wrong_value or other; read an unknown kind as other. Null for a finding of Kuinn's own monitoring or health check, whose message says what it is. |  |
 | `data[].last_seen_at` | string (date-time) | yes |  |  |
 | `data[].lifecycle` | string (enum) | yes | open, acknowledged, resolved or dismissed. An acknowledged alert raised again reads open (see `reraised`). An alert resolves only when a fresh marketplace read verifies it. | one of: `open`, `acknowledged`, `resolved`, `dismissed` |
 | `data[].listing_id` | string (uuid) | yes |  |  |
@@ -20276,6 +20283,7 @@ Every error status above answers with the [error envelope](#the-error-envelope).
 | `field_path` | string | yes |  |  |
 | `first_seen_at` | string (date-time) | yes |  |  |
 | `id` | string (uuid) | yes |  |  |
+| `kind` | string or null | no | What kind of problem it is: image, price, barcode, category, approval, missing, wrong_value or other; read an unknown kind as other. Null for a finding of Kuinn's own monitoring or health check, whose message says what it is. |  |
 | `last_seen_at` | string (date-time) | yes |  |  |
 | `lifecycle` | string (enum) | yes | open, acknowledged, resolved or dismissed. An acknowledged alert raised again reads open (see `reraised`). An alert resolves only when a fresh marketplace read verifies it. | one of: `open`, `acknowledged`, `resolved`, `dismissed` |
 | `listing_id` | string (uuid) | yes |  |  |
@@ -20375,6 +20383,7 @@ Every error status above answers with the [error envelope](#the-error-envelope).
 | `field_path` | string | yes |  |  |
 | `first_seen_at` | string (date-time) | yes |  |  |
 | `id` | string (uuid) | yes |  |  |
+| `kind` | string or null | no | What kind of problem it is: image, price, barcode, category, approval, missing, wrong_value or other; read an unknown kind as other. Null for a finding of Kuinn's own monitoring or health check, whose message says what it is. |  |
 | `last_seen_at` | string (date-time) | yes |  |  |
 | `lifecycle` | string (enum) | yes | open, acknowledged, resolved or dismissed. An acknowledged alert raised again reads open (see `reraised`). An alert resolves only when a fresh marketplace read verifies it. | one of: `open`, `acknowledged`, `resolved`, `dismissed` |
 | `listing_id` | string (uuid) | yes |  |  |

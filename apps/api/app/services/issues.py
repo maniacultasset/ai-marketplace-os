@@ -46,6 +46,7 @@ from app.repositories.listing_issues import IssueFilter, NewIssue
 from app.repositories.uow import TenantUnitOfWork, repositories_on, tenant_uow
 from app.services.auto_fix.fixers import FixRecord
 from app.services.auto_fix.policy import override_reason
+from app.services.issue_kind import row_kind
 from app.services.rules_engine import is_recommendation
 
 log = get_logger(__name__)
@@ -434,7 +435,13 @@ def issue_fields(
     fields["message"] = without_api_text(fields["message"]) or fields["message"]
     fields["plain_message"] = seller_text(fields["plain_message"])
     fields["suggestion"] = seller_text(fields["suggestion"])
-    return {**fields, "lane": lane, "cause": cause, "product_id": product_id}
+    return {
+        **fields,
+        "kind": row_kind(row),
+        "lane": lane,
+        "cause": cause,
+        "product_id": product_id,
+    }
 
 
 async def list_issues(

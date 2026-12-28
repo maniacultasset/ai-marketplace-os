@@ -30,6 +30,13 @@ IssueResolution = Literal[
 ]
 
 
+KIND_TEXT = (
+    "What kind of problem it is: image, price, barcode, category, approval, missing, wrong_value "
+    "or other; read an unknown kind as other. Null for a finding of Kuinn's own monitoring or "
+    "health check, whose message says what it is."
+)
+
+
 class IssueOut(WireModel):
     id: UUID
     listing_id: UUID
@@ -68,6 +75,7 @@ class IssueOut(WireModel):
     # SI11: who handles it (Kuinn, the seller, the marketplace or staff) and whose value it was
     lane: Lane | None = None
     cause: Cause | None = None
+    kind: str | None = Field(default=None, description=KIND_TEXT)
     created_at: AwareDatetime
     updated_at: AwareDatetime
 

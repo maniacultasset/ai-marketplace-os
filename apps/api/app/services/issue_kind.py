@@ -16,12 +16,13 @@ First match wins:
 
 A conflict with a record in Amazon's catalogue (`plan.CATALOG_RECORD_CODES`, the DUPLICATE group)
 is `other`, whatever field it names: it is no wrong barcode, price or image. So is a row of the
-monitor or of the health scan: it has its own text, and part B decides its kinds.
+monitor or of the health scan: it has its own text, so an API answer gives it no kind at all
+(`row_kind`, part B).
 """
 
 from __future__ import annotations
 
-from typing import Final
+from typing import Final, Protocol
 
 from mkos_schemas.codes import ErrorCode
 from mkos_schemas.enums import ErrorClass
@@ -78,3 +79,36 @@ def issue_kind(
     if error_code == ErrorCode.CATEGORY_MISMATCH.value:
         return CATEGORY
     return _BY_CLASS.get(error_class, OTHER)
+
+
+class IssueRow(Protocol):
+    """A stored issue as the kind rule reads it (`ListingIssue` fits)."""
+
+    @property
+    def source(self) -> str: ...
+
+    @property
+    def error_code(self) -> str: ...
+
+    @property
+    def error_class(self) -> str: ...
+
+    @property
+    def field_path(self) -> str: ...
+
+    @property
+    def marketplace_code(self) -> str | None: ...
+
+
+def row_kind(row: IssueRow) -> str | None:
+    """The `kind` of a stored issue in an API answer; None for a row of the monitor or of the
+    health scan, whose own text says what it is."""
+    if row.source in INERT_SOURCES:
+        return None
+    return issue_kind(
+        row.source,
+        row.error_code,
+        row.error_class,
+        row.field_path,
+        marketplace_code=row.marketplace_code,
+    )

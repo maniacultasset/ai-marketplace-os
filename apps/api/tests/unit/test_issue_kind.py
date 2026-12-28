@@ -15,7 +15,7 @@ from app.adapters.error_map import ErrorMapper
 from app.adapters.normalise import normalise
 from app.services import status_sync_outcome
 from app.services.auto_fix.text import staff_step
-from app.services.issue_kind import KINDS, issue_kind
+from app.services.issue_kind import KINDS, issue_kind, row_kind
 from app.services.publish_ledger import route_result
 from app.services.resolution.plan import AUTOMATIC, IssueView, PlanContext, plan
 from app.services.resolution.read import seller_action
@@ -354,6 +354,26 @@ async def test_the_problem_is_never_lost_beside_another_one(group: str, invalid:
 def test_another_group_keeps_the_attribute_amazon_names() -> None:
     """A guard: only a group row with a field of its own decides the field."""
     assert _item("INVALID_ATTRIBUTE", "attributes.color").field == "attributes.color"
+
+
+# ---- part B: the kind an API answer carries ----
+
+
+def _stored(source: str, **kw: Any) -> Any:
+    base = {
+        "source": source,
+        "error_code": "VALUE_NOT_ALLOWED",
+        "error_class": "invalid_value",
+        "field_path": "facts.selling_price",
+        "marketplace_code": None,
+    }
+    return SimpleNamespace(**{**base, **kw})
+
+
+def test_a_stored_row_has_its_kind_and_kuinns_own_findings_have_none() -> None:
+    assert row_kind(_stored(AMAZON)) == "price"
+    assert row_kind(_stored("rules_engine", field_path="attributes.color")) == "wrong_value"
+    assert row_kind(_stored("monitor")) is None and row_kind(_stored("health")) is None
 
 
 # ---- the words ----

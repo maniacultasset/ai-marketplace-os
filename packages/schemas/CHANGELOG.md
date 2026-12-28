@@ -29,6 +29,14 @@ error code or migration. Later week 2 work adds its fields under this heading.
   (`DIGEST_CONTRACT_VERSION`), so no stored scan becomes stale with this release and no listing needs a new paid scan
   before a fix or an undo.
 
+- What kind of problem an issue or an alert is (T45 part B).
+  - **Public API.** `IssueOut` and `MonitoringAlertOut` gain `kind`, optional: `image`, `price`, `barcode`, `category`,
+    `approval`, `missing`, `wrong_value` or `other`. It is a documented text, not a closed list: read an unknown one as
+    `other`. It is `null` for a finding of Kuinn's own monitoring or health check, whose message says what it is.
+  - **Public API.** `GET /monitoring/alerts` takes `kind`: only the marketplace problems of that kind. An unknown kind
+    finds nothing. With the filter a page can hold fewer alerts than `limit`, or none, while `has_more` is `true`.
+  - **FE notice.** Page on `has_more` and `next_cursor`, never on the number of rows.
+
 ## 3.0.0 (2026-12-27)
 
 - **Final, 27 Dec 2026.** The owner approved this contract as final. It is the owner's approval, not a check by a second

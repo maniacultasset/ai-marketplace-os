@@ -65,6 +65,7 @@ def _row(**over: Any) -> Any:
         "recurrence_of_id", "created_at", "updated_at",
     )  # fmt: skip
     base: dict[str, Any] = dict.fromkeys(names)
+    base |= {"source": "rules_engine", "field_path": "content.title"}  # never null in the table
     base.update(over)
     return SimpleNamespace(**base)
 

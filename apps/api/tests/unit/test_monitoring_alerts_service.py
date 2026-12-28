@@ -25,6 +25,8 @@ def _row(**kw: Any) -> Any:
         "marketplace": "amazon",
         "source": "monitor",
         "error_code": "LISTING_SUPPRESSED",
+        "error_class": "compliance_error",
+        "marketplace_code": None,
         "severity": "error",
         "field_path": "listing",
         "dedupe_key": "monitor|listing|LISTING_SUPPRESSED|sku:a|b",
@@ -55,6 +57,109 @@ def test_alert_out_validates_and_derives_the_lifecycle() -> None:
     assert alert_out(adapter)["reraised"] is False
     closed = alert_out(_row(status="resolved", resolution="marketplace_cleared", resolved_at=T))
     assert closed["lifecycle"] == "resolved"
+
+
+def _price(**kw: Any) -> Any:
+    base = {
+        "source": "amazon_adapter",
+        "error_code": "VALUE_NOT_ALLOWED",
+        "error_class": "invalid_value",
+        "field_path": "facts.selling_price",
+        "dedupe_key": "amazon_adapter|facts.selling_price|VALUE_NOT_ALLOWED|1",
+    }
+    return _row(**{**base, **kw})
+
+
+def test_an_alert_names_its_kind_and_a_monitor_one_has_none() -> None:
+    """V2 week 2 T45: a marketplace row has a kind; a monitor row has its own text instead."""
+    assert MonitoringAlertOut.model_validate(alert_out(_price())).kind == "price"
+    assert MonitoringAlertOut.model_validate(alert_out(_row())).kind is None
+
+
+class _Alerts:
+    """`alerts_page` over a fixed list, newest first; it counts its queries."""
+
+    def __init__(self, rows: list[Any]) -> None:
+        self.rows = rows
+        self.asked: list[dict[str, Any]] = []
+
+    async def alerts_page(self, *, after: Any, limit: int, **kw: Any) -> Any:
+        self.asked.append(kw)
+        left = [r for r in self.rows if after is None or (r.created_at, r.id) < after]
+        if kw.get("sources") is not None:
+            left = [r for r in left if r.source in kw["sources"]]
+        return left[:limit], len(left) > limit
+
+
+async def _listed(
+    monkeypatch: pytest.MonkeyPatch, rows: list[Any], *, kind: str | None, limit: int, after: Any
+) -> tuple[list[dict[str, Any]], Any, _Alerts]:
+    repo = _Alerts(rows)
+
+    @asynccontextmanager
+    async def uow(*args: Any, **kw: Any) -> Any:
+        yield SimpleNamespace(listing_issues=repo)
+
+    monkeypatch.setattr(monitoring_alerts, "tenant_uow", uow)
+    principal: Any = SimpleNamespace(tenant_id=uuid.uuid4(), user_id=uuid.uuid4())
+    got, cursor = await monitoring_alerts.list_alerts(
+        principal, listing_id=None, open_only=True, kind=kind, after=after, limit=limit
+    )
+    return got, cursor, repo
+
+
+def _mixed(count: int, every: int) -> list[Any]:
+    """`count` marketplace rows, newest first; each `every`th one is about the price."""
+    return [
+        (
+            _price(created_at=T - timedelta(minutes=i))
+            if i % every == 0
+            else _price(created_at=T - timedelta(minutes=i), field_path="attributes.color")
+        )
+        for i in range(count)
+    ]
+
+
+async def test_the_kind_filter_walks_every_alert_of_the_kind_once(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    rows = _mixed(950, 9)
+    want = [r.id for r in rows if r.field_path == "facts.selling_price"]
+    seen: list[uuid.UUID] = []
+    after = None
+    for _ in range(100):
+        got, after, repo = await _listed(monkeypatch, rows, kind="price", limit=20, after=after)
+        assert len(got) <= 20 and {g["kind"] for g in got} <= {"price"}
+        assert len(repo.asked) <= monitoring_alerts.KIND_READS
+        seen += [g["id"] for g in got]
+        if after is None:
+            break
+    assert after is None and seen == want
+
+
+async def test_a_rare_kind_ends_a_page_early_and_the_cursor_goes_on(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The number of reads is fixed, so a page can be short, even empty, with more to come."""
+    rows = [*_mixed(1500, 5000)[1:], _price(created_at=T - timedelta(days=9))]
+    got, after, repo = await _listed(monkeypatch, rows, kind="price", limit=20, after=None)
+    assert got == [] and after is not None and len(repo.asked) == monitoring_alerts.KIND_READS
+    got, after, _repo = await _listed(monkeypatch, rows, kind="price", limit=20, after=after)
+    assert [g["id"] for g in got] == [rows[-1].id] and after is None
+
+
+async def test_an_unknown_kind_finds_nothing_and_reads_nothing(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    got, after, repo = await _listed(monkeypatch, _mixed(9, 2), kind="new", limit=20, after=None)
+    assert (got, after, repo.asked) == ([], None, [])
+
+
+async def test_no_filter_is_one_read_with_the_monitor_rows(monkeypatch: pytest.MonkeyPatch) -> None:
+    rows = [_row(created_at=T), *_mixed(3, 2)[1:]]
+    got, after, repo = await _listed(monkeypatch, rows, kind=None, limit=2, after=None)
+    assert [g["kind"] for g in got] == [None, "wrong_value"] and len(repo.asked) == 1
+    assert after == (rows[1].created_at, rows[1].id)
 
 
 def test_only_ackable_sources_are_alerts() -> None:

@@ -7711,6 +7711,11 @@ export interface components {
              * Format: uuid
              */
             id: string;
+            /**
+             * Kind
+             * @description What kind of problem it is: image, price, barcode, category, approval, missing, wrong_value or other; read an unknown kind as other. Null for a finding of Kuinn's own monitoring or health check, whose message says what it is.
+             */
+            kind?: string | null;
             /** Lane */
             lane?: ("auto_repair" | "auto_content" | "ai_field" | "seller" | "marketplace" | "retry" | "staff") | null;
             /**
@@ -8937,6 +8942,11 @@ export interface components {
              * Format: uuid
              */
             id: string;
+            /**
+             * Kind
+             * @description What kind of problem it is: image, price, barcode, category, approval, missing, wrong_value or other; read an unknown kind as other. Null for a finding of Kuinn's own monitoring or health check, whose message says what it is.
+             */
+            kind?: string | null;
             /**
              * Last Seen At
              * Format: date-time
@@ -40390,6 +40400,7 @@ export interface operations {
                      *           "field_path": "content.title",
                      *           "first_seen_at": "2026-10-05T09:30:00Z",
                      *           "id": "0b1c2d3e-0000-4000-8000-000000001001",
+                     *           "kind": "wrong_value",
                      *           "last_seen_at": "2026-10-05T09:30:00Z",
                      *           "listing_id": "0b1c2d3e-0000-4000-8000-000000000201",
                      *           "listing_version_id": "0b1c2d3e-0000-4000-8000-000000000202",
@@ -40692,6 +40703,7 @@ export interface operations {
                      *       "field_path": "content.title",
                      *       "first_seen_at": "2026-10-05T09:30:00Z",
                      *       "id": "0b1c2d3e-0000-4000-8000-000000001001",
+                     *       "kind": "wrong_value",
                      *       "last_seen_at": "2026-10-05T09:30:00Z",
                      *       "listing_id": "0b1c2d3e-0000-4000-8000-000000000201",
                      *       "listing_version_id": "0b1c2d3e-0000-4000-8000-000000000202",
@@ -59786,6 +59798,8 @@ export interface operations {
             query?: {
                 listing_id?: string | null;
                 state?: "open" | "all";
+                /** @description Only the marketplace problems of one `kind` (see the alert's `kind`); an unknown one finds nothing. A page can hold fewer alerts than `limit`, or none, while `has_more` is true: go on with `next_cursor`. */
+                kind?: string | null;
                 /** @description Page size, 1..200 (default 50). */
                 limit?: number;
                 /** @description Opaque `page.next_cursor` from the previous page. */

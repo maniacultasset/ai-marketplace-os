@@ -620,3 +620,19 @@ async def test_missing_facts_history_of_the_asked_skus_of_one_account() -> None:
     order = "listing_snapshots.seller_sku, listing_snapshots.fetched_at, listing_snapshots.id"
     assert f"ORDER BY {order}" in sql
     assert await repo.missing_facts_history(ACCOUNT, []) == {} and len(session.statements) == 1
+
+
+async def test_the_alert_page_narrows_its_sources_and_never_widens_them() -> None:
+    """V2 week 2 T45: the kind filter leaves the monitor's rows out; a source that is no alert
+    stays out whatever is asked."""
+    for asked, want in (
+        (None, ["amazon_adapter", "flipkart_adapter", "monitor"]),
+        (("amazon_adapter", "health"), ["amazon_adapter"]),
+    ):
+        db = _Session()
+        kw: dict[str, Any] = {} if asked is None else {"sources": asked}
+        await ListingIssueRepository(db, TENANT).alerts_page(  # type: ignore[arg-type]
+            listing_id=None, open_only=True, after=None, limit=5, **kw
+        )
+        params = db.statements[0].compile(dialect=DIALECT).params
+        assert params["source_1"] == want

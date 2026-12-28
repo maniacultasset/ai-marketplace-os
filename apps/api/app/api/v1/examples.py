@@ -359,6 +359,7 @@ _ALERT: Final[dict[str, Any]] = {
     "acknowledged_by": "0b1c2d3e-0000-4000-8000-0000000000c3",
     "resolution": None,
     "resolved_at": None,
+    "kind": None,
     "created_at": "2026-12-23T21:00:05Z",
 }
 _TIMELINE: Final[dict[str, Any]] = {
@@ -648,6 +649,7 @@ _ISSUE: Final = {
     "resolved_by_user_id": None,
     "human_task_id": None,
     "recurrence_of_id": None,
+    "kind": "wrong_value",
     "created_at": T0,
     "updated_at": T0,
 }

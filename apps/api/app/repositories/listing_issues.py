@@ -887,17 +887,18 @@ class ListingIssueRepository(TenantScopedRepository[ListingIssue]):
         open_only: bool,
         after: tuple[datetime, uuid.UUID] | None,
         limit: int,
+        sources: Collection[str] = ACKABLE_SOURCES,
     ) -> tuple[builtins.list[ListingIssue], bool]:
         """v2-4 (V2-W2 design 5.5): the monitoring alerts, newest first by `(created_at, id)`
         (keyset below `after`): rows of an `ACKABLE_SOURCES` source (the monitor's own, and the
         adapters' new-marketplace-error rows), never a dry run's row (`PREVIEW_KEY_LIKE`: a
         pre-check finding, not a live alert, and never acknowledgeable), optionally one
-        listing's, optionally open only.
+        listing's, optionally open only, optionally only of some of those `sources`.
         At most `limit` rows, and whether more follow."""
         if not 1 <= limit <= PAGE_LIMIT_MAX:
             raise ValueError("limit out of range")
         stmt = self._select().where(
-            ListingIssue.source.in_(sorted(ACKABLE_SOURCES)),
+            ListingIssue.source.in_(sorted(ACKABLE_SOURCES.intersection(sources))),
             not_(ListingIssue.dedupe_key.like(PREVIEW_KEY_LIKE)),
             issue_in_inbox(),
         )
