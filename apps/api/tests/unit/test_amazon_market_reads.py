@@ -88,6 +88,39 @@ async def test_competitive_pricing_exact_path_query_and_op() -> None:
     assert client._limiter.calls == ["pricing_competitive_get"]
 
 
+async def test_item_offers_exact_path_query_and_op() -> None:
+    stub = Stub()
+    client = _client(stub)
+    await client.get_item_offers(ASIN)
+    (request,) = stub.requests
+    assert request.method == "GET" and request.content == b""
+    assert _target(request) == (
+        f"/products/pricing/v0/items/{ASIN}/offers?MarketplaceId={MARKET}&ItemCondition=New"
+    )
+    assert client._limiter.calls == ["pricing_item_offers_get"]
+
+
+@pytest.mark.parametrize("asin", [None, "", "b0abcdef12", "B0ABCDEF1", "B0ABCDEF1/", "../../../.."])
+async def test_item_offers_refused_before_anything(asin: Any) -> None:
+    stub = Stub()
+    client = _client(stub)
+    with pytest.raises(ValueError, match="refused ASIN"):
+        await client.get_item_offers(asin)
+    assert stub.requests == [] and client._limiter.calls == []
+
+
+async def test_catalog_item_takes_other_included_data() -> None:
+    stub = Stub()
+    client = _client(stub)
+    await client.get_catalog_item(ASIN, included="attributes,images")
+    (request,) = stub.requests
+    assert request.url.params["includedData"] == "attributes,images"
+    for bad in ("", "attributes,attributes", "prices", None):
+        with pytest.raises(ValueError, match="refused included data"):
+            await client.get_catalog_item(ASIN, included=bad)
+    assert len(stub.requests) == 1
+
+
 async def test_twenty_asins_fit_one_call() -> None:
     stub = Stub()
     client = _client(stub)

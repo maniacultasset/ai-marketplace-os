@@ -232,6 +232,10 @@ VARIATION_ATTRIBUTES: Final = (THEME_ATTRIBUTE, PARENTAGE_ATTRIBUTE, RELATIONSHI
 # - `pricing_competitive_get`: getCompetitivePricing (Product Pricing v0), Amazon publishes
 #   0.5 req/s burst 1; 1 call per 3 s per account, `spaced` (each sent at its window's end), so
 #   two sends are at least 3 s apart from any phase and with some network jitter (W3CA-27).
+#
+# V2 week 2 T01, the staff report `ops catalog-fields` only (GET):
+# - `pricing_item_offers_get`: getItemOffers (Product Pricing v0), one ASIN a call, Amazon
+#   publishes 0.5 req/s burst 1; paced as `pricing_competitive_get`, in its own bucket.
 OPERATIONS: Final = (
     "put",
     "patch",
@@ -246,6 +250,7 @@ OPERATIONS: Final = (
     "catalog_keyword_search",
     "catalog_item_get",
     "pricing_competitive_get",
+    "pricing_item_offers_get",
 )
 RATES: Final[Mapping[str, int | Rate]] = MappingProxyType(
     {
@@ -262,6 +267,7 @@ RATES: Final[Mapping[str, int | Rate]] = MappingProxyType(
         "catalog_keyword_search": 1,
         "catalog_item_get": 1,
         "pricing_competitive_get": Rate(1, 3, spaced=True),
+        "pricing_item_offers_get": Rate(1, 3, spaced=True),
     }
 )
 # v2-1: the listing snapshot read is the V1 item GET plus `offers` (getListingsItem
@@ -341,6 +347,10 @@ COMPETITIVE_PRICE_PATH: Final = f"/products/pricing/{PRICING_V0_VERSION}/competi
 # not recorded in docs/v2/SP-API-ROLES.md). The item type is always `Asin`: no SKU is ever sent.
 COMPETITIVE_PRICE_MAX_ASINS: Final = 20
 COMPETITIVE_PRICE_ITEM_TYPE: Final = "Asin"
+# V2 week 2 T01: getItemOffers for one ASIN, new condition
+# https://developer-docs.amazon.com/sp-api/reference/getitemoffers (read 2026-12-28)
+ITEM_OFFERS_PATH: Final = f"/products/pricing/{PRICING_V0_VERSION}/items/{{asin}}/offers"
+ITEM_OFFERS_CONDITION: Final = "New"
 RESTRICTIONS_PATH: Final = f"/listings/{API_VERSION}/restrictions"
 CATALOG_MAX_IDENTIFIERS: Final = 20  # searchCatalogItems takes up to 20 identifiers per call
 CATALOG_INCLUDED: Final = "summaries,identifiers"

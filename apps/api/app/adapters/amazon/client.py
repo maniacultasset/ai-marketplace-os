@@ -278,6 +278,14 @@ def _parse_json(raw: bytes, *, decimal: bool) -> Any:
     return json.loads(raw, parse_float=_exact_number, parse_constant=_refuse_constant)
 
 
+def _included(value: object) -> str:
+    """A catalog read's `includedData`: distinct names from `c.CATALOG_INCLUDED_DATA`."""
+    names = value.split(",") if isinstance(value, str) else []
+    if not names or len(set(names)) != len(names) or not set(names) <= c.CATALOG_INCLUDED_DATA:
+        raise ValueError("refused included data")
+    return ",".join(names)
+
+
 _TEMPLATE_NAME: Final = re.compile(r"\{([A-Za-z]+)\}")
 _PATH_VALUE: Final = re.compile(r"[A-Za-z0-9._-]{1,128}", re.ASCII)
 
@@ -501,14 +509,17 @@ class SpApiClient:
 
     # ---- v2-6 W3CA-17: the competitor reads (GET only) ----
 
-    async def get_catalog_item(self, asin: str) -> SpApiResponse:
+    async def get_catalog_item(
+        self, asin: str, *, included: str = c.CATALOG_ITEM_INCLUDED
+    ) -> SpApiResponse:
         """getCatalogItem (Catalog Items 2022-04-01) for one ASIN on this marketplace, with
         `CATALOG_ITEM_INCLUDED` (product type from `productTypes`; no `attributes`). Sends only
         the ASIN in the path, the marketplace and the included set: no seller. Refused before
-        the limiter or the token when the ASIN is not 10 upper-case ASCII letters or digits."""
+        the limiter or the token when the ASIN is not 10 upper-case ASCII letters or digits, or
+        when `included` (V2 week 2 T01) is not distinct names from `CATALOG_INCLUDED_DATA`."""
         if not isinstance(asin, str) or not ASIN_RE.fullmatch(asin):
             raise ValueError("refused ASIN")
-        query = {"marketplaceIds": self._marketplace_id, "includedData": c.CATALOG_ITEM_INCLUDED}
+        query = {"marketplaceIds": self._marketplace_id, "includedData": _included(included)}
         route = self._read_route(
             "catalog_item_get",
             f"{c.CATALOG_PATH}/{asin}",
@@ -541,6 +552,25 @@ class SpApiClient:
             query,
             denied=PRICING_DENIED,
             decimal_json=True,
+        )
+        return await self._call(route, None)
+
+    async def get_item_offers(self, asin: str) -> SpApiResponse:
+        """V2 week 2 T01: getItemOffers (Product Pricing v0) for one ASIN on this marketplace,
+        condition new. The staff report `ops catalog-fields` alone calls it, to count which
+        fields come filled. Refused before the limiter or the token on a bad ASIN."""
+        if not isinstance(asin, str) or not ASIN_RE.fullmatch(asin):
+            raise ValueError("refused ASIN")
+        query = {
+            "MarketplaceId": self._marketplace_id,
+            "ItemCondition": c.ITEM_OFFERS_CONDITION,
+        }
+        route = self._read_route(
+            "pricing_item_offers_get",
+            c.ITEM_OFFERS_PATH.replace("{asin}", asin),
+            query,
+            denied=PRICING_DENIED,
+            template=c.ITEM_OFFERS_PATH,
         )
         return await self._call(route, None)
 
@@ -630,13 +660,10 @@ class SpApiClient:
             raise ValueError("refused page bound")
         if not 1 <= max_pages <= c.CATALOG_MAX_PAGES:
             raise ValueError("refused page bound")
-        names = included.split(",") if isinstance(included, str) else []
-        if not names or len(set(names)) != len(names) or not set(names) <= c.CATALOG_INCLUDED_DATA:
-            raise ValueError("refused included data")
         query = {
             "keywords": ",".join(words),
             "marketplaceIds": self._marketplace_id,
-            "includedData": included,
+            "includedData": _included(included),
             "pageSize": str(page_size),
         }
         if classes:
