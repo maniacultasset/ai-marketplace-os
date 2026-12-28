@@ -46,6 +46,8 @@ error code or migration. Later week 2 work adds its fields under this heading.
     has never shown, while it still works on what was sent, and while monitoring is off.
   - **FE notice.** The words are documented texts, not a closed list: read an unknown one as `not_read_since`. `answer`
     speaks of what the marketplace shows, so a listing can be `good` while its own `status` is `blocked` or `failed`.
+  - **Text.** The description of `good` no longer says that no problem is open: a lower health score, or a warning of the
+    marketplace that stops nothing, can be open beside it. No value or field changes.
 
 ## 3.0.0 (2026-12-27)
 
