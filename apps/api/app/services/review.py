@@ -31,9 +31,11 @@
    `listing.approved`.
    A reject checks the same up to the status (no pins, no maker-checker: a maker may reject),
    then writes the `reject` decision and moves to `blocked/rejected`; with `regenerate` it first
-   passes the budget pre-check (429), enqueues a `listing_generate` job naming this request's
-   key, writes the decision naming the job, and moves to `generating` (event
-   `reject_regenerate`, the approval voided). The reviewer becomes the maker of the regenerated
+   passes the budget pre-check (429) and the photo check (an open clash between the Front photo
+   and the details refuses the item 409 `IMAGE_NON_COMPLIANT`, `photo_match.refuse_open_clash`;
+   the due checks were queued before the transaction; a plain reject stays allowed), enqueues a
+   `listing_generate` job naming this request's key, writes the decision naming the job, and
+   moves to `generating` (event `reject_regenerate`, the approval voided). The reviewer becomes the maker of the regenerated
    version.
 
 v2-5 W2-A (PLAN D8, CD14, CD15): on an adopted listing (root version origin `import`, read once
@@ -89,6 +91,7 @@ from app.services.maker_checker import (
     approve_block,
     contributor_chain,
 )
+from app.services.photo_match import CLASH_MESSAGE, queue_ahead, refuse_open_clash
 from app.services.photo_views import listing_findings
 from app.services.publish_rules import (
     ADOPTED_REMOVAL_MESSAGE,
@@ -175,14 +178,16 @@ class Refused(Exception):  # noqa: N818 - a per-item answer, not a fault
     """One item's refusal: its status and `ErrorReport`. Raised inside the item's SAVEPOINT, so
     whatever the item wrote rolls back."""
 
-    def __init__(self, code: ErrorCode, report: ErrorReport | None = None) -> None:
+    def __init__(
+        self, code: ErrorCode, report: ErrorReport | None = None, *, status: int | None = None
+    ) -> None:
         super().__init__(code.value)
         self.code = code
-        self.status = _STATUS.get(code, 409)
+        self.status = _STATUS.get(code, 409) if status is None else status
         self.report = report or item_report(code)
 
 
-def item_report(code: ErrorCode) -> ErrorReport:
+def item_report(code: ErrorCode, message: str | None = None) -> ErrorReport:
     retryable = ERROR_CODE_META[code].retry_class is RetryClass.AUTO_RETRY
     return ErrorReport(
         status="failed",
@@ -192,7 +197,7 @@ def item_report(code: ErrorCode) -> ErrorReport:
             ErrorItem(
                 field="listing",
                 error_code=code,
-                message=_MESSAGES.get(code, "The item was refused."),
+                message=message or _MESSAGES.get(code, "The item was refused."),
                 source=ErrorSource.SYSTEM,
                 retryable=retryable,
             )
@@ -575,6 +580,11 @@ async def _reject_one(ctx: _Ctx, listing: Any, item: ReviewItem) -> ItemOutcome:
             raise Refused(ErrorCode.BUDGET_EXCEEDED) from None
         except CreditPausedError as exc:
             raise Refused(exc.code) from None
+        try:
+            await refuse_open_clash(uow, listing.product_id)
+        except ConflictError as exc:
+            report = item_report(exc.code, CLASH_MESSAGE)
+            raise Refused(exc.code, report, status=409) from None
         job_id = await enqueue_generate(uow, ctx.principal, ctx.http_key, listing.id, None)
     await uow.review_decisions.insert_reject(
         listing.id,
@@ -735,8 +745,10 @@ async def accept_review(
     from app.services.idempotency import idempotent
 
     # the admission read runs first, holding no connection, and only for a batch that may spend
-    regenerates = any(i.decision == "reject" and i.regenerate for i in items)
+    regenerates = [i.listing_id for i in items if i.decision == "reject" and i.regenerate]
     refusal = await admit(principal.tenant_id, datetime.now(UTC)) if regenerates else None
+    if regenerates and refusal is None:  # the due photo checks, kept when the item is refused
+        await queue_ahead(principal, listing_ids=regenerates)
 
     async def handler(session: Any) -> tuple[int, dict[str, Any]]:
         uow = repositories_on(session, principal.tenant_id)

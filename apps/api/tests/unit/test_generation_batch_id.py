@@ -120,11 +120,18 @@ async def test_request_generation_passes_the_batch_on_both_paths(
         review_decisions = repo
         audit = repo
 
-    async def no_matches(*_: Any) -> None:
-        return None
+    judged: list[str] = []
+
+    async def queue(*_: Any) -> int:
+        judged.append("queue")
+        return 0
+
+    async def judge(*_: Any) -> None:
+        judged.append("judge")
 
     monkeypatch.setattr(generation, "enqueue_generate", enqueue)
-    monkeypatch.setattr(generation, "queue_product_photo_matches", no_matches)
+    monkeypatch.setattr(generation, "queue_photo_matches", queue)
+    monkeypatch.setattr(generation, "refuse_open_clash", judge)
     items = [
         GenerateItem(product_id=uuid.uuid4(), marketplace=Marketplace.AMAZON),
         GenerateItem(
@@ -136,3 +143,6 @@ async def test_request_generation_passes_the_batch_on_both_paths(
     )
     assert all(isinstance(r, generation.ItemAccepted) for r in results), results
     assert seen == [("enqueue", batch), ("enqueue", batch)]
+    # the photo checks are queued once, before any item; a bulk item is never refused on a clash
+    # (its job ends on it, so its row says why)
+    assert judged == (["queue", "judge", "judge"] if batch is None else ["queue"])
