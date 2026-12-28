@@ -144,6 +144,7 @@ from app.api.v1.schemas.monitoring import (
     MonitoringAlertOut,
     MonitoringAlertPage,
     MonitoringListingPage,
+    MonitoringSentKeptOut,
     MonitoringSentOut,
     MonitoringTimelinePage,
 )
@@ -599,6 +600,10 @@ _FIX_ROLLBACK: Final = MappingProxyType(
         **_FIX_CREATE,
         409: tuple(c for c in _FIX_CREATE[409] if c is not E.LISTING_NOT_IN_KUINN),
     }
+)
+# T66: a difference that moved since is STALE_VERSION; one that cannot be kept says why
+_SENT_KEEP: Final = MappingProxyType(
+    {**_501, 409: (E.INVALID_STATUS_TRANSITION, E.LISTING_ARCHIVED)}
 )
 # v2-6: a keyword apply (the V1 edit refusals and an older keyword set), 501 while switched off
 _KEYWORD_APPLY: Final = MappingProxyType(
@@ -1273,6 +1278,12 @@ _ROWS: Final[tuple[Operation, ...]] = (
               MonitoringSentOut, "monitoring",
               "What was sent beside what the marketplace shows", "v2-4", path_id="listing_id",
               extra_codes=_501, action=A.TENANT_READ),
+    # V2 week 2 T66: the seller answers a difference
+    Operation("monitoring_listing_sent_keep", "POST", "/monitoring/listings/{listing_id}/sent/keep",
+              200, MonitoringSentKeptOut, "monitoring",
+              "Keep the marketplace's version of a difference", "v2-4", path_id="listing_id",
+              has_body=True, idempotency=True, conflict_code=E.STALE_VERSION,
+              extra_codes=_SENT_KEEP, action=A.LISTING_APPROVE),
     # ---- V2 (v2-2): bulk listing; 501 while the V2 switch is off for the caller's tenant ----
     # B15: one XLSX parse per tenant at a time (429); nothing is stored, so not idempotent
     Operation("imports_sheet_read", "POST", "/imports/sheet-read", 200, SheetRead, "imports",

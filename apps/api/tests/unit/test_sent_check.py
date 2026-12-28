@@ -229,5 +229,65 @@ async def test_an_alert_opens_without_its_values_when_they_cannot_be_told(
     async def broken(*_a: Any) -> Any:
         raise RuntimeError("a value that must not be logged")
 
-    monkeypatch.setattr(sent_check, "settle", broken)
+    monkeypatch.setattr(sent_check, "settle_items", broken)
     assert await monitoring_alerts._with_sent(body, found) == body
+
+
+# ---- one difference (T66) ----
+
+
+def test_a_difference_is_named_by_its_send_its_item_and_both_values() -> None:
+    from dataclasses import replace
+
+    from app.adapters.registry import sent_compare
+
+    sent = _item(item_name="Kurta", material="Cotton")
+    read = {"item_name": [{"value": "Shirt", "marketplace_id": HERE}]}
+    title, *_ = sent_compare("amazon", sent, content={}, attributes=read, offers=[], full=True)
+    last = last_send([_send(1, "create", "live")])
+    named = sent_check.difference_id(last, SKU, title)
+    assert named == sent_check.difference_id(last, SKU, replace(title, label="another word"))
+    others = {
+        sent_check.difference_id(last_send([_send(2, "create", "live")]), SKU, title),
+        sent_check.difference_id(last, "CHK-2", title),
+        sent_check.difference_id(last, SKU, replace(title, sent=("Kurta set",))),
+        sent_check.difference_id(last, SKU, replace(title, amazon=("Skirt",))),
+        sent_check.difference_id(last, SKU, replace(title, path="attributes.material")),
+    }
+    assert named not in others and len(others) == 5
+
+
+def test_each_part_remembers_when_it_was_last_sent() -> None:
+    sends = [_send(1, "create", "live"), _send(2, "patch", "live")]
+    records = {
+        "key-1": {SKU: _item(("main_product_image_locator",), item_name="Kurta", material="x")},
+        "key-2": {SKU: _item(material="Cotton")},
+    }
+    _state, items = added_up(last_send(sends), records, {})
+    first, second = (s.responded_at for s in sends)
+    assert items[SKU]["since"] == {
+        "item_name": first,
+        "main_product_image_locator": first,
+        "product_type": first,
+        "material": second,
+    }
+
+
+def test_the_price_is_never_a_difference_to_keep() -> None:
+    from app.adapters.snapshots import SentField
+    from app.services.sent_kept import can_keep, kept_key, kept_of
+
+    def field(path: str, result: Any) -> SentField:
+        return SentField(path, path, "L", "text", result, ("a",), ("b",), True, frozenset())
+
+    assert can_keep(field("attributes.color", "different"))
+    assert can_keep(field("product_type", "different"))
+    assert not can_keep(field("attributes.color", "not_known"))
+    assert not can_keep(field("attributes.color", "only_on_amazon"))
+    assert not can_keep(field("price", "different"))
+    assert not can_keep(field("mrp", "different"))
+    key = kept_key("a|b|c", field("attributes.color", "different"))
+    row = SimpleNamespace(dedupe_key=key, resolved_at=T0)
+    rows: list[Any] = [row, SimpleNamespace(dedupe_key=key, resolved_at=None)]
+    ((sku, path, _digest),) = kept_of(rows)
+    assert (sku, path) == ("a|b|c", "attributes.color")

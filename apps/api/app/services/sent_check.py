@@ -21,6 +21,9 @@ seller made and has not sent is never compared (`unsent_edits` says that there i
 A read counts only when it was stored after the marketplace answered the send, both on the DB clock
 (`fetched_at` is the app clock). The record is read from the object store between two units of
 work, never inside one: `gather`, then `settle`.
+
+**A difference** has an id (`difference_id`, T66): the seller answers this very difference, and an
+answer to one that has moved since is refused (`services.sent_keep`, `services.sent_resend`).
 """
 
 from __future__ import annotations
@@ -32,8 +35,10 @@ from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 from typing import TYPE_CHECKING, Any, Final
 
+from mkos_schemas.codes import ErrorCode
+
 from app.adapters.registry import sent_compare
-from app.adapters.snapshots import SentField
+from app.adapters.snapshots import SentField, value_digest
 from app.adapters.storage import get_storage
 from app.core.errors import NotFoundError
 from app.core.logging import get_logger
@@ -42,6 +47,7 @@ from app.repositories.uow import tenant_uow
 from app.services.alert_changes import CHANGES_MAX, shown_value
 from app.services.listing_health.verify import VERIFY_WINDOW_S
 from app.services.monitoring.inbox import MONITOR_SOURCE, SENT_FIELD, field_from_key
+from app.services.sent_kept import Kept, can_keep, kept_at, kept_of
 from app.services.submission_store import read_sent
 
 if TYPE_CHECKING:
@@ -57,6 +63,8 @@ __all__ = [
     "PROBLEMS",
     "Gathered",
     "LastSend",
+    "difference_id",
+    "fields_of",
     "gather",
     "gather_alert",
     "judge",
@@ -66,6 +74,7 @@ __all__ = [
     "refused_fields",
     "sent_view",
     "settle",
+    "settle_items",
     "settling",
     "told_changes",
 ]
@@ -173,7 +182,8 @@ def _part(value: Any, name: str, kind: type) -> Any:
 def added_up(
     last: LastSend, records: Mapping[str, Items | None], refused: Refused
 ) -> tuple[str, Items]:
-    """`(state, items)`: the sends of `last` one over the other, by SKU and attribute."""
+    """`(state, items)`: the sends of `last` one over the other, by SKU and attribute. `since`
+    holds when each part was last sent (T66)."""
     if any(s.payload_key not in records for s in last.used):
         return NOT_AVAILABLE, {}
     used = list(last.used)
@@ -192,15 +202,17 @@ def added_up(
                 return not out.intersection(paths.get(name) or ())
 
             mine = items.setdefault(
-                sku, {"product_type": None, "attributes": {}, "images": [], "paths": {}}
+                sku,
+                {"product_type": None, "attributes": {}, "images": [], "paths": {}, "since": {}},
             )
             mine["product_type"] = one.get("product_type") if isinstance(one, dict) else None
-            mine["attributes"] |= {
-                n: v for n, v in _part(one, "attributes", dict).items() if kept(n)
-            }
+            taken = {n: v for n, v in _part(one, "attributes", dict).items() if kept(n)}
+            mine["attributes"] |= taken
             slots = [n for n in _part(one, "images", list) if isinstance(n, str) and kept(n)]
             mine["images"] = sorted({*mine["images"], *slots})
             mine["paths"] |= paths
+            names = [*taken, *slots, *(["product_type"] if send.operation in FULL else [])]
+            mine["since"] |= dict.fromkeys(names, send.responded_at)
     return (COMPARED if items else NOT_RECORDED), items
 
 
@@ -233,6 +245,7 @@ class Gathered:
     refused: Refused = field(default_factory=dict)
     reads: Mapping[str, ListingSnapshot] = field(default_factory=dict)
     parents: frozenset[str] = frozenset()
+    kept: Kept = field(default_factory=dict)
 
 
 async def gather(uow: TenantUnitOfWork, listing: Listing) -> Gathered:
@@ -253,18 +266,34 @@ async def gather(uow: TenantUnitOfWork, listing: Listing) -> Gathered:
         await refused_fields(uow, last.used),
         reads,
         frozenset(i.seller_sku for i in items if i.item_role == "parent"),
+        kept_of(
+            await uow.listing_issues.newest_of_codes(
+                [listing.id], MONITOR_SOURCE, [ErrorCode.CONTENT_DRIFT.value]
+            )
+        ),
     )
 
 
-async def settle(found: Gathered) -> tuple[str, dict[str, list[SentField]]]:
-    """`(state, SKU -> its fields)`; a SKU that was not read since the send has no field."""
+async def settle_items(found: Gathered) -> tuple[str, Items]:
+    """`(state, SKU -> what was sent of it)`; called outside a unit of work."""
     if found.state not in (COMPARED, WAITING):
         return found.state, {}
     records = await load_sent([s.payload_key for s in found.last.used])
     state, items = added_up(found.last, records, found.refused)
     if state != COMPARED or found.state == WAITING:
         return (state if state != COMPARED else WAITING), {}
-    return COMPARED, {
+    return COMPARED, items
+
+
+async def settle(found: Gathered) -> tuple[str, dict[str, list[SentField]]]:
+    """`(state, SKU -> its fields)`; a SKU that was not read since the send has no field."""
+    state, items = await settle_items(found)
+    return state, fields_of(found, items)
+
+
+def fields_of(found: Gathered, items: Items) -> dict[str, list[SentField]]:
+    """The fields of each item that is sold."""
+    return {
         sku: (
             judge(found.marketplace, one, found.reads[sku], full=found.last.full)
             if sku in found.reads
@@ -273,6 +302,14 @@ async def settle(found: Gathered) -> tuple[str, dict[str, list[SentField]]]:
         for sku, one in sorted(items.items())
         if sku not in found.parents
     }
+
+
+def difference_id(last: LastSend, sku: str, one: SentField) -> str:
+    """T66: names one difference: this field of this item, both values and the send they are
+    compared with. Another value on either side is another difference."""
+    send = str(last.used[-1].id) if last.used else ""
+    parts = [send, sku, one.path, list(one.sent), list(one.amazon)]
+    return value_digest(parts)[:32]
 
 
 def _shown(fields: Sequence[SentField]) -> tuple[list[SentField], bool]:
@@ -300,7 +337,8 @@ async def sent_view(principal: Principal, listing_id: uuid.UUID) -> dict[str, An
         if listing is None:
             raise NotFoundError(LISTING_ID)
         found = await gather(uow, listing)
-    state, by_sku = await settle(found)
+    state, sent = await settle_items(found)
+    by_sku = fields_of(found, sent)
     sent_at = found.last.at
     items = []
     for sku, fields in by_sku.items():
@@ -318,6 +356,11 @@ async def sent_view(principal: Principal, listing_id: uuid.UUID) -> dict[str, An
                     "result": one.result,
                     "sent": ours,
                     "amazon": theirs,
+                    "difference_id": (
+                        difference_id(found.last, sku, one) if one.result in PROBLEMS else None
+                    ),
+                    "can_keep": can_keep(one),
+                    "kept_at": kept_at(one, sku, sent[sku], found.kept),
                 }
             )
         items.append({"seller_sku": sku, "read_at": read_at, "fields": rows, "cut": cut})
@@ -352,20 +395,26 @@ async def told_changes(
     work."""
     if sku is None:
         return None, None
-    _state, by_sku = await settle(found)
-    told = problem_changes(found, by_sku, sku)
+    _state, items = await settle_items(found)
+    told = problem_changes(found, fields_of(found, items), sku, items)
     return (told[:CHANGES_MAX], len(told) > CHANGES_MAX) if told else (None, None)
 
 
 def problem_changes(
-    found: Gathered, by_sku: Mapping[str, Sequence[SentField]], sku: str
+    found: Gathered,
+    by_sku: Mapping[str, Sequence[SentField]],
+    sku: str,
+    items: Mapping[str, Mapping[str, Any]] | None = None,
 ) -> list[dict[str, Any]]:
     """The differences of one SKU that an alert may tell, as `alert_changes` gives a change:
-    before is what was sent, after what the marketplace shows."""
+    before is what was sent, after what the marketplace shows. One the seller kept is not told."""
+    sent = (items or {}).get(sku, {})
     read = found.reads.get(sku)
     out = []
     for one in by_sku.get(sku, ()):
         if not one.alertable or one.result not in PROBLEMS:
+            continue
+        if kept_at(one, sku, sent, found.kept) is not None:
             continue
         ours, theirs = _sides(one, found.last.at, None if read is None else read.fetched_at)
         out.append(

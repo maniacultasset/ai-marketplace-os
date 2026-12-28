@@ -20,6 +20,8 @@ each switch read through `v2_feature_on`, never the setting itself).
   plus its monitor scans' score drops); 404 for an unknown or foreign listing.
 - `GET /monitoring/listings/{listing_id}/sent`: what was sent beside the newest stored read, field
   by field (`services.sent_check`); 404 for an unknown or foreign listing.
+- `POST /monitoring/listings/{listing_id}/sent/keep`: the seller accepts chosen differences
+  (`services.sent_keep`). Nothing is sent.
 Alerts never block a publish or move a listing status. Routes import no `sqlalchemy` or `app.db`.
 """
 
@@ -29,11 +31,12 @@ from dataclasses import asdict
 from typing import Annotated
 from uuid import UUID
 
-from fastapi import APIRouter, Depends, Query
+from fastapi import APIRouter, Depends, Query, Request
+from mkos_schemas.codes import ErrorCode
 
-from app.api.errors import NotImplementedYet
+from app.api.errors import ApiError, NotImplementedYet
 from app.api.pagination import PageInfo, PageParams, encode_cursor
-from app.api.v1.deps import get_current_principal
+from app.api.v1.deps import IdempotencyKey, get_current_principal
 from app.api.v1.schemas.monitoring import (
     AlertState,
     MonitoringAlertOut,
@@ -41,15 +44,19 @@ from app.api.v1.schemas.monitoring import (
     MonitoringEventOut,
     MonitoringListingOut,
     MonitoringListingPage,
+    MonitoringSentKeepIn,
+    MonitoringSentKeptOut,
     MonitoringSentOut,
     MonitoringTimelinePage,
 )
 from app.api.v1.surface import OPS, route
 from app.core.config import get_settings
+from app.core.errors import ConflictError
 from app.core.rbac import Principal
 from app.services import monitoring_alerts as alerts
-from app.services import monitoring_listings, sent_check
+from app.services import monitoring_listings, sent_check, sent_keep
 from app.services.monitoring.gate import monitoring_on
+from app.services.sent_answer import SentRefusedError
 
 router = APIRouter()
 CurrentPrincipal = Annotated[Principal, Depends(get_current_principal)]
@@ -159,3 +166,44 @@ async def monitoring_listing_sent(
     item that is sold. Nothing is read on the marketplace for it."""
     _gate(principal, "monitoring_listing_sent")
     return MonitoringSentOut.model_validate(await sent_check.sent_view(principal, listing_id))
+
+
+STALE: str = (
+    "What you sent or what the marketplace shows has changed since you opened this page. Open it"
+    " again, then choose."
+)
+
+
+def _refused(exc: ConflictError) -> Exception:
+    """An answer to a difference that was not taken, in the seller's words."""
+    if isinstance(exc, SentRefusedError):
+        details = [{"loc": list(exc.loc), "msg": exc.message}]
+        return ApiError(409, exc.code, exc.message, details=details)
+    if exc.code is ErrorCode.STALE_VERSION:
+        return ApiError(409, exc.code, STALE)
+    return exc
+
+
+@route(router, OPS["monitoring_listing_sent_keep"])
+async def monitoring_listing_sent_keep(
+    listing_id: UUID,
+    body: MonitoringSentKeepIn,
+    idempotency_key: IdempotencyKey,
+    principal: CurrentPrincipal,
+    request: Request,
+) -> MonitoringSentKeptOut:
+    """Keep what the marketplace shows for the named differences (reviewer or owner). Nothing is
+    sent and the seller's own text is not changed. An alert that tells kept differences only is
+    closed; another value on the marketplace is told again.
+
+    409 `STALE_VERSION`: a named difference is not there any more, read `sent` again. 409
+    `INVALID_STATUS_TRANSITION` says why in `message`, with `details.loc`: `listing`, then
+    `not_compared` or `price`."""
+    _gate(principal, "monitoring_listing_sent_keep")
+    try:
+        out = await sent_keep.accept_keep(
+            principal, idempotency_key, request.url.path, listing_id, body.difference_ids
+        )
+    except ConflictError as exc:
+        raise _refused(exc) from None
+    return MonitoringSentKeptOut.model_validate(out)

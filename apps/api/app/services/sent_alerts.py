@@ -30,6 +30,11 @@ tells those fields, so no second alert rises for them. A named field that was ne
 Kuinn cannot compare, holds nothing; an alert whose reads are gone is held by any difference of its
 item. With no record of the send there is nothing to compare: such a read ends it, as before T66.
 An unread record (the store is down) or a send that is not settled ends nothing.
+
+**A difference the seller kept** (T66, `services.sent_kept`) is not told while it stays the same.
+An open alert of the monitor ends (`human_answer`, `close_kept`) when all it tells was kept; the
+seller put away a difference, not the alert, so another one is told as before. An alert of a fix or
+of the marketplace itself is not ended by it.
 """
 
 from __future__ import annotations
@@ -79,15 +84,18 @@ from app.services.sent_check import (
     refused_fields,
     settling,
 )
+from app.services.sent_kept import Kept, kept_at, kept_of
 
 if TYPE_CHECKING:
     from app.db.models.issues import ListingIssue
     from app.db.models.listing_health import ListingSnapshot
+    from app.db.models.listings import Listing
     from app.repositories.uow import TenantUnitOfWork
 
-__all__ = ["check_account"]
+__all__ = ["check_account", "close_kept", "end_kept"]
 
 OPEN: Final = "open"
+HUMAN_ANSWER: Final = "human_answer"
 DISMISSED: Final = "dismissed"
 FRESH: Final = timedelta(seconds=MONITOR_FRESH_S)
 TEXT_PATHS: Final = ("content.", "keywords.")
@@ -112,6 +120,7 @@ class _Due:
     older: tuple[ListingIssue, ...]
     """The open content alerts from before the send (T66)."""
     may_raise: bool
+    kept: Kept
 
 
 Named = Mapping[uuid.UUID, frozenset[str] | None]
@@ -147,13 +156,17 @@ def _left(
     sku: str,
     marketplace: str,
     named: Named,
+    item: Mapping[str, Any],
+    kept: Kept,
 ) -> frozenset[str]:
-    """The paths of the differences that are left to tell."""
+    """The paths of the differences that are left to tell: no alert tells them and the seller did
+    not keep them."""
     return frozenset(
         f.path
         for f in fields
         if f.alertable
         and f.result in PROBLEMS
+        and kept_at(f, sku, item, kept) is None
         and not any(_is_told(f, row, sku, marketplace, named) for row in others)
     )
 
@@ -189,6 +202,38 @@ def _counts(row: ListingIssue, last: LastSend, sent_at: datetime) -> bool:
     return bool(row.status == OPEN)
 
 
+def _own(drift: Iterable[ListingIssue]) -> dict[uuid.UUID, ListingIssue]:
+    """The `sent_version` row of each listing: an open one first, then the newest (the first item
+    with a difference can change)."""
+    out: dict[uuid.UUID, ListingIssue] = {}
+    for row in drift:
+        if field_from_key(row.dedupe_key) != SENT_FIELD:
+            continue
+        held = out.get(row.listing_id)
+        if held is None or (row.status == OPEN, row.last_seen_at) > (
+            held.status == OPEN,
+            held.last_seen_at,
+        ):
+            out[row.listing_id] = row
+    return out
+
+
+async def _others(
+    uow: TenantUnitOfWork,
+    ids: Sequence[uuid.UUID],
+    marketplace: str,
+    drift: Sequence[ListingIssue],
+) -> list[ListingIssue]:
+    """Every row that can tell a difference of `ids`; `_counts` says which do."""
+    return [
+        *drift,
+        *await uow.listing_issues.open_for_source(ids, adapter_source(marketplace).value),
+        *await uow.listing_issues.newest_of_codes(
+            ids, MIRROR_SOURCE, [ErrorCode.FIX_VERIFY_FAILED.value]
+        ),
+    ]
+
+
 async def _due(
     uow: TenantUnitOfWork, account_id: uuid.UUID, marketplace: str
 ) -> tuple[datetime, list[_Due]]:
@@ -207,21 +252,12 @@ async def _due(
     drift = await uow.listing_issues.newest_of_codes(
         sorted(sends), MONITOR_SOURCE, [ErrorCode.CONTENT_DRIFT.value]
     )
-    mine: dict[uuid.UUID, ListingIssue] = {}
+    mine = _own(drift)
     older: dict[uuid.UUID, list[ListingIssue]] = {}
     for row in drift:
         sent_at = sends[row.listing_id].at
         if sent_at is not None and _older(row, sent_at):
             older.setdefault(row.listing_id, []).append(row)
-        if field_from_key(row.dedupe_key) != SENT_FIELD:
-            continue
-        held = mine.get(row.listing_id)
-        # an open one first, then the newest: the first item with a difference can change
-        if held is None or (row.status == OPEN, row.last_seen_at) > (
-            held.status == OPEN,
-            held.last_seen_at,
-        ):
-            mine[row.listing_id] = row
     wanted = [
         listing_id
         for listing_id, last in sends.items()
@@ -242,13 +278,7 @@ async def _due(
     asked = sorted(listings)
     items = await uow.listing_items.for_listings(asked)
     refused = await refused_fields(uow, [s for i in asked for s in sends[i].used])
-    others = [
-        *drift,
-        *await uow.listing_issues.open_for_source(asked, adapter_source(marketplace).value),
-        *await uow.listing_issues.newest_of_codes(
-            asked, MIRROR_SOURCE, [ErrorCode.FIX_VERIFY_FAILED.value]
-        ),
-    ]
+    others = await _others(uow, asked, marketplace, drift)
     out = []
     for listing_id in asked:
         last = sends[listing_id]
@@ -275,6 +305,7 @@ async def _due(
                 ),
                 tuple(older.get(listing_id, ())),
                 _may_raise(mine.get(listing_id), last.at, now),
+                kept_of(row for row in drift if row.listing_id == listing_id),
             )
         )
     return now, out
@@ -309,10 +340,126 @@ async def _close_older(
         if sku in items:
             named = await content_named(uow, row, account_id)
             fields = judge(marketplace, items[sku], read, full=due.last.full)
-            if any(_holds(field, named, marketplace) for field in fields):
+            if any(
+                _holds(field, named, marketplace)
+                and kept_at(field, sku, items[sku], due.kept) is None
+                for field in fields
+            ):
                 continue
         closed += int(await uow.listing_issues.close_open(row.id, REVALIDATED_CLEAN))
     return closed
+
+
+def _answered(
+    row: ListingIssue,
+    sku: str,
+    fields: Sequence[SentField],
+    kept: frozenset[str],
+    marketplace: str,
+    named: Named,
+) -> bool:
+    """T66: every difference the open alert `row` tells of `sku` is one the seller kept."""
+    told = [f for f in fields if f.result in PROBLEMS and _is_told(f, row, sku, marketplace, named)]
+    if not told or not kept.issuperset(f.path for f in told):
+        return False
+    names = named.get(row.id)
+    if field_from_key(row.dedupe_key) not in CONTENT_FIELDS or names is None or names is EVERY:
+        return True
+    # a field it names that Kuinn did not send, or cannot compare, is not answered
+    twins = snapshot_twins(marketplace)
+    equal = {f.path for f in fields if f.result == "same"} | kept
+    return names <= {twins.get(path, path) for path in equal}
+
+
+async def close_kept(
+    uow: TenantUnitOfWork,
+    *,
+    account_id: uuid.UUID,
+    marketplace: str,
+    last: LastSend,
+    items: Items,
+    reads: Mapping[str, ListingSnapshot],
+    kept: Kept,
+    others: Sequence[ListingIssue],
+    mine: ListingIssue | None,
+) -> frozenset[uuid.UUID]:
+    """The open alerts of one listing that end because the seller kept what they tell (T66,
+    `human_answer`): the ones of the monitor in `others`, and `mine` once no difference is left to
+    tell. `reads` are the newest reads since the send of the items that are sold."""
+    if last.at is None:
+        return frozenset()
+    fields = {
+        sku: judge(marketplace, items[sku], read, full=last.full)
+        for sku, read in sorted(reads.items())
+        if sku in items
+    }
+    accepted = {
+        sku: frozenset(f.path for f in rows if kept_at(f, sku, items[sku], kept) is not None)
+        for sku, rows in fields.items()
+    }
+    if not any(accepted.values()):
+        return frozenset()
+    named: dict[uuid.UUID, frozenset[str] | None] = {}
+    closed: set[uuid.UUID] = set()
+    for row in others:
+        sku = sku_from_key(row.dedupe_key)
+        if row.source != MONITOR_SOURCE or sku is None or sku not in fields:
+            continue
+        if field_from_key(row.dedupe_key) in CONTENT_FIELDS:
+            said = await content_named(uow, row, account_id)
+            named[row.id] = EVERY if said is None and _older(row, last.at) else said
+        if (
+            row.status == OPEN
+            and _answered(row, sku, fields[sku], accepted[sku], marketplace, named)
+            and await uow.listing_issues.close_open(row.id, HUMAN_ANSWER)
+        ):
+            closed.add(row.id)
+    if (
+        mine is not None
+        and _open(mine)
+        and accepted.get(sku_from_key(mine.dedupe_key) or "")
+        and not any(
+            _left(rows, others, sku, marketplace, named, items[sku], kept)
+            for sku, rows in fields.items()
+        )
+        and await uow.listing_issues.close_open(mine.id, HUMAN_ANSWER)
+    ):
+        closed.add(mine.id)
+    return frozenset(closed)
+
+
+async def end_kept(
+    uow: TenantUnitOfWork,
+    listing: Listing,
+    *,
+    last: LastSend,
+    items: Items,
+    reads: Mapping[str, ListingSnapshot],
+    kept: Kept,
+) -> int:
+    """`close_kept` for the answer itself (`services.sent_keep`): how many alerts ended."""
+    if last.at is None or listing.marketplace_account_id is None:
+        return 0
+    marketplace = str(listing.marketplace)
+    drift = await uow.listing_issues.newest_of_codes(
+        [listing.id], MONITOR_SOURCE, [ErrorCode.CONTENT_DRIFT.value]
+    )
+    closed = await close_kept(
+        uow,
+        account_id=listing.marketplace_account_id,
+        marketplace=marketplace,
+        last=last,
+        items=items,
+        reads=reads,
+        kept=kept,
+        others=[
+            row
+            for row in await _others(uow, [listing.id], marketplace, drift)
+            if _counts(row, last, last.at)
+        ],
+        mine=_own(drift).get(listing.id),
+    )
+    return len(closed)
 
 
 async def _one(
@@ -337,6 +484,8 @@ async def _one(
                 sku,
                 marketplace,
                 named,
+                items[sku],
+                due.kept,
             )
             for sku, read in reads.items()
         }
@@ -345,6 +494,19 @@ async def _one(
     newest = await uow.listing_snapshots.reads_after(account_id, skus, after=due.sent_at)
     if not newest:
         return 0, 0
+    answered = await close_kept(
+        uow,
+        account_id=account_id,
+        marketplace=marketplace,
+        last=due.last,
+        items=items,
+        reads=newest,
+        kept=due.kept,
+        others=due.others,
+        mine=due.mine,
+    )
+    if answered:
+        return 0, len(answered)
     differ = left(newest)
     for row in due.others:  # what a content alert names is read only for an item that differs
         if (

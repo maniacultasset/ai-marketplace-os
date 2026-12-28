@@ -80,6 +80,18 @@ error code or migration. Later week 2 work adds its fields under this heading.
     this alert `before` is what was sent and `after` what the marketplace shows now; `changes` is `null` once it is closed.
   - **FE notice.** `only_on_amazon` and `not_known` are no fault. A photo is `not_known` when its place is filled: the
     marketplace gives it an address of its own.
+- The seller answers a difference (T66).
+  - **Public API.** Each field of `GET /monitoring/listings/{listing_id}/sent` gains `difference_id` (`null` when the two
+    sides do not differ), `can_keep` and `kept_at`, all optional.
+  - **Public API.** New `POST /monitoring/listings/{listing_id}/sent/keep` with `difference_ids` and an `Idempotency-Key`,
+    for a reviewer or an owner: the marketplace's version of these fields is accepted. The answer has `alerts_closed` and
+    `note`, a sentence for the seller on what a later full send does. `409 STALE_VERSION`: a difference is not there any
+    more, read `sent` again. `409 INVALID_STATUS_TRANSITION` says why in its message (`details.loc`: `not_compared` or
+    `price`).
+  - **Behaviour.** Keep sends nothing and changes no text of the seller. An alert that tells kept differences only closes
+    (`human_answer`). Another value on the marketplace, or a new send of the field, is told as before.
+  - **Behaviour.** An alert about changed content that was open when the listing was sent again closes only when a read
+    shows what was sent. Before, any later read closed it.
 
 ## 3.0.0 (2026-12-27)
 

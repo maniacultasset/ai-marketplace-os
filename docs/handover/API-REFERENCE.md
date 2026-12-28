@@ -2,7 +2,7 @@
 
 > Generated from `packages/schemas/jsonschema/openapi.json` by `scripts/docs/gen_api_reference.py`. Do not edit by hand: change the code, export the contract, then run `make docs-handover`.
 
-This is the complete reference of the backend's HTTP API for the frontend and AI teams. It lists all 175 operations: what each one does, who may call it, what to send and what comes back. The same contract ships as generated TypeScript types in the npm package `@maniacultasset/schemas` (GitHub Packages), which the frontend installs under the alias `@mkos/schemas`, so never hand-write a request or response type.
+This is the complete reference of the backend's HTTP API for the frontend and AI teams. It lists all 176 operations: what each one does, who may call it, what to send and what comes back. The same contract ships as generated TypeScript types in the npm package `@maniacultasset/schemas` (GitHub Packages), which the frontend installs under the alias `@mkos/schemas`, so never hand-write a request or response type.
 
 - Read **Conventions** first: auth, tenants, idempotency, concurrency, paging, errors and jobs work the same everywhere.
 - Then use the **summary table** to find an operation, and its section for the details.
@@ -97,7 +97,7 @@ Each operation requires one **action** (shown as "Permission" in every operation
 | Action | owner | admin | operator | reviewer | Operations |
 |---|---|---|---|---|---|
 | `analytics:read` | yes | yes | yes | yes | 4 |
-| `listing:approve` | yes | - | - | yes | 2 |
+| `listing:approve` | yes | - | - | yes | 3 |
 | `listing:edit` | yes | - | yes | - | 5 |
 | `listing:generate` | yes | - | yes | - | 5 |
 | `listing:publish` | yes | - | yes | - | 3 |
@@ -176,6 +176,7 @@ These operations require it:
 - [`POST /api/v1/listing-health/scans`](#post-apiv1listing-healthscans) (`listing_health_scans_create`)
 - [`POST /api/v1/listing-health/scans/{scan_id}/fix`](#post-apiv1listing-healthscansscan_idfix) (`listing_health_scans_fix`)
 - [`POST /api/v1/listing-health/snapshots/{snapshot_id}/adopt`](#post-apiv1listing-healthsnapshotssnapshot_idadopt) (`listing_health_snapshots_adopt`)
+- [`POST /api/v1/monitoring/listings/{listing_id}/sent/keep`](#post-apiv1monitoringlistingslisting_idsentkeep) (`monitoring_listing_sent_keep`)
 
 <sub>Source: apps/api/app/api/v1/deps.py (IdempotencyKey), apps/api/app/services/idempotency.py, apps/api/app/repositories/idempotency.py</sub>
 
@@ -592,10 +593,11 @@ Auth: `yes` means a Bearer access token is required. Permission: the action the 
 | 169 | POST | [`/api/v1/monitoring/alerts/{alert_id}/acknowledge`](#post-apiv1monitoringalertsalert_idacknowledge) | Acknowledge a monitoring alert | yes | `tenant:read`: owner, admin, operator, reviewer | no |
 | 170 | GET | [`/api/v1/monitoring/listings`](#get-apiv1monitoringlistings) | One plain answer for each live listing, newest first | yes | `tenant:read`: owner, admin, operator, reviewer | yes (read-only) |
 | 171 | GET | [`/api/v1/monitoring/listings/{listing_id}/sent`](#get-apiv1monitoringlistingslisting_idsent) | What was sent beside what the marketplace shows | yes | `tenant:read`: owner, admin, operator, reviewer | yes (read-only) |
-| 172 | GET | [`/api/v1/monitoring/listings/{listing_id}/timeline`](#get-apiv1monitoringlistingslisting_idtimeline) | A listing's change events, newest first | yes | `tenant:read`: owner, admin, operator, reviewer | yes (read-only) |
-| 173 | POST | [`/api/v1/profit/calculate`](#post-apiv1profitcalculate) | Fees, payout and profit for a price (nothing is stored) | yes | `tenant:read`: owner, admin, operator, reviewer | no |
-| 174 | GET | [`/api/v1/profit/fee-tables`](#get-apiv1profitfee-tables) | The brand's fee tables, one per marketplace and category | yes | `tenant:read`: owner, admin, operator, reviewer | yes (read-only) |
-| 175 | PATCH | [`/api/v1/profit/fee-tables/{fee_table_id}`](#patch-apiv1profitfee-tablesfee_table_id) | Replace the brand's own rules for one fee table (If-Match: its etag) | yes | `settings:manage`: owner, admin | no (guarded by If-Match) |
+| 172 | POST | [`/api/v1/monitoring/listings/{listing_id}/sent/keep`](#post-apiv1monitoringlistingslisting_idsentkeep) | Keep the marketplace's version of a difference | yes | `listing:approve`: owner, reviewer | yes (Idempotency-Key) |
+| 173 | GET | [`/api/v1/monitoring/listings/{listing_id}/timeline`](#get-apiv1monitoringlistingslisting_idtimeline) | A listing's change events, newest first | yes | `tenant:read`: owner, admin, operator, reviewer | yes (read-only) |
+| 174 | POST | [`/api/v1/profit/calculate`](#post-apiv1profitcalculate) | Fees, payout and profit for a price (nothing is stored) | yes | `tenant:read`: owner, admin, operator, reviewer | no |
+| 175 | GET | [`/api/v1/profit/fee-tables`](#get-apiv1profitfee-tables) | The brand's fee tables, one per marketplace and category | yes | `tenant:read`: owner, admin, operator, reviewer | yes (read-only) |
+| 176 | PATCH | [`/api/v1/profit/fee-tables/{fee_table_id}`](#patch-apiv1profitfee-tablesfee_table_id) | Replace the brand's own rules for one fee table (If-Match: its etag) | yes | `settings:manage`: owner, admin | no (guarded by If-Match) |
 
 ## Auth
 
@@ -20117,6 +20119,7 @@ Every error status above answers with the [error envelope](#the-error-envelope).
 | [`POST /api/v1/monitoring/alerts/{alert_id}/acknowledge`](#post-apiv1monitoringalertsalert_idacknowledge) | Acknowledge a monitoring alert |
 | [`GET /api/v1/monitoring/listings`](#get-apiv1monitoringlistings) | One plain answer for each live listing, newest first |
 | [`GET /api/v1/monitoring/listings/{listing_id}/sent`](#get-apiv1monitoringlistingslisting_idsent) | What was sent beside what the marketplace shows |
+| [`POST /api/v1/monitoring/listings/{listing_id}/sent/keep`](#post-apiv1monitoringlistingslisting_idsentkeep) | Keep the marketplace's version of a difference |
 | [`GET /api/v1/monitoring/listings/{listing_id}/timeline`](#get-apiv1monitoringlistingslisting_idtimeline) | A listing's change events, newest first |
 
 ### GET /api/v1/monitoring/alerts
@@ -20704,7 +20707,10 @@ Every error status above answers with the [error envelope](#the-error-envelope).
 | `items[].fields[].amazon.read_at` | string (date-time) or null | no | When Kuinn read it on the marketplace; null when not known. |  |
 | `items[].fields[].amazon.state` | string | yes | `known`: `texts` holds it. `none`: the listing had no such value. `not_known`: that read is no longer stored, or Kuinn cannot show the value as text. Read an unknown word as `not_known`. |  |
 | `items[].fields[].amazon.texts` | array of string | no | The value, one entry per bullet point, image address or other value. |  |
+| `items[].fields[].can_keep` | boolean | no | The seller may keep the marketplace's version of this field. | default `false` |
+| `items[].fields[].difference_id` | string or null | no | Names this difference in an answer to it; null when the two sides do not differ. Another value on either side, or another send, is another difference. |  |
 | `items[].fields[].field` | string | yes | The field's path, for example `content.description`; `label` names it. |  |
+| `items[].fields[].kept_at` | string (date-time) or null | no | The seller kept the marketplace's version then; no alert tells this difference. |  |
 | `items[].fields[].kind` | string | yes | As the `kind` of a change: `text`, `list` or `image`. |  |
 | `items[].fields[].label` | string | yes | The field in the seller's words, for example `Fabric`. |  |
 | `items[].fields[].result` | string | yes | `same`. `different`: another value. `missing_on_amazon`: sent, and not there. `only_on_amazon`: there, and not sent by Kuinn; not a fault. `not_known`: Kuinn cannot compare it, for example a photo, which has an address of its own there. Read an unknown word as `not_known`. |  |
@@ -20738,6 +20744,7 @@ Every error status above answers with the [error envelope](#the-error-envelope).
               "Cotton straight kurta for women"
             ]
           },
+          "can_keep": false,
           "field": "content.title",
           "kind": "text",
           "label": "Title",
@@ -20758,6 +20765,8 @@ Every error status above answers with the [error envelope](#the-error-envelope).
             "state": "none",
             "texts": []
           },
+          "can_keep": true,
+          "difference_id": "5f2c9f0d3b7e4a61b8c4d2e6f7a90132",
           "field": "attributes.fabric_type",
           "kind": "text",
           "label": "Fabric",
@@ -20780,6 +20789,99 @@ Every error status above answers with the [error envelope](#the-error-envelope).
   "sent_at": "2026-12-20T18:40:00Z",
   "state": "compared",
   "unsent_edits": false
+}
+```
+
+[Back to the summary](#all-operations)
+
+### POST /api/v1/monitoring/listings/{listing_id}/sent/keep
+
+**Keep the marketplace's version of a difference.**
+
+Keep what the marketplace shows for the named differences (reviewer or owner). Nothing is sent and the seller's own text is not changed. An alert that tells kept differences only is closed; another value on the marketplace is told again.
+
+409 `STALE_VERSION`: a named difference is not there any more, read `sent` again. 409 `INVALID_STATUS_TRANSITION` says why in `message`, with `details.loc`: `listing`, then `not_compared` or `price`.
+
+| | |
+|---|---|
+| Operation id | `monitoring_listing_sent_keep` |
+| Auth | Bearer access token |
+| Permission (roles that hold it) | `listing:approve`: owner, reviewer |
+| Idempotent | yes (Idempotency-Key) |
+| Success | 200 `MonitoringSentKeptOut` |
+
+#### Parameters
+
+| Name | In | Type | Required | Description | Constraints |
+|---|---|---|---|---|---|
+| `listing_id` | path | string (uuid) | yes |  |  |
+| `Idempotency-Key` | header | string | yes | 1-255 visible ASCII characters. The same key with the same body replays the stored response; with a different body it is 409 IDEMPOTENCY_KEY_REUSED (24 h). | pattern `^[\x21-\x7E]{1,255}$` |
+
+#### Request body
+
+Content type `application/json`, required. Schema: `MonitoringSentKeepIn`.
+
+| Field | Type | Required | Description | Constraints |
+|---|---|---|---|---|
+| `difference_ids` | array of string | yes |  | min items 1; max items 200 |
+
+Example (built from the schema; values are placeholders):
+
+```json
+{
+  "difference_ids": [
+    "string"
+  ]
+}
+```
+
+#### Example call
+
+```bash
+curl -X POST "http://localhost:8000/api/v1/monitoring/listings/<listing_id>/sent/keep" \
+  -H "Authorization: Bearer <ACCESS_TOKEN>" \
+  -H "Idempotency-Key: <UNIQUE_KEY>" \
+  -H "Content-Type: application/json" \
+  -d '{"difference_ids":["string"]}'
+```
+
+#### Responses
+
+| Status | Meaning | Body | Headers | Error codes |
+|---|---|---|---|---|
+| 200 | Success. | `MonitoringSentKeptOut` |  |  |
+| 400 | The request could not be parsed. | `ErrorEnvelope` |  | `VALIDATION_FAILED` |
+| 401 | Authentication required. | `ErrorEnvelope` |  | `UNAUTHENTICATED` |
+| 403 | Permission denied. | `ErrorEnvelope` |  | `PERMISSION_DENIED` |
+| 404 | Not found. | `ErrorEnvelope` |  | `NOT_FOUND` |
+| 409 | The request conflicts with the current state. | `ErrorEnvelope` |  | `IDEMPOTENCY_KEY_REUSED`, `STALE_VERSION`, `INVALID_STATUS_TRANSITION`, `LISTING_ARCHIVED` |
+| 413 | Request body too large. | `ErrorEnvelope` |  | `PAYLOAD_TOO_LARGE` |
+| 422 | Request validation failed. | `ErrorEnvelope` |  | `VALIDATION_FAILED` |
+| 429 | Too many requests. | `ErrorEnvelope` | `Retry-After` | `RATE_LIMITED` |
+| 501 | Not implemented yet. | `ErrorEnvelope` |  | `NOT_IMPLEMENTED` |
+| default | Any other failure, in the same envelope: 405 `METHOD_NOT_ALLOWED`, 500 `INTERNAL_ERROR`. | `ErrorEnvelope` |  |  |
+
+Every error status above answers with the [error envelope](#the-error-envelope).
+
+**200 body fields** (`application/json`):
+
+| Field | Type | Required | Description | Constraints |
+|---|---|---|---|---|
+| `alerts_closed` | integer | yes | The open alerts that told kept differences only. |  |
+| `difference_ids` | array of string | yes |  |  |
+| `listing_id` | string (uuid) | yes |  |  |
+| `note` | string | yes | What a later full send does, in the seller's words. |  |
+
+200 example:
+
+```json
+{
+  "alerts_closed": 1,
+  "difference_ids": [
+    "5f2c9f0d3b7e4a61b8c4d2e6f7a90132"
+  ],
+  "listing_id": "0b1c2d3e-0000-4000-8000-000000000201",
+  "note": "Your own text in Kuinn is not changed. When you publish the whole listing again, your text goes out and replaces what the marketplace shows."
 }
 ```
 
@@ -21319,19 +21421,19 @@ How to act on the retry class:
 | `HEADER_UNKNOWN_COLUMN` | schema | invalid_value | user_action |  |  |
 | `HEALTH_CONTENT_WEAK` | health (3.0.0, V2) | content_error | ai_correct |  |  |
 | `HEALTH_SCORE_DROP` | health (3.0.0, V2) | content_error | ai_correct |  |  |
-| `IDEMPOTENCY_KEY_REUSED` | api |  | user_action |  | 43 operations |
+| `IDEMPOTENCY_KEY_REUSED` | api |  | user_action |  | 44 operations |
 | `IDENTIFIER_DUPLICATE` | adapter | identifier_error | user_action |  |  |
 | `IDENTIFIER_INVALID` | adapter | identifier_error | user_action |  |  |
 | `IDENTIFIER_MISSING` | adapter | identifier_error | user_action |  |  |
 | `IMAGE_NON_COMPLIANT` | vision | media_error | user_action |  |  |
 | `IMPORT_FAILED` | summary |  | user_action |  | `imports_column_map_confirm`, `imports_sheet_read`, `products_bulk` |
-| `INTERNAL_ERROR` | system |  | system_failure |  | 173 operations |
-| `INVALID_STATUS_TRANSITION` | api |  | user_action |  | 39 operations |
+| `INTERNAL_ERROR` | system |  | system_failure |  | 174 operations |
+| `INVALID_STATUS_TRANSITION` | api |  | user_action |  | 40 operations |
 | `JOB_TIMEOUT` | system |  | system_failure |  |  |
 | `JSON_INVALID` | ai |  | auto_retry |  |  |
 | `KEYWORD_DUPLICATE` | rules | content_error | ai_correct | reformat |  |
 | `LAST_OWNER_REQUIRED` | api |  | user_action |  | `members_patch` |
-| `LISTING_ARCHIVED` | api |  | user_action |  | `keywords_listing_apply`, `listing_health_fixes_rollback`, `listing_health_scans_fix`, `listings_generate`, `listings_regenerate` |
+| `LISTING_ARCHIVED` | api |  | user_action |  | `keywords_listing_apply`, `listing_health_fixes_rollback`, `listing_health_scans_fix`, `listings_generate`, `listings_regenerate`, `monitoring_listing_sent_keep` |
 | `LISTING_BUSY` | api |  | user_action |  | 13 operations |
 | `LISTING_NOT_BUYABLE` | health (3.0.0, V2) | compliance_error | ai_correct |  |  |
 | `LISTING_NOT_IN_KUINN` | health (3.0.0, V2) |  | user_action |  | `listing_health_scans_fix` |
@@ -21342,36 +21444,36 @@ How to act on the retry class:
 | `MARKETPLACE_UNAVAILABLE` | adapter | marketplace_technical | auto_retry |  | `marketplaces_callback` |
 | `MARKETPLACE_UNCONFIRMED` | adapter | marketplace_technical | auto_retry |  |  |
 | `MARKETPLACE_UNKNOWN_ERROR` | adapter | unknown | user_action |  | `marketplaces_callback` |
-| `METHOD_NOT_ALLOWED` | api |  | user_action |  | 173 operations |
+| `METHOD_NOT_ALLOWED` | api |  | user_action |  | 174 operations |
 | `MFA_ENROLLMENT_REQUIRED` | api (2.0.0, DPP-1, ADR-0021) |  | user_action |  | `auth_google_unlink`, `auth_mfa_recovery_codes`, `invites_create`, `marketplaces_accounts_revoke`, `marketplaces_connect`, `members_password_reset`, `members_patch`, `tenants_create`, `tenants_me_update` |
 | `MFA_STEP_UP_REQUIRED` | api (2.0.0, DPP-1, ADR-0021) |  | user_action |  | `auth_google_unlink`, `auth_mfa_recovery_codes`, `auth_mfa_totp_confirm`, `auth_mfa_totp_enroll`, `invites_create`, `marketplaces_accounts_revoke`, `marketplaces_connect`, `members_password_reset`, `members_patch`, `tenants_create`, `tenants_me_update` |
 | `MISSING_ATTRIBUTE` | rules | missing_data | user_action |  |  |
 | `MODEL_UNAVAILABLE` | ai |  | auto_retry |  |  |
-| `NOT_FOUND` | api |  | user_action |  | 97 operations |
-| `NOT_IMPLEMENTED` | api |  | system_failure |  | 57 operations |
+| `NOT_FOUND` | api |  | user_action |  | 98 operations |
+| `NOT_IMPLEMENTED` | api |  | system_failure |  | 58 operations |
 | `OAUTH_STATE_INVALID` | api |  | user_action |  | `auth_google_complete`, `auth_google_link`, `invites_accept`, `marketplaces_callback`, `marketplaces_connect_confirm`, `signup_google` |
 | `PATTERN_MISMATCH` | rules | content_error | ai_correct |  |  |
-| `PAYLOAD_TOO_LARGE` | api |  | user_action |  | 173 operations |
-| `PERMISSION_DENIED` | api |  | user_action |  | 81 operations |
+| `PAYLOAD_TOO_LARGE` | api |  | user_action |  | 174 operations |
+| `PERMISSION_DENIED` | api |  | user_action |  | 82 operations |
 | `PRICE_ABOVE_MRP` | facts | invalid_value | user_action |  |  |
 | `PUBLISH_FAILED` | summary |  | user_action |  |  |
-| `RATE_LIMITED` | adapter | marketplace_technical | auto_retry |  | 173 operations |
+| `RATE_LIMITED` | adapter | marketplace_technical | auto_retry |  | 174 operations |
 | `REQUIRED_FIELD_MISSING` | schema | missing_data | user_action |  |  |
 | `RETRY_EXHAUSTED` | system |  | system_failure |  |  |
 | `SCHEMA_INVALID` | schema | content_error | ai_correct |  |  |
 | `SELLER_SKU_CONFLICT` | adapter | identifier_error | user_action |  |  |
 | `SKU_CONFLICT` | adapter | identifier_error | user_action |  | `listing_health_snapshots_adopt`, `products_create`, `products_size_run_create` |
-| `STALE_VERSION` | api |  | user_action |  | `brand_profile_update`, `keywords_listing_apply`, `listing_health_fixes_rollback`, `listing_health_scans_fix`, `listing_health_snapshots_adopt`, `listings_content_patch`, `products_update`, `profit_fee_tables_update`, `tenants_me_update` |
+| `STALE_VERSION` | api |  | user_action |  | `brand_profile_update`, `keywords_listing_apply`, `listing_health_fixes_rollback`, `listing_health_scans_fix`, `listing_health_snapshots_adopt`, `listings_content_patch`, `monitoring_listing_sent_keep`, `products_update`, `profit_fee_tables_update`, `tenants_me_update` |
 | `SUBMISSION_ATTEMPTS_EXHAUSTED` | api |  | user_action |  | `listings_retry_fields` |
 | `SUBMISSION_IN_FLIGHT` | api |  | user_action |  | `products_archive`, `products_delete` |
 | `SUBMISSION_NOT_APPLIED` | adapter | marketplace_technical | auto_retry |  |  |
 | `TENANT_SUSPENDED` | api (SI10) |  | user_action |  | `auth_google_complete`, `auth_login` |
 | `TIMEOUT` | api (SI10) |  | auto_retry |  |  |
 | `TOKEN_LIMIT` | api (SI10) |  | auto_retry |  |  |
-| `UNAUTHENTICATED` | api |  | user_action |  | 163 operations |
+| `UNAUTHENTICATED` | api |  | user_action |  | 164 operations |
 | `UNKNOWN_FACT_KEY` | facts | invalid_value | user_action |  | `products_create`, `products_update`, `tasks_answer` |
 | `UNSUPPORTED_CLAIM` | rules | content_error | ai_correct |  |  |
-| `VALIDATION_FAILED` | summary |  | user_action |  | 173 operations |
+| `VALIDATION_FAILED` | summary |  | user_action |  | 174 operations |
 | `VALUE_NOT_ALLOWED` | rules | invalid_value | user_action |  |  |
 | `VARIANT_MATRIX_INCOMPLETE` | facts | variation_error | user_action |  |  |
 | `VARIATION_INVALID` | adapter | variation_error | user_action | rebuild_variation | `products_size_run_create` |

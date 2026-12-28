@@ -11,13 +11,13 @@ closed-vocabulary change.
 
 from __future__ import annotations
 
-from typing import Any, Literal
+from typing import Annotated, Any, Final, Literal
 from uuid import UUID
 
-from mkos_schemas.base import WireModel
+from mkos_schemas.base import StrictModel, WireModel
 from mkos_schemas.codes import ErrorCode
 from mkos_schemas.enums import ErrorSource, Marketplace, Severity
-from pydantic import AwareDatetime, Field
+from pydantic import AwareDatetime, Field, StringConstraints
 
 from app.api.pagination import Page
 from app.api.v1.schemas.issues import KIND_TEXT, IssueResolution, IssueStatus
@@ -33,6 +33,8 @@ __all__ = [
     "MonitoringListingPage",
     "MonitoringSentFieldOut",
     "MonitoringSentItemOut",
+    "MonitoringSentKeepIn",
+    "MonitoringSentKeptOut",
     "MonitoringSentOut",
     "MonitoringTimelinePage",
     "MonitoringValueOut",
@@ -196,6 +198,20 @@ class MonitoringSentFieldOut(WireModel):
     )
     sent: MonitoringValueOut
     amazon: MonitoringValueOut
+    difference_id: str | None = Field(
+        default=None,
+        description=(
+            "Names this difference in an answer to it; null when the two sides do not differ. "
+            "Another value on either side, or another send, is another difference."
+        ),
+    )
+    can_keep: bool = Field(
+        default=False, description="The seller may keep the marketplace's version of this field."
+    )
+    kept_at: AwareDatetime | None = Field(
+        default=None,
+        description="The seller kept the marketplace's version then; no alert tells this difference.",
+    )
 
 
 class MonitoringSentItemOut(WireModel):
@@ -239,3 +255,22 @@ class MonitoringSentOut(WireModel):
         description="The listing has a newer version that was not sent; it is not compared.",
     )
     items: list[MonitoringSentItemOut] = Field(default_factory=list)
+
+
+DifferenceId = Annotated[str, StringConstraints(pattern=r"^[0-9a-f]{32}$")]
+DIFFERENCES_MAX: Final = 200
+
+
+class MonitoringSentKeepIn(StrictModel):
+    """V2 week 2 T66: keep the marketplace's version of the named differences."""
+
+    difference_ids: list[DifferenceId] = Field(min_length=1, max_length=DIFFERENCES_MAX)
+
+
+class MonitoringSentKeptOut(WireModel):
+    """V2 week 2 T66: the differences are accepted. Nothing was sent."""
+
+    listing_id: UUID
+    difference_ids: list[str]
+    alerts_closed: int = Field(description="The open alerts that told kept differences only.")
+    note: str = Field(description="What a later full send does, in the seller's words.")

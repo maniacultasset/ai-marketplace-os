@@ -17,7 +17,7 @@ from app.repositories.listing_health import (
     pick_drift_baseline,
 )
 from app.repositories.submissions import SendRow
-from app.services import alert_changes, listing_snapshots, sent_alerts, sent_check
+from app.services import alert_changes, listing_snapshots, sent_alerts, sent_check, sent_kept
 from app.services.monitoring.events import MonitorEventKind, classify
 from app.services.monitoring.inbox import SENT_TEXT, event_field, monitor_key
 from mkos_schemas.codes import ErrorCode
@@ -724,3 +724,97 @@ async def test_a_partly_read_family_does_not_close_it() -> None:
 
 def test_the_wait_is_the_one_of_a_fix() -> None:
     assert timedelta(hours=72) == sent_check.ALERT_AFTER
+
+
+# ---- the seller keeps what Amazon shows (T66) ----
+
+
+def _keep(world: _World, at: float, *names: str, sku: str = SKU) -> None:
+    """What `sent_keep` stores for the newest read of these attributes."""
+    read = [r for r in world.reads if r.seller_sku == sku][-1]
+    record = world.records["key-1"][sku]
+    for field in sent_check.judge("amazon", record, read, full=True):
+        if field.path.removeprefix("attributes.") in names:
+            key = sent_kept.kept_key(sku, field)
+            world.issue(key, _hours(at), "dismissed", resolved_at=_hours(at))
+
+
+async def test_a_kept_difference_is_no_alert_and_another_value_is() -> None:
+    world = _world()
+    world.daily(0, 1, color="Red")
+    _keep(world, 25, "color")
+    world.daily(2, 5, color="Red")
+    assert (await world.run(121))["sent_opened"] == 0
+    world.read(_hours(144), color="Green")
+    assert (await world.run(145))["sent_opened"] == 0  # one read, as for any difference
+    world.read(_hours(168), color="Green")
+    assert (await world.run(169))["sent_opened"] == 1
+
+
+async def test_keeping_one_of_two_leaves_the_alert_open_for_the_other() -> None:
+    world = _world()
+    world.daily(0, 3, color="Red", material=None)
+    assert (await world.run(73))["sent_opened"] == 1
+    _keep(world, 74, "color")
+    assert (await world.run(75))["sent_closed"] == 0
+    _keep(world, 76, "material")
+    assert (await world.run(77))["sent_closed"] == 1
+    # the seller answered it; "dismissed" would silence every other difference too
+    assert (world.mine[0].status, world.mine[0].resolution) == ("resolved", "human_answer")
+
+
+async def test_a_kept_size_says_nothing_of_another_size() -> None:
+    world = _world("ALR-1", "ALR-2")
+    world.daily(0, 1, color="Red")
+    _keep(world, 25, "color", sku="ALR-1")
+    world.daily(2, 3, color="Red")
+    assert (await world.run(73))["sent_opened"] == 1
+    assert world.mine[0].dedupe_key.endswith("sku:ALR-2")
+
+
+@pytest.mark.parametrize(("sent", "opened"), [("color", 1), ("material", 0)])
+async def test_a_kept_difference_ends_with_the_next_send_of_that_field(
+    sent: str, opened: int
+) -> None:
+    world = _world()
+    world.daily(0, 1, color="Red")
+    _keep(world, 25, "color")
+    record = world.records["key-1"][SKU]
+    only = {**record, "attributes": {sent: record["attributes"][sent]}}
+    _sent_again(world, 26, record={SKU: only})
+    world.daily(2, 5, color="Red")
+    assert (await world.run(121))["sent_opened"] == opened
+
+
+@pytest.mark.parametrize("key", ["attributes", "attributes.color"])
+async def test_a_change_alert_that_tells_a_kept_difference_only_ends(key: str) -> None:
+    """The pass can raise it after the seller chose: it reads the same change."""
+    world = _world()
+    world.daily(0, 4)
+    world.read(_hours(120), color="Red")
+    _keep(world, 121, "color")
+    row = world.issue(f"monitor|{key}|CONTENT_DRIFT|sku:{SKU}", _hours(122))
+    assert (await world.run(123))["sent_closed"] == 1
+    assert (row.status, row.resolution) == ("resolved", "human_answer")
+
+
+async def test_a_change_alert_that_tells_more_than_the_kept_difference_stays() -> None:
+    world = _world()
+    world.daily(0, 4)
+    world.read(_hours(120), color="Red", product_description="Another text")
+    _keep(world, 121, "color")
+    row = world.changed(_hours(122))
+    assert (await world.run(123))["sent_closed"] == 0
+    assert row.status == "open"
+
+
+async def test_a_kept_field_does_not_hold_an_alert_from_before_a_send() -> None:
+    world = _world()
+    world.daily(0, 4)
+    world.read(_hours(120), color="Red")
+    row = world.changed(_hours(121))
+    _sent_again(world, 122)
+    world.read(_hours(144), color="Red")
+    _keep(world, 145, "color")
+    assert (await world.run(146))["sent_closed"] == 1
+    assert row.status == "resolved"

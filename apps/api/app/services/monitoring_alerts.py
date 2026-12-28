@@ -45,6 +45,7 @@ from app.core.logging import get_logger
 from app.repositories.listing_issues import (
     ACKABLE_SOURCES,
     INERT_ISSUE_SOURCES,
+    KEPT_FIELD,
     PREVIEW_KEY_LIKE,
 )
 from app.repositories.uow import tenant_uow
@@ -115,11 +116,13 @@ def alert_out(row: ListingIssue) -> dict[str, Any]:
 
 def _is_alert(row: ListingIssue | None) -> bool:
     """A row the alert routes serve: an `ACKABLE_SOURCES` source, never a dry run's row (its
-    key ends `PREVIEW_SUFFIX`; the repository never acknowledges one)."""
+    key ends `PREVIEW_SUFFIX`; the repository never acknowledges one), nor the record of a
+    difference the seller accepted (T66)."""
     return (
         row is not None
         and row.source in ACKABLE_SOURCES
         and not row.dedupe_key.endswith(PREVIEW_SUFFIX)
+        and row.field_path != KEPT_FIELD
     )
 
 

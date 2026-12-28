@@ -403,6 +403,7 @@ _LIVE_LISTINGS: Final[list[dict[str, Any]]] = [
         ("e", "not_read_since", None, None, "2026-12-20T21:00:00Z"),
     )
 ]
+_DIFFERENCE: Final = "5f2c9f0d3b7e4a61b8c4d2e6f7a90132"
 _SENT: Final[dict[str, Any]] = {
     "state": "compared",
     "sent_at": "2026-12-20T18:40:00Z",
@@ -431,6 +432,9 @@ _SENT: Final[dict[str, Any]] = {
                         "cut": False,
                         "read_at": "2026-12-24T04:00:00Z",
                     },
+                    "difference_id": None if result == "same" else _DIFFERENCE,
+                    "can_keep": result != "same",
+                    "kept_at": None,
                 }
                 for field, label, result, sent, amazon in (
                     (
@@ -2434,6 +2438,15 @@ SUCCESS_EXAMPLES: Final[Mapping[str, Any]] = MappingProxyType(
         "monitoring_listings_list": {"data": _LIVE_LISTINGS, "page": _PAGE_END},
         "monitoring_listing_timeline": _TIMELINE,
         "monitoring_listing_sent": _SENT,
+        "monitoring_listing_sent_keep": {
+            "listing_id": LISTING,
+            "difference_ids": [_DIFFERENCE],
+            "alerts_closed": 1,
+            "note": (
+                "Your own text in Kuinn is not changed. When you publish the whole listing again,"
+                " your text goes out and replaces what the marketplace shows."
+            ),
+        },
         # v2-5 W2-C: bulk "fix selected", one answer per item in request order
         "listing_health_fixes_rollback": {
             "fix": {**_FIX, "id": ROLLBACK_FIX, "rollback_of": FIX},
