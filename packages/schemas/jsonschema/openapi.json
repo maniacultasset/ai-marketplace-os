@@ -3952,6 +3952,17 @@
             "title": "Cannot Measure",
             "type": "array"
           },
+          "facts_source": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/FactSourceOut"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The source of the title, brand, product type, sales rank, browse node and attributes. Null when it is not known."
+          },
           "price": {
             "anyOf": [
               {
@@ -3961,6 +3972,17 @@
                 "type": "null"
               }
             ]
+          },
+          "price_source": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/FactSourceOut"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The source of `price`. Null when there is no price or it is not known."
           },
           "product_type": {
             "anyOf": [
@@ -4077,6 +4099,17 @@
                 "type": "null"
               }
             ]
+          },
+          "price_range": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/PriceRangeOut"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The lowest, middle and highest price of `items`, with no own price needed. Null when too few items have a price, or when it was not worked out."
           },
           "pricing": {
             "description": "`role_missing`: Amazon refused the price read for this account, so no prices are shown. Connecting the same Amazon account again may help: it can be done while the account is still active, and a new refresh is not held for the long wait. `partial`: some prices could not be read.",
@@ -5052,6 +5085,30 @@
           "source_type"
         ],
         "title": "EvidenceItem",
+        "type": "object"
+      },
+      "FactSourceOut": {
+        "additionalProperties": false,
+        "properties": {
+          "at": {
+            "description": "When the fact was read, or saved in Kuinn.",
+            "format": "date-time",
+            "title": "At",
+            "type": "string"
+          },
+          "source": {
+            "description": "Where the fact comes from. `amazon_catalog`: Amazon's catalog. `amazon_price`: Amazon's price read. `amazon_listing`: the seller's own live offer on Amazon. `kuinn`: the value saved on the product in Kuinn. More can be added later: show an unknown one with a neutral text.",
+            "maxLength": 64,
+            "minLength": 1,
+            "title": "Source",
+            "type": "string"
+          }
+        },
+        "required": [
+          "source",
+          "at"
+        ],
+        "title": "FactSourceOut",
         "type": "object"
       },
       "FailedItemOut": {
@@ -16445,6 +16502,28 @@
             ],
             "title": "Own",
             "type": "string"
+          },
+          "own_price": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/MarketAmount"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The seller's own price that was placed. Null when not kept."
+          },
+          "own_source": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/FactSourceOut"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The source of `own_price`. Null when it is not known."
           }
         },
         "required": [
@@ -16454,6 +16533,27 @@
           "own"
         ],
         "title": "PricePositionOut",
+        "type": "object"
+      },
+      "PriceRangeOut": {
+        "additionalProperties": false,
+        "properties": {
+          "max": {
+            "$ref": "#/components/schemas/MarketAmount"
+          },
+          "median": {
+            "$ref": "#/components/schemas/MarketAmount"
+          },
+          "min": {
+            "$ref": "#/components/schemas/MarketAmount"
+          }
+        },
+        "required": [
+          "min",
+          "median",
+          "max"
+        ],
+        "title": "PriceRangeOut",
         "type": "object"
       },
       "ProductBulkDeleteRequest": {

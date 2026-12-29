@@ -16258,9 +16258,15 @@ Every error status above answers with the [error envelope](#the-error-envelope).
 | `comparables.items[].brand` | string or null | no |  | min length 1; max length 200 |
 | `comparables.items[].browse_node` | string or null | no |  | min length 1; max length 200 |
 | `comparables.items[].cannot_measure` | array of string (enum) | no |  | max items 10 |
+| `comparables.items[].facts_source` | FactSourceOut or null | no | The source of the title, brand, product type, sales rank, browse node and attributes. Null when it is not known. |  |
+| `comparables.items[].facts_source.at` | string (date-time) | yes | When the fact was read, or saved in Kuinn. |  |
+| `comparables.items[].facts_source.source` | string | yes | Where the fact comes from. `amazon_catalog`: Amazon's catalog. `amazon_price`: Amazon's price read. `amazon_listing`: the seller's own live offer on Amazon. `kuinn`: the value saved on the product in Kuinn. More can be added later: show an unknown one with a neutral text. | min length 1; max length 64 |
 | `comparables.items[].price` | MarketAmount or null | no |  |  |
 | `comparables.items[].price.amount` | string | yes |  | pattern `^(0\|[1-9][0-9]{0,11})(\.[0-9]{1,6})?$` |
 | `comparables.items[].price.currency` | string | yes |  | pattern `^[A-Z]{3}$` |
+| `comparables.items[].price_source` | FactSourceOut or null | no | The source of `price`. Null when there is no price or it is not known. |  |
+| `comparables.items[].price_source.at` | string (date-time) | yes | When the fact was read, or saved in Kuinn. |  |
+| `comparables.items[].price_source.source` | string | yes | Where the fact comes from. `amazon_catalog`: Amazon's catalog. `amazon_price`: Amazon's price read. `amazon_listing`: the seller's own live offer on Amazon. `kuinn`: the value saved on the product in Kuinn. More can be added later: show an unknown one with a neutral text. | min length 1; max length 64 |
 | `comparables.items[].product_type` | string or null | no |  | min length 1; max length 64 |
 | `comparables.items[].sales_rank` | integer or null | no |  | min 1 |
 | `comparables.items[].title` | string | yes |  | min length 1; max length 500 |
@@ -16272,9 +16278,15 @@ Every error status above answers with the [error envelope](#the-error-envelope).
 | `comparables.own.brand` | string or null | no |  | min length 1; max length 200 |
 | `comparables.own.browse_node` | string or null | no |  | min length 1; max length 200 |
 | `comparables.own.cannot_measure` | array of string (enum) | no |  | max items 10 |
+| `comparables.own.facts_source` | FactSourceOut or null | no | The source of the title, brand, product type, sales rank, browse node and attributes. Null when it is not known. |  |
+| `comparables.own.facts_source.at` | string (date-time) | yes | When the fact was read, or saved in Kuinn. |  |
+| `comparables.own.facts_source.source` | string | yes | Where the fact comes from. `amazon_catalog`: Amazon's catalog. `amazon_price`: Amazon's price read. `amazon_listing`: the seller's own live offer on Amazon. `kuinn`: the value saved on the product in Kuinn. More can be added later: show an unknown one with a neutral text. | min length 1; max length 64 |
 | `comparables.own.price` | MarketAmount or null | no |  |  |
 | `comparables.own.price.amount` | string | yes |  | pattern `^(0\|[1-9][0-9]{0,11})(\.[0-9]{1,6})?$` |
 | `comparables.own.price.currency` | string | yes |  | pattern `^[A-Z]{3}$` |
+| `comparables.own.price_source` | FactSourceOut or null | no | The source of `price`. Null when there is no price or it is not known. |  |
+| `comparables.own.price_source.at` | string (date-time) | yes | When the fact was read, or saved in Kuinn. |  |
+| `comparables.own.price_source.source` | string | yes | Where the fact comes from. `amazon_catalog`: Amazon's catalog. `amazon_price`: Amazon's price read. `amazon_listing`: the seller's own live offer on Amazon. `kuinn`: the value saved on the product in Kuinn. More can be added later: show an unknown one with a neutral text. | min length 1; max length 64 |
 | `comparables.own.product_type` | string or null | no |  | min length 1; max length 64 |
 | `comparables.own.sales_rank` | integer or null | no |  | min 1 |
 | `comparables.own.title` | string | yes |  | min length 1; max length 500 |
@@ -16290,6 +16302,22 @@ Every error status above answers with the [error envelope](#the-error-envelope).
 | `comparables.price_position.min.amount` | string | yes |  | pattern `^(0\|[1-9][0-9]{0,11})(\.[0-9]{1,6})?$` |
 | `comparables.price_position.min.currency` | string | yes |  | pattern `^[A-Z]{3}$` |
 | `comparables.price_position.own` | string (enum) | yes |  | one of: `below`, `within`, `above` |
+| `comparables.price_position.own_price` | MarketAmount or null | no | The seller's own price that was placed. Null when not kept. |  |
+| `comparables.price_position.own_price.amount` | string | yes |  | pattern `^(0\|[1-9][0-9]{0,11})(\.[0-9]{1,6})?$` |
+| `comparables.price_position.own_price.currency` | string | yes |  | pattern `^[A-Z]{3}$` |
+| `comparables.price_position.own_source` | FactSourceOut or null | no | The source of `own_price`. Null when it is not known. |  |
+| `comparables.price_position.own_source.at` | string (date-time) | yes | When the fact was read, or saved in Kuinn. |  |
+| `comparables.price_position.own_source.source` | string | yes | Where the fact comes from. `amazon_catalog`: Amazon's catalog. `amazon_price`: Amazon's price read. `amazon_listing`: the seller's own live offer on Amazon. `kuinn`: the value saved on the product in Kuinn. More can be added later: show an unknown one with a neutral text. | min length 1; max length 64 |
+| `comparables.price_range` | PriceRangeOut or null | no | The lowest, middle and highest price of `items`, with no own price needed. Null when too few items have a price, or when it was not worked out. |  |
+| `comparables.price_range.max` | MarketAmount | yes |  |  |
+| `comparables.price_range.max.amount` | string | yes |  | pattern `^(0\|[1-9][0-9]{0,11})(\.[0-9]{1,6})?$` |
+| `comparables.price_range.max.currency` | string | yes |  | pattern `^[A-Z]{3}$` |
+| `comparables.price_range.median` | MarketAmount | yes |  |  |
+| `comparables.price_range.median.amount` | string | yes |  | pattern `^(0\|[1-9][0-9]{0,11})(\.[0-9]{1,6})?$` |
+| `comparables.price_range.median.currency` | string | yes |  | pattern `^[A-Z]{3}$` |
+| `comparables.price_range.min` | MarketAmount | yes |  |  |
+| `comparables.price_range.min.amount` | string | yes |  | pattern `^(0\|[1-9][0-9]{0,11})(\.[0-9]{1,6})?$` |
+| `comparables.price_range.min.currency` | string | yes |  | pattern `^[A-Z]{3}$` |
 | `comparables.pricing` | string (enum) | yes | `role_missing`: Amazon refused the price read for this account, so no prices are shown. Connecting the same Amazon account again may help: it can be done while the account is still active, and a new refresh is not held for the long wait. `partial`: some prices could not be read. | one of: `ok`, `partial`, `role_missing` |
 | `comparables.query` | array of string | no |  | max items 3 |
 | `last_refresh` | CompetitorRefreshOut or null | no | The newest refresh of this listing; null when there was none. After a `cancelled`, `failed` or `dead_letter` refresh, or one with `stopped` set, `comparables` is still the earlier set. |  |
