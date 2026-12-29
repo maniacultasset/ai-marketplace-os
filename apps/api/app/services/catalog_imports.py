@@ -17,7 +17,8 @@ same key and body answer the stored 202; the same key with another body is 409
   switch turned off or on an account that left `active` (`COOLDOWN_FREE_STOPS`), since a stopped
   job never resumes and the seller who reconnects must be able to read the rest. An import
   stopped on its time budget does count: it spent its full read budget, and a new job starts
-  again at the first SKU, so letting it restart at once would loop full-budget reads);
+  again at the first SKU, so letting it restart at once would loop full-budget reads; an import
+  that found no listings does not count either: it read none);
 - else one `bulk_import` job about the `catalog_import` (entity = the account), under the
   platform-wide `catalog_import` lock, and an audit row.
 
@@ -52,6 +53,7 @@ COOLDOWN_LIMIT: Final = "catalog_import_cooldown"
 FIELD: Final = "marketplace_account_id"
 # the `stopped` reasons of a succeeded import that never start the cooldown (module docstring)
 COOLDOWN_FREE_STOPS: Final = ("switch_off", "account_inactive")
+NOTHING_READ: Final = {"skus_total": ("0",)}
 
 
 def _accepted(job_id: uuid.UUID, status: str) -> dict[str, Any]:
@@ -86,7 +88,11 @@ async def start_catalog_import(
         if live is not None:
             return 202, _accepted(live.id, live.status)
         last = await uow.job_runs.last_succeeded_at(
-            JobKind.BULK_IMPORT, CATALOG_IMPORT_ENTITY, account_id, free_stops=COOLDOWN_FREE_STOPS
+            JobKind.BULK_IMPORT,
+            CATALOG_IMPORT_ENTITY,
+            account_id,
+            free_stops=COOLDOWN_FREE_STOPS,
+            free_results=NOTHING_READ,
         )
         if last is not None:
             elapsed = (datetime.now(UTC) - last).total_seconds()

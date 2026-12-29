@@ -904,15 +904,18 @@ class AmazonAdapter(MarketplaceAdapter):
         return await self._client.create_report(c.MERCHANT_LISTINGS_REPORT)
 
     async def catalog_export_status(self, export_id: str) -> ExportStatus:
-        """IN_QUEUE and IN_PROGRESS are pending, DONE is done (with its document), FATAL and
-        CANCELLED are failed."""
+        """IN_QUEUE and IN_PROGRESS are pending, DONE is done (with its document), FATAL is
+        failed. CANCELLED is no failure: Amazon had no data to report, or the report was cancelled,
+        and it does not say which (Troubleshoot Reports API errors)."""
         found = await self._client.get_report(export_id)
         if found.processing_status == "DONE":
             if found.document_id is None:
                 raise _unavailable("Amazon finished the report without a document.")
             return ExportStatus(state="done", document_id=found.document_id)
-        if found.processing_status in ("FATAL", "CANCELLED"):
+        if found.processing_status == "FATAL":
             return ExportStatus(state="failed")
+        if found.processing_status == "CANCELLED":
+            return ExportStatus(state="cancelled")
         return ExportStatus(state="pending")
 
     async def read_catalog_export(self, document_id: str) -> CatalogExport:

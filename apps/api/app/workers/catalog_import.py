@@ -20,7 +20,8 @@ AC8; B7, B9, D9-D13; invariant 1).
    poll, so a retry never asks for a second report. A saved `report_id` is polled, never
    recreated. The poll runs every `REPORT_POLL_S` up to `REPORT_WAIT_S`: `failed` fails the job
    (`IMPORT_FAILED`), a timeout is retryable (`MARKETPLACE_UNAVAILABLE`, the `report_id` kept),
-   `done` saves the `document_id`.
+   `cancelled` ends the job `succeeded` with no SKUs (Amazon had none to give; what an earlier
+   import stored stays), `done` saves the `document_id`.
 4. The export is read (`read_catalog_export`: the document link, valid 5 minutes, is fetched
    fresh on every attempt and never stored). A report Kuinn cannot read (another locale) fails
    `IMPORT_FAILED` with nothing written. The SKUs are the export's, sorted and unique; past
@@ -261,7 +262,8 @@ def _over_budget(progress: CatalogImportProgress) -> bool:
 async def _report(
     ctx: JobContext, reader: CatalogReaderView, progress: CatalogImportProgress
 ) -> CatalogImportProgress:
-    """Step 3: create (once) and poll the report until it names its document."""
+    """Step 3: create (once) and poll the report until it names its document; phase `done` when
+    Amazon cancelled it."""
     if progress.report_id is None:
         report_id = await reader.start_catalog_export()
         progress = progress.model_copy(update={"phase": "report", "report_id": report_id})
@@ -274,6 +276,9 @@ async def _report(
             progress = progress.model_copy(update={"document_id": status.document_id})
             await _save(ctx, progress)
             return progress
+        if status.state == "cancelled":
+            log.info("catalog_import.report_cancelled")
+            return progress.model_copy(update={"phase": "done"})
         if status.state == "failed":
             raise _failure(ErrorCode.IMPORT_FAILED, REPORT_FAILED, ctx)
         if _monotonic() >= deadline:
@@ -378,6 +383,8 @@ async def run_catalog_import(ctx: JobContext) -> Outcome:
     try:
         if progress.document_id is None:
             progress = await _report(ctx, reader, progress)
+        if progress.phase == "done":
+            return Outcome("succeeded", progress.result())
         assert progress.document_id is not None  # noqa: S101 - `_report` saved it
         try:
             export = await reader.read_catalog_export(progress.document_id)

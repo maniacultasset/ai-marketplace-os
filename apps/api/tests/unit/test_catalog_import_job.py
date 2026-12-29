@@ -148,7 +148,7 @@ class View:
         if state == "DONE":
             return ExportStatus(state="done", document_id="amzn1.doc.1")
         if state in ("FATAL", "CANCELLED"):
-            return ExportStatus(state="failed")
+            return ExportStatus(state="failed" if state == "FATAL" else "cancelled")
         return ExportStatus(state="pending")
 
     async def read_catalog_export(self, document_id: str) -> CatalogExport:
@@ -281,9 +281,21 @@ async def test_a_saved_report_id_is_polled_never_created_again(rig: Rig) -> None
     assert rig.view.calls[0] == "status:777"
 
 
-@pytest.mark.parametrize("final", ["FATAL", "CANCELLED"])
-async def test_a_failed_report_fails_the_job(rig: Rig, final: str) -> None:
-    rig.view = View(skus(2), states=["IN_QUEUE", final])
+async def test_a_cancelled_report_ends_with_no_listings(rig: Rig) -> None:
+    """Amazon cancels a report it has no data for, and names no reason."""
+    rig.view = View(skus(2), states=["IN_QUEUE", "CANCELLED"])
+    out = await job.run_catalog_import(ctx())
+    assert out.status == "succeeded" and out.error is None and out.result is not None
+    assert (out.result["phase"], out.result["stopped"]) == ("done", None)
+    assert (out.result["skus_total"], out.result["skus_done"]) == (0, 0)
+    assert out.result["progress_pct"] == 100
+    assert rig.world.recorded == []
+    assert not any(c.startswith("export") or c == "read" for c in rig.view.calls)
+    assert rig.view.closed == 1
+
+
+async def test_a_failed_report_fails_the_job(rig: Rig) -> None:
+    rig.view = View(skus(2), states=["IN_QUEUE", "FATAL"])
     with pytest.raises(JobFailed) as caught:
         await job.run_catalog_import(ctx())
     assert caught.value.report.error_code is ErrorCode.IMPORT_FAILED

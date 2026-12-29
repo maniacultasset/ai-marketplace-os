@@ -98,7 +98,7 @@ class Reader:
         state = self.states.pop(0) if len(self.states) > 1 else self.states[0]
         if state == "DONE":
             return ExportStatus(state="done", document_id="amzn1.doc.1")
-        return ExportStatus(state="pending")
+        return ExportStatus(state="cancelled" if state == "CANCELLED" else "pending")
 
     async def read_catalog_export(self, document_id: str) -> CatalogExport:
         self.calls.append("export")
@@ -222,6 +222,23 @@ async def test_45_skus_store_44_rows_with_the_kuinn_listing_id(
     assert by_sku["CAT-007"] == listing
     assert all(v is None for k, v in by_sku.items() if k != "CAT-007")
     assert reader.calls.count("start") == 1 and reader.calls[-1] == "close"
+
+
+async def test_a_cancelled_report_ends_with_no_listings_and_keeps_the_last_read(
+    jobs_db: JobWorld, import_on: None, no_poll_wait: list[float]
+) -> None:
+    tenant = jobs_db.tenant("acme")
+    account = f.marketplace_account(jobs_db.conn, tenant)
+    use(Reader(skus(3)))
+    await run_job(await enqueue(tenant, account))
+    reader = use(Reader([], states=["IN_QUEUE", "CANCELLED"]))
+    job = await enqueue(tenant, account)
+    await run_job(job)
+    found = job_row(jobs_db, job)
+    assert (found["status"], found["error_code"]) == ("succeeded", None), found
+    assert (found["result"]["phase"], found["result"]["skus_total"]) == ("done", 0)
+    assert "export" not in reader.calls and "read" not in reader.calls
+    assert len(rows(jobs_db, account)) == 3
 
 
 async def test_a_kill_after_batch_2_resumes_at_next_index_with_one_report(

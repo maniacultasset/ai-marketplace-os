@@ -198,7 +198,7 @@ def fit_normalised_errors(items: list[dict[str, Any]]) -> list[dict[str, Any]]:
 
 # ---- v2-1 Week 2: the catalog import (T8, T17) ----
 
-ExportState = Literal["pending", "done", "failed"]
+ExportState = Literal["pending", "done", "failed", "cancelled"]
 SkipReason = Literal["single_get_cap", "oversize", "partial_page", "invalid_sku"]
 
 
