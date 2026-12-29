@@ -28,6 +28,7 @@ from app.services.market_data.product_words import (
     Meaning,
     phrases,
     places,
+    single,
     spellings,
     tokens,
 )
@@ -123,8 +124,10 @@ def _means(own: OwnProduct, meaning: Meaning) -> bool:
 
 def _stands_in(own: OwnProduct, words: Sequence[str]) -> bool:
     texts = [*own.kind, *own.describing.values()]
+    wanted = [single(word) for word in words]
     return any(
-        places(said, words) and not _FREE & set(said) for said in (tokens(text) for text in texts)
+        places([single(word) for word in said], wanted) and not _FREE & set(said)
+        for said in (tokens(text) for text in texts)
     )
 
 

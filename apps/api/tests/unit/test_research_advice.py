@@ -11,6 +11,7 @@ from typing import Any
 
 import pytest
 from app.adapters.market import MarketAmount
+from app.api.v1.schemas.competitors import SENTENCE_MAX
 from app.services.market_data import advice as advice_module
 from app.services.market_data.advice import Advice, OwnPhotos, advice, own_photos, special_facts
 from app.services.market_data.comparables import PriceRange, price_range
@@ -237,6 +238,16 @@ def test_what_few_similar_products_have_is_special() -> None:
         ("gsm", "240 GSM", (ASINS[3],), TOLD_AT),
         ("color", "Black", (), TOLD_AT),
     ]
+
+
+def test_the_sentence_names_three_facts_at_most_and_always_fits() -> None:
+    long: dict[str, Any] = {
+        key: f"{key} " + "x" * 190 for key in ("fit", "fabric_type", "pattern", "color")
+    }
+    long |= {"gsm": 240, "neckline": "y" * 200}
+    (line,) = _advice(**long)["stand_out"]
+    assert len(line.text) < SENTENCE_MAX
+    assert "240 GSM" not in line.text and "fit fit x" in line.text  # the first three, in order
 
 
 @pytest.mark.parametrize(

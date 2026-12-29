@@ -7,10 +7,11 @@ from datetime import UTC, datetime
 from typing import Any
 
 import pytest
+from app.core.resolved_facts import Classification
 from app.services.market_data.own_product import own_product
 from app.services.market_data.own_words import text_says
 from app.services.market_data.shown_facts import found_items
-from app.services.market_data.title_words import TitleWord, recurring_words
+from app.services.market_data.title_words import TitleWord, recurring_words, words_missing
 from tests.support.research_example import ASINS, five, item, product_facts, told
 
 NOW = datetime(2026, 12, 29, tzinfo=UTC)
@@ -103,6 +104,38 @@ def test_true_for_our_product_or_not_in_our_facts(
 ) -> None:
     found = _words(_titles((title, "RiverTee"), (title, "Oakmark")), **says)
     assert found[word].in_facts is true
+
+
+@pytest.mark.parametrize(
+    ("category", "title", "word"),
+    [
+        ("skirts", "Cotton Skirt", "skirt"),
+        ("trousers", "Cotton Trouser", "trouser"),
+        ("jeans", "Cotton Jeans", "jeans"),
+        ("ethnic_wear_kurta_sets", "Cotton Kurtas", "kurtas"),
+    ],
+)
+def test_the_word_for_what_it_is_in_one_or_many(category: str, title: str, word: str) -> None:
+    facts = product_facts().model_copy(update={"classification": Classification(category=category)})
+    rows = found_items(_titles((title, "RiverTee"), (title, "Oakmark")))
+    found = {w.text: w for w in recurring_words(rows, own_product(facts, saved_at=NOW))}
+    assert found[word].in_facts is True
+
+
+@pytest.mark.parametrize(
+    ("text", "missing"),
+    [
+        ("Fit: slim", False),
+        ("Slim-fit tee", False),
+        ("A slim purse that will fit", True),
+        ("Regular fit", True),
+    ],
+)
+def test_a_word_the_text_has_the_other_way_round_is_used(text: str, missing: bool) -> None:
+    rows = found_items(_titles(("Slim Fit", "RiverTee"), ("Slim Fit", "Oakmark")))
+    words = recurring_words(rows, own_product(product_facts(), saved_at=NOW))
+    assert [w.text for w in words] == ["slim fit"]
+    assert bool(words_missing(words, text)) is missing
 
 
 def test_what_says_nothing_alone_is_left_out() -> None:

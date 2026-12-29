@@ -8,6 +8,7 @@ T22, T24, T30, T32). Pure: the word lists are `photo_facts.VOCAB` and `title_fac
 - `without_names(tokens, names)`: the tokens with every given brand name taken out (None in its
   place), also when it is written in one word or in two (`RiverTee`, `River Tee`).
 - `is_product_word(name)`: a brand name that is itself a plain word of clothing (`Cotton`).
+- `single(word)`: one form for one and many (`skirts` is `skirt`).
 - `places(tokens, words)`: where the words stand one after the other, and not after a `not`.
 """
 
@@ -37,6 +38,7 @@ __all__ = [
     "is_product_word",
     "phrases",
     "places",
+    "single",
     "spellings",
     "squash",
     "tokens",
@@ -86,6 +88,8 @@ NOT_A_NAME: Final = frozenset(
 NOT_ALONE: Final = frozenset({"multi"})
 NEGATIONS: Final = frozenset({"not", "no", "non", "without"})
 NAME_WORDS_MAX: Final = 6
+MANY_FROM: Final = 3  # `gas` stays `gas`
+NOT_MANY: Final = frozenset({"shorts"})  # `short` is another word
 
 _WORD: Final = re.compile(r"[^\W_]+(?:'[^\W_]+)*")
 
@@ -94,6 +98,12 @@ def tokens(text: object) -> list[str]:
     if not isinstance(text, str):
         return []
     return _WORD.findall(fold(text).replace("\N{RIGHT SINGLE QUOTATION MARK}", "'"))
+
+
+def single(word: str) -> str:
+    """One form for one and many: `tee` for `tees`."""
+    many = len(word) > MANY_FROM and word.endswith("s") and not word.endswith(("ss", "us", "is"))
+    return word[:-1] if many and word not in NOT_MANY else word
 
 
 def _entries() -> Iterable[tuple[tuple[str, ...], Meaning]]:

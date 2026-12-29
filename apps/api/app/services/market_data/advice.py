@@ -65,6 +65,7 @@ Kind = Literal["price", "facts", "photos", "words", "stand_out"]
 Action = Literal["product_facts", "listing_text", "photos"]
 KINDS: Final[tuple[Kind, ...]] = ("price", "facts", "photos", "words", "stand_out")
 WORDS_SHOWN: Final = 8
+SPECIAL_SHOWN: Final = 3  # in the sentence; the brief has them all
 RUPEE: Final = "INR"
 
 # the client's five: front, back, fabric, fit and size (`photo_views` names)
@@ -301,7 +302,7 @@ def _stand_out(items: Sequence[CatalogItemRead], own: OwnProduct) -> Advice:
     special = special_facts(items, own)
     everyone = tuple(item.asin for item in items)
     if special:
-        said = ", ".join(fact.said for fact in special)
+        said = ", ".join(fact.said for fact in special[:SPECIAL_SHOWN])
         text = f"Stand out with what is real in your product: {said}."
         return Advice("stand_out", text + NO_COPY, everyone)
     if any(fact.state == "told" for fact in own.facts.values()):

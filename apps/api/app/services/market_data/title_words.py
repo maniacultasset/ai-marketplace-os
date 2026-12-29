@@ -36,6 +36,7 @@ from app.services.market_data.product_words import (
     Meaning,
     is_product_word,
     phrases,
+    single,
     squash,
     tokens,
     without_names,
@@ -93,7 +94,6 @@ FILLERS: Final = frozenset(
         "made",
     ]
 )
-NOT_MANY: Final = frozenset({"shorts"})  # `short` is another word
 
 
 @dataclass(frozen=True, slots=True)
@@ -119,11 +119,6 @@ def real_brand(brand: str | None) -> str | None:
     return None if key is None or key == NO_BRAND else key
 
 
-def _single(word: str) -> str:
-    many = len(word) > SHORTEST and word.endswith("s") and not word.endswith(("ss", "us", "is"))
-    return word[:-1] if many and word not in NOT_MANY else word
-
-
 def _words(title: Sequence[str | None]) -> dict[str, tuple[str, tuple[Meaning, ...]]]:
     """Each word of one title by its key: how it is written and what it means."""
     out: dict[str, tuple[str, tuple[Meaning, ...]]] = {}
@@ -141,7 +136,7 @@ def _words(title: Sequence[str | None]) -> dict[str, tuple[str, tuple[Meaning, .
         elif written.endswith(" fit") and (written.removesuffix(" fit"),) in PHRASES:
             written = written.removesuffix(" fit")  # `oversized fit` is `oversized`
         words = written.split()
-        key = " ".join([*words[:-1], _single(words[-1])])
+        key = " ".join([*words[:-1], single(words[-1])])
         out.setdefault(key, (written, means))
     for at, word in enumerate(title):
         if word is None or at in taken or (at and title[at - 1] in NEGATIONS):
@@ -151,7 +146,7 @@ def _words(title: Sequence[str | None]) -> dict[str, tuple[str, tuple[Meaning, .
             continue
         if plain in FILLERS or plain in NEGATIONS or plain in LOOSE:
             continue
-        out.setdefault(_single(plain), (plain, ()))
+        out.setdefault(single(plain), (plain, ()))
     return out
 
 
@@ -181,15 +176,21 @@ def recurring_words(items: Sequence[CatalogItemRead], own: OwnProduct) -> tuple[
         if len(row.brands) < MIN_BRANDS:
             continue
         text = min(row.written, key=lambda w: (-row.written[w], w))
-        true = true_of(own, row.meanings, tokens(text)) or (
-            not row.meanings and true_of(own, (), [key])
-        )
+        true = true_of(own, row.meanings, tokens(text))
         out.append(TitleWord(text, key, tuple(row.products), len(items), true))
     out.sort(key=lambda w: (-len(w.products), w.text))
     return tuple(out[:WORDS_MAX])
 
 
 def words_missing(words: Sequence[TitleWord], text: str) -> tuple[TitleWord, ...]:
-    """The words that `text` does not use yet, in any of their spellings."""
-    used = _words(tokens(text))
-    return tuple(word for word in words if word.key not in used)
+    """The words that `text` does not use yet: for one or many, and also the other way round
+    (`Fit: slim` uses `slim fit`)."""
+    said = tokens(text)
+    used, plain = _words(said), [single(word) for word in said]
+
+    def turned(key: str) -> bool:
+        parts = sorted(single(part) for part in key.split())
+        size = len(parts)
+        return any(sorted(plain[at : at + size]) == parts for at in range(len(plain) - size + 1))
+
+    return tuple(word for word in words if word.key not in used and not turned(word.key))
