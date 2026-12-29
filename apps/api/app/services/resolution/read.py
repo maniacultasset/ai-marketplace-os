@@ -53,6 +53,7 @@ from app.services.resolution.plan import (
     cause_of,
     label,
 )
+from app.services.status_sync import MAX_POLLS, WAITING
 
 MAX_CYCLES: Final = 3
 MAX_ATTEMPTS: Final = 10
@@ -393,6 +394,9 @@ class ReadFacts:
     """A `failed` family the marketplace accepted only a part of, with nothing Kuinn can retry."""
     barcode_kept: bool = False
     """An open ERROR is about the barcode and Amazon has the listing: no send carries another."""
+    unconfirmed_by: str | None = None
+    """The marketplace's name, when a published listing had every counted read and the marketplace
+    has not said yet that it is there or that it is refused."""
     only_skipped: bool = False
     """Every closed question behind the open ERROR rows was skipped: no answer to use."""
 
@@ -438,6 +442,12 @@ def next_step(state: str, f: ReadFacts) -> dict[str, Any]:
             return {
                 "kind": "none",
                 "text": f"Kuinn's fix for {fields} goes out with the next update.",
+            }
+        if f.unconfirmed_by is not None:
+            return {
+                "kind": "none",
+                "text": f"{f.unconfirmed_by} has not confirmed this yet. Kuinn checks once a day. "
+                'Press "Check status now" to look sooner.',
             }
         if f.barcode_kept:
             return {"kind": "none", "text": BARCODE_KEPT_TEXT}
@@ -826,6 +836,13 @@ async def build(uow: TenantUnitOfWork, listing: Any) -> dict[str, Any]:
             and await part_of_family_refused(uow, listing)
         ),
         barcode_kept=await _barcode_kept(uow, listing, open_errors),
+        unconfirmed_by=(
+            listing.marketplace.capitalize()
+            if listing.status == "published"
+            and listing.marketplace_state in WAITING
+            and listing.sync_poll_count >= MAX_POLLS
+            else None
+        ),
         only_skipped=bool(closed_asks) and not any(closed_asks),
     )
     state = state_of(facts)

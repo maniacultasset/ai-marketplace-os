@@ -10,8 +10,8 @@ when a state changed, so the daily reconciliation stays off the last-activity in
 move, and the open submission's settlement, all in one transaction. A held decision (the first
 "not found" of a live listing, `status_sync`) writes the items and the next look, no state, event or
 settlement of the listing. `count_failed_poll` is the
-terminal hook's part: a dead-lettered sync job still counts its poll and reschedules (or exhausts;
-SI9: a not-buyable listing never exhausts).
+terminal hook's part: a dead-lettered sync job still counts its poll and reschedules (daily after
+the 9th).
 
 `apply_watch(uow, listing_id, seen)` is the one write of a watched read (V2 week 2, T40;
 `status_sync.watched`): the next daily slot and the time of the read. It never moves a status and
@@ -37,7 +37,7 @@ from app.core.config import get_settings
 from app.core.flags import v2_feature_on
 from app.core.logging import get_logger
 from app.db.models.ops import JobRun
-from app.repositories.listings import DbNow, JobActor, ListingRepository
+from app.repositories.listings import DbNow, JobActor
 from app.repositories.uow import TenantUnitOfWork, repositories_on
 from app.services.auto_fix.policy import fact_key
 from app.services.issues import adapter_source, dedupe_key, resolution_for, sync_issues
@@ -448,7 +448,7 @@ async def apply_watch(
 
 async def count_failed_poll(session: Any, job: JobRun, outcome: Outcome | None) -> None:
     """The `listing_status_sync` terminal hook: a failed or dead-lettered sync counts its poll
-    (DATABASE.md:770) and reschedules, or exhausts the schedule; `outcome` is never read."""
+    (DATABASE.md:770) and reschedules; `outcome` is never read."""
     del outcome
     if job.status not in ENDED or job.listing_id is None:
         return
@@ -472,33 +472,12 @@ async def count_failed_poll(session: Any, job: JobRun, outcome: Outcome | None) 
     if listing.marketplace_state in ("live", "partially_live"):
         await uow.listings.set_columns(listing.id, next_sync_at=DbNow(spread(DAILY)))
         return
-    if listing.marketplace_state == "inactive":
-        # SI9 B3 (CP-D9): published + inactive is the not-buyable state: count up to the 9th
-        # poll, then daily; never exhausted
-        if listing.sync_poll_count < MAX_POLLS:
-            count = listing.sync_poll_count + 1
-            await uow.listings.set_columns(
-                listing.id,
-                sync_poll_count=count,
-                next_sync_at=DbNow(spread(next_slot(count) or DAILY)),
-            )
-        else:
-            await uow.listings.set_columns(listing.id, next_sync_at=DbNow(spread(DAILY)))
-        return
-    count = listing.sync_poll_count + 1
-    gap = next_slot(count)
-    if gap is not None:
-        await uow.listings.set_columns(listing.id, sync_poll_count=count, next_sync_at=DbNow(gap))
-        return
-    decision = SyncDecision(submission_to="error")
-    await _settle(uow, listing, decision)
-    await ListingRepository(session, job.tenant_id).move(
-        listing,
-        to="blocked",
-        event="sync_exhausted",
-        reason="marketplace_action_required",
-        actor=JobActor(job.id),
-        columns={"sync_poll_count": count, "next_sync_at": None},
+    # not for sale (SI9 B3, CP-D9) or not confirmed yet: count up to the 9th poll, then daily
+    count = min(listing.sync_poll_count + 1, MAX_POLLS)
+    await uow.listings.set_columns(
+        listing.id,
+        sync_poll_count=count,
+        next_sync_at=DbNow(spread(next_slot(count) or DAILY)),
     )
 
 
