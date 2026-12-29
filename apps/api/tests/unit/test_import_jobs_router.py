@@ -202,7 +202,15 @@ def test_refresh_payload_round_trips_with_its_op() -> None:
 
     raw = _refresh()
     payload = CompetitorRefreshPayload.model_validate(raw)
-    assert dump(payload) == {"v": 1, **raw}
+    assert dump(payload) == {"v": 1, **raw, "product_id": None}
+
+
+def test_a_products_refresh_payload_names_no_listing() -> None:
+    from app.workers.payloads import CompetitorRefreshPayload
+
+    raw = {k: v for k, v in _refresh(product_id=str(uuid.uuid4())).items() if k != "listing_id"}
+    payload = CompetitorRefreshPayload.model_validate(raw)
+    assert payload.listing_id is None and str(payload.product_id) == raw["product_id"]
 
 
 @pytest.mark.parametrize(

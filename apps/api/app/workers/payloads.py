@@ -13,7 +13,7 @@ with `op = "preview"` is the marketplace dry run of `version_id`, not a status r
 
 from __future__ import annotations
 
-from typing import Any, Literal
+from typing import Any, Literal, Self
 from uuid import UUID
 
 from mkos_schemas.jobs import MAX_TARGET_FIELDS
@@ -171,11 +171,19 @@ class CatalogImportPayload(_Payload):
 
 class CompetitorRefreshPayload(_Payload):
     """v2-6 W3CA-25 (PLAN NAMES): a `bulk_import` job about a `competitor_refresh` (entity = the
-    listing; `listing_id` stays NULL on the row, D5). Ids only. Unlike the older payloads it
+    listing, or since V2 Week 2 T15 the product; `listing_id` stays NULL on the row, D5). It names
+    exactly one of the two. Ids only. Unlike the older payloads it
     refuses an unknown key, so a mistyped field fails the job instead of being dropped."""
 
     model_config = ConfigDict(extra="forbid", frozen=True)
 
     op: Literal["competitor_refresh"]
-    listing_id: UUID
+    listing_id: UUID | None = None
+    product_id: UUID | None = None
     marketplace_account_id: UUID
+
+    @model_validator(mode="after")
+    def _one_owner(self) -> Self:
+        if (self.listing_id is None) == (self.product_id is None):
+            raise ValueError("a competitor refresh names a listing or a product")
+        return self

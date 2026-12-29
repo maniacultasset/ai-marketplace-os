@@ -2,16 +2,19 @@
 
 from __future__ import annotations
 
+import json
 import uuid
 from collections.abc import Iterator
 from datetime import UTC, datetime, timedelta
+from decimal import Decimal
 from typing import Any
 
 import pytest
 
 from . import factories as f
+from .family_support import family
 from .generation_support import GenWorld
-from .ops_support import job_run
+from .ops_support import category_template, job_run
 
 OPERATOR = "operator@acme.test"
 ENTITY = "competitor_refresh"
@@ -55,6 +58,52 @@ def amazon_listing(world: GenWorld, slug: str = "acme", **columns: Any) -> uuid.
     return f.listing(world.conn, world.tenant(slug), **columns)
 
 
+def research_product(world: GenWorld, slug: str = "acme", **columns: Any) -> uuid.UUID:
+    """V2 week 2 T15: a priced product with no listing, in a category with an Amazon type."""
+    category = columns.setdefault("category", "tshirts")
+    known_type(world, category)
+    columns.setdefault("selling_price", Decimal("699.00"))
+    return f.product(world.conn, world.tenant(slug), **columns)
+
+
+def research_family(
+    world: GenWorld, sku: str, prices: tuple[str, ...] = ("699.00", "699.00"), **columns: Any
+) -> tuple[uuid.UUID, list[uuid.UUID]]:
+    """A style with no price of its own and one priced size for each of `prices`."""
+    known_type(world, "tshirts")
+    style, children = family(
+        world.conn,
+        world.tenant("acme"),
+        sku,
+        sizes=("s", "m", "l")[: len(prices)],
+        colours=("black",),
+        **{"category": "tshirts", "selling_price": None, "mrp": None, **columns},
+    )
+    sizes = list(children.values())
+    for size, price in zip(sizes, prices, strict=True):
+        set_price(world, size, price)
+    return style, sizes
+
+
+def set_price(world: GenWorld, product: uuid.UUID, price: str) -> None:
+    world.conn.execute(
+        "UPDATE products SET selling_price = %s, provenance = provenance ||"
+        " jsonb_build_object('selling_price', %s::jsonb) WHERE id = %s",
+        [price, json.dumps(f.fact()), product],
+    )
+
+
+def known_type(world: GenWorld, category: str) -> None:
+    """The category of the tests has an Amazon type (the demo seed may hold it already)."""
+    known = world.scalar(
+        "SELECT product_type FROM category_templates WHERE marketplace = 'amazon'"
+        " AND category = %s AND is_current",
+        [category],
+    )
+    if known is None and category == "tshirts":
+        category_template(world.conn, category="tshirts", product_type="SHIRT")
+
+
 def refreshes(world: GenWorld, listing_id: uuid.UUID) -> list[dict[str, Any]]:
     rows = world.conn.execute(
         "SELECT id, status, payload_json, listing_id, created_by FROM job_runs"
@@ -75,8 +124,9 @@ def finished(
     slug: str = "acme",
     stopped: str | None = None,
     result: dict[str, Any] | None = None,
+    owner: str = "listing_id",
 ) -> uuid.UUID:
-    """A finished refresh of `listing_id`, `ago` before now."""
+    """A finished refresh of `listing_id` (`owner="product_id"`: of a product), `ago` before now."""
     when = datetime.now(UTC) - ago
     extra: dict[str, Any] = {}
     if stopped is not None:
@@ -94,7 +144,7 @@ def finished(
         world.tenant(slug),
         entity_type=ENTITY,
         entity_id=listing_id,
-        payload_json={"op": ENTITY, "listing_id": str(listing_id)},
+        payload_json={"op": ENTITY, owner: str(listing_id)},
         status=status,
         started_at=when - timedelta(minutes=2),
         finished_at=when,

@@ -232,6 +232,7 @@ def test_every_flow_has_e2e_script(repo_root: Path) -> None:
         "poll_refresh_succeeded",
         "read_max_10_with_position",
         "refresh_again_429",
+        "product_no_listing_refresh",
         "pricing_403_role_missing",
         "bharat_not_in_pilot_501",
     ):

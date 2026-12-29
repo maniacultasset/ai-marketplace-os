@@ -13,6 +13,8 @@
 #   ok` and a price position (min <= median <= max, the own place);
 # - a second refresh of it (a new key) is 429 `RATE_LIMITED` with `Retry-After` (the 6 h
 #   cooldown, Q13);
+# - a third product with no listing (V2 week 2 T15): its refresh is 202, the job succeeds, the read
+#   has 1 to 10 comparables with its saved price placed;
 # - the fake refuses every pricing read (403) and the second listing's refresh stores `pricing:
 #   role_missing`, `pricing_role_missing` and no price position;
 # - a tenant outside the pilot (bharat) gets 501.
@@ -367,6 +369,20 @@ expect 429
 json 'b["error"]["type"] == "RATE_LIMITED"' >/dev/null
 wait_s="$(retry_after)"
 [ -n "$wait_s" ] && [ "$wait_s" -gt 3600 ] || fail "want a Retry-After of hours (the 6 h cooldown)"
+
+step product_no_listing_refresh
+call POST "$api/products" "$operator" "" "{\"sku\": \"$prefix-C\", \"title\": \"E2E Competitor Kurta Set\", \"category\": \"$category\", $PRODUCT_FACTS}"
+expect 201
+product="$(json 'b["id"]')"
+call POST "$api/competitors/products/$product/refresh" "$operator" "e2e-comp-prod-$run"
+expect 202
+wait_job "$operator" "$(json 'b["job_id"]')" succeeded
+call GET "$api/competitors/products/$product" "$operator"
+expect 200
+json '1 <= len(b["comparables"]["items"]) <= 10 and b["comparables"]["pricing"] == "ok"' >/dev/null \
+  || fail "want 1 to 10 comparables of the product"
+json 'b["comparables"]["price_position"]["own_source"]["source"] == "kuinn"' >/dev/null \
+  || fail "the product's saved price is not placed"
 
 step pricing_403_role_missing
 fake_control '{"spapi_market_fail": {"pricing_competitive_get": "403"}}'

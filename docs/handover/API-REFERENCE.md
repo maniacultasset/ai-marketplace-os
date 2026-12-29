@@ -16590,7 +16590,7 @@ Every error status above answers with the [error envelope](#the-error-envelope).
 | Field | Type | Required | Description | Constraints |
 |---|---|---|---|---|
 | `cannot_measure` | array of string (enum) | no | Why a new research cannot start now. `product_type`: the product has no category, or one that Kuinn cannot match to an Amazon type yet. Choose a category on the product. | max items 10 |
-| `comparables` | ComparableSetOut or null | no | The newest research; null before the first one. `anchor_asin` and `own` are always null. An empty `items` with no `product_type` in its `cannot_measure` means that Amazon showed no similar product for the words in `query`. |  |
+| `comparables` | ComparableSetOut or null | no | The newest research; null before the first one. `anchor_asin` and `own` are always null. An empty `items` means that Amazon showed no similar product for the words in `query`, unless `partial` is true or its `cannot_measure` has `marketplace_unsupported` or `marketplace_access_pending`: then the search could not be done. |  |
 | `comparables.anchor_asin` | string or null | no |  | pattern `^[A-Z0-9]{10}$` |
 | `comparables.cannot_measure` | array of string (enum) | no |  | max items 10 |
 | `comparables.fetched_at` | string (date-time) | yes |  |  |

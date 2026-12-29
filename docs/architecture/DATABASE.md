@@ -3115,6 +3115,14 @@ sets and those of its listings never answer or prune for each other.
 **The job.** It keeps `entity_type = 'competitor_refresh'`; for a product the `entity_id` is the product
 and the payload names `product_id` and `marketplace_account_id`.
 
+**The routes (T15).** `competitors_product_refresh` and `competitors_product_get` work on the live
+product. A size or colour is its style before the lock, so a press on either is one job. The locks, the
+live job, the waits and the cap are those of Appendix F, one function for both owners
+(`services/market_data/competitors.py`), with the product as the entity of the job and of the audit row.
+Nothing is queued for a product with no category, for one whose category has no Amazon type, or with no
+active Amazon account. The job makes at most one search and one price read, both GET. The GET reads
+`latest_for_product` and places the price saved on the product now.
+
 **Purges (0054/02).** `purge_marketplace_account()` is 0050's body with one change in two places: the
 live-lease check and the job DELETE match a `competitor_refresh` job by its entity (a doomed listing)
 **or** by `payload_json ->> 'marketplace_account_id'`. The entity of a product's job is no listing, so

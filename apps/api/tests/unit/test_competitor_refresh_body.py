@@ -665,3 +665,39 @@ async def test_the_own_price_is_kept_with_no_own_item_and_with_none_it_is_null()
     assert (gone.own_price or {})["amount"] == "450.00"
     bare = plan(own_price=None)
     assert job._row(ctx(), bare, await gather(Reader(), bare)).own_price is None
+
+
+# ---- a product with no listing (T15) ----
+
+
+async def test_a_product_reads_one_search_and_one_price_call_and_stores_its_own_row() -> None:
+    product = uuid.uuid4()
+    p = plan(
+        listing_id=None,
+        product_id=product,
+        anchor_asin=None,
+        own_asins=(),
+        search_terms=(),
+        fact_terms=("men oversized cotton t-shirts", "men black t-shirts"),
+        template_type="SHIRT",
+        own_price=OwnPrice(MarketAmount("699.00", INR), "kuinn", OFFER_AT),
+    )
+    few = MarketRead(tuple(item(a, i + 1) for i, a in enumerate(asins(3))))
+    reader = Reader(searches=[few])
+    row = job._row(ctx(), p, await gather(reader, p))
+    assert reader.calls == [("search", None), ("pricing", tuple(asins(3)))]
+    assert row.product_id == product and row.listing_id is None
+    assert row.own is None and row.anchor_asin is None and row.anchor_sku == "SKU-1"
+    assert row.query == ["men oversized cotton t-shirts", "men black t-shirts"]
+    assert (row.own_price or {})["source"] == "kuinn"
+    as_out(row)
+
+
+async def test_nothing_found_costs_one_call_and_stores_an_empty_set() -> None:
+    p = plan(
+        listing_id=None, product_id=uuid.uuid4(), anchor_asin=None, own_asins=(), template_type="X"
+    )
+    reader = Reader(searches=[MarketRead(())])
+    row = job._row(ctx(), p, await gather(reader, p))
+    assert [k for k, _ in reader.calls] == ["search"]
+    assert row.items == [] and "product_type" not in row.cannot_measure and row.query

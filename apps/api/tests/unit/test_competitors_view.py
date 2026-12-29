@@ -21,9 +21,9 @@ from types import SimpleNamespace
 from typing import Any
 
 import pytest
-from app.api.v1.schemas.competitors import CompetitorsOut
+from app.api.v1.schemas.competitors import CompetitorsOut, ProductResearchOut
 from app.core.errors import NotFoundError
-from app.services.market_data.competitors import competitors_view
+from app.services.market_data.competitors import competitors_view, product_research_view
 
 LISTING = uuid.uuid4()
 PRODUCT = uuid.uuid4()
@@ -447,3 +447,112 @@ async def test_the_range_and_the_place_agree() -> None:
 )
 async def test_no_range(row: Any) -> None:
     assert (await _view(_uow(row)))["comparables"]["price_range"] is None
+
+
+# ---- a product with no listing (T15) ----
+
+
+def _research(
+    row: Any = None,
+    *,
+    price: str | None = "699.00",
+    category: str | None = "tshirts",
+    job: Any = None,
+    deleted: bool = False,
+) -> Any:
+    product = SimpleNamespace(
+        id=PRODUCT,
+        parent_product_id=None,
+        variation_theme=None,
+        category=category,
+        selling_price=None if price is None else Decimal(price),
+        provenance={"selling_price": {"source": "seller", "updated_at": SAVED}},
+        updated_at=AT,
+    )
+    size = SimpleNamespace(id=SIZE, parent_product_id=PRODUCT)
+    rows = {} if deleted else {PRODUCT: product, SIZE: size}
+
+    async def get_by_id(id: uuid.UUID) -> Any:
+        return rows.get(id)
+
+    async def latest_for_product(product_id: uuid.UUID) -> Any:
+        assert product_id == PRODUCT
+        return row
+
+    async def newest(_kind: Any, _entity: str, entity_id: uuid.UUID) -> Any:
+        assert entity_id == PRODUCT
+        return job
+
+    async def product_type(marketplace: str, slug: str) -> str | None:
+        return "SHIRT" if slug == "tshirts" else None
+
+    return SimpleNamespace(
+        products=SimpleNamespace(get_by_id=get_by_id),
+        comparables=SimpleNamespace(latest_for_product=latest_for_product),
+        job_runs=SimpleNamespace(newest_for_entity=newest),
+        templates=SimpleNamespace(product_type=product_type),
+    )
+
+
+async def _research_view(uow: Any, product_id: uuid.UUID = PRODUCT) -> dict[str, Any]:
+    out = await product_research_view(uow, product_id)
+    ProductResearchOut.model_validate(out)
+    return out
+
+
+async def test_a_product_before_the_first_research() -> None:
+    assert await _research_view(_research()) == {
+        "product_id": PRODUCT,
+        "comparables": None,
+        "cannot_measure": [],
+        "last_refresh": None,
+    }
+
+
+@pytest.mark.parametrize("category", [None, "other_clothing"])
+async def test_a_product_with_no_amazon_type_says_so_before_a_press(category: str | None) -> None:
+    out = await _research_view(_research(category=category))
+    assert out["cannot_measure"] == ["product_type"]
+
+
+async def test_a_deleted_product_is_404() -> None:
+    with pytest.raises(NotFoundError):
+        await product_research_view(_research(_draft(), deleted=True), PRODUCT)
+
+
+async def test_a_products_research_and_every_source() -> None:
+    row = _draft()
+    out = await _research_view(_research(row))
+    found = out["comparables"]
+    assert found["price_position"]["own"] == "within"
+    assert found["price_position"]["own_price"] == {"amount": "699.00", "currency": "INR"}
+    assert found["price_range"]["median"] == {"amount": "649.00", "currency": "INR"}
+    assert found["cannot_measure"] == ["reviews", "ratings"]
+    assert _without_source({"listing_id": PRODUCT, "comparables": found}) == []
+    assert row.cannot_measure == ["reviews", "ratings", "price"]  # the stored row is not changed
+
+
+async def test_a_size_answers_with_its_styles_research() -> None:
+    out = await _research_view(_research(_draft()), SIZE)
+    assert out["product_id"] == PRODUCT and out["comparables"]["items"]
+
+
+async def test_a_product_without_a_price_has_the_range_and_no_place() -> None:
+    found = (await _research_view(_research(_draft(), price=None)))["comparables"]
+    assert found["price_position"] is None and found["price_range"] is not None
+    assert "price" in found["cannot_measure"]
+
+
+async def test_nothing_found_is_empty_and_does_not_blame_the_product() -> None:
+    row = _draft(prices=(), reasons=("reviews", "ratings", "price", "too_few_prices"))
+    found = (await _research_view(_research(row)))["comparables"]
+    assert found["items"] == [] and found["query"] == ["cotton kurta"]
+    # the product has a price: `price` was only the job saying that it stored no own item
+    assert found["cannot_measure"] == ["reviews", "ratings", "too_few_prices"]
+
+
+@pytest.mark.parametrize("status", ["failed", "dead_letter", "cancelled"])
+async def test_a_refresh_that_ended_badly_leaves_the_earlier_research(status: str) -> None:
+    job = SimpleNamespace(id=uuid.uuid4(), status=status, result_json=None, finished_at=AT)
+    out = await _research_view(_research(_draft(), job=job))
+    assert out["last_refresh"]["status"] == status and out["comparables"] is not None

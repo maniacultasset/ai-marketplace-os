@@ -302,8 +302,10 @@ class ProductResearchOut(_Out):
         default=None,
         description=(
             "The newest research; null before the first one. `anchor_asin` and `own` are always "
-            "null. An empty `items` with no `product_type` in its `cannot_measure` means that "
-            "Amazon showed no similar product for the words in `query`."
+            "null. An empty `items` means that Amazon showed no similar product for the words in "
+            "`query`, unless `partial` is true or its `cannot_measure` has "
+            "`marketplace_unsupported` or `marketplace_access_pending`: then the search could not "
+            "be done."
         ),
     )
     cannot_measure: Reasons = Field(

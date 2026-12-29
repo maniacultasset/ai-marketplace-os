@@ -131,8 +131,10 @@ under this heading.
     `VALIDATION_FAILED` when the product has no category, `CATEGORY_NOT_MAPPED` when the category has no Amazon type yet.
     `409 AUTH_EXPIRED` when no Amazon account can be read: `message` says what to do, and `details.loc` is
     `marketplace_account`, then `not_connected` or `reconnect`. `501` while competitors are off for the brand.
-  - **FE notice.** "Nothing found" is an empty `items` with no `product_type` in the `cannot_measure` of `comparables`. Show
-    the words in `query`. A top `cannot_measure` with `product_type` says before a press that the product needs a category.
+  - **FE notice.** "Nothing found" is an empty `items`, with `partial` false and neither `marketplace_unsupported` nor
+    `marketplace_access_pending` in the `cannot_measure` of `comparables` (with one of these the search could not be done).
+    Show the words in `query`. A top `cannot_measure` with `product_type` says before a press that the product needs a
+    category.
 
 ## 3.0.0 (2026-12-27)
 

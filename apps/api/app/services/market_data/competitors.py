@@ -42,6 +42,19 @@ A set from before the source was kept has none for its own price: null, never a 
 is the listing's newest refresh job (its status, and why it stopped when it read nothing), so a
 cancelled, failed or stopped refresh never reads as a new set.
 
+A product with no listing (V2 Week 2, T15) has the same two: `request_product_refresh` and
+`product_research_get`. They use the same locks, waits, cap and queue (`_admit`), with the product
+as the job's entity and in its payload.
+- A size or a colour is its style (`product_reads.research_owner`), resolved before the lock, so a
+  press on a size and one on its style are one job. Unknown, deleted or foreign is 404.
+- Before any lock or job: no category is 422 `VALIDATION_FAILED` at `category`, a category with no
+  Amazon type 422 `CATEGORY_NOT_MAPPED` there, and no active Amazon account 409 `AUTH_EXPIRED`
+  (`AccountNeededError`: never connected, or connect again, each with its next step). So a job that
+  could find nothing never starts the 6 hour wait.
+- The answer places the product's price as it is saved now; the stored row says which price the job
+  saw. A product with a price never reads `price` among the reasons. Its top `cannot_measure` says
+  `product_type` while the product has no Amazon type.
+
 The values are the Q13 defaults, decided 18 Dec 2026 under the owner's delegation and held as
 named constants. The switches (`LISTING_HEALTH_ENABLED` and
 `COMPETITORS_ENABLED` for the caller's tenant) are checked by the router through `v2_feature_on`
@@ -54,7 +67,7 @@ import uuid
 from collections.abc import Mapping, Sequence
 from datetime import UTC, datetime
 from types import MappingProxyType
-from typing import Any, Final
+from typing import Any, Final, Literal
 
 from mkos_schemas.codes import ErrorCode
 from mkos_schemas.enums import JobKind, Marketplace
@@ -70,6 +83,7 @@ from app.repositories.uow import TenantUnitOfWork, repositories_on, tenant_uow
 from app.services.idempotency import idempotent
 from app.services.market_data.comparables import PriceRange, price_position, price_range
 from app.services.market_data.own_price import OwnPrice, read_own_price, saved_price
+from app.services.market_data.product_reads import amazon_type, product_price, research_owner
 
 __all__ = [
     "COMPETITOR_REFRESH_COOLDOWN_S",
@@ -81,13 +95,19 @@ __all__ = [
     "MARKET_JOBS_LIMIT",
     "MARKET_JOBS_LIVE_PER_TENANT",
     "REFRESH_STOPS",
+    "AccountNeededError",
     "competitors_get",
     "competitors_view",
+    "product_research_get",
+    "product_research_view",
+    "request_product_refresh",
     "request_refresh",
 ]
 
 METHOD: Final = "POST"
 FIELD: Final = "listing_id"
+PRODUCT_FIELD: Final = "product_id"
+CATEGORY_FIELD: Final = "category"
 # the 0042 entity type of the refresh job (pinned equal to app.workers.policy's by test)
 COMPETITOR_REFRESH_ENTITY: Final = "competitor_refresh"
 OP: Final = "competitor_refresh"
@@ -113,6 +133,29 @@ FROM_PRICE_READ: Final = "amazon_price"
 COOLDOWN_LIMIT: Final = "competitor_refresh_cooldown"
 FAIL_COOLDOWN_LIMIT: Final = "competitor_refresh_fail_cooldown"
 MARKET_JOBS_LIMIT: Final = "market_jobs_live_per_tenant"
+
+NO_CATEGORY: Final = "Choose a category for this product first, then look for similar products."
+NO_AMAZON_TYPE: Final = (
+    "Kuinn cannot match this category to an Amazon type yet. Choose a more exact category for this"
+    " product, then try again."
+)
+NOT_CONNECTED: Final = (
+    "Similar products are read through your Amazon account, and none is connected. Connect Amazon"
+    " first, then try again."
+)
+RECONNECT: Final = (
+    "Amazon no longer lets Kuinn read your account. Connect Amazon again, then try again."
+)
+
+
+class AccountNeededError(ConflictError):
+    """No Amazon account can be read: 409 `AUTH_EXPIRED` with `message`, and `loc` naming which of
+    the two causes it is, since the code has both."""
+
+    def __init__(self, cause: str, message: str) -> None:
+        super().__init__(ErrorCode.AUTH_EXPIRED, "marketplace_accounts")
+        self.message = message
+        self.loc = ("marketplace_account", cause)
 
 
 def _accepted(job_id: uuid.UUID, status: str) -> dict[str, Any]:
@@ -165,17 +208,55 @@ async def admit_refresh(
             ErrorCode.VALIDATION_FAILED, FIELD, "Competitor data is read for Amazon listings."
         )
     account_id = await _account(uow, listing)
+    return await _admit(uow, principal, "listing", listing_id, account_id, key, now=now)
+
+
+async def admit_product_refresh(
+    uow: TenantUnitOfWork,
+    principal: Principal,
+    product_id: uuid.UUID,
+    key: str,
+    *,
+    now: datetime | None = None,
+) -> tuple[int, dict[str, Any]]:
+    """`admit_refresh` for a product with no listing (module docstring)."""
+    product = await research_owner(uow, product_id)
+    if product is None:
+        raise NotFoundError(PRODUCT_FIELD)
+    if not product.category:
+        raise InputError(ErrorCode.VALIDATION_FAILED, CATEGORY_FIELD, NO_CATEGORY)
+    if await amazon_type(uow, product) is None:
+        raise InputError(ErrorCode.CATEGORY_NOT_MAPPED, CATEGORY_FIELD, NO_AMAZON_TYPE)
+    account_id = await uow.marketplace_accounts.active_for_publish(Marketplace.AMAZON.value)
+    if account_id is None:
+        if await uow.marketplace_accounts.any_live(Marketplace.AMAZON.value):
+            raise AccountNeededError("reconnect", RECONNECT)
+        raise AccountNeededError("not_connected", NOT_CONNECTED)
+    return await _admit(uow, principal, "product", product.id, account_id, key, now=now)
+
+
+async def _admit(
+    uow: TenantUnitOfWork,
+    principal: Principal,
+    owner: Literal["listing", "product"],
+    owner_id: uuid.UUID,
+    account_id: uuid.UUID,
+    key: str,
+    *,
+    now: datetime | None,
+) -> tuple[int, dict[str, Any]]:
+    """The locks, the live job, the waits, the cap and the enqueue, the same for both owners."""
     await uow.job_runs.lock_entity(f"market_jobs:{principal.tenant_id}")
-    await uow.job_runs.lock_entity(f"{COMPETITOR_REFRESH_ENTITY}:{listing_id}")
+    await uow.job_runs.lock_entity(f"{COMPETITOR_REFRESH_ENTITY}:{owner_id}")
     kind = JobKind.BULK_IMPORT
-    live = await uow.job_runs.live_for_entity(kind, COMPETITOR_REFRESH_ENTITY, listing_id)
+    live = await uow.job_runs.live_for_entity(kind, COMPETITOR_REFRESH_ENTITY, owner_id)
     if live is not None:
         return 202, _accepted(live.id, live.status)
     at = now or datetime.now(UTC)
     succeeded = await uow.job_runs.last_succeeded_at(
         kind,
         COMPETITOR_REFRESH_ENTITY,
-        listing_id,
+        owner_id,
         free_stops=REFRESH_STOPS,
         free_results=INCOMPLETE_RESULTS,
     )
@@ -185,7 +266,7 @@ async def admit_refresh(
     ended = await uow.job_runs.last_unsuccessful_at(
         kind,
         COMPETITOR_REFRESH_ENTITY,
-        listing_id,
+        owner_id,
         stops=REFRESH_STOPS,
         results=INCOMPLETE_RESULTS,
     )
@@ -201,12 +282,12 @@ async def admit_refresh(
         EnqueueSpec(
             kind=kind,
             entity_type=COMPETITOR_REFRESH_ENTITY,
-            entity_id=listing_id,
+            entity_id=owner_id,
             created_by=principal.user_id,
             http_key=key,
             payload={
                 "op": OP,
-                "listing_id": str(listing_id),
+                f"{owner}_id": str(owner_id),
                 "marketplace_account_id": str(account_id),
             },
         )
@@ -217,8 +298,8 @@ async def admit_refresh(
             actor_type="user",
             actor_user_id=principal.user_id,
             action="competitor_refresh.requested",
-            entity_type="listing",
-            entity_id=listing_id,
+            entity_type=owner,
+            entity_id=owner_id,
         )
     return 202, _accepted(enqueued.job.id, enqueued.job.status)
 
@@ -235,6 +316,22 @@ async def request_refresh(
     async def handler(session: Any) -> tuple[int, dict[str, Any]]:
         uow = repositories_on(session, principal.tenant_id)
         return await admit_refresh(uow, principal, listing_id, key)
+
+    return await idempotent(principal, key, METHOD, path, payload, handler)
+
+
+async def request_product_refresh(
+    principal: Principal,
+    product_id: uuid.UUID,
+    key: str,
+    path: str,
+    payload: bytes,
+) -> tuple[int, dict[str, Any]]:
+    """The 202 body of a request to look for products like this one (module docstring)."""
+
+    async def handler(session: Any) -> tuple[int, dict[str, Any]]:
+        uow = repositories_on(session, principal.tenant_id)
+        return await admit_product_refresh(uow, principal, product_id, key)
 
     return await idempotent(principal, key, METHOD, path, payload, handler)
 
@@ -380,6 +477,36 @@ async def competitors_view(uow: TenantUnitOfWork, listing_id: uuid.UUID) -> dict
         "cannot_measure": [],
         "last_refresh": _last_refresh(newest),
     }
+
+
+async def product_research_view(uow: TenantUnitOfWork, product_id: uuid.UUID) -> dict[str, Any]:
+    product = await research_owner(uow, product_id)
+    if product is None:
+        raise NotFoundError(PRODUCT_FIELD)
+    found = await uow.comparables.latest_for_product(product.id)
+    newest = await uow.job_runs.newest_for_entity(
+        JobKind.BULK_IMPORT, COMPETITOR_REFRESH_ENTITY, product.id
+    )
+    comparables = None
+    if found is not None:
+        saved = await product_price(uow, product)
+        comparables = _set(found, saved, _currency())
+        if saved is not None:
+            # the job always lists `price` (it stores no own item); the product has one now
+            comparables["cannot_measure"] = [
+                reason for reason in comparables["cannot_measure"] if reason != "price"
+            ]
+    return {
+        "product_id": product.id,
+        "comparables": comparables,
+        "cannot_measure": [] if await amazon_type(uow, product) else ["product_type"],
+        "last_refresh": _last_refresh(newest),
+    }
+
+
+async def product_research_get(principal: Principal, product_id: uuid.UUID) -> dict[str, Any]:
+    async with tenant_uow(principal.tenant_id, user_id=principal.user_id) as uow:
+        return await product_research_view(uow, product_id)
 
 
 async def competitors_get(principal: Principal, listing_id: uuid.UUID) -> dict[str, Any]:
