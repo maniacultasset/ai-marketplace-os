@@ -1139,8 +1139,9 @@ export interface paths {
         /**
          * Check a photo against the typed details before the product is saved
          * @description Does the uploaded Front photo show the product the seller is typing, in the colour they
-         *     typed? Ask once the photo is up and the type and the colour are filled, when the seller
-         *     leaves that step: 202 with the check to read with `GET /catalog/photo-checks/{check_id}`.
+         *     typed? Ask once the photo is up and the name and the type are filled, when the seller
+         *     leaves that step (with no colour yet, only the product is judged): 202 with the check to
+         *     read with `GET /catalog/photo-checks/{check_id}`.
          *     Nothing is saved. The same photo, colour and type answer the earlier check with nothing
          *     spent (202 while it runs, 200 with its answer), and `POST /products` with the same photo
          *     moves the answer to the product, so it is paid for once. When no check can run it is 200
@@ -10012,8 +10013,11 @@ export interface components {
         PhotoCheckIn: {
             /** Category */
             category: string;
-            /** Colour */
-            colour: string;
+            /**
+             * Colour
+             * @description The colour chosen so far. Left out, the one colour the title names is checked, as for a saved product; when it names none, only the product is checked.
+             */
+            colour?: string | null;
             /**
              * Form Id
              * Format: uuid
@@ -10394,7 +10398,7 @@ export interface components {
             item?: components["schemas"]["ItemSizeIn"] | null;
             /**
              * Kept Photo Check
-             * @description The `check_id` of `POST /catalog/photo-checks` whose question about the Front the seller answered with a keep: the photo stays kept on the product. One that is not about this photo, colour and type is left out, and the product is still created.
+             * @description The `check_id` of `POST /catalog/photo-checks` whose question about the Front the seller answered with a keep: the photo stays kept on the product. One that is not about this photo, colour and type is left out, and the product is still created. A keep from before a colour was known also stands for a colour that fits the photo.
              */
             kept_photo_check?: string | null;
             /** @description Only when it differs from the brand default. */

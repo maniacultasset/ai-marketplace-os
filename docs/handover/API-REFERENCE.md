@@ -4190,7 +4190,7 @@ Content type `application/json`, required. Schema: `ProductCreate`.
 | `item.height_cm` | number or string or null | no |  |  |
 | `item.length_cm` | number or string or null | no |  |  |
 | `item.weight_g` | integer or null | no |  | min 1; max 2000000 |
-| `kept_photo_check` | string (uuid) or null | no | The `check_id` of `POST /catalog/photo-checks` whose question about the Front the seller answered with a keep: the photo stays kept on the product. One that is not about this photo, colour and type is left out, and the product is still created. |  |
+| `kept_photo_check` | string (uuid) or null | no | The `check_id` of `POST /catalog/photo-checks` whose question about the Front the seller answered with a keep: the photo stays kept on the product. One that is not about this photo, colour and type is left out, and the product is still created. A keep from before a colour was known also stands for a colour that fits the photo. |  |
 | `manufacturer` | PartyIn or null | no | Only when it differs from the brand default. |  |
 | `manufacturer.address_line1` | string | yes |  | min length 1; max length 300 |
 | `manufacturer.address_line2` | string or null | no |  | min length 1; max length 300 |
@@ -16052,7 +16052,7 @@ Every error status above answers with the [error envelope](#the-error-envelope).
 
 **Check a photo against the typed details before the product is saved.**
 
-Does the uploaded Front photo show the product the seller is typing, in the colour they typed? Ask once the photo is up and the type and the colour are filled, when the seller leaves that step: 202 with the check to read with `GET /catalog/photo-checks/{check_id}`. Nothing is saved. The same photo, colour and type answer the earlier check with nothing spent (202 while it runs, 200 with its answer), and `POST /products` with the same photo moves the answer to the product, so it is paid for once. When no check can run it is 200 `unavailable`: go on, the product's own check follows after the save. While AI is paused for every brand it is 503 with the pause's code; past the daily cap 429.
+Does the uploaded Front photo show the product the seller is typing, in the colour they typed? Ask once the photo is up and the name and the type are filled, when the seller leaves that step (with no colour yet, only the product is judged): 202 with the check to read with `GET /catalog/photo-checks/{check_id}`. Nothing is saved. The same photo, colour and type answer the earlier check with nothing spent (202 while it runs, 200 with its answer), and `POST /products` with the same photo moves the answer to the product, so it is paid for once. When no check can run it is 200 `unavailable`: go on, the product's own check follows after the save. While AI is paused for every brand it is 503 with the pause's code; past the daily cap 429.
 
 | | |
 |---|---|
@@ -16075,7 +16075,7 @@ Content type `application/json`, required. Schema: `PhotoCheckIn`.
 | Field | Type | Required | Description | Constraints |
 |---|---|---|---|---|
 | `category` | string | yes |  | pattern `^[a-z0-9_]{2,64}$` |
-| `colour` | string | yes |  | min length 1; max length 200 |
+| `colour` | string or null | no | The colour chosen so far. Left out, the one colour the title names is checked, as for a saved product; when it names none, only the product is checked. | min length 1; max length 200 |
 | `form_id` | string (uuid) | yes | One id per form: a form may ask for a few checks only. |  |
 | `product_type` | string or null | no | The seller's own words for the product, as in `ProductCreate`. With `other_clothing` the photo is checked against them; with any other category they are not read. | max length 64 |
 | `storage_key` | string | yes | The photo's key from `POST /images/upload-url`, after the upload. | min length 1; max length 512; pattern `^[A-Za-z0-9][A-Za-z0-9._/-]*$` |

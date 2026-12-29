@@ -16135,10 +16135,18 @@
             "type": "string"
           },
           "colour": {
-            "maxLength": 200,
-            "minLength": 1,
-            "title": "Colour",
-            "type": "string"
+            "anyOf": [
+              {
+                "maxLength": 200,
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The colour chosen so far. Left out, the one colour the title names is checked, as for a saved product; when it names none, only the product is checked.",
+            "title": "Colour"
           },
           "form_id": {
             "description": "One id per form: a form may ask for a few checks only.",
@@ -16178,8 +16186,7 @@
           "form_id",
           "storage_key",
           "title",
-          "category",
-          "colour"
+          "category"
         ],
         "title": "PhotoCheckIn",
         "type": "object"
@@ -17200,7 +17207,7 @@
                 "type": "null"
               }
             ],
-            "description": "The `check_id` of `POST /catalog/photo-checks` whose question about the Front the seller answered with a keep: the photo stays kept on the product. One that is not about this photo, colour and type is left out, and the product is still created.",
+            "description": "The `check_id` of `POST /catalog/photo-checks` whose question about the Front the seller answered with a keep: the photo stays kept on the product. One that is not about this photo, colour and type is left out, and the product is still created. A keep from before a colour was known also stands for a colour that fits the photo.",
             "title": "Kept Photo Check"
           },
           "manufacturer": {
@@ -40739,7 +40746,7 @@
     },
     "/api/v1/catalog/photo-checks": {
       "post": {
-        "description": "Does the uploaded Front photo show the product the seller is typing, in the colour they\ntyped? Ask once the photo is up and the type and the colour are filled, when the seller\nleaves that step: 202 with the check to read with `GET /catalog/photo-checks/{check_id}`.\nNothing is saved. The same photo, colour and type answer the earlier check with nothing\nspent (202 while it runs, 200 with its answer), and `POST /products` with the same photo\nmoves the answer to the product, so it is paid for once. When no check can run it is 200\n`unavailable`: go on, the product's own check follows after the save. While AI is paused for\nevery brand it is 503 with the pause's code; past the daily cap 429.",
+        "description": "Does the uploaded Front photo show the product the seller is typing, in the colour they\ntyped? Ask once the photo is up and the name and the type are filled, when the seller\nleaves that step (with no colour yet, only the product is judged): 202 with the check to\nread with `GET /catalog/photo-checks/{check_id}`.\nNothing is saved. The same photo, colour and type answer the earlier check with nothing\nspent (202 while it runs, 200 with its answer), and `POST /products` with the same photo\nmoves the answer to the product, so it is paid for once. When no check can run it is 200\n`unavailable`: go on, the product's own check follows after the save. While AI is paused for\nevery brand it is 503 with the pause's code; past the daily cap 429.",
         "operationId": "catalog_photo_check_create",
         "parameters": [
           {

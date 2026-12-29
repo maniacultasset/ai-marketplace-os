@@ -13,6 +13,7 @@ from app.services.photo_draft import (
     asked_of,
     asked_type,
     draft_payload,
+    keep_counts,
     still_answers,
     verdict_of,
 )
@@ -97,6 +98,46 @@ def test_own_words_are_the_type_in_the_general_category_only() -> None:
     assert asked_type(_asked(**general)) == "other_clothing"
     # a listed type is the type: words beside it change nothing
     assert _asked(product_type="jacket") == _asked()
+
+
+# ---- no colour chosen ----
+
+
+def test_with_no_colour_the_one_the_name_says_counts_as_for_a_saved_product() -> None:
+    assert _asked(colour=None)["colour"] is None
+    assert _asked(colour=None, title="Blue slim jeans")["colour"] == "blue"
+    assert _asked(colour=None, title="Blue and red jeans")["colour"] is None
+    # the chosen colour goes before the name's
+    assert _asked(title="Blue slim jeans")["colour"] == "Magenta"
+
+
+def test_no_colour_is_answered_by_no_colour_only() -> None:
+    product_only = _verdict("match", colour_match=None)
+    assert _still(_asked(colour=None), product_only, colour=None)
+    assert not _still(_asked(colour=None), product_only)
+    assert not _still(_asked(), _verdict("match"), colour=None)
+
+
+@pytest.mark.parametrize(
+    ("product", "colour", "counts"),
+    [
+        (0.05, 0.95, True),
+        (0.05, None, True),  # the model left the colour out: only the product is in question
+        (0.05, 0.04, False),  # the colour is a question of its own, which nobody answered
+        (0.9, 0.04, False),
+        (0.5, 0.5, False),  # unsure asks nobody before the save, and only warns at approval
+    ],
+)
+def test_a_product_kept_with_no_colour_known_is_kept_in_a_colour_that_is_not_in_question(
+    product: float, colour: float | None, counts: bool
+) -> None:
+    kept = _asked(colour=None)
+    found = _verdict(product_match=product, colour_match=colour)
+    assert keep_counts(kept, found, colour="Magenta", kind="jeans") is counts
+    assert not keep_counts(kept, found, colour="Magenta", kind="jackets")
+    # a keep given for one colour is of that colour
+    assert not keep_counts(_asked(colour="Blue"), found, colour="Magenta", kind="jeans")
+    assert keep_counts(_asked(), found, colour="magenta", kind="jeans")
 
 
 # ---- what a stored job says ----
