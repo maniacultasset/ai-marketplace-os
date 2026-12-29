@@ -56,6 +56,7 @@ async def _refused(
     monkeypatch: pytest.MonkeyPatch,
     code: str = "19038",
     names: list[str] | None = None,
+    status: str = "failed",
 ) -> Made:
     """One approved listing whose first send Amazon refuses; Amazon accepts every later send."""
     monkeypatch.setattr(failure_support, "ERROR_MAP", _committed_rows())
@@ -63,6 +64,7 @@ async def _refused(
     _refuse(amz, made, code, names or [])
     await publish_and_run(api, amz.pub, made)
     _accept(amz, made)
+    assert amz.pub.listing(made.listing_id)["status"] == status
     return made
 
 
@@ -148,7 +150,6 @@ async def test_a_corrected_value_goes_out_after_a_teammates_approval(
     paths: list[str],
 ) -> None:
     made = await _refused(api, amz, monkeypatch, code, names)
-    assert amz.pub.listing(made.listing_id)["status"] == "failed"
     ai_before = _writer_jobs(amz, made)
     first = _version(amz, made.version_id)
 
@@ -198,7 +199,7 @@ EXEMPT: dict[str, Any] = {"product_identifier": None, "identifier_exemption": Tr
         ("8560", [], "failed"),
         ("4005007", [], "blocked"),
         ("4005008", [], "blocked"),
-        ("4005011", [], None),
+        ("4005011", [], "failed"),
     ],
 )
 async def test_a_corrected_barcode_goes_out_after_a_teammates_approval(
@@ -207,12 +208,10 @@ async def test_a_corrected_barcode_goes_out_after_a_teammates_approval(
     monkeypatch: pytest.MonkeyPatch,
     code: str,
     names: list[str],
-    status: str | None,
+    status: str,
     patch: dict[str, Any],
 ) -> None:
-    made = await _refused(api, amz, monkeypatch, code, names)
-    if status is not None:
-        assert amz.pub.listing(made.listing_id)["status"] == status
+    made = await _refused(api, amz, monkeypatch, code, names, status)
     ai_before = _writer_jobs(amz, made)
     first = _version(amz, made.version_id)
 
@@ -264,8 +263,7 @@ async def test_a_barcode_changed_after_amazon_took_the_listing_makes_no_version(
 async def test_a_barcode_change_leaves_a_listing_refused_for_something_else_alone(
     api: httpx.AsyncClient, amz: AmzWorld, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    made = await _refused(api, amz, monkeypatch, "8571")  # the weekly limit: a wait, no barcode
-    assert amz.pub.listing(made.listing_id)["status"] == "blocked"
+    made = await _refused(api, amz, monkeypatch, "8571", status="blocked")  # a wait, no barcode
     same = await _correct(api, amz, made, **EAN)
     assert same.version_id == made.version_id
     assert amz.writes() == 1
