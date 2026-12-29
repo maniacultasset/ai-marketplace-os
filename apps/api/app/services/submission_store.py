@@ -13,11 +13,13 @@
   The HSN code and the packer's name and address are there only when the seller gave them.
   V2 week 2 T60: `sent` is what the request carries per SKU (`registry.sent_record`; a photo by
   its slot name, never a link), left out when it could not be recorded.
+  `not_there` names the SKUs a read just before the send did not find on the marketplace, left out
+  when there are none: with no answer to the send, an item found later is Kuinn's only then.
 - `write_snapshot` / `write_raw`: one object each under the tenant prefix of the submissions
   bucket, `<tenant_id>/submissions/<submission_id>/{payload.json,raw.jsonl}`. The raw file is one
   JSON line per marketplace answer `{seller_sku, operation, body}` in call order; its sha256 is
   `raw_response_sha256`.
-- `read_sent`: the `sent` part of a stored snapshot.
+- `read_sent`, `read_not_there`: these parts of a stored snapshot.
 - `BufferedSink`: the adapter's `RawResponseSink`, buffering in memory until the call returns.
 """
 
@@ -26,7 +28,7 @@ from __future__ import annotations
 import hashlib
 import json
 import uuid
-from collections.abc import Mapping, Sequence
+from collections.abc import Collection, Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any, Final
 
@@ -98,6 +100,7 @@ def snapshot_bytes(
     field_paths: Mapping[str, Sequence[str]] | None,
     image_tags: Mapping[uuid.UUID, str],
     sent: Mapping[str, Any] | None = None,
+    not_there: Collection[str] = (),
 ) -> bytes:
     listing = item.listing.model_dump(mode="json")
     body: dict[str, Any] = {
@@ -143,6 +146,8 @@ def snapshot_bytes(
         )
     if sent is not None:
         body["sent"] = sent
+    if not_there:
+        body["not_there"] = sorted(not_there)
     return json.dumps(body, sort_keys=True, separators=(",", ":"), ensure_ascii=False).encode()
 
 
@@ -154,14 +159,25 @@ async def write_snapshot(
     return key, hashlib.sha256(data).digest()
 
 
-async def read_sent(storage: ObjectStorage, key: str) -> dict[str, Any] | None:
-    """T60: `{seller_sku: what was sent}` of the snapshot at `key`; None when it holds no such
-    record (an older send, a purged or unreadable file). A store that is down raises."""
+async def _read_part(storage: ObjectStorage, key: str, part: str) -> Any:
     try:
         body = json.loads(await storage.get(submissions_bucket(), key, max_bytes=SNAPSHOT_READ_MAX))
     except (StorageNotFound, StorageObjectTooLarge, ValueError):
         return None
-    sent = body.get("sent") if isinstance(body, dict) else None
+    return body.get(part) if isinstance(body, dict) else None
+
+
+async def read_not_there(storage: ObjectStorage, key: str) -> frozenset[str]:
+    """The SKUs the send at `key` noted as not on the marketplace just before it; none when it
+    holds no such note (an older send, a purged or unreadable file). A store that is down raises."""
+    noted = await _read_part(storage, key, "not_there")
+    return frozenset(s for s in (noted if isinstance(noted, list) else ()) if isinstance(s, str))
+
+
+async def read_sent(storage: ObjectStorage, key: str) -> dict[str, Any] | None:
+    """T60: `{seller_sku: what was sent}` of the snapshot at `key`; None when it holds no such
+    record (an older send, a purged or unreadable file). A store that is down raises."""
+    sent = await _read_part(storage, key, "sent")
     items = sent.get("items") if isinstance(sent, dict) else None
     return items if isinstance(items, dict) else None
 
