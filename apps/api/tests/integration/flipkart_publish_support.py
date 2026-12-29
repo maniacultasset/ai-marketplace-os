@@ -44,6 +44,10 @@ class FkWorld:
     def calls(self) -> list[dict[str, Any]]:
         return [c for c in self.app.state.fake.calls if c["marketplace"] == "flipkart"]
 
+    def writes(self) -> list[dict[str, Any]]:
+        """The create and update calls: a first send also reads its SKUs just before it."""
+        return [c for c in self.calls() if c["method"] == "POST"]
+
     async def control(self, **body: Any) -> None:
         async with httpx.AsyncClient(
             transport=httpx.ASGITransport(self.app), base_url="http://fake.test"

@@ -55,7 +55,7 @@ def one_report(row: dict[str, Any]) -> dict[str, Any]:
 async def test_failure_injection_429_backoff_then_success(
     api: httpx.AsyncClient, amz: AmzWorld
 ) -> None:
-    await amz.control(spapi_429=2)
+    amz.at_first_write(spapi_429=2)
     made, job = await _publish(api, amz)
     assert job["status"] == "succeeded", job
     assert amz.pub.listing(made.listing_id)["status"] == "published"
@@ -66,7 +66,7 @@ async def test_failure_injection_429_backoff_then_success(
 async def test_failure_injection_token_expired_mid_publish_one_refresh(
     api: httpx.AsyncClient, amz: AmzWorld
 ) -> None:
-    await amz.control(spapi_auth={"mode": "expired", "times": 1})
+    amz.at_first_write(spapi_auth={"mode": "expired", "times": 1})
     _, job = await _publish(api, amz)
     assert job["status"] == "succeeded", job
     assert amz.tokens.refreshes == 1
@@ -77,7 +77,7 @@ async def test_failure_injection_invalid_grant_auth_expired_reconnect_task(
     api: httpx.AsyncClient, amz: AmzWorld
 ) -> None:
     amz.tokens.refuse_refresh = True
-    await amz.control(spapi_auth={"mode": "expired", "times": 5})
+    amz.at_first_write(spapi_auth={"mode": "expired", "times": 5})
     made, _ = await _publish(api, amz)
     row = amz.pub.listing(made.listing_id)
     assert (row["status"], row["status_reason"]) == ("blocked", "marketplace_action_required")

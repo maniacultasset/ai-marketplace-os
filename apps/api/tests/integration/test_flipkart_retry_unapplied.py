@@ -27,7 +27,7 @@ def _sent(fkp: FkWorld, before: int) -> dict[str, tuple[str, list[str]]]:
             "update" if c["path"].endswith("/update") else "create",
             sorted(e["attributes"]),
         )
-        for c in fkp.calls()[before:]
+        for c in fkp.writes()[before:]
         for e in json.loads(c["body"])["listings"]
     }
 
@@ -74,7 +74,7 @@ async def test_flipkart_retry_creates_child_refused_at_create(
     (first,) = fkp.pub.submissions(made.listing_id)
     assert first["outcome"] == "partially_accepted", first["outcome"]
 
-    before = len(fkp.calls())
+    before = len(fkp.writes())
     job = await _retry(api, fkp, made)
     assert job["status"] == "succeeded", job.get("error_report_json")
     assert set(_sent(fkp, before)) == {sku}
@@ -120,7 +120,7 @@ async def test_flipkart_retry_sends_only_the_unapplied_child(
     )
     assert len(applied) == 3
 
-    before = len(fkp.calls())
+    before = len(fkp.writes())
     job = await _retry(api, fkp, made)
     assert job["status"] == "succeeded", job.get("error_report_json")
     sent = _sent(fkp, before)

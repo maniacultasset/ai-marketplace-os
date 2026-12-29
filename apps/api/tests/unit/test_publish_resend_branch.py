@@ -143,12 +143,17 @@ async def test_the_same_row_carries_the_same_fields(
         called.append((a[5], a[6], a[7]))
         return "sent"
 
+    async def looked(*a: Any, **_k: Any) -> tuple[str, ...]:
+        called.append(("looked", a[4]))  # one read of the SKU just before the send
+        return ()
+
     monkeypatch.setattr(publish, "_call", call)
+    monkeypatch.setattr(publish, "_require_skus", looked)
     prep = _again()
     prep.open_row = _open_row()
     prep.open_row.job_id = CTX.job_run_id
     await publish._resolve_open(CTX, prep, None, BufferedSink(), {})  # type: ignore[arg-type]
-    assert called == [(prep.open_row.id, "patch", TITLE)]
+    assert called == [("looked", TITLE), (prep.open_row.id, "patch", TITLE)]
 
 
 async def test_an_exhausted_row_answers_for_the_chosen_fields(

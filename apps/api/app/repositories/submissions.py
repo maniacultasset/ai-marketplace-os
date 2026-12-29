@@ -7,7 +7,8 @@
   `resolve` (only a `pending` row, and only the given job's when `job_id` is passed), the sync's
   `accepted → …` move (`settle_accepted`), `supersede_open_accepted` (a newer version's attempt 1),
   `count_for_version`, `latest`, `sends_of` (every send of some listings, for the comparison with
-  the marketplace) and the keyset `page` (newest first by `(created_at, id)`).
+  the marketplace), `accepted_skus` and `unanswered_creates` (whose item a SKU on the marketplace
+  is) and the keyset `page` (newest first by `(created_at, id)`).
 - `PublishFieldResultRepository`: append-only field verdicts and the retry payload of DATABASE.md
   :887: `DISTINCT ON (listing_item_id, field)` newest first over the approved version's rows,
   **then** filtered to `failed` (filtering first would resend a field that later succeeded).
@@ -24,7 +25,8 @@ from dataclasses import dataclass
 from datetime import datetime
 from typing import Any, Final, Literal
 
-from sqlalchemy import and_, func, literal, null, select, tuple_, update
+from mkos_schemas.codes import ErrorCode
+from sqlalchemy import and_, func, literal, null, or_, select, tuple_, update
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.exc import DBAPIError, IntegrityError
 
@@ -265,6 +267,60 @@ class ListingSubmissionRepository(TenantScopedRepository[ListingSubmission]):
             .limit(1)
         )
         return (await self.db.execute(stmt)).scalar_one_or_none() is not None
+
+    async def accepted_skus(self, listing_id: uuid.UUID) -> frozenset[str]:
+        """The listing's seller SKUs the marketplace ever accepted from Kuinn, by the sends alone:
+        a field of the item was accepted, or a whole send was that had the item (one found applied
+        by a read keeps no field rows; one settled later was answered first)."""
+        s, r, item = ListingSubmission, PublishFieldResult, ListingItem
+        by_field = (
+            select(item.seller_sku)
+            .join(r, and_(r.listing_item_id == item.id, r.tenant_id == item.tenant_id))
+            .where(
+                self._criterion_for(item),
+                self._criterion_for(r),
+                item.listing_id == listing_id,
+                r.status == "succeeded",
+            )
+        )
+        by_send = (
+            select(item.seller_sku)
+            .join(s, and_(s.listing_id == item.listing_id, s.tenant_id == item.tenant_id))
+            .where(
+                self._criterion_for(item),
+                self._criterion_for(s),
+                item.listing_id == listing_id,
+                s.operation.in_(("create", "update")),
+                s.created_at >= item.first_submitted_at,
+                or_(
+                    s.outcome.in_(("accepted", "live", "superseded")),
+                    s.resolved_at > s.responded_at,
+                ),
+            )
+        )
+        found: set[str] = set()
+        for stmt in (by_field, by_send):
+            found.update((await self.db.execute(self._scoped_read(stmt.distinct()))).scalars())
+        return frozenset(found)
+
+    async def unanswered_creates(self, listing_id: uuid.UUID) -> builtins.list[str]:
+        """The snapshot keys of the listing's `create` sends that went out and got no answer:
+        still `pending`, or closed because a read did not find them."""
+        s = ListingSubmission
+        stmt = (
+            self._select()
+            .where(
+                s.listing_id == listing_id,
+                s.operation == "create",
+                s.sent_at.is_not(None),
+                or_(
+                    s.outcome == "pending",
+                    s.error_code == ErrorCode.SUBMISSION_NOT_APPLIED.value,
+                ),
+            )
+            .with_only_columns(s.payload_storage_key)
+        )
+        return builtins.list((await self.db.execute(stmt)).scalars())
 
     async def last_for_version(
         self, listing_id: uuid.UUID, version_id: uuid.UUID

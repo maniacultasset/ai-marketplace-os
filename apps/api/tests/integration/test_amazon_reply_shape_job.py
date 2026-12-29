@@ -53,7 +53,7 @@ async def test_applied_put_with_unreadable_reply_is_read_before_retry(
     api: httpx.AsyncClient, amz: AmzWorld
 ) -> None:
     made = await approved(amz.pub)
-    await amz.control(spapi_body="odd_shape")
+    amz.at_first_write(spapi_body="odd_shape")
     item = await publish_one(api, amz.pub, made)
     await _run(item["job_id"])
     job = amz.pub.job(item["job_id"])
