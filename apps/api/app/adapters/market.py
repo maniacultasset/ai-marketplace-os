@@ -20,6 +20,8 @@ and cut to the same caps. Their caps and reason names are pinned equal to the mo
   cannot_measure, parent_asin}`: one catalog item. `cannot_measure` names `product_type` or
   `sales_rank` when the marketplace gave none. `parent_asin` is the product family the item is a
   size or colour of, when the marketplace says so: it joins found items and is never stored.
+  `attributes` holds what a found item says of itself, (name, value) pairs with the names of
+  `FACT_NAMES`: a missing one is not known.
 - `PriceRead {asin, price, cannot_measure}`: one item's competitive price. No price is
   `cannot_measure: price`; a price in another currency than the listing's is kept as given with
   `cannot_measure: currency` (never compared).
@@ -44,6 +46,7 @@ from typing import Final, Literal
 
 __all__ = [
     "ASIN_PATTERN",
+    "FACT_NAMES",
     "MAX_ATTRIBUTES",
     "NAME_MAX",
     "PRODUCT_TYPE_MAX",
@@ -65,6 +68,18 @@ TEXT_MAX: Final = 200
 NAME_MAX: Final = 100
 PRODUCT_TYPE_MAX: Final = 64
 MAX_ATTRIBUTES: Final = 20
+# what `CatalogItemRead.attributes` may say of a found item (V2 week 2 T20), each at most once
+FACT_NAMES: Final = (
+    "gender",
+    "fit",
+    "fabric",
+    "sleeve",
+    "pattern",
+    "gsm",
+    "neck",
+    "color",
+    "image_count",
+)
 ASIN_PATTERN: Final = re.compile(r"[A-Z0-9]{10}", re.ASCII)
 AMOUNT_PATTERN: Final = re.compile(r"(0|[1-9][0-9]{0,11})(\.[0-9]{1,6})?", re.ASCII)
 CURRENCY_PATTERN: Final = re.compile(r"[A-Z]{3}", re.ASCII)

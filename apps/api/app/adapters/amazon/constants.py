@@ -341,15 +341,20 @@ CATALOG_API_VERSION: Final = "2022-04-01"
 CATALOG_PATH: Final = f"/catalog/{CATALOG_API_VERSION}/items"
 # v2-6 W3CA-16: getCatalogItem for one ASIN, and getCompetitivePricing (Product Pricing v0). The
 # product type is read only from `productTypes`, never from `summaries` (SP-API-FACTS §2.3).
-# No `attributes`: the market parsers never read them, and on a 20-item search page they are the
-# part of the reply that grows toward the client's 1 MiB cap.
+# No `attributes`: the own item's facts are the seller's own, never read back from the catalog.
 CATALOG_ITEM_PATH: Final = f"{CATALOG_PATH}/{{asin}}"
 CATALOG_ITEM_INCLUDED: Final = "summaries,classifications,salesRanks,productTypes"
 # V2 week 2 T12: the comparable search also asks which family an item belongs to, in the same
 # call. In Amazon's own sample this is about 0.2 KB more on about 1.4 KB an item (4 KB on a page
 # of 20). A parent lists its children, about 13 bytes each: a page of 20 parents with 2,000
-# children each stays under the client's 1 MiB cap (pinned by test).
-CATALOG_SEARCH_INCLUDED: Final = f"{CATALOG_ITEM_INCLUDED},relationships"
+# children each stays under 1 MiB (pinned by test).
+# V2 week 2 T20: and the attributes and images, still in the one call (searchCatalogItems takes
+# these names together; Amazon's own sample answers so). In that sample they are about 10 KB more
+# an item, 200 KB on a page of 20, and long texts make it more, so the keyword search has its own
+# reply cap, as the listings search has: about 200 KB an item. Past it the search is refused
+# (`ReplyTooLarge`), as past 1 MiB before.
+CATALOG_SEARCH_INCLUDED: Final = f"{CATALOG_ITEM_INCLUDED},relationships,attributes,images"
+CATALOG_SEARCH_MAX_BODY: Final = 4 * 1024 * 1024
 PRICING_V0_VERSION: Final = "v0"
 COMPETITIVE_PRICE_PATH: Final = f"/products/pricing/{PRICING_V0_VERSION}/competitivePrice"
 # W3CA-17: Kuinn's own bound on the ASINs one getCompetitivePricing call carries (the reply's

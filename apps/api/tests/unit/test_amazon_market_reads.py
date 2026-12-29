@@ -22,7 +22,7 @@ from app.adapters.amazon.client import (
 )
 from app.adapters.base import MarketplaceUnavailable, PermissionDenied, RateLimited
 from tests.adapters.amazon_support import FixedRng, spapi_client
-from tests.support.fake_marketplace import build_fake
+from tests.support.fake_marketplace import build_fake, catalog_attributes, catalog_images
 
 ASIN = "B0ABCDEF12"
 OTHER = "B0ZZZZZZ99"
@@ -542,6 +542,43 @@ async def test_the_family_makes_a_page_of_twenty_a_little_longer() -> None:
     found, more, _ = await _search([_search_item(n, parentAsins=["B0PARENT01"]) for n in range(20)])
     assert len(found) == 20 and all(i.parent_asin == "B0PARENT01" for i in found)
     assert 0 < more - plain < 5_000 and more < 1.25 * plain
+
+
+def _described(n: int, text: int = 0) -> dict[str, Any]:
+    """A search item with the usual facts, 7 pictures and, when asked, `text` more characters."""
+    item = _search_item(n, parentAsins=["B0PARENT01"])
+    item["attributes"] = catalog_attributes(
+        fit_type="Oversized",
+        fabric_type="100% Cotton",
+        bullet_point=["Soft 220 GSM fabric"] + ["x" * 500] * (4 + text // 500),
+        product_description="y" * 2_000,
+    )
+    item["images"] = catalog_images(7)
+    return item
+
+
+async def test_the_facts_and_the_image_count_come_with_the_one_search_call() -> None:
+    found, _, calls = await _search([_described(1), _search_item(2)])
+    assert dict(found[0].attributes) == {
+        "fit": "Oversized",
+        "fabric": "100% Cotton",
+        "gsm": "220",
+        "image_count": "7",
+    }
+    assert found[1].attributes == ()
+    assert [c["path"] for c in calls] == ["/catalog/2022-04-01/items"]
+
+
+async def test_a_very_large_page_is_still_read_in_one_call() -> None:
+    """Guard-must-fail: with the client's own 1 MiB cap this page is `ReplyTooLarge`, and the
+    seller gets no research at all."""
+    from app.adapters.amazon.client import MAX_BODY
+    from app.adapters.amazon.constants import CATALOG_SEARCH_MAX_BODY
+
+    found, size, calls = await _search([_described(n, text=150_000) for n in range(20)])
+    assert 2 * MAX_BODY < size < CATALOG_SEARCH_MAX_BODY
+    assert len(calls) == 1 and len(found) == 20
+    assert all(dict(i.attributes)["image_count"] == "7" for i in found)
 
 
 async def test_twenty_parents_with_two_thousand_children_fit_the_clients_cap() -> None:
