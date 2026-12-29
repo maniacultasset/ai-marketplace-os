@@ -1192,23 +1192,27 @@ def _read_product_type(summary: Mapping[str, Any]) -> str | None:
 
 
 def _on_image(issue: Any) -> bool:
-    """An issue on an image attribute, or a missing image named by its category alone."""
+    """An issue on an image attribute, or one with no attribute whose only group is a missing
+    image."""
     if not isinstance(issue, dict):
         return False
     names = set(_names(issue.get("attributeNames")))
     return bool(names & IMAGE_ATTRIBUTES) or (
-        not names and "MISSING_IMAGE" in _names(issue.get("categories"))
+        not names and set(_names(issue.get("categories"))) == {"MISSING_IMAGE"}
     )
 
 
 def _photo_refused(body: Mapping[str, Any]) -> bool:
-    """The reply has an ERROR on an image alone, which a dry run leaves out itself."""
+    """The reply has an ERROR on an image, and each one is on an image alone: the photo a dry run
+    leaves out itself. An issue with no severity is an ERROR, as in `_issue_items`."""
     issues = body.get("issues") or body.get("errors") or []
-    return any(
-        _on_image(i)
-        and set(_names(i.get("attributeNames"))) <= IMAGE_ATTRIBUTES
-        and str(i.get("severity", "")).upper() == "ERROR"
+    errors = [
+        i
         for i in (issues if isinstance(issues, list) else [])
+        if _on_image(i) and str(i.get("severity", "ERROR")).upper() not in ("WARNING", "INFO")
+    ]
+    return bool(errors) and all(
+        set(_names(i.get("attributeNames"))) <= IMAGE_ATTRIBUTES for i in errors
     )
 
 
