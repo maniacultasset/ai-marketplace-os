@@ -387,6 +387,41 @@ def test_field_error_child_beside_a_stopped_child_keeps_syncing(
     assert d.items == {"S1": "inactive", "S2": state}
 
 
+def _asks(field: str) -> ErrorItem:
+    error = _read_error(ErrorCode.ACCOUNT_PERMISSION_DENIED)
+    return error.model_copy(update={"field": field})
+
+
+@pytest.mark.parametrize("beside", [[], [ItemRead("S2", "inactive")], [_fe("S2")]])
+def test_a_permission_error_on_a_field_is_a_step_at_the_marketplace(
+    beside: list[ItemRead],
+) -> None:
+    """The same step as when the error names no field, once nothing of the listing is sold."""
+    d = _decide([_fe("S1", errors=(_asks("content.title"),)), *beside])
+    assert (d.listing_to, d.reason, d.event) == (
+        "blocked",
+        "marketplace_action_required",
+        "marketplace_action_required",
+    )
+    assert d.marketplace_state == "inactive"
+
+
+def test_a_permission_error_on_a_field_beside_a_sold_or_waiting_size_stops_nothing() -> None:
+    error = _fe("S1", errors=(_asks("content.title"),))
+    live = _decide([error, ItemRead("S2", "live")])
+    assert (live.marketplace_state, live.listing_to) == ("partially_live", None)
+    waiting = _decide([error, ItemRead("S2", "processing")])
+    assert (waiting.marketplace_state, waiting.listing_to) == ("processing", None)
+
+
+def test_a_permission_warning_or_another_field_error_keeps_syncing() -> None:
+    warned = _asks("content.title").model_copy(update={"severity": Severity.WARNING})
+    other = _read_error(ErrorCode.VALUE_NOT_ALLOWED).model_copy(update={"field": "content.title"})
+    for error in (warned, other):
+        d = _decide([_fe("S1", errors=(error,))])
+        assert (d.listing_to, d.not_buyable) == (None, True)
+
+
 def test_field_error_child_beside_a_waiting_or_live_child() -> None:
     waiting = _decide([_fe("S1"), ItemRead("S2", "processing")], polls=2)
     assert (waiting.marketplace_state, waiting.poll_count, waiting.not_buyable) == (

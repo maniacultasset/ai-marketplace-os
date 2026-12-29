@@ -268,12 +268,15 @@ def _decide(
             submission_to="live" if submission_open and agg == "live" else None,
         )
     considered = [r for r in reads if not r.parent] or list(reads)
-    if agg in ("rejected", "inactive") and any(field_error(r) for r in considered):
+    on_field = agg in ("rejected", "inactive") and any(field_error(r) for r in considered)
+    # a permission only the marketplace gives: its own step, whether or not the error names a field
+    asks = _needs_permission(considered if on_field else reads)
+    if on_field and not asks:
         return _not_buyable(items, current_state, poll_count)
-    if agg == "rejected" and _needs_permission(reads):
+    if asks and (on_field or agg == "rejected"):
         return SyncDecision(
             items,
-            "rejected",
+            agg,
             event="marketplace_action_required",
             listing_to="blocked",
             reason="marketplace_action_required",

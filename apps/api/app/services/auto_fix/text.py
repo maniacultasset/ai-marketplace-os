@@ -391,6 +391,14 @@ _STAFF_STEPS: Final[Mapping[str, tuple[str, str]]] = {
         "The marketplace refused a price of this listing, or needs a price it did not get; Kuinn "
         "does not change a price by itself.",
     ),
+    "refused_country": (
+        "Correct the country of origin on the product. If a new version appears, it needs "
+        "approval, then it can be sent. If none appears, correct the country in your seller "
+        "account on the marketplace. If the country is right, read the marketplace's message "
+        "there, then close this task. If the marketplace refused the whole listing, send it again.",
+        "The marketplace refused this product's country of origin, or needs one it did not get; "
+        "Kuinn does not change the country by itself.",
+    ),
     "content_review": (
         "Review a listing text or keyword the marketplace refused.",
         "The marketplace refused this listing's text or keywords; Kuinn does not change content "

@@ -21,7 +21,8 @@ Pure: no I/O, no clock, no adapter (the `resolution-plan-pure` import contract).
    marketplace error); RETRY -> `retry`; OPS -> `staff`.
 6. a `seller` step only where the inbox can ask (`seller_answers`: one image, or a fact key it
    answers, CP-D25); otherwise `staff`: `content_review` on a content or keyword path, `mapping`
-   on `listing`, `refused_price` on a price or an MRP, else `unanswerable_fact`.
+   on `listing`, `refused_price` on a price or an MRP, `refused_country` on the
+   country of origin, else `unanswerable_fact`.
 
 Client feedback 14 adds, before rule 5: a DETERMINISTIC or AI_FIELD issue on a path the seller
 locked (`ctx.locked_paths`, `sections.covered`) -> `seller` `edit_content`.
@@ -257,6 +258,8 @@ def staff_action(path: str) -> str:
         return "content_review"
     if fact_key(path) in PRICE_FACTS:
         return "refused_price"  # the seller corrects it on the product, not in the inbox
+    if fact_key(path) == "country_of_origin":
+        return "refused_country"  # the same
     return "unanswerable_fact"
 
 
