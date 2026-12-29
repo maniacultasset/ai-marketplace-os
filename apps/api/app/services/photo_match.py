@@ -389,7 +389,12 @@ async def look_at_front(uow: TenantUnitOfWork, product_id: uuid.UUID) -> FrontLo
         return FrontLook("clear")
     rows = await uow.images.listing_set(product_id)
     live = await live_jobs(uow, [row.photo_match_raw for row in rows])
-    return front_look(rows, now=datetime.now(UTC), live=live)
+    look = front_look(rows, now=datetime.now(UTC), live=live)
+    if look.verdict == "unchecked" and any(job_of(row.photo_match_raw) for row in rows):
+        # the check may have ended between the two reads: its answer is stored before its job ends
+        rows = await uow.images.listing_set(product_id)
+        look = front_look(rows, now=datetime.now(UTC), live=live)
+    return look
 
 
 async def refuse_open_clash(uow: TenantUnitOfWork, product_id: uuid.UUID) -> None:

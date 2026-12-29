@@ -403,3 +403,27 @@ async def test_switched_off_nothing_is_read(monkeypatch: pytest.MonkeyPatch, clo
     _switch(monkeypatch, on=False)
     assert await photo_wait.clash_after_wait(CTX) is False
     assert taken == []
+
+
+@pytest.mark.parametrize(("ended", "verdict"), [("mismatch", "clash"), ("failed", "unchecked")])
+async def test_a_check_that_ends_between_the_two_reads_is_read_again(
+    monkeypatch: pytest.MonkeyPatch, ended: str, verdict: str
+) -> None:
+    """The photo was read while its check ran, the jobs after it had ended: the photo is read once
+    more, so its answer counts."""
+    _switch(monkeypatch, on=True)
+    match = {} if ended == "failed" else {"product_match": 0.9, "colour_match": 0.1}
+    reads = [[_row(status="checking")], [_row(status=ended, match=match)]]
+
+    async def listing_set(_product: uuid.UUID) -> list[ListingImageRow]:
+        return reads.pop(0)
+
+    async def live_among(_ids: list[uuid.UUID]) -> set[uuid.UUID]:
+        return set()
+
+    uow: Any = SimpleNamespace(
+        images=SimpleNamespace(listing_set=listing_set),
+        job_runs=SimpleNamespace(live_among=live_among),
+    )
+    assert (await pm.look_at_front(uow, uuid.uuid4())).verdict == verdict
+    assert reads == []
