@@ -42,7 +42,14 @@ from app.services.market_data.product_words import (
 )
 from app.services.market_data.similar import NO_BRAND, brand_key
 
-__all__ = ["MIN_BRANDS", "WORDS_MAX", "TitleWord", "real_brand", "recurring_words"]
+__all__ = [
+    "MIN_BRANDS",
+    "WORDS_MAX",
+    "TitleWord",
+    "real_brand",
+    "recurring_words",
+    "words_missing",
+]
 
 MIN_BRANDS: Final = 2
 WORDS_MAX: Final = 20
@@ -92,6 +99,7 @@ NOT_MANY: Final = frozenset({"shorts"})  # `short` is another word
 @dataclass(frozen=True, slots=True)
 class TitleWord:
     text: str
+    key: str  # one form for one and more than one
     products: tuple[str, ...]
     of: int
     in_facts: bool
@@ -176,6 +184,12 @@ def recurring_words(items: Sequence[CatalogItemRead], own: OwnProduct) -> tuple[
         true = true_of(own, row.meanings, tokens(text)) or (
             not row.meanings and true_of(own, (), [key])
         )
-        out.append(TitleWord(text, tuple(row.products), len(items), true))
+        out.append(TitleWord(text, key, tuple(row.products), len(items), true))
     out.sort(key=lambda w: (-len(w.products), w.text))
     return tuple(out[:WORDS_MAX])
+
+
+def words_missing(words: Sequence[TitleWord], text: str) -> tuple[TitleWord, ...]:
+    """The words that `text` does not use yet, in any of their spellings."""
+    used = _words(tokens(text))
+    return tuple(word for word in words if word.key not in used)
