@@ -218,7 +218,7 @@ async def _download(app: Any, document: ReportDocument, **over: Any) -> tuple[by
 
     transport = Recording(app)
     async with _http(transport) as http:
-        body = await download_report(
+        report = await download_report(
             document,
             http=http,
             app_env=over.pop("app_env", "production"),
@@ -226,7 +226,7 @@ async def _download(app: Any, document: ReportDocument, **over: Any) -> tuple[by
             resolver=over.pop("resolver", public),
             **over,
         )
-    return body, transport
+    return report.data, transport
 
 
 def _fake(**config: Any) -> Any:
@@ -363,7 +363,7 @@ async def test_decoded_cap_stops_a_gzip_bomb() -> None:
             resolver=public,
             max_decoded=cap + 1,
         )
-    assert len(exact) == cap + 1
+    assert len(exact.data) == cap + 1
 
 
 async def test_fake_gzip_bomb_refused_at_the_default_cap() -> None:
@@ -413,7 +413,7 @@ async def test_multi_member_gzip_reads_whole() -> None:
         got = await download_report(
             doc, http=http, app_env="production", spapi_endpoint=PROD_ENDPOINT, resolver=public
         )
-    assert got == b"first\r\nsecond\r\n"
+    assert got.data == b"first\r\nsecond\r\n"
 
 
 async def test_transport_content_encoding_refused() -> None:
@@ -474,6 +474,107 @@ def test_http_client_loggers_say_nothing_below_warning() -> None:
     configure_logging(get_settings())
     for name in ("httpx", "httpcore"):
         assert not logging.getLogger(name).isEnabledFor(logging.INFO)
+
+
+# ---- the coding of the file, and what the log line says about it ----
+
+ACCENT = "Caf\u00e9 kurta \u2013 blue"
+ACCENT_ROW = {"sku": "SKU-1", "asin": "B0AAAAAAA1", "price": "499.0000", "item_name": ACCENT}
+
+
+async def _read(app: Any, **listings: Any) -> tuple[Any, list[Any]]:
+    """The scripted report through the download and the parser, with the log lines."""
+    from app.adapters.amazon.reports import download_report, parse_merchant_listings
+
+    document = await _doc(app, **{"rows": [ACCENT_ROW], **listings})
+    with capture_logs() as logs:
+        async with _http(Recording(app)) as http:
+            report = await download_report(
+                document,
+                http=http,
+                app_env="production",
+                spapi_endpoint=PROD_ENDPOINT,
+                resolver=public,
+            )
+        parsed = parse_merchant_listings(report.data, report.coding)
+    return parsed, logs
+
+
+@pytest.mark.parametrize("gzip", [False, True])
+@pytest.mark.parametrize(
+    ("coding", "content_type", "named", "read_as"),
+    [
+        ("utf-8-sig", "", "none", "utf-8"),
+        ("utf-8", "text/plain;charset=UTF-8", "utf-8", "utf-8"),
+        ("utf-8-sig", "text/plain;charset=Cp1252", "cp1252", "utf-8"),  # the header is wrong
+        ("cp1252", "text/plain;charset=Cp1252", "cp1252", "cp1252"),
+        ("cp1252", "text/plain; charset=windows-1252", "cp1252", "cp1252"),
+        ("cp1252", "text/plain; charset=ISO-8859-1", "iso8859-1", "cp1252"),
+        ("cp1252", "text/plain;charset=UTF-8", "utf-8", "cp1252"),  # the header is wrong
+        ("cp1252", "", "none", "cp1252"),
+        ("cp1252", "text/plain; charset=no-such-coding", "other", "cp1252"),
+        ("iso8859-15", "text/plain; charset=ISO-8859-15", "iso8859-15", "iso8859-15"),
+    ],
+)
+async def test_the_report_is_read_in_every_coding_it_may_come_in(
+    coding: str, content_type: str, named: str, read_as: str, gzip: bool
+) -> None:
+    title = ACCENT if coding != "iso8859-15" else "Caf\u00e9 kurta \u20ac"
+    row = {**ACCENT_ROW, "item_name": title}
+    parsed, logs = await _read(
+        _fake(), rows=[row], coding=coding, content_type=content_type, gzip=gzip
+    )
+    ((sku, name, price),) = [(r.seller_sku, r.item_name, str(r.price)) for r in parsed.rows]
+    assert (sku, name, price, parsed.malformed) == ("SKU-1", title, "499.00", 0)
+    download, read = logs
+    assert (download["named_coding"], download["link_host"]) == (named, "amazonaws")
+    assert (read["event"], read["coding"], read["rows"]) == ("catalog_report.read", read_as, 1)
+
+
+async def test_the_log_names_a_known_coding_only() -> None:
+    """The header is Amazon's text: only a coding this service knows is written down."""
+    _, logs = await _read(
+        _fake(), coding="cp1252", content_type="text/plain; charset=person-at-example"
+    )
+    assert "person-at-example" not in repr(logs)
+
+
+@pytest.mark.parametrize(
+    ("url", "kind"),
+    [
+        ("https://d34o8swod1owfl.cloudfront.net/Sample?Key=x", "cloudfront"),
+        ("https://reports.example.com/x?Signature=y", "other"),
+        ("https://evil.amazonaws.com.attacker.io/x", "other"),
+        ("https://[broken/x", "other"),
+        ("http://reports.fake.amazonaws.com/x", "amazonaws"),
+    ],
+)
+async def test_a_refused_link_is_logged_by_kind_and_never_fetched(url: str, kind: str) -> None:
+    from pydantic import SecretStr
+
+    app = _fake()
+    with capture_logs() as logs, pytest.raises(MarketplaceUnavailable):
+        await _download(app, ReportDocument(url=SecretStr(url), compression=None))
+    assert app.state.fake.calls == []
+    (line,) = logs
+    assert line["link_host"] == kind
+    for secret in ("d34o8swod1owfl", "example.com", "attacker", "Sample", "Signature", "broken"):
+        assert secret not in repr(logs)
+
+
+async def test_rows_with_cut_empty_cells_are_read() -> None:
+    rows = [
+        {"sku": "SKU-1", "asin": "B0AAAAAAA1", "price": "499.00", "status": ""},
+        {"sku": "SKU-2", "asin": "", "price": "", "status": ""},
+        {"sku": "SKU-3", "asin": "B0AAAAAAA3", "price": "10.00"},
+    ]
+    parsed, _ = await _read(_fake(), rows=rows, cut_empty=True)
+    assert [(r.seller_sku, r.asin, r.status) for r in parsed.rows] == [
+        ("SKU-1", "B0AAAAAAA1", None),
+        ("SKU-2", None, None),
+        ("SKU-3", "B0AAAAAAA3", "Active"),
+    ]
+    assert parsed.malformed == 0
 
 
 # ---- T7: the local-only exception (B8, PLAN D14) ----

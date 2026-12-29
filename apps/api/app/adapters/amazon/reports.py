@@ -22,19 +22,22 @@ named (`SpApiClient.get_report_document`):
   failure is recorded as a message and raised after the `except` block, so no httpx exception
   (which holds the pre-signed URL) is the error's `__context__` or `__cause__`.
 - One log line `marketplace.call` with the fixed path `<report document>`, the status, the byte
-  counts and the duration. Never the URL, its host or its query.
+  counts, the duration, the coding the `content-type` names (`coding_label`) and the kind of host
+  the link has (`link_host_kind`). Never the URL, its host, its query or the header's own text.
 
-`parse_merchant_listings(raw)` reads the tab-separated report (T8): see its docstring.
+`parse_merchant_listings(raw, coding)` reads the tab-separated report (T8): see its docstring.
 """
 
 from __future__ import annotations
 
+import codecs
 import csv
 import io
 import re
 import time
 import zlib
 from collections.abc import Awaitable, Callable, Sequence
+from dataclasses import dataclass
 from decimal import Decimal, InvalidOperation
 from typing import Final
 from urllib.parse import urlsplit
@@ -43,7 +46,7 @@ import httpx
 from mkos_schemas.codes import ErrorCode
 
 from app.adapters.amazon import constants as c
-from app.adapters.amazon.client import ReportDocument, failure
+from app.adapters.amazon.client import ASIN_RE, ReportDocument, failure
 from app.adapters.amazon.definitions import (
     LinkPolicy,
     _resolve,
@@ -61,13 +64,16 @@ REPORT_LINK_POLICY: Final = LinkPolicy((".amazonaws.com",))
 LOG_PATH: Final = "<report document>"
 _GZIP_WBITS: Final = 16 + zlib.MAX_WBITS
 _CHUNK: Final = 64 * 1024
+WINDOWS: Final = "cp1252"
+# the codings of plain text a report may name; any other name is `other` and is never used
+_CODING_RE: Final = re.compile(r"utf-8|ascii|iso8859-[0-9]{1,2}|cp[0-9]{3,5}", re.ASCII)
 
 Resolver = Callable[[str], Awaitable[Sequence[str]]]
 DEFAULT_RESOLVER: Final[Resolver] = _resolve  # the system resolver (getaddrinfo)
 
 
 class ReportUnreadable(AdapterError):  # noqa: N818 - the plan's name (v2-1 T8)
-    """The report is not the expected merchant-listings TSV (bytes that are not UTF-8, or no
+    """The report is not the expected merchant-listings TSV (bytes of no accepted coding, or no
     English `seller-sku` header, e.g. a report cached in another locale)."""
 
 
@@ -130,6 +136,38 @@ class _Inflater:
         return bytes(self._out)
 
 
+@dataclass(frozen=True)
+class DownloadedReport:
+    """The decoded bytes of a report document and the coding its `content-type` names."""
+
+    data: bytes
+    coding: str  # `coding_label`
+
+
+def coding_label(named: str | None) -> str:
+    """Python's own name of the coding a header names, `none` without one and `other` for one this
+    service does not read. The header's text itself goes no further than this function."""
+    if not named:
+        return "none"
+    try:
+        found = codecs.lookup(named).name
+    except (LookupError, ValueError):
+        return "other"
+    return found if _CODING_RE.fullmatch(found) else "other"
+
+
+def link_host_kind(url: str) -> str:
+    """`amazonaws`, `cloudfront` or `other`: enough to see where Amazon keeps its reports, never
+    the host. It decides nothing: `REPORT_LINK_POLICY` alone says which host is fetched."""
+    try:
+        host = (urlsplit(url).hostname or "").lower()
+    except ValueError:
+        return "other"
+    if host.endswith(".amazonaws.com"):
+        return "amazonaws"
+    return "cloudfront" if host.endswith(".cloudfront.net") else "other"
+
+
 async def download_report(
     document: ReportDocument,
     *,
@@ -140,8 +178,9 @@ async def download_report(
     clock: Callable[[], float] = time.monotonic,
     max_wire: int = c.REPORT_MAX_WIRE,
     max_decoded: int = c.REPORT_MAX_DECODED,
-) -> bytes:
-    """The report document's decoded bytes, or `MarketplaceUnavailable` (see the module doc)."""
+) -> DownloadedReport:
+    """The report document's decoded bytes with the coding its header names, or
+    `MarketplaceUnavailable` (see the module doc)."""
     if http.follow_redirects:
         raise ValueError("the report download follows no redirect")
     url = document.url.get_secret_value()
@@ -151,6 +190,7 @@ async def download_report(
     status: int | None = None
     wire = 0
     decoded = b""
+    coding = "none"
     try:
         request = await _request(url, http, app_env, spapi_endpoint, resolver)
         try:
@@ -162,6 +202,7 @@ async def download_report(
             status = response.status_code
             if status != 200:
                 raise _Problem("The report document link was refused.")
+            coding = coding_label(response.charset_encoding)
             encoding = response.headers.get("content-encoding", "identity").strip().lower()
             if encoding not in ("", "identity"):
                 raise _Problem("The report document came with a transport encoding.")
@@ -198,11 +239,13 @@ async def download_report(
         status=status,
         wire_bytes=wire,
         decoded_bytes=len(decoded),
+        named_coding=coding,
+        link_host=link_host_kind(url),
         **extra,
     )
     if problem is not None:
         raise _unavailable(problem)  # outside every `except`: no context holds the URL
-    return decoded
+    return DownloadedReport(decoded, coding)
 
 
 async def _request(
@@ -238,11 +281,12 @@ REPORT_HEADERS: Final = {
     "item-name": "item_name",
     "price": "price",
 }
-_PRICE_RE: Final = re.compile(r"[0-9]{1,12}(\.[0-9]{1,2})?", re.ASCII)
+_PRICE_RE: Final = re.compile(r"[0-9]{1,12}(\.[0-9]{1,2}0{0,8})?", re.ASCII)
 
 
 def parse_price(text: str | None) -> Decimal | None:
-    """A plain non-negative ASCII decimal with at most 2 places, else None (no NaN, Infinity,
+    """A plain non-negative ASCII decimal with at most 2 places (zeros after them change nothing:
+    `499.0000`), else None (no NaN, Infinity,
     exponent, sign, comma group or full-width digit)."""
     if text is None:
         return None
@@ -255,23 +299,53 @@ def parse_price(text: str | None) -> Decimal | None:
         return None
 
 
-def parse_merchant_listings(raw: bytes) -> CatalogExport:
+def _decoded(raw: bytes, coding: str) -> tuple[str, str] | None:
+    """The text and the coding it was read in: strict UTF-8 first, so a good file reads the same
+    whatever its header says, then the named coding, then Windows-1252. ISO-8859-1 is read as
+    Windows-1252, which only adds characters to it."""
+    body = raw.removeprefix(codecs.BOM_UTF8)
+    named = [coding] if _CODING_RE.fullmatch(coding) and coding != "iso8859-1" else []
+    for name in ("utf-8", *named, WINDOWS):
+        try:
+            return body.decode(name), name
+        except UnicodeDecodeError:
+            continue
+    return None
+
+
+def _short_row(cells: list[str], width: int, index: dict[str, int]) -> list[str] | None:
+    """A row with fewer cells than the header, filled with empty cells, when it holds a SKU and
+    its ASIN cell is empty or an ASIN; else None (a piece of a row cut by a line break)."""
+    full = cells + [""] * (width - len(cells))
+    asin = _cell(full, index, "asin")
+    if not full[index["seller_sku"]].strip() or (asin and not ASIN_RE.fullmatch(asin)):
+        return None
+    return full
+
+
+def parse_merchant_listings(raw: bytes, coding: str = "none") -> CatalogExport:
     """The rows of a GET_MERCHANT_LISTINGS_ALL_DATA report (T8; D12, D13).
 
-    - Decoded as `utf-8-sig` (the BOM); bytes that do not decode are `ReportUnreadable`.
+    - Decoded as UTF-8 (with or without the BOM), else in `coding` (what the document's header
+      names, a `coding_label`), else as Windows-1252; bytes of none of them are
+      `ReportUnreadable`.
     - Tab separated with `QUOTE_NONE` (Amazon's flat files do not quote: a double quote is a
       literal character, and a tab always splits a cell).
     - The header row is matched trimmed and case-insensitively on the English names `seller-sku`,
       `asin1`, `status`, `item-name` and `price`. A missing `seller-sku` header (a report cached
       in another locale) is `ReportUnreadable` naming that header, never the data.
-    - A row with fewer cells than the header is skipped and counted as malformed; a blank SKU is
-      skipped; a repeated SKU keeps its first row.
+    - A row with fewer cells than the header is read when only cells after its SKU are missing
+      (`_short_row`). Any other short line is a piece of a row that a line break cut: it is
+      skipped and counted as malformed, and so is the next short line, the rest of that row. A
+      row with more cells is skipped and counted too.
+    - A blank SKU is skipped; a repeated SKU keeps its first row.
     - `price` is a `Decimal` with 2 places or None.
+    - One log line `catalog_report.read`: the coding used, the rows kept and the lines not read.
     """
-    try:
-        text = raw.decode("utf-8-sig")
-    except UnicodeDecodeError:
-        raise _unreadable("The listings report is not UTF-8 text.") from None
+    decoded = _decoded(raw, coding)
+    if decoded is None:
+        raise _unreadable("The listings report is not text in a coding this service reads.")
+    text, used = decoded
     if not text.strip():
         return CatalogExport(rows=[], malformed=0)
     reader = csv.reader(io.StringIO(text, newline=""), delimiter="\t", quoting=csv.QUOTE_NONE)
@@ -286,6 +360,7 @@ def parse_merchant_listings(raw: bytes) -> CatalogExport:
     rows: list[CatalogRow] = []
     seen: set[str] = set()
     malformed = 0
+    cut = False  # the last short line was a piece of a row: the next short line is its rest
     while True:
         try:
             cells = next(reader)
@@ -297,8 +372,13 @@ def parse_merchant_listings(raw: bytes) -> CatalogExport:
         if not cells or (len(cells) == 1 and not cells[0].strip()):
             continue  # a blank line
         if len(cells) < len(names):
-            malformed += 1
-            continue
+            full = _short_row(cells, len(names), index)
+            if full is None or cut:
+                malformed += 1
+                cut = full is None
+                continue
+            cells = full
+        cut = False
         if len(cells) > len(names):  # a tab inside a cell (QUOTE_NONE): the row is malformed
             malformed += 1
             continue
@@ -315,6 +395,7 @@ def parse_merchant_listings(raw: bytes) -> CatalogExport:
                 price=parse_price(_cell(cells, index, "price")),
             )
         )
+    log.info("catalog_report.read", coding=used, rows=len(rows), rows_unread=malformed)
     return CatalogExport(rows=rows, malformed=malformed)
 
 

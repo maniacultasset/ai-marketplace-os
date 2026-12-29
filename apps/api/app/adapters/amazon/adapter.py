@@ -901,7 +901,7 @@ class AmazonAdapter(MarketplaceAdapter):
             follow_redirects=False,
             trust_env=False,
         ) as http:
-            body = await reports.download_report(
+            report = await reports.download_report(
                 document,
                 http=http,
                 app_env=self._report_app_env,
@@ -909,7 +909,7 @@ class AmazonAdapter(MarketplaceAdapter):
                 resolver=resolver,
             )
         try:
-            return reports.parse_merchant_listings(body)
+            return reports.parse_merchant_listings(report.data, report.coding)
         except reports.ReportUnreadable as exc:
             raise CatalogExportUnreadable(exc.report) from None
 
