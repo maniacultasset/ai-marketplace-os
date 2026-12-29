@@ -9,6 +9,7 @@ import pytest
 from app.adapters.amazon.client import validate_sku
 from app.adapters.amazon.reports import ReportUnreadable, parse_merchant_listings, parse_price
 from app.adapters.snapshots import CatalogExport, CatalogRow
+from structlog.testing import capture_logs
 
 HEADER = "item-name\titem-description\tlisting-id\tseller-sku\tprice\tquantity\tasin1\tstatus"
 
@@ -78,9 +79,19 @@ def test_bytes_of_no_accepted_coding_are_unreadable(coding: str) -> None:
 def test_a_line_break_in_a_cell_costs_that_row_only(
     lines: list[str], kept: list[str], unread: int
 ) -> None:
-    parsed = parse_merchant_listings(_tsv(_row("SKU-0"), *lines, _row("SKU-9")))
+    with capture_logs() as logs:
+        parsed = parse_merchant_listings(_tsv(_row("SKU-0"), *lines, _row("SKU-9")))
     assert [r.seller_sku for r in parsed.rows] == ["SKU-0", *kept, "SKU-9"]
     assert parsed.malformed == unread
+    assert logs == [
+        {
+            "event": "catalog_report.read",
+            "log_level": "info",
+            "coding": "utf-8",
+            "rows": len(parsed.rows),
+            "rows_unread": unread,
+        }
+    ]
 
 
 def test_a_row_cut_after_a_filled_cell_keeps_its_listing() -> None:
