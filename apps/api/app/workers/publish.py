@@ -28,8 +28,9 @@ listing is locked only in the short write-ahead transaction.
    older version's open `accepted` row (attempt 1), INSERT the `pending` row (snapshot written
    first under a pre-minted id, deleted again if Tx A refuses), upsert the items, set the account.
    COMMIT before any marketplace call.
-5. **Send**: stamp `sent_at`, use the adapter (opened before step 4, so a switched-off
-   marketplace, S22 T21, fails the job with its 501 report before any row is written), hand it
+5. **Send**: stamp `sent_at` only while this run owns the job and the row is open (`_mark_sent`;
+   the write-ahead asks for the job too: a run whose lease was reaped sends nothing), use the
+   adapter (opened before step 4, so a switched-off marketplace, S22 T21, fails the job with its 501 report before any row is written), hand it
    the images' stable public URLs (SI1, ADR-0026: made after the pins and before the write-ahead
    by `ensure_public`; with images and no public hosting configured the job fails closed with
    `INTERNAL_ERROR`, never a signed URL), `create`/`update`/`patch` with the submission key and
@@ -544,12 +545,26 @@ def _image_tags(prep: Prepared) -> dict[uuid.UUID, str]:
     return {i.id: f"image:{i.id}@{i.content_hash}" for i in prep.images}
 
 
+async def _hold(ctx: JobContext, uow: TenantUnitOfWork) -> None:
+    """This run still owns the job: its row, locked before the listing as the wrapper does. A run
+    whose lease was reaped stops here, and the newer run of the job sends."""
+    if await uow.job_runs.lock_running(ctx.job_run_id, ctx.attempt) is None:
+        raise _taken_over(ctx)
+
+
+def _taken_over(ctx: JobContext) -> RetryableJobError:
+    # the wrapper drops the retry of a run that no longer owns the job
+    log.warning("publish.taken_over", job_run_id=str(ctx.job_run_id), attempt=ctx.attempt)
+    return RetryableJobError(ErrorCode.MARKETPLACE_UNAVAILABLE)
+
+
 async def _write_ahead(ctx: JobContext, prep: Prepared, plan: Attempt, snapshot: bytes) -> None:
     storage = get_storage()
     key, digest = await write_snapshot(storage, ctx.tenant_id, plan.submission_id, snapshot)
     system = prep.trigger == "resolution" and plan.attempt > 1
     try:
         async with tenant_uow(ctx.tenant_id, user_id=prep.created_by) as uow:
+            await _hold(ctx, uow)
             listing = await uow.listings.get_for_update(prep.listing.id)
             if listing is None or listing.status != "publishing":
                 raise _fail(ErrorCode.INVALID_STATUS_TRANSITION, "the listing is not publishing")
@@ -619,12 +634,12 @@ async def _write_ahead(ctx: JobContext, prep: Prepared, plan: Attempt, snapshot:
             )
             if listing.marketplace_account_id is None:
                 await uow.listings.set_columns(listing.id, marketplace_account_id=prep.account_id)
-    except (JobFailed, DomainError) as exc:
+    except (JobFailed, RetryableJobError, DomainError) as exc:
         try:
             await storage.delete(submissions_bucket(), key)
         except Exception as cleanup:  # an orphan under the tenant prefix is tolerated, logged
             log.warning("publish.snapshot_orphan", error_class=type(cleanup).__name__)
-        if isinstance(exc, JobFailed):
+        if isinstance(exc, JobFailed | RetryableJobError):
             raise
         raise _db_refusal(exc) from None
 
@@ -705,8 +720,11 @@ async def _image_urls(ctx: JobContext, prep: Prepared) -> dict[uuid.UUID, str]:
 
 
 async def _mark_sent(ctx: JobContext, prep: Prepared, submission_id: uuid.UUID) -> None:
+    """The last step before a send: this run owns the job and the row is still open, or it stops."""
     async with tenant_uow(ctx.tenant_id, user_id=prep.created_by) as uow:
-        await uow.submissions.mark_sent(submission_id)
+        await _hold(ctx, uow)
+        if not await uow.submissions.mark_sent(submission_id):
+            raise _taken_over(ctx)
 
 
 def _patched(item: AdapterListing, per_sku: Any) -> Mapping[str, Sequence[str]]:
