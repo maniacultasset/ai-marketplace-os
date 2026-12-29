@@ -2,7 +2,7 @@
 
 > Generated from `packages/schemas/jsonschema/openapi.json` by `scripts/docs/gen_api_reference.py`. Do not edit by hand: change the code, export the contract, then run `make docs-handover`.
 
-This is the complete reference of the backend's HTTP API for the frontend and AI teams. It lists all 179 operations: what each one does, who may call it, what to send and what comes back. The same contract ships as generated TypeScript types in the npm package `@maniacultasset/schemas` (GitHub Packages), which the frontend installs under the alias `@mkos/schemas`, so never hand-write a request or response type.
+This is the complete reference of the backend's HTTP API for the frontend and AI teams. It lists all 181 operations: what each one does, who may call it, what to send and what comes back. The same contract ships as generated TypeScript types in the npm package `@maniacultasset/schemas` (GitHub Packages), which the frontend installs under the alias `@mkos/schemas`, so never hand-write a request or response type.
 
 - Read **Conventions** first: auth, tenants, idempotency, concurrency, paging, errors and jobs work the same everywhere.
 - Then use the **summary table** to find an operation, and its section for the details.
@@ -103,10 +103,10 @@ Each operation requires one **action** (shown as "Permission" in every operation
 | `listing:publish` | yes | - | yes | - | 3 |
 | `listing:regenerate` | yes | - | yes | yes | 4 |
 | `marketplace:connect` | yes | yes | - | - | 4 |
-| `product:import` | yes | - | yes | - | 32 |
+| `product:import` | yes | - | yes | - | 33 |
 | `settings:manage` | yes | yes | - | - | 10 |
 | `team:manage` | yes | yes | - | - | 6 |
-| `tenant:read` | yes | yes | yes | yes | 68 |
+| `tenant:read` | yes | yes | yes | yes | 69 |
 
 Public operations (`x-mkos-action: public`) need no token. `/healthz` and `/readyz` carry no action at all. A role not in the table holds nothing. The sign-up queue (`x-mkos-action: platform:admin`, ADR-0019) is not in the table: it needs the caller's own `users.is_platform_admin` flag, whatever their role.
 
@@ -168,6 +168,7 @@ These operations require it:
 - [`POST /api/v1/catalog/category-suggestions`](#post-apiv1catalogcategory-suggestions) (`catalog_category_suggest`)
 - [`POST /api/v1/catalog/photo-checks`](#post-apiv1catalogphoto-checks) (`catalog_photo_check_create`)
 - [`POST /api/v1/competitors/listings/{listing_id}/refresh`](#post-apiv1competitorslistingslisting_idrefresh) (`competitors_listing_refresh`)
+- [`POST /api/v1/competitors/products/{product_id}/refresh`](#post-apiv1competitorsproductsproduct_idrefresh) (`competitors_product_refresh`)
 - [`POST /api/v1/inbox/groups/answer`](#post-apiv1inboxgroupsanswer) (`inbox_groups_answer`)
 - [`POST /api/v1/keywords/listings/{listing_id}/apply`](#post-apiv1keywordslistingslisting_idapply) (`keywords_listing_apply`)
 - [`POST /api/v1/listing-health/catalog-imports`](#post-apiv1listing-healthcatalog-imports) (`listing_health_catalog_imports_create`)
@@ -566,43 +567,45 @@ Auth: `yes` means a Bearer access token is required. Permission: the action the 
 | 140 | GET | [`/api/v1/catalog/requirements`](#get-apiv1catalogrequirements) | What each marketplace needs for a category | yes | `tenant:read`: owner, admin, operator, reviewer | yes (read-only) |
 | 141 | GET | [`/api/v1/competitors/listings/{listing_id}`](#get-apiv1competitorslistingslisting_id) | The listing's latest comparable products and where its price sits among them | yes | `tenant:read`: owner, admin, operator, reviewer | yes (read-only) |
 | 142 | POST | [`/api/v1/competitors/listings/{listing_id}/refresh`](#post-apiv1competitorslistingslisting_idrefresh) | Read the listing's comparable products and their prices from Amazon again | yes | `product:import`: owner, operator | yes (Idempotency-Key) |
-| 143 | GET | [`/api/v1/home/brands`](#get-apiv1homebrands) | Each of the caller's own brands with its counts, each counted inside that brand | yes | `tenant:read`: owner, admin, operator, reviewer | yes (read-only) |
-| 144 | GET | [`/api/v1/home/summary`](#get-apiv1homesummary) | Exact listing counts, what needs you, recent agent work and marketplace status | yes | `tenant:read`: owner, admin, operator, reviewer | yes (read-only) |
-| 145 | GET | [`/api/v1/inbox/groups`](#get-apiv1inboxgroups) | The open Inbox grouped: identical questions and issues across products | yes | `tenant:read`: owner, admin, operator, reviewer | yes (read-only) |
-| 146 | POST | [`/api/v1/inbox/groups/answer`](#post-apiv1inboxgroupsanswer) | Answer one question for many products (never overwrites a value) | yes | `product:import`: owner, operator | yes (Idempotency-Key) |
-| 147 | GET | [`/api/v1/invites`](#get-apiv1invites) | List the tenant's invites, newest first | yes | `team:manage`: owner, admin | yes (read-only) |
-| 148 | POST | [`/api/v1/invites`](#post-apiv1invites) | Invite a teammate: a copied link for 7 days (a new invite for the email replaces the old one) | yes | `team:manage`: owner, admin | no |
-| 149 | POST | [`/api/v1/invites/accept`](#post-apiv1invitesaccept) | Accept an invite with a new account (a password, or the matching Google identity) | no | none (public) | no |
-| 150 | POST | [`/api/v1/invites/join`](#post-apiv1invitesjoin) | Join the inviting brand with the signed-in account whose email matches | yes | `tenant:read`: owner, admin, operator, reviewer | no |
-| 151 | POST | [`/api/v1/invites/lookup`](#post-apiv1inviteslookup) | What an invite link is for: the brand, the role and whether the email has an account | no | none (public) | no |
-| 152 | POST | [`/api/v1/invites/{invite_id}/revoke`](#post-apiv1invitesinvite_idrevoke) | Revoke an invite (idempotent; an accepted invite is 409) | yes | `team:manage`: owner, admin | no |
-| 153 | GET | [`/api/v1/keywords/listings/{listing_id}`](#get-apiv1keywordslistingslisting_id) | The listing's latest keyword clusters, their coverage and whether they are stale | yes | `tenant:read`: owner, admin, operator, reviewer | yes (read-only) |
-| 154 | POST | [`/api/v1/keywords/listings/{listing_id}/apply`](#post-apiv1keywordslistingslisting_idapply) | Add chosen keywords to the listing's search terms (a new version that another member approves) | yes | `listing:edit`: owner, operator | yes (Idempotency-Key) |
-| 155 | POST | [`/api/v1/listing-health/catalog-imports`](#post-apiv1listing-healthcatalog-imports) | Read the account's existing Amazon listings into Listing Health | yes | `product:import`: owner, operator | yes (Idempotency-Key) |
-| 156 | GET | [`/api/v1/listing-health/fixes`](#get-apiv1listing-healthfixes) | Fixes, newest first | yes | `tenant:read`: owner, admin, operator, reviewer | yes (read-only) |
-| 157 | POST | [`/api/v1/listing-health/fixes`](#post-apiv1listing-healthfixes) | Fix many scans at once (a human approves each) | yes | `listing:regenerate`: owner, operator, reviewer | yes (Idempotency-Key) |
-| 158 | GET | [`/api/v1/listing-health/fixes/{fix_id}`](#get-apiv1listing-healthfixesfix_id) | One fix and its before, after and verify scores | yes | `tenant:read`: owner, admin, operator, reviewer | yes (read-only) |
-| 159 | GET | [`/api/v1/listing-health/fixes/{fix_id}/history`](#get-apiv1listing-healthfixesfix_idhistory) | One fix's history, oldest first | yes | `tenant:read`: owner, admin, operator, reviewer | yes (read-only) |
-| 160 | POST | [`/api/v1/listing-health/fixes/{fix_id}/rollback`](#post-apiv1listing-healthfixesfix_idrollback) | Put back the text a fix replaced (a human approves) | yes | `listing:regenerate`: owner, operator, reviewer | yes (Idempotency-Key) |
-| 161 | GET | [`/api/v1/listing-health/listings/{listing_id}/fix-history`](#get-apiv1listing-healthlistingslisting_idfix-history) | A listing's fix history, oldest first | yes | `tenant:read`: owner, admin, operator, reviewer | yes (read-only) |
-| 162 | POST | [`/api/v1/listing-health/listings/{listing_id}/refresh-snapshot`](#post-apiv1listing-healthlistingslisting_idrefresh-snapshot) | Staff: read a published listing again from the marketplace now | yes | `platform:admin`: platform admins only (`users.is_platform_admin`), any role | yes (Idempotency-Key) |
-| 163 | GET | [`/api/v1/listing-health/scans`](#get-apiv1listing-healthscans) | Scan history, newest first | yes | `tenant:read`: owner, admin, operator, reviewer | yes (read-only) |
-| 164 | POST | [`/api/v1/listing-health/scans`](#post-apiv1listing-healthscans) | Scan one listing or a selection | yes | `product:import`: owner, operator | yes (Idempotency-Key) |
-| 165 | GET | [`/api/v1/listing-health/scans/{scan_id}`](#get-apiv1listing-healthscansscan_id) | One scan and its health report | yes | `tenant:read`: owner, admin, operator, reviewer | yes (read-only) |
-| 166 | POST | [`/api/v1/listing-health/scans/{scan_id}/fix`](#post-apiv1listing-healthscansscan_idfix) | Fix a scan's issues (a human approves) | yes | `listing:regenerate`: owner, operator, reviewer | yes (Idempotency-Key) |
-| 167 | GET | [`/api/v1/listing-health/snapshots`](#get-apiv1listing-healthsnapshots) | Live and imported marketplace listings | yes | `tenant:read`: owner, admin, operator, reviewer | yes (read-only) |
-| 168 | POST | [`/api/v1/listing-health/snapshots/{snapshot_id}/adopt`](#post-apiv1listing-healthsnapshotssnapshot_idadopt) | Bring a marketplace listing into Kuinn | yes | `product:import`: owner, operator | yes (Idempotency-Key) |
-| 169 | GET | [`/api/v1/monitoring/alerts`](#get-apiv1monitoringalerts) | Monitoring alerts, newest first | yes | `tenant:read`: owner, admin, operator, reviewer | yes (read-only) |
-| 170 | GET | [`/api/v1/monitoring/alerts/{alert_id}`](#get-apiv1monitoringalertsalert_id) | One monitoring alert and its lifecycle | yes | `tenant:read`: owner, admin, operator, reviewer | yes (read-only) |
-| 171 | POST | [`/api/v1/monitoring/alerts/{alert_id}/acknowledge`](#post-apiv1monitoringalertsalert_idacknowledge) | Acknowledge a monitoring alert | yes | `tenant:read`: owner, admin, operator, reviewer | no |
-| 172 | GET | [`/api/v1/monitoring/listings`](#get-apiv1monitoringlistings) | One plain answer for each live listing, newest first | yes | `tenant:read`: owner, admin, operator, reviewer | yes (read-only) |
-| 173 | GET | [`/api/v1/monitoring/listings/{listing_id}/sent`](#get-apiv1monitoringlistingslisting_idsent) | What was sent beside what the marketplace shows | yes | `tenant:read`: owner, admin, operator, reviewer | yes (read-only) |
-| 174 | POST | [`/api/v1/monitoring/listings/{listing_id}/sent/keep`](#post-apiv1monitoringlistingslisting_idsentkeep) | Keep the marketplace's version of a difference | yes | `listing:approve`: owner, reviewer | yes (Idempotency-Key) |
-| 175 | POST | [`/api/v1/monitoring/listings/{listing_id}/sent/resend`](#post-apiv1monitoringlistingslisting_idsentresend) | Ask to send the last version again for a difference (nothing is sent) | yes | `listing:edit`: owner, operator | yes (Idempotency-Key) |
-| 176 | GET | [`/api/v1/monitoring/listings/{listing_id}/timeline`](#get-apiv1monitoringlistingslisting_idtimeline) | A listing's change events, newest first | yes | `tenant:read`: owner, admin, operator, reviewer | yes (read-only) |
-| 177 | POST | [`/api/v1/profit/calculate`](#post-apiv1profitcalculate) | Fees, payout and profit for a price (nothing is stored) | yes | `tenant:read`: owner, admin, operator, reviewer | no |
-| 178 | GET | [`/api/v1/profit/fee-tables`](#get-apiv1profitfee-tables) | The brand's fee tables, one per marketplace and category | yes | `tenant:read`: owner, admin, operator, reviewer | yes (read-only) |
-| 179 | PATCH | [`/api/v1/profit/fee-tables/{fee_table_id}`](#patch-apiv1profitfee-tablesfee_table_id) | Replace the brand's own rules for one fee table (If-Match: its etag) | yes | `settings:manage`: owner, admin | no (guarded by If-Match) |
+| 143 | GET | [`/api/v1/competitors/products/{product_id}`](#get-apiv1competitorsproductsproduct_id) | The product's latest similar products and where its price sits among them | yes | `tenant:read`: owner, admin, operator, reviewer | yes (read-only) |
+| 144 | POST | [`/api/v1/competitors/products/{product_id}/refresh`](#post-apiv1competitorsproductsproduct_idrefresh) | Look for products like this one on Amazon and read their prices | yes | `product:import`: owner, operator | yes (Idempotency-Key) |
+| 145 | GET | [`/api/v1/home/brands`](#get-apiv1homebrands) | Each of the caller's own brands with its counts, each counted inside that brand | yes | `tenant:read`: owner, admin, operator, reviewer | yes (read-only) |
+| 146 | GET | [`/api/v1/home/summary`](#get-apiv1homesummary) | Exact listing counts, what needs you, recent agent work and marketplace status | yes | `tenant:read`: owner, admin, operator, reviewer | yes (read-only) |
+| 147 | GET | [`/api/v1/inbox/groups`](#get-apiv1inboxgroups) | The open Inbox grouped: identical questions and issues across products | yes | `tenant:read`: owner, admin, operator, reviewer | yes (read-only) |
+| 148 | POST | [`/api/v1/inbox/groups/answer`](#post-apiv1inboxgroupsanswer) | Answer one question for many products (never overwrites a value) | yes | `product:import`: owner, operator | yes (Idempotency-Key) |
+| 149 | GET | [`/api/v1/invites`](#get-apiv1invites) | List the tenant's invites, newest first | yes | `team:manage`: owner, admin | yes (read-only) |
+| 150 | POST | [`/api/v1/invites`](#post-apiv1invites) | Invite a teammate: a copied link for 7 days (a new invite for the email replaces the old one) | yes | `team:manage`: owner, admin | no |
+| 151 | POST | [`/api/v1/invites/accept`](#post-apiv1invitesaccept) | Accept an invite with a new account (a password, or the matching Google identity) | no | none (public) | no |
+| 152 | POST | [`/api/v1/invites/join`](#post-apiv1invitesjoin) | Join the inviting brand with the signed-in account whose email matches | yes | `tenant:read`: owner, admin, operator, reviewer | no |
+| 153 | POST | [`/api/v1/invites/lookup`](#post-apiv1inviteslookup) | What an invite link is for: the brand, the role and whether the email has an account | no | none (public) | no |
+| 154 | POST | [`/api/v1/invites/{invite_id}/revoke`](#post-apiv1invitesinvite_idrevoke) | Revoke an invite (idempotent; an accepted invite is 409) | yes | `team:manage`: owner, admin | no |
+| 155 | GET | [`/api/v1/keywords/listings/{listing_id}`](#get-apiv1keywordslistingslisting_id) | The listing's latest keyword clusters, their coverage and whether they are stale | yes | `tenant:read`: owner, admin, operator, reviewer | yes (read-only) |
+| 156 | POST | [`/api/v1/keywords/listings/{listing_id}/apply`](#post-apiv1keywordslistingslisting_idapply) | Add chosen keywords to the listing's search terms (a new version that another member approves) | yes | `listing:edit`: owner, operator | yes (Idempotency-Key) |
+| 157 | POST | [`/api/v1/listing-health/catalog-imports`](#post-apiv1listing-healthcatalog-imports) | Read the account's existing Amazon listings into Listing Health | yes | `product:import`: owner, operator | yes (Idempotency-Key) |
+| 158 | GET | [`/api/v1/listing-health/fixes`](#get-apiv1listing-healthfixes) | Fixes, newest first | yes | `tenant:read`: owner, admin, operator, reviewer | yes (read-only) |
+| 159 | POST | [`/api/v1/listing-health/fixes`](#post-apiv1listing-healthfixes) | Fix many scans at once (a human approves each) | yes | `listing:regenerate`: owner, operator, reviewer | yes (Idempotency-Key) |
+| 160 | GET | [`/api/v1/listing-health/fixes/{fix_id}`](#get-apiv1listing-healthfixesfix_id) | One fix and its before, after and verify scores | yes | `tenant:read`: owner, admin, operator, reviewer | yes (read-only) |
+| 161 | GET | [`/api/v1/listing-health/fixes/{fix_id}/history`](#get-apiv1listing-healthfixesfix_idhistory) | One fix's history, oldest first | yes | `tenant:read`: owner, admin, operator, reviewer | yes (read-only) |
+| 162 | POST | [`/api/v1/listing-health/fixes/{fix_id}/rollback`](#post-apiv1listing-healthfixesfix_idrollback) | Put back the text a fix replaced (a human approves) | yes | `listing:regenerate`: owner, operator, reviewer | yes (Idempotency-Key) |
+| 163 | GET | [`/api/v1/listing-health/listings/{listing_id}/fix-history`](#get-apiv1listing-healthlistingslisting_idfix-history) | A listing's fix history, oldest first | yes | `tenant:read`: owner, admin, operator, reviewer | yes (read-only) |
+| 164 | POST | [`/api/v1/listing-health/listings/{listing_id}/refresh-snapshot`](#post-apiv1listing-healthlistingslisting_idrefresh-snapshot) | Staff: read a published listing again from the marketplace now | yes | `platform:admin`: platform admins only (`users.is_platform_admin`), any role | yes (Idempotency-Key) |
+| 165 | GET | [`/api/v1/listing-health/scans`](#get-apiv1listing-healthscans) | Scan history, newest first | yes | `tenant:read`: owner, admin, operator, reviewer | yes (read-only) |
+| 166 | POST | [`/api/v1/listing-health/scans`](#post-apiv1listing-healthscans) | Scan one listing or a selection | yes | `product:import`: owner, operator | yes (Idempotency-Key) |
+| 167 | GET | [`/api/v1/listing-health/scans/{scan_id}`](#get-apiv1listing-healthscansscan_id) | One scan and its health report | yes | `tenant:read`: owner, admin, operator, reviewer | yes (read-only) |
+| 168 | POST | [`/api/v1/listing-health/scans/{scan_id}/fix`](#post-apiv1listing-healthscansscan_idfix) | Fix a scan's issues (a human approves) | yes | `listing:regenerate`: owner, operator, reviewer | yes (Idempotency-Key) |
+| 169 | GET | [`/api/v1/listing-health/snapshots`](#get-apiv1listing-healthsnapshots) | Live and imported marketplace listings | yes | `tenant:read`: owner, admin, operator, reviewer | yes (read-only) |
+| 170 | POST | [`/api/v1/listing-health/snapshots/{snapshot_id}/adopt`](#post-apiv1listing-healthsnapshotssnapshot_idadopt) | Bring a marketplace listing into Kuinn | yes | `product:import`: owner, operator | yes (Idempotency-Key) |
+| 171 | GET | [`/api/v1/monitoring/alerts`](#get-apiv1monitoringalerts) | Monitoring alerts, newest first | yes | `tenant:read`: owner, admin, operator, reviewer | yes (read-only) |
+| 172 | GET | [`/api/v1/monitoring/alerts/{alert_id}`](#get-apiv1monitoringalertsalert_id) | One monitoring alert and its lifecycle | yes | `tenant:read`: owner, admin, operator, reviewer | yes (read-only) |
+| 173 | POST | [`/api/v1/monitoring/alerts/{alert_id}/acknowledge`](#post-apiv1monitoringalertsalert_idacknowledge) | Acknowledge a monitoring alert | yes | `tenant:read`: owner, admin, operator, reviewer | no |
+| 174 | GET | [`/api/v1/monitoring/listings`](#get-apiv1monitoringlistings) | One plain answer for each live listing, newest first | yes | `tenant:read`: owner, admin, operator, reviewer | yes (read-only) |
+| 175 | GET | [`/api/v1/monitoring/listings/{listing_id}/sent`](#get-apiv1monitoringlistingslisting_idsent) | What was sent beside what the marketplace shows | yes | `tenant:read`: owner, admin, operator, reviewer | yes (read-only) |
+| 176 | POST | [`/api/v1/monitoring/listings/{listing_id}/sent/keep`](#post-apiv1monitoringlistingslisting_idsentkeep) | Keep the marketplace's version of a difference | yes | `listing:approve`: owner, reviewer | yes (Idempotency-Key) |
+| 177 | POST | [`/api/v1/monitoring/listings/{listing_id}/sent/resend`](#post-apiv1monitoringlistingslisting_idsentresend) | Ask to send the last version again for a difference (nothing is sent) | yes | `listing:edit`: owner, operator | yes (Idempotency-Key) |
+| 178 | GET | [`/api/v1/monitoring/listings/{listing_id}/timeline`](#get-apiv1monitoringlistingslisting_idtimeline) | A listing's change events, newest first | yes | `tenant:read`: owner, admin, operator, reviewer | yes (read-only) |
+| 179 | POST | [`/api/v1/profit/calculate`](#post-apiv1profitcalculate) | Fees, payout and profit for a price (nothing is stored) | yes | `tenant:read`: owner, admin, operator, reviewer | no |
+| 180 | GET | [`/api/v1/profit/fee-tables`](#get-apiv1profitfee-tables) | The brand's fee tables, one per marketplace and category | yes | `tenant:read`: owner, admin, operator, reviewer | yes (read-only) |
+| 181 | PATCH | [`/api/v1/profit/fee-tables/{fee_table_id}`](#patch-apiv1profitfee-tablesfee_table_id) | Replace the brand's own rules for one fee table (If-Match: its etag) | yes | `settings:manage`: owner, admin | no (guarded by If-Match) |
 
 ## Auth
 
@@ -4187,7 +4190,7 @@ Content type `application/json`, required. Schema: `ProductCreate`.
 | `item.height_cm` | number or string or null | no |  |  |
 | `item.length_cm` | number or string or null | no |  |  |
 | `item.weight_g` | integer or null | no |  | min 1; max 2000000 |
-| `kept_photo_check` | string (uuid) or null | no | The `check_id` of `POST /catalog/photo-checks` whose question about the Front the seller answered with a keep: the photo stays kept on the product. One that is not about this photo, colour and type is left out, and the product is still created. |  |
+| `kept_photo_check` | string (uuid) or null | no | The `check_id` of `POST /catalog/photo-checks` whose question about the Front the seller answered with a keep: the photo stays kept on the product. One that is not about this photo, colour and type is left out, and the product is still created. A keep from before a colour was known also stands for a colour that fits the photo. |  |
 | `manufacturer` | PartyIn or null | no | Only when it differs from the brand default. |  |
 | `manufacturer.address_line1` | string | yes |  | min length 1; max length 300 |
 | `manufacturer.address_line2` | string or null | no |  | min length 1; max length 300 |
@@ -16049,7 +16052,7 @@ Every error status above answers with the [error envelope](#the-error-envelope).
 
 **Check a photo against the typed details before the product is saved.**
 
-Does the uploaded Front photo show the product the seller is typing, in the colour they typed? Ask once the photo is up and the type and the colour are filled, when the seller leaves that step: 202 with the check to read with `GET /catalog/photo-checks/{check_id}`. Nothing is saved. The same photo, colour and type answer the earlier check with nothing spent (202 while it runs, 200 with its answer), and `POST /products` with the same photo moves the answer to the product, so it is paid for once. When no check can run it is 200 `unavailable`: go on, the product's own check follows after the save. While AI is paused for every brand it is 503 with the pause's code; past the daily cap 429.
+Does the uploaded Front photo show the product the seller is typing, in the colour they typed? Ask once the photo is up and the name and the type are filled, when the seller leaves that step (with no colour yet, only the product is judged): 202 with the check to read with `GET /catalog/photo-checks/{check_id}`. Nothing is saved. The same photo, colour and type answer the earlier check with nothing spent (202 while it runs, 200 with its answer), and `POST /products` with the same photo moves the answer to the product, so it is paid for once. When no check can run it is 200 `unavailable`: go on, the product's own check follows after the save. While AI is paused for every brand it is 503 with the pause's code; past the daily cap 429.
 
 | | |
 |---|---|
@@ -16072,7 +16075,7 @@ Content type `application/json`, required. Schema: `PhotoCheckIn`.
 | Field | Type | Required | Description | Constraints |
 |---|---|---|---|---|
 | `category` | string | yes |  | pattern `^[a-z0-9_]{2,64}$` |
-| `colour` | string | yes |  | min length 1; max length 200 |
+| `colour` | string or null | no | The colour chosen so far. Left out, the one colour the title names is checked, as for a saved product; when it names none, only the product is checked. | min length 1; max length 200 |
 | `form_id` | string (uuid) | yes | One id per form: a form may ask for a few checks only. |  |
 | `product_type` | string or null | no | The seller's own words for the product, as in `ProductCreate`. With `other_clothing` the photo is checked against them; with any other category they are not read. | max length 64 |
 | `storage_key` | string | yes | The photo's key from `POST /images/upload-url`, after the upload. | min length 1; max length 512; pattern `^[A-Za-z0-9][A-Za-z0-9._/-]*$` |
@@ -16419,6 +16422,8 @@ Every error status above answers with the [error envelope](#the-error-envelope).
 |---|---|
 | [`GET /api/v1/competitors/listings/{listing_id}`](#get-apiv1competitorslistingslisting_id) | The listing's latest comparable products and where its price sits among them |
 | [`POST /api/v1/competitors/listings/{listing_id}/refresh`](#post-apiv1competitorslistingslisting_idrefresh) | Read the listing's comparable products and their prices from Amazon again |
+| [`GET /api/v1/competitors/products/{product_id}`](#get-apiv1competitorsproductsproduct_id) | The product's latest similar products and where its price sits among them |
+| [`POST /api/v1/competitors/products/{product_id}/refresh`](#post-apiv1competitorsproductsproduct_idrefresh) | Look for products like this one on Amazon and read their prices |
 
 ### GET /api/v1/competitors/listings/{listing_id}
 
@@ -16477,9 +16482,126 @@ Every error status above answers with the [error envelope](#the-error-envelope).
 | `comparables.cannot_measure` | array of string (enum) | no |  | max items 10 |
 | `comparables.fetched_at` | string (date-time) | yes |  |  |
 | `comparables.id` | string (uuid) | yes |  |  |
+| `comparables.insights` | ResearchInsightsOut or null | no | What the products show, what the seller's product lacks beside them, the advice and the brief. Worked out at each read from this research and the product as it is now. Null when `items` is empty or the product is gone. |  |
+| `comparables.insights.advice` | array of AdviceOut | no |  | max items 10 |
+| `comparables.insights.advice[].action` | string or null | no | Where the seller can act: `product_facts` (edit the product), `listing_text` (edit the listing) or `photos`. Null when there is nothing to open. | min length 1; max length 100 |
+| `comparables.insights.advice[].kind` | string | yes | `price`, `facts`, `photos`, `words` or `stand_out`. `facts` can come up to three times. Show an unknown one with its text alone. | min length 1; max length 100 |
+| `comparables.insights.advice[].products` | array of string | yes | The ASINs of `items` it rests on. | max items 10 |
+| `comparables.insights.advice[].sources` | array of FactSourceOut | yes |  | min items 1; max items 3 |
+| `comparables.insights.advice[].sources[].at` | string (date-time) | yes | When the fact was read, or saved in Kuinn. |  |
+| `comparables.insights.advice[].sources[].source` | string | yes | Where the fact comes from. `amazon_catalog`: Amazon's catalog. `amazon_price`: Amazon's price read. `amazon_listing`: the seller's own live offer on Amazon. `kuinn`: the value saved on the product in Kuinn. More can be added later: show an unknown one with a neutral text. | min length 1; max length 64 |
+| `comparables.insights.advice[].text` | string | yes | A fixed sentence in plain English, ready to show. | min length 1; max length 1000 |
+| `comparables.insights.brief` | BriefOut or null | no | Null when it was refused: `brief_refused` says why. |  |
+| `comparables.insights.brief.allowed_words` | array of TitleWordOut | no | For the writer: words of similar titles that are true for this product. | max items 20 |
+| `comparables.insights.brief.allowed_words[].in_facts` | boolean | yes | True: the word is true for the seller's product. False: it is not in the seller's facts. That does not mean that it is wrong. |  |
+| `comparables.insights.brief.allowed_words[].of` | integer | yes |  | min 1; max 10 |
+| `comparables.insights.brief.allowed_words[].products` | array of string | yes | The ASINs whose title uses it. | max items 10 |
+| `comparables.insights.brief.allowed_words[].source` | FactSourceOut | yes |  |  |
+| `comparables.insights.brief.allowed_words[].source.at` | string (date-time) | yes | When the fact was read, or saved in Kuinn. |  |
+| `comparables.insights.brief.allowed_words[].source.source` | string | yes | Where the fact comes from. `amazon_catalog`: Amazon's catalog. `amazon_price`: Amazon's price read. `amazon_listing`: the seller's own live offer on Amazon. `kuinn`: the value saved on the product in Kuinn. More can be added later: show an unknown one with a neutral text. | min length 1; max length 64 |
+| `comparables.insights.brief.allowed_words[].text` | string | yes |  | min length 1; max length 200 |
+| `comparables.insights.brief.facts_first` | array of BriefFactOut | no | For the writer: the facts to show first, most shown first. | max items 20 |
+| `comparables.insights.brief.facts_first[].label` | string | yes |  | min length 1; max length 100 |
+| `comparables.insights.brief.facts_first[].name` | string | yes | `fit`, `fabric`, `sleeve`, `pattern`, `gsm`, `neck` or `color`. | min length 1; max length 100 |
+| `comparables.insights.brief.facts_first[].of` | integer | yes |  | min 1; max 10 |
+| `comparables.insights.brief.facts_first[].products` | array of string | yes | The ASINs that show this fact. | max items 10 |
+| `comparables.insights.brief.facts_first[].source` | FactSourceOut | yes |  |  |
+| `comparables.insights.brief.facts_first[].source.at` | string (date-time) | yes | When the fact was read, or saved in Kuinn. |  |
+| `comparables.insights.brief.facts_first[].source.source` | string | yes | Where the fact comes from. `amazon_catalog`: Amazon's catalog. `amazon_price`: Amazon's price read. `amazon_listing`: the seller's own live offer on Amazon. `kuinn`: the value saved on the product in Kuinn. More can be added later: show an unknown one with a neutral text. | min length 1; max length 64 |
+| `comparables.insights.brief.facts_first[].value` | string or null | no | The seller's own value. Null: not told, so it is not to be written. It is never the value of another product. | min length 1; max length 200 |
+| `comparables.insights.brief.facts_first[].value_source` | FactSourceOut or null | no |  |  |
+| `comparables.insights.brief.facts_first[].value_source.at` | string (date-time) | yes | When the fact was read, or saved in Kuinn. |  |
+| `comparables.insights.brief.facts_first[].value_source.source` | string | yes | Where the fact comes from. `amazon_catalog`: Amazon's catalog. `amazon_price`: Amazon's price read. `amazon_listing`: the seller's own live offer on Amazon. `kuinn`: the value saved on the product in Kuinn. More can be added later: show an unknown one with a neutral text. | min length 1; max length 64 |
+| `comparables.insights.brief.gaps` | array of GapOut | no |  | max items 20 |
+| `comparables.insights.brief.gaps[].label` | string | yes |  | min length 1; max length 100 |
+| `comparables.insights.brief.gaps[].name` | string | yes | `fit`, `fabric`, `sleeve`, `pattern`, `gsm`, `neck` or `color`. | min length 1; max length 100 |
+| `comparables.insights.brief.gaps[].of` | integer | yes |  | min 1; max 10 |
+| `comparables.insights.brief.gaps[].products` | array of string | yes |  | max items 10 |
+| `comparables.insights.brief.gaps[].result` | string | yes | `not_in_text`: the seller told it, and the title, bullets and description do not say it. `not_told`: the seller did not tell it, or not for sure. `not_applicable`: it does not apply to this product, so there is nothing to do. | min length 1; max length 100 |
+| `comparables.insights.brief.gaps[].source` | FactSourceOut | yes |  |  |
+| `comparables.insights.brief.gaps[].source.at` | string (date-time) | yes | When the fact was read, or saved in Kuinn. |  |
+| `comparables.insights.brief.gaps[].source.source` | string | yes | Where the fact comes from. `amazon_catalog`: Amazon's catalog. `amazon_price`: Amazon's price read. `amazon_listing`: the seller's own live offer on Amazon. `kuinn`: the value saved on the product in Kuinn. More can be added later: show an unknown one with a neutral text. | min length 1; max length 64 |
+| `comparables.insights.brief.gaps[].text` | string | yes |  | min length 1; max length 1000 |
+| `comparables.insights.brief.photo_advice` | AdviceOut or null | no |  |  |
+| `comparables.insights.brief.photo_advice.action` | string or null | no | Where the seller can act: `product_facts` (edit the product), `listing_text` (edit the listing) or `photos`. Null when there is nothing to open. | min length 1; max length 100 |
+| `comparables.insights.brief.photo_advice.kind` | string | yes | `price`, `facts`, `photos`, `words` or `stand_out`. `facts` can come up to three times. Show an unknown one with its text alone. | min length 1; max length 100 |
+| `comparables.insights.brief.photo_advice.products` | array of string | yes | The ASINs of `items` it rests on. | max items 10 |
+| `comparables.insights.brief.photo_advice.sources` | array of FactSourceOut | yes |  | min items 1; max items 3 |
+| `comparables.insights.brief.photo_advice.sources[].at` | string (date-time) | yes | When the fact was read, or saved in Kuinn. |  |
+| `comparables.insights.brief.photo_advice.sources[].source` | string | yes | Where the fact comes from. `amazon_catalog`: Amazon's catalog. `amazon_price`: Amazon's price read. `amazon_listing`: the seller's own live offer on Amazon. `kuinn`: the value saved on the product in Kuinn. More can be added later: show an unknown one with a neutral text. | min length 1; max length 64 |
+| `comparables.insights.brief.photo_advice.text` | string | yes | A fixed sentence in plain English, ready to show. | min length 1; max length 1000 |
+| `comparables.insights.brief.price_range` | PriceRangeOut or null | no |  |  |
+| `comparables.insights.brief.price_range.max` | MarketAmount | yes |  |  |
+| `comparables.insights.brief.price_range.max.amount` | string | yes |  | pattern `^(0\|[1-9][0-9]{0,11})(\.[0-9]{1,6})?$` |
+| `comparables.insights.brief.price_range.max.currency` | string | yes |  | pattern `^[A-Z]{3}$` |
+| `comparables.insights.brief.price_range.median` | MarketAmount | yes |  |  |
+| `comparables.insights.brief.price_range.median.amount` | string | yes |  | pattern `^(0\|[1-9][0-9]{0,11})(\.[0-9]{1,6})?$` |
+| `comparables.insights.brief.price_range.median.currency` | string | yes |  | pattern `^[A-Z]{3}$` |
+| `comparables.insights.brief.price_range.min` | MarketAmount | yes |  |  |
+| `comparables.insights.brief.price_range.min.amount` | string | yes |  | pattern `^(0\|[1-9][0-9]{0,11})(\.[0-9]{1,6})?$` |
+| `comparables.insights.brief.price_range.min.currency` | string | yes |  | pattern `^[A-Z]{3}$` |
+| `comparables.insights.brief.price_source` | FactSourceOut or null | no |  |  |
+| `comparables.insights.brief.price_source.at` | string (date-time) | yes | When the fact was read, or saved in Kuinn. |  |
+| `comparables.insights.brief.price_source.source` | string | yes | Where the fact comes from. `amazon_catalog`: Amazon's catalog. `amazon_price`: Amazon's price read. `amazon_listing`: the seller's own live offer on Amazon. `kuinn`: the value saved on the product in Kuinn. More can be added later: show an unknown one with a neutral text. | min length 1; max length 64 |
+| `comparables.insights.brief.products` | integer | yes | How many similar products it rests on. | min 1; max 10 |
+| `comparables.insights.brief.special` | array of SpecialFactOut | no | For the writer: what the seller's product has and few of the others show. | max items 20 |
+| `comparables.insights.brief.special[].label` | string | yes |  | min length 1; max length 100 |
+| `comparables.insights.brief.special[].name` | string | yes | `fit`, `fabric`, `sleeve`, `pattern`, `gsm`, `neck` or `color`. | min length 1; max length 100 |
+| `comparables.insights.brief.special[].products` | array of string | yes | The ASINs that show the same value; often none. | max items 10 |
+| `comparables.insights.brief.special[].source` | FactSourceOut | yes |  |  |
+| `comparables.insights.brief.special[].source.at` | string (date-time) | yes | When the fact was read, or saved in Kuinn. |  |
+| `comparables.insights.brief.special[].source.source` | string | yes | Where the fact comes from. `amazon_catalog`: Amazon's catalog. `amazon_price`: Amazon's price read. `amazon_listing`: the seller's own live offer on Amazon. `kuinn`: the value saved on the product in Kuinn. More can be added later: show an unknown one with a neutral text. | min length 1; max length 64 |
+| `comparables.insights.brief.special[].value` | string | yes |  | min length 1; max length 200 |
+| `comparables.insights.brief.usual_images` | UsualImagesOut or null | no |  |  |
+| `comparables.insights.brief.usual_images.count` | integer | yes | The usual number of pictures: the middle one of the known counts. | min 1 |
+| `comparables.insights.brief.usual_images.of` | integer | yes |  | min 1; max 10 |
+| `comparables.insights.brief.usual_images.products` | array of string | yes | The ASINs whose number of pictures is known. | max items 10 |
+| `comparables.insights.brief.usual_images.source` | FactSourceOut | yes |  |  |
+| `comparables.insights.brief.usual_images.source.at` | string (date-time) | yes | When the fact was read, or saved in Kuinn. |  |
+| `comparables.insights.brief.usual_images.source.source` | string | yes | Where the fact comes from. `amazon_catalog`: Amazon's catalog. `amazon_price`: Amazon's price read. `amazon_listing`: the seller's own live offer on Amazon. `kuinn`: the value saved on the product in Kuinn. More can be added later: show an unknown one with a neutral text. | min length 1; max length 64 |
+| `comparables.insights.brief_refused` | BriefRefusedOut or null | no |  |  |
+| `comparables.insights.brief_refused.field` | string | yes | `facts_first`, `allowed_words` or `special`. | min length 1; max length 100 |
+| `comparables.insights.brief_refused.name` | string | yes | The fact, or the word, that stopped the brief. | min length 1; max length 200 |
+| `comparables.insights.brief_refused.text` | string | yes |  | min length 1; max length 1000 |
+| `comparables.insights.brief_refused.why` | string | yes | `another_brand`: it holds the name of a brand of the research. `copied_text`: it has the same words as the title of another product. | min length 1; max length 100 |
+| `comparables.insights.facts` | array of SeenFactOut | no | The facts that more than half of the products show, most shown first. | max items 20 |
+| `comparables.insights.facts[].label` | string | yes | The fact in the seller's words, as `sleeve length`. | min length 1; max length 100 |
+| `comparables.insights.facts[].name` | string | yes | `fit`, `fabric`, `sleeve`, `pattern`, `gsm`, `neck` or `color`. | min length 1; max length 100 |
+| `comparables.insights.facts[].of` | integer | yes | How many products were looked at: `4 of 5`. | min 1; max 10 |
+| `comparables.insights.facts[].products` | array of string | yes | The ASINs of `items` that show it. | max items 10 |
+| `comparables.insights.facts[].source` | FactSourceOut | yes |  |  |
+| `comparables.insights.facts[].source.at` | string (date-time) | yes | When the fact was read, or saved in Kuinn. |  |
+| `comparables.insights.facts[].source.source` | string | yes | Where the fact comes from. `amazon_catalog`: Amazon's catalog. `amazon_price`: Amazon's price read. `amazon_listing`: the seller's own live offer on Amazon. `kuinn`: the value saved on the product in Kuinn. More can be added later: show an unknown one with a neutral text. | min length 1; max length 64 |
+| `comparables.insights.facts[].state` | string | yes | How it is with the seller's product. `in_text`: the listing text says it. `no_text`: the seller told it, and there is no listing text yet. `varies`: it differs between sizes or colours. `not_in_text`, `not_told`, `not_applicable`: see `gaps`. Show an unknown one as no state. | min length 1; max length 100 |
+| `comparables.insights.gaps` | array of GapOut | no |  | max items 20 |
+| `comparables.insights.gaps[].label` | string | yes |  | min length 1; max length 100 |
+| `comparables.insights.gaps[].name` | string | yes | `fit`, `fabric`, `sleeve`, `pattern`, `gsm`, `neck` or `color`. | min length 1; max length 100 |
+| `comparables.insights.gaps[].of` | integer | yes |  | min 1; max 10 |
+| `comparables.insights.gaps[].products` | array of string | yes |  | max items 10 |
+| `comparables.insights.gaps[].result` | string | yes | `not_in_text`: the seller told it, and the title, bullets and description do not say it. `not_told`: the seller did not tell it, or not for sure. `not_applicable`: it does not apply to this product, so there is nothing to do. | min length 1; max length 100 |
+| `comparables.insights.gaps[].source` | FactSourceOut | yes |  |  |
+| `comparables.insights.gaps[].source.at` | string (date-time) | yes | When the fact was read, or saved in Kuinn. |  |
+| `comparables.insights.gaps[].source.source` | string | yes | Where the fact comes from. `amazon_catalog`: Amazon's catalog. `amazon_price`: Amazon's price read. `amazon_listing`: the seller's own live offer on Amazon. `kuinn`: the value saved on the product in Kuinn. More can be added later: show an unknown one with a neutral text. | min length 1; max length 64 |
+| `comparables.insights.gaps[].text` | string | yes |  | min length 1; max length 1000 |
+| `comparables.insights.text_note` | string or null | no | Set when the product has no listing text yet. Then no gap is `not_in_text`. Null when there is a text. | min length 1; max length 1000 |
+| `comparables.insights.usual_images` | UsualImagesOut or null | no | Null when fewer than 2 counts are known. Null is not known, never 0. |  |
+| `comparables.insights.usual_images.count` | integer | yes | The usual number of pictures: the middle one of the known counts. | min 1 |
+| `comparables.insights.usual_images.of` | integer | yes |  | min 1; max 10 |
+| `comparables.insights.usual_images.products` | array of string | yes | The ASINs whose number of pictures is known. | max items 10 |
+| `comparables.insights.usual_images.source` | FactSourceOut | yes |  |  |
+| `comparables.insights.usual_images.source.at` | string (date-time) | yes | When the fact was read, or saved in Kuinn. |  |
+| `comparables.insights.usual_images.source.source` | string | yes | Where the fact comes from. `amazon_catalog`: Amazon's catalog. `amazon_price`: Amazon's price read. `amazon_listing`: the seller's own live offer on Amazon. `kuinn`: the value saved on the product in Kuinn. More can be added later: show an unknown one with a neutral text. | min length 1; max length 64 |
+| `comparables.insights.words` | array of TitleWordOut | no | Words that products of at least 2 brands use in their titles, most used first. No brand of the research is among them. | max items 20 |
+| `comparables.insights.words[].in_facts` | boolean | yes | True: the word is true for the seller's product. False: it is not in the seller's facts. That does not mean that it is wrong. |  |
+| `comparables.insights.words[].of` | integer | yes |  | min 1; max 10 |
+| `comparables.insights.words[].products` | array of string | yes | The ASINs whose title uses it. | max items 10 |
+| `comparables.insights.words[].source` | FactSourceOut | yes |  |  |
+| `comparables.insights.words[].source.at` | string (date-time) | yes | When the fact was read, or saved in Kuinn. |  |
+| `comparables.insights.words[].source.source` | string | yes | Where the fact comes from. `amazon_catalog`: Amazon's catalog. `amazon_price`: Amazon's price read. `amazon_listing`: the seller's own live offer on Amazon. `kuinn`: the value saved on the product in Kuinn. More can be added later: show an unknown one with a neutral text. | min length 1; max length 64 |
+| `comparables.insights.words[].text` | string | yes |  | min length 1; max length 200 |
 | `comparables.items` | array of ComparableItem | no |  | max items 10 |
 | `comparables.items[].asin` | string | yes |  | pattern `^[A-Z0-9]{10}$` |
-| `comparables.items[].attributes` | array of ComparableAttribute | no |  | max items 20 |
+| `comparables.items[].attributes` | array of ComparableAttribute | no | What Amazon's catalog says of this product, each name at most once: `gender`, `fit`, `fabric`, `sleeve`, `pattern`, `gsm` (the fabric weight, a number), `neck`, `color` and `image_count` (how many pictures it has, without the swatch). A missing name is not known: never show it as 0 or as different. Always empty for `own` and in an older research. More names can be added later: leave an unknown one out. | max items 20 |
 | `comparables.items[].attributes[].name` | string | yes |  | min length 1; max length 100 |
 | `comparables.items[].attributes[].value` | string | yes |  | min length 1; max length 200 |
 | `comparables.items[].brand` | string or null | no |  | min length 1; max length 200 |
@@ -16499,7 +16621,7 @@ Every error status above answers with the [error envelope](#the-error-envelope).
 | `comparables.items[].title` | string | yes |  | min length 1; max length 500 |
 | `comparables.own` | ComparableItem or null | no |  |  |
 | `comparables.own.asin` | string | yes |  | pattern `^[A-Z0-9]{10}$` |
-| `comparables.own.attributes` | array of ComparableAttribute | no |  | max items 20 |
+| `comparables.own.attributes` | array of ComparableAttribute | no | What Amazon's catalog says of this product, each name at most once: `gender`, `fit`, `fabric`, `sleeve`, `pattern`, `gsm` (the fabric weight, a number), `neck`, `color` and `image_count` (how many pictures it has, without the swatch). A missing name is not known: never show it as 0 or as different. Always empty for `own` and in an older research. More names can be added later: leave an unknown one out. | max items 20 |
 | `comparables.own.attributes[].name` | string | yes |  | min length 1; max length 100 |
 | `comparables.own.attributes[].value` | string | yes |  | min length 1; max length 200 |
 | `comparables.own.brand` | string or null | no |  | min length 1; max length 200 |
@@ -16573,9 +16695,17 @@ Every error status above answers with the [error envelope](#the-error-envelope).
         "attributes": [],
         "brand": "Other Brand",
         "cannot_measure": [],
+        "facts_source": {
+          "at": "2026-12-18T09:30:00Z",
+          "source": "amazon_catalog"
+        },
         "price": {
           "amount": "799.00",
           "currency": "INR"
+        },
+        "price_source": {
+          "at": "2026-12-18T09:30:00Z",
+          "source": "amazon_price"
         },
         "product_type": "KURTA",
         "sales_rank": 120,
@@ -16585,9 +16715,17 @@ Every error status above answers with the [error envelope](#the-error-envelope).
         "asin": "B0KURTA002",
         "attributes": [],
         "cannot_measure": [],
+        "facts_source": {
+          "at": "2026-12-18T09:30:00Z",
+          "source": "amazon_catalog"
+        },
         "price": {
           "amount": "999.00",
           "currency": "INR"
+        },
+        "price_source": {
+          "at": "2026-12-18T09:30:00Z",
+          "source": "amazon_price"
         },
         "product_type": "KURTA",
         "sales_rank": 340,
@@ -16599,9 +16737,17 @@ Every error status above answers with the [error envelope](#the-error-envelope).
       "attributes": [],
       "brand": "Acme",
       "cannot_measure": [],
+      "facts_source": {
+        "at": "2026-12-18T09:30:00Z",
+        "source": "amazon_catalog"
+      },
       "price": {
         "amount": "899.00",
         "currency": "INR"
+      },
+      "price_source": {
+        "at": "2026-12-18T04:00:00Z",
+        "source": "amazon_listing"
       },
       "product_type": "KURTA",
       "title": "Acme cotton kurta"
@@ -16620,7 +16766,29 @@ Every error status above answers with the [error envelope](#the-error-envelope).
         "amount": "799.00",
         "currency": "INR"
       },
-      "own": "within"
+      "own": "within",
+      "own_price": {
+        "amount": "899.00",
+        "currency": "INR"
+      },
+      "own_source": {
+        "at": "2026-12-18T04:00:00Z",
+        "source": "amazon_listing"
+      }
+    },
+    "price_range": {
+      "max": {
+        "amount": "999.00",
+        "currency": "INR"
+      },
+      "median": {
+        "amount": "799.00",
+        "currency": "INR"
+      },
+      "min": {
+        "amount": "799.00",
+        "currency": "INR"
+      }
     },
     "pricing": "ok",
     "query": [
@@ -16683,6 +16851,1198 @@ curl -X POST "http://localhost:8000/api/v1/competitors/listings/<listing_id>/ref
 | 409 | The request conflicts with the current state. | `ErrorEnvelope` |  | `IDEMPOTENCY_KEY_REUSED`, `AUTH_EXPIRED` |
 | 413 | Request body too large. | `ErrorEnvelope` |  | `PAYLOAD_TOO_LARGE` |
 | 422 | Request validation failed. | `ErrorEnvelope` |  | `VALIDATION_FAILED` |
+| 429 | Too many requests. | `ErrorEnvelope` | `Retry-After` | `RATE_LIMITED` |
+| 501 | Not implemented yet. | `ErrorEnvelope` |  | `NOT_IMPLEMENTED` |
+| default | Any other failure, in the same envelope: 405 `METHOD_NOT_ALLOWED`, 500 `INTERNAL_ERROR`. | `ErrorEnvelope` |  |  |
+
+Every error status above answers with the [error envelope](#the-error-envelope).
+
+**202 body fields** (`application/json`):
+
+| Field | Type | Required | Description | Constraints |
+|---|---|---|---|---|
+| `estimated_duration_seconds` | integer | no |  | min 0; default `30` |
+| `job_id` | string (uuid) | yes |  |  |
+| `listing_id` | string (uuid) or null | no |  |  |
+| `poll_url` | string | yes |  | min length 1 |
+| `status` | JobState (enum) | no |  | one of: `queued`, `running`, `succeeded`, `partial`, `failed`, `cancelled`, `dead_letter`; default `"queued"` |
+| `waiting_for_slot` | boolean | no | True while a `queued` generation waits for a free slot: its brand already has the most generations on the queue (GENERATION_LIVE_JOBS_PER_TENANT). It starts on its own, oldest first, as the brand's earlier ones finish; nothing to retry. | default `false` |
+
+202 example:
+
+```json
+{
+  "estimated_duration_seconds": 30,
+  "job_id": "0b1c2d3e-0000-4000-8000-000000000301",
+  "poll_url": "/api/v1/jobs/0b1c2d3e-0000-4000-8000-000000000301",
+  "status": "queued",
+  "waiting_for_slot": false
+}
+```
+
+[Back to the summary](#all-operations)
+
+### GET /api/v1/competitors/products/{product_id}
+
+**The product's latest similar products and where its price sits among them.**
+
+The product's latest similar products (at most 10 other sellers' products of the same type), the lowest, middle and highest of their prices, and where the product's saved price sits among them. The product needs no listing. A size or colour answers with its style's research. `comparables` is null before the first refresh; `cannot_measure` says what stops a refresh now. Reviews and ratings are never read.
+
+| | |
+|---|---|
+| Operation id | `competitors_product_get` |
+| Auth | Bearer access token |
+| Permission (roles that hold it) | `tenant:read`: owner, admin, operator, reviewer |
+| Idempotent | yes (read-only) |
+| Success | 200 `ProductResearchOut` |
+
+#### Parameters
+
+| Name | In | Type | Required | Description | Constraints |
+|---|---|---|---|---|---|
+| `product_id` | path | string (uuid) | yes |  |  |
+
+#### Request body
+
+None.
+
+#### Example call
+
+```bash
+curl -X GET "http://localhost:8000/api/v1/competitors/products/<product_id>" \
+  -H "Authorization: Bearer <ACCESS_TOKEN>"
+```
+
+#### Responses
+
+| Status | Meaning | Body | Headers | Error codes |
+|---|---|---|---|---|
+| 200 | Success. | `ProductResearchOut` |  |  |
+| 400 | The request could not be parsed. | `ErrorEnvelope` |  | `VALIDATION_FAILED` |
+| 401 | Authentication required. | `ErrorEnvelope` |  | `UNAUTHENTICATED` |
+| 404 | Not found. | `ErrorEnvelope` |  | `NOT_FOUND` |
+| 413 | Request body too large. | `ErrorEnvelope` |  | `PAYLOAD_TOO_LARGE` |
+| 422 | Request validation failed. | `ErrorEnvelope` |  | `VALIDATION_FAILED` |
+| 429 | Too many requests. | `ErrorEnvelope` | `Retry-After` | `RATE_LIMITED` |
+| 501 | Not implemented yet. | `ErrorEnvelope` |  | `NOT_IMPLEMENTED` |
+| default | Any other failure, in the same envelope: 405 `METHOD_NOT_ALLOWED`, 500 `INTERNAL_ERROR`. | `ErrorEnvelope` |  |  |
+
+Every error status above answers with the [error envelope](#the-error-envelope).
+
+**200 body fields** (`application/json`):
+
+| Field | Type | Required | Description | Constraints |
+|---|---|---|---|---|
+| `cannot_measure` | array of string (enum) | no | Why a new research cannot start now. `product_type`: the product has no category, or one that Kuinn cannot match to an Amazon type yet. Choose a category on the product. | max items 10 |
+| `comparables` | ComparableSetOut or null | no | The newest research; null before the first one. `anchor_asin` and `own` are always null. An empty `items` means that Amazon showed no similar product for the words in `query`, unless `partial` is true or its `cannot_measure` has `marketplace_unsupported` or `marketplace_access_pending`: then the search could not be done. |  |
+| `comparables.anchor_asin` | string or null | no |  | pattern `^[A-Z0-9]{10}$` |
+| `comparables.cannot_measure` | array of string (enum) | no |  | max items 10 |
+| `comparables.fetched_at` | string (date-time) | yes |  |  |
+| `comparables.id` | string (uuid) | yes |  |  |
+| `comparables.insights` | ResearchInsightsOut or null | no | What the products show, what the seller's product lacks beside them, the advice and the brief. Worked out at each read from this research and the product as it is now. Null when `items` is empty or the product is gone. |  |
+| `comparables.insights.advice` | array of AdviceOut | no |  | max items 10 |
+| `comparables.insights.advice[].action` | string or null | no | Where the seller can act: `product_facts` (edit the product), `listing_text` (edit the listing) or `photos`. Null when there is nothing to open. | min length 1; max length 100 |
+| `comparables.insights.advice[].kind` | string | yes | `price`, `facts`, `photos`, `words` or `stand_out`. `facts` can come up to three times. Show an unknown one with its text alone. | min length 1; max length 100 |
+| `comparables.insights.advice[].products` | array of string | yes | The ASINs of `items` it rests on. | max items 10 |
+| `comparables.insights.advice[].sources` | array of FactSourceOut | yes |  | min items 1; max items 3 |
+| `comparables.insights.advice[].sources[].at` | string (date-time) | yes | When the fact was read, or saved in Kuinn. |  |
+| `comparables.insights.advice[].sources[].source` | string | yes | Where the fact comes from. `amazon_catalog`: Amazon's catalog. `amazon_price`: Amazon's price read. `amazon_listing`: the seller's own live offer on Amazon. `kuinn`: the value saved on the product in Kuinn. More can be added later: show an unknown one with a neutral text. | min length 1; max length 64 |
+| `comparables.insights.advice[].text` | string | yes | A fixed sentence in plain English, ready to show. | min length 1; max length 1000 |
+| `comparables.insights.brief` | BriefOut or null | no | Null when it was refused: `brief_refused` says why. |  |
+| `comparables.insights.brief.allowed_words` | array of TitleWordOut | no | For the writer: words of similar titles that are true for this product. | max items 20 |
+| `comparables.insights.brief.allowed_words[].in_facts` | boolean | yes | True: the word is true for the seller's product. False: it is not in the seller's facts. That does not mean that it is wrong. |  |
+| `comparables.insights.brief.allowed_words[].of` | integer | yes |  | min 1; max 10 |
+| `comparables.insights.brief.allowed_words[].products` | array of string | yes | The ASINs whose title uses it. | max items 10 |
+| `comparables.insights.brief.allowed_words[].source` | FactSourceOut | yes |  |  |
+| `comparables.insights.brief.allowed_words[].source.at` | string (date-time) | yes | When the fact was read, or saved in Kuinn. |  |
+| `comparables.insights.brief.allowed_words[].source.source` | string | yes | Where the fact comes from. `amazon_catalog`: Amazon's catalog. `amazon_price`: Amazon's price read. `amazon_listing`: the seller's own live offer on Amazon. `kuinn`: the value saved on the product in Kuinn. More can be added later: show an unknown one with a neutral text. | min length 1; max length 64 |
+| `comparables.insights.brief.allowed_words[].text` | string | yes |  | min length 1; max length 200 |
+| `comparables.insights.brief.facts_first` | array of BriefFactOut | no | For the writer: the facts to show first, most shown first. | max items 20 |
+| `comparables.insights.brief.facts_first[].label` | string | yes |  | min length 1; max length 100 |
+| `comparables.insights.brief.facts_first[].name` | string | yes | `fit`, `fabric`, `sleeve`, `pattern`, `gsm`, `neck` or `color`. | min length 1; max length 100 |
+| `comparables.insights.brief.facts_first[].of` | integer | yes |  | min 1; max 10 |
+| `comparables.insights.brief.facts_first[].products` | array of string | yes | The ASINs that show this fact. | max items 10 |
+| `comparables.insights.brief.facts_first[].source` | FactSourceOut | yes |  |  |
+| `comparables.insights.brief.facts_first[].source.at` | string (date-time) | yes | When the fact was read, or saved in Kuinn. |  |
+| `comparables.insights.brief.facts_first[].source.source` | string | yes | Where the fact comes from. `amazon_catalog`: Amazon's catalog. `amazon_price`: Amazon's price read. `amazon_listing`: the seller's own live offer on Amazon. `kuinn`: the value saved on the product in Kuinn. More can be added later: show an unknown one with a neutral text. | min length 1; max length 64 |
+| `comparables.insights.brief.facts_first[].value` | string or null | no | The seller's own value. Null: not told, so it is not to be written. It is never the value of another product. | min length 1; max length 200 |
+| `comparables.insights.brief.facts_first[].value_source` | FactSourceOut or null | no |  |  |
+| `comparables.insights.brief.facts_first[].value_source.at` | string (date-time) | yes | When the fact was read, or saved in Kuinn. |  |
+| `comparables.insights.brief.facts_first[].value_source.source` | string | yes | Where the fact comes from. `amazon_catalog`: Amazon's catalog. `amazon_price`: Amazon's price read. `amazon_listing`: the seller's own live offer on Amazon. `kuinn`: the value saved on the product in Kuinn. More can be added later: show an unknown one with a neutral text. | min length 1; max length 64 |
+| `comparables.insights.brief.gaps` | array of GapOut | no |  | max items 20 |
+| `comparables.insights.brief.gaps[].label` | string | yes |  | min length 1; max length 100 |
+| `comparables.insights.brief.gaps[].name` | string | yes | `fit`, `fabric`, `sleeve`, `pattern`, `gsm`, `neck` or `color`. | min length 1; max length 100 |
+| `comparables.insights.brief.gaps[].of` | integer | yes |  | min 1; max 10 |
+| `comparables.insights.brief.gaps[].products` | array of string | yes |  | max items 10 |
+| `comparables.insights.brief.gaps[].result` | string | yes | `not_in_text`: the seller told it, and the title, bullets and description do not say it. `not_told`: the seller did not tell it, or not for sure. `not_applicable`: it does not apply to this product, so there is nothing to do. | min length 1; max length 100 |
+| `comparables.insights.brief.gaps[].source` | FactSourceOut | yes |  |  |
+| `comparables.insights.brief.gaps[].source.at` | string (date-time) | yes | When the fact was read, or saved in Kuinn. |  |
+| `comparables.insights.brief.gaps[].source.source` | string | yes | Where the fact comes from. `amazon_catalog`: Amazon's catalog. `amazon_price`: Amazon's price read. `amazon_listing`: the seller's own live offer on Amazon. `kuinn`: the value saved on the product in Kuinn. More can be added later: show an unknown one with a neutral text. | min length 1; max length 64 |
+| `comparables.insights.brief.gaps[].text` | string | yes |  | min length 1; max length 1000 |
+| `comparables.insights.brief.photo_advice` | AdviceOut or null | no |  |  |
+| `comparables.insights.brief.photo_advice.action` | string or null | no | Where the seller can act: `product_facts` (edit the product), `listing_text` (edit the listing) or `photos`. Null when there is nothing to open. | min length 1; max length 100 |
+| `comparables.insights.brief.photo_advice.kind` | string | yes | `price`, `facts`, `photos`, `words` or `stand_out`. `facts` can come up to three times. Show an unknown one with its text alone. | min length 1; max length 100 |
+| `comparables.insights.brief.photo_advice.products` | array of string | yes | The ASINs of `items` it rests on. | max items 10 |
+| `comparables.insights.brief.photo_advice.sources` | array of FactSourceOut | yes |  | min items 1; max items 3 |
+| `comparables.insights.brief.photo_advice.sources[].at` | string (date-time) | yes | When the fact was read, or saved in Kuinn. |  |
+| `comparables.insights.brief.photo_advice.sources[].source` | string | yes | Where the fact comes from. `amazon_catalog`: Amazon's catalog. `amazon_price`: Amazon's price read. `amazon_listing`: the seller's own live offer on Amazon. `kuinn`: the value saved on the product in Kuinn. More can be added later: show an unknown one with a neutral text. | min length 1; max length 64 |
+| `comparables.insights.brief.photo_advice.text` | string | yes | A fixed sentence in plain English, ready to show. | min length 1; max length 1000 |
+| `comparables.insights.brief.price_range` | PriceRangeOut or null | no |  |  |
+| `comparables.insights.brief.price_range.max` | MarketAmount | yes |  |  |
+| `comparables.insights.brief.price_range.max.amount` | string | yes |  | pattern `^(0\|[1-9][0-9]{0,11})(\.[0-9]{1,6})?$` |
+| `comparables.insights.brief.price_range.max.currency` | string | yes |  | pattern `^[A-Z]{3}$` |
+| `comparables.insights.brief.price_range.median` | MarketAmount | yes |  |  |
+| `comparables.insights.brief.price_range.median.amount` | string | yes |  | pattern `^(0\|[1-9][0-9]{0,11})(\.[0-9]{1,6})?$` |
+| `comparables.insights.brief.price_range.median.currency` | string | yes |  | pattern `^[A-Z]{3}$` |
+| `comparables.insights.brief.price_range.min` | MarketAmount | yes |  |  |
+| `comparables.insights.brief.price_range.min.amount` | string | yes |  | pattern `^(0\|[1-9][0-9]{0,11})(\.[0-9]{1,6})?$` |
+| `comparables.insights.brief.price_range.min.currency` | string | yes |  | pattern `^[A-Z]{3}$` |
+| `comparables.insights.brief.price_source` | FactSourceOut or null | no |  |  |
+| `comparables.insights.brief.price_source.at` | string (date-time) | yes | When the fact was read, or saved in Kuinn. |  |
+| `comparables.insights.brief.price_source.source` | string | yes | Where the fact comes from. `amazon_catalog`: Amazon's catalog. `amazon_price`: Amazon's price read. `amazon_listing`: the seller's own live offer on Amazon. `kuinn`: the value saved on the product in Kuinn. More can be added later: show an unknown one with a neutral text. | min length 1; max length 64 |
+| `comparables.insights.brief.products` | integer | yes | How many similar products it rests on. | min 1; max 10 |
+| `comparables.insights.brief.special` | array of SpecialFactOut | no | For the writer: what the seller's product has and few of the others show. | max items 20 |
+| `comparables.insights.brief.special[].label` | string | yes |  | min length 1; max length 100 |
+| `comparables.insights.brief.special[].name` | string | yes | `fit`, `fabric`, `sleeve`, `pattern`, `gsm`, `neck` or `color`. | min length 1; max length 100 |
+| `comparables.insights.brief.special[].products` | array of string | yes | The ASINs that show the same value; often none. | max items 10 |
+| `comparables.insights.brief.special[].source` | FactSourceOut | yes |  |  |
+| `comparables.insights.brief.special[].source.at` | string (date-time) | yes | When the fact was read, or saved in Kuinn. |  |
+| `comparables.insights.brief.special[].source.source` | string | yes | Where the fact comes from. `amazon_catalog`: Amazon's catalog. `amazon_price`: Amazon's price read. `amazon_listing`: the seller's own live offer on Amazon. `kuinn`: the value saved on the product in Kuinn. More can be added later: show an unknown one with a neutral text. | min length 1; max length 64 |
+| `comparables.insights.brief.special[].value` | string | yes |  | min length 1; max length 200 |
+| `comparables.insights.brief.usual_images` | UsualImagesOut or null | no |  |  |
+| `comparables.insights.brief.usual_images.count` | integer | yes | The usual number of pictures: the middle one of the known counts. | min 1 |
+| `comparables.insights.brief.usual_images.of` | integer | yes |  | min 1; max 10 |
+| `comparables.insights.brief.usual_images.products` | array of string | yes | The ASINs whose number of pictures is known. | max items 10 |
+| `comparables.insights.brief.usual_images.source` | FactSourceOut | yes |  |  |
+| `comparables.insights.brief.usual_images.source.at` | string (date-time) | yes | When the fact was read, or saved in Kuinn. |  |
+| `comparables.insights.brief.usual_images.source.source` | string | yes | Where the fact comes from. `amazon_catalog`: Amazon's catalog. `amazon_price`: Amazon's price read. `amazon_listing`: the seller's own live offer on Amazon. `kuinn`: the value saved on the product in Kuinn. More can be added later: show an unknown one with a neutral text. | min length 1; max length 64 |
+| `comparables.insights.brief_refused` | BriefRefusedOut or null | no |  |  |
+| `comparables.insights.brief_refused.field` | string | yes | `facts_first`, `allowed_words` or `special`. | min length 1; max length 100 |
+| `comparables.insights.brief_refused.name` | string | yes | The fact, or the word, that stopped the brief. | min length 1; max length 200 |
+| `comparables.insights.brief_refused.text` | string | yes |  | min length 1; max length 1000 |
+| `comparables.insights.brief_refused.why` | string | yes | `another_brand`: it holds the name of a brand of the research. `copied_text`: it has the same words as the title of another product. | min length 1; max length 100 |
+| `comparables.insights.facts` | array of SeenFactOut | no | The facts that more than half of the products show, most shown first. | max items 20 |
+| `comparables.insights.facts[].label` | string | yes | The fact in the seller's words, as `sleeve length`. | min length 1; max length 100 |
+| `comparables.insights.facts[].name` | string | yes | `fit`, `fabric`, `sleeve`, `pattern`, `gsm`, `neck` or `color`. | min length 1; max length 100 |
+| `comparables.insights.facts[].of` | integer | yes | How many products were looked at: `4 of 5`. | min 1; max 10 |
+| `comparables.insights.facts[].products` | array of string | yes | The ASINs of `items` that show it. | max items 10 |
+| `comparables.insights.facts[].source` | FactSourceOut | yes |  |  |
+| `comparables.insights.facts[].source.at` | string (date-time) | yes | When the fact was read, or saved in Kuinn. |  |
+| `comparables.insights.facts[].source.source` | string | yes | Where the fact comes from. `amazon_catalog`: Amazon's catalog. `amazon_price`: Amazon's price read. `amazon_listing`: the seller's own live offer on Amazon. `kuinn`: the value saved on the product in Kuinn. More can be added later: show an unknown one with a neutral text. | min length 1; max length 64 |
+| `comparables.insights.facts[].state` | string | yes | How it is with the seller's product. `in_text`: the listing text says it. `no_text`: the seller told it, and there is no listing text yet. `varies`: it differs between sizes or colours. `not_in_text`, `not_told`, `not_applicable`: see `gaps`. Show an unknown one as no state. | min length 1; max length 100 |
+| `comparables.insights.gaps` | array of GapOut | no |  | max items 20 |
+| `comparables.insights.gaps[].label` | string | yes |  | min length 1; max length 100 |
+| `comparables.insights.gaps[].name` | string | yes | `fit`, `fabric`, `sleeve`, `pattern`, `gsm`, `neck` or `color`. | min length 1; max length 100 |
+| `comparables.insights.gaps[].of` | integer | yes |  | min 1; max 10 |
+| `comparables.insights.gaps[].products` | array of string | yes |  | max items 10 |
+| `comparables.insights.gaps[].result` | string | yes | `not_in_text`: the seller told it, and the title, bullets and description do not say it. `not_told`: the seller did not tell it, or not for sure. `not_applicable`: it does not apply to this product, so there is nothing to do. | min length 1; max length 100 |
+| `comparables.insights.gaps[].source` | FactSourceOut | yes |  |  |
+| `comparables.insights.gaps[].source.at` | string (date-time) | yes | When the fact was read, or saved in Kuinn. |  |
+| `comparables.insights.gaps[].source.source` | string | yes | Where the fact comes from. `amazon_catalog`: Amazon's catalog. `amazon_price`: Amazon's price read. `amazon_listing`: the seller's own live offer on Amazon. `kuinn`: the value saved on the product in Kuinn. More can be added later: show an unknown one with a neutral text. | min length 1; max length 64 |
+| `comparables.insights.gaps[].text` | string | yes |  | min length 1; max length 1000 |
+| `comparables.insights.text_note` | string or null | no | Set when the product has no listing text yet. Then no gap is `not_in_text`. Null when there is a text. | min length 1; max length 1000 |
+| `comparables.insights.usual_images` | UsualImagesOut or null | no | Null when fewer than 2 counts are known. Null is not known, never 0. |  |
+| `comparables.insights.usual_images.count` | integer | yes | The usual number of pictures: the middle one of the known counts. | min 1 |
+| `comparables.insights.usual_images.of` | integer | yes |  | min 1; max 10 |
+| `comparables.insights.usual_images.products` | array of string | yes | The ASINs whose number of pictures is known. | max items 10 |
+| `comparables.insights.usual_images.source` | FactSourceOut | yes |  |  |
+| `comparables.insights.usual_images.source.at` | string (date-time) | yes | When the fact was read, or saved in Kuinn. |  |
+| `comparables.insights.usual_images.source.source` | string | yes | Where the fact comes from. `amazon_catalog`: Amazon's catalog. `amazon_price`: Amazon's price read. `amazon_listing`: the seller's own live offer on Amazon. `kuinn`: the value saved on the product in Kuinn. More can be added later: show an unknown one with a neutral text. | min length 1; max length 64 |
+| `comparables.insights.words` | array of TitleWordOut | no | Words that products of at least 2 brands use in their titles, most used first. No brand of the research is among them. | max items 20 |
+| `comparables.insights.words[].in_facts` | boolean | yes | True: the word is true for the seller's product. False: it is not in the seller's facts. That does not mean that it is wrong. |  |
+| `comparables.insights.words[].of` | integer | yes |  | min 1; max 10 |
+| `comparables.insights.words[].products` | array of string | yes | The ASINs whose title uses it. | max items 10 |
+| `comparables.insights.words[].source` | FactSourceOut | yes |  |  |
+| `comparables.insights.words[].source.at` | string (date-time) | yes | When the fact was read, or saved in Kuinn. |  |
+| `comparables.insights.words[].source.source` | string | yes | Where the fact comes from. `amazon_catalog`: Amazon's catalog. `amazon_price`: Amazon's price read. `amazon_listing`: the seller's own live offer on Amazon. `kuinn`: the value saved on the product in Kuinn. More can be added later: show an unknown one with a neutral text. | min length 1; max length 64 |
+| `comparables.insights.words[].text` | string | yes |  | min length 1; max length 200 |
+| `comparables.items` | array of ComparableItem | no |  | max items 10 |
+| `comparables.items[].asin` | string | yes |  | pattern `^[A-Z0-9]{10}$` |
+| `comparables.items[].attributes` | array of ComparableAttribute | no | What Amazon's catalog says of this product, each name at most once: `gender`, `fit`, `fabric`, `sleeve`, `pattern`, `gsm` (the fabric weight, a number), `neck`, `color` and `image_count` (how many pictures it has, without the swatch). A missing name is not known: never show it as 0 or as different. Always empty for `own` and in an older research. More names can be added later: leave an unknown one out. | max items 20 |
+| `comparables.items[].attributes[].name` | string | yes |  | min length 1; max length 100 |
+| `comparables.items[].attributes[].value` | string | yes |  | min length 1; max length 200 |
+| `comparables.items[].brand` | string or null | no |  | min length 1; max length 200 |
+| `comparables.items[].browse_node` | string or null | no |  | min length 1; max length 200 |
+| `comparables.items[].cannot_measure` | array of string (enum) | no |  | max items 10 |
+| `comparables.items[].facts_source` | FactSourceOut or null | no | The source of the title, brand, product type, sales rank, browse node and attributes. Null when it is not known. |  |
+| `comparables.items[].facts_source.at` | string (date-time) | yes | When the fact was read, or saved in Kuinn. |  |
+| `comparables.items[].facts_source.source` | string | yes | Where the fact comes from. `amazon_catalog`: Amazon's catalog. `amazon_price`: Amazon's price read. `amazon_listing`: the seller's own live offer on Amazon. `kuinn`: the value saved on the product in Kuinn. More can be added later: show an unknown one with a neutral text. | min length 1; max length 64 |
+| `comparables.items[].price` | MarketAmount or null | no |  |  |
+| `comparables.items[].price.amount` | string | yes |  | pattern `^(0\|[1-9][0-9]{0,11})(\.[0-9]{1,6})?$` |
+| `comparables.items[].price.currency` | string | yes |  | pattern `^[A-Z]{3}$` |
+| `comparables.items[].price_source` | FactSourceOut or null | no | The source of `price`. Null when there is no price or it is not known. |  |
+| `comparables.items[].price_source.at` | string (date-time) | yes | When the fact was read, or saved in Kuinn. |  |
+| `comparables.items[].price_source.source` | string | yes | Where the fact comes from. `amazon_catalog`: Amazon's catalog. `amazon_price`: Amazon's price read. `amazon_listing`: the seller's own live offer on Amazon. `kuinn`: the value saved on the product in Kuinn. More can be added later: show an unknown one with a neutral text. | min length 1; max length 64 |
+| `comparables.items[].product_type` | string or null | no |  | min length 1; max length 64 |
+| `comparables.items[].sales_rank` | integer or null | no |  | min 1 |
+| `comparables.items[].title` | string | yes |  | min length 1; max length 500 |
+| `comparables.own` | ComparableItem or null | no |  |  |
+| `comparables.own.asin` | string | yes |  | pattern `^[A-Z0-9]{10}$` |
+| `comparables.own.attributes` | array of ComparableAttribute | no | What Amazon's catalog says of this product, each name at most once: `gender`, `fit`, `fabric`, `sleeve`, `pattern`, `gsm` (the fabric weight, a number), `neck`, `color` and `image_count` (how many pictures it has, without the swatch). A missing name is not known: never show it as 0 or as different. Always empty for `own` and in an older research. More names can be added later: leave an unknown one out. | max items 20 |
+| `comparables.own.attributes[].name` | string | yes |  | min length 1; max length 100 |
+| `comparables.own.attributes[].value` | string | yes |  | min length 1; max length 200 |
+| `comparables.own.brand` | string or null | no |  | min length 1; max length 200 |
+| `comparables.own.browse_node` | string or null | no |  | min length 1; max length 200 |
+| `comparables.own.cannot_measure` | array of string (enum) | no |  | max items 10 |
+| `comparables.own.facts_source` | FactSourceOut or null | no | The source of the title, brand, product type, sales rank, browse node and attributes. Null when it is not known. |  |
+| `comparables.own.facts_source.at` | string (date-time) | yes | When the fact was read, or saved in Kuinn. |  |
+| `comparables.own.facts_source.source` | string | yes | Where the fact comes from. `amazon_catalog`: Amazon's catalog. `amazon_price`: Amazon's price read. `amazon_listing`: the seller's own live offer on Amazon. `kuinn`: the value saved on the product in Kuinn. More can be added later: show an unknown one with a neutral text. | min length 1; max length 64 |
+| `comparables.own.price` | MarketAmount or null | no |  |  |
+| `comparables.own.price.amount` | string | yes |  | pattern `^(0\|[1-9][0-9]{0,11})(\.[0-9]{1,6})?$` |
+| `comparables.own.price.currency` | string | yes |  | pattern `^[A-Z]{3}$` |
+| `comparables.own.price_source` | FactSourceOut or null | no | The source of `price`. Null when there is no price or it is not known. |  |
+| `comparables.own.price_source.at` | string (date-time) | yes | When the fact was read, or saved in Kuinn. |  |
+| `comparables.own.price_source.source` | string | yes | Where the fact comes from. `amazon_catalog`: Amazon's catalog. `amazon_price`: Amazon's price read. `amazon_listing`: the seller's own live offer on Amazon. `kuinn`: the value saved on the product in Kuinn. More can be added later: show an unknown one with a neutral text. | min length 1; max length 64 |
+| `comparables.own.product_type` | string or null | no |  | min length 1; max length 64 |
+| `comparables.own.sales_rank` | integer or null | no |  | min 1 |
+| `comparables.own.title` | string | yes |  | min length 1; max length 500 |
+| `comparables.partial` | boolean | yes |  |  |
+| `comparables.price_position` | PricePositionOut or null | no |  |  |
+| `comparables.price_position.max` | MarketAmount | yes |  |  |
+| `comparables.price_position.max.amount` | string | yes |  | pattern `^(0\|[1-9][0-9]{0,11})(\.[0-9]{1,6})?$` |
+| `comparables.price_position.max.currency` | string | yes |  | pattern `^[A-Z]{3}$` |
+| `comparables.price_position.median` | MarketAmount | yes |  |  |
+| `comparables.price_position.median.amount` | string | yes |  | pattern `^(0\|[1-9][0-9]{0,11})(\.[0-9]{1,6})?$` |
+| `comparables.price_position.median.currency` | string | yes |  | pattern `^[A-Z]{3}$` |
+| `comparables.price_position.min` | MarketAmount | yes |  |  |
+| `comparables.price_position.min.amount` | string | yes |  | pattern `^(0\|[1-9][0-9]{0,11})(\.[0-9]{1,6})?$` |
+| `comparables.price_position.min.currency` | string | yes |  | pattern `^[A-Z]{3}$` |
+| `comparables.price_position.own` | string (enum) | yes |  | one of: `below`, `within`, `above` |
+| `comparables.price_position.own_price` | MarketAmount or null | no | The seller's own price that was placed. Null when not kept. |  |
+| `comparables.price_position.own_price.amount` | string | yes |  | pattern `^(0\|[1-9][0-9]{0,11})(\.[0-9]{1,6})?$` |
+| `comparables.price_position.own_price.currency` | string | yes |  | pattern `^[A-Z]{3}$` |
+| `comparables.price_position.own_source` | FactSourceOut or null | no | The source of `own_price`. Null when it is not known. |  |
+| `comparables.price_position.own_source.at` | string (date-time) | yes | When the fact was read, or saved in Kuinn. |  |
+| `comparables.price_position.own_source.source` | string | yes | Where the fact comes from. `amazon_catalog`: Amazon's catalog. `amazon_price`: Amazon's price read. `amazon_listing`: the seller's own live offer on Amazon. `kuinn`: the value saved on the product in Kuinn. More can be added later: show an unknown one with a neutral text. | min length 1; max length 64 |
+| `comparables.price_range` | PriceRangeOut or null | no | The lowest, middle and highest price of `items`, with no own price needed. Null when too few items have a price, or when it was not worked out. |  |
+| `comparables.price_range.max` | MarketAmount | yes |  |  |
+| `comparables.price_range.max.amount` | string | yes |  | pattern `^(0\|[1-9][0-9]{0,11})(\.[0-9]{1,6})?$` |
+| `comparables.price_range.max.currency` | string | yes |  | pattern `^[A-Z]{3}$` |
+| `comparables.price_range.median` | MarketAmount | yes |  |  |
+| `comparables.price_range.median.amount` | string | yes |  | pattern `^(0\|[1-9][0-9]{0,11})(\.[0-9]{1,6})?$` |
+| `comparables.price_range.median.currency` | string | yes |  | pattern `^[A-Z]{3}$` |
+| `comparables.price_range.min` | MarketAmount | yes |  |  |
+| `comparables.price_range.min.amount` | string | yes |  | pattern `^(0\|[1-9][0-9]{0,11})(\.[0-9]{1,6})?$` |
+| `comparables.price_range.min.currency` | string | yes |  | pattern `^[A-Z]{3}$` |
+| `comparables.pricing` | string (enum) | yes | `role_missing`: Amazon refused the price read for this account, so no prices are shown. Connecting the same Amazon account again may help: it can be done while the account is still active, and a new refresh is not held for the long wait. `partial`: some prices could not be read. | one of: `ok`, `partial`, `role_missing` |
+| `comparables.query` | array of string | no |  | max items 3 |
+| `last_refresh` | CompetitorRefreshOut or null | no | The newest refresh of this product; null when there was none. After a `cancelled`, `failed` or `dead_letter` refresh, or one with `stopped` set, `comparables` is still the earlier research. |  |
+| `last_refresh.finished_at` | string (date-time) or null | no |  |  |
+| `last_refresh.job_id` | string (uuid) | yes |  |  |
+| `last_refresh.status` | JobState (enum) | yes |  | one of: `queued`, `running`, `succeeded`, `partial`, `failed`, `cancelled`, `dead_letter` |
+| `last_refresh.stopped` | string (enum) or null | no | Set on a `succeeded` refresh that read nothing, so `comparables` is an earlier set or null. `no_item`: the listing has no item on Amazon yet. `switch_off`: competitor reads were turned off. | one of: `no_item`, `switch_off` |
+| `product_id` | string (uuid) | yes | The product this research is about. For a size or a colour it is its style: a family has one research. |  |
+
+200 example:
+
+```json
+{
+  "cannot_measure": [],
+  "comparables": {
+    "cannot_measure": [
+      "reviews",
+      "ratings"
+    ],
+    "fetched_at": "2026-12-18T09:30:00Z",
+    "id": "2a4c6e80-1b3d-4f5a-9c7e-8d0f1a2b3c4d",
+    "insights": {
+      "advice": [
+        {
+          "kind": "price",
+          "products": [
+            "B0SHIRT001",
+            "B0SHIRT002",
+            "B0SHIRT003",
+            "B0SHIRT004",
+            "B0SHIRT005"
+          ],
+          "sources": [
+            {
+              "at": "2026-12-18T09:30:00Z",
+              "source": "amazon_price"
+            },
+            {
+              "at": "2026-12-18T09:00:00Z",
+              "source": "kuinn"
+            }
+          ],
+          "text": "Your price of ₹699 is in the range, above the median. Similar products cost ₹499 to ₹899, and the median is ₹649. Show in the photos and the text what makes yours worth it."
+        },
+        {
+          "kind": "facts",
+          "products": [
+            "B0SHIRT001",
+            "B0SHIRT002",
+            "B0SHIRT003",
+            "B0SHIRT004",
+            "B0SHIRT005"
+          ],
+          "sources": [
+            {
+              "at": "2026-12-18T09:30:00Z",
+              "source": "amazon_catalog"
+            }
+          ],
+          "text": "Most similar products show the fit and the fabric. You told us yours: say it clearly in the title and the text."
+        },
+        {
+          "action": "product_facts",
+          "kind": "facts",
+          "products": [
+            "B0SHIRT001",
+            "B0SHIRT002",
+            "B0SHIRT003",
+            "B0SHIRT004",
+            "B0SHIRT005"
+          ],
+          "sources": [
+            {
+              "at": "2026-12-18T09:30:00Z",
+              "source": "amazon_catalog"
+            }
+          ],
+          "text": "Most similar products show the sleeve length and the pattern. You did not tell us yours. Add it to the product if you know it."
+        },
+        {
+          "action": "photos",
+          "kind": "photos",
+          "products": [
+            "B0SHIRT001",
+            "B0SHIRT002",
+            "B0SHIRT003",
+            "B0SHIRT004",
+            "B0SHIRT005"
+          ],
+          "sources": [
+            {
+              "at": "2026-12-18T09:30:00Z",
+              "source": "amazon_catalog"
+            }
+          ],
+          "text": "Similar products usually have 6 pictures. Yours has 2 in Kuinn. Add photos that show the back, the fabric up close, the fit when worn and the size chart."
+        },
+        {
+          "kind": "words",
+          "products": [
+            "B0SHIRT001",
+            "B0SHIRT002",
+            "B0SHIRT003",
+            "B0SHIRT004",
+            "B0SHIRT005"
+          ],
+          "sources": [
+            {
+              "at": "2026-12-18T09:30:00Z",
+              "source": "amazon_catalog"
+            }
+          ],
+          "text": "These words come back in similar titles and are true for your product: men, cotton, oversized, t-shirt, tee. Use them naturally in the title and the details."
+        },
+        {
+          "kind": "stand_out",
+          "products": [
+            "B0SHIRT001",
+            "B0SHIRT002",
+            "B0SHIRT003",
+            "B0SHIRT004",
+            "B0SHIRT005"
+          ],
+          "sources": [
+            {
+              "at": "2026-12-18T09:30:00Z",
+              "source": "amazon_catalog"
+            },
+            {
+              "at": "2026-12-18T09:00:00Z",
+              "source": "kuinn"
+            }
+          ],
+          "text": "Stand out with what is real in your product: 240 GSM, colour Black. Do not copy the text or the photos of other sellers."
+        }
+      ],
+      "brief": {
+        "allowed_words": [
+          {
+            "in_facts": true,
+            "of": 5,
+            "products": [
+              "B0SHIRT001",
+              "B0SHIRT002",
+              "B0SHIRT003",
+              "B0SHIRT004"
+            ],
+            "source": {
+              "at": "2026-12-18T09:30:00Z",
+              "source": "amazon_catalog"
+            },
+            "text": "men"
+          },
+          {
+            "in_facts": true,
+            "of": 5,
+            "products": [
+              "B0SHIRT001",
+              "B0SHIRT003",
+              "B0SHIRT005"
+            ],
+            "source": {
+              "at": "2026-12-18T09:30:00Z",
+              "source": "amazon_catalog"
+            },
+            "text": "cotton"
+          },
+          {
+            "in_facts": true,
+            "of": 5,
+            "products": [
+              "B0SHIRT001",
+              "B0SHIRT002",
+              "B0SHIRT004"
+            ],
+            "source": {
+              "at": "2026-12-18T09:30:00Z",
+              "source": "amazon_catalog"
+            },
+            "text": "oversized"
+          },
+          {
+            "in_facts": true,
+            "of": 5,
+            "products": [
+              "B0SHIRT001",
+              "B0SHIRT003",
+              "B0SHIRT004"
+            ],
+            "source": {
+              "at": "2026-12-18T09:30:00Z",
+              "source": "amazon_catalog"
+            },
+            "text": "t-shirt"
+          },
+          {
+            "in_facts": true,
+            "of": 5,
+            "products": [
+              "B0SHIRT002",
+              "B0SHIRT005"
+            ],
+            "source": {
+              "at": "2026-12-18T09:30:00Z",
+              "source": "amazon_catalog"
+            },
+            "text": "tee"
+          }
+        ],
+        "facts_first": [
+          {
+            "label": "fit",
+            "name": "fit",
+            "of": 5,
+            "products": [
+              "B0SHIRT001",
+              "B0SHIRT002",
+              "B0SHIRT004",
+              "B0SHIRT005"
+            ],
+            "source": {
+              "at": "2026-12-18T09:30:00Z",
+              "source": "amazon_catalog"
+            },
+            "value": "Oversized",
+            "value_source": {
+              "at": "2026-12-18T09:00:00Z",
+              "source": "kuinn"
+            }
+          },
+          {
+            "label": "fabric",
+            "name": "fabric",
+            "of": 5,
+            "products": [
+              "B0SHIRT001",
+              "B0SHIRT002",
+              "B0SHIRT003",
+              "B0SHIRT005"
+            ],
+            "source": {
+              "at": "2026-12-18T09:30:00Z",
+              "source": "amazon_catalog"
+            },
+            "value": "Cotton",
+            "value_source": {
+              "at": "2026-12-18T09:00:00Z",
+              "source": "kuinn"
+            }
+          },
+          {
+            "label": "sleeve length",
+            "name": "sleeve",
+            "of": 5,
+            "products": [
+              "B0SHIRT001",
+              "B0SHIRT003",
+              "B0SHIRT004",
+              "B0SHIRT005"
+            ],
+            "source": {
+              "at": "2026-12-18T09:30:00Z",
+              "source": "amazon_catalog"
+            }
+          },
+          {
+            "label": "pattern",
+            "name": "pattern",
+            "of": 5,
+            "products": [
+              "B0SHIRT001",
+              "B0SHIRT002",
+              "B0SHIRT003",
+              "B0SHIRT004"
+            ],
+            "source": {
+              "at": "2026-12-18T09:30:00Z",
+              "source": "amazon_catalog"
+            }
+          }
+        ],
+        "gaps": [
+          {
+            "label": "sleeve length",
+            "name": "sleeve",
+            "of": 5,
+            "products": [
+              "B0SHIRT001",
+              "B0SHIRT003",
+              "B0SHIRT004",
+              "B0SHIRT005"
+            ],
+            "result": "not_told",
+            "source": {
+              "at": "2026-12-18T09:30:00Z",
+              "source": "amazon_catalog"
+            },
+            "text": "4 of 5 similar products show the sleeve length. You did not tell us yours. Add it if you know it."
+          },
+          {
+            "label": "pattern",
+            "name": "pattern",
+            "of": 5,
+            "products": [
+              "B0SHIRT001",
+              "B0SHIRT002",
+              "B0SHIRT003",
+              "B0SHIRT004"
+            ],
+            "result": "not_told",
+            "source": {
+              "at": "2026-12-18T09:30:00Z",
+              "source": "amazon_catalog"
+            },
+            "text": "4 of 5 similar products show the pattern. You did not tell us yours. Add it if you know it."
+          }
+        ],
+        "photo_advice": {
+          "action": "photos",
+          "kind": "photos",
+          "products": [
+            "B0SHIRT001",
+            "B0SHIRT002",
+            "B0SHIRT003",
+            "B0SHIRT004",
+            "B0SHIRT005"
+          ],
+          "sources": [
+            {
+              "at": "2026-12-18T09:30:00Z",
+              "source": "amazon_catalog"
+            }
+          ],
+          "text": "Similar products usually have 6 pictures. Yours has 2 in Kuinn. Add photos that show the back, the fabric up close, the fit when worn and the size chart."
+        },
+        "price_range": {
+          "max": {
+            "amount": "899.00",
+            "currency": "INR"
+          },
+          "median": {
+            "amount": "649.00",
+            "currency": "INR"
+          },
+          "min": {
+            "amount": "499.00",
+            "currency": "INR"
+          }
+        },
+        "price_source": {
+          "at": "2026-12-18T09:30:00Z",
+          "source": "amazon_price"
+        },
+        "products": 5,
+        "special": [
+          {
+            "label": "GSM",
+            "name": "gsm",
+            "products": [
+              "B0SHIRT004"
+            ],
+            "source": {
+              "at": "2026-12-18T09:00:00Z",
+              "source": "kuinn"
+            },
+            "value": "240 GSM"
+          },
+          {
+            "label": "colour",
+            "name": "color",
+            "products": [],
+            "source": {
+              "at": "2026-12-18T09:00:00Z",
+              "source": "kuinn"
+            },
+            "value": "Black"
+          }
+        ],
+        "usual_images": {
+          "count": 6,
+          "of": 5,
+          "products": [
+            "B0SHIRT001",
+            "B0SHIRT002",
+            "B0SHIRT003",
+            "B0SHIRT004",
+            "B0SHIRT005"
+          ],
+          "source": {
+            "at": "2026-12-18T09:30:00Z",
+            "source": "amazon_catalog"
+          }
+        }
+      },
+      "facts": [
+        {
+          "label": "fit",
+          "name": "fit",
+          "of": 5,
+          "products": [
+            "B0SHIRT001",
+            "B0SHIRT002",
+            "B0SHIRT004",
+            "B0SHIRT005"
+          ],
+          "source": {
+            "at": "2026-12-18T09:30:00Z",
+            "source": "amazon_catalog"
+          },
+          "state": "no_text"
+        },
+        {
+          "label": "fabric",
+          "name": "fabric",
+          "of": 5,
+          "products": [
+            "B0SHIRT001",
+            "B0SHIRT002",
+            "B0SHIRT003",
+            "B0SHIRT005"
+          ],
+          "source": {
+            "at": "2026-12-18T09:30:00Z",
+            "source": "amazon_catalog"
+          },
+          "state": "no_text"
+        },
+        {
+          "label": "sleeve length",
+          "name": "sleeve",
+          "of": 5,
+          "products": [
+            "B0SHIRT001",
+            "B0SHIRT003",
+            "B0SHIRT004",
+            "B0SHIRT005"
+          ],
+          "source": {
+            "at": "2026-12-18T09:30:00Z",
+            "source": "amazon_catalog"
+          },
+          "state": "not_told"
+        },
+        {
+          "label": "pattern",
+          "name": "pattern",
+          "of": 5,
+          "products": [
+            "B0SHIRT001",
+            "B0SHIRT002",
+            "B0SHIRT003",
+            "B0SHIRT004"
+          ],
+          "source": {
+            "at": "2026-12-18T09:30:00Z",
+            "source": "amazon_catalog"
+          },
+          "state": "not_told"
+        }
+      ],
+      "gaps": [
+        {
+          "label": "sleeve length",
+          "name": "sleeve",
+          "of": 5,
+          "products": [
+            "B0SHIRT001",
+            "B0SHIRT003",
+            "B0SHIRT004",
+            "B0SHIRT005"
+          ],
+          "result": "not_told",
+          "source": {
+            "at": "2026-12-18T09:30:00Z",
+            "source": "amazon_catalog"
+          },
+          "text": "4 of 5 similar products show the sleeve length. You did not tell us yours. Add it if you know it."
+        },
+        {
+          "label": "pattern",
+          "name": "pattern",
+          "of": 5,
+          "products": [
+            "B0SHIRT001",
+            "B0SHIRT002",
+            "B0SHIRT003",
+            "B0SHIRT004"
+          ],
+          "result": "not_told",
+          "source": {
+            "at": "2026-12-18T09:30:00Z",
+            "source": "amazon_catalog"
+          },
+          "text": "4 of 5 similar products show the pattern. You did not tell us yours. Add it if you know it."
+        }
+      ],
+      "text_note": "This product has no listing text yet, so nothing can be missing from it.",
+      "usual_images": {
+        "count": 6,
+        "of": 5,
+        "products": [
+          "B0SHIRT001",
+          "B0SHIRT002",
+          "B0SHIRT003",
+          "B0SHIRT004",
+          "B0SHIRT005"
+        ],
+        "source": {
+          "at": "2026-12-18T09:30:00Z",
+          "source": "amazon_catalog"
+        }
+      },
+      "words": [
+        {
+          "in_facts": true,
+          "of": 5,
+          "products": [
+            "B0SHIRT001",
+            "B0SHIRT002",
+            "B0SHIRT003",
+            "B0SHIRT004"
+          ],
+          "source": {
+            "at": "2026-12-18T09:30:00Z",
+            "source": "amazon_catalog"
+          },
+          "text": "men"
+        },
+        {
+          "in_facts": true,
+          "of": 5,
+          "products": [
+            "B0SHIRT001",
+            "B0SHIRT003",
+            "B0SHIRT005"
+          ],
+          "source": {
+            "at": "2026-12-18T09:30:00Z",
+            "source": "amazon_catalog"
+          },
+          "text": "cotton"
+        },
+        {
+          "in_facts": true,
+          "of": 5,
+          "products": [
+            "B0SHIRT001",
+            "B0SHIRT002",
+            "B0SHIRT004"
+          ],
+          "source": {
+            "at": "2026-12-18T09:30:00Z",
+            "source": "amazon_catalog"
+          },
+          "text": "oversized"
+        },
+        {
+          "in_facts": true,
+          "of": 5,
+          "products": [
+            "B0SHIRT001",
+            "B0SHIRT003",
+            "B0SHIRT004"
+          ],
+          "source": {
+            "at": "2026-12-18T09:30:00Z",
+            "source": "amazon_catalog"
+          },
+          "text": "t-shirt"
+        },
+        {
+          "in_facts": false,
+          "of": 5,
+          "products": [
+            "B0SHIRT001",
+            "B0SHIRT003"
+          ],
+          "source": {
+            "at": "2026-12-18T09:30:00Z",
+            "source": "amazon_catalog"
+          },
+          "text": "half sleeve"
+        },
+        {
+          "in_facts": false,
+          "of": 5,
+          "products": [
+            "B0SHIRT004",
+            "B0SHIRT005"
+          ],
+          "source": {
+            "at": "2026-12-18T09:30:00Z",
+            "source": "amazon_catalog"
+          },
+          "text": "premium"
+        },
+        {
+          "in_facts": true,
+          "of": 5,
+          "products": [
+            "B0SHIRT002",
+            "B0SHIRT005"
+          ],
+          "source": {
+            "at": "2026-12-18T09:30:00Z",
+            "source": "amazon_catalog"
+          },
+          "text": "tee"
+        }
+      ]
+    },
+    "items": [
+      {
+        "asin": "B0SHIRT001",
+        "attributes": [
+          {
+            "name": "fit",
+            "value": "Oversized"
+          },
+          {
+            "name": "fabric",
+            "value": "100% Cotton"
+          },
+          {
+            "name": "sleeve",
+            "value": "Half Sleeve"
+          },
+          {
+            "name": "pattern",
+            "value": "Solid"
+          },
+          {
+            "name": "image_count",
+            "value": "6"
+          }
+        ],
+        "brand": "RiverTee",
+        "cannot_measure": [],
+        "facts_source": {
+          "at": "2026-12-18T09:30:00Z",
+          "source": "amazon_catalog"
+        },
+        "price": {
+          "amount": "649.00",
+          "currency": "INR"
+        },
+        "price_source": {
+          "at": "2026-12-18T09:30:00Z",
+          "source": "amazon_price"
+        },
+        "product_type": "SHIRT",
+        "sales_rank": 210,
+        "title": "RiverTee Men's Oversized Cotton T-Shirt Half Sleeve Solid"
+      },
+      {
+        "asin": "B0SHIRT002",
+        "attributes": [
+          {
+            "name": "fit",
+            "value": "Oversized"
+          },
+          {
+            "name": "fabric",
+            "value": "Cotton"
+          },
+          {
+            "name": "pattern",
+            "value": "Printed"
+          },
+          {
+            "name": "image_count",
+            "value": "6"
+          }
+        ],
+        "brand": "Northlane",
+        "cannot_measure": [],
+        "facts_source": {
+          "at": "2026-12-18T09:30:00Z",
+          "source": "amazon_catalog"
+        },
+        "price": {
+          "amount": "499.00",
+          "currency": "INR"
+        },
+        "price_source": {
+          "at": "2026-12-18T09:30:00Z",
+          "source": "amazon_price"
+        },
+        "product_type": "SHIRT",
+        "sales_rank": 95,
+        "title": "Northlane Oversized Fit Printed Tee for Men"
+      },
+      {
+        "asin": "B0SHIRT003",
+        "attributes": [
+          {
+            "name": "fabric",
+            "value": "Cotton"
+          },
+          {
+            "name": "sleeve",
+            "value": "Half Sleeve"
+          },
+          {
+            "name": "pattern",
+            "value": "Solid"
+          },
+          {
+            "name": "image_count",
+            "value": "5"
+          }
+        ],
+        "brand": "Bluefinch",
+        "cannot_measure": [],
+        "facts_source": {
+          "at": "2026-12-18T09:30:00Z",
+          "source": "amazon_catalog"
+        },
+        "price": {
+          "amount": "599.00",
+          "currency": "INR"
+        },
+        "price_source": {
+          "at": "2026-12-18T09:30:00Z",
+          "source": "amazon_price"
+        },
+        "product_type": "SHIRT",
+        "sales_rank": 430,
+        "title": "Bluefinch Men Cotton T Shirt with Half Sleeves"
+      },
+      {
+        "asin": "B0SHIRT004",
+        "attributes": [
+          {
+            "name": "fit",
+            "value": "Oversized"
+          },
+          {
+            "name": "sleeve",
+            "value": "Short Sleeve"
+          },
+          {
+            "name": "pattern",
+            "value": "Solid"
+          },
+          {
+            "name": "gsm",
+            "value": "240"
+          },
+          {
+            "name": "image_count",
+            "value": "7"
+          }
+        ],
+        "brand": "Oakmark",
+        "cannot_measure": [],
+        "facts_source": {
+          "at": "2026-12-18T09:30:00Z",
+          "source": "amazon_catalog"
+        },
+        "price": {
+          "amount": "749.00",
+          "currency": "INR"
+        },
+        "price_source": {
+          "at": "2026-12-18T09:30:00Z",
+          "source": "amazon_price"
+        },
+        "product_type": "SHIRT",
+        "sales_rank": 640,
+        "title": "Oakmark Premium Oversized Tshirt for Men"
+      },
+      {
+        "asin": "B0SHIRT005",
+        "attributes": [
+          {
+            "name": "fit",
+            "value": "Relaxed Fit"
+          },
+          {
+            "name": "fabric",
+            "value": "Cotton"
+          },
+          {
+            "name": "sleeve",
+            "value": "Half Sleeve"
+          },
+          {
+            "name": "neck",
+            "value": "Crew Neck"
+          },
+          {
+            "name": "color",
+            "value": "White"
+          },
+          {
+            "name": "image_count",
+            "value": "8"
+          }
+        ],
+        "brand": "Saltroad",
+        "cannot_measure": [],
+        "facts_source": {
+          "at": "2026-12-18T09:30:00Z",
+          "source": "amazon_catalog"
+        },
+        "price": {
+          "amount": "899.00",
+          "currency": "INR"
+        },
+        "price_source": {
+          "at": "2026-12-18T09:30:00Z",
+          "source": "amazon_price"
+        },
+        "product_type": "SHIRT",
+        "sales_rank": 820,
+        "title": "Saltroad Premium Heavy Cotton Tee"
+      }
+    ],
+    "partial": false,
+    "price_position": {
+      "max": {
+        "amount": "899.00",
+        "currency": "INR"
+      },
+      "median": {
+        "amount": "649.00",
+        "currency": "INR"
+      },
+      "min": {
+        "amount": "499.00",
+        "currency": "INR"
+      },
+      "own": "within",
+      "own_price": {
+        "amount": "699.00",
+        "currency": "INR"
+      },
+      "own_source": {
+        "at": "2026-12-18T09:00:00Z",
+        "source": "kuinn"
+      }
+    },
+    "price_range": {
+      "max": {
+        "amount": "899.00",
+        "currency": "INR"
+      },
+      "median": {
+        "amount": "649.00",
+        "currency": "INR"
+      },
+      "min": {
+        "amount": "499.00",
+        "currency": "INR"
+      }
+    },
+    "pricing": "ok",
+    "query": [
+      "men oversized cotton t-shirts",
+      "men black t-shirts"
+    ]
+  },
+  "last_refresh": {
+    "finished_at": "2026-12-18T09:30:00Z",
+    "job_id": "6c2e8a4d-9b1f-4d3c-a5e7-0f1b2c3d4e5f",
+    "status": "succeeded"
+  },
+  "product_id": "3f0c2a8e-5b7d-4e1f-8a9c-0d1e2f3a4b5c"
+}
+```
+
+[Back to the summary](#all-operations)
+
+### POST /api/v1/competitors/products/{product_id}/refresh
+
+**Look for products like this one on Amazon and read their prices.**
+
+Look on Amazon for products like this one and read their prices. The product needs no listing, and nothing is changed on Amazon. 202 names the job (a refresh already queued or running is returned). 409 `AUTH_EXPIRED`: no Amazon account can be read; `message` says what to do and `details.loc` is `marketplace_account`, then `not_connected` or `reconnect`. 422 at `category`: the product has no category (`VALIDATION_FAILED`), or one with no Amazon type yet (`CATEGORY_NOT_MAPPED`). 429 with Retry-After as for a listing. Poll `GET /jobs/{job_id}`, then read `last_refresh` on the product's competitors.
+
+| | |
+|---|---|
+| Operation id | `competitors_product_refresh` |
+| Auth | Bearer access token |
+| Permission (roles that hold it) | `product:import`: owner, operator |
+| Idempotent | yes (Idempotency-Key) |
+| Success | 202 `JobAccepted` |
+
+#### Parameters
+
+| Name | In | Type | Required | Description | Constraints |
+|---|---|---|---|---|---|
+| `product_id` | path | string (uuid) | yes |  |  |
+| `Idempotency-Key` | header | string | yes | 1-255 visible ASCII characters. The same key with the same body replays the stored response; with a different body it is 409 IDEMPOTENCY_KEY_REUSED (24 h). | pattern `^[\x21-\x7E]{1,255}$` |
+
+#### Request body
+
+None.
+
+#### Example call
+
+```bash
+curl -X POST "http://localhost:8000/api/v1/competitors/products/<product_id>/refresh" \
+  -H "Authorization: Bearer <ACCESS_TOKEN>" \
+  -H "Idempotency-Key: <UNIQUE_KEY>"
+```
+
+#### Responses
+
+| Status | Meaning | Body | Headers | Error codes |
+|---|---|---|---|---|
+| 202 | Success. | `JobAccepted` |  |  |
+| 400 | The request could not be parsed. | `ErrorEnvelope` |  | `VALIDATION_FAILED` |
+| 401 | Authentication required. | `ErrorEnvelope` |  | `UNAUTHENTICATED` |
+| 403 | Permission denied. | `ErrorEnvelope` |  | `PERMISSION_DENIED` |
+| 404 | Not found. | `ErrorEnvelope` |  | `NOT_FOUND` |
+| 409 | The request conflicts with the current state. | `ErrorEnvelope` |  | `IDEMPOTENCY_KEY_REUSED`, `AUTH_EXPIRED` |
+| 413 | Request body too large. | `ErrorEnvelope` |  | `PAYLOAD_TOO_LARGE` |
+| 422 | Request validation failed. | `ErrorEnvelope` |  | `VALIDATION_FAILED`, `CATEGORY_NOT_MAPPED` |
 | 429 | Too many requests. | `ErrorEnvelope` | `Retry-After` | `RATE_LIMITED` |
 | 501 | Not implemented yet. | `ErrorEnvelope` |  | `NOT_IMPLEMENTED` |
 | default | Any other failure, in the same envelope: 405 `METHOD_NOT_ALLOWED`, 500 `INTERNAL_ERROR`. | `ErrorEnvelope` |  |  |
@@ -21770,14 +23130,14 @@ How to act on the retry class:
 | `AI_CREDIT_EXHAUSTED` | ai (SI10) |  | system_failure |  | 15 operations |
 | `AI_PROVIDER_KEY_INVALID` | ai (SI10) |  | system_failure |  | 15 operations |
 | `API_REJECTED_PARTIAL` | adapter | unknown | user_action |  |  |
-| `AUTH_EXPIRED` | ai (SI10) | account_permission | user_action |  | `competitors_listing_refresh`, `listing_health_catalog_imports_create`, `listings_retry_fields` |
+| `AUTH_EXPIRED` | ai (SI10) | account_permission | user_action |  | `competitors_listing_refresh`, `competitors_product_refresh`, `listing_health_catalog_imports_create`, `listings_retry_fields` |
 | `BANNED_TERM` | rules | content_error | ai_correct |  |  |
 | `BATCH_TOO_LARGE` | api |  | user_action |  | `listing_health_fixes_create`, `listing_health_scans_create` |
 | `BUDGET_EXCEEDED` | api |  | system_failure |  | 14 operations |
 | `BULK_APPROVE_REQUIRES_VALIDATED` | api |  | user_action |  |  |
 | `BYTE_BUDGET_EXCEEDED` | rules | content_error | ai_correct |  |  |
 | `CATEGORY_MISMATCH` | rules | category_mismatch | user_action |  |  |
-| `CATEGORY_NOT_MAPPED` | adapter |  | system_failure |  | `listing_health_snapshots_adopt` |
+| `CATEGORY_NOT_MAPPED` | adapter |  | system_failure |  | `competitors_product_refresh`, `listing_health_snapshots_adopt` |
 | `COMPLIANCE_DECLARATION_MISSING` | health (3.0.0, V2) | compliance_error | user_action |  |  |
 | `CONTENT_DRIFT` | health (3.0.0, V2) | content_error | ai_correct |  |  |
 | `CRITICAL_FACT_MISSING` | facts | missing_data | user_action |  |  |
@@ -21798,13 +23158,13 @@ How to act on the retry class:
 | `HEADER_UNKNOWN_COLUMN` | schema | invalid_value | user_action |  |  |
 | `HEALTH_CONTENT_WEAK` | health (3.0.0, V2) | content_error | ai_correct |  |  |
 | `HEALTH_SCORE_DROP` | health (3.0.0, V2) | content_error | ai_correct |  |  |
-| `IDEMPOTENCY_KEY_REUSED` | api |  | user_action |  | 46 operations |
+| `IDEMPOTENCY_KEY_REUSED` | api |  | user_action |  | 47 operations |
 | `IDENTIFIER_DUPLICATE` | adapter | identifier_error | user_action |  |  |
 | `IDENTIFIER_INVALID` | adapter | identifier_error | user_action |  |  |
 | `IDENTIFIER_MISSING` | adapter | identifier_error | user_action |  |  |
 | `IMAGE_NON_COMPLIANT` | vision | media_error | user_action |  |  |
 | `IMPORT_FAILED` | summary |  | user_action |  | `imports_column_map_confirm`, `imports_sheet_read`, `products_bulk` |
-| `INTERNAL_ERROR` | system |  | system_failure |  | 177 operations |
+| `INTERNAL_ERROR` | system |  | system_failure |  | 179 operations |
 | `INVALID_STATUS_TRANSITION` | api |  | user_action |  | 41 operations |
 | `JOB_TIMEOUT` | system |  | system_failure |  |  |
 | `JSON_INVALID` | ai |  | auto_retry |  |  |
@@ -21821,20 +23181,20 @@ How to act on the retry class:
 | `MARKETPLACE_UNAVAILABLE` | adapter | marketplace_technical | auto_retry |  | `marketplaces_callback` |
 | `MARKETPLACE_UNCONFIRMED` | adapter | marketplace_technical | auto_retry |  |  |
 | `MARKETPLACE_UNKNOWN_ERROR` | adapter | unknown | user_action |  | `marketplaces_callback` |
-| `METHOD_NOT_ALLOWED` | api |  | user_action |  | 177 operations |
+| `METHOD_NOT_ALLOWED` | api |  | user_action |  | 179 operations |
 | `MFA_ENROLLMENT_REQUIRED` | api (2.0.0, DPP-1, ADR-0021) |  | user_action |  | `auth_google_unlink`, `auth_mfa_recovery_codes`, `invites_create`, `marketplaces_accounts_revoke`, `marketplaces_connect`, `members_password_reset`, `members_patch`, `tenants_create`, `tenants_me_update` |
 | `MFA_STEP_UP_REQUIRED` | api (2.0.0, DPP-1, ADR-0021) |  | user_action |  | `auth_google_unlink`, `auth_mfa_recovery_codes`, `auth_mfa_totp_confirm`, `auth_mfa_totp_enroll`, `invites_create`, `marketplaces_accounts_revoke`, `marketplaces_connect`, `members_password_reset`, `members_patch`, `tenants_create`, `tenants_me_update` |
 | `MISSING_ATTRIBUTE` | rules | missing_data | user_action |  |  |
 | `MODEL_UNAVAILABLE` | ai |  | auto_retry |  |  |
-| `NOT_FOUND` | api |  | user_action |  | 101 operations |
-| `NOT_IMPLEMENTED` | api |  | system_failure |  | 59 operations |
+| `NOT_FOUND` | api |  | user_action |  | 103 operations |
+| `NOT_IMPLEMENTED` | api |  | system_failure |  | 61 operations |
 | `OAUTH_STATE_INVALID` | api |  | user_action |  | `auth_google_complete`, `auth_google_link`, `invites_accept`, `marketplaces_callback`, `marketplaces_connect_confirm`, `signup_google` |
 | `PATTERN_MISMATCH` | rules | content_error | ai_correct |  |  |
-| `PAYLOAD_TOO_LARGE` | api |  | user_action |  | 177 operations |
-| `PERMISSION_DENIED` | api |  | user_action |  | 84 operations |
+| `PAYLOAD_TOO_LARGE` | api |  | user_action |  | 179 operations |
+| `PERMISSION_DENIED` | api |  | user_action |  | 85 operations |
 | `PRICE_ABOVE_MRP` | facts | invalid_value | user_action |  |  |
 | `PUBLISH_FAILED` | summary |  | user_action |  |  |
-| `RATE_LIMITED` | adapter | marketplace_technical | auto_retry |  | 177 operations |
+| `RATE_LIMITED` | adapter | marketplace_technical | auto_retry |  | 179 operations |
 | `REQUIRED_FIELD_MISSING` | schema | missing_data | user_action |  |  |
 | `RETRY_EXHAUSTED` | system |  | system_failure |  |  |
 | `SCHEMA_INVALID` | schema | content_error | ai_correct |  |  |
@@ -21847,10 +23207,10 @@ How to act on the retry class:
 | `TENANT_SUSPENDED` | api (SI10) |  | user_action |  | `auth_google_complete`, `auth_login` |
 | `TIMEOUT` | api (SI10) |  | auto_retry |  |  |
 | `TOKEN_LIMIT` | api (SI10) |  | auto_retry |  |  |
-| `UNAUTHENTICATED` | api |  | user_action |  | 167 operations |
+| `UNAUTHENTICATED` | api |  | user_action |  | 169 operations |
 | `UNKNOWN_FACT_KEY` | facts | invalid_value | user_action |  | `products_create`, `products_update`, `tasks_answer` |
 | `UNSUPPORTED_CLAIM` | rules | content_error | ai_correct |  |  |
-| `VALIDATION_FAILED` | summary |  | user_action |  | 177 operations |
+| `VALIDATION_FAILED` | summary |  | user_action |  | 179 operations |
 | `VALUE_NOT_ALLOWED` | rules | invalid_value | user_action |  |  |
 | `VARIANT_MATRIX_INCOMPLETE` | facts | variation_error | user_action |  |  |
 | `VARIATION_INVALID` | adapter | variation_error | user_action | rebuild_variation | `products_size_run_create` |

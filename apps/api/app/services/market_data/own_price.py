@@ -12,6 +12,10 @@ and `items`, also in an older image after a way back.
 
 `stored_own_price` gives the value for the column (None: SQL NULL). `read_own_price` gives None for
 anything it cannot read whole: a source or a time is never guessed.
+
+`saved_price(product, currency)` is the price saved on one product row, with the time of its own
+fact (`provenance.selling_price.updated_at`). Without a readable one it is the row's `updated_at`:
+the price is at least as old as that, and never newer.
 """
 
 from __future__ import annotations
@@ -21,7 +25,7 @@ from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Any, Final
 
-from app.adapters.market import MarketAmount
+from app.adapters.market import MarketAmount, market_amount
 
 __all__ = [
     "OWN_FROM_AMAZON",
@@ -29,12 +33,14 @@ __all__ = [
     "SOURCE_MAX",
     "OwnPrice",
     "read_own_price",
+    "saved_price",
     "stored_own_price",
 ]
 
 OWN_FROM_AMAZON: Final = "amazon_listing"
 OWN_FROM_KUINN: Final = "kuinn"
 SOURCE_MAX: Final = 64
+PRICE_FACT: Final = "selling_price"
 
 
 @dataclass(frozen=True, slots=True)
@@ -75,3 +81,21 @@ def read_own_price(value: object) -> OwnPrice | None:
         )
     except (KeyError, TypeError, ValueError):
         return None
+
+
+def saved_price(product: Any, currency: str | None) -> OwnPrice | None:
+    """The selling price saved on `product` (its row, or None), or None for no price."""
+    price = market_amount(getattr(product, "selling_price", None), currency)
+    if price is None:
+        return None
+    fact = (getattr(product, "provenance", None) or {}).get(PRICE_FACT)
+    at = _time(fact.get("updated_at")) if isinstance(fact, Mapping) else None
+    return OwnPrice(price, OWN_FROM_KUINN, at or product.updated_at)
+
+
+def _time(value: object) -> datetime | None:
+    try:
+        at = datetime.fromisoformat(value) if isinstance(value, str) else None
+    except ValueError:
+        return None
+    return at if at is not None and at.utcoffset() is not None else None

@@ -69,7 +69,7 @@ class _Ask:
     storage_key: str
     title: str
     category: str
-    colour: str
+    colour: str | None
     claim_started_at: datetime
     product_id: UUID | None = None
 
@@ -81,8 +81,9 @@ def _answer(status: str, **extra: Any) -> Outcome:
 async def _read(ctx: JobContext) -> _Ask | None:
     """What was asked, or None when a product has the photo by now."""
     asked = asked_of(ctx.payload) or {}
-    fields = {name: asked.get(name) for name in ("storage_key", "title", "colour")}
+    fields = {name: asked.get(name) for name in ("storage_key", "title")}
     fields["category"] = asked_type(asked)
+    colour = asked.get("colour")  # none known: the product alone is judged
     parsed = parse_image_key(str(fields["storage_key"]))
     if parsed is None or parsed.tenant_id != ctx.tenant_id:
         raise failed_job("the photo check has no key of its own tenant", ctx)
@@ -98,7 +99,7 @@ async def _read(ctx: JobContext) -> _Ask | None:
         storage_key=str(fields["storage_key"]),
         title=str(fields["title"]),
         category=str(fields["category"]),
-        colour=str(fields["colour"]),
+        colour=str(colour) if colour else None,
     )
 
 

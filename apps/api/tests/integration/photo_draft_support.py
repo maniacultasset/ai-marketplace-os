@@ -97,12 +97,14 @@ def records(jw: JobWorld, job: uuid.UUID) -> list[dict[str, Any]]:
 
 
 def blue_jeans(request: Any) -> dict[str, Any]:
-    """A photo of blue jeans, judged by the type and colour that were typed."""
-    jeans, blue = request.category == "jeans", request.colour.casefold() == "blue"
+    """A photo of blue jeans, judged by the type and colour that were typed; with no colour the
+    product alone is judged, as the pipeline does."""
+    jeans, colour = request.category == "jeans", request.colour
+    blue = colour is None or colour.casefold() == "blue"
     return {
         "verdict": "match" if jeans and blue else "mismatch",
         "product_match": 0.95 if jeans else 0.05,
-        "colour_match": 0.95 if blue else 0.04,
+        "colour_match": None if colour is None else 0.95 if blue else 0.04,
         "seen_colour": "blue",
         "reason": "The photo shows blue jeans.",
     }

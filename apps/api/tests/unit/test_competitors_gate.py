@@ -1,4 +1,4 @@
-"""W3CA-29 (v2-6 T32; guard-must-fail): both competitor ops answer 501 `NOT_IMPLEMENTED` unless
+"""W3CA-29 (v2-6 T32; guard-must-fail): all four competitor ops answer 501 `NOT_IMPLEMENTED` unless
 `COMPETITORS_ENABLED` and `LISTING_HEALTH_ENABLED` are both on for the caller's tenant, decided
 only by `v2_feature_on` (a pilot without the caller's tenant, `off` or `false` stays closed; one
 switch on alone stays closed). Auth comes first. The 200/202 paths and the 429s against Postgres
@@ -29,6 +29,14 @@ CALLS: list[tuple[str, str, str, int]] = [
         "competitors_listing_refresh",
         "POST",
         f"{PREFIX}/competitors/listings/{LISTING}/refresh",
+        202,
+    ),
+    # V2 week 2 T15
+    ("competitors_product_get", "GET", f"{PREFIX}/competitors/products/{LISTING}", 200),
+    (
+        "competitors_product_refresh",
+        "POST",
+        f"{PREFIX}/competitors/products/{LISTING}/refresh",
         202,
     ),
 ]
@@ -105,8 +113,10 @@ def test_both_switches_or_501(
         refused.append("called")
         raise AssertionError("the service ran while switched off")
 
-    monkeypatch.setattr(competitors, "competitors_get", never)
-    monkeypatch.setattr(competitors, "request_refresh", never)
+    for name in ("competitors_get", "request_refresh"):
+        monkeypatch.setattr(competitors, name, never)
+    for name in ("product_research_get", "request_product_refresh"):
+        monkeypatch.setattr(competitors, name, never)
     _501(_send(client(**env), method, url), op_id)
     assert refused == []
     assert str(FAKE_TENANT) != OTHER_TENANT
@@ -136,11 +146,16 @@ def test_both_switches_on_for_the_tenant_open_the_route(
     async def got(_principal: Any, listing_id: Any) -> dict[str, Any]:
         return {"listing_id": listing_id, "comparables": None, "cannot_measure": []}
 
+    async def got_product(_principal: Any, product_id: Any) -> dict[str, Any]:
+        return {"product_id": product_id, "comparables": None, "cannot_measure": []}
+
     async def refreshed(*_a: Any, **_k: Any) -> tuple[int, dict[str, Any]]:
         return 202, {"job_id": JOB, "status": "queued", "poll_url": f"/api/v1/jobs/{JOB}"}
 
     monkeypatch.setattr(competitors, "competitors_get", got)
     monkeypatch.setattr(competitors, "request_refresh", refreshed)
+    monkeypatch.setattr(competitors, "product_research_get", got_product)
+    monkeypatch.setattr(competitors, "request_product_refresh", refreshed)
     pilot = {"V2_PILOT_TENANT_IDS": str(FAKE_TENANT)}
     response = _send(client(**env, **pilot), method, url)
     assert response.status_code == ok, (op_id, response.text)
@@ -165,3 +180,22 @@ def test_router_reads_both_switches_only_through_v2_feature_on() -> None:
         and isinstance(node.args[0], ast.Constant)
     }
     assert asked == {"COMPETITORS_ENABLED", "LISTING_HEALTH_ENABLED"}
+
+
+@pytest.mark.parametrize("cause", ["not_connected", "reconnect"])
+def test_a_missing_account_answers_409_in_the_sellers_words(
+    client: Callable[..., TestClient], monkeypatch: pytest.MonkeyPatch, cause: str
+) -> None:
+    from app.services.market_data import competitors
+
+    async def refused(*_a: Any, **_k: Any) -> Any:
+        raise competitors.AccountNeededError(cause, "Connect Amazon first, then try again.")
+
+    monkeypatch.setattr(competitors, "request_product_refresh", refused)
+    app = client(COMPETITORS_ENABLED="on", LISTING_HEALTH_ENABLED="on")
+    response = _send(app, "POST", f"{PREFIX}/competitors/products/{LISTING}/refresh")
+    assert response.status_code == 409, response.text
+    error = response.json()["error"]
+    assert error["type"] == ErrorCode.AUTH_EXPIRED.value
+    assert error["message"] == "Connect Amazon first, then try again."
+    assert error["details"][0]["loc"] == ["marketplace_account", cause]

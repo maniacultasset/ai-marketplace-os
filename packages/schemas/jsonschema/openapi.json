@@ -143,6 +143,66 @@
         "title": "AdoptOut",
         "type": "object"
       },
+      "AdviceOut": {
+        "additionalProperties": false,
+        "properties": {
+          "action": {
+            "anyOf": [
+              {
+                "maxLength": 100,
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Where the seller can act: `product_facts` (edit the product), `listing_text` (edit the listing) or `photos`. Null when there is nothing to open.",
+            "title": "Action"
+          },
+          "kind": {
+            "description": "`price`, `facts`, `photos`, `words` or `stand_out`. `facts` can come up to three times. Show an unknown one with its text alone.",
+            "maxLength": 100,
+            "minLength": 1,
+            "title": "Kind",
+            "type": "string"
+          },
+          "products": {
+            "description": "The ASINs of `items` it rests on.",
+            "items": {
+              "pattern": "^[A-Z0-9]{10}$",
+              "type": "string"
+            },
+            "maxItems": 10,
+            "title": "Products",
+            "type": "array"
+          },
+          "sources": {
+            "items": {
+              "$ref": "#/components/schemas/FactSourceOut"
+            },
+            "maxItems": 3,
+            "minItems": 1,
+            "title": "Sources",
+            "type": "array"
+          },
+          "text": {
+            "description": "A fixed sentence in plain English, ready to show.",
+            "maxLength": 1000,
+            "minLength": 1,
+            "title": "Text",
+            "type": "string"
+          }
+        },
+        "required": [
+          "kind",
+          "text",
+          "products",
+          "sources"
+        ],
+        "title": "AdviceOut",
+        "type": "object"
+      },
       "AffectedListingOut": {
         "properties": {
           "listing_id": {
@@ -2834,6 +2894,208 @@
         "title": "BrandVoiceOut",
         "type": "object"
       },
+      "BriefFactOut": {
+        "additionalProperties": false,
+        "properties": {
+          "label": {
+            "maxLength": 100,
+            "minLength": 1,
+            "title": "Label",
+            "type": "string"
+          },
+          "name": {
+            "description": "`fit`, `fabric`, `sleeve`, `pattern`, `gsm`, `neck` or `color`.",
+            "maxLength": 100,
+            "minLength": 1,
+            "title": "Name",
+            "type": "string"
+          },
+          "of": {
+            "maximum": 10.0,
+            "minimum": 1.0,
+            "title": "Of",
+            "type": "integer"
+          },
+          "products": {
+            "description": "The ASINs that show this fact.",
+            "items": {
+              "pattern": "^[A-Z0-9]{10}$",
+              "type": "string"
+            },
+            "maxItems": 10,
+            "title": "Products",
+            "type": "array"
+          },
+          "source": {
+            "$ref": "#/components/schemas/FactSourceOut"
+          },
+          "value": {
+            "anyOf": [
+              {
+                "maxLength": 200,
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The seller's own value. Null: not told, so it is not to be written. It is never the value of another product.",
+            "title": "Value"
+          },
+          "value_source": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/FactSourceOut"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "required": [
+          "name",
+          "label",
+          "products",
+          "of",
+          "source"
+        ],
+        "title": "BriefFactOut",
+        "type": "object"
+      },
+      "BriefOut": {
+        "additionalProperties": false,
+        "properties": {
+          "allowed_words": {
+            "description": "For the writer: words of similar titles that are true for this product.",
+            "items": {
+              "$ref": "#/components/schemas/TitleWordOut"
+            },
+            "maxItems": 20,
+            "title": "Allowed Words",
+            "type": "array"
+          },
+          "facts_first": {
+            "description": "For the writer: the facts to show first, most shown first.",
+            "items": {
+              "$ref": "#/components/schemas/BriefFactOut"
+            },
+            "maxItems": 20,
+            "title": "Facts First",
+            "type": "array"
+          },
+          "gaps": {
+            "items": {
+              "$ref": "#/components/schemas/GapOut"
+            },
+            "maxItems": 20,
+            "title": "Gaps",
+            "type": "array"
+          },
+          "photo_advice": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/AdviceOut"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "price_range": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/PriceRangeOut"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "price_source": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/FactSourceOut"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "products": {
+            "description": "How many similar products it rests on.",
+            "maximum": 10.0,
+            "minimum": 1.0,
+            "title": "Products",
+            "type": "integer"
+          },
+          "special": {
+            "description": "For the writer: what the seller's product has and few of the others show.",
+            "items": {
+              "$ref": "#/components/schemas/SpecialFactOut"
+            },
+            "maxItems": 20,
+            "title": "Special",
+            "type": "array"
+          },
+          "usual_images": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/UsualImagesOut"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "required": [
+          "products"
+        ],
+        "title": "BriefOut",
+        "type": "object"
+      },
+      "BriefRefusedOut": {
+        "additionalProperties": false,
+        "properties": {
+          "field": {
+            "description": "`facts_first`, `allowed_words` or `special`.",
+            "maxLength": 100,
+            "minLength": 1,
+            "title": "Field",
+            "type": "string"
+          },
+          "name": {
+            "description": "The fact, or the word, that stopped the brief.",
+            "maxLength": 200,
+            "minLength": 1,
+            "title": "Name",
+            "type": "string"
+          },
+          "text": {
+            "maxLength": 1000,
+            "minLength": 1,
+            "title": "Text",
+            "type": "string"
+          },
+          "why": {
+            "description": "`another_brand`: it holds the name of a brand of the research. `copied_text`: it has the same words as the title of another product.",
+            "maxLength": 100,
+            "minLength": 1,
+            "title": "Why",
+            "type": "string"
+          }
+        },
+        "required": [
+          "field",
+          "name",
+          "why",
+          "text"
+        ],
+        "title": "BriefRefusedOut",
+        "type": "object"
+      },
       "CanonicalListing": {
         "properties": {
           "attribute_sources": {
@@ -3899,6 +4161,7 @@
             "type": "string"
           },
           "attributes": {
+            "description": "What Amazon's catalog says of this product, each name at most once: `gender`, `fit`, `fabric`, `sleeve`, `pattern`, `gsm` (the fabric weight, a number), `neck`, `color` and `image_count` (how many pictures it has, without the swatch). A missing name is not known: never show it as 0 or as different. Always empty for `own` and in an older research. More names can be added later: leave an unknown one out.",
             "items": {
               "$ref": "#/components/schemas/ComparableAttribute"
             },
@@ -4067,6 +4330,17 @@
             "format": "uuid",
             "title": "Id",
             "type": "string"
+          },
+          "insights": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ResearchInsightsOut"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "What the products show, what the seller's product lacks beside them, the advice and the brief. Worked out at each read from this research and the product as it is now. Null when `items` is empty or the product is gone."
           },
           "items": {
             "items": {
@@ -5880,6 +6154,66 @@
           "released"
         ],
         "title": "FixesAppliedOut",
+        "type": "object"
+      },
+      "GapOut": {
+        "additionalProperties": false,
+        "properties": {
+          "label": {
+            "maxLength": 100,
+            "minLength": 1,
+            "title": "Label",
+            "type": "string"
+          },
+          "name": {
+            "description": "`fit`, `fabric`, `sleeve`, `pattern`, `gsm`, `neck` or `color`.",
+            "maxLength": 100,
+            "minLength": 1,
+            "title": "Name",
+            "type": "string"
+          },
+          "of": {
+            "maximum": 10.0,
+            "minimum": 1.0,
+            "title": "Of",
+            "type": "integer"
+          },
+          "products": {
+            "items": {
+              "pattern": "^[A-Z0-9]{10}$",
+              "type": "string"
+            },
+            "maxItems": 10,
+            "title": "Products",
+            "type": "array"
+          },
+          "result": {
+            "description": "`not_in_text`: the seller told it, and the title, bullets and description do not say it. `not_told`: the seller did not tell it, or not for sure. `not_applicable`: it does not apply to this product, so there is nothing to do.",
+            "maxLength": 100,
+            "minLength": 1,
+            "title": "Result",
+            "type": "string"
+          },
+          "source": {
+            "$ref": "#/components/schemas/FactSourceOut"
+          },
+          "text": {
+            "maxLength": 1000,
+            "minLength": 1,
+            "title": "Text",
+            "type": "string"
+          }
+        },
+        "required": [
+          "name",
+          "label",
+          "result",
+          "text",
+          "products",
+          "of",
+          "source"
+        ],
+        "title": "GapOut",
         "type": "object"
       },
       "Gate": {
@@ -15801,10 +16135,18 @@
             "type": "string"
           },
           "colour": {
-            "maxLength": 200,
-            "minLength": 1,
-            "title": "Colour",
-            "type": "string"
+            "anyOf": [
+              {
+                "maxLength": 200,
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The colour chosen so far. Left out, the one colour the title names is checked, as for a saved product; when it names none, only the product is checked.",
+            "title": "Colour"
           },
           "form_id": {
             "description": "One id per form: a form may ask for a few checks only.",
@@ -15844,8 +16186,7 @@
           "form_id",
           "storage_key",
           "title",
-          "category",
-          "colour"
+          "category"
         ],
         "title": "PhotoCheckIn",
         "type": "object"
@@ -16866,7 +17207,7 @@
                 "type": "null"
               }
             ],
-            "description": "The `check_id` of `POST /catalog/photo-checks` whose question about the Front the seller answered with a keep: the photo stays kept on the product. One that is not about this photo, colour and type is left out, and the product is still created.",
+            "description": "The `check_id` of `POST /catalog/photo-checks` whose question about the Front the seller answered with a keep: the photo stays kept on the product. One that is not about this photo, colour and type is left out, and the product is still created. A keep from before a colour was known also stands for a colour that fits the photo.",
             "title": "Kept Photo Check"
           },
           "manufacturer": {
@@ -18046,6 +18387,65 @@
         "title": "ProductPatch",
         "type": "object"
       },
+      "ProductResearchOut": {
+        "additionalProperties": false,
+        "properties": {
+          "cannot_measure": {
+            "description": "Why a new research cannot start now. `product_type`: the product has no category, or one that Kuinn cannot match to an Amazon type yet. Choose a category on the product.",
+            "items": {
+              "enum": [
+                "reviews",
+                "ratings",
+                "product_type",
+                "sales_rank",
+                "price",
+                "currency",
+                "too_few_prices",
+                "pricing_role_missing",
+                "marketplace_unsupported",
+                "marketplace_access_pending"
+              ],
+              "type": "string"
+            },
+            "maxItems": 10,
+            "title": "Cannot Measure",
+            "type": "array"
+          },
+          "comparables": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ComparableSetOut"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The newest research; null before the first one. `anchor_asin` and `own` are always null. An empty `items` means that Amazon showed no similar product for the words in `query`, unless `partial` is true or its `cannot_measure` has `marketplace_unsupported` or `marketplace_access_pending`: then the search could not be done."
+          },
+          "last_refresh": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/CompetitorRefreshOut"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The newest refresh of this product; null when there was none. After a `cancelled`, `failed` or `dead_letter` refresh, or one with `stopped` set, `comparables` is still the earlier research."
+          },
+          "product_id": {
+            "description": "The product this research is about. For a size or a colour it is its style: a family has one research.",
+            "format": "uuid",
+            "title": "Product Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "product_id"
+        ],
+        "title": "ProductResearchOut",
+        "type": "object"
+      },
       "ProfitIn": {
         "additionalProperties": false,
         "description": "A price to check: the seller's own costs and rates, and where the fees come from.",
@@ -18856,6 +19256,93 @@
         "title": "RequirementsOut",
         "type": "object"
       },
+      "ResearchInsightsOut": {
+        "additionalProperties": false,
+        "properties": {
+          "advice": {
+            "items": {
+              "$ref": "#/components/schemas/AdviceOut"
+            },
+            "maxItems": 10,
+            "title": "Advice",
+            "type": "array"
+          },
+          "brief": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/BriefOut"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Null when it was refused: `brief_refused` says why."
+          },
+          "brief_refused": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/BriefRefusedOut"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "facts": {
+            "description": "The facts that more than half of the products show, most shown first.",
+            "items": {
+              "$ref": "#/components/schemas/SeenFactOut"
+            },
+            "maxItems": 20,
+            "title": "Facts",
+            "type": "array"
+          },
+          "gaps": {
+            "items": {
+              "$ref": "#/components/schemas/GapOut"
+            },
+            "maxItems": 20,
+            "title": "Gaps",
+            "type": "array"
+          },
+          "text_note": {
+            "anyOf": [
+              {
+                "maxLength": 1000,
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Set when the product has no listing text yet. Then no gap is `not_in_text`. Null when there is a text.",
+            "title": "Text Note"
+          },
+          "usual_images": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/UsualImagesOut"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Null when fewer than 2 counts are known. Null is not known, never 0."
+          },
+          "words": {
+            "description": "Words that products of at least 2 brands use in their titles, most used first. No brand of the research is among them.",
+            "items": {
+              "$ref": "#/components/schemas/TitleWordOut"
+            },
+            "maxItems": 20,
+            "title": "Words",
+            "type": "array"
+          }
+        },
+        "title": "ResearchInsightsOut",
+        "type": "object"
+      },
       "ResetLinkOut": {
         "properties": {
           "expires_at": {
@@ -19276,6 +19763,62 @@
           "enforcement"
         ],
         "title": "SecurityOut",
+        "type": "object"
+      },
+      "SeenFactOut": {
+        "additionalProperties": false,
+        "properties": {
+          "label": {
+            "description": "The fact in the seller's words, as `sleeve length`.",
+            "maxLength": 100,
+            "minLength": 1,
+            "title": "Label",
+            "type": "string"
+          },
+          "name": {
+            "description": "`fit`, `fabric`, `sleeve`, `pattern`, `gsm`, `neck` or `color`.",
+            "maxLength": 100,
+            "minLength": 1,
+            "title": "Name",
+            "type": "string"
+          },
+          "of": {
+            "description": "How many products were looked at: `4 of 5`.",
+            "maximum": 10.0,
+            "minimum": 1.0,
+            "title": "Of",
+            "type": "integer"
+          },
+          "products": {
+            "description": "The ASINs of `items` that show it.",
+            "items": {
+              "pattern": "^[A-Z0-9]{10}$",
+              "type": "string"
+            },
+            "maxItems": 10,
+            "title": "Products",
+            "type": "array"
+          },
+          "source": {
+            "$ref": "#/components/schemas/FactSourceOut"
+          },
+          "state": {
+            "description": "How it is with the seller's product. `in_text`: the listing text says it. `no_text`: the seller told it, and there is no listing text yet. `varies`: it differs between sizes or colours. `not_in_text`, `not_told`, `not_applicable`: see `gaps`. Show an unknown one as no state.",
+            "maxLength": 100,
+            "minLength": 1,
+            "title": "State",
+            "type": "string"
+          }
+        },
+        "required": [
+          "name",
+          "label",
+          "products",
+          "of",
+          "state",
+          "source"
+        ],
+        "title": "SeenFactOut",
         "type": "object"
       },
       "Severity": {
@@ -20586,6 +21129,52 @@
         "title": "SnapshotPrice",
         "type": "object"
       },
+      "SpecialFactOut": {
+        "additionalProperties": false,
+        "properties": {
+          "label": {
+            "maxLength": 100,
+            "minLength": 1,
+            "title": "Label",
+            "type": "string"
+          },
+          "name": {
+            "description": "`fit`, `fabric`, `sleeve`, `pattern`, `gsm`, `neck` or `color`.",
+            "maxLength": 100,
+            "minLength": 1,
+            "title": "Name",
+            "type": "string"
+          },
+          "products": {
+            "description": "The ASINs that show the same value; often none.",
+            "items": {
+              "pattern": "^[A-Z0-9]{10}$",
+              "type": "string"
+            },
+            "maxItems": 10,
+            "title": "Products",
+            "type": "array"
+          },
+          "source": {
+            "$ref": "#/components/schemas/FactSourceOut"
+          },
+          "value": {
+            "maxLength": 200,
+            "minLength": 1,
+            "title": "Value",
+            "type": "string"
+          }
+        },
+        "required": [
+          "name",
+          "label",
+          "value",
+          "products",
+          "source"
+        ],
+        "title": "SpecialFactOut",
+        "type": "object"
+      },
       "StepUpOut": {
         "description": "A new access token only: swap it in and keep the stored refresh token.",
         "properties": {
@@ -21770,6 +22359,50 @@
         "title": "TenantPatch",
         "type": "object"
       },
+      "TitleWordOut": {
+        "additionalProperties": false,
+        "properties": {
+          "in_facts": {
+            "description": "True: the word is true for the seller's product. False: it is not in the seller's facts. That does not mean that it is wrong.",
+            "title": "In Facts",
+            "type": "boolean"
+          },
+          "of": {
+            "maximum": 10.0,
+            "minimum": 1.0,
+            "title": "Of",
+            "type": "integer"
+          },
+          "products": {
+            "description": "The ASINs whose title uses it.",
+            "items": {
+              "pattern": "^[A-Z0-9]{10}$",
+              "type": "string"
+            },
+            "maxItems": 10,
+            "title": "Products",
+            "type": "array"
+          },
+          "source": {
+            "$ref": "#/components/schemas/FactSourceOut"
+          },
+          "text": {
+            "maxLength": 200,
+            "minLength": 1,
+            "title": "Text",
+            "type": "string"
+          }
+        },
+        "required": [
+          "text",
+          "products",
+          "of",
+          "in_facts",
+          "source"
+        ],
+        "title": "TitleWordOut",
+        "type": "object"
+      },
       "TokenResponse": {
         "properties": {
           "access_token": {
@@ -22072,6 +22705,44 @@
           "bytes"
         ],
         "title": "UploadUrlRequest",
+        "type": "object"
+      },
+      "UsualImagesOut": {
+        "additionalProperties": false,
+        "properties": {
+          "count": {
+            "description": "The usual number of pictures: the middle one of the known counts.",
+            "minimum": 1.0,
+            "title": "Count",
+            "type": "integer"
+          },
+          "of": {
+            "maximum": 10.0,
+            "minimum": 1.0,
+            "title": "Of",
+            "type": "integer"
+          },
+          "products": {
+            "description": "The ASINs whose number of pictures is known.",
+            "items": {
+              "pattern": "^[A-Z0-9]{10}$",
+              "type": "string"
+            },
+            "maxItems": 10,
+            "title": "Products",
+            "type": "array"
+          },
+          "source": {
+            "$ref": "#/components/schemas/FactSourceOut"
+          }
+        },
+        "required": [
+          "count",
+          "products",
+          "of",
+          "source"
+        ],
+        "title": "UsualImagesOut",
         "type": "object"
       },
       "ValidateRequest": {
@@ -40075,7 +40746,7 @@
     },
     "/api/v1/catalog/photo-checks": {
       "post": {
-        "description": "Does the uploaded Front photo show the product the seller is typing, in the colour they\ntyped? Ask once the photo is up and the type and the colour are filled, when the seller\nleaves that step: 202 with the check to read with `GET /catalog/photo-checks/{check_id}`.\nNothing is saved. The same photo, colour and type answer the earlier check with nothing\nspent (202 while it runs, 200 with its answer), and `POST /products` with the same photo\nmoves the answer to the product, so it is paid for once. When no check can run it is 200\n`unavailable`: go on, the product's own check follows after the save. While AI is paused for\nevery brand it is 503 with the pause's code; past the daily cap 429.",
+        "description": "Does the uploaded Front photo show the product the seller is typing, in the colour they\ntyped? Ask once the photo is up and the name and the type are filled, when the seller\nleaves that step (with no colour yet, only the product is judged): 202 with the check to\nread with `GET /catalog/photo-checks/{check_id}`.\nNothing is saved. The same photo, colour and type answer the earlier check with nothing\nspent (202 while it runs, 200 with its answer), and `POST /products` with the same photo\nmoves the answer to the product, so it is paid for once. When no check can run it is 200\n`unavailable`: go on, the product's own check follows after the save. While AI is paused for\nevery brand it is 503 with the pause's code; past the daily cap 429.",
         "operationId": "catalog_photo_check_create",
         "parameters": [
           {
@@ -41280,9 +41951,17 @@
                         "attributes": [],
                         "brand": "Other Brand",
                         "cannot_measure": [],
+                        "facts_source": {
+                          "at": "2026-12-18T09:30:00Z",
+                          "source": "amazon_catalog"
+                        },
                         "price": {
                           "amount": "799.00",
                           "currency": "INR"
+                        },
+                        "price_source": {
+                          "at": "2026-12-18T09:30:00Z",
+                          "source": "amazon_price"
                         },
                         "product_type": "KURTA",
                         "sales_rank": 120,
@@ -41292,9 +41971,17 @@
                         "asin": "B0KURTA002",
                         "attributes": [],
                         "cannot_measure": [],
+                        "facts_source": {
+                          "at": "2026-12-18T09:30:00Z",
+                          "source": "amazon_catalog"
+                        },
                         "price": {
                           "amount": "999.00",
                           "currency": "INR"
+                        },
+                        "price_source": {
+                          "at": "2026-12-18T09:30:00Z",
+                          "source": "amazon_price"
                         },
                         "product_type": "KURTA",
                         "sales_rank": 340,
@@ -41306,9 +41993,17 @@
                       "attributes": [],
                       "brand": "Acme",
                       "cannot_measure": [],
+                      "facts_source": {
+                        "at": "2026-12-18T09:30:00Z",
+                        "source": "amazon_catalog"
+                      },
                       "price": {
                         "amount": "899.00",
                         "currency": "INR"
+                      },
+                      "price_source": {
+                        "at": "2026-12-18T04:00:00Z",
+                        "source": "amazon_listing"
                       },
                       "product_type": "KURTA",
                       "title": "Acme cotton kurta"
@@ -41327,7 +42022,29 @@
                         "amount": "799.00",
                         "currency": "INR"
                       },
-                      "own": "within"
+                      "own": "within",
+                      "own_price": {
+                        "amount": "899.00",
+                        "currency": "INR"
+                      },
+                      "own_source": {
+                        "at": "2026-12-18T04:00:00Z",
+                        "source": "amazon_listing"
+                      }
+                    },
+                    "price_range": {
+                      "max": {
+                        "amount": "999.00",
+                        "currency": "INR"
+                      },
+                      "median": {
+                        "amount": "799.00",
+                        "currency": "INR"
+                      },
+                      "min": {
+                        "amount": "799.00",
+                        "currency": "INR"
+                      }
                     },
                     "pricing": "ok",
                     "query": [
@@ -42136,6 +42853,1685 @@
           }
         ],
         "summary": "Read the listing's comparable products and their prices from Amazon again",
+        "tags": [
+          "competitors"
+        ],
+        "x-mkos-action": "product:import"
+      }
+    },
+    "/api/v1/competitors/products/{product_id}": {
+      "get": {
+        "description": "The product's latest similar products (at most 10 other sellers' products of the same\ntype), the lowest, middle and highest of their prices, and where the product's saved price sits\namong them. The product needs no listing. A size or colour answers with its style's research.\n`comparables` is null before the first refresh; `cannot_measure` says what stops a refresh now.\nReviews and ratings are never read.",
+        "operationId": "competitors_product_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "product_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Product Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "example": {
+                  "cannot_measure": [],
+                  "comparables": {
+                    "cannot_measure": [
+                      "reviews",
+                      "ratings"
+                    ],
+                    "fetched_at": "2026-12-18T09:30:00Z",
+                    "id": "2a4c6e80-1b3d-4f5a-9c7e-8d0f1a2b3c4d",
+                    "insights": {
+                      "advice": [
+                        {
+                          "kind": "price",
+                          "products": [
+                            "B0SHIRT001",
+                            "B0SHIRT002",
+                            "B0SHIRT003",
+                            "B0SHIRT004",
+                            "B0SHIRT005"
+                          ],
+                          "sources": [
+                            {
+                              "at": "2026-12-18T09:30:00Z",
+                              "source": "amazon_price"
+                            },
+                            {
+                              "at": "2026-12-18T09:00:00Z",
+                              "source": "kuinn"
+                            }
+                          ],
+                          "text": "Your price of ₹699 is in the range, above the median. Similar products cost ₹499 to ₹899, and the median is ₹649. Show in the photos and the text what makes yours worth it."
+                        },
+                        {
+                          "kind": "facts",
+                          "products": [
+                            "B0SHIRT001",
+                            "B0SHIRT002",
+                            "B0SHIRT003",
+                            "B0SHIRT004",
+                            "B0SHIRT005"
+                          ],
+                          "sources": [
+                            {
+                              "at": "2026-12-18T09:30:00Z",
+                              "source": "amazon_catalog"
+                            }
+                          ],
+                          "text": "Most similar products show the fit and the fabric. You told us yours: say it clearly in the title and the text."
+                        },
+                        {
+                          "action": "product_facts",
+                          "kind": "facts",
+                          "products": [
+                            "B0SHIRT001",
+                            "B0SHIRT002",
+                            "B0SHIRT003",
+                            "B0SHIRT004",
+                            "B0SHIRT005"
+                          ],
+                          "sources": [
+                            {
+                              "at": "2026-12-18T09:30:00Z",
+                              "source": "amazon_catalog"
+                            }
+                          ],
+                          "text": "Most similar products show the sleeve length and the pattern. You did not tell us yours. Add it to the product if you know it."
+                        },
+                        {
+                          "action": "photos",
+                          "kind": "photos",
+                          "products": [
+                            "B0SHIRT001",
+                            "B0SHIRT002",
+                            "B0SHIRT003",
+                            "B0SHIRT004",
+                            "B0SHIRT005"
+                          ],
+                          "sources": [
+                            {
+                              "at": "2026-12-18T09:30:00Z",
+                              "source": "amazon_catalog"
+                            }
+                          ],
+                          "text": "Similar products usually have 6 pictures. Yours has 2 in Kuinn. Add photos that show the back, the fabric up close, the fit when worn and the size chart."
+                        },
+                        {
+                          "kind": "words",
+                          "products": [
+                            "B0SHIRT001",
+                            "B0SHIRT002",
+                            "B0SHIRT003",
+                            "B0SHIRT004",
+                            "B0SHIRT005"
+                          ],
+                          "sources": [
+                            {
+                              "at": "2026-12-18T09:30:00Z",
+                              "source": "amazon_catalog"
+                            }
+                          ],
+                          "text": "These words come back in similar titles and are true for your product: men, cotton, oversized, t-shirt, tee. Use them naturally in the title and the details."
+                        },
+                        {
+                          "kind": "stand_out",
+                          "products": [
+                            "B0SHIRT001",
+                            "B0SHIRT002",
+                            "B0SHIRT003",
+                            "B0SHIRT004",
+                            "B0SHIRT005"
+                          ],
+                          "sources": [
+                            {
+                              "at": "2026-12-18T09:30:00Z",
+                              "source": "amazon_catalog"
+                            },
+                            {
+                              "at": "2026-12-18T09:00:00Z",
+                              "source": "kuinn"
+                            }
+                          ],
+                          "text": "Stand out with what is real in your product: 240 GSM, colour Black. Do not copy the text or the photos of other sellers."
+                        }
+                      ],
+                      "brief": {
+                        "allowed_words": [
+                          {
+                            "in_facts": true,
+                            "of": 5,
+                            "products": [
+                              "B0SHIRT001",
+                              "B0SHIRT002",
+                              "B0SHIRT003",
+                              "B0SHIRT004"
+                            ],
+                            "source": {
+                              "at": "2026-12-18T09:30:00Z",
+                              "source": "amazon_catalog"
+                            },
+                            "text": "men"
+                          },
+                          {
+                            "in_facts": true,
+                            "of": 5,
+                            "products": [
+                              "B0SHIRT001",
+                              "B0SHIRT003",
+                              "B0SHIRT005"
+                            ],
+                            "source": {
+                              "at": "2026-12-18T09:30:00Z",
+                              "source": "amazon_catalog"
+                            },
+                            "text": "cotton"
+                          },
+                          {
+                            "in_facts": true,
+                            "of": 5,
+                            "products": [
+                              "B0SHIRT001",
+                              "B0SHIRT002",
+                              "B0SHIRT004"
+                            ],
+                            "source": {
+                              "at": "2026-12-18T09:30:00Z",
+                              "source": "amazon_catalog"
+                            },
+                            "text": "oversized"
+                          },
+                          {
+                            "in_facts": true,
+                            "of": 5,
+                            "products": [
+                              "B0SHIRT001",
+                              "B0SHIRT003",
+                              "B0SHIRT004"
+                            ],
+                            "source": {
+                              "at": "2026-12-18T09:30:00Z",
+                              "source": "amazon_catalog"
+                            },
+                            "text": "t-shirt"
+                          },
+                          {
+                            "in_facts": true,
+                            "of": 5,
+                            "products": [
+                              "B0SHIRT002",
+                              "B0SHIRT005"
+                            ],
+                            "source": {
+                              "at": "2026-12-18T09:30:00Z",
+                              "source": "amazon_catalog"
+                            },
+                            "text": "tee"
+                          }
+                        ],
+                        "facts_first": [
+                          {
+                            "label": "fit",
+                            "name": "fit",
+                            "of": 5,
+                            "products": [
+                              "B0SHIRT001",
+                              "B0SHIRT002",
+                              "B0SHIRT004",
+                              "B0SHIRT005"
+                            ],
+                            "source": {
+                              "at": "2026-12-18T09:30:00Z",
+                              "source": "amazon_catalog"
+                            },
+                            "value": "Oversized",
+                            "value_source": {
+                              "at": "2026-12-18T09:00:00Z",
+                              "source": "kuinn"
+                            }
+                          },
+                          {
+                            "label": "fabric",
+                            "name": "fabric",
+                            "of": 5,
+                            "products": [
+                              "B0SHIRT001",
+                              "B0SHIRT002",
+                              "B0SHIRT003",
+                              "B0SHIRT005"
+                            ],
+                            "source": {
+                              "at": "2026-12-18T09:30:00Z",
+                              "source": "amazon_catalog"
+                            },
+                            "value": "Cotton",
+                            "value_source": {
+                              "at": "2026-12-18T09:00:00Z",
+                              "source": "kuinn"
+                            }
+                          },
+                          {
+                            "label": "sleeve length",
+                            "name": "sleeve",
+                            "of": 5,
+                            "products": [
+                              "B0SHIRT001",
+                              "B0SHIRT003",
+                              "B0SHIRT004",
+                              "B0SHIRT005"
+                            ],
+                            "source": {
+                              "at": "2026-12-18T09:30:00Z",
+                              "source": "amazon_catalog"
+                            }
+                          },
+                          {
+                            "label": "pattern",
+                            "name": "pattern",
+                            "of": 5,
+                            "products": [
+                              "B0SHIRT001",
+                              "B0SHIRT002",
+                              "B0SHIRT003",
+                              "B0SHIRT004"
+                            ],
+                            "source": {
+                              "at": "2026-12-18T09:30:00Z",
+                              "source": "amazon_catalog"
+                            }
+                          }
+                        ],
+                        "gaps": [
+                          {
+                            "label": "sleeve length",
+                            "name": "sleeve",
+                            "of": 5,
+                            "products": [
+                              "B0SHIRT001",
+                              "B0SHIRT003",
+                              "B0SHIRT004",
+                              "B0SHIRT005"
+                            ],
+                            "result": "not_told",
+                            "source": {
+                              "at": "2026-12-18T09:30:00Z",
+                              "source": "amazon_catalog"
+                            },
+                            "text": "4 of 5 similar products show the sleeve length. You did not tell us yours. Add it if you know it."
+                          },
+                          {
+                            "label": "pattern",
+                            "name": "pattern",
+                            "of": 5,
+                            "products": [
+                              "B0SHIRT001",
+                              "B0SHIRT002",
+                              "B0SHIRT003",
+                              "B0SHIRT004"
+                            ],
+                            "result": "not_told",
+                            "source": {
+                              "at": "2026-12-18T09:30:00Z",
+                              "source": "amazon_catalog"
+                            },
+                            "text": "4 of 5 similar products show the pattern. You did not tell us yours. Add it if you know it."
+                          }
+                        ],
+                        "photo_advice": {
+                          "action": "photos",
+                          "kind": "photos",
+                          "products": [
+                            "B0SHIRT001",
+                            "B0SHIRT002",
+                            "B0SHIRT003",
+                            "B0SHIRT004",
+                            "B0SHIRT005"
+                          ],
+                          "sources": [
+                            {
+                              "at": "2026-12-18T09:30:00Z",
+                              "source": "amazon_catalog"
+                            }
+                          ],
+                          "text": "Similar products usually have 6 pictures. Yours has 2 in Kuinn. Add photos that show the back, the fabric up close, the fit when worn and the size chart."
+                        },
+                        "price_range": {
+                          "max": {
+                            "amount": "899.00",
+                            "currency": "INR"
+                          },
+                          "median": {
+                            "amount": "649.00",
+                            "currency": "INR"
+                          },
+                          "min": {
+                            "amount": "499.00",
+                            "currency": "INR"
+                          }
+                        },
+                        "price_source": {
+                          "at": "2026-12-18T09:30:00Z",
+                          "source": "amazon_price"
+                        },
+                        "products": 5,
+                        "special": [
+                          {
+                            "label": "GSM",
+                            "name": "gsm",
+                            "products": [
+                              "B0SHIRT004"
+                            ],
+                            "source": {
+                              "at": "2026-12-18T09:00:00Z",
+                              "source": "kuinn"
+                            },
+                            "value": "240 GSM"
+                          },
+                          {
+                            "label": "colour",
+                            "name": "color",
+                            "products": [],
+                            "source": {
+                              "at": "2026-12-18T09:00:00Z",
+                              "source": "kuinn"
+                            },
+                            "value": "Black"
+                          }
+                        ],
+                        "usual_images": {
+                          "count": 6,
+                          "of": 5,
+                          "products": [
+                            "B0SHIRT001",
+                            "B0SHIRT002",
+                            "B0SHIRT003",
+                            "B0SHIRT004",
+                            "B0SHIRT005"
+                          ],
+                          "source": {
+                            "at": "2026-12-18T09:30:00Z",
+                            "source": "amazon_catalog"
+                          }
+                        }
+                      },
+                      "facts": [
+                        {
+                          "label": "fit",
+                          "name": "fit",
+                          "of": 5,
+                          "products": [
+                            "B0SHIRT001",
+                            "B0SHIRT002",
+                            "B0SHIRT004",
+                            "B0SHIRT005"
+                          ],
+                          "source": {
+                            "at": "2026-12-18T09:30:00Z",
+                            "source": "amazon_catalog"
+                          },
+                          "state": "no_text"
+                        },
+                        {
+                          "label": "fabric",
+                          "name": "fabric",
+                          "of": 5,
+                          "products": [
+                            "B0SHIRT001",
+                            "B0SHIRT002",
+                            "B0SHIRT003",
+                            "B0SHIRT005"
+                          ],
+                          "source": {
+                            "at": "2026-12-18T09:30:00Z",
+                            "source": "amazon_catalog"
+                          },
+                          "state": "no_text"
+                        },
+                        {
+                          "label": "sleeve length",
+                          "name": "sleeve",
+                          "of": 5,
+                          "products": [
+                            "B0SHIRT001",
+                            "B0SHIRT003",
+                            "B0SHIRT004",
+                            "B0SHIRT005"
+                          ],
+                          "source": {
+                            "at": "2026-12-18T09:30:00Z",
+                            "source": "amazon_catalog"
+                          },
+                          "state": "not_told"
+                        },
+                        {
+                          "label": "pattern",
+                          "name": "pattern",
+                          "of": 5,
+                          "products": [
+                            "B0SHIRT001",
+                            "B0SHIRT002",
+                            "B0SHIRT003",
+                            "B0SHIRT004"
+                          ],
+                          "source": {
+                            "at": "2026-12-18T09:30:00Z",
+                            "source": "amazon_catalog"
+                          },
+                          "state": "not_told"
+                        }
+                      ],
+                      "gaps": [
+                        {
+                          "label": "sleeve length",
+                          "name": "sleeve",
+                          "of": 5,
+                          "products": [
+                            "B0SHIRT001",
+                            "B0SHIRT003",
+                            "B0SHIRT004",
+                            "B0SHIRT005"
+                          ],
+                          "result": "not_told",
+                          "source": {
+                            "at": "2026-12-18T09:30:00Z",
+                            "source": "amazon_catalog"
+                          },
+                          "text": "4 of 5 similar products show the sleeve length. You did not tell us yours. Add it if you know it."
+                        },
+                        {
+                          "label": "pattern",
+                          "name": "pattern",
+                          "of": 5,
+                          "products": [
+                            "B0SHIRT001",
+                            "B0SHIRT002",
+                            "B0SHIRT003",
+                            "B0SHIRT004"
+                          ],
+                          "result": "not_told",
+                          "source": {
+                            "at": "2026-12-18T09:30:00Z",
+                            "source": "amazon_catalog"
+                          },
+                          "text": "4 of 5 similar products show the pattern. You did not tell us yours. Add it if you know it."
+                        }
+                      ],
+                      "text_note": "This product has no listing text yet, so nothing can be missing from it.",
+                      "usual_images": {
+                        "count": 6,
+                        "of": 5,
+                        "products": [
+                          "B0SHIRT001",
+                          "B0SHIRT002",
+                          "B0SHIRT003",
+                          "B0SHIRT004",
+                          "B0SHIRT005"
+                        ],
+                        "source": {
+                          "at": "2026-12-18T09:30:00Z",
+                          "source": "amazon_catalog"
+                        }
+                      },
+                      "words": [
+                        {
+                          "in_facts": true,
+                          "of": 5,
+                          "products": [
+                            "B0SHIRT001",
+                            "B0SHIRT002",
+                            "B0SHIRT003",
+                            "B0SHIRT004"
+                          ],
+                          "source": {
+                            "at": "2026-12-18T09:30:00Z",
+                            "source": "amazon_catalog"
+                          },
+                          "text": "men"
+                        },
+                        {
+                          "in_facts": true,
+                          "of": 5,
+                          "products": [
+                            "B0SHIRT001",
+                            "B0SHIRT003",
+                            "B0SHIRT005"
+                          ],
+                          "source": {
+                            "at": "2026-12-18T09:30:00Z",
+                            "source": "amazon_catalog"
+                          },
+                          "text": "cotton"
+                        },
+                        {
+                          "in_facts": true,
+                          "of": 5,
+                          "products": [
+                            "B0SHIRT001",
+                            "B0SHIRT002",
+                            "B0SHIRT004"
+                          ],
+                          "source": {
+                            "at": "2026-12-18T09:30:00Z",
+                            "source": "amazon_catalog"
+                          },
+                          "text": "oversized"
+                        },
+                        {
+                          "in_facts": true,
+                          "of": 5,
+                          "products": [
+                            "B0SHIRT001",
+                            "B0SHIRT003",
+                            "B0SHIRT004"
+                          ],
+                          "source": {
+                            "at": "2026-12-18T09:30:00Z",
+                            "source": "amazon_catalog"
+                          },
+                          "text": "t-shirt"
+                        },
+                        {
+                          "in_facts": false,
+                          "of": 5,
+                          "products": [
+                            "B0SHIRT001",
+                            "B0SHIRT003"
+                          ],
+                          "source": {
+                            "at": "2026-12-18T09:30:00Z",
+                            "source": "amazon_catalog"
+                          },
+                          "text": "half sleeve"
+                        },
+                        {
+                          "in_facts": false,
+                          "of": 5,
+                          "products": [
+                            "B0SHIRT004",
+                            "B0SHIRT005"
+                          ],
+                          "source": {
+                            "at": "2026-12-18T09:30:00Z",
+                            "source": "amazon_catalog"
+                          },
+                          "text": "premium"
+                        },
+                        {
+                          "in_facts": true,
+                          "of": 5,
+                          "products": [
+                            "B0SHIRT002",
+                            "B0SHIRT005"
+                          ],
+                          "source": {
+                            "at": "2026-12-18T09:30:00Z",
+                            "source": "amazon_catalog"
+                          },
+                          "text": "tee"
+                        }
+                      ]
+                    },
+                    "items": [
+                      {
+                        "asin": "B0SHIRT001",
+                        "attributes": [
+                          {
+                            "name": "fit",
+                            "value": "Oversized"
+                          },
+                          {
+                            "name": "fabric",
+                            "value": "100% Cotton"
+                          },
+                          {
+                            "name": "sleeve",
+                            "value": "Half Sleeve"
+                          },
+                          {
+                            "name": "pattern",
+                            "value": "Solid"
+                          },
+                          {
+                            "name": "image_count",
+                            "value": "6"
+                          }
+                        ],
+                        "brand": "RiverTee",
+                        "cannot_measure": [],
+                        "facts_source": {
+                          "at": "2026-12-18T09:30:00Z",
+                          "source": "amazon_catalog"
+                        },
+                        "price": {
+                          "amount": "649.00",
+                          "currency": "INR"
+                        },
+                        "price_source": {
+                          "at": "2026-12-18T09:30:00Z",
+                          "source": "amazon_price"
+                        },
+                        "product_type": "SHIRT",
+                        "sales_rank": 210,
+                        "title": "RiverTee Men's Oversized Cotton T-Shirt Half Sleeve Solid"
+                      },
+                      {
+                        "asin": "B0SHIRT002",
+                        "attributes": [
+                          {
+                            "name": "fit",
+                            "value": "Oversized"
+                          },
+                          {
+                            "name": "fabric",
+                            "value": "Cotton"
+                          },
+                          {
+                            "name": "pattern",
+                            "value": "Printed"
+                          },
+                          {
+                            "name": "image_count",
+                            "value": "6"
+                          }
+                        ],
+                        "brand": "Northlane",
+                        "cannot_measure": [],
+                        "facts_source": {
+                          "at": "2026-12-18T09:30:00Z",
+                          "source": "amazon_catalog"
+                        },
+                        "price": {
+                          "amount": "499.00",
+                          "currency": "INR"
+                        },
+                        "price_source": {
+                          "at": "2026-12-18T09:30:00Z",
+                          "source": "amazon_price"
+                        },
+                        "product_type": "SHIRT",
+                        "sales_rank": 95,
+                        "title": "Northlane Oversized Fit Printed Tee for Men"
+                      },
+                      {
+                        "asin": "B0SHIRT003",
+                        "attributes": [
+                          {
+                            "name": "fabric",
+                            "value": "Cotton"
+                          },
+                          {
+                            "name": "sleeve",
+                            "value": "Half Sleeve"
+                          },
+                          {
+                            "name": "pattern",
+                            "value": "Solid"
+                          },
+                          {
+                            "name": "image_count",
+                            "value": "5"
+                          }
+                        ],
+                        "brand": "Bluefinch",
+                        "cannot_measure": [],
+                        "facts_source": {
+                          "at": "2026-12-18T09:30:00Z",
+                          "source": "amazon_catalog"
+                        },
+                        "price": {
+                          "amount": "599.00",
+                          "currency": "INR"
+                        },
+                        "price_source": {
+                          "at": "2026-12-18T09:30:00Z",
+                          "source": "amazon_price"
+                        },
+                        "product_type": "SHIRT",
+                        "sales_rank": 430,
+                        "title": "Bluefinch Men Cotton T Shirt with Half Sleeves"
+                      },
+                      {
+                        "asin": "B0SHIRT004",
+                        "attributes": [
+                          {
+                            "name": "fit",
+                            "value": "Oversized"
+                          },
+                          {
+                            "name": "sleeve",
+                            "value": "Short Sleeve"
+                          },
+                          {
+                            "name": "pattern",
+                            "value": "Solid"
+                          },
+                          {
+                            "name": "gsm",
+                            "value": "240"
+                          },
+                          {
+                            "name": "image_count",
+                            "value": "7"
+                          }
+                        ],
+                        "brand": "Oakmark",
+                        "cannot_measure": [],
+                        "facts_source": {
+                          "at": "2026-12-18T09:30:00Z",
+                          "source": "amazon_catalog"
+                        },
+                        "price": {
+                          "amount": "749.00",
+                          "currency": "INR"
+                        },
+                        "price_source": {
+                          "at": "2026-12-18T09:30:00Z",
+                          "source": "amazon_price"
+                        },
+                        "product_type": "SHIRT",
+                        "sales_rank": 640,
+                        "title": "Oakmark Premium Oversized Tshirt for Men"
+                      },
+                      {
+                        "asin": "B0SHIRT005",
+                        "attributes": [
+                          {
+                            "name": "fit",
+                            "value": "Relaxed Fit"
+                          },
+                          {
+                            "name": "fabric",
+                            "value": "Cotton"
+                          },
+                          {
+                            "name": "sleeve",
+                            "value": "Half Sleeve"
+                          },
+                          {
+                            "name": "neck",
+                            "value": "Crew Neck"
+                          },
+                          {
+                            "name": "color",
+                            "value": "White"
+                          },
+                          {
+                            "name": "image_count",
+                            "value": "8"
+                          }
+                        ],
+                        "brand": "Saltroad",
+                        "cannot_measure": [],
+                        "facts_source": {
+                          "at": "2026-12-18T09:30:00Z",
+                          "source": "amazon_catalog"
+                        },
+                        "price": {
+                          "amount": "899.00",
+                          "currency": "INR"
+                        },
+                        "price_source": {
+                          "at": "2026-12-18T09:30:00Z",
+                          "source": "amazon_price"
+                        },
+                        "product_type": "SHIRT",
+                        "sales_rank": 820,
+                        "title": "Saltroad Premium Heavy Cotton Tee"
+                      }
+                    ],
+                    "partial": false,
+                    "price_position": {
+                      "max": {
+                        "amount": "899.00",
+                        "currency": "INR"
+                      },
+                      "median": {
+                        "amount": "649.00",
+                        "currency": "INR"
+                      },
+                      "min": {
+                        "amount": "499.00",
+                        "currency": "INR"
+                      },
+                      "own": "within",
+                      "own_price": {
+                        "amount": "699.00",
+                        "currency": "INR"
+                      },
+                      "own_source": {
+                        "at": "2026-12-18T09:00:00Z",
+                        "source": "kuinn"
+                      }
+                    },
+                    "price_range": {
+                      "max": {
+                        "amount": "899.00",
+                        "currency": "INR"
+                      },
+                      "median": {
+                        "amount": "649.00",
+                        "currency": "INR"
+                      },
+                      "min": {
+                        "amount": "499.00",
+                        "currency": "INR"
+                      }
+                    },
+                    "pricing": "ok",
+                    "query": [
+                      "men oversized cotton t-shirts",
+                      "men black t-shirts"
+                    ]
+                  },
+                  "last_refresh": {
+                    "finished_at": "2026-12-18T09:30:00Z",
+                    "job_id": "6c2e8a4d-9b1f-4d3c-a5e7-0f1b2c3d4e5f",
+                    "status": "succeeded"
+                  },
+                  "product_id": "3f0c2a8e-5b7d-4e1f-8a9c-0d1e2f3a4b5c"
+                },
+                "schema": {
+                  "$ref": "#/components/schemas/ProductResearchOut"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "example": {
+                  "error": {
+                    "correlation_id": "req-example-0001",
+                    "error_report": {
+                      "attempts_used": 0,
+                      "error_code": "VALIDATION_FAILED",
+                      "errors": [
+                        {
+                          "auto_fixable": false,
+                          "error_code": "VALIDATION_FAILED",
+                          "field": "request",
+                          "message": "The request could not be parsed.",
+                          "retryable": false,
+                          "severity": "error",
+                          "source": "system"
+                        }
+                      ],
+                      "max_attempts": 3,
+                      "request_id": "req-example-0001",
+                      "retryable": false,
+                      "schema_version": "3.1.0",
+                      "status": "failed"
+                    },
+                    "message": "The request could not be parsed.",
+                    "status": 400,
+                    "type": "VALIDATION_FAILED"
+                  }
+                },
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "The request could not be parsed. Codes: `VALIDATION_FAILED`."
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "example": {
+                  "error": {
+                    "correlation_id": "req-example-0001",
+                    "error_report": {
+                      "attempts_used": 0,
+                      "error_code": "UNAUTHENTICATED",
+                      "errors": [
+                        {
+                          "auto_fixable": false,
+                          "error_code": "UNAUTHENTICATED",
+                          "field": "request",
+                          "message": "Authentication required.",
+                          "retryable": false,
+                          "severity": "error",
+                          "source": "system"
+                        }
+                      ],
+                      "max_attempts": 3,
+                      "request_id": "req-example-0001",
+                      "retryable": false,
+                      "schema_version": "3.1.0",
+                      "status": "failed"
+                    },
+                    "message": "Authentication required.",
+                    "status": 401,
+                    "type": "UNAUTHENTICATED"
+                  }
+                },
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Authentication required. Codes: `UNAUTHENTICATED`."
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "example": {
+                  "error": {
+                    "correlation_id": "req-example-0001",
+                    "error_report": {
+                      "attempts_used": 0,
+                      "error_code": "NOT_FOUND",
+                      "errors": [
+                        {
+                          "auto_fixable": false,
+                          "error_code": "NOT_FOUND",
+                          "field": "request",
+                          "message": "Not found.",
+                          "retryable": false,
+                          "severity": "error",
+                          "source": "system"
+                        }
+                      ],
+                      "max_attempts": 3,
+                      "request_id": "req-example-0001",
+                      "retryable": false,
+                      "schema_version": "3.1.0",
+                      "status": "failed"
+                    },
+                    "message": "Not found.",
+                    "status": 404,
+                    "type": "NOT_FOUND"
+                  }
+                },
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Not found. Codes: `NOT_FOUND`."
+          },
+          "413": {
+            "content": {
+              "application/json": {
+                "example": {
+                  "error": {
+                    "correlation_id": "req-example-0001",
+                    "error_report": {
+                      "attempts_used": 0,
+                      "error_code": "PAYLOAD_TOO_LARGE",
+                      "errors": [
+                        {
+                          "auto_fixable": false,
+                          "error_code": "PAYLOAD_TOO_LARGE",
+                          "field": "request",
+                          "message": "Request body too large.",
+                          "retryable": false,
+                          "severity": "error",
+                          "source": "system"
+                        }
+                      ],
+                      "max_attempts": 3,
+                      "request_id": "req-example-0001",
+                      "retryable": false,
+                      "schema_version": "3.1.0",
+                      "status": "failed"
+                    },
+                    "message": "Request body too large.",
+                    "status": 413,
+                    "type": "PAYLOAD_TOO_LARGE"
+                  }
+                },
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Request body too large. Codes: `PAYLOAD_TOO_LARGE`."
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "example": {
+                  "error": {
+                    "correlation_id": "req-example-0001",
+                    "details": [
+                      {
+                        "loc": [
+                          "body",
+                          "field"
+                        ],
+                        "msg": "Field required"
+                      }
+                    ],
+                    "error_report": {
+                      "attempts_used": 0,
+                      "error_code": "VALIDATION_FAILED",
+                      "errors": [
+                        {
+                          "auto_fixable": false,
+                          "error_code": "VALIDATION_FAILED",
+                          "field": "request",
+                          "message": "Request validation failed.",
+                          "retryable": false,
+                          "severity": "error",
+                          "source": "system"
+                        }
+                      ],
+                      "max_attempts": 3,
+                      "request_id": "req-example-0001",
+                      "retryable": false,
+                      "schema_version": "3.1.0",
+                      "status": "failed"
+                    },
+                    "message": "Request validation failed.",
+                    "status": 422,
+                    "type": "VALIDATION_FAILED"
+                  }
+                },
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Request validation failed. Codes: `VALIDATION_FAILED`."
+          },
+          "429": {
+            "content": {
+              "application/json": {
+                "example": {
+                  "error": {
+                    "correlation_id": "req-example-0001",
+                    "error_report": {
+                      "attempts_used": 0,
+                      "error_code": "RATE_LIMITED",
+                      "errors": [
+                        {
+                          "auto_fixable": false,
+                          "error_code": "RATE_LIMITED",
+                          "field": "request",
+                          "message": "Too many requests.",
+                          "retryable": true,
+                          "severity": "error",
+                          "source": "system"
+                        }
+                      ],
+                      "max_attempts": 3,
+                      "request_id": "req-example-0001",
+                      "retryable": true,
+                      "schema_version": "3.1.0",
+                      "status": "failed"
+                    },
+                    "message": "Too many requests.",
+                    "status": 429,
+                    "type": "RATE_LIMITED"
+                  }
+                },
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Too many requests. Codes: `RATE_LIMITED`.",
+            "headers": {
+              "Retry-After": {
+                "description": "Whole seconds to wait before retrying. Every 429 carries it: the limiter's window, the rest of a per-listing window, or a fixed hint for a per-tenant cap.",
+                "example": 30,
+                "schema": {
+                  "minimum": 1,
+                  "type": "integer"
+                }
+              }
+            }
+          },
+          "501": {
+            "content": {
+              "application/json": {
+                "example": {
+                  "error": {
+                    "correlation_id": "req-example-0001",
+                    "error_report": {
+                      "attempts_used": 0,
+                      "error_code": "NOT_IMPLEMENTED",
+                      "errors": [
+                        {
+                          "auto_fixable": false,
+                          "error_code": "NOT_IMPLEMENTED",
+                          "field": "request",
+                          "message": "Not implemented yet.",
+                          "retryable": false,
+                          "severity": "error",
+                          "source": "system"
+                        }
+                      ],
+                      "max_attempts": 3,
+                      "request_id": "req-example-0001",
+                      "retryable": false,
+                      "schema_version": "3.1.0",
+                      "status": "failed"
+                    },
+                    "message": "Not implemented yet.",
+                    "status": 501,
+                    "type": "NOT_IMPLEMENTED"
+                  }
+                },
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Not implemented yet. Codes: `NOT_IMPLEMENTED`."
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "example": {
+                  "error": {
+                    "correlation_id": "req-example-0001",
+                    "error_report": {
+                      "attempts_used": 0,
+                      "error_code": "INTERNAL_ERROR",
+                      "errors": [
+                        {
+                          "auto_fixable": false,
+                          "error_code": "INTERNAL_ERROR",
+                          "field": "request",
+                          "message": "Internal server error.",
+                          "retryable": false,
+                          "severity": "error",
+                          "source": "system"
+                        }
+                      ],
+                      "max_attempts": 3,
+                      "request_id": "req-example-0001",
+                      "retryable": false,
+                      "schema_version": "3.1.0",
+                      "status": "failed"
+                    },
+                    "message": "Internal server error.",
+                    "status": 500,
+                    "type": "INTERNAL_ERROR"
+                  }
+                },
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Any other failure, in the same envelope: 405 `METHOD_NOT_ALLOWED`, 500 `INTERNAL_ERROR`."
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "The product's latest similar products and where its price sits among them",
+        "tags": [
+          "competitors"
+        ],
+        "x-mkos-action": "tenant:read"
+      }
+    },
+    "/api/v1/competitors/products/{product_id}/refresh": {
+      "post": {
+        "description": "Look on Amazon for products like this one and read their prices. The product needs no\nlisting, and nothing is changed on Amazon. 202 names the job (a refresh already queued or\nrunning is returned). 409 `AUTH_EXPIRED`: no Amazon account can be read; `message` says what to\ndo and `details.loc` is `marketplace_account`, then `not_connected` or `reconnect`. 422 at\n`category`: the product has no category (`VALIDATION_FAILED`), or one with no Amazon type yet\n(`CATEGORY_NOT_MAPPED`). 429 with Retry-After as for a listing. Poll `GET /jobs/{job_id}`, then\nread `last_refresh` on the product's competitors.",
+        "operationId": "competitors_product_refresh",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "product_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Product Id",
+              "type": "string"
+            }
+          },
+          {
+            "description": "1-255 visible ASCII characters. The same key with the same body replays the stored response; with a different body it is 409 IDEMPOTENCY_KEY_REUSED (24 h).",
+            "in": "header",
+            "name": "Idempotency-Key",
+            "required": true,
+            "schema": {
+              "description": "1-255 visible ASCII characters. The same key with the same body replays the stored response; with a different body it is 409 IDEMPOTENCY_KEY_REUSED (24 h).",
+              "pattern": "^[\\x21-\\x7E]{1,255}$",
+              "title": "Idempotency-Key",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "202": {
+            "content": {
+              "application/json": {
+                "example": {
+                  "estimated_duration_seconds": 30,
+                  "job_id": "0b1c2d3e-0000-4000-8000-000000000301",
+                  "poll_url": "/api/v1/jobs/0b1c2d3e-0000-4000-8000-000000000301",
+                  "status": "queued",
+                  "waiting_for_slot": false
+                },
+                "schema": {
+                  "$ref": "#/components/schemas/JobAccepted"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "example": {
+                  "error": {
+                    "correlation_id": "req-example-0001",
+                    "error_report": {
+                      "attempts_used": 0,
+                      "error_code": "VALIDATION_FAILED",
+                      "errors": [
+                        {
+                          "auto_fixable": false,
+                          "error_code": "VALIDATION_FAILED",
+                          "field": "request",
+                          "message": "The request could not be parsed.",
+                          "retryable": false,
+                          "severity": "error",
+                          "source": "system"
+                        }
+                      ],
+                      "max_attempts": 3,
+                      "request_id": "req-example-0001",
+                      "retryable": false,
+                      "schema_version": "3.1.0",
+                      "status": "failed"
+                    },
+                    "message": "The request could not be parsed.",
+                    "status": 400,
+                    "type": "VALIDATION_FAILED"
+                  }
+                },
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "The request could not be parsed. Codes: `VALIDATION_FAILED`."
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "example": {
+                  "error": {
+                    "correlation_id": "req-example-0001",
+                    "error_report": {
+                      "attempts_used": 0,
+                      "error_code": "UNAUTHENTICATED",
+                      "errors": [
+                        {
+                          "auto_fixable": false,
+                          "error_code": "UNAUTHENTICATED",
+                          "field": "request",
+                          "message": "Authentication required.",
+                          "retryable": false,
+                          "severity": "error",
+                          "source": "system"
+                        }
+                      ],
+                      "max_attempts": 3,
+                      "request_id": "req-example-0001",
+                      "retryable": false,
+                      "schema_version": "3.1.0",
+                      "status": "failed"
+                    },
+                    "message": "Authentication required.",
+                    "status": 401,
+                    "type": "UNAUTHENTICATED"
+                  }
+                },
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Authentication required. Codes: `UNAUTHENTICATED`."
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "example": {
+                  "error": {
+                    "correlation_id": "req-example-0001",
+                    "error_report": {
+                      "attempts_used": 0,
+                      "error_code": "PERMISSION_DENIED",
+                      "errors": [
+                        {
+                          "auto_fixable": false,
+                          "error_code": "PERMISSION_DENIED",
+                          "field": "request",
+                          "message": "Permission denied.",
+                          "retryable": false,
+                          "severity": "error",
+                          "source": "system"
+                        }
+                      ],
+                      "max_attempts": 3,
+                      "request_id": "req-example-0001",
+                      "retryable": false,
+                      "schema_version": "3.1.0",
+                      "status": "failed"
+                    },
+                    "message": "Permission denied.",
+                    "status": 403,
+                    "type": "PERMISSION_DENIED"
+                  }
+                },
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Permission denied. Codes: `PERMISSION_DENIED`."
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "example": {
+                  "error": {
+                    "correlation_id": "req-example-0001",
+                    "error_report": {
+                      "attempts_used": 0,
+                      "error_code": "NOT_FOUND",
+                      "errors": [
+                        {
+                          "auto_fixable": false,
+                          "error_code": "NOT_FOUND",
+                          "field": "request",
+                          "message": "Not found.",
+                          "retryable": false,
+                          "severity": "error",
+                          "source": "system"
+                        }
+                      ],
+                      "max_attempts": 3,
+                      "request_id": "req-example-0001",
+                      "retryable": false,
+                      "schema_version": "3.1.0",
+                      "status": "failed"
+                    },
+                    "message": "Not found.",
+                    "status": 404,
+                    "type": "NOT_FOUND"
+                  }
+                },
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Not found. Codes: `NOT_FOUND`."
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "example": {
+                  "error": {
+                    "correlation_id": "req-example-0001",
+                    "error_report": {
+                      "attempts_used": 0,
+                      "error_code": "IDEMPOTENCY_KEY_REUSED",
+                      "errors": [
+                        {
+                          "auto_fixable": false,
+                          "error_code": "IDEMPOTENCY_KEY_REUSED",
+                          "field": "request",
+                          "message": "The request conflicts with the current state.",
+                          "retryable": false,
+                          "severity": "error",
+                          "source": "system"
+                        }
+                      ],
+                      "max_attempts": 3,
+                      "request_id": "req-example-0001",
+                      "retryable": false,
+                      "schema_version": "3.1.0",
+                      "status": "failed"
+                    },
+                    "message": "The request conflicts with the current state.",
+                    "status": 409,
+                    "type": "IDEMPOTENCY_KEY_REUSED"
+                  }
+                },
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "The request conflicts with the current state. Codes: `IDEMPOTENCY_KEY_REUSED`, `AUTH_EXPIRED`."
+          },
+          "413": {
+            "content": {
+              "application/json": {
+                "example": {
+                  "error": {
+                    "correlation_id": "req-example-0001",
+                    "error_report": {
+                      "attempts_used": 0,
+                      "error_code": "PAYLOAD_TOO_LARGE",
+                      "errors": [
+                        {
+                          "auto_fixable": false,
+                          "error_code": "PAYLOAD_TOO_LARGE",
+                          "field": "request",
+                          "message": "Request body too large.",
+                          "retryable": false,
+                          "severity": "error",
+                          "source": "system"
+                        }
+                      ],
+                      "max_attempts": 3,
+                      "request_id": "req-example-0001",
+                      "retryable": false,
+                      "schema_version": "3.1.0",
+                      "status": "failed"
+                    },
+                    "message": "Request body too large.",
+                    "status": 413,
+                    "type": "PAYLOAD_TOO_LARGE"
+                  }
+                },
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Request body too large. Codes: `PAYLOAD_TOO_LARGE`."
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "example": {
+                  "error": {
+                    "correlation_id": "req-example-0001",
+                    "details": [
+                      {
+                        "loc": [
+                          "body",
+                          "field"
+                        ],
+                        "msg": "Field required"
+                      }
+                    ],
+                    "error_report": {
+                      "attempts_used": 0,
+                      "error_code": "VALIDATION_FAILED",
+                      "errors": [
+                        {
+                          "auto_fixable": false,
+                          "error_code": "VALIDATION_FAILED",
+                          "field": "request",
+                          "message": "Request validation failed.",
+                          "retryable": false,
+                          "severity": "error",
+                          "source": "system"
+                        }
+                      ],
+                      "max_attempts": 3,
+                      "request_id": "req-example-0001",
+                      "retryable": false,
+                      "schema_version": "3.1.0",
+                      "status": "failed"
+                    },
+                    "message": "Request validation failed.",
+                    "status": 422,
+                    "type": "VALIDATION_FAILED"
+                  }
+                },
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Request validation failed. Codes: `VALIDATION_FAILED`, `CATEGORY_NOT_MAPPED`."
+          },
+          "429": {
+            "content": {
+              "application/json": {
+                "example": {
+                  "error": {
+                    "correlation_id": "req-example-0001",
+                    "error_report": {
+                      "attempts_used": 0,
+                      "error_code": "RATE_LIMITED",
+                      "errors": [
+                        {
+                          "auto_fixable": false,
+                          "error_code": "RATE_LIMITED",
+                          "field": "request",
+                          "message": "Too many requests.",
+                          "retryable": true,
+                          "severity": "error",
+                          "source": "system"
+                        }
+                      ],
+                      "max_attempts": 3,
+                      "request_id": "req-example-0001",
+                      "retryable": true,
+                      "schema_version": "3.1.0",
+                      "status": "failed"
+                    },
+                    "message": "Too many requests.",
+                    "status": 429,
+                    "type": "RATE_LIMITED"
+                  }
+                },
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Too many requests. Codes: `RATE_LIMITED`.",
+            "headers": {
+              "Retry-After": {
+                "description": "Whole seconds to wait before retrying. Every 429 carries it: the limiter's window, the rest of a per-listing window, or a fixed hint for a per-tenant cap.",
+                "example": 30,
+                "schema": {
+                  "minimum": 1,
+                  "type": "integer"
+                }
+              }
+            }
+          },
+          "501": {
+            "content": {
+              "application/json": {
+                "example": {
+                  "error": {
+                    "correlation_id": "req-example-0001",
+                    "error_report": {
+                      "attempts_used": 0,
+                      "error_code": "NOT_IMPLEMENTED",
+                      "errors": [
+                        {
+                          "auto_fixable": false,
+                          "error_code": "NOT_IMPLEMENTED",
+                          "field": "request",
+                          "message": "Not implemented yet.",
+                          "retryable": false,
+                          "severity": "error",
+                          "source": "system"
+                        }
+                      ],
+                      "max_attempts": 3,
+                      "request_id": "req-example-0001",
+                      "retryable": false,
+                      "schema_version": "3.1.0",
+                      "status": "failed"
+                    },
+                    "message": "Not implemented yet.",
+                    "status": 501,
+                    "type": "NOT_IMPLEMENTED"
+                  }
+                },
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Not implemented yet. Codes: `NOT_IMPLEMENTED`."
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "example": {
+                  "error": {
+                    "correlation_id": "req-example-0001",
+                    "error_report": {
+                      "attempts_used": 0,
+                      "error_code": "INTERNAL_ERROR",
+                      "errors": [
+                        {
+                          "auto_fixable": false,
+                          "error_code": "INTERNAL_ERROR",
+                          "field": "request",
+                          "message": "Internal server error.",
+                          "retryable": false,
+                          "severity": "error",
+                          "source": "system"
+                        }
+                      ],
+                      "max_attempts": 3,
+                      "request_id": "req-example-0001",
+                      "retryable": false,
+                      "schema_version": "3.1.0",
+                      "status": "failed"
+                    },
+                    "message": "Internal server error.",
+                    "status": 500,
+                    "type": "INTERNAL_ERROR"
+                  }
+                },
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Any other failure, in the same envelope: 405 `METHOD_NOT_ALLOWED`, 500 `INTERNAL_ERROR`."
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Look for products like this one on Amazon and read their prices",
         "tags": [
           "competitors"
         ],

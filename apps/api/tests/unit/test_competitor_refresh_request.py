@@ -337,3 +337,143 @@ async def test_the_tenant_count_reads_live_jobs_of_the_entity_type() -> None:
     assert "job_runs.status IN ('queued', 'running')" in sql
     assert "job_runs.entity_type = 'competitor_refresh'" in sql
     assert f"job_runs.tenant_id = '{TENANT}'" in sql
+
+
+# ---- a product with no listing (V2 week 2 T15) ----
+
+PRODUCT = uuid.UUID(int=30)
+STYLE = uuid.UUID(int=31)
+
+
+def _product_uow(
+    *, product: Any = "single", mapped: bool = True, live_account: bool = False, **over: Any
+) -> Any:
+    uow = _uow(**over)
+    row = SimpleNamespace(id=PRODUCT, parent_product_id=None, category="tshirts")
+    rows: dict[uuid.UUID, Any] = {PRODUCT: row}
+    if product == "size":
+        rows = {
+            PRODUCT: SimpleNamespace(id=PRODUCT, parent_product_id=STYLE, category=None),
+            STYLE: SimpleNamespace(id=STYLE, parent_product_id=None, category="tshirts"),
+        }
+    elif product is None:
+        rows = {}
+    elif product == "no_category":
+        row.category = None
+    uow.products = SimpleNamespace(get_by_id=AsyncMock(side_effect=rows.get))
+    uow.templates = SimpleNamespace(
+        product_type=AsyncMock(return_value="SHIRT" if mapped else None)
+    )
+    uow.marketplace_accounts.any_live = AsyncMock(return_value=live_account)
+    return uow
+
+
+async def _admit_product(uow: Any) -> tuple[int, dict[str, Any]]:
+    return await svc.admit_product_refresh(uow, PRINCIPAL, PRODUCT, "k-1", now=NOW)
+
+
+async def test_a_product_enqueues_one_job_the_body_accepts(audit: AsyncMock) -> None:
+    uow = _product_uow()
+    status, body = await _admit_product(uow)
+    assert (status, body["job_id"]) == (202, str(uuid.UUID(int=99)))
+    spec = uow.job_runs.enqueue.await_args.args[0]
+    assert (spec.entity_type, spec.entity_id) == (COMPETITOR_REFRESH_ENTITY, PRODUCT)
+    assert spec.listing_id is None and spec.http_key == "k-1"
+    # the names the account purge and the job read (0054, `CompetitorRefreshPayload`)
+    assert spec.payload == {
+        "op": "competitor_refresh",
+        "product_id": str(PRODUCT),
+        "marketplace_account_id": str(ACCOUNT),
+    }
+    CompetitorRefreshPayload.model_validate(spec.payload)
+    written = audit.call_args.kwargs
+    assert (written["entity_type"], written["entity_id"]) == ("product", PRODUCT)
+
+
+async def test_a_product_takes_the_same_locks_and_reads_in_the_same_order(
+    audit: AsyncMock,
+) -> None:
+    uow = _product_uow()
+    await _admit_product(uow)
+    assert uow.order == [
+        f"lock market_jobs:{TENANT}",
+        f"lock competitor_refresh:{PRODUCT}",
+        "live",
+        "succeeded",
+        "ended",
+        "count",
+        "enqueue",
+    ]
+
+
+async def test_a_size_is_locked_and_queued_as_its_style(audit: AsyncMock) -> None:
+    uow = _product_uow(product="size")
+    await _admit_product(uow)
+    assert f"lock competitor_refresh:{STYLE}" in uow.order
+    assert uow.job_runs.enqueue.await_args.args[0].entity_id == STYLE
+
+
+async def test_an_unknown_or_deleted_product_is_404(audit: AsyncMock) -> None:
+    uow = _product_uow(product=None)
+    with pytest.raises(NotFoundError):
+        await _admit_product(uow)
+    assert uow.order == []
+
+
+@pytest.mark.parametrize(
+    ("over", "code"),
+    [
+        ({"product": "no_category"}, ErrorCode.VALIDATION_FAILED),
+        ({"mapped": False}, ErrorCode.CATEGORY_NOT_MAPPED),
+    ],
+)
+async def test_no_amazon_type_is_refused_before_a_job(
+    audit: AsyncMock, over: dict[str, Any], code: ErrorCode
+) -> None:
+    # also before the account: the category is what the seller can fix here
+    uow = _product_uow(tenant_account=None, **over)
+    with pytest.raises(InputError) as caught:
+        await _admit_product(uow)
+    assert (caught.value.code, caught.value.field) == (code, "category")
+    assert "Choose a" in (caught.value.detail or "")
+    assert uow.order == []
+
+
+@pytest.mark.parametrize(
+    ("live", "cause", "words"),
+    [
+        (False, "not_connected", "Connect Amazon first"),
+        (True, "reconnect", "Connect Amazon again"),
+    ],
+)
+async def test_no_readable_account_says_what_to_do(
+    audit: AsyncMock, live: bool, cause: str, words: str
+) -> None:
+    uow = _product_uow(tenant_account=None, live_account=live)
+    with pytest.raises(svc.AccountNeededError) as caught:
+        await _admit_product(uow)
+    assert caught.value.code is ErrorCode.AUTH_EXPIRED
+    assert caught.value.loc == ("marketplace_account", cause) and words in caught.value.message
+    assert uow.order == []
+
+
+async def test_the_limits_of_a_product_are_those_of_a_listing(audit: AsyncMock) -> None:
+    live = SimpleNamespace(id=uuid.UUID(int=55), status="running")
+    assert (await _admit_product(_product_uow(live=live)))[1]["job_id"] == str(live.id)
+    for over, limit in (
+        ({"succeeded": NOW - timedelta(hours=1)}, svc.COOLDOWN_LIMIT),
+        ({"ended": NOW - timedelta(minutes=10)}, svc.FAIL_COOLDOWN_LIMIT),
+        ({"live_count": 3}, svc.MARKET_JOBS_LIMIT),
+    ):
+        uow = _product_uow(**over)
+        with pytest.raises(LimitError) as caught:
+            await _admit_product(uow)
+        assert caught.value.limit == limit
+        uow.job_runs.enqueue.assert_not_awaited()
+
+
+@pytest.mark.parametrize("owners", [{}, {"listing_id": LISTING, "product_id": PRODUCT}])
+def test_a_job_names_one_owner(owners: dict[str, uuid.UUID]) -> None:
+    payload = {"op": "competitor_refresh", "marketplace_account_id": ACCOUNT, **owners}
+    with pytest.raises(ValueError, match="a listing or a product"):
+        CompetitorRefreshPayload.model_validate(payload)

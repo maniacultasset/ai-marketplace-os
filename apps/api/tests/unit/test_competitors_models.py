@@ -1,7 +1,7 @@
 """W3CA-07: the competitor API models (`app.api.v1.schemas.competitors`).
 
 The contract is frozen for Week 3: at most 10 comparables, capped third-party text, unknown keys
-refused, no seller or offer id anywhere, a closed `cannot_measure` vocabulary, no gaps field, and
+refused, no seller or offer id anywhere, a closed `cannot_measure` vocabulary, and
 prices kept as Amazon's amount exactly as given plus its currency (A3a is open), never a float.
 """
 
@@ -17,6 +17,7 @@ from app.api.v1.schemas.competitors import (
     MAX_ATTRIBUTES,
     MAX_COMPARABLES,
     MAX_QUERY_TERMS,
+    MAX_WORDS,
     PRODUCT_TYPE_MAX,
     TEXT_MAX,
     TITLE_MAX,
@@ -28,7 +29,10 @@ from app.api.v1.schemas.competitors import (
     MarketAmount,
     PricePositionOut,
     PriceRangeOut,
+    ProductResearchOut,
+    ResearchInsightsOut,
 )
+from app.services.market_data.title_words import WORDS_MAX
 from pydantic import BaseModel, ValidationError
 
 NOW = datetime(2026, 12, 14, 10, 0, tzinfo=UTC)
@@ -40,6 +44,8 @@ MODELS: tuple[type[BaseModel], ...] = (
     FactSourceOut,
     ComparableSetOut,
     CompetitorsOut,
+    ProductResearchOut,
+    ResearchInsightsOut,
 )
 FORBIDDEN_KEYS = ("seller", "offer", "sellerid", "offerid", "merchant", "sku")
 
@@ -162,13 +168,20 @@ def _schema_keys(node: Any) -> set[str]:
     return found
 
 
-def test_no_seller_offer_or_gaps_field_in_the_schema() -> None:
+def test_no_seller_or_offer_field_in_the_schema() -> None:
     keys = _schema_keys(CompetitorsOut.model_json_schema())
     assert keys  # the walk found the properties
     for key in keys:
         folded = key.lower().replace("_", "")
         assert not any(word in folded for word in FORBIDDEN_KEYS), key
-        assert "gap" not in folded, key
+
+
+def test_the_gaps_are_worked_out_and_never_in_a_stored_item() -> None:
+    """V2 week 2 T30 opened the gaps field that Q14 kept for later: only inside the insights."""
+    schema = ComparableSetOut.model_json_schema()
+    holders = {name for name, model in schema["$defs"].items() if "gaps" in model["properties"]}
+    assert holders == {"BriefOut", "ResearchInsightsOut"}
+    assert "gaps" not in schema["properties"] and "insights" not in schema["required"]
 
 
 def _schema_types(node: Any) -> set[str]:
@@ -412,7 +425,7 @@ def test_every_new_field_is_optional_in_the_schema() -> None:
     for schema, added in (
         (defs["ComparableItem"], {"facts_source", "price_source"}),
         (defs["PricePositionOut"], {"own_price", "own_source"}),
-        (top, {"price_range"}),
+        (top, {"price_range", "insights"}),
     ):
         assert added <= set(schema["properties"])
         assert added.isdisjoint(schema["required"])
@@ -491,3 +504,57 @@ def test_no_range_when_the_pricing_role_is_missing() -> None:
     body = _set(pricing="role_missing", price_position=None, price_range=RANGE)
     with pytest.raises(ValidationError):
         ComparableSetOut.model_validate(body)
+
+
+# ---- a product with no listing (V2 week 2 T15) ----
+
+
+def test_a_products_answer_names_the_product_and_no_listing() -> None:
+    out = ProductResearchOut.model_validate({"product_id": str(uuid.uuid4())})
+    assert out.comparables is None and out.last_refresh is None and out.cannot_measure == []
+    assert "listing_id" not in ProductResearchOut.model_fields
+    with pytest.raises(ValidationError):
+        ProductResearchOut.model_validate({"comparables": None})  # the product is always named
+    with pytest.raises(ValidationError):
+        ProductResearchOut.model_validate(
+            {"product_id": str(uuid.uuid4()), "listing_id": str(uuid.uuid4())}
+        )
+
+
+@pytest.mark.parametrize("op", ["competitors_listing_get", "competitors_product_get"])
+def test_the_example_answer_names_a_source_and_a_time_for_every_fact(op: str) -> None:
+    from app.api.v1.examples import SUCCESS_EXAMPLES
+
+    found = SUCCESS_EXAMPLES[op]["comparables"]
+    for item in [*found["items"], *([found["own"]] if found["own"] else [])]:
+        assert item["facts_source"]["source"] == "amazon_catalog" and item["facts_source"]["at"]
+        assert item["price_source"]["source"] and item["price_source"]["at"]
+    place = found["price_position"]
+    assert place["own_price"] and place["own_source"]["source"] and place["own_source"]["at"]
+    assert found["price_range"] == {k: place[k] for k in ("min", "median", "max")}
+
+
+# ---- 3.1.0: the insights (T22, T24, T30, T31, T32) ----
+
+
+def test_the_word_cap_is_the_services() -> None:
+    assert MAX_WORDS == WORDS_MAX
+
+
+def test_the_insights_have_a_brief_or_say_why_not() -> None:
+    refused = {"field": "special", "name": "color", "why": "another_brand", "text": "No brief."}
+    assert ResearchInsightsOut.model_validate({"brief_refused": refused}).brief is None
+    assert ResearchInsightsOut.model_validate({"brief": {"products": 5}}).brief is not None
+    for body in ({}, {"brief": {"products": 5}, "brief_refused": refused}):
+        with pytest.raises(ValidationError):
+            ResearchInsightsOut.model_validate(body)
+
+
+def test_a_value_of_the_brief_never_stands_without_its_source() -> None:
+    fact = {"name": "fit", "label": "fit", "products": [], "of": 5, "source": CATALOG}
+    told = {**fact, "value": "Oversized", "value_source": {"source": "kuinn", "at": AT}}
+    for facts in ([fact], [told]):
+        ResearchInsightsOut.model_validate({"brief": {"products": 5, "facts_first": facts}})
+    with pytest.raises(ValidationError):
+        body = {"brief": {"products": 5, "facts_first": [{**fact, "value": "Oversized"}]}}
+        ResearchInsightsOut.model_validate(body)

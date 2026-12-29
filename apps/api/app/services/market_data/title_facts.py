@@ -136,13 +136,16 @@ _EDGE: Final = r"[\w']"
 
 @dataclass(frozen=True, slots=True)
 class TitleFacts:
-    """None: the title does not say it, or says two things."""
+    """None: the title does not say it, or says two things. `gsm` (the fabric weight) is never read
+    from a title: it comes from the seller's facts and the other products' attributes (`similar`).
+    """
 
     gender: str | None = None
     fit: str | None = None
     fabric: str | None = None
     sleeve: str | None = None
     pattern: str | None = None
+    gsm: int | None = None
 
 
 def _phrases(key: str) -> dict[str, str]:
@@ -202,4 +205,10 @@ def title_facts(title: str | None, brand: str | None = None) -> TitleFacts:
         first, everywhere = _said(main, fact), _said(text, fact)
         if len(first) == 1 and first == everywhere and OTHER_FABRIC not in first:
             out[fact] = next(iter(first))
-    return TitleFacts(**out)
+    return TitleFacts(
+        gender=out.get("gender"),
+        fit=out.get("fit"),
+        fabric=out.get("fabric"),
+        sleeve=out.get("sleeve"),
+        pattern=out.get("pattern"),
+    )

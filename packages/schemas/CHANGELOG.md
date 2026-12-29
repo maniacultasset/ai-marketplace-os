@@ -70,10 +70,14 @@ under this heading.
 - The photo check before a product is saved.
   - **Public API.** New `POST /catalog/photo-checks` (owner, operator) and `GET /catalog/photo-checks/{check_id}`:
     does the uploaded Front photo show the product being typed, in the colour typed? The ask takes `form_id`,
-    `storage_key`, `title`, `category`, `colour` and, optional, `product_type`, and saves nothing. It answers `202` `queued` with the id to read, or
+    `storage_key`, `title`, `category` and, optional, `colour` and `product_type`, and saves nothing. It answers `202` `queued` with the id to read, or
     `200`: the earlier answer of the same photo, colour and type, or `unavailable` when no check can run (switched off,
     past a limit, or a product has the photo). The read ends as `checked` with `photo_match` (the fields of
     `ImageOut.photo_match`), `unavailable` or `failed`. While AI is paused the ask is `503`; past the daily cap `429`.
+  - **Public API.** `colour` is optional (it was required until 29 December): with none chosen the one colour the title
+    names is checked, as for a saved product, and with none there only the product is judged (`photo_match.colour` and
+    `colour_match` are null). A keep given while no colour was known also stands for a colour chosen later, unless that
+    colour does not match the photo either.
   - **FE notice.** Only `checked` says anything about the photo. On every other answer go on without a word: the
     product's own check follows after the save. Ask when the seller leaves the step, never on each key: a form may ask
     for 6 checks, a brand for 100 in 24 hours.
@@ -133,10 +137,50 @@ under this heading.
   - **Public API.** A source is the new `FactSourceOut`: `source` and `at`. `source` is a documented text, not a closed
     list: `amazon_catalog`, `amazon_price`, `amazon_listing` (the seller's own live offer on Amazon) or `kuinn` (the value
     saved on the product in Kuinn). Show an unknown one with a neutral text. `kuinn` does not mean that a person typed it.
-  - **Behaviour.** This step only adds the fields: `GET /competitors/listings/{listing_id}` answers them with `null` until
-    the steps that fill them (T14, T15). `null` means not known, never a guess.
-  - **Behaviour.** A stored research can belong to a product with no listing (`0054_v2_product_research`). No operation
-    reads or starts one yet.
+  - **Behaviour (T14).** `GET /competitors/listings/{listing_id}` fills them. A research stored before this release does not
+    know where its own price came from: there `price_source` of `own` and `own_source` are `null`. `null` means not known,
+    never a guess. `at` is the end of the read, or the time the price was saved in Kuinn. A price saved before Kuinn kept
+    that time shows the time of the last change of the product.
+  - **Behaviour.** A stored research can belong to a product with no listing (`0054_v2_product_research`).
+- Similar products of a product with no listing (T15).
+  - **Public API.** New `GET /competitors/products/{product_id}` (every role) answers the new `ProductResearchOut`:
+    `product_id`, `comparables`, `cannot_measure` and `last_refresh`, as `CompetitorsOut` for a listing. `product_id` is
+    the style when a size or a colour was asked for. In `comparables`, `anchor_asin` and `own` are always `null`.
+  - **Public API.** New `POST /competitors/products/{product_id}/refresh` with an `Idempotency-Key`, for an operator or an
+    owner: 202 with the job, or the job that already waits or runs. The waits and limits are those of a listing (429 with
+    `Retry-After`).
+  - **Public API.** What stops it, before any job: `404` an unknown or deleted product. `422` at `category`:
+    `VALIDATION_FAILED` when the product has no category, `CATEGORY_NOT_MAPPED` when the category has no Amazon type yet.
+    `409 AUTH_EXPIRED` when no Amazon account can be read: `message` says what to do, and `details.loc` is
+    `marketplace_account`, then `not_connected` or `reconnect`. `501` while competitors are off for the brand.
+  - **FE notice.** "Nothing found" is an empty `items`, with `partial` false and neither `marketplace_unsupported` nor
+    `marketplace_access_pending` in the `cannot_measure` of `comparables` (with one of these the search could not be done).
+    Show the words in `query`. A top `cannot_measure` with `product_type` says before a press that the product needs a
+    category.
+- What Amazon's catalog says of each similar product (T20, T27). No new field.
+  - **Behaviour.** `attributes` of a `ComparableItem` in `items` was always empty and is now filled in a research made
+    after this release. The names, each at most once: `gender`, `fit`, `fabric`, `sleeve`, `pattern`, `gsm` (the fabric
+    weight, a number), `neck`, `color` and `image_count` (how many pictures, without the swatch). The value is always
+    text. `own` has none, and neither does an item of an older research.
+  - **Behaviour.** The same facts now help to choose the similar products: a product for another gender is left out also
+    when only its attributes say so, and more shared facts come first.
+  - **FE notice.** A missing name is not known: do not show it as 0 or as different. Leave an unknown name out. There is
+    no link to a picture: another seller's picture is never shown.
+- What a research says beside the products (T22, T24, T30, T31, T32).
+  - **Public API.** `ComparableSetOut` gains `insights`, optional: the new `ResearchInsightsOut`. So both
+    `GET /competitors/products/{product_id}` and `GET /competitors/listings/{listing_id}` have it. It is `null` when `items`
+    is empty or the product is gone. It is worked out at each read from the stored research and the product as it is now.
+    Nothing of it is stored, and a research of before this release has it too.
+  - **Public API.** Its fields: `facts` (what more than half of the products show), `usual_images`, `words` (of similar
+    titles, each with `in_facts`), `text_note`, `gaps`, `advice`, `brief` and `brief_refused`. Each row has the ASINs in
+    `products` and its source with a time. `of` is the number of products looked at: "4 of 5".
+  - **Public API.** The words of `state`, `result`, `kind`, `action` and `why` are documented texts, not closed lists.
+    `result` of a gap is `not_in_text`, `not_told` or `not_applicable`. `kind` of an advice is `price`, `facts`, `photos`,
+    `words` or `stand_out`.
+  - **Behaviour.** A product with no listing text has a `text_note`, and no gap is `not_in_text` then.
+  - **Behaviour.** No value, sentence or picture of another product is in it. The brief is refused (`brief` is `null`,
+    `brief_refused` says why) when a field for the writer holds another brand's name or the words of another title.
+  - **FE notice.** Show `text` of a gap and of an advice as it is. `null` and a missing row mean not known, never 0.
 
 ## 3.0.0 (2026-12-27)
 

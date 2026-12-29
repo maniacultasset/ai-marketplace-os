@@ -634,7 +634,8 @@ class SpApiClient:
         `search_catalog` (which is unchanged). W3CA-18: `included` is the `includedData` sent
         (default `CATALOG_KEYWORD_INCLUDED`, so a call without it is byte-identical to before);
         it must be distinct names from `CATALOG_INCLUDED_DATA`, e.g. `CATALOG_ITEM_INCLUDED`
-        for the product type."""
+        for the product type. The reply cap is `CATALOG_SEARCH_MAX_BODY` (4 MiB; past it
+        `ReplyTooLarge`)."""
         words = list(keywords) if not isinstance(keywords, str) else []
         if not words or len(words) > c.CATALOG_MAX_KEYWORDS:
             raise ValueError("1 to 20 keywords per search")
@@ -671,7 +672,12 @@ class SpApiClient:
 
         def route(token: str | None) -> _Route:
             paged = {**query, "pageToken": token} if token is not None else query
-            return self._read_route("catalog_keyword_search", c.CATALOG_PATH, paged)
+            return self._read_route(
+                "catalog_keyword_search",
+                c.CATALOG_PATH,
+                paged,
+                max_body=c.CATALOG_SEARCH_MAX_BODY,
+            )
 
         return await self._paged(route, None, max_pages)
 

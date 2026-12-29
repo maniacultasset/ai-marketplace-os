@@ -330,7 +330,7 @@ def _listing_health_on(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
     (`listing_health_catalog_imports_create`) needs its own switch and Listing Health. W3
     SPEND-06: the AI spend view (`analytics_ai_spend`) needs its own switch; W3C-38 the
     category request (`catalog_category_requests_create`) its own; W3CA-29 competitors
-    (`competitors_listing_*`) need their switch and Listing Health; W4-P1 profit
+    (`competitors_*`) need their switch and Listing Health; W4-P1 profit
     (`profit_*`) its own switch alone."""
     from app.core.config import get_settings
 

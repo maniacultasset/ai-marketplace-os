@@ -356,13 +356,14 @@ def test_competitor_read_paths_and_included_data() -> None:
     assert c.CATALOG_ITEM_PATH == "/catalog/2022-04-01/items/{asin}"
     assert c.COMPETITIVE_PRICE_PATH == "/products/pricing/v0/competitivePrice"
     included = c.CATALOG_ITEM_INCLUDED.split(",")
-    # no `attributes`: the parsers never read them, and 20 per search page are the bulk of
-    # the reply under the client's 1 MiB cap (W3 post-review fix 1)
+    # the own item's read: no `attributes`, its facts are the seller's own
     assert included == ["summaries", "classifications", "salesRanks", "productTypes"]
     assert "attributes" not in included
     assert len(set(included)) == len(included)
-    # V2 week 2 T12: only the search asks for the family; the own item's read stays as it was
-    assert c.CATALOG_SEARCH_INCLUDED.split(",") == [*included, "relationships"]
+    # V2 week 2 T12, T20: only the search asks for the family, the facts and the images
+    searched = c.CATALOG_SEARCH_INCLUDED.split(",")
+    assert searched == [*included, "relationships", "attributes", "images"]
+    assert set(searched) <= c.CATALOG_INCLUDED_DATA
     # the keyword search's default set stays as it was: W3CA-18 lets a caller pass this one
     assert c.CATALOG_KEYWORD_INCLUDED == "summaries,classifications,salesRanks,attributes"
 

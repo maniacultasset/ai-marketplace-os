@@ -85,6 +85,9 @@ first, so 0047 chains on 0049.
   migration for a deadlock (40P01), nothing changes: rerun `migrate`. While it waits, writes of
   products wait too, so run it at a quiet moment. 0053 is a draft on another branch and is not in this chain; the one that merges second
   is chained on the first.
+- **Order of the product routes (T15).** The worker goes live before the API or together with it: an
+  older worker fails a product's job, and the seller then waits 15 minutes. Migrate (0054) comes before
+  both. The web shows no product research before the API has these routes.
 - **Way back from 0054.** Release the image before it and leave the schema: never downgrade prod. The
   older image reads and writes `comparables` by `listing_id` and never meets a product's row. The
   account purge lives in the database, so its correction stays. Once the product routes (T15) are
@@ -978,7 +981,9 @@ since 23 Dec (Q4).
 - **Competitor routes.** `GET /competitors/listings/{listing_id}` and
   `POST /competitors/listings/{listing_id}/refresh`, 501 while the switch is off. The refresh is
   the first route that queues a `bulk_import` op `competitor_refresh` job, under the Q13 limits
-  (H08).
+  (H08). V2 Week 2 (T15, not yet released) adds the same two for a product with no listing,
+  `GET /competitors/products/{product_id}` and `POST /competitors/products/{product_id}/refresh`,
+  under the same switch and limits.
 - **Profit tier A.** Money in integer paise and bps (Q1). `POST /profit/calculate` (Q47). The fee
   tables are tenant-owned and shape only (Q37). All 5 marketplace values (Q48). The category key
   is a category_templates slug, checked in the service (Q49).

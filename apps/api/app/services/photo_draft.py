@@ -1,9 +1,11 @@
 """The photo check before a product is saved: the photo match (`app.services.photo_match`) asked by
-the add form, once the Front photo is up and the type and the colour are filled.
+the add form, once the Front photo is up and the name and the type are filled.
 
 `POST /catalog/photo-checks` checks one uploaded photo against the name, type and colour typed so
-far; `GET /catalog/photo-checks/{check_id}` reads the answer. It writes no product and no image: the
-seller answers on the form. The ask follows the category suggestion (`category_draft`):
+far; `GET /catalog/photo-checks/{check_id}` reads the answer. The colour is worked out as for a
+saved product (`colour_to_check`): with none chosen, the one the name says; with none there
+either, only the product is judged. It writes no product and no image: the seller answers on the
+form. The ask follows the category suggestion (`category_draft`):
 
 1. The storage key names the caller's own tenant, else 404, as a key with no object.
 2. A completed replay of the Idempotency-Key answers its stored status and body; another body under
@@ -26,6 +28,11 @@ the answer up by it (`drafted_answer`) and stores it on the image instead of ask
 when it is about the same pixels, colour and type. A draft check still queued when the product is
 saved ends with no call. A photo the seller kept on the form is noted on the image by the create
 (`keep_note`), and stays kept when the answer moves.
+
+A keep is of one colour and type. One given while no colour was known answered the question about
+the product alone, so it also stands for a colour chosen later, while that colour is not in
+question itself (`keep_counts`): a stored match has one keep for both, and a keep of the product
+must not hide a colour nobody answered for.
 
 The type is the category, or the seller's own words in the general one (`type_to_check`): "other
 clothing" names nothing a photo could be compared with.
@@ -60,6 +67,8 @@ from app.services.image_keys import parse_image_key
 from app.services.images import MAX_IMAGE_BYTES, REGISTER_WINDOW, ImageTooLargeError
 from app.services.photo_match import (
     ASKS,
+    MISMATCH_BELOW,
+    colour_to_check,
     fold_colour,
     question_for,
     read_state,
@@ -84,7 +93,9 @@ __all__ = [
     "asked_type",
     "draft_payload",
     "drafted_answer",
+    "keep_counts",
     "keep_note",
+    "kept_on_the_form",
     "read_draft_check",
     "request_draft_check",
     "still_answers",
@@ -101,9 +112,10 @@ TENANT_LIMIT: Final = 100
 TENANT_WINDOW: Final = timedelta(hours=24)
 # How many of one photo's checks are looked at: more than one form can ask.
 LOOK_BACK: Final = 20
-COLOUR_CHARS: Final = 60
 # The image metadata key of a keep given on the form, until its answer moves (`keep_note`).
 KEEP_KEY: Final = "photo_match_keep"
+# A finished check: its job, what it asked, and its verdict fields.
+type Answered = tuple[Any, dict[str, Any], dict[str, Any]]
 
 
 @dataclass(frozen=True, slots=True)
@@ -114,7 +126,7 @@ class DraftCheck:
     storage_key: str
     title: str
     category: str
-    colour: str
+    colour: str | None = None
     # the seller's own words, a slug: what the photo is checked to be in the general category
     product_type: str | None = None
 
@@ -124,14 +136,15 @@ class DraftCheck:
 
 def draft_payload(draft: DraftCheck) -> dict[str, Any]:
     """What the job stores of the ask: the photo's key, and the details as the check reads them
-    (the own words only where they are the type)."""
+    (the colour the saved product would be checked against, null when none is known; the own words
+    only where they are the type)."""
     own = type_to_check(draft.category, draft.product_type) != draft.category
     return {
         "form_id": str(draft.form_id),
         "storage_key": draft.storage_key,
         "title": title_read(draft.title),
         "category": draft.category,
-        "colour": " ".join(draft.colour.split())[:COLOUR_CHARS],
+        "colour": colour_to_check({"color": {"value": draft.colour}}, draft.title),
     } | ({"product_type": draft.product_type} if own else {})
 
 
@@ -148,6 +161,32 @@ def asked_type(asked: Mapping[str, Any]) -> str | None:
 
 def _same_details(asked: Mapping[str, Any], colour: str | None, kind: str | None) -> bool:
     return fold_colour(asked.get("colour")) == fold_colour(colour) and asked_type(asked) == kind
+
+
+def _keep_fits(asked: Mapping[str, Any], colour: str | None, kind: str | None) -> bool:
+    """Whether a keep of the check that `asked` can be one of these details: the same ones, or no
+    colour was known then."""
+    return _same_details(asked, colour, kind) or _same_details(asked, None, kind)
+
+
+def keep_counts(
+    asked: Mapping[str, Any],
+    verdict: Mapping[str, Any],
+    *,
+    colour: str | None,
+    kind: str | None,
+) -> bool:
+    """Whether the seller's keep of the check that `asked` answers the question of `verdict`, a
+    check of the same photo in this colour and type (module docstring)."""
+    if _same_details(asked, colour, kind):
+        return True
+    product, seen = verdict.get("product_match"), verdict.get("colour_match")
+    return (
+        _keep_fits(asked, colour, kind)
+        and product is not None
+        and product < MISMATCH_BELOW
+        and (seen is None or seen >= MISMATCH_BELOW)
+    )
 
 
 def still_answers(
@@ -215,22 +254,22 @@ def answer_from_job(
 
 
 async def _earlier(
-    uow: TenantUnitOfWork, image_id: uuid.UUID, draft: DraftCheck
+    uow: TenantUnitOfWork, image_id: uuid.UUID, draft: DraftCheck, colour: str | None
 ) -> tuple[int, dict[str, Any]] | None:
     """The newest check of this photo that answers these details (202 while it runs, else 200),
-    or None. One that failed is asked again."""
+    or None. One that failed is asked again. `colour`: the one the draft is checked against."""
     kind = type_to_check(draft.category, draft.product_type)
     for job in await uow.job_runs.with_payload(
         PHOTO_MATCH_ENTITY, image_id, DRAFT_KEY, limit=LOOK_BACK
     ):
         asked = asked_of(job.payload_json)
-        if asked is None or not _same_details(asked, draft.colour, kind):
+        if asked is None or not _same_details(asked, colour, kind):
             continue
         if job.status in LIVE:
             return 202, _body("queued", job.id)
         found = verdict_of(job.status, job.result_json)
         if found is not None and still_answers(
-            asked, found[1], colour=draft.colour, category=kind, title=draft.title
+            asked, found[1], colour=colour, category=kind, title=draft.title
         ):
             return 200, answer_from_job(job.id, job.status, asked, job.result_json)
     return None
@@ -280,7 +319,7 @@ async def request_draft_check(
     async with tenant_uow(tenant, user_id=principal.user_id) as uow:
         if await uow.images.registered_keys([draft.storage_key]):
             return 200, _body("unavailable")
-        fast = await _earlier(uow, image_id, draft)
+        fast = await _earlier(uow, image_id, draft, asked["colour"])
     if fast is not None:
         log.info("photo_draft.reused", tenant_id=str(tenant), job_id=fast[1]["check_id"])
         return fast
@@ -290,7 +329,7 @@ async def request_draft_check(
     async def handler(session: Any) -> tuple[int, dict[str, Any]]:
         uow = repositories_on(session, tenant)
         await uow.images.lock_tenant_image_jobs()
-        again = await _earlier(uow, image_id, draft)
+        again = await _earlier(uow, image_id, draft, asked["colour"])
         if again is not None:
             return again
         over = await _over_limit(uow, draft.form_id, now)
@@ -342,8 +381,8 @@ async def keep_note(
 ) -> dict[str, Any] | None:
     """What the create stores on its Front when the seller kept the photo on the form: which
     check asked, who kept it and when. None, and the save goes on, unless `check_id` is this
-    tenant's own check of this photo, colour and type, and it asked. Audited as the keep of a
-    saved photo is (`photo_match.keep_photo`)."""
+    tenant's own check of this photo and type, in this colour or before one was known, and it
+    asked. Audited as the keep of a saved photo is (`photo_match.keep_photo`)."""
     job = await uow.job_runs.get_by_id(check_id)
     asked = asked_of(job.payload_json) if job is not None else None
     found = verdict_of(job.status, job.result_json) if job is not None else None
@@ -353,7 +392,7 @@ async def keep_note(
         or found is None
         or job.entity_id != image_id
         or found[1]["status"] not in ASKS
-        or not _same_details(asked, colour, category)
+        or not _keep_fits(asked, colour, category)
     ):
         log.info("photo_draft.keep_not_taken", image_id=str(image_id))
         return None
@@ -373,6 +412,49 @@ async def keep_note(
     }
 
 
+async def _answers(uow: TenantUnitOfWork, image: Any) -> list[Answered]:
+    """The finished checks of this image row's pixels, newest first."""
+    answers: list[Answered] = []
+    for job in await uow.job_runs.with_payload(
+        PHOTO_MATCH_ENTITY, image.id, DRAFT_KEY, limit=LOOK_BACK
+    ):
+        asked, found = asked_of(job.payload_json), verdict_of(job.status, job.result_json)
+        if asked is not None and found is not None and found[0] == image.content_hash:
+            answers.append((job, asked, found[1]))
+    return answers
+
+
+def _keep_of(
+    image: Any,
+    answers: list[Answered],
+    verdict: Mapping[str, Any],
+    colour: str | None,
+    kind: str | None,
+) -> dict[str, Any]:
+    """`kept_by` and `kept_at` when the keep given on the form answers this verdict, else {}."""
+    note = (image.metadata_ or {}).get(KEEP_KEY)
+    if not isinstance(note, Mapping) or verdict.get("status") not in ASKS:
+        return {}
+    kept = next((asked for job, asked, _ in answers if str(job.id) == note.get("check_id")), None)
+    if kept is None or not keep_counts(kept, verdict, colour=colour, kind=kind):
+        return {}
+    return {"kept_by": note.get("kept_by"), "kept_at": note.get("kept_at")}
+
+
+async def kept_on_the_form(
+    uow: TenantUnitOfWork,
+    image: Any,
+    verdict: Mapping[str, Any],
+    *,
+    colour: str | None,
+    kind: str | None,
+) -> dict[str, Any]:
+    """`_keep_of` for the saved product's own check: the one the form asked last had no answer."""
+    if image.colourway_id is not None or KEEP_KEY not in (image.metadata_ or {}):
+        return {}
+    return _keep_of(image, await _answers(uow, image), verdict, colour, kind)
+
+
 async def drafted_answer(
     uow: TenantUnitOfWork,
     image: Any,
@@ -382,29 +464,17 @@ async def drafted_answer(
 ) -> dict[str, Any] | None:
     """The answer a check before the save gave about this image row and this product, as the fields
     of `metadata.photo_match` (without its key, hash and colour); None when there is none.
-    `colours`: the colour the photo is checked against today, and the older rule's. `kind`: the
-    product's type. The newest answer counts; the seller's keep of any check of this photo stands
-    for a later one about the same colour and type, which a new name alone can have asked."""
-    answers = []
-    for job in await uow.job_runs.with_payload(
-        PHOTO_MATCH_ENTITY, image.id, DRAFT_KEY, limit=LOOK_BACK
-    ):
-        asked, found = asked_of(job.payload_json), verdict_of(job.status, job.result_json)
-        if asked is not None and found is not None and found[0] == image.content_hash:
-            answers.append((job, asked, found[1]))
-    note = (image.metadata_ or {}).get(KEEP_KEY)
-    note = note if isinstance(note, Mapping) else {}
-    kept = next((asked for job, asked, _ in answers if str(job.id) == note.get("check_id")), None)
+    `colours`: the colour the photo is checked against today, and the older rule's (none there is
+    no answer about today's). `kind`: the product's type. The newest answer counts; the seller's
+    keep of any check of this photo stands for a later one that asks nothing new
+    (`keep_counts`)."""
+    answers = await _answers(uow, image)
+    today = {colours[0], colours[1] or colours[0]}
     for job, asked, verdict in answers:
-        if (
-            kept is not None
-            and verdict["status"] in ASKS
-            and _same_details(asked, kept.get("colour"), asked_type(kept))
-        ):
-            verdict |= {"kept_by": note.get("kept_by"), "kept_at": note.get("kept_at")}
+        verdict |= _keep_of(image, answers, verdict, asked.get("colour"), asked_type(asked))
         if not any(
             still_answers(asked, verdict, colour=colour, category=kind, title=product.title)
-            for colour in dict.fromkeys(colours)
+            for colour in today
         ):
             continue
         asks = verdict["status"] in ASKS

@@ -4,7 +4,7 @@ This guide is for the web team. It explains how the dashboard talks to the AI Ma
 backend: where the API lives, how to sign in, how errors and retries work, and which endpoints each
 screen uses. You do not need to read the backend code to follow it.
 
-The contract is the OpenAPI file `packages/schemas/jsonschema/openapi.json` (version **3.1.0**, 173
+The contract is the OpenAPI file `packages/schemas/jsonschema/openapi.json` (version **3.1.0**, 177
 operations under `/api/v1`, plus `/healthz` and `/readyz`). When this guide and that file disagree,
 the file wins. Outside production, the running API also serves it at `/openapi.json` with an
 interactive Swagger page at `/docs`.
@@ -963,6 +963,7 @@ Show each one only while its capability is `true` (section 14). Every endpoint's
 | AI spend (`/ai-spend`) | Today against the caps, and per day | `GET /analytics/ai-spend?from=&to=`: default the last 7 days, at most 31, starting fewer than 90 days back |
 | Keywords (`/listings/{id}/keywords`) | Read, then add to the search terms | `GET /keywords/listings/{listing_id}`, `POST /keywords/listings/{listing_id}/apply` (key). `search_terms_space` says how full the search terms are; a 422 with `BYTE_BUDGET_EXCEEDED` in `error.error_report.errors` means they are full |
 | Competitors (`/listings/{id}/competitors`) | Read, then refresh from Amazon | `GET /competitors/listings/{listing_id}`, `POST /competitors/listings/{listing_id}/refresh` (key), 202. One live refresh per listing (asking again returns it) and 3 per brand; the next one 6 hours after a success or 15 minutes after a failure. A 429 carries `Retry-After` |
+| Similar products of a product (no listing needed) | Read, then look on Amazon | `GET /competitors/products/{product_id}`, `POST /competitors/products/{product_id}/refresh` (key), 202. A size or colour answers for its style. The same limits as for a listing. 409 `AUTH_EXPIRED`: show `message` (connect Amazon, or connect it again). 422 at `category`: the product needs a category, or a more exact one. An empty `items` means that nothing similar was found for the words in `query` |
 | Profit check (`/listings/{id}/profit`) | Fees, payout and profit for a price | `POST /profit/calculate`. Money is integer paise and rates are basis points. With `fee_source` `none` every amount that needs a fee is null: show "fees not set", never 0 |
 | Fee tables (`/settings/fees`) | The brand's fee tables | `GET /profit/fee-tables`. Saving is not built: `PATCH /profit/fee-tables/{fee_table_id}` answers 501 whatever the switch |
 

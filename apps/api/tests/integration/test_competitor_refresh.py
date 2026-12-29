@@ -29,7 +29,7 @@ from app.workers.policy import lock_for
 from mkos_schemas.enums import JobKind
 from psycopg.types.json import Jsonb
 from tests.adapters.amazon_support import amazon_adapter
-from tests.support.fake_marketplace import build_fake
+from tests.support.fake_marketplace import build_fake, catalog_attributes, catalog_images
 
 from . import factories as f
 from .conftest import LOCAL_HOSTS
@@ -210,6 +210,7 @@ def sets(jw: JobWorld, listing: uuid.UUID) -> list[dict[str, Any]]:
         "anchor_asin",
         "query",
         "own",
+        "own_price",
         "items",
         "pricing",
         "cannot_measure",
@@ -292,6 +293,50 @@ async def test_full_refresh_stores_10_items_ok_with_gets_only(
     assert listing_state(jobs_db, listing) == before
 
 
+async def test_the_own_price_keeps_where_it_came_from(
+    jobs_db: JobWorld, competitors_on: None
+) -> None:
+    """T14: the live offer of the newest read with the time of that read, else the price saved on
+    the product with the time it was saved."""
+    tenant, account, listing = world(jobs_db)
+    use(await scripted())
+    await run_job(await enqueue(tenant, account, listing))
+    (saved,) = sets(jobs_db, listing)
+    assert saved["own_price"] == {
+        "amount": "450.00",
+        "currency": "INR",
+        "source": "kuinn",
+        "at": "2026-10-05T00:00:00+00:00",  # `factories.fact`: when the price was saved
+    }
+    sku = jobs_db.conn.execute(
+        "SELECT seller_sku FROM listing_items WHERE listing_id = %s", [listing]
+    ).fetchone()
+    assert sku is not None
+    offer = {
+        "marketplaceId": MARKET,
+        "offerType": "B2C",
+        "price": {"amount": "431.00", "currencyCode": "INR"},
+    }
+    f.listing_snapshot(
+        jobs_db.conn,
+        tenant,
+        account,
+        seller_sku=sku[0],
+        offers=Jsonb([offer]),
+        fetched_at="2026-12-07T10:00:00+05:30",
+    )
+    await run_job(await enqueue(tenant, account, listing))
+    newest = sets(jobs_db, listing)[0]
+    assert newest["own"]["price"] == {"amount": "431.00", "currency": "INR"}
+    assert newest["own_price"] == {
+        "amount": "431.00",
+        "currency": "INR",
+        "source": "amazon_listing",
+        "at": "2026-12-07T04:30:00+00:00",
+    }
+    assert "own_price" not in newest["own"] and "price_source" not in newest["own"]
+
+
 async def test_pricing_403_stores_role_missing(jobs_db: JobWorld, competitors_on: None) -> None:
     tenant, account, listing = world(jobs_db)
     app = await scripted()
@@ -305,6 +350,25 @@ async def test_pricing_403_stores_role_missing(jobs_db: JobWorld, competitors_on
     assert "pricing_role_missing" in row["cannot_measure"]
     assert len(row["items"]) == 10 and all("price" not in i for i in row["items"])
     assert as_out(row).price_position is None
+
+
+@pytest.mark.parametrize("mode", ["403", "client_error", "oversize"])
+async def test_a_refused_search_with_facts_still_gives_products_and_prices(
+    jobs_db: JobWorld, competitors_on: None, mode: str
+) -> None:
+    tenant, account, listing = world(jobs_db)
+    app = await scripted()
+    await control(app, spapi_market_fail={"catalog_facts_search": mode})
+    use(app)
+    job = await enqueue(tenant, account, listing)
+    await run_job(job)
+    found = job_row(jobs_db, job)
+    assert (found["status"], found["attempt"]) == ("succeeded", 1), found
+    (row,) = sets(jobs_db, listing)
+    assert [i["asin"] for i in row["items"]] == comps(10) and row["pricing"] == "ok"
+    assert row["items"][0]["price"] == {"amount": "499.00", "currency": "INR"}
+    assert all(i.get("attributes", []) == [] for i in row["items"])
+    assert list(row["cannot_measure"]) == ["reviews", "ratings"]
 
 
 async def test_a_catalog_403_stores_access_pending_on_the_first_attempt(
@@ -626,6 +690,49 @@ async def test_the_products_facts_choose_the_similar_products(
     assert all(i["price"] == {"amount": "499.00", "currency": "INR"} for i in row["items"])
     seen = await calls(app)
     assert [c["method"] for c in seen] == ["GET"] * 4
+    as_out(row)
+
+
+async def test_the_attributes_choose_the_similar_products_and_are_stored(
+    jobs_db: JobWorld, competitors_on: None
+) -> None:
+    """V2 week 2 T20, T27: no title says a fact. The attributes and the images of the one search
+    put the cotton and oversized shirt first, leave the women's one out, and are stored."""
+    says: dict[str, dict[str, Any]] = {
+        "B0WOMEN001": {"department": "Women", "fabric_type": "Cotton", "fit_type": "Oversized"},
+        "B0SLIM0001": {"department": "Men", "fabric_type": "Polyester", "fit_type": "Slim"},
+        "B0OURS0001": {"department": "Men", "fabric_type": "100% Cotton", "fit_type": "Oversized"},
+    }
+    rows = [
+        raw_item(asin, rank, title=f"Everyday Shirt No {rank}")
+        | {"attributes": catalog_attributes(**facts), "images": catalog_images(5 + rank)}
+        for rank, (asin, facts) in enumerate(says.items(), 1)
+    ]
+    app = await scripted()
+    await control(
+        app,
+        spapi_catalog_keywords={"linen": rows},
+        spapi_pricing={a: {"amount": "499.00"} for a in says},
+    )
+    use(app)
+    tenant, account, listing = world(
+        jobs_db,
+        category="tshirts",
+        gender="men",
+        attributes={"fit": f.fact(value="Oversized"), "fabric_type": f.fact(value="100% Cotton")},
+    )
+    await run_job(await enqueue(tenant, account, listing))
+    (row,) = sets(jobs_db, listing)
+    assert [i["asin"] for i in row["items"]] == ["B0OURS0001", "B0SLIM0001"]
+    assert {a["name"]: a["value"] for a in row["items"][0]["attributes"]} == {
+        "gender": "men",
+        "fit": "Oversized",
+        "fabric": "100% Cotton",
+        "image_count": "8",
+    }
+    assert "http" not in str(row["items"])  # no picture of another seller
+    seen = await calls(app)
+    assert [c["method"] for c in seen] == ["GET"] * 4  # as many as before
     as_out(row)
 
 

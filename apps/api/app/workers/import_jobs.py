@@ -10,8 +10,8 @@ diagnose`):
 - `op: "catalog_import"`: the catalog import of a seller's existing listings,
   `run_catalog_import` (v2-1 T22), which refuses to run unless its entity type is
   `catalog_import` and its entity the payload's account;
-- `op: "competitor_refresh"`: the competitor refresh of one listing, `run_competitor_refresh`
-  (v2-6 W3CA-25), under the platform-wide `market_read` lock;
+- `op: "competitor_refresh"`: the competitor refresh of one listing or product,
+  `run_competitor_refresh` (v2-6 W3CA-25), under the platform-wide `market_read` lock;
 - any other `op`: `ValueError`, a bug (the job fails `INTERNAL_ERROR`, never retried). A later
   step adds a route here, never a second body.
 """

@@ -112,6 +112,51 @@ async def test_blue_jeans_typed_as_a_magenta_jacket_is_a_clash(
     assert _stub().LAST_REQUEST == [] and drafts(images_db) == 3
 
 
+async def test_with_no_colour_only_the_product_is_judged(
+    images_db: JobWorld, api: httpx.AsyncClient, storage: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Blue jeans typed as a jacket, before a colour is chosen."""
+    _sees(monkeypatch, blue_jeans)
+    photo = put_photo(images_db, storage)
+    body = body_of(photo, category="jackets", title="Denim one")
+    del body["colour"]
+    asked = await ask(api, images_db, body)
+    assert asked.status_code == 202, asked.text
+    job = uuid.UUID(asked.json()["check_id"])
+    await run_image_job(job, max_runs=3)
+    read = await api.get(f"{URL}/{job}", headers=as_member(images_db, "operator@acme.test"))
+    assert read.json()["status"] == "checked"
+    match = read.json()["photo_match"]
+    assert (match["status"], match["product_match"]) == ("mismatch", 0.05)
+    assert (match["colour"], match["colour_match"]) == (None, None)
+    assert match["question"] == "Is this photo the Denim one?"
+    (request,) = _stub().LAST_REQUEST
+    assert (request.title, request.category, request.colour) == ("Denim one", "jackets", None)
+    # null is the same as left out, and asks nothing new
+    again = await ask(api, images_db, body | {"colour": None})
+    assert again.status_code == 200 and again.json() == read.json()
+    # a colour chosen now is one new check
+    _job, chosen = await _checked(
+        api, images_db, photo, category="jackets", title="Denim one", colour="Blue"
+    )
+    assert chosen["photo_match"]["colour_match"] == 0.95 and drafts(images_db) == 2
+
+
+async def test_with_no_colour_the_one_in_the_name_is_checked(
+    images_db: JobWorld, api: httpx.AsyncClient, storage: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _sees(monkeypatch, blue_jeans)
+    photo = put_photo(images_db, storage)
+    job, body = await _checked(api, images_db, photo, title="Magenta slim jeans", colour=None)
+    assert body["photo_match"]["colour"] == "magenta"
+    assert (body["photo_match"]["product_match"], body["photo_match"]["colour_match"]) == (
+        0.95, 0.04,
+    )  # fmt: skip
+    # the same colour chosen after: the same check
+    again = await ask(api, images_db, body_of(photo, title="Magenta slim jeans", colour="magenta"))
+    assert again.status_code == 200 and again.json()["check_id"] == str(job)
+
+
 async def test_a_corrected_name_asks_again_while_the_product_is_in_question(
     images_db: JobWorld, api: httpx.AsyncClient, storage: Any, monkeypatch: pytest.MonkeyPatch
 ) -> None:

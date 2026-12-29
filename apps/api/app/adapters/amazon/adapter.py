@@ -1080,22 +1080,36 @@ class AmazonAdapter(MarketplaceAdapter):
         rank_node: str | None = None,
     ) -> MarketRead[tuple[CatalogItemRead, ...]]:
         """One page (`max_pages=1`) of searchCatalogItems by keywords, asking for the product
-        type and the family (`CATALOG_SEARCH_INCLUDED`), once the `catalog_search` cell is
-        usable. A 403 after the fresh token is `marketplace_access_pending`, as for `read_catalog_item`.
-        """
+        type, the family, the facts and the images (`CATALOG_SEARCH_INCLUDED`), once the
+        `catalog_search` cell is usable. When Amazon refuses that (403 or 400) or the reply is too
+        large, it asks once more without the facts and the images (`CATALOG_SEARCH_PLAIN`): the
+        products matter more. A 403 to that too is `marketplace_access_pending`, as for
+        `read_catalog_item`."""
         reason = market_gate(self.marketplace, capabilities, "catalog_search")
         if reason is not None:
             return MarketRead(reason=reason)
         classes = () if classification_id is None else (classification_id,)
-        try:
-            response = await self._client.search_catalog_keywords(
-                keywords,
-                classification_ids=classes,
-                included=c.CATALOG_SEARCH_INCLUDED,
-                max_pages=1,
+
+        async def search(included: str) -> SpApiResponse:
+            return await self._client.search_catalog_keywords(
+                keywords, classification_ids=classes, included=included, max_pages=1
             )
+
+        why: str | None = None
+        try:
+            response = await search(c.CATALOG_SEARCH_INCLUDED)
+            if response.status == 400:
+                why = "bad_request"
         except PermissionDenied:
-            return _catalog_denied("catalog_keyword_search")
+            why = "denied"
+        except ReplyTooLarge:
+            why = "too_large"
+        if why is not None:
+            log.warning("market_read.facts_refused", marketplace="amazon", why=why)
+            try:
+                response = await search(c.CATALOG_SEARCH_PLAIN)
+            except PermissionDenied:
+                return _catalog_denied("catalog_keyword_search")
         if response.status != 200:
             raise _unavailable("Amazon answered the catalog search with an error.")
         items = parse_keyword_results(

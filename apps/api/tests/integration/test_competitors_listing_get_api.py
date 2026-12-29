@@ -15,6 +15,7 @@ from decimal import Decimal
 import httpx
 import pytest
 from psycopg.types.json import Jsonb
+from tests.support.research_example import five
 
 from . import factories as f
 from .competitors_support import (
@@ -72,15 +73,44 @@ async def test_success(
         "median": {"amount": "399.00", "currency": "INR"},
         "max": {"amount": "499.00", "currency": "INR"},
         "own": "within",
-        "own_price": None,  # 3.1.0: null until a step fills it, never a guess
-        "own_source": None,
+        "own_price": {"amount": "450.00", "currency": "INR"},
+        "own_source": None,  # a set from before the source was kept: never a guess
     }
-    assert found["price_range"] is None
-    assert all(i["facts_source"] is None and i["price_source"] is None for i in found["items"])
+    assert found["price_range"] == {k: found["price_position"][k] for k in ("min", "median", "max")}
+    read = found["fetched_at"]
+    for item in found["items"]:
+        assert item["facts_source"] == {"source": "amazon_catalog", "at": read}
+        assert item["price_source"] == {"source": "amazon_price", "at": read}
+    assert found["own"]["facts_source"] == {"source": "amazon_catalog", "at": read}
+    assert found["own"]["price_source"] is None
     assert "reviews" in found["cannot_measure"] and "ratings" in found["cannot_measure"]
     # no seller id, offer id or SKU ever leaves the reader
     text = response.text
     assert "seller_id" not in text and "anchor_sku" not in text
+
+
+async def test_the_kept_source_of_the_own_price_is_shown(
+    api: httpx.AsyncClient, gen_world: GenWorld, competitors_on: None
+) -> None:
+    listing_id, _ = stored(
+        gen_world,
+        own=Jsonb(f.comparable_item("B0OWNASIN1", price="450.00")),
+        own_price=Jsonb(
+            {
+                "amount": "450.00",
+                "currency": "INR",
+                "source": "amazon_listing",
+                "at": "2026-12-18T10:00:00+00:00",
+            }
+        ),
+        items=Jsonb([f.comparable_item(f"B0COMP000{i}", price="399.00") for i in range(2)]),
+    )
+    response = await api.get(url(listing_id), headers=read_headers(gen_world))
+    assert response.status_code == 200, response.text
+    found = response.json()["comparables"]
+    offer = {"source": "amazon_listing", "at": "2026-12-18T10:00:00Z"}
+    assert found["own"]["price_source"] == offer
+    assert found["price_position"]["own_source"] == offer
 
 
 async def test_the_products_price_is_placed_while_the_item_has_no_asin(
@@ -115,8 +145,8 @@ async def test_the_products_price_is_placed_while_the_item_has_no_asin(
         "median": {"amount": "649.00", "currency": "INR"},
         "max": {"amount": "899.00", "currency": "INR"},
         "own": "within",
-        "own_price": None,  # 3.1.0: null until a step fills it, never a guess
-        "own_source": None,
+        "own_price": {"amount": "699.00", "currency": "INR"},
+        "own_source": {"source": "kuinn", "at": f.fact()["updated_at"]},
     }
     assert found["cannot_measure"] == ["reviews", "ratings"]
     assert found["own"] is None and found["anchor_asin"] is None
@@ -274,3 +304,25 @@ async def test_the_last_refresh_is_null_before_one_and_this_listings_only(
     out = (await api.get(url(listing_id), headers=read_headers(gen_world))).json()
     assert (out["last_refresh"]["job_id"], out["last_refresh"]["status"]) == (str(job), "queued")
     assert out["last_refresh"]["finished_at"] is None
+
+
+async def test_a_listing_has_the_insights_of_its_own_text(
+    api: httpx.AsyncClient, gen_world: GenWorld, competitors_on: None
+) -> None:
+    listing_id, _ = stored(gen_world, items=Jsonb(five()))
+    conn, tenant = gen_world.conn, gen_world.tenant("acme")
+    conn.execute(
+        "UPDATE products SET attributes = %s WHERE id = (SELECT product_id FROM listings"
+        " WHERE id = %s)",
+        (Jsonb({"fabric_type": f.fact(value="Cotton")}), listing_id),
+    )
+    text = {"title": "Oversized tee", "bullets": ["Soft"], "description": "A tee of cotton."}
+    version = f.version(conn, tenant, listing_id, content_json={"content": text})
+    conn.execute("UPDATE listings SET current_version_id = %s WHERE id = %s", (version, listing_id))
+    response = await api.get(url(listing_id), headers=read_headers(gen_world))
+    assert response.status_code == 200, response.text
+    found = response.json()["comparables"]["insights"]
+    assert found["text_note"] is None and found["usual_images"]["count"] == 6
+    states = {row["name"]: row["state"] for row in found["facts"]}
+    assert (states["fabric"], states["fit"]) == ("in_text", "not_told")
+    assert {line["kind"] for line in found["advice"]} >= {"price", "facts", "photos", "stand_out"}
