@@ -81,8 +81,9 @@ first, so 0047 chains on 0049.
 - 0048 and 0050 reached prod with R-W3 (#267, S11), and 0051 with R-W4 (#270, S12). Prod is at
   `0051_v2_fee_tables` since 21 Dec.
 - **0054 only adds or loosens, on `comparables`.** A stored research can belong to a product with no
-  listing. If the lock on `products` or `comparables` is not free within 5 s, nothing changes: rerun
-  `migrate`. 0053 is a draft on another branch and is not in this chain; the one that merges second
+  listing. If the lock on `products` or `comparables` is not free within 5 s, or Postgres stops the
+  migration for a deadlock (40P01), nothing changes: rerun `migrate`. While it waits, writes of
+  products wait too, so run it at a quiet moment. 0053 is a draft on another branch and is not in this chain; the one that merges second
   is chained on the first.
 - **Way back from 0054.** Release the image before it and leave the schema: never downgrade prod. The
   older image reads and writes `comparables` by `listing_id` and never meets a product's row. The
