@@ -32,7 +32,7 @@ import uuid
 from collections import Counter
 from collections.abc import Iterator
 from dataclasses import dataclass, field
-from datetime import datetime
+from datetime import UTC, datetime
 from typing import Any
 
 import httpx
@@ -41,6 +41,7 @@ from app.adapters.amazon import constants as c
 from app.adapters.capabilities import CapabilityMatrix
 from app.adapters.market import MarketAmount
 from app.adapters.rates import Rate, as_rate
+from app.services.market_data.own_price import OwnPrice
 from app.workers import market_data as job
 from app.workers.market_readers import MarketReaderView
 from app.workers.outbound_limiter import MAX_WAIT_S, PgOutboundLimiter
@@ -244,7 +245,9 @@ def plan(s: Seller) -> job.Plan:
         anchor_asin=ANCHOR,
         own_asins=(ANCHOR,),
         own_brand="Acme",
-        own_price=MarketAmount("450.00", "INR"),
+        own_price=OwnPrice(
+            MarketAmount("450.00", "INR"), "kuinn", datetime(2026, 12, 18, tzinfo=UTC)
+        ),
         currency="INR",
         title="Linen shirt",
         search_terms=("linen",),

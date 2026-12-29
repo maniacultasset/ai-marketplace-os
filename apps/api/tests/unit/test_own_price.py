@@ -5,6 +5,8 @@ read is no price: a source or a time is never guessed."""
 from __future__ import annotations
 
 from datetime import UTC, datetime, timedelta, timezone
+from decimal import Decimal
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -14,6 +16,7 @@ from app.services.market_data.own_price import (
     OWN_FROM_KUINN,
     OwnPrice,
     read_own_price,
+    saved_price,
     stored_own_price,
 )
 
@@ -89,3 +92,39 @@ def test_the_stored_shape_fits_the_database_check() -> None:
 
     longest = OwnPrice(MarketAmount("9" * 12 + ".999999", "INR"), "x" * 64, AT)
     assert len(json.dumps(stored_own_price(longest))) < 512
+
+
+# ---- the price saved on a product (T14) ----
+
+TYPED = "2026-12-28T09:00:00.000000Z"
+CHANGED = AT + timedelta(hours=3)
+
+
+def _product(price: str | None = "699.00", fact: object = None) -> Any:
+    return SimpleNamespace(
+        selling_price=None if price is None else Decimal(price),
+        provenance={"title": {"updated_at": "2026-12-01T00:00:00Z"}, "selling_price": fact},
+        updated_at=CHANGED,
+    )
+
+
+def test_a_saved_price_has_the_time_it_was_saved() -> None:
+    price = saved_price(_product(fact={"source": "seller", "updated_at": TYPED}), "INR")
+    assert price == OwnPrice(
+        MarketAmount("699.00", "INR"), OWN_FROM_KUINN, datetime(2026, 12, 28, 9, 0, tzinfo=UTC)
+    )
+
+
+@pytest.mark.parametrize(
+    "fact",
+    [None, {}, "x", {"updated_at": None}, {"updated_at": "soon"}, {"updated_at": "2026-12-28"}],
+)
+def test_without_its_own_time_it_has_the_products_last_change(fact: object) -> None:
+    price = saved_price(_product(fact=fact), "INR")
+    assert price is not None and price.at == CHANGED and price.source == OWN_FROM_KUINN
+
+
+def test_no_price_or_no_currency_is_none() -> None:
+    assert saved_price(_product(None), "INR") is None
+    assert saved_price(_product(), None) is None
+    assert saved_price(None, "INR") is None

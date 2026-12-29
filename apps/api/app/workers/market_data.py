@@ -23,7 +23,7 @@ never writes to a marketplace, never touches a listing row and makes no AI call.
    `KEYWORDS_ENABLED` is on for the tenant; off, the search is as if the listing had no set), the
    current template's product type, the capability matrix, and the own price (the anchor SKU's
    latest snapshot offer, else the product's selling price, in the marketplace's snapshot
-   currency).
+   currency), with where it came from and when.
 3. The reads, outside any transaction, each a GET gated by the capability matrix and the outbound
    limiter, inside a time budget (`MARKET_READ_BUDGET_S` from the body's start; a read that would
    start past it is not started and a read still running at it is cancelled, so a slow reply never
@@ -62,7 +62,8 @@ never writes to a marketplace, never touches a listing row and makes no AI call.
    the stored row and succeeds; it never writes a second one.
 
 `own` and `items` are `ComparableItem` JSON (the frozen W3CA-07 models), amounts exactly as the
-marketplace gave them. The job's result holds ids and counts only; logs carry counts only.
+marketplace gave them. `own_price` keeps the own price used and its source (`own_price.py`), also
+with no stored `own`; it is never a key inside `own`. The job's result holds ids and counts only; logs carry counts only.
 """
 
 from __future__ import annotations
@@ -73,7 +74,6 @@ import uuid
 from collections.abc import Awaitable, Callable, Iterable
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
-from decimal import Decimal
 from functools import partial
 from itertools import zip_longest
 from typing import Any, Final, Literal, get_args
@@ -115,6 +115,12 @@ from app.services.market_data.comparables import (
     target_product_type,
 )
 from app.services.market_data.fact_words import fact_terms
+from app.services.market_data.own_price import (
+    OWN_FROM_AMAZON,
+    OwnPrice,
+    saved_price,
+    stored_own_price,
+)
 from app.services.market_data.similar import own_facts
 from app.services.market_data.title_facts import TitleFacts
 from app.workers.errors import JobFailed, RetryableJobError, system_report
@@ -195,7 +201,7 @@ class Plan:
     anchor_asin: str | None
     own_asins: tuple[str, ...]
     own_brand: str | None
-    own_price: MarketAmount | None
+    own_price: OwnPrice | None
     currency: str
     title: str | None
     search_terms: tuple[object, ...]
@@ -300,10 +306,12 @@ async def _load(ctx: JobContext, payload: CompetitorRefreshPayload) -> Plan | Ou
         )
     currency = snapshot_currency(listing.marketplace) or "INR"
     latest = snapshots.get(anchor.seller_sku)
-    price: Decimal | None = latest.price if latest is not None else None
-    for source in (sold, product):
-        if price is None and source is not None:
-            price = source.selling_price
+    offer = market_amount(latest.price, currency) if latest is not None else None
+    own_price = (
+        OwnPrice(offer, OWN_FROM_AMAZON, latest.fetched_at)
+        if latest is not None and offer is not None
+        else saved_price(sold, currency) or saved_price(product, currency)
+    )
     title, terms = _content(version)
     clusters = getattr(keyword_set, "clusters", None) if keyword_set is not None else None
     own_asins = tuple(sorted({a for a in (_asin(i.external_id) for i in items) if a}))
@@ -314,7 +322,7 @@ async def _load(ctx: JobContext, payload: CompetitorRefreshPayload) -> Plan | Ou
         anchor_asin=_asin(anchor.external_id),
         own_asins=own_asins,
         own_brand=getattr(product, "brand_name", None),
-        own_price=market_amount(price, currency),
+        own_price=own_price,
         currency=currency,
         title=title,
         search_terms=terms,
@@ -503,6 +511,7 @@ def _item(
 
 
 def _row(ctx: JobContext, plan: Plan, found: Gathered | None) -> Comparable:
+    own_price = plan.own_price.price if plan.own_price is not None else None
     if found is None:  # the anchor is gone: nothing else was read
         return Comparable(
             tenant_id=ctx.tenant_id,
@@ -513,6 +522,7 @@ def _row(ctx: JobContext, plan: Plan, found: Gathered | None) -> Comparable:
             anchor_asin=plan.anchor_asin,
             query=[],
             own=None,
+            own_price=stored_own_price(plan.own_price),
             items=[],
             pricing="ok",
             cannot_measure=_reasons([*CANNOT_MEASURE_ALWAYS, "product_type"]),
@@ -522,7 +532,7 @@ def _row(ctx: JobContext, plan: Plan, found: Gathered | None) -> Comparable:
     reasons = list(found.reasons)
     items = found.items
     own = (
-        _item(found.anchor, None, own=plan.own_price, is_own=True)
+        _item(found.anchor, None, own=own_price, is_own=True)
         if found.anchor is not None and found.anchor.title is not None
         else None
     )
@@ -530,7 +540,7 @@ def _row(ctx: JobContext, plan: Plan, found: Gathered | None) -> Comparable:
         # the reasons describe the stored row: with no stored `own` (a draft with no ASIN, an
         # unread anchor) no reader can place the own price, so `price` is listed
         _, position = price_position(
-            plan.own_price if own is not None else None,
+            own_price if own is not None else None,
             [found.prices[i.asin].price if i.asin in found.prices else None for i in items],
             currency=plan.currency,
         )
@@ -544,6 +554,7 @@ def _row(ctx: JobContext, plan: Plan, found: Gathered | None) -> Comparable:
         anchor_asin=plan.anchor_asin,
         query=list(found.query),
         own=own,
+        own_price=stored_own_price(plan.own_price),
         items=[_item(i, found.prices.get(i.asin)) for i in items],
         pricing=found.pricing,
         cannot_measure=_reasons(reasons),

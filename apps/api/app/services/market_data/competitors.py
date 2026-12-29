@@ -33,7 +33,12 @@ recomputed here from the stored `own` and `items`, as the refresh did (none when
 is missing). A set with no stored `own` (an item with no ASIN yet) is placed by the product's
 selling price as it is now: the product of the item the set was made for, else the listing's.
 `price` then leaves the answer's reasons; `own` stays null and the stored row is not changed. An
-item that has an ASIN but was not returned has no place: its price there can differ. `last_refresh`
+item that has an ASIN but was not returned has no place: its price there can differ. The answer
+names the source and the time of each fact (T14): an item's facts and price by the read of the set
+(`amazon_catalog`, `amazon_price`), the own price as the refresh kept it (`own_price.py`) or, when
+the product's is placed, as it is saved now. They are added to the answer, never to a stored item.
+A set from before the source was kept has none for its own price: null, never a guess.
+`price_range` is the range alone, also with no own price. `last_refresh`
 is the listing's newest refresh job (its status, and why it stopped when it read nothing), so a
 cancelled, failed or stopped refresh never reads as a new set.
 
@@ -55,7 +60,7 @@ from mkos_schemas.codes import ErrorCode
 from mkos_schemas.enums import JobKind, Marketplace
 from mkos_schemas.jobs import JobAccepted
 
-from app.adapters.market import MarketAmount, market_amount
+from app.adapters.market import MarketAmount
 from app.adapters.registry import snapshot_currency
 from app.core.errors import ConflictError, InputError, LimitError, NotFoundError
 from app.core.rbac import Principal
@@ -63,7 +68,8 @@ from app.repositories.identity import AuditRepository
 from app.repositories.jobs import EnqueueSpec
 from app.repositories.uow import TenantUnitOfWork, repositories_on, tenant_uow
 from app.services.idempotency import idempotent
-from app.services.market_data.comparables import price_position
+from app.services.market_data.comparables import PriceRange, price_position, price_range
+from app.services.market_data.own_price import OwnPrice, read_own_price, saved_price
 
 __all__ = [
     "COMPETITOR_REFRESH_COOLDOWN_S",
@@ -99,6 +105,10 @@ REFRESH_STOPS: Final = ("no_item", "switch_off")
 INCOMPLETE_RESULTS: Final[Mapping[str, Sequence[str]]] = MappingProxyType(
     {"partial": ("true",), "pricing": ("role_missing",)}
 )
+
+# where the facts of a stored item come from (`FactSourceOut.source`)
+FROM_CATALOG: Final = "amazon_catalog"
+FROM_PRICE_READ: Final = "amazon_price"
 
 COOLDOWN_LIMIT: Final = "competitor_refresh_cooldown"
 FAIL_COOLDOWN_LIMIT: Final = "competitor_refresh_fail_cooldown"
@@ -229,6 +239,11 @@ async def request_refresh(
     return await idempotent(principal, key, METHOD, path, payload, handler)
 
 
+def _currency() -> str:
+    """The currency the refresh compared in (a price in another one is never compared)."""
+    return snapshot_currency(Marketplace.AMAZON.value) or "INR"
+
+
 def _amount(value: object) -> MarketAmount | None:
     if not isinstance(value, Mapping):
         return None
@@ -238,7 +253,7 @@ def _amount(value: object) -> MarketAmount | None:
         return None
 
 
-async def _product_price(uow: TenantUnitOfWork, listing: Any, sku: str) -> MarketAmount | None:
+async def _product_price(uow: TenantUnitOfWork, listing: Any, sku: str) -> OwnPrice | None:
     """The selling price of the product of the item the set was made for (`sku`), else of the
     listing's product, in the marketplace's snapshot currency; None with no such item or price."""
     entries = await uow.listing_items.for_listing(listing.id)
@@ -246,49 +261,81 @@ async def _product_price(uow: TenantUnitOfWork, listing: Any, sku: str) -> Marke
     if anchor is None:
         return None
     for product_id in dict.fromkeys((anchor.product_id, listing.product_id)):
-        product = await uow.products.get_by_id(product_id)
-        if product is not None and product.selling_price is not None:
-            return market_amount(product.selling_price, snapshot_currency(listing.marketplace))
+        found = saved_price(
+            await uow.products.get_by_id(product_id), snapshot_currency(listing.marketplace)
+        )
+        if found is not None:
+            return found
     return None
 
 
-def _position(row: Any, product_price: MarketAmount | None) -> dict[str, Any] | None:
-    """The stored set's price position, recomputed as the refresh computed it (module
-    docstring): none when the pricing role is missing or there is no own price. `product_price`
-    is the own price of a set with no stored `own`."""
-    if row.pricing == "role_missing":
-        return None
-    own = _amount(row.own.get("price")) if isinstance(row.own, Mapping) else product_price
-    if own is None:
-        return None
+def _source(source: str, at: datetime) -> dict[str, Any]:
+    return {"source": source, "at": at}
+
+
+def _own(row: Any, saved: OwnPrice | None) -> tuple[MarketAmount | None, dict[str, Any] | None]:
+    """The own price of the set and its source: the stored own item's, else `saved` (the
+    product's price now). The kept source counts only for the very price it was kept with."""
+    if not isinstance(row.own, Mapping):
+        return (None, None) if saved is None else (saved.price, _source(saved.source, saved.at))
+    price, kept = _amount(row.own.get("price")), read_own_price(row.own_price)
+    if price is None or kept is None or kept.price != price:
+        return price, None
+    return price, _source(kept.source, kept.at)
+
+
+def _money(value: MarketAmount) -> dict[str, str]:
+    return {"amount": value.amount, "currency": value.currency}
+
+
+def _range(found: PriceRange) -> dict[str, Any]:
+    return {"min": _money(found.min), "median": _money(found.median), "max": _money(found.max)}
+
+
+def _set(row: Any, saved: OwnPrice | None, currency: str) -> dict[str, Any]:
+    """The answer of a stored set, its range and price position recomputed as the refresh
+    computed them (module docstring): none when the pricing role is missing, and no position with
+    no own price. `saved` is the own price of a set with no stored `own`. Never changes the row."""
+    own, own_source = _own(row, saved)
     items = [i for i in (row.items or []) if isinstance(i, Mapping)]
-    found, _ = price_position(own, [_amount(i.get("price")) for i in items], currency=own.currency)
-    if found is None:
-        return None
-    return {
-        "min": {"amount": found.min.amount, "currency": found.min.currency},
-        "median": {"amount": found.median.amount, "currency": found.median.currency},
-        "max": {"amount": found.max.amount, "currency": found.max.currency},
-        "own": found.own,
-    }
-
-
-def _set(row: Any, product_price: MarketAmount | None) -> dict[str, Any]:
-    position = _position(row, product_price)
+    prices = [_amount(i.get("price")) for i in items]
+    spread = position = None
+    if row.pricing != "role_missing":
+        spread = price_range(prices, currency=currency)
+        position = price_position(own, prices, currency=currency)[0]
     reasons = list(row.cannot_measure or [])
     if position is not None and row.own is None:
         # the refresh listed `price` because it stored no own item; the product's price is placed
         reasons = [reason for reason in reasons if reason != "price"]
+    facts = _source(FROM_CATALOG, row.fetched_at)
+    read = _source(FROM_PRICE_READ, row.fetched_at)
     return {
         "id": row.id,
         "fetched_at": row.fetched_at,
         "anchor_asin": row.anchor_asin,
         "query": list(row.query or []),
-        "own": row.own,
-        "items": list(row.items or []),
+        "own": (
+            {**row.own, "facts_source": facts, "price_source": own_source}
+            if isinstance(row.own, Mapping)
+            else None
+        ),
+        "items": [
+            {**i, "facts_source": facts, "price_source": read if i.get("price") else None}
+            for i in items
+        ],
         "pricing": row.pricing,
         "partial": bool(row.partial),
-        "price_position": position,
+        "price_range": None if spread is None else _range(spread),
+        "price_position": (
+            None
+            if position is None or own is None
+            else {
+                **_range(position),
+                "own": position.own,
+                "own_price": _money(own),
+                "own_source": own_source,
+            }
+        ),
         "cannot_measure": reasons,
     }
 
@@ -319,7 +366,7 @@ async def competitors_view(uow: TenantUnitOfWork, listing_id: uuid.UUID) -> dict
     newest = await uow.job_runs.newest_for_entity(
         JobKind.BULK_IMPORT, COMPETITOR_REFRESH_ENTITY, listing.id
     )
-    product_price = (
+    saved = (
         await _product_price(uow, listing, found.anchor_sku)
         if found is not None
         and found.own is None
@@ -329,7 +376,7 @@ async def competitors_view(uow: TenantUnitOfWork, listing_id: uuid.UUID) -> dict
     )
     return {
         "listing_id": listing.id,
-        "comparables": None if found is None else _set(found, product_price),
+        "comparables": None if found is None else _set(found, saved, _currency()),
         "cannot_measure": [],
         "last_refresh": _last_refresh(newest),
     }

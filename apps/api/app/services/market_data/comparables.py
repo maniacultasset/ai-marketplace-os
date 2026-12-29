@@ -27,8 +27,9 @@ read and stores what comes back. Every function is total and deterministic on it
   sales rank, and the sizes of one product (and its colours, when the marketplace files them as
   one family) count once; `spares` holds each kept item's other ones, best first, so that a priced one can stand for the product. Without them: sales rank in the anchor's
   node ascending (none last), then ASIN.
-- `price_position(own, prices, currency)`: the plain min, median and max of the comparables'
-  prices in the listing's `currency` and where the seller's own price sits: `below` the min,
+- `price_range(prices, currency)`: the plain min, median and max of the comparables' prices in
+  `currency`, with no own price needed; None with fewer than 2.
+- `price_position(own, prices, currency)`: that range and where the seller's own price sits: `below` the min,
   `above` the max, else `within` (equal to an end is `within`). No band, threshold, fee or
   margin. Amounts are compared as `Decimal` and returned as the very `MarketAmount` given, never
   rewritten; for an even count the median is the lower middle price, so it is always a price the
@@ -71,11 +72,13 @@ __all__ = [
     "AnchorCandidate",
     "PricePlace",
     "PricePosition",
+    "PriceRange",
     "Selection",
     "anchor_item",
     "brand_key",
     "build_query",
     "price_position",
+    "price_range",
     "select_comparables",
     "target_product_type",
 ]
@@ -234,11 +237,31 @@ def select_comparables(
 
 
 @dataclass(frozen=True, slots=True)
-class PricePosition:
+class PriceRange:
     min: MarketAmount
     median: MarketAmount
     max: MarketAmount
+
+
+@dataclass(frozen=True, slots=True)
+class PricePosition(PriceRange):
     own: PricePlace
+
+
+def _in_order(prices: Iterable[MarketAmount], currency: str) -> list[MarketAmount]:
+    return sorted(
+        (p for p in prices if p.currency == currency),
+        key=lambda p: (Decimal(p.amount), p.amount),
+    )
+
+
+def price_range(prices: Iterable[MarketAmount | None], *, currency: str) -> PriceRange | None:
+    """The plain min, median and max of the prices in `currency`; None with fewer than
+    `MIN_PRICED`. An even count gives the lower middle price (module docstring)."""
+    priced = _in_order((p for p in prices if p is not None), currency)
+    if len(priced) < MIN_PRICED:
+        return None
+    return PriceRange(priced[0], priced[(len(priced) - 1) // 2], priced[-1])
 
 
 def price_position(
@@ -251,10 +274,7 @@ def price_position(
     None), with every reason that applies. `currency` is listed whenever a price was left out
     for being in another currency, even beside a position."""
     given = [p for p in prices if p is not None]
-    priced = sorted(
-        (p for p in given if p.currency == currency),
-        key=lambda p: (Decimal(p.amount), p.amount),
-    )
+    priced = _in_order(given, currency)
     foreign = len(priced) < len(given) or (own is not None and own.currency != currency)
     found: list[CannotMeasure] = []
     if own is None:
@@ -264,10 +284,10 @@ def price_position(
     if len(priced) < MIN_PRICED:
         found.append("too_few_prices")
     reasons = tuple(found)
-    if own is None or own.currency != currency or len(priced) < MIN_PRICED:
+    found_range = price_range(priced, currency=currency)
+    if own is None or own.currency != currency or found_range is None:
         return None, reasons
-    low, high = priced[0], priced[-1]
-    median = priced[(len(priced) - 1) // 2]
+    low, high = found_range.min, found_range.max
     value = Decimal(own.amount)
     if value < Decimal(low.amount):
         place: PricePlace = "below"
@@ -275,4 +295,4 @@ def price_position(
         place = "above"
     else:
         place = "within"
-    return PricePosition(low, median, high, place), reasons
+    return PricePosition(low, found_range.median, high, place), reasons

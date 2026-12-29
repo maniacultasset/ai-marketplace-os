@@ -210,6 +210,7 @@ def sets(jw: JobWorld, listing: uuid.UUID) -> list[dict[str, Any]]:
         "anchor_asin",
         "query",
         "own",
+        "own_price",
         "items",
         "pricing",
         "cannot_measure",
@@ -290,6 +291,50 @@ async def test_full_refresh_stores_10_items_ok_with_gets_only(
     ).fetchone()
     assert runs_after == runs_before
     assert listing_state(jobs_db, listing) == before
+
+
+async def test_the_own_price_keeps_where_it_came_from(
+    jobs_db: JobWorld, competitors_on: None
+) -> None:
+    """T14: the live offer of the newest read with the time of that read, else the price saved on
+    the product with the time it was saved."""
+    tenant, account, listing = world(jobs_db)
+    use(await scripted())
+    await run_job(await enqueue(tenant, account, listing))
+    (saved,) = sets(jobs_db, listing)
+    assert saved["own_price"] == {
+        "amount": "450.00",
+        "currency": "INR",
+        "source": "kuinn",
+        "at": "2026-10-05T00:00:00+00:00",  # `factories.fact`: when the price was saved
+    }
+    sku = jobs_db.conn.execute(
+        "SELECT seller_sku FROM listing_items WHERE listing_id = %s", [listing]
+    ).fetchone()
+    assert sku is not None
+    offer = {
+        "marketplaceId": MARKET,
+        "offerType": "B2C",
+        "price": {"amount": "431.00", "currencyCode": "INR"},
+    }
+    f.listing_snapshot(
+        jobs_db.conn,
+        tenant,
+        account,
+        seller_sku=sku[0],
+        offers=Jsonb([offer]),
+        fetched_at="2026-12-07T10:00:00+05:30",
+    )
+    await run_job(await enqueue(tenant, account, listing))
+    newest = sets(jobs_db, listing)[0]
+    assert newest["own"]["price"] == {"amount": "431.00", "currency": "INR"}
+    assert newest["own_price"] == {
+        "amount": "431.00",
+        "currency": "INR",
+        "source": "amazon_listing",
+        "at": "2026-12-07T04:30:00+00:00",
+    }
+    assert "own_price" not in newest["own"] and "price_source" not in newest["own"]
 
 
 async def test_pricing_403_stores_role_missing(jobs_db: JobWorld, competitors_on: None) -> None:

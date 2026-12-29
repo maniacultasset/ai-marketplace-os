@@ -29,6 +29,9 @@ LISTING = uuid.uuid4()
 PRODUCT = uuid.uuid4()
 SIZE = uuid.uuid4()
 AT = datetime(2026, 12, 18, 9, 0, tzinfo=UTC)
+SAVED = "2026-12-18T08:30:00.000000Z"
+CATALOG = {"source": "amazon_catalog", "at": AT}
+PRICE_READ = {"source": "amazon_price", "at": AT}
 FIVE = ("499.00", "599.00", "649.00", "749.00", "899.00")
 
 
@@ -46,6 +49,7 @@ def _row(
     pricing: str = "ok",
     reasons: tuple[str, ...] = ("reviews", "ratings"),
     anchor_asin: str | None = "B0OWNKURTA",
+    own_price: dict[str, str] | None = None,
 ) -> Any:
     return SimpleNamespace(
         id=uuid.uuid4(),
@@ -58,6 +62,7 @@ def _row(
         pricing=pricing,
         partial=False,
         cannot_measure=list(reasons),
+        own_price=own_price,
     )
 
 
@@ -102,7 +107,12 @@ class _Products:
         if id not in self.prices:
             return None
         price = self.prices[id]
-        return SimpleNamespace(id=id, selling_price=None if price is None else Decimal(price))
+        return SimpleNamespace(
+            id=id,
+            selling_price=None if price is None else Decimal(price),
+            provenance={"selling_price": {"source": "seller", "updated_at": SAVED}},
+            updated_at=AT,
+        )
 
 
 def _uow(
@@ -166,13 +176,19 @@ async def test_a_set_with_its_position() -> None:
     row = _row()
     out = await _view(_uow(row))
     got = out["comparables"]
-    assert got["items"] == row.items and got["own"] == row.own
+    assert got["items"] == [
+        {**i, "facts_source": CATALOG, "price_source": PRICE_READ} for i in row.items
+    ]
+    # a set from before the source was kept: its own price has none, and none is made up
+    assert got["own"] == {**row.own, "facts_source": CATALOG, "price_source": None}
     assert got["cannot_measure"] == ["reviews", "ratings"]
     assert got["price_position"] == {
         "min": {"amount": "799.00", "currency": "INR"},
         "median": {"amount": "849.00", "currency": "INR"},  # the lower middle of 4
         "max": {"amount": "1099.00", "currency": "INR"},
         "own": "within",
+        "own_price": {"amount": "899.00", "currency": "INR"},
+        "own_source": None,
     }
 
 
@@ -232,6 +248,8 @@ async def test_the_products_price_is_placed_without_an_own_amazon_item() -> None
         "median": {"amount": "649.00", "currency": "INR"},
         "max": {"amount": "899.00", "currency": "INR"},
         "own": "within",
+        "own_price": {"amount": "699.00", "currency": "INR"},
+        "own_source": {"source": "kuinn", "at": datetime(2026, 12, 18, 8, 30, tzinfo=UTC)},
     }
     assert out["cannot_measure"] == ["reviews", "ratings"]
     assert out["own"] is None  # the place only: no own item is made up
@@ -332,3 +350,100 @@ async def test_the_product_is_read_only_when_it_can_place(row: Any) -> None:
     uow = _uow(row, prices={PRODUCT: "699.00"})
     await _view(uow)
     assert uow.listing_items.asked == 0 and uow.products.asked == 0
+
+
+# ---- the source and the time of each fact (T14) ----
+
+
+def _without_source(answer: dict[str, Any]) -> list[str]:
+    """The facts of an answer with no source or no time, by place. It walks the JSON a client
+    gets, so a null counts as missing."""
+    found = CompetitorsOut.model_validate(answer).model_dump(mode="json")["comparables"]
+    missing: list[str] = []
+
+    def check(name: str, source: Any) -> None:
+        if not source or not source["source"] or not source["at"]:
+            missing.append(name)
+
+    for item in [*found["items"], *([found["own"]] if found["own"] else [])]:
+        check(f"{item['asin']} facts", item["facts_source"])
+        if item["price"] is not None:
+            check(f"{item['asin']} price", item["price_source"])
+    if found["price_position"] is not None:
+        if found["price_position"]["own_price"] is None:
+            missing.append("own_price")
+        check("own_price", found["price_position"]["own_source"])
+    return missing
+
+
+OFFER = {
+    "amount": "450.00",
+    "currency": "INR",
+    "source": "amazon_listing",
+    "at": "2026-12-18T04:30:00+00:00",
+}
+
+
+async def test_every_fact_has_a_source_and_a_time() -> None:
+    row = _row(own="450.00", prices=FIVE, own_price=OFFER)
+    out = await _view(_uow(row))
+    assert _without_source(out) == []
+    offer = {"source": "amazon_listing", "at": datetime(2026, 12, 18, 4, 30, tzinfo=UTC)}
+    assert out["comparables"]["own"]["price_source"] == offer
+    place = out["comparables"]["price_position"]
+    assert (place["own"], place["own_source"]) == ("below", offer)
+    assert place["own_price"] == {"amount": "450.00", "currency": "INR"}
+
+    draft = await _view(_uow(_draft(), prices={PRODUCT: "699.00"}))
+    assert _without_source(draft) == []
+    source = draft["comparables"]["price_position"]["own_source"]
+    assert source == {"source": "kuinn", "at": datetime(2026, 12, 18, 8, 30, tzinfo=UTC)}
+
+
+async def test_an_old_row_has_no_source_for_its_own_price_and_no_guess() -> None:
+    out = await _view(_uow(_row()))
+    assert _without_source(out) == ["B0OWNKURTA price", "own_price"]
+
+
+@pytest.mark.parametrize(
+    "kept", [{**OFFER, "amount": "451.00"}, {**OFFER, "at": "soon"}, {**OFFER, "source": " "}]
+)
+async def test_a_source_that_is_not_of_the_shown_price_is_not_used(kept: dict[str, str]) -> None:
+    out = await _view(_uow(_row(own="450.00", own_price=kept)))
+    assert out["comparables"]["own"]["price_source"] is None
+    assert out["comparables"]["price_position"]["own_source"] is None
+
+
+async def test_an_item_without_a_price_has_no_price_source() -> None:
+    row = _row(prices=("799.00", None, "999.00"))
+    items = (await _view(_uow(row)))["comparables"]["items"]
+    assert [i["price_source"] for i in items] == [PRICE_READ, None, PRICE_READ]
+    assert "facts_source" not in row.items[0]  # the stored item keeps the keys of 3.0.0
+
+
+# ---- the range of the prices alone ----
+
+
+async def test_the_range_needs_no_own_price() -> None:
+    out = (await _view(_uow(_draft(), prices={PRODUCT: None})))["comparables"]
+    assert out["price_position"] is None and "price" in out["cannot_measure"]
+    assert out["price_range"] == {
+        "min": {"amount": "499.00", "currency": "INR"},
+        "median": {"amount": "649.00", "currency": "INR"},
+        "max": {"amount": "899.00", "currency": "INR"},
+    }
+
+
+async def test_the_range_and_the_place_agree() -> None:
+    out = (await _view(_uow(_row())))["comparables"]
+    place = out["price_position"]
+    assert out["price_range"] == {k: place[k] for k in ("min", "median", "max")}
+
+
+@pytest.mark.parametrize(
+    "row",
+    [_row(prices=("799.00", None)), _row(prices=()), _row(pricing="role_missing")],
+    ids=["one_price", "none", "role_missing"],
+)
+async def test_no_range(row: Any) -> None:
+    assert (await _view(_uow(row)))["comparables"]["price_range"] is None
