@@ -714,7 +714,7 @@ async def test_the_clients_example_from_the_stored_research_to_the_brief() -> No
     ]
     assert [f["name"] for f in brief["facts_first"]] == ["fit", "fabric", "sleeve", "pattern"]
     assert [s["value"] for s in brief["special"]] == ["240 GSM", "Black"]
-    assert "Yours has 2." in brief["photo_advice"]["text"]
+    assert "Yours has 2 in Kuinn." in brief["photo_advice"]["text"]
     assert says["brief_refused"] is None
     rows = _every_source(says)
     assert len(rows) > 20

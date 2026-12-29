@@ -243,7 +243,7 @@ RESEARCH_INSIGHTS: Final[dict[str, Any]] = {
         },
         {
             "kind": "photos",
-            "text": "Similar products usually have 6 pictures. Yours has 2. Add photos that show the back, the fabric up close, the fit when worn and the size chart.",
+            "text": "Similar products usually have 6 pictures. Yours has 2 in Kuinn. Add photos that show the back, the fabric up close, the fit when worn and the size chart.",
             "products": ["B0SHIRT001", "B0SHIRT002", "B0SHIRT003", "B0SHIRT004", "B0SHIRT005"],
             "action": "photos",
             "sources": [_FROM_CATALOG],
@@ -390,7 +390,7 @@ RESEARCH_INSIGHTS: Final[dict[str, Any]] = {
         ],
         "photo_advice": {
             "kind": "photos",
-            "text": "Similar products usually have 6 pictures. Yours has 2. Add photos that show the back, the fabric up close, the fit when worn and the size chart.",
+            "text": "Similar products usually have 6 pictures. Yours has 2 in Kuinn. Add photos that show the back, the fabric up close, the fit when worn and the size chart.",
             "products": ["B0SHIRT001", "B0SHIRT002", "B0SHIRT003", "B0SHIRT004", "B0SHIRT005"],
             "action": "photos",
             "sources": [_FROM_CATALOG],

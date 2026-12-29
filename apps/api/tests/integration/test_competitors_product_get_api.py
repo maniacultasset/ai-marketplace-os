@@ -226,7 +226,7 @@ async def test_the_insights_follow_the_product_and_its_text_as_they_are_now(
     assert first["text_note"] and "not_in_text" not in {g["result"] for g in first["gaps"]}
     states = {row["name"]: row["state"] for row in first["facts"]}
     assert (states["fit"], states["fabric"]) == ("no_text", "no_text")
-    assert "Yours has 1." in first["brief"]["photo_advice"]["text"]
+    assert "Yours has 1 in Kuinn." in first["brief"]["photo_advice"]["text"]
     assert first["advice"][0]["kind"] == "price"
     assert first["brief"]["special"][0]["value"] == "240 GSM"
     saved = f.fact()["updated_at"]
@@ -256,4 +256,4 @@ async def test_a_style_counts_the_photos_of_its_poorest_colour_and_reads_its_siz
     found = response.json()["comparables"]["insights"]
     assert "240 GSM" in {s["value"] for s in found["brief"]["special"]}
     # one main photo of the style, and its one colour has none of its own
-    assert "Yours has 1." in found["brief"]["photo_advice"]["text"]
+    assert "Yours has 1 in Kuinn." in found["brief"]["photo_advice"]["text"]

@@ -244,7 +244,7 @@ def _photos(
     )
     text = (
         f"Similar products usually have {usual.count} {pictures}."
-        f" {whose} {photos.count or 'none yet'}. {todo}"
+        f" {whose} {f'{photos.count} in Kuinn' if photos.count else 'none in Kuinn yet'}. {todo}"
     )
     return Advice("photos", text, usual.products, "photos")
 

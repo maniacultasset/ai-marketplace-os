@@ -17219,7 +17219,7 @@ Every error status above answers with the [error envelope](#the-error-envelope).
               "source": "amazon_catalog"
             }
           ],
-          "text": "Similar products usually have 6 pictures. Yours has 2. Add photos that show the back, the fabric up close, the fit when worn and the size chart."
+          "text": "Similar products usually have 6 pictures. Yours has 2 in Kuinn. Add photos that show the back, the fabric up close, the fit when worn and the size chart."
         },
         {
           "kind": "words",
@@ -17457,7 +17457,7 @@ Every error status above answers with the [error envelope](#the-error-envelope).
               "source": "amazon_catalog"
             }
           ],
-          "text": "Similar products usually have 6 pictures. Yours has 2. Add photos that show the back, the fabric up close, the fit when worn and the size chart."
+          "text": "Similar products usually have 6 pictures. Yours has 2 in Kuinn. Add photos that show the back, the fabric up close, the fit when worn and the size chart."
         },
         "price_range": {
           "max": {

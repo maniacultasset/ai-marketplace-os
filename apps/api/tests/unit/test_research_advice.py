@@ -74,7 +74,7 @@ def test_the_clients_example_gives_all_five_kinds() -> None:
             " yours. Add it to the product if you know it.",
         ],
         "photos": [
-            "Similar products usually have 6 pictures. Yours has none yet. Add photos that show"
+            "Similar products usually have 6 pictures. Yours has none in Kuinn yet. Add photos that show"
             " the front, the back, the fabric up close, the fit when worn and the size chart."
         ],
         "words": [
@@ -167,11 +167,17 @@ def test_what_is_not_confirmed_is_not_called_untold() -> None:
     [
         (
             OwnPhotos(2, ("back", "size_chart")),
-            "Yours has 2. Add photos that show the back and the",
+            "Yours has 2 in Kuinn. Add photos that show the back and the",
         ),
-        (OwnPhotos(4, ()), "Yours has 4. Add more photos of real details of your product."),
-        (OwnPhotos(7, ("back",)), "Yours has 7. Add photos that show the back."),
-        (OwnPhotos(1, ("back",), by_colour=True), "Your colour with the fewest photos has 1. Add"),
+        (
+            OwnPhotos(4, ()),
+            "Yours has 4 in Kuinn. Add more photos of real details of your product.",
+        ),
+        (OwnPhotos(7, ("back",)), "Yours has 7 in Kuinn. Add photos that show the back."),
+        (
+            OwnPhotos(1, ("back",), by_colour=True),
+            "Your colour with the fewest photos has 1 in Kuinn. Add",
+        ),
         (OwnPhotos(6, ()), None),
         (None, None),
     ],
