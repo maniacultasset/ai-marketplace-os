@@ -35,8 +35,8 @@ invariants 1, 4, 8, 9, 10; S20 T11, T12).
 - `preview_remote` (SI11): Amazon's dry run of what a create would send (`put_preview`, one per
   item, parent first), with no images (CP-D23: the caller passes no `image_refs`, and an issue on
   an image attribute is dropped). A local ERROR or an unmapped category sends nothing (`failed`).
-  VALID everywhere -> `clean`; INVALID -> `issues`, mapped and scrubbed as a write's issues; a
-  reply with no status, an unreadable body or any other status -> `failed` with `applied` True
+  VALID everywhere -> `clean`, and so is an item that is INVALID for the photo alone; any other
+  INVALID -> `issues`, mapped and scrubbed as a write's issues; a reply with no status, an unreadable body or any other status -> `failed` with `applied` True
   and one ERROR log `preview.applied` (Amazon may have stored it; the caller opens the account
   breaker). A transport failure propagates (the job's retry). Nothing of the reply is kept.
 """
@@ -249,6 +249,7 @@ class AmazonAdapter(MarketplaceAdapter):
         index = issue_index(item)
         parties = party_secrets(item)
         found: list[ErrorItem] = []
+        unexplained = False
         per_sku: dict[str, str] = {}
         scope: set[str] = set()
         for position, one in enumerate(mapped):
@@ -285,8 +286,11 @@ class AmazonAdapter(MarketplaceAdapter):
             failed, _, loose = self._issue_items(
                 kept, one, index, paths, dict.fromkeys(paths), secrets
             )
-            found += [failed[p] for p in sorted(failed)] + loose
-        status: RemoteStatus = "issues" if found or "INVALID" in per_sku.values() else "clean"
+            mine = [failed[p] for p in sorted(failed)] + loose
+            found += mine
+            if verdict.upper() == "INVALID" and not mine and not _photo_refused(body):
+                unexplained = True
+        status: RemoteStatus = "issues" if found or unexplained else "clean"
         if status == "issues" and not found:
             found.append(
                 error(
@@ -1187,15 +1191,32 @@ def _read_product_type(summary: Mapping[str, Any]) -> str | None:
     return value if isinstance(value, str) and PRODUCT_TYPE_READ.fullmatch(value) else None
 
 
-def _without_images(response: SpApiResponse, body: Mapping[str, Any]) -> SpApiResponse:
-    """The preview reply with every issue on an image attribute removed (CP-D23: a preview sends
-    no image, so Amazon's "missing image" is the gap the preview made itself)."""
+def _on_image(issue: Any) -> bool:
+    """An issue on an image attribute, or a missing image named by its category alone."""
+    if not isinstance(issue, dict):
+        return False
+    names = set(_names(issue.get("attributeNames")))
+    return bool(names & IMAGE_ATTRIBUTES) or (
+        not names and "MISSING_IMAGE" in _names(issue.get("categories"))
+    )
+
+
+def _photo_refused(body: Mapping[str, Any]) -> bool:
+    """The reply has an ERROR on an image alone, which a dry run leaves out itself."""
     issues = body.get("issues") or body.get("errors") or []
-    kept = [
-        i
+    return any(
+        _on_image(i)
+        and set(_names(i.get("attributeNames"))) <= IMAGE_ATTRIBUTES
+        and str(i.get("severity", "")).upper() == "ERROR"
         for i in (issues if isinstance(issues, list) else [])
-        if not (isinstance(i, dict) and set(_names(i.get("attributeNames"))) & IMAGE_ATTRIBUTES)
-    ]
+    )
+
+
+def _without_images(response: SpApiResponse, body: Mapping[str, Any]) -> SpApiResponse:
+    """The preview reply with every issue on an image removed (CP-D23: a preview sends no image,
+    so Amazon's "missing image" is the gap the preview made itself)."""
+    issues = body.get("issues") or body.get("errors") or []
+    kept = [i for i in (issues if isinstance(issues, list) else []) if not _on_image(i)]
     return SpApiResponse(
         status=response.status,
         json={**body, "issues": kept, "errors": None},
