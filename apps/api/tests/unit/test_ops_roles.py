@@ -168,6 +168,8 @@ Q7: dict[str, str] = {
     "catalog_category_requests_create": "product:import",  # W3C-38: who adds products
     "competitors_listing_get": "tenant:read",  # W3CA-29
     "competitors_listing_refresh": "product:import",  # W3CA-29: an Amazon read, as the import
+    "competitors_product_get": "tenant:read",  # V2 week 2 T15
+    "competitors_product_refresh": "product:import",  # V2 week 2 T15
     "profit_calculate": "tenant:read",  # W4-P1 (v2-6 T34): stores nothing
     "profit_fee_tables_list": "tenant:read",  # W4-P1 (v2-6 T35)
     "profit_fee_tables_update": "settings:manage",  # W4-P1 (v2-6 D10): the brand's own table

@@ -17932,6 +17932,65 @@
         "title": "ProductPatch",
         "type": "object"
       },
+      "ProductResearchOut": {
+        "additionalProperties": false,
+        "properties": {
+          "cannot_measure": {
+            "description": "Why a new research cannot start now. `product_type`: the product has no category, or one that Kuinn cannot match to an Amazon type yet. Choose a category on the product.",
+            "items": {
+              "enum": [
+                "reviews",
+                "ratings",
+                "product_type",
+                "sales_rank",
+                "price",
+                "currency",
+                "too_few_prices",
+                "pricing_role_missing",
+                "marketplace_unsupported",
+                "marketplace_access_pending"
+              ],
+              "type": "string"
+            },
+            "maxItems": 10,
+            "title": "Cannot Measure",
+            "type": "array"
+          },
+          "comparables": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ComparableSetOut"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The newest research; null before the first one. `anchor_asin` and `own` are always null. An empty `items` with no `product_type` in its `cannot_measure` means that Amazon showed no similar product for the words in `query`."
+          },
+          "last_refresh": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/CompetitorRefreshOut"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The newest refresh of this product; null when there was none. After a `cancelled`, `failed` or `dead_letter` refresh, or one with `stopped` set, `comparables` is still the earlier research."
+          },
+          "product_id": {
+            "description": "The product this research is about. For a size or a colour it is its style: a family has one research.",
+            "format": "uuid",
+            "title": "Product Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "product_id"
+        ],
+        "title": "ProductResearchOut",
+        "type": "object"
+      },
       "ProfitIn": {
         "additionalProperties": false,
         "description": "A price to check: the seller's own costs and rates, and where the fees come from.",
@@ -40357,9 +40416,17 @@
                         "attributes": [],
                         "brand": "Other Brand",
                         "cannot_measure": [],
+                        "facts_source": {
+                          "at": "2026-12-18T09:30:00Z",
+                          "source": "amazon_catalog"
+                        },
                         "price": {
                           "amount": "799.00",
                           "currency": "INR"
+                        },
+                        "price_source": {
+                          "at": "2026-12-18T09:30:00Z",
+                          "source": "amazon_price"
                         },
                         "product_type": "KURTA",
                         "sales_rank": 120,
@@ -40369,9 +40436,17 @@
                         "asin": "B0KURTA002",
                         "attributes": [],
                         "cannot_measure": [],
+                        "facts_source": {
+                          "at": "2026-12-18T09:30:00Z",
+                          "source": "amazon_catalog"
+                        },
                         "price": {
                           "amount": "999.00",
                           "currency": "INR"
+                        },
+                        "price_source": {
+                          "at": "2026-12-18T09:30:00Z",
+                          "source": "amazon_price"
                         },
                         "product_type": "KURTA",
                         "sales_rank": 340,
@@ -40383,9 +40458,17 @@
                       "attributes": [],
                       "brand": "Acme",
                       "cannot_measure": [],
+                      "facts_source": {
+                        "at": "2026-12-18T09:30:00Z",
+                        "source": "amazon_catalog"
+                      },
                       "price": {
                         "amount": "899.00",
                         "currency": "INR"
+                      },
+                      "price_source": {
+                        "at": "2026-12-18T04:00:00Z",
+                        "source": "amazon_listing"
                       },
                       "product_type": "KURTA",
                       "title": "Acme cotton kurta"
@@ -40404,7 +40487,29 @@
                         "amount": "799.00",
                         "currency": "INR"
                       },
-                      "own": "within"
+                      "own": "within",
+                      "own_price": {
+                        "amount": "899.00",
+                        "currency": "INR"
+                      },
+                      "own_source": {
+                        "at": "2026-12-18T04:00:00Z",
+                        "source": "amazon_listing"
+                      }
+                    },
+                    "price_range": {
+                      "max": {
+                        "amount": "999.00",
+                        "currency": "INR"
+                      },
+                      "median": {
+                        "amount": "799.00",
+                        "currency": "INR"
+                      },
+                      "min": {
+                        "amount": "799.00",
+                        "currency": "INR"
+                      }
                     },
                     "pricing": "ok",
                     "query": [
@@ -41213,6 +41318,950 @@
           }
         ],
         "summary": "Read the listing's comparable products and their prices from Amazon again",
+        "tags": [
+          "competitors"
+        ],
+        "x-mkos-action": "product:import"
+      }
+    },
+    "/api/v1/competitors/products/{product_id}": {
+      "get": {
+        "description": "The product's latest similar products (at most 10 other sellers' products of the same\ntype), the lowest, middle and highest of their prices, and where the product's saved price sits\namong them. The product needs no listing. A size or colour answers with its style's research.\n`comparables` is null before the first refresh; `cannot_measure` says what stops a refresh now.\nReviews and ratings are never read.",
+        "operationId": "competitors_product_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "product_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Product Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "example": {
+                  "cannot_measure": [],
+                  "comparables": {
+                    "cannot_measure": [
+                      "reviews",
+                      "ratings"
+                    ],
+                    "fetched_at": "2026-12-18T09:30:00Z",
+                    "id": "2a4c6e80-1b3d-4f5a-9c7e-8d0f1a2b3c4d",
+                    "items": [
+                      {
+                        "asin": "B0SHIRT001",
+                        "attributes": [],
+                        "brand": "Other Brand",
+                        "cannot_measure": [],
+                        "facts_source": {
+                          "at": "2026-12-18T09:30:00Z",
+                          "source": "amazon_catalog"
+                        },
+                        "price": {
+                          "amount": "499.00",
+                          "currency": "INR"
+                        },
+                        "price_source": {
+                          "at": "2026-12-18T09:30:00Z",
+                          "source": "amazon_price"
+                        },
+                        "product_type": "SHIRT",
+                        "sales_rank": 210,
+                        "title": "Men's oversized cotton T-shirt"
+                      },
+                      {
+                        "asin": "B0SHIRT002",
+                        "attributes": [],
+                        "cannot_measure": [],
+                        "facts_source": {
+                          "at": "2026-12-18T09:30:00Z",
+                          "source": "amazon_catalog"
+                        },
+                        "price": {
+                          "amount": "649.00",
+                          "currency": "INR"
+                        },
+                        "price_source": {
+                          "at": "2026-12-18T09:30:00Z",
+                          "source": "amazon_price"
+                        },
+                        "product_type": "SHIRT",
+                        "sales_rank": 95,
+                        "title": "Men's black T-shirt"
+                      },
+                      {
+                        "asin": "B0SHIRT003",
+                        "attributes": [],
+                        "cannot_measure": [],
+                        "facts_source": {
+                          "at": "2026-12-18T09:30:00Z",
+                          "source": "amazon_catalog"
+                        },
+                        "price": {
+                          "amount": "899.00",
+                          "currency": "INR"
+                        },
+                        "price_source": {
+                          "at": "2026-12-18T09:30:00Z",
+                          "source": "amazon_price"
+                        },
+                        "product_type": "SHIRT",
+                        "sales_rank": 430,
+                        "title": "Men's heavy cotton T-shirt"
+                      }
+                    ],
+                    "partial": false,
+                    "price_position": {
+                      "max": {
+                        "amount": "899.00",
+                        "currency": "INR"
+                      },
+                      "median": {
+                        "amount": "649.00",
+                        "currency": "INR"
+                      },
+                      "min": {
+                        "amount": "499.00",
+                        "currency": "INR"
+                      },
+                      "own": "within",
+                      "own_price": {
+                        "amount": "699.00",
+                        "currency": "INR"
+                      },
+                      "own_source": {
+                        "at": "2026-12-18T09:00:00Z",
+                        "source": "kuinn"
+                      }
+                    },
+                    "price_range": {
+                      "max": {
+                        "amount": "899.00",
+                        "currency": "INR"
+                      },
+                      "median": {
+                        "amount": "649.00",
+                        "currency": "INR"
+                      },
+                      "min": {
+                        "amount": "499.00",
+                        "currency": "INR"
+                      }
+                    },
+                    "pricing": "ok",
+                    "query": [
+                      "men oversized cotton t-shirts",
+                      "men black t-shirts"
+                    ]
+                  },
+                  "last_refresh": {
+                    "finished_at": "2026-12-18T09:30:00Z",
+                    "job_id": "6c2e8a4d-9b1f-4d3c-a5e7-0f1b2c3d4e5f",
+                    "status": "succeeded"
+                  },
+                  "product_id": "3f0c2a8e-5b7d-4e1f-8a9c-0d1e2f3a4b5c"
+                },
+                "schema": {
+                  "$ref": "#/components/schemas/ProductResearchOut"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "example": {
+                  "error": {
+                    "correlation_id": "req-example-0001",
+                    "error_report": {
+                      "attempts_used": 0,
+                      "error_code": "VALIDATION_FAILED",
+                      "errors": [
+                        {
+                          "auto_fixable": false,
+                          "error_code": "VALIDATION_FAILED",
+                          "field": "request",
+                          "message": "The request could not be parsed.",
+                          "retryable": false,
+                          "severity": "error",
+                          "source": "system"
+                        }
+                      ],
+                      "max_attempts": 3,
+                      "request_id": "req-example-0001",
+                      "retryable": false,
+                      "schema_version": "3.1.0",
+                      "status": "failed"
+                    },
+                    "message": "The request could not be parsed.",
+                    "status": 400,
+                    "type": "VALIDATION_FAILED"
+                  }
+                },
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "The request could not be parsed. Codes: `VALIDATION_FAILED`."
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "example": {
+                  "error": {
+                    "correlation_id": "req-example-0001",
+                    "error_report": {
+                      "attempts_used": 0,
+                      "error_code": "UNAUTHENTICATED",
+                      "errors": [
+                        {
+                          "auto_fixable": false,
+                          "error_code": "UNAUTHENTICATED",
+                          "field": "request",
+                          "message": "Authentication required.",
+                          "retryable": false,
+                          "severity": "error",
+                          "source": "system"
+                        }
+                      ],
+                      "max_attempts": 3,
+                      "request_id": "req-example-0001",
+                      "retryable": false,
+                      "schema_version": "3.1.0",
+                      "status": "failed"
+                    },
+                    "message": "Authentication required.",
+                    "status": 401,
+                    "type": "UNAUTHENTICATED"
+                  }
+                },
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Authentication required. Codes: `UNAUTHENTICATED`."
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "example": {
+                  "error": {
+                    "correlation_id": "req-example-0001",
+                    "error_report": {
+                      "attempts_used": 0,
+                      "error_code": "NOT_FOUND",
+                      "errors": [
+                        {
+                          "auto_fixable": false,
+                          "error_code": "NOT_FOUND",
+                          "field": "request",
+                          "message": "Not found.",
+                          "retryable": false,
+                          "severity": "error",
+                          "source": "system"
+                        }
+                      ],
+                      "max_attempts": 3,
+                      "request_id": "req-example-0001",
+                      "retryable": false,
+                      "schema_version": "3.1.0",
+                      "status": "failed"
+                    },
+                    "message": "Not found.",
+                    "status": 404,
+                    "type": "NOT_FOUND"
+                  }
+                },
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Not found. Codes: `NOT_FOUND`."
+          },
+          "413": {
+            "content": {
+              "application/json": {
+                "example": {
+                  "error": {
+                    "correlation_id": "req-example-0001",
+                    "error_report": {
+                      "attempts_used": 0,
+                      "error_code": "PAYLOAD_TOO_LARGE",
+                      "errors": [
+                        {
+                          "auto_fixable": false,
+                          "error_code": "PAYLOAD_TOO_LARGE",
+                          "field": "request",
+                          "message": "Request body too large.",
+                          "retryable": false,
+                          "severity": "error",
+                          "source": "system"
+                        }
+                      ],
+                      "max_attempts": 3,
+                      "request_id": "req-example-0001",
+                      "retryable": false,
+                      "schema_version": "3.1.0",
+                      "status": "failed"
+                    },
+                    "message": "Request body too large.",
+                    "status": 413,
+                    "type": "PAYLOAD_TOO_LARGE"
+                  }
+                },
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Request body too large. Codes: `PAYLOAD_TOO_LARGE`."
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "example": {
+                  "error": {
+                    "correlation_id": "req-example-0001",
+                    "details": [
+                      {
+                        "loc": [
+                          "body",
+                          "field"
+                        ],
+                        "msg": "Field required"
+                      }
+                    ],
+                    "error_report": {
+                      "attempts_used": 0,
+                      "error_code": "VALIDATION_FAILED",
+                      "errors": [
+                        {
+                          "auto_fixable": false,
+                          "error_code": "VALIDATION_FAILED",
+                          "field": "request",
+                          "message": "Request validation failed.",
+                          "retryable": false,
+                          "severity": "error",
+                          "source": "system"
+                        }
+                      ],
+                      "max_attempts": 3,
+                      "request_id": "req-example-0001",
+                      "retryable": false,
+                      "schema_version": "3.1.0",
+                      "status": "failed"
+                    },
+                    "message": "Request validation failed.",
+                    "status": 422,
+                    "type": "VALIDATION_FAILED"
+                  }
+                },
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Request validation failed. Codes: `VALIDATION_FAILED`."
+          },
+          "429": {
+            "content": {
+              "application/json": {
+                "example": {
+                  "error": {
+                    "correlation_id": "req-example-0001",
+                    "error_report": {
+                      "attempts_used": 0,
+                      "error_code": "RATE_LIMITED",
+                      "errors": [
+                        {
+                          "auto_fixable": false,
+                          "error_code": "RATE_LIMITED",
+                          "field": "request",
+                          "message": "Too many requests.",
+                          "retryable": true,
+                          "severity": "error",
+                          "source": "system"
+                        }
+                      ],
+                      "max_attempts": 3,
+                      "request_id": "req-example-0001",
+                      "retryable": true,
+                      "schema_version": "3.1.0",
+                      "status": "failed"
+                    },
+                    "message": "Too many requests.",
+                    "status": 429,
+                    "type": "RATE_LIMITED"
+                  }
+                },
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Too many requests. Codes: `RATE_LIMITED`.",
+            "headers": {
+              "Retry-After": {
+                "description": "Whole seconds to wait before retrying. Every 429 carries it: the limiter's window, the rest of a per-listing window, or a fixed hint for a per-tenant cap.",
+                "example": 30,
+                "schema": {
+                  "minimum": 1,
+                  "type": "integer"
+                }
+              }
+            }
+          },
+          "501": {
+            "content": {
+              "application/json": {
+                "example": {
+                  "error": {
+                    "correlation_id": "req-example-0001",
+                    "error_report": {
+                      "attempts_used": 0,
+                      "error_code": "NOT_IMPLEMENTED",
+                      "errors": [
+                        {
+                          "auto_fixable": false,
+                          "error_code": "NOT_IMPLEMENTED",
+                          "field": "request",
+                          "message": "Not implemented yet.",
+                          "retryable": false,
+                          "severity": "error",
+                          "source": "system"
+                        }
+                      ],
+                      "max_attempts": 3,
+                      "request_id": "req-example-0001",
+                      "retryable": false,
+                      "schema_version": "3.1.0",
+                      "status": "failed"
+                    },
+                    "message": "Not implemented yet.",
+                    "status": 501,
+                    "type": "NOT_IMPLEMENTED"
+                  }
+                },
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Not implemented yet. Codes: `NOT_IMPLEMENTED`."
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "example": {
+                  "error": {
+                    "correlation_id": "req-example-0001",
+                    "error_report": {
+                      "attempts_used": 0,
+                      "error_code": "INTERNAL_ERROR",
+                      "errors": [
+                        {
+                          "auto_fixable": false,
+                          "error_code": "INTERNAL_ERROR",
+                          "field": "request",
+                          "message": "Internal server error.",
+                          "retryable": false,
+                          "severity": "error",
+                          "source": "system"
+                        }
+                      ],
+                      "max_attempts": 3,
+                      "request_id": "req-example-0001",
+                      "retryable": false,
+                      "schema_version": "3.1.0",
+                      "status": "failed"
+                    },
+                    "message": "Internal server error.",
+                    "status": 500,
+                    "type": "INTERNAL_ERROR"
+                  }
+                },
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Any other failure, in the same envelope: 405 `METHOD_NOT_ALLOWED`, 500 `INTERNAL_ERROR`."
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "The product's latest similar products and where its price sits among them",
+        "tags": [
+          "competitors"
+        ],
+        "x-mkos-action": "tenant:read"
+      }
+    },
+    "/api/v1/competitors/products/{product_id}/refresh": {
+      "post": {
+        "description": "Look on Amazon for products like this one and read their prices. The product needs no\nlisting, and nothing is changed on Amazon. 202 names the job (a refresh already queued or\nrunning is returned). 409 `AUTH_EXPIRED`: no Amazon account can be read; `message` says what to\ndo and `details.loc` is `marketplace_account`, then `not_connected` or `reconnect`. 422 at\n`category`: the product has no category (`VALIDATION_FAILED`), or one with no Amazon type yet\n(`CATEGORY_NOT_MAPPED`). 429 with Retry-After as for a listing. Poll `GET /jobs/{job_id}`, then\nread `last_refresh` on the product's competitors.",
+        "operationId": "competitors_product_refresh",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "product_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Product Id",
+              "type": "string"
+            }
+          },
+          {
+            "description": "1-255 visible ASCII characters. The same key with the same body replays the stored response; with a different body it is 409 IDEMPOTENCY_KEY_REUSED (24 h).",
+            "in": "header",
+            "name": "Idempotency-Key",
+            "required": true,
+            "schema": {
+              "description": "1-255 visible ASCII characters. The same key with the same body replays the stored response; with a different body it is 409 IDEMPOTENCY_KEY_REUSED (24 h).",
+              "pattern": "^[\\x21-\\x7E]{1,255}$",
+              "title": "Idempotency-Key",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "202": {
+            "content": {
+              "application/json": {
+                "example": {
+                  "estimated_duration_seconds": 30,
+                  "job_id": "0b1c2d3e-0000-4000-8000-000000000301",
+                  "poll_url": "/api/v1/jobs/0b1c2d3e-0000-4000-8000-000000000301",
+                  "status": "queued",
+                  "waiting_for_slot": false
+                },
+                "schema": {
+                  "$ref": "#/components/schemas/JobAccepted"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "example": {
+                  "error": {
+                    "correlation_id": "req-example-0001",
+                    "error_report": {
+                      "attempts_used": 0,
+                      "error_code": "VALIDATION_FAILED",
+                      "errors": [
+                        {
+                          "auto_fixable": false,
+                          "error_code": "VALIDATION_FAILED",
+                          "field": "request",
+                          "message": "The request could not be parsed.",
+                          "retryable": false,
+                          "severity": "error",
+                          "source": "system"
+                        }
+                      ],
+                      "max_attempts": 3,
+                      "request_id": "req-example-0001",
+                      "retryable": false,
+                      "schema_version": "3.1.0",
+                      "status": "failed"
+                    },
+                    "message": "The request could not be parsed.",
+                    "status": 400,
+                    "type": "VALIDATION_FAILED"
+                  }
+                },
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "The request could not be parsed. Codes: `VALIDATION_FAILED`."
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "example": {
+                  "error": {
+                    "correlation_id": "req-example-0001",
+                    "error_report": {
+                      "attempts_used": 0,
+                      "error_code": "UNAUTHENTICATED",
+                      "errors": [
+                        {
+                          "auto_fixable": false,
+                          "error_code": "UNAUTHENTICATED",
+                          "field": "request",
+                          "message": "Authentication required.",
+                          "retryable": false,
+                          "severity": "error",
+                          "source": "system"
+                        }
+                      ],
+                      "max_attempts": 3,
+                      "request_id": "req-example-0001",
+                      "retryable": false,
+                      "schema_version": "3.1.0",
+                      "status": "failed"
+                    },
+                    "message": "Authentication required.",
+                    "status": 401,
+                    "type": "UNAUTHENTICATED"
+                  }
+                },
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Authentication required. Codes: `UNAUTHENTICATED`."
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "example": {
+                  "error": {
+                    "correlation_id": "req-example-0001",
+                    "error_report": {
+                      "attempts_used": 0,
+                      "error_code": "PERMISSION_DENIED",
+                      "errors": [
+                        {
+                          "auto_fixable": false,
+                          "error_code": "PERMISSION_DENIED",
+                          "field": "request",
+                          "message": "Permission denied.",
+                          "retryable": false,
+                          "severity": "error",
+                          "source": "system"
+                        }
+                      ],
+                      "max_attempts": 3,
+                      "request_id": "req-example-0001",
+                      "retryable": false,
+                      "schema_version": "3.1.0",
+                      "status": "failed"
+                    },
+                    "message": "Permission denied.",
+                    "status": 403,
+                    "type": "PERMISSION_DENIED"
+                  }
+                },
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Permission denied. Codes: `PERMISSION_DENIED`."
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "example": {
+                  "error": {
+                    "correlation_id": "req-example-0001",
+                    "error_report": {
+                      "attempts_used": 0,
+                      "error_code": "NOT_FOUND",
+                      "errors": [
+                        {
+                          "auto_fixable": false,
+                          "error_code": "NOT_FOUND",
+                          "field": "request",
+                          "message": "Not found.",
+                          "retryable": false,
+                          "severity": "error",
+                          "source": "system"
+                        }
+                      ],
+                      "max_attempts": 3,
+                      "request_id": "req-example-0001",
+                      "retryable": false,
+                      "schema_version": "3.1.0",
+                      "status": "failed"
+                    },
+                    "message": "Not found.",
+                    "status": 404,
+                    "type": "NOT_FOUND"
+                  }
+                },
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Not found. Codes: `NOT_FOUND`."
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "example": {
+                  "error": {
+                    "correlation_id": "req-example-0001",
+                    "error_report": {
+                      "attempts_used": 0,
+                      "error_code": "IDEMPOTENCY_KEY_REUSED",
+                      "errors": [
+                        {
+                          "auto_fixable": false,
+                          "error_code": "IDEMPOTENCY_KEY_REUSED",
+                          "field": "request",
+                          "message": "The request conflicts with the current state.",
+                          "retryable": false,
+                          "severity": "error",
+                          "source": "system"
+                        }
+                      ],
+                      "max_attempts": 3,
+                      "request_id": "req-example-0001",
+                      "retryable": false,
+                      "schema_version": "3.1.0",
+                      "status": "failed"
+                    },
+                    "message": "The request conflicts with the current state.",
+                    "status": 409,
+                    "type": "IDEMPOTENCY_KEY_REUSED"
+                  }
+                },
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "The request conflicts with the current state. Codes: `IDEMPOTENCY_KEY_REUSED`, `AUTH_EXPIRED`."
+          },
+          "413": {
+            "content": {
+              "application/json": {
+                "example": {
+                  "error": {
+                    "correlation_id": "req-example-0001",
+                    "error_report": {
+                      "attempts_used": 0,
+                      "error_code": "PAYLOAD_TOO_LARGE",
+                      "errors": [
+                        {
+                          "auto_fixable": false,
+                          "error_code": "PAYLOAD_TOO_LARGE",
+                          "field": "request",
+                          "message": "Request body too large.",
+                          "retryable": false,
+                          "severity": "error",
+                          "source": "system"
+                        }
+                      ],
+                      "max_attempts": 3,
+                      "request_id": "req-example-0001",
+                      "retryable": false,
+                      "schema_version": "3.1.0",
+                      "status": "failed"
+                    },
+                    "message": "Request body too large.",
+                    "status": 413,
+                    "type": "PAYLOAD_TOO_LARGE"
+                  }
+                },
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Request body too large. Codes: `PAYLOAD_TOO_LARGE`."
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "example": {
+                  "error": {
+                    "correlation_id": "req-example-0001",
+                    "details": [
+                      {
+                        "loc": [
+                          "body",
+                          "field"
+                        ],
+                        "msg": "Field required"
+                      }
+                    ],
+                    "error_report": {
+                      "attempts_used": 0,
+                      "error_code": "VALIDATION_FAILED",
+                      "errors": [
+                        {
+                          "auto_fixable": false,
+                          "error_code": "VALIDATION_FAILED",
+                          "field": "request",
+                          "message": "Request validation failed.",
+                          "retryable": false,
+                          "severity": "error",
+                          "source": "system"
+                        }
+                      ],
+                      "max_attempts": 3,
+                      "request_id": "req-example-0001",
+                      "retryable": false,
+                      "schema_version": "3.1.0",
+                      "status": "failed"
+                    },
+                    "message": "Request validation failed.",
+                    "status": 422,
+                    "type": "VALIDATION_FAILED"
+                  }
+                },
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Request validation failed. Codes: `VALIDATION_FAILED`, `CATEGORY_NOT_MAPPED`."
+          },
+          "429": {
+            "content": {
+              "application/json": {
+                "example": {
+                  "error": {
+                    "correlation_id": "req-example-0001",
+                    "error_report": {
+                      "attempts_used": 0,
+                      "error_code": "RATE_LIMITED",
+                      "errors": [
+                        {
+                          "auto_fixable": false,
+                          "error_code": "RATE_LIMITED",
+                          "field": "request",
+                          "message": "Too many requests.",
+                          "retryable": true,
+                          "severity": "error",
+                          "source": "system"
+                        }
+                      ],
+                      "max_attempts": 3,
+                      "request_id": "req-example-0001",
+                      "retryable": true,
+                      "schema_version": "3.1.0",
+                      "status": "failed"
+                    },
+                    "message": "Too many requests.",
+                    "status": 429,
+                    "type": "RATE_LIMITED"
+                  }
+                },
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Too many requests. Codes: `RATE_LIMITED`.",
+            "headers": {
+              "Retry-After": {
+                "description": "Whole seconds to wait before retrying. Every 429 carries it: the limiter's window, the rest of a per-listing window, or a fixed hint for a per-tenant cap.",
+                "example": 30,
+                "schema": {
+                  "minimum": 1,
+                  "type": "integer"
+                }
+              }
+            }
+          },
+          "501": {
+            "content": {
+              "application/json": {
+                "example": {
+                  "error": {
+                    "correlation_id": "req-example-0001",
+                    "error_report": {
+                      "attempts_used": 0,
+                      "error_code": "NOT_IMPLEMENTED",
+                      "errors": [
+                        {
+                          "auto_fixable": false,
+                          "error_code": "NOT_IMPLEMENTED",
+                          "field": "request",
+                          "message": "Not implemented yet.",
+                          "retryable": false,
+                          "severity": "error",
+                          "source": "system"
+                        }
+                      ],
+                      "max_attempts": 3,
+                      "request_id": "req-example-0001",
+                      "retryable": false,
+                      "schema_version": "3.1.0",
+                      "status": "failed"
+                    },
+                    "message": "Not implemented yet.",
+                    "status": 501,
+                    "type": "NOT_IMPLEMENTED"
+                  }
+                },
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Not implemented yet. Codes: `NOT_IMPLEMENTED`."
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "example": {
+                  "error": {
+                    "correlation_id": "req-example-0001",
+                    "error_report": {
+                      "attempts_used": 0,
+                      "error_code": "INTERNAL_ERROR",
+                      "errors": [
+                        {
+                          "auto_fixable": false,
+                          "error_code": "INTERNAL_ERROR",
+                          "field": "request",
+                          "message": "Internal server error.",
+                          "retryable": false,
+                          "severity": "error",
+                          "source": "system"
+                        }
+                      ],
+                      "max_attempts": 3,
+                      "request_id": "req-example-0001",
+                      "retryable": false,
+                      "schema_version": "3.1.0",
+                      "status": "failed"
+                    },
+                    "message": "Internal server error.",
+                    "status": 500,
+                    "type": "INTERNAL_ERROR"
+                  }
+                },
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Any other failure, in the same envelope: 405 `METHOD_NOT_ALLOWED`, 500 `INTERNAL_ERROR`."
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Look for products like this one on Amazon and read their prices",
         "tags": [
           "competitors"
         ],

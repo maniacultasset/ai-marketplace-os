@@ -85,7 +85,7 @@ from app.api.v1.schemas.catalog import (
 )
 from app.api.v1.schemas.category_suggestion import CategorySuggestionAccepted
 from app.api.v1.schemas.column_maps import ColumnMapOut
-from app.api.v1.schemas.competitors import CompetitorsOut
+from app.api.v1.schemas.competitors import CompetitorsOut, ProductResearchOut
 from app.api.v1.schemas.field_requirements import ListingRequirementsOut
 from app.api.v1.schemas.google import GoogleCompleteOut, GoogleConfigOut
 from app.api.v1.schemas.home import HomeBrandsOut, HomeSummaryOut
@@ -577,6 +577,8 @@ _CATALOG_IMPORT: Final = MappingProxyType({**_501, 409: (E.AUTH_EXPIRED,), 429: 
 _COMPETITOR_REFRESH: Final = MappingProxyType(
     {**_501, 409: (E.AUTH_EXPIRED,), 429: (E.RATE_LIMITED,)}
 )
+# V2 week 2 T15: the same for a product; its category is checked before a job starts
+_PRODUCT_RESEARCH: Final = MappingProxyType({**_COMPETITOR_REFRESH, 422: (E.CATEGORY_NOT_MAPPED,)})
 # v2-5: a fix request (the scan's listing must be in Kuinn, current and free of another fix);
 # 409 NOT_IMPLEMENTED when the installed pipeline has no propose_fix or LISTING_HEALTH_FIXES_ENABLED
 # is off for the tenant (501 stays the Listing Health switch-off)
@@ -1385,6 +1387,16 @@ _ROWS: Final[tuple[Operation, ...]] = (
               "Read the listing's comparable products and their prices from Amazon again",
               "v2-6", path_id="listing_id", idempotency=True, action=A.PRODUCT_IMPORT,
               extra_codes=_COMPETITOR_REFRESH),
+    # V2 week 2 T15: the same for a product, with no listing needed
+    Operation("competitors_product_get", "GET", "/competitors/products/{product_id}", 200,
+              ProductResearchOut, "competitors",
+              "The product's latest similar products and where its price sits among them",
+              "v2-6", path_id="product_id", action=A.TENANT_READ, extra_codes=_501),
+    Operation("competitors_product_refresh", "POST", "/competitors/products/{product_id}/refresh",
+              202, JobAccepted, "competitors",
+              "Look for products like this one on Amazon and read their prices",
+              "v2-6", path_id="product_id", idempotency=True, action=A.PRODUCT_IMPORT,
+              extra_codes=_PRODUCT_RESEARCH),
     # W4-P1/P3 (v2-6 profit): the calculate and the list are 501 unless PROFIT_ENABLED is on for
     # the caller's tenant (alone); the update stays a 501 stub until PROFIT-B5. The shapes are
     # provisional (Q47). No fee or rate is seeded: an unset table reads not_set.

@@ -603,6 +603,10 @@ _FEE_TABLE_SET: Final = {
         "gst_on_fees_bps": 1,
     },
 }
+# V2 week 2 T14: where the example facts of a similar product come from
+_FROM_CATALOG: Final = {"source": "amazon_catalog", "at": "2026-12-18T09:30:00Z"}
+_FROM_PRICE_READ: Final = {"source": "amazon_price", "at": "2026-12-18T09:30:00Z"}
+_FROM_OWN_OFFER: Final = {"source": "amazon_listing", "at": "2026-12-18T04:00:00Z"}
 _JOB_ACCEPTED: Final = {
     "job_id": JOB,
     "listing_id": None,
@@ -2615,6 +2619,8 @@ SUCCESS_EXAMPLES: Final[Mapping[str, Any]] = MappingProxyType(
                     "price": {"amount": "899.00", "currency": "INR"},
                     "attributes": [],
                     "cannot_measure": [],
+                    "facts_source": _FROM_CATALOG,
+                    "price_source": _FROM_OWN_OFFER,
                 },
                 "items": [
                     {
@@ -2626,6 +2632,8 @@ SUCCESS_EXAMPLES: Final[Mapping[str, Any]] = MappingProxyType(
                         "price": {"amount": "799.00", "currency": "INR"},
                         "attributes": [],
                         "cannot_measure": [],
+                        "facts_source": _FROM_CATALOG,
+                        "price_source": _FROM_PRICE_READ,
                     },
                     {
                         "asin": "B0KURTA002",
@@ -2635,15 +2643,24 @@ SUCCESS_EXAMPLES: Final[Mapping[str, Any]] = MappingProxyType(
                         "price": {"amount": "999.00", "currency": "INR"},
                         "attributes": [],
                         "cannot_measure": [],
+                        "facts_source": _FROM_CATALOG,
+                        "price_source": _FROM_PRICE_READ,
                     },
                 ],
                 "pricing": "ok",
                 "partial": False,
+                "price_range": {
+                    "min": {"amount": "799.00", "currency": "INR"},
+                    "median": {"amount": "799.00", "currency": "INR"},
+                    "max": {"amount": "999.00", "currency": "INR"},
+                },
                 "price_position": {
                     "min": {"amount": "799.00", "currency": "INR"},
                     "median": {"amount": "799.00", "currency": "INR"},
                     "max": {"amount": "999.00", "currency": "INR"},
                     "own": "within",
+                    "own_price": {"amount": "899.00", "currency": "INR"},
+                    "own_source": _FROM_OWN_OFFER,
                 },
                 "cannot_measure": ["reviews", "ratings"],
             },
@@ -2656,6 +2673,77 @@ SUCCESS_EXAMPLES: Final[Mapping[str, Any]] = MappingProxyType(
             },
         },
         "competitors_listing_refresh": _JOB_ACCEPTED,
+        # V2 week 2 T15: a product with no listing
+        "competitors_product_get": {
+            "product_id": "3f0c2a8e-5b7d-4e1f-8a9c-0d1e2f3a4b5c",
+            "comparables": {
+                "id": "2a4c6e80-1b3d-4f5a-9c7e-8d0f1a2b3c4d",
+                "fetched_at": "2026-12-18T09:30:00Z",
+                "anchor_asin": None,
+                "query": ["men oversized cotton t-shirts", "men black t-shirts"],
+                "own": None,
+                "items": [
+                    {
+                        "asin": "B0SHIRT001",
+                        "title": "Men's oversized cotton T-shirt",
+                        "brand": "Other Brand",
+                        "product_type": "SHIRT",
+                        "sales_rank": 210,
+                        "price": {"amount": "499.00", "currency": "INR"},
+                        "attributes": [],
+                        "cannot_measure": [],
+                        "facts_source": _FROM_CATALOG,
+                        "price_source": _FROM_PRICE_READ,
+                    },
+                    {
+                        "asin": "B0SHIRT002",
+                        "title": "Men's black T-shirt",
+                        "product_type": "SHIRT",
+                        "sales_rank": 95,
+                        "price": {"amount": "649.00", "currency": "INR"},
+                        "attributes": [],
+                        "cannot_measure": [],
+                        "facts_source": _FROM_CATALOG,
+                        "price_source": _FROM_PRICE_READ,
+                    },
+                    {
+                        "asin": "B0SHIRT003",
+                        "title": "Men's heavy cotton T-shirt",
+                        "product_type": "SHIRT",
+                        "sales_rank": 430,
+                        "price": {"amount": "899.00", "currency": "INR"},
+                        "attributes": [],
+                        "cannot_measure": [],
+                        "facts_source": _FROM_CATALOG,
+                        "price_source": _FROM_PRICE_READ,
+                    },
+                ],
+                "pricing": "ok",
+                "partial": False,
+                "price_range": {
+                    "min": {"amount": "499.00", "currency": "INR"},
+                    "median": {"amount": "649.00", "currency": "INR"},
+                    "max": {"amount": "899.00", "currency": "INR"},
+                },
+                "price_position": {
+                    "min": {"amount": "499.00", "currency": "INR"},
+                    "median": {"amount": "649.00", "currency": "INR"},
+                    "max": {"amount": "899.00", "currency": "INR"},
+                    "own": "within",
+                    "own_price": {"amount": "699.00", "currency": "INR"},
+                    "own_source": {"source": "kuinn", "at": "2026-12-18T09:00:00Z"},
+                },
+                "cannot_measure": ["reviews", "ratings"],
+            },
+            "cannot_measure": [],
+            "last_refresh": {
+                "job_id": "6c2e8a4d-9b1f-4d3c-a5e7-0f1b2c3d4e5f",
+                "status": "succeeded",
+                "stopped": None,
+                "finished_at": "2026-12-18T09:30:00Z",
+            },
+        },
+        "competitors_product_refresh": _JOB_ACCEPTED,
         # W4-P1 (v2-6 profit, provisional): no fee table entered, so every fee reads unknown
         "profit_calculate": {"fee_source": "none", "reasons": [], "warnings": ["fees_not_set"]},
         "profit_fee_tables_list": {"data": [_FEE_TABLE_NOT_SET]},

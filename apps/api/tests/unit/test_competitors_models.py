@@ -28,6 +28,7 @@ from app.api.v1.schemas.competitors import (
     MarketAmount,
     PricePositionOut,
     PriceRangeOut,
+    ProductResearchOut,
 )
 from pydantic import BaseModel, ValidationError
 
@@ -40,6 +41,7 @@ MODELS: tuple[type[BaseModel], ...] = (
     FactSourceOut,
     ComparableSetOut,
     CompetitorsOut,
+    ProductResearchOut,
 )
 FORBIDDEN_KEYS = ("seller", "offer", "sellerid", "offerid", "merchant", "sku")
 
@@ -491,3 +493,31 @@ def test_no_range_when_the_pricing_role_is_missing() -> None:
     body = _set(pricing="role_missing", price_position=None, price_range=RANGE)
     with pytest.raises(ValidationError):
         ComparableSetOut.model_validate(body)
+
+
+# ---- a product with no listing (V2 week 2 T15) ----
+
+
+def test_a_products_answer_names_the_product_and_no_listing() -> None:
+    out = ProductResearchOut.model_validate({"product_id": str(uuid.uuid4())})
+    assert out.comparables is None and out.last_refresh is None and out.cannot_measure == []
+    assert "listing_id" not in ProductResearchOut.model_fields
+    with pytest.raises(ValidationError):
+        ProductResearchOut.model_validate({"comparables": None})  # the product is always named
+    with pytest.raises(ValidationError):
+        ProductResearchOut.model_validate(
+            {"product_id": str(uuid.uuid4()), "listing_id": str(uuid.uuid4())}
+        )
+
+
+@pytest.mark.parametrize("op", ["competitors_listing_get", "competitors_product_get"])
+def test_the_example_answer_names_a_source_and_a_time_for_every_fact(op: str) -> None:
+    from app.api.v1.examples import SUCCESS_EXAMPLES
+
+    found = SUCCESS_EXAMPLES[op]["comparables"]
+    for item in [*found["items"], *([found["own"]] if found["own"] else [])]:
+        assert item["facts_source"]["source"] == "amazon_catalog" and item["facts_source"]["at"]
+        assert item["price_source"]["source"] and item["price_source"]["at"]
+    place = found["price_position"]
+    assert place["own_price"] and place["own_source"]["source"] and place["own_source"]["at"]
+    assert found["price_range"] == {k: place[k] for k in ("min", "median", "max")}

@@ -19,7 +19,9 @@ PREFIX = "/api/v1"
 # each owner step removes its op here when it lands.
 # v2-5 W2-B built the snapshot adopt, the last Listing Health one. W4-P1 added the 3 profit stubs
 # (v2-6); W4-P3 built the list and the calculate, PROFIT-B5 builds the fee-table update.
-V2_STUB_OPS: frozenset[str] = frozenset({"profit_fee_tables_update"})
+V2_STUB_OPS: frozenset[str] = frozenset(
+    {"profit_fee_tables_update", "competitors_product_get", "competitors_product_refresh"}
+)
 _V2_PATH_IDS = ("scan_id", "snapshot_id", "fix_id", "fee_table_id")
 BEARER = {"Authorization": "Bearer test"}
 ID = str(uuid.UUID("0b1c2d3e-0000-4000-8000-00000000abcd"))

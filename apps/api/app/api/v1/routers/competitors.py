@@ -15,7 +15,7 @@ Routes import no `sqlalchemy` or `app.db`; domain errors render through the shar
 from __future__ import annotations
 
 import json
-from typing import Annotated
+from typing import Annotated, NoReturn
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, Request, Response
@@ -24,7 +24,7 @@ from mkos_schemas.jobs import JobAccepted
 from app.api.errors import NotImplementedYet
 from app.api.v1.deps import IdempotencyKey, get_current_principal
 from app.api.v1.schemas.competitors import CompetitorsOut
-from app.api.v1.surface import OPS, route
+from app.api.v1.surface import OPS, route, stub
 from app.core.config import get_settings
 from app.core.flags import v2_feature_on
 from app.core.rbac import Principal
@@ -73,3 +73,29 @@ async def competitors_listing_refresh(
     )
     response.status_code = status
     return JobAccepted.model_validate(out)
+
+
+@route(router, OPS["competitors_product_get"])
+@stub
+async def competitors_product_get(product_id: UUID) -> NoReturn:
+    """The product's latest similar products (at most 10 other sellers' products of the same
+    type), the lowest, middle and highest of their prices, and where the product's saved price sits
+    among them. The product needs no listing. A size or colour answers with its style's research.
+    `comparables` is null before the first refresh; `cannot_measure` says what stops a refresh now.
+    Reviews and ratings are never read."""
+    raise NotImplementedYet("competitors_product_get")
+
+
+@route(router, OPS["competitors_product_refresh"])
+@stub
+async def competitors_product_refresh(
+    product_id: UUID, idempotency_key: IdempotencyKey
+) -> NoReturn:
+    """Look on Amazon for products like this one and read their prices. The product needs no
+    listing, and nothing is changed on Amazon. 202 names the job (a refresh already queued or
+    running is returned). 409 `AUTH_EXPIRED`: no Amazon account can be read; `message` says what to
+    do and `details.loc` is `marketplace_account`, then `not_connected` or `reconnect`. 422 at
+    `category`: the product has no category (`VALIDATION_FAILED`), or one with no Amazon type yet
+    (`CATEGORY_NOT_MAPPED`). 429 with Retry-After as for a listing. Poll `GET /jobs/{job_id}`, then
+    read `last_refresh` on the product's competitors."""
+    raise NotImplementedYet("competitors_product_refresh")

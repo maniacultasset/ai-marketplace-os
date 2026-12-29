@@ -20,5 +20,7 @@ include-operation-id = [
   "profit_calculate",
   "profit_fee_tables_list",
   "profit_fee_tables_update",
+  "competitors_product_get",  # not built yet
+  "competitors_product_refresh",
 ]
 checks.not_a_server_error.expected-statuses = ["2xx", "3xx", "4xx", "501"]

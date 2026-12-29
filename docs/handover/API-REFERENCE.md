@@ -2,7 +2,7 @@
 
 > Generated from `packages/schemas/jsonschema/openapi.json` by `scripts/docs/gen_api_reference.py`. Do not edit by hand: change the code, export the contract, then run `make docs-handover`.
 
-This is the complete reference of the backend's HTTP API for the frontend and AI teams. It lists all 177 operations: what each one does, who may call it, what to send and what comes back. The same contract ships as generated TypeScript types in the npm package `@maniacultasset/schemas` (GitHub Packages), which the frontend installs under the alias `@mkos/schemas`, so never hand-write a request or response type.
+This is the complete reference of the backend's HTTP API for the frontend and AI teams. It lists all 179 operations: what each one does, who may call it, what to send and what comes back. The same contract ships as generated TypeScript types in the npm package `@maniacultasset/schemas` (GitHub Packages), which the frontend installs under the alias `@mkos/schemas`, so never hand-write a request or response type.
 
 - Read **Conventions** first: auth, tenants, idempotency, concurrency, paging, errors and jobs work the same everywhere.
 - Then use the **summary table** to find an operation, and its section for the details.
@@ -103,10 +103,10 @@ Each operation requires one **action** (shown as "Permission" in every operation
 | `listing:publish` | yes | - | yes | - | 3 |
 | `listing:regenerate` | yes | - | yes | yes | 4 |
 | `marketplace:connect` | yes | yes | - | - | 4 |
-| `product:import` | yes | - | yes | - | 31 |
+| `product:import` | yes | - | yes | - | 32 |
 | `settings:manage` | yes | yes | - | - | 10 |
 | `team:manage` | yes | yes | - | - | 6 |
-| `tenant:read` | yes | yes | yes | yes | 67 |
+| `tenant:read` | yes | yes | yes | yes | 68 |
 
 Public operations (`x-mkos-action: public`) need no token. `/healthz` and `/readyz` carry no action at all. A role not in the table holds nothing. The sign-up queue (`x-mkos-action: platform:admin`, ADR-0019) is not in the table: it needs the caller's own `users.is_platform_admin` flag, whatever their role.
 
@@ -167,6 +167,7 @@ These operations require it:
 - [`POST /api/v1/catalog/category-requests`](#post-apiv1catalogcategory-requests) (`catalog_category_requests_create`)
 - [`POST /api/v1/catalog/category-suggestions`](#post-apiv1catalogcategory-suggestions) (`catalog_category_suggest`)
 - [`POST /api/v1/competitors/listings/{listing_id}/refresh`](#post-apiv1competitorslistingslisting_idrefresh) (`competitors_listing_refresh`)
+- [`POST /api/v1/competitors/products/{product_id}/refresh`](#post-apiv1competitorsproductsproduct_idrefresh) (`competitors_product_refresh`)
 - [`POST /api/v1/inbox/groups/answer`](#post-apiv1inboxgroupsanswer) (`inbox_groups_answer`)
 - [`POST /api/v1/keywords/listings/{listing_id}/apply`](#post-apiv1keywordslistingslisting_idapply) (`keywords_listing_apply`)
 - [`POST /api/v1/listing-health/catalog-imports`](#post-apiv1listing-healthcatalog-imports) (`listing_health_catalog_imports_create`)
@@ -563,43 +564,45 @@ Auth: `yes` means a Bearer access token is required. Permission: the action the 
 | 138 | GET | [`/api/v1/catalog/requirements`](#get-apiv1catalogrequirements) | What each marketplace needs for a category | yes | `tenant:read`: owner, admin, operator, reviewer | yes (read-only) |
 | 139 | GET | [`/api/v1/competitors/listings/{listing_id}`](#get-apiv1competitorslistingslisting_id) | The listing's latest comparable products and where its price sits among them | yes | `tenant:read`: owner, admin, operator, reviewer | yes (read-only) |
 | 140 | POST | [`/api/v1/competitors/listings/{listing_id}/refresh`](#post-apiv1competitorslistingslisting_idrefresh) | Read the listing's comparable products and their prices from Amazon again | yes | `product:import`: owner, operator | yes (Idempotency-Key) |
-| 141 | GET | [`/api/v1/home/brands`](#get-apiv1homebrands) | Each of the caller's own brands with its counts, each counted inside that brand | yes | `tenant:read`: owner, admin, operator, reviewer | yes (read-only) |
-| 142 | GET | [`/api/v1/home/summary`](#get-apiv1homesummary) | Exact listing counts, what needs you, recent agent work and marketplace status | yes | `tenant:read`: owner, admin, operator, reviewer | yes (read-only) |
-| 143 | GET | [`/api/v1/inbox/groups`](#get-apiv1inboxgroups) | The open Inbox grouped: identical questions and issues across products | yes | `tenant:read`: owner, admin, operator, reviewer | yes (read-only) |
-| 144 | POST | [`/api/v1/inbox/groups/answer`](#post-apiv1inboxgroupsanswer) | Answer one question for many products (never overwrites a value) | yes | `product:import`: owner, operator | yes (Idempotency-Key) |
-| 145 | GET | [`/api/v1/invites`](#get-apiv1invites) | List the tenant's invites, newest first | yes | `team:manage`: owner, admin | yes (read-only) |
-| 146 | POST | [`/api/v1/invites`](#post-apiv1invites) | Invite a teammate: a copied link for 7 days (a new invite for the email replaces the old one) | yes | `team:manage`: owner, admin | no |
-| 147 | POST | [`/api/v1/invites/accept`](#post-apiv1invitesaccept) | Accept an invite with a new account (a password, or the matching Google identity) | no | none (public) | no |
-| 148 | POST | [`/api/v1/invites/join`](#post-apiv1invitesjoin) | Join the inviting brand with the signed-in account whose email matches | yes | `tenant:read`: owner, admin, operator, reviewer | no |
-| 149 | POST | [`/api/v1/invites/lookup`](#post-apiv1inviteslookup) | What an invite link is for: the brand, the role and whether the email has an account | no | none (public) | no |
-| 150 | POST | [`/api/v1/invites/{invite_id}/revoke`](#post-apiv1invitesinvite_idrevoke) | Revoke an invite (idempotent; an accepted invite is 409) | yes | `team:manage`: owner, admin | no |
-| 151 | GET | [`/api/v1/keywords/listings/{listing_id}`](#get-apiv1keywordslistingslisting_id) | The listing's latest keyword clusters, their coverage and whether they are stale | yes | `tenant:read`: owner, admin, operator, reviewer | yes (read-only) |
-| 152 | POST | [`/api/v1/keywords/listings/{listing_id}/apply`](#post-apiv1keywordslistingslisting_idapply) | Add chosen keywords to the listing's search terms (a new version that another member approves) | yes | `listing:edit`: owner, operator | yes (Idempotency-Key) |
-| 153 | POST | [`/api/v1/listing-health/catalog-imports`](#post-apiv1listing-healthcatalog-imports) | Read the account's existing Amazon listings into Listing Health | yes | `product:import`: owner, operator | yes (Idempotency-Key) |
-| 154 | GET | [`/api/v1/listing-health/fixes`](#get-apiv1listing-healthfixes) | Fixes, newest first | yes | `tenant:read`: owner, admin, operator, reviewer | yes (read-only) |
-| 155 | POST | [`/api/v1/listing-health/fixes`](#post-apiv1listing-healthfixes) | Fix many scans at once (a human approves each) | yes | `listing:regenerate`: owner, operator, reviewer | yes (Idempotency-Key) |
-| 156 | GET | [`/api/v1/listing-health/fixes/{fix_id}`](#get-apiv1listing-healthfixesfix_id) | One fix and its before, after and verify scores | yes | `tenant:read`: owner, admin, operator, reviewer | yes (read-only) |
-| 157 | GET | [`/api/v1/listing-health/fixes/{fix_id}/history`](#get-apiv1listing-healthfixesfix_idhistory) | One fix's history, oldest first | yes | `tenant:read`: owner, admin, operator, reviewer | yes (read-only) |
-| 158 | POST | [`/api/v1/listing-health/fixes/{fix_id}/rollback`](#post-apiv1listing-healthfixesfix_idrollback) | Put back the text a fix replaced (a human approves) | yes | `listing:regenerate`: owner, operator, reviewer | yes (Idempotency-Key) |
-| 159 | GET | [`/api/v1/listing-health/listings/{listing_id}/fix-history`](#get-apiv1listing-healthlistingslisting_idfix-history) | A listing's fix history, oldest first | yes | `tenant:read`: owner, admin, operator, reviewer | yes (read-only) |
-| 160 | POST | [`/api/v1/listing-health/listings/{listing_id}/refresh-snapshot`](#post-apiv1listing-healthlistingslisting_idrefresh-snapshot) | Staff: read a published listing again from the marketplace now | yes | `platform:admin`: platform admins only (`users.is_platform_admin`), any role | yes (Idempotency-Key) |
-| 161 | GET | [`/api/v1/listing-health/scans`](#get-apiv1listing-healthscans) | Scan history, newest first | yes | `tenant:read`: owner, admin, operator, reviewer | yes (read-only) |
-| 162 | POST | [`/api/v1/listing-health/scans`](#post-apiv1listing-healthscans) | Scan one listing or a selection | yes | `product:import`: owner, operator | yes (Idempotency-Key) |
-| 163 | GET | [`/api/v1/listing-health/scans/{scan_id}`](#get-apiv1listing-healthscansscan_id) | One scan and its health report | yes | `tenant:read`: owner, admin, operator, reviewer | yes (read-only) |
-| 164 | POST | [`/api/v1/listing-health/scans/{scan_id}/fix`](#post-apiv1listing-healthscansscan_idfix) | Fix a scan's issues (a human approves) | yes | `listing:regenerate`: owner, operator, reviewer | yes (Idempotency-Key) |
-| 165 | GET | [`/api/v1/listing-health/snapshots`](#get-apiv1listing-healthsnapshots) | Live and imported marketplace listings | yes | `tenant:read`: owner, admin, operator, reviewer | yes (read-only) |
-| 166 | POST | [`/api/v1/listing-health/snapshots/{snapshot_id}/adopt`](#post-apiv1listing-healthsnapshotssnapshot_idadopt) | Bring a marketplace listing into Kuinn | yes | `product:import`: owner, operator | yes (Idempotency-Key) |
-| 167 | GET | [`/api/v1/monitoring/alerts`](#get-apiv1monitoringalerts) | Monitoring alerts, newest first | yes | `tenant:read`: owner, admin, operator, reviewer | yes (read-only) |
-| 168 | GET | [`/api/v1/monitoring/alerts/{alert_id}`](#get-apiv1monitoringalertsalert_id) | One monitoring alert and its lifecycle | yes | `tenant:read`: owner, admin, operator, reviewer | yes (read-only) |
-| 169 | POST | [`/api/v1/monitoring/alerts/{alert_id}/acknowledge`](#post-apiv1monitoringalertsalert_idacknowledge) | Acknowledge a monitoring alert | yes | `tenant:read`: owner, admin, operator, reviewer | no |
-| 170 | GET | [`/api/v1/monitoring/listings`](#get-apiv1monitoringlistings) | One plain answer for each live listing, newest first | yes | `tenant:read`: owner, admin, operator, reviewer | yes (read-only) |
-| 171 | GET | [`/api/v1/monitoring/listings/{listing_id}/sent`](#get-apiv1monitoringlistingslisting_idsent) | What was sent beside what the marketplace shows | yes | `tenant:read`: owner, admin, operator, reviewer | yes (read-only) |
-| 172 | POST | [`/api/v1/monitoring/listings/{listing_id}/sent/keep`](#post-apiv1monitoringlistingslisting_idsentkeep) | Keep the marketplace's version of a difference | yes | `listing:approve`: owner, reviewer | yes (Idempotency-Key) |
-| 173 | POST | [`/api/v1/monitoring/listings/{listing_id}/sent/resend`](#post-apiv1monitoringlistingslisting_idsentresend) | Ask to send the last version again for a difference (nothing is sent) | yes | `listing:edit`: owner, operator | yes (Idempotency-Key) |
-| 174 | GET | [`/api/v1/monitoring/listings/{listing_id}/timeline`](#get-apiv1monitoringlistingslisting_idtimeline) | A listing's change events, newest first | yes | `tenant:read`: owner, admin, operator, reviewer | yes (read-only) |
-| 175 | POST | [`/api/v1/profit/calculate`](#post-apiv1profitcalculate) | Fees, payout and profit for a price (nothing is stored) | yes | `tenant:read`: owner, admin, operator, reviewer | no |
-| 176 | GET | [`/api/v1/profit/fee-tables`](#get-apiv1profitfee-tables) | The brand's fee tables, one per marketplace and category | yes | `tenant:read`: owner, admin, operator, reviewer | yes (read-only) |
-| 177 | PATCH | [`/api/v1/profit/fee-tables/{fee_table_id}`](#patch-apiv1profitfee-tablesfee_table_id) | Replace the brand's own rules for one fee table (If-Match: its etag) | yes | `settings:manage`: owner, admin | no (guarded by If-Match) |
+| 141 | GET | [`/api/v1/competitors/products/{product_id}`](#get-apiv1competitorsproductsproduct_id) | The product's latest similar products and where its price sits among them | yes | `tenant:read`: owner, admin, operator, reviewer | yes (read-only) |
+| 142 | POST | [`/api/v1/competitors/products/{product_id}/refresh`](#post-apiv1competitorsproductsproduct_idrefresh) | Look for products like this one on Amazon and read their prices | yes | `product:import`: owner, operator | yes (Idempotency-Key) |
+| 143 | GET | [`/api/v1/home/brands`](#get-apiv1homebrands) | Each of the caller's own brands with its counts, each counted inside that brand | yes | `tenant:read`: owner, admin, operator, reviewer | yes (read-only) |
+| 144 | GET | [`/api/v1/home/summary`](#get-apiv1homesummary) | Exact listing counts, what needs you, recent agent work and marketplace status | yes | `tenant:read`: owner, admin, operator, reviewer | yes (read-only) |
+| 145 | GET | [`/api/v1/inbox/groups`](#get-apiv1inboxgroups) | The open Inbox grouped: identical questions and issues across products | yes | `tenant:read`: owner, admin, operator, reviewer | yes (read-only) |
+| 146 | POST | [`/api/v1/inbox/groups/answer`](#post-apiv1inboxgroupsanswer) | Answer one question for many products (never overwrites a value) | yes | `product:import`: owner, operator | yes (Idempotency-Key) |
+| 147 | GET | [`/api/v1/invites`](#get-apiv1invites) | List the tenant's invites, newest first | yes | `team:manage`: owner, admin | yes (read-only) |
+| 148 | POST | [`/api/v1/invites`](#post-apiv1invites) | Invite a teammate: a copied link for 7 days (a new invite for the email replaces the old one) | yes | `team:manage`: owner, admin | no |
+| 149 | POST | [`/api/v1/invites/accept`](#post-apiv1invitesaccept) | Accept an invite with a new account (a password, or the matching Google identity) | no | none (public) | no |
+| 150 | POST | [`/api/v1/invites/join`](#post-apiv1invitesjoin) | Join the inviting brand with the signed-in account whose email matches | yes | `tenant:read`: owner, admin, operator, reviewer | no |
+| 151 | POST | [`/api/v1/invites/lookup`](#post-apiv1inviteslookup) | What an invite link is for: the brand, the role and whether the email has an account | no | none (public) | no |
+| 152 | POST | [`/api/v1/invites/{invite_id}/revoke`](#post-apiv1invitesinvite_idrevoke) | Revoke an invite (idempotent; an accepted invite is 409) | yes | `team:manage`: owner, admin | no |
+| 153 | GET | [`/api/v1/keywords/listings/{listing_id}`](#get-apiv1keywordslistingslisting_id) | The listing's latest keyword clusters, their coverage and whether they are stale | yes | `tenant:read`: owner, admin, operator, reviewer | yes (read-only) |
+| 154 | POST | [`/api/v1/keywords/listings/{listing_id}/apply`](#post-apiv1keywordslistingslisting_idapply) | Add chosen keywords to the listing's search terms (a new version that another member approves) | yes | `listing:edit`: owner, operator | yes (Idempotency-Key) |
+| 155 | POST | [`/api/v1/listing-health/catalog-imports`](#post-apiv1listing-healthcatalog-imports) | Read the account's existing Amazon listings into Listing Health | yes | `product:import`: owner, operator | yes (Idempotency-Key) |
+| 156 | GET | [`/api/v1/listing-health/fixes`](#get-apiv1listing-healthfixes) | Fixes, newest first | yes | `tenant:read`: owner, admin, operator, reviewer | yes (read-only) |
+| 157 | POST | [`/api/v1/listing-health/fixes`](#post-apiv1listing-healthfixes) | Fix many scans at once (a human approves each) | yes | `listing:regenerate`: owner, operator, reviewer | yes (Idempotency-Key) |
+| 158 | GET | [`/api/v1/listing-health/fixes/{fix_id}`](#get-apiv1listing-healthfixesfix_id) | One fix and its before, after and verify scores | yes | `tenant:read`: owner, admin, operator, reviewer | yes (read-only) |
+| 159 | GET | [`/api/v1/listing-health/fixes/{fix_id}/history`](#get-apiv1listing-healthfixesfix_idhistory) | One fix's history, oldest first | yes | `tenant:read`: owner, admin, operator, reviewer | yes (read-only) |
+| 160 | POST | [`/api/v1/listing-health/fixes/{fix_id}/rollback`](#post-apiv1listing-healthfixesfix_idrollback) | Put back the text a fix replaced (a human approves) | yes | `listing:regenerate`: owner, operator, reviewer | yes (Idempotency-Key) |
+| 161 | GET | [`/api/v1/listing-health/listings/{listing_id}/fix-history`](#get-apiv1listing-healthlistingslisting_idfix-history) | A listing's fix history, oldest first | yes | `tenant:read`: owner, admin, operator, reviewer | yes (read-only) |
+| 162 | POST | [`/api/v1/listing-health/listings/{listing_id}/refresh-snapshot`](#post-apiv1listing-healthlistingslisting_idrefresh-snapshot) | Staff: read a published listing again from the marketplace now | yes | `platform:admin`: platform admins only (`users.is_platform_admin`), any role | yes (Idempotency-Key) |
+| 163 | GET | [`/api/v1/listing-health/scans`](#get-apiv1listing-healthscans) | Scan history, newest first | yes | `tenant:read`: owner, admin, operator, reviewer | yes (read-only) |
+| 164 | POST | [`/api/v1/listing-health/scans`](#post-apiv1listing-healthscans) | Scan one listing or a selection | yes | `product:import`: owner, operator | yes (Idempotency-Key) |
+| 165 | GET | [`/api/v1/listing-health/scans/{scan_id}`](#get-apiv1listing-healthscansscan_id) | One scan and its health report | yes | `tenant:read`: owner, admin, operator, reviewer | yes (read-only) |
+| 166 | POST | [`/api/v1/listing-health/scans/{scan_id}/fix`](#post-apiv1listing-healthscansscan_idfix) | Fix a scan's issues (a human approves) | yes | `listing:regenerate`: owner, operator, reviewer | yes (Idempotency-Key) |
+| 167 | GET | [`/api/v1/listing-health/snapshots`](#get-apiv1listing-healthsnapshots) | Live and imported marketplace listings | yes | `tenant:read`: owner, admin, operator, reviewer | yes (read-only) |
+| 168 | POST | [`/api/v1/listing-health/snapshots/{snapshot_id}/adopt`](#post-apiv1listing-healthsnapshotssnapshot_idadopt) | Bring a marketplace listing into Kuinn | yes | `product:import`: owner, operator | yes (Idempotency-Key) |
+| 169 | GET | [`/api/v1/monitoring/alerts`](#get-apiv1monitoringalerts) | Monitoring alerts, newest first | yes | `tenant:read`: owner, admin, operator, reviewer | yes (read-only) |
+| 170 | GET | [`/api/v1/monitoring/alerts/{alert_id}`](#get-apiv1monitoringalertsalert_id) | One monitoring alert and its lifecycle | yes | `tenant:read`: owner, admin, operator, reviewer | yes (read-only) |
+| 171 | POST | [`/api/v1/monitoring/alerts/{alert_id}/acknowledge`](#post-apiv1monitoringalertsalert_idacknowledge) | Acknowledge a monitoring alert | yes | `tenant:read`: owner, admin, operator, reviewer | no |
+| 172 | GET | [`/api/v1/monitoring/listings`](#get-apiv1monitoringlistings) | One plain answer for each live listing, newest first | yes | `tenant:read`: owner, admin, operator, reviewer | yes (read-only) |
+| 173 | GET | [`/api/v1/monitoring/listings/{listing_id}/sent`](#get-apiv1monitoringlistingslisting_idsent) | What was sent beside what the marketplace shows | yes | `tenant:read`: owner, admin, operator, reviewer | yes (read-only) |
+| 174 | POST | [`/api/v1/monitoring/listings/{listing_id}/sent/keep`](#post-apiv1monitoringlistingslisting_idsentkeep) | Keep the marketplace's version of a difference | yes | `listing:approve`: owner, reviewer | yes (Idempotency-Key) |
+| 175 | POST | [`/api/v1/monitoring/listings/{listing_id}/sent/resend`](#post-apiv1monitoringlistingslisting_idsentresend) | Ask to send the last version again for a difference (nothing is sent) | yes | `listing:edit`: owner, operator | yes (Idempotency-Key) |
+| 176 | GET | [`/api/v1/monitoring/listings/{listing_id}/timeline`](#get-apiv1monitoringlistingslisting_idtimeline) | A listing's change events, newest first | yes | `tenant:read`: owner, admin, operator, reviewer | yes (read-only) |
+| 177 | POST | [`/api/v1/profit/calculate`](#post-apiv1profitcalculate) | Fees, payout and profit for a price (nothing is stored) | yes | `tenant:read`: owner, admin, operator, reviewer | no |
+| 178 | GET | [`/api/v1/profit/fee-tables`](#get-apiv1profitfee-tables) | The brand's fee tables, one per marketplace and category | yes | `tenant:read`: owner, admin, operator, reviewer | yes (read-only) |
+| 179 | PATCH | [`/api/v1/profit/fee-tables/{fee_table_id}`](#patch-apiv1profitfee-tablesfee_table_id) | Replace the brand's own rules for one fee table (If-Match: its etag) | yes | `settings:manage`: owner, admin | no (guarded by If-Match) |
 
 ## Auth
 
@@ -16192,6 +16195,8 @@ Every error status above answers with the [error envelope](#the-error-envelope).
 |---|---|
 | [`GET /api/v1/competitors/listings/{listing_id}`](#get-apiv1competitorslistingslisting_id) | The listing's latest comparable products and where its price sits among them |
 | [`POST /api/v1/competitors/listings/{listing_id}/refresh`](#post-apiv1competitorslistingslisting_idrefresh) | Read the listing's comparable products and their prices from Amazon again |
+| [`GET /api/v1/competitors/products/{product_id}`](#get-apiv1competitorsproductsproduct_id) | The product's latest similar products and where its price sits among them |
+| [`POST /api/v1/competitors/products/{product_id}/refresh`](#post-apiv1competitorsproductsproduct_idrefresh) | Look for products like this one on Amazon and read their prices |
 
 ### GET /api/v1/competitors/listings/{listing_id}
 
@@ -16346,9 +16351,17 @@ Every error status above answers with the [error envelope](#the-error-envelope).
         "attributes": [],
         "brand": "Other Brand",
         "cannot_measure": [],
+        "facts_source": {
+          "at": "2026-12-18T09:30:00Z",
+          "source": "amazon_catalog"
+        },
         "price": {
           "amount": "799.00",
           "currency": "INR"
+        },
+        "price_source": {
+          "at": "2026-12-18T09:30:00Z",
+          "source": "amazon_price"
         },
         "product_type": "KURTA",
         "sales_rank": 120,
@@ -16358,9 +16371,17 @@ Every error status above answers with the [error envelope](#the-error-envelope).
         "asin": "B0KURTA002",
         "attributes": [],
         "cannot_measure": [],
+        "facts_source": {
+          "at": "2026-12-18T09:30:00Z",
+          "source": "amazon_catalog"
+        },
         "price": {
           "amount": "999.00",
           "currency": "INR"
+        },
+        "price_source": {
+          "at": "2026-12-18T09:30:00Z",
+          "source": "amazon_price"
         },
         "product_type": "KURTA",
         "sales_rank": 340,
@@ -16372,9 +16393,17 @@ Every error status above answers with the [error envelope](#the-error-envelope).
       "attributes": [],
       "brand": "Acme",
       "cannot_measure": [],
+      "facts_source": {
+        "at": "2026-12-18T09:30:00Z",
+        "source": "amazon_catalog"
+      },
       "price": {
         "amount": "899.00",
         "currency": "INR"
+      },
+      "price_source": {
+        "at": "2026-12-18T04:00:00Z",
+        "source": "amazon_listing"
       },
       "product_type": "KURTA",
       "title": "Acme cotton kurta"
@@ -16393,7 +16422,29 @@ Every error status above answers with the [error envelope](#the-error-envelope).
         "amount": "799.00",
         "currency": "INR"
       },
-      "own": "within"
+      "own": "within",
+      "own_price": {
+        "amount": "899.00",
+        "currency": "INR"
+      },
+      "own_source": {
+        "at": "2026-12-18T04:00:00Z",
+        "source": "amazon_listing"
+      }
+    },
+    "price_range": {
+      "max": {
+        "amount": "999.00",
+        "currency": "INR"
+      },
+      "median": {
+        "amount": "799.00",
+        "currency": "INR"
+      },
+      "min": {
+        "amount": "799.00",
+        "currency": "INR"
+      }
     },
     "pricing": "ok",
     "query": [
@@ -16456,6 +16507,346 @@ curl -X POST "http://localhost:8000/api/v1/competitors/listings/<listing_id>/ref
 | 409 | The request conflicts with the current state. | `ErrorEnvelope` |  | `IDEMPOTENCY_KEY_REUSED`, `AUTH_EXPIRED` |
 | 413 | Request body too large. | `ErrorEnvelope` |  | `PAYLOAD_TOO_LARGE` |
 | 422 | Request validation failed. | `ErrorEnvelope` |  | `VALIDATION_FAILED` |
+| 429 | Too many requests. | `ErrorEnvelope` | `Retry-After` | `RATE_LIMITED` |
+| 501 | Not implemented yet. | `ErrorEnvelope` |  | `NOT_IMPLEMENTED` |
+| default | Any other failure, in the same envelope: 405 `METHOD_NOT_ALLOWED`, 500 `INTERNAL_ERROR`. | `ErrorEnvelope` |  |  |
+
+Every error status above answers with the [error envelope](#the-error-envelope).
+
+**202 body fields** (`application/json`):
+
+| Field | Type | Required | Description | Constraints |
+|---|---|---|---|---|
+| `estimated_duration_seconds` | integer | no |  | min 0; default `30` |
+| `job_id` | string (uuid) | yes |  |  |
+| `listing_id` | string (uuid) or null | no |  |  |
+| `poll_url` | string | yes |  | min length 1 |
+| `status` | JobState (enum) | no |  | one of: `queued`, `running`, `succeeded`, `partial`, `failed`, `cancelled`, `dead_letter`; default `"queued"` |
+| `waiting_for_slot` | boolean | no | True while a `queued` generation waits for a free slot: its brand already has the most generations on the queue (GENERATION_LIVE_JOBS_PER_TENANT). It starts on its own, oldest first, as the brand's earlier ones finish; nothing to retry. | default `false` |
+
+202 example:
+
+```json
+{
+  "estimated_duration_seconds": 30,
+  "job_id": "0b1c2d3e-0000-4000-8000-000000000301",
+  "poll_url": "/api/v1/jobs/0b1c2d3e-0000-4000-8000-000000000301",
+  "status": "queued",
+  "waiting_for_slot": false
+}
+```
+
+[Back to the summary](#all-operations)
+
+### GET /api/v1/competitors/products/{product_id}
+
+**The product's latest similar products and where its price sits among them.**
+
+The product's latest similar products (at most 10 other sellers' products of the same type), the lowest, middle and highest of their prices, and where the product's saved price sits among them. The product needs no listing. A size or colour answers with its style's research. `comparables` is null before the first refresh; `cannot_measure` says what stops a refresh now. Reviews and ratings are never read.
+
+| | |
+|---|---|
+| Operation id | `competitors_product_get` |
+| Auth | Bearer access token |
+| Permission (roles that hold it) | `tenant:read`: owner, admin, operator, reviewer |
+| Idempotent | yes (read-only) |
+| Success | 200 `ProductResearchOut` |
+
+#### Parameters
+
+| Name | In | Type | Required | Description | Constraints |
+|---|---|---|---|---|---|
+| `product_id` | path | string (uuid) | yes |  |  |
+
+#### Request body
+
+None.
+
+#### Example call
+
+```bash
+curl -X GET "http://localhost:8000/api/v1/competitors/products/<product_id>" \
+  -H "Authorization: Bearer <ACCESS_TOKEN>"
+```
+
+#### Responses
+
+| Status | Meaning | Body | Headers | Error codes |
+|---|---|---|---|---|
+| 200 | Success. | `ProductResearchOut` |  |  |
+| 400 | The request could not be parsed. | `ErrorEnvelope` |  | `VALIDATION_FAILED` |
+| 401 | Authentication required. | `ErrorEnvelope` |  | `UNAUTHENTICATED` |
+| 404 | Not found. | `ErrorEnvelope` |  | `NOT_FOUND` |
+| 413 | Request body too large. | `ErrorEnvelope` |  | `PAYLOAD_TOO_LARGE` |
+| 422 | Request validation failed. | `ErrorEnvelope` |  | `VALIDATION_FAILED` |
+| 429 | Too many requests. | `ErrorEnvelope` | `Retry-After` | `RATE_LIMITED` |
+| 501 | Not implemented yet. | `ErrorEnvelope` |  | `NOT_IMPLEMENTED` |
+| default | Any other failure, in the same envelope: 405 `METHOD_NOT_ALLOWED`, 500 `INTERNAL_ERROR`. | `ErrorEnvelope` |  |  |
+
+Every error status above answers with the [error envelope](#the-error-envelope).
+
+**200 body fields** (`application/json`):
+
+| Field | Type | Required | Description | Constraints |
+|---|---|---|---|---|
+| `cannot_measure` | array of string (enum) | no | Why a new research cannot start now. `product_type`: the product has no category, or one that Kuinn cannot match to an Amazon type yet. Choose a category on the product. | max items 10 |
+| `comparables` | ComparableSetOut or null | no | The newest research; null before the first one. `anchor_asin` and `own` are always null. An empty `items` with no `product_type` in its `cannot_measure` means that Amazon showed no similar product for the words in `query`. |  |
+| `comparables.anchor_asin` | string or null | no |  | pattern `^[A-Z0-9]{10}$` |
+| `comparables.cannot_measure` | array of string (enum) | no |  | max items 10 |
+| `comparables.fetched_at` | string (date-time) | yes |  |  |
+| `comparables.id` | string (uuid) | yes |  |  |
+| `comparables.items` | array of ComparableItem | no |  | max items 10 |
+| `comparables.items[].asin` | string | yes |  | pattern `^[A-Z0-9]{10}$` |
+| `comparables.items[].attributes` | array of ComparableAttribute | no |  | max items 20 |
+| `comparables.items[].attributes[].name` | string | yes |  | min length 1; max length 100 |
+| `comparables.items[].attributes[].value` | string | yes |  | min length 1; max length 200 |
+| `comparables.items[].brand` | string or null | no |  | min length 1; max length 200 |
+| `comparables.items[].browse_node` | string or null | no |  | min length 1; max length 200 |
+| `comparables.items[].cannot_measure` | array of string (enum) | no |  | max items 10 |
+| `comparables.items[].facts_source` | FactSourceOut or null | no | The source of the title, brand, product type, sales rank, browse node and attributes. Null when it is not known. |  |
+| `comparables.items[].facts_source.at` | string (date-time) | yes | When the fact was read, or saved in Kuinn. |  |
+| `comparables.items[].facts_source.source` | string | yes | Where the fact comes from. `amazon_catalog`: Amazon's catalog. `amazon_price`: Amazon's price read. `amazon_listing`: the seller's own live offer on Amazon. `kuinn`: the value saved on the product in Kuinn. More can be added later: show an unknown one with a neutral text. | min length 1; max length 64 |
+| `comparables.items[].price` | MarketAmount or null | no |  |  |
+| `comparables.items[].price.amount` | string | yes |  | pattern `^(0\|[1-9][0-9]{0,11})(\.[0-9]{1,6})?$` |
+| `comparables.items[].price.currency` | string | yes |  | pattern `^[A-Z]{3}$` |
+| `comparables.items[].price_source` | FactSourceOut or null | no | The source of `price`. Null when there is no price or it is not known. |  |
+| `comparables.items[].price_source.at` | string (date-time) | yes | When the fact was read, or saved in Kuinn. |  |
+| `comparables.items[].price_source.source` | string | yes | Where the fact comes from. `amazon_catalog`: Amazon's catalog. `amazon_price`: Amazon's price read. `amazon_listing`: the seller's own live offer on Amazon. `kuinn`: the value saved on the product in Kuinn. More can be added later: show an unknown one with a neutral text. | min length 1; max length 64 |
+| `comparables.items[].product_type` | string or null | no |  | min length 1; max length 64 |
+| `comparables.items[].sales_rank` | integer or null | no |  | min 1 |
+| `comparables.items[].title` | string | yes |  | min length 1; max length 500 |
+| `comparables.own` | ComparableItem or null | no |  |  |
+| `comparables.own.asin` | string | yes |  | pattern `^[A-Z0-9]{10}$` |
+| `comparables.own.attributes` | array of ComparableAttribute | no |  | max items 20 |
+| `comparables.own.attributes[].name` | string | yes |  | min length 1; max length 100 |
+| `comparables.own.attributes[].value` | string | yes |  | min length 1; max length 200 |
+| `comparables.own.brand` | string or null | no |  | min length 1; max length 200 |
+| `comparables.own.browse_node` | string or null | no |  | min length 1; max length 200 |
+| `comparables.own.cannot_measure` | array of string (enum) | no |  | max items 10 |
+| `comparables.own.facts_source` | FactSourceOut or null | no | The source of the title, brand, product type, sales rank, browse node and attributes. Null when it is not known. |  |
+| `comparables.own.facts_source.at` | string (date-time) | yes | When the fact was read, or saved in Kuinn. |  |
+| `comparables.own.facts_source.source` | string | yes | Where the fact comes from. `amazon_catalog`: Amazon's catalog. `amazon_price`: Amazon's price read. `amazon_listing`: the seller's own live offer on Amazon. `kuinn`: the value saved on the product in Kuinn. More can be added later: show an unknown one with a neutral text. | min length 1; max length 64 |
+| `comparables.own.price` | MarketAmount or null | no |  |  |
+| `comparables.own.price.amount` | string | yes |  | pattern `^(0\|[1-9][0-9]{0,11})(\.[0-9]{1,6})?$` |
+| `comparables.own.price.currency` | string | yes |  | pattern `^[A-Z]{3}$` |
+| `comparables.own.price_source` | FactSourceOut or null | no | The source of `price`. Null when there is no price or it is not known. |  |
+| `comparables.own.price_source.at` | string (date-time) | yes | When the fact was read, or saved in Kuinn. |  |
+| `comparables.own.price_source.source` | string | yes | Where the fact comes from. `amazon_catalog`: Amazon's catalog. `amazon_price`: Amazon's price read. `amazon_listing`: the seller's own live offer on Amazon. `kuinn`: the value saved on the product in Kuinn. More can be added later: show an unknown one with a neutral text. | min length 1; max length 64 |
+| `comparables.own.product_type` | string or null | no |  | min length 1; max length 64 |
+| `comparables.own.sales_rank` | integer or null | no |  | min 1 |
+| `comparables.own.title` | string | yes |  | min length 1; max length 500 |
+| `comparables.partial` | boolean | yes |  |  |
+| `comparables.price_position` | PricePositionOut or null | no |  |  |
+| `comparables.price_position.max` | MarketAmount | yes |  |  |
+| `comparables.price_position.max.amount` | string | yes |  | pattern `^(0\|[1-9][0-9]{0,11})(\.[0-9]{1,6})?$` |
+| `comparables.price_position.max.currency` | string | yes |  | pattern `^[A-Z]{3}$` |
+| `comparables.price_position.median` | MarketAmount | yes |  |  |
+| `comparables.price_position.median.amount` | string | yes |  | pattern `^(0\|[1-9][0-9]{0,11})(\.[0-9]{1,6})?$` |
+| `comparables.price_position.median.currency` | string | yes |  | pattern `^[A-Z]{3}$` |
+| `comparables.price_position.min` | MarketAmount | yes |  |  |
+| `comparables.price_position.min.amount` | string | yes |  | pattern `^(0\|[1-9][0-9]{0,11})(\.[0-9]{1,6})?$` |
+| `comparables.price_position.min.currency` | string | yes |  | pattern `^[A-Z]{3}$` |
+| `comparables.price_position.own` | string (enum) | yes |  | one of: `below`, `within`, `above` |
+| `comparables.price_position.own_price` | MarketAmount or null | no | The seller's own price that was placed. Null when not kept. |  |
+| `comparables.price_position.own_price.amount` | string | yes |  | pattern `^(0\|[1-9][0-9]{0,11})(\.[0-9]{1,6})?$` |
+| `comparables.price_position.own_price.currency` | string | yes |  | pattern `^[A-Z]{3}$` |
+| `comparables.price_position.own_source` | FactSourceOut or null | no | The source of `own_price`. Null when it is not known. |  |
+| `comparables.price_position.own_source.at` | string (date-time) | yes | When the fact was read, or saved in Kuinn. |  |
+| `comparables.price_position.own_source.source` | string | yes | Where the fact comes from. `amazon_catalog`: Amazon's catalog. `amazon_price`: Amazon's price read. `amazon_listing`: the seller's own live offer on Amazon. `kuinn`: the value saved on the product in Kuinn. More can be added later: show an unknown one with a neutral text. | min length 1; max length 64 |
+| `comparables.price_range` | PriceRangeOut or null | no | The lowest, middle and highest price of `items`, with no own price needed. Null when too few items have a price, or when it was not worked out. |  |
+| `comparables.price_range.max` | MarketAmount | yes |  |  |
+| `comparables.price_range.max.amount` | string | yes |  | pattern `^(0\|[1-9][0-9]{0,11})(\.[0-9]{1,6})?$` |
+| `comparables.price_range.max.currency` | string | yes |  | pattern `^[A-Z]{3}$` |
+| `comparables.price_range.median` | MarketAmount | yes |  |  |
+| `comparables.price_range.median.amount` | string | yes |  | pattern `^(0\|[1-9][0-9]{0,11})(\.[0-9]{1,6})?$` |
+| `comparables.price_range.median.currency` | string | yes |  | pattern `^[A-Z]{3}$` |
+| `comparables.price_range.min` | MarketAmount | yes |  |  |
+| `comparables.price_range.min.amount` | string | yes |  | pattern `^(0\|[1-9][0-9]{0,11})(\.[0-9]{1,6})?$` |
+| `comparables.price_range.min.currency` | string | yes |  | pattern `^[A-Z]{3}$` |
+| `comparables.pricing` | string (enum) | yes | `role_missing`: Amazon refused the price read for this account, so no prices are shown. Connecting the same Amazon account again may help: it can be done while the account is still active, and a new refresh is not held for the long wait. `partial`: some prices could not be read. | one of: `ok`, `partial`, `role_missing` |
+| `comparables.query` | array of string | no |  | max items 3 |
+| `last_refresh` | CompetitorRefreshOut or null | no | The newest refresh of this product; null when there was none. After a `cancelled`, `failed` or `dead_letter` refresh, or one with `stopped` set, `comparables` is still the earlier research. |  |
+| `last_refresh.finished_at` | string (date-time) or null | no |  |  |
+| `last_refresh.job_id` | string (uuid) | yes |  |  |
+| `last_refresh.status` | JobState (enum) | yes |  | one of: `queued`, `running`, `succeeded`, `partial`, `failed`, `cancelled`, `dead_letter` |
+| `last_refresh.stopped` | string (enum) or null | no | Set on a `succeeded` refresh that read nothing, so `comparables` is an earlier set or null. `no_item`: the listing has no item on Amazon yet. `switch_off`: competitor reads were turned off. | one of: `no_item`, `switch_off` |
+| `product_id` | string (uuid) | yes | The product this research is about. For a size or a colour it is its style: a family has one research. |  |
+
+200 example:
+
+```json
+{
+  "cannot_measure": [],
+  "comparables": {
+    "cannot_measure": [
+      "reviews",
+      "ratings"
+    ],
+    "fetched_at": "2026-12-18T09:30:00Z",
+    "id": "2a4c6e80-1b3d-4f5a-9c7e-8d0f1a2b3c4d",
+    "items": [
+      {
+        "asin": "B0SHIRT001",
+        "attributes": [],
+        "brand": "Other Brand",
+        "cannot_measure": [],
+        "facts_source": {
+          "at": "2026-12-18T09:30:00Z",
+          "source": "amazon_catalog"
+        },
+        "price": {
+          "amount": "499.00",
+          "currency": "INR"
+        },
+        "price_source": {
+          "at": "2026-12-18T09:30:00Z",
+          "source": "amazon_price"
+        },
+        "product_type": "SHIRT",
+        "sales_rank": 210,
+        "title": "Men's oversized cotton T-shirt"
+      },
+      {
+        "asin": "B0SHIRT002",
+        "attributes": [],
+        "cannot_measure": [],
+        "facts_source": {
+          "at": "2026-12-18T09:30:00Z",
+          "source": "amazon_catalog"
+        },
+        "price": {
+          "amount": "649.00",
+          "currency": "INR"
+        },
+        "price_source": {
+          "at": "2026-12-18T09:30:00Z",
+          "source": "amazon_price"
+        },
+        "product_type": "SHIRT",
+        "sales_rank": 95,
+        "title": "Men's black T-shirt"
+      },
+      {
+        "asin": "B0SHIRT003",
+        "attributes": [],
+        "cannot_measure": [],
+        "facts_source": {
+          "at": "2026-12-18T09:30:00Z",
+          "source": "amazon_catalog"
+        },
+        "price": {
+          "amount": "899.00",
+          "currency": "INR"
+        },
+        "price_source": {
+          "at": "2026-12-18T09:30:00Z",
+          "source": "amazon_price"
+        },
+        "product_type": "SHIRT",
+        "sales_rank": 430,
+        "title": "Men's heavy cotton T-shirt"
+      }
+    ],
+    "partial": false,
+    "price_position": {
+      "max": {
+        "amount": "899.00",
+        "currency": "INR"
+      },
+      "median": {
+        "amount": "649.00",
+        "currency": "INR"
+      },
+      "min": {
+        "amount": "499.00",
+        "currency": "INR"
+      },
+      "own": "within",
+      "own_price": {
+        "amount": "699.00",
+        "currency": "INR"
+      },
+      "own_source": {
+        "at": "2026-12-18T09:00:00Z",
+        "source": "kuinn"
+      }
+    },
+    "price_range": {
+      "max": {
+        "amount": "899.00",
+        "currency": "INR"
+      },
+      "median": {
+        "amount": "649.00",
+        "currency": "INR"
+      },
+      "min": {
+        "amount": "499.00",
+        "currency": "INR"
+      }
+    },
+    "pricing": "ok",
+    "query": [
+      "men oversized cotton t-shirts",
+      "men black t-shirts"
+    ]
+  },
+  "last_refresh": {
+    "finished_at": "2026-12-18T09:30:00Z",
+    "job_id": "6c2e8a4d-9b1f-4d3c-a5e7-0f1b2c3d4e5f",
+    "status": "succeeded"
+  },
+  "product_id": "3f0c2a8e-5b7d-4e1f-8a9c-0d1e2f3a4b5c"
+}
+```
+
+[Back to the summary](#all-operations)
+
+### POST /api/v1/competitors/products/{product_id}/refresh
+
+**Look for products like this one on Amazon and read their prices.**
+
+Look on Amazon for products like this one and read their prices. The product needs no listing, and nothing is changed on Amazon. 202 names the job (a refresh already queued or running is returned). 409 `AUTH_EXPIRED`: no Amazon account can be read; `message` says what to do and `details.loc` is `marketplace_account`, then `not_connected` or `reconnect`. 422 at `category`: the product has no category (`VALIDATION_FAILED`), or one with no Amazon type yet (`CATEGORY_NOT_MAPPED`). 429 with Retry-After as for a listing. Poll `GET /jobs/{job_id}`, then read `last_refresh` on the product's competitors.
+
+| | |
+|---|---|
+| Operation id | `competitors_product_refresh` |
+| Auth | Bearer access token |
+| Permission (roles that hold it) | `product:import`: owner, operator |
+| Idempotent | yes (Idempotency-Key) |
+| Success | 202 `JobAccepted` |
+
+#### Parameters
+
+| Name | In | Type | Required | Description | Constraints |
+|---|---|---|---|---|---|
+| `product_id` | path | string (uuid) | yes |  |  |
+| `Idempotency-Key` | header | string | yes | 1-255 visible ASCII characters. The same key with the same body replays the stored response; with a different body it is 409 IDEMPOTENCY_KEY_REUSED (24 h). | pattern `^[\x21-\x7E]{1,255}$` |
+
+#### Request body
+
+None.
+
+#### Example call
+
+```bash
+curl -X POST "http://localhost:8000/api/v1/competitors/products/<product_id>/refresh" \
+  -H "Authorization: Bearer <ACCESS_TOKEN>" \
+  -H "Idempotency-Key: <UNIQUE_KEY>"
+```
+
+#### Responses
+
+| Status | Meaning | Body | Headers | Error codes |
+|---|---|---|---|---|
+| 202 | Success. | `JobAccepted` |  |  |
+| 400 | The request could not be parsed. | `ErrorEnvelope` |  | `VALIDATION_FAILED` |
+| 401 | Authentication required. | `ErrorEnvelope` |  | `UNAUTHENTICATED` |
+| 403 | Permission denied. | `ErrorEnvelope` |  | `PERMISSION_DENIED` |
+| 404 | Not found. | `ErrorEnvelope` |  | `NOT_FOUND` |
+| 409 | The request conflicts with the current state. | `ErrorEnvelope` |  | `IDEMPOTENCY_KEY_REUSED`, `AUTH_EXPIRED` |
+| 413 | Request body too large. | `ErrorEnvelope` |  | `PAYLOAD_TOO_LARGE` |
+| 422 | Request validation failed. | `ErrorEnvelope` |  | `VALIDATION_FAILED`, `CATEGORY_NOT_MAPPED` |
 | 429 | Too many requests. | `ErrorEnvelope` | `Retry-After` | `RATE_LIMITED` |
 | 501 | Not implemented yet. | `ErrorEnvelope` |  | `NOT_IMPLEMENTED` |
 | default | Any other failure, in the same envelope: 405 `METHOD_NOT_ALLOWED`, 500 `INTERNAL_ERROR`. | `ErrorEnvelope` |  |  |
@@ -21543,14 +21934,14 @@ How to act on the retry class:
 | `AI_CREDIT_EXHAUSTED` | ai (SI10) |  | system_failure |  | 14 operations |
 | `AI_PROVIDER_KEY_INVALID` | ai (SI10) |  | system_failure |  | 14 operations |
 | `API_REJECTED_PARTIAL` | adapter | unknown | user_action |  |  |
-| `AUTH_EXPIRED` | ai (SI10) | account_permission | user_action |  | `competitors_listing_refresh`, `listing_health_catalog_imports_create`, `listings_retry_fields` |
+| `AUTH_EXPIRED` | ai (SI10) | account_permission | user_action |  | `competitors_listing_refresh`, `competitors_product_refresh`, `listing_health_catalog_imports_create`, `listings_retry_fields` |
 | `BANNED_TERM` | rules | content_error | ai_correct |  |  |
 | `BATCH_TOO_LARGE` | api |  | user_action |  | `listing_health_fixes_create`, `listing_health_scans_create` |
 | `BUDGET_EXCEEDED` | api |  | system_failure |  | 13 operations |
 | `BULK_APPROVE_REQUIRES_VALIDATED` | api |  | user_action |  |  |
 | `BYTE_BUDGET_EXCEEDED` | rules | content_error | ai_correct |  |  |
 | `CATEGORY_MISMATCH` | rules | category_mismatch | user_action |  |  |
-| `CATEGORY_NOT_MAPPED` | adapter |  | system_failure |  | `listing_health_snapshots_adopt` |
+| `CATEGORY_NOT_MAPPED` | adapter |  | system_failure |  | `competitors_product_refresh`, `listing_health_snapshots_adopt` |
 | `COMPLIANCE_DECLARATION_MISSING` | health (3.0.0, V2) | compliance_error | user_action |  |  |
 | `CONTENT_DRIFT` | health (3.0.0, V2) | content_error | ai_correct |  |  |
 | `CRITICAL_FACT_MISSING` | facts | missing_data | user_action |  |  |
@@ -21571,13 +21962,13 @@ How to act on the retry class:
 | `HEADER_UNKNOWN_COLUMN` | schema | invalid_value | user_action |  |  |
 | `HEALTH_CONTENT_WEAK` | health (3.0.0, V2) | content_error | ai_correct |  |  |
 | `HEALTH_SCORE_DROP` | health (3.0.0, V2) | content_error | ai_correct |  |  |
-| `IDEMPOTENCY_KEY_REUSED` | api |  | user_action |  | 45 operations |
+| `IDEMPOTENCY_KEY_REUSED` | api |  | user_action |  | 46 operations |
 | `IDENTIFIER_DUPLICATE` | adapter | identifier_error | user_action |  |  |
 | `IDENTIFIER_INVALID` | adapter | identifier_error | user_action |  |  |
 | `IDENTIFIER_MISSING` | adapter | identifier_error | user_action |  |  |
 | `IMAGE_NON_COMPLIANT` | vision | media_error | user_action |  |  |
 | `IMPORT_FAILED` | summary |  | user_action |  | `imports_column_map_confirm`, `imports_sheet_read`, `products_bulk` |
-| `INTERNAL_ERROR` | system |  | system_failure |  | 175 operations |
+| `INTERNAL_ERROR` | system |  | system_failure |  | 177 operations |
 | `INVALID_STATUS_TRANSITION` | api |  | user_action |  | 41 operations |
 | `JOB_TIMEOUT` | system |  | system_failure |  |  |
 | `JSON_INVALID` | ai |  | auto_retry |  |  |
@@ -21594,20 +21985,20 @@ How to act on the retry class:
 | `MARKETPLACE_UNAVAILABLE` | adapter | marketplace_technical | auto_retry |  | `marketplaces_callback` |
 | `MARKETPLACE_UNCONFIRMED` | adapter | marketplace_technical | auto_retry |  |  |
 | `MARKETPLACE_UNKNOWN_ERROR` | adapter | unknown | user_action |  | `marketplaces_callback` |
-| `METHOD_NOT_ALLOWED` | api |  | user_action |  | 175 operations |
+| `METHOD_NOT_ALLOWED` | api |  | user_action |  | 177 operations |
 | `MFA_ENROLLMENT_REQUIRED` | api (2.0.0, DPP-1, ADR-0021) |  | user_action |  | `auth_google_unlink`, `auth_mfa_recovery_codes`, `invites_create`, `marketplaces_accounts_revoke`, `marketplaces_connect`, `members_password_reset`, `members_patch`, `tenants_create`, `tenants_me_update` |
 | `MFA_STEP_UP_REQUIRED` | api (2.0.0, DPP-1, ADR-0021) |  | user_action |  | `auth_google_unlink`, `auth_mfa_recovery_codes`, `auth_mfa_totp_confirm`, `auth_mfa_totp_enroll`, `invites_create`, `marketplaces_accounts_revoke`, `marketplaces_connect`, `members_password_reset`, `members_patch`, `tenants_create`, `tenants_me_update` |
 | `MISSING_ATTRIBUTE` | rules | missing_data | user_action |  |  |
 | `MODEL_UNAVAILABLE` | ai |  | auto_retry |  |  |
-| `NOT_FOUND` | api |  | user_action |  | 99 operations |
-| `NOT_IMPLEMENTED` | api |  | system_failure |  | 59 operations |
+| `NOT_FOUND` | api |  | user_action |  | 101 operations |
+| `NOT_IMPLEMENTED` | api |  | system_failure |  | 61 operations |
 | `OAUTH_STATE_INVALID` | api |  | user_action |  | `auth_google_complete`, `auth_google_link`, `invites_accept`, `marketplaces_callback`, `marketplaces_connect_confirm`, `signup_google` |
 | `PATTERN_MISMATCH` | rules | content_error | ai_correct |  |  |
-| `PAYLOAD_TOO_LARGE` | api |  | user_action |  | 175 operations |
-| `PERMISSION_DENIED` | api |  | user_action |  | 83 operations |
+| `PAYLOAD_TOO_LARGE` | api |  | user_action |  | 177 operations |
+| `PERMISSION_DENIED` | api |  | user_action |  | 84 operations |
 | `PRICE_ABOVE_MRP` | facts | invalid_value | user_action |  |  |
 | `PUBLISH_FAILED` | summary |  | user_action |  |  |
-| `RATE_LIMITED` | adapter | marketplace_technical | auto_retry |  | 175 operations |
+| `RATE_LIMITED` | adapter | marketplace_technical | auto_retry |  | 177 operations |
 | `REQUIRED_FIELD_MISSING` | schema | missing_data | user_action |  |  |
 | `RETRY_EXHAUSTED` | system |  | system_failure |  |  |
 | `SCHEMA_INVALID` | schema | content_error | ai_correct |  |  |
@@ -21620,10 +22011,10 @@ How to act on the retry class:
 | `TENANT_SUSPENDED` | api (SI10) |  | user_action |  | `auth_google_complete`, `auth_login` |
 | `TIMEOUT` | api (SI10) |  | auto_retry |  |  |
 | `TOKEN_LIMIT` | api (SI10) |  | auto_retry |  |  |
-| `UNAUTHENTICATED` | api |  | user_action |  | 165 operations |
+| `UNAUTHENTICATED` | api |  | user_action |  | 167 operations |
 | `UNKNOWN_FACT_KEY` | facts | invalid_value | user_action |  | `products_create`, `products_update`, `tasks_answer` |
 | `UNSUPPORTED_CLAIM` | rules | content_error | ai_correct |  |  |
-| `VALIDATION_FAILED` | summary |  | user_action |  | 175 operations |
+| `VALIDATION_FAILED` | summary |  | user_action |  | 177 operations |
 | `VALUE_NOT_ALLOWED` | rules | invalid_value | user_action |  |  |
 | `VARIANT_MATRIX_INCOMPLETE` | facts | variation_error | user_action |  |  |
 | `VARIATION_INVALID` | adapter | variation_error | user_action | rebuild_variation | `products_size_run_create` |
