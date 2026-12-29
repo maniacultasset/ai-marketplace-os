@@ -254,6 +254,32 @@ async def test_preview_sends_no_image_and_drops_image_issues(fake: Any) -> None:
     await adapter.aclose()
 
 
+@pytest.mark.parametrize(("verdict", "status"), [("VALID", "clean"), ("INVALID", "issues")])
+async def test_preview_judges_an_exempt_error_by_the_verdict(
+    fake: Any, verdict: str, status: str
+) -> None:
+    """An error Amazon exempts the listing from is advice beside VALID; INVALID stays refused."""
+    sent = _no_images(amazon_item())
+    issue = {
+        "code": "99300",
+        "message": "Bad colour.",
+        "severity": "ERROR",
+        "attributeNames": ["color"],
+        "categories": ["INVALID_ATTRIBUTE"],
+        "enforcements": {
+            "actions": [{"action": "ATTRIBUTE_SUPPRESSED"}],
+            "exemption": {"status": "EXEMPT"},
+        },
+    }
+    transport = Recorder({"sku": sent.seller_sku, "status": verdict, "issues": [issue]})
+    adapter = amazon_adapter(fake, rows=seed_error_rows(), transport=transport)
+    result = await adapter.preview_remote(sent)
+    assert result.status == status
+    fields = [e.field for e in result.errors]
+    assert fields == ([] if status == "clean" else ["attributes.color"])
+    await adapter.aclose()
+
+
 # ---- the view and the setting ----
 
 

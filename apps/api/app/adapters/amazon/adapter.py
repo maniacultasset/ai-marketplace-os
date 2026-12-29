@@ -141,6 +141,7 @@ PRODUCT_TYPE_READ: Final = re.compile(r"[A-Z0-9_]{1,64}", re.ASCII)
 
 NO_LISTING_ID: Final = UUID(int=0)
 PREVIEW_VERDICTS: Final = frozenset({"VALID", "INVALID"})
+TAKEN: Final = frozenset({c.ACCEPTED, "VALID"})
 IMAGE_ATTRIBUTES: Final = frozenset({c.MAIN_IMAGE, *c.OTHER_IMAGES})
 MAX_PERFORMANCE_DAYS: Final = 366
 _ORDER: Final = {"failed": 0, "succeeded": 1, "skipped": 2}
@@ -323,9 +324,12 @@ class AmazonAdapter(MarketplaceAdapter):
         secrets: Sequence[str] = (),
     ) -> tuple[dict[str, ErrorItem], dict[str, ErrorItem], list[ErrorItem]]:
         """(failed path -> error, warned path -> warning, item-level errors). `secrets` (SI2:
-        the manufacturer strings, `party_secrets`) are scrubbed from every issue text."""
+        the manufacturer strings, `party_secrets`) are scrubbed from every issue text. In a reply
+        Amazon took (ACCEPTED, or VALID of a dry run) an issue is judged as in a read (`judged`);
+        in any other every ERROR is a reason of the refusal, exempt or not."""
         body = _write_reply(response)
         issues = body.get("issues") or body.get("errors") or []
+        taken = response.status == 200 and str(body.get("status", "")).upper() in TAKEN
         in_scope = set(scope)
         failed: dict[str, ErrorItem] = {}
         warned: dict[str, ErrorItem] = {}
@@ -333,6 +337,8 @@ class AmazonAdapter(MarketplaceAdapter):
         for issue in issues if isinstance(issues, list) else []:
             if not isinstance(issue, dict):
                 continue
+            if taken:
+                issue = judged(issue)
             severity = str(issue.get("severity", "ERROR")).upper()
             if severity == "INFO":
                 continue

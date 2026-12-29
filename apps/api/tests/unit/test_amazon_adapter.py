@@ -126,6 +126,76 @@ async def test_amazon_warning_issue_succeeded() -> None:
     assert title.error is None  # INFO is dropped
 
 
+UNTIL = "EXEMPT_UNTIL_EXPIRY_DATE"
+SUPPRESSED = [{"action": "ATTRIBUTE_SUPPRESSED"}]
+EXEMPT = {"actions": SUPPRESSED, "exemption": {"status": "EXEMPT"}}
+
+
+async def _written(how: str, issue: dict[str, Any], *, refused: bool = False) -> Any:
+    """The result of a create, or of an update of an item Amazon has, that is answered with
+    `issue`."""
+    app = build_fake()
+    sent, adapter = _five(), amazon_adapter(app)
+    if how == "update":
+        assert (await adapter.create_listing(sent)).status == "published"
+    app.state.fake.spapi_issues[sent.seller_sku] = [issue]
+    if refused:
+        app.state.fake.spapi_invalid.add(sent.seller_sku)
+    if how == "create":
+        return await adapter.create_listing(sent)
+    return await adapter.update_listing(sent, fields=["content.title", "attributes.color"])
+
+
+@pytest.mark.parametrize("how", ["create", "update"])
+@pytest.mark.parametrize("attribute", ["color", None], ids=["a field", "the item"])
+@pytest.mark.parametrize(
+    ("enforcements", "is_error"),
+    [
+        (EXEMPT, False),
+        ({"actions": SUPPRESSED, "exemption": {"status": UNTIL}}, False),
+        ({"actions": SUPPRESSED, "exemption": {"status": UNTIL, "expiryDate": "2999-01-01T00:00:00Z"}}, False),
+        ({"actions": SUPPRESSED, "exemption": {"status": UNTIL, "expiryDate": "2020-01-01T00:00:00Z"}}, True),
+        ({"actions": SUPPRESSED, "exemption": {"status": "NOT_EXEMPT"}}, True),
+        ({"actions": SUPPRESSED}, True),
+        ({"actions": [], "exemption": {"status": "EXEMPT"}}, True),
+        (None, True),
+    ],
+)  # fmt: skip
+async def test_amazon_accepted_write_judges_an_exempt_error_as_a_read_does(
+    how: str, attribute: str | None, enforcements: Any, is_error: bool
+) -> None:
+    """The reply of putListingsItem and patchListingsItem has the same `Issue` as a read, with its
+    enforcements and exemption. GUESS: an exempt error in an ACCEPTED reply (Amazon's samples show
+    one only in a read)."""
+    issue = {**_issue("90220", attribute), "enforcements": enforcements}
+    result = await _written(how, issue)
+    path = "attributes.color" if attribute else "listing"
+    found = [f for f in result.fields if f.field == path]
+    if is_error:
+        assert (result.status, [f.status for f in found]) == ("partially_published", ["failed"])
+        return
+    assert result.status == "published" and result.error is None
+    assert {f.status for f in result.fields} <= {"succeeded", "skipped"}
+    if attribute:  # advice on its field, kept in Amazon's words
+        ((advice,),) = ([f.error for f in found],)
+        assert advice.severity is Severity.WARNING and advice.message == "Bad."
+
+
+@pytest.mark.parametrize("how", ["create", "update"])
+@pytest.mark.parametrize("attribute", ["color", None], ids=["a field", "the item"])
+async def test_amazon_invalid_write_stays_refused_with_an_exempt_error(
+    how: str, attribute: str | None
+) -> None:
+    """INVALID: "not accepted for processing". The field and Amazon's words are kept."""
+    issue = {**_issue("90220", attribute), "enforcements": EXEMPT}
+    result = await _written(how, issue, refused=True)
+    assert result.status == "failed" and result.items[0].marketplace_state == "rejected"
+    (failed,) = [f for f in result.fields if f.status == "failed"]
+    assert failed.field == ("attributes.color" if attribute else "listing")
+    assert (failed.error.raw_code, failed.error.message) == ("90220", "Bad.")
+    assert failed.error.severity is Severity.ERROR
+
+
 async def test_amazon_issue_without_attribute_to_listing() -> None:
     app = build_fake()
     sent = _five()
