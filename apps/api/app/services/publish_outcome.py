@@ -12,6 +12,8 @@ and the tasks commit together with the job's final row, or not at all:
    found by reading back answers no item, so an earlier refusal of one is cleared (`_items`);
 4. the adapter issues of the listing, closing only open ones on the fields this attempt sent
    (`sync_issues(..., scope_fields=sent)`, DATABASE.md:1330-1333);
+   A barcode changed since the marketplace accepted the item, which no update carries, is one
+   open warning at `facts.identifier` (`ctx.unsent`) until a later update finds it settled;
 5. the listing event with its columns in one UPDATE (`ck_published`): an accept sets
    `published_version_id`, the publish times, `marketplace_state = processing` ("Submitted"),
    `next_sync_at = now() + 2 min` and `sync_poll_count = 0`; a partial also schedules the sync
@@ -59,6 +61,7 @@ log = get_logger(__name__)
 
 FIRST_POLL: Final = timedelta(minutes=2)
 ENDED: Final = frozenset({"failed", "dead_letter", "cancelled"})
+UNSENT_KEYS_LIKE: Final = f"%facts.identifier|{ErrorCode.SUBMISSION_NOT_APPLIED.value}|%"
 AGGREGATE_ORDER: Final = ("processing", "pending_review", "rejected", "inactive")
 _TASKS: Final[Mapping[str, tuple[str, str, str]]] = {
     "marketplace_error_review": (
@@ -97,6 +100,8 @@ class AttemptCtx:
     keeps `marketplace_sku` NULL; its children carry their own SKUs (DATABASE.md:754-755)."""
     stale_repairs: tuple[uuid.UUID, ...] = ()
     """SI11 (T10): repairs whose seller value changed since; retired `source_changed` here."""
+    unsent: tuple[ErrorItem, ...] | None = None
+    """The barcode changes an accepted update did not carry, as warnings; None: not looked at."""
 
 
 def _aggregate(states: Sequence[str]) -> str:
@@ -254,6 +259,20 @@ async def apply_decision(uow: TenantUnitOfWork, ctx: AttemptCtx, decision: Decis
         job_id=ctx.job_id,
         critical_keys=await uow.product_facts.critical_keys(),
     )
+    if ctx.unsent is not None and decision.outcome in ("accepted", "partially_accepted"):
+        # apart from the marketplace's own answer: only an earlier one of these closes
+        await sync_issues(
+            uow,
+            listing,
+            source,
+            ErrorReport(status="passed", errors=list(ctx.unsent)),
+            run_id=None,
+            cause="publish",
+            version_id=ctx.version_id,
+            job_id=ctx.job_id,
+            critical_keys=await uow.product_facts.critical_keys(),
+            close_like=UNSENT_KEYS_LIKE,
+        )
     await _move(uow, ctx, listing, decision, states)
     if decision.outcome == "accepted":  # v2-5 T27 (CD6): a fix is published only when accepted
         await on_fix_published(uow, ctx.listing_id, ctx.version_id)

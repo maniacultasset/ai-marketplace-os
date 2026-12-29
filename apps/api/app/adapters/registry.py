@@ -311,6 +311,21 @@ def sent_record(
     return None
 
 
+def unsent_identifiers(
+    marketplace: Marketplace | str,
+    item: AdapterListing,
+    taken: Mapping[str, Any],
+    shown: Mapping[str, Any],
+) -> dict[str, ErrorItem]:
+    """By SKU, a barcode or exemption changed since the marketplace accepted the item, where an
+    update never carries one (Amazon)."""
+    if Marketplace(marketplace) is Marketplace.AMAZON:
+        from app.adapters.amazon.sent import unsent_identifiers as unsent
+
+        return unsent(item, taken, shown)
+    return {}
+
+
 def sent_compare(
     marketplace: Marketplace | str,
     sent: Any,

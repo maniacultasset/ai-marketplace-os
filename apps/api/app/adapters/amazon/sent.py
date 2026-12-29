@@ -35,6 +35,10 @@ from decimal import Decimal, InvalidOperation
 from types import MappingProxyType
 from typing import Any, Final
 
+from mkos_schemas.codes import ErrorCode
+from mkos_schemas.enums import RetryClass, Severity
+from mkos_schemas.errors import ErrorItem
+
 from app.adapters.amazon import constants as c
 from app.adapters.amazon.aliases import (
     COLOUR_ATTRIBUTES,
@@ -47,6 +51,8 @@ from app.adapters.amazon.mapping import (
     DEFAULT_MARKETPLACE_ID,
     IMAGE_NAMES,
     build,
+    error,
+    fact_path,
     is_mapped,
     issue_index,
     item_index,
@@ -93,6 +99,56 @@ def sent_record(
             "paths": {n: sorted(own[n]) for n in names if own.get(n)},
         }
     return {"version": RECORD_VERSION, "items": items}
+
+
+# ---- the barcode after the first send ----
+
+NOT_SENT_MESSAGE: Final = (
+    "The barcode or barcode exemption of {sku} was changed after Amazon accepted the listing, so "
+    "that change was not sent. Change it in Seller Central."
+)
+
+
+def _identity(attributes: Any) -> frozenset[str]:
+    """The barcodes (without leading zeros: an EAN is a GTIN) and the exemption `attributes` hold."""
+    held = attributes if isinstance(attributes, Mapping) else {}
+    codes = {
+        str(entry["value"]).strip().lstrip("0")
+        for entry in _entries(held.get(c.EXTERNAL_ID_ATTRIBUTE))
+        if isinstance(entry, Mapping) and entry.get("value")
+    }
+    exempt = any(
+        isinstance(entry, Mapping) and _YES_NO.get(_word(str(entry.get("value"))))
+        for entry in _entries(held.get(c.EXEMPTION_ATTRIBUTE))
+    )
+    return frozenset(codes | ({c.EXEMPTION_ATTRIBUTE} if exempt else set()))
+
+
+def unsent_identifiers(
+    item: AdapterListing, taken: Mapping[str, Any], shown: Mapping[str, Any]
+) -> dict[str, ErrorItem]:
+    """The items whose barcode or exemption is no longer the one Amazon accepted, by SKU: an
+    update never carries it. `taken` is the `sent_record` of each accepted item's create, `shown`
+    the attributes of a later read: one that has the new barcode settles it."""
+    mapped, _errors = build(item, schema=False, require_identifier=False)
+    out: dict[str, ErrorItem] = {}
+    for one in mapped:
+        sku = one.unit.seller_sku
+        first = taken.get(sku)
+        was = _identity(first.get("attributes") if isinstance(first, Mapping) else None)
+        now = _identity(one.payload["attributes"])
+        if not was or now == was or (now and now <= _identity(shown.get(sku))):
+            continue
+        problem = error(
+            fact_path(one.unit, "identifier"),
+            ErrorCode.SUBMISSION_NOT_APPLIED,
+            NOT_SENT_MESSAGE.format(sku=sku),
+            severity=Severity.WARNING,
+        )
+        out[sku] = problem.model_copy(
+            update={"retryable": False, "retry_class": RetryClass.USER_ACTION}
+        )
+    return out
 
 
 # ---- the comparison ----

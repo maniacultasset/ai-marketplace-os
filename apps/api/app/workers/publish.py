@@ -83,7 +83,7 @@ from typing import Any, Final
 
 from mkos_schemas.codes import ErrorCode
 from mkos_schemas.enums import ErrorSource
-from mkos_schemas.errors import ErrorReport
+from mkos_schemas.errors import ErrorItem, ErrorReport
 from mkos_schemas.publish import ListingResult
 
 from app.adapters.base import (
@@ -105,7 +105,7 @@ from app.adapters.base import (
     submitted_fields,
     whole_item,
 )
-from app.adapters.registry import family_has_parent, repairer, sent_record
+from app.adapters.registry import family_has_parent, repairer, sent_record, unsent_identifiers
 from app.adapters.storage import (
     StorageNotFound,
     StorageObjectTooLarge,
@@ -146,6 +146,7 @@ from app.services.repair_input import adapter_repairs
 from app.services.submission_store import (
     BufferedSink,
     read_not_there,
+    read_sent,
     snapshot_bytes,
     write_raw,
     write_snapshot,
@@ -754,6 +755,40 @@ def _sent_record(
         return None
 
 
+async def _unsent_barcodes(
+    ctx: JobContext, prep: Prepared, item: AdapterListing
+) -> dict[str, ErrorItem] | None:
+    """The barcodes and exemptions changed since the marketplace accepted their item, by SKU: an
+    update never carries them. Judged by the record of the listing's `create` and, where one
+    differs, by the newest read since. None when there is no such record or it cannot be read now:
+    nothing is claimed, and the send goes on."""
+    listing_id = prep.listing.id
+    try:
+        async with tenant_uow(ctx.tenant_id) as uow:
+            sends = (await uow.submissions.sends_of([listing_id])).get(listing_id, [])
+            accepted = await uow.submissions.accepted_skus(listing_id)
+        answered = [
+            s for s in sends if s.operation == "create" and s.outcome not in ("pending", "error")
+        ]
+        sent = await read_sent(get_storage(), answered[-1].payload_key) if answered else None
+        if sent is None:
+            return None
+        taken = {sku: one for sku, one in sent.items() if sku in accepted}
+        found = unsent_identifiers(prep.listing.marketplace, item, taken, {})
+        since = answered[-1].responded_at
+        if found and since is not None:
+            async with tenant_uow(ctx.tenant_id) as uow:
+                reads = await uow.listing_snapshots.reads_after(
+                    prep.account_id, sorted(found), after=since
+                )
+            shown = {sku: read.attributes for sku, read in reads.items()}
+            found = unsent_identifiers(prep.listing.marketplace, item, taken, shown)
+        return found
+    except Exception as exc:
+        log.warning("publish.barcode_not_compared", error_class=type(exc).__name__)
+        return None
+
+
 SKU_EXISTS_MESSAGE: Final = (
     "The SKU {sku} is already on {name}, so nothing was sent. To list this product from Kuinn, "
     "delete it in Kuinn and add it again with another SKU. Or remove that SKU in your {name} "
@@ -1258,6 +1293,9 @@ async def _call(
         # v2-5 W2-A, T66 backstop: never a whole send, nor a field outside `only`
         raise _fail(ErrorCode.DUPLICATE_SUBMISSION_BLOCKED, EMPTY_DIFF_MESSAGE)
     attempt_ctx = _ctx_for(ctx, prep, submission_id, item, per_sku, fence_job=fence_job)
+    unsent = None if operation == "create" else await _unsent_barcodes(ctx, prep, item)
+    if unsent is not None:
+        attempt_ctx = dataclasses.replace(attempt_ctx, unsent=tuple(unsent.values()))
     await _mark_sent(ctx, prep, submission_id)
     try:
         result = await _send(adapter, item, operation, per_sku)
