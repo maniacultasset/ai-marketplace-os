@@ -1,6 +1,6 @@
 """V2 week 2 T15: what a research about a product reads of that product. A size is its style; only
-a real Amazon type counts; the price of a style with none of its own is its sizes' price when all
-of them have the same one, never one of several."""
+a real Amazon type counts; the price of a style is the one all its live sizes sell at (a size's own,
+else the style's), never one of several."""
 
 from __future__ import annotations
 
@@ -87,11 +87,34 @@ async def test_only_a_real_amazon_type(category: str | None, want: str | None) -
     assert await amazon_type(_uow(), _product(category=category)) == want
 
 
-async def test_its_own_price_first_and_no_size_is_read() -> None:
+async def test_a_single_product_has_its_own_price_and_no_size_is_read() -> None:
     uow = _uow(children=(_product("499.00"),))
-    price = await product_price(uow, _product("699.00", variation_theme="size_color"))
+    price = await product_price(uow, _product("699.00"))
     assert price is not None and (price.price.amount, price.at) == ("699.00", AT)
     assert uow.asked == []
+
+
+LATER = AT + timedelta(hours=2)
+
+
+@pytest.mark.parametrize(
+    ("sizes", "want"),
+    [
+        ((("949.00", LATER), ("949.00", AT)), ("949.00", LATER)),
+        ((("949.00", LATER), (None, LATER)), None),
+        ((("949.00", LATER), ("899.00", LATER)), None),
+        (((None, LATER), (None, LATER)), ("699.00", AT)),
+        ((("699.00", LATER), (None, LATER)), ("699.00", LATER)),
+        ((), ("699.00", AT)),
+    ],
+    ids=["all_their_own", "one_its_own", "two_prices", "all_inherit", "same_as_style", "no_sizes"],
+)
+async def test_a_priced_style_has_the_price_its_sizes_sell_at(
+    sizes: tuple[tuple[str | None, datetime], ...], want: tuple[str, datetime] | None
+) -> None:
+    uow = _uow(children=tuple(_product(price, at=at) for price, at in sizes))
+    price = await product_price(uow, _product("699.00", variation_theme="size_color"))
+    assert (None if price is None else (price.price.amount, price.at)) == want
 
 
 async def test_a_style_has_the_one_price_all_its_sizes_have() -> None:

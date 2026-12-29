@@ -69,7 +69,7 @@ def research_product(world: GenWorld, slug: str = "acme", **columns: Any) -> uui
 def research_family(
     world: GenWorld, sku: str, prices: tuple[str, ...] = ("699.00", "699.00"), **columns: Any
 ) -> tuple[uuid.UUID, list[uuid.UUID]]:
-    """A style with no price of its own and one priced size for each of `prices`."""
+    """A style (with no price of its own unless given) and one priced size for each of `prices`."""
     known_type(world, "tshirts")
     style, children = family(
         world.conn,

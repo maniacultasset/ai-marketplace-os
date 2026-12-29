@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import uuid
 from datetime import UTC, datetime, timedelta
+from decimal import Decimal
 
 import httpx
 import pytest
@@ -110,6 +111,22 @@ async def test_a_size_shows_its_styles_research_and_the_one_price_of_the_sizes(
     assert position["own_price"]["amount"] == "699.00"
     set_price(gen_world, other, "749.00")
     found = (await api.get(url(size), headers=read_headers(gen_world))).json()["comparables"]
+    assert found["price_position"] is None and found["price_range"]["median"]["amount"] == "649.00"
+    assert "price" in found["cannot_measure"]
+
+
+async def test_a_priced_style_with_one_size_at_another_price_shows_only_the_range(
+    api: httpx.AsyncClient, gen_world: GenWorld, competitors_on: None
+) -> None:
+    style, (size, other) = research_family(gen_world, "FAMILY-2", selling_price=Decimal("699.00"))
+    gen_world.conn.execute(
+        "UPDATE products SET selling_price = NULL WHERE id = ANY(%s)", [[size, other]]
+    )
+    stored(gen_world, style)
+    found = (await api.get(url(style), headers=read_headers(gen_world))).json()["comparables"]
+    assert found["price_position"]["own_price"]["amount"] == "699.00"  # both take the style's
+    set_price(gen_world, other, "949.00")
+    found = (await api.get(url(style), headers=read_headers(gen_world))).json()["comparables"]
     assert found["price_position"] is None and found["price_range"]["median"]["amount"] == "649.00"
     assert "price" in found["cannot_measure"]
 

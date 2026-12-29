@@ -3121,7 +3121,9 @@ live job, the waits and the cap are those of Appendix F, one function for both o
 (`services/market_data/competitors.py`), with the product as the entity of the job and of the audit row.
 Nothing is queued for a product with no category, for one whose category has no Amazon type, or with no
 active Amazon account. The job makes at most one search and one price read, both GET. The GET reads
-`latest_for_product` and places the price saved on the product now.
+`latest_for_product` and places the price saved on the product now. A style is placed by the one price
+all its live sizes sell at (a size's own, else the style's); with two prices it has no place, only the
+range.
 
 **Purges (0054/02).** `purge_marketplace_account()` is 0050's body with one change in two places: the
 live-lease check and the job DELETE match a `competitor_refresh` job by its entity (a doomed listing)

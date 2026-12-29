@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import uuid
 from collections.abc import Iterator
+from decimal import Decimal
 from typing import Any
 
 import httpx
@@ -185,6 +186,32 @@ async def test_a_press_on_a_size_researches_the_style(
         body = await read(api, gen_world, product)
         assert body["product_id"] == str(style)
         assert body["comparables"]["price_position"]["own_price"]["amount"] == "699.00"
+
+
+async def test_a_style_is_placed_by_the_price_its_sizes_sell_at(
+    api: httpx.AsyncClient, gen_world: GenWorld, competitors_on: None
+) -> None:
+    """The style says 699, every size 949: 949 is what sells, and it is above the highest."""
+    seed_capabilities(gen_world.conn)
+    amazon_account(gen_world)
+    style, _ = research_family(
+        gen_world,
+        "FAMILY-2",
+        prices=("949.00", "949.00"),
+        gender="men",
+        attributes=FACTS,
+        selling_price=Decimal("699.00"),
+    )
+    await fake(amazon_type_of(gen_world))
+    job = (await press(api, gen_world, style)).json()["job_id"]
+    await run_job(uuid.UUID(job))
+    assert state(gen_world, job) == ("succeeded", None)
+    position = (await read(api, gen_world, style))["comparables"]["price_position"]
+    assert (position["own"], position["own_price"]["amount"]) == ("above", "949.00")
+    kept = gen_world.scalar(
+        "SELECT own_price ->> 'amount' FROM comparables WHERE product_id = %s", [style]
+    )
+    assert kept == "949.00"
 
 
 async def test_the_products_own_item_on_amazon_is_never_another_seller(

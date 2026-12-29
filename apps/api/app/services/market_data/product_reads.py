@@ -5,9 +5,10 @@ and the job all use these, so they can never disagree about the owner, the type 
   is its style, so a family has one research; None for an unknown, deleted or foreign product.
 - `amazon_type(uow, product)`: the Amazon product type of its category, or None: no category, a
   category with no Amazon format, or the general one (its type is a placeholder).
-- `product_price(uow, product)`: the price saved on it now, with its time. A style with no price
-  of its own has its sizes' price when every live size has the same one (saved when the last of
-  them got it), else none: one of several is never picked.
+- `product_price(uow, product)`: the price it sells at now, with its time. A style is sold by its
+  live sizes: each has its own price, else the style's. All the same: that price, with the newest
+  time among those used. Else none: one of several is never picked. A style with no live size and
+  a single product have their own.
 - `own_asins(uow, product)`: the items its own Amazon listings have, so that they never count as
   another seller's product.
 """
@@ -45,13 +46,16 @@ async def amazon_type(uow: TenantUnitOfWork, product: Any) -> str | None:
 async def product_price(uow: TenantUnitOfWork, product: Any) -> OwnPrice | None:
     currency = snapshot_currency(AMAZON)
     own = saved_price(product, currency)
-    if own is not None or product.variation_theme is None:
+    if product.variation_theme is None:
         return own
-    sizes = [saved_price(size, currency) for size in await uow.products.live_children(product.id)]
-    known = [size for size in sizes if size is not None]
-    if not known or len(known) < len(sizes) or len({size.price for size in known}) > 1:
+    sizes = await uow.products.live_children(product.id)
+    if not sizes:
+        return own
+    sold = [saved_price(size, currency) or own for size in sizes]
+    known = [price for price in sold if price is not None]
+    if len(known) < len(sold) or len({price.price for price in known}) > 1:
         return None
-    return max(known, key=lambda size: size.at)
+    return max(known, key=lambda price: price.at)
 
 
 async def own_asins(uow: TenantUnitOfWork, product: Any) -> tuple[str, ...]:

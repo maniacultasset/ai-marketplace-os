@@ -51,9 +51,10 @@ as the job's entity and in its payload.
   Amazon type 422 `CATEGORY_NOT_MAPPED` there, and no active Amazon account 409 `AUTH_EXPIRED`
   (`AccountNeededError`: never connected, or connect again, each with its next step). So a job that
   could find nothing never starts the 6 hour wait.
-- The answer places the product's price as it is saved now; the stored row says which price the job
-  saw. A product with a price never reads `price` among the reasons. Its top `cannot_measure` says
-  `product_type` while the product has no Amazon type.
+- The answer places the product's price as it is saved now (`product_reads.product_price`: a style
+  by the one price its sizes sell at, else no place); the stored row says which price the job saw.
+  A product with a price to place never reads `price` among the reasons. Its top `cannot_measure`
+  says `product_type` while the product has no Amazon type.
 
 The values are the Q13 defaults, decided 18 Dec 2026 under the owner's delegation and held as
 named constants. The switches (`LISTING_HEALTH_ENABLED` and
