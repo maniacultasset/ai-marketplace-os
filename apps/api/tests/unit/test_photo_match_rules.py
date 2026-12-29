@@ -21,7 +21,7 @@ from app.services.photo_match import (
     state_fields,
     unresolved,
 )
-from app.workers.photo_match import _checked, _Read, stored_value
+from app.workers.photo_match import _Read, checked_answer, stored_value
 from app.workers.photo_match_seam import PhotoMatchAnswer, PhotoMatchRequest
 from mkos_schemas.agent import AgentRunRecord, TokenUsage
 from mkos_schemas.enums import ErrorSource, ImageSlot, Marketplace, Severity
@@ -368,7 +368,7 @@ def _answer(**extra: Any) -> PhotoMatchAnswer:
 
 
 def test_a_trusted_answer_is_restamped_from_the_job() -> None:
-    checked = _checked(_Ctx(), _read(), _answer())  # type: ignore[arg-type]
+    checked = checked_answer(_Ctx(), _read(), _answer())  # type: ignore[arg-type]
     assert isinstance(checked, PhotoMatchAnswer)
     assert checked.agent_runs[0].request_id == "req-1" and checked.agent_runs[0].job_id == JOB
 
@@ -386,7 +386,7 @@ def test_a_trusted_answer_is_restamped_from_the_job() -> None:
     ],
 )
 def test_an_untrusted_answer_names_its_check(answer: Any, check: str) -> None:
-    assert _checked(_Ctx(), _read(), answer) == check  # type: ignore[arg-type]
+    assert checked_answer(_Ctx(), _read(), answer) == check  # type: ignore[arg-type]
 
 
 def test_a_newer_pipeline_answer_with_extra_keys_is_read() -> None:
@@ -394,7 +394,7 @@ def test_a_newer_pipeline_answer_with_extra_keys_is_read() -> None:
         def model_dump_json(self) -> str:
             return _answer().model_dump_json()[:-1] + ', "added_in_0_9": 1}'
 
-    assert isinstance(_checked(_Ctx(), _read(), Newer()), PhotoMatchAnswer)  # type: ignore[arg-type]
+    assert isinstance(checked_answer(_Ctx(), _read(), Newer()), PhotoMatchAnswer)  # type: ignore[arg-type]
 
 
 def test_an_out_of_range_score_is_refused() -> None:
@@ -404,7 +404,7 @@ def test_an_out_of_range_score_is_refused() -> None:
                 _answer().model_dump_json().replace('"product_match":0.95', '"product_match":1.5')
             )
 
-    assert _checked(_Ctx(), _read(), Bad()) == "schema"  # type: ignore[arg-type]
+    assert checked_answer(_Ctx(), _read(), Bad()) == "schema"  # type: ignore[arg-type]
 
 
 # ---- the seam mirror of the pipeline contract ----

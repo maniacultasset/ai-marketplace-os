@@ -107,6 +107,34 @@ def test_a_stored_check_answers_for_one_colour_and_category(
     assert pm._same_check(stored, (NEW, OLD), "jackets", category_changed=changed) is same
 
 
+@pytest.mark.parametrize(
+    ("stored", "changed", "same"),
+    [
+        ("tank_tops", False, True),
+        ("jacket", False, False),
+        ("other_clothing", False, True),  # stored before the own words were read
+        ("other_clothing", True, False),  # the seller has just changed the words
+        ("jeans", False, False),
+    ],
+)
+def test_own_words_are_the_type_a_stored_check_answers_for(
+    stored: str, changed: bool, same: bool
+) -> None:
+    kind = pm.type_to_check("other_clothing", "tank_tops")
+    assert kind == "tank_tops"
+    current = {"key": NEW, "category": stored}
+    assert (
+        pm._same_check(current, (NEW, OLD), kind, category_changed=changed, slug="other_clothing")
+        is same
+    )
+
+
+def test_the_type_is_the_category_unless_it_is_the_general_one() -> None:
+    assert pm.type_to_check("jeans", "tank_tops") == "jeans"
+    assert pm.type_to_check("other_clothing", None) == "other_clothing"
+    assert pm.type_to_check(None, "tank_tops") is None
+
+
 JACKET, JEANS = pm.title_mark("Denim Jacket"), pm.title_mark("Denim Jeans")
 ASKED = {"status": "mismatch", "product_match": 0.05, "title": JACKET}
 UNTITLED = {"status": "mismatch", "product_match": 0.05}
@@ -131,7 +159,7 @@ UNTITLED = {"status": "mismatch", "product_match": 0.05}
 def test_a_new_name_reopens_only_an_open_question_about_the_product(
     stored: dict[str, Any], changed: bool, due: bool
 ) -> None:
-    assert pm._renamed(stored, JEANS, title_changed=changed) is due
+    assert pm.renamed(stored, JEANS, title_changed=changed) is due
 
 
 def test_the_title_mark_is_of_the_words_the_model_reads() -> None:
@@ -375,3 +403,27 @@ async def test_switched_off_nothing_is_read(monkeypatch: pytest.MonkeyPatch, clo
     _switch(monkeypatch, on=False)
     assert await photo_wait.clash_after_wait(CTX) is False
     assert taken == []
+
+
+@pytest.mark.parametrize(("ended", "verdict"), [("mismatch", "clash"), ("failed", "unchecked")])
+async def test_a_check_that_ends_between_the_two_reads_is_read_again(
+    monkeypatch: pytest.MonkeyPatch, ended: str, verdict: str
+) -> None:
+    """The photo was read while its check ran, the jobs after it had ended: the photo is read once
+    more, so its answer counts."""
+    _switch(monkeypatch, on=True)
+    match = {} if ended == "failed" else {"product_match": 0.9, "colour_match": 0.1}
+    reads = [[_row(status="checking")], [_row(status=ended, match=match)]]
+
+    async def listing_set(_product: uuid.UUID) -> list[ListingImageRow]:
+        return reads.pop(0)
+
+    async def live_among(_ids: list[uuid.UUID]) -> set[uuid.UUID]:
+        return set()
+
+    uow: Any = SimpleNamespace(
+        images=SimpleNamespace(listing_set=listing_set),
+        job_runs=SimpleNamespace(live_among=live_among),
+    )
+    assert (await pm.look_at_front(uow, uuid.uuid4())).verdict == verdict
+    assert reads == []

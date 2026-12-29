@@ -62,6 +62,13 @@ _JSON_BODIES: dict[str, dict[str, Any]] = {
     "products_size_run_create": {"sizes": ["M"]},  # V1.1
     # client feedback 11 Nov
     "catalog_category_suggest": {"title": "Cotton kurta set with dupatta"},
+    "catalog_photo_check_create": {  # 3.1.0
+        "form_id": ID,
+        "storage_key": f"{ID}/{ID}/images/{ID}",
+        "title": "Slim jeans",
+        "category": "jeans",
+        "colour": "Blue",
+    },
     # W3C-38: no product, so the request never needs a seeded product id
     "catalog_category_requests_create": {"words": "Nehru jackets"},
     "skus_suggest": {"brand_name": "Acme"},  # a category needs a current template

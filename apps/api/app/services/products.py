@@ -56,10 +56,16 @@ from app.services.category_honesty import LOOKS_LIKE_GROUPS as CATEGORY_GROUP_NA
 from app.services.field_sources import FieldSource, field_sources
 from app.services.hsn_suggest import HsnSuggestion, suggest_hsn
 from app.services.image_fixes import fix_unavailable_for, fixes_for
-from app.services.images import CreateUpload, check_create_uploads, register_on_create
+from app.services.images import (
+    CheckedUpload,
+    CreateUpload,
+    check_create_uploads,
+    register_on_create,
+)
 from app.services.intake_values import PartyInput, check_price_le_mrp
 from app.services.package_sense import package_errors, package_warnings
-from app.services.photo_match import live_jobs, read_state
+from app.services.photo_draft import KEEP_KEY, keep_note
+from app.services.photo_match import colour_to_check, live_jobs, read_state, type_to_check
 from app.services.photo_views import SizeChartCheck, ViewState
 from app.services.product_facts import (
     SIZE_CHART_KEY,
@@ -121,6 +127,8 @@ class NewProduct:
     size_chart: Mapping[str, Any] | None = None
     id: uuid.UUID | None = None
     image_uploads: tuple[CreateUpload, ...] = ()
+    # the photo check before the save whose question the seller answered with a keep
+    kept_photo_check: uuid.UUID | None = None
     # SI5: the barcode `(type, value)` and the GTIN exemption
     product_identifier: tuple[str, str] | None = None
     identifier_exemption: bool | None = None
@@ -906,6 +914,28 @@ def check_package(
         )
 
 
+async def _kept_on_the_form(
+    uow: TenantUnitOfWork,
+    principal: Principal,
+    cmd: NewProduct,
+    facts: Mapping[str, Any],
+    checked: Sequence[CheckedUpload],
+) -> dict[str, Any] | None:
+    """The Front's first metadata when the seller kept its photo before the save, else None."""
+    front = next((c for c in checked if c.upload.slot is ImageSlot.MAIN), None)
+    if cmd.kept_photo_check is None or front is None:
+        return None
+    note = await keep_note(
+        uow,
+        principal,
+        cmd.kept_photo_check,
+        image_id=front.image_id,
+        colour=colour_to_check(facts, cmd.title),
+        category=type_to_check(cmd.category, cmd.product_type),
+    )
+    return None if note is None else {KEEP_KEY: note}
+
+
 async def _create_product(principal: Principal, cmd: NewProduct) -> ProductView:
     _refuse_nul(cmd)
     if cmd.images:
@@ -974,7 +1004,8 @@ async def _create_product(principal: Principal, cmd: NewProduct) -> ProductView:
                 raise NotFoundError("image_uploads[0]") from None
             raise
         if checked:
-            await register_on_create(uow, principal, row.id, checked)
+            note = await _kept_on_the_form(uow, principal, cmd, facts, checked)
+            await register_on_create(uow, principal, row.id, checked, main_metadata=note)
         typed: dict[str, Any] = {
             "style_number": cmd.style_number,
             "brand_name": brand_name,

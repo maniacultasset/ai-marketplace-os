@@ -25,6 +25,7 @@ the job spine. Every write names the tenant and, for a running job, fences on th
 
 from __future__ import annotations
 
+import builtins
 import hashlib
 import json
 import uuid
@@ -496,6 +497,42 @@ class JobRunRepository(TenantScopedRepository[JobRun]):
             .limit(1)
         )
         return (await self.db.execute(stmt)).scalar_one_or_none()
+
+    async def with_payload(
+        self, entity_type: str, entity_id: uuid.UUID, payload_key: str, *, limit: int
+    ) -> builtins.list[JobRun]:
+        """The newest jobs of one entity whose payload has `payload_key`, newest first."""
+        if not isinstance(entity_id, uuid.UUID):
+            raise ValueError("entity_id must be a UUID")
+        stmt = (
+            self._select()
+            .where(
+                JobRun.entity_type == entity_type,
+                JobRun.entity_id == entity_id,
+                JobRun.payload_json.has_key(payload_key),
+            )
+            .order_by(JobRun.queued_at.desc(), JobRun.id.desc())
+            .limit(limit)
+        )
+        return list((await self.db.execute(stmt)).scalars())
+
+    async def count_with_payload(
+        self,
+        entity_type: str,
+        payload_key: str,
+        *,
+        since: datetime | None = None,
+        where: tuple[str, str] | None = None,
+    ) -> int:
+        """How many jobs about `entity_type` carry `payload_key`, queued since `since` and with
+        the text field `where` (name, value) inside it, whatever became of them."""
+        filters = [JobRun.entity_type == entity_type, JobRun.payload_json.has_key(payload_key)]
+        if since is not None:
+            filters.append(JobRun.queued_at >= since)
+        if where is not None:
+            filters.append(JobRun.payload_json[payload_key][where[0]].astext == where[1])
+        stmt = self._select().where(*filters).with_only_columns(func.count())
+        return int((await self.db.execute(stmt)).scalar_one())
 
     async def live_among(self, job_ids: Sequence[uuid.UUID]) -> set[uuid.UUID]:
         """The ids among `job_ids` of this tenant's jobs still `queued` or `running`, in one

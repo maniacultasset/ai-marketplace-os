@@ -7,6 +7,8 @@ from typing import Annotated, Final
 from pydantic import AfterValidator, Field
 from pydantic_core import PydanticCustomError
 
+from app.services.intake_values import own_words
+
 STORAGE_KEY_MAX: Final = 512
 
 
@@ -34,3 +36,15 @@ StorageKey = Annotated[
     ),
     AfterValidator(_storage_key_shape),
 ]
+
+
+def _own_words(value: str) -> str:
+    try:
+        return own_words(value)
+    except ValueError as exc:
+        text = str(exc)
+        raise PydanticCustomError("mkos_invalid", f"{text[0].upper()}{text[1:]}.") from None
+
+
+# The seller's own words for what a product is, read back in short form (`tank_tops`).
+OwnWords = Annotated[str, Field(max_length=64), AfterValidator(_own_words)]

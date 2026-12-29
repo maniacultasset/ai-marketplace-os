@@ -66,6 +66,24 @@ error code or migration. Later week 2 work adds its fields under this heading.
     whether the image address of a listing stays the same from day to day.
   - **Behaviour.** A value holds at most 4,000 characters and 20 entries (`cut` marks more), an alert at most 50 changes
     (`changes_cut` marks more).
+- The photo check before a product is saved.
+  - **Public API.** New `POST /catalog/photo-checks` (owner, operator) and `GET /catalog/photo-checks/{check_id}`:
+    does the uploaded Front photo show the product being typed, in the colour typed? The ask takes `form_id`,
+    `storage_key`, `title`, `category`, `colour` and, optional, `product_type`, and saves nothing. It answers `202` `queued` with the id to read, or
+    `200`: the earlier answer of the same photo, colour and type, or `unavailable` when no check can run (switched off,
+    past a limit, or a product has the photo). The read ends as `checked` with `photo_match` (the fields of
+    `ImageOut.photo_match`), `unavailable` or `failed`. While AI is paused the ask is `503`; past the daily cap `429`.
+  - **FE notice.** Only `checked` says anything about the photo. On every other answer go on without a word: the
+    product's own check follows after the save. Ask when the seller leaves the step, never on each key: a form may ask
+    for 6 checks, a brand for 100 in 24 hours.
+  - **Public API.** `ProductCreate` gains `kept_photo_check`, optional: the `check_id` whose question about the Front
+    the seller answered with a keep. The photo stays kept on the product. One that is not about this photo, colour and
+    type is left out, and the product is still created.
+  - **Behaviour.** The answer moves to the product at the save: the same photo, colour and type are not checked, or paid
+    for, a second time.
+  - **Behaviour.** With `other_clothing` the type is the seller's own words (`product_type`), before the save and after
+    it: send them with the ask. Other words are another check. A photo already checked as `other_clothing` is not checked
+    again until its words change.
 - What was sent beside what the marketplace shows (T60, T61).
   - **Public API.** New `GET /monitoring/listings/{listing_id}/sent`. `state` is `compared`, `not_sent`, `not_recorded`,
     `waiting`, `last_send_unfinished` or `not_available`; only `compared` has `items`, one per size or colour that is

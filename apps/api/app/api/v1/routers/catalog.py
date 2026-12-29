@@ -3,8 +3,9 @@ Platform rows only, so no tenant data is involved.
 
 Client feedback 11 Nov (item 5): the categories a seller can pick, with what each marketplace is
 sent for them (any member, platform rows only), and the category suggestion before a product is
-saved (ask: `product:import`; read: any member of the tenant, another tenant's is 404). Routes
-import no `sqlalchemy` or `app.db`; domain errors render through the shared handlers."""
+saved (ask: `product:import`; read: any member of the tenant, another tenant's is 404). 3.1.0: the photo
+check before a product is saved, with the same roles. Routes import no `sqlalchemy` or `app.db`; domain errors render through the shared handlers.
+"""
 
 from __future__ import annotations
 
@@ -27,6 +28,8 @@ from app.api.v1.schemas.catalog import (
     CategoryRequestIn,
     CategoryRequestOut,
     MarketplaceCategoryOut,
+    PhotoCheckIn,
+    PhotoCheckOut,
     PhotoViewRuleOut,
     RequirementLevelsOut,
     RequirementsOut,
@@ -37,9 +40,10 @@ from app.core.category_support import NOTHING, Support
 from app.core.config import get_settings
 from app.core.flags import v2_feature_on
 from app.core.rbac import Principal
-from app.services import category_draft, category_requests
+from app.services import category_draft, category_requests, photo_draft
 from app.services.budget import BudgetExceededError, CreditPausedError
 from app.services.catalog_categories import CategoryChoice, list_categories
+from app.services.images import ImageTooLargeError
 from app.services.photo_views import VIEW_LABELS, VIEW_SLOTS, MergedView
 from app.services.requirements import get_requirements
 
@@ -183,6 +187,59 @@ async def catalog_category_suggestion_get(
     Another tenant's suggestion is 404, as a missing one."""
     answer = await category_draft.read_draft_suggestion(principal, suggestion_id)
     return CategoryDraftSuggestionOut.model_validate(answer)
+
+
+@route(router, OPS["catalog_photo_check_create"])
+async def catalog_photo_check_create(
+    body: PhotoCheckIn,
+    idempotency_key: IdempotencyKey,
+    principal: CurrentPrincipal,
+    request: Request,
+    response: Response,
+) -> PhotoCheckOut:
+    """Does the uploaded Front photo show the product the seller is typing, in the colour they
+    typed? Ask once the photo is up and the type and the colour are filled, when the seller
+    leaves that step: 202 with the check to read with `GET /catalog/photo-checks/{check_id}`.
+    Nothing is saved. The same photo, colour and type answer the earlier check with nothing
+    spent (202 while it runs, 200 with its answer), and `POST /products` with the same photo
+    moves the answer to the product, so it is paid for once. When no check can run it is 200
+    `unavailable`: go on, the product's own check follows after the save. While AI is paused for
+    every brand it is 503 with the pause's code; past the daily cap 429."""
+    draft = photo_draft.DraftCheck(
+        form_id=body.form_id,
+        storage_key=body.storage_key,
+        title=body.title,
+        category=body.category,
+        colour=body.colour,
+        product_type=body.product_type,
+    )
+    try:
+        status, answer = await photo_draft.request_draft_check(
+            principal, idempotency_key, request.url.path, draft
+        )
+    except BudgetExceededError as exc:
+        raise ApiError(
+            429,
+            ErrorCode.BUDGET_EXCEEDED,
+            exc.message,
+            headers={"Retry-After": str(exc.retry_after_s)},
+        ) from None
+    except CreditPausedError as exc:
+        raise ApiError(503, exc.code, exc.message) from None
+    except ImageTooLargeError:
+        raise ApiError(413, ErrorCode.PAYLOAD_TOO_LARGE) from None
+    response.status_code = status
+    return PhotoCheckOut.model_validate(answer)
+
+
+@route(router, OPS["catalog_photo_check_get"])
+async def catalog_photo_check_get(
+    check_id: Annotated[UUID, PathParam()], principal: CurrentPrincipal
+) -> PhotoCheckOut:
+    """One photo check: `queued` while it runs, then `checked` with its `photo_match` (an unkept
+    `mismatch` is a question for the seller), `unavailable` or `failed`. Another tenant's check is
+    404, as a missing one."""
+    return PhotoCheckOut.model_validate(await photo_draft.read_draft_check(principal, check_id))
 
 
 @route(router, OPS["catalog_category_requests_create"])

@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import json
 import uuid
+from collections.abc import Mapping
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from typing import Any, Final, Protocol
@@ -396,9 +397,12 @@ async def register_on_create(
     principal: Principal,
     product_id: uuid.UUID,
     checked: list[CheckedUpload],
+    *,
+    main_metadata: Mapping[str, Any] | None = None,
 ) -> None:
     """In the create transaction, in `_register`'s lock order: no key registered already
-    (404), the live-job cap counting these jobs (429, CP8), then one row, job and audit each."""
+    (404), the live-job cap counting these jobs (429, CP8), then one row, job and audit each.
+    `main_metadata`: what the Front's row starts with."""
     await uow.images.lock_tenant_image_jobs()
     await uow.images.lock_product_images(product_id)
     keys = [c.upload.storage_key for c in checked]
@@ -425,6 +429,7 @@ async def register_on_create(
                 bytes=item.size,
                 position=position,
                 role=item.upload.role,
+                metadata=main_metadata if slot is ImageSlot.MAIN else None,
             ),
             field=f"image_uploads[{i}]",
         )

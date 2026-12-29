@@ -81,6 +81,7 @@ from app.api.v1.schemas.catalog import (
     CategoryCatalogOut,
     CategoryDraftSuggestionOut,
     CategoryRequestOut,
+    PhotoCheckOut,
     RequirementsOut,
 )
 from app.api.v1.schemas.category_suggestion import CategorySuggestionAccepted
@@ -1123,6 +1124,13 @@ _ROWS: Final[tuple[Operation, ...]] = (
     Operation("catalog_category_suggestion_get", "GET",
               "/catalog/category-suggestions/{suggestion_id}", 200, CategoryDraftSuggestionOut,
               "catalog", "Read a category suggestion", "SI14", path_id="suggestion_id",
+              action=A.TENANT_READ),
+    Operation("catalog_photo_check_create", "POST", "/catalog/photo-checks", 202, PhotoCheckOut,
+              "catalog", "Check a photo against the typed details before the product is saved",
+              "v2-8", has_body=True, body_ids=("storage_key",), idempotency=True,
+              action=A.PRODUCT_IMPORT, extra_codes=_AI_ADMISSION, also_status=200),
+    Operation("catalog_photo_check_get", "GET", "/catalog/photo-checks/{check_id}", 200,
+              PhotoCheckOut, "catalog", "Read a photo check", "v2-8", path_id="check_id",
               action=A.TENANT_READ),
     Operation("skus_availability", "GET", "/skus/availability", 200, SkuAvailabilityOut,
               "products", "Whether a SKU is free in this brand", "SI14", query=("sku",),
