@@ -135,7 +135,9 @@ PRICING_DENIED: Final = (
     " (competitive prices)."
 )
 # v2-1 T6: the Reports API ids and states, checked before any id reaches a path
-REPORT_ID_RE: Final = re.compile(r"[0-9]{1,32}", re.ASCII)
+# A report id is one path part: Amazon's reference says only "string", and its samples have letters
+# and up to 66 characters. No dot, slash, space or percent sign.
+REPORT_ID_RE: Final = re.compile(r"[A-Za-z0-9_-]{1,128}", re.ASCII)
 DOCUMENT_ID_RE: Final = re.compile(r"[A-Za-z0-9._-]{1,128}", re.ASCII)
 REPORT_STATES: Final = frozenset({"IN_QUEUE", "IN_PROGRESS", "DONE", "CANCELLED", "FATAL"})
 # v2-1 T11: the keyword search's inputs (ASCII digits only for a classification id)
@@ -722,7 +724,7 @@ class SpApiClient:
         """createReport for one allowed report type (`GET_MERCHANT_LISTINGS_ALL_DATA`) on this
         marketplace, with no `reportOptions` (D12). The only POST read: built by
         `_post_read_route`, so it passes the kill switch while publishing is paused. Answers the
-        report id (1-32 digits), else `MarketplaceUnavailable`."""
+        report id (`REPORT_ID_RE`), else `MarketplaceUnavailable`."""
         if report_type not in c.ALLOWED_REPORT_TYPES:
             raise ValueError("refused report type")
         body = {"reportType": report_type, "marketplaceIds": [self._marketplace_id]}
@@ -735,7 +737,7 @@ class SpApiClient:
         return found
 
     async def get_report(self, report_id: str) -> ReportStatus:
-        """getReport: the report's state. The id must be 1-32 ASCII digits (refused before the
+        """getReport: the report's state. The id must match `REPORT_ID_RE` (refused before the
         limiter or the token); an unknown state or document id is `MarketplaceUnavailable`."""
         if not isinstance(report_id, str) or not REPORT_ID_RE.fullmatch(report_id):
             raise ValueError("refused report id")

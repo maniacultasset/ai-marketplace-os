@@ -402,9 +402,10 @@ class _Run:
     async def participations(self) -> Outcome:
         sp, _ = self.clients()
         reply = await sp.get_participations()
-        if reply.status != 200 or not isinstance(reply.json, dict):
+        if reply.status != 200 or not isinstance(reply.json, dict | list):
             return "FAIL", f"Amazon answered {reply.status}"
-        payload = reply.json.get("payload")
+        # Amazon's reference shows both: the list under `payload` (its schema) and the bare list
+        payload = reply.json.get("payload") if isinstance(reply.json, dict) else reply.json
         entries = [e for e in payload if isinstance(e, dict)] if isinstance(payload, list) else []
         wanted = self.settings.amazon_marketplace_id
         mine = next((e for e in entries if _marketplace_id(e) == wanted), None)

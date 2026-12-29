@@ -516,9 +516,9 @@ def test_used_buy_box_is_ignored() -> None:
     [
         {"condition": "Used"},
         {"condition": "New", "offerType": "B2B"},
-        {},  # CODE-PLAN T12: `condition == "New"`; only offerType may be absent (fail closed)
+        {},  # only offerType may be absent (fail closed)
         {"condition": None},
-        {"condition": "new"},
+        {"condition": "NEW"},
     ],
 )
 def test_new_b2c_entry_only(over: dict[str, Any]) -> None:

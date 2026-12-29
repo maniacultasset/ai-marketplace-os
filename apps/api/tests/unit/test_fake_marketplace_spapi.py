@@ -340,3 +340,48 @@ async def test_si2_fake_ptd_serves_the_listing_definition(fake: Any) -> None:
     product = (await _envelope(client, token)).json()
     assert product["requirements"] == "LISTING_PRODUCT_ONLY"
     assert (await client.get(_link_path(product))).content == ptd_fixture("KURTA.schema.json")
+
+
+async def test_the_sample_forms_are_knobs_and_the_defaults_stay(fake: Any) -> None:
+    """Without a knob: a number as the report id, a base64 checksum, the `payload` wrapper and
+    `New`. With one: the forms of Amazon's reference samples."""
+    client, token, _ = fake
+
+    async def seen() -> tuple[Any, ...]:
+        body = {"reportType": "GET_MERCHANT_LISTINGS_ALL_DATA", "marketplaceIds": ["A21TJRUUN4KGV"]}
+        report = await client.post("/reports/2021-06-30/reports", json=body, headers=_h(token))
+        ptd = await client.get(
+            "/definitions/2020-09-01/productTypes/KURTA", params=Q, headers=_h(token)
+        )
+        shops = await client.get("/sellers/v1/marketplaceParticipations", headers=_h(token))
+        price = await client.get(
+            "/products/pricing/v0/competitivePrice",
+            params={
+                "MarketplaceId": Q["marketplaceIds"],
+                "ItemType": "Asin",
+                "Asins": "B0ABCDEF12",
+            },
+            headers=_h(token),
+        )
+        (offer,) = price.json()["payload"][0]["Product"]["CompetitivePricing"]["CompetitivePrices"]
+        return (
+            report.json()["reportId"],
+            len(ptd.json()["schema"]["checksum"]),
+            type(shops.json()),
+            offer["condition"],
+        )
+
+    prices = {"B0ABCDEF12": {"amount": "499.00"}}
+    await client.post("/__control", json={"spapi_pricing": prices})
+    assert await seen() == ("50001", 24, dict, "New")
+    prices["B0ABCDEF12"]["condition"] = "new"
+    await client.post(
+        "/__control",
+        json={
+            "spapi_pricing": prices,
+            "spapi_report": {"states": ["DONE"], "id": "ID323"},
+            "ptd": {"hex_checksum": True},
+            "spapi_participations": "bare_list",
+        },
+    )
+    assert await seen() == ("ID323", 32, list, "new")

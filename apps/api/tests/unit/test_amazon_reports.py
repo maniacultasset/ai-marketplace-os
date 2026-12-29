@@ -64,7 +64,7 @@ async def test_failed_states_are_returned(final: str) -> None:
     await client.aclose()
 
 
-@pytest.mark.parametrize("bad", ["../1", "1 2", "1" * 33, "", "\uff11\uff12", "12/3", None])
+@pytest.mark.parametrize("bad", ["../1", "1 2", "1" * 129, "", "\uff11\uff12", "12/3", None])
 async def test_bad_report_id_refused_before_anything(bad: Any) -> None:
     app = build_fake()
     client = spapi_client(app)

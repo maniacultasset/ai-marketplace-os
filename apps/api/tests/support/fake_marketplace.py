@@ -98,12 +98,19 @@ confirmed at DW1): `PUT|PATCH|GET /listings/2021-08-01/items/{sellerId}/{sku}?ma
   and one marketplace id (body sha256 in `/__calls`), and answers 202 `{reportId}` (sequential
   digits). `GET .../reports/{id}` walks the states scripted by `/__control spapi_report {states:
   [...]}` (default `["DONE"]`), one per call, naming `reportDocumentId` once DONE.
+  `spapi_report {"states": [...], "id": text}` names the next reports. AMAZON (the reference page
+  of createReport): every sample id has letters (`ID323`), the schema says only "string".
   `GET .../documents/{docId}` answers `{reportDocumentId, url, compressionAlgorithm?}`, the url
   `<base>/__report_docs/<token>?X-Amz-Signature=<canary>`, `<base>` being
   `FakeConfig.report_doc_base` or the request's own origin. `GET /__report_docs/{token}` answers
   400 when `x-amz-access-token` is sent, 403 past `spapi_report_expire_after n` downloads, and
   serves the merchant-listings TSV (BOM, English headers) from `spapi_catalog_listings {rows:
-  [{sku, asin, status, item_name, price}], gzip, pad_to}`. The listings search reads the same
+  [{sku, asin, status, item_name, price}], gzip, pad_to, coding, content_type, cut_empty}`.
+  AMAZON (the page "Report Type Values: Inventory"): this report is a tab-delimited file that
+  starts with a UTF-8 BOM, the default here. AMAZON (the page "Retrieve a Report"): the download
+  names its character set in `content-type`. GUESS: that a file comes in another coding
+  (`coding` writes the bytes, `content_type` is the header sent, and they may disagree), that a
+  row's empty last cells are cut (`cut_empty`), and a price such as `499.0000`. The listings search reads the same
   rows (product type `SHIRT`, `item_name`; a row's optional `bullets` list and `description`
   become `bullet_point` and `product_description`, so an imported row can be brought into
   Kuinn). `spapi_report_body gzip_bomb|corrupt_gzip|redirect|content_encoding` is a one-shot
@@ -136,7 +143,8 @@ confirmed at DW1): `PUT|PATCH|GET /listings/2021-08-01/items/{sellerId}/{sku}?ma
   (else 400) and answers `{payload: [Price]}`, one per ASIN: a New Buy Box entry
   (`CompetitivePriceId` "1") whose `ListingPrice.Amount` is the scripted amount written as raw
   JSON number text (so `499.50` is on the wire), from `/__control spapi_pricing {asin: {amount,
-  currency, status}}` (sticky); an unscripted ASIN has no competitive price. Each entry carries
+  currency, status, condition}}` (sticky; `condition` is `New` by default. AMAZON, the reference
+  page of getCompetitivePricing: its text says "New", every sample shows `new`); an unscripted ASIN has no competitive price. Each entry carries
   a fake `sellerId` and `belongsToRequester`, so a test can prove they never reach a DTO.
   `GET /products/pricing/v0/items/{asin}/offers` (getItemOffers; `MarketplaceId` and
   `ItemCondition` required, else 400) answers `{payload}` as scripted by `/__control
@@ -154,7 +162,10 @@ confirmed at DW1): `PUT|PATCH|GET /listings/2021-08-01/items/{sellerId}/{sku}?ma
   {isParticipating, hasSuspendedListings}, storeName}]}` for the token's seller, with the
   `x-amzn-RateLimit-Limit` header Amazon sends. `/__control spapi_participations` (sticky):
   `participating` (the default: Amazon.in), `suspended` (Amazon.in with suspended listings),
-  `not_participating` (Amazon.in, `isParticipating: false`), `other_only` (Amazon.ae only).
+  `not_participating` (Amazon.in, `isParticipating: false`), `other_only` (Amazon.ae only),
+  `bare_list` (Amazon.in, the list without `payload`. AMAZON, the reference page of
+  getMarketplaceParticipations: its example is the bare list, its schema and sandbox reply have
+  `payload`; which one a real answer has is a GUESS).
 
 Flipkart Seller API listings v3 (S22 T9; believed, DW1) under `/flipkart/sellers`:
 `POST /listings/v3` (create, a batch), `POST /listings/v3/update` (named attributes only) and
@@ -182,7 +193,9 @@ Product Type Definitions 2020-09-01 (DW2 T7; hand-written fixtures in `tests/fix
 - `GET /__ptd_schema/{token}` serves those bytes; it needs no token (a pre-signed link).
 - `/__control` `ptd`: `{"schema": "<fixture name>"}` (sticky: the fixture served for every
   product type), `"status": [429, 500, ...]` (one answer per PTD GET, consumed), and the one-shot
-  switches `bad_checksum`, `deny` (403), `not_enforced`, `external_ref` (the served schema gains
+  switches `bad_checksum`, `hex_checksum` (AMAZON, the reference page of
+  getDefinitionsProductType: its text says "Base64 MD5", its samples show 32 hex digits; which one
+  a real answer has is a GUESS), `deny` (403), `not_enforced`, `external_ref` (the served schema gains
   an external `$ref`), `oversize` (the link serves 16 MiB + 1 bytes), `redirect_link` (the link
   answers 302). `POST /__control/reset {"ptd": true}` clears them.
 - `/__calls` records each PTD and link call with the request's header names only.
@@ -324,6 +337,7 @@ class FakeState:
     spapi_search_paginate: int | None = None  # page the listings search at this size
     spapi_catalog_keywords: dict[str, list[dict[str, Any]]] = field(default_factory=dict)
     spapi_report_states: list[str] = field(default_factory=lambda: ["DONE"])
+    spapi_report_id: str | None = None  # the id createReport answers (default: a number)
     reports: dict[str, dict[str, Any]] = field(default_factory=dict)
     report_docs: dict[str, dict[str, Any]] = field(default_factory=dict)  # doc id -> served doc
     report_served: dict[str, dict[str, Any]] = field(default_factory=dict)  # token -> doc
@@ -1418,7 +1432,7 @@ def _restrictions(state: FakeState, request: Request) -> Response:
 
 PARTICIPATIONS_ROUTE: Final = "/sellers/v1/marketplaceParticipations"
 PARTICIPATION_SCENARIOS: Final = frozenset(
-    {"participating", "suspended", "not_participating", "other_only"}
+    {"participating", "suspended", "not_participating", "other_only", "bare_list"}
 )
 PARTICIPATIONS_RATE: Final = "0.016"
 _MARKETPLACES: Final = {
@@ -1462,7 +1476,8 @@ def _participations(state: FakeState, request: Request) -> Response:
             )
         ]
     return JSONResponse(
-        {"payload": payload}, headers={"x-amzn-RateLimit-Limit": PARTICIPATIONS_RATE}
+        payload if scenario == "bare_list" else {"payload": payload},
+        headers={"x-amzn-RateLimit-Limit": PARTICIPATIONS_RATE},
     )
 
 
@@ -1707,6 +1722,7 @@ PTD_FIXTURES: Final = Path(__file__).resolve().parents[1] / "fixtures" / "amazon
 PTD_US_MARKETPLACE: Final = "ATVPDKIKX0DER"
 PTD_SWITCHES: Final = (
     "bad_checksum",
+    "hex_checksum",
     "deny",
     "not_enforced",
     "external_ref",
@@ -1755,7 +1771,9 @@ def ptd_fixture(name: str) -> bytes:
     return (PTD_FIXTURES / name).read_bytes()
 
 
-def ptd_checksum(body: bytes) -> str:
+def ptd_checksum(body: bytes, *, hexadecimal: bool = False) -> str:
+    if hexadecimal:
+        return hashlib.md5(body, usedforsecurity=False).hexdigest()
     return base64.b64encode(hashlib.md5(body, usedforsecurity=False).digest()).decode("ascii")
 
 
@@ -1791,9 +1809,10 @@ def _ptd_get(state: FakeState, request: Request) -> Response:
         body = json.dumps(schema).encode("utf-8")
     token = secrets.token_hex(8)
     state.ptd_served[token] = body
-    checksum = ptd_checksum(body)
+    in_hex = _ptd_once(state, "hex_checksum")
+    checksum = ptd_checksum(body, hexadecimal=in_hex)
     if _ptd_once(state, "bad_checksum"):
-        checksum = ptd_checksum(body + b" ")
+        checksum = ptd_checksum(body + b" ", hexadecimal=in_hex)
     envelope["productType"] = product_type
     if "requirements" in envelope:
         envelope["requirements"] = requirements
@@ -1883,6 +1902,7 @@ def _v2_read_control(state: FakeState, body: dict[str, Any]) -> None:
     if isinstance(report, dict) and isinstance(report.get("states"), list):
         states = [str(x) for x in report["states"] if x in REPORT_STATES]
         state.spapi_report_states = states or ["DONE"]
+        state.spapi_report_id = report["id"] if isinstance(report.get("id"), str) else None
     if isinstance(body.get("spapi_report_expire_after"), int):
         state.spapi_report_expire_after = body["spapi_report_expire_after"]
         state.report_downloads = 0
@@ -1894,6 +1914,9 @@ def _v2_read_control(state: FakeState, body: dict[str, Any]) -> None:
             "rows": [dict(r) for r in listings["rows"] if isinstance(r, dict)],
             "gzip": listings.get("gzip") is True,
             "pad_to": int(listings.get("pad_to") or 0),
+            "coding": str(listings.get("coding") or ""),
+            "content_type": str(listings.get("content_type") or ""),
+            "cut_empty": listings.get("cut_empty") is True,
         }
 
 
@@ -2113,7 +2136,9 @@ async def _report_create(state: FakeState, request: Request) -> Response:
         or len(marketplaces) != 1
     ):
         return _errors("InvalidInput", "reportType and one marketplaceId are required", 400)
-    report_id = str(50_000 + len(state.reports) + 1)
+    report_id = state.spapi_report_id
+    if report_id is None:
+        report_id = str(50_000 + len(state.reports) + 1)
     state.reports[report_id] = {
         "type": body["reportType"],
         "states": list(state.spapi_report_states),
@@ -2145,8 +2170,15 @@ def _report_get(state: FakeState, request: Request) -> Response:
     return JSONResponse(reply)
 
 
-def merchant_listings_tsv(rows: list[Mapping[str, Any]], pad_to: int = 0) -> bytes:
-    """The merchant listings report a test scripts: a BOM, English headers, CRLF line ends."""
+def merchant_listings_tsv(
+    rows: list[Mapping[str, Any]],
+    pad_to: int = 0,
+    *,
+    coding: str = "utf-8-sig",
+    cut_empty: bool = False,
+) -> bytes:
+    """The merchant listings report a test scripts: a BOM, English headers, CRLF line ends.
+    `coding` writes other bytes (no BOM), `cut_empty` leaves out a row's empty last cells."""
     lines = ["\t".join(REPORT_COLUMNS)]
     for n, row in enumerate(rows):
         cells = {
@@ -2161,9 +2193,10 @@ def merchant_listings_tsv(rows: list[Mapping[str, Any]], pad_to: int = 0) -> byt
             "fulfillment-channel": "DEFAULT",
             "status": str(row.get("status", "Active")),
         }
-        lines.append("\t".join(cells[c] for c in REPORT_COLUMNS))
+        line = "\t".join(cells[c] for c in REPORT_COLUMNS)
+        lines.append(line.rstrip("\t") if cut_empty else line)
     text = "\r\n".join(lines) + "\r\n"
-    data = b"\xef\xbb\xbf" + text.encode("utf-8")
+    data = text.encode(coding)
     if len(data) < pad_to:  # a blank-SKU row whose description fills the rest
         filler = "\t" * 1 + "x" * (pad_to - len(data)) + "\t" * (len(REPORT_COLUMNS) - 2)
         data += (filler + "\r\n").encode("utf-8")
@@ -2179,10 +2212,18 @@ def _report_document(state: FakeState, request: Request, base: str) -> Response:
     if not document_id.startswith("amzn1.spdoc.1.4.eu."):
         return _errors("NotFound", "The report document was not found.", 404)
     listings = state.spapi_catalog_listings
-    body = merchant_listings_tsv(listings.get("rows") or [], listings.get("pad_to") or 0)
+    body = merchant_listings_tsv(
+        listings.get("rows") or [],
+        listings.get("pad_to") or 0,
+        coding=listings.get("coding") or "utf-8-sig",
+        cut_empty=listings.get("cut_empty") is True,
+    )
     compressed = listings.get("gzip") is True
     token = secrets.token_hex(8)
-    state.report_served[token] = {"body": gzip.compress(body) if compressed else body}
+    state.report_served[token] = {
+        "body": gzip.compress(body) if compressed else body,
+        "content_type": listings.get("content_type") or "application/octet-stream",
+    }
     reply: dict[str, Any] = {
         "reportDocumentId": document_id,
         "url": f"{base}/__report_docs/{token}?X-Amz-Expires=300&X-Amz-Signature={REPORT_SIGNATURE}",
@@ -2228,7 +2269,7 @@ def _report_download(state: FakeState, request: Request) -> Response:
             media_type="text/tab-separated-values",
             headers={"content-encoding": "gzip"},
         )
-    return Response(served["body"], media_type="application/octet-stream")
+    return Response(served["body"], headers={"content-type": served["content_type"]})
 
 
 CONFIG_KEYS: Final = (
@@ -2434,7 +2475,7 @@ def _price_entry(asin: str, spec: Mapping[str, str] | None, *, mode: str | None)
         prices.append(
             {
                 "CompetitivePriceId": "1",
-                "condition": "New",
+                "condition": spec.get("condition", "New"),
                 "offerType": "B2C",
                 "sellerId": FAKE_PRICE_SELLER,
                 "belongsToRequester": False,
