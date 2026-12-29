@@ -151,6 +151,10 @@ Q7: dict[str, str] = {
     "monitoring_alerts_get": "tenant:read",
     "monitoring_alerts_acknowledge": "tenant:read",
     "monitoring_listing_timeline": "tenant:read",
+    "monitoring_listing_sent": "tenant:read",
+    "monitoring_listing_sent_resend": "listing:edit",  # V2 week 2 T66: it writes a version, as an edit
+    # V2 week 2 T66: as the dismissal of a warning
+    "monitoring_listing_sent_keep": "listing:approve",
     "monitoring_listings_list": "tenant:read",  # V2 week 2 T48
     "listing_health_fixes_create": "listing:regenerate",  # v2-5 W2-C (CD16)
     "listing_health_fixes_rollback": "listing:regenerate",  # DOC 2.13: who asks for a fix

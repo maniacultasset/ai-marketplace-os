@@ -48,6 +48,8 @@ __all__ = [
     "ExportStatus",
     "ListingsBatch",
     "ReadBudget",
+    "SentField",
+    "SentResult",
     "SkipReason",
     "SnapshotRead",
     "SnapshotRow",
@@ -106,6 +108,28 @@ class SnapshotRow:
     attributes: dict[str, Any]
     price: Decimal | None
     fetched_at: datetime
+
+
+SentResult = Literal["same", "different", "missing_on_amazon", "only_on_amazon", "not_known"]
+
+
+@dataclass(frozen=True, slots=True)
+class SentField:
+    """V2 week 2 T60: one field of what was sent beside the marketplace's last read of it."""
+
+    path: str
+    """The compared path (`attributes.<name>`, `product_type`, `price`, `mrp`)."""
+    field: str
+    """The Kuinn path the screen opens (as `AlertChange.field`)."""
+    label: str
+    kind: str
+    result: SentResult
+    sent: tuple[str, ...]
+    amazon: tuple[str, ...]
+    alertable: bool
+    """True when a difference may be told as an alert; the others are in the table only."""
+    covers: frozenset[str]
+    """Every path an alert about this value may name."""
 
 
 # ---- Week 1 item 6: canonical JSON and the per-field digests (DOC:398) ----

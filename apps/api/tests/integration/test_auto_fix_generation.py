@@ -58,11 +58,12 @@ def with_attribute(monkeypatch: pytest.MonkeyPatch, key: str, value: Any) -> Non
     monkeypatch.setattr(generation, "run_listing_pipeline", patched)
 
 
-async def test_long_title_is_fixed_and_validated(gen_world: GenWorld) -> None:
-    """AC5: one rules call, the stored title within 200 and a prefix of the stub's title."""
+async def test_long_title_is_fixed_and_waits_for_review(gen_world: GenWorld) -> None:
+    """AC5: one rules call, the stored title within 200 and a prefix of the stub's title. The fix
+    cuts to the 200 limit, never to the 75 aim, so the draft waits for a person."""
     made = await generated(gen_world, scenario="stub:long_title")
     row = gen_world.listing(made.listing_id)
-    assert (row["status"], row["status_reason"]) == ("validated", None)
+    assert (row["status"], row["status_reason"]) == ("needs_review", None)
     stored = content(gen_world, made.version_id)
     title = stored["content"]["content"]["title"]
     assert stored["attempts_used"] == 1
@@ -163,7 +164,13 @@ async def test_patch_never_auto_fixed(api: httpx.AsyncClient, gen_world: GenWorl
     assert content(gen_world, version)["content"]["content"]["title"] == STUB_LONG_TITLE
     rows = issues(gen_world, made.listing_id)
     too_long = [r for r in rows if r["error_code"] == "FIELD_TOO_LONG"]
-    assert [r["status"] for r in too_long] == ["open"]
+    # over the 200 limit and over the 75 aim
+    assert [
+        (r["status"], r["severity"]) for r in sorted(too_long, key=lambda r: r["severity"])
+    ] == [
+        ("open", "error"),
+        ("open", "warning"),
+    ]
     assert [r for r in rows if r["status"] == "auto_fixed"] == []
 
 
@@ -199,7 +206,7 @@ async def test_the_trail_row_and_audit(api: httpx.AsyncClient, gen_world: GenWor
     assert row["resolved_by_user_id"] is None
     [(actor, user, after, reason)] = audits(gen_world, made.listing_id)
     assert (actor, user) == ("system", None)
-    assert after == {"status": "validated"}
+    assert after == {"status": "needs_review"}
     tag = reason[reason.index("[") :]
     assert tag.startswith("[reformat content.title v")
     assert len(tag.split()[-1].split("\u2192")[0]) == 16
@@ -241,7 +248,7 @@ async def test_a_replayed_persist_writes_no_second_trail(
     async with tenant_uow(gen_world.tenant("acme")) as uow:
         await real(plans[-1])(uow)
     after = (len(issues(gen_world, made.listing_id)), len(audits(gen_world, made.listing_id)))
-    assert before == after == (1, 1)
+    assert before == after == (2, 1)  # the fixed title's row and its open 75 warning
 
 
 async def test_a_fix_of_an_older_open_row_shows_in_the_fixing_version(gen_world: GenWorld) -> None:
@@ -255,7 +262,11 @@ async def test_a_fix_of_an_older_open_row_shows_in_the_fixing_version(gen_world:
     from .review_support import run_job
 
     first = await generated(gen_world, scenario="stub:blocked")
-    [open_row] = [r for r in issues(gen_world, first.listing_id) if r["status"] == "open"]
+    [open_row] = [
+        r
+        for r in issues(gen_world, first.listing_id)
+        if r["status"] == "open" and r["severity"] == "error"
+    ]
     assert open_row["error_code"] == "FIELD_TOO_LONG"
     principal = gen_world.principal(OPERATOR)
     async with tenant_uow(principal.tenant_id, user_id=principal.user_id) as uow:
@@ -264,10 +275,11 @@ async def test_a_fix_of_an_older_open_row_shows_in_the_fixing_version(gen_world:
         )
     await run_job(accepted.job_id)
     listing = gen_world.listing(first.listing_id)
-    assert listing["status"] == "validated"
+    assert listing["status"] == "needs_review"  # the fixed title is still over the 75 aim
     fixing_version = listing["current_version_id"]
     assert fixing_version != first.version_id
-    rows = issues(gen_world, first.listing_id)
+    found = issues(gen_world, first.listing_id)
+    rows = [r for r in found if r["severity"] == "error"]
     assert [
         (r["id"], r["status"], r["resolution"], r["listing_version_id"], r["occurrences"])
         for r in rows
@@ -277,4 +289,4 @@ async def test_a_fix_of_an_older_open_row_shows_in_the_fixing_version(gen_world:
     ]
     assert rows[1]["recurrence_of_id"] == open_row["id"]
     assert rows[1]["action_taken"] and rows[1]["dedupe_key"] == open_row["dedupe_key"]
-    assert [r for r in rows if r["status"] == "open"] == []
+    assert {r["severity"] for r in found if r["status"] == "open"} == {"warning"}

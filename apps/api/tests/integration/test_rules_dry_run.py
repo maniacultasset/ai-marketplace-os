@@ -103,7 +103,8 @@ async def test_rules_dry_run_221_golden(api: httpx.AsyncClient, dry_world: World
     assert body["listing_id"] == LISTING_ID
     assert body["validation_run_id"] is None
     assert isinstance(body["rules_version"], int) and body["rules_version"] > 0
-    (item,) = body["report"]["errors"]
+    item, aim = body["report"]["errors"]
+    assert (aim["severity"], aim["rule_id"][-4:]) == ("warning", "0015")
     assert (item["error_code"], item["field"], item["rule_id"]) == (
         "FIELD_TOO_LONG",
         "content.title",
@@ -116,7 +117,11 @@ async def test_rules_dry_run_200_passes(api: httpx.AsyncClient, dry_world: World
     response = await api.post(DRY_RUN, json=draft(TITLE_200), headers=_as(dry_world, "owner"))
     assert response.status_code == 200, response.text
     body = response.json()
-    assert body["passed"] is True and body["report"]["errors"] == []
+    assert body["passed"] is True
+    # 200 is still allowed; over 75 is a warning
+    assert [(e["severity"], e["rule_id"][-4:]) for e in body["report"]["errors"]] == [
+        ("warning", "0015")
+    ]
 
 
 async def test_rules_dry_run_persists_nothing(

@@ -11,6 +11,7 @@ import uuid
 from typing import Any
 
 import pytest
+from app.services.rules_engine import evaluate
 from app.workers import health_fix_job as job
 from app.workers.registry import JobContext
 from mkos_schemas.codes import ErrorCode
@@ -18,6 +19,8 @@ from mkos_schemas.enums import ErrorSource, JobKind
 from mkos_schemas.errors import ErrorItem, ErrorReport
 from mkos_schemas.listing import CanonicalListing
 from tests.adapters.amazon_support import listing
+from tests.rules_engine_builders import listing as draft
+from tests.unit.rules_engine.test_amazon_text_rules import resolved
 
 TEMPLATE = uuid.uuid4()
 DEFS = ("A01", "A03", "A08", "C01", "C02", "C03", "C04", "C05")
@@ -38,7 +41,9 @@ def _loaded() -> Any:
     return types.SimpleNamespace(
         listing=types.SimpleNamespace(id=uuid.uuid4()),
         base=types.SimpleNamespace(version=3),
-        rules=types.SimpleNamespace(template_id=TEMPLATE),
+        rules=types.SimpleNamespace(
+            template_id=TEMPLATE, ruleset=resolved("ethnic_wear_kurta_sets")
+        ),
         defs=types.SimpleNamespace(checks=[types.SimpleNamespace(check_id=c) for c in DEFS]),
     )
 
@@ -100,6 +105,28 @@ async def test_no_ptd_clean_check_is_c05_no_data_as_in_the_scan(world: dict[str,
     got = await _found(listing())
     assert got["C05"].result == "no_data" and got["A08"].status == "pass"
     assert [e.text for e in got["C05"].evidence] == ["No product type schema is stored"]
+
+
+async def test_a_fix_is_not_scored_by_the_rules_its_scan_left_out(world: dict[str, Any]) -> None:
+    """A title that was over 75 characters before the fix is no new problem of the fix: the scan
+    never scored it, so the re-score does not. An older rule still counts."""
+    ruleset = _loaded().rules.ruleset
+    merged = draft()
+    long = merged.model_copy(
+        update={"content": merged.content.model_copy(update={"title": "Cotton kurta " * 7})}
+    )
+    report = evaluate(long, ruleset)
+    assert "title longer than the 75 characters Amazon asks for" in [
+        e.message for e in report.errors
+    ]
+    got = _by_id(await job.market_findings(_ctx(), _loaded(), long, uuid.uuid4(), report))
+    assert got["C03"].status == "pass"
+    worse = long.model_copy(
+        update={"content": long.content.model_copy(update={"title": "Cotton kurta " * 20})}
+    )
+    report = evaluate(worse, ruleset)
+    got = _by_id(await job.market_findings(_ctx(), _loaded(), worse, uuid.uuid4(), report))
+    assert got["C03"].status == "fail"
 
 
 async def test_a_stored_ptd_check_scores_c05(world: dict[str, Any]) -> None:

@@ -176,7 +176,7 @@ async def is_stale(uow: TenantUnitOfWork, listing: Any) -> bool:
     if same is None or not same_flags(same, check.report):
         return True
     # v2-5 W2-A: an adopted listing is checked as `validate_listing` checks it (`adopted_checks`)
-    scope = await adopted_scope(uow, listing, canonical)
+    scope = await adopted_scope(uow, listing, canonical, version.changed_paths)
     if scope is None and await photos_changed(
         uow, listing, await photo_report(uow, canonical, version)
     ):

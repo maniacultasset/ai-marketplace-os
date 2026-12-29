@@ -67,7 +67,7 @@ error code or migration. Later week 2 work adds its fields under this heading.
   - **Behaviour.** A value holds at most 4,000 characters and 20 entries (`cut` marks more), an alert at most 50 changes
     (`changes_cut` marks more).
 - The photo check before a product is saved.
-  - **Public API.** New `POST /catalog/photo-checks` (owner, admin, operator) and `GET /catalog/photo-checks/{check_id}`:
+  - **Public API.** New `POST /catalog/photo-checks` (owner, operator) and `GET /catalog/photo-checks/{check_id}`:
     does the uploaded Front photo show the product being typed, in the colour typed? The ask takes `form_id`,
     `storage_key`, `title`, `category`, `colour` and, optional, `product_type`, and saves nothing. It answers `202` `queued` with the id to read, or
     `200`: the earlier answer of the same photo, colour and type, or `unavailable` when no check can run (switched off,
@@ -84,6 +84,46 @@ error code or migration. Later week 2 work adds its fields under this heading.
   - **Behaviour.** With `other_clothing` the type is the seller's own words (`product_type`), before the save and after
     it: send them with the ask. Other words are another check. A photo already checked as `other_clothing` is not checked
     again until its words change.
+- What was sent beside what the marketplace shows (T60, T61).
+  - **Public API.** New `GET /monitoring/listings/{listing_id}/sent`. `state` is `compared`, `not_sent`, `not_recorded`,
+    `waiting`, `last_send_unfinished` or `not_available`; only `compared` has `items`, one per size or colour that is
+    sold. Each field has `field`, `label`, `kind`, `result` (`same`, `different`, `missing_on_amazon`, `only_on_amazon` or
+    `not_known`), `sent` and `amazon` (a side of T50). Also `sent_at`, `read_at`, `alert_after` and `unsent_edits`. `404`
+    for another brand's listing, `501` while monitoring is off. The words are documented texts, not closed lists.
+  - **Behaviour.** Each send now keeps what it put on the marketplace in its own private file. A listing sent before this
+    release is `not_recorded` until it is sent again.
+  - **Behaviour.** A new alert: `field_path` `sent_version`, code `CONTENT_DRIFT`, kind `changed`. It opens at the
+    earliest 72 hours after the send, once per listing, when a field is still different or missing on two reads 20 hours
+    apart. It closes when the marketplace shows what was sent, or when a newer alert tells the same thing. In the answer of
+    this alert `before` is what was sent and `after` what the marketplace shows now; `changes` is `null` once it is closed.
+  - **FE notice.** `only_on_amazon` and `not_known` are no fault. A photo is `not_known` when its place is filled: the
+    marketplace gives it an address of its own.
+- The seller answers a difference (T66).
+  - **Public API.** Each field of `GET /monitoring/listings/{listing_id}/sent` gains `difference_id` (`null` when the two
+    sides do not differ), `can_keep` and `kept_at`, all optional.
+  - **Public API.** New `POST /monitoring/listings/{listing_id}/sent/keep` with `difference_ids` and an `Idempotency-Key`,
+    for a reviewer or an owner: the marketplace's version of these fields is accepted. The answer has `alerts_closed` and
+    `note`, a sentence for the seller on what a later full send does. `409 STALE_VERSION`: a difference is not there any
+    more, read `sent` again. `409 INVALID_STATUS_TRANSITION` says why in its message (`details.loc`: `not_compared`,
+    `price` or `resend_waiting`).
+  - **Public API.** `GET /monitoring/listings/{listing_id}/sent` gains `listing_version_id` (the version that was sent),
+    `resend` with `state` (`none`, `waiting_for_approval`, `approved`, `sending`, `rejected`, `not_sent`) and
+    `listing_version_id`, and `can_resend` per field, all optional.
+  - **Public API.** New `POST /monitoring/listings/{listing_id}/sent/resend` with `listing_version_id`, `difference_ids`
+    and an `Idempotency-Key`, for an operator or an owner. It sends nothing: it writes a version with the text that was
+    sent, which goes through `POST /listings/approve` and then `POST /listings/publish`. The answer has that version's id,
+    `fields` (all that goes out), `price_sent` (always `false`) and `note`. The same request again answers with the
+    version that waits. `409 STALE_VERSION`: read `sent` again. `409 INVALID_STATUS_TRANSITION` says why and what to do
+    in its message (`details.loc`: `unsent_change`, `not_published`, `in_review`, `not_compared`, `not_read`, `stopped`,
+    `product_changed`, `not_sendable`, `resend_waiting` or `resend_not_sent`). `422`: today's checks stop this version.
+  - **Behaviour.** `POST /listings/publish` of such a version sends the chosen fields only and asks the same rules again.
+    The alert stays open until a read shows what was sent.
+  - **Behaviour.** Keep sends nothing and changes no text of the seller. An alert that tells kept differences only closes
+    (`human_answer`). Another value on the marketplace, or a new send of the field, is told as before.
+  - **Behaviour.** An alert about changed content that was open when the listing was sent again closes only when a read
+    shows, for every field it names, what was sent or the value from before the change, or the seller kept the field. A
+    photo is answered by a new send of that photo. Any other named field keeps the alert open. Before, any later read
+    closed it.
 
 ## 3.0.0 (2026-12-27)
 

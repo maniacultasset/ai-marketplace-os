@@ -11,7 +11,8 @@ Per text field (`content.title`, `content.bullets`, `content.bullets[*]` for eac
 `content.description`, `keywords.search_terms`, `keywords.hidden_terms`, and `*` for rules that
 apply to every text field):
 - length limits by unit (`max_length` / `min_length`; several rules on one field keep the
-  tightest), item counts (`max_items` / `min_items`);
+  tightest), item counts (`max_items` / `min_items`). A `max_length` that only warns is an aim: one
+  plain line, never the limit;
 - banned words (`banned_terms` with word or substring match; the first `MAX_TERMS` are listed and
   `banned_count` counts them all). A regex list is never sent: it becomes one plain line;
 - plain lines for the rest: claims that need an attribute, format patterns, cross-field checks.
@@ -33,6 +34,7 @@ from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, field
 from typing import Final
 
+from mkos_schemas.enums import Severity
 from mkos_schemas.jobs import CategoryTemplate
 from mkos_schemas.rules import (
     AllowedValues,
@@ -85,6 +87,13 @@ TEXT_FIELDS: Final = (
 _REGEX_PACK_LINE: Final = {
     "contact": "No links, web addresses, emails or phone numbers.",
 }
+# So does the pack of a format pattern; any other pattern reads by its name.
+_PATTERN_PACK_LINE: Final = {
+    "title_symbols": "No ! $ ? _ { } ^ ¬ ¦, unless the brand name has it.",
+    "bullet_emoji": "No emojis.",
+    "search_asin": "No Amazon product numbers (ASIN).",
+}
+_UNIT_WORDS: Final = {"chars": "characters", "bytes": "bytes", "words": "words"}
 # The byte limit of the backend keywords is on both lists together (`limits_sent_keywords`).
 _ONE_VALUE: Final = "Counted together with the search terms: both are sent as one value."
 _REGEX_FALLBACK: Final = "Some text patterns are not allowed."
@@ -153,7 +162,9 @@ def _quoted(terms: Iterable[str], n: int = 3) -> str:
 
 def _text_rule(req: FieldRequirement, rule: Rule, banned: dict[str, list[str]]) -> None:
     d = rule.rule_def
-    if isinstance(d, MaxLength):
+    if isinstance(d, MaxLength) and rule.severity is not Severity.ERROR:
+        req.rules.append(f"Aim for {d.limit} {_UNIT_WORDS[d.unit]} or fewer.")
+    elif isinstance(d, MaxLength):
         _set_length(req, "max", d.unit, d.limit)
         if limits_sent_keywords(rule) and _ONE_VALUE not in req.rules:
             req.rules.append(_ONE_VALUE)
@@ -179,7 +190,8 @@ def _text_rule(req: FieldRequirement, rule: Rule, banned: dict[str, list[str]]) 
         )
     elif isinstance(d, Pattern):
         verb = "Must follow" if d.must == "match" else "Must not contain"
-        req.rules.append(f"{verb} the {_human(d.name).lower()} format.")
+        named = f"{verb} the {_human(d.name).lower()} format."
+        req.rules.append(_PATTERN_PACK_LINE.get(d.pack, named))
     elif isinstance(d, CrossField):
         req.rules.append(f"Checked against another field: {_human(d.name).lower()}.")
 

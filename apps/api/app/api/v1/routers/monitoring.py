@@ -18,6 +18,13 @@ each switch read through `v2_feature_on`, never the setting itself).
 - `GET /monitoring/listings/{listing_id}/timeline?limit=&cursor=`: the listing's change events,
   newest first (one page of its stored snapshot rows, each compared with the row before it,
   plus its monitor scans' score drops); 404 for an unknown or foreign listing.
+- `GET /monitoring/listings/{listing_id}/sent`: what was sent beside the newest stored read, field
+  by field (`services.sent_check`); 404 for an unknown or foreign listing.
+- `POST /monitoring/listings/{listing_id}/sent/resend`: the seller asks for chosen fields of the
+  last sent version to go out again (`services.sent_resend`). It writes a version that waits for
+  approval; nothing is sent.
+- `POST /monitoring/listings/{listing_id}/sent/keep`: the seller accepts chosen differences
+  (`services.sent_keep`). Nothing is sent.
 Alerts never block a publish or move a listing status. Routes import no `sqlalchemy` or `app.db`.
 """
 
@@ -27,11 +34,12 @@ from dataclasses import asdict
 from typing import Annotated
 from uuid import UUID
 
-from fastapi import APIRouter, Depends, Query
+from fastapi import APIRouter, Depends, Query, Request
+from mkos_schemas.codes import ErrorCode
 
-from app.api.errors import NotImplementedYet
+from app.api.errors import ApiError, NotImplementedYet
 from app.api.pagination import PageInfo, PageParams, encode_cursor
-from app.api.v1.deps import get_current_principal
+from app.api.v1.deps import IdempotencyKey, get_current_principal
 from app.api.v1.schemas.monitoring import (
     AlertState,
     MonitoringAlertOut,
@@ -39,14 +47,21 @@ from app.api.v1.schemas.monitoring import (
     MonitoringEventOut,
     MonitoringListingOut,
     MonitoringListingPage,
+    MonitoringSentKeepIn,
+    MonitoringSentKeptOut,
+    MonitoringSentOut,
+    MonitoringSentResendIn,
+    MonitoringSentResentOut,
     MonitoringTimelinePage,
 )
 from app.api.v1.surface import OPS, route
 from app.core.config import get_settings
+from app.core.errors import ConflictError
 from app.core.rbac import Principal
 from app.services import monitoring_alerts as alerts
-from app.services import monitoring_listings
+from app.services import monitoring_listings, sent_check, sent_keep, sent_resend
 from app.services.monitoring.gate import monitoring_on
+from app.services.sent_answer import SentRefusedError
 
 router = APIRouter()
 CurrentPrincipal = Annotated[Principal, Depends(get_current_principal)]
@@ -146,3 +161,88 @@ async def monitoring_listing_timeline(
         data=data,
         page=PageInfo(next_cursor=cursor, has_more=next_at is not None, limit=page.limit),
     )
+
+
+@route(router, OPS["monitoring_listing_sent"])
+async def monitoring_listing_sent(
+    listing_id: UUID, principal: CurrentPrincipal
+) -> MonitoringSentOut:
+    """What the seller sent beside what the marketplace shows on Kuinn's newest read, for each
+    item that is sold. Nothing is read on the marketplace for it."""
+    _gate(principal, "monitoring_listing_sent")
+    return MonitoringSentOut.model_validate(await sent_check.sent_view(principal, listing_id))
+
+
+STALE: str = (
+    "What you sent or what the marketplace shows has changed since you opened this page. Open it"
+    " again, then choose."
+)
+
+
+def _refused(exc: ConflictError) -> Exception:
+    """An answer to a difference that was not taken, in the seller's words."""
+    if isinstance(exc, SentRefusedError):
+        details = [{"loc": list(exc.loc), "msg": exc.message}]
+        return ApiError(409, exc.code, exc.message, details=details)
+    if exc.code is ErrorCode.STALE_VERSION:
+        return ApiError(409, exc.code, STALE)
+    return exc
+
+
+@route(router, OPS["monitoring_listing_sent_resend"])
+async def monitoring_listing_sent_resend(
+    listing_id: UUID,
+    body: MonitoringSentResendIn,
+    idempotency_key: IdempotencyKey,
+    principal: CurrentPrincipal,
+    request: Request,
+) -> MonitoringSentResentOut:
+    """Ask for the named fields of the last sent version to go out again (operator or owner).
+    **Nothing is sent.** It writes a version with the text that was sent, which a person who may
+    approve approves (`POST /listings/approve`) and then publishes (`POST /listings/publish`). Only
+    the named fields go out, never the price. The same request again answers with the version that
+    waits.
+
+    409 `STALE_VERSION`: another send or read since, read `sent` again. 409
+    `INVALID_STATUS_TRANSITION` says why and what to do in `message`, with `details.loc`:
+    `listing`, then `unsent_change`, `not_published`, `in_review`, `not_compared`, `not_read`,
+    `stopped`, `product_changed`, `not_sendable`, `resend_waiting` or `resend_not_sent`. 422: today's
+    checks stop this version; the listing stays as it is."""
+    _gate(principal, "monitoring_listing_sent_resend")
+    try:
+        out = await sent_resend.accept_resend(
+            principal,
+            idempotency_key,
+            request.url.path,
+            listing_id,
+            body.listing_version_id,
+            body.difference_ids,
+        )
+    except ConflictError as exc:
+        raise _refused(exc) from None
+    return MonitoringSentResentOut.model_validate(out)
+
+
+@route(router, OPS["monitoring_listing_sent_keep"])
+async def monitoring_listing_sent_keep(
+    listing_id: UUID,
+    body: MonitoringSentKeepIn,
+    idempotency_key: IdempotencyKey,
+    principal: CurrentPrincipal,
+    request: Request,
+) -> MonitoringSentKeptOut:
+    """Keep what the marketplace shows for the named differences (reviewer or owner). Nothing is
+    sent and the seller's own text is not changed. An alert that tells kept differences only is
+    closed; another value on the marketplace is told again.
+
+    409 `STALE_VERSION`: a named difference is not there any more, read `sent` again. 409
+    `INVALID_STATUS_TRANSITION` says why in `message`, with `details.loc`: `listing`, then
+    `not_compared`, `price` or `resend_waiting`."""
+    _gate(principal, "monitoring_listing_sent_keep")
+    try:
+        out = await sent_keep.accept_keep(
+            principal, idempotency_key, request.url.path, listing_id, body.difference_ids
+        )
+    except ConflictError as exc:
+        raise _refused(exc) from None
+    return MonitoringSentKeptOut.model_validate(out)

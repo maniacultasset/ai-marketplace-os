@@ -215,6 +215,45 @@ async def test_kuinn_fix_goes_proposed_approved_published_verified_live(
     assert "t03:title_missing_fit" in before and "t03:title_missing_fit" not in after
 
 
+async def test_a_live_listing_with_a_title_over_75_is_published_fixed_and_published_again(
+    api: httpx.AsyncClient, pub: PubWorld, world: SnapshotReads, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Amazon still takes up to 200 characters, so over 75 only warns: the draft is approved and
+    published, and a fix of the live listing is neither refused for the length its title already
+    had nor cut to 75."""
+    from app.workers import generation
+    from mkos_pipeline import run_listing_pipeline as real
+
+    long = (
+        "Cotton Kurta Set for Women with Straight Fit and Round Neck in Navy for Daily Office Wear"
+    )
+    assert 75 < len(long) < 200 - len(FIXED)
+
+    async def titled(ctx: Any, deps: Any) -> Any:
+        result = await real(ctx, deps)
+        listing = result.listing
+        assert listing is not None
+        content = listing.content.model_copy(update={"title": long})
+        return result.model_copy(
+            update={"listing": listing.model_copy(update={"content": content})}
+        )
+
+    monkeypatch.setattr(generation, "run_listing_pipeline", titled)
+    made, _, fix_id, new_title = await _published_fix(api, pub, world)
+    assert new_title == f"{long}{FIXED}"
+    stored = pub.scalar(
+        "SELECT content_json #>> '{content,title}' FROM listing_versions WHERE id = %s",
+        [_fix(pub, fix_id)["after_version_id"]],
+    )
+    assert stored == new_title
+    first = pub.scalar(
+        "SELECT error_report_json FROM validation_runs WHERE listing_version_id = %s"
+        " AND source = 'rules_engine' ORDER BY created_at LIMIT 1",
+        [made.version_id],
+    )
+    assert [e["severity"] for e in first["errors"] if e["field"] == "content.title"] == ["warning"]
+
+
 @pytest.mark.parametrize("asks", [True, False], ids=["check_on", "check_off"])
 async def test_a_fix_goes_through_and_says_when_the_marketplace_was_not_asked(
     api: httpx.AsyncClient,

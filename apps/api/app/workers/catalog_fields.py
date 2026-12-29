@@ -1,27 +1,31 @@
 """The catalog fields report (V2 week 2 T01): which fields the marketplace fills in its catalogue,
-offer, price and listing answers for a few given products, so research relies only on what is
-there. `python -m app.workers.catalog_fields --tenant-id T --account ID (--asin A | --sku S) ...
---confirm` runs it; the staff CLI's `ops catalog-fields --tenant-slug S ...` hands over to it (a
-worker process, as `ops amazon-check`: the CLI never imports the decrypt path).
+offer, price and listing answers for the products a few search words find, or for given products,
+so research relies only on what is there. `python -m app.workers.catalog_fields --tenant-id T
+--account ID (--word W | --asin A | --sku S) ... --confirm` runs it; the staff CLI's
+`ops catalog-fields --tenant-slug S ...` hands over to it (a worker process, as
+`ops amazon-check`: the CLI never imports the decrypt path).
 
 The reads, each through the shared SP-API client and the account's own limiter buckets (`RATES`):
+- for each `--word`: one page of searchCatalogItems; its first `PER_WORD` products are read as if
+  given with `--asin`, a product two words find only once;
 - for each `--asin`: getCatalogItem with attributes, images and the family, and getItemOffers;
 - for all of them: getCompetitivePricing, at most 20 products a call;
 - for each `--sku` (the account's own listing): getListingsItem as a listing snapshot asks it.
 
 Guards:
 - It does not start without `--tenant-id`, `--account` (the account's id, never a default),
-  1 to `MAX_PRODUCTS` products and `--confirm`. The account must be an active Amazon account of
-  the tenant.
+  1 to `MAX_PRODUCTS` products (a word counts as `PER_WORD`) and `--confirm`. The account must
+  be an active Amazon account of the tenant.
 - Reads only: `CappedGets` refuses every method but GET before it is sent.
-- The hard cap is the planned calls plus `EXTRA_TRIES` for repeats after a throttle. It is
-  printed before anything is opened, and counted where a request leaves, so a repeat counts too.
-- A refused or throttled read is not asked again for the next products.
+- The hard cap is the planned calls (for the most the words can find) plus `EXTRA_TRIES` for
+  repeats after a throttle. It is printed before anything is opened, and counted where a request
+  leaves, so a repeat counts too.
+- A refused or throttled read is not asked again for the next words or products.
 - The access token is the stored one, opened in memory. A refused token is an answer: it is never
   refreshed here, so the account row does not change.
 
 It prints counts and field names only: a name is a key of the reply that looks like one
-(`FIELD_NAME`), never a value, so no title, price, product, SKU or seller id is printed; the
+(`FIELD_NAME`), never a value, so no word, title, price, product, SKU or seller id is printed; the
 client's log lines are off for the run. Nothing the marketplace answers is stored. Two technical
 rows are written, as on every marketplace call: the limiter's counters and one `audit_log` row
 that the account's token was used (`marketplace_account.credential_used`).
@@ -54,7 +58,13 @@ from typing import Any, Final
 import httpx
 
 from app.adapters.amazon import constants as c
-from app.adapters.amazon.client import ASIN_RE, SpApiClient, SpApiResponse, validate_sku
+from app.adapters.amazon.client import (
+    ASIN_RE,
+    KEYWORD_MAX_LENGTH,
+    SpApiClient,
+    SpApiResponse,
+    validate_sku,
+)
 from app.adapters.amazon.endpoint import spapi_endpoint_errors
 from app.adapters.base import AdapterError, AuthExpired, PermissionDenied, RateLimited
 from app.adapters.oauth.http import make_transport
@@ -69,7 +79,8 @@ from app.workers.outbound_limiter import PgOutboundLimiter
 __all__ = ["CallCapReached", "CappedGets", "FieldsReport", "call_cap", "count_fields", "filled"]
 
 LABEL: Final = "catalog fields"
-MAX_PRODUCTS: Final = 20  # ASINs and SKUs together
+MAX_PRODUCTS: Final = 20  # ASINs, SKUs and what the words may find, together
+PER_WORD: Final = 5  # the first products of one search
 EXTRA_TRIES: Final = 10
 EXIT_REFUSED: Final = 3
 # everything a catalogue read documents but `vendorDetails`, which is for vendors
@@ -105,20 +116,32 @@ def _batches(asins: Sequence[str]) -> list[list[str]]:
     return [list(asins[i : i + size]) for i in range(0, len(asins), size)]
 
 
-def _planned(asins: Sequence[str], skus: Sequence[str]) -> int:
-    return 2 * len(asins) + len(_batches(asins)) + len(skus)
+def _price_calls(products: int) -> int:
+    return len(range(0, products, c.COMPETITIVE_PRICE_MAX_ASINS))
 
 
-def call_cap(asins: Sequence[str], skus: Sequence[str]) -> int:
+def _most(asins: Sequence[str], words: Sequence[str]) -> int:
+    """The most products a run may read: the given ones and all the words may find."""
+    return len(asins) + PER_WORD * len(words)
+
+
+def _planned(asins: Sequence[str], skus: Sequence[str], words: Sequence[str] = ()) -> int:
+    most = _most(asins, words)
+    return len(words) + 2 * most + _price_calls(most) + len(skus)
+
+
+def call_cap(asins: Sequence[str], skus: Sequence[str], words: Sequence[str] = ()) -> int:
     """The most calls one run may send, repeats included."""
-    return _planned(asins, skus) + EXTRA_TRIES
+    return _planned(asins, skus, words) + EXTRA_TRIES
 
 
-def plan_line(asins: Sequence[str], skus: Sequence[str]) -> str:
+def plan_line(asins: Sequence[str], skus: Sequence[str], words: Sequence[str] = ()) -> str:
+    most = _most(asins, words)
+    search, up_to = (f"{len(words)} search, up to ", "up to ") if words else ("", "")
     return (
-        f"{LABEL}: {len(asins)} catalogue, {len(asins)} offer, {len(_batches(asins))} price and "
-        f"{len(skus)} listing read(s): {_planned(asins, skus)} call(s) planned, never more than "
-        f"{call_cap(asins, skus)}. Reads only, no answer is stored."
+        f"{LABEL}: {search}{most} catalogue, {most} offer, {_price_calls(most)} price and "
+        f"{len(skus)} listing read(s): {up_to}{_planned(asins, skus, words)} call(s) planned, "
+        f"never more than {call_cap(asins, skus, words)}. Reads only, no answer is stored."
     )
 
 
@@ -193,12 +216,14 @@ NOT_FOUND: Final = "not found"
 
 @dataclass
 class FieldsReport:
+    search: Answers
     catalogue: Answers
     offers: Answers
     price: Answers
     listing: Answers
     # products with each of the three fields that may hold a maximum retail price
     mrp: int = 0
+    found: int = 0  # products the words found, each once
     capped: bool = False
 
     @property
@@ -208,11 +233,18 @@ class FieldsReport:
     @property
     def complete(self) -> bool:
         return not self.capped and all(
-            kind.answered + kind.problems[NOT_FOUND] == kind.asked for kind in self.kinds
+            kind.answered + kind.problems[NOT_FOUND] == kind.asked
+            for kind in (self.search, *self.kinds)
         )
 
     def render(self, calls: int) -> str:
-        lines = [line for kind in self.kinds if kind.asked for line in kind.lines()]
+        lines: list[str] = []
+        if self.search.asked:
+            found = str(self.found) if self.search.answered else "not known"
+            if found == "0":
+                found += ". Nothing to count, try other words."
+            lines += [*self.search.lines(), f"products found: {found}"]
+        lines += [line for kind in self.kinds if kind.asked for line in kind.lines()]
         if self.catalogue.asked:
             listed = self.catalogue.fields[("attributes", "list_price")]
             offered = self.offers.fields[("Summary", "ListPrice")]
@@ -251,6 +283,28 @@ def _part(body: Any, *names: str) -> Any:
     for name in names:
         body = body.get(name) if isinstance(body, Mapping) else None
     return body
+
+
+async def _search(client: SpApiClient, report: FieldsReport, words: Sequence[str]) -> list[str]:
+    """The first products each word finds, each once."""
+    found: dict[str, None] = {}
+    for word in words:
+
+        async def search(word: str = word) -> SpApiResponse:
+            return await client.search_catalog_keywords(
+                [word], page_size=PER_WORD, max_pages=1, included="summaries"
+            )
+
+        go_on, reply = await _ask(report.search, search)
+        if reply is not None:
+            report.search.answered += 1
+            items = _part(reply.json, "items")
+            asins = [_part(row, "asin") for row in items] if isinstance(items, list) else []
+            good = [a for a in asins if isinstance(a, str) and ASIN_RE.fullmatch(a)]
+            found.update(dict.fromkeys(good[:PER_WORD]))
+        if not go_on:
+            break
+    return list(found)
 
 
 async def _reads(
@@ -312,17 +366,28 @@ async def _reads(
 
 
 async def count_fields(
-    client: SpApiClient, asins: Sequence[str], skus: Sequence[str], *, marketplace_id: str
+    client: SpApiClient,
+    asins: Sequence[str],
+    skus: Sequence[str],
+    words: Sequence[str] = (),
+    *,
+    marketplace_id: str,
 ) -> FieldsReport:
     """Every read of one run, counted. A failed read is counted and never raises."""
     report = FieldsReport(
+        Answers("search", len(words)),
         Answers("catalogue", len(asins)),
         Answers("offers", len(asins)),
         Answers("price", len(asins), depth=5),
         Answers("listing", len(skus)),
     )
     try:
-        await _reads(client, report, list(asins), list(skus), marketplace_id)
+        found = await _search(client, report, words)
+        report.found = len(found)
+        products = list(dict.fromkeys([*asins, *found]))
+        for kind in (report.catalogue, report.offers, report.price):
+            kind.asked = len(products)
+        await _reads(client, report, products, list(skus), marketplace_id)
     except CallCapReached:
         report.capped = True
     return report
@@ -381,31 +446,47 @@ def _sku(value: str) -> str:
     return value
 
 
+def _word(value: str) -> str:
+    word = value.strip()
+    # what the client would refuse, said before anything is opened; the message never echoes it
+    if not word or not word.isprintable() or "," in word or len(word) > KEYWORD_MAX_LENGTH:
+        raise argparse.ArgumentTypeError(
+            f"--word must be 1 to {KEYWORD_MAX_LENGTH} characters with no comma"
+        )
+    return word
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="python -m app.workers.catalog_fields")
     parser.add_argument("--tenant-id", type=_uuid, required=True)
     parser.add_argument("--account", type=_uuid, required=True)
+    parser.add_argument("--word", type=_word, action="append", default=[])
     parser.add_argument("--asin", type=_asin, action="append", default=[])
     parser.add_argument("--sku", type=_sku, action="append", default=[])
     parser.add_argument("--confirm", action="store_true", required=True)
     return parser
 
 
-async def _main(args: argparse.Namespace, asins: list[str], skus: list[str]) -> int:
+async def _main(
+    args: argparse.Namespace, asins: list[str], skus: list[str], words: list[str]
+) -> int:
     from app.db.session import dispose_engine
 
-    transport = CappedGets(make_transport(), cap=call_cap(asins, skus))
+    transport = CappedGets(make_transport(), cap=call_cap(asins, skus, words))
     client: SpApiClient | None = None
     try:
         with request_context(new_request_id()):
-            sys.stdout.write(plan_line(asins, skus) + "\n")
+            sys.stdout.write(plan_line(asins, skus, words) + "\n")
             sys.stdout.flush()
             client = await open_client(args.tenant_id, args.account, transport)
             report = await count_fields(
-                client, asins, skus, marketplace_id=get_settings().amazon_marketplace_id
+                client, asins, skus, words, marketplace_id=get_settings().amazon_marketplace_id
             )
     except AccountRefused:
-        sys.stderr.write(f"{LABEL}: refused (not an active Amazon account of this tenant)\n")
+        sys.stderr.write(
+            f"{LABEL}: refused. This brand has no connected Amazon account with that id. "
+            "Connect Amazon for the brand, then run again.\n"
+        )
         return EXIT_REFUSED
     except Exception as exc:  # the class only, never the message
         sys.stderr.write(f"{LABEL}: failed ({type(exc).__name__})\n")
@@ -423,11 +504,15 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser = build_parser()
     args = parser.parse_args(argv)
     asins, skus = list(dict.fromkeys(args.asin)), list(dict.fromkeys(args.sku))
-    if not 1 <= len(asins) + len(skus) <= MAX_PRODUCTS:
-        parser.error(f"give 1 to {MAX_PRODUCTS} products (--asin and --sku together)")
+    words = list(dict.fromkeys(args.word))
+    if not 1 <= _most(asins, words) + len(skus) <= MAX_PRODUCTS:
+        parser.error(
+            f"give 1 to {MAX_PRODUCTS} products (--asin and --sku together, "
+            f"{PER_WORD} for each --word)"
+        )
     configure_logging(get_settings())
     logging.getLogger("app").setLevel(logging.WARNING)  # the output is counts and names only
-    return asyncio.run(_main(args, asins, skus))
+    return asyncio.run(_main(args, asins, skus, words))
 
 
 if __name__ == "__main__":

@@ -328,7 +328,10 @@ def draft_loaders(monkeypatch: pytest.MonkeyPatch) -> None:
     )
 
     async def rules_check(*_a: Any) -> Any:
-        return SimpleNamespace(report=ErrorReport(status="failed", errors=[missing]))
+        return SimpleNamespace(
+            report=ErrorReport(status="failed", errors=[missing]),
+            ruleset=SimpleNamespace(rules=[]),
+        )
 
     async def schemas(*_a: Any, **_k: Any) -> tuple[Any, None]:
         return object(), None

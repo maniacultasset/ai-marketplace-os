@@ -1,4 +1,4 @@
-"""v2-4 PR-3 (V2-W2 design 5.5): the four `/monitoring/*` routes with their case matrix.
+"""v2-4 PR-3 (V2-W2 design 5.5): the `/monitoring/*` routes with their case matrix.
 
 - 501 while monitoring is off for the caller's tenant (either switch);
 - the alert list and read reach the monitor's rows and the adapters' marketplace-error rows,
@@ -50,6 +50,10 @@ def _ack(alert_id: uuid.UUID | str) -> str:
 
 def _timeline(listing_id: uuid.UUID | str) -> str:
     return f"{PREFIX}/monitoring/listings/{listing_id}/timeline"
+
+
+def _sent(listing_id: uuid.UUID | str) -> str:
+    return f"{PREFIX}/monitoring/listings/{listing_id}/sent"
 
 
 def _amazon_row(
@@ -499,6 +503,7 @@ async def test_switch_off_is_501(
     assert (await api.get(_alert(drift), headers=headers)).status_code == 501
     assert (await api.post(_ack(drift), headers=headers)).status_code == 501
     assert (await api.get(_timeline(uuid.uuid4()), headers=headers)).status_code == 501
+    assert (await api.get(_sent(uuid.uuid4()), headers=headers)).status_code == 501
     assert _status(jobs_db, drift)[1] is None
 
 
@@ -508,17 +513,20 @@ async def test_switch_off_is_501(
 @pytest.mark.endpoint("monitoring_alerts_get", case="not_found")
 @pytest.mark.endpoint("monitoring_alerts_acknowledge", case="not_found")
 @pytest.mark.endpoint("monitoring_listing_timeline", case="not_found")
+@pytest.mark.endpoint("monitoring_listing_sent", case="not_found")
 async def test_unknown_ids_are_404(api: httpx.AsyncClient, jobs_db: JobWorld) -> None:
     headers = as_member(jobs_db, OWNER)
     assert (await api.get(_alert(uuid.uuid4()), headers=headers)).status_code == 404
     assert (await api.post(_ack(uuid.uuid4()), headers=headers)).status_code == 404
     assert (await api.get(_timeline(uuid.uuid4()), headers=headers)).status_code == 404
+    assert (await api.get(_sent(uuid.uuid4()), headers=headers)).status_code == 404
 
 
 @pytest.mark.endpoint("monitoring_alerts_list", case="wrong_tenant")
 @pytest.mark.endpoint("monitoring_alerts_get", case="wrong_tenant")
 @pytest.mark.endpoint("monitoring_alerts_acknowledge", case="wrong_tenant")
 @pytest.mark.endpoint("monitoring_listing_timeline", case="wrong_tenant")
+@pytest.mark.endpoint("monitoring_listing_sent", case="wrong_tenant")
 async def test_another_tenants_alerts_are_404(api: httpx.AsyncClient, jobs_db: JobWorld) -> None:
     listing = _listing(jobs_db)
     drift = _monitor_row(jobs_db, listing)
@@ -527,6 +535,7 @@ async def test_another_tenants_alerts_are_404(api: httpx.AsyncClient, jobs_db: J
     assert (await api.post(_ack(drift), headers=other)).status_code == 404
     assert _status(jobs_db, drift)[1] is None
     assert (await api.get(_timeline(listing), headers=other)).status_code == 404
+    assert (await api.get(_sent(listing), headers=other)).status_code == 404
     listed = await api.get(ALERTS, headers=other)
     assert listed.status_code == 200 and listed.json()["data"] == []
 
@@ -538,12 +547,14 @@ async def test_another_tenants_alerts_are_404(api: httpx.AsyncClient, jobs_db: J
 @pytest.mark.endpoint("monitoring_alerts_get", case="missing_auth")
 @pytest.mark.endpoint("monitoring_alerts_acknowledge", case="missing_auth")
 @pytest.mark.endpoint("monitoring_listing_timeline", case="missing_auth")
+@pytest.mark.endpoint("monitoring_listing_sent", case="missing_auth")
 @pytest.mark.endpoint("monitoring_listings_list", case="missing_auth")
 async def test_missing_auth(api: httpx.AsyncClient) -> None:
     assert (await api.get(ALERTS)).status_code == 401
     assert (await api.get(_alert(uuid.uuid4()))).status_code == 401
     assert (await api.post(_ack(uuid.uuid4()))).status_code == 401
     assert (await api.get(_timeline(uuid.uuid4()))).status_code == 401
+    assert (await api.get(_sent(uuid.uuid4()))).status_code == 401
     assert (await api.get(LISTINGS)).status_code == 401
 
 
@@ -559,8 +570,11 @@ async def test_missing_auth(api: httpx.AsyncClient) -> None:
 )
 @pytest.mark.endpoint("monitoring_alerts_acknowledge", case="invalid_token", variant="wrong_typ")
 @pytest.mark.endpoint("monitoring_listing_timeline", case="invalid_token", variant="expired")
+@pytest.mark.endpoint("monitoring_listing_sent", case="invalid_token", variant="expired")
 @pytest.mark.endpoint("monitoring_listing_timeline", case="invalid_token", variant="bad_signature")
+@pytest.mark.endpoint("monitoring_listing_sent", case="invalid_token", variant="bad_signature")
 @pytest.mark.endpoint("monitoring_listing_timeline", case="invalid_token", variant="wrong_typ")
+@pytest.mark.endpoint("monitoring_listing_sent", case="invalid_token", variant="wrong_typ")
 @pytest.mark.endpoint("monitoring_listings_list", case="invalid_token", variant="expired")
 @pytest.mark.endpoint("monitoring_listings_list", case="invalid_token", variant="bad_signature")
 @pytest.mark.endpoint("monitoring_listings_list", case="invalid_token", variant="wrong_typ")
@@ -572,6 +586,7 @@ async def test_invalid_token(api: httpx.AsyncClient, jobs_db: JobWorld, variant:
     assert (await api.get(_alert(uuid.uuid4()), headers=headers)).status_code == 401
     assert (await api.post(_ack(uuid.uuid4()), headers=headers)).status_code == 401
     assert (await api.get(_timeline(uuid.uuid4()), headers=headers)).status_code == 401
+    assert (await api.get(_sent(uuid.uuid4()), headers=headers)).status_code == 401
     assert (await api.get(LISTINGS, headers=headers)).status_code == 401
 
 
@@ -582,6 +597,7 @@ async def test_invalid_token(api: httpx.AsyncClient, jobs_db: JobWorld, variant:
 @pytest.mark.endpoint("monitoring_alerts_get", case="validation")
 @pytest.mark.endpoint("monitoring_alerts_acknowledge", case="validation")
 @pytest.mark.endpoint("monitoring_listing_timeline", case="validation")
+@pytest.mark.endpoint("monitoring_listing_sent", case="validation")
 @pytest.mark.endpoint("monitoring_listings_list", case="validation")
 async def test_bad_input_is_422(api: httpx.AsyncClient, jobs_db: JobWorld) -> None:
     headers = as_member(jobs_db, OWNER)
@@ -598,4 +614,5 @@ async def test_bad_input_is_422(api: httpx.AsyncClient, jobs_db: JobWorld) -> No
     assert (await api.get(_alert("not-a-uuid"), headers=headers)).status_code == 422
     assert (await api.post(_ack("not-a-uuid"), headers=headers)).status_code == 422
     assert (await api.get(_timeline("not-a-uuid"), headers=headers)).status_code == 422
+    assert (await api.get(_sent("not-a-uuid"), headers=headers)).status_code == 422
     assert (await api.get(LISTINGS, params={"limit": 0}, headers=headers)).status_code == 422

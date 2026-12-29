@@ -83,6 +83,6 @@ async def test_seed_demo_end_to_end() -> None:
         banned = [r for r in everything if r.tenant_id is None]
         assert banned
         # S14a T12 adds a `*` banned row, which sorts before `content.title`.
-        assert {r.field for r in banned} == {"*", "content.title"}
+        assert {r.field for r in banned} == {"*", "content.bullets[*]", "content.title"}
         (title_banned,) = [r for r in banned if r.field == "content.title"]
         assert "guaranteed" in title_banned.rule_def["terms"]

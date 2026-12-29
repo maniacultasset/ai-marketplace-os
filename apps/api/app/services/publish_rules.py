@@ -26,7 +26,7 @@ import hashlib
 import re
 import unicodedata
 import uuid
-from collections.abc import Mapping, Sequence
+from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import datetime
 from typing import Any, Final, Literal
@@ -266,6 +266,31 @@ def keep_published_text(
             "attributes": attributes,
         }
     )
+
+
+RESEND: Final = "resend"
+"""V2 week 2 T66: marks a version that is a copy of the last sent one, made to send chosen fields
+again. The marks are in its `changed_paths`, so they can never change."""
+
+
+def resend_marks(only: Mapping[str, Iterable[str]]) -> list[str]:
+    """`only` (seller SKU -> field paths) as `changed_paths`. The SKU is last: it may hold `|`."""
+    return sorted(f"{RESEND}|{path}|{sku}" for sku, paths in only.items() for path in set(paths))
+
+
+def resend_only(changed_paths: Iterable[str] | None) -> dict[str, tuple[str, ...]]:
+    """The only paths this version may send, by seller SKU; empty for any other version."""
+    out: dict[str, set[str]] = {}
+    for mark in changed_paths or ():
+        if mark.startswith(f"{RESEND}|"):
+            _, path, sku = mark.split("|", 2)
+            out.setdefault(sku, set()).add(path)
+    return {sku: tuple(sorted(paths)) for sku, paths in sorted(out.items())}
+
+
+def resend_paths(changed_paths: Iterable[str] | None) -> frozenset[str]:
+    """`resend_only`, whatever the SKU."""
+    return frozenset(path for paths in resend_only(changed_paths).values() for path in paths)
 
 
 def _base_path(field: str) -> str:

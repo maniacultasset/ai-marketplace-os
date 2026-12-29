@@ -239,7 +239,7 @@ async def test_an_unscored_fix_never_reaches_persist(
         published=None,
         product={},
         report=object(),
-        rules=types.SimpleNamespace(template_id=None),
+        rules=types.SimpleNamespace(template_id=None, ruleset=types.SimpleNamespace(rules=[])),
         family=(object(), object()),
         rejections=(),
     )

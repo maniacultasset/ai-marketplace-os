@@ -79,6 +79,34 @@ def run(capsys: pytest.CaptureFixture[str], *argv: str) -> tuple[int, str, str]:
     return code, out.out, out.err
 
 
+def test_rules_load_adds_the_amazon_text_rows_to_a_stored_set_and_moves_nothing_else(
+    cli_env: Path, superuser_conn: Conn, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """What a deploy meets: every earlier rule is stored, the seven rows per Amazon set are new."""
+    packs = {
+        "title_target",
+        "title_symbols",
+        "bullet_claims",
+        "bullet_refund",
+        "bullet_emoji",
+        "search_asin",
+    }
+    before = copy.deepcopy(SEED)
+    for one in before:
+        one["rules"] = [r for r in one["rules"] if r["rule_def"]["pack"] not in packs]
+    stored = sum(len(one["rules"]) for one in before)
+    assert SEED_RULES - stored == 63
+    assert run(capsys, "--file", str(write(cli_env, before)))[0] == 0
+    old = rows(superuser_conn)
+    assert run(capsys) == (
+        0, f"rules load: ok (63 inserted, {stored} unchanged, 0 toggled)\n", ""
+    )  # fmt: skip
+    assert set(old) < set(rows(superuser_conn))
+    assert run(capsys) == (
+        0, f"rules load: ok (0 inserted, {SEED_RULES} unchanged, 0 toggled)\n", ""
+    )  # fmt: skip
+
+
 def test_rules_load_default_file_inserts_then_reruns_as_noop(
     cli_env: Path, superuser_conn: Conn, capsys: pytest.CaptureFixture[str]
 ) -> None:

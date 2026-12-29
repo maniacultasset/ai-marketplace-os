@@ -219,6 +219,10 @@ FROZEN: tuple[tuple[str, str, str], ...] = (
     # V2 week 2 T48 (171 + 1)
     ("monitoring_listings_list", "GET", "/monitoring/listings"),
     ("monitoring_listing_timeline", "GET", "/monitoring/listings/{listing_id}/timeline"),
+    ("monitoring_listing_sent", "GET", "/monitoring/listings/{listing_id}/sent"),
+    # V2 week 2 T66
+    ("monitoring_listing_sent_resend", "POST", "/monitoring/listings/{listing_id}/sent/resend"),
+    ("monitoring_listing_sent_keep", "POST", "/monitoring/listings/{listing_id}/sent/keep"),
     # v2-2 (143 + 4): bulk listing
     ("imports_sheet_read", "POST", "/imports/sheet-read"),
     ("imports_draft", "POST", "/imports/{import_id}/draft"),
@@ -415,6 +419,8 @@ D9_IDEMPOTENT = {
     "batches_retry_failed",  # Week 1 item 5
     "listing_health_listings_refresh_snapshot",  # W1 audit P0-3
     "listing_health_catalog_imports_create",  # v2-1 Week 2
+    "monitoring_listing_sent_resend",  # V2 week 2 T66
+    "monitoring_listing_sent_keep",
 }
 
 
@@ -619,7 +625,8 @@ def test_operation_count() -> None:
     # W3 SPEND-06 adds the brand's AI spend view; W3C-38 the category request
     # W3CA-29 adds the competitor read and refresh; W4-P1 the 3 profit stubs
     # v2-2 (bulk report from any device) adds the brand's imports
-    assert len(OPS) == 174
+    # V2 week 2 T66 adds the two answers to a difference
+    assert len(OPS) == 177
 
 
 def test_error_codes_per_d2() -> None:
@@ -744,6 +751,22 @@ def test_error_codes_per_d2() -> None:
             E.IDEMPOTENCY_KEY_REUSED,
             E.STALE_VERSION,
             E.SKU_CONFLICT,
+        ),
+        # V2 week 2 T66: a difference that moved, and the refusals of an edit
+        "monitoring_listing_sent_resend": (
+            E.IDEMPOTENCY_KEY_REUSED,
+            E.STALE_VERSION,
+            E.LISTING_BUSY,
+            E.LISTING_PAUSED,
+            E.LISTING_ARCHIVED,
+            E.INVALID_STATUS_TRANSITION,
+        ),
+        # V2 week 2 T66: a difference that moved, or that cannot be kept
+        "monitoring_listing_sent_keep": (
+            E.IDEMPOTENCY_KEY_REUSED,
+            E.STALE_VERSION,
+            E.INVALID_STATUS_TRANSITION,
+            E.LISTING_ARCHIVED,
         ),
         # v2-6: an older keyword set or a moved listing, and the V1 edit refusals
         "keywords_listing_apply": (

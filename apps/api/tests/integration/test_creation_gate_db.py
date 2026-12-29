@@ -832,7 +832,10 @@ async def test_a_rewrite_that_is_not_kept_leaves_the_first_draft_and_its_scan(
             if answer is not None:
                 patch.setattr(fix_seam, "call_propose_fix", retitled(answer))
             made = await generated(gen_world)
-        assert gen_world.listing(made.listing_id)["status"] == "validated", cause
+        # the first draft as it was: the longer marks take its title over the 75 aim
+        kept = "needs_review" if len(_title(gen_world, made)) > 75 else "validated"
+        assert gen_world.listing(made.listing_id)["status"] == kept, cause
+        assert kept == ("needs_review" if extra else "validated"), cause
         assert _title(gen_world, made).endswith(marked["title"]), cause
         gate = _job(gen_world, made.job_id)[2]["health_gate"]
         assert (gate["cause"], gate["rewrite"]["cause"]) == (None, cause)

@@ -40,6 +40,7 @@ from typing import TYPE_CHECKING, Final
 from mkos_schemas.codes import ErrorCode
 
 from app.core.seller_text import without_api_text
+from app.repositories.listing_issues import KEPT_FIELD
 from app.services.issue_kind import GONE, HIDDEN, NOT_FOR_SALE, OTHER, row_kind
 from app.services.monitoring.compare import error_keys
 from app.services.monitoring.events import (
@@ -55,6 +56,7 @@ from app.services.monitoring.inbox import (
     MONITOR_SOURCE,
     STOP_TEXTS,
     STOPS,
+    field_from_key,
     gone_text,
     is_gone_text,
     monitor_key,
@@ -154,7 +156,8 @@ def _away(
     for row in newest:
         sold = sold_at.get(sku_from_key(row.dedupe_key) or "")
         ended = sold is not None and sold > row.last_seen_at and not is_gone_text(row.message)
-        if row.status == "dismissed" and not ended:
+        # a difference the seller accepted (T66) is no alert put away
+        if row.status == "dismissed" and field_from_key(row.dedupe_key) != KEPT_FIELD and not ended:
             out[row.dedupe_key] = row
     return out
 

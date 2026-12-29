@@ -11,6 +11,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import os
 import random
 import uuid
@@ -33,7 +34,7 @@ from app.repositories.listing_health import (
     SnapshotSide,
     pick_drift_baseline,
 )
-from app.services import listing_snapshots
+from app.services import listing_snapshots, sent_alerts
 from app.services.monitoring import inbox
 from app.services.resolution.reassign import category_item
 from app.workers import monitor_jobs
@@ -118,6 +119,7 @@ class _World:
             "shown_history": {SKU: [(s.created_at, s.shown) for s in self.history]},
             "monitor_watermarks": self.passes,
             "scan_cap": Decimal("1.00"),
+            "sends_of": {},  # T61: nothing sent from Kuinn, so nothing to compare
             "active_by_id": type(
                 "A", (), {"id": ACCOUNT, "marketplace": "amazon", "status": self.account_status}
             )(),
@@ -157,6 +159,7 @@ class _Uow:
             "health_scans",
             "budget",
             "marketplace_accounts",
+            "submissions",
         ):
             setattr(self, name, repo)
 
@@ -1678,3 +1681,60 @@ async def test_what_only_follows_the_seller_or_the_number_never_opens_an_alert(
         put_away = tuple(i for i in range(12) if rng.random() < 0.3)
         told, _ = await _shown_days(monkeypatch, part, *days, dismiss=put_away)
         assert not any(SHOWN_FIELDS[part] in fields for fields in told), seed
+
+
+# ---- T61: what was sent, after the pass ----
+
+
+async def test_the_sent_check_runs_after_the_pass_on_the_same_account(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    side = _side(NOW - timedelta(hours=1))
+    world = _World([], side)
+    _install(monkeypatch, world)
+    asked: list[Any] = []
+
+    async def check(scope: Any, **kw: Any) -> dict[str, Any]:
+        assert "changed_since" in world.calls  # the pass is over
+        async with scope() as uow:
+            assert isinstance(uow, _Uow)
+        asked.append(kw)
+        return {"sent_compared": 1, "sent_opened": 1, "sent_closed": 0}
+
+    monkeypatch.setattr(sent_alerts, "check_account", check)
+    outcome = await monitor_jobs.run_monitor_pass(_ctx())
+    assert asked == [{"account_id": ACCOUNT, "marketplace": "amazon", "job_id": JOB}]
+    assert outcome.result is not None and outcome.result["sent_opened"] == 1
+    assert world.scans == []
+
+
+async def test_a_failing_sent_check_leaves_the_pass_as_it_is(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    world = _World([], _side(NOW - timedelta(hours=1)))
+    _install(monkeypatch, world)
+
+    async def broken(*_a: Any, **_k: Any) -> Any:
+        raise RuntimeError("a value that must not be logged")
+
+    monkeypatch.setattr(sent_alerts, "check_account", broken)
+    outcome = await monitor_jobs.run_monitor_pass(_ctx())
+    assert outcome.status == "succeeded" and outcome.result is not None
+    assert outcome.result["sent_check_failed"] is True
+    assert "must not be logged" not in str(outcome.result)
+
+
+async def test_a_sent_check_that_takes_too_long_ends_before_the_job_does(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    world = _World([], _side(NOW - timedelta(hours=1)))
+    _install(monkeypatch, world)
+
+    async def slow(*_a: Any, **_k: Any) -> Any:
+        await asyncio.sleep(30)
+
+    monkeypatch.setattr(sent_alerts, "check_account", slow)
+    monkeypatch.setattr(monitor_jobs, "SENT_CHECK_MAX_S", 0.01)
+    outcome = await monitor_jobs.run_monitor_pass(_ctx())
+    assert outcome.status == "succeeded" and outcome.result is not None
+    assert outcome.result["sent_check_failed"] is True

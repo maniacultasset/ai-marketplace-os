@@ -104,10 +104,12 @@ def test_rules_seed_flipkart_resolves_to_150(category: str) -> None:
     codes = [(e.field, e.error_code.value) for e in _run(long_title).errors]
     assert ("content.title", "FIELD_TOO_LONG") in codes
     amazon = _resolved("amazon", category)
-    (amazon_max,) = [
-        r for r in amazon.rules if r.rule_def.type == "max_length" and r.field == "content.title"
+    amazon_max = [
+        (r.rule_def.limit, r.severity.value)
+        for r in amazon.rules
+        if r.rule_def.type == "max_length" and r.field == "content.title"
     ]
-    assert amazon_max.rule_def.limit == 200  # type: ignore[union-attr]
+    assert amazon_max == [(200, "error"), (75, "warning")]
 
 
 @pytest.mark.parametrize("marketplace", MARKETPLACES)
