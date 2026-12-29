@@ -5,8 +5,9 @@ invariant 1). Built like `app.workers.readers`.
 exposes exactly its four reads plus `aclose`: no `create_listing`, `update_listing`,
 `publish_listing` or `get_listing`, no `__getattr__`, and the wrapped adapter sits in a
 name-mangled slot. Errors come out as the reader signals, so the import job never needs an adapter
-type: an account that refuses (auth) is `AccountInactive`, an export that is not the expected
-report is `ExportUnreadable`, any other failed read is `ReadFailed` (the job's retry). An adapter
+type: an account that must sign in again (auth) is `AccountInactive`, one the marketplace refuses
+(403) is `AccountRefused`, an export that is not the expected report is `ExportUnreadable`, any
+other failed read is `ReadFailed` (the job's retry). An adapter
 that cannot read a whole catalog (Flipkart) is refused when opened (`NotCatalogReadable`). The
 types the view answers with are the neutral ones of `app.adapters.snapshots`.
 
@@ -26,12 +27,14 @@ from app.adapters.base import (
     CatalogReader,
     MarketplaceAdapter,
     NullSink,
+    PermissionDenied,
 )
 from app.adapters.snapshots import CatalogExport, ExportStatus, ListingsBatch, ReadBudget
 from app.workers.readers import AccountInactive, ReadFailed
 
 __all__ = [
     "AccountInactive",
+    "AccountRefused",
     "CatalogReaderView",
     "ExportUnreadable",
     "NotCatalogReadable",
@@ -41,6 +44,11 @@ __all__ = [
 ]
 
 CatalogReaderFactory = Callable[[uuid.UUID, uuid.UUID], Awaitable[MarketplaceAdapter]]
+
+
+class AccountRefused(ReadFailed):
+    """The marketplace refuses the account or the app for it (403): a retry in a minute is refused
+    too."""
 
 
 class ExportUnreadable(Exception):  # noqa: N818 - a signal to the import job
@@ -54,6 +62,8 @@ class NotCatalogReadable(Exception):  # noqa: N818 - a signal to the import job
 def _mapped(exc: AdapterError) -> Exception:
     if isinstance(exc, AuthExpired):
         return AccountInactive(type(exc).__name__)
+    if isinstance(exc, PermissionDenied):
+        return AccountRefused(type(exc).__name__)
     if isinstance(exc, CatalogExportUnreadable):
         return ExportUnreadable(type(exc).__name__)
     return ReadFailed(type(exc).__name__)
@@ -115,12 +125,14 @@ def set_catalog_reader_factory(factory: CatalogReaderFactory | None) -> None:
 
 async def open_catalog_reader(tenant_id: uuid.UUID, account_id: uuid.UUID) -> CatalogReaderView:
     """The catalog reader over the account's adapter. An auth refusal while opening is
-    `AccountInactive`, any other adapter failure there `ReadFailed`, and an adapter that is not a
-    `CatalogReader` is closed and refused with `NotCatalogReadable`."""
+    `AccountInactive`, a 403 `AccountRefused`, any other adapter failure there `ReadFailed`, and an
+    adapter that is not a `CatalogReader` is closed and refused with `NotCatalogReadable`."""
     try:
         adapter = await _factory(tenant_id, account_id)
     except AuthExpired:
         raise AccountInactive(str(account_id)) from None
+    except PermissionDenied as exc:
+        raise AccountRefused(type(exc).__name__) from None
     except AdapterError as exc:
         raise ReadFailed(type(exc).__name__) from None
     if not isinstance(adapter, CatalogReader):

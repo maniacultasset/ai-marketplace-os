@@ -267,6 +267,7 @@ async def _execute(
             persist=exc.persist,
             zero_reservation=exc.zero_reservation,
             result=exc.result,
+            alert_failure=exc.alert,
         )
         return "failed", None
     except RetryableJobError as exc:

@@ -17,7 +17,7 @@ from typing import Any
 
 import httpx
 import pytest
-from app.adapters.base import MarketplaceUnavailable, marketplace_failure
+from app.adapters.base import MarketplaceUnavailable, PermissionDenied, marketplace_failure
 from app.adapters.snapshots import (
     CatalogExport,
     CatalogRow,
@@ -322,6 +322,45 @@ async def test_a_report_that_never_finishes_ends_with_one_create(
     assert report is not None and "MARKETPLACE_UNAVAILABLE" in report[0], report
     assert reader.calls.count("start") == 1
     assert rows(jobs_db, account) == []
+
+
+async def test_a_refused_account_fails_the_import_and_stays_connected(
+    jobs_db: JobWorld, import_on: None, no_poll_wait: list[float], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from app.workers import wrapper
+
+    alerts: list[tuple[Any, ...]] = []
+
+    async def told(tenant: uuid.UUID, job: uuid.UUID, kind: str, code: str | None) -> None:
+        alerts.append((job, kind, code))
+
+    monkeypatch.setattr(wrapper, "alert_dead_letter", told)
+    tenant = jobs_db.tenant("acme")
+    account = f.marketplace_account(jobs_db.conn, tenant)
+    before = jobs_db.conn.execute(
+        "SELECT to_jsonb(a) FROM marketplace_accounts a WHERE id = %s", [account]
+    ).fetchone()
+    reader = Reader(skus(5))
+
+    async def refused() -> str:
+        raise PermissionDenied(
+            marketplace_failure("amazon", ErrorCode.ACCOUNT_PERMISSION_DENIED, "denied")
+        )
+
+    monkeypatch.setattr(reader, "start_catalog_export", refused)
+    use(reader)
+    job = await enqueue(tenant, account)
+    await _attempt(job)
+    found = job_row(jobs_db, job)
+    assert (found["status"], found["error_code"]) == ("failed", "ACCOUNT_PERMISSION_DENIED")
+    assert alerts == [(job, "bulk_import", "ACCOUNT_PERMISSION_DENIED")]
+    assert (
+        before
+        == jobs_db.conn.execute(
+            "SELECT to_jsonb(a) FROM marketplace_accounts a WHERE id = %s", [account]
+        ).fetchone()
+    )
+    assert jobs_db.conn.execute("SELECT count(*) FROM human_tasks").fetchone() == (0,)
 
 
 async def test_an_over_the_cap_row_fails_alone_and_the_batch_commits(
