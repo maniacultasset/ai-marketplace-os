@@ -21,8 +21,9 @@ payload says `photo_match` (`app.workers.image_jobs` dispatches). The upload che
 7. In the terminal transaction (`persist`): the verdict, the two scores, the colour seen, the
    reason, `checked_at`, the type and a hash of the title this check read (a later change
    may make it due again) and (on `mismatch` or `unsure`) the seller's question are written to
-   `metadata.photo_match`, fenced on the clean hash, the key and this job. A failed model call
-   stores `failed` (not checked).
+   `metadata.photo_match`, fenced on the clean hash, the key and this job. A photo the seller kept
+   on the add form stays kept when that answers this question too (`kept_on_the_form`). A failed
+   model call stores `failed` (not checked).
 
 A timeout or a seam exception is retried by the job policy; a check that never stores reads as
 not checked after `CHECKING_STALE`. Log lines carry ids, the verdict and the scores only, never
@@ -49,6 +50,7 @@ from app.repositories.images import ListingImageRow
 from app.repositories.uow import TenantUnitOfWork, tenant_uow
 from app.services.generation_images import load_context_images
 from app.services.image_edit_result import trust_records
+from app.services.photo_draft import kept_on_the_form
 from app.services.photo_match import (
     ASKS,
     question_for,
@@ -360,9 +362,10 @@ async def run_photo_match(ctx: JobContext) -> Outcome:
     async def persist(uow: TenantUnitOfWork) -> None:
         image = await uow.images.get_live(image_id)
         stored = (image.metadata_ or {}).get("photo_match") if image is not None else None
-        if not isinstance(stored, dict):
+        if image is None or not isinstance(stored, dict):
             result_json["status"] = "superseded"
             return
+        kept = await kept_on_the_form(uow, image, value, colour=read.colour, kind=read.category)
         written = await uow.images.write_photo_match(
             image_id,
             {
@@ -370,7 +373,8 @@ async def run_photo_match(ctx: JobContext) -> Outcome:
                 for key_ in ("key", "source_hash", "colour", "job_id", "queued_at")
             }
             | {"category": read.category, "title": title_mark(read.title)}
-            | value,
+            | value
+            | kept,
             source_hash=read.source_hash,
             expect_key=key,
             expect_job=str(ctx.job_run_id),

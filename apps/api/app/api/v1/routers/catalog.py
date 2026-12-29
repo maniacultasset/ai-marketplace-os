@@ -198,8 +198,9 @@ async def catalog_photo_check_create(
     response: Response,
 ) -> PhotoCheckOut:
     """Does the uploaded Front photo show the product the seller is typing, in the colour they
-    typed? Ask once the photo is up and the type and the colour are filled, when the seller
-    leaves that step: 202 with the check to read with `GET /catalog/photo-checks/{check_id}`.
+    typed? Ask once the photo is up and the name and the type are filled, when the seller
+    leaves that step (with no colour yet, only the product is judged): 202 with the check to
+    read with `GET /catalog/photo-checks/{check_id}`.
     Nothing is saved. The same photo, colour and type answer the earlier check with nothing
     spent (202 while it runs, 200 with its answer), and `POST /products` with the same photo
     moves the answer to the product, so it is paid for once. When no check can run it is 200

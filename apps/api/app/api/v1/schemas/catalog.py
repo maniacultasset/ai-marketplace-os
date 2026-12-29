@@ -221,7 +221,13 @@ class PhotoCheckIn(StrictModel):
     )
     title: Annotated[NonBlankStr, Field(max_length=500), NoNul]
     category: Slug
-    colour: Annotated[NonBlankStr, Field(max_length=200), NoNul]
+    colour: Annotated[NonBlankStr, Field(max_length=200), NoNul] | None = Field(
+        default=None,
+        description=(
+            "The colour chosen so far. Left out, the one colour the title names is checked, as for "
+            "a saved product; when it names none, only the product is checked."
+        ),
+    )
     product_type: OwnWords | None = Field(
         default=None,
         description=(

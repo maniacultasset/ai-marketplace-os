@@ -97,7 +97,7 @@ async def _create(
     *,
     title: str = "Slim jeans",
     category: str = "jeans",
-    colour: str = "Magenta",
+    colour: str | None = "Magenta",
     kept: str | None = None,
     words: str | None = None,
     email: str = "operator@acme.test",
@@ -107,7 +107,7 @@ async def _create(
         "sku": f"JEANS-{photo.product_id.hex[:8]}",
         "title": title,
         "category": category,
-        "attributes": {"color": colour},
+        "attributes": {} if colour is None else {"color": colour},
         "image_uploads": [{"storage_key": photo.key, "slot": "main"}],
     }
     if kept is not None:
@@ -310,6 +310,63 @@ async def test_a_keep_is_not_carried_to_another_colour(
     match = await _match(api, images_db, photo)
     assert (match["colour"], match["status"], match["kept"]) == ("Blue", "mismatch", False)
     assert len(_asked()) == 2
+
+
+# ---- no colour chosen ----
+
+
+async def test_an_answer_with_no_colour_moves_and_is_paid_once(
+    images_db: JobWorld, api: httpx.AsyncClient, storage: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _judged(monkeypatch, blue_jeans)
+    photo = put_photo(images_db, storage)
+    check = await _draft(api, images_db, photo, category="jackets", colour=None)
+    match = await _save(api, images_db, photo, category="jackets", colour=None, kept=check)
+    assert (match["status"], match["colour"], match["kept"]) == ("mismatch", None, True)
+    assert len(_asked()) == 1
+
+
+async def test_a_colour_the_name_says_at_the_save_is_still_checked(
+    images_db: JobWorld, api: httpx.AsyncClient, storage: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The name gained a colour after the check: the answer about the product alone is not one."""
+    _judged(monkeypatch, blue_jeans)
+    photo = put_photo(images_db, storage)
+    await _draft(api, images_db, photo, colour=None)
+    match = await _save(api, images_db, photo, title="Magenta slim jeans", colour=None)
+    assert [r.colour for r in _asked()] == [None, "magenta"]
+    assert (match["status"], match["colour"], match["colour_match"]) == (
+        "mismatch",
+        "magenta",
+        0.04,
+    )
+
+
+@pytest.mark.parametrize("second", ["finished", "queued", "never asked"])
+@pytest.mark.parametrize(("colour", "stays"), [("Blue", True), ("Magenta", False)])
+async def test_a_product_kept_before_a_colour_was_chosen(
+    images_db: JobWorld,
+    api: httpx.AsyncClient,
+    storage: Any,
+    monkeypatch: pytest.MonkeyPatch,
+    second: str,
+    colour: str,
+    stays: bool,
+) -> None:
+    """The photo of blue jeans was kept as a jacket. In blue nothing new is asked; in magenta the
+    colour is a question nobody answered, so the photo is not kept by the older answer."""
+    _judged(monkeypatch, blue_jeans)
+    photo = put_photo(images_db, storage)
+    kept = await _draft(api, images_db, photo, category="jackets", colour=None)
+    if second == "finished":
+        await _draft(api, images_db, photo, category="jackets", colour=colour)
+    elif second == "queued":
+        asked = await ask(api, images_db, body_of(photo, category="jackets", colour=colour))
+        assert asked.status_code == 202
+    match = await _save(api, images_db, photo, category="jackets", colour=colour, kept=kept)
+    assert (match["status"], match["colour"], match["kept"]) == ("mismatch", colour, stays)
+    assert bool(match["kept_by_user_id"]) is bool(match["kept_at"]) is stays
+    assert [r.colour for r in _asked()] == [None, colour]
 
 
 # ---- the seller's own words for the type ----

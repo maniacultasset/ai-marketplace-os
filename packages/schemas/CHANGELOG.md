@@ -69,10 +69,14 @@ error code or migration. Later week 2 work adds its fields under this heading.
 - The photo check before a product is saved.
   - **Public API.** New `POST /catalog/photo-checks` (owner, operator) and `GET /catalog/photo-checks/{check_id}`:
     does the uploaded Front photo show the product being typed, in the colour typed? The ask takes `form_id`,
-    `storage_key`, `title`, `category`, `colour` and, optional, `product_type`, and saves nothing. It answers `202` `queued` with the id to read, or
+    `storage_key`, `title`, `category` and, optional, `colour` and `product_type`, and saves nothing. It answers `202` `queued` with the id to read, or
     `200`: the earlier answer of the same photo, colour and type, or `unavailable` when no check can run (switched off,
     past a limit, or a product has the photo). The read ends as `checked` with `photo_match` (the fields of
     `ImageOut.photo_match`), `unavailable` or `failed`. While AI is paused the ask is `503`; past the daily cap `429`.
+  - **Public API.** `colour` is optional (it was required until 29 December): with none chosen the one colour the title
+    names is checked, as for a saved product, and with none there only the product is judged (`photo_match.colour` and
+    `colour_match` are null). A keep given while no colour was known also stands for a colour chosen later, unless that
+    colour does not match the photo either.
   - **FE notice.** Only `checked` says anything about the photo. On every other answer go on without a word: the
     product's own check follows after the save. Ask when the seller leaves the step, never on each key: a form may ask
     for 6 checks, a brand for 100 in 24 hours.
