@@ -159,7 +159,7 @@ async def test_nothing_found_is_a_clear_answer_for_one_call(
     job = (await press(api, gen_world, product)).json()["job_id"]
     await run_job(uuid.UUID(job))
     assert state(gen_world, job) == ("succeeded", None)
-    assert {c["path"] for c in await calls(app)} == {SEARCH}
+    assert [(c["method"], c["path"]) for c in await calls(app)] == [("GET", SEARCH)]
     body = await read(api, gen_world, product)
     found = body["comparables"]
     assert found["items"] == [] and found["query"] == QUERY and found["partial"] is False
